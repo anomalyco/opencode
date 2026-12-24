@@ -8,7 +8,7 @@ import {
   type NewModelCandidate,
   type TokenCostEntry,
 } from "@opencode/data-core/domain/home"
-import { STEALTH_MODELS, statModel } from "@opencode/data-core/domain/model-normalization"
+import { HY4_FLASH_SPLIT, STEALTH_MODELS, statModel } from "@opencode/data-core/domain/model-normalization"
 import { runStatsEffect } from "../stats-runtime"
 import {
   catalogSlug,
@@ -87,7 +87,7 @@ export async function loadLabPage(labParam: string) {
   const [catalog, home] = await Promise.all([loadModelCatalog(), runStatsEffect(getStatsHomeData())])
   const catalogLab = findModelCatalogLab(catalog, labParam) ?? null
   const stats = catalogLab ? await runStatsEffect(getStatsLabData(catalogLab.id)) : null
-  const lab = catalogLab ? { ...catalogLab, models: labModelsWithStats(catalogLab, stats?.models ?? []) } : null
+  const lab = catalogLab ? { ...catalogLab, models: labModelsWithHy41Flash(catalogLab, stats?.models ?? []) } : null
   return {
     lab,
     labs: catalog.labs.map((entry) => ({
@@ -105,25 +105,24 @@ export async function loadLabPage(labParam: string) {
   }
 }
 
-function labModelsWithStats(lab: ModelCatalogLab, models: readonly { model: string; slug: string }[]) {
+function labModelsWithHy41Flash(lab: ModelCatalogLab, models: readonly { model: string; slug: string }[]) {
   const catalogModels = lab.models.map((model) => ({
     ...model,
     name: modelNameOverride(model.slug) ?? model.name,
   }))
-  const extra = models.flatMap((item) => {
-    if (catalogModels.some((model) => model.slug === item.slug)) return []
-    const base = catalogModels.find((model) => model.lab === lab.id)
-    if (!base) return []
-    return [
-      {
-        ...base,
-        id: `${lab.id}/${item.model}`,
-        slug: item.slug,
-        name: modelNameOverride(item.model) ?? item.model,
-      },
-    ]
-  })
-  return [...catalogModels, ...extra]
+  const hy41 = models.find((model) => model.model === HY4_FLASH_SPLIT.to)
+  if (!hy41 || catalogModels.some((model) => model.slug === hy41.slug)) return catalogModels
+  const base = catalogModels.find((model) => model.slug === HY4_FLASH_SPLIT.from)
+  if (!base) return catalogModels
+  return [
+    ...catalogModels,
+    {
+      ...base,
+      id: `${lab.id}/${HY4_FLASH_SPLIT.to}`,
+      slug: hy41.slug,
+      name: modelNameOverride(HY4_FLASH_SPLIT.to) ?? HY4_FLASH_SPLIT.to,
+    },
+  ]
 }
 
 export type LabPageData = Awaited<ReturnType<typeof loadLabPage>>
@@ -137,7 +136,7 @@ export async function loadModelPage(labParam: string, modelParam: string) {
   const stealthKey = statModel(stats?.model ?? modelParam, undefined)
   const catalogLab = catalog.labs.find((item) => item.id === (entry?.lab ?? catalogSlug(labParam)))
   const labModels = catalogLab
-    ? labModelsWithStats(catalogLab, stats ? [{ model: stats.model, slug: stats.slug }] : [])
+    ? labModelsWithHy41Flash(catalogLab, stats ? [{ model: stats.model, slug: stats.slug }] : [])
     : []
   return {
     catalog: {
