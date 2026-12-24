@@ -140,6 +140,7 @@ const REPLAY_LIMIT_MS = 60 * 60 * 1_000
 /** Experimental: MCP Events is a beta extension; may change without compatibility guarantees. */
 export const EventType = Schema.Struct({
   name: Schema.String,
+  title: Schema.optional(Schema.String),
   description: Schema.optional(Schema.String),
   /** Any of "poll", "push" and "webhook"; modes added later pass through. */
   delivery: Schema.NonEmptyArray(Schema.String),
