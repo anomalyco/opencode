@@ -500,6 +500,69 @@ describe("Session.create", () => {
     ),
   )
 
+  liveIt.live("repairs pre-existing split project rows even when current worktree row already exists", () =>
+    withTmp((directory) =>
+      Effect.gen(function* () {
+        const session = yield* Session.Service
+        const projects = yield* Project.Service
+        const { db } = yield* Database.Service
+        const dir = AbsolutePath.make(directory)
+        const ref = Location.Ref.make({ directory: dir })
+
+        yield* Effect.promise(async () => {
+          await initGit(directory)
+          await $`git commit --allow-empty -qm current-root`.cwd(directory).quiet()
+        })
+
+        // Current project is already persisted with its worktree row.
+        const current = yield* session.create({ location: ref, title: "current session" })
+        const staleSession = yield* session.create({ location: ref, title: "stale git session" })
+        const staleGit = Project.ID.make("331b385a4a9eb3fe50abae38c81be5dbad34705e")
+        const staleMarkerless = Project.ID.make("af52322af4063f8d335ce4e1e8ea901b9957a3cd")
+
+        // Simulate a database already split before this fix: two stale unarchived rows pointing at the same directory.
+        yield* db
+          .insert(ProjectTable)
+          .values([
+            { id: staleGit, worktree: dir, vcs: "git", icon_color: "purple", sandboxes: [] },
+            { id: staleMarkerless, worktree: dir, vcs: null, icon_color: "purple", sandboxes: [] },
+          ])
+          .run()
+          .pipe(Effect.orDie)
+        yield* db
+          .update(SessionTable)
+          .set({ project_id: staleGit })
+          .where(eq(SessionTable.id, staleSession.id))
+          .run()
+          .pipe(Effect.orDie)
+
+        const repaired = yield* projects.resolve(dir)
+        expect(repaired.id).toBe(current.projectID)
+        expect((yield* projects.list()).map((item) => item.id)).toEqual([current.projectID])
+        expect((yield* session.get(staleSession.id)).projectID).toBe(current.projectID)
+        expect((yield* session.list({ project: current.projectID })).data.map((item) => item.id)).toEqual(
+          expect.arrayContaining([current.id, staleSession.id]),
+        )
+
+        // Repeat resolve does not re-emit Worktree.Event.Resolved once repaired.
+        const beforeRepeat = (yield* db
+          .select({ type: EventTable.type })
+          .from(EventTable)
+          .where(eq(EventTable.aggregate_id, current.projectID))
+          .all()
+          .pipe(Effect.orDie)).length
+        yield* projects.resolve(dir)
+        const afterRepeat = (yield* db
+          .select({ type: EventTable.type })
+          .from(EventTable)
+          .where(eq(EventTable.aggregate_id, current.projectID))
+          .all()
+          .pipe(Effect.orDie)).length
+        expect(afterRepeat).toBe(beforeRepeat)
+      }),
+    ),
+  )
+
   it.effect("persists a missing title until one is generated or supplied", () =>
     Effect.gen(function* () {
       const session = yield* Session.Service

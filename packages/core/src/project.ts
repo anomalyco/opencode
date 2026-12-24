@@ -390,12 +390,7 @@ const layer = Layer.effect(
             .where(and(eq(WorktreeTable.project_id, item.projectID), eq(WorktreeTable.directory, item.directory)))
             .get()
             .pipe(Effect.orDie)
-          if (stored) return
-          if (legacy && legacy !== item.projectID) {
-            yield* migrateSnapshot(legacy, item.projectID, item.directory).pipe(Effect.ignore)
-          }
           const directory = AbsolutePath.make(yield* fs.resolve(item.directory))
-          const dirID = directoryID(directory)
           const targetDirs = directory === item.directory ? [item.directory] : [item.directory, directory]
           const priorWorktrees = yield* db
             .select({ id: WorktreeTable.project_id })
@@ -409,6 +404,7 @@ const layer = Layer.effect(
             .where(
               and(
                 inArray(ProjectTable.worktree, targetDirs),
+                isNull(ProjectTable.time_archived),
                 ne(ProjectTable.id, item.projectID),
                 ne(ProjectTable.id, ID.global),
               ),
@@ -418,6 +414,11 @@ const layer = Layer.effect(
           const superseded = [
             ...new Set([...priorWorktrees.map((row) => row.id), ...priorProjects.map((row) => row.id)]),
           ].filter((id) => id !== item.projectID && id !== ID.global)
+          if (stored && superseded.length === 0) return
+          if (!stored && legacy && legacy !== item.projectID) {
+            yield* migrateSnapshot(legacy, item.projectID, item.directory).pipe(Effect.ignore)
+          }
+          const dirID = directoryID(directory)
           const markerless = yield* db
             .select({ id: ProjectTable.id, directory: ProjectTable.worktree })
             .from(ProjectTable)
@@ -501,11 +502,11 @@ const layer = Layer.effect(
               .all()
               .pipe(Effect.orDie)
             if (remaining.length > 0) {
-              const main = remaining.find((row) => !row.strategy)
-              if (!main) continue
+              const replacement = remaining.find((row) => !row.strategy) ?? remaining[0]
+              if (!replacement) continue
               const moved = yield* db
                 .update(ProjectTable)
-                .set({ worktree: main.directory })
+                .set({ worktree: replacement.directory })
                 .where(and(eq(ProjectTable.id, oldID), inArray(ProjectTable.worktree, targetDirs)))
                 .returning()
                 .get()
