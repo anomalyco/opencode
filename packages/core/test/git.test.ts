@@ -170,7 +170,7 @@ describe("Git trees", () => {
           gitDirectory: AbsolutePath.make(path.join(root.path, "storage")),
           seed: source,
         })
-        const before = yield* git.tree.capture({ repository, scopes: [RelativePath.make("scope")], ignores: source })
+        const before = yield* indexTree(repository)
         yield* Effect.promise(async () => {
           await Promise.all(paths.map((file) => Bun.write(path.join(project, file), "two\n")))
           await Bun.write(path.join(source.gitDirectory, "info", "exclude"), exitCode === 0 ? `${paths[1]}\n` : "")
@@ -551,8 +551,6 @@ describe("Git capture", () => {
       yield* Effect.promise(async () => {
         await fs.mkdir(project)
         await initRepo(project)
-        // Override Git for Windows' system core.autocrlf=true so seeding actually runs.
-        await fs.appendFile(path.join(project, ".git", "config"), "[core]\n\tautocrlf = false\n")
         await Bun.write(path.join(project, "a.txt"), "one\n")
         await $`git add . && git commit -q -m initial && git update-index --split-index`.cwd(project).quiet()
       })
@@ -578,53 +576,75 @@ describe("Git capture", () => {
     }),
   )
   ;["true", "input"].forEach((autocrlf) => {
-    it.live(`skips seeding and preserves CRLF bytes on restore when core.autocrlf=${autocrlf}`, () =>
+    it.live(`renormalizes the seeded index and preserves CRLF bytes on restore when core.autocrlf=${autocrlf}`, () =>
       Effect.gen(function* () {
         const root = yield* tmpdirScoped()
         const project = path.join(root.path, "project")
         const runBat = "@echo off\r\necho hello\r\n"
         const delBat = "@echo off\r\necho bye\r\n"
+        const otherBat = "@echo off\r\necho other\r\n"
+        const bigBat = "@echo off\r\n" + "rem oversized tracked line\r\n".repeat(4)
         // An older mtime avoids Git's racy-clean rehash so a copied index would trust its LF blobs.
         const old = new Date(Date.now() - 10_000)
         yield* Effect.promise(async () => {
           await initGit(project)
           await fs.appendFile(path.join(project, ".git", "config"), `[core]\n\tautocrlf = ${autocrlf}\n`)
-          await Bun.write(path.join(project, "run.bat"), runBat)
-          await Bun.write(path.join(project, "del.bat"), delBat)
-          await fs.utimes(path.join(project, "run.bat"), old, old)
-          await fs.utimes(path.join(project, "del.bat"), old, old)
+          await fs.mkdir(path.join(project, "pkg"))
+          await fs.mkdir(path.join(project, "other"))
+          await Bun.write(path.join(project, "pkg", "run.bat"), runBat)
+          await Bun.write(path.join(project, "pkg", "del.bat"), delBat)
+          await Bun.write(path.join(project, "pkg", "big.bat"), bigBat)
+          await Bun.write(path.join(project, "pkg", "gone.bat"), "gone\r\n")
+          await Bun.write(path.join(project, "other", "keep.bat"), otherBat)
+          for (const rel of ["pkg/run.bat", "pkg/del.bat", "pkg/big.bat", "pkg/gone.bat", "other/keep.bat"]) {
+            await fs.utimes(path.join(project, rel), old, old)
+          }
           await $`git add . && git commit -q -m initial`.cwd(project).quiet()
+          // A pre-existing unstaged deletion forces the add -u fallback before renormalizing.
+          await fs.rm(path.join(project, "pkg", "gone.bat"))
         })
         const git = yield* Git.Service
         const source = yield* git.repo.discover(AbsolutePath.make(project))
         if (!source) throw new Error("Repository not found")
         const storage = AbsolutePath.make(path.join(root.path, "storage"))
         const repository = yield* git.repo.create({ worktree: source.worktree, gitDirectory: storage, seed: source })
-        expect(yield* Effect.promise(() => Bun.file(path.join(storage, "index")).exists())).toBe(false)
+        expect(yield* Effect.promise(() => Bun.file(path.join(storage, "index")).exists())).toBe(true)
         expect(
           yield* Effect.promise(() => Bun.file(path.join(storage, "objects", "info", "alternates")).exists()),
         ).toBe(true)
 
-        const capture = () => git.tree.capture({ repository, scopes: [RelativePath.make(".")], ignores: source })
-        const before = yield* capture()
+        // Small maximumUntrackedFileBytes ensures big.bat stays covered as a tracked entry, not skipped as untracked.
+        const capture = (scope: string) =>
+          git.tree.capture({
+            repository,
+            scopes: [RelativePath.make(scope)],
+            ignores: source,
+            maximumUntrackedFileBytes: 16,
+          })
+        const before = yield* capture("pkg")
+        // Interleaved capture of another scope must not make untouched committed files appear added or modified.
+        expect(yield* capture("other")).toBe(before)
         // Corrupt the index while worktree mtimes still match the source index to cover rebuildIndex too.
         yield* Effect.promise(() => Bun.write(path.join(storage, "index"), "not an index"))
-        const rebuilt = yield* capture()
+        const rebuilt = yield* capture("pkg")
         expect(rebuilt).toBe(before)
 
         yield* Effect.promise(async () => {
-          await Bun.write(path.join(project, "run.bat"), "@echo off\r\necho changed\r\n")
-          await fs.rm(path.join(project, "del.bat"))
+          await Bun.write(path.join(project, "pkg", "run.bat"), "@echo off\r\necho changed\r\n")
+          await Bun.write(path.join(project, "pkg", "big.bat"), "tiny\r\n")
+          await fs.rm(path.join(project, "pkg", "del.bat"))
         })
         yield* git.tree.restore({
           repository,
           files: new Map([
-            [RelativePath.make("run.bat"), rebuilt],
-            [RelativePath.make("del.bat"), rebuilt],
+            [RelativePath.make("pkg/run.bat"), rebuilt],
+            [RelativePath.make("pkg/big.bat"), rebuilt],
+            [RelativePath.make("pkg/del.bat"), rebuilt],
           ]),
         })
-        expect(yield* Effect.promise(() => fs.readFile(path.join(project, "run.bat"), "utf8"))).toBe(runBat)
-        expect(yield* Effect.promise(() => fs.readFile(path.join(project, "del.bat"), "utf8"))).toBe(delBat)
+        expect(yield* Effect.promise(() => fs.readFile(path.join(project, "pkg", "run.bat"), "utf8"))).toBe(runBat)
+        expect(yield* Effect.promise(() => fs.readFile(path.join(project, "pkg", "big.bat"), "utf8"))).toBe(bigBat)
+        expect(yield* Effect.promise(() => fs.readFile(path.join(project, "pkg", "del.bat"), "utf8"))).toBe(delBat)
       }),
     )
   })

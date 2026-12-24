@@ -662,13 +662,13 @@ const layer = Layer.effect(
     })
 
     /**
-     * Copy the source index into the store, returning whether it was copied. Skips
-     * repositories whose `core.autocrlf` converts line endings (`true` or `input`): the
-     * store runs with `core.autocrlf = false` to preserve raw bytes, so a copied index
-     * would hold LF blobs whose stat data matches CRLF files on disk and restore would
-     * overwrite them with LF. A split index names a shared index file in its own Git
-     * directory, so those files are linked in just long enough to rewrite the copy as a
-     * complete index.
+     * Copy the source index into the store, returning whether it was copied. When the
+     * source repository's `core.autocrlf` converts line endings (`true` or `input`),
+     * renormalize the copied index under the store's `core.autocrlf = false` so tracked
+     * entries stay seeded (preserving >2 MiB tracked files and scoped captures) while
+     * recording raw CRLF blobs instead of stat-clean LF blobs. A split index names a
+     * shared index file in its own Git directory, so those files are linked in just long
+     * enough to rewrite the copy as a complete index.
      */
     const seedIndex = Effect.fnUntraced(function* (store: Repository, source: Repository, target: string) {
       const sourceIndex = path.join(source.gitDirectory, "index")
@@ -679,22 +679,39 @@ const layer = Layer.effect(
         "--get",
         "core.autocrlf",
       ])
-      // Exit 1: unset (defaults to false). Other non-zero exits skip seeding rather than guessing.
-      if (autocrlf.exitCode !== 0 && autocrlf.exitCode !== 1) return false
-      if (autocrlf.exitCode === 0 && autocrlf.stdout.toString("utf8").trim() !== "false") return false
+      // Exit 1: unset (defaults to false). Other non-zero exits renormalize rather than trusting LF blobs.
+      const converts =
+        autocrlf.exitCode !== 1 && (autocrlf.exitCode !== 0 || autocrlf.stdout.toString("utf8").trim() !== "false")
       yield* copyIndex(sourceIndex, target)
       const shared = (yield* fs.readDirectory(source.gitDirectory)).filter((entry) => entry.startsWith("sharedindex."))
-      if (shared.length === 0) return true
-      yield* Effect.forEach(shared, (entry) => {
-        const from = path.join(source.gitDirectory, entry)
-        const to = path.join(store.gitDirectory, entry)
-        return fs.link(from, to).pipe(Effect.catch(() => fs.copyFile(from, to)))
-      }).pipe(
-        Effect.andThen(repositoryOperation("refresh", store, ["update-index", "--no-split-index"], { index: target })),
-        Effect.ensuring(
-          Effect.forEach(shared, (entry) =>
-            fs.remove(path.join(store.gitDirectory, entry), { force: true }).pipe(Effect.ignore),
+      if (shared.length > 0) {
+        yield* Effect.forEach(shared, (entry) => {
+          const from = path.join(source.gitDirectory, entry)
+          const to = path.join(store.gitDirectory, entry)
+          return fs.link(from, to).pipe(Effect.catch(() => fs.copyFile(from, to)))
+        }).pipe(
+          Effect.andThen(repositoryOperation("refresh", store, ["update-index", "--no-split-index"], { index: target })),
+          Effect.ensuring(
+            Effect.forEach(shared, (entry) =>
+              fs.remove(path.join(store.gitDirectory, entry), { force: true }).pipe(Effect.ignore),
+            ),
           ),
+        )
+      }
+      if (!converts) return true
+      const renormalize = () =>
+        retryConcurrentObjectWrite(
+          repositoryOperation("refresh", store, ["add", "--renormalize", "--", "."], { index: target }),
+        )
+      // `add --renormalize` aborts with "unable to stat" when a tracked file is deleted or replaced by a directory;
+      // `add -u` removes those entries from the copied index so the retry can rehash the remaining tracked files.
+      yield* renormalize().pipe(
+        Effect.catchIf(
+          (error) => error.cause === undefined,
+          () =>
+            retryConcurrentObjectWrite(
+              repositoryOperation("refresh", store, ["add", "-u", "--", "."], { index: target }),
+            ).pipe(Effect.andThen(renormalize())),
         ),
       )
       return true
