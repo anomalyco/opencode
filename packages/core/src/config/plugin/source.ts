@@ -3,6 +3,7 @@ export * as ConfigPluginSource from "./source.js"
 import { Directory, Document, type Entry } from "@opencode/schema/config"
 import { ConfigPlugin } from "@opencode/schema/config/plugin"
 import { FSUtil } from "@opencode/util/fs-util"
+import { Global } from "@opencode/util/global"
 import { containsDirectory, sameDirectory } from "@opencode/util/path"
 import { Host } from "@opencode/plugin/host"
 import { makeLocationNode } from "@opencode/util/effect/app-node"
@@ -41,6 +42,7 @@ export const layer = Layer.effect(
     const watcher = yield* Watcher.Service
     const fs = yield* FSUtil.Service
     const location = yield* Location.Service
+    const global = yield* Global.Service
     const configuredChanges = yield* PubSub.unbounded<void>()
     const watched = new Set<string>()
 
@@ -77,7 +79,7 @@ export const layer = Layer.effect(
     return Service.of({
       operations: Effect.fn("ConfigPluginSource.operations")(function* () {
         const entries = yield* config.entries()
-        const operations = yield* scan(fs, location, entries)
+        const operations = yield* scan(fs, location, global.home, entries)
         yield* watchConfiguredSources(entries, operations)
         return operations
       }),
@@ -100,7 +102,7 @@ export const layer = Layer.effect(
 export const node = makeLocationNode({
   service: Service,
   layer,
-  deps: [Config.node, FSUtil.node, Watcher.node, Location.node],
+  deps: [Config.node, FSUtil.node, Global.node, Watcher.node, Location.node],
 })
 
 export const empty = makeLocationNode({
@@ -127,6 +129,7 @@ function parse(input: ConfigPlugin.Plugin): Operation {
 const scan = Effect.fn("ConfigPluginSource.scan")(function* (
   fs: FSUtil.Interface,
   location: Location.Interface,
+  home: string,
   entries: readonly Entry[],
 ) {
   const discovered = yield* Effect.forEach(
@@ -148,7 +151,9 @@ const scan = Effect.fn("ConfigPluginSource.scan")(function* (
           ? fileURLToPath(operation.target)
           : operation.target.startsWith("./") || operation.target.startsWith("../")
             ? path.resolve(directory, operation.target)
-            : operation.target
+            : operation.target.startsWith("~/")
+              ? path.join(home, operation.target.slice(2))
+              : operation.target
         return { ...operation, target }
       }),
     )
