@@ -1,8 +1,13 @@
 import type { AnyNode, ModuleDeclaration, Pattern, Program, Statement } from "acorn"
 import { Result } from "effect"
-import type { Diagnostic } from "./codemode.js"
+import type { Diagnostic, DiagnosticKind } from "./codemode.js"
 import { diagnostic } from "./diagnostic.js"
 import { formatLocation, moduleName, parseProgram } from "psychoscript/effect"
+
+/** Whether a binding can be reassigned, or redeclared at a REPL session's top level. */
+export type BindingKind = "const" | "session-const" | "mutable"
+
+type Scope = Map<string, BindingKind>
 
 /**
  * Extracts every `tools.<path>` referenced by a Code Mode program, in first-seen order. Fails on syntax errors,
@@ -35,13 +40,13 @@ export function scanProgram(
 ): Result.Result<ProgramScan, Diagnostic> {
   const tools = new Set<string>()
   const referenced = new Map<string, GlobalUse[]>()
-  const localUses = new Map<Set<string>, Map<string, Set<string | undefined>>>()
+  const localUses = new Map<Scope, Map<string, Set<string | undefined>>>()
   const modules = new Set<string>()
-  const scopes: Array<Set<string>> = [collectScope(program.body, true)]
+  const scopes: Array<Scope> = [collectScope(program.body, true)]
   const ancestors: Array<AnyNode> = []
 
   // A binding may be referenced in a closure before its initializer appears in the walk.
-  const bindingUses = (scope: Set<string>, name: string) => {
+  const bindingUses = (scope: Scope, name: string) => {
     const locals = localUses.get(scope) ?? new Map<string, Set<string | undefined>>()
     localUses.set(scope, locals)
     const uses = locals.get(name) ?? new Set<string | undefined>()
@@ -49,30 +54,17 @@ export function scanProgram(
     return uses
   }
 
-  const fail = (node: AnyNode, message: string): Diagnostic => {
-    const loc = node.loc?.start ? { line: node.loc.start.line, column: node.loc.start.column + 1 } : undefined
-    return {
-      kind: "UnsupportedSyntax",
-      message: `${message}${loc ? formatLocation(loc) : ""}`,
-      ...(loc ? { location: loc } : {}),
-    }
-  }
-
   const visit = (node: AnyNode | null | undefined): Diagnostic | undefined => {
     if (!node) return undefined
 
-    if (
-      node.type === "Identifier" &&
-      (globals.length > 0 || node.name === "tools") &&
-      isReferencePosition(node, ancestors.at(-1))
-    ) {
+    if (node.type === "Identifier" && (globals.length > 0 || node.name === "tools") && isReference(node, ancestors)) {
       const scope = scopes.findLast((scope) => scope.has(node.name))
       if (scope && globals.length > 0)
         bindingUses(scope, node.name).add(resultMember(node, ancestors, ancestors.length - 1, forwardingMembers))
 
       if (!scope && node.name === "tools") {
         const chain = readStaticToolCall(node, ancestors)
-        if (!chain.ok) return fail(chain.node, chain.reason)
+        if (!chain.ok) return atNode("UnsupportedSyntax", chain.node, chain.reason)
         tools.add(chain.path)
         return undefined
       }
@@ -114,11 +106,15 @@ export function scanProgram(
     if (loaded !== undefined) {
       const name = loaded === null ? undefined : moduleName(loaded)
       if (name === undefined || name === "tools")
-        return fail(node, "Automation code must call tools directly as tools.<name>(...), not import or require them.")
+        return atNode(
+          "UnsupportedSyntax",
+          node,
+          "Automation code must call tools directly as tools.<name>(...), not import or require them.",
+        )
       modules.add(name)
     }
 
-    const pushedScope = enterNodeScope(node)
+    const pushedScope = enterNodeScope(node, ancestors.at(-1))
     ancestors.push(node)
     // A switch's discriminant is evaluated outside the scope its cases share.
     const outer = node.type === "SwitchStatement" ? visit(node.discriminant) : undefined
@@ -137,6 +133,173 @@ export function scanProgram(
   const failure = visit(program)
   if (failure) return Result.fail(failure)
   return Result.succeed({ tools: [...tools], globals: referenced, modules })
+}
+
+export interface PreflightProgramOptions {
+  /** Outer names already bound (built-ins, host globals, per-call bindings, and persistent session bindings). */
+  readonly globals: ReadonlyMap<string, BindingKind>
+  /** Name of a live global object whose own properties bare identifiers read and write (e.g. `globalThis`). */
+  readonly globalObject?: string | undefined
+  /** Skip unknown-identifier checks when outer bindings may exist outside `globals`. */
+  readonly allowUnknownIdentifiers?: boolean | undefined
+  /** Whether a static `import` specifier is provided by the runtime; missing imports fail before execution starts. */
+  readonly hasModule?: ((specifier: string) => boolean) | undefined
+  /** Returns the `UnknownTool` message and hints when a static `tools.<path>` call cannot resolve. */
+  readonly checkTool?:
+    | ((path: string) => { readonly message: string; readonly suggestions?: ReadonlyArray<string> } | undefined)
+    | undefined
+}
+
+/**
+ * Checks a parsed program for definite runtime errors — undeclared identifiers, assignments to constants, and
+ * unhandled calls to unknown static `tools.<path>` targets — before any code or tool call executes.
+ *
+ * Conservative by design: `typeof`-probed names, `try` blocks with a `catch`, handled tool-promise rejections, and
+ * unknown identifiers in a session cell that touches its `globalObject` are skipped to avoid false positives.
+ */
+export function preflightProgram(program: Program, options: PreflightProgramOptions): Diagnostic | undefined {
+  // Static imports are hoisted and run before any statement or tool call; let the runtime report a missing module first.
+  if (
+    options.hasModule !== undefined &&
+    program.body.some(
+      (statement) =>
+        statement.type === "ImportDeclaration" &&
+        typeof statement.source.value === "string" &&
+        !options.hasModule!(statement.source.value),
+    )
+  ) {
+    return undefined
+  }
+  const scopes: Array<Scope> = [collectScope(program.body, true)]
+  const ancestors: Array<AnyNode> = []
+  const probed = new Set<string>()
+  const issues: Array<{ readonly unknown?: string; readonly diagnostic: Diagnostic }> = []
+  let touchesGlobalObject = false
+  let tryDepth = 0
+
+  const visit = (node: AnyNode | null | undefined): undefined => {
+    if (!node) return undefined
+
+    if (node.type === "Identifier") {
+      const role = identifierRole(node, ancestors)
+      if (role === "read" || role === "write") {
+        const parent = ancestors.at(-1)
+        const isTypeof = parent?.type === "UnaryExpression" && parent.operator === "typeof" && parent.argument === node
+        const isDelete = parent?.type === "UnaryExpression" && parent.operator === "delete" && parent.argument === node
+        const local = scopes.findLast((scope) => scope.has(node.name))?.get(node.name)
+        const kind = local ?? options.globals.get(node.name)
+
+        if (local === undefined && isTypeof) probed.add(node.name)
+        // A cell that touches `globalThis` (even inside `try`) can define properties that bare names resolve to.
+        if (local === undefined && !isTypeof && options.globalObject === node.name) touchesGlobalObject = true
+
+        if (tryDepth === 0 && !isTypeof && !isDelete) {
+          if (kind === undefined) {
+            if (!options.allowUnknownIdentifiers) {
+              issues.push({
+                unknown: node.name,
+                diagnostic: atNode(
+                  "ExecutionFailure",
+                  node,
+                  `ReferenceError: Unknown identifier '${node.name}'.`,
+                  role === "write"
+                    ? [`Declare '${node.name}' with const or let first (e.g. const ${node.name} = ...).`]
+                    : undefined,
+                ),
+              })
+            }
+          } else if (role === "write" && kind !== "mutable") {
+            issues.push({
+              diagnostic: atNode(
+                "ExecutionFailure",
+                node,
+                `TypeError: Cannot assign to constant '${node.name}'.`,
+                kind === "session-const"
+                  ? [
+                      `Redeclare '${node.name}' at the top level (e.g. const ${node.name} = ...) or declare it with let.`,
+                    ]
+                  : undefined,
+              ),
+            })
+          } else if (local === undefined && node.name === "tools" && options.checkTool !== undefined) {
+            const chain = readStaticToolCall(node, ancestors)
+            if (chain.ok && !isHandledToolCall(chain.call, ancestors, chain.callIndex)) {
+              const miss = options.checkTool(chain.path)
+              if (miss !== undefined) {
+                issues.push({
+                  diagnostic: atNode("UnknownTool", chain.call, `Error: ${miss.message}`, miss.suggestions),
+                })
+              }
+            }
+          }
+        }
+      }
+    }
+
+    const pushedScope = enterNodeScope(node, ancestors.at(-1))
+    ancestors.push(node)
+    if (node.type === "SwitchStatement") {
+      visit(node.discriminant)
+      if (pushedScope) scopes.push(pushedScope)
+      for (const item of node.cases) visit(item)
+    } else if (node.type === "TryStatement") {
+      if (node.handler) tryDepth += 1
+      visit(node.block)
+      if (node.handler) tryDepth -= 1
+      visit(node.handler)
+      visit(node.finalizer)
+    } else {
+      if (pushedScope) scopes.push(pushedScope)
+      visitChildren(node, visit)
+    }
+    ancestors.pop()
+    if (pushedScope) scopes.pop()
+    return undefined
+  }
+
+  visit(program)
+  return issues.find((item) => item.unknown === undefined || (!touchesGlobalObject && !probed.has(item.unknown)))
+    ?.diagnostic
+}
+
+function atNode(kind: DiagnosticKind, node: AnyNode, message: string, suggestions?: ReadonlyArray<string>): Diagnostic {
+  const loc = node.loc?.start ? { line: node.loc.start.line, column: node.loc.start.column + 1 } : undefined
+  return {
+    kind,
+    message: `${message}${loc ? formatLocation(loc) : ""}`,
+    ...(loc ? { location: loc } : {}),
+    ...(suggestions && suggestions.length > 0 ? { suggestions } : {}),
+  }
+}
+
+// Missing `tools.*` calls return rejected promises, so callers using `.catch`, 2-arg `.then`, or `Promise.allSettled`
+// handle the miss themselves instead of aborting the script.
+function isHandledToolCall(call: AnyNode, ancestors: ReadonlyArray<AnyNode>, callIndex: number): boolean {
+  let current = call
+  let index = callIndex - 1
+  while (index >= 0 && ancestors[index]!.type === "ChainExpression") {
+    current = ancestors[index]!
+    index -= 1
+  }
+  const parent = index >= 0 ? ancestors[index] : undefined
+  const outer = index >= 1 ? ancestors[index - 1] : undefined
+  if (parent?.type === "MemberExpression" && parent.object === current) {
+    if (outer?.type !== "CallExpression" || outer.callee !== parent) return false
+    const method = memberName(parent)
+    return method === "catch" || (method === "then" && outer.arguments.length >= 2)
+  }
+  if (
+    parent?.type === "ArrayExpression" &&
+    outer?.type === "CallExpression" &&
+    outer.arguments[0] === parent &&
+    outer.callee.type === "MemberExpression" &&
+    outer.callee.object.type === "Identifier" &&
+    outer.callee.object.name === "Promise" &&
+    memberName(outer.callee) === "allSettled"
+  ) {
+    return true
+  }
+  return false
 }
 
 function memberName(node: Extract<AnyNode, { type: "MemberExpression" }>) {
@@ -188,38 +351,99 @@ function loadedModule(node: AnyNode): string | null | undefined {
   return specifier.type === "Literal" && typeof specifier.value === "string" ? specifier.value : null
 }
 
-function isReferencePosition(node: AnyNode, parent: AnyNode | undefined): boolean {
-  if (!parent) return true
+function isFunctionNode(
+  node: AnyNode,
+): node is Extract<AnyNode, { type: "FunctionDeclaration" | "FunctionExpression" | "ArrowFunctionExpression" }> {
+  return (
+    node.type === "FunctionDeclaration" || node.type === "FunctionExpression" || node.type === "ArrowFunctionExpression"
+  )
+}
+
+function isReference(node: AnyNode, ancestors: ReadonlyArray<AnyNode>): boolean {
+  const role = identifierRole(node, ancestors)
+  return role === "read" || role === "write"
+}
+
+function identifierRole(node: AnyNode, ancestors: ReadonlyArray<AnyNode>): "none" | "binding" | "read" | "write" {
+  const parent = ancestors.at(-1)
+  if (!parent) return "read"
   if (
     parent.type === "ImportSpecifier" ||
     parent.type === "ImportDefaultSpecifier" ||
-    parent.type === "ImportNamespaceSpecifier"
-  )
-    return false
-  if (parent.type === "MemberExpression" && parent.property === node && !parent.computed) return false
-  if (parent.type === "Property" && parent.key === node && !parent.computed && !parent.shorthand) return false
-  if (parent.type === "MethodDefinition" && parent.key === node && !parent.computed) return false
+    parent.type === "ImportNamespaceSpecifier" ||
+    parent.type === "MetaProperty"
+  ) {
+    return "none"
+  }
+  if (parent.type === "ExportSpecifier" && parent.exported === node) return "none"
+  if (parent.type === "MemberExpression" && parent.property === node && !parent.computed) return "none"
+  // Acorn emits separate Identifier nodes for a shorthand Property's key and value, so skip the key and visit value once.
+  if (parent.type === "Property" && parent.key === node && !parent.computed) return "none"
+  if (
+    (parent.type === "MethodDefinition" || parent.type === "PropertyDefinition") &&
+    parent.key === node &&
+    !parent.computed
+  ) {
+    return "none"
+  }
   if (
     (parent.type === "LabeledStatement" || parent.type === "BreakStatement" || parent.type === "ContinueStatement") &&
     parent.label === node
   ) {
-    return false
+    return "none"
   }
   if (
-    (parent.type === "FunctionDeclaration" || parent.type === "FunctionExpression" || parent.type === "ClassDeclaration" || parent.type === "ClassExpression") &&
+    (parent.type === "FunctionDeclaration" ||
+      parent.type === "FunctionExpression" ||
+      parent.type === "ClassDeclaration" ||
+      parent.type === "ClassExpression") &&
     parent.id === node
   ) {
-    return false
+    return "none"
   }
-  if (parent.type === "VariableDeclarator" && parent.id === node) return false
-  return true
+  if (parent.type === "UpdateExpression" && parent.argument === node) return "write"
+
+  // Walk up destructuring targets to tell declarations (`const { a } = x`) from assignments (`({ a } = x)`).
+  let current = node
+  for (let index = ancestors.length - 1; index >= 0; index--) {
+    const holder = ancestors[index]!
+    if (holder.type === "AssignmentPattern" && holder.left === current) {
+      current = holder
+      continue
+    }
+    if (holder.type === "RestElement" && holder.argument === current) {
+      current = holder
+      continue
+    }
+    if (holder.type === "ArrayPattern" || holder.type === "ObjectPattern") {
+      current = holder
+      continue
+    }
+    if (holder.type === "Property" && holder.value === current && ancestors[index - 1]?.type === "ObjectPattern") {
+      current = ancestors[index - 1]!
+      index -= 1
+      continue
+    }
+    if (holder.type === "VariableDeclarator" && holder.id === current) return "binding"
+    if (holder.type === "CatchClause" && holder.param === current) return "binding"
+    if (isFunctionNode(holder) && holder.params.includes(current as Pattern)) return "binding"
+    if (holder.type === "AssignmentExpression" && holder.left === current) {
+      // Logical assignment short-circuits without writing when the LHS already satisfies the operator.
+      return holder.operator === "&&=" || holder.operator === "||=" || holder.operator === "??=" ? "read" : "write"
+    }
+    if ((holder.type === "ForInStatement" || holder.type === "ForOfStatement") && holder.left === current) {
+      return "write"
+    }
+    break
+  }
+  return "read"
 }
 
 function readStaticToolCall(
   root: AnyNode,
   ancestors: ReadonlyArray<AnyNode>,
 ):
-  | { readonly ok: true; readonly path: string }
+  | { readonly ok: true; readonly path: string; readonly call: AnyNode; readonly callIndex: number }
   | { readonly ok: false; readonly node: AnyNode; readonly reason: string } {
   const segments: Array<string> = []
   let current = root
@@ -255,30 +479,36 @@ function readStaticToolCall(
       reason: "Automation code must call tools directly as tools.<name>(...), not alias or pass the tools object.",
     }
   }
-  return { ok: true, path: segments.join(".") }
+  return { ok: true, path: segments.join("."), call: callParent, callIndex: index }
 }
 
-function enterNodeScope(node: AnyNode): Set<string> | undefined {
-  if (
-    node.type === "FunctionDeclaration" ||
-    node.type === "FunctionExpression" ||
-    node.type === "ArrowFunctionExpression"
-  ) {
-    const names = new Set<string>()
-    if (node.id) names.add(node.id.name)
-    for (const param of node.params) collectPattern(param, names)
-    if (node.body.type === "BlockStatement") {
-      for (const name of collectScope(node.body.body, true)) names.add(name)
-    }
+function enterNodeScope(node: AnyNode, parent: AnyNode | undefined): Scope | undefined {
+  if (isFunctionNode(node)) {
+    const names: Scope = new Map()
+    // A named function expression's own name is immutable unless shadowed by a parameter or body declaration.
+    if (node.type === "FunctionExpression" && node.id) names.set(node.id.name, "const")
+    if (node.type !== "ArrowFunctionExpression") names.set("arguments", "mutable")
+    for (const param of node.params) collectPattern(param, names, "mutable")
     return names
   }
-  if (node.type === "BlockStatement") return collectScope(node.body, false)
+  // A class's own name is immutable inside its heritage and body, even though a ClassDeclaration is mutable outside.
+  if ((node.type === "ClassDeclaration" || node.type === "ClassExpression") && node.id) {
+    return new Map([[node.id.name, "const"]])
+  }
+  if (node.type === "BlockStatement") {
+    const isFunctionBody = parent !== undefined && isFunctionNode(parent) && parent.body === node
+    return collectScope(node.body, isFunctionBody)
+  }
   // All cases of a switch share one lexical scope; a static block is function-like, so its `var`s stay inside it.
-  if (node.type === "SwitchStatement") return collectScope(node.cases.flatMap((c) => c.consequent), false)
+  if (node.type === "SwitchStatement")
+    return collectScope(
+      node.cases.flatMap((c) => c.consequent),
+      false,
+    )
   if (node.type === "StaticBlock") return collectScope(node.body, true)
   if (node.type === "CatchClause") {
-    const names = new Set<string>()
-    if (node.param) collectPattern(node.param, names)
+    const names: Scope = new Map()
+    if (node.param) collectPattern(node.param, names, "mutable")
     return names
   }
   const loopHead =
@@ -288,42 +518,37 @@ function enterNodeScope(node: AnyNode): Set<string> | undefined {
         ? node.left
         : undefined
   if (loopHead?.type === "VariableDeclaration" && loopHead.kind !== "var") {
-    const names = new Set<string>()
-    for (const decl of loopHead.declarations) collectPattern(decl.id, names)
+    const names: Scope = new Map()
+    const kind: BindingKind = loopHead.kind === "const" ? "const" : "mutable"
+    for (const decl of loopHead.declarations) collectPattern(decl.id, names, kind)
     return names
   }
   return undefined
 }
 
-function collectScope(body: ReadonlyArray<Statement | ModuleDeclaration>, includeVar: boolean): Set<string> {
-  const names = new Set<string>()
+function collectScope(body: ReadonlyArray<Statement | ModuleDeclaration>, includeVar: boolean): Scope {
+  const names: Scope = new Map()
   for (const statement of body) {
     if (statement.type === "ImportDeclaration") {
-      for (const specifier of statement.specifiers) names.add(specifier.local.name)
+      for (const specifier of statement.specifiers) names.set(specifier.local.name, "const")
     }
-    if (statement.type === "FunctionDeclaration" && statement.id) names.add(statement.id.name)
-    if (statement.type === "ClassDeclaration" && statement.id) names.add(statement.id.name)
+    if (statement.type === "FunctionDeclaration" && statement.id) names.set(statement.id.name, "mutable")
+    if (statement.type === "ClassDeclaration" && statement.id) names.set(statement.id.name, "mutable")
     if (statement.type === "VariableDeclaration" && (includeVar || statement.kind !== "var")) {
-      for (const decl of statement.declarations) collectPattern(decl.id, names)
+      const kind: BindingKind = statement.kind === "const" ? "const" : "mutable"
+      for (const decl of statement.declarations) collectPattern(decl.id, names, kind)
     }
   }
   if (includeVar) collectNestedVars(body, names)
   return names
 }
 
-function collectNestedVars(statements: ReadonlyArray<Statement | ModuleDeclaration>, names: Set<string>) {
+function collectNestedVars(statements: ReadonlyArray<Statement | ModuleDeclaration>, names: Scope) {
   const walkStmt = (node: AnyNode | null | undefined) => {
     if (!node) return
-    if (
-      node.type === "FunctionDeclaration" ||
-      node.type === "FunctionExpression" ||
-      node.type === "ArrowFunctionExpression" ||
-      node.type === "StaticBlock"
-    ) {
-      return
-    }
+    if (isFunctionNode(node) || node.type === "StaticBlock") return
     if (node.type === "VariableDeclaration" && node.kind === "var") {
-      for (const decl of node.declarations) collectPattern(decl.id, names)
+      for (const decl of node.declarations) collectPattern(decl.id, names, "mutable")
     }
     visitChildren(node, (child) => {
       walkStmt(child)
@@ -333,24 +558,24 @@ function collectNestedVars(statements: ReadonlyArray<Statement | ModuleDeclarati
   for (const stmt of statements) walkStmt(stmt)
 }
 
-function collectPattern(pattern: Pattern, names: Set<string>) {
+function collectPattern(pattern: Pattern, names: Scope, kind: BindingKind) {
   switch (pattern.type) {
     case "Identifier":
-      names.add(pattern.name)
+      names.set(pattern.name, kind)
       return
     case "AssignmentPattern":
-      collectPattern(pattern.left, names)
+      collectPattern(pattern.left, names, kind)
       return
     case "RestElement":
-      collectPattern(pattern.argument, names)
+      collectPattern(pattern.argument, names, kind)
       return
     case "ArrayPattern":
-      for (const element of pattern.elements) if (element) collectPattern(element, names)
+      for (const element of pattern.elements) if (element) collectPattern(element, names, kind)
       return
     case "ObjectPattern":
       for (const prop of pattern.properties) {
-        if (prop.type === "RestElement") collectPattern(prop.argument, names)
-        if (prop.type === "Property") collectPattern(prop.value, names)
+        if (prop.type === "RestElement") collectPattern(prop.argument, names, kind)
+        if (prop.type === "Property") collectPattern(prop.value, names, kind)
       }
       return
     case "MemberExpression":

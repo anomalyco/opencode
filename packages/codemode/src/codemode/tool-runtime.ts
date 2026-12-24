@@ -565,6 +565,20 @@ const namespaceKeys = <R>(root: ToolNode<R>, path: ReadonlyArray<string>): Reado
   return Array.from(node.children.keys())
 }
 
+/** Returns the `UnknownTool` failure for a static `tools.<path>` call that cannot resolve, or `undefined` if callable. */
+export const checkPath = <R>(
+  prepared: Prepared<R>,
+  path: string,
+  unlisted?: (path: string) => Unlisted<R> | undefined,
+): HostFailure | undefined => {
+  const segments = path.split(".")
+  const node = lookup(prepared.root, segments)
+  if (node?.tool !== undefined) return undefined
+  if (segments.length === 1 && segments[0] === "search" && node === undefined) return undefined
+  if (unlisted?.(path) !== undefined) return undefined
+  return missError(prepared.root, segments, prepared)
+}
+
 // Diagnostic for a missing or non-callable path; reads `prepared.searchIndex` lazily only on a miss.
 const missError = <R>(root: ToolNode<R>, segments: ReadonlyArray<string>, prepared: Prepared<R>): HostFailure => {
   const index = prepared.searchIndex

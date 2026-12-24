@@ -1071,15 +1071,14 @@ export const create = (options: {
         }
         const program = prepareSource(blocks)
         if (!program.ok) return { runID, failed: formatResult({ ok: false, error: program.error, toolCalls: [] }, []) }
+        const rt = runtime(options.inventory)
+        const selected = runExtensions(options.mode)
+        const outer = bindings(context.sessionID, program.inputs)
+        const rejected = rt.preflight(program.script, outer, { extensions: selected })
+        if (rejected !== undefined)
+          return { runID, failed: formatResult({ ok: false, error: rejected, toolCalls: [] }, []) }
         if (!warmed) yield* warmup
-        yield* launch(
-          runID,
-          context,
-          runtime(options.inventory).program(program.script, bindings(context.sessionID, program.inputs), {
-            extensions: runExtensions(options.mode),
-            runId: runID,
-          }),
-        )
+        yield* launch(runID, context, rt.program(program.script, outer, { extensions: selected, runId: runID }))
         return { runID }
       }),
     wait: waitSaved,
