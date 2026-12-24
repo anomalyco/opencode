@@ -262,3 +262,65 @@ describe("fetch signal", () => {
     expect(await pending).toMatchObject({ ok: false, isDom: true, name: "AbortError" })
   })
 })
+
+describe("fetch opencode:// URLs", () => {
+  test("rejects backslashes in the path, traversal outside /api/, and extra leading slashes before asking permission", async () => {
+    const asked: string[] = []
+    const sent: string[] = []
+    const permission = permissionService({
+      assert: (request) => Effect.sync(() => void asked.push(...request.resources)),
+    })
+    const api: CodeModeApi.Interface = {
+      fetch: (request) => {
+        sent.push(request.url)
+        return Effect.succeed(new Response("ok"))
+      },
+    }
+    const invalid = [
+      "opencode:///api/session\\..\\permission/request",
+      "opencode:///api/session\\..\\..\\auth/connect/x",
+      "opencode:///api/session\\..\\..\\openapi.json",
+      "opencode:///\\evil.com/api/info",
+      "opencode:///api/%2e%2e/openapi.json",
+      "opencode:///api/session/../../openapi.json",
+      "opencode:////api/info",
+      "opencode:////evil.com/api/info",
+      "opencode:////opencode.local/api/info",
+      "opencode:////user:pass@opencode.local/api/info",
+      "opencode:x@evil.com/api/info",
+    ]
+    for (const url of invalid) {
+      const outcome = await run(caught(`await fetch(${JSON.stringify(url)})`), { permission, api })
+      expect(outcome).toMatchObject({ ok: false, isTypeError: true })
+    }
+    expect(asked).toEqual([])
+    expect(sent).toEqual([])
+  })
+
+  test("checks permission on the exact normalized path sent and allows backslashes in the query string", async () => {
+    const asked: string[] = []
+    const sent: string[] = []
+    const permission = permissionService({
+      assert: (request) => Effect.sync(() => void asked.push(...request.resources)),
+    })
+    const api: CodeModeApi.Interface = {
+      fetch: (request) => {
+        sent.push(request.url)
+        return Effect.succeed(new Response("ok"))
+      },
+    }
+    const cases = [
+      ["opencode:///api/session/../permission/request", "/api/permission/request"],
+      ["opencode:///api/..%2fopenapi.json", "/api/..%2fopenapi.json"],
+      [
+        "opencode:///api/vcs/status?location[directory]=C:\\Users\\dev\\repo",
+        "/api/vcs/status?location[directory]=C:\\Users\\dev\\repo",
+      ],
+    ] as const
+    for (const [url] of cases) {
+      expect(await run(`return await (await fetch(${JSON.stringify(url)})).text()`, { permission, api })).toBe("ok")
+    }
+    expect(asked).toEqual(cases.map(([, expected]) => `opencode api get ${expected}`))
+    expect(sent).toEqual(cases.map(([, expected]) => `http://opencode.local${expected}`))
+  })
+})
