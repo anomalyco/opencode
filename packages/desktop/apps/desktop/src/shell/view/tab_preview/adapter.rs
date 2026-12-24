@@ -158,9 +158,10 @@ impl TabPreviewHost for App {
         }
         #[cfg(not(target_arch = "wasm32"))]
         {
-            crate::headless()
+            Tracked::untracked(&self.window).focused
+                || crate::headless()
+                || crate::launch::drive::requested()
                 || self.fixture_run.stage.is_some()
-                || Tracked::untracked(&self.window).focused
         }
     }
 
