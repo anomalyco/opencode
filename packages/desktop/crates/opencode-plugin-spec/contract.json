@@ -1423,7 +1423,7 @@
       { "name": "expand", "type": "boolean?", "doc": "Shows unchanged lines in full." },
       { "name": "file", "type": "string?", "doc": "Shows only this file's changes, under its header." },
       { "name": "revealLine", "type": "integer?", "doc": "Scrolls to this line of the new side, from 1, once it shows." },
-      { "name": "list", "type": "boolean?", "doc": "Session diffs only: every file as a row that opens to its unified diff, under a header with the totals and Expand all: the narrow Changes view. Its children sit at the header's start. Custom documents from `Diff.FromFiles` or `Diff.FromPatch` do not support this view and ignore `list`; use `expand: false` to start their files collapsed." }
+      { "name": "list", "type": "boolean?", "doc": "Session diffs only: every file as a row that opens to its unified diff, under a header with the totals and Expand all: the narrow Changes view. Its children sit at the header's start. Custom documents from `Diff.FromFiles` or `Diff.FromPatch` do not support this view and ignore `list`." }
     ] },
     { "name": "UiFileTreeProps", "kind": "record", "extends": ["UiLayoutProps"], "doc": "`ui.fileTree` props. Native: tree flattening, file icons and keyboard navigation stay in the host. A secondary click on a row offers the apps that open it.", "fields": [
       { "name": "tree", "type": "FileTreeModel", "doc": "The tree, from `Workspace.OpenTree`." },

@@ -7393,7 +7393,7 @@ interface UiDiffViewProps {
     file?: string;
     /** Scrolls to this line of the new side, from 1, once it shows. */
     revealLine?: number;
-    /** Session diffs only: every file as a row that opens to its unified diff, under a header with the totals and Expand all: the narrow Changes view. Its children sit at the header's start. Custom documents from `Diff.FromFiles` or `Diff.FromPatch` do not support this view and ignore `list`; use `expand: false` to start their files collapsed. */
+    /** Session diffs only: every file as a row that opens to its unified diff, under a header with the totals and Expand all: the narrow Changes view. Its children sit at the header's start. Custom documents from `Diff.FromFiles` or `Diff.FromPatch` do not support this view and ignore `list`. */
     list?: boolean;
 }
 
