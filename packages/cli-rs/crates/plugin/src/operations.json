@@ -135,6 +135,7 @@
 "experimental.persistentPty.remove":{"method":"DELETE","path":"/api/experimental/persistent-pty/:ptyID","fields":[["ptyID","params",false,"string"]],"body":null,"reply":"empty"},
 "experimental.persistentPty.connectToken":{"method":"POST","path":"/api/experimental/persistent-pty/:ptyID/connect-token","fields":[["ptyID","params",false,"string"],["x-opencode-ticket","headers",true,"string?"]],"body":null,"reply":"data"},
 "experimental.media.get":{"method":"GET","path":"/api/experimental/media/:hash","fields":[["hash","params",false,"string"]],"body":null,"reply":"binary"},
+"experimental.media.variant":{"method":"GET","path":"/api/experimental/media/:hash/:variant","fields":[["hash","params",false,"string"],["variant","params",false,"(\"320w\" | \"640w\" | \"1280w\")"]],"body":null,"reply":"binary"},
 "experimental.blob.list":{"method":"GET","path":"/api/experimental/blob","fields":[["sessionID","query",true,"string?"],["mime","query",true,"string?"],["limit","query",true,"number?"],["cursor","query",true,"string?"]],"body":null,"reply":"json"},
 "experimental.blob.create":{"method":"POST","path":"/api/experimental/blob","fields":[["name","query",true,"string?"],["sessionID","query",true,"string?"],["payload","payload",false,null]],"body":"bytes","reply":"data"},
 "experimental.blob.get":{"method":"GET","path":"/api/experimental/blob/:blobID","fields":[["blobID","params",false,"string"]],"body":null,"reply":"data"},

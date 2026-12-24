@@ -261,6 +261,8 @@ import type {
   ExperimentalPersistentPtyRemoveOutput,
   ExperimentalPersistentPtyConnectTokenInput,
   ExperimentalPersistentPtyConnectTokenOutput,
+  ExperimentalMediaVariantInput,
+  ExperimentalMediaVariantOutput,
   ExperimentalBlobListInput,
   ExperimentalBlobListOutput,
   ExperimentalBlobCreateInput,
@@ -1793,6 +1795,14 @@ const EndpointExperimentalPersistentPtyConnectToken =
       ),
     )
 
+const EndpointExperimentalMediaVariant =
+  (raw: RawClient["server.experimental"]) => (input: ExperimentalMediaVariantInput) =>
+    preserveEffect<ExperimentalMediaVariantOutput>()(
+      raw["media.variant"]({ params: { hash: input["hash"], variant: input["variant"] } }).pipe(
+        Effect.mapError(mapClientError),
+      ),
+    )
+
 const EndpointExperimentalBlobList = (raw: RawClient["server.experimental"]) => (input?: ExperimentalBlobListInput) =>
   preserveEffect<ExperimentalBlobListOutput>()(
     raw["blob.list"]({
@@ -2223,6 +2233,7 @@ const adaptGroupExperimental = (raw: RawClient["server.experimental"]) => ({
     remove: EndpointExperimentalPersistentPtyRemove(raw),
     connectToken: EndpointExperimentalPersistentPtyConnectToken(raw),
   },
+  media: { variant: EndpointExperimentalMediaVariant(raw) },
   blob: {
     list: EndpointExperimentalBlobList(raw),
     create: EndpointExperimentalBlobCreate(raw),

@@ -174,6 +174,7 @@ impl Client {
     endpoint!(" `DELETE /api/experimental/persistent-pty/:ptyID` (`persistentPty.remove`)", experimental_persistent_pty_remove, experimental_persistent_pty_remove_call, empty, (), input: ExperimentalPersistentPtyRemoveInput);
     endpoint!(" `POST /api/experimental/persistent-pty/:ptyID/connect-token` (`persistentPty.connectToken`)", experimental_persistent_pty_connect_token, experimental_persistent_pty_connect_token_call, data, ExperimentalPersistentPtyConnectTokenOutput, input: ExperimentalPersistentPtyConnectTokenInput);
     endpoint!(" `GET /api/experimental/media/:hash` (`media.get`)", experimental_media_get, experimental_media_get_call, binary, bytes::Bytes, input: ExperimentalMediaGetInput);
+    endpoint!(" `GET /api/experimental/media/:hash/:variant` (`media.variant`)", experimental_media_variant, experimental_media_variant_call, binary, bytes::Bytes, input: ExperimentalMediaVariantInput);
     endpoint!(" `GET /api/experimental/blob` (`blob.list`)", experimental_blob_list, experimental_blob_list_call, json, ExperimentalBlobListOutput, input: ExperimentalBlobListInput);
     endpoint!(" `POST /api/experimental/blob` (`blob.create`)", experimental_blob_create, experimental_blob_create_call, data, ExperimentalBlobCreateOutput, input: ExperimentalBlobCreateInput);
     endpoint!(" `GET /api/experimental/blob/:blobID` (`blob.get`)", experimental_blob_get, experimental_blob_get_call, data, ExperimentalBlobGetOutput, input: ExperimentalBlobGetInput);

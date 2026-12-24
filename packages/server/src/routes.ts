@@ -18,6 +18,7 @@ import { BrowserTunnelGateway } from "@opencode/core/experimental/browser-tunnel
 import { PtyTicket } from "@opencode/core/pty/ticket"
 import { PersistentPty } from "@opencode/core/persistent-pty"
 import { Project } from "@opencode/core/project"
+import { BlobImage } from "@opencode/core/blob-image"
 import { BlobStore } from "@opencode/core/blob-store"
 import { VideoGeneration } from "@opencode/core/video-generation"
 import { Worktree } from "@opencode/core/worktree"
@@ -115,8 +116,9 @@ const applicationServiceNodes = [
   LocationActivity.node,
   SessionRestart.node,
   Automation.node,
-  // Read by the blob route.
+  // Read by the blob and media routes.
   BlobStore.node,
+  BlobImage.node,
   // Started with the server, so its leader election and polling resume jobs even before anyone calls the video API.
   VideoGeneration.node,
   SessionSearchBuild.node,

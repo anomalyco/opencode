@@ -1720,6 +1720,13 @@ pub fn experimental_media_get(input: &ExperimentalMediaGetInput) -> Call<bytes::
     call
 }
 
+/// `GET /api/experimental/media/:hash/:variant` (`media.variant`)
+pub fn experimental_media_variant(input: &ExperimentalMediaVariantInput) -> Call<bytes::Bytes> {
+    let mut call = Call::new("GET", String::new(), Reply::Binary, 200, &[400, 401, 404, 422, 503]);
+    call.path = format!("/api/experimental/media/{}/{}", call.param(&input.hash), call.param(&input.variant));
+    call
+}
+
 /// `GET /api/experimental/blob` (`blob.list`)
 pub fn experimental_blob_list(input: &ExperimentalBlobListInput) -> Call<ExperimentalBlobListOutput> {
     let mut call = Call::new("GET", "/api/experimental/blob".to_owned(), Reply::Json, 200, &[400, 401]);
@@ -3443,6 +3450,13 @@ pub fn probe(name: &str, input: &serde_json::Value) -> Option<Result<Call<serde_
         "experimental.media.get" => {
             Some((|| Ok(experimental_media_get(&ExperimentalMediaGetInput { hash: field(input, "hash")? }).cast()))())
         }
+        "experimental.media.variant" => Some((|| {
+            Ok(experimental_media_variant(&ExperimentalMediaVariantInput {
+                hash: field(input, "hash")?,
+                variant: field(input, "variant")?,
+            })
+            .cast())
+        })()),
         "experimental.blob.list" => Some((|| {
             Ok(experimental_blob_list(&ExperimentalBlobListInput {
                 session_id: field(input, "sessionID")?,
