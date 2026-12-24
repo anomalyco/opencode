@@ -1712,7 +1712,6 @@ impl ParserState {
                     name: tool.name.clone(),
                     namespace: None,
                     text: tool_delta.input,
-                    input: None,
                 }));
             }
             return Ok(events);

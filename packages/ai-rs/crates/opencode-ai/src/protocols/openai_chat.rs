@@ -2532,7 +2532,6 @@ impl ParserState {
                     name: active.name.clone(),
                     namespace: None,
                     text: fragment,
-                    input: None,
                 }));
             }
             if active.extra_content.is_none() && extra.is_some() {
@@ -2581,7 +2580,6 @@ impl ParserState {
                         name,
                         namespace: None,
                         text: arguments,
-                        input: None,
                     }));
                 }
             }
@@ -2698,7 +2696,6 @@ impl ParserState {
                     name: tool.name.clone(),
                     namespace: None,
                     text: openai_freeform::STREAM_END.to_owned(),
-                    input: None,
                 }));
                 let spec = self.custom_tools.get(&tool.name);
                 if let Ok(Value::Object(obj)) = serde_json::from_str::<Value>(&closed)

@@ -1332,7 +1332,6 @@ impl ParserState {
                     name: tool.name.clone(),
                     namespace: tool.namespace.clone(),
                     text: delta.into_owned(),
-                    input: None,
                 })]))
             }
             _ => None,
@@ -1538,7 +1537,6 @@ impl ParserState {
                         name: tool.name.clone(),
                         namespace: tool.namespace.clone(),
                         text: escaped,
-                        input: None,
                     }));
                 }
             }
@@ -1712,7 +1710,6 @@ impl ParserState {
                         name: name.clone(),
                         namespace: namespace.clone(),
                         text: opened.clone(),
-                        input: None,
                     }));
                     opened
                 } else {
@@ -1847,7 +1844,6 @@ impl ParserState {
                     name: tool.name.clone(),
                     namespace: tool.namespace.clone(),
                     text: suffix.to_owned(),
-                    input: None,
                 }));
             }
         } else if let Some(delta) = obj.get("delta").and_then(Value::as_str)
@@ -1859,7 +1855,6 @@ impl ParserState {
                 name: tool.name.clone(),
                 namespace: tool.namespace.clone(),
                 text: delta.to_owned(),
-                input: None,
             }));
         }
     }
@@ -1894,7 +1889,6 @@ impl ParserState {
                     name: tool.name.clone(),
                     namespace: tool.namespace.clone(),
                     text: openai_freeform::STREAM_END.to_owned(),
-                    input: None,
                 }));
                 if let Some(raw) = streamed {
                     let (parsed, parsed_header) = openai_freeform::parse(spec, &raw);

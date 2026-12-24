@@ -365,9 +365,6 @@ pub struct ToolInputDeltaEvent {
     pub namespace: Option<String>,
     /// Text content.
     pub text: String,
-    /// Input payload or arguments.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub input: Option<Value>,
 }
 
 /// Stream event payload for tool input end.

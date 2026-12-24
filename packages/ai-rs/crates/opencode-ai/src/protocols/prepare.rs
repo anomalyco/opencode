@@ -1,13 +1,13 @@
 //! Request preparation passes shared across protocols: tool history normalization,
 //! mid-conversation tool & effort updates, automatic cache-breakpoint placement,
-//! canonical JSON, billing extraction, and partial JSON parsing for streamed tool args.
+//! canonical JSON, and billing extraction.
 
 #[cfg(any(test, proto_anthropic_messages))]
 use std::collections::BTreeMap;
 use std::collections::{HashMap, HashSet};
 
 #[cfg(any(test, proto_anthropic_messages))]
-use serde_json::{Map, Value};
+use serde_json::Value;
 
 use crate::api::LanguageProtocol;
 use crate::protocols::shared::flatten_tools;
@@ -752,12 +752,4 @@ pub fn canonical_json(value: &Value) -> String {
         }
         other => serde_json::to_string(other).unwrap_or_default(),
     }
-}
-
-/// Best-effort incremental parser for partial JSON tool-call argument chunks (returns `{}` when
-/// the accumulated prefix is not yet parseable).
-#[cfg(any(test, proto_anthropic_messages))]
-pub fn parse_partial_json(raw: &str) -> Value {
-    crate::partial_json::parse_partial_json(raw, crate::partial_json::allow::ALL)
-        .unwrap_or_else(|_| Value::Object(Map::new()))
 }
