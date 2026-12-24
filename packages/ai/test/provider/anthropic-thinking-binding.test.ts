@@ -14,6 +14,7 @@ for (const [id, enabled] of [
   ["claude-mythos-5-1", true],
   ["claude-fable-5.1", true],
   ["anthropic/claude-fable-5.1", true],
+  ["anthropic:claude-opus-5-5", true],
   ["claude-fable-5-1@default", true],
   ["claude-fable-5-1@20260901", true],
   ["claude-opus-5-6", true],
@@ -24,6 +25,7 @@ for (const [id, enabled] of [
   ["claude-opus-5-20260901", false],
   ["claude-opus-4-8", false],
   ["anthropic/claude-opus-4.8", false],
+  ["anthropic:claude-opus-4-8", false],
   ["claude-fable-5@default", false],
   ["kimi-k2.5", false],
 ] as const) {

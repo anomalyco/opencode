@@ -465,8 +465,8 @@ pub fn claude_version(id: &str) -> Option<ClaudeVersion> {
         {
             return Some(parsed);
         }
-        // Advance to the next '.' or '/' boundary (matches `(?:^|[./])`).
-        match rest.iter().position(|&b| b == b'.' || b == b'/') {
+        // Advance to the next '.', '/' or ':' boundary (matches `(?:^|[./:])`).
+        match rest.iter().position(|&b| matches!(b, b'.' | b'/' | b':')) {
             Some(sep) => start += sep + 1,
             None => break,
         }
@@ -3698,6 +3698,14 @@ mod tests {
                 family: "opus".into(),
                 major: 4,
                 minor: 0,
+            })
+        );
+        assert_eq!(
+            claude_version("anthropic:claude-opus-5-5"),
+            Some(ClaudeVersion {
+                family: "opus".into(),
+                major: 5,
+                minor: 5,
             })
         );
         assert_eq!(claude_version("gpt-5"), None);

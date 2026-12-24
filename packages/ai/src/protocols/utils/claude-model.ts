@@ -5,7 +5,7 @@ export const THINKING_TITLES_BETA = "thinking-display-titles-2026-12-01"
 
 // Accept gateway namespaces and Vertex suffixes without treating a snapshot date as a minor version.
 export const claudeVersion = (id: string) => {
-  const match = /(?:^|[./])claude-(?<family>[a-z]+)-(?<major>\d+)(?:[.-](?<minor>\d{1,2}))?(?:$|[-:@])/.exec(
+  const match = /(?:^|[./:])claude-(?<family>[a-z]+)-(?<major>\d+)(?:[.-](?<minor>\d{1,2}))?(?:$|[-:@])/.exec(
     id.toLowerCase(),
   )?.groups
   if (!match) return undefined
