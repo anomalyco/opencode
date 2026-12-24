@@ -459,13 +459,23 @@ fn stream_subscription(
     control: &Control,
     request: SubscriptionRequest,
 ) -> Result<()> {
-    let attachment = service.attach(
+    let attachment = match service.attach(
         request.id,
         request.offset,
         request.attachment_id,
         request.role,
         request.takeover,
-    )?;
+    ) {
+        Ok(attachment) => attachment,
+        Err(error) => {
+            return send_response(
+                stream,
+                &Response::Error {
+                    message: format!("{error:#}"),
+                },
+            );
+        }
+    };
     write_frame(
         &mut *stream,
         &Response::Attached {
