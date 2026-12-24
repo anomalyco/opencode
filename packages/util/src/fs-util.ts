@@ -256,6 +256,18 @@ export namespace FSUtil {
       .replace(/^\/mnt\/([a-zA-Z])(?:\/|$)/, (_, drive) => `${drive.toUpperCase()}:/`)
   }
 
+  /**
+   * Expand a leading `~`, `~/` and, for Windows homes, `~\` to `home`. Anything else, including `~user`, is returned unchanged.
+   * Uses the path rules of `home` (falling back to the host platform) so a Windows home stays `\`-separated on POSIX
+   * and a POSIX home keeps literal `~\` names intact.
+   */
+  export function expandHome(input: string, home: string) {
+    if (input === "~") return home
+    const rules = path.posix.isAbsolute(home) ? path.posix : path.win32.isAbsolute(home) ? path.win32 : path
+    if (!input.startsWith("~/") && !(rules.sep === "\\" && input.startsWith("~\\"))) return input
+    return rules.join(home, input.slice(2))
+  }
+
   export const ignoredDirectories = ["node_modules", ".git", ".venv", "venv", "__pycache__"]
 
   export const ignoreGlobs = [...ignoredDirectories, `**/{${ignoredDirectories.join(",")}}/**`]
