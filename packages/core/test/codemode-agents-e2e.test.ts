@@ -9,6 +9,7 @@ import { Agent } from "@opencode/core/agent"
 import { App } from "@opencode/core/app"
 import { Bus } from "@opencode/core/bus"
 import { CodeModeAgents } from "@opencode/core/codemode/agents"
+import { CodeModeJob } from "@opencode/core/codemode/job"
 import { CodeModeRepl } from "@opencode/core/codemode/repl"
 import { Config } from "@opencode/core/config"
 import { Database } from "@opencode/core/database/database"
@@ -96,6 +97,7 @@ const pluginSupervisor = (captured: Ref.Ref<CodeModeAgents.Implementation | unde
   })
 
 const nodes = LayerNode.group([
+  CodeModeRepl.node,
   Database.node,
   Bus.node,
   Job.node,
@@ -139,7 +141,7 @@ const script = (responses: Record<string, ReadonlyArray<Response>>) => {
 }
 
 const harness = Effect.fnUntraced(function* (
-  options?: number | { readonly depth?: number; readonly fullCodemode?: boolean },
+  options?: number | { readonly depth?: number; readonly fullCodemode?: boolean; readonly repl?: boolean },
 ) {
   const opts = typeof options === "number" ? { depth: options } : (options ?? {})
   const dir = yield* tmpdirScoped()
@@ -149,6 +151,7 @@ const harness = Effect.fnUntraced(function* (
       JSON.stringify({
         experimental: {
           codemode_agents: true,
+          ...(opts.repl === undefined ? {} : { codemode_repl: opts.repl }),
           subagent_depth: opts.depth,
           ...(opts.fullCodemode === undefined ? {} : { full_codemode: opts.fullCodemode }),
         },
@@ -224,7 +227,20 @@ const harness = Effect.fnUntraced(function* (
   const store = Context.get(context, SessionStore.Service)
   const restart = Context.get(context, SessionRestart.Service)
   const implementation = yield* Ref.get(captured)
-  return { sessions, parent, llm, run, store, restart, implementation, jobs, execution, locations, location }
+  return {
+    sessions,
+    parent,
+    llm,
+    run,
+    store,
+    restart,
+    implementation,
+    jobs,
+    execution,
+    locations,
+    location,
+    repl: Context.get(context, CodeModeRepl.Service),
+  }
 })
 
 const toolNames = (request: LLMRequest) => request.tools.map((tool) => tool.name)
@@ -398,6 +414,70 @@ const narrationThenTool = (narration: string, textID: string, callID: string, na
   )
 
 describe("agent()", () => {
+  for (const when of ["staged", "committed"] as const) {
+    e2e.live(`taking back an unanswered steer keeps the earlier REPL agent finishing while ${when}`, () =>
+      Effect.gen(function* () {
+        const h = yield* harness({ fullCodemode: true, repl: true })
+        const sessionID = h.parent.id
+        const started = yield* Deferred.make<void>()
+        const release = yield* Deferred.make<void>()
+        const thinking = yield* Deferred.make<void>()
+        yield* h.llm.serve(
+          script({
+            build: [
+              TestLLM.toolCall("launch", "execute", {
+                background: true,
+                code: 'const answer = await agent("Review", { agent: "reviewer" }); return answer',
+              }),
+              TestLLM.text("started", "answer"),
+              Stream.fromIterable([
+                StreamEvent.reasoningStart({ id: "thinking" }),
+                StreamEvent.reasoningDelta({ id: "thinking", text: "Reviewing" }),
+              ]).pipe(
+                Stream.concat(
+                  Stream.fromEffect(Deferred.succeed(thinking, undefined).pipe(Effect.andThen(Effect.never))),
+                ),
+              ),
+              TestLLM.text("done", "after"),
+            ],
+            reviewer: [
+              Stream.fromEffect(
+                Deferred.succeed(started, undefined).pipe(Effect.andThen(Deferred.await(release))),
+              ).pipe(Stream.flatMap(() => Stream.fromIterable(TestLLM.text("review-result", "result")))),
+            ],
+          }),
+        )
+        yield* h.sessions.prompt({ sessionID, text: "Review in background" })
+        yield* Deferred.await(started)
+        yield* h.sessions.wait(sessionID)
+        const steer = yield* h.sessions.prompt({ sessionID, text: "Actually...", delivery: "steer" })
+        yield* Deferred.await(thinking)
+        yield* h.sessions.interrupt(sessionID, { resume: true })
+        yield* h.sessions.wait(sessionID)
+        yield* h.sessions.revert.stage({ sessionID, messageID: steer.id, files: false })
+        if (when === "committed") yield* h.sessions.revert.commit(sessionID)
+        yield* Deferred.succeed(release, undefined)
+        yield* CodeModeJob.waitBackground(sessionID)
+        if (when === "staged") {
+          yield* h.sessions.synthetic({
+            sessionID,
+            text: "unrelated",
+            metadata: { source: "codemode", jobID: "unknown" },
+            resume: false,
+          })
+          yield* h.sessions.revert.commit(sessionID)
+        }
+        yield* h.sessions.wait(sessionID)
+        const notices = yield* h.sessions.messages({ sessionID, type: "synthetic" })
+        expect(notices.some((m) => m.type === "synthetic" && m.text === "unrelated")).toBe(false)
+        expect(notices.filter((m) => m.type === "synthetic" && m.text.includes("review-result"))).toHaveLength(1)
+        expect(yield* h.sessions.message({ sessionID, messageID: steer.id })).toBeUndefined()
+        h.repl.forget(sessionID)
+        expect(yield* h.run("return answer", {})).toContain("review-result")
+      }),
+    )
+  }
+
   e2e.live("returns the value a child recorded through structured_output, after it fixed what failed the schema", () =>
     Effect.gen(function* () {
       const h = yield* harness()
