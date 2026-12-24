@@ -165,19 +165,7 @@ export const transport = <Body>(options: Options): Transport<Body, Prepared, str
             })),
           )
         if (!channel) return { http: Effect.succeed(yield* buildHttp()), channel }
-        let cached: HttpTransport.HttpPrepared<string> | undefined
-        return {
-          http: Effect.suspend(() => {
-            if (cached) return Effect.succeed(cached)
-            return buildHttp().pipe(
-              Effect.map((built) => {
-                cached = built
-                return built
-              }),
-            )
-          }),
-          channel,
-        }
+        return { http: lazyHttp(buildHttp), channel }
       }),
     execute: (prepared, request, runtime, executeOptions) =>
       Effect.gen(function* () {
@@ -213,6 +201,23 @@ export const transport = <Body>(options: Options): Transport<Body, Prepared, str
         }
       }),
   }
+}
+
+// Separate scope so clearing `state.build` releases `prepare`'s lexical environment (including `parts.bodyText`
+// and its cached uncompressed JSON string) once the fallback request is built.
+const lazyHttp = (build: () => Effect.Effect<HttpTransport.HttpPrepared<string>>) => {
+  let state:
+    | { readonly ready: false; readonly build: () => Effect.Effect<HttpTransport.HttpPrepared<string>> }
+    | { readonly ready: true; readonly value: HttpTransport.HttpPrepared<string> } = { ready: false, build }
+  return Effect.suspend(() => {
+    if (state.ready) return Effect.succeed(state.value)
+    return state.build().pipe(
+      Effect.map((value) => {
+        state = { ready: true, value }
+        return value
+      }),
+    )
+  })
 }
 
 export const OpenResponsesChannel = { transport } as const
