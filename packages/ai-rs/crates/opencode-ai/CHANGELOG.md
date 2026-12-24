@@ -24,6 +24,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 - **OpenAI Chat hoisted tool attachments:** image, video, and audio attachments hoisted from tool results into the trailing `user` message now emit a preceding text part with the file's `filename` (when non-empty) so parallel tool results remain distinguishable; PDF `file` parts continue to carry `file.filename` directly.
 - **OpenAI Chat `system_updates`:** Chat Completions models declaring `capabilities.system_updates == Some(true)` (such as DeepSeek V4.1-Flash and DeepSeek V4-Pro) now emit mid-conversation system updates as standalone `role: "system"` messages (preserving prefix caches and deferring updates across pending tool calls).
 
+### Removed
+
+- **Breaking: Tool input deltas:** removed `ToolInputDeltaEvent.input`. Delta events now carry only raw `text` fragments, matching `@opencode/ai` and keeping each emission O(1) without reparsing accumulated JSON; parsed input remains available on the final `ToolCall` event.
+
 ### Fixed
 
 - **Tool finalization, loop dispatch, and Vertex Mistral:** gated end-of-stream tool finalization (`openai_chat`, `mistral_chat`, `open_responses`, and `openai_responses` `response.completed`) and `agent_loop` tool dispatch on a shared `Stop | ToolCalls` allowlist so truncated, content-filtered, and unrecognized finish reasons never emit or dispatch unconfirmed tool calls, and delegated Google Vertex Mistral to `MistralChatProtocol`.

@@ -1,5 +1,5 @@
 //! Unit tests for internal tool runtime, history normalization, tool updates, async tools,
-//! freeform grammar/streaming, partial JSON, ToolStream, tool schema projection, and loop steps.
+//! freeform grammar/streaming, partial JSON, tool schema projection, and loop steps.
 
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
@@ -19,7 +19,6 @@ use crate::protocols::shared::{
     gemini_json_schema_normalize as normalize_gemini,
     moonshot_json_schema_normalize as normalize_moonshot,
 };
-use crate::protocols::tool_stream::{PendingTool, ToolStreamDelta, ToolStreamState};
 use crate::providers::openai_compatible;
 use crate::schema::events::{
     StreamEvent, TextResponse, ToolInputErrorEvent, Usage, UsageCost, UsageCostSource,
@@ -41,7 +40,6 @@ use crate::tool::{
     DispatchResult, PendingCall, Tool, ToolExecuteContext, ToolFailure, ToolRuntime,
 };
 
-const ADAPTER: &str = "test-route";
 const ALL_UPDATES: &[ToolUpdateKind] = &[
     ToolUpdateKind::Add,
     ToolUpdateKind::Remove,
@@ -1060,105 +1058,8 @@ fn freeform_multi_param_options_grammar_and_header_replay() {
     ));
 }
 // =============================================================================
-// ToolStream, Partial JSON, Tool Schema Projection
+// Partial JSON, Tool Schema Projection
 // =============================================================================
-
-#[test]
-fn tool_stream_accumulates_deltas_and_handles_malformed_inputs() {
-    let mut state = ToolStreamState::<usize>::empty();
-    assert_eq!(
-        state
-            .append_existing(ADAPTER, &0, "{}", "missing tool")
-            .unwrap_err()
-            .message(),
-        "missing tool"
-    );
-    let first = state
-        .append_or_start(
-            ADAPTER,
-            0,
-            ToolStreamDelta {
-                id: Some("call_1"),
-                name: Some("lookup"),
-                text: "{\"query\":\"wea",
-                native: None,
-            },
-            "missing tool",
-        )
-        .unwrap();
-    assert!(matches!(
-        &first[1],
-        StreamEvent::ToolInputDelta(d) if d.input == Some(json!({ "query": "wea" }))
-    ));
-    let second = state
-        .append_or_start(
-            ADAPTER,
-            0,
-            ToolStreamDelta {
-                id: Some(""),
-                name: Some(""),
-                text: "ther\"}",
-                native: None,
-            },
-            "missing tool",
-        )
-        .unwrap();
-    assert!(matches!(
-        &second[0],
-        StreamEvent::ToolInputDelta(d) if d.input == Some(json!({ "query": "weather" }))
-    ));
-    let finished = state.finish(ADAPTER, &0, None).unwrap();
-    assert!(
-        matches!(&finished[1], StreamEvent::ToolCall(c) if c.input == json!({ "query": "weather" }))
-    );
-
-    // Malformed local -> ToolInputError; malformed provider-executed -> Err
-    let mut bad = ToolStreamState::<String>::empty();
-    bad.start(
-        "item_1".into(),
-        PendingTool {
-            id: "c1".into(),
-            name: "lookup".into(),
-            namespace: None,
-            input: "{\"query\":\"partial".into(),
-            provider_executed: None,
-            native: None,
-        },
-    );
-    let evs = bad.finish(ADAPTER, &"item_1".into(), None).unwrap();
-    assert!(matches!(&evs[1], StreamEvent::ToolInputError(_)));
-
-    let mut hosted = ToolStreamState::<String>::empty();
-    hosted.start(
-        "item_1".into(),
-        PendingTool {
-            id: "c1".into(),
-            name: "web_search".into(),
-            namespace: None,
-            input: "{\"query\":\"partial".into(),
-            provider_executed: Some(true),
-            native: None,
-        },
-    );
-    assert!(hosted.finish(ADAPTER, &"item_1".into(), None).is_err());
-    assert!(hosted.is_empty());
-
-    let mut batch = ToolStreamState::<usize>::empty();
-    batch.start(
-        0,
-        PendingTool {
-            id: "c1".into(),
-            name: "lookup".into(),
-            namespace: None,
-            input: "{}".into(),
-            provider_executed: None,
-            native: None,
-        },
-    );
-    let batch_evs = batch.finish_all(ADAPTER).unwrap();
-    assert_eq!(batch_evs.len(), 2);
-    assert!(batch.is_empty());
-}
 
 #[test]
 fn partial_json_parses_incomplete_repaired_and_disallowed_values() {

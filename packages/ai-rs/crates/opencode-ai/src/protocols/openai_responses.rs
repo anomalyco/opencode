@@ -2605,7 +2605,6 @@ impl ResponsesParser {
                         name: name.clone(),
                         namespace: namespace.clone(),
                         text: initial_input.clone(),
-                        input: None,
                     }));
                 }
                 self.tool_order.push(item_id.clone());
@@ -2656,7 +2655,6 @@ impl ResponsesParser {
                 name: tool.name.clone(),
                 namespace: tool.namespace.clone(),
                 text: suffix.to_owned(),
-                input: None,
             }));
         } else if let Some(d) = delta
             && !d.is_empty()
@@ -2668,7 +2666,6 @@ impl ResponsesParser {
                 name: tool.name.clone(),
                 namespace: tool.namespace.clone(),
                 text: d.to_owned(),
-                input: None,
             }));
         }
     }
@@ -2707,7 +2704,6 @@ impl ResponsesParser {
             name: tool.name.clone(),
             namespace: tool.namespace.clone(),
             text: suffix.to_owned(),
-            input: None,
         }));
         if let Some(raw_text) = streamed {
             let (parsed_json, header) = openai_freeform::parse(spec, &raw_text);
