@@ -520,6 +520,8 @@ export type ConfigModelShort = string
 
 export type McpProtocol = "legacy" | "auto" | "2026-07-28"
 
+export type McpTls = { cert: string; key: string; passphrase?: string }
+
 export type ConfigCompactionPercent = string
 
 export type ConfigWorktree = { directory: string }
@@ -3032,6 +3034,7 @@ export type ConfigEntry =
                   type: "remote"
                   url: string
                   headers?: { [x: string]: string }
+                  tls?: McpTls
                   oauth?:
                     | {
                         client_id?: string
@@ -4961,6 +4964,7 @@ export type ExperimentalMcpAddInput = {
         readonly type: "remote"
         readonly url: string
         readonly headers?: { readonly [x: string]: string }
+        readonly tls?: { readonly cert: string; readonly key: string; readonly passphrase?: string }
         readonly oauth?:
           | {
               readonly client_id?: string

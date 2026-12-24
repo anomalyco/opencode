@@ -105,6 +105,7 @@ export function migrateMcp(info: ConfigMCPV1.Info) {
     type: info.type,
     url: info.url,
     headers: info.headers,
+    tls: info.tls,
     oauth: info.oauth && {
       client_id: info.oauth.clientId,
       client_secret: info.oauth.clientSecret,
