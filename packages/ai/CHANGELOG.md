@@ -51,7 +51,7 @@ The last published release is `2.5.1`. Breaking changes since `2.5.1` are marked
 
 ### Removed
 
-- **Breaking: Tool input deltas:** removed `ToolInputDelta.input`. Delta events now carry only raw `text` fragments, matching `opencode-ai` and keeping each emission O(1) without reparsing accumulated JSON; parsed input remains available on the final `tool-call` event.
+- **Breaking: Tool input deltas:** removed `ToolInputDelta.input`. Delta events now carry only raw `text` fragments without reparsing accumulated JSON; parsed input remains available on the final `tool-call` event.
 - **Breaking: Structured output:** removed `ai.object`, the `schema` option on `generate`, `stream`, and `loop`, and `ObjectResponse`.
 - **Breaking: Internal entry point:** removed the `@opencode/ai/internal` export.
 - **Breaking: `openaiCompatibleResponses`:** removed `openaiCompatibleResponses` and `@opencode/ai/providers/openai-compatible-responses`. Use `openaiCompatible({ baseURL }).model(id, { api: "responses" })` or `@opencode/ai/providers/openai-compatible/responses`.

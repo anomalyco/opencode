@@ -1,5 +1,5 @@
 //! Unit tests for internal tool runtime, history normalization, tool updates, async tools,
-//! freeform grammar/streaming, partial JSON, tool schema projection, and loop steps.
+//! freeform grammar/streaming, tool schema projection, and loop steps.
 
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
@@ -12,7 +12,6 @@ use tokio::sync::Barrier;
 use crate::api::LanguageProtocol;
 use crate::async_tools::{apply_async_tools, async_tools_enabled};
 use crate::loop_runner::{add_usage, next_request, pending_calls};
-use crate::partial_json::{PartialJsonError, allow, parse_partial_json, repair_json};
 use crate::protocols::openai_freeform::{self, CustomToolSpec};
 use crate::protocols::prepare::{normalize_tool_history, plan_tool_updates};
 use crate::protocols::shared::{
@@ -1058,70 +1057,8 @@ fn freeform_multi_param_options_grammar_and_header_replay() {
     ));
 }
 // =============================================================================
-// Partial JSON, Tool Schema Projection
+// Tool Schema Projection
 // =============================================================================
-
-#[test]
-fn partial_json_parses_incomplete_repaired_and_disallowed_values() {
-    assert_eq!(
-        parse_partial_json("\"hello", allow::ALL).unwrap(),
-        json!("hello")
-    );
-    assert_eq!(
-        parse_partial_json("\"hello \\u12", allow::ALL).unwrap(),
-        json!("hello ")
-    );
-    assert_eq!(
-        parse_partial_json("{\"path\":\"A\\H\",\"text\":\"first\tsecond\"}", allow::ALL).unwrap(),
-        json!({ "path": "A\\H", "text": "first\tsecond" })
-    );
-    assert_eq!(parse_partial_json("[\"", allow::ARR).unwrap(), json!([]));
-    assert_eq!(
-        parse_partial_json("[\"", allow::ARR | allow::STR).unwrap(),
-        json!([""])
-    );
-    assert_eq!(parse_partial_json("nu", allow::NULL).unwrap(), Value::Null);
-    assert_eq!(parse_partial_json("1e", allow::NUM).unwrap(), json!(1));
-    assert!(matches!(
-        parse_partial_json("[", allow::STR),
-        Err(PartialJsonError::Partial(_))
-    ));
-    assert!(matches!(
-        parse_partial_json("n", !allow::NULL),
-        Err(PartialJsonError::Malformed(_))
-    ));
-    assert!(matches!(
-        parse_partial_json("  ", allow::ALL),
-        Err(PartialJsonError::Empty(_))
-    ));
-}
-
-#[test]
-fn partial_json_depth_limit_ignores_strings_and_allows_128_levels() {
-    let brackets_in_string = format!("{{\"text\":\"{}", "[".repeat(1_000));
-    assert_eq!(
-        parse_partial_json(&brackets_in_string, allow::ALL).unwrap(),
-        json!({ "text": "[".repeat(1_000) })
-    );
-    let at_limit = format!("{}1", "[".repeat(128));
-    let expected = (0..128).fold(json!(1), |inner, _| json!([inner]));
-    assert_eq!(parse_partial_json(&at_limit, allow::ALL).unwrap(), expected);
-    assert!(matches!(
-        parse_partial_json(&format!("[{at_limit}"), allow::ALL),
-        Err(PartialJsonError::Malformed(_))
-    ));
-}
-
-#[test]
-fn repair_json_borrows_clean_input_and_repairs_strings() {
-    let clean = "{\"path\":\"a\\nb \\u00e9 é\",\"n\":[1,2]";
-    assert!(matches!(repair_json(clean), std::borrow::Cow::Borrowed(s) if s == clean));
-    assert_eq!(
-        repair_json("{\"p\":\"A\\H\tx é\\u12\"}"),
-        "{\"p\":\"A\\\\H\\u0009x é\\u12\"}"
-    );
-    assert_eq!(repair_json("{\"a\":\"x\\"), "{\"a\":\"x\\\\");
-}
 
 #[test]
 fn schema_sanitizers_normalize_gemini_and_moonshot() {

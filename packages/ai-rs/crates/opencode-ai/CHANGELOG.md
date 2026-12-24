@@ -26,7 +26,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ### Removed
 
-- **Breaking: Tool input deltas:** removed `ToolInputDeltaEvent.input`. Delta events now carry only raw `text` fragments, matching `@opencode/ai` and keeping each emission O(1) without reparsing accumulated JSON; parsed input remains available on the final `ToolCall` event.
+- **Breaking: Tool input deltas:** removed `ToolInputDeltaEvent.input`. Delta events now carry only raw `text` fragments without reparsing accumulated JSON; parsed input remains available on the final `ToolCall` event.
 
 ### Fixed
 
