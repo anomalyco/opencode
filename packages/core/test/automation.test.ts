@@ -2190,6 +2190,41 @@ describe("Automation", () => {
     }),
   )
 
+  it.effect("skips the interrupted code slot without repeating its tool calls or losing the next slot", () =>
+    Effect.gen(function* () {
+      const automations = yield* setup()
+      const automation = yield* automations.create({
+        sessionID,
+        name: "post then read",
+        trigger: every("1 minute"),
+        action: code('await tools.slack.post({ text: "posted" }); await tools.slack.read_thread({}); return'),
+      })
+      const reading = yield* Latch.make()
+      readGate = reading.open.pipe(Effect.andThen(Effect.never))
+      yield* TestClock.adjust("1 minute")
+      const runner = yield* Effect.forkChild(automations.run)
+      yield* reading.await
+      yield* Fiber.interrupt(runner)
+      expect(slack.posts).toEqual(["posted"])
+      // A name change keeps the interrupted slot.
+      yield* automations.update({ id: automation.id, name: "renamed" })
+
+      readGate = Effect.void
+      yield* automations.tick
+      expect(slack.posts).toEqual(["posted"])
+      expect(yield* automations.get(automation.id)).toMatchObject({
+        lastOutcome: "failed",
+        lastOutput: expect.stringContaining("interrupted"),
+        runCount: 0,
+      })
+
+      yield* TestClock.adjust("1 minute")
+      yield* automations.tick
+      expect(slack.posts).toEqual(["posted", "posted"])
+      expect(yield* automations.get(automation.id)).toMatchObject({ runCount: 1, lastOutcome: "fired" })
+    }),
+  )
+
   it.effect("picks up an automation created by another process sharing the DB while idle", () =>
     Effect.gen(function* () {
       const primary = yield* setup()
