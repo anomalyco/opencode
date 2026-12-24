@@ -219,7 +219,7 @@ pub fn wake(host: &mut dyn PluginDormancyHost, id: &str, why: Why) -> bool {
     #[cfg(debug_assertions)]
     {
         let when = match why { Why::Use => "first use", Why::Near => "next turn (a session near, or a surface showing it)", Why::Idle => "idle time" };
-        eprintln!("plugins: started {id} at its {when} in {} us; {caught} server events kept while it slept go to it", started.elapsed().as_micros());
+        opencode_kernel::diag_eprintln!("plugins: started {id} at its {when} in {} us; {caught} server events kept while it slept go to it", started.elapsed().as_micros());
     }
     #[cfg(not(debug_assertions))]
     let _ = why;

@@ -1498,6 +1498,7 @@ name = "opencode-feature-plugin-dormancy"
 version = "0.0.1"
 dependencies = [
  "opencode-i18n",
+ "opencode-kernel",
  "opencode-plugin-runtime",
  "opencode-plugin-spec",
  "opencode-runtime",

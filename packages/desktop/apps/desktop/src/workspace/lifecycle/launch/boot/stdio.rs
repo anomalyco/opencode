@@ -223,5 +223,31 @@ pub fn sanitize_and_attach_console() {
     }
 }
 
-#[cfg(all(not(target_os = "windows"), not(target_arch = "wasm32")))]
+/// Linux: a launcher can close its end of our stdout or stderr pipe while the app runs, and the next
+/// `eprintln!` in Rune or a feature crate would panic with `EPIPE`. Waits for that without waking up,
+/// then points the stream at `/dev/null`.
+#[cfg(target_os = "linux")]
+#[allow(unsafe_code)]
+pub fn sanitize_and_attach_console() {
+    use std::os::fd::AsRawFd;
+    let Ok(null) = std::fs::OpenOptions::new().write(true).open("/dev/null") else { return };
+    let watch = move || {
+        let mut streams = [libc::STDOUT_FILENO, libc::STDERR_FILENO]
+            .map(|fd| libc::pollfd { fd, events: 0, revents: 0 });
+        while streams.iter().any(|s| s.fd >= 0) {
+            // SAFETY: `streams` is a live array of the length passed.
+            if unsafe { libc::poll(streams.as_mut_ptr(), streams.len() as libc::nfds_t, -1) } < 0 {
+                continue;
+            }
+            for s in streams.iter_mut().filter(|s| s.revents != 0) {
+                // SAFETY: `null` is open, and `dup2` replaces the broken stream atomically.
+                unsafe { libc::dup2(null.as_raw_fd(), s.fd) };
+                s.fd = -1;
+            }
+        }
+    };
+    std::thread::Builder::new().name("stdio-watch".into()).spawn(watch).ok();
+}
+
+#[cfg(all(not(any(target_os = "windows", target_os = "linux")), not(target_arch = "wasm32")))]
 pub fn sanitize_and_attach_console() {}
