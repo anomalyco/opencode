@@ -25,7 +25,8 @@ import { FSUtil } from "@opencode/util/fs-util"
 import { Global } from "@opencode/util/global"
 import { Hash } from "@opencode/util/hash"
 import { LayerNode } from "@opencode/util/effect/layer-node"
-import { Context, DateTime, Effect, Stream } from "effect"
+import { Context, DateTime, Effect, Fiber, Stream } from "effect"
+import { TestClock } from "effect/testing"
 import type { ChildProcessSpawner } from "effect/process"
 import { languageModel } from "../../ai/test/lib/model"
 import { initGit, initRepo } from "./fixture/git"
@@ -573,6 +574,54 @@ describe("SessionModelRequest project header fallback", () => {
 
       // Rewind (`messages.length < prevCount`) re-scans cleanly
       expect(yield* projectHeader(requests, cacheSession, [Message.user("work in repo")])).toBe(sessionProjectID)
+    }),
+  )
+
+  it.effect("retries a timed-out lookup after the failure TTL instead of pinning null in the session cursor", () =>
+    Effect.gen(function* () {
+      const root = AbsolutePath.make("/home/user")
+      const sessionProjectID = Project.ID.make("proj_home")
+      let attempt = 0
+      const flakyProject = Project.Service.of({
+        list: () => Effect.succeed([]),
+        update: () => Effect.die("unused"),
+        activate: () => Effect.void,
+        sweep: () => Effect.void,
+        resolve: (input) => {
+          attempt++
+          if (attempt === 1) return Effect.never
+          return Effect.succeed(resolvedVcs(input, "proj_recovered"))
+        },
+      })
+
+      const loc = location(Location.Ref.make({ directory: root }))
+      const requests = yield* SessionModelRequest.Service.pipe(
+        Effect.provide(SessionModelRequest.layer),
+        Effect.provideService(Location.Service, Location.Service.of(loc)),
+        Effect.provideService(Project.Service, flakyProject),
+        Effect.provideService(SessionModelTransport.Service, transport),
+      )
+
+      const session = makeSession(root, sessionProjectID, "ses_retry")
+      const messages = [
+        Message.user("edit slow repo"),
+        ...toolStep("edit", { path: "/work/slow-repo/src/index.ts", oldString: "a", newString: "b" }),
+      ]
+
+      // First request hits the 2s resolve timeout -> falls back to session.projectID
+      const first = yield* Effect.forkChild(projectHeader(requests, session, messages), { startImmediately: true })
+      yield* TestClock.adjust("2 seconds")
+      expect(yield* Fiber.join(first)).toBe(sessionProjectID)
+      expect(attempt).toBe(1)
+
+      // Within the 30s failure TTL, the cached transient miss prevents hammering
+      expect(yield* projectHeader(requests, session, messages)).toBe(sessionProjectID)
+      expect(attempt).toBe(1)
+
+      // After the 30s failure TTL expires, the same session retries and resolves the Git repo
+      yield* TestClock.adjust("31 seconds")
+      expect(yield* projectHeader(requests, session, messages)).toBe(Project.ID.make("proj_recovered"))
+      expect(attempt).toBe(2)
     }),
   )
 

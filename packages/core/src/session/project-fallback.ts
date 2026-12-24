@@ -482,18 +482,20 @@ export const make = Effect.gen(function* () {
     roots: ReadonlyArray<string>,
     tried: Set<string>,
   ) {
+    let transient = false
     for (const candidate of candidates) {
       const directory = yield* candidateDirectory(candidate, home)
       if (!directory) continue
       const key = normalizeForCompare(directory)
       if (tried.has(key)) continue
       tried.add(key)
-      if (tried.size > MAX_CANDIDATES) return { id: undefined, capped: true }
+      if (tried.size > MAX_CANDIDATES) return { id: undefined, capped: true, transient }
       if (isInternal(directory, roots)) continue
       const entry = yield* Cache.get(cache, directory)
-      if (entry.id !== null) return { id: entry.id, capped: false }
+      if (entry.id !== null) return { id: entry.id, capped: false, transient: false }
+      if (!entry.cacheable) transient = true
     }
-    return { id: undefined, capped: false }
+    return { id: undefined, capped: false, transient }
   })
 
   const resolveTurns = Effect.fnUntraced(function* (
@@ -502,28 +504,31 @@ export const make = Effect.gen(function* () {
   ) {
     const candidates = groups.map((group) => collectMessageCandidates(group, environmentID))
     if (candidates.every((turn) => turn.primary.length === 0 && turn.secondary.length === 0)) {
-      return { id: null as Project.ID | null, newestTurnHasPrimary: false }
+      return { id: null as Project.ID | null, newestTurnHasPrimary: false, transient: false }
     }
     const home = yield* getHome()
     const roots = internalRootsFor(home)
     const tried = new Set<string>()
     const newestIndex = candidates.length - 1
+    let transient = false
 
     for (let index = newestIndex; index >= 0; index--) {
       const turn = candidates[index]!
       const primary = yield* resolveBucket(turn.primary, home, roots, tried)
+      if (primary.transient) transient = true
       if (primary.id !== undefined) {
-        return { id: primary.id, newestTurnHasPrimary: index === newestIndex }
+        return { id: primary.id, newestTurnHasPrimary: index === newestIndex, transient: false }
       }
-      if (primary.capped) return { id: null as Project.ID | null, newestTurnHasPrimary: false }
+      if (primary.capped) return { id: null as Project.ID | null, newestTurnHasPrimary: false, transient }
       if (index === 0 && !options.allowOldestSecondary) continue
       const secondary = yield* resolveBucket(turn.secondary, home, roots, tried)
+      if (secondary.transient) transient = true
       if (secondary.id !== undefined) {
-        return { id: secondary.id, newestTurnHasPrimary: false }
+        return { id: secondary.id, newestTurnHasPrimary: false, transient: false }
       }
-      if (secondary.capped) return { id: null as Project.ID | null, newestTurnHasPrimary: false }
+      if (secondary.capped) return { id: null as Project.ID | null, newestTurnHasPrimary: false, transient }
     }
-    return { id: null as Project.ID | null, newestTurnHasPrimary: false }
+    return { id: null as Project.ID | null, newestTurnHasPrimary: false, transient }
   })
 
   const resolve: Resolver["resolve"] = Effect.fnUntraced(function* (sessionID, fallback, messages) {
@@ -552,6 +557,10 @@ export const make = Effect.gen(function* () {
       const scanned = yield* resolveTurns(deltaGroups, {
         allowOldestSecondary: !(continuesPrevTurn && prev.currentTurnHasPrimary),
       })
+      if (scanned.id === null && scanned.transient) {
+        // Leave the cursor behind the transient miss so it retries once the failure TTL expires.
+        return prev.resolved ?? fallback
+      }
       const resolved = scanned.id ?? prev.resolved
       const currentTurnHasPrimary = startedNewTurn
         ? scanned.newestTurnHasPrimary
@@ -568,6 +577,10 @@ export const make = Effect.gen(function* () {
 
     const groups = groupTurns(messages)
     const scanned = yield* resolveTurns(groups, { allowOldestSecondary: true })
+    if (scanned.id === null && scanned.transient) {
+      sessions.delete(sessionID)
+      return fallback
+    }
     setCursor(sessionID, {
       messageCount: messages.length,
       headKey,

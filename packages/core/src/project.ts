@@ -631,7 +631,8 @@ const layer = Layer.effect(
 
     const remoteDiscover = Effect.fnUntraced(function* (workspaceID: Workspace.ID, input: AbsolutePath) {
       // Never wake or provision a cold workspace just to inspect Git metadata.
-      if (!(yield* connector.connected(workspaceID))) return { status: "cold", resolved: undefined } satisfies RemoteDiscovery
+      if (!(yield* connector.connected(workspaceID)))
+        return { status: "cold", resolved: undefined } satisfies RemoteDiscovery
       let failed = false
       const probe = Effect.gen(function* () {
         const driver = yield* connector.connect(workspaceID)
@@ -689,10 +690,7 @@ const layer = Layer.effect(
     const remoteCache = yield* Cache.makeWith<string, RemoteDiscovery>(
       (key) => {
         const split = key.indexOf("\u0000")
-        return remoteDiscover(
-          Workspace.ID.make(key.slice(0, split)),
-          AbsolutePath.make(key.slice(split + 1)),
-        )
+        return remoteDiscover(Workspace.ID.make(key.slice(0, split)), AbsolutePath.make(key.slice(split + 1)))
       },
       {
         capacity: 512,
