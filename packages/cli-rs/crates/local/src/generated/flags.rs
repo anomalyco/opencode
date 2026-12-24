@@ -22,7 +22,6 @@ pub const FLAGS: &[&str] = &[
     "browser_stream_tunnel",
     "rich_media",
     "mcp_apps",
-    "no_project",
     "sidebar_multi_select",
 ];
 

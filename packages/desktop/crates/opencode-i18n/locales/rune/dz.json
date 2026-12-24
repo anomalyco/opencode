@@ -1,4 +1,7 @@
 {
+  "rune.location.home": "ཁྱིམ་གྱི་སྣོད་འཛིན།",
+  "rune.settings.experimental.row.homeFolder.description": "ལས་འགུལ་གདམ་བྱེད་ནང་ ཁྱོད་རའི་ཁྱིམ་གྱི་སྣོད་འཛིན་ པིན་འབད་ཞིནམ་ལས་ ལས་འགུལ་གདམ་མ་བཏབ་པའི་སྐབས་ ལཱ་ཡུན་གསརཔ་ཚུ་ དེ་ནང་ལས་ འགོ་བཙུགས།",
+  "rune.settings.experimental.row.homeFolder.title": "ཁྱིམ་གྱི་སྣོད་འཛིན།",
   "rune.tips.mobile.description": "འཛམ་གླིང་ནང་ས་གནས་ག་ཏེ་ལས་འབད་རུང་ ཁྱོད་ཀྱི་ཁ་པར་ནང་ OpenCode ལག་ལེན་འཐབ།",
   "rune.tips.mobile.title": "ཁྱོད་ཀྱི་ཁ་པར་ནང་འཕྲོ་མཐུད།",
   "command.tab.closeSession": "ལཱ་ཡུན་གྱི་ཤོག་བྱང་ཁ་བསྡམ།",
