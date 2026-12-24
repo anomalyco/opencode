@@ -3,6 +3,7 @@ pub mod branches;
 pub mod model;
 pub mod moves;
 pub mod queue;
+pub mod retry;
 pub mod send;
 pub mod send_failed;
 mod snap;

@@ -2923,6 +2923,94 @@
         "summary": "Wait for session"
       }
     },
+    "/api/experimental/session/{sessionID}/retry": {
+      "post": {
+        "tags": ["session"],
+        "operationId": "experimental.session.retry",
+        "parameters": [
+          {
+            "name": "sessionID",
+            "in": "path",
+            "schema": {
+              "$ref": "#/components/schemas/Session.ID"
+            },
+            "required": true
+          }
+        ],
+        "security": [],
+        "responses": {
+          "204": {
+            "description": "<No Content>"
+          },
+          "400": {
+            "description": "InvalidRequestError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InvalidRequestErrorEncoded"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "UnauthorizedError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UnauthorizedErrorEncoded"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "SessionNotFoundError | LocationNotFoundError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/SessionNotFoundErrorEncoded"
+                    },
+                    {
+                      "$ref": "#/components/schemas/LocationNotFoundErrorEncoded"
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "ConflictError | SessionBusyError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/ConflictErrorEncoded"
+                    },
+                    {
+                      "$ref": "#/components/schemas/SessionBusyErrorEncoded"
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "ServiceUnavailableError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ServiceUnavailableErrorEncoded"
+                }
+              }
+            }
+          }
+        },
+        "description": "Experimental: may change without compatibility guarantees. Behind the session_retry flag; 503 while it is off. Retry the session's last failed turn in the background without adding a user message or replaying completed tool calls. Queued next-turn prompts keep waiting until the retried turn finishes. Fails with 409 when the session is busy, closed, has a staged revert, has no user messages, or did not end in a failed outcome.",
+        "summary": "Retry failed session turn"
+      }
+    },
     "/api/session/{sessionID}/revert/stage": {
       "post": {
         "tags": ["session"],
@@ -21670,6 +21758,9 @@
                 "type": "boolean"
               },
               "sidebar_multi_select": {
+                "type": "boolean"
+              },
+              "session_retry": {
                 "type": "boolean"
               },
               "video_generate": {

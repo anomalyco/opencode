@@ -191,6 +191,11 @@ pub(crate) fn full_codemode(s: &App, session: &str) -> bool {
     flag(s, session, "full_codemode")
 }
 
+/// The server's `session_retry` flag for `session`'s directory (`false` when off or unadvertised).
+pub(crate) fn session_retry(s: &App, session: &str) -> bool {
+    flag(s, session, "session_retry")
+}
+
 /// State of boolean flag `name` at `server`'s default location: `None` while loading,
 /// `Some(enabled)` once loaded (`flags.list() !== undefined`).
 pub(crate) fn server_flag_state(s: &App, server: &ServerKey, name: &str) -> Option<bool> {

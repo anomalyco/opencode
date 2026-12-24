@@ -97,6 +97,17 @@ export class BusyError extends Schema.TaggedError<BusyError>()("Session.BusyErro
   sessionID: SessionSchema.ID,
 }) {}
 
+export class RetryConflictError extends Schema.TaggedError<RetryConflictError>()("Session.RetryConflictError", {
+  sessionID: SessionSchema.ID,
+  reason: Schema.Literals(["not-failed", "reverted", "empty"]),
+}) {
+  override get message() {
+    if (this.reason === "reverted") return `Cannot retry session with a staged revert: ${this.sessionID}`
+    if (this.reason === "empty") return `Cannot retry session with no user messages: ${this.sessionID}`
+    return `Session has no failed turn to retry: ${this.sessionID}`
+  }
+}
+
 export class InboxConflictError extends Schema.TaggedError<InboxConflictError>()("Session.InboxConflictError", {
   sessionID: SessionSchema.ID,
   inboxID: SessionMessage.ID,

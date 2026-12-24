@@ -508,6 +508,26 @@ export const SessionHandler = HttpApiBuilder.group(Api, "server.session", (handl
         }),
       )
       .handle(
+        "session.retry",
+        Effect.fnUntraced(function* (ctx) {
+          if (!(yield* Flag.enabled("session_retry")))
+            return yield* new ServiceUnavailableError({
+              message: "Session retry is off. Turn on the session_retry flag.",
+              service: "session_retry",
+            })
+          yield* session.retry(ctx.params.sessionID).pipe(
+            Effect.catchTag("Session.NotFoundError", missingSession),
+            Effect.catchTag("Session.BusyError", busySession),
+            Effect.catchTag("Session.ClosedError", closedSession),
+            Effect.catchTag(
+              "Session.RetryConflictError",
+              (error) => new ConflictError({ resource: error.sessionID, message: error.message }),
+            ),
+          )
+          return HttpApiSchema.NoContent.make()
+        }),
+      )
+      .handle(
         "session.revert.stage",
         Effect.fnUntraced(function* (ctx) {
           yield* Effect.log("session.revert.stage", {

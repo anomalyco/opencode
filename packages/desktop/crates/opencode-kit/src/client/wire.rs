@@ -221,6 +221,8 @@ pub enum TicketKind {
     Fork,
     /// A queued or pending prompt's steer, move, removal or undo (`Deliver`, `Cancel`).
     Inbox,
+    /// `Write::Retry`.
+    Retry,
     /// `Write::View`, reporting a session viewed.
     View,
 }
@@ -307,6 +309,9 @@ pub enum Write {
     /// `packages/client/src/solid/data.ts:1948-1972`): switches to the selected composer `model`
     /// first when present, then submits `{ "id": id }`.
     Compact { session: String, id: String, model: Option<ModelRef> },
+    /// Retries the session's last failed turn (`POST /api/experimental/session/:id/retry`),
+    /// switching to the selected composer `model` first when present.
+    Retry { session: String, model: Option<ModelRef> },
     /// Rebuilds every location from its config (`POST /api/location/reload`, Desktop's `/reload`).
     Reload,
     /// Resolves `directory` (`/api/location`, registering its project on the server), reloads
@@ -378,7 +383,7 @@ impl Write {
             | Self::Deliver { session, .. } | Self::Shell { session, .. }
             | Self::Rename { session, .. } | Self::View { session, .. }
             | Self::Metadata { session, .. } | Self::Background { session, .. }
-            | Self::Compact { session, .. }
+            | Self::Compact { session, .. } | Self::Retry { session, .. }
             | Self::RevertStage { session, .. } | Self::SendFromRevert { session, .. }
             | Self::Fork { session, .. } | Self::StartInNewWorktree { session, .. }
             | Self::Interrupt(session) | Self::Delete(session) | Self::Archive(session)

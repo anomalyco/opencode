@@ -543,6 +543,22 @@ export const makeSessionGroup = <I extends HttpApiMiddleware.AnyId, S, FormI ext
       ),
     )
     .add(
+      HttpApiEndpoint.post("session.retry", "/api/experimental/session/:sessionID/retry", {
+        params: { sessionID: Session.ID },
+        success: HttpApiSchema.NoContent,
+        error: [ConflictError, SessionBusyError, SessionNotFoundError, ServiceUnavailableError],
+      })
+        .middleware(sessionLocationMiddleware)
+        .annotateMerge(
+          OpenApi.annotations({
+            identifier: "experimental.session.retry",
+            summary: "Retry failed session turn",
+            description:
+              "Experimental: may change without compatibility guarantees. Behind the session_retry flag; 503 while it is off. Retry the session's last failed turn in the background without adding a user message or replaying completed tool calls. Queued next-turn prompts keep waiting until the retried turn finishes. Fails with 409 when the session is busy, closed, has a staged revert, has no user messages, or did not end in a failed outcome.",
+          }),
+        ),
+    )
+    .add(
       HttpApiEndpoint.post("session.revert.stage", "/api/session/:sessionID/revert/stage", {
         params: { sessionID: Session.ID },
         payload: Schema.Struct({ messageID: SessionMessage.ID, files: Schema.Boolean.pipe(Schema.optional) }),

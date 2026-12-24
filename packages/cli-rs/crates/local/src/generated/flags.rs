@@ -23,6 +23,7 @@ pub const FLAGS: &[&str] = &[
     "rich_media",
     "mcp_apps",
     "sidebar_multi_select",
+    "session_retry",
 ];
 
 /// Flags only their own name turns on: `all`, `all_flags` and the build default leave them off.

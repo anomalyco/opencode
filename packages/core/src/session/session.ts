@@ -1,5 +1,6 @@
 export * as Session from "./session.js"
 
+import { and, eq } from "drizzle-orm"
 import { DateTime, Effect, Fiber, Scope } from "effect"
 import type { Agent } from "@opencode/schema/agent"
 import type { Model } from "@opencode/schema/model"
@@ -19,6 +20,7 @@ import {
   InboxConflictError,
   NotFoundError,
   PromptConflictError,
+  RetryConflictError,
   ShellStartError,
 } from "./error.js"
 import { SessionEvent } from "./event.js"
@@ -31,6 +33,7 @@ import { SessionRevert } from "./revert.js"
 import { SessionShell } from "./shell.js"
 import { SessionSkill } from "./skill.js"
 import { SessionSchema } from "./schema.js"
+import { SessionMessageTable } from "./sql.js"
 import { SessionStore } from "./store.js"
 import { SessionSynthetic } from "./synthetic.js"
 
@@ -313,6 +316,31 @@ export const make = Effect.fn("Session.make")(function* () {
     yield* requireOpen(session)
     yield* execution.resume(sessionID)
   })
+  const retry = Effect.fn("Session.retry")(function* (sessionID: SessionSchema.ID) {
+    // Check durable state and claim the coordinator slot in one transaction so concurrent retries
+    // or a racing revert/terminal commit cannot slip between the check and the start.
+    const failure = yield* database.db
+      .transaction(() =>
+        Effect.gen(function* () {
+          const session = yield* get(sessionID)
+          yield* requireOpen(session)
+          if (yield* execution.isActive(sessionID)) return yield* new BusyError({ sessionID })
+          if (session.revert) return yield* new RetryConflictError({ sessionID, reason: "reverted" })
+          if (session.outcome !== "failed") return yield* new RetryConflictError({ sessionID, reason: "not-failed" })
+          const hasUser = yield* database.db
+            .select({ id: SessionMessageTable.id })
+            .from(SessionMessageTable)
+            .where(and(eq(SessionMessageTable.session_id, sessionID), eq(SessionMessageTable.type, "user")))
+            .limit(1)
+            .get()
+            .pipe(Effect.orDie)
+          if (!hasUser) return yield* new RetryConflictError({ sessionID, reason: "empty" })
+          if (!(yield* execution.tryResume(sessionID, { continued: true }))) return yield* new BusyError({ sessionID })
+        }).pipe(Effect.match({ onFailure: (error) => error, onSuccess: () => undefined })),
+      )
+      .pipe(Effect.orDie)
+    if (failure) return yield* failure
+  })
   const admitSynthetic = SessionSynthetic.make(store, admission, execution.poke)
   const synthetic = (sessionID: SessionSchema.ID, input: Omit<Parameters<typeof admitSynthetic>[0], "sessionID">) =>
     admitSynthetic({ ...input, sessionID })
@@ -374,6 +402,7 @@ export const make = Effect.fn("Session.make")(function* () {
     compact,
     wait,
     resume,
+    retry,
     interrupt,
     cancelInbox,
     steerInbox,
@@ -400,6 +429,7 @@ export const make = Effect.fn("Session.make")(function* () {
     const compact = operations.compact.bind(undefined, sessionID)
     const wait = operations.wait.bind(undefined, sessionID)
     const resume = operations.resume.bind(undefined, sessionID)
+    const retry = operations.retry.bind(undefined, sessionID)
     const interrupt = operations.interrupt.bind(undefined, sessionID)
     const cancelInbox = operations.cancelInbox.bind(undefined, sessionID)
     const steerInbox = operations.steerInbox.bind(undefined, sessionID)
@@ -429,6 +459,7 @@ export const make = Effect.fn("Session.make")(function* () {
       compact,
       wait,
       resume,
+      retry,
       interrupt,
       cancelInbox,
       steerInbox,

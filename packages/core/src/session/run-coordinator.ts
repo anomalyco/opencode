@@ -18,6 +18,11 @@ export interface Coordinator<Key, E, Reason = never> {
    * `continued` starts it inside an interrupted turn instead of at fresh work.
    */
   readonly run: (key: Key, options?: { readonly continued?: boolean }) => Effect.Effect<void, E>
+  /**
+   * Starts an execution without waiting for it when the key is idle and the coordinator is open.
+   * Returns false without joining when an execution is already owned (including cleanup and settlement).
+   */
+  readonly tryStart: (key: Key, options?: { readonly continued?: boolean }) => Effect.Effect<boolean>
   /** Rings the doorbell, then pokes the key. */
   readonly wake: (key: Key) => Effect.Effect<void>
   /**
@@ -292,6 +297,13 @@ export const make = <Key, E, Reason = never>(options: {
         return Deferred.await(start(key, true, runOptions?.continued).done)
       })
 
+    const tryStart = (key: Key, runOptions?: { readonly continued?: boolean }): Effect.Effect<boolean> =>
+      Effect.sync(() => {
+        if (closed || executions.has(key)) return false
+        start(key, true, runOptions?.continued)
+        return true
+      })
+
     const poke = (key: Key) =>
       Effect.suspend(() => {
         const execution = executions.get(key)
@@ -360,6 +372,7 @@ export const make = <Key, E, Reason = never>(options: {
       activeNonStopping,
       isActive,
       run,
+      tryStart,
       wake,
       poke,
       interrupt,

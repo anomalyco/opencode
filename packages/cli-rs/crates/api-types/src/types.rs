@@ -3148,6 +3148,12 @@ pub struct ExperimentalSessionWaitInput {
     pub session_id: SessionID,
 }
 
+/// Input of `Client::experimental_session_retry`.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct ExperimentalSessionRetryInput {
+    pub session_id: SessionID,
+}
+
 /// Input of `Client::experimental_session_context_usage`.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct ExperimentalSessionContextUsageInput {
@@ -14904,6 +14910,8 @@ pub struct ConfigEntryDocumentInfoExperimental {
     pub mcp_apps: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sidebar_multi_select: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session_retry: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub video_generate: Option<ConfigEntryDocumentInfoExperimentalVideoGenerate>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

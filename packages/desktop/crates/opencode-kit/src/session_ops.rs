@@ -203,6 +203,23 @@ impl Server {
         })
     }
 
+    /// Retries `session`'s last failed turn (`POST /api/experimental/session/:id/retry`),
+    /// switching to the selected composer `model` first when present.
+    pub async fn retry(&self, session: &str, model: Option<&ModelRef>) -> Result<(), WireError> {
+        self.retry_boxed(session, model).await
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn retry_boxed<'a>(&'a self, session: &'a str, model: Option<&'a ModelRef>) -> BoxFuture<'a, Result<(), WireError>> {
+        Box::pin(async move {
+            if let Some(m) = model {
+                self.switch_model(session, m).await?;
+            }
+            self.write("POST", &format!("/api/experimental/session/{session}/retry"), None).await.map(|_| ())
+        })
+    }
+
     /// Fetches session `info` and every message page for an export, messages oldest first in
     /// pages of 200. Shrinks page `limit` (`200 -> 50 -> 10 -> 1`, raising the single-message
     /// inline budget to `SINGLE_MESSAGE_INLINE_LIMIT` at `limit == 1`) when a screenshot-heavy

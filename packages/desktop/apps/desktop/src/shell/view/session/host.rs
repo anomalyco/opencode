@@ -511,6 +511,12 @@ impl session_view::TimelineHost for App {
             self.open_picker(pickers::Kind::Model);
         }
     }
+    fn turn_retry_state(&self, session: &str) -> session_view::turn_errors::TurnRetryState {
+        crate::session::inbox::retry::view_state(self, session)
+    }
+    fn retry_turn(&mut self, session: &str, tx: &mut Tx) {
+        crate::session::inbox::retry::trigger(self, session, tx);
+    }
     fn focus_composer(&mut self, tx: &mut Tx) {
         App::focus_composer(self, tx);
     }

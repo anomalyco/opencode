@@ -220,6 +220,7 @@ fn message(s: &mut App, m: Incoming, tx: &mut Tx) -> bool {
             s.kernel.slots.get_mut(&crate::mentions::SESSION_REFS).clear();
             crate::settings::on_invalidate(s, crate::settings::SettingsInvalidation::ServerReconnected(&active_server));
             crate::session::meta::flags::reset_server(s);
+            crate::session::inbox::retry::reset_server(s, &active_server);
             #[cfg(not(target_arch = "wasm32"))]
             crate::surfaces::browser::rpc::on_sse_connected(s, &active_server);
             crate::plugin_host::on_sidecar_plugins_updated(s, &active_server);
@@ -286,6 +287,7 @@ fn settled(s: &mut App, ticket: Ticket, result: Result<Option<SessionInfo>, open
         TicketKind::Revert => s.revert_settled(session, attempt, result.map(|_| ())),
         TicketKind::Fork => fork::settled(s, attempt, result, tx),
         TicketKind::Inbox => s.queue_settled(session, attempt, result.map(|_| ()).map_err(Some), Some(tx)),
+        TicketKind::Retry => crate::session::inbox::retry::settled(s, session, attempt, result.map(|_| ())),
         TicketKind::View => crate::session_viewed::settled(s, session, attempt, result),
     }
 }

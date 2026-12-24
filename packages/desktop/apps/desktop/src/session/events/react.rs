@@ -540,6 +540,12 @@ impl App {
             _ => {}
         }
         changed |= self.invalidate_catalogs_on_event(ty, data, tx);
+        if !sid.is_empty()
+            && (matches!(ty, "session.execution.started" | "session.deleted")
+                || (is_execution_ended(ty) && !is_shutdown_interrupt(ty, data)))
+        {
+            changed |= crate::session::inbox::retry::on_execution_event(self, sid);
+        }
         changed |= crate::session::meta::flags::on_sse_event(self, ty, data);
         if done.project || done.renamed {
             self.session_search.invalidate();
