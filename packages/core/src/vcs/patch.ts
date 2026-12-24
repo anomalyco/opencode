@@ -1,5 +1,6 @@
 export * as VcsPatch from "./patch.js"
 
+import { patchCoordinates } from "@mattbusel/throng-review/coordinates"
 import { formatPatch, structuredPatch } from "diff"
 
 // Effectively "full file" context; adapters use it when no context is requested. Git doubles this
@@ -26,9 +27,9 @@ export const deletePatch = (file: string, content: string) =>
 export const countPatch = (patch: string) => {
   let additions = 0
   let deletions = 0
-  for (const line of patch.split("\n")) {
-    if (line.startsWith("+") && !line.startsWith("+++")) additions++
-    else if (line.startsWith("-") && !line.startsWith("---")) deletions++
+  for (const line of patchCoordinates(patch)) {
+    if (line.type === "added") additions++
+    else if (line.type === "removed") deletions++
   }
   return { additions, deletions }
 }
