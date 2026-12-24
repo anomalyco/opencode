@@ -1,5 +1,6 @@
 import { NodeServices } from "@effect/platform-node"
 import { Global } from "@opencode/util/global"
+import { Hash } from "@opencode/util/hash"
 import { expect, test } from "bun:test"
 import { Effect, FileSystem } from "effect"
 import fs from "node:fs/promises"
@@ -18,11 +19,30 @@ it.live("keeps the managed service's tab layout and separates remote base paths"
     yield* fs.writeFileString(path.join(state, ServiceConfig.filename("dev")), JSON.stringify({ url: local, pid: 1 }))
     yield* Effect.gen(function* () {
       expect(yield* ServiceConfig.storageKey(local + "/", "dev")).toBeUndefined()
+      expect(yield* ServiceConfig.storageKey("http://0.0.0.0:49374", "dev")).toBeUndefined()
       const first = yield* ServiceConfig.storageKey("https://EXAMPLE.com:443/first/", "dev")
       expect(first).toBeDefined()
       expect(yield* ServiceConfig.storageKey("https://example.com/first", "dev")).toBe(first)
       expect(yield* ServiceConfig.storageKey("https://example.com/second", "dev")).not.toBe(first)
       expect(yield* ServiceConfig.storageKey("http://127.0.0.1:5000", "dev")).toBeDefined()
+      expect(yield* ServiceConfig.storageKey("http://0.0.0.0:5000", "dev")).toBe(Hash.sha256("http://0.0.0.0:5000"))
+      yield* fs.writeFileString(
+        path.join(state, ServiceConfig.filename("dev")),
+        JSON.stringify({ url: "http://0.0.0.0:49374", pid: 1 }),
+      )
+      expect(yield* ServiceConfig.storageKey(local, "dev")).toBeUndefined()
+      expect(yield* ServiceConfig.storageKey("http://0.0.0.0:49374", "dev")).toBeUndefined()
+      expect(yield* ServiceConfig.storageKey("http://0.0.0.0:49374/", "dev")).toBeUndefined()
+      expect(yield* ServiceConfig.storageKey("http://[::]:49374", "dev")).toBeDefined()
+      for (const registered of ["http://[::1]:49374", "http://[::]:49374"]) {
+        yield* fs.writeFileString(
+          path.join(state, ServiceConfig.filename("dev")),
+          JSON.stringify({ url: registered, pid: 1 }),
+        )
+        expect(yield* ServiceConfig.storageKey("http://[::1]:49374", "dev")).toBeUndefined()
+        expect(yield* ServiceConfig.storageKey("http://[::]:49374", "dev")).toBeUndefined()
+        expect(yield* ServiceConfig.storageKey("http://[::]:49374/", "dev")).toBeUndefined()
+      }
     }).pipe(Effect.provideService(Global.Service, Global.make({ state })))
   }).pipe(Effect.provide(NodeServices.layer)),
 )

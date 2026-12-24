@@ -1,7 +1,7 @@
 export * as ServerProcess from "./server-process"
 
 import { NodeServices } from "@effect/platform-node"
-import { Service } from "@opencode/client/effect/service"
+import { localURL, Service } from "@opencode/client/effect/service"
 import { LayerNode } from "@opencode/util/effect/layer-node"
 import { Global } from "@opencode/util/global"
 import { OPENCODE_ARTIFACT, OPENCODE_CHANNEL, OPENCODE_VERSION } from "./version"
@@ -246,7 +246,8 @@ const processEffect = Effect.fnUntraced(function* (options: Options) {
 })
 
 function serviceURL(hostname: string, port: number) {
-  return `http://${hostname.includes(":") ? `[${hostname}]` : hostname}:${port}`
+  const host = hostname.includes(":") && !hostname.startsWith("[") ? `[${hostname}]` : hostname
+  return localURL(`http://${host}:${port}`)
 }
 
 function truthy(value?: string) {

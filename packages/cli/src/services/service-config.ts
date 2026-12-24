@@ -1,7 +1,7 @@
 import { Global } from "@opencode/util/global"
 import { OPENCODE_CHANNEL, OPENCODE_VERSION } from "../version"
 import { Hash } from "@opencode/util/hash"
-import { Service } from "@opencode/client/effect/service"
+import { localURL, Service } from "@opencode/client/effect/service"
 import { OpenCode } from "@opencode/client/promise"
 import { Effect, FileSystem, Option, Result, Schedule, Schema } from "effect"
 import { randomBytes } from "crypto"
@@ -62,7 +62,8 @@ export const storageKey = Effect.fn("ServiceConfig.storageKey")(function* (serve
     .pipe(Effect.flatMap(decodeRegistration), Effect.option)
   const url = new URL(server)
   const address = url.origin + url.pathname.replace(/\/+$/, "")
-  if (Option.isSome(registration) && registration.value.url.replace(/\/+$/, "") === address) return undefined
+  if (Option.isSome(registration) && localURL(registration.value.url).replace(/\/+$/, "") === localURL(address))
+    return undefined
   return Hash.sha256(address)
 })
 

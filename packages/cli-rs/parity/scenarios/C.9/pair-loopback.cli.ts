@@ -1,4 +1,5 @@
-// `pair` when every URL is a loopback address: no QR code. The expiry rounds to whole minutes.
+// `pair` when every URL is a loopback address: no QR code, and the SSH hint on stderr. The expiry rounds to
+// whole minutes.
 import { defineCli } from "../../cli/run"
 import { env, info, masked, register } from "../C.8/fixture"
 

@@ -790,6 +790,33 @@ test.concurrent("service registration replaces a stale owner with the bound addr
   }
 })
 
+test.concurrent("service registration rewrites wildcard bind addresses to loopback", async () => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), "opencode-service-wildcard-"))
+  const registration = path.join(root, "state", "opencode", "service-local.json")
+  try {
+    for (const [bind, expected] of [
+      ["0.0.0.0", "http://127.0.0.1:4321"],
+      ["::", "http://[::1]:4321"],
+      ["192.168.1.5", "http://192.168.1.5:4321"],
+    ] as const) {
+      const cleanup = await Effect.runPromise(
+        ServiceRegistration.register({
+          address: NetAddress.inetAddressFromIpStringUnsafe(bind, 4321),
+          password: "secret",
+          id: "owner",
+          file: registration,
+          shutdown: Effect.never,
+        }).pipe(Effect.scoped, Effect.provide(NodeFileSystem.layer)),
+      )
+      expect((await Bun.file(registration).json()).url).toBe(expected)
+      await Effect.runPromise(cleanup.pipe(Effect.provide(NodeFileSystem.layer)))
+      expect(await Bun.file(registration).exists()).toBe(false)
+    }
+  } finally {
+    await fs.rm(root, { recursive: true, force: true })
+  }
+})
+
 test.concurrent("a failed service stays registered and owns the selected port until stopped", async () => {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), "opencode-service-failed-"))
   const port = await availablePort()
