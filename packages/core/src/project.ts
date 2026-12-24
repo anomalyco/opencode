@@ -2,11 +2,12 @@ export * as Project from "./project.js"
 
 import { Cache, Context, Duration, Effect, Layer, Schedule, Schema, Scope } from "effect"
 import { ChildProcess } from "effect/process"
-import { and, asc, desc, eq, gte, isNotNull, isNull, lt, lte, ne, sql } from "drizzle-orm"
+import { and, asc, desc, eq, getTableColumns, gte, isNotNull, isNull, lt, lte, ne, sql } from "drizzle-orm"
 import path, { type PlatformPath } from "path"
 import { AbsolutePath } from "./schema.js"
 import { Bus } from "./bus.js"
 import { Database } from "./database/database.js"
+import { storedAbsolutePath } from "./database/path.js"
 import { EnvironmentHost } from "./environment/host.js"
 import { Worktree } from "@opencode/schema/worktree"
 import { FSUtil } from "@opencode/util/fs-util"
@@ -277,13 +278,35 @@ const layer = Layer.effect(
 
     const list = Effect.fn("Project.list")(function* (input?: ListInput) {
       const rows = yield* db
-        .select()
+        // Read paths as stored so an invalid worktree can be skipped before decoding its sandboxes.
+        .select({
+          ...getTableColumns(ProjectTable),
+          worktree: sql<string>`${ProjectTable.worktree}`,
+          sandboxes: sql<string>`${ProjectTable.sandboxes}`,
+        })
         .from(ProjectTable)
         .where(and(visibleProject, input?.archived ? undefined : isNull(ProjectTable.time_archived)))
         .orderBy(desc(ProjectTable.time_active), asc(ProjectTable.id))
         .all()
         .pipe(Effect.orDie)
-      return rows.map(fromRow)
+      return yield* Effect.forEach(rows, (row) => {
+        const prefix = "--path-format=absolute\n"
+        const worktree = storedAbsolutePath(
+          row.worktree.startsWith(prefix) ? row.worktree.slice(prefix.length) : row.worktree,
+        )
+        if (worktree === undefined) {
+          return Effect.logWarning("Skipping project with invalid stored worktree", { projectID: row.id }).pipe(
+            Effect.as([]),
+          )
+        }
+        return Effect.succeed([
+          fromRow({
+            ...row,
+            worktree: ProjectTable.worktree.mapFromDriverValue(worktree),
+            sandboxes: ProjectTable.sandboxes.mapFromDriverValue(row.sandboxes),
+          }),
+        ])
+      }).pipe(Effect.map((projects) => projects.flat()))
     })
 
     const update = Effect.fn("Project.update")(function* (input: UpdateInput) {

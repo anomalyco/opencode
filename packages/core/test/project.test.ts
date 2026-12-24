@@ -3,6 +3,7 @@ import { $ } from "bun"
 import fs from "fs/promises"
 import path from "path"
 import { Effect, Layer, Stream } from "effect"
+import { sql } from "drizzle-orm"
 import { AppNodeBuilder } from "@opencode/core/effect/app-node-builder"
 import { LayerNode } from "@opencode/util/effect/layer-node"
 import { Bus } from "@opencode/core/bus"
@@ -20,6 +21,45 @@ import { testEffect } from "./lib/effect"
 const it = testEffect(AppNodeBuilder.build(LayerNode.group([Project.node, Database.node, Bus.node])))
 
 describe("Project.list", () => {
+  it.effect("returns valid projects when stored worktrees are malformed", () =>
+    Effect.gen(function* () {
+      const db = (yield* Database.Service).db
+      const project = yield* Project.Service
+      yield* db
+        .insert(ProjectTable)
+        .values(
+          ["valid", "recovered", "relative", "relative-prefix", "unknown-prefix"].map((id) => ({
+            id: Project.ID.make(id),
+            worktree: abs(`/${id}`),
+            sandboxes: [],
+            time_active: 1,
+          })),
+        )
+        .run()
+      const malformed = [
+        { id: "recovered", worktree: `--path-format=absolute\n${abs("/recovered")}` },
+        { id: "relative", worktree: "relative/path" },
+        { id: "relative-prefix", worktree: "--path-format=absolute\nrelative/path" },
+        { id: "unknown-prefix", worktree: "--other-flag\n/unknown" },
+      ]
+      for (const row of malformed) {
+        yield* db.run(sql`UPDATE project SET worktree = ${row.worktree} WHERE id = ${row.id}`)
+      }
+      yield* db.run(sql`UPDATE project SET sandboxes = ${JSON.stringify(["relative/path"])} WHERE id = 'relative'`)
+
+      expect((yield* project.list()).map((item) => [item.id, item.canonical])).toEqual([
+        [Project.ID.make("recovered"), abs("/recovered")],
+        [Project.ID.make("valid"), abs("/valid")],
+      ])
+      expect(yield* db.all(sql`SELECT id, worktree FROM project WHERE id != 'valid' ORDER BY id`)).toEqual(
+        malformed.sort((a, b) => a.id.localeCompare(b.id)),
+      )
+      expect(yield* db.get(sql`SELECT sandboxes FROM project WHERE id = 'relative'`)).toEqual({
+        sandboxes: JSON.stringify(["relative/path"]),
+      })
+    }),
+  )
+
   it.effect("returns complete projects ordered by recent activity", () =>
     Effect.gen(function* () {
       const db = (yield* Database.Service).db
