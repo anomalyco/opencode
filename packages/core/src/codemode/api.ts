@@ -24,14 +24,21 @@ export const node = makeGlobalNode({
   deps: [],
 })
 
+export const origin = "http://opencode.local"
+
 /**
  * The API path and query an `opencode:///api/...` URL names.
  * Only that form is accepted: no host (which keeps `opencode://<host>/` free for reaching another server later) and
  * nothing outside `/api/`.
  */
 export function path(raw: string) {
-  const parsed = URL.parse(raw)
-  if (!parsed || !raw.startsWith("opencode:///") || !parsed.pathname.startsWith("/api/"))
+  const rest = raw.slice("opencode://".length)
+  // Parse under `http:` so normalization matches the `Request` sent to the server: `opencode:` is non-special in
+  // WHATWG URL and keeps `\` literal, while `http:` turns `\` into `/` and collapses `..`. Reject `\` in the path (not
+  // the query, which may hold Windows paths), and prepend `origin` so `opencode:////...` cannot supply a host.
+  const parsed =
+    raw.startsWith("opencode:///") && !rest.split(/[?#]/, 1)[0].includes("\\") ? URL.parse(`${origin}${rest}`) : null
+  if (!parsed || parsed.origin !== origin || !parsed.pathname.startsWith("/api/"))
     return Effect.fail(
       new TypeError(`Invalid opencode URI "${raw}": use opencode:///api/..., for example "opencode:///api/session".`),
     )

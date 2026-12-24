@@ -186,6 +186,7 @@ export function environment(bin?: string, filter?: { compatible?: boolean }) {
 type Cached = {
   readonly bin?: string
   readonly shell?: string
+  readonly comspec?: string
   readonly value: string
 }
 
@@ -202,12 +203,14 @@ export function resolve(input: ResolveInput, configShell?: string, options?: Opt
   const filter = input.priority === "compat" ? { compatible: true } : undefined
   if (configShell) return select(configShell, options, filter, bin)
   const shell = process.env.SHELL
+  const comspec = process.platform === "win32" ? process.env.COMSPEC : undefined
   if (options?.gitbash) return select(shell, options, filter, bin)
   const cached = input.priority === "compat" ? defaultCompatible : defaultConfigured
-  if (cached && cached.bin === bin && cached.shell === shell && exists(cached.value, bin)) return cached.value
+  if (cached && cached.bin === bin && cached.shell === shell && cached.comspec === comspec && exists(cached.value, bin))
+    return cached.value
   const value = environment(bin, filter)
-  if (input.priority === "compat") defaultCompatible = { bin, shell, value }
-  if (input.priority === "config") defaultConfigured = { bin, shell, value }
+  if (input.priority === "compat") defaultCompatible = { bin, shell, comspec, value }
+  if (input.priority === "config") defaultConfigured = { bin, shell, comspec, value }
   return value
 }
 
