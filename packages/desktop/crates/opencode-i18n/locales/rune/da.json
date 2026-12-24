@@ -150,6 +150,7 @@
   "rune.message.quote": "Citér",
   "rune.notice.backgroundShell": "Baggrunds-shell",
   "rune.openIn.failed": "Kunne ikke åbne",
+  "rune.openIn.systemEditor": "Systemeditor",
   "rune.queue.changeFailed": "Kunne ikke ændre køen",
   "rune.queue.label": "Prompts i kø",
   "rune.review.noGit": "Ikke et Git-repository",

@@ -35,6 +35,8 @@ use serde::Serialize;
 use serde_json::{Value, json};
 
 pub const FINDER: &str = "finder";
+/// Menu action that opens a file in the OS default application.
+pub const SYSTEM_EDITOR: &str = "system-editor";
 pub const STORAGE_NS: &str = "plugin.file";
 pub const STORAGE_KEY: &str = "openInApp";
 
@@ -715,8 +717,25 @@ pub fn finder_label(host: &dyn OpenInHost) -> &'static str {
     host.open_in().finder_label()
 }
 
-/// Handles a menu selection (`"copy"` or `"app:<id>"`) for `rel`.
+/// Opens `rel` with the OS default application through the validated, non-executable local
+/// opener (`openPath`), rejecting dangerous scripts/executables, bundles, and CLSIDs.
+pub fn open_system_editor(host: &mut dyn OpenInHost, rel: &str) {
+    if !can_open(host) {
+        return;
+    }
+    let Some(path) = resolve_path(host, rel) else { return };
+    if opencode_plugin_runtime::open_path::open_local_path(Path::new(&path)) {
+        return;
+    }
+    host.toast_fail(opencode_i18n::t!("rune.openIn.failed").to_owned(), String::new());
+}
+
+/// Handles a menu selection (`"copy"`, `"app:<id>"`, or `"system-editor"`) for `rel`.
 pub fn pick(host: &mut dyn OpenInHost, rel: &str, id: &str, reveal: bool, tx: &mut Tx) {
+    if id == SYSTEM_EDITOR {
+        open_system_editor(host, rel);
+        return;
+    }
     if id == "copy" {
         if let Some(p) = resolve_path(host, rel) {
             tx.copy(p.clone());

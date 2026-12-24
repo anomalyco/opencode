@@ -150,6 +150,7 @@
   "rune.message.quote": "උපුටා දක්වන්න",
   "rune.notice.backgroundShell": "පසුබිම් ෂෙල්",
   "rune.openIn.failed": "විවෘත කළ නොහැකි විය",
+  "rune.openIn.systemEditor": "පද්ධති සංස්කාරකය",
   "rune.queue.changeFailed": "පෝලිම වෙනස් කළ නොහැකි විය",
   "rune.queue.label": "පෝලිමේ ඇති ප්‍රොම්ප්ට්",
   "rune.review.noGit": "Git ගබඩාවක් නොවේ",

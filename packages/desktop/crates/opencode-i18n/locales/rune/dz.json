@@ -51,6 +51,7 @@
   "rune.menu.edit.findNext": "ཤུལ་མམ་འཚོལ་ནི",
   "rune.menu.edit.findPrevious": "ཧེ་མམ་འཚོལ་ནི",
   "rune.openIn.failed": "ཁ་ཕྱེ་མ་ཚུགས།",
+  "rune.openIn.systemEditor": "རིམ་པའི་རྩོམ་སྒྲིག་པ",
   "rune.scale.save": "གྲུབ་འབྲས་ཆ་མཉམ་སྲུང་བཞག་འབད།…",
   "rune.scale.tooLarge": "ནཱ་ལུ་སྟོན་ནི་ལུ་སྦོམ་དྲགས་པས། ({{size}})",
   "rune.search.draft": "ཟིན་བྲིས།",

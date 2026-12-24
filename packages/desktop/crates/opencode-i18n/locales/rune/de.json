@@ -150,6 +150,7 @@
   "rune.message.quote": "Zitieren",
   "rune.notice.backgroundShell": "Hintergrund-Shell",
   "rune.openIn.failed": "Konnte nicht geöffnet werden",
+  "rune.openIn.systemEditor": "Systemeditor",
   "rune.queue.changeFailed": "Warteschlange konnte nicht geändert werden",
   "rune.queue.label": "Eingereihte Prompts",
   "rune.review.noGit": "Kein Git-Repository",

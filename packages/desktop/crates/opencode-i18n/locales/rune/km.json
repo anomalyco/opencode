@@ -150,6 +150,7 @@
   "rune.message.quote": "ដកស្រង់",
   "rune.notice.backgroundShell": "Shell ផ្ទៃខាងក្រោយ",
   "rune.openIn.failed": "មិនអាចបើកបានទេ",
+  "rune.openIn.systemEditor": "កម្មវិធីកែសម្រួលប្រព័ន្ធ",
   "rune.queue.changeFailed": "មិនអាចប្តូរជួរបានទេ",
   "rune.queue.label": "ប្រអប់បញ្ចូលក្នុងជួរ",
   "rune.review.noGit": "មិនមែនជាឃ្លាំង Git ទេ",

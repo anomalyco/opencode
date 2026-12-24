@@ -150,6 +150,7 @@
   "rune.message.quote": "Cita",
   "rune.notice.backgroundShell": "Shell in background",
   "rune.openIn.failed": "Impossibile aprire",
+  "rune.openIn.systemEditor": "Editor di sistema",
   "rune.queue.changeFailed": "Impossibile modificare la coda",
   "rune.queue.label": "Prompt in coda",
   "rune.review.noGit": "Non è un repository Git",

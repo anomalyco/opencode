@@ -150,6 +150,7 @@
   "rune.message.quote": "Kutip",
   "rune.notice.backgroundShell": "Shell latar belakang",
   "rune.openIn.failed": "Tidak dapat dibuka",
+  "rune.openIn.systemEditor": "Editor sistem",
   "rune.queue.changeFailed": "Tidak dapat mengubah antrean",
   "rune.queue.label": "Prompt dalam antrean",
   "rune.review.noGit": "Bukan repositori Git",

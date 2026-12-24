@@ -150,6 +150,7 @@
   "rune.message.quote": "Παράθεση",
   "rune.notice.backgroundShell": "Shell στο παρασκήνιο",
   "rune.openIn.failed": "Δεν ήταν δυνατό το άνοιγμα",
+  "rune.openIn.systemEditor": "Επεξεργαστής συστήματος",
   "rune.queue.changeFailed": "Δεν ήταν δυνατή η αλλαγή της ουράς",
   "rune.queue.label": "Προτροπές σε ουρά",
   "rune.review.noGit": "Δεν είναι αποθετήριο Git",

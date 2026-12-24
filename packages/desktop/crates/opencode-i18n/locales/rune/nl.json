@@ -150,6 +150,7 @@
   "rune.message.quote": "Citeren",
   "rune.notice.backgroundShell": "Shell op de achtergrond",
   "rune.openIn.failed": "Kan niet openen",
+  "rune.openIn.systemEditor": "Systeem-editor",
   "rune.queue.changeFailed": "Kan de wachtrij niet wijzigen",
   "rune.queue.label": "Prompts in de wachtrij",
   "rune.review.noGit": "Geen Git-repository",

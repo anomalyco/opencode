@@ -150,6 +150,7 @@
   "rune.message.quote": "Citovať",
   "rune.notice.backgroundShell": "Shell na pozadí",
   "rune.openIn.failed": "Nepodarilo sa otvoriť",
+  "rune.openIn.systemEditor": "Systémový editor",
   "rune.queue.changeFailed": "Front sa nepodarilo zmeniť",
   "rune.queue.label": "Výzvy vo fronte",
   "rune.review.noGit": "Nejde o repozitár Git",

@@ -150,6 +150,7 @@
   "rune.message.quote": "ციტირება",
   "rune.notice.backgroundShell": "ფონური shell",
   "rune.openIn.failed": "გახსნა ვერ მოხერხდა",
+  "rune.openIn.systemEditor": "სისტემის რედაქტორი",
   "rune.queue.changeFailed": "რიგის შეცვლა ვერ მოხერხდა",
   "rune.queue.label": "რიგში მყოფი მოთხოვნები",
   "rune.review.noGit": "Git რეპოზიტორია არ არის",

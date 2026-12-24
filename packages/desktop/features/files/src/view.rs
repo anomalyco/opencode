@@ -77,26 +77,35 @@ fn on_tree_row_press(host: &mut dyn FilesHost, sid: &str, id: &str, is_dir: bool
 }
 
 /// Desktop's `OpenInAppMenuItemsV2`: "Open in" over each app with its mark (the current one
-/// checked, from the toolbar), then Copy path.
-pub(crate) fn open_in_menu(host: &dyn FilesHost, with_current: bool) -> Menu {
+/// checked, from the toolbar), the optional System editor entry for file context menus, then
+/// Copy path.
+pub(crate) fn open_in_menu(host: &dyn FilesHost, with_current: bool, system_editor: bool) -> Menu {
     let apps = host
         .open_in_menu_options(with_current)
         .into_iter()
         .map(|opt| Item::new(opt.item_id, opt.label).app_icon(opt.icon).checked(opt.checked));
     // menu-v2 content is at least 160 pt wide (`menu.css`).
-    Menu::new(opencode_i18n::t!("plugin.file.open.in"))
+    let menu = Menu::new(opencode_i18n::t!("plugin.file.open.in"))
         .min_width(160.0)
         .group(opencode_i18n::t!("plugin.file.open.in"))
-        .items(apps)
-        .separator()
+        .items(apps);
+    let menu = if system_editor {
+        menu.item(
+            Item::new("system-editor", opencode_i18n::t!("rune.openIn.systemEditor"))
+                .icon(&ic::OPEN_FILE),
+        )
+    } else {
+        menu
+    };
+    menu.separator()
         .item(Item::new("copy", opencode_i18n::t!("plugin.file.open.copyPath")).weak_icon(&ic::COPY))
 }
 
-fn open_tree_context_menu(host: &mut dyn FilesHost, rel: &str, press: PointerPress, tx: &mut Tx) {
+fn open_tree_context_menu(host: &mut dyn FilesHost, rel: &str, is_file: bool, press: PointerPress, tx: &mut Tx) {
     if !host.can_open_in() {
         return;
     }
-    let menu = open_in_menu(host, false);
+    let menu = open_in_menu(host, false, is_file);
     let rel = rel.to_owned();
     tx.instant();
     host.open_context_menu(
@@ -112,11 +121,11 @@ fn open_tree_context_menu(host: &mut dyn FilesHost, rel: &str, press: PointerPre
     );
 }
 
-fn attach_open_in_context<H: FilesHost + 'static>(row: El, rel: Rc<str>) -> El {
+fn attach_open_in_context<H: FilesHost + 'static>(row: El, rel: Rc<str>, is_file: bool) -> El {
     let dragged = Rc::clone(&rel);
     row.drag_out(move |s: &H| s.open_in_drag_item(&dragged))
         .on_secondary_press(move |s: &mut H, press: PointerPress, tx: &mut Tx| {
-            open_tree_context_menu(s, &rel, press, tx);
+            open_tree_context_menu(s, &rel, is_file, press, tx);
         })
 }
 
@@ -272,7 +281,7 @@ fn render_tree_row(
     i: usize,
     raw: usize,
     attach_pick: &dyn Fn(El, Rc<str>, bool) -> El,
-    attach_ctx: fn(El, Rc<str>) -> El,
+    attach_ctx: fn(El, Rc<str>, bool) -> El,
 ) -> El {
     let Some(w) = s.files().sessions.get(ctx.sid) else {
         return el().h(TREE_ROW_H);
@@ -308,7 +317,7 @@ fn render_tree_row(
     };
     let r = attach_pick(r, Rc::clone(&id), is_dir);
     let r = r.children(status.map(|st| chrome::change_letter(ctx.pal, st).ml(6.0)));
-    attach_ctx(r, id)
+    attach_ctx(r, id, !is_dir)
 }
 
 struct TreeViewArgs<'a> {
@@ -347,7 +356,7 @@ fn build_tree_row_at(
     st: &TreeRowState,
     i: usize,
     attach_default_pick: fn(El, &str, Rc<str>, bool) -> El,
-    attach_ctx: fn(El, Rc<str>) -> El,
+    attach_ctx: fn(El, Rc<str>, bool) -> El,
 ) -> El {
     let ctx = TreeRowCtx {
         sid: &st.sid,

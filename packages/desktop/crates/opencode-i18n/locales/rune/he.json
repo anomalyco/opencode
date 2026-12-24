@@ -150,6 +150,7 @@
   "rune.message.quote": "ציטוט",
   "rune.notice.backgroundShell": "Shell ברקע",
   "rune.openIn.failed": "לא ניתן היה לפתוח",
+  "rune.openIn.systemEditor": "עורך המערכת",
   "rune.queue.changeFailed": "לא ניתן היה לשנות את התור",
   "rune.queue.label": "פרומפטים בתור",
   "rune.review.noGit": "לא מאגר Git",

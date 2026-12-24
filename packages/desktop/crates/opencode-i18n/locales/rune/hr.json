@@ -150,6 +150,7 @@
   "rune.message.quote": "Citiraj",
   "rune.notice.backgroundShell": "Ljuska u pozadini",
   "rune.openIn.failed": "Nije moguće otvoriti",
+  "rune.openIn.systemEditor": "Sustavni uređivač",
   "rune.queue.changeFailed": "Red čekanja nije moguće promijeniti",
   "rune.queue.label": "Upiti u redu čekanja",
   "rune.review.noGit": "Nije Git repozitorij",

@@ -150,6 +150,7 @@
   "rune.message.quote": "Iqtibos keltirish",
   "rune.notice.backgroundShell": "Fondagi shell",
   "rune.openIn.failed": "Ochib bo‘lmadi",
+  "rune.openIn.systemEditor": "Tizim muharriri",
   "rune.queue.changeFailed": "Navbatni o‘zgartirib bo‘lmadi",
   "rune.queue.label": "Navbatdagi promptlar",
   "rune.review.noGit": "Git ombori emas",

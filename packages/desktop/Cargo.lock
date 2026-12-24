@@ -1461,6 +1461,7 @@ dependencies = [
  "opencode-i18n",
  "opencode-kernel",
  "opencode-kit",
+ "opencode-plugin-runtime",
  "rune",
  "serde",
  "serde_json",

@@ -318,6 +318,7 @@
   "rune.office.engine.verifyingDetail": "正在检查程序包的完整性和签名。",
   "rune.openIn.failed": "无法打开",
   "rune.openIn.powershell7": "PowerShell 7",
+  "rune.openIn.systemEditor": "系统编辑器",
   "rune.permission.queue": "{{current}} / {{total}}",
   "rune.plugins.inspect": "检查",
   "rune.plugins.inspector.close": "关闭",

@@ -150,6 +150,7 @@
   "rune.message.quote": "Иш татах",
   "rune.notice.backgroundShell": "Арын shell",
   "rune.openIn.failed": "Нээж чадсангүй",
+  "rune.openIn.systemEditor": "Системийн засварлагч",
   "rune.queue.changeFailed": "Дарааллыг өөрчилж чадсангүй",
   "rune.queue.label": "Дараалалд буй промптууд",
   "rune.review.noGit": "Git репозитори биш",

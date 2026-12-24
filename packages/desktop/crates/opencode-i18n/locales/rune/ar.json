@@ -150,6 +150,7 @@
   "rune.message.quote": "اقتباس",
   "rune.notice.backgroundShell": "Shell في الخلفية",
   "rune.openIn.failed": "تعذّر الفتح",
+  "rune.openIn.systemEditor": "محرر النظام",
   "rune.queue.changeFailed": "تعذّر تغيير قائمة الانتظار",
   "rune.queue.label": "الموجّهات في قائمة الانتظار",
   "rune.review.noGit": "ليس مستودع Git",

@@ -150,6 +150,7 @@
   "rune.message.quote": "Trích dẫn",
   "rune.notice.backgroundShell": "Shell chạy nền",
   "rune.openIn.failed": "Không thể mở",
+  "rune.openIn.systemEditor": "Trình chỉnh sửa hệ thống",
   "rune.queue.changeFailed": "Không thể thay đổi hàng đợi",
   "rune.queue.label": "Lời nhắc đang xếp hàng",
   "rune.review.noGit": "Không phải kho Git",

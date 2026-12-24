@@ -91,7 +91,7 @@ fn render_filtered_row(
     ctx: &FilteredRowCtx<'_>,
     i: usize,
     attach_pick: &dyn Fn(El, Rc<str>) -> El,
-    attach_ctx: fn(El, Rc<str>) -> El,
+    attach_ctx: fn(El, Rc<str>, bool) -> El,
 ) -> El {
     let pal = ctx.pal;
     let path = &ctx.filtered[i];
@@ -152,7 +152,7 @@ fn render_filtered_row(
         None => r,
     };
     let r = r.children(status.map(|st| chrome::change_letter(pal, st)));
-    attach_ctx(r, id)
+    attach_ctx(r, id, true)
 }
 
 /// Like [`filtered_files_view`], replacing row press handlers with `pick` when provided.

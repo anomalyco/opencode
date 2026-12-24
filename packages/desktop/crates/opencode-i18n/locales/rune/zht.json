@@ -150,6 +150,7 @@
   "rune.message.quote": "引用",
   "rune.notice.backgroundShell": "背景 Shell",
   "rune.openIn.failed": "無法開啟",
+  "rune.openIn.systemEditor": "系統編輯器",
   "rune.queue.changeFailed": "無法變更佇列",
   "rune.queue.label": "已排入佇列的提示",
   "rune.review.noGit": "不是 Git 儲存庫",

@@ -150,6 +150,7 @@
   "rune.message.quote": "Cytuj",
   "rune.notice.backgroundShell": "Powłoka w tle",
   "rune.openIn.failed": "Nie udało się otworzyć",
+  "rune.openIn.systemEditor": "Edytor systemowy",
   "rune.queue.changeFailed": "Nie udało się zmienić kolejki",
   "rune.queue.label": "Prompty w kolejce",
   "rune.review.noGit": "To nie jest repozytorium Git",

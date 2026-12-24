@@ -150,6 +150,7 @@
   "rune.message.quote": "Vitna í",
   "rune.notice.backgroundShell": "Skel í bakgrunni",
   "rune.openIn.failed": "Ekki tókst að opna",
+  "rune.openIn.systemEditor": "Kerfisritill",
   "rune.queue.changeFailed": "Ekki tókst að breyta biðröðinni",
   "rune.queue.label": "Kvaðningar í biðröð",
   "rune.review.noGit": "Ekki Git-geymsla",

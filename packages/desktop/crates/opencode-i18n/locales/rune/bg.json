@@ -150,6 +150,7 @@
   "rune.message.quote": "Цитиране",
   "rune.notice.backgroundShell": "Обвивка във фонов режим",
   "rune.openIn.failed": "Не може да се отвори",
+  "rune.openIn.systemEditor": "Системен редактор",
   "rune.queue.changeFailed": "Опашката не можа да се промени",
   "rune.queue.label": "Подкани на опашката",
   "rune.review.noGit": "Не е Git хранилище",

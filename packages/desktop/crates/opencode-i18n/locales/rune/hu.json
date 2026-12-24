@@ -150,6 +150,7 @@
   "rune.message.quote": "Idézés",
   "rune.notice.backgroundShell": "Háttérben futó shell",
   "rune.openIn.failed": "Nem sikerült megnyitni",
+  "rune.openIn.systemEditor": "Rendszer-szerkesztő",
   "rune.queue.changeFailed": "Nem sikerült módosítani a sort",
   "rune.queue.label": "Sorban álló utasítások",
   "rune.review.noGit": "Nem Git-tároló",

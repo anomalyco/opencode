@@ -424,6 +424,7 @@
   "rune.notice.effortDefault": "Aswir n lǧehd yuɣal ɣer « Amezwer »",
   "rune.notice.effortSwitched": "Aswir n lǧehd yuɣal ɣer {{effort}}",
   "rune.openIn.failed": "Ur nezmir ara ad neldi",
+  "rune.openIn.systemEditor": "Amaẓrag n unagraw",
   "rune.question.next": "Asteqsi uḍfir",
   "rune.question.previous": "Asteqsi yezrin",
   "rune.queue.changeFailed": "Ur nezmir ara ad nbeddel tabdart n uraǧu",

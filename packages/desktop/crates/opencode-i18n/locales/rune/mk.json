@@ -150,6 +150,7 @@
   "rune.message.quote": "Цитирај",
   "rune.notice.backgroundShell": "Shell во заднина",
   "rune.openIn.failed": "Не може да се отвори",
+  "rune.openIn.systemEditor": "Системски уредувач",
   "rune.queue.changeFailed": "Редот не може да се промени",
   "rune.queue.label": "Барања во ред",
   "rune.review.noGit": "Не е Git складиште",

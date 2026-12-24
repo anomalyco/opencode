@@ -150,6 +150,7 @@
   "rune.message.quote": "ကိုးကားရန်",
   "rune.notice.backgroundShell": "နောက်ခံ Shell",
   "rune.openIn.failed": "ဖွင့်၍ မရပါ",
+  "rune.openIn.systemEditor": "စနစ် တည်းဖြတ်ကိရိယာ",
   "rune.queue.changeFailed": "တန်းစီကို ပြောင်း၍ မရပါ",
   "rune.queue.label": "တန်းစီထားသော Prompt များ",
   "rune.review.noGit": "Git သိုလှောင်ရာ မဟုတ်ပါ",
