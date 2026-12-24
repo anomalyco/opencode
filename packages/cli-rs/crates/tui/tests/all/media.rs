@@ -961,17 +961,21 @@ fn normalized(value: &Value, dir: &std::path::Path) -> Value {
     let raw = dir.to_string_lossy();
     let url = url::Url::from_file_path(dir).unwrap();
     let prefix = url.as_str().trim_end_matches('/');
-    fn rewrite(value: &Value, raw: &str, prefix: &str) -> Value {
+    // Node/Bun's `pathToFileURL` percent-encodes `~` (e.g. `RUNNER~1` on Windows); `Url::from_file_path` leaves it.
+    let encoded = prefix.replace('~', "%7E");
+    fn rewrite(value: &Value, raw: &str, prefix: &str, encoded: &str) -> Value {
         match value {
-            Value::String(text) => Value::String(text.replace(prefix, "file://<state>").replace(raw, "<state>")),
-            Value::Array(items) => Value::Array(items.iter().map(|item| rewrite(item, raw, prefix)).collect()),
+            Value::String(text) => Value::String(
+                text.replace(prefix, "file://<state>").replace(encoded, "file://<state>").replace(raw, "<state>"),
+            ),
+            Value::Array(items) => Value::Array(items.iter().map(|item| rewrite(item, raw, prefix, encoded)).collect()),
             Value::Object(map) => {
-                Value::Object(map.iter().map(|(k, v)| (k.clone(), rewrite(v, raw, prefix))).collect())
+                Value::Object(map.iter().map(|(k, v)| (k.clone(), rewrite(v, raw, prefix, encoded))).collect())
             }
             other => other.clone(),
         }
     }
-    rewrite(value, &raw, prefix)
+    rewrite(value, &raw, prefix, &encoded)
 }
 
 /// History and the stash keep a prompt's videos as files under the state directory, named for their content, and a

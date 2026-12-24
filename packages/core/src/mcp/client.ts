@@ -63,18 +63,10 @@ import {
   RequestInterruptedError,
   SessionExpiredError,
   SkillMismatchError,
+  toError,
 } from "./errors.js"
 
-export {
-  ConnectError,
-  EventStreamRejectedError,
-  EventStreamTerminatedError,
-  NeedsAuthError,
-  ReplyLostError,
-  RequestInterruptedError,
-  SessionExpiredError,
-  SkillMismatchError,
-}
+export { ConnectError, EventStreamTerminatedError, NeedsAuthError, SkillMismatchError }
 
 const DEFAULT_STARTUP_TIMEOUT = 30_000
 const DEFAULT_CATALOG_TIMEOUT = 30_000
@@ -87,20 +79,20 @@ export const ProbeTimeout = Context.Reference<number>("@opencode/McpClient/Probe
 })
 // SEP-2243 HeaderMismatch; the SDK does not export the constant.
 const HEADER_MISMATCH = -32020
-const toError = (error: unknown) => (error instanceof Error ? error : new Error(String(error)))
 
-// JSON object members and required are unordered, but arrays such as enum and anyOf retain their rendered order.
-const canonicalize = (value: unknown): unknown => {
-  if (Array.isArray(value)) return value.map(canonicalize)
+// JSON object members and schema required arrays are unordered, but literal values and other arrays retain order.
+const LITERAL_KEYS = new Set(["const", "default", "example", "examples", "enum"])
+const canonicalize = (value: unknown, inLiteral = false): unknown => {
+  if (Array.isArray(value)) return value.map((entry) => canonicalize(entry, inLiteral))
   if (!isRecord(value)) return value
   return Object.fromEntries(
     Object.entries(value)
       .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
       .map(([key, entry]) => [
         key,
-        key === "required" && Array.isArray(entry) && entry.every((item) => typeof item === "string")
+        !inLiteral && key === "required" && Array.isArray(entry) && entry.every((item) => typeof item === "string")
           ? [...entry].sort()
-          : canonicalize(entry),
+          : canonicalize(entry, inLiteral || LITERAL_KEYS.has(key)),
       ]),
   )
 }
@@ -144,10 +136,13 @@ const UNGRANTED_SILENCE = Duration.seconds(30 * MISSED_HEARTBEATS)
 const EVENT_LIST_PAGES = 100
 // A watch that was down for long resumes with at most this much backlog, not everything since its cursor.
 const REPLAY_LIMIT_MS = 60 * 60 * 1_000
+// Client-side floor (above SEP-3415's 1s default) keeps a server from inducing a tight poll loop.
+const POLL_INTERVAL_FLOOR_MS = 3_000
 
 /** Experimental: MCP Events is a beta extension; may change without compatibility guarantees. */
 export const EventType = Schema.Struct({
   name: Schema.String,
+  title: Schema.optional(Schema.String),
   description: Schema.optional(Schema.String),
   /** Any of "poll", "push" and "webhook"; modes added later pass through. */
   delivery: Schema.NonEmptyArray(Schema.String),
@@ -193,6 +188,22 @@ const EventNotification = Schema.toStandardSchemaV1(
 )
 const HeartbeatNotification = Schema.toStandardSchemaV1(Schema.Struct({ cursor: Cursor, ...Subscribed }))
 const ErrorNotification = Schema.toStandardSchemaV1(Schema.Struct({ error: EventError, ...Subscribed }))
+const PollResult = Schema.toStandardSchemaV1(
+  Schema.Struct({
+    events: Schema.Array(
+      Schema.Struct({
+        eventId: Schema.String,
+        name: Schema.String,
+        timestamp: Schema.String.check(Schema.isPattern(ISO_8601)),
+        data: Schema.Record(Schema.String, Schema.Json),
+      }),
+    ),
+    cursor: Cursor,
+    truncated: Schema.Boolean,
+    hasMore: Schema.Boolean,
+    nextPollMs: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
+  }),
+)
 
 /**
  * One message on an event stream. Persist the latest non-null `cursor` to resume from it.
@@ -337,18 +348,19 @@ export interface Events {
   /** Every event type the server offers (`events/list`), leaving out those whose schemas can't be used. */
   readonly list: () => Effect.Effect<ReadonlyArray<EventType>, Error>
   /**
-   * Fails with EventStreamRejectedError when an event type is unknown, offers no push delivery, or doesn't accept
-   * these arguments. `stream` runs the same check before opening.
+   * Fails with EventStreamRejectedError when an event type is unknown, offers neither push nor poll delivery, or
+   * doesn't accept these arguments. `stream` runs the same check before opening.
    */
   readonly check: (input: {
     readonly name: string
     readonly arguments?: Record<string, unknown>
   }) => Effect.Effect<void, Error>
   /**
-   * Push delivery (`events/stream`) from `cursor`, or from now. Ends when the server closes the stream. Fails with
-   * EventStreamRejectedError when the server refuses the subscription, EventStreamTerminatedError when it ends it,
-   * and with another error when the stream breaks or misses three heartbeats, after which it can be opened again
-   * from the last cursor. Interrupting it cancels it. Events whose name or data don't match the event type are dropped.
+   * Push delivery (`events/stream`), falling back to polling (`events/poll`) when only poll is offered, from `cursor`
+   * or from now. Ends when the server closes a push stream. Fails with EventStreamRejectedError when the server
+   * refuses the subscription, EventStreamTerminatedError when it ends a push stream, and with another error when a
+   * push stream breaks or misses three heartbeats, after which it can be opened again from the last cursor.
+   * Interrupting it cancels it. Events whose name or data don't match the event type are dropped.
    */
   readonly stream: (input: {
     readonly name: string
@@ -793,11 +805,160 @@ export const connect = Effect.fnUntraced(function* (options: ConnectOptions) {
       if (!eventTypes.has(input.name)) yield* listEvents()
       const known = eventTypes.get(input.name)
       const reject = (code: number, message: string) => new EventStreamRejectedError({ server, code, message })
-      if (!known?.type.delivery.includes("push"))
-        return yield* reject(-32023, `No push event type ${input.name} on MCP server ${server}`)
+      if (!known?.type.delivery.some((mode) => mode === "push" || mode === "poll"))
+        return yield* reject(-32023, `No push or poll event type ${input.name} on MCP server ${server}`)
       if (!known.arguments(input.arguments ?? {}))
         return yield* reject(-32602, `Arguments for ${input.name} do not match its inputSchema`)
     })
+    const pushEvents: Events["stream"] = (input) =>
+      Stream.callback<EventMessage, Error>((queue) =>
+        Effect.gen(function* () {
+          const stream: OpenStream = {
+            queue,
+            heard: yield* Queue.sliding<void>(1),
+            silence: UNGRANTED_SILENCE,
+          }
+          yield* Effect.addFinalizer(() =>
+            Effect.sync(() => {
+              for (const [id, open] of streams) if (open === stream) streams.delete(id)
+            }),
+          )
+          // Heartbeats, not a request timeout, tell a quiet stream from a dead one. Each message restarts
+          // the deadline, using the grant it may have just changed.
+          yield* Effect.suspend(() => Queue.take(stream.heard).pipe(Effect.timeout(stream.silence))).pipe(
+            Effect.forever,
+            Effect.catch(() =>
+              Queue.fail(queue, new Error(`MCP server ${server} stopped sending event stream heartbeats`)),
+            ),
+            Effect.forkScoped,
+          )
+          const params =
+            typeof input.cursor === "string" && input.maxAgeMs === undefined
+              ? { ...input, maxAgeMs: REPLAY_LIMIT_MS }
+              : input
+          // Interrupting the request cancels the stream; the server closing it resolves the request.
+          const request = Effect.tryPromise({
+            try: (signal) =>
+              client.request({ method: "events/stream", params }, AnyValue, {
+                signal,
+                headers: paramHeaders(eventTypes.get(input.name)?.headers ?? [], input.arguments),
+                timeout: Infinity,
+                // Routes the stream's notifications, which can arrive before the request settles.
+                onRequestId: (id) => streams.set(String(id), stream),
+              }),
+            catch: (error) => error,
+          })
+          // A modern server rejects headers mirrored from a stale or unlisted event type before opening
+          // the stream, so relist and retry once with the fresh schema.
+          yield* request.pipe(
+            Effect.catchIf(
+              (error) => error instanceof ProtocolError && error.code === HEADER_MISMATCH,
+              () => listEvents().pipe(Effect.andThen(request)),
+            ),
+            Effect.mapError((error) =>
+              error instanceof ProtocolError && EVENT_STREAM_REJECTED.has(error.code)
+                ? new EventStreamRejectedError({ server, code: error.code, message: error.message })
+                : failure(error),
+            ),
+            Effect.tapError((error) =>
+              Effect.logWarning("failed to stream MCP events", { server, error: error.message }),
+            ),
+            Effect.matchEffect({
+              onFailure: (error) => Queue.fail(queue, error),
+              onSuccess: () => Queue.end(queue),
+            }),
+            Effect.forkScoped,
+          )
+        }),
+      )
+    const pollEvents: Events["stream"] = (input) =>
+      Stream.callback<EventMessage, Error>((queue) =>
+        Effect.gen(function* () {
+          let cursor = input.cursor ?? null
+          let initial = true
+          yield* Effect.gen(function* () {
+            while (true) {
+              const params = {
+                name: input.name,
+                arguments: input.arguments,
+                cursor,
+                ...(initial && typeof input.cursor === "string"
+                  ? { maxAgeMs: input.maxAgeMs ?? REPLAY_LIMIT_MS }
+                  : {}),
+              }
+              const request = Effect.tryPromise({
+                try: (signal) =>
+                  client.request({ method: "events/poll", params }, PollResult, {
+                    ...catalog,
+                    signal,
+                    headers: paramHeaders(eventTypes.get(input.name)?.headers ?? [], input.arguments),
+                  }),
+                catch: (error) => error,
+              })
+              const result = yield* request.pipe(
+                Effect.catchIf(
+                  (error) => error instanceof ProtocolError && error.code === HEADER_MISMATCH,
+                  () =>
+                    listEvents().pipe(
+                      Effect.andThen(() => {
+                        const delivery = eventTypes.get(input.name)?.type.delivery ?? []
+                        if (delivery.some((mode) => mode === "poll")) return request
+                        // follow reopens a cleanly ended stream and selects the newly advertised push delivery.
+                        if (delivery.some((mode) => mode === "push")) return Effect.succeed(undefined)
+                        return Effect.fail(
+                          new EventStreamRejectedError({
+                            server,
+                            code: -32023,
+                            message: `No push or poll event type ${input.name} on MCP server ${server}`,
+                          }),
+                        )
+                      }),
+                    ),
+                ),
+                Effect.mapError((error) =>
+                  error instanceof EventStreamRejectedError
+                    ? error
+                    : error instanceof ProtocolError && EVENT_STREAM_REJECTED.has(error.code)
+                      ? new EventStreamRejectedError({ server, code: error.code, message: error.message })
+                      : failure(error),
+                ),
+              )
+              if (!result) return yield* Queue.end(queue)
+              const messages: EventMessage[] = [
+                ...(initial || result.truncated
+                  ? [
+                      {
+                        type: "active" as const,
+                        // A batch cursor is safe only after every event before it has been delivered.
+                        cursor: result.events.length === 0 ? result.cursor : cursor,
+                        truncated: result.truncated,
+                      },
+                    ]
+                  : []),
+                ...result.events.map((event, index) => ({
+                  type: "event" as const,
+                  ...event,
+                  cursor: index === result.events.length - 1 ? result.cursor : cursor,
+                })),
+                // The payload filter can drop the last event, so always finish the batch with its checkpoint.
+                { type: "heartbeat", cursor: result.cursor },
+              ]
+              const progress = result.events.length > 0 || result.cursor !== cursor
+              initial = false
+              cursor = result.cursor
+              yield* Effect.forEach(messages, (message) => Queue.offer(queue, message), { discard: true })
+              if (!result.hasMore || !progress)
+                yield* Effect.sleep(Math.max(POLL_INTERVAL_FLOOR_MS, result.nextPollMs))
+            }
+          }).pipe(
+            Effect.tapError((error) =>
+              Effect.logWarning("failed to poll MCP events", { server, error: error.message }),
+            ),
+            Effect.catch((error) => Queue.fail(queue, error)),
+            Effect.forkScoped,
+          )
+        }),
+      )
     // MCP Skills (SEP-2640), a beta extension, serves skill files as resources.
     const skills =
       options.skills && advertised("resources") ? new SkillsClient(client, { skipInvalid: true }) : undefined
@@ -815,71 +976,17 @@ export const connect = Effect.fnUntraced(function* (options: ConnectOptions) {
               list: listEvents,
               check: checkEvent,
               stream: (input) =>
-                Stream.callback<EventMessage, Error>((queue) =>
-                  Effect.gen(function* () {
-                    const stream: OpenStream = {
-                      queue,
-                      heard: yield* Queue.sliding<void>(1),
-                      silence: UNGRANTED_SILENCE,
-                    }
-                    yield* Effect.addFinalizer(() =>
-                      Effect.sync(() => {
-                        for (const [id, open] of streams) if (open === stream) streams.delete(id)
-                      }),
-                    )
-                    // Heartbeats, not a request timeout, tell a quiet stream from a dead one. Each message restarts
-                    // the deadline, using the grant it may have just changed.
-                    yield* Effect.suspend(() => Queue.take(stream.heard).pipe(Effect.timeout(stream.silence))).pipe(
-                      Effect.forever,
-                      Effect.catch(() =>
-                        Queue.fail(queue, new Error(`MCP server ${server} stopped sending event stream heartbeats`)),
-                      ),
-                      Effect.forkScoped,
-                    )
-                    const params =
-                      typeof input.cursor === "string" && input.maxAgeMs === undefined
-                        ? { ...input, maxAgeMs: REPLAY_LIMIT_MS }
-                        : input
-                    // Interrupting the request cancels the stream; the server closing it resolves the request.
-                    const request = Effect.tryPromise({
-                      try: (signal) =>
-                        client.request({ method: "events/stream", params }, AnyValue, {
-                          signal,
-                          headers: paramHeaders(eventTypes.get(input.name)?.headers ?? [], input.arguments),
-                          timeout: Infinity,
-                          // Routes the stream's notifications, which can arrive before the request settles.
-                          onRequestId: (id) => streams.set(String(id), stream),
-                        }),
-                      catch: (error) => error,
-                    })
-                    // A modern server rejects headers mirrored from a stale or unlisted event type before opening
-                    // the stream, so relist and retry once with the fresh schema.
-                    yield* checkEvent(input).pipe(
-                      Effect.andThen(
-                        request.pipe(
-                          Effect.catchIf(
-                            (error) => error instanceof ProtocolError && error.code === HEADER_MISMATCH,
-                            () => listEvents().pipe(Effect.andThen(request)),
-                          ),
-                        ),
-                      ),
-                      Effect.mapError((error) =>
-                        error instanceof EventStreamRejectedError
-                          ? error
-                          : error instanceof ProtocolError && EVENT_STREAM_REJECTED.has(error.code)
-                            ? new EventStreamRejectedError({ server, code: error.code, message: error.message })
-                            : failure(error),
-                      ),
-                      Effect.tapError((error) =>
-                        Effect.logWarning("failed to stream MCP events", { server, error: error.message }),
-                      ),
-                      Effect.matchEffect({
-                        onFailure: (error) => Queue.fail(queue, error),
-                        onSuccess: () => Queue.end(queue),
-                      }),
-                      Effect.forkScoped,
-                    )
-                  }),
+                Stream.unwrap(
+                  checkEvent(input).pipe(
+                    Effect.map(() =>
+                      eventTypes.get(input.name)?.type.delivery.includes("push")
+                        ? pushEvents(input)
+                        : pollEvents(input),
+                    ),
+                    Effect.tapError((error) =>
+                      Effect.logWarning("failed to stream MCP events", { server, error: error.message }),
+                    ),
+                  ),
                 ).pipe(
                   Stream.filterEffect((message) =>
                     message.type !== "event" ||
