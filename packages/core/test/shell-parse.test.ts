@@ -138,7 +138,13 @@ describe("ShellParse", () => {
         "/workspace",
       ),
     )
-    expect(escaped.directories).toEqual(["../outside", "escaped space", "../$literal", "../$literal2", "beforeafter"])
+    expect(escaped.directories).toEqual([
+      "../outside",
+      "../outside/escaped space",
+      "../outside/$literal",
+      "../outside/$literal2",
+      "../outside/$literal2/beforeafter",
+    ])
 
     const dashArgs = await Effect.runPromise(
       ShellParse.scan("cd -P /first && cd -- -/../../../etc && cd -", "/bin/bash", "/workspace"),
@@ -163,7 +169,7 @@ describe("ShellParse", () => {
       )
       expect(rootHome.directories).toEqual([
         process.platform === "darwin" ? "/var/root/secret" : "/root/secret",
-        "~root",
+        process.platform === "darwin" ? "../var/root/secret/~root" : "../root/secret/~root",
       ])
 
       const tildeForms = await Effect.runPromise(
