@@ -12,7 +12,7 @@ const ID: &str = "per_story_permission";
 const VARIANTS: &[(&str, usize)] = &[
     ("Bash", 0), ("Long list", 1), ("No description", 2), ("Long command", 3),
     ("Queued", 4), ("Automation", 5), ("Long script", 6), ("Once only", 7), ("No target", 8),
-    ("File read", 9), ("Tool arguments", 10),
+    ("File read", 9), ("Tool arguments", 10), ("Shell automation", 11),
 ];
 const KEYS: &[Trigger] = &[
     replay(open),
@@ -86,6 +86,15 @@ fn ask_soon(s: &mut App) {
         10 => json!({
             "id": ID, "sessionID": sid, "action": "github_create_issue", "resources": ["*"], "save": ["*"],
             "metadata": { "input": { "repository": "acme/lumen", "title": "Fix reconnect backoff" } }
+        }),
+        11 => json!({
+            "id": ID, "sessionID": sid, "action": "shell",
+            "resources": ["find /var/tmp/opencode -type f -mtime +7 -delete && df -h /var/tmp"],
+            "metadata": {
+                "automation": "Nightly artifact cleanup", "unattended": true,
+                "trigger": { "type": "cron", "cron": "0 2 * * *" },
+                "command": "find /var/tmp/opencode -type f -mtime +7 -delete && df -h /var/tmp"
+            }
         }),
         _ => json!({ "id": ID, "sessionID": sid, "action": action, "resources": resources, "save": resources }),
     };

@@ -104,6 +104,11 @@ pub(crate) fn preview_words<S: TimelineHost>(p: &Pal, head: &str) -> El {
     log::visible::<S>(p, head, TOOL_CODE, p.muted, true, 20.0)
 }
 
+#[inline]
+pub(crate) fn syntax_theme(p: &Pal) -> rune_kit::syntax::SyntaxTheme {
+    diff::syntax(p)
+}
+
 pub(crate) fn raw_output<S: TimelineHost>(s: &S, session: &str, id: &str) -> Option<String> {
     console::with_call(s, session, id, |c| {
         console::current_output(s, &c).into_owned()
