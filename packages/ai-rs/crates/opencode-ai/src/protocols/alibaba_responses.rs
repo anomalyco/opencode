@@ -120,7 +120,11 @@ impl DialectAdapter for AlibabaResponsesAdapter {
         };
         match item.get("type").and_then(Value::as_str) {
             Some("web_search_call") => {
-                let input = item.get("action").cloned().unwrap_or_else(|| json!({}));
+                let input = item
+                    .get("action")
+                    .filter(|v| !v.is_null())
+                    .cloned()
+                    .unwrap_or_else(|| json!({}));
                 Ok(Some(emit_hosted_tool_done(
                     state,
                     item,

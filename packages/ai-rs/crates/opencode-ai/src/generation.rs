@@ -12,7 +12,7 @@ use crate::media::job::{BoxCancelFn, StartedJob, poll_stream_with_clock, poll_wa
 use crate::transport::BoxFuture;
 
 pub use crate::media::job::{
-    AwaitOptions, Clock, Job, JobOptions, JobStatus, PollConfig, ProgressEvent,
+    AwaitOptions, Clock, Job, JobOptions, JobProgress, JobStatus, PollConfig, ProgressEvent,
 };
 
 /// Alias for [`Job`] matching `packages/ai/src/generation.ts`.
