@@ -4,12 +4,13 @@ import { define } from "@opencode/plugin/effect/plugin"
 import { Document, Info, type Entry } from "@opencode/schema/config"
 import { ConfigAgent } from "@opencode/schema/config/agent"
 import path from "path"
-import { Effect, Result, SchemaIssue, SchemaParser } from "effect"
+import { Effect, FiberMap, PubSub, Result, SchemaIssue, SchemaParser, Semaphore, Stream } from "effect"
 import { Agent } from "../../agent.js"
 import { Config } from "../../config.js"
 import { ConfigMarkdown } from "../markdown.js"
 import { ConfigVariable } from "../variable.js"
 import { ConfigEntryObserver } from "./entry-observer.js"
+import { Watcher } from "../../filesystem/watcher.js"
 import { FSUtil } from "@opencode/util/fs-util"
 import { ConfigAgentV1 } from "../../v1/config/agent.js"
 import { ConfigMigrateV1 } from "../../v1/config/migrate.js"
@@ -41,26 +42,40 @@ export const Plugin = define({
     const config = yield* Config.Service
     const fs = yield* FSUtil.Service
     const global = yield* Global.Service
-    const loadEntry = Effect.fnUntraced(function* (entry: Entry) {
+    const promptWatches = yield* promptReferenceWatches()
+    const loadLock = Semaphore.makeUnsafe(1)
+    const loadEntry = Effect.fnUntraced(function* (entry: Entry, references: Set<string>) {
       if (entry.type === "document") return [entry]
       if (entry.type !== "directory") return []
       const files = yield* discover(fs, entry.path)
       return yield* Effect.forEach(files, (file) =>
         fs.readFileStringSafe(file.filepath).pipe(
           Effect.flatMap((content) =>
-            content ? decode(file, content).pipe(Effect.provideService(FSUtil.Service, fs)) : Effect.succeed(undefined),
+            content
+              ? decode(file, content, references).pipe(Effect.provideService(FSUtil.Service, fs))
+              : Effect.succeed(undefined),
           ),
           Effect.orElseSucceed(() => undefined),
         ),
       ).pipe(Effect.map((documents) => documents.filter((document): document is Document => document !== undefined)))
     })
-    const load = Effect.fn("ConfigAgentPlugin.load")(function* () {
-      return yield* Effect.forEach(yield* config.entries(), loadEntry).pipe(Effect.map((documents) => documents.flat()))
-    })
+    const load = Effect.fn("ConfigAgentPlugin.load")(
+      function* () {
+        const entries = yield* config.entries()
+        const references = new Set<string>()
+        const documents = yield* Effect.forEach(entries, (entry) => loadEntry(entry, references)).pipe(
+          Effect.map((documents) => documents.flat()),
+        )
+        yield* promptWatches.sync(references, entries)
+        return documents
+      },
+      (effect) => loadLock.withPermit(effect),
+    )
     const loaded = yield* ConfigEntryObserver.observeSources({
       config,
       event: ctx.event,
       directories: sourceDirectories,
+      additionalChanges: promptWatches.changes(),
       load,
       reload: ctx.agent.reload(),
     })
@@ -114,6 +129,69 @@ export const Plugin = define({
   }),
 })
 
+const promptReferenceWatches = Effect.fnUntraced(function* () {
+  const fs = yield* FSUtil.Service
+  const watcher = yield* Watcher.Service
+  const watches = yield* FiberMap.make<string>()
+  const changes = yield* PubSub.sliding<void>(1)
+  const key = (target: string) => {
+    const resolved = path.resolve(target)
+    return process.platform === "win32" ? resolved.toLowerCase() : resolved
+  }
+  let kept: Set<string> | undefined
+
+  // Watch the first missing path component so creating deeper parent directories can advance the subscription.
+  const firstMissing: (target: string) => Effect.Effect<string | undefined> = (target) => {
+    const parent = path.dirname(target)
+    if (parent === target) return Effect.undefined
+    return fs.isDir(parent).pipe(Effect.flatMap((exists) => (exists ? Effect.succeed(target) : firstMissing(parent))))
+  }
+
+  const watch = Effect.fn("ConfigAgentPlugin.watchPromptReference")(function* (target: string) {
+    const resolved = path.resolve(target)
+    const targetToWatch = (yield* firstMissing(resolved)) ?? resolved
+    const id = key(targetToWatch)
+    kept?.add(id)
+    const updates = yield* watcher.subscribe({ path: targetToWatch, type: "file", sensitive: true })
+    yield* FiberMap.run(
+      watches,
+      id,
+      updates.pipe(Stream.runForEach(() => PubSub.publish(changes, undefined).pipe(Effect.asVoid))),
+      { onlyIfMissing: true, startImmediately: true },
+    )
+  })
+
+  const sync = (references: ReadonlySet<string>, entries: readonly Entry[]) =>
+    Effect.suspend(() => {
+      const desired = new Set<string>()
+      kept = desired
+      const targets = new Map<string, string>()
+      return Effect.gen(function* () {
+        for (const reference of references) {
+          const real = yield* fs.realPath(reference).pipe(Effect.orElseSucceed(() => undefined))
+          for (const target of real && real !== reference ? [reference, real] : [reference]) {
+            if (ConfigEntryObserver.isDirectorySource(entries, target, sourceDirectories)) continue
+            targets.set(key(target), target)
+          }
+        }
+        yield* Effect.forEach(targets.values(), watch, { discard: true })
+        yield* Effect.forEach(
+          Array.from(watches, ([id]) => id).filter((id) => !desired.has(id)),
+          (id) => FiberMap.remove(watches, id),
+          { discard: true },
+        )
+      }).pipe(
+        Effect.ensuring(
+          Effect.sync(() => {
+            if (kept === desired) kept = undefined
+          }),
+        ),
+      )
+    })
+
+  return { changes: () => Stream.fromPubSub(changes), sync }
+})
+
 function expandPermissions(rules: Permission.Ruleset, home: string): Permission.Ruleset {
   // Expand only resources tools resolve as filesystem paths. Bash resources are raw shell text:
   // rewriting `$HOME/private/**` would miss `$HOME/private/key`, and safe expansion needs shell-aware parsing.
@@ -149,6 +227,7 @@ function discover(fs: FSUtil.Interface, directory: string) {
 const decode = Effect.fnUntraced(function* (
   file: { directory: string; filepath: string; primary: boolean },
   content: string,
+  references: Set<string>,
 ) {
   const markdown = ConfigMarkdown.parseOption(content)
   if (!markdown) {
@@ -168,6 +247,7 @@ const decode = Effect.fnUntraced(function* (
     path: file.filepath,
     text: markdown.content.trim() || String(markdown.data.prompt ?? ""),
     format: "text",
+    references,
   })
   const keys = Object.keys(markdown.data)
   const unsupported = keys.filter((key) => !agentKeys.has(key))

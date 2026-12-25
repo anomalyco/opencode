@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test"
 import fs from "fs/promises"
 import path from "path"
-import { Effect, Fiber, Logger, Schema, Stream } from "effect"
+import { Effect, Fiber, Layer, Logger, Schema, Stream } from "effect"
 import { Agent } from "@opencode/core/agent"
 import { Bus } from "@opencode/core/bus"
 import { Config } from "@opencode/core/config"
@@ -14,6 +14,7 @@ import { AppNodeBuilder } from "@opencode/core/effect/app-node-builder"
 import { LayerNode } from "@opencode/util/effect/layer-node"
 import { FSUtil } from "@opencode/util/fs-util"
 import { Global } from "@opencode/util/global"
+import { Watcher } from "@opencode/core/filesystem/watcher"
 import { Permission } from "@opencode/core/permission"
 import { AgentPlugin } from "@opencode/core/plugin/agent"
 import { AbsolutePath } from "@opencode/core/schema"
@@ -21,14 +22,18 @@ import { ConfigNormalize } from "@opencode/core/config/normalize"
 import { ConfigAgentV1 } from "@opencode/core/v1/config/agent"
 import { Flag } from "@opencode/core/flag"
 import { advance, drain } from "../lib/clock"
+import { waitUntil } from "../lib/eventually"
 import { tmpdir, tmpdirScoped } from "../fixture/tmpdir"
 import { testEffect } from "../lib/effect"
 import { agentHost, host } from "../plugin/host"
 
 const it = testEffect(
-  AppNodeBuilder.build(LayerNode.group([Agent.node, Bus.node, FSUtil.node, Global.node, Flag.node]), [
-    Flag.node.replace(Flag.testLayer()),
-  ]),
+  Layer.merge(
+    AppNodeBuilder.build(LayerNode.group([Agent.node, Bus.node, FSUtil.node, Global.node, Flag.node]), [
+      Flag.node.replace(Flag.testLayer()),
+    ]),
+    Watcher.testLayer,
+  ),
 )
 const decode = Schema.decodeUnknownSync(Info)
 
@@ -737,6 +742,134 @@ Missing: {env:OPENCODE_TEST_AGENT_MISSING}`,
           else process.env.OPENCODE_TEST_AGENT_PATH = previous.path
         }),
     ).pipe(Effect.provide(Logger.layer([logger])))
+  })
+
+  it.live("watches external prompt files, refreshes them, and releases stale watches", () => {
+    const logs: unknown[] = []
+    const logger = Logger.map(Logger.formatStructured, (entry) => logs.push(entry))
+    return Effect.acquireDisposable(Effect.promise(() => tmpdir())).pipe(
+      Effect.flatMap((tmp) =>
+        Effect.gen(function* () {
+          const agentsDirectory = path.join(tmp.path, "agents")
+          const promptsDirectory = path.join(tmp.path, "prompts")
+          const privateDirectory = path.join(tmp.path, "private-prompt-files")
+          const markdown = path.join(agentsDirectory, "reviewer.md")
+          const relative = path.join(promptsDirectory, "relative.txt")
+          const absolute = path.join(privateDirectory, "absolute.txt")
+          const later = path.join(promptsDirectory, "later.txt")
+          const inTree = path.join(agentsDirectory, "in-tree.txt")
+          const fallbackMarkdown = path.join(agentsDirectory, "fallback.md")
+          const fallbackPrompt = path.join(promptsDirectory, "fallback.txt")
+          const second = path.join(promptsDirectory, "second.txt")
+          yield* Effect.promise(async () => {
+            await fs.mkdir(agentsDirectory, { recursive: true })
+            await fs.mkdir(promptsDirectory, { recursive: true })
+            await fs.mkdir(privateDirectory, { recursive: true })
+            await fs.writeFile(relative, "RELATIVE_PRIVATE_CONTENT")
+            await fs.writeFile(absolute, "ABSOLUTE_PRIVATE_CONTENT")
+            await fs.writeFile(inTree, "IN_TREE_CONTENT")
+            await fs.writeFile(fallbackPrompt, "FALLBACK_PRIVATE_CONTENT")
+            await fs.writeFile(
+              markdown,
+              `External relative: {file:../prompts/relative.txt}\nExternal absolute: {file:${absolute}}\nMissing: {file:../prompts/later.txt}\nIn-tree: {file:./in-tree.txt}`,
+            )
+            await fs.writeFile(fallbackMarkdown, '---\nprompt: "{file:../prompts/fallback.txt}"\n---\n  \n')
+          })
+
+          const agents = yield* Agent.Service
+          const config = yield* Config.Test
+          const watcher = yield* Watcher.Test
+          let reloads = 0
+          yield* ConfigAgentPlugin.Plugin.effect(
+            host({
+              agent: {
+                ...agentHost(agents),
+                reload: () => agents.reload().pipe(Effect.tap(() => Effect.sync(() => reloads++))),
+              },
+            }),
+          )
+          const agentID = Agent.ID.make("reviewer")
+          const system = () => agents.get(agentID).pipe(Effect.map((agent) => agent?.system ?? ""))
+          const waitFor = (text: string) => waitUntil(system().pipe(Effect.map((value) => value.includes(text))))
+          const loaded = yield* system()
+          expect(loaded).toContain("RELATIVE_PRIVATE_CONTENT")
+          expect(loaded).toContain("ABSOLUTE_PRIVATE_CONTENT")
+          expect(loaded).toContain("IN_TREE_CONTENT")
+          expect(loaded).toContain("Missing: ")
+          expect(yield* agents.get(Agent.ID.make("fallback"))).toMatchObject({ system: "FALLBACK_PRIVATE_CONTENT" })
+
+          const subscriptions = yield* watcher.subscriptions()
+          expect(subscriptions).toContainEqual({ path: relative, type: "file", sensitive: true })
+          expect(subscriptions).toContainEqual({ path: absolute, type: "file", sensitive: true })
+          expect(subscriptions).toContainEqual({ path: later, type: "file", sensitive: true })
+          expect(subscriptions).toContainEqual({ path: fallbackPrompt, type: "file", sensitive: true })
+          expect(subscriptions).not.toContainEqual(expect.objectContaining({ path: inTree }))
+
+          yield* Effect.promise(() => fs.writeFile(relative, "RELATIVE_UPDATED"))
+          yield* watcher.emit({ type: "update", path: relative })
+          yield* waitFor("RELATIVE_UPDATED")
+          yield* Effect.promise(() => fs.unlink(relative))
+          yield* watcher.emit({ type: "delete", path: relative })
+          yield* waitUntil(system().pipe(Effect.map((value) => !value.includes("RELATIVE_UPDATED"))))
+
+          yield* Effect.promise(() => fs.writeFile(later, "CREATED_LATER"))
+          yield* watcher.emit({ type: "create", path: later })
+          yield* waitFor("CREATED_LATER")
+          yield* Effect.promise(() => fs.writeFile(absolute, "ABSOLUTE_UPDATED"))
+          yield* watcher.emit({ type: "update", path: absolute })
+          yield* waitFor("ABSOLUTE_UPDATED")
+
+          yield* Effect.promise(() => fs.writeFile(inTree, "IN_TREE_UPDATED"))
+          yield* config.emitChange({ type: "update", path: inTree })
+          yield* waitFor("IN_TREE_UPDATED")
+
+          yield* Effect.promise(async () => {
+            await fs.writeFile(second, "SECOND_REFERENCE")
+            await fs.writeFile(markdown, "Changed reference: {file:../prompts/second.txt}")
+          })
+          yield* config.emitChange({ type: "update", path: markdown })
+          yield* waitFor("SECOND_REFERENCE")
+          expect(reloads).toBe(6)
+
+          const beforeStaleEvents = reloads
+          yield* watcher.emit({ type: "update", path: relative })
+          yield* watcher.emit({ type: "update", path: absolute })
+          yield* watcher.emit({ type: "update", path: later })
+          yield* Effect.sleep("200 millis")
+          expect(reloads).toBe(beforeStaleEvents)
+
+          yield* Effect.promise(() => fs.rm(markdown))
+          yield* config.emitChange({ type: "delete", path: markdown })
+          yield* waitUntil(agents.get(agentID).pipe(Effect.map((agent) => agent === undefined)))
+          const afterRemoval = reloads
+          yield* watcher.emit({ type: "update", path: second })
+          yield* Effect.sleep("200 millis")
+          expect(reloads).toBe(afterRemoval)
+
+          yield* Effect.promise(() => fs.rm(fallbackMarkdown))
+          yield* config.emitChange({ type: "delete", path: fallbackMarkdown })
+          yield* waitUntil(agents.get(Agent.ID.make("fallback")).pipe(Effect.map((agent) => agent === undefined)))
+          const afterFallbackRemoval = reloads
+          yield* watcher.emit({ type: "update", path: fallbackPrompt })
+          yield* Effect.sleep("200 millis")
+          expect(reloads).toBe(afterFallbackRemoval)
+
+          const output = JSON.stringify(logs)
+          expect(output).not.toContain("RELATIVE_PRIVATE_CONTENT")
+          expect(output).not.toContain("ABSOLUTE_PRIVATE_CONTENT")
+          expect(output).not.toContain("IN_TREE_CONTENT")
+          expect(output).not.toContain("CREATED_LATER")
+          expect(output).not.toContain("SECOND_REFERENCE")
+          expect(output).not.toContain("FALLBACK_PRIVATE_CONTENT")
+          expect(output).not.toContain("private-prompt-files")
+          expect(output).not.toContain("relative.txt")
+          expect(output).not.toContain("absolute.txt")
+          expect(output).not.toContain("later.txt")
+          expect(output).not.toContain("second.txt")
+          expect(output).not.toContain("fallback.txt")
+        }).pipe(Effect.provide(Config.testLayer([directoryEntry(tmp.path)])), Effect.provide(Logger.layer([logger]))),
+      ),
+    )
   })
 
   it.live("reads agent files that use V2 fields as V2", () =>
