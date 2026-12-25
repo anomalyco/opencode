@@ -379,13 +379,11 @@ impl Client {
                 return handler(request).await;
             }
             if let Some(stream_handler) = &test.stream {
-                return single_step_stream(stream_handler(request).await?)
-                    .collect_response()
-                    .await;
+                return stream_handler(request).await?.collect_response().await;
             }
             return Err(crate::testing::TestBackend::not_implemented("generate"));
         }
-        self.run_stream(request, options)
+        self.raw_stream_with(&request, options)
             .await?
             .collect_response()
             .await

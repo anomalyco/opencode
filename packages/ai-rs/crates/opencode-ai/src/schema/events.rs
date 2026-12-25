@@ -561,9 +561,23 @@ impl EventStream {
     /// On a mid-stream failure, attaches any partial text received so far to [`AiError::partial`].
     pub async fn collect_response(mut self) -> Result<TextResponse> {
         let mut fold = ResponseFold::new();
+        let mut finished = false;
         while let Some(item) = self.inner.next().await {
             match item {
-                Ok(event) => fold.push(event),
+                Ok(event) => {
+                    if finished && !matches!(event, StreamEvent::Raw(_)) {
+                        return Err(AiError::invalid_output(
+                            "stream",
+                            "Provider emitted event after the terminal finish event",
+                            None,
+                        )
+                        .with_partial(fold.partial()));
+                    }
+                    if matches!(event, StreamEvent::Finish(_)) {
+                        finished = true;
+                    }
+                    fold.push(event);
+                }
                 Err(err) => return Err(err.with_partial(fold.partial())),
             }
         }

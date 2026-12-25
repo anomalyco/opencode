@@ -23,8 +23,8 @@ static CONTEXT_OVERFLOW_PATTERNS: LazyLock<Option<RegexSet>> = LazyLock::new(|| 
         r"(?i)input is too long for (?:the )?(?:requested|selected) model",
         r"(?i)too large for the model'?s configured input limit",
         // Tencent TokenHub codes 400001/400003, which OpenCode Go passes through.
-        r"(?i)(?:input tokens(?:\s*\([\d,]+\))?|which) exceeds? the model'?s? context limit",
-        r"(?i)\bmodel context limit(?:\s+[\d,]+\s+tokens?)?\s+exceeded\b",
+        r"(?i-u)(?:input tokens(?:\s*\([\d,]+\))?|which) exceeds? the model'?s? context limit",
+        r"(?i-u)\bmodel context limit(?:\s+[\d,]+\s+tokens?)?\s+exceeded\b",
         r"(?i)exceeded this model context window limit",
         r"(?i)exceeds the context window",
         r"(?i)exceeds (?:the )?(?:model'?s )?maximum context length(?: of [\d,]+ tokens?|\s*\([\d,]+\))",
@@ -894,6 +894,19 @@ mod tests {
         assert!(is_quota_text("rate_limit exhausted; insufficient_quota"));
         assert!(is_quota_text("token_quota_exceeded; quota exceeded"));
         assert!(is_quota_text("rate limit exhausted; limit exhausted"));
+    }
+
+    #[test]
+    fn tokenhub_overflow_uses_ascii_boundaries_and_digits() {
+        assert!(is_context_overflow_message(
+            "错误model context limit exceeded"
+        ));
+        assert!(!is_context_overflow_message(
+            "Input tokens (１２) exceed the model context limit"
+        ));
+        assert!(!is_context_overflow_message(
+            "model context limit １２ tokens exceeded"
+        ));
     }
 
     #[test]
