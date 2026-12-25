@@ -18,9 +18,10 @@ mod viewport;
 #[cfg(all(target_arch = "wasm32", rune_wasm_split))] use split_bridge::{compute_fold_bracket, fold_bracket_cached, lines_with_scan};
 #[cfg(all(target_arch = "wasm32", rune_wasm_split))] pub(crate) use split_bridge::{cache_bytes, rest_trim};
 
+use std::collections::HashMap;
+
 use rune::{Color, El, Tx, col, el, icon, row, text};
 use rune_theme_opencode::icons as ic;
-use rustc_hash::FxHashMap;
 
 use crate::TimelineHost;
 use crate::focus::FocusExt;
@@ -232,7 +233,7 @@ impl FoldMask {
 
 #[derive(Debug, Default)]
 pub(crate) struct FoldMaskStore {
-    entries: FxHashMap<String, FoldMask>,
+    entries: HashMap<String, FoldMask>,
     next_seq: u64,
 }
 
@@ -258,7 +259,7 @@ impl FoldMaskStore {
                 .entries
                 .iter()
                 .filter(|(k, _)| k.as_str() != key && matches!(disclosures.get(k.as_str()), None | Some(crate::disclosure::Disclosure::Shut)))
-                .min_by_key(|(_, e)| e.seq)
+                .min_by(|(ka, a), (kb, b)| a.seq.cmp(&b.seq).then_with(|| ka.cmp(kb)))
                 .map(|(k, _)| k.clone());
             let Some(victim) = victim else { break };
             self.entries.remove(&victim);

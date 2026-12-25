@@ -85,6 +85,13 @@ fn list_section_inner(
                 body
             }
         };
+        let total_rows: usize = entry_list
+            .iter()
+            .map(|e| match e {
+                Entry::Section { rows, .. } => rows.len(),
+                Entry::Found { .. } | Entry::Offered { .. } => 0,
+            })
+            .sum();
         let mut slot = 0;
         for (index, section) in entry_list.iter().enumerate() {
             match section {
@@ -92,7 +99,7 @@ fn list_section_inner(
                     let h = heading_height(index);
                     // The section bounds push the pinned heading out as the next one arrives.
                     // Keep the scroll anchor on the section's unpinned origin when starring.
-                    let mut group = col().key(heading_key(*heading)).w_full().child(
+                    let mut group = col().key(heading_key(*heading)).role("group").label(label.clone()).w_full().child(
                         row()
                             .key("heading")
                             .sticky_top(0.0)
@@ -148,6 +155,8 @@ fn list_section_inner(
                                 drag,
                                 offered: &offered,
                                 offer: offer.as_ref(),
+                                pos: slot,
+                                total: total_rows,
                             }));
                         } else {
                             match &mut skipped {

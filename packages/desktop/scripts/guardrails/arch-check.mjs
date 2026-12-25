@@ -468,43 +468,93 @@ if (desktopRootRs.length > DESKTOP_ROOT_MAX_FILES) {
   );
 }
 
+// ── Single-pass tracked Rust scan (Rules 5, 7, 8, 9, 10, and raw #hex) ────────
+// `stripRust` drops `//` through `\n` and replaces `/*...*/` with whitespace, never splicing
+// adjacent non-whitespace tokens. Pre-filters skip `stripRust` unless a file holds the rule's
+// required verbatim tokens (retaining `/*` files when a comment can separate regex tokens).
+// Per-rule diagnostics are buffered and emitted below in their original order.
+
+const appRs = "apps/desktop/src/app.rs";
+const appStateRs = "apps/desktop/src/shell/app_state.rs";
+const hasAppRs = existsSync(join(root, appRs));
+const wrapperStructs = new Map(); // structName -> fields[]
+let appRaw = null, appClean = null, appStateRaw = null, appStateClean = null;
+if (hasAppRs) {
+  if (existsSync(join(root, appStateRs))) {
+    appStateRaw = readText(appStateRs);
+    appStateClean = stripRust(appStateRaw, { blankStrings: true });
+    for (const [name, body] of extractBraceStructs(appStateClean)) wrapperStructs.set(name, parseStructFields(body));
+  }
+  appRaw = readText(appRs);
+  appClean = stripRust(appRaw, { blankStrings: true });
+}
+
+const TEST_PATH_RE = /(^|\/)(tests\.rs|[^/]+_tests?\.rs|tests\/)/;
+const TEST_ATTR_RE = /#\[\s*(?:test\b|cfg\s*\([^)]*\btest\b)/;
+const TEST_ATTR_PRE_RE = /#\[(?:\s|\/\/[^\n]*\n)*(?:test\b|cfg(?:\s|\/\/[^\n]*\n)*\()/;
+const WORD_TEST_RE = /\btest\b/;
+const CRATE_WILDCARD_RE = /(?:^|[;\n{}])\s*(?:pub(?:\([^)]*\))?\s+)?use\s+crate\s*::\s*\*\s*;/;
+const CRATE_WILDCARD_PRE_RE = /\buse(?:\s|\/\/[^\n]*\n)+crate(?:\s|\/\/[^\n]*\n)*::(?:\s|\/\/[^\n]*\n)*\*(?:\s|\/\/[^\n]*\n)*;/;
+const FEATURE_LIB_RE = /^features\/[^/]+\/src\/lib\.rs$/;
+const RAW_HEX_COLOR_RE = /format!\(\s*"#\{:02[xX]\}\{:02[xX]\}\{:02[xX]\}(?:\{:02[xX]\})?"[^;\n]*\.[rgb]\b/g;
+
+const scanErrors = [], featureResults = [], hexErrors = [];
+for (const f of trackedRs) {
+  const isApp = f === appRs && appRaw !== null;
+  const isAppState = f === appStateRs && appStateRaw !== null;
+  const raw = isApp ? appRaw : isAppState ? appStateRaw : readOptionalText(f);
+  if (raw === null) continue;
+  const isDesktopSrc = f.startsWith("apps/desktop/src/");
+  let blockCmt;
+  const hasBlockCmt = () => (blockCmt ??= raw.includes("/*"));
+  let cleanBlank = isApp ? appClean : isAppState ? appStateClean : null;
+  const getCleanBlank = () => (cleanBlank ??= stripRust(raw, { blankStrings: true }));
+
+  if (hasAppRs && isDesktopSrc && f !== appRs && f !== appStateRs && raw.includes("Tracked<") && raw.includes("struct")) {
+    for (const [name, body] of extractBraceStructs(getCleanBlank())) {
+      const fields = parseStructFields(body);
+      if (fields.some((fld) => /\bTracked</.test(fld.ty))) wrapperStructs.set(name, fields);
+    }
+  }
+  if (TEST_PATH_RE.test(f)) scanErrors.push(`${f}: test file path forbidden by AGENTS.md (no automated tests)`);
+  if (raw.includes("test") && raw.includes("#[") && WORD_TEST_RE.test(raw) && (hasBlockCmt() || TEST_ATTR_PRE_RE.test(raw)) && TEST_ATTR_RE.test(getCleanBlank())) {
+    scanErrors.push(`${f}: contains #[test] or #[cfg(...test...)] (forbidden by AGENTS.md)`);
+  }
+  const inHardCapScope =
+    f.startsWith("apps/desktop/") ||
+    f.startsWith("features/") ||
+    (f.startsWith("crates/") && !f.startsWith("crates/opencode-plugin-spec/src/generated/") && !f.startsWith("crates/browser-pane/"));
+  if (inHardCapScope && raw.length > HARD_LINE_CAP) {
+    const lines = countLines(raw);
+    if (lines > HARD_LINE_CAP) scanErrors.push(`${f}: ${lines} lines exceeds hard ceiling of ${HARD_LINE_CAP}`);
+  }
+  if (FEATURE_LIB_RE.test(f)) {
+    featureResults.push([f, raw.includes("#![forbid(unsafe_code)]") && FORBID_UNSAFE_RE.test(getCleanBlank())]);
+  }
+  if (
+    isDesktopSrc && raw.includes("*") && raw.includes("crate") && raw.includes("::") && raw.includes("use") && raw.includes(";") &&
+    (hasBlockCmt() || CRATE_WILDCARD_PRE_RE.test(raw)) && CRATE_WILDCARD_RE.test(getCleanBlank())
+  ) {
+    scanErrors.push(`${f}: contains \`use crate::*;\` wildcard import; use explicit imports instead`);
+  }
+  if (raw.includes("#{:02") && raw.includes("format!(")) {
+    const code = stripRust(raw);
+    RAW_HEX_COLOR_RE.lastIndex = 0;
+    for (let m; (m = RAW_HEX_COLOR_RE.exec(code)) !== null; ) {
+      if (m[0].includes("srgb_encode")) continue;
+      const line = code.slice(0, m.index).split("\n").length;
+      hexErrors.push(`${f}:${line}: do not format rune::Color linear channels directly into #hex; call Color::hex() instead`);
+    }
+  }
+}
+
 // ── Rule 5: struct App effective field-count ratchet (counting through wrappers) ──
 
 let appFieldStats = { direct: 0, wrappers: 0, wrapperSubfields: 0, effective: 0 };
 {
-  const appRs = "apps/desktop/src/app.rs";
-  const appStateRs = "apps/desktop/src/shell/app_state.rs";
-  if (!existsSync(join(root, appRs))) {
+  if (!hasAppRs) {
     errors.push(`${appRs}: missing App definition for field-count ratchet`);
   } else {
-    // Gather plain field-cluster wrapper structs:
-    //   1. Every struct defined in apps/desktop/src/shell/app_state.rs
-    //   2. Any other struct in apps/desktop/src/**/*.rs (other than App itself) whose fields
-    //      contain `Tracked<` — preventing bypassing Rule 5 by placing a cluster in another file.
-    const wrapperStructs = new Map(); // structName -> fields[]
-
-    if (existsSync(join(root, appStateRs))) {
-      const clean = stripRust(readText(appStateRs), { blankStrings: true });
-      for (const [name, body] of extractBraceStructs(clean)) {
-        wrapperStructs.set(name, parseStructFields(body));
-      }
-    }
-
-    for (const f of trackedRs) {
-      if (!f.startsWith("apps/desktop/src/") || f === appRs || f === appStateRs) continue;
-      const raw = readOptionalText(f);
-      if (raw === null) continue;
-      if (!raw.includes("Tracked<")) continue;
-      const clean = stripRust(raw, { blankStrings: true });
-      for (const [name, body] of extractBraceStructs(clean)) {
-        const fields = parseStructFields(body);
-        if (fields.some((fld) => /\bTracked</.test(fld.ty))) {
-          wrapperStructs.set(name, fields);
-        }
-      }
-    }
-
-    const appClean = stripRust(readText(appRs), { blankStrings: true });
     const appStructs = extractBraceStructs(appClean);
     const appBody = appStructs.get("App");
     if (!appBody) {
@@ -599,55 +649,16 @@ let appFieldStats = { direct: 0, wrappers: 0, wrapperSubfields: 0, effective: 0 
   }
 }
 
-// ── Rules 7, 8, 10: Tracked Rust source scans ─────────────────────────────────
+// ── Rules 7, 8, 10: Flush tracked Rust source scan errors ─────────────────────
 
-const TEST_PATH_RE = /(^|\/)(tests\.rs|[^/]+_tests?\.rs|tests\/)/;
-const TEST_ATTR_RE = /#\[\s*(?:test\b|cfg\s*\([^)]*\btest\b)/;
-const CRATE_WILDCARD_RE = /(?:^|[;\n{}])\s*(?:pub(?:\([^)]*\))?\s+)?use\s+crate\s*::\s*\*\s*;/;
-
-for (const f of trackedRs) {
-  const raw = readOptionalText(f);
-  if (raw === null) continue;
-
-  // Rule 7: Zero automated tests (attributes outside comments/strings AND test filenames)
-  if (TEST_PATH_RE.test(f)) {
-    errors.push(`${f}: test file path forbidden by AGENTS.md (no automated tests)`);
-  }
-  const clean = stripRust(raw, { blankStrings: true });
-  if (TEST_ATTR_RE.test(clean)) {
-    errors.push(`${f}: contains #[test] or #[cfg(...test...)] (forbidden by AGENTS.md)`);
-  }
-
-  // Rule 8: Hard <= 800 line ceiling in apps/desktop/, features/, and hand-written workspace crates/
-  const inHardCapScope =
-    f.startsWith("apps/desktop/") ||
-    f.startsWith("features/") ||
-    (f.startsWith("crates/") &&
-      !f.startsWith("crates/opencode-plugin-spec/src/generated/") &&
-      !f.startsWith("crates/browser-pane/"));
-  if (inHardCapScope) {
-    const lines = countLines(raw);
-    if (lines > HARD_LINE_CAP) {
-      errors.push(`${f}: ${lines} lines exceeds hard ceiling of ${HARD_LINE_CAP}`);
-    }
-  }
-
-  // Rule 10: Zero `use crate::*;` wildcards in apps/desktop/src/
-  if (f.startsWith("apps/desktop/src/") && CRATE_WILDCARD_RE.test(clean)) {
-    errors.push(`${f}: contains \`use crate::*;\` wildcard import; use explicit imports instead`);
-  }
-}
+errors.push(...scanErrors);
 
 // ── Rule 9: Pure feature crates forbid unsafe_code ────────────────────────────
 
-const featureLibs = trackedRs.filter((f) => /^features\/[^/]+\/src\/lib\.rs$/.test(f)).sort();
+featureResults.sort((a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0));
 const seenAllowlistedFeatures = new Set();
-for (const lib of featureLibs) {
-  const raw = readOptionalText(lib);
-  if (raw === null) continue;
+for (const [lib, forbids] of featureResults) {
   const feat = lib.split("/")[1];
-  const clean = stripRust(raw, { blankStrings: true });
-  const forbids = FORBID_UNSAFE_RE.test(clean);
   if (FEATURE_UNSAFE_ALLOWLIST.has(feat)) {
     seenAllowlistedFeatures.add(feat);
     if (forbids) {
@@ -746,20 +757,7 @@ for (const m of allTracked.filter((f) => /^(apps|crates|features)\/[^/]+\/Cargo\
 }
 
 // ── Prevent hand-rolled linear rune::Color -> #RRGGBB[AA] hex formatting ──────
-{
-  const rawHexColor = /format!\(\s*"#\{:02[xX]\}\{:02[xX]\}\{:02[xX]\}(?:\{:02[xX]\})?"[^;\n]*\.[rgb]\b/g;
-  for (const f of trackedRs) {
-    const raw = readOptionalText(f);
-    if (raw === null) continue;
-    const code = stripRust(raw);
-    let m;
-    while ((m = rawHexColor.exec(code)) !== null) {
-      if (m[0].includes("srgb_encode")) continue;
-      const line = code.slice(0, m.index).split("\n").length;
-      errors.push(`${f}:${line}: do not format rune::Color linear channels directly into #hex; call Color::hex() instead`);
-    }
-  }
-}
+errors.push(...hexErrors);
 
 // ── Report ────────────────────────────────────────────────────────────────────
 

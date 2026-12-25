@@ -22,6 +22,8 @@ type Renderers = {
   entry: (entry: SessionEntry, images?: boolean) => JSX.Element
   // An accessor, so a strip already shown takes new tools without being built again.
   images: (tools: () => readonly ToolRef[]) => JSX.Element
+  // Whether a session is running, so a background subagent's summary stays active while its child works.
+  running?: (sessionID: string) => boolean
 }
 
 type GroupProps = Renderers & {
@@ -198,7 +200,9 @@ function ActivityGroup(props: GroupProps) {
   const disclosure = useDisclosure(props)
   const [hover, setHover] = createSignal(false)
   const entries = createMemo(() => descendants(props.node))
-  const summary = createMemo(() => summarizeActivity(props.node, props.message, props.pending, props.completed))
+  const summary = createMemo(() =>
+    summarizeActivity(props.node, props.message, props.pending, props.completed, props.running),
+  )
   const richMedia = useRichMedia()
   // A collapsed summary shows its tools' media; once expanded, each tool shows its own.
   const tools = createMemo(() =>

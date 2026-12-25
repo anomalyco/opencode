@@ -29,6 +29,7 @@ pub struct ClockWindow {
 }
 
 impl ClockWindow {
+    #[inline]
     fn new(now: f64, now_t: f64, secs: f32, scale: f32) -> Self {
         let dur = f64::from(secs);
         Self {
@@ -116,7 +117,7 @@ pub(super) struct CardFace {
 }
 
 impl CardFace {
-    fn new(key: String, scale: f32, caption: impl Fn(&Pal) -> El + 'static) -> Self {
+    fn new(key: String, scale: f32, caption: Box<dyn Fn(&Pal) -> El>) -> Self {
         // Keep the outgoing corners clear of the narrowing clip. The same small
         // Gaussian as Transition::blur_replace stays on Rune's two-pass path at 2×.
         // Live tweens use wall time; the enclosing matched flight uses animation time.
@@ -126,7 +127,7 @@ impl CardFace {
         let enter = Duration::from_secs_f64(0.120 / wake_scale(scale));
         Self {
             key,
-            caption: Box::new(caption),
+            caption,
             out: Tween::linear(1.5, 0.0, exit),
             soften: Tween::linear(0.0, 1.5, exit),
             shrink: Tween::linear(1.0, 0.84, exit),
@@ -182,6 +183,9 @@ fn carry(host: &mut dyn QueueHost, session: &str, row: String, face: Face, tx: &
     let flights = &mut host.queue_card_mut().flights;
     flights.retain(|f| f.session != session || f.row != row);
     flights.push(CardFlight { session: session.to_owned(), row, face, window });
+    #[cfg(target_arch = "wasm32")]
+    crate::ui_split_bridge::arm_timers_wake(host, now, scale, tx);
+    #[cfg(not(target_arch = "wasm32"))]
     super::arm_timers_wake(host, now, scale, tx);
 }
 
@@ -193,9 +197,17 @@ pub(super) fn enqueue_ink(host: &mut dyn QueueHost, session: &str, row: String, 
 
 /// Hand the current source key to the count and arm the shared queue wake immediately.
 pub fn enqueue_card(host: &mut dyn QueueHost, session: &str, prompt: &str, file: &str, caption: impl Fn(&Pal) -> El + 'static, tx: &mut Tx) {
+    #[cfg(target_arch = "wasm32")]
+    crate::ui_split_bridge::enqueue_card(host, session, prompt, file, Box::new(caption), tx);
+    #[cfg(not(target_arch = "wasm32"))]
+    enqueue_card_boxed(host, session, prompt, file, Box::new(caption), tx);
+}
+
+#[inline(never)]
+pub(crate) fn enqueue_card_boxed(host: &mut dyn QueueHost, session: &str, prompt: &str, file: &str, caption: Box<dyn Fn(&Pal) -> El>, tx: &mut Tx) {
     // Waiting outbox items can already have a visible row. Only the tray projection decides.
     let row = super::row_key_id(host.queue_ops().get(session), prompt);
-    if !super::view::flight_targets(host, session).iter().any(|(key, card)| *card && *key == row) { return; }
+    if !super::view::flight_targets_impl(host, session).iter().any(|(key, card)| *card && *key == row) { return; }
     let scale = animation_scale(host);
     let card = host.queue_card_mut();
     let face = Rc::new(CardFace::new(card.next_key(file), scale, caption));
@@ -230,6 +242,7 @@ pub(super) fn settle_card(host: &mut dyn QueueHost, now: f64, now_t: f64, scale:
     changed || before != flights.len()
 }
 
+#[inline]
 pub(super) fn animation_scale(host: &dyn QueueHost) -> f32 {
     let scale = host.time_scale();
     if scale.is_finite() { scale.max(0.0) } else { 1.0 }
@@ -307,7 +320,15 @@ pub(super) fn admit(host: &mut dyn QueueHost, session: &str, id: &str, serial: u
 /// Asks this commit's `Tx` to fly every admitted descent whose source and target both exist and
 /// the timeline is in a state to show it. Call from the handler or poll that owns the commit.
 pub fn flush(host: &mut dyn QueueHost, tx: &mut Tx) -> bool {
-    if !host.queue_ops().values().any(Queue::has_waiting_descent) {
+    #[cfg(target_arch = "wasm32")]
+    { crate::ui_split_bridge::flush_descents(host, tx) }
+    #[cfg(not(target_arch = "wasm32"))]
+    { flush_impl(host, tx) }
+}
+
+#[inline(never)]
+pub(crate) fn flush_impl(host: &mut dyn QueueHost, tx: &mut Tx) -> bool {
+    if !host.queue_ops().values().any(Queue::has_unsettled_descent) {
         return false;
     }
     let armed: Vec<(String, Descent)> = host
@@ -328,6 +349,9 @@ pub fn flush(host: &mut dyn QueueHost, tx: &mut Tx) -> bool {
             if host.active_session_id() == Some(session.as_str()) {
                 tx.instant();
             }
+            #[cfg(target_arch = "wasm32")]
+            crate::ui_split_bridge::release_descent(host, &session, d.serial);
+            #[cfg(not(target_arch = "wasm32"))]
             release(host, &session, d.serial);
             continue;
         }
@@ -414,7 +438,7 @@ pub fn reconcile(host: &mut dyn QueueHost, session: &str) {
 }
 
 /// Clears one descent.
-pub(super) fn release(host: &mut dyn QueueHost, session: &str, serial: u32) {
+pub(crate) fn release(host: &mut dyn QueueHost, session: &str, serial: u32) {
     let Some(queue) = host.queue_ops_mut().get_mut(session) else { return };
     queue.clear_descent(serial);
 }

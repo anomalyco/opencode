@@ -350,6 +350,7 @@ pub(super) fn capture_cert_key(
             conn_ver,
             outbound_ver,
             crate::updater::revision_untracked(s)
+                ^ crate::updater::wake_seq().rotate_left(13)
                 ^ opencode_kit::model::project_sandboxes_version().rotate_left(29),
             crate::themes::generation()
                 ^ (crate::themes::active() as u64).rotate_left(17)
@@ -369,6 +370,10 @@ pub(super) fn cert_queues_clean(s: &App, tx: &Tx, skip_mask: u64) -> bool {
         .try_untracked(&crate::question::QUESTION)
         .is_some_and(|d| d.confirm_armed())
     {
+        return false;
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    if crate::updater::has_pending_wake() {
         return false;
     }
     if (skip_mask & SKIP_PLUGINS_QUIET) != 0 {

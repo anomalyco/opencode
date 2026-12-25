@@ -23,9 +23,9 @@ use crate::error::{AiError, AiErrorReason, ProviderProblem, Result};
 use crate::protocols::openai_freeform::{self, CustomToolSpec};
 use crate::protocols::prepare::apply_cache_policy;
 use crate::protocols::shared::{
-    CacheControlBudget, apply_openai_request_ttl, flatten_tools, join_text, json_number_f64,
-    prompt_cache_key, subtract_tokens, sum_tokens, tool_call_from_json_text, tool_result_text,
-    wrapped_system_update,
+    CacheControlBudget, apply_openai_request_ttl, can_finalize_tools, flatten_tools, join_text,
+    json_number_f64, prompt_cache_key, subtract_tokens, sum_tokens, tool_call_from_json_text,
+    tool_result_text, wrapped_system_update,
 };
 use crate::protocols::shared::{places_markers, request_ttl};
 use crate::schema::events::{
@@ -1142,7 +1142,12 @@ fn lower_tool_result(
 fn lower_media_part(part: &MediaPart, hooks: &LoweringHooks<'_>) -> Result<Value> {
     let mime = part.media.media_type.to_ascii_lowercase();
     if let Some(subtype) = mime.strip_prefix("audio/") {
-        let media = part.media.inline().ok_or_else(|| {
+        let data = if hooks.audio_data_url {
+            part.media.inline_data_url()
+        } else {
+            part.media.inline_base64()
+        }
+        .ok_or_else(|| {
             AiError::invalid_request(
                 "OpenAI Chat requires inline media (bytes or base64); url/ref sources must be materialized first",
             )
@@ -1153,17 +1158,12 @@ fn lower_media_part(part: &MediaPart, hooks: &LoweringHooks<'_>) -> Result<Value
             "wave" | "vnd.wave" => "wav",
             other => other,
         };
-        let data = if hooks.audio_data_url {
-            media.data_url
-        } else {
-            media.base64
-        };
         return Ok(
             json!({ "type": "input_audio", "input_audio": { "data": data, "format": format } }),
         );
     }
     if mime == "application/pdf" {
-        let data_url = part.media.inline_base64().map(|b64| format!("data:{mime};base64,{b64}")).ok_or_else(|| {
+        let data_url = part.media.inline_data_url().ok_or_else(|| {
             AiError::invalid_request(
                 "OpenAI Chat requires inline media (bytes or base64); url/ref sources must be materialized first",
             )
@@ -2281,7 +2281,7 @@ impl ParserState {
 
         let mut choice_finish: Option<FinishDetails> = None;
 
-        if let Some(raw_reason) = choice.finish_reason.as_deref() {
+        if let Some(raw_reason) = choice.finish_reason.as_deref().filter(|s| !s.is_empty()) {
             let mut details = map_finish_reason(raw_reason, raw_str)?;
             if let Some(native_raw) = choice.native_finish_reason.as_deref() {
                 details = details.with_raw(native_raw);
@@ -2417,11 +2417,7 @@ impl ParserState {
         }
 
         if let Some(finish) = choice_finish {
-            let incomplete_tools = matches!(
-                finish.reason,
-                FinishReason::ContentFilter | FinishReason::Length
-            );
-            if !incomplete_tools && self.finish.is_none() {
+            if can_finalize_tools(finish.reason) && self.finish.is_none() {
                 if self
                     .tools
                     .values()
@@ -2536,7 +2532,6 @@ impl ParserState {
                     name: active.name.clone(),
                     namespace: None,
                     text: fragment,
-                    input: None,
                 }));
             }
             if active.extra_content.is_none() && extra.is_some() {
@@ -2585,7 +2580,6 @@ impl ParserState {
                         name,
                         namespace: None,
                         text: arguments,
-                        input: None,
                     }));
                 }
             }
@@ -2702,7 +2696,6 @@ impl ParserState {
                     name: tool.name.clone(),
                     namespace: None,
                     text: openai_freeform::STREAM_END.to_owned(),
-                    input: None,
                 }));
                 let spec = self.custom_tools.get(&tool.name);
                 if let Ok(Value::Object(obj)) = serde_json::from_str::<Value>(&closed)
@@ -3006,5 +2999,87 @@ mod tests {
         assert_eq!(out.len(), 2);
         assert!(matches!(&out[1], StreamEvent::TextDelta(d) if d.text == "hi
 there"));
+    }
+
+    #[test]
+    fn unrecognized_finish_reason_does_not_finalize_pending_tool_calls() {
+        let mut state = test_state();
+        let mut out = VecDeque::new();
+        state
+            .step_str_into(
+                r#"{"choices":[{"delta":{"tool_calls":[{"index":0,"id":"call_1","function":{"name":"lookup","arguments":"{\"q\":\"a\"}"}}]}}]}"#,
+                &mut out,
+            )
+            .unwrap();
+        state
+            .step_str_into(
+                r#"{"choices":[{"delta":{},"finish_reason":"paused"}]}"#,
+                &mut out,
+            )
+            .unwrap();
+        out.extend(state.finalize().unwrap());
+        assert!(
+            !out.iter().any(|e| matches!(e, StreamEvent::ToolCall(_))),
+            "unexpected tool call emitted on unknown finish_reason"
+        );
+        assert!(matches!(
+            out.back(),
+            Some(StreamEvent::Finish(f))
+                if f.finish.reason == FinishReason::Unknown && f.finish.raw.as_deref() == Some("paused")
+        ));
+
+        let mut missing_id = test_state();
+        let mut missing_out = VecDeque::new();
+        missing_id
+            .step_str_into(
+                r#"{"choices":[{"delta":{"tool_calls":[{"index":0,"id":"call_2","function":{"arguments":"{}"}}]}}]}"#,
+                &mut missing_out,
+            )
+            .unwrap();
+        missing_id
+            .step_str_into(
+                r#"{"choices":[{"delta":{},"finish_reason":"paused"}]}"#,
+                &mut missing_out,
+            )
+            .unwrap();
+        missing_out.extend(missing_id.finalize().unwrap());
+        assert!(
+            !missing_out
+                .iter()
+                .any(|e| matches!(e, StreamEvent::ToolCall(_)))
+        );
+        assert!(matches!(
+            missing_out.back(),
+            Some(StreamEvent::Finish(f)) if f.finish.reason == FinishReason::Unknown
+        ));
+    }
+
+    #[test]
+    fn empty_finish_reason_is_ignored_and_does_not_drop_tool_calls() {
+        let mut state = test_state();
+        let mut out = VecDeque::new();
+        state
+            .step_str_into(
+                r#"{"choices":[{"delta":{"tool_calls":[{"index":0,"id":"call_1","function":{"name":"lookup","arguments":"{\"q\":\"a\"}"}}]},"finish_reason":""}]}"#,
+                &mut out,
+            )
+            .unwrap();
+        state
+            .step_str_into(
+                r#"{"choices":[{"delta":{},"finish_reason":"tool_calls"}]}"#,
+                &mut out,
+            )
+            .unwrap();
+        out.extend(state.finalize().unwrap());
+        assert!(out.iter().any(|e| matches!(
+            e,
+            StreamEvent::ToolCall(tc) if tc.id == "call_1" && tc.name == "lookup"
+        )));
+        assert!(matches!(
+            out.back(),
+            Some(StreamEvent::Finish(f))
+                if f.finish.reason == FinishReason::ToolCalls
+                    && f.finish.raw.as_deref() == Some("tool_calls")
+        ));
     }
 }

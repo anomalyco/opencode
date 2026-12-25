@@ -210,6 +210,10 @@ export const fakeDaemon = Effect.fn(function* () {
       return holdCreate.until ? holdCreate.until.then(create) : create()
     }
     if (request.op === "control") return { type: "ok" }
+    if (request.op === "input" || request.op === "resize") {
+      if (!find(request.id)?.pty) return { type: "error", message: `terminal ${String(request.id)} not found` }
+      return { type: "ok" }
+    }
     // Unregisters, so the server sees it stopped; it keeps serving connections already open.
     if (request.op === "shutdown") {
       rmSync(path.join(directory, "service.json"), { force: true })

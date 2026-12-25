@@ -1,5 +1,5 @@
 //! Safe `Copy` function-pointer hook table, load-state tracking, and unloaded placeholders for the
-//! lazy `workspace_diff` WebAssembly split chunk (`DiffViewer`, `DiffRowRenderer`, `DiffOverview`,
+//! lazy `workspace_diff` WebAssembly split chunk (`DiffViewer`, `DiffRowRenderer`,
 //! `DiffSyntax`, and `DiffFind`).
 //!
 //! Compiled strictly under `target_arch = "wasm32"` (`opencode-code-view` has no `build.rs`
@@ -65,8 +65,6 @@ struct WorkspaceDiffHooks {
     row_count: fn(&DiffDocState) -> usize,
     row_key_into: RowKeyIntoFn,
     row_base_height: fn(&DiffDocState, usize) -> f32,
-    overview_clear: fn(&mut DiffOverview),
-    overview_estimated_bytes: fn(&DiffOverview) -> usize,
     find_estimated_bytes: fn(&DiffFind) -> usize,
     find_step: fn(&mut DiffDocState, bool, &mut Tx),
     find_marks: FindMarksFn,
@@ -169,8 +167,6 @@ pub fn install_hooks<S: 'static>() -> bool {
         row_count: row_count_impl,
         row_key_into: row_key_into_impl,
         row_base_height: row_base_height_impl,
-        overview_clear: DiffOverview::clear,
-        overview_estimated_bytes: DiffOverview::estimated_bytes,
         find_estimated_bytes: DiffFind::estimated_bytes_impl,
         find_step: DiffDocState::step_find_impl,
         find_marks: DiffDocState::find_marks_impl,
@@ -315,8 +311,8 @@ fn request_retry() {
 
 fn defer_load() { subscribe_ready(); DEFERRED_RENDERED.set(true); request_load(); }
 
-pub(super) fn overview_clear(o: &mut DiffOverview) { if let Some(h) = HOOKS.get() { (h.overview_clear)(o); } }
-pub(super) fn overview_estimated_bytes(o: &DiffOverview) -> usize { HOOKS.get().map_or(0, |h| (h.overview_estimated_bytes)(o)) }
+pub(super) fn overview_clear(o: &mut DiffOverview) { super::overview::split_bridge::clear(o); }
+pub(super) fn overview_estimated_bytes(o: &DiffOverview) -> usize { super::overview::split_bridge::estimated_bytes(o) }
 pub(super) fn find_estimated_bytes(f: &DiffFind) -> usize { HOOKS.get().map_or_else(|| f.input.text.capacity(), |h| (h.find_estimated_bytes)(f)) }
 pub(super) fn find_step(doc: &mut DiffDocState, forward: bool, tx: &mut Tx) { if let Some(h) = HOOKS.get() { (h.find_step)(doc, forward, tx); } }
 pub(super) fn find_marks(doc: &DiffDocState, f: usize, at: LineRef) -> Vec<(Range<usize>, Mark)> { HOOKS.get().map_or_else(Vec::new, |h| (h.find_marks)(doc, f, at)) }

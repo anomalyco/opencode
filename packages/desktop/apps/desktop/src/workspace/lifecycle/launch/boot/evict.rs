@@ -139,6 +139,9 @@ pub(super) fn on_live_connected(
         s.open(&id, tx);
     }
     crate::shell::navigation::subagents::resume(s, active_srv);
+    if crate::plugin_host::retry_failed_resources(s, active_srv) {
+        tx.instant();
+    }
     if let Source::Live { requests: Some(r), .. } = &*s.source {
         for id in missing_tabs {
             r.send(opencode_kit::client::Request::Lookup(id)).ok();

@@ -8,10 +8,15 @@ use session_view::dock::{Variant, button};
 use session_view::palette::{Elevate as _, Pal};
 
 use crate::line_comments::machine::Draft;
+#[cfg(target_arch = "wasm32")]
+use crate::line_comments::HostCast;
 use crate::line_comments::{LineCommentsHost, Spot, line_comment_config, line_comment_field};
 use crate::quote::comment::{self as field, FieldEvent, FieldKey};
 
+#[cfg(not(target_arch = "wasm32"))]
 use super::{V1_LABEL, V2_TEXT, grip, hex, v1_face};
+#[cfg(target_arch = "wasm32")]
+use super::{V1_LABEL, V2_TEXT, grip_with, hex, v1_face};
 
 /// The v2 field's height: four 16 pt lines (`rows={4}`, `packages/ui/src/data-display/line-comment/line-comment.tsx:311`).
 const V2_FIELD_H: f32 = 4.0 * 16.0;
@@ -100,6 +105,7 @@ fn field_input_shell(host: &dyn LineCommentsHost, p: &Pal, spot: &Spot, draft: &
 /// The field both layouts share: the draft bound to the mode at `spot`, its keys stepping the
 /// field's machine, and `@` searching workspace files across all line-comment surfaces (including
 /// wide Review diffs; omitting it in the old web preview was a bug, `#57526`).
+#[cfg(not(target_arch = "wasm32"))]
 fn field_input<H: LineCommentsHost + 'static>(s: &H, p: &Pal, spot: &Spot, draft: &Draft, style: TextStyle, placeholder: &str) -> El {
     let (edit, change, key) = (spot.clone(), spot.clone(), spot.clone());
     field_input_shell(s, p, spot, draft, style, placeholder)
@@ -108,12 +114,38 @@ fn field_input<H: LineCommentsHost + 'static>(s: &H, p: &Pal, spot: &Spot, draft
         .on_input_key(move |s: &mut H, ev, tx| on_input_key(s, &key, ev, tx))
 }
 
+#[cfg(target_arch = "wasm32")]
+pub(super) struct HostRef<'a, H: 'static> {
+    pub(super) host: &'a H,
+    pub(super) cast: HostCast<H>,
+}
+
+#[cfg(target_arch = "wasm32")]
+fn field_input_with<H: 'static>(r: &HostRef<'_, H>, p: &Pal, spot: &Spot, draft: &Draft, style: TextStyle, placeholder: &str) -> El {
+    let (edit, change, key, cast) = (spot.clone(), spot.clone(), spot.clone(), r.cast);
+    field_input_shell((cast.as_ref)(r.host), p, spot, draft, style, placeholder)
+        .on_edit(move |s: &mut H| on_edit_draft((cast.as_mut)(s), &edit))
+        .on_input_change(move |s: &mut H, tx: &mut Tx| on_input_change((cast.as_mut)(s), &change, tx))
+        .on_input_key(move |s: &mut H, ev, tx| on_input_key((cast.as_mut)(s), &key, ev, tx))
+}
+
+#[cfg(not(target_arch = "wasm32"))]
 fn mention_list<H: LineCommentsHost + 'static>(p: &Pal, spot: &Spot, draft: &Draft) -> Option<El> {
     let spot = spot.clone();
     crate::quote::editor::mention_rows::<H>(
         p,
         &draft.field.mention,
         Rc::new(move |s: &mut H, e: FieldEvent, tx: &mut Tx| on_field_event(s, &spot, e, tx)),
+    )
+}
+
+#[cfg(target_arch = "wasm32")]
+fn mention_list_with<H: 'static>(cast: HostCast<H>, p: &Pal, spot: &Spot, draft: &Draft) -> Option<El> {
+    let spot = spot.clone();
+    crate::quote::editor::mention_rows::<H>(
+        p,
+        &draft.field.mention,
+        Rc::new(move |s: &mut H, e: FieldEvent, tx: &mut Tx| on_field_event((cast.as_mut)(s), &spot, e, tx)),
     )
 }
 
@@ -137,6 +169,7 @@ trait EditorOps {
 
 const _: Option<&dyn EditorOps> = None;
 
+#[cfg(not(target_arch = "wasm32"))]
 impl<H: LineCommentsHost + 'static> EditorOps for H {
     fn field_input(&self, p: &Pal, spot: &Spot, draft: &Draft, style: TextStyle, placeholder: &str) -> El {
         field_input::<H>(self, p, spot, draft, style, placeholder)
@@ -173,7 +206,51 @@ impl<H: LineCommentsHost + 'static> EditorOps for H {
     }
 
     fn swallow_press(&self, el: El) -> El {
-        el.on_press(|_: &mut H| {})
+        el.on_background_press(|_: &mut H| {})
+    }
+}
+
+#[cfg(target_arch = "wasm32")]
+impl<H: 'static> EditorOps for HostRef<'_, H> {
+    fn field_input(&self, p: &Pal, spot: &Spot, draft: &Draft, style: TextStyle, placeholder: &str) -> El {
+        field_input_with::<H>(self, p, spot, draft, style, placeholder)
+    }
+
+    fn scroll(&self, key: &'static str, p: &Pal, viewport: El, content: El) -> El {
+        session_view::scroller::scroller(key).build::<H>(p, viewport, content)
+    }
+
+    fn grip(&self, p: &Pal, spot: &Spot, height: f32) -> El {
+        grip_with::<H>(self.cast, p, spot, height)
+    }
+
+    fn mention_list(&self, p: &Pal, spot: &Spot, draft: &Draft) -> Option<El> {
+        mention_list_with::<H>(self.cast, p, spot, draft)
+    }
+
+    fn wire_cancel(&self, el: El, spot: Spot) -> El {
+        let cast = self.cast;
+        el.on_press(move |s: &mut H, tx: &mut Tx| on_cancel((cast.as_mut)(s), &spot, tx))
+    }
+
+    fn wire_submit_hover(&self, el: El, spot: Spot) -> El {
+        let cast = self.cast;
+        el.on_hover_change(move |s: &mut H, inside, tx: &mut Tx| {
+            if inside {
+                on_submit_hover((cast.as_mut)(s), &spot, tx);
+            } else {
+                tx.live_only();
+            }
+        })
+    }
+
+    fn wire_submit_press(&self, el: El, spot: Spot) -> El {
+        let cast = self.cast;
+        el.on_press(move |s: &mut H, tx: &mut Tx| on_submit((cast.as_mut)(s), &spot, tx))
+    }
+
+    fn swallow_press(&self, el: El) -> El {
+        el.on_background_press(|_: &mut H| {})
     }
 }
 
@@ -183,8 +260,14 @@ fn small_button_shell(p: &Pal, key: &str, label: &str, variant: Variant, live: b
 }
 
 /// `LineCommentEditor`, default layout.
+#[cfg(not(target_arch = "wasm32"))]
 pub(super) fn editor_v2<H: LineCommentsHost + 'static>(s: &H, p: &Pal, spot: &Spot, draft: &Draft, submit: &str, editing: Option<&str>) -> El {
     editor_v2_inner(s, p, EditorInput { spot, draft, submit, editing }, s)
+}
+
+#[cfg(target_arch = "wasm32")]
+pub(super) fn editor_v2_with<H: 'static>(r: HostRef<'_, H>, p: &Pal, spot: &Spot, draft: &Draft, submit: &str, editing: Option<&str>) -> El {
+    editor_v2_inner((r.cast.as_ref)(r.host), p, EditorInput { spot, draft, submit, editing }, &r)
 }
 
 #[inline(never)]
@@ -264,6 +347,7 @@ fn v1_action_shell(p: &Pal, border: Color, key: &str, label: &str, primary: bool
 
 /// The inline `LineCommentEditor`: a bordered field on `surface-base`, ringed in the focus blue
 /// while it has the keyboard, over "Commenting on line N", Cancel and the submit.
+#[cfg(not(target_arch = "wasm32"))]
 pub(super) fn editor_v1<H: LineCommentsHost + 'static>(
     s: &H,
     p: &Pal,
@@ -274,6 +358,19 @@ pub(super) fn editor_v1<H: LineCommentsHost + 'static>(
     editing: Option<&str>,
 ) -> El {
     editor_v1_inner(s, p, EditorInput { spot, draft, submit, editing }, lines, s)
+}
+
+#[cfg(target_arch = "wasm32")]
+pub(super) fn editor_v1_with<H: 'static>(
+    r: HostRef<'_, H>,
+    p: &Pal,
+    spot: &Spot,
+    draft: &Draft,
+    lines: String,
+    submit: &str,
+    editing: Option<&str>,
+) -> El {
+    editor_v1_inner((r.cast.as_ref)(r.host), p, EditorInput { spot, draft, submit, editing }, lines, &r)
 }
 
 #[inline(never)]

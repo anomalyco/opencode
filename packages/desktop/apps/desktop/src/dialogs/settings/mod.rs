@@ -657,9 +657,23 @@ pub(super) fn restore_focus_after_settings_close_app(s: &mut App, tx: &mut Tx) {
         && focus != "prompt"
     {
         tx.return_focus(focus, tx.focus_visible());
-    } else if s.has_composer() && crate::auto_focus_composer(tx) {
-        s.composer.focused = true;
     } else {
+        focus_session_heading_or_composer(s, true, tx);
+    }
+}
+
+/// Focuses the open session's heading instead of the composer under a screen reader so closing
+/// a dialog or Settings does not yank browse mode into focus mode.
+pub(crate) fn focus_session_heading_or_composer(s: &mut App, blur_fallback: bool, tx: &mut Tx) {
+    if let crate::Route::Session { id, .. } = &*rune::Tracked::untracked(&s.route)
+        && crate::speech::system_screen_reader_active(s, tx)
+    {
+        let heading = if s.session_untracked(id).is_some_and(|info| info.parent.is_some()) { "title" } else { "title-heading" };
+        s.composer.focused = false;
+        tx.focus_when_shown(heading, false);
+    } else if s.has_composer() && !s.settings_open() && crate::auto_focus_composer(tx) {
+        s.composer.focused = true;
+    } else if blur_fallback {
         tx.blur();
     }
 }

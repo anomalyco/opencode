@@ -19,7 +19,7 @@ use opencode_feature_browser::{
 };
 use opencode_plugin_runtime::js::{
     Completer, Data, DirectArgs, HostCtx, JsResult, Val, arg_opt_bool, arg_opt_str, arg_opt_u64,
-    arg_str, arg_u64, arg_val, data_to_val, make_bytes, map, method,
+    arg_str, arg_u64, arg_val, data_to_val, make_bytes, map, method, record,
 };
 use rune::Tracked;
 use rustc_hash::FxHashMap;
@@ -60,9 +60,14 @@ fn err_data(msg: impl Into<String>) -> Data {
 /// Maximum time explicit synchronous ops (`Clear`, `Forget`, `Import`) wait on an in-flight
 /// background history open before reporting failure honestly.
 const WAIT_OPEN_TIMEOUT: Duration = Duration::from_secs(5);
-/// Short wait budget for interactive reads when a small off-UI `Write` job is already in flight,
-/// keeping read-your-writes consistency without blocking on slow `Open` / `Prepare` loads.
-const WAIT_WRITE_TIMEOUT: Duration = Duration::from_millis(50);
+/// Wait budget for interactive reads and normal quit flushes when an off-UI `Write` job is in
+/// flight — above SQLite's 250 ms `busy_timeout` plus small write headroom so contention with a
+/// `TRUNCATE` WAL checkpoint keeps read-your-writes consistency, without blocking on slow `Open` /
+/// `Prepare` loads.
+const WAIT_WRITE_TIMEOUT: Duration = Duration::from_millis(350);
+/// Tighter wait budget for flushing an in-flight off-UI `Write` during an updater handoff quit so
+/// update restarts stay fast.
+const WAIT_HANDOFF_QUIT_TIMEOUT: Duration = Duration::from_millis(100);
 
 type OpenTask = (u64, Arc<HistoryOpenWaiter>, OpenJob);
 
@@ -380,13 +385,13 @@ fn ensure_prepared(app: &App, sync_sweep: bool) -> bool {
     launch_or_fallback(app, launch) && slot_is_ready(app)
 }
 
-fn reclaim_write_or_done(app: &App) {
+fn reclaim_write_or_done(app: &App, timeout: Duration) {
     let waiting = {
         let Ok(cell) = Tracked::untracked(&app.workspace_panes.browser).history.try_borrow() else { return };
         let Some(HistorySlot::Loading(pending)) = cell.as_ref() else { return };
         (pending.id, Arc::clone(&pending.waiter))
     };
-    let result = if is_active_write(waiting.0) { wait_for_open(&waiting.1, WAIT_WRITE_TIMEOUT) } else { take_waiter(&waiting.1) };
+    let result = if is_active_write(waiting.0) { wait_for_open(&waiting.1, timeout) } else { take_waiter(&waiting.1) };
     let Some(result) = result else { return };
     let Ok(mut cell) = Tracked::untracked(&app.workspace_panes.browser).history.try_borrow_mut() else { return };
     let slot: &mut Option<HistorySlot> = &mut cell;
@@ -398,8 +403,19 @@ fn reclaim_write_or_done(app: &App) {
     });
 }
 
+/// Reclaims an in-flight off-UI `Write` (or already-finished load) within a bounded timeout —
+/// never blocking on a slow `Open` / `Prepare` — applies queued [`PendingHistory`] ops via
+/// `apply_pending_ops`, and clears the slot before quit or close.
+pub(crate) fn flush_on_quit(app: &App) {
+    let timeout = if crate::updater::handoff_quit() { WAIT_HANDOFF_QUIT_TIMEOUT } else { WAIT_WRITE_TIMEOUT };
+    reclaim_write_or_done(app, timeout);
+    if let Ok(mut cell) = Tracked::untracked(&app.workspace_panes.browser).history.try_borrow_mut() {
+        *cell = None;
+    }
+}
+
 fn search_history(app: &App, query: &str, cap: usize) -> Vec<FoundPage> {
-    reclaim_write_or_done(app);
+    reclaim_write_or_done(app, WAIT_WRITE_TIMEOUT);
     if !ensure_prepared(app, false) { return Vec::new(); }
     let Ok(mut cell) = Tracked::untracked(&app.workspace_panes.browser).history.try_borrow_mut() else { return Vec::new() };
     match cell.as_mut() {
@@ -485,7 +501,7 @@ fn run_sync_op(app: &App, op: SyncOp) -> SyncResult {
 fn run_sync_bool(app: &App, op: SyncOp) -> bool { matches!(run_sync_op(app, op), SyncResult::Bool(true)) }
 
 fn count_history(app: &App) -> i64 {
-    reclaim_write_or_done(app);
+    reclaim_write_or_done(app, WAIT_WRITE_TIMEOUT);
     let launch = {
         let Ok(mut cell) = Tracked::untracked(&app.workspace_panes.browser).history.try_borrow_mut() else { return 0 };
         let slot: &mut Option<HistorySlot> = &mut cell;
@@ -550,27 +566,26 @@ fn apply_imported_pages(ctx: &mut HostCtx<'_>, what: &str, pages: Vec<PageVisit>
 }
 
 pub(super) fn service_methods(ctx: &mut HostCtx<'_>, obj: Val) -> JsResult<()> {
-    builtin_method(ctx, obj, "HistoryPrepare", |_, _, what| {
+    builtin_method(ctx, obj, "HistoryPrepare", "Browser.HistoryPrepare", |_, _, what| {
         with_app(what, |app| { ensure_prepared(app, true); Ok(()) })?;
         Ok(Val::UNDEFINED)
     });
-    builtin_method(ctx, obj, "HistorySearch", |ctx, args, what| {
+    builtin_method(ctx, obj, "HistorySearch", "Browser.HistorySearch", |ctx, args, what| {
         let query = arg_str(ctx, args, 0)?;
         let cap = arg_opt_u64(args, 1)?.map_or(8, |n| (n as usize).min(32));
         let found = with_app(what, |app| Ok(search_history(app, &query, cap)))?;
-        let list: Vec<Data> = found
-            .into_iter()
-            .map(|p| {
-                map([
-                    ("url", Data::String(p.url)),
-                    ("title", Data::String(p.title)),
-                    ("score", Data::Number(p.score)),
-                ])
-            })
-            .collect();
-        Ok(data_to_val(ctx, &Data::List(list)))
+        let arr = ctx.new_array(found.len());
+        for p in found {
+            let item = record(ctx, 3, |r| {
+                r.str("url", &p.url);
+                r.str("title", &p.title);
+                r.num("score", p.score);
+            });
+            ctx.array_push(arr, item);
+        }
+        Ok(arr)
     });
-    builtin_method(ctx, obj, "HistoryVisit", |ctx, args, what| {
+    builtin_method(ctx, obj, "HistoryVisit", "Browser.HistoryVisit", |ctx, args, what| {
         let url = arg_str(ctx, args, 0)?;
         let title = arg_str(ctx, args, 1)?;
         let typed = arg_opt_bool(args, 2)?;
@@ -585,7 +600,7 @@ pub(super) fn service_methods(ctx: &mut HostCtx<'_>, obj: Val) -> JsResult<()> {
         })?;
         Ok(Val::UNDEFINED)
     });
-    builtin_method(ctx, obj, "HistoryRetitle", |ctx, args, what| {
+    builtin_method(ctx, obj, "HistoryRetitle", "Browser.HistoryRetitle", |ctx, args, what| {
         let url = arg_str(ctx, args, 0)?;
         let title = arg_str(ctx, args, 1)?;
         let tab_id = arg_opt_str(ctx, args, 2)?;
@@ -597,7 +612,7 @@ pub(super) fn service_methods(ctx: &mut HostCtx<'_>, obj: Val) -> JsResult<()> {
         })?;
         Ok(Val::UNDEFINED)
     });
-    builtin_method(ctx, obj, "HistoryAdopt", |ctx, args, what| {
+    builtin_method(ctx, obj, "HistoryAdopt", "Browser.HistoryAdopt", |ctx, args, what| {
         let visits = arg_val(args, 0);
         let mut pairs: Vec<(String, String)> = Vec::new();
         if let Some(len) = ctx.array_len(visits) {
@@ -617,21 +632,21 @@ pub(super) fn service_methods(ctx: &mut HostCtx<'_>, obj: Val) -> JsResult<()> {
         with_app(what, |app| { dispatch_op(app, PendingHistoryOp::Adopt(pairs)); Ok(()) })?;
         Ok(Val::UNDEFINED)
     });
-    builtin_method(ctx, obj, "HistoryForget", |ctx, args, what| {
+    builtin_method(ctx, obj, "HistoryForget", "Browser.HistoryForget", |ctx, args, what| {
         let url = arg_str(ctx, args, 0)?;
         Ok(Val::bool(with_app(what, |app| Ok(run_sync_bool(app, SyncOp::Remove(url))))?))
     });
-    builtin_method(ctx, obj, "HistoryClear", |_, _, what| {
+    builtin_method(ctx, obj, "HistoryClear", "Browser.HistoryClear", |_, _, what| {
         Ok(Val::bool(with_app(what, |app| Ok(run_sync_bool(app, SyncOp::Clear)))?))
     });
-    builtin_method(ctx, obj, "HistoryCount", |_, _, what| {
+    builtin_method(ctx, obj, "HistoryCount", "Browser.HistoryCount", |_, _, what| {
         Ok(Val::from(with_app(what, |app| Ok(count_history(app)))?))
     });
     // Official's list of browsers and their profiles (`profile/sources.ts:60-143,349-423`): a
     // profile counts when it has a cookie database, named from `Local State` or `profiles.ini`.
     // Nothing until the first listing is in, so the page can tell "not listed yet" from "none"
     // (`jobs.ts:313` `sourcesLoaded`).
-    builtin_method(ctx, obj, "HistoryImportSources", |ctx, _, what| {
+    builtin_method(ctx, obj, "HistoryImportSources", "Browser.HistoryImportSources", |ctx, _, what| {
         // Listed off the UI thread; the page draws again when a listing lands.
         cx::read(Dep::Browser);
         let Some(sources) = with_app(what, |app| {
@@ -661,7 +676,7 @@ pub(super) fn service_methods(ctx: &mut HostCtx<'_>, obj: Val) -> JsResult<()> {
     // The browser's own icon (`settings.tsx:108-111` `Identity image`): `["rgba", pixels, w, h]`,
     // `["png", bytes]`, `["none"]` when the browser has no application this knows or the OS no icon,
     // or `undefined` while it is still being read off the UI thread (`surfaces::browser::app_icons`).
-    builtin_method(ctx, obj, "HistoryImportIcon", |ctx, args, what| {
+    builtin_method(ctx, obj, "HistoryImportIcon", "Browser.HistoryImportIcon", |ctx, args, what| {
         let source_id = arg_str(ctx, args, 0)?;
         cx::read(Dep::Browser);
         let Some(known) = with_app(what, |app| {
@@ -687,7 +702,7 @@ pub(super) fn service_methods(ctx: &mut HostCtx<'_>, obj: Val) -> JsResult<()> {
             }
         })
     });
-    builtin_method(ctx, obj, "HistoryImportProfile", |ctx, args, what| {
+    builtin_method(ctx, obj, "HistoryImportProfile", "Browser.HistoryImportProfile", |ctx, args, what| {
         let browser_id = arg_str(ctx, args, 0)?;
         let profile_id = arg_str(ctx, args, 1)?;
         let scratch = import_scratch_dir();

@@ -198,8 +198,11 @@ const table = sqliteTable("session", {
 
 ## Testing
 
-- Avoid mocks as much as possible, you shouldn't be using globalThis.\* at all unless it's the only option.
-- Test actual implementation, do not duplicate logic into tests
+- In `packages/core` and `packages/server`, unit tests are opt-in—the user decides when to add them. Skip permanent unit tests by default; only add one when asked or clearly warranted (security/auth boundary, durable state, or public contract).
+- Verify changes by running the code or throwaway scripts, not by committing tests. Prefer `bun -e` (no file written); if you write a script, delete it when done and never commit it.
+- When a change breaks an existing test, don't blindly rewrite it to pass: fix clear regressions, raise seemingly unintentional behavioral changes to the user, update the test only when the contract intentionally changed, or ask to delete it if obsolete.
+- Prefer `@anomaly/tear` over large unit tests for stateful concurrency, restart, or lifecycle models.
+- When writing or editing tests: confirm a new test fails before the fix, avoid mocks (`globalThis.*` only as a last resort), and test the actual implementation without duplicating logic.
 - Tests cannot run from repo root (guard: `do-not-run-tests-from-root`); run from package directories such as `packages/core`.
 - Before writing or changing tests, read the matching skill in `.opencode/skills`: `unit-tests` (bun test) or `tui-tests` (OpenTUI renderer tests). They cover what has made tests slow or flaky in CI.
 

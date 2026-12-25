@@ -136,7 +136,14 @@ PTY. `create_pipe { program, args, cwd, env, group_id, output_path, metadata }`
 starts a pipe process: any command without a terminal. Both return
 `Created { process }`. Pipe processes work on Unix and Windows.
 
-- The child gets exactly `env`: the daemon's own environment is not
+- A PTY child inherits the daemon's environment minus the launching
+  terminal's identity (`TERM_PROGRAM`, `TERM_PROGRAM_VERSION`, `LC_TERMINAL`,
+  `LC_TERMINAL_VERSION`, `WT_SESSION`, `VSCODE_INJECTION`,
+  `VSCODE_SHELL_INTEGRATION`, `VSCODE_NONCE`, and `WARP_*`, `ITERM_*`,
+  `KITTY_*`, `KONSOLE_*`, `WEZTERM_*`, `GHOSTTY_*`), then gets `env`,
+  `TERM=xterm-256color` and `COLORTERM=truecolor`. VS Code's git askpass
+  variables (`VSCODE_GIT_*`) are kept, since an inherited `GIT_ASKPASS` needs them.
+- A pipe child gets exactly `env`: the daemon's own environment is not
   inherited, and no `TERM` or `COLORTERM` is added. `cwd` must be absolute.
 - The child gets no terminal: stdin is `/dev/null` on Unix and `NUL` on
   Windows, and both stdout and stderr share one pipe, so their bytes stay in

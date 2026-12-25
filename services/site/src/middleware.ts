@@ -168,6 +168,9 @@ function movedPath(pathname: string) {
   // The download page is gone; its desktop files stay at /download/<channel>/<platform>.
   if (pathname === "/download" || pathname === "/download/") return "/product"
   if (pathname === "/download.md") return "/product.md"
+  // The Browse page lives under /product; its installers stay at /browse/install and /browse/install.ps1.
+  if (pathname === "/browse" || pathname === "/browse/") return "/product/browse"
+  if (pathname === "/browse.md") return "/product/browse.md"
   if (/^\/products(?=$|[/.])/.test(pathname)) return `/product${pathname.slice("/products".length)}`
 }
 

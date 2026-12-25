@@ -8,7 +8,7 @@
 
 #![deny(unsafe_code)]
 
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, HashSet, VecDeque};
 use std::sync::Weak;
 
 use opencode_feature_subagents::marks::{messages_failed, transcript_failed};
@@ -271,14 +271,24 @@ impl PendingSync {
         };
         let owns = |sid: &str| sid == session_id || (!sid.is_empty() && s.descends(sid, session_id));
         let running = Tracked::untracked(&s.running);
+        let mut running_ancestors: Option<HashSet<&str>> = None;
+        let use_ancestors = !running.is_empty() && entry.active_subagents.len() > 1;
         let extra_subs = entry.active_subagents.iter().filter(|(_, sid, child)| {
             let belongs = owns(sid) || (!child.is_empty() && child != session_id && s.descends(child, session_id));
             if !belongs { return false; }
-            let already_counted = !child.is_empty()
-                && s.session_untracked(child.as_str()).is_some()
-                && s.descends(child.as_str(), session_id)
-                && running.iter().any(|r| s.descends(r, child.as_str()));
-            !already_counted
+            if child.is_empty() || s.session_untracked(child.as_str()).is_none() || !s.descends(child.as_str(), session_id) {
+                return true;
+            }
+            if !use_ancestors { return !running.iter().any(|r| s.descends(r, child.as_str())); }
+            let set = running_ancestors.get_or_insert_with(|| {
+                let mut out = HashSet::with_capacity(running.len());
+                // Keep the full 32-step walk so a truncated deeper run cannot hide a shallower run's ancestor.
+                for r in running {
+                    out.extend(std::iter::successors(Some(r.as_str()), |cur| s.session_untracked(cur)?.parent.as_deref()).take(32));
+                }
+                out
+            });
+            !set.contains(child.as_str())
         }).count();
         (
             extra_subs,

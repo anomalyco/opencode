@@ -19,7 +19,7 @@ pub(super) use imp::{ANCHOR_SENTINEL, anchor_capsule, cancel_for_server, dismiss
 #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
 mod imp {
     use std::cell::{Cell, RefCell};
-    use opencode_feature_subagents::{SubagentRequest, execute_request, shells::split_bridge::{self, LoadState, PendingUi}};
+    use opencode_feature_subagents::{SubagentRequest, shells::{execute_shell_request, split_bridge::{self, LoadState, PendingUi}}};
     use opencode_i18n::t;
     use opencode_kernel::Slot;
     use opencode_kit::servers::ServerKey;
@@ -102,10 +102,11 @@ mod imp {
             && ctx.origin.server.as_ref().is_none_or(|k| same_peer_key(k, crate::servers::runtime::active(s)))))
     }
 
-    fn dismiss_pending_inner(s: &mut App, restore: bool, tx: Option<&mut Tx>) -> bool {
+    fn dismiss_pending_inner(s: &mut App, restore: bool, mut tx: Option<&mut Tx>) -> bool {
         if !split_bridge::cancel_pending_ui() { PENDING_ORIGIN.with(|c| *c.borrow_mut() = None); return false; }
         let (was_valid, ctx) = (pending_origin_valid(s, false), PENDING_ORIGIN.with(|c| c.borrow_mut().take()));
-        SUPPRESS_NEXT_CLOSE.set(false); touch_shells(s); crate::pill_menu::close(s, PillMenu::Activity); cancel_reset(s, tx);
+        SUPPRESS_NEXT_CLOSE.set(false); touch_shells(s); crate::pill_menu::close(s, PillMenu::Activity); cancel_reset(s, tx.as_deref_mut());
+        if super::super::split::dismiss_for_shells(s, restore, tx) { return true; }
         if restore && was_valid && let Some(c) = ctx && c.restore_composer && s.has_composer() && !crate::location_missing::replaces_composer(s) && s.fixture_run.stage.is_none() { s.composer.focused = true; }
         true
     }
@@ -138,7 +139,7 @@ mod imp {
     }
 
     fn spawn_request_impl(s: &App, request: SubagentRequest) {
-        s.job_async(move |srv| async move { let reply = execute_request(&srv, request).await; Box::new(move |app: &mut App, _tx: &mut Tx| split_bridge::apply_shell_reply_host(app, reply)) as Apply });
+        s.job_async(move |srv| async move { let reply = execute_shell_request(&srv, request).await; Box::new(move |app: &mut App, _tx: &mut Tx| split_bridge::apply_shell_reply_host(app, reply)) as Apply });
     }
 
     fn replay_pending_ui(s: &mut App, tx: &mut Tx, ui: PendingUi) -> (bool, bool) {

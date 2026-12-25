@@ -351,9 +351,15 @@ fn keep_unseen_distinct<S: ToastHost>(
     if !collides_custom {
         return key;
     }
+    disambiguate_unseen_key(key, &|candidate: &str| entries.iter().any(|e| e.key.as_str() == candidate))
+}
+
+#[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+#[inline(never)]
+fn disambiguate_unseen_key(key: String, has_key: &dyn Fn(&str) -> bool) -> String {
     loop {
         let candidate = format!("{key}\u{1e}{}", next_deferred_key_seq());
-        if !entries.iter().any(|e| e.key == candidate) {
+        if !has_key(&candidate) {
             return candidate;
         }
     }
@@ -536,15 +542,20 @@ pub fn dismiss_id<S: ToastHost>(s: &mut S, id: u64) {
     inner::dismiss_id(s, id);
 }
 
-/// Reconciles `TOAST_WAKE_KEY` with the earliest pending pulse or expiry deadline on `s`.
-pub(super) fn sync_wake<S: ToastHost>(s: &S, tx: &mut Tx) {
-    let toast = s.toast();
-    let due = if toast.stack.entries().is_empty() {
+#[inline(never)]
+fn sync_wake_in(s: &dyn inner::ToastOps, tx: &mut Tx) {
+    let due = if s.is_empty() {
         None
     } else {
-        inner::earliest_due(toast.pulse.due(), toast.stack.next_due())
+        inner::earliest_due(s.pulse_due(), s.next_due())
     };
-    inner::sync_wake(&toast.armed_wake, due, tx);
+    inner::sync_wake(s.armed_wake(), due, tx);
+}
+
+/// Reconciles `TOAST_WAKE_KEY` with the earliest pending pulse or expiry deadline on `s`.
+#[inline]
+pub(super) fn sync_wake<S: ToastHost>(s: &S, tx: &mut Tx) {
+    sync_wake_in(s, tx);
 }
 
 #[cfg(all(target_arch = "wasm32", rune_wasm_split))]

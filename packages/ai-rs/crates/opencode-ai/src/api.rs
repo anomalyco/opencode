@@ -66,7 +66,7 @@ pub struct CompiledRequest {
 
 /// Factory constructing a protocol-specific [`WebSocketChannelDriver`] from the compiled wire body.
 pub(crate) type WebSocketDriverFactory =
-    Box<dyn Fn(&Map<String, Value>) -> Result<Box<dyn WebSocketChannelDriver>> + Send + Sync>;
+    Box<dyn Fn(Map<String, Value>) -> Result<Box<dyn WebSocketChannelDriver>> + Send + Sync>;
 
 /// Decoder turning a [`WebSocketChannelExecution`] into a provider-neutral [`EventStream`].
 pub(crate) type WebSocketStreamDecoder =

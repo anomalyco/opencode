@@ -2,7 +2,7 @@
 //! query, its timers and its answers, and its effects go to the server here; then what the list
 //! shows meanwhile ([`crate::shown`]) steps.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashSet};
 
 use opencode_kit::client::Server;
 
@@ -206,9 +206,20 @@ fn files_step(host: &mut dyn SwitcherHost, event: search::Event<String>, now: f6
                     // are the answer, `find_ms` later as a server's would be (at once without it).
                     let mut items = host.local_workspace_files(&sid, &query, MATCHES);
                     let (extra, find_ms) = host.fixture_find().unwrap_or_default();
-                    for path in rank_file_query_with(&extra, &query, rune::text::compare_names) {
-                        if !items.contains(&path) {
-                            items.push(path);
+                    if !extra.is_empty() {
+                        let ranked = rank_file_query_with(&extra, &query, rune::text::compare_names);
+                        if ranked.len() > 1 && items.len().saturating_add(ranked.len()) > 16 {
+                            let mut seen: HashSet<&str> = HashSet::with_capacity(items.len().saturating_add(ranked.len()));
+                            seen.extend(items.iter().map(String::as_str));
+                            let keep: Vec<bool> = ranked.iter().map(|path| seen.insert(path.as_str())).collect();
+                            drop(seen);
+                            items.extend(ranked.into_iter().zip(keep).filter_map(|(path, include)| include.then_some(path)));
+                        } else {
+                            for path in ranked {
+                                if !items.contains(&path) {
+                                    items.push(path);
+                                }
+                            }
                         }
                     }
                     match find_ms {

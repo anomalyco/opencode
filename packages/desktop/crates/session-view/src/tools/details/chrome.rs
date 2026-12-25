@@ -239,9 +239,9 @@ fn header_frame(p: &Pal, sp: &SheetPal, d: &Details, close_btn: El) -> El {
     let named = calls::named(&d.calls).map(|c| {
         let ink = if c.failed { p.danger } else { p.muted };
         let mut call = row().key("named-call").gap(8.0).center_y().shrink().min_w(0.0)
-            .child(text(c.tool.to_string()).font(TOOL_CODE).color(ink));
+            .child(text(&*c.tool).font(TOOL_CODE).color(ink));
         if let Some(t) = c.title.as_deref() {
-            call = call.child(text(t.to_owned()).font(TOOL_CODE).color(if c.failed { p.danger } else { p.faint }).truncate_fade().shrink().min_w(0.0));
+            call = call.child(text(t).font(TOOL_CODE).color(if c.failed { p.danger } else { p.faint }).truncate_fade().shrink().min_w(0.0));
         }
         call
     });

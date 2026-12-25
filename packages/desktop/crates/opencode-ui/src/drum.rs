@@ -76,10 +76,16 @@ pub struct Drum<'a> {
 }
 
 impl<'a> Drum<'a> {
+    #[inline]
     pub fn new(key: impl Into<String>, text: impl Into<String>, font: TextStyle, color: Color) -> Self {
+        Self::new_inner(key.into(), text.into(), font, color)
+    }
+
+    #[inline(never)]
+    fn new_inner(key: String, text: String, font: TextStyle, color: Color) -> Self {
         Self {
-            key: key.into(),
-            text: text.into(),
+            key,
+            text,
             label: None,
             font,
             color,

@@ -16,7 +16,14 @@ pub mod split_bridge;
 use opencode_i18n::t;
 use opencode_kit::model::SessionInfo;
 use opencode_kit::path;
-use opencode_ui::popup::{self, Item, Menu, MenuButton as _, PopupHost};
+#[cfg(target_arch = "wasm32")]
+use std::any::Any;
+#[cfg(target_arch = "wasm32")]
+use std::marker::PhantomData;
+
+#[cfg(not(target_arch = "wasm32"))]
+use opencode_ui::popup::MenuButton as _;
+use opencode_ui::popup::{self, Item, Menu, PopupHost};
 use opencode_ui::virtual_key::with_prefixed_key;
 use rune::{Align, El, TextStyle, Tx, col, el, icon, row, text};
 use rune_theme_opencode::icons as ic;
@@ -69,10 +76,14 @@ pub fn poll(s: &mut dyn SettingsHost, tx: &mut Tx) -> bool {
     split_bridge::poll(s, tx)
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 use self::filter::project_menu;
 use self::inspect::messages;
-use self::list::{Worktree, selection, sessions_in, worktrees};
+#[cfg(not(target_arch = "wasm32"))]
+use self::list::{selection, worktrees};
+use self::list::{Worktree, sessions_in};
 use self::runtime::Due;
+#[cfg(not(target_arch = "wasm32"))]
 use super::{header_with, page};
 use crate::host::SettingsHost;
 
@@ -138,16 +149,38 @@ trait WorktreesOps {
 
 const _: Option<&dyn WorktreesOps> = None;
 
+#[cfg(not(target_arch = "wasm32"))]
+fn selection_resolved(s: &dyn SettingsHost, only: Option<&str>) -> Option<String> { selection(s, only) }
+#[cfg(target_arch = "wasm32")]
+fn selection_resolved(s: &dyn SettingsHost, only: Option<&str>) -> Option<String> { split_bridge::selection(s, only) }
+
+#[cfg(not(target_arch = "wasm32"))]
+fn worktrees_resolved(s: &dyn SettingsHost, only: Option<&str>) -> Vec<Worktree> { worktrees(s, only) }
+#[cfg(target_arch = "wasm32")]
+fn worktrees_resolved(s: &dyn SettingsHost, only: Option<&str>) -> Vec<Worktree> { split_bridge::worktrees(s, only) }
+
+#[cfg(not(target_arch = "wasm32"))]
+fn is_rows_wrap() -> bool { crate::rows_wrap() }
+#[cfg(target_arch = "wasm32")]
+fn is_rows_wrap() -> bool { split_bridge::rows_wrap() }
+
+#[cfg(not(target_arch = "wasm32"))]
+fn header_with_actions(p: &Pal, title: &str, description: &str, actions: Option<El>) -> El { header_with(p, title, description, actions) }
+#[cfg(target_arch = "wasm32")]
+fn header_with_actions(p: &Pal, title: &str, description: &str, actions: Option<El>) -> El { split_bridge::header_with_ops(p, title, description, actions) }
+
+#[cfg(not(target_arch = "wasm32"))]
+fn page_shell(p: &Pal, key: &str, head: El, body: El) -> El { page(p, key, head, body) }
+#[cfg(target_arch = "wasm32")]
+fn page_shell(p: &Pal, key: &str, head: El, body: El) -> El { split_bridge::page_ops(p, key, head, body) }
+
+#[cfg(not(target_arch = "wasm32"))]
 impl<H: SettingsHost + PopupHost + 'static> WorktreesOps for H {
     fn wire_delete(&self, btn: El, active_dir: Option<String>, target: Target) -> El {
         btn.on_press(move |s: &mut H, tx: &mut Tx| open_delete_one(s, active_dir.clone(), target.clone(), tx))
     }
-    fn switcher(&self, p: &Pal) -> Option<El> {
-        super::servers::switcher(self, p)
-    }
-    fn menu_open(&self, anchor: &str) -> bool {
-        self.popup().open_at(anchor)
-    }
+    fn switcher(&self, p: &Pal) -> Option<El> { super::servers::switcher(self, p) }
+    fn menu_open(&self, anchor: &str) -> bool { self.popup().open_at(anchor) }
     fn wire_bulk_menu(&self, dots: El, unused: Vec<Target>, all: Vec<Target>, active: Option<String>) -> El {
         dots.menu_button("settings-workspaces-more", move |s: &mut H, tx: &mut Tx| {
             let menu = bulk_delete_menu(!unused.is_empty());
@@ -155,9 +188,35 @@ impl<H: SettingsHost + PopupHost + 'static> WorktreesOps for H {
             popup::open(s, menu, "settings-workspaces-more", tx, move |s: &mut H, picked, tx| pick_bulk_delete(s, picked, &unused, &all, &active, tx));
         })
     }
-    fn project_menu(&self, p: &Pal, selected: Option<&str>) -> Option<El> {
-        project_menu(self, p, selected)
+    fn project_menu(&self, p: &Pal, selected: Option<&str>) -> Option<El> { project_menu(self, p, selected) }
+}
+
+#[cfg(target_arch = "wasm32")]
+struct WasmWorktreesOps<'a, H> {
+    host: &'a dyn Any,
+    _marker: PhantomData<fn() -> H>,
+}
+
+#[cfg(target_arch = "wasm32")]
+impl<H: 'static> WorktreesOps for WasmWorktreesOps<'_, H> {
+    fn wire_delete(&self, btn: El, active_dir: Option<String>, target: Target) -> El {
+        btn.on_press(move |s: &mut H, tx: &mut Tx| {
+            let (active_dir, target) = (active_dir.clone(), target.clone());
+            split_bridge::with_settings_host_mut(s, |h| open_delete_one(h, active_dir, target, tx));
+        })
     }
+    fn switcher(&self, p: &Pal) -> Option<El> { split_bridge::servers_switcher(self.host, p) }
+    fn menu_open(&self, anchor: &str) -> bool { split_bridge::menu_open(self.host, anchor) }
+    fn wire_bulk_menu(&self, dots: El, unused: Vec<Target>, all: Vec<Target>, active: Option<String>) -> El {
+        split_bridge::wire_menu_button(dots, "settings-workspaces-more".to_owned(), Box::new(move |s: &mut dyn Any, tx: &mut Tx| {
+            let menu = bulk_delete_menu(!unused.is_empty());
+            let (all, unused, active) = (all.clone(), unused.clone(), active.clone());
+            split_bridge::popup_open(s, menu, "settings-workspaces-more".to_owned(), tx, Box::new(move |s: &mut dyn Any, picked: Option<&str>, tx: &mut Tx| {
+                split_bridge::with_settings_host_mut(s, |h| pick_bulk_delete(h, picked, &unused, &all, &active, tx));
+            }));
+        }))
+    }
+    fn project_menu(&self, p: &Pal, selected: Option<&str>) -> Option<El> { split_bridge::project_menu(self.host, p, selected) }
 }
 
 /// Worktrees, of project `only` alone on its own pages (`SettingsWorkspaces projectID`).
@@ -173,15 +232,23 @@ pub fn view_for<H: SettingsHost + PopupHost + 'static>(s: &H, p: &Pal, only: Opt
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 #[inline]
 fn view_for_impl<H: SettingsHost + PopupHost + 'static>(s: &H, p: &Pal, only: Option<&str>) -> El {
     view_for_inner(s, s, p, only)
 }
 
+#[cfg(target_arch = "wasm32")]
+#[inline]
+fn view_for_any<H: 'static>(host: &dyn Any, p: &Pal, only: Option<&str>) -> El {
+    let Some(s) = split_bridge::as_settings_host(host) else { return el() };
+    view_for_inner(s, &WasmWorktreesOps::<H> { host, _marker: PhantomData }, p, only)
+}
+
 #[inline(never)]
 fn view_for_inner(s: &dyn SettingsHost, ops: &dyn WorktreesOps, p: &Pal, only: Option<&str>) -> El {
-    let selected = selection(s, only);
-    let list = worktrees(s, selected.as_deref());
+    let selected = selection_resolved(s, only);
+    let list = worktrees_resolved(s, selected.as_deref());
     let empty = list.is_empty();
     let active = s.active_session_directory();
     let server = s.active_server_key();
@@ -212,7 +279,7 @@ fn view_for_inner(s: &dyn SettingsHost, ops: &dyn WorktreesOps, p: &Pal, only: O
         .opacity_motion(FADE)
         .child(empty_content);
     let empty_motion = if empty { empty_motion } else { empty_motion.h(0.0) };
-    let pad = if crate::rows_wrap() { 14.0 } else { 16.0 };
+    let pad = if is_rows_wrap() { 14.0 } else { 16.0 };
     let inventory = col().key("settings-workspaces-inventory").w_full().child(empty_motion).children(rows);
     let inventory = if empty {
         inventory
@@ -225,7 +292,7 @@ fn view_for_inner(s: &dyn SettingsHost, ops: &dyn WorktreesOps, p: &Pal, only: O
         .child(inventory);
     let body = if s.narrow_sm() || !s.narrow() { body } else { col().w_full().px(12.0).child(body) };
     let switcher = if only.is_none() { ops.switcher(p) } else { None };
-    page(p, "settings-workspaces-page", header_with(p, t!("settings.tab.workspaces"), t!("settings.workspaces.description"), switcher), body)
+    page_shell(p, "settings-workspaces-page", header_with_actions(p, t!("settings.tab.workspaces"), t!("settings.workspaces.description"), switcher), body)
 }
 
 fn bulk_delete_menu(has_unused: bool) -> Menu {
@@ -243,7 +310,7 @@ fn pick_bulk_delete(s: &mut dyn SettingsHost, picked: Option<&str>, unused: &[Ta
         _ => return,
     };
     tx.instant();
-    dispatch(s, Event::ConfirmOpened { scope, active: active.clone(), targets });
+    runtime::dispatch(s, Event::ConfirmOpened { scope, active: active.clone(), targets });
 }
 
 #[inline(never)]
@@ -260,7 +327,7 @@ fn toolbar(s: &dyn SettingsHost, ops: &dyn WorktreesOps, p: &Pal, list: &[Worktr
     };
     let count = text(opencode_i18n::plural!("settings.workspaces.count", list.len())).font(NAME).color(p.text);
     let filter_el = filter.and_then(|f| ops.project_menu(p, f));
-    if crate::rows_wrap() {
+    if is_rows_wrap() {
         let mut actions = row().key("settings-workspaces-toolbar-actions").w_full().gap(4.0).center_y();
         if let Some(f) = filter_el {
             actions = actions.justify_between().child(f).child(dots);
@@ -288,7 +355,7 @@ fn toolbar(s: &dyn SettingsHost, ops: &dyn WorktreesOps, p: &Pal, list: &[Worktr
 
 fn open_delete_one(s: &mut dyn SettingsHost, active: Option<String>, target: Target, tx: &mut Tx) {
     tx.instant();
-    dispatch(s, Event::ConfirmOpened { scope: Scope::One, active, targets: vec![target] });
+    runtime::dispatch(s, Event::ConfirmOpened { scope: Scope::One, active, targets: vec![target] });
 }
 
 struct WorktreeRowFlags {
@@ -342,7 +409,7 @@ fn worktree_row_inner(
             .children(label.rfind(&w.name).map(|_| text(w.name.clone()).font(BODY).color(p.muted)))
             .children((!after.is_empty()).then(|| text(after.to_owned()).font(BODY).color(p.faint)))
     };
-    let compact = crate::rows_wrap();
+    let compact = is_rows_wrap();
     let folder = text(w.dir.clone())
         .font(BODY)
         .color(p.text)
@@ -358,7 +425,7 @@ fn worktree_row_inner(
         Some(faint(t!("workspace.lifecycle.deleting").to_owned()).key("settings-worktree-deleting"))
     } else {
         linked.first().filter(|x| x.updated > 0).map(|x| {
-            faint(relative_time(now_ms, x.updated))
+            faint(inspect::relative_time(now_ms, x.updated))
                 .key("settings-worktree-active")
                 .focusable(true)
                 .focus_default(p)
@@ -401,7 +468,7 @@ fn worktree_row_inner(
 fn sessions(now_ms: i64, p: &Pal, linked: &[&SessionInfo]) -> El {
     let n = linked.len();
     let rows = linked.iter().enumerate().map(|(i, x)| {
-        let time = (n > 1 && x.updated > 0).then(|| text(relative_time(now_ms, x.updated)).font(BODY).color(p.faint));
+        let time = (n > 1 && x.updated > 0).then(|| text(inspect::relative_time(now_ms, x.updated)).font(BODY).color(p.faint));
         let title = if x.title.is_empty() { t!("rune.session.untitled").to_owned() } else { x.title.to_string() };
         with_prefixed_key("settings-worktree-session-", x.id.as_str(), |k| row().key(k))
             .w_full()

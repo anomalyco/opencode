@@ -31,7 +31,7 @@ pub(super) fn column(s: &App, p: &Pal, selected: Option<&model::Project>, wide: 
     let failed = s.kernel.slots.get(&crate::projects::HOME_STATE).servers.iter().any(|v| v.key == *server && v.failed());
     // `h-7 pl-1.5 pr-3`: Projects in muted 530, and, with one server, the large ghost-muted
     // folder-add button (disabled while it's down).
-    let mut header = row().key("home-projects-header").w_full().h(28.0).pl(6.0).pr(12.0).center_y().child(text(t!("home.projects")).font(HOME_MED).color(p.muted)).child(spacer());
+    let mut header = row().key("home-projects-header").w_full().h(28.0).pl(6.0).pr(12.0).center_y().child(text(t!("home.projects")).role("heading").level(2).font(HOME_MED).color(p.muted)).child(spacer());
     if s.kernel.slots.get(&crate::projects::HOME_STATE).servers.len() <= 1 {
         let add = el().key("home-add-project").role("button").label_static(t!("home.project.add")).help(t!("home.project.add")).size(28.0, 28.0).radius(6.0).focus_inset(p).center();
         let add = if failed { add.opacity(0.5).disabled(true).hit().cursor(rune::Cursor::NotAllowed) } else { add.hover(p.hover).press(p.pressed).on_press(|s: &mut App, tx: &mut Tx| add_project(s, tx)) };
@@ -185,10 +185,10 @@ fn project_row_inner(s: &App, p: &Pal, server: &ServerKey, proj: &model::Project
                 .center_y()
                 .linear_gradient(std::f32::consts::FRAC_PI_2, [(0.0, surface.alpha(0.0)), (8.0 / actions_w, surface), (1.0, surface)])
                 .child(
-                    icon_button(p, &menu, t!("common.moreOptions"), &ic::OUTLINE_DOTS, menu_open)
+                    icon_button(p, &menu, &format!("{}: {}", t!("common.moreOptions"), proj.name), &ic::OUTLINE_DOTS, Some(menu_open))
                         .menu_button(menu, move |s: &mut App, tx: &mut Tx| open_menu(s, &menu_server, &menu_id, &menu_dir, tx)),
                 )
-                .child(icon_button(p, &format!("hp-new-{new_server}-{}-{}", proj.id, proj.directory), t!("command.session.new"), &ic::EDIT, false).on_press(move |s: &mut App, tx: &mut Tx| {
+                .child(icon_button(p, &format!("hp-new-{new_server}-{}-{}", proj.id, proj.directory), &format!("{}: {}", t!("command.session.new"), proj.name), &ic::EDIT, None).on_press(move |s: &mut App, tx: &mut Tx| {
                     crate::servers::runtime::switch(s, &new_server);
                     s.new_session_in(&new_dir, tx);
                 }));
@@ -198,7 +198,7 @@ fn project_row_inner(s: &App, p: &Pal, server: &ServerKey, proj: &model::Project
             let nav = row()
                 .key("nav")
                 .role("button")
-                .label(proj.name.clone())
+                .label(proj.name.as_str())
                 .grow(1.0)
                 .shrink()
                 .min_w(0.0)
@@ -210,7 +210,7 @@ fn project_row_inner(s: &App, p: &Pal, server: &ServerKey, proj: &model::Project
                 .focus_inset(p)
                 .hover_group()
                 .child(crate::icons::badge(s, p, Some(proj), &proj.name))
-                .child(text(proj.name.clone()).key("label").font(HOME).color(if active { p.text } else { p.muted }).group_color(p.text).grow(1.0).shrink().truncate().align(text_left()));
+                .child(text(proj.name.as_str()).key("label").font(HOME).color(if active { p.text } else { p.muted }).group_color(p.text).grow(1.0).shrink().truncate().align(text_left()));
             let nav = if failed {
                 nav.opacity(0.6).disabled(true)
             } else {
@@ -242,17 +242,18 @@ fn project_row_inner(s: &App, p: &Pal, server: &ServerKey, proj: &model::Project
 
 /// A small ghost-muted IconButton: 20 pt, `rounded-[4px]`, the 16 pt icon in icon-muted, the
 /// overlay hovered and the pressed overlay (with icon-base) pressed or while its menu is open.
-pub(crate) fn icon_button(p: &Pal, key: &str, label: &str, glyph: &'static Icon, expanded: bool) -> El {
-    let b = el()
-        .key(key.to_owned())
+pub(crate) fn icon_button(p: &Pal, key: &str, label: &str, glyph: &'static Icon, expanded: Option<bool>) -> El {
+    let open = expanded == Some(true);
+    let mut b = el()
+        .key(key)
         .role("button")
         .label(label)
-        .expanded(expanded)
         .size(20.0, 20.0)
         .radius(4.0)
         .center()
-        .child(icon(glyph, 16.0).color(if expanded { p.icon } else { p.icon_muted }));
-    if expanded { b.fill(p.pressed) } else { b.hover(p.hover).press(p.pressed) }
+        .child(icon(glyph, 16.0).color(if open { p.icon } else { p.icon_muted }));
+    if let Some(exp) = expanded { b = b.expanded(exp); }
+    if open { b.fill(p.pressed) } else { b.hover(p.hover).press(p.pressed) }
 }
 
 /// `ProjectMenuItems`: New session, Import session, Edit project, Reveal in File Explorer (a
@@ -366,18 +367,18 @@ impl App {
 
 /// The focused server's name, when the picker names it in place of "All projects": under
 /// Consolidated, with several servers and no project chosen (`scopedServer`, opencode#66265).
-fn scoped_server(s: &App, selected: Option<&model::Project>) -> Option<String> {
+fn scoped_server<'a>(s: &'a App, selected: Option<&model::Project>) -> Option<&'a str> {
     if selected.is_some() || !s.settings.home_search() {
         return None;
     }
     let servers = &s.kernel.slots.get(&crate::projects::HOME_STATE).servers;
     let key = crate::projects::home::server(s);
-    (servers.len() > 1).then(|| servers.iter().find(|v| v.key == key).map(|v| v.label.clone())).flatten()
+    (servers.len() > 1).then(|| servers.iter().find(|v| v.key == key).map(|v| v.label.as_str())).flatten()
 }
 
 /// The picker's label (`label()`): the chosen project, else the scoped server, else All projects.
-fn picker_label(selected: Option<&model::Project>, scoped: Option<&str>) -> String {
-    selected.map(|proj| proj.name.as_str()).or(scoped).unwrap_or(t!("home.projects.all")).to_owned()
+fn picker_label<'a>(selected: Option<&'a model::Project>, scoped: Option<&'a str>) -> &'a str {
+    selected.map(|proj| proj.name.as_str()).or(scoped).unwrap_or(t!("home.projects.all"))
 }
 
 /// The narrow window's projects dropdown (`home-projects-dropdown`): 40 tall and full width,
@@ -390,13 +391,13 @@ pub(super) fn dropdown_trigger(s: &App, p: &Pal, selected: Option<&model::Projec
         Some(proj) => crate::icons::badge(s, p, Some(proj), &proj.name),
         None => icon(if scoped.is_some() { &ic::SERVER } else { &ic::FOLDER }, 16.0).color(p.text),
     };
-    let label = picker_label(selected, scoped.as_deref());
+    let label = picker_label(selected, scoped);
     // With several servers, the focused one's name under it, muted at 70%
     // (`leading-[var(--line-height-compact)]`); not when the first line already names it.
     let name = text(label).key("name").font(UI).color(p.text).truncate().dir(rune::Direction::Auto);
     let server = (scoped.is_none() && s.kernel.slots.get(&crate::projects::HOME_STATE).servers.len() > 1).then(|| {
         let key = crate::projects::home::server(s);
-        s.kernel.slots.get(&crate::projects::HOME_STATE).servers.iter().find(|v| v.key == key).map(|v| text(v.label.clone()).key("server").font(UI).color(p.muted).opacity(0.7).truncate().dir(rune::Direction::Auto))
+        s.kernel.slots.get(&crate::projects::HOME_STATE).servers.iter().find(|v| v.key == key).map(|v| text(v.label.as_str()).key("server").font(UI).color(p.muted).opacity(0.7).truncate().dir(rune::Direction::Auto))
     });
     let labels = col().key("labels").grow(1.0).shrink().min_w(0.0).child(name).children(server.flatten());
     row()
@@ -435,7 +436,7 @@ pub(super) fn dropdown_trigger(s: &App, p: &Pal, selected: Option<&model::Projec
 pub(super) fn scope_trigger(s: &App, p: &Pal, selected: Option<&model::Project>) -> El {
     let open = s.project_state.home_menu_open;
     let scoped = scoped_server(s, selected);
-    let label = picker_label(selected, scoped.as_deref());
+    let label = picker_label(selected, scoped);
     let lead = match selected {
         Some(proj) => Some(crate::icons::badge(s, p, Some(proj), &proj.name)),
         None => scoped.is_some().then(|| icon(&ic::SERVER, 16.0).color(p.icon_muted)),

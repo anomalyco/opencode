@@ -2,6 +2,7 @@
 
 pub use opencode_feature_files::*;
 
+pub(crate) mod html_preview;
 pub(crate) mod pdf;
 pub(crate) mod pose;
 pub(crate) mod reply;
@@ -69,6 +70,9 @@ impl FilesHost for App {
         fn sync_pdf_preview(&mut self, sid: &str, path: &str, bytes: std::sync::Arc<[u8]>) = sync_preview;
         fn close_pdf_preview(&mut self, sid: &str, path: &str) = close_preview;
         fn forget_pdf_session(&mut self, sid: &str) = forget_session;
+    );
+    crate::kernel::forward_self_to!(html_preview =>
+        fn browser_file_viewer(&self, p: &Pal, sid: &str, path: &str) -> Option<El> = view;
     );
     crate::kernel::impl_app_spawn_reply_job!(FilesJob, execute_job, apply_reply);
 
@@ -486,22 +490,8 @@ impl FilesHost for App {
         });
     }
 
-    fn html_pose_layer_id(
-        &self,
-        p: &Pal,
-        sid: &str,
-        path: &str,
-    ) -> Option<rune::present::RetainedLayerId> {
-        pose::html_pose_layer_id(self, p, sid, path)
-    }
-
-    fn code_pose_layer_id(
-        &self,
-        p: &Pal,
-        sid: &str,
-        path: &str,
-    ) -> Option<rune::present::RetainedLayerId> {
-        pose::code_pose_layer_id(self, p, sid, path)
+    fn html_owns_pose(&self, sid: &str, path: &str) -> bool {
+        pose::html_owns_pose(self, sid, path)
     }
 
     fn pdf_file_viewer(
@@ -751,6 +741,7 @@ impl Feature<App> for FilesFeature {
         #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
         builder.register_slot(&FILES);
         builder.register_slot(&pdf::PDF_PREVIEWS);
+        builder.register_slot(&html_preview::HTML_PREVIEWS);
         builder.register_overlay(
             opencode_kernel::OverlayRegistration::<App>::new("overlay.files.video")
                 .with_render(crate::overlays::layer::MEDIA_LIGHTBOX, |s, cx| {

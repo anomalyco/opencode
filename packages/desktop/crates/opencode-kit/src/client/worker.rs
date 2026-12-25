@@ -12,6 +12,9 @@ use rune_core::machine::Effects;
 use crate::async_task::{AsyncQueue, async_queue};
 
 use self::writes::handle_write_boxed;
+#[cfg(target_arch = "wasm32")]
+#[doc(hidden)]
+pub use self::writes::{install_rewind_write_hook, install_session_menu_write_hook};
 
 use super::{Incoming, Request, Server, Write, list};
 use crate::wire_error::{WireError, WireKind};

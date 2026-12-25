@@ -28,16 +28,22 @@
   session's own jobs tab also appears on a child session so its footer pill click lands on it.
   `←`/`→` and `Tab`/`Shift+Tab` switch tabs on every tab, wrapping. Bare `↓` always opens Subagents; the pill and
   `<leader>down` open their own tab. The `Subagents` tab counts every agent working below the root (`Subagents 31`).
-  Subagents lists the whole family as one indented tree (`subagents/tree.rs`, no fold triangles or badge spinners; Code
-  Mode script children appear as plain rows under their parent rather than grouped under `</> Script`): what works or
-  asks first, each row keeps its own clock or state, `space` folds a branch (whose badge counts the agents it hides,
-  `N agents`, and the footer switches to `space expand`), the model and variant show whenever the title still keeps up
-  to 24 cells beside them, typing filters, `ctrl+f` lists the failed rows and `ctrl+a` every row (the same key again
-  goes back). Positive-cost session rows show `$X.XX · ` (muted, or the focused foreground) before the row's status or
-  clock badge, omitted when zero or while armed. `ctrl+d` arms the selected row and says what else works below it; a
-  second `ctrl+d` stops it and everything below, deepest first. A shell is killed and a job cancelled on the first
-  `ctrl+d`. `esc` clears a
-  filter, then closes. The footer band reads `key label`: `ctrl+f failed  ctrl+a all` on the left, the selected row's
+  Subagents lists the whole family as one indented tree (`subagents/tree.rs`, no fold triangles or badge spinners):
+  running Code Mode scripts appear inline as open `Script` rows under their owning session (root or child) with
+  `agent()` children nested beneath them via `codemodeAgent.runID`, and a running script keeps the popup opening in
+  `Active` even with no active subagents. Open idle `agent.start()` workers stay visible in `Active` without counting
+  toward `N agents`. What works or asks comes first, each row keeps its own clock or state, `space` folds a session or
+  script branch (whose badge counts the agents it hides, `N agents`, or `N scripts` when only scripts sit beneath a
+  folded session, and the footer switches to `space expand`), the model and variant show whenever the title still keeps
+  up to 24 cells beside them, typing filters (matching running scripts too), `ctrl+f` lists the failed rows and
+  `ctrl+a` every row (the same key again goes back). `Enter` on a script row (in `Subagents` or `Scripts`/`Jobs`)
+  opens the `execute` code viewer with a `Running` header status, lazy-fetching the owning session's messages when not
+  yet loaded; `esc` returns to the popup on the same tab. Positive-cost session rows show `$X.XX · ` (muted, or the
+  focused foreground) before the row's status or clock badge, omitted when zero or while armed. `ctrl+d` arms the
+  selected row and says what else works below it; a second `ctrl+d` stops it and everything below, deepest first. A
+  shell is killed and a standalone job (including a script with no running agents below) cancelled on the first
+  `ctrl+d`; a script with running agents below arms twice (`ctrl+d again to stop + N below`) and cancels the job on the
+  second. `esc` clears a filter, then closes. The footer band reads `key label`: `ctrl+f failed  ctrl+a all` on the left, the selected row's
   `space fold  ctrl+d stop` on the right. A short list keeps room for six rows on a terminal of 20 rows or more. The
   queued dock stays under the popup.
 - **A subagent's chrome.** A subagent's session has no prompt (`subagents/chrome.rs`). A one-row breadcrumb heads it
@@ -52,7 +58,8 @@
   `composer.terminal.*` keybind names, so rebinding them changes nothing.
 - **The footer.** One pill for the most pressing work and no key, counting every agent working below the session at
   any depth via `agents_below` / `working_below` (including unloaded subagents counted once through their jobs, while
-  the session route discovers each working direct child's children once): `⠖ 3 agents` while subagents work (in all
+  the session route discovers each working session's children across `family.subtree(id)` once via `discover_working`,
+  bounded to 16 per call): `⠖ 3 agents` while subagents work (in all
   modes, matching Quiet's live line and the `Subagents` tab), else the session's own background jobs (`⠖ 2 scripts`,
   `⠖ 1 image`, `⠖ 2 videos`, or `⠖ 3 jobs` when mixed), else `⠖ 1 shell` (`plugins/prompt_footer.rs`). Because
   `GET /api/session/active` returns only bare `SessionID`s without `parentID` across all roots, `discover_working`

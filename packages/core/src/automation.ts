@@ -186,7 +186,7 @@ const parseTime = (raw: string, zone: DateTime.TimeZone, now: number) => {
   const relative = RELATIVE.exec(input)
   if (relative) {
     return Option.flatMap(durationMillis(relative[1]), (delay) =>
-      delay > 0 ? Option.some(now + delay) : Option.none(),
+      delay > 0 ? Option.map(DateTime.make(now + delay), DateTime.toEpochMillis) : Option.none(),
     )
   }
   return Option.map(
@@ -1361,6 +1361,8 @@ const layer = Layer.effect(
               reason: code ? "every must be at least 15 seconds" : "every must be at least 1 minute",
             })
           }
+          if (Option.isNone(DateTime.make(now + every)))
+            return yield* new InvalidError({ reason: `Invalid duration: ${trigger.every}` })
           return AutomationLifecycle.TimerPlan.make({ trigger, firstDue: now + every })
         }
         case "cron": {

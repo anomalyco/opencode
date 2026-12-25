@@ -48,6 +48,12 @@ export const scanAll = Effect.fn("KV.scanAll")(function* (kv: Interface, prefix:
 // Keep Drizzle's single JSON.parse, but isolate parse failures to the row being decoded.
 const decoded = sql<string>`${KVTable.value}`.mapWith(Option.liftThrowable(KVTable.value.mapFromDriverValue))
 
+const readValue = Effect.fnUntraced(function* (key: string, value: Option.Option<Value>) {
+  if (Option.isSome(value)) return Option.some(value.value)
+  yield* Effect.logWarning("Invalid JSON in KV entry", { key })
+  return Option.none<Value>()
+})
+
 const layer = Layer.effect(
   Service,
   Effect.gen(function* () {
@@ -61,9 +67,8 @@ const layer = Layer.effect(
           .get()
           .pipe(Effect.orDie)
         if (!row) return
-        if (Option.isSome(row.value)) return row.value.value
-        yield* Effect.logWarning("Invalid JSON in KV entry", { key })
-        return options?.onInvalid
+        const value = yield* readValue(key, row.value)
+        return Option.isSome(value) ? value.value : options?.onInvalid
       }),
       set: Effect.fn("KV.set")(function* (key, value) {
         yield* db
@@ -95,11 +100,8 @@ const layer = Layer.effect(
           .pipe(Effect.orDie)
         const entries: Entry[] = []
         for (const row of rows.slice(0, limit)) {
-          if (Option.isNone(row.value)) {
-            yield* Effect.logWarning("Invalid JSON in KV entry", { key: row.key })
-            continue
-          }
-          entries.push({ key: row.key, value: row.value.value })
+          const value = yield* readValue(row.key, row.value)
+          if (Option.isSome(value)) entries.push({ key: row.key, value: value.value })
         }
         if (rows.length <= limit) return { entries }
         return { entries, next: rows[limit - 1].key }

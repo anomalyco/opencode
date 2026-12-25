@@ -606,9 +606,12 @@ impl Restore {
                     .map(|e| e.shown.capacity().saturating_add(e.encoded.capacity()))
             })
             .unwrap_or(0);
-        let mut total = self
-            .copies
-            .estimated_bytes()
+        #[cfg(target_arch = "wasm32")]
+        let bridge_bytes = crate::copies_bridge::estimated_bytes();
+        #[cfg(not(target_arch = "wasm32"))]
+        let bridge_bytes = 0usize;
+        let mut total = bridge_bytes
+            .saturating_add(self.copies.estimated_bytes())
             .saturating_add(self.undo.estimated_bytes())
             .saturating_add(self.blobs.estimated_bytes())
             .saturating_add(written_bytes)

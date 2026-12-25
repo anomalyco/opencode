@@ -745,7 +745,7 @@ pub fn view<H: ForkHost + 'static>(s: &H, p: &Pal, cx: &Cx<H>) -> [El; 2] {
     let session = host.active_session_id().unwrap_or_default().to_owned();
     let typed = !host.fork().search.text.is_empty();
 
-    let search_input = dlg::compact_search_field(&host.fork().search, p, "fork-input", opencode_i18n::t!("common.search.placeholder"))
+    let search_input = dlg::combobox_field(dlg::compact_search_field(&host.fork().search, p, "fork-input", opencode_i18n::t!("common.search.placeholder")).label_static(opencode_i18n::t!("command.session.fork")), active.map(|id| format!("fork-row-{id}")))
         .spellcheck(host.spellcheck())
         .on_edit(|s: &mut H| &mut s.fork_mut().search)
         .on_input_change(|s: &mut H, tx: &mut Tx| on_query_change(s, tx))
@@ -776,7 +776,7 @@ pub fn view<H: ForkHost + 'static>(s: &H, p: &Pal, cx: &Cx<H>) -> [El; 2] {
             }
             flush_compact_gap(&mut children, &mut skipped, "fork-gap");
             let (sid, mid, hover_id) = (session.clone(), item.id.clone(), item.id.clone());
-            let r = row_shell(p, item, is_active, is_pending, slow)
+            let r = row_shell(p, item, is_active, is_pending, slow).position_in_set(idx + 1, list_items.len())
                 .on_hover_change(move |s: &mut H, inside, tx: &mut Tx| on_row_hover(s, &hover_id, inside, tx))
                 .on_press(move |s: &mut H, tx: &mut Tx| on_row_press(s, &sid, &mid, tx));
             children.push(r);

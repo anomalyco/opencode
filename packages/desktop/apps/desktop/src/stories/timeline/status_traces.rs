@@ -38,12 +38,10 @@ fn load_traces() -> Value {
 #[cold]
 #[inline(never)]
 fn load_traces() -> Value {
-    let Ok(bytes) = rune_deflate::decompress_raw_limit(&packed::DATA, packed::RAW_LEN) else { return Value::Null };
-    if bytes.len() != packed::RAW_LEN {
+    let Some(text) = opencode_kit::json::decompress_raw_utf8_exact(&packed::DATA, packed::RAW_LEN) else {
         return Value::Null;
-    }
-    let Ok(text) = std::str::from_utf8(&bytes) else { return Value::Null };
-    serde_json::from_str(text).unwrap_or(Value::Null)
+    };
+    serde_json::from_str(&text).unwrap_or(Value::Null)
 }
 
 fn open(s: &mut App, tx: &mut Play<App>) {
@@ -68,61 +66,4 @@ rune_register::register!(crate::stories::STORY_LIST: Story = [
 ]);
 
 #[cfg(not(debug_assertions))]
-mod packed {
-    use crate::plugin_host::runtime::types::packed::{BLOCK_LEN, BlockBuf, pack_slice_block};
-
-    const RAW: &[u8] = include_str!("status_traces.json").as_bytes();
-    pub(super) const RAW_LEN: usize = RAW.len();
-    const MAX_BLOCKS: usize = 8;
-
-    const _: () = assert!(
-        RAW_LEN <= MAX_BLOCKS * BLOCK_LEN,
-        "status_traces.json exceeds MAX_BLOCKS * BLOCK_LEN; extend BLOCK_SLOTS",
-    );
-
-    struct Block<const I: usize>;
-
-    impl<const I: usize> Block<I> {
-        const DATA: BlockBuf = pack_slice_block(RAW, I);
-    }
-
-    const BLOCK_SLOTS: [&BlockBuf; MAX_BLOCKS] = [
-        &Block::<0>::DATA,
-        &Block::<1>::DATA,
-        &Block::<2>::DATA,
-        &Block::<3>::DATA,
-        &Block::<4>::DATA,
-        &Block::<5>::DATA,
-        &Block::<6>::DATA,
-        &Block::<7>::DATA,
-    ];
-
-    const PACKED_LEN: usize = {
-        let mut total = 0;
-        let mut i = 0;
-        while i < MAX_BLOCKS {
-            total += BLOCK_SLOTS[i].len;
-            i += 1;
-        }
-        total
-    };
-
-    pub(super) static DATA: [u8; PACKED_LEN] = {
-        let mut out = [0; PACKED_LEN];
-        let mut off = 0;
-        let mut i = 0;
-        while i < MAX_BLOCKS {
-            let block = BLOCK_SLOTS[i];
-            if block.len > 0 {
-                let (src, _) = block.bytes.split_at(block.len);
-                let (_, tail) = out.split_at_mut(off);
-                let (dst, _) = tail.split_at_mut(block.len);
-                dst.copy_from_slice(src);
-                off += block.len;
-            }
-            i += 1;
-        }
-        assert!(off == PACKED_LEN);
-        out
-    };
-}
+opencode_kit::pack_raw_deflate!(packed, include_str!("status_traces.json").as_bytes());

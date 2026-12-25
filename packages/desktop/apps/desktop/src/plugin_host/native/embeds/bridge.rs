@@ -10,7 +10,7 @@ use std::time::Duration;
 #[cfg(not(target_arch = "wasm32"))]
 use base64::Engine as _;
 #[cfg(not(target_arch = "wasm32"))]
-use opencode_plugin_runtime::js::json_to_data;
+use opencode_plugin_runtime::js::json_into_data;
 use opencode_plugin_runtime::js::{Completer, Data, HostCtx, JsResult, Val};
 use opencode_plugin_spec::ColorSpec;
 #[cfg(not(target_arch = "wasm32"))]
@@ -379,7 +379,7 @@ pub(super) fn decode_drained_messages(reply: Result<serde_json::Value, serde_jso
         }
         if let Ok(parsed) = serde_json::from_str::<serde_json::Value>(raw) {
             total_bytes = total_bytes.saturating_add(raw.len());
-            out.push((raw.len(), json_to_data(&parsed)));
+            out.push((raw.len(), json_into_data(parsed)));
         }
     }
     if out.is_empty() { BridgeReply::Empty { had_raw: true } } else { BridgeReply::Messages(out) }

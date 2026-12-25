@@ -289,6 +289,7 @@ fn eval_sync(
     active_live: bool,
     turn_info: Option<TurnInfoRef<'_>>,
     check_tracked: bool,
+    visible: bool,
 ) -> Option<(landings::Change, SyncUpdate)> {
     let w = s.working_state();
     let active_draining = active_sid
@@ -299,6 +300,7 @@ fn eval_sync(
         s,
         clock,
         matches!(landing, landings::Change::Replace { seal: true, .. }),
+        visible,
     );
     let gated = active_live
         && w.fades.pending_gate.get() == 0.0
@@ -312,7 +314,7 @@ fn eval_sync(
     let words = active_run
         .filter(|_| !thought_row)
         .map(|(id, run)| (id, status(s, run)));
-    let quiet = s.reduced_motion() || s.software_decorative_reduced();
+    let quiet = !visible || s.reduced_motion() || s.software_decorative_reduced();
     let handoff_next = match (&w.handoff, active_sid, turn_info) {
         (cur, Some(sid), Some((rk, _))) if active_live || active_draining => {
             if matches!(cur, Handoff::Active { session, run_key } if session == sid && run_key == rk)
@@ -482,7 +484,7 @@ pub(super) fn has_due_timer(s: &dyn WorkingOps, now: f64) -> bool {
 
 #[inline(never)]
 pub(super) fn idle_tick(s: &dyn WorkingOps, tx: &mut Tx) -> bool {
-    let (clock, w) = (s.clock(), s.working_state());
+    let (clock, w, visible) = (s.clock(), s.working_state(), tx.window_visible());
     w.poll_clock.set(clock);
     let active_live = s
         .active_session_id()
@@ -493,18 +495,23 @@ pub(super) fn idle_tick(s: &dyn WorkingOps, tx: &mut Tx) -> bool {
         pass_end(s, w),
     );
     let (settle, turns_due) = idle_tick_settles(w);
-    let due = steady.is_some_and(|u| clock >= u)
+    let due = steady.is_some_and(|u| !visible || clock >= u)
         || settle.is_some_and(|d| clock >= d)
+        || (!visible && matches!(w.handoff, Handoff::Settling { .. }))
         || (!active_live
             && (s.line_hold().next_wake_due().is_some()
                 || matches!(w.handoff, Handoff::Active { .. })))
-        || leaving.is_some_and(|u| clock >= u)
-        || pass.is_some_and(|end| clock >= end)
+        || leaving.is_some_and(|u| !visible || clock >= u)
+        || pass.is_some_and(|end| !visible || clock >= end)
         || resting_landing_due(s)
         || w.landings_due(s, clock)
         || turns_due.is_some_and(|u| clock >= u);
     if due {
         return false;
+    }
+    if !visible {
+        disarm_wake(w, tx);
+        return true;
     }
     idle_tick_arm(w, clock, [leaving, pass, steady, settle, turns_due], tx)
 }
@@ -523,9 +530,13 @@ pub(super) fn sync_with(s: &mut dyn WorkingOps, tx: &mut Tx, check_tracked: bool
     // words and activity as they were, no finishing pass over and no fade out, nothing below
     // changes, so the state isn't written (`Tracked<Working>` stays clean). Suppressed blips only arm `tx`.
     let clock = s.clock();
-    let landing_acked = release_resting_landing(s, tx);
+    let visible = tx.window_visible();
+    let landing_acked = visible && release_resting_landing(s, tx);
     s.working_state().poll_clock.set(clock);
     let labels_settled = crate::turns::settle_due(clock);
+    let fades_snapped = !visible
+        && s.working_state().fades.leaving_until().is_some()
+        && s.working_state_mut().fades.settle(f64::INFINITY);
     let sr: &dyn WorkingOps = s;
     let active_sid = sr.active_session_id();
     let active_live =
@@ -537,14 +548,14 @@ pub(super) fn sync_with(s: &mut dyn WorkingOps, tx: &mut Tx, check_tracked: bool
         Some(sid) => {
             let mut out = None;
             read_turn_info(sr, sid, &mut |info| {
-                out = eval_sync(sr, clock, active_sid, active_live, info, check_tracked);
+                out = eval_sync(sr, clock, active_sid, active_live, info, check_tracked, visible);
             });
             out
         }
-        None => eval_sync(sr, clock, active_sid, active_live, None, check_tracked),
+        None => eval_sync(sr, clock, active_sid, active_live, None, check_tracked, visible),
     };
     let Some((landing, update)) = update else {
-        if labels_settled {
+        if labels_settled || fades_snapped {
             let active = active_sid.map(str::to_owned);
             let w = s.working_state_mut();
             if let Some(sid) = active.as_deref() {
@@ -554,7 +565,7 @@ pub(super) fn sync_with(s: &mut dyn WorkingOps, tx: &mut Tx, check_tracked: bool
             }
         }
         arm(s, clock, tx);
-        return landing_acked || labels_settled;
+        return landing_acked || labels_settled || fades_snapped;
     };
     let thought_row = update.thought_row;
     let mut working = std::mem::take(s.working_state_mut());
@@ -562,7 +573,7 @@ pub(super) fn sync_with(s: &mut dyn WorkingOps, tx: &mut Tx, check_tracked: bool
     let settled_offscreen = (update.handoff.is_some() || sealed)
         && match update.handoff.as_ref().unwrap_or(&working.handoff) {
             Handoff::Settled { session, .. } => {
-                !s.ends().at_end(session) && !s.run_state(session).stopped()
+                (!visible || !s.ends().at_end(session)) && !s.run_state(session).stopped()
             }
             _ => false,
         };
@@ -582,11 +593,11 @@ pub(super) fn sync_with(s: &mut dyn WorkingOps, tx: &mut Tx, check_tracked: bool
             clock,
             active_now: active_now.as_deref(),
             relabel_period,
-            flags: [sealed, settled_offscreen, labels_settled, landing_acked],
+            flags: [sealed, settled_offscreen, labels_settled, landing_acked || fades_snapped],
         },
     );
     *s.working_state_mut() = working;
-    let fade_due = may_start_fade
+    let fade_due = (visible && may_start_fade)
         .then(|| clock + f64::from(fade::status_exit(thought_row && s.smooth_timeline())));
     arm_with(s, clock, fade_due, tx);
     changed
@@ -595,7 +606,7 @@ pub(super) fn sync_with(s: &mut dyn WorkingOps, tx: &mut Tx, check_tracked: bool
 /// Steps the active session's [`Steady`] line by what its run reads as now without dirtying
 /// `Tracked<Working>`. True only when the line's visible output (`(session, shown, heading)`)
 /// changed; suppressed blips mutate pending settle timing inside `RefCell<Steady>` and return false.
-fn step_steady(s: &dyn WorkingOps, clock: f64, new_turn: bool) -> bool {
+fn step_steady(s: &dyn WorkingOps, clock: f64, new_turn: bool, visible: bool) -> bool {
     if new_turn {
         *s.working_state().steady.borrow_mut() = Steady::Idle;
     }
@@ -613,7 +624,11 @@ fn step_steady(s: &dyn WorkingOps, clock: f64, new_turn: bool) -> bool {
     let thought_folded =
         holds && seen.is_some_and(|(id, _)| s.thought_folded_in_group(id, &detail));
     let w = s.working_state();
-    let timing = w.timing_for(s.knobs());
+    let timing = if visible {
+        w.timing_for(s.knobs())
+    } else {
+        Timing { settle: 0.0, dwell: 0.0 }
+    };
     let mut steady = w.steady.borrow_mut();
     let event = steady::Event::Seen {
         active: seen,
@@ -695,6 +710,16 @@ fn relabeled(
     }
 }
 
+/// Immediately cancels any armed `Working` wake (including a pending speculative `fade_check`
+/// deadline) without touching `TxCold` when already disarmed.
+#[inline]
+pub(super) fn disarm_wake(w: &Working, tx: &mut Tx) {
+    if let fade::WakeState::Armed { key, .. } = w.wake.get() {
+        w.wake.set(fade::WakeState::Disarmed);
+        tx.cancel_wake(key);
+    }
+}
+
 /// Asks `tx` to wake when the next fade finishes leaving, the finishing pass ends, or the status
 /// line's waiting activity may show, cancelling its keyed wake once no deadline remains.
 fn arm(s: &dyn WorkingOps, clock: f64, tx: &mut Tx) {
@@ -703,6 +728,10 @@ fn arm(s: &dyn WorkingOps, clock: f64, tx: &mut Tx) {
 
 fn arm_with(s: &dyn WorkingOps, clock: f64, fade_due: Option<f64>, tx: &mut Tx) {
     let w = s.working_state();
+    if !tx.window_visible() {
+        disarm_wake(w, tx);
+        return;
+    }
     let due = min_due([
         w.fades.leaving_until(),
         pass_end(s, w),

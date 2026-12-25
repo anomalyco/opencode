@@ -58,6 +58,7 @@ fn show_a_session() {
         keep: Box::new(()),
         plugins: None,
         resume_token: (!lost).then(|| token.clone()),
+        updater: None,
     };
     if !lost {
         return run(launch).unwrap();

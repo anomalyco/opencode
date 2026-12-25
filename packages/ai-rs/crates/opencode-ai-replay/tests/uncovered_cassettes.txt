@@ -1,0 +1,6 @@
+# TS recordings under packages/ai/test/fixtures/recordings/ intentionally deferred
+# from Rust replay in packages/ai-rs (one sorted relative path per line, without .json).
+#
+# Enforced as a ratchet by cassette_guards.rs:
+# - Any new uncovered TS recording must either get a Rust replay test or be listed here.
+# - Any entry that becomes covered or is deleted must be removed.

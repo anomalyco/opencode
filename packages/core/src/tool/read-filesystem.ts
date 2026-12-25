@@ -57,14 +57,6 @@ export class DirectoryOffsetError extends Schema.TaggedError<DirectoryOffsetErro
   }
 }
 
-export type ReadError =
-  | Environment.NotFound
-  | Environment.Failed
-  | BinaryFileError
-  | MediaIngestLimitError
-  | PathKindError
-  | DirectoryOffsetError
-
 export const PageInput = Schema.Struct({
   offset: Schema.optionalKey(Schema.Int),
   limit: Schema.optionalKey(PositiveInt),

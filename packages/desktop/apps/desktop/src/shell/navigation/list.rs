@@ -318,8 +318,7 @@ pub fn view(s: &App, p: &Pal) -> El {
         // renaming, dragged, or deferred-focus entry stay mounted.
         let band = (lines.len() > rune_kit::shell::BAND_PAST)
             .then(|| crate::view::sidebar::sections::scroll_band(SCROLL_KEY, "nav-sessions-body"));
-        let virtual_band = band.is_some();
-        group_drag::set_banded(s, virtual_band);
+        group_drag::set_banded(s, band.is_some());
         // Pins are side tabs' pinned area, the same in both sorts. Pass only the first 9
         // non-closing UIDs (and only while shortcut hints are shown) so we never clone the full
         // session list via `App::nav_order`.
@@ -545,9 +544,9 @@ pub fn view(s: &App, p: &Pal) -> El {
                         if let Some((from, run)) = gap_run.take() {
                             rows.push(crate::view::sidebar::sections::band_spacer(format!("nav-gap-{}-{from}", section.id), run));
                         }
-                        let row_el = render_row(s, p, r, selected, next_depth, pos as usize, size as usize, shown, &input.servers, under_project, under_server, actions, virtual_band);
+                        let row_el = render_row(s, p, r, selected, next_depth, pos as usize, size as usize, shown, &input.servers, under_project, under_server, actions);
                         let slot = el().key(r.vkey(&section.id)).w_full().child(row_el).focus_return("nav-sessions-panes");
-                        rows.push(crate::view::sidebar::sections::row_slot(s, slot, virtual_band).mt(gap));
+                        rows.push(crate::view::sidebar::sections::row_slot(s, slot).mt(gap));
                     }
                 }
                 i += 1;
@@ -558,7 +557,7 @@ pub fn view(s: &App, p: &Pal) -> El {
             let rows = (!rows.is_empty()).then_some(rows);
             let rail = matches!(section.heading, Some(SectionHeading::Project { .. } | SectionHeading::Server { .. }))
                 .then_some(p.border_muted);
-            let block = crate::view::sidebar::sections::section_block(s, &section.id, above, header, rows, false, 0.0, rail, virtual_band);
+            let block = crate::view::sidebar::sections::section_block(s, &section.id, above, header, rows, false, 0.0, rail);
             blocks = blocks.child(match section.heading {
                 Some(SectionHeading::Project { .. }) => group_drag::block(block, &section.id, groups_drag),
                 _ => block,

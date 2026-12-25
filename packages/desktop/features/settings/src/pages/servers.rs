@@ -491,13 +491,14 @@ fn handle_server_menu_pick(
 fn server_dots<H: SettingsHost + PopupHost + 'static>(
     p: &Pal,
     anchor: String,
+    label: &str,
     server_key: ServerKey,
     http_url: Option<String>,
     shell_key: Option<ServerKey>,
     open: bool,
 ) -> El {
     let anchor_open = anchor.clone();
-    popup::dots_menu_button::<H>(p, anchor, t!("common.moreOptions"), 20.0, open, move |s: &mut H, tx: &mut Tx| {
+    popup::dots_menu_button::<H>(p, anchor, format!("{}: {label}", t!("common.moreOptions")), 20.0, open, move |s: &mut H, tx: &mut Tx| {
         if let Some(key) = &shell_key
             && !s.settings_pages().servers.shells.contains_key(key)
         {
@@ -560,7 +561,7 @@ fn own_row<H: SettingsHost + PopupHost + 'static>(s: &H, p: &Pal, server: &Serve
     let disabled = s.local_server_disabled();
     let forced = s.local_server_forced_disabled();
     let open = s.popup().open_at("settings-server-menu");
-    let dots = server_dots::<H>(p, "settings-server-menu".to_owned(), server.key.clone(), None, shell_key, open);
+    let dots = server_dots::<H>(p, "settings-server-menu".to_owned(), &server.name, server.key.clone(), None, shell_key, open);
     let enable = (disabled && s.can_toggle_local_server()).then(|| {
         let mut btn = widgets::button(t!("rune.server.menu.enableLocal"), ButtonVariant::Neutral)
             .size(rune_kit::ButtonSize::Small)
@@ -598,7 +599,7 @@ fn http_row_frame(p: &Pal, server: &HttpServer, health: Option<&Health>, hidden:
 fn http_row_with<H: SettingsHost + PopupHost + 'static>(p: &Pal, server: &HttpServer, health: Option<&Health>, shell_key: Option<ServerKey>, open: bool, hidden: bool) -> El {
     let anchor = format!("settings-server-menu-{}", server.url);
     let server_key = ServerConn::http_server(&server.url).map_or_else(|| ServerKey::new(&server.url), |c| c.key());
-    let dots = server_dots::<H>(p, anchor, server_key, Some(server.url.clone()), shell_key, open);
+    let dots = server_dots::<H>(p, anchor, server.name.as_deref().unwrap_or(&server.url), server_key, Some(server.url.clone()), shell_key, open);
     let authenticate = is_unauthorized(health).then(|| {
         let url = server.url.clone();
         let btn = widgets::button(t!("server.action.authenticate"), ButtonVariant::Neutral)

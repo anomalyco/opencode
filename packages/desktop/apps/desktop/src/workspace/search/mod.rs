@@ -5,3 +5,5 @@ pub mod recent_page;
 pub(crate) mod split;
 pub mod switcher;
 pub mod transcript_index;
+#[cfg(target_arch = "wasm32")]
+pub(crate) mod unicode_split;

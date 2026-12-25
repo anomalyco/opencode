@@ -31,17 +31,32 @@ function inputIndex(messages, stop, legacy) {
     return input;
 }
 
-// Milliseconds from the prompt that started the turn until message `index` completed, or 0 while
-// it runs.
-function duration(messages, index, legacy) {
-    const message = messages[index];
+function isTerminalAssistant(m) {
+    if (m.type !== "assistant") {
+        return false;
+    }
+    const finish = m.finish;
+    const ended =
+        typeof finish === "string" && finish !== "" && finish !== "tool-calls" && finish !== "unknown";
+    return truthy(m.retry) || truthy(m.error) || ended;
+}
+
+// Milliseconds from the prompt at `input` (or the message itself) until `list[index]` completed,
+// or 0 while it runs.
+function durationFromInput(list, index, input) {
+    const message = list[index];
     const completed = time(message, "completed");
     if (completed == null) {
         return 0;
     }
-    const i = inputIndex(messages, index, legacy);
-    const input = i !== null ? time(messages[i], "created") : null;
-    return Math.max(completed - (input ?? time(message, "created") ?? completed), 0);
+    const started = input !== null ? time(list[input], "created") : null;
+    return Math.max(completed - (started ?? time(message, "created") ?? completed), 0);
+}
+
+// Milliseconds from the prompt that started the turn until message `index` completed, or 0 while
+// it runs.
+function duration(messages, index, legacy) {
+    return durationFromInput(messages, index, inputIndex(messages, index, legacy));
 }
 
 // Match SessionTurn's UTF-16 count across all reasoning parts, including short summaries.
@@ -54,15 +69,13 @@ function hiddenReasoning(step, reasoning) {
     return visible < reasoning;
 }
 
-// Output and reasoning tokens per second across the turn's steps up to message `index`, or null
-// until every step has streamed.
-function tokensPerSecond(messages, index, legacy) {
-    const i = inputIndex(messages, index + 1, legacy);
-    const start = i !== null ? i + 1 : 0;
+// Walks inclusive slice `from..to` in chronological order (`step` is `1` for ascending arrays,
+// `-1` for descending arrays) so accumulation matches `tokensPerSecond` exactly.
+function tokensPerSecondRange(list, from, to, step) {
     let output = 0;
     let total = 0;
-    for (let k = start; k <= index; k++) {
-        const s = messages[k];
+    for (let k = from; step > 0 ? k <= to : k >= to; k += step) {
+        const s = list[k];
         if (s.type !== "assistant") continue;
         const streamed = time(s, "streamed");
         if (streamed == null) return null;
@@ -90,6 +103,13 @@ function tokensPerSecond(messages, index, legacy) {
     return output / (total / 1000);
 }
 
+// Output and reasoning tokens per second across the turn's steps up to message `index`, or null
+// until every step has streamed.
+function tokensPerSecond(messages, index, legacy) {
+    const i = inputIndex(messages, index + 1, legacy);
+    return tokensPerSecondRange(messages, i !== null ? i + 1 : 0, index, 1);
+}
+
 // Compact elapsed time: `850ms`, `12.4s`, `3m 5s`, `2h 10m` or `1d 4h`.
 turn.compact = function (ms) {
     if (ms < 1000) {
@@ -114,10 +134,7 @@ turn.latest = function (messages) {
         if (m.type === "idle") {
             legacy = false;
         }
-        const finish = m.finish;
-        const ended =
-            typeof finish === "string" && finish !== "" && finish !== "tool-calls" && finish !== "unknown";
-        if (m.type === "assistant" && (truthy(m.retry) || truthy(m.error) || ended)) {
+        if (isTerminalAssistant(m)) {
             index = i;
         }
     }
@@ -129,6 +146,44 @@ turn.latest = function (messages) {
     return {
         duration: elapsed > 0 ? turn.compact(elapsed) : null,
         tps: tokensPerSecond(messages, index, legacy),
+    };
+};
+
+// Same as `turn.latest` for newest-first arrays (index 0 is most recent), avoiding copying and
+// reversing `messages` and stopping once an `idle` marker bounds the latest turn.
+turn.latestDesc = function (newest) {
+    const len = newest.length;
+    let index = null;
+    let legacy = true;
+    let nearestInput = null;
+    let furthestInput = null;
+    for (let i = 0; i < len; i++) {
+        const m = newest[i];
+        if (m.type === "idle") {
+            legacy = false;
+            if (index !== null) {
+                break;
+            }
+        } else if (index === null) {
+            if (isTerminalAssistant(m)) {
+                index = i;
+            }
+        } else if (m.type === "user" || m.type === "synthetic") {
+            if (nearestInput === null) {
+                nearestInput = i;
+            }
+            furthestInput = i;
+        }
+    }
+    if (index === null) {
+        return null;
+    }
+    const input = legacy ? nearestInput : furthestInput;
+    // The TUI hides a zero duration, which means the step has not completed.
+    const elapsed = durationFromInput(newest, index, input);
+    return {
+        duration: elapsed > 0 ? turn.compact(elapsed) : null,
+        tps: tokensPerSecondRange(newest, input !== null ? input - 1 : len - 1, index, -1),
     };
 };
 

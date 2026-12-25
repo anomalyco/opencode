@@ -268,6 +268,11 @@ pub trait Host: 'static {
     fn local_revision(&self) -> Option<u64> {
         None
     }
+    /// Revisions of [`abi::Read::sessions`] and [`abi::Read::tabs`] when the host tracks them in sync with the current
+    /// read snapshot. Returning `None` skips caching and serves a fresh snapshot.
+    fn read_revisions(&self) -> Option<ReadRevisions> {
+        None
+    }
 
     /// The input registrations of the plugins; without one, a host routes no plugin input.
     fn router(&self) -> Option<&interact::Router> {
@@ -308,6 +313,13 @@ pub trait Host: 'static {
     fn panel_input(&self, _id: &str, _surface: &str) -> Option<abi::interact::PanelInput> {
         None
     }
+}
+
+/// O(1) change revisions for the heavy script reads `sessions` and `tabs`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ReadRevisions {
+    pub sessions: u64,
+    pub tabs: (u64, u64, u64, bool),
 }
 
 /// What a host request of a plugin calls with its result on the UI thread: a fetch's or a program's.
@@ -461,12 +473,12 @@ impl From<abi::Plugin> for Definition {
 
 /// A plugin of the one API, run in process: its closures get Rust values, with no JSON step.
 fn in_process(plugin: abi::Plugin) -> Definition {
-    linked(plugin.id, Rc::new(move |setup, _| (plugin.setup)(setup)), false)
+    linked(plugin.id, Rc::new(move |setup, _, _| (plugin.setup)(setup)), false)
 }
 
-/// What a linked plugin's setup is given beside the registration: the limits of the budget, for a carrier that
-/// enforces them itself (the script VM's slice budget).
-pub(crate) type LinkedSetup = Rc<dyn Fn(&mut abi::Setup<'_>, contain::Limits) -> Result<(), String>>;
+/// What a linked plugin's setup is given beside the registration: the limits of the budget (for a carrier that enforces
+/// them itself) and a weak handle to the host (for O(1) read revision checks).
+pub(crate) type LinkedSetup = Rc<dyn Fn(&mut abi::Setup<'_>, contain::Limits, Weak<dyn Host>) -> Result<(), String>>;
 
 /// A plugin whose closures run in process on the built-ins' [`Scope`]: a built-in, or an `external` plugin whose
 /// carrier is in process too (script), which an overrun fails as it fails a library.
@@ -503,17 +515,20 @@ pub(crate) fn linked(id: impl Into<String>, run: LinkedSetup, external: bool) ->
             external,
         });
         let limits = setup.monitor.limits();
+        let host_ref = Rc::downgrade(setup.host());
         let mut api = abi::Registered::new(setup.id(), None);
         api.set_waker(activation.waker());
         api.set_link(mailbox);
         // Setup reaches the host as a command does: its effects wait on the one queue. A setup that panics runs its
         // dispose callbacks within the same call, so nothing either asked for happens.
         let (set_up, _) = scope.monitor.call(scope.slot, "setup", || {
-            scope.attempt(&**setup.host(), |host| match contain::catch(|| run(&mut api.setup_with(host), limits)) {
-                Ok(set_up) => set_up,
-                Err(panic) => {
-                    api.dispose(Some(host));
-                    std::panic::resume_unwind(panic)
+            scope.attempt(&**setup.host(), |host| {
+                match contain::catch(|| run(&mut api.setup_with(host), limits, host_ref)) {
+                    Ok(set_up) => set_up,
+                    Err(panic) => {
+                        api.dispose(Some(host));
+                        std::panic::resume_unwind(panic)
+                    }
                 }
             })
         });
@@ -1394,6 +1409,7 @@ impl abi::Read for Scoped<'_> {
         theme_mode() -> abi::ThemeMode;
         color(token: &str) -> Option<abi::Rgba>;
         session(id: &str) -> Option<abi::Session>;
+        sessions() -> Vec<abi::Session>;
         family(id: &str) -> abi::Family;
         messages(id: &str, visit: &mut dyn FnMut(&[abi::types::SessionMessageInfo]));
         message(session: &str, message: &str, visit: &mut dyn FnMut(Option<&abi::types::SessionMessageInfo>));

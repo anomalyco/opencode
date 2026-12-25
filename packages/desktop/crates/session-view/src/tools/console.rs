@@ -14,7 +14,8 @@ pub(crate) use shell_notice::{
 use std::borrow::Cow;
 use std::sync::Arc;
 
-use rune::{Color, El, Tx, col, row, text};
+use opencode_ui::virtual_key::with_prefixed_key;
+use rune::{Color, El, Tx, col, row, text, text_static};
 
 use super::log;
 use super::plain::one_line;
@@ -47,20 +48,8 @@ pub(in crate::tools) struct ScriptConsoleArgs<'a> {
 /// runs, its output streaming in.
 pub fn shell<S: TimelineHost>(s: &S, p: &Pal, cx: Ctx, c: &Call) -> El {
     let d = Display::of(s, cx, c, true);
-    let sum = c.summary();
-    let command = sum.command().unwrap_or("");
     let out_len = shell_notice::current_output_len(s, Some(cx.session), c);
-    // packages/session-ui/src/timeline-next/tools/shell.tsx:46: while open with
-    // an inline console, the command moves from the trigger into the console.
-    let inline = out_len <= log::INLINE;
-    let writing = command.is_empty() && d.phase == Phase::Pending;
-    let subtitle = (!inline || (writing && !d.open())).then(|| {
-        if writing { opencode_i18n::t!("ui.tool.shell.writingCommand").to_owned() } else { one_line(command) }
-    });
-    let t = Trigger {
-        title: opencode_i18n::t!("ui.tool.shell").into(), compact: true, subtitle, code: !writing,
-        console_command: !command.is_empty() && inline, tag: outcome(c), ..Default::default()
-    };
+    let (command, t) = shell_trigger(c, d, out_len);
     if out_len > log::INLINE {
         let card = large_output_shell(s, p, cx, c, d, out_len);
         return shell_hover_wrap(trigger(s, p, cx, c, d, t, Press::Toggle(super::key(c.id)), None), card);
@@ -81,6 +70,23 @@ pub fn shell<S: TimelineHost>(s: &S, p: &Pal, cx: Ctx, c: &Call) -> El {
     let slot = crate::disclosure::body_slot(crate::disclosure::reveal(s.knobs(), body(card, false, GAP)), !d.open());
     // The moving viewport crosses the trigger. Keep the trigger clickable for a reversal.
     shell_hover_wrap(line.paint_order(1), slot)
+}
+
+#[inline(never)]
+fn shell_trigger<'a>(c: &Call<'a>, d: Display, out_len: usize) -> (&'a str, Trigger) {
+    let command = c.summary().command().unwrap_or("");
+    // packages/session-ui/src/timeline-next/tools/shell.tsx:46: while open with
+    // an inline console, the command moves from the trigger into the console.
+    let inline = out_len <= log::INLINE;
+    let writing = command.is_empty() && d.phase == Phase::Pending;
+    let subtitle = (!inline || (writing && !d.open())).then(|| {
+        if writing { opencode_i18n::t!("ui.tool.shell.writingCommand").to_owned() } else { one_line(command) }
+    });
+    let t = Trigger {
+        title: opencode_i18n::t!("ui.tool.shell").into(), compact: true, subtitle, code: !writing,
+        console_command: !command.is_empty() && inline, tag: outcome(c), ..Default::default()
+    };
+    (command, t)
 }
 
 fn large_output_shell<S: TimelineHost>(
@@ -133,15 +139,22 @@ fn large_output_shell<S: TimelineHost>(
 
 #[inline(never)]
 fn large_output_action_face(p: &Pal, partial: bool) -> El {
-    let save = if partial { format!("{} · {}", opencode_i18n::t!("ui.message.copy"), opencode_i18n::t!("plugin.file.view.preview")) } else { opencode_i18n::t!("rune.scale.save").into() };
-    row().key(if partial { "copy-preview" } else { "save-raw" }).role("button").label(save.clone())
-        .focusable(true).focus_default(p).px(8.0).min_h(28.0).center().radius(6.0).fill(p.layer2).hover(p.hover)
-        .child(text(save).font(crate::style::UI_MED).color(p.text))
+    let base = row().key(if partial { "copy-preview" } else { "save-raw" }).role("button")
+        .focusable(true).focus_default(p).px(8.0).min_h(28.0).center().radius(6.0).fill(p.layer2).hover(p.hover);
+    if partial {
+        let save = [opencode_i18n::t!("ui.message.copy"), " · ", opencode_i18n::t!("plugin.file.view.preview")].concat();
+        let caption = text(save.as_str()).font(crate::style::UI_MED).color(p.text);
+        base.label(save).child(caption)
+    } else {
+        let save = opencode_i18n::t!("rune.scale.save");
+        base.label_static(save).child(text_static(save).font(crate::style::UI_MED).color(p.text))
+    }
 }
 
 #[inline(never)]
 fn large_output_card(p: &Pal, out_len: usize, partial: bool, action: El, excerpt: Option<El>) -> El {
-    let measure = format!("{}{} B", if partial { "≥ " } else { "" }, opencode_i18n::integer(out_len as i64));
+    let count = opencode_i18n::integer(out_len as i64);
+    let measure = [if partial { "≥ " } else { "" }, count.as_str(), " B"].concat();
     let label = opencode_i18n::t!("rune.scale.tooLarge", size = measure);
     let summary = row().key("size").w_full().gap(8.0).center_y().child(text(label).font(crate::style::UI).color(p.muted).wrap()).child(action);
     col().key("large-output").w_full().padding(12.0).fill(p.bg_base).child(summary).children(excerpt)
@@ -185,55 +198,56 @@ impl CommandFold {
         let end = if virtualized { cmd.floor_char_boundary(VIRTUAL_CHUNK_BYTES.min(cmd.len())) } else { cmd.len() };
         let line = cmd[..end].split('\n').next().unwrap_or_default();
         let head = line.get(..256).filter(|s| s.bytes().all(|b| b.is_ascii_graphic() || b == b' ')).unwrap_or(line);
-        let first = text(head.to_owned()).font(TOOL_CODE).color(p.text).wrap_anywhere();
+        let first = text(head).font(TOOL_CODE).color(p.text).wrap_anywhere();
         // Keep the first log row's path without mounting a nested virtual list.
         if virtualized { col().child(first.key("0").w_full()) } else { first }
     }
 
     #[inline(never)]
     fn wrap_words(self, p: &Pal, id: &str, ink: El, measure_node: Option<El>, virtualized: bool, decorated: bool) -> El {
-        let mut ink = ink.key("ink").shrink_by(0.0).transition(rune::Transition::none());
-        let area_key = format!("command-area-{id}");
-        let mut area = col().w_full();
-        let mut clip = col().key("command-clip").clip_soft(0.0).reflow_motion(self.motion);
-        let mut dx = 0.0;
-        if self.display.open() {
-            clip = clip.w_full();
-            ink = ink.w_full();
-        } else {
-            clip = clip.h(TOOL_CODE.line_px());
-            // Ordinary folded rows must not subscribe to their own layout:
-            // that rebuilds each virtual row a second time on entry.
-            let shutting_virt = self.display.shutting && virtualized;
-            let layout = if decorated || shutting_virt { slot::measure(id, &area_key, shutting_virt) } else { None };
-            dx = match layout {
-                Some(slot::SlotLayout::Exact { offset, w, width }) => { clip = clip.w(w); ink = ink.w(width); offset }
-                Some(slot::SlotLayout::Flex { offset, trim }) => { clip = clip.self_stretch().mr(trim); ink = ink.self_stretch().mr(-trim); offset }
-                None => {
-                    // The trigger mirrors but the console and its offset are physical.
-                    // Give the ink back both end insets so it wraps at the open width.
-                    let title_gap = rune::text::measure(opencode_i18n::t!("ui.tool.shell"), &[], crate::style::UI, None).0 + 6.0;
-                    let arrow_gap = 16.0 + 6.0;
-                    let inset = PAD_X + crate::scroller::border_width(RING);
-                    let trim = (title_gap + arrow_gap - 2.0 * inset).max(0.0);
-                    clip = clip.self_stretch().mr(trim);
-                    ink = ink.self_stretch().mr(-trim);
-                    let start = if opencode_i18n::direction() == opencode_i18n::Direction::Rtl { arrow_gap } else { title_gap };
-                    start - inset
-                }
-            };
-            if let Some(m) = measure_node {
-                // Keep the result at its natural position while the clip closes.
-                area = area.child(m.key("measure").w_full().inert().a11y_hidden().opacity(0.0).transition(rune::Transition::none()));
-                clip = clip.pin(Some(0.0), Some(0.0), Some(0.0), None);
-                if virtualized {
-                    // The console is no longer scrollable. Resolve the log's
-                    // visible rows from the top, not from the outer timeline.
-                    clip = clip.scroll(rune::ScrollSpec { stick_bottom: false });
+        with_prefixed_key("command-area-", id, |area_key| {
+            let mut ink = ink.key("ink").shrink_by(0.0).transition(rune::Transition::none());
+            let mut area = col().w_full();
+            let mut clip = col().key("command-clip").clip_soft(0.0).reflow_motion(self.motion);
+            let mut dx = 0.0;
+            if self.display.open() {
+                clip = clip.w_full();
+                ink = ink.w_full();
+            } else {
+                clip = clip.h(TOOL_CODE.line_px());
+                // Ordinary folded rows must not subscribe to their own layout:
+                // that rebuilds each virtual row a second time on entry.
+                let shutting_virt = self.display.shutting && virtualized;
+                let layout = if decorated || shutting_virt { slot::measure(id, area_key, shutting_virt) } else { None };
+                dx = match layout {
+                    Some(slot::SlotLayout::Exact { offset, w, width }) => { clip = clip.w(w); ink = ink.w(width); offset }
+                    Some(slot::SlotLayout::Flex { offset, trim }) => { clip = clip.self_stretch().mr(trim); ink = ink.self_stretch().mr(-trim); offset }
+                    None => {
+                        // The trigger mirrors but the console and its offset are physical.
+                        // Give the ink back both end insets so it wraps at the open width.
+                        let title_gap = rune::text::measure(opencode_i18n::t!("ui.tool.shell"), &[], crate::style::UI, None).0 + 6.0;
+                        let arrow_gap = 16.0 + 6.0;
+                        let inset = PAD_X + crate::scroller::border_width(RING);
+                        let trim = (title_gap + arrow_gap - 2.0 * inset).max(0.0);
+                        clip = clip.self_stretch().mr(trim);
+                        ink = ink.self_stretch().mr(-trim);
+                        let start = if opencode_i18n::direction() == opencode_i18n::Direction::Rtl { arrow_gap } else { title_gap };
+                        start - inset
+                    }
+                };
+                if let Some(m) = measure_node {
+                    // Keep the result at its natural position while the clip closes.
+                    area = area.child(m.key("measure").w_full().inert().a11y_hidden().opacity(0.0).transition(rune::Transition::none()));
+                    clip = clip.pin(Some(0.0), Some(0.0), Some(0.0), None);
+                    if virtualized {
+                        // The console is no longer scrollable. Resolve the log's
+                        // visible rows from the top, not from the outer timeline.
+                        clip = clip.scroll(rune::ScrollSpec { stick_bottom: false });
+                    }
                 }
             }
-        }
-        area.key(area_key).child(self.shift(clip, dx, self.dy).child(readable(p, ink)))
+            area.key(area_key).child(self.shift(clip, dx, self.dy).child(readable(p, ink)))
+        })
     }
 
     fn shift(self, node: El, dx: f32, dy: f32) -> El {
@@ -264,20 +278,28 @@ fn outcome(c: &Call) -> Option<(String, bool)> {
 /// result carries the shell's final output (`completed`, `exited`, `timeout`, `killed`), reads
 /// nothing; only a call with a live owner (as resolved by the host) polls;
 /// any other reads once. None for a call with no shell.
+#[inline]
 pub fn follow<'a>(c: &Call<'a>, running: impl Fn(&str) -> bool) -> Option<(&'a str, bool)> {
+    let id = follow_shell_id(c)?;
+    Some((id, running(id)))
+}
+
+#[inline(never)]
+fn follow_shell_id<'a>(c: &Call<'a>) -> Option<&'a str> {
     let sum = c.summary();
     let (id, st) = (sum.shell_id().filter(|s| !s.is_empty())?, sum.meta_status());
     let saved = st.is_some_and(|s| matches!(s, "completed" | "exited" | "timeout" | "killed"));
     if saved || *c.status == opencode_kit::model::ToolStatus::Pending {
         return None;
     }
-    Some((id, running(id)))
+    Some(id)
 }
 
 /// Whether shell call `c`'s console shows: Desktop reads a shell's output only while its
 /// console is mounted, as its card is open.
 pub fn console_open<S: TimelineHost>(s: &S, c: &Call) -> bool {
-    crate::disclosure::is_open(s, &super::key(c.id), super::default_open(s, c)) || shell_notice::event_open(s, c)
+    let default = super::default_open(s, c);
+    with_prefixed_key("tool:", c.id, |k| crate::disclosure::is_open(s, k, default)) || shell_notice::event_open(s, c)
 }
 
 /// Shell output inset (`timeline-next.css:745`, `opencode#67341`): `padding: 10px 12px`.
@@ -393,16 +415,21 @@ pub fn console<S: TimelineHost>(s: &S, p: &Pal, session: &str, id: &str, command
         // A shimmering Shell title has the ordinary label width. Its static
         // replacement uses a heavier font, so keep measuring that case.
         let bold = d.busy() && (s.reduced_motion() || s.software_decorative_reduced());
-        let virtualized = exceeds_inline_console(cmd);
-        let words = f.wrap_words(p, id, CommandFold::collapsed_ink(p, cmd, virtualized), None, virtualized, decorated || bold);
-        let stack = col().key("bash-body").w_full().child(col().key("command").w_full().child(section_text(p, words, 0.0)));
-        return console_shell(p, stack, ConsoleFold::Command(f), false);
+        return console_collapsed(p, id, cmd, f, decorated || bold);
     }
     let args = OpenConsoleArgs { session, id, command, out, shared };
     #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
     { open_card::open_console(s, p, args) }
     #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
     { log::split_bridge::open_card_console(s, p, args) }
+}
+
+#[inline(never)]
+fn console_collapsed(p: &Pal, id: &str, cmd: &str, f: CommandFold, decorated: bool) -> El {
+    let virtualized = exceeds_inline_console(cmd);
+    let words = f.wrap_words(p, id, CommandFold::collapsed_ink(p, cmd, virtualized), None, virtualized, decorated);
+    let stack = col().key("bash-body").w_full().child(col().key("command").w_full().child(section_text(p, words, 0.0)));
+    console_shell(p, stack, ConsoleFold::Command(f), false)
 }
 
 /// Reuses [`console`]'s card, hairline border, scroll viewport, and hover-reveal copy buttons
@@ -428,19 +455,23 @@ pub(crate) fn script_console<S: TimelineHost>(
 }
 
 /// Resolve by identity on a user action; mounting the card never clones a whole raw output.
+#[inline]
 pub fn with_call<S: TimelineHost, R>(s: &S, session: &str, id: &str, f: impl FnOnce(Call<'_>) -> R) -> Option<R> {
+    s.with_transcript(session, |t| find_call_in_transcript(t, id).map(f)).flatten()
+}
+
+#[inline(never)]
+fn find_call_in_transcript<'a>(t: &'a opencode_kit::model::Transcript, id: &str) -> Option<Call<'a>> {
     use opencode_kit::model::{Message, Part};
-    s.with_transcript(session, |t| {
-        for m in t.messages.iter().rev() {
-            let a = match m { Message::Assistant(a) => a, Message::Note { step, .. } => step, _ => continue };
-            for part in a.parts.iter().rev() {
-                if let Part::Tool(t) = part && &*t.id == id {
-                    return Some(f(Call::from_payload(&t.id, &t.name, &t.status, &t.payload)));
-                }
+    for m in t.messages.iter().rev() {
+        let a = match m { Message::Assistant(a) => a, Message::Note { step, .. } => step, _ => continue };
+        for part in a.parts.iter().rev() {
+            if let Part::Tool(t) = part && &*t.id == id {
+                return Some(Call::from_payload(&t.id, &t.name, &t.status, &t.payload));
             }
         }
-        None
-    }).flatten()
+    }
+    None
 }
 
 pub fn current_output<'a, S: TimelineHost>(s: &'a S, c: &Call<'a>) -> Cow<'a, str> {

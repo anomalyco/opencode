@@ -17,8 +17,8 @@ use crate::media::job::Clock;
 #[cfg(any_queued_media)]
 use crate::media::job::SystemClock;
 use crate::protocols::prepare::{
-    apply_cache_policy, apply_effort_updates, normalize_tool_history, plan_tool_updates,
-    tools_update,
+    apply_cache_policy, apply_effort_updates, dedupe_request_tools, normalize_tool_history,
+    plan_tool_updates, tools_update,
 };
 use crate::protocols::shared::{join_url, project_tool_schemas};
 use crate::schema::events::{
@@ -278,9 +278,9 @@ impl Client {
                                 .entry(k.to_ascii_lowercase())
                                 .or_insert_with(|| v.clone());
                         }
-                        let driver = (ws_support.make_driver)(&compiled.body)?;
+                        let driver = (ws_support.make_driver)(compiled.body)?;
                         let executor = executor.clone();
-                        let http_request = compiled.http_request.clone();
+                        let http_request = compiled.http_request;
                         let middlewares = options.middlewares.clone();
                         let fallback = Box::new(move || {
                             Box::pin(async move {
@@ -1300,6 +1300,7 @@ fn prepare_request(request: &Request, protocol: &dyn LanguageProtocol) -> Reques
     }
     resolved.messages = normalize_tool_history(resolved.messages);
     resolved = plan_tool_updates(resolved, protocol);
+    dedupe_request_tools(&mut resolved);
     project_tool_schemas(&mut resolved, protocol.sanitizer());
     resolved = apply_effort_updates(resolved, protocol);
     apply_cache_policy(resolved)
@@ -1405,4 +1406,285 @@ fn compile_language_request(
         body,
     };
     Ok((resolved, compiled))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::api::Api;
+    use crate::provider::Provider;
+    use crate::schema::events::{
+        FinishEvent, RawEvent, StreamEvent, TextDeltaEvent, TextStartEvent,
+    };
+    use crate::schema::finish::{FinishDetails, FinishReason};
+
+    fn custom_model(events: Vec<StreamEvent>) -> crate::provider::Model {
+        let api = Api::custom_language("stub", move |_| {
+            Ok(EventStream::new(futures_util::stream::iter(
+                events.clone().into_iter().map(Ok),
+            )))
+        });
+        Provider::builder("stub")
+            .api(api)
+            .build()
+            .unwrap()
+            .try_model("m")
+            .unwrap()
+    }
+
+    fn finish_event() -> StreamEvent {
+        StreamEvent::Finish(FinishEvent {
+            finish: FinishDetails::new(FinishReason::Stop),
+            usage: None,
+            message: None,
+            native: None,
+        })
+    }
+
+    #[tokio::test]
+    async fn generate_rejects_non_raw_event_after_finish_and_allows_raw() {
+        let client = Client::default();
+
+        let bad_model = custom_model(vec![
+            StreamEvent::TextStart(TextStartEvent {
+                id: "t1".into(),
+                native: None,
+            }),
+            StreamEvent::TextDelta(TextDeltaEvent {
+                id: "t1".into(),
+                text: "hi".into(),
+                native: None,
+            }),
+            finish_event(),
+            StreamEvent::TextDelta(TextDeltaEvent {
+                id: "t1".into(),
+                text: "late".into(),
+                native: None,
+            }),
+        ]);
+        let err = client
+            .generate(Request::prompt(bad_model, "hello"))
+            .await
+            .expect_err("expected post-finish event to fail");
+        assert!(matches!(err.reason(), AiErrorReason::InvalidOutput { .. }));
+
+        let raw_model = custom_model(vec![
+            StreamEvent::TextStart(TextStartEvent {
+                id: "t1".into(),
+                native: None,
+            }),
+            StreamEvent::TextDelta(TextDeltaEvent {
+                id: "t1".into(),
+                text: "hi".into(),
+                native: None,
+            }),
+            finish_event(),
+            StreamEvent::Raw(RawEvent {
+                data: serde_json::json!("[DONE]"),
+            }),
+        ]);
+        let resp = client
+            .generate(Request::prompt(raw_model, "hello"))
+            .await
+            .expect("trailing raw event should succeed");
+        assert_eq!(resp.message.text(), "hi");
+        assert_eq!(resp.finish.reason, FinishReason::Stop);
+    }
+
+    #[test]
+    fn prepare_request_dedupes_sibling_tools_last_wins() {
+        use crate::provider::ModelDefinition;
+        use crate::schema::messages::SystemMessage;
+        use crate::schema::options::{Capabilities, ToolUpdateKind};
+        use crate::schema::tools::{ToolChanges, ToolDefinition, ToolEntry, ToolNamespace};
+
+        struct StubProto(&'static [ToolUpdateKind]);
+        impl LanguageProtocol for StubProto {
+            fn id(&self) -> &'static str {
+                "stub"
+            }
+            fn path(&self) -> &'static str {
+                "/stub"
+            }
+            fn tool_update_kinds(&self) -> &'static [ToolUpdateKind] {
+                self.0
+            }
+            fn encode_request(
+                &self,
+                _: &Request,
+            ) -> Result<serde_json::Map<String, serde_json::Value>> {
+                Ok(serde_json::Map::new())
+            }
+            fn decode_stream(
+                &self,
+                _: &Request,
+                _: crate::transport::ExecutedResponse,
+            ) -> EventStream {
+                unreachable!()
+            }
+        }
+
+        let tool = |name: &str, desc: &str| -> ToolEntry {
+            ToolDefinition::new(name, desc, serde_json::json!({"type": "object"})).into()
+        };
+        fn desc(entry: &ToolEntry) -> &str {
+            match entry {
+                ToolEntry::Tool(d) => d.description.as_str(),
+                ToolEntry::Namespace(n) => n.description.as_deref().unwrap_or(""),
+            }
+        }
+
+        let api = Api::language("stub", Arc::new(StubProto(&[ToolUpdateKind::Add])));
+        let provider = Provider::builder("stub")
+            .base_url("https://example.invalid")
+            .api(api)
+            .build()
+            .unwrap();
+        let model = provider
+            .try_model_with(
+                "m",
+                ModelDefinition::default().capabilities(Capabilities {
+                    tool_updates: Some(vec![ToolUpdateKind::Add]),
+                    ..Capabilities::default()
+                }),
+            )
+            .unwrap();
+
+        let ns_v1 = ToolEntry::Namespace(
+            ToolNamespace::new("a", [tool("old", "old")]).description("ns-v1"),
+        );
+        let ns_v2 = ToolEntry::Namespace(
+            ToolNamespace::new("a", [tool("x", "x1"), tool("y", "y1"), tool("x", "x2")])
+                .description("ns-v2"),
+        );
+        let mut req = Request::messages(
+            model,
+            vec![
+                Message::user("hi"),
+                Message::System(SystemMessage {
+                    content: Vec::new(),
+                    effort: None,
+                    tools: Some(ToolChanges {
+                        add: vec![tool("u", "u1"), tool("v", "v1"), tool("u", "u2")],
+                        remove: Vec::new(),
+                    }),
+                }),
+            ],
+        );
+        req.tools = vec![
+            tool("a", "a1"),
+            tool("b", "b1"),
+            ns_v1,
+            tool("a", "a2"),
+            ns_v2,
+        ];
+
+        let prepared = prepare_request(&req, &StubProto(&[ToolUpdateKind::Add]));
+        let summary: Vec<(&str, &str, &str)> = prepared
+            .tools
+            .iter()
+            .map(|e| (e.kind_tag(), e.name(), desc(e)))
+            .collect();
+        assert_eq!(
+            summary,
+            vec![
+                ("tool", "a", "a2"),
+                ("tool", "b", "b1"),
+                ("namespace", "a", "ns-v2"),
+            ]
+        );
+        let ToolEntry::Namespace(ns) = &prepared.tools[2] else {
+            panic!("expected namespace");
+        };
+        let nested: Vec<(&str, &str)> = ns.tools.iter().map(|e| (e.name(), desc(e))).collect();
+        assert_eq!(nested, vec![("x", "x2"), ("y", "y1")]);
+
+        let add = prepared
+            .messages
+            .iter()
+            .find_map(|m| match m {
+                Message::System(s) => s.tools.as_ref().map(|t| &t.add),
+                _ => None,
+            })
+            .expect("system tool update kept");
+        let add_summary: Vec<(&str, &str)> = add.iter().map(|e| (e.name(), desc(e))).collect();
+        assert_eq!(add_summary, vec![("u", "u2"), ("v", "v1")]);
+    }
+
+    #[cfg(feature = "all-providers")]
+    #[tokio::test]
+    async fn include_raw_does_not_yield_raw_after_step_error() {
+        use crate::protocols::{
+            anthropic_messages::AnthropicMessagesProtocol,
+            bedrock_converse::BedrockConverseProtocol, cohere_chat::CohereChatProtocol,
+            gemini::GeminiProtocol, google_interactions::GoogleInteractionsProtocol,
+            mistral_chat::MistralChatProtocol, venice_chat::VeniceChatProtocol,
+        };
+        use crate::transport::ExecutedResponse;
+        use crate::transport::aws_eventstream::encode_frame;
+        use bytes::Bytes;
+
+        let make_resp = |payload: Vec<u8>| ExecutedResponse {
+            url: "https://example.invalid/v1/stream".to_owned(),
+            status: 200,
+            headers: std::collections::BTreeMap::new(),
+            body: Box::pin(futures_util::stream::iter(vec![Ok(Bytes::from(payload))])),
+        };
+
+        let bedrock_err = encode_frame(
+            &[
+                (":message-type", "exception"),
+                (":exception-type", "validationException"),
+                (":content-type", "application/json"),
+            ],
+            br#"{"message":"boom"}"#,
+        );
+
+        let cases: Vec<(&str, Box<dyn LanguageProtocol>, Vec<u8>)> = vec![
+            (
+                "anthropic",
+                Box::new(AnthropicMessagesProtocol),
+                b"data: []\n\n".to_vec(),
+            ),
+            ("bedrock", Box::new(BedrockConverseProtocol), bedrock_err),
+            (
+                "cohere",
+                Box::new(CohereChatProtocol),
+                b"data: []\n\n".to_vec(),
+            ),
+            ("gemini", Box::new(GeminiProtocol), b"data: []\n\n".to_vec()),
+            (
+                "google_interactions",
+                Box::new(GoogleInteractionsProtocol),
+                b"data: []\n\n".to_vec(),
+            ),
+            (
+                "mistral",
+                Box::new(MistralChatProtocol),
+                b"data: []\n\n".to_vec(),
+            ),
+            (
+                "venice",
+                Box::new(VeniceChatProtocol),
+                b"data: {\"error\":\"boom\"}\n\n".to_vec(),
+            ),
+        ];
+
+        for (name, proto, payload) in cases {
+            let model = custom_model(Vec::new());
+            let mut req = Request::prompt(model, "hi");
+            req.include_raw = true;
+            let mut stream = proto.decode_stream(&req, make_resp(payload));
+            let first = stream.next().await;
+            assert!(
+                matches!(first, Some(Err(_))),
+                "{name}: expected first item to be Err, got {first:?}"
+            );
+            let second = stream.next().await;
+            assert!(
+                second.is_none(),
+                "{name}: expected stream to end after Err, got {second:?}"
+            );
+        }
+    }
 }
