@@ -39,7 +39,6 @@ export const registry = {
     "Offer Bifrost in /connect and load the models a Bifrost virtual key can use from the gateway, with its limits and prices and capabilities from models.dev.",
   browser_stream_tunnel:
     "Stream remote desktop browser TCP traffic over one prewarmed, ticket-authenticated binary WebSocket per live browser attachment instead of per-chunk RPC.",
-  revert_keep_files: "Offer a message action in the TUI to revert the conversation without reverting file changes.",
   rich_media:
     "In the TUI, show videos inline, in a fullscreen viewer and in picture-in-picture, and attach videos to prompts.",
   mcp_apps:

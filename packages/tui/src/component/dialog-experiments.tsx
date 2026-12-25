@@ -57,12 +57,6 @@ export const experiments: Experiment[] = [
     description: "Inline video, a fullscreen media viewer and picture-in-picture",
     flag: "rich_media",
   },
-  {
-    id: "revert_keep_files",
-    title: "Revert (keep files)",
-    description: "Add a message action to undo messages without changing files",
-    flag: "revert_keep_files",
-  },
 ]
 
 export function DialogExperiments() {

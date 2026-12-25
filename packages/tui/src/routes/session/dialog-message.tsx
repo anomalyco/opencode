@@ -1,8 +1,5 @@
 import { createMemo } from "solid-js"
 import { useRenderer } from "@opentui/solid"
-import { useConfig } from "../../config"
-import { flagEnabled } from "../../config/flag"
-import { useTuiApp } from "../../context/runtime"
 import type { DialogContext } from "../../ui/dialog"
 import { useData } from "../../context/data"
 import { DialogSelect } from "../../ui/dialog-select"
@@ -16,14 +13,13 @@ import { appendToSessionPrompt } from "../../component/prompt/draft-stash"
 
 export function DialogMessage(props: { messageID: string; sessionID: string }) {
   const data = useData()
-  const config = useConfig()
-  const app = useTuiApp()
   const clipboard = useClipboard()
   const toast = useToast()
   const client = useClient()
   const renderer = useRenderer()
   const restorePrompt = usePromptRestore()
   const message = createMemo(() => data.session.message.get(props.sessionID, props.messageID))
+  const pendingFiles = () => data.session.get(props.sessionID)?.revert?.files?.length
 
   function revert(dialog: DialogContext, files: boolean) {
     const value = message()
@@ -58,12 +54,15 @@ export function DialogMessage(props: { messageID: string; sessionID: string }) {
         {
           title: "Revert (keep files)",
           value: "session.revert.keep-files",
-          description: "undo messages only",
-          // Replacing a staged file revert restores the files it changed, even with files: false.
-          disabled:
-            !flagEnabled("revert_keep_files", config.data.experimental, app.channel) ||
-            !!data.session.get(props.sessionID)?.revert?.files?.length,
-          onSelect: (dialog) => revert(dialog, false),
+          description: pendingFiles() ? "file revert pending" : "undo messages only",
+          onSelect: (dialog) => {
+            if (!pendingFiles()) return revert(dialog, false)
+            dialog.clear()
+            toast.show({
+              variant: "warning",
+              message: "Replacing the pending revert would restore files. Finish or redo it first.",
+            })
+          },
         },
         {
           title: "Copy",
