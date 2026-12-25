@@ -66,6 +66,7 @@ const voice = makeLocationNode({
                 url: `wss://api.x.ai/v1/realtime?model=${input.model}`,
                 token: "ek_test",
                 expiresAt: 1760000000,
+                ...(input.model === "gemini-live-duplex-1" ? { interaction: "v1_live" } : {}),
               },
         )
       },
@@ -164,6 +165,12 @@ it.live("routes experimental voice models and session endpoints", () =>
           expiresAt: 1760000000,
         },
       },
+    })
+
+    const liveRes = yield* post({ model: "gemini-live-duplex-1", transport: { type: "websocket" } })
+    expect(liveRes.status).toBe(200)
+    expect(yield* Effect.promise(() => liveRes.json())).toMatchObject({
+      data: { transport: { type: "websocket", token: "ek_test", interaction: "v1_live" } },
     })
 
     expect((yield* post({ model: "invalid", transport: { type: "websocket" } })).status).toBe(400)

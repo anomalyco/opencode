@@ -1684,8 +1684,14 @@ export type ExperimentalVoiceSessionInput = {
 }
 export type ExperimentalVoiceSessionOutput = {
   readonly transport:
-    | { readonly type: "webrtc"; readonly sdp: string }
-    | { readonly type: "websocket"; readonly url: string; readonly token: string; readonly expiresAt: number }
+    | { readonly type: "webrtc"; readonly sdp: string; readonly interaction?: string | undefined }
+    | {
+        readonly type: "websocket"
+        readonly url: string
+        readonly token: string
+        readonly expiresAt: number
+        readonly interaction?: string | undefined
+      }
 }
 export type ExperimentalVoiceSessionOperation<E = never> = (
   input: ExperimentalVoiceSessionInput,

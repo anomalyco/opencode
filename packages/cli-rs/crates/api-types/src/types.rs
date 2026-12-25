@@ -6921,6 +6921,8 @@ pub struct ExperimentalVoiceSessionInput {
 pub struct VoiceWebRTCTransport {
     pub r#type: tag::Webrtc,
     pub sdp: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub interaction: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
@@ -6930,6 +6932,8 @@ pub struct VoiceWebSocketTransport {
     pub token: String,
     #[serde(rename = "expiresAt", serialize_with = "crate::ser::number")]
     pub expires_at: f64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub interaction: Option<String>,
 }
 
 /// `VoiceTransport`, tagged by `type`.
@@ -6965,6 +6969,15 @@ impl VoiceTransport {
             Self::Webrtc(value) => value.r#type.as_str(),
             Self::Websocket(value) => value.r#type.as_str(),
             Self::Unknown(value) => value.get("type").and_then(serde_json::Value::as_str).unwrap_or_default(),
+        }
+    }
+
+    /// The `interaction` field, of the members that have it.
+    pub fn interaction(&self) -> Option<&str> {
+        match self {
+            Self::Webrtc(value) => value.interaction.as_deref(),
+            Self::Websocket(value) => value.interaction.as_deref(),
+            Self::Unknown(_) => None,
         }
     }
 }

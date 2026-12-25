@@ -292,9 +292,15 @@ export type GenerateErrorAnswer = { type: "error"; name: string; reason: string;
 
 export type VoiceTransportType = "webrtc" | "websocket"
 
-export type VoiceWebRTCTransport = { type: "webrtc"; sdp: string }
+export type VoiceWebRTCTransport = { type: "webrtc"; sdp: string; interaction?: string | undefined }
 
-export type VoiceWebSocketTransport = { type: "websocket"; url: string; token: string; expiresAt: number }
+export type VoiceWebSocketTransport = {
+  type: "websocket"
+  url: string
+  token: string
+  expiresAt: number
+  interaction?: string | undefined
+}
 
 export type IntegrationID = string
 

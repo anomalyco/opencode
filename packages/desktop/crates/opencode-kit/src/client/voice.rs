@@ -79,8 +79,10 @@ pub struct VoiceSessionRequest {
 /// Negotiated live voice transport returned by `POST /api/experimental/voice/session`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum VoiceTransport {
-    WebRtc { sdp: String },
-    WebSocket { url: String, token: String, expires_at: i64 },
+    WebRtc { sdp: String, interaction: Option<String> },
+    /// `interaction` is the provider session a Gemini Live Interactions socket attaches to with its first
+    /// `interaction.connect` event (and reconnects to).
+    WebSocket { url: String, token: String, expires_at: i64, interaction: Option<String> },
 }
 
 /// Builds a JSON `session.input_video.frame` event for the `oai-events` WebRTC DataChannel
@@ -131,12 +133,14 @@ pub fn parse_voice_models(v: &Value) -> VoiceModels {
 
 pub fn parse_voice_transport(v: &Value) -> Option<VoiceTransport> {
     let transport = v.get("data").and_then(|d| d.get("transport")).unwrap_or(v);
+    let interaction = transport["interaction"].as_str().filter(|s| !s.is_empty()).map(str::to_owned);
     match transport["type"].as_str()? {
-        "webrtc" => Some(VoiceTransport::WebRtc { sdp: transport["sdp"].as_str()?.to_owned() }),
+        "webrtc" => Some(VoiceTransport::WebRtc { sdp: transport["sdp"].as_str()?.to_owned(), interaction }),
         "websocket" => Some(VoiceTransport::WebSocket {
             url: transport["url"].as_str()?.to_owned(),
             token: transport["token"].as_str()?.to_owned(),
             expires_at: transport["expiresAt"].as_i64().unwrap_or(0),
+            interaction,
         }),
         _ => None,
     }
