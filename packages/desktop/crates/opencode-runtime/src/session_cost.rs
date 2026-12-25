@@ -6,7 +6,7 @@
 //! currently holds.
 
 use std::cell::RefCell;
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{HashMap, HashSet};
 
 use opencode_kit::model::{SessionInfo, SharedStr};
 use rune::Tracked;
@@ -19,11 +19,11 @@ const MAX_TRACKED_CELLS: usize = 128;
 
 /// Per-`Tracked::id(&sessions)` counter of ignored mutation deltas so narrow epochs advance
 /// only on relevant writes and conservatively advance on any un-instrumented write.
-pub struct BumpCounter(RefCell<VecDeque<(u64, u64, u64)>>);
+pub struct BumpCounter(RefCell<Vec<(u64, u64, u64)>>);
 
 impl BumpCounter {
     pub const fn new() -> Self {
-        Self(RefCell::new(VecDeque::new()))
+        Self(RefCell::new(Vec::new()))
     }
 
     pub fn record(&self, id: u64, before: u64, after: u64) {
@@ -35,16 +35,16 @@ impl BumpCounter {
         if let Some(pos) = entries.iter().position(|(cid, _, _)| *cid == id) {
             let (_, last_ver, bumps) = &mut entries[pos];
             if before < *last_ver {
-                entries.swap_remove_back(pos);
+                entries.swap_remove(pos);
             } else {
                 *last_ver = after;
                 *bumps = bumps.wrapping_add(delta);
             }
         } else {
             if entries.len() >= MAX_TRACKED_CELLS {
-                entries.pop_front();
+                entries.remove(0);
             }
-            entries.push_back((id, after, delta));
+            entries.push((id, after, delta));
         }
     }
 
@@ -60,7 +60,7 @@ impl BumpCounter {
             }
             pos
         };
-        self.0.borrow_mut().swap_remove_back(stale_pos);
+        self.0.borrow_mut().swap_remove(stale_pos);
         (id, ver)
     }
 }

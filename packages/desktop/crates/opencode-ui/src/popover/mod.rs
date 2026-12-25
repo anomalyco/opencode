@@ -617,6 +617,9 @@ fn composer_popup_row_shell(
     let description = collapse_cow(r.description);
     let mut words = row().key("words").grow(1.0).shrink().min_w(0.0).gap(8.0).center_y().children(r.lead);
     words = words.child(text(label).key("label").font(COMPOSER_WORDS).color(p.text));
+    // The row's `label` is its accessible name; the description must also be on the option
+    // itself, or a screen reader moving through the list reads only the command.
+    let a11y_description = (!description.is_empty()).then(|| description.clone());
     if !description.is_empty() {
         words = words.child(text(description).key("description").font(COMPOSER_WORDS).color(p.muted).truncate());
     }
@@ -635,12 +638,16 @@ fn composer_popup_row_shell(
         ComposerPopupStyle::ListSurface => lit(p, is_active),
         ComposerPopupStyle::ComposerRaised => if is_active { p.hover } else { Color::TRANSPARENT },
     };
-    row()
+    let mut el = row()
         .key(r.key.into_owned()).role("option").label(r.label.into_owned()).focus_selected(is_active).preserve_focus_on_press(true)
         // Rows reorder as search results arrive; they land in place rather than sliding.
         .instant_changes()
         .w_full().h(row_h).px(8.0).gap(8.0).center_y().radius(LIST.row_radius).fill(fill).clip_soft(0.0)
-        .child(words).children(trail)
+        .child(words).children(trail);
+    if let Some(description) = a11y_description {
+        el = el.description(description);
+    }
+    el
 }
 
 #[inline(never)]

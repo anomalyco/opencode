@@ -1,7 +1,8 @@
 //! Rendering, per-section memoization, and `wasm32` notice fetching for Third-party notices.
 
+#[cfg(target_arch = "wasm32")]
+use std::any::Any;
 use std::any::TypeId;
-use std::collections::BTreeSet;
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
 use std::ops::Range;
@@ -17,6 +18,9 @@ use super::{
     Block, COMPACT, HEADING, NoticeEntry, Section, close_tx, disclosure_summary_row,
     name_link_text, toggle_disclosure, versioned_link_text,
 };
+#[cfg(target_arch = "wasm32")]
+use super::super::split_bridge;
+use super::super::{AboutHost, wire_external_link};
 use crate::host::SettingsHost;
 
 const TITLE: TextStyle = TextStyle::new(15.0, 530.0).lh(20.0).tracking(-0.13);
@@ -174,14 +178,22 @@ struct HostNoticesOps<'a, H> {
     cx: &'a Cx<H>,
 }
 
-impl<H: SettingsHost + 'static> NoticesOps for HostNoticesOps<'_, H> {
+impl<H: AboutHost> NoticesOps for HostNoticesOps<'_, H> {
     fn window_size(&self, zoom: f32) -> [f32; 2] { dialog_window(self.cx, zoom) }
     fn scroll(&self, p: &Pal, viewport: El, content: El) -> El { scroller("settings-about-notices").build::<H>(p, viewport, content) }
-    fn close_button(&self, p: &Pal) -> El { crate::dialog_close_button::<H>(p, "about-notices-close", |s: &mut H, tx: &mut Tx| close_tx(s, tx)) }
-    fn wire_modal_close(&self, card: El) -> El { card.modal_tx(true, |s: &mut H, tx: &mut Tx| close_tx(s, tx)) }
-    fn wire_link(&self, el: El) -> El { el.on_link(|s: &mut H, u: &str, tx: &mut Tx| crate::open_external(s, u, tx)) }
-    fn wire_open_href(&self, el: El, href: String) -> El { el.on_press(move |s: &mut H, tx: &mut Tx| crate::open_external(s, &href, tx)) }
-    fn wire_toggle(&self, el: El, id: usize) -> El { el.on_press(move |s: &mut H, tx: &mut Tx| toggle_disclosure(s, id, tx)) }
+    fn close_button(&self, p: &Pal) -> El { <H as AboutHost>::dialog_close_button(p, "about-notices-close", close_tx) }
+    fn wire_modal_close(&self, card: El) -> El {
+        card.modal_tx(true, |s: &mut H, tx: &mut Tx| <H as AboutHost>::with_host_mut(s, |h| close_tx(h, tx)))
+    }
+    fn wire_link(&self, el: El) -> El { wire_external_link::<H>(el) }
+    fn wire_open_href(&self, el: El, href: String) -> El {
+        el.on_press(move |s: &mut H, tx: &mut Tx| {
+            <H as AboutHost>::with_host_mut(s, |h| <H as AboutHost>::open_external(h, &href, tx));
+        })
+    }
+    fn wire_toggle(&self, el: El, id: usize) -> El {
+        el.on_press(move |s: &mut H, tx: &mut Tx| <H as AboutHost>::with_host_mut(s, |h| toggle_disclosure(h, id, tx)))
+    }
 }
 
 #[derive(Hash)]
@@ -204,9 +216,17 @@ fn color_bits(c: Color) -> [u32; 4] {
     [f32_bits(c.r), f32_bits(c.g), f32_bits(c.b), f32_bits(c.a)]
 }
 
+#[cfg(not(target_arch = "wasm32"))]
+#[inline]
+fn pal_key(p: &Pal) -> (usize, u64, bool, bool, bool, u16) { crate::pages::pal_key(p) }
+
+#[cfg(target_arch = "wasm32")]
+#[inline]
+fn pal_key(p: &Pal) -> (usize, u64, bool, bool, bool, u16) { split_bridge::pal_key(p) }
+
 fn pal_stamp(p: &Pal) -> u64 {
     let mut h = DefaultHasher::new();
-    crate::pages::pal_key(p).hash(&mut h);
+    pal_key(p).hash(&mut h);
     (
         color_bits(p.text),
         color_bits(p.muted),
@@ -218,17 +238,21 @@ fn pal_stamp(p: &Pal) -> u64 {
     h.finish()
 }
 
-fn section_expanded_hash(range: &Range<usize>, expanded: &BTreeSet<usize>) -> (u64, u64) {
+fn section_expanded_hash(range: &Range<usize>, expanded: &[usize]) -> (u64, u64) {
     if expanded.is_empty() || range.is_empty() {
         return (0, 0);
     }
-    let mut h = DefaultHasher::new();
-    let mut count = 0u64;
-    for &id in expanded.range(range.clone()) {
-        id.hash(&mut h);
-        count += 1;
+    let start = expanded.partition_point(|&id| id < range.start);
+    let slice = &expanded[start..];
+    let end = slice.partition_point(|&id| id < range.end);
+    if end == 0 {
+        return (0, 0);
     }
-    if count == 0 { (0, 0) } else { (count, h.finish()) }
+    let mut h = DefaultHasher::new();
+    for &id in &slice[..end] {
+        id.hash(&mut h);
+    }
+    (end as u64, h.finish())
 }
 
 fn push_sections(
@@ -236,7 +260,7 @@ fn push_sections(
     ops: &dyn NoticesOps,
     p: &Pal,
     secs: &[Section],
-    expanded: &BTreeSet<usize>,
+    expanded: &[usize],
     env: &SectionEnv,
     content_rev: u64,
 ) -> El {
@@ -253,7 +277,16 @@ fn push_sections(
     list
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 pub(super) fn dialog<H: SettingsHost + 'static>(s: &H, p: &Pal, cx: &Cx<H>) -> Vec<El> {
+    dialog_inner(s, &HostNoticesOps { cx }, p, TypeId::of::<H>())
+}
+
+#[cfg(target_arch = "wasm32")]
+pub(super) fn dialog_any<H: 'static>(host: &dyn Any, p: &Pal, cx: &Cx<H>) -> Vec<El> {
+    let Some(s) = split_bridge::as_settings_host(host) else {
+        return Vec::new();
+    };
     dialog_inner(s, &HostNoticesOps { cx }, p, TypeId::of::<H>())
 }
 
@@ -337,16 +370,16 @@ fn dialog_inner(s: &dyn SettingsHost, ops: &dyn NoticesOps, p: &Pal, host_type: 
 }
 
 #[inline(never)]
-fn render_section(ops: &dyn NoticesOps, p: &Pal, idx: usize, sec: &Section, expanded: &BTreeSet<usize>) -> El {
+fn render_section(ops: &dyn NoticesOps, p: &Pal, idx: usize, sec: &Section, expanded: &[usize]) -> El {
     let mut out = with_u64_key("notice-sec-", idx as u64, |k| col().key(k)).w_full().gap(8.0);
-    out = out.child(text(sec.title.clone()).font(HEADING).color(p.text).wrap().w_full());
+    out = out.child(text(sec.title.as_str()).font(HEADING).color(p.text).wrap().w_full());
     for (bi, block) in sec.blocks.iter().enumerate() {
         let el_block = match block {
-            Block::Subheading(h) => text(h.clone()).font(HEADING).color(p.text).wrap().w_full().mt(6.0),
-            Block::Paragraph(body) => text(body.clone()).font(BODY).color(p.muted).wrap().w_full(),
+            Block::Subheading(h) => text(h.as_str()).font(HEADING).color(p.text).wrap().w_full().mt(6.0),
+            Block::Paragraph(body) => text(body.as_str()).font(BODY).color(p.muted).wrap().w_full(),
             Block::Entry(e) => render_entry(ops, p, idx, bi, e),
-            Block::Pre(body) => text(body.clone()).font(PRE).color(p.muted).wrap_anywhere().w_full(),
-            Block::Disclosure(d) => render_disclosure(ops, p, d.id, &d.title, &d.text, expanded.contains(&d.id)),
+            Block::Pre(body) => text(body.as_str()).font(PRE).color(p.muted).wrap_anywhere().w_full(),
+            Block::Disclosure(d) => render_disclosure(ops, p, d.id, &d.title, &d.text, expanded.binary_search(&d.id).is_ok()),
         };
         out = out.child(el_block);
     }
@@ -369,14 +402,14 @@ fn render_entry(ops: &dyn NoticesOps, p: &Pal, sec_idx: usize, bi: usize, item: 
             )
             .wrap(),
         (None, Some(ver)) => text(format!("{name} {ver}")).font(COMPACT).color(p.text).wrap(),
-        (None, None) => text(name.to_owned()).font(HEADING).color(p.text).wrap(),
+        (None, None) => text(name).font(HEADING).color(p.text).wrap(),
     };
     let heading = row()
         .w_full()
         .gap(12.0)
         .items_start()
         .child(col().grow(1.0).shrink().min_w(0.0).child(lead))
-        .children(license.map(|lic| text(lic.to_owned()).font(COMPACT).color(p.faint)));
+        .children(license.map(|lic| text(lic).font(COMPACT).color(p.faint)));
     let mut entry = with_stack_key_parts(&["notice-entry-", sec_s, "-", bi_s], |k| col().key(k))
         .w_full()
         .gap(2.0)
@@ -405,7 +438,7 @@ fn render_disclosure(ops: &dyn NoticesOps, p: &Pal, id: usize, title: &str, body
                 .padding(12.0)
                 .radius(8.0)
                 .fill(p.layer2)
-                .child(text(body.to_owned()).font(PRE).color(p.muted).wrap_anywhere().w_full()),
+                .child(text(body).font(PRE).color(p.muted).wrap_anywhere().w_full()),
         );
     }
     out

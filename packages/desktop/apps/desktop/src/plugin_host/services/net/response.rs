@@ -28,6 +28,7 @@ enum DispatchPlan {
 
 struct PendingServerRequest {
     srv: Server,
+    resolve_local: bool,
     method: String,
     path: String,
     body: Option<serde_json::Value>,
@@ -71,8 +72,8 @@ pub(super) fn dispatch_server_response(
                 Some(srv) => {
                     opencode_plugin_runtime::tasks::run_async(finish_server_request(
                         PendingServerRequest {
-                            srv, method, path: clean, body, params, done,
-                            goal_probe: None, resume_choice: None,
+                            srv, resolve_local: super::is_local_alias(&target), method, path: clean,
+                            body, params, done, goal_probe: None, resume_choice: None,
                         },
                     ));
                 }
@@ -93,7 +94,7 @@ pub(super) fn dispatch_server_response(
             (Some(local), Some(own)) => {
                 opencode_plugin_runtime::tasks::run_async(finish_server_request(
                     PendingServerRequest {
-                        srv: own, method, path: local, body, params, done,
+                        srv: own, resolve_local: true, method, path: local, body, params, done,
                         goal_probe: None, resume_choice: None,
                     },
                 ));
@@ -110,6 +111,7 @@ pub(super) fn dispatch_server_response(
                     done.complete(server_err(error.into()));
                     return;
                 };
+                let resolve_local = is_local || host.active_is_own_server();
                 if let Some((session, server_id)) =
                     goal_resume_target(host, is_builtin_goal, &method, &path, body.as_ref())
                 {
@@ -133,7 +135,7 @@ pub(super) fn dispatch_server_response(
                         };
                         opencode_plugin_runtime::tasks::run_async(finish_server_request(
                             PendingServerRequest {
-                                srv, method, path, body, params, done,
+                                srv, resolve_local, method, path, body, params, done,
                                 goal_probe: None, resume_choice: choice,
                             },
                         ));
@@ -160,7 +162,7 @@ pub(super) fn dispatch_server_response(
                 .flatten();
                 opencode_plugin_runtime::tasks::run_async(finish_server_request(
                     PendingServerRequest {
-                        srv, method, path, body, params, done,
+                        srv, resolve_local, method, path, body, params, done,
                         goal_probe, resume_choice: None,
                     },
                 ));
@@ -338,8 +340,19 @@ fn complete_plugin_response(
 
 async fn finish_server_request(req: PendingServerRequest) {
     let PendingServerRequest {
-        srv, method, path, body, params, done, goal_probe, resume_choice,
+        srv, resolve_local, method, path, body, params, done, goal_probe, resume_choice,
     } = req;
+    let srv = if resolve_local {
+        match (fs_net_env().resolve_own_server)(Some(srv)) {
+            Ok(srv) => srv,
+            Err(e) => {
+                fail_resume_choice(resume_choice.and_then(|c| c.on_switch_fail), e, done);
+                return;
+            }
+        }
+    } else {
+        srv
+    };
     let m = normalize_method(&method);
     let custom =
         params.directory.is_some() || !params.headers.is_empty() || params.timeout.is_some();

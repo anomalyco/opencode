@@ -5,14 +5,14 @@
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::rc::Rc;
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock, Mutex, PoisonError};
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 
 use opencode_plugin_runtime::capabilities::{
     self, CapabilitySet, builtin_only_error, denied_error, is_privileged_tier,
 };
 use opencode_plugin_spec::{Capability, Manifest};
-use opencode_plugin_runtime::machines::LiveVm;
+use opencode_plugin_runtime::machines::{LiveVm, Ticket};
 use rune_psychoscript::{Data, JsError, JsFn, JsVal};
 use rustc_hash::FxHashMap;
 
@@ -23,6 +23,38 @@ use crate::plugin_host::cx::Dep;
 use crate::plugin_host::{Hot, Life, Origin, Tier, Trust};
 
 static NEXT_HALF_INSTANCE: AtomicU64 = AtomicU64::new(1);
+static NEXT_RECOVERY_GEN: AtomicU64 = AtomicU64::new(1);
+static SERVER_RECOVERY_GEN: LazyLock<Mutex<FxHashMap<String, u64>>> = LazyLock::new(Mutex::default);
+
+/// Current monotonic recovery generation for `server` (`0` until retried), updated on connect or
+/// reconnect and removed on teardown so late failures from earlier in-flight fetches are dropped
+/// only for the recovering server.
+pub(in crate::plugin_host) fn resource_recovery_gen(server: &str) -> u64 {
+    SERVER_RECOVERY_GEN
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .get(server)
+        .copied()
+        .unwrap_or(0)
+}
+
+/// Identifies the exact plugin half and recovery generation that started a `Server.Resource` fetch.
+#[derive(Clone, Copy)]
+pub(in crate::plugin_host) struct ResourceOrigin {
+    window: bool,
+    instance_id: u64,
+    pub(in crate::plugin_host) started_gen: u64,
+}
+
+impl ResourceOrigin {
+    pub(in crate::plugin_host) fn capture(half: &Half, server: &str) -> Self {
+        Self {
+            window: half.kind == Kind::Window,
+            instance_id: half.instance_id,
+            started_gen: resource_recovery_gen(server),
+        }
+    }
+}
 
 pub struct Half {
     /// Monotonic process-wide ID unique to this `Half` instance (never reused across replacements).
@@ -619,4 +651,106 @@ impl Plugin {
         self.manifest = next_manifest;
         Ok(())
     }
+}
+
+/// Resolves the live plugin half that originated a `Server.Resource` fetch, matching both
+/// plugin id and monotonic `instance_id` so completions never cross halves or stale reloads.
+pub(in crate::plugin_host) fn resource_half(
+    app: &crate::App,
+    plugin: &str,
+    origin: ResourceOrigin,
+) -> Option<Rc<Half>> {
+    let half = if origin.window {
+        rune::Tracked::untracked(&app.plugins).half(plugin).cloned()
+    } else {
+        super::app_half::find(plugin).map(|a| a.half.clone())
+    }?;
+    (half.instance_id == origin.instance_id).then_some(half)
+}
+
+/// Drops a matching `Ticket::Loading` entry instead of recording `Ticket::Failed` when a connect,
+/// reconnect, or cache teardown occurred while the fetch was in flight.
+pub(in crate::plugin_host) fn drop_stale_failed_resource(
+    app: &crate::App,
+    half: &Half,
+    map: &mut HashMap<String, Resource>,
+    key: &str,
+    attempt: u64,
+    started_gen: u64,
+) -> bool {
+    let server = key.split_once('\n').map_or(key, |(s, _)| s);
+    if started_gen == resource_recovery_gen(server) {
+        return false;
+    }
+    let matches_attempt = map
+        .get(key)
+        .is_some_and(|r| matches!(r.ticket, Ticket::Loading { attempt: a, .. } if a == attempt));
+    if !matches_attempt {
+        return false;
+    }
+    map.remove(key);
+    half.epoch.set(half.epoch.get().wrapping_add(1));
+    crate::plugin_host::bump_all_scopes();
+    super::poll_state::mark_dirty(app);
+    true
+}
+
+/// Drops cached `Server.Resource` entries scoped to `server` (only `Ticket::Failed` entries when
+/// `failed_only` is `true`), returning `true` if any entry was removed.
+pub(crate) fn clear_server_resources(
+    app: &crate::App,
+    server: &opencode_kit::servers::ServerKey,
+    failed_only: bool,
+) -> bool {
+    let srv = server.as_str();
+    {
+        let mut gens = SERVER_RECOVERY_GEN.lock().unwrap_or_else(PoisonError::into_inner);
+        if failed_only {
+            let next = NEXT_RECOVERY_GEN.fetch_add(1, Ordering::Relaxed);
+            if let Some(slot) = gens.get_mut(srv) {
+                *slot = next;
+            } else {
+                gens.insert(srv.to_owned(), next);
+            }
+        } else {
+            gens.remove(srv);
+        }
+    }
+    let prefix = format!("{server}\n");
+    let drop_from = |half: &Half| -> bool {
+        let Ok(mut resources) = half.resources.try_borrow_mut() else {
+            return false;
+        };
+        let before = resources.len();
+        resources.retain(|key, res| {
+            !key.starts_with(&prefix) || (failed_only && !matches!(res.ticket, Ticket::Failed { .. }))
+        });
+        if resources.len() != before {
+            half.epoch.set(half.epoch.get().wrapping_add(1));
+            true
+        } else {
+            false
+        }
+    };
+    let mut cleared = false;
+    for p in &rune::Tracked::untracked(&app.plugins).list {
+        cleared |= drop_from(&p.half);
+    }
+    let halves = super::app_half::each(|a| Some(a.half.clone()));
+    for half in &halves {
+        cleared |= drop_from(half);
+    }
+    if cleared {
+        crate::plugin_host::bump_all_scopes();
+        super::poll_state::mark_dirty(app);
+    }
+    cleared
+}
+
+/// Drops cached failed `Server.Resource` entries for `server` so the next render retries them.
+pub(crate) fn retry_failed_resources(
+    app: &crate::App,
+    server: &opencode_kit::servers::ServerKey,
+) -> bool {
+    clear_server_resources(app, server, true)
 }

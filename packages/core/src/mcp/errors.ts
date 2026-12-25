@@ -4,6 +4,8 @@ import { Schema } from "effect"
 
 // Kept free of the MCP SDK so modules that load at startup can match these errors without loading it.
 
+export const toError = (error: unknown) => (error instanceof Error ? error : new Error(String(error)))
+
 export class NeedsAuthError extends Schema.TaggedError<NeedsAuthError>()("MCP.NeedsAuthError", {
   server: Schema.String,
   message: Schema.String,

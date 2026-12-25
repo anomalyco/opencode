@@ -53,7 +53,7 @@ type Run = (context: Tool.Context, execute: Execute, options?: Options) => Retur
 /** Only a session drain can hand off work and report its result. */
 export const Current = Context.Reference<Run | undefined>("@opencode/CodeModeJob", { defaultValue: () => undefined })
 
-export const RunID = CodeModeJobRun.RunID
+const RunID = CodeModeJobRun.RunID
 
 // A result's files cannot reach the model as text, so each is saved and named in the output, where its notice
 // passes the paths on.

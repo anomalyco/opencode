@@ -10,6 +10,7 @@
 
 use std::hash::{DefaultHasher, Hash, Hasher};
 
+use opencode_ui::virtual_key::with_prefixed_key;
 use rune::El;
 
 use super::state::CodeDocState;
@@ -28,8 +29,7 @@ pub(crate) enum PoseRoute {
 /// The pilot's root: the stationary `bg_base` fill under a hard rectangular clip
 /// (`clip_soft(0.0)`), then an intermediate stage holding the scroll container, as Files HTML's
 /// certified view (`features/files/src/html.rs`). No rounded mask on the moving viewport.
-pub(crate) fn pilot_root(root_key: String, bg: rune::Color, scroll: El) -> El {
-    let stage = format!("{root_key}-stage");
+pub(crate) fn pilot_root(root_key: &str, bg: rune::Color, scroll: El) -> El {
     rune::col()
         .key(root_key)
         .w_full()
@@ -39,8 +39,7 @@ pub(crate) fn pilot_root(root_key: String, bg: rune::Color, scroll: El) -> El {
         .fill(bg)
         .clip_soft(0.0)
         .child(
-            rune::col()
-                .key(stage)
+            with_prefixed_key(root_key, "-stage", |k| rune::col().key(k))
                 .w_full()
                 .grow(1.0)
                 .min_h(0.0)

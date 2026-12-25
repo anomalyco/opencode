@@ -1,4 +1,4 @@
-import { describe, expect } from "bun:test"
+import { describe, expect, test } from "bun:test"
 import path from "node:path"
 import { Document, Event, Info, type Entry } from "@opencode/schema/config"
 import { ConfigPolicy } from "@opencode/schema/config/policy"
@@ -505,4 +505,91 @@ describe("integration policy", () => {
       ])
     }),
   )
+})
+
+describe("ManagedPolicy", () => {
+  test("matches toolPolicy and saveDenied against resource aliases without aliasing save patterns", () => {
+    const options: Permission.Policy.EvaluateOptions = {
+      caseInsensitive: false,
+      aliases: (resource) => {
+        if (resource === "secret.json") return ["/project/secret.json"]
+        if (resource === "public/note.md") return ["/project/public/note.md"]
+        if (resource === "../other/secret.json") return ["/other/secret.json"]
+        if (resource === "id_rsa") return ["/home/user/.ssh/id_rsa"]
+        if (resource === "win.txt") return ["C:/project/win.txt"]
+        if (resource === "*") return ["/project/*"]
+        if (resource === "gpu:*") return ["/project/gpu:*"]
+        return []
+      },
+    }
+    const sameDoc = [
+      document(
+        tool("deny", "edit:/project/*"),
+        tool("allow", "edit:/project/public/*"),
+        tool("deny", "read:*/.ssh/*"),
+        tool("deny", "read:c:/PROJECT/win.txt"),
+        { action: "experimental.tool.auto", resource: "read:/project/secret.json", effect: "deny" },
+        { action: "experimental.tool.auto", resource: "read:/other/secret.json", effect: "deny" },
+        { action: "experimental.permission.save", resource: "edit:/project/*", effect: "deny" },
+        { action: "experimental.permission.save", resource: "edit:/project/public/*", effect: "allow" },
+        { action: "experimental.permission.save", resource: "edit:literal-save", effect: "deny" },
+      ),
+    ]
+    const statements = ManagedPolicy.statements(sameDoc)
+    expect(ManagedPolicy.toolPolicy(statements, { action: "edit", resources: ["secret.json"] }, options)?.effect).toBe(
+      "deny",
+    )
+    expect(
+      ManagedPolicy.toolPolicy(statements, { action: "edit", resources: ["public/note.md"] }, options),
+    ).toBeUndefined()
+    expect(ManagedPolicy.toolPolicy(statements, { action: "read", resources: ["id_rsa"] }, options)?.effect).toBe(
+      "deny",
+    )
+    expect(ManagedPolicy.toolPolicy(statements, { action: "read", resources: ["win.txt"] }, options)?.effect).toBe(
+      "deny",
+    )
+    expect(ManagedPolicy.toolPolicy(statements, { action: "read", resources: ["secret.json"] }, options)).toEqual({
+      effect: "ask",
+      message: undefined,
+    })
+    expect(
+      ManagedPolicy.toolPolicy(statements, { action: "read", resources: ["../other/secret.json"] }, options),
+    ).toEqual({
+      effect: "ask",
+      message: undefined,
+    })
+    expect(
+      ManagedPolicy.saveDenied(statements, { action: "edit", resources: ["secret.json"], save: ["*"] }, options),
+    ).toBe(true)
+    expect(ManagedPolicy.saveDenied(statements, { action: "edit", resources: ["*"], save: ["*"] }, options)).toBe(true)
+    // `save` entries stay verbatim so wildcard patterns are not rewritten through resource aliases.
+    expect(ManagedPolicy.saveDenied(statements, { action: "edit", resources: ["other.md"], save: ["*"] }, options)).toBe(
+      false,
+    )
+    expect(
+      ManagedPolicy.saveDenied(statements, { action: "edit", resources: ["other.md"], save: ["gpu:*"] }, options),
+    ).toBe(false)
+    expect(
+      ManagedPolicy.saveDenied(statements, { action: "edit", resources: ["other.md"], save: ["secret.json"] }, options),
+    ).toBe(false)
+    expect(
+      ManagedPolicy.saveDenied(
+        statements,
+        { action: "edit", resources: ["other.md"], save: ["literal-save"] },
+        options,
+      ),
+    ).toBe(true)
+    expect(
+      ManagedPolicy.saveDenied(statements, { action: "edit", resources: ["public/note.md"], save: ["*"] }, options),
+    ).toBe(false)
+
+    const ordered = ManagedPolicy.statements([
+      organizationPolicy([tool("deny", "edit:/project/*")], "Acme"),
+      document(tool("allow", "edit:secret.json"), tool("allow", "edit:/project/secret.json")),
+    ])
+    expect(ManagedPolicy.toolPolicy(ordered, { action: "edit", resources: ["secret.json"] }, options)).toMatchObject({
+      effect: "deny",
+      message: "Blocked by Acme's policy",
+    })
+  })
 })

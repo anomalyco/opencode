@@ -115,7 +115,7 @@ struct DiffViewConfig {
 trait DiffBuildOps {
     fn has_notes(&self) -> bool;
     fn build_diff_view(&self, cfg: DiffViewConfig, p: &Pal, k: &rune_kit::Kit) -> El;
-    fn wire_notes(&self, root: El, root_key: &str) -> El;
+    fn wire_notes(&self, root: El) -> El;
     fn build_rail(&self, p: &Pal, root_key: &str, sticky_cap: bool) -> Option<(El, Option<El>)>;
     fn wire_host_width(&self, host: El) -> El;
 }
@@ -151,9 +151,9 @@ impl<S: 'static> DiffBuildOps for DiffBuildHooks<'_, S> {
         dv.build(self.s, k)
     }
 
-    fn wire_notes(&self, root: El, root_key: &str) -> El {
+    fn wire_notes(&self, root: El) -> El {
         let Some(notes) = self.notes.clone() else { return root };
-        let (n2, sel_get, sel_key) = (notes.clone(), self.get.clone(), root_key.to_owned());
+        let (n2, sel_get, sel_key) = (notes.clone(), self.get.clone(), root.key_ref().unwrap_or("").to_owned());
         root.on_selection_change(move |s: &mut S, change, tx| {
             let sel = extract_selection((sel_get)(s), change);
             notes.text_selection(s, &sel_key, change.dragging(), sel.as_ref().map(|(p, r, b)| (p.as_str(), *r, *b)), tx);
@@ -181,7 +181,7 @@ fn on_diff_visible_rows(doc: &DiffDocState, rows: Range<usize>) -> bool {
 #[inline(never)]
 fn build_diff_inner(st: &DiffDocState, p: &Pal, key: String, opts: DiffBuildOpts, ops: &dyn DiffBuildOps) -> El {
     let k = kit(p);
-    let (hide_hdr, root_key, has_notes) = (st.hide_file_headers, key.clone(), ops.has_notes());
+    let (hide_hdr, has_notes) = (st.hide_file_headers, ops.has_notes());
     let (show_overview, sticky_cap) = (opts.overview && !opts.whole, opts.sticky_headers && !hide_hdr);
     let cfg = DiffViewConfig {
         key, look: diff_look(p, &k), syntax: p.syntax.syntax(SyntaxTheme::from_kit(&k), p.diff_add, p.diff_del),
@@ -192,10 +192,12 @@ fn build_diff_inner(st: &DiffDocState, p: &Pal, key: String, opts: DiffBuildOpts
         gutters: has_notes.then(|| NoteGutters::for_doc(st)),
     };
     let root = ops.build_diff_view(cfg, p, &k);
-    let root = if has_notes { ops.wire_notes(root, &root_key) } else { root };
+    let root = if has_notes { ops.wire_notes(root) } else { root };
     if !show_overview { return root; }
-    let rail_pair = ops.build_rail(p, &root_key, sticky_cap);
-    let host = with_prefixed_key(&root_key, "-overview-host", |hk| row().key(hk)).w_full().grow(1.0).min_h(0.0);
+    // `DiffView::build_root` assigns `cfg.key` onto `root`; borrow it back instead of cloning `key`.
+    let root_key = root.key_ref().unwrap_or("");
+    let rail_pair = ops.build_rail(p, root_key, sticky_cap);
+    let host = with_prefixed_key(root_key, "-overview-host", |hk| row().key(hk)).w_full().grow(1.0).min_h(0.0);
     let host = ops.wire_host_width(host).child(root.grow(1.0).min_w(0.0));
     match rail_pair { Some((rail, tooltip)) => host.child(rail).children(tooltip), None => host }
 }
@@ -319,7 +321,13 @@ fn wrap_notes_row(pal: &Pal, doc: &DiffDocState, file: usize, gutters: &NoteGutt
 fn decorate_notes_row<S: 'static>(s: &S, pal: &Pal, doc: &DiffDocState, notes: &dyn LineNotes<S>, meta: DiffRowMeta, gutters: &NoteGutters, row_el: El) -> El {
     if meta.kind != DiffRowKind::Line { return row_el; }
     let Some(file) = state_ops::files(&doc.state).get(meta.file) else { return row_el };
-    let (old, new) = (meta.old_line.map_or_else(Vec::new, |n| notes.annotations(s, pal, file.path(), Side::Old, n)), meta.new_line.map_or_else(Vec::new, |n| notes.annotations(s, pal, file.path(), Side::New, n)));
+    let path = file.path();
+    if notes.pose_quiet(s, path) { return row_el; }
+    let old_line = meta.old_line.filter(|&n| notes.has_annotations(s, pal, path, Side::Old, n));
+    let new_line = meta.new_line.filter(|&n| notes.has_annotations(s, pal, path, Side::New, n));
+    if old_line.is_none() && new_line.is_none() { return row_el; }
+    let old = old_line.map_or_else(Vec::new, |n| notes.annotations(s, pal, path, Side::Old, n));
+    let new = new_line.map_or_else(Vec::new, |n| notes.annotations(s, pal, path, Side::New, n));
     if old.is_empty() && new.is_empty() { return row_el; }
     wrap_notes_row(pal, doc, meta.file, gutters, (old, new), row_el)
 }

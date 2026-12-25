@@ -40,7 +40,7 @@ export default Runtime.handler(
         body,
       }),
     )
-    yield* Effect.promise(() => writeBody(response.body, process.stdout))
+    yield* Effect.promise(() => writeBody(response.body, process.stdout, process.stdout.isTTY === true))
     if (!response.ok) {
       process.stderr.write(`HTTP ${response.status} ${response.statusText}${EOL}`)
       process.exitCode = 1
@@ -49,8 +49,13 @@ export default Runtime.handler(
 )
 
 // Write each chunk as it arrives so streaming responses such as `/api/event` show up before they end. A stream like that
-// never ends on its own, so stop reading once the output closes (`| head -1`).
-export async function writeBody(body: ReadableStream<Uint8Array> | null, output: NodeJS.WritableStream) {
+// never ends on its own, so stop reading once the output closes (`| head -1`). A missing final newline is only added for a
+// terminal, so output redirected to a file or pipe (e.g. a `/api/fs/read` download) is written byte for byte.
+export async function writeBody(
+  body: ReadableStream<Uint8Array> | null,
+  output: NodeJS.WritableStream,
+  newline = true,
+) {
   if (!body) return
   const reader = body.getReader()
   const stop = () => void reader.cancel().catch(() => {})
@@ -64,7 +69,7 @@ export async function writeBody(body: ReadableStream<Uint8Array> | null, output:
     last = result.value[result.value.length - 1]
   }
   output.off("error", stop).off("close", stop)
-  if (last !== undefined && last !== 0x0a && output.writable) output.write(EOL)
+  if (newline && last !== undefined && last !== 0x0a && output.writable) output.write(EOL)
 }
 
 export function resolveOperation(spec: OpenApi, operationID: string, params: Record<string, string>) {

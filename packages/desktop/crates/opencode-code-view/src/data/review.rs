@@ -178,6 +178,13 @@ pub fn sort_review_paths(paths: &[String]) -> Vec<String> {
     opencode_search::file_rank::sort_review_paths_with(paths, rune::text::compare_names)
 }
 
+/// Depth-first input indices matching [`sort_review_paths`] for borrowed path slices.
+pub(super) fn sort_review_indices<'a>(
+    paths: impl ExactSizeIterator<Item = &'a str> + Clone,
+) -> Vec<usize> {
+    opencode_search::file_rank::sort_normalized_review_indices(paths, rune::text::compare_names)
+}
+
 pub(super) fn parse_diff_fields(raw_file: &str, status_str: &str, patch: &str) -> Option<FileDiff> {
     let file = normalize_path(raw_file);
     if file.is_empty() {

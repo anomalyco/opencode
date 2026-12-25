@@ -16,10 +16,6 @@ impl QuestionHost for App {
         self.kernel.slots.get(&QUESTION)
     }
 
-    fn question_dock_mut(&mut self) -> &mut Dock {
-        self.kernel.slots.get_mut(&QUESTION)
-    }
-
     fn knobs(&self) -> &Knobs {
         &self.diag.knobs
     }
@@ -149,16 +145,7 @@ impl App {
             session_view::dock::focus(self, tx);
             return SessionEntryFocus::Focused;
         }
-        if let crate::Route::Session { id, .. } = &*rune::Tracked::untracked(&self.route)
-            && crate::speech::system_screen_reader_active(self, tx)
-        {
-            let heading = if self.session_untracked(id).is_some_and(|s| s.parent.is_some()) { "title" } else { "title-heading" };
-            if rune::Tracked::untracked(&self.composer).focused {
-                self.composer.focused = false;
-            }
-            tx.focus_when_shown(heading, false);
-            return SessionEntryFocus::Focused;
-        }
+
         if !rune::Tracked::untracked(&self.composer).focused {
             self.composer.focused = true;
         }

@@ -272,7 +272,7 @@ impl_encode!(String, |v, ctx| ctx.new_str(&v), Data::String(v));
 impl_encode!(
     serde_json::Value,
     |v, ctx| crate::js::json_to_val(ctx, &v),
-    crate::js::json_to_data(&v)
+    crate::js::json_into_data(v)
 );
 
 impl EncodeVal for Val {

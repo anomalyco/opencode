@@ -6,6 +6,7 @@ import type { ModelStatAggregate } from "./model"
 import {
   EXCLUDED_MODELS,
   FREE_MODELS,
+  HY4_FLASH_SPLIT,
   MODEL_AUTHOR_RULES,
   MODEL_NAME_MAX_LENGTH,
   MODEL_NAME_ALIASES,
@@ -141,7 +142,7 @@ WITH normalized AS (
     ${activityWeekSql} AS activity_week,
     CASE WHEN ${PAID_ZEN} THEN 'Zen' ELSE 'Go' END AS product_tier,
     model_requested AS raw_model,
-    ${statModelSql("model_requested", "route_model")} AS model,
+    ${statModelSql("model_requested", "route_model", "started_at")} AS model,
     COALESCE(NULLIF(route_model, ''), '') AS provider_model,
     COALESCE(NULLIF(provider_id, ''), '') AS raw_provider,
     COALESCE(NULLIF(user_id, ''), NULLIF(workspace_id, ''), NULLIF(service_api_key_id, '')) AS user_key
@@ -306,7 +307,7 @@ WITH normalized AS (
     model_requested AS raw_model,
     COALESCE(NULLIF(lower(model_tier), ''), '') AS raw_tier,
     ${PAID_ZEN} AS paid_zen,
-    ${statModelSql("model_requested", "route_model")} AS model,
+    ${statModelSql("model_requested", "route_model", "started_at")} AS model,
     COALESCE(NULLIF(route_model, ''), '') AS provider_model,
     COALESCE(NULLIF(provider_id, ''), '') AS raw_provider,
     UPPER(COALESCE(NULLIF(country, ''), 'ZZ')) AS country,
@@ -394,7 +395,7 @@ GROUP BY GROUPING SETS (
 }
 
 export function toModelAggregate(data: R2SqlData, catalog?: CatalogIdentity): ModelStatAggregate[] {
-  const model = statModel(data.model, data.provider_model)
+  const model = statModel(data.model, data.provider_model, data.started_at)
   const provider = catalog ? data.provider || "unknown" : statProvider(model, data.provider_model, data.provider)
   if (!provider) return []
 
@@ -542,12 +543,17 @@ export function retentionPeriods(periodStart: Date, periodEnd: Date): RetentionP
   })
 }
 
-function statModelSql(model: string, providerModel: string) {
+function statModelSql(model: string, providerModel: string, startedAt: string) {
   const normalized = `regexp_replace(CASE
       WHEN lower(${model}) = 'big-pickle' THEN regexp_replace(NULLIF(${providerModel}, ''), '^.*/', '')
       ELSE ${model}
     END, '(-free|:free|:global)+$', '')`
+  const splitSources = [
+    HY4_FLASH_SPLIT.from,
+    ...Object.entries(MODEL_NAME_ALIASES).flatMap(([from, to]) => (to === HY4_FLASH_SPLIT.from ? [from] : [])),
+  ]
   const value = `CASE
+      WHEN lower(${normalized}) IN (${splitSources.map(sqlString).join(", ")}) AND ${startedAt} >= ${sqlString(HY4_FLASH_SPLIT.at)} THEN ${sqlString(HY4_FLASH_SPLIT.to)}
 ${Object.entries(MODEL_NAME_ALIASES)
   .map(([from, to]) => `      WHEN lower(${normalized}) = ${sqlString(from)} THEN ${sqlString(to)}`)
   .join("\n")}

@@ -429,7 +429,8 @@ export const followEvents = (
         yield* Queue.offer(queue, { type: "pending" })
         // Only a confirmed open resets the backoff delay, not a failed attempt.
         if (activated) step = yield* Schedule.toStep(reopenSchedule)
-        const [, delay] = yield* step(yield* Clock.currentTimeMillis, undefined).pipe(Effect.orDie)
+        const now = yield* Clock.currentTimeMillis
+        const [, delay] = yield* step(now, undefined).pipe(Effect.orDie)
         const sleep = Effect.sleep(delay)
         yield* wake ? Effect.raceFirst(sleep, wake) : sleep
       }
@@ -811,7 +812,7 @@ export const layer = (options?: Options) =>
         yield* entry.connection.start
       })
 
-      // A connection that ended on its own keeps its last tools unless it needs auth. Only a request may revive it.
+      // A connection that ended on its own keeps its last tools unless it needs auth.
       const drop = Effect.fnUntraced(function* (
         name: ServerName,
         entry: ServerEntry,

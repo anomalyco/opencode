@@ -42,6 +42,7 @@ import { staticPaths } from "~/static/routes"
 import { clientStrings } from "~/client/strings"
 import { useViewportCover } from "~/lib/viewport"
 import { markdownShortcut } from "./markdown-key"
+import { fragmentId } from "./fragment"
 import { loadMarkdownPages, markdownKey, markdownPagesLoaded } from "./use-markdown"
 import type { MarkdownPages } from "./markdown-pages"
 import { LiveMeta } from "~/component/head-meta"
@@ -396,7 +397,7 @@ export function Site(props: {
   }
 
   // Follows the locale, so a client-side language switch relabels the nav and footer.
-  const links = createMemo(() => siteLinks(i18n.t, language.route, language.consoleRoute))
+  const links = createMemo(() => siteLinks(i18n.t, language.route, language.consoleRoute, language.locale()))
   // Every known item renders, in the saved list's order (Design mode shows the hidden ones, dimmed);
   // the shown ones are numbered and take the number keys. The items stay the same objects while the
   // list changes, so a reorder moves them in place.
@@ -811,7 +812,7 @@ export function Site(props: {
         requestAnimationFrame(() => {
           const jump =
             samePage && now[1] === previous[1] && now[2]
-              ? document.getElementById(decodeURIComponent(now[2].slice(1)))
+              ? document.getElementById(fragmentId(now[2]))
               : null
           const target = jump || (!markdown() && page.querySelector<HTMLElement>("h1")) || content
           if (!target || target.contains(document.activeElement)) return

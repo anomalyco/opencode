@@ -8,6 +8,7 @@ use std::cell::RefCell;
 
 use rune::{Drag, El, Phase, Tx, el, text};
 use opencode_ui::palette::{Elevate as _, Pal};
+use opencode_ui::virtual_key::with_prefixed_key;
 
 use crate::host::PanelsHost;
 use crate::state::{bottom_open, move_side_tab, resolve_side_region, select_side_tab, side_open};
@@ -277,24 +278,32 @@ pub(crate) fn side_tab_gesture_impl(
     tx: &mut Tx,
 ) {
     let at = d.window_point();
-    let session = host.active_session_id().unwrap_or_default().to_owned();
     let drawn = match d.phase {
         Phase::Down => {
             let selects = !opencode_ui::style::touch_controls();
             host.side_mut().pane_drag.suppress_click = selects;
-            let drawn = draggable
-                && dispatch_pane_drag(
+            let drawn = if draggable {
+                let session = host.active_session_id().unwrap_or_default().to_owned();
+                dispatch_pane_drag(
                     host,
                     PaneDragEvent::Down { session, key: key.to_owned(), title: title.to_owned(), at },
                     tx,
-                );
+                )
+            } else {
+                false
+            };
             if selects && !shown {
                 select_side_tab(host, key, tx);
             }
             drawn || (selects && !shown)
         }
         Phase::Move if !draggable => false,
-        Phase::Move if host.side().pane_drag.state.session().is_some_and(|s| s != session) => {
+        Phase::Move
+            if matches!(
+                host.side().pane_drag.state.session(),
+                Some(s) if s != host.active_session_id().unwrap_or_default()
+            ) =>
+        {
             dispatch_pane_drag(host, PaneDragEvent::SessionChanged, tx)
         }
         Phase::Move => {
@@ -350,14 +359,17 @@ pub(crate) fn note_zones_impl(host: &dyn PanelsHost) {
         if !visible {
             continue;
         }
-        if let Some(strip) = rect(&format!("side-tabs-{slug}")) {
+        if let Some(strip) = with_prefixed_key("side-tabs-", slug, rect) {
             let tabs = entries
                 .iter()
-                .filter_map(|e| Some((e.key.clone(), rect(&format!("side-tab-{}", crate::view::safe_id(&e.key)))?)))
+                .filter_map(|e| {
+                    let bounds = with_prefixed_key("side-tab-", &crate::view::safe_id(&e.key), rect)?;
+                    Some((e.key.clone(), bounds))
+                })
                 .collect();
             z.strips.push((pane, strip, tabs));
         }
-        if let Some(content) = rect(&format!("pane-{slug}")) {
+        if let Some(content) = with_prefixed_key("pane-", slug, rect) {
             z.contents.push((pane, content));
         }
     }
@@ -406,6 +418,6 @@ pub(crate) fn layer_impl(host: &dyn PanelsHost, p: &Pal) -> Option<El> {
         .fill(p.bg_base)
         .elevate(p.raised)
         .opacity(0.9)
-        .child(text(title.clone()).font(rune::TextStyle::new(13.0, 400.0).lh(16.0)).color(p.text).truncate());
+        .child(text(title.as_str()).font(rune::TextStyle::new(13.0, 400.0).lh(16.0)).color(p.text).truncate());
     Some(layer.child(chip))
 }

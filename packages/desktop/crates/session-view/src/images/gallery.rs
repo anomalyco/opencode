@@ -239,13 +239,30 @@ fn prewarm_sync_fixtures(s: &dyn GalleryOps, store: &MediaStore, current: &Curre
     store.evict_pixels(PIXEL_BUDGET, Pin::None);
 }
 
+/// Dispatches pending synchronous fixture decodes for the displayed transcript before the frame's
+/// shell and timeline views build, so `ImageCache` workers run concurrently instead of starting
+/// right before `Image::wait()`. Returns in O(1) without touching layout or transcript state when
+/// no synchronous fixtures are staged.
+#[cfg(not(target_arch = "wasm32"))]
+#[inline]
+pub(crate) fn prewarm_frame_fixtures<S: TimelineHost>(s: &S) {
+    let store = <S as TimelineHost>::media_store(s);
+    if store.sync_fixtures.borrow().is_empty() {
+        return;
+    }
+    prewarm_sync_fixtures(
+        s,
+        store,
+        &CurrentGallery { shown: &[], tiles: &[], sizes: &[], cap: 0.0, col_w: crate::genui::width(s) },
+    );
+}
+
 #[inline(never)]
 pub(super) fn gallery_inner(s: &dyn GalleryOps, p: &Pal, key: &str, files: &[Attachment], end: bool, inset: f32, message: Option<&str>) -> Option<El> {
     let images: Vec<&Attachment> = files.iter().filter(|f| shows(std::slice::from_ref(f))).collect();
     if images.is_empty() {
         return None;
     }
-    let strip: Arc<[Attachment]> = images.iter().map(|&f| f.clone()).collect();
     let store = s.media_store();
     // Pictures (ready, loading, or failed) intentionally render in the bento block (differs on
     // purpose from official's 88 px strip); server-unavailable placeholders show as named chips
@@ -253,7 +270,7 @@ pub(super) fn gallery_inner(s: &dyn GalleryOps, p: &Pal, key: &str, files: &[Att
     let mut shown = Vec::new();
     let mut chips = Vec::new();
     let cap = if images.len() == 1 { SINGLE_THUMB_MAX_PT } else { THUMB_MAX_PT };
-    for (i, f) in images.into_iter().enumerate() {
+    for (i, &f) in images.iter().enumerate() {
         if f.unavailable().is_some() {
             chips.push(unavailable_chip(p, format!("img-{i}"), f));
         } else {
@@ -299,6 +316,7 @@ pub(super) fn gallery_inner(s: &dyn GalleryOps, p: &Pal, key: &str, files: &[Att
             e.child(tile_ring("border", p.border))
         }
     };
+    let mut strip: Option<Arc<[Attachment]>> = None;
     for ((&(i, f), st), &[x, y, w, h]) in shown.iter().zip(states).zip(&tiles) {
         let suffix = match st { TileState::Ready(_) => "", TileState::Loading => "-loading", _ => "-failed" };
         let k = format!("img-{i}{suffix}");
@@ -308,8 +326,9 @@ pub(super) fn gallery_inner(s: &dyn GalleryOps, p: &Pal, key: &str, files: &[Att
                 let held = with_prefixed_key(&k, "-held", |hk| el().key(hk)).size(w, h).absolute(x, y);
                 // The tile crops to its slot rather than letterboxing inside it.
                 let thumb = bordered(tile.pixels_fit(img.pixels(), SurfaceFit::Fill).absolute(x, y), true);
+                let strip_files = Arc::clone(strip.get_or_insert_with(|| images.iter().map(|&a| a.clone()).collect()));
                 // `opens` sets `Cursor::ZoomIn` (`message-part.css:772,799`).
-                s.open(thumb, held, Strip::new(key, strip.clone(), i), img, message)
+                s.open(thumb, held, Strip::new(key, strip_files, i), img, message)
             }
             TileState::Loading => bordered(tile.absolute(x, y), false),
             TileState::Failed | TileState::Unavailable => {

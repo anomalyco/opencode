@@ -1,6 +1,6 @@
 //! Dedicated lazy WebAssembly code-splitting boundary (`#[rune::split("remote_picker")]`) for the
 //! Remote Server Directory Picker (`opencode_feature_projects::remote_picker`,
-//! `open_project_dialog`, and `ProjectsJob::{Remote, Local}`), decoupled from
+//! `open_project_dialog`, and `ProjectsJob::Remote`), decoupled from
 //! `#[rune::split("switcher")]`.
 //!
 //! Compiled strictly under `all(target_arch = "wasm32", rune_wasm_split)`. Native desktop and
@@ -18,8 +18,8 @@ use std::sync::Arc;
 
 use opencode_feature_projects::remote_picker::{self, OnCancel, Picker};
 use opencode_feature_projects::{
-    FolderDialogDone, ProjectsJob, REMOTE_PICKER_OVERLAY_ID, apply_reply, execute_local,
-    execute_remote, open_project_dialog, open_project_dialog_in_settings,
+    FolderDialogDone, ProjectsJob, REMOTE_PICKER_OVERLAY_ID, apply_remote_reply, execute_remote,
+    open_project_dialog, open_project_dialog_in_settings,
 };
 use opencode_feature_switcher::SwitcherPhase;
 use opencode_i18n::t;
@@ -67,14 +67,7 @@ fn spawn_remote_job_impl(s: &mut App, job: ProjectsJob) {
             let deliver = s.deliverer();
             crate::plugin_host::tasks::run_foreground_async(async move {
                 let reply = execute_remote(&server, request).await;
-                deliver(Box::new(move |s: &mut App, tx: &mut Tx| apply_reply(s, reply, tx)));
-            });
-        }
-        ProjectsJob::Local { home, start, request } => {
-            let deliver = s.deliverer();
-            crate::plugin_host::tasks::run_foreground(move || {
-                let reply = execute_local(home, start, request);
-                deliver(Box::new(move |s: &mut App, tx: &mut Tx| apply_reply(s, reply, tx)));
+                deliver(Box::new(move |s: &mut App, tx: &mut Tx| apply_remote_reply(s, reply, tx)));
             });
         }
         ProjectsJob::ImportSession { .. } => {}

@@ -2,7 +2,6 @@
 //! both for every root on attachment; scanning the catalog per root is quadratic.
 
 use std::cell::RefCell;
-use std::collections::VecDeque;
 use std::hash::{DefaultHasher, Hash, Hasher};
 
 use opencode_kit::model::SessionInfo;
@@ -262,7 +261,7 @@ pub struct RowPush {
 }
 
 #[derive(Default)]
-pub struct Catalog(RefCell<VecDeque<Snapshot>>);
+pub struct Catalog(RefCell<Vec<Snapshot>>);
 
 #[derive(Default)]
 struct Snapshot {
@@ -471,20 +470,19 @@ impl Catalog {
         let cost_key = (epochs.cost.0 == cell_id).then_some(epochs.cost);
         let mut slots = self.0.borrow_mut();
         let is_new = if let Some(pos) = slots.iter().rposition(|s| s.key.0 == cell_id) {
-            if pos + 1 != slots.len()
-                && let Some(existing) = slots.remove(pos)
-            {
-                slots.push_back(existing);
+            if pos + 1 < slots.len() {
+                let existing = slots.remove(pos);
+                slots.push(existing);
             }
             false
         } else {
             if slots.len() >= MAX_SERVERS {
-                slots.pop_front();
+                slots.remove(0);
             }
-            slots.push_back(Snapshot::default());
+            slots.push(Snapshot::default());
             true
         };
-        let snap = slots.back_mut()?;
+        let snap = slots.last_mut()?;
         snap.sync_rows(raw, key, lineage, cost_key, is_new);
         if with_costs {
             snap.sync_costs(raw, cost_key);
@@ -680,7 +678,7 @@ impl Catalog {
     }
 
     /// Drops cached snapshots whose `Tracked<Vec<SessionInfo>>` cell ID is not in `keep_cells`
-    /// and shrinks excess outer deque capacity without requiring `&mut self` (so callers holding
+    /// and shrinks excess outer vector capacity without requiring `&mut self` (so callers holding
     /// an untracked `Slot<Catalog>` reference never bump its `Tracked` version). Returns the
     /// number of dropped server snapshots.
     pub fn prune_inactive(&self, keep_cells: &[u64]) -> usize {

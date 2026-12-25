@@ -281,7 +281,7 @@ impl VideoRouteProtocol for MiniMaxVideoProtocol {
             let (_output, decoded): (_, MiniMaxStartDoc) = ROUTE.decode_json(response).await?;
             Ok(StartedToken {
                 token: decoded.task_id,
-                status: GenerationStatus::Running { progress: None },
+                status: GenerationStatus::running(),
             })
         })
     }

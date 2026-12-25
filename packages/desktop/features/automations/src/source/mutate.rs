@@ -41,17 +41,8 @@ pub fn is_running(s: &dyn AutomationsHost, entry: &Entry) -> bool {
         )
 }
 
-pub fn mutate(s: &mut dyn AutomationsHost, entry: &Entry, op: Operation, tx: &mut Tx) {
-    #[cfg(target_arch = "wasm32")]
-    {
-        super::super::inspector_bridge::mutate(s, entry, op, tx);
-    }
-    #[cfg(not(target_arch = "wasm32"))]
-    mutate_impl(s, entry, op, tx);
-}
-
 #[cfg_attr(target_arch = "wasm32", inline(never))]
-pub(crate) fn mutate_impl(s: &mut dyn AutomationsHost, entry: &Entry, op: Operation, tx: &mut Tx) {
+pub fn mutate(s: &mut dyn AutomationsHost, entry: &Entry, op: Operation, tx: &mut Tx) {
     let (idle, fixture_mode) = {
         let st = s.automations();
         (matches!(st.mutate, MutatePhase::Idle), st.fixture_mode)
@@ -64,9 +55,6 @@ pub(crate) fn mutate_impl(s: &mut dyn AutomationsHost, entry: &Entry, op: Operat
         tx.instant();
         return;
     }
-    #[cfg(target_arch = "wasm32")]
-    let endpoint = super::super::inspector_bridge::server_endpoint(s, &entry.server);
-    #[cfg(not(target_arch = "wasm32"))]
     let endpoint = s
         .automations()
         .servers
@@ -121,9 +109,6 @@ pub(crate) fn mutate_impl(s: &mut dyn AutomationsHost, entry: &Entry, op: Operat
             res,
         }
     });
-    #[cfg(target_arch = "wasm32")]
-    let spawned = super::super::inspector_bridge::spawn_bg("automation-mutate", results, has_results, s.waker(), task);
-    #[cfg(not(target_arch = "wasm32"))]
     let spawned = spawn_bg("automation-mutate", results, has_results, s.waker(), task);
     if !spawned {
         s.automations_mut().mutate = MutatePhase::Idle;
@@ -259,9 +244,6 @@ fn apply_fixture_mutation(s: &mut dyn AutomationsHost, server: &ServerKey, id: &
             r.time.updated = now_ms;
         }
     };
-    #[cfg(target_arch = "wasm32")]
-    let found = super::super::inspector_bridge::with_server_rows_mut(s, server, update);
-    #[cfg(not(target_arch = "wasm32"))]
     let found = match s.automations_mut().servers.get_mut(server) {
         Some(srv) => {
             update(&mut srv.rows);

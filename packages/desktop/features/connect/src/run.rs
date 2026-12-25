@@ -3,6 +3,8 @@
 //! via [`apply_reply`]. A window that can't write answers a write with the read-only message
 //! instead.
 
+mod catalog_jobs;
+
 use std::time::Duration;
 
 use opencode_kit::client::Server;
@@ -12,14 +14,13 @@ use rune::Tx;
 use rune::machine::Attempt;
 use serde_json::Value;
 
+pub use self::catalog_jobs::{CatalogReply, CatalogRequest, apply_catalog_reply_on, execute_catalog_request};
+use self::catalog_jobs::{CONSOLE_SETTLE_TRIES, dialog_matches, finish_refresh_connection, refresh_connection, settle_account};
 use crate::catalog::{self, CatalogRead, SyncAfter};
 use crate::dialog::{CLAUDE, CLAUDE_CHECK_TIMEOUT_S, CONSOLE, Effect, Event, Snapshot};
 use crate::machine::{Catalog, Effect as SignIn, Event as Answer, Outcome, Signin};
 use crate::picker_reads::{self, PickerList, PickerRead};
 use crate::ConnectHost;
-
-/// How long the Console's workspace providers may take to show after a sign-in.
-const CONSOLE_SETTLE_TRIES: u32 = 20;
 
 /// A background server request, timer, or next-poll deferred reply scheduled by the host.
 #[derive(Clone, Debug)]
@@ -215,48 +216,14 @@ fn spawn_server_on(host: &mut dyn ConnectHost, server: &ServerKey, request: Conn
     host.spawn_job_on(server, ConnectJob::Server { delay: Duration::ZERO, request });
 }
 
-fn dialog_matches(host: &dyn ConnectHost, reply_server: &ServerKey) -> bool {
-    host.connect().dialog().is_some_and(|o| host.same_peer_key(&o.server, reply_server))
-}
-
-/// Executes Frame-0 catalog and picker read requests without referencing dialog sign-in code.
-/// Returns `Err(request)` for dialog and credential requests handled by [`execute_request`].
-pub async fn execute_catalog_request(srv: &Server, request: ConnectRequest) -> Result<ConnectReply, ConnectRequest> {
-    match request {
-        ConnectRequest::SyncCatalogs { dir, after } => {
-            let read = catalog::fetch_read(srv, dir.as_deref()).await;
-            Ok(ConnectReply::CatalogsSynced { dir, read, after })
-        }
-        ConnectRequest::PickerRead { generation, list, dir, read } => Ok(picker_reads::execute(srv, generation, list, dir, read).await),
-        other => Err(other),
-    }
-}
-
-/// Applies Frame-0 catalog and picker replies without referencing dialog transition code.
-/// Returns `Some(reply)` when [`apply_reply_on`] is needed for an open dialog or account mutation.
-pub fn apply_catalog_reply_on(host: &mut dyn ConnectHost, reply_server: &ServerKey, reply: ConnectReply, tx: &mut Tx) -> Option<ConnectReply> {
-    match reply {
-        ConnectReply::PickerRead { generation, list, dir, read, value, client_error } => {
-            picker_reads::apply(host, picker_reads::PickerReadReply { generation, list, dir, read, value, client_error }, tx);
-            None
-        }
-        ConnectReply::CatalogsSynced { dir, read, after } if matches!(after, SyncAfter::None) || !dialog_matches(host, reply_server) => {
-            let _ = catalog::apply_read(host, reply_server, dir.as_deref(), read, tx);
-            None
-        }
-        ConnectReply::None => None,
-        other => Some(other),
-    }
-}
-
 /// Executes a [`ConnectRequest`] off the UI thread against the live [`Server`].
 pub async fn execute_request(srv: &Server, request: ConnectRequest) -> ConnectReply {
+    let request = match CatalogRequest::from_connect(request) {
+        Ok(catalog) => return execute_catalog_request(srv, catalog).await.into_connect(),
+        Err(other) => other,
+    };
     match request {
-        ConnectRequest::SyncCatalogs { dir, after } => {
-            let read = catalog::fetch_read(srv, dir.as_deref()).await;
-            ConnectReply::CatalogsSynced { dir, read, after }
-        }
-        ConnectRequest::PickerRead { generation, list, dir, read } => picker_reads::execute(srv, generation, list, dir, read).await,
+        ConnectRequest::SyncCatalogs { .. } | ConnectRequest::PickerRead { .. } => ConnectReply::None,
         ConnectRequest::LoadIntegration { session, provider, dir, attempt } => {
             let catalog = match srv.integration(&provider, dir.as_deref()).await {
                 Ok(i) => Catalog { methods: i.connect_methods(), integration: Some(i) },
@@ -487,28 +454,21 @@ fn run_account_op(host: &mut dyn ConnectHost, server: &ServerKey, dir: Option<&s
 /// Activates a stored credential outside an open Connect dialog (`opencode#66848`).
 pub(crate) fn activate_account(host: &mut dyn ConnectHost, provider_name: &str, account_id: &str, account_label: &str) {
     if !host.can_write() {
-        host.toast_fail(opencode_i18n::t!("common.requestFailed").to_owned(), read_only());
+        host.toast_fail(opencode_i18n::t!("common.requestFailed").to_owned(), opencode_i18n::t!("rune.jobs.readOnly").to_owned());
         return;
     }
     let server = host.server_key();
     let dir = host.agent_directory().filter(|d| !d.is_empty());
-    spawn_server_on(
-        host,
+    host.spawn_job_on(
         &server,
-        ConnectRequest::AccountActivate(Box::new(AccountOpRequest {
-            session: 0, attempt: 0, dir, provider_name: provider_name.to_owned(),
-            account_label: account_label.to_owned(), account: account_id.to_owned(), last: false,
-        })),
+        ConnectJob::Server {
+            delay: Duration::ZERO,
+            request: ConnectRequest::AccountActivate(Box::new(AccountOpRequest {
+                session: 0, attempt: 0, dir, provider_name: provider_name.to_owned(),
+                account_label: account_label.to_owned(), account: account_id.to_owned(), last: false,
+            })),
+        },
     );
-}
-
-fn settle_account(host: &mut dyn ConnectHost, server: &ServerKey, dir: Option<String>, session: u32, attempt: u32) {
-    let after = if session == 0 || !dialog_matches(host, server) {
-        SyncAfter::None
-    } else {
-        SyncAfter::AccountSettled { session, attempt }
-    };
-    catalog::sync_catalogs_with_on(host, server, dir, after);
 }
 
 fn run_sign_in(host: &mut dyn ConnectHost, server: &ServerKey, dir: Option<&str>, session: u32, provider: String, effect: SignIn, tx: &mut Tx) {
@@ -566,65 +526,6 @@ fn run_sign_in(host: &mut dyn ConnectHost, server: &ServerKey, dir: Option<&str>
         }
         SignIn::Sync => catalog::sync_catalogs_on(host, server, dir),
     }
-}
-
-/// Reads the catalogs after a sign-in. The Console's credential can land after its grant, so its
-/// refresh (`tries`) reads again until the credential shows or the tries run out.
-fn refresh_connection(host: &mut dyn ConnectHost, server: &ServerKey, dir: Option<String>, provider: String, session: u32, attempt: u32, tries: Option<u32>) {
-    catalog::sync_catalogs_with_on(host, server, dir.clone(), SyncAfter::RefreshConnection { dir, provider, session, attempt, tries });
-}
-
-#[allow(clippy::too_many_arguments)]
-fn finish_refresh_connection(
-    host: &mut dyn ConnectHost, server: &ServerKey, dir: Option<String>, provider: String,
-    session: u32, attempt: u32, tries: Option<u32>, ok: bool, tx: &mut Tx,
-) {
-    if provider == CONSOLE && !ok {
-        let error = opencode_i18n::t!("provider.connect.console.refreshFailed").into();
-        crate::connect_event(host, Event::Result { session, provider, event: Answer::RefreshFailed { attempt, error }, catalog: None }, tx);
-        return;
-    }
-    if let Some(n) = tries.filter(|n| *n > 0) && !console_loaded(host, server, dir.as_deref()) {
-        host.spawn_job_on(server, ConnectJob::Timer {
-            delay: Duration::from_millis(500),
-            reply: ConnectReply::RetryConsoleRefresh { dir, provider, session, attempt, tries: n - 1 },
-        });
-        return;
-    }
-    if dir.is_none() && ok {
-        picker_reads::invalidate_non_default(host);
-    }
-    let catalog = Snapshot {
-        pending: tries == Some(0) && !console_loaded(host, server, dir.as_deref()),
-        has_models: crate::has_models(host, &provider),
-        sign_in_model: (provider != CONSOLE).then(|| sign_in_model(host, &provider)).flatten(),
-    };
-    crate::connect_event(host, Event::Result { session, provider, event: Answer::RefreshSucceeded { attempt }, catalog: Some(catalog) }, tx);
-}
-
-/// Providers whose first catalog model + recommended variant are auto-selected right after sign-in.
-const SIGN_IN_DEFAULT_PROVIDERS: &[(&str, &str)] = &[("google-ai-plan", "high")];
-
-fn sign_in_model(host: &dyn ConnectHost, provider: &str) -> Option<crate::dialog::ModelChoice> {
-    let &(_, preset_variant) = SIGN_IN_DEFAULT_PROVIDERS.iter().find(|&&(p, _)| p == provider)?;
-    let model = crate::steps::connection_groups(host, provider)
-        .into_iter()
-        .flat_map(|(_, models)| models)
-        .find(|m| m.provider() == provider)?;
-    let variant = model.variants.iter().any(|v| v == preset_variant).then(|| preset_variant.to_owned());
-    Some(crate::dialog::ModelChoice { key: model.key.into_string(), variant })
-}
-
-/// Whether the catalog sync that just landed (integrations, providers and models read together
-/// after the sign-in) shows OpenCode with an active credential, as the TUI continues after its
-/// one re-sync (`connected`, `packages/tui/src/component/dialog-integration.tsx`). A workspace may
-/// add no providers and, unfunded, no paid models, so neither is a signal.
-fn console_loaded(host: &dyn ConnectHost, server: &ServerKey, dir: Option<&str>) -> bool {
-    host.catalogs()
-        .integrations_matching(server, dir, |a, b| host.same_peer_key(a, b))
-        .and_then(|list| list.iter().find(|i| i.id == CONSOLE))
-        .and_then(|i| i.accounts().first().copied())
-        .is_some_and(|c| c.status.is_none())
 }
 
 fn account_label(host: &dyn ConnectHost, provider: &str, account: &str) -> String {

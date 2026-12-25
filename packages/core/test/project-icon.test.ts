@@ -477,6 +477,25 @@ for (const fixture of [
   )
 }
 
+it.live("does not take icons from nested repositories", () =>
+  Effect.gen(function* () {
+    const tmp = yield* tmpdirScoped()
+    const filesystem = yield* FSUtil.Service
+    yield* Effect.promise(() => Bun.write(path.join(tmp.path, "app/public/favicon.svg"), svg))
+    yield* Effect.promise(() => fs.mkdir(path.join(tmp.path, "app/.git")))
+    yield* Effect.promise(() => Bun.write(path.join(tmp.path, "worktree/.git"), "gitdir: elsewhere"))
+    yield* Effect.promise(() => Bun.write(path.join(tmp.path, "worktree/favicon.svg"), svg))
+    expect(yield* ProjectIcon.discover(filesystem, tmp.path)).toBeUndefined()
+
+    // The project's own `.git` does not stop discovery.
+    yield* Effect.promise(() => fs.mkdir(path.join(tmp.path, ".git")))
+    yield* Effect.promise(() => Bun.write(path.join(tmp.path, "site/favicon.svg"), svg))
+    expect((yield* ProjectIcon.discover(filesystem, tmp.path))?.path.split(path.sep).join("/")).toBe(
+      "site/favicon.svg",
+    )
+  }),
+)
+
 it.live("ranks candidates globally by tier, depth, and repo-name match", () =>
   Effect.gen(function* () {
     const tmp = yield* tmpdirScoped()

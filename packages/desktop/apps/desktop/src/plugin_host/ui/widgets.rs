@@ -15,6 +15,7 @@ use rune_psychoscript::{Data, NodeArgs};
 use rustc_hash::FxHashMap;
 
 use super::canvas::parse_color;
+use super::surface::press_if_present;
 use crate::App;
 use crate::palette::{kit, pal};
 
@@ -166,7 +167,7 @@ fn chart_impl(a: &mut NodeArgs) -> Result<El, String> {
         .number("hoveredIndex")
         .filter(|n| n.is_finite() && *n >= 0.0)
         .map(|n| n as usize);
-    let on_hover = a.press_later("onHover");
+    let on_hover = press_if_present(a, "onHover");
 
     match kind {
         "sparkline" => Ok(sparkline(&series, range, height, p.v2.icon_accent)),

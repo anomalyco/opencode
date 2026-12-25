@@ -9,7 +9,7 @@ use crate::TimelineHost;
 use crate::detail::{Category, Detail};
 use crate::disclosure::{Disclosure, Disclosures};
 
-use super::{RowContent, RowSpec, TurnRowKind, turn_words};
+use super::{RowContent, RowSpec, TurnRowKind, turn_heading_words};
 
 /// Bottom feather (points) for compact single-line 28 pt rows (`Subagent`, `CompactionQueued`,
 /// and closed `folds()` triggers) so a 24 pt stack mask neither buries a 28 pt arrival nor leaves
@@ -79,8 +79,8 @@ fn assistive_heading_el(
 }
 
 #[inline]
-fn turn_heading_el(turn: (usize, usize), more: bool, text: &str) -> El {
-    assistive_heading_el("turn-heading", 2, true, std::borrow::Cow::Owned(turn_words(turn, more, text)))
+fn turn_heading_el(turn: (usize, usize), more: bool) -> El {
+    assistive_heading_el("turn-heading", 2, true, std::borrow::Cow::Owned(turn_heading_words(turn, more)))
 }
 
 #[inline]
@@ -211,6 +211,11 @@ fn wrap_row_shell(spec: &RowSpec, cx: &WrapContext<'_>, heading: Option<El>, el:
     // collapsible rows clip cleanly at their own bottom edge without overhanging padding.
     let row = col().w_full().max_w(cx.max_w);
     let row = if cx.pl > 0.0 { row.pl(cx.pl) } else { row };
+    // Reserve child index 0 on reply-head rows so toggling `assistive` keeps unkeyed row bodies
+    // at `#1` instead of re-pathing `#0 <-> #1` and dropping windowed Markdown `vblocks` state.
+    let heading = heading.or_else(|| {
+        spec.is_reply_head().then(|| rune::el().key("reply-heading").hidden(true).a11y_hidden())
+    });
     let row = row.children(heading).child(el);
     if cx.software_decorative_reduced {
         return if cx.streaming {
@@ -718,8 +723,8 @@ impl RowSpec {
     }
 
     #[inline(never)]
-    fn wrap_turn_ops(&self, s: &dyn ops::WrapOps, turn: (usize, usize), more: bool, text: &str, bubble: El) -> El {
-        let heading = s.assistive().then(|| turn_heading_el(turn, more, text));
+    fn wrap_turn_ops(&self, s: &dyn ops::WrapOps, turn: (usize, usize), more: bool, _text: &str, bubble: El) -> El {
+        let heading = s.assistive().then(|| turn_heading_el(turn, more));
         self.wrap_row_ops(s, heading, bubble, WrapOpts::new(self.streaming))
     }
 

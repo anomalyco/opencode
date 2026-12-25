@@ -14,7 +14,15 @@ use opencode_ui::popup::Menu;
 use rune::Waker;
 use rune::{Direction, El, KeyEvent, Tracked, Tx};
 #[cfg(feature = "knobs")]
-use rune_knobs::{Group, Knob};
+use rune_knobs::Group;
+#[cfg(all(
+    feature = "knobs",
+    any(
+        all(not(target_arch = "wasm32"), feature = "stories"),
+        all(target_arch = "wasm32", feature = "web-preview"),
+    )
+))]
+use rune_knobs::Knob;
 use rune_knobs::Knobs;
 use serde_json::Value;
 
@@ -62,6 +70,10 @@ pub(super) fn launch_env() -> LaunchEnv {
         storage_flush_close_confirmed: || {
             crate::storage::flush_confirmed(opencode_storage::FlushReason::Close)
         },
+        #[cfg(not(target_arch = "wasm32"))]
+        eager_fonts: crate::fonts,
+        #[cfg(not(target_arch = "wasm32"))]
+        lazy_pua_fonts: crate::lazy_pua_fonts,
         #[cfg(target_os = "linux")]
         saved_appearance_dark: || crate::windows::store::load_appearance().and_then(|a| a.dark),
     }
@@ -188,17 +200,6 @@ impl AppearanceHost for App {
                 .flat_map(|g| g.knobs.iter().map(move |k| (g, k)))
                 .find(|(_, k)| matches_name(k))
         })?
-    }
-
-    #[cfg(all(
-        feature = "knobs",
-        not(any(
-            all(not(target_arch = "wasm32"), feature = "stories"),
-            all(target_arch = "wasm32", feature = "web-preview"),
-        ))
-    ))]
-    fn story_knob(&self, _name: &str) -> Option<(&'static Group, &'static Knob)> {
-        None
     }
 
     fn dev_storage_json(&self, key: &str) -> Option<Value> {
@@ -416,23 +417,18 @@ impl AppearanceHost for App {
         {
             return;
         }
-        let (was_screen_reader, ring) = match origin {
-            BackgroundFocusOrigin::Hint => (false, tx.by_keys() || tx.focus_visible()),
-            BackgroundFocusOrigin::Timeline { was_screen_reader, ring } => {
-                (was_screen_reader || crate::speech::system_screen_reader_active(self, tx), ring)
-            }
+        let (prior, ring) = match origin {
+            BackgroundFocusOrigin::Hint { prior } => (prior, tx.by_keys() || tx.focus_visible()),
+            BackgroundFocusOrigin::Timeline { prior, ring } => (prior, ring),
         };
-        let assistive = <App as session_view::TimelineHost>::assistive(self);
-        if was_screen_reader && assistive {
-            if self.fixture_run.stage.is_some() {
-                return;
-            }
-            if Tracked::untracked(&self.composer).focused {
-                self.composer.focused = false;
-            }
-            tx.focus("timeline", ring);
+        if let Some(key) = prior {
+            if self.fixture_run.stage.is_some() { return; }
+            let is_prompt = key == "prompt" && self.has_composer() && !crate::location_missing::replaces_composer(self);
+            if Tracked::untracked(&self.composer).focused != is_prompt { self.composer.focused = is_prompt; }
+            tx.return_focus(key, ring);
             return;
         }
+        let assistive = <App as session_view::TimelineHost>::assistive(self);
         let can_compose = !crate::location_missing::replaces_composer(self);
         if self.focus_session_entry(can_compose, ring, tx)
             == crate::question::SessionEntryFocus::Skipped

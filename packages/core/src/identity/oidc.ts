@@ -76,7 +76,7 @@ export const authorize = (input: {
               : OauthCallbackPage.error(reason, { provider: name }),
           )
       }
-      const error = params.get("error_description") ?? params.get("error")
+      const error = params.get("error_description") || params.get("error")
       if (error) return fail(error, params.get("error") === "access_denied")
       const value = params.get("code")
       if (!value) return fail("Missing authorization code")

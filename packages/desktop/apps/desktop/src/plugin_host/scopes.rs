@@ -8,7 +8,6 @@
 //! Session, Header, or Panels `region_with` caches.
 
 use std::cell::{Cell, RefCell};
-use std::collections::VecDeque;
 use std::hash::{Hash, Hasher};
 use std::rc::Rc;
 
@@ -107,7 +106,7 @@ thread_local! {
         RefCell::new([const { None }; VERSION_CACHE_SLOTS])
     };
     static COMPOSER_VERSION_CACHE: Cell<Option<(ComposerSurfacesKey, u64)>> = const { Cell::new(None) };
-    static SCOPE_INDEX: RefCell<VecDeque<ScopeIndexEntry>> = const { RefCell::new(VecDeque::new()) };
+    static SCOPE_INDEX: RefCell<Vec<ScopeIndexEntry>> = const { RefCell::new(Vec::new()) };
 }
 
 /// Invalidates the per-pass [`surfaces_version_for`] cache after any plugin VM entry.
@@ -214,9 +213,9 @@ fn scope_indices(app: &App, scope: SurfaceScope) -> Option<Rc<[usize]>> {
             pos
         } else {
             if entries.len() >= CAP {
-                entries.pop_front();
+                entries.remove(0);
             }
-            entries.push_back(next);
+            entries.push(next);
             entries.len() - 1
         };
         entries[pos].by_scope[scope as usize].clone()

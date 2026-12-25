@@ -12,6 +12,25 @@ macro_rules! define_provider_handle {
         $(#[$meta:meta])*
         pub struct $Name:ident;
     ) => {
+        define_provider_handle! {
+            @without_base_url
+            $(#[$meta])*
+            pub struct $Name;
+        }
+
+        impl $Name {
+            /// Return a modified copy overriding `base_url` across every API served by this provider.
+            pub fn base_url(mut self, base_url: impl Into<String>) -> Self {
+                self.inner = self.inner.base_url(base_url);
+                self
+            }
+        }
+    };
+    (
+        @without_base_url
+        $(#[$meta:meta])*
+        pub struct $Name:ident;
+    ) => {
         $(#[$meta])*
         #[derive(Debug, Clone)]
         pub struct $Name {
@@ -48,12 +67,6 @@ macro_rules! define_provider_handle {
             /// Return a modified copy replacing the authentication source.
             pub fn auth(mut self, auth: crate::provider::AuthSource) -> Self {
                 self.inner = self.inner.auth(auth);
-                self
-            }
-
-            /// Return a modified copy overriding `base_url` across every API served by this provider.
-            pub fn base_url(mut self, base_url: impl Into<String>) -> Self {
-                self.inner = self.inner.base_url(base_url);
                 self
             }
 

@@ -2380,13 +2380,12 @@ describe("OpenAI Chat route", () => {
 
       expect(response.events).toEqual([
         { type: "tool-input-start", id: "call_1", name: "lookup", native: undefined },
-        { type: "tool-input-delta", id: "call_1", name: "lookup", text: '{"query"', input: {} },
+        { type: "tool-input-delta", id: "call_1", name: "lookup", text: '{"query"' },
         {
           type: "tool-input-delta",
           id: "call_1",
           name: "lookup",
           text: ':"weather"}',
-          input: { query: "weather" },
         },
         { type: "tool-input-end", id: "call_1", name: "lookup", native: undefined },
         {
@@ -2525,7 +2524,6 @@ describe("OpenAI Chat route", () => {
           id: "call_1",
           name: "lookup",
           text: '{"query":"weather"',
-          input: { query: "weather" },
         },
         { type: "finish", reason: "content-filter", raw: "content_filter", usage: undefined },
       ])
@@ -2572,7 +2570,6 @@ describe("OpenAI Chat route", () => {
           id: "call_1",
           name: "lookup",
           text: '{"query":"weather"}',
-          input: { query: "weather" },
         },
         { type: "finish", reason: "length", raw: "length", usage: undefined },
       ])
@@ -2687,13 +2684,12 @@ describe("OpenAI Chat route", () => {
 
       expect(response.events).toEqual([
         { type: "tool-input-start", id: "call_1", name: "lookup", native: undefined },
-        { type: "tool-input-delta", id: "call_1", name: "lookup", text: '{"query"', input: {} },
+        { type: "tool-input-delta", id: "call_1", name: "lookup", text: '{"query"' },
         {
           type: "tool-input-delta",
           id: "call_1",
           name: "lookup",
           text: ':"weather"}',
-          input: { query: "weather" },
         },
         { type: "tool-input-end", id: "call_1", name: "lookup", native: undefined },
         {
@@ -2857,6 +2853,38 @@ describe("OpenAI Chat route", () => {
         }),
       )
       expect(toolSeq.body.messages.map((m) => m.role)).toEqual(["user", "assistant", "tool", "system"])
+    }),
+  )
+
+  it.effect("does not finalize pending tool calls when finish_reason is unrecognized", () =>
+    Effect.gen(function* () {
+      const response = yield* generateResponse(request).pipe(
+        Effect.provide(
+          fixedResponse(
+            sseEvents(
+              deltaChunk({
+                tool_calls: [{ index: 0, id: "call_1", function: { name: "lookup", arguments: '{"q":"a"}' } }],
+              }),
+              deltaChunk({}, "paused"),
+            ),
+          ),
+        ),
+      )
+      expect(response.toolCalls).toEqual([])
+      expect(response.finish).toEqual({ reason: "unknown", raw: "paused" })
+
+      const missingIdentity = yield* generateResponse(request).pipe(
+        Effect.provide(
+          fixedResponse(
+            sseEvents(
+              deltaChunk({ tool_calls: [{ index: 0, id: "call_2", function: { arguments: "{}" } }] }),
+              deltaChunk({}, "paused"),
+            ),
+          ),
+        ),
+      )
+      expect(missingIdentity.toolCalls).toEqual([])
+      expect(missingIdentity.finish).toEqual({ reason: "unknown", raw: "paused" })
     }),
   )
 })

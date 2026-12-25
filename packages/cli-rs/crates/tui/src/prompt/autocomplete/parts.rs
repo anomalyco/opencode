@@ -266,6 +266,50 @@ pub fn skills(entry: &Value) -> Option<Vec<PromptInputSkillAttachment>> {
     serde_json::from_value::<Vec<_>>(entry.get(Kind::Skill.key())?.clone()).ok().filter(|skills| !skills.is_empty())
 }
 
+/// Finds skill mentions typed as plain `@skill-id` text instead of picked from the `@` popup (`typedSkillMentions`).
+/// A token counts when whitespace-delimited, naming a known skill (ignoring trailing prose punctuation), not already
+/// attached, and not overlapping an existing mention. Ranges are cell offsets produced by `measure`.
+pub fn typed_skill_mentions(entry: &Value, skill_ids: &[&str], measure: impl Fn(&str) -> u32) -> Vec<Value> {
+    let text = entry["text"].as_str().unwrap_or_default();
+    let known: std::collections::HashSet<&str> = skill_ids.iter().copied().collect();
+    let mut attached: std::collections::HashSet<&str> =
+        entry["skills"].as_array().into_iter().flatten().filter_map(|skill| skill["id"].as_str()).collect();
+    let taken: Vec<(u32, u32)> = [Kind::File, Kind::Agent, Kind::Skill]
+        .into_iter()
+        .flat_map(|kind| entry[kind.key()].as_array().into_iter().flatten())
+        .filter_map(|part| {
+            let mention = part.get("mention")?.as_object()?;
+            Some((mention.get("start")?.as_f64()? as u32, mention.get("end")?.as_f64()? as u32))
+        })
+        .collect();
+    const PUNCT: &[char] = &['.', ',', ';', ':', '!', '?', ')', ']', '}', '\'', '"'];
+    let mut result = Vec::new();
+    let mut cursor = 0;
+    while let Some(rel) = text[cursor..].find('@') {
+        let at = cursor + rel;
+        cursor = at + 1;
+        if text[..at].chars().next_back().is_some_and(|ch| !ch.is_whitespace()) {
+            continue;
+        }
+        let after = at + 1;
+        let end_byte = text[after..].find(char::is_whitespace).map_or(text.len(), |i| after + i);
+        let token = &text[after..end_byte];
+        let id = if known.contains(token) { token } else { token.trim_end_matches(PUNCT) };
+        if id.is_empty() || !known.contains(id) || attached.contains(id) {
+            continue;
+        }
+        let mention = format!("@{id}");
+        let start = measure(&text[..at]);
+        let end = start + measure(&mention);
+        if taken.iter().any(|&(s, e)| s < end && e > start) {
+            continue;
+        }
+        attached.insert(id);
+        result.push(json!({ "id": id, "mention": { "start": start, "end": end, "text": mention } }));
+    }
+    result
+}
+
 pub use opencode_tui_ui::prompt_input::replace;
 
 /// An atomic mark in the kind's `extmark.*` style.
@@ -281,4 +325,33 @@ pub(crate) fn styled(prompt: &Inner, scope: &str) -> ExtmarkOptions {
         Some(style) => options.style(style),
         None => options,
     }
+}
+
+#[cfg(test)]
+#[test]
+fn typed_skill_mentions_match_plain_tokens() {
+    let ids = |list: Vec<Value>| {
+        list.into_iter()
+            .map(|v| {
+                (
+                    v["id"].as_str().unwrap().to_owned(),
+                    v["mention"]["start"].as_u64().unwrap(),
+                    v["mention"]["end"].as_u64().unwrap(),
+                )
+            })
+            .collect::<Vec<_>>()
+    };
+    let run = |entry: Value, known: &[&str]| ids(typed_skill_mentions(&entry, known, |s| s.len() as u32));
+    assert_eq!(
+        run(json!({ "text": "use @triage, @v1.2. and @triage" }), &["triage", "v1.2"]),
+        vec![("triage".into(), 4, 11), ("v1.2".into(), 13, 18)]
+    );
+    assert_eq!(run(json!({ "text": "@tri @triagex me@triage @unknown @" }), &["triage"]), vec![]);
+    assert_eq!(
+        run(
+            json!({ "text": "@triage @audit", "skills": [{ "id": "triage" }], "files": [{ "mention": { "start": 8, "end": 14 } }] }),
+            &["triage", "audit"]
+        ),
+        vec![]
+    );
 }

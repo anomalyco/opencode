@@ -472,7 +472,7 @@ it.live("explains how to recover when both OpenAI OAuth callback ports are busy"
     expect(yield* Effect.promise(() => response.json())).toEqual({
       _tag: "InvalidRequestError",
       message:
-        "OpenAI browser login needs local port 1455 or 1457, but both are already in use. Stop the processes using those ports or choose Codex device code (legacy), then try again.",
+        "OpenAI browser login needs local port 1455 or 1457, but both are already in use. Stop the processes using those ports or choose Codex device code, then try again.",
       kind: "integration_authorization",
     })
   }),

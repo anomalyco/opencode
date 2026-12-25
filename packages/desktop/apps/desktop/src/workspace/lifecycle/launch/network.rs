@@ -96,6 +96,7 @@ fn ring() {
 /// `--harness-network-change <secs>` (the resilience harness): rings as the OS's notification
 /// would, `secs` after launch, since a harness can't make Windows wake from sleep or change its
 /// network. Nothing else differs from the real event.
+#[cfg(not(target_arch = "wasm32"))]
 pub(super) fn simulate() {
     #[cfg(target_os = "windows")]
     ring();

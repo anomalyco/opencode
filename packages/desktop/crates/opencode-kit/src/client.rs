@@ -80,6 +80,8 @@ pub use voice::{
 };
 pub use wire::{DeltaKind, EventLocation, FlagsOutcome, Incoming, PartLifecycleKind, PreparedToolEvent, Request, StreamDelta, StreamPartLifecycle, StreamStep, StreamUsageUpdated, Ticket, TicketKind, ToolEventKind, Write};
 pub use worker::{SESSION_INDEX_LIMIT, SESSION_INDEX_PATH, connect, connect_with_idle};
+#[cfg(target_arch = "wasm32")]
+#[doc(hidden)] pub use worker::{install_rewind_write_hook, install_session_menu_write_hook};
 
 pub const DEFAULT_SERVER: &str = "http://127.0.0.1:4096";
 
@@ -617,13 +619,6 @@ impl Server {
     /// and ignores the call when nothing blocks.
     pub async fn background(&self, session: &str) -> Result<(), WireError> {
         self.write("POST", &format!("/api/session/{session}/background"), None).await.map(|_| ())
-    }
-
-    pub async fn scratch(&self) -> Result<String, WireError> {
-        let path = "/api/experimental/location/scratch";
-        let result = self.write("POST", path, None).await?;
-        result["directory"].as_str().filter(|d| !d.is_empty()).map(str::to_owned)
-            .ok_or_else(|| WireError::new("POST", path, WireKind::Shape("no directory in the reply".into())))
     }
 
     pub async fn create_session(&self, directory: &str) -> Result<SessionInfo, WireError> {

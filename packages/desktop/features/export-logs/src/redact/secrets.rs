@@ -4,10 +4,11 @@
 
 use std::borrow::Cow;
 
+use super::keys::KeyWords;
 use super::paths::is_loopback_host;
 use super::{
     finish_cow, is_ident_byte, is_session_id_words, is_word_boundary_before, next_char_len,
-    push_replacement, split_key_words,
+    push_replacement,
 };
 
 const MAX_KV_VALUE_SCAN: usize = 16 * 1024;
@@ -151,8 +152,8 @@ pub(super) fn scrub_headers_and_kv(
             continue;
         }
 
-        if key.len() <= 128 && !is_source_filename(key) {
-            let words = split_key_words(key);
+        if key.len() <= 128 && has_kv_separator(bytes, key_end) && !is_source_filename(key) {
+            let words = KeyWords::parse(key);
 
             // 2. Line-oriented auth/cookie headers matched by last word (`Authorization:`,
             //    `Proxy-Authorization:`, `X-Authorization:`, `Set-Cookie:`, `req.headers.cookie=`).
@@ -204,8 +205,25 @@ pub(super) fn scrub_headers_and_kv(
     finish_cow(out, input, copy_from)
 }
 
-fn is_line_header_words(words: &[String]) -> bool {
-    matches!(words.last().map(String::as_str), Some("authorization" | "cookie"))
+/// Fast 1-byte gate mirroring `scan_kv_value`'s prefix check so prose tokens not followed by an
+/// optional quote (`"`, `'`, `\"`), optional horizontal whitespace, and `:`/`=` skip key splitting.
+#[inline]
+fn has_kv_separator(bytes: &[u8], after_key: usize) -> bool {
+    let mut p = match bytes.get(after_key) {
+        Some(b':' | b'=') => return true,
+        Some(b'"' | b'\'') => after_key + 1,
+        Some(&b'\\') if bytes.get(after_key + 1) == Some(&b'"') => after_key + 2,
+        Some(b' ' | b'\t') => after_key + 1,
+        _ => return false,
+    };
+    while p < bytes.len() && matches!(bytes[p], b' ' | b'\t') {
+        p += 1;
+    }
+    matches!(bytes.get(p), Some(b':' | b'='))
+}
+
+fn is_line_header_words(words: &KeyWords<'_>) -> bool {
+    words.last_eq_any(&["authorization", "cookie"])
 }
 
 #[derive(Clone, Copy)]
@@ -222,19 +240,24 @@ struct KvRule {
     redact_colon_digits: bool,
 }
 
-fn classify_kv_words(words: &[String]) -> Option<KvRule> {
+fn classify_kv_words(words: &KeyWords<'_>) -> Option<KvRule> {
+    const SECRET_WORDS: &[&str] = &[
+        "secret", "secrets", "apikey", "authorization", "cookie", "cookies", "credential",
+        "credentials", "jwt", "bearer", "token", "tokens",
+    ];
+    const KEY_MODIFIERS: &[&str] = &[
+        "api", "private", "access", "secret", "signing", "auth", "encryption", "master", "session",
+        "client", "license", "ssh", "gpg", "pgp",
+    ];
+    const SESSION_MODIFIERS: &[&str] = &["id", "token", "key", "secret", "cookie"];
+    const AUTH_MODIFIERS: &[&str] = &["token", "key", "header", "secret", "pass", "code"];
+
     if words.is_empty() {
         return None;
     }
-    let last = words.last().map_or("", String::as_str);
-    let compact: String = words.concat();
-    let has_word = |target: &str| words.iter().any(|w| w == target);
 
-    if has_word("password")
-        || has_word("passwd")
-        || has_word("passphrase")
-        || compact.contains("password")
-        || compact.contains("passwd")
+    if words.has_any(&["password", "passwd", "passphrase"])
+        || words.compact_contains_any(&["password", "passwd"])
     {
         return Some(KvRule {
             action: KvAction::Placeholder("<REDACTED>"),
@@ -255,51 +278,14 @@ fn classify_kv_words(words: &[String]) -> Option<KvRule> {
         });
     }
 
-    let is_compound_secret = has_word("secret")
-        || has_word("secrets")
-        || has_word("apikey")
-        || has_word("authorization")
-        || has_word("cookie")
-        || has_word("cookies")
-        || has_word("credential")
-        || has_word("credentials")
-        || has_word("jwt")
-        || has_word("bearer")
-        || has_word("token")
-        || has_word("tokens")
-        || (has_word("key")
-            && words.iter().any(|w| {
-                matches!(
-                    w.as_str(),
-                    "api"
-                        | "private"
-                        | "access"
-                        | "secret"
-                        | "signing"
-                        | "auth"
-                        | "encryption"
-                        | "master"
-                        | "session"
-                        | "client"
-                        | "license"
-                        | "ssh"
-                        | "gpg"
-                        | "pgp"
-                )
-            }))
-        || (has_word("session")
-            && words
-                .iter()
-                .any(|w| matches!(w.as_str(), "id" | "token" | "key" | "secret" | "cookie")))
-        || (has_word("auth")
-            && (words.len() == 1
-                || words.iter().any(|w| {
-                    matches!(w.as_str(), "token" | "key" | "header" | "secret" | "pass" | "code")
-                })));
+    let is_compound_secret = words.has_any(SECRET_WORDS)
+        || (words.has_word("key") && words.has_any(KEY_MODIFIERS))
+        || (words.has_word("session") && words.has_any(SESSION_MODIFIERS))
+        || (words.has_word("auth") && (words.len() == 1 || words.has_any(AUTH_MODIFIERS)));
 
     if is_compound_secret {
         let single_generic =
-            words.len() == 1 && matches!(last, "secret" | "token" | "tokens" | "auth");
+            words.len() == 1 && words.last_eq_any(&["secret", "token", "tokens", "auth"]);
         return Some(KvRule {
             action: KvAction::Placeholder("<REDACTED>"),
             allow_scalar: single_generic,
@@ -309,7 +295,7 @@ fn classify_kv_words(words: &[String]) -> Option<KvRule> {
         });
     }
 
-    if matches!(compact.as_str(), "pid" | "mainpid") || last == "pid" {
+    if words.compact_eq_any(&["pid", "mainpid"]) || words.last_eq("pid") {
         return Some(KvRule {
             action: KvAction::Placeholder("<REDACTED>"),
             allow_scalar: false,
@@ -319,7 +305,7 @@ fn classify_kv_words(words: &[String]) -> Option<KvRule> {
         });
     }
 
-    if matches!(compact.as_str(), "hostname" | "host") || matches!(last, "hostname" | "host") {
+    if words.compact_eq_any(&["hostname", "host"]) || words.last_eq_any(&["hostname", "host"]) {
         return Some(KvRule {
             action: KvAction::Placeholder("<redacted-host>"),
             allow_scalar: true,
@@ -329,7 +315,7 @@ fn classify_kv_words(words: &[String]) -> Option<KvRule> {
         });
     }
 
-    if matches!(compact.as_str(), "username" | "user") || last == "username" {
+    if words.compact_eq_any(&["username", "user"]) || words.last_eq("username") {
         return Some(KvRule {
             action: KvAction::Placeholder("<USER>"),
             allow_scalar: true,
@@ -339,7 +325,7 @@ fn classify_kv_words(words: &[String]) -> Option<KvRule> {
         });
     }
 
-    if compact == "email" || compact == "emailaddress" || last == "email" {
+    if words.compact_eq_any(&["email", "emailaddress"]) || words.last_eq("email") {
         return Some(KvRule {
             action: KvAction::Placeholder("<email>"),
             allow_scalar: true,

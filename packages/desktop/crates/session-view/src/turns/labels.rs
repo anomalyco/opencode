@@ -91,15 +91,15 @@ fn render_clause(
             // stay `PaintKeep`-reusable across idle frames. `child_exit(Transition::none())`
             // prevents settled `RollingText` wheel slots from ghost-fading over the static digit.
             let num = if !animate {
-                with_stack_key_parts(&["odo-", group_key, "-", c.id.as_str()], |k| {
-                    text(num_str.to_owned()).key(k)
+                with_stack_key_parts(&["odo-", group_key, "-", c.id.as_ref()], |k| {
+                    text(num_str).key(k)
                 })
                 .font(UI.features("\"tnum\""))
                 .color(p.text)
                 .transition(Transition::none())
                 .child_exit(Transition::none())
             } else {
-                with_stack_key_parts(&["odo-", group_key, "-", c.id.as_str()], |k| {
+                with_stack_key_parts(&["odo-", group_key, "-", c.id.as_ref()], |k| {
                     crate::odometer::odometer(k, num_str.to_owned(), count as f64, UI, p.text)
                 })
             };
@@ -124,15 +124,15 @@ fn render_clause(
     }
     if !noun_text.is_empty() {
         let noun = if !animate {
-            with_stack_key_parts(&["noun-", group_key, "-", c.id.as_str()], |k| {
-                text(noun_text.to_owned()).key(k)
+            with_stack_key_parts(&["noun-", group_key, "-", c.id.as_ref()], |k| {
+                text(noun_text).key(k)
             })
             .font(UI)
             .color(p.text)
             .transition(Transition::none())
             .child_exit(Transition::none())
         } else {
-            with_stack_key_parts(&["noun-", group_key, "-", c.id.as_str()], |k| {
+            with_stack_key_parts(&["noun-", group_key, "-", c.id.as_ref()], |k| {
                 InlineSwap::new(k, noun_text, UI, p.text)
                     .extend(true)
                     .build()
@@ -171,7 +171,7 @@ fn render_car(
     animate: bool,
 ) -> El {
     let car = slice.car;
-    let mut r = with_prefixed_key("car-", &car.id, |k| row().key(k))
+    let mut r = with_prefixed_key("car-", car.id, |k| row().key(k))
         .gap(0.0)
         .center_y();
     if animate {
@@ -189,20 +189,13 @@ fn render_car(
     }
     let pill_total = slice.chips + usize::from(slice.extra_chips > 0);
     for (i, ns) in car.chips.iter().take(slice.chips).enumerate() {
-        r = r.child(
-            with_prefixed_key("chip-", ns, |k| row().key(k))
-                .pr(if i + 1 < pill_total { 4.0 } else { 0.0 })
-                .center_y()
-                .child(crate::tools::codemode::namespace_chip(p, ns)),
-        );
+        // `namespace_chip` already sets key `ns-{ns}` (disjoint from `chip-more` / `chip-comma`)
+        // and defaults to `flex-shrink: 0`; space via `mr` so `car-*` centers it directly.
+        let chip = crate::tools::codemode::namespace_chip(p, ns);
+        r = r.child(if i + 1 < pill_total { chip.mr(4.0) } else { chip });
     }
     if slice.extra_chips > 0 {
-        r = r.child(
-            row()
-                .key("chip-more-wrap")
-                .center_y()
-                .child(more_chip(p, slice.extra_chips)),
-        );
+        r = r.child(more_chip(p, slice.extra_chips));
     }
     if pill_total > 0 && slice.clauses > 0 {
         r = r.child(text(", ").key("chip-comma").pl(1.0).font(UI).color(p.muted));
@@ -485,7 +478,7 @@ pub fn label(steps: &[Step]) -> Label {
 #[inline(never)]
 fn build_used_words(p: &Pal, key: &str, l: &Label, animate: bool) -> El {
     let words = |key: &'static str, words: &str| {
-        (!words.is_empty()).then(|| text(words.to_owned()).key(key).font(UI).color(p.muted))
+        (!words.is_empty()).then(|| text(words).key(key).font(UI).color(p.muted))
     };
     let count = |n: usize| {
         if !animate {
