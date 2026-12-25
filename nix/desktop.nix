@@ -112,13 +112,24 @@ let
     else
       builtins.head m;
 
-  # Official download first, followed by community mirrors from crates/terminal/build_support.rs.
+  # Community mirrors from crates/terminal/build_support.rs first and ziglang.org last
+  # (matching ZSF CI mirror policy). Range-capable (HTTP 206) mirrors lead and trail so
+  # fetchurl's `-C -` can resume partial downloads if an earlier mirror aborts mid-file.
   zigMirrors = name: [
-    "https://ziglang.org/download/${zigVersion}/${name}"
-    "https://ziglang.freetls.fastly.net/${name}"
-    "https://pkg.hexops.org/zig/${name}"
-    "https://zigmirror.hryx.net/zig/${name}"
+    "https://zig.squirl.dev/${name}"
+    "https://zig.chainsafe.dev/${name}"
+    "https://zigmirror.com/${name}"
+    "https://zig.vortan.dev/zig/${name}"
     "https://zig.linus.dev/zig/${name}"
+    "https://pkg.alexrp.com/zig/${name}"
+    "https://pkg.earth/zig/${name}"
+    "https://pkg.hexops.org/zig/${name}"
+    "https://zig.karearl.com/zig/${name}"
+    "https://zig.savalione.com/${name}"
+    "https://zig.mirror.mschae23.de/zig/${name}"
+    "https://zig.bcr.ist/${name}"
+    "https://ziglang.freetls.fastly.net/${name}"
+    "https://ziglang.org/download/${zigVersion}/${name}"
   ];
 
   mkZigArchive =
@@ -131,6 +142,20 @@ let
     fetchurl {
       urls = zigMirrors name;
       inherit hash;
+      # Fail over promptly on dead or throttled mirrors; do not pass --remove-on-error
+      # because nixpkgs fetchurl passes -C - (mutually exclusive in curl).
+      curlOptsList = [
+        "--retry"
+        "0"
+        "--connect-timeout"
+        "10"
+        "--speed-limit"
+        "262144"
+        "--speed-time"
+        "10"
+        "--max-time"
+        "180"
+      ];
     };
 
   zigArchive = mkZigArchive stdenv.buildPlatform.system (
