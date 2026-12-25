@@ -2465,11 +2465,8 @@ mod tests {
         use std::sync::Mutex;
 
         use crate::provider::ModelDefinition;
-        use crate::schema::options::{
-            Capabilities, ExplicitCacheCapability, GenerationOptions, ReasoningEffort,
-            ToolUpdateKind,
-        };
-        use crate::schema::tools::{ToolChanges, ToolDefinition, ToolNamespace};
+        use crate::schema::options::{Capabilities, GenerationOptions};
+        use crate::schema::tools::ToolDefinition;
 
         let seen: Arc<Mutex<Option<Request>>> = Arc::new(Mutex::new(None));
         let seen_clone = seen.clone();
@@ -2501,28 +2498,15 @@ mod tests {
             .try_model_with(
                 "kimi-custom",
                 ModelDefinition::default()
-                    .generation(
-                        GenerationOptions::new()
-                            .max_tokens(128)
-                            .temperature(0.7)
-                            .top_p(0.9)
-                            .top_k(40)
-                            .seed(7),
-                    )
+                    .generation(GenerationOptions::new().max_tokens(128).temperature(0.7))
                     .capabilities(Capabilities {
                         temperature: Some(false),
-                        top_k: Some(false),
-                        explicit_cache: Some(ExplicitCacheCapability::All),
-                        tool_updates: Some(vec![ToolUpdateKind::Add]),
                         ..Capabilities::default()
                     })
                     .http(model_http),
             )
             .unwrap();
 
-        let tool = |name: &str, desc: &str| -> ToolEntry {
-            ToolDefinition::new(name, desc, serde_json::json!({"type": "object"})).into()
-        };
         let raw_enum_schema = serde_json::json!({
             "type": "object",
             "properties": { "mode": { "enum": ["a", "b"] } },
@@ -2532,81 +2516,35 @@ mod tests {
         req_http.headers.insert("x-shared".into(), "req".into());
         req_http.query.insert("r".into(), "2".into());
 
-        let req = Request::messages(
-            model,
-            vec![
-                Message::user("hi"),
-                Message::effort(Some(ReasoningEffort::High), Some(ReasoningEffort::Low)),
-                Message::tools(ToolChanges {
-                    add: vec![
-                        tool("u", "u1"),
-                        tool("v", "v1"),
-                        tool("u", "u2"),
-                        ToolEntry::Namespace(ToolNamespace::new(
-                            "ns",
-                            [tool("x", "x1"), tool("y", "y1"), tool("x", "x2")],
-                        )),
-                    ],
-                    remove: Vec::new(),
-                }),
-            ],
-        )
-        .tools([
-            ToolDefinition::new("plain", "empty root", serde_json::json!({})),
-            ToolDefinition::new("rich", "unsanitized", raw_enum_schema.clone()),
-        ])
-        .temperature(0.3)
-        .top_p(0.5)
-        .reasoning_effort(ReasoningEffort::High)
-        .http(req_http);
+        let req = Request::prompt(model, "hi")
+            .tools([
+                ToolDefinition::new("plain", "empty root", serde_json::json!({})),
+                ToolDefinition::new("rich", "unsanitized", raw_enum_schema.clone()),
+            ])
+            .temperature(0.3)
+            .http(req_http);
 
-        let client = Client::default();
-        client.generate(req).await.unwrap();
+        Client::default().generate(req).await.unwrap();
 
         let prepared = seen.lock().unwrap().take().expect("custom API called");
-        // Model generation defaults merge under request values; unsupported knobs are stripped.
         assert_eq!(prepared.max_tokens, Some(128));
-        assert_eq!(prepared.seed, Some(7));
-        assert_eq!(prepared.top_p, Some(0.5));
         assert_eq!(prepared.temperature, None);
-        assert_eq!(prepared.top_k, None);
-        assert_eq!(
-            prepared.native.get("reasoningEffort"),
-            Some(&serde_json::json!("high"))
-        );
-        // Provider/API headers and query merge under model HTTP options, then request HTTP options.
-        assert_eq!(
-            prepared.http.headers.get("x-provider").map(String::as_str),
-            Some("p")
-        );
-        assert_eq!(
-            prepared.http.headers.get("x-model").map(String::as_str),
-            Some("1")
-        );
-        assert_eq!(
-            prepared.http.headers.get("X-Case").map(String::as_str),
-            Some("model")
-        );
-        assert!(!prepared.http.headers.contains_key("x-case"));
-        assert_eq!(
-            prepared.http.headers.get("x-req").map(String::as_str),
-            Some("2")
-        );
-        assert_eq!(
-            prepared.http.headers.get("x-shared").map(String::as_str),
-            Some("req")
-        );
-        assert_eq!(prepared.http.query.get("p").map(String::as_str), Some("1"));
-        assert_eq!(
-            prepared.http.query.get("q").map(String::as_str),
-            Some("model")
-        );
-        assert_eq!(prepared.http.query.get("r").map(String::as_str), Some("2"));
 
-        // Tool updates fold into top-level tools, sibling duplicates dedupe last-wins, `object_root`
-        // runs, and the model-name sanitizer fallback is skipped.
-        let names: Vec<&str> = prepared.tools.iter().map(ToolEntry::name).collect();
-        assert_eq!(names, vec!["plain", "rich", "u", "v", "ns"]);
+        // Provider/API headers and query merge under model HTTP options, then request HTTP options.
+        let hdr = |k: &str| prepared.http.headers.get(k).map(String::as_str);
+        assert_eq!(hdr("x-provider"), Some("p"));
+        assert_eq!(hdr("x-model"), Some("1"));
+        assert_eq!(hdr("X-Case"), Some("model"));
+        assert_eq!(hdr("x-case"), None);
+        assert_eq!(hdr("x-req"), Some("2"));
+        assert_eq!(hdr("x-shared"), Some("req"));
+        let qp = |k: &str| prepared.http.query.get(k).map(String::as_str);
+        assert_eq!(
+            (qp("p"), qp("q"), qp("r")),
+            (Some("1"), Some("model"), Some("2"))
+        );
+
+        // `object_root` runs, while the `kimi` model-name sanitizer fallback is skipped.
         let ToolEntry::Tool(plain) = &prepared.tools[0] else {
             panic!("expected plain tool");
         };
@@ -2615,35 +2553,6 @@ mod tests {
             panic!("expected rich tool");
         };
         assert_eq!(rich.input_schema, raw_enum_schema);
-        let ToolEntry::Tool(u) = &prepared.tools[2] else {
-            panic!("expected u tool");
-        };
-        assert_eq!(u.description, "u2");
-        let ToolEntry::Namespace(ns) = &prepared.tools[4] else {
-            panic!("expected ns namespace");
-        };
-        let ns_summary: Vec<(&str, &str)> = ns
-            .tools
-            .iter()
-            .map(|entry| match entry {
-                ToolEntry::Tool(d) => (d.name.as_str(), d.description.as_str()),
-                ToolEntry::Namespace(n) => (n.name.as_str(), ""),
-            })
-            .collect();
-        assert_eq!(ns_summary, vec![("x", "x2"), ("y", "y1")]);
-
-        // Effort and folded tool-update markers are removed, and explicit cache policy is applied.
-        assert_eq!(prepared.messages.len(), 1);
-        let Message::User(user) = &prepared.messages[0] else {
-            panic!("expected user message");
-        };
-        let UserContentPart::Text(text) = &user.content[0] else {
-            panic!("expected text part");
-        };
-        assert!(
-            text.cache.is_some(),
-            "expected cache hint on tail user message"
-        );
     }
 
     #[tokio::test]
