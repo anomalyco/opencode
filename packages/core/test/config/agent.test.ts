@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test"
 import fs from "fs/promises"
 import path from "path"
-import { Effect, Fiber, Schema, Stream } from "effect"
+import { Effect, Fiber, Logger, Schema, Stream } from "effect"
 import { Agent } from "@opencode/core/agent"
 import { Bus } from "@opencode/core/bus"
 import { Config } from "@opencode/core/config"
@@ -635,6 +635,110 @@ Use native v2 fields.`,
     ),
   )
 
+  it.live("substitutes Markdown prompts without changing filenames or unrelated fields", () => {
+    const logs: unknown[] = []
+    const logger = Logger.map(Logger.formatStructured, (entry) => logs.push(entry.message))
+    return Effect.acquireUseRelease(
+      Effect.sync(() => {
+        const previous = {
+          value: process.env.OPENCODE_TEST_AGENT_VALUE,
+          missing: process.env.OPENCODE_TEST_AGENT_MISSING,
+          path: process.env.OPENCODE_TEST_AGENT_PATH,
+        }
+        process.env.OPENCODE_TEST_AGENT_VALUE = 'line 1\n"quoted" \\path'
+        process.env.OPENCODE_TEST_AGENT_PATH = "private-agent-path-value"
+        delete process.env.OPENCODE_TEST_AGENT_MISSING
+        return previous
+      }),
+      () =>
+        Effect.gen(function* () {
+          const tmp = yield* tmpdirScoped()
+          yield* Effect.promise(async () => {
+            for (const dir of ["agent/team", "agents", "mode", "modes"]) {
+              await fs.mkdir(path.join(tmp.path, dir), { recursive: true })
+            }
+            await fs.writeFile(
+              path.join(tmp.path, "agent/team/instructions.txt"),
+              '  sensitive-agent-file-content\n"second" \\path  \n',
+            )
+            await fs.writeFile(
+              path.join(tmp.path, "agent/team/reviewer.md"),
+              `---
+model: example/chat
+request:
+  headers:
+    x-agent: unchanged
+permissions:
+  - action: edit
+    resource: "*"
+    effect: deny
+---
+File: {file:./instructions.txt}
+Env: {env:OPENCODE_TEST_AGENT_VALUE}
+Missing: {env:OPENCODE_TEST_AGENT_MISSING}`,
+            )
+            await fs.writeFile(path.join(tmp.path, "agents/fallback.txt"), "Fallback file")
+            await fs.writeFile(
+              path.join(tmp.path, "agents/fallback.md"),
+              '---\nprompt: "{file:./fallback.txt} {env:OPENCODE_TEST_AGENT_VALUE}"\ndescription: unchanged\n---\n  \n',
+            )
+            await fs.writeFile(
+              path.join(tmp.path, "agents/{env:OPENCODE_TEST_AGENT_PATH}.md"),
+              '---\nprompt: "{file:not-read.txt}"\n---\nBody wins',
+            )
+            await fs.writeFile(path.join(tmp.path, "mode/plan.md"), "---\nprompt: mode fallback\n---\n")
+            await fs.writeFile(
+              path.join(tmp.path, "modes/other.md"),
+              "Missing file: {file:{env:OPENCODE_TEST_AGENT_PATH}}",
+            )
+          })
+          const agents = yield* Agent.Service
+          const inline = new Document({
+            type: "document",
+            info: decode({ agents: { inline: { system: "{env:OPENCODE_TEST_AGENT_VALUE}" } } }),
+          })
+          yield* ConfigAgentPlugin.Plugin.effect(host({ agent: agentHost(agents) })).pipe(
+            Effect.provide(Config.testLayer([inline, directoryEntry(tmp.path)])),
+          )
+
+          expect(yield* agents.get(Agent.ID.make("inline"))).toMatchObject({
+            system: "{env:OPENCODE_TEST_AGENT_VALUE}",
+          })
+          expect(yield* agents.get(Agent.ID.make("team/reviewer"))).toMatchObject({
+            system:
+              'File: sensitive-agent-file-content\\n\\"second\\" \\\\path\nEnv: line 1\n"quoted" \\path\nMissing: ',
+            model: { providerID: "example", id: "chat" },
+            request: { headers: { "x-agent": "unchanged" } },
+          })
+          const reviewer = yield* agents.get(Agent.ID.make("team/reviewer"))
+          expect(Permission.evaluate("edit", "file.txt", reviewer!.permissions).effect).toBe("deny")
+          expect(yield* agents.get(Agent.ID.make("fallback"))).toMatchObject({
+            system: 'Fallback file line 1\n"quoted" \\path',
+            description: "unchanged",
+          })
+          expect(yield* agents.get(Agent.ID.make("{env:OPENCODE_TEST_AGENT_PATH}"))).toMatchObject({
+            system: "Body wins",
+          })
+          expect(yield* agents.get(Agent.ID.make("plan"))).toMatchObject({ system: "mode fallback", mode: "primary" })
+          expect(yield* agents.get(Agent.ID.make("other"))).toMatchObject({ system: "Missing file: ", mode: "primary" })
+          expect(JSON.stringify(logs)).toContain("config file reference is missing or unreadable")
+          expect(JSON.stringify(logs)).not.toContain("private-agent-path-value")
+          expect(JSON.stringify(logs)).not.toContain("not-read.txt")
+          expect(JSON.stringify(logs)).not.toContain("sensitive-agent-file-content")
+          expect(JSON.stringify(logs)).not.toContain("quoted")
+        }),
+      (previous) =>
+        Effect.sync(() => {
+          if (previous.value === undefined) delete process.env.OPENCODE_TEST_AGENT_VALUE
+          else process.env.OPENCODE_TEST_AGENT_VALUE = previous.value
+          if (previous.missing === undefined) delete process.env.OPENCODE_TEST_AGENT_MISSING
+          else process.env.OPENCODE_TEST_AGENT_MISSING = previous.missing
+          if (previous.path === undefined) delete process.env.OPENCODE_TEST_AGENT_PATH
+          else process.env.OPENCODE_TEST_AGENT_PATH = previous.path
+        }),
+    ).pipe(Effect.provide(Logger.layer([logger])))
+  })
+
   it.live("reads agent files that use V2 fields as V2", () =>
     Effect.acquireDisposable(Effect.promise(() => tmpdir())).pipe(
       Effect.flatMap((tmp) =>
@@ -875,6 +979,25 @@ function sourceCases() {
       verify: (agents: Agent.Interface) =>
         Effect.gen(function* () {
           expect(yield* agents.get(Agent.ID.make("reviewer"))).toMatchObject({ system: "Review updated" })
+        }),
+    },
+    {
+      name: "updated referenced file",
+      source: "agents",
+      prepare: (directory: string) =>
+        Effect.promise(async () => {
+          await fs.writeFile(path.join(directory, "reviewer.md"), "{file:./prompt.txt}")
+          await fs.writeFile(path.join(directory, "prompt.txt"), "Review first")
+        }),
+      mutate: (directory: string) =>
+        Effect.promise(async () => {
+          const file = path.join(directory, "prompt.txt")
+          await fs.writeFile(file, "Review updated reference")
+          return [{ type: "update" as const, path: file }]
+        }),
+      verify: (agents: Agent.Interface) =>
+        Effect.gen(function* () {
+          expect(yield* agents.get(Agent.ID.make("reviewer"))).toMatchObject({ system: "Review updated reference" })
         }),
     },
     {

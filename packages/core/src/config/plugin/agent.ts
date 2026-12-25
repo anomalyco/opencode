@@ -8,6 +8,7 @@ import { Effect, Result, SchemaIssue, SchemaParser } from "effect"
 import { Agent } from "../../agent.js"
 import { Config } from "../../config.js"
 import { ConfigMarkdown } from "../markdown.js"
+import { ConfigVariable } from "../variable.js"
 import { ConfigEntryObserver } from "./entry-observer.js"
 import { FSUtil } from "@opencode/util/fs-util"
 import { ConfigAgentV1 } from "../../v1/config/agent.js"
@@ -46,7 +47,9 @@ export const Plugin = define({
       const files = yield* discover(fs, entry.path)
       return yield* Effect.forEach(files, (file) =>
         fs.readFileStringSafe(file.filepath).pipe(
-          Effect.flatMap((content) => (content ? decode(file, content) : Effect.succeed(undefined))),
+          Effect.flatMap((content) =>
+            content ? decode(file, content).pipe(Effect.provideService(FSUtil.Service, fs)) : Effect.succeed(undefined),
+          ),
           Effect.orElseSucceed(() => undefined),
         ),
       ).pipe(Effect.map((documents) => documents.filter((document): document is Document => document !== undefined)))
@@ -160,7 +163,12 @@ const decode = Effect.fnUntraced(function* (
           .replaceAll("\\", "/")
           .replace(new RegExp(`^(${sourceDirectories.join("|")})/`), "")
           .replace(/\.md$/, "")
-  const body = markdown.content.trim()
+  const body = yield* ConfigVariable.substitute({
+    type: "path",
+    path: file.filepath,
+    text: markdown.content.trim() || String(markdown.data.prompt ?? ""),
+    format: "text",
+  })
   const keys = Object.keys(markdown.data)
   const unsupported = keys.filter((key) => !agentKeys.has(key))
   const legacy = unsupported.length > 0 && !keys.some((key) => nativeKeys.includes(key))
