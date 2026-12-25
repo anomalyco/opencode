@@ -117,6 +117,8 @@ pub struct TurnState {
     /// Background shells that will wake their session, with the inbox ID of their notice once it is queued.
     pub shells: HashMap<String, Option<String>>,
     pub asks: HashSet<String>,
+    /// Text and reasoning streamed so far per part, so the authoritative `.ended` snapshot only adds what deltas missed.
+    pub streamed: HashMap<String, String>,
     pub finish: Option<SessionMessageAssistantFinish>,
     pub usage: Option<Usage>,
     pub step_error: Option<SessionStructuredError>,
@@ -476,12 +478,42 @@ fn session_event<'a>(
         }
         V2Event::SessionTextDelta(delta) => {
             let data = &delta.data;
+            let key = format!("text:{}:{}", data.assistant_message_id.as_str(), data.ordinal);
+            state.streamed.entry(key).or_default().push_str(&data.delta);
             Kind::AgentMessageChunk(chunk(Id::Message(data.assistant_message_id.as_str()), &data.delta)).into()
         }
         V2Event::SessionReasoningDelta(delta) => {
             let data = &delta.data;
+            let key = format!("reasoning:{}:{}", data.assistant_message_id.as_str(), data.ordinal);
+            state.streamed.entry(key).or_default().push_str(&data.delta);
             Kind::AgentThoughtChunk(chunk(Id::Reasoning(data.assistant_message_id.as_str(), data.ordinal), &data.delta))
                 .into()
+        }
+        // The ended snapshot is authoritative: send whatever it adds beyond the streamed deltas.
+        // A snapshot that rewrites streamed text cannot be retracted live, so only a pure extension is sent.
+        V2Event::SessionTextEnded(ended) => {
+            let data = &ended.data;
+            let streamed =
+                state.streamed.remove(&format!("text:{}:{}", data.assistant_message_id.as_str(), data.ordinal));
+            match data.text.strip_prefix(streamed.as_deref().unwrap_or("")) {
+                Some(missing) if !missing.is_empty() => {
+                    Kind::AgentMessageChunk(chunk(Id::Message(data.assistant_message_id.as_str()), missing)).into()
+                }
+                _ => return Folded::default(),
+            }
+        }
+        V2Event::SessionReasoningEnded(ended) => {
+            let data = &ended.data;
+            let key = format!("reasoning:{}:{}", data.assistant_message_id.as_str(), data.ordinal);
+            let streamed = state.streamed.remove(&key);
+            match data.text.strip_prefix(streamed.as_deref().unwrap_or("")) {
+                Some(missing) if !missing.is_empty() => Kind::AgentThoughtChunk(chunk(
+                    Id::Reasoning(data.assistant_message_id.as_str(), data.ordinal),
+                    missing,
+                ))
+                .into(),
+                _ => return Folded::default(),
+            }
         }
         V2Event::SessionToolInputStarted(started) => {
             let data = &started.data;
@@ -580,7 +612,9 @@ fn session_of(event: &V2Event) -> Option<&str> {
         SessionCompactionEnded,
         SessionCompactionFailed,
         SessionTextDelta,
+        SessionTextEnded,
         SessionReasoningDelta,
+        SessionReasoningEnded,
         SessionToolInputStarted,
         SessionToolCalled,
         SessionToolProgress,
