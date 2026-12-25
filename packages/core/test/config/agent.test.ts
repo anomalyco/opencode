@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test"
 import fs from "fs/promises"
 import path from "path"
-import { Effect, Fiber, Layer, Logger, Schema, Stream } from "effect"
+import { Deferred, Effect, Fiber, Layer, Logger, Schema, Stream } from "effect"
 import { Agent } from "@opencode/core/agent"
 import { Bus } from "@opencode/core/bus"
 import { Config } from "@opencode/core/config"
@@ -744,6 +744,157 @@ Missing: {env:OPENCODE_TEST_AGENT_MISSING}`,
     ).pipe(Effect.provide(Logger.layer([logger])))
   })
 
+  it.live("subscribes and waits for prompt watches before reading referenced files", () => {
+    const logs: unknown[] = []
+    const logger = Logger.map(Logger.formatStructured, (entry) => logs.push(entry))
+    return Effect.acquireDisposable(Effect.promise(() => tmpdir())).pipe(
+      Effect.flatMap((tmp) =>
+        Effect.gen(function* () {
+          const agentsDirectory = path.join(tmp.path, "agents")
+          const promptsDirectory = path.join(tmp.path, "private-prompt-files")
+          const markdown = path.join(agentsDirectory, "reviewer.md")
+          const prompt = path.join(promptsDirectory, "secret-prompt-01.txt")
+          yield* Effect.promise(async () => {
+            await fs.mkdir(agentsDirectory, { recursive: true })
+            await fs.mkdir(promptsDirectory, { recursive: true })
+            await fs.writeFile(prompt, "INITIAL_PRIVATE_CONTENT")
+            await fs.writeFile(markdown, "Prompt: {file:../private-prompt-files/secret-prompt-01.txt}")
+          })
+
+          const agents = yield* Agent.Service
+          const watcher = yield* Watcher.Test
+          const filesystem = yield* FSUtil.Service
+          const baseWatcher = yield* Watcher.Service
+          const watchRequested = yield* Deferred.make<void>()
+          const allowWatcher = yield* Deferred.make<void>()
+          const readStarted = yield* Deferred.make<void>()
+          const allowRead = yield* Deferred.make<void>()
+          let holdWatcher = true
+          let holdRead = true
+          const delayedWatcher = Watcher.Service.of({
+            subscribe: (input, onReady) => {
+              if (input.path !== prompt || !holdWatcher) return baseWatcher.subscribe(input, onReady)
+              holdWatcher = false
+              return Effect.gen(function* () {
+                yield* Deferred.succeed(watchRequested, undefined)
+                yield* Deferred.await(allowWatcher)
+                return yield* baseWatcher.subscribe(input, onReady)
+              })
+            },
+          })
+          const delayedFilesystem: FSUtil.Interface = {
+            ...filesystem,
+            readFileString: (filepath) => {
+              if (filepath !== prompt || !holdRead) return filesystem.readFileString(filepath)
+              holdRead = false
+              return Effect.gen(function* () {
+                const content = yield* filesystem.readFileString(filepath)
+                yield* Deferred.succeed(readStarted, undefined)
+                yield* Deferred.await(allowRead)
+                return content
+              })
+            },
+          }
+          const plugin = yield* ConfigAgentPlugin.Plugin.effect(host({ agent: agentHost(agents) })).pipe(
+            Effect.provide(Config.testLayer([directoryEntry(tmp.path)])),
+            Effect.provideService(FSUtil.Service, delayedFilesystem),
+            Effect.provideService(Watcher.Service, delayedWatcher),
+            Effect.forkScoped({ startImmediately: true }),
+          )
+
+          expect(
+            yield* Effect.race(
+              Deferred.await(watchRequested).pipe(Effect.as("watch")),
+              Deferred.await(readStarted).pipe(Effect.as("read")),
+            ),
+          ).toBe("watch")
+          yield* Effect.sleep("50 millis")
+          expect(yield* Deferred.isDone(readStarted)).toBe(false)
+
+          yield* Effect.promise(() => fs.writeFile(prompt, "UPDATED_DURING_SETUP"))
+          yield* watcher.emit({ type: "update", path: prompt })
+          yield* Deferred.succeed(allowWatcher, undefined)
+          yield* waitUntil(Deferred.isDone(readStarted))
+          expect(yield* watcher.subscriptions()).toContainEqual({ path: prompt, type: "file", sensitive: true })
+          yield* Deferred.succeed(allowRead, undefined)
+          yield* Fiber.join(plugin)
+          yield* waitUntil(
+            agents
+              .get(Agent.ID.make("reviewer"))
+              .pipe(Effect.map((agent) => agent?.system === "Prompt: UPDATED_DURING_SETUP")),
+          )
+          expect((yield* agents.get(Agent.ID.make("reviewer")))?.system).toBe("Prompt: UPDATED_DURING_SETUP")
+
+          const output = JSON.stringify(logs)
+          expect(output).not.toContain("UPDATED_DURING_SETUP")
+          expect(output).not.toContain("INITIAL_PRIVATE_CONTENT")
+          expect(output).not.toContain("secret-prompt-01.txt")
+          expect(output).not.toContain("private-prompt-files")
+        }).pipe(Effect.provide(Logger.layer([logger]))),
+      ),
+    )
+  })
+
+  it.live("watches external targets of dangling in-tree prompt symlinks", () => {
+    const logs: unknown[] = []
+    const logger = Logger.map(Logger.formatStructured, (entry) => logs.push(entry))
+    return Effect.acquireDisposable(Effect.promise(() => tmpdir())).pipe(
+      Effect.flatMap((tmp) =>
+        Effect.gen(function* () {
+          const agentsDirectory = path.join(tmp.path, "agents")
+          const privateDirectory = path.join(tmp.path, "private-prompt-files")
+          const markdown = path.join(agentsDirectory, "reviewer.md")
+          const link = path.join(agentsDirectory, "dangling.txt")
+          const target = path.join(privateDirectory, "future-prompt.txt")
+          yield* Effect.promise(async () => {
+            await fs.mkdir(agentsDirectory, { recursive: true })
+            await fs.mkdir(privateDirectory, { recursive: true })
+            await fs.symlink(target, link, process.platform === "win32" ? "file" : undefined)
+            await fs.writeFile(markdown, "Prompt: {file:./dangling.txt}")
+          })
+
+          const agents = yield* Agent.Service
+          const config = yield* Config.Test
+          const watcher = yield* Watcher.Test
+          let reloads = 0
+          yield* ConfigAgentPlugin.Plugin.effect(
+            host({
+              agent: {
+                ...agentHost(agents),
+                reload: () => agents.reload().pipe(Effect.tap(() => Effect.sync(() => reloads++))),
+              },
+            }),
+          )
+          const agentID = Agent.ID.make("reviewer")
+          expect((yield* agents.get(agentID))?.system).toBe("Prompt: ")
+          const subscriptions = yield* watcher.subscriptions()
+          expect(subscriptions).toContainEqual({ path: target, type: "file", sensitive: true })
+          expect(subscriptions).not.toContainEqual(expect.objectContaining({ path: link }))
+
+          yield* Effect.promise(() => fs.writeFile(target, "DANGLING_TARGET_CONTENT"))
+          yield* watcher.emit({ type: "create", path: target })
+          yield* waitUntil(
+            agents.get(agentID).pipe(Effect.map((agent) => agent?.system === "Prompt: DANGLING_TARGET_CONTENT")),
+          )
+          expect(reloads).toBe(1)
+
+          yield* Effect.promise(() => fs.rm(markdown))
+          yield* config.emitChange({ type: "delete", path: markdown })
+          yield* waitUntil(agents.get(agentID).pipe(Effect.map((agent) => agent === undefined)))
+          const afterRemoval = reloads
+          yield* watcher.emit({ type: "update", path: target })
+          yield* Effect.sleep("200 millis")
+          expect(reloads).toBe(afterRemoval)
+
+          const output = JSON.stringify(logs)
+          expect(output).not.toContain("DANGLING_TARGET_CONTENT")
+          expect(output).not.toContain("private-prompt-files")
+          expect(output).not.toContain("future-prompt.txt")
+        }).pipe(Effect.provide(Config.testLayer([directoryEntry(tmp.path)])), Effect.provide(Logger.layer([logger]))),
+      ),
+    )
+  })
+
   it.live("watches external prompt files, refreshes them, and releases stale watches", () => {
     const logs: unknown[] = []
     const logger = Logger.map(Logger.formatStructured, (entry) => logs.push(entry))
@@ -808,6 +959,9 @@ Missing: {env:OPENCODE_TEST_AGENT_MISSING}`,
           yield* Effect.promise(() => fs.writeFile(relative, "RELATIVE_UPDATED"))
           yield* watcher.emit({ type: "update", path: relative })
           yield* waitFor("RELATIVE_UPDATED")
+          yield* Effect.promise(() => fs.writeFile(relative, "RELATIVE_UPDATED_AGAIN"))
+          yield* watcher.emit({ type: "update", path: relative })
+          yield* waitFor("RELATIVE_UPDATED_AGAIN")
           yield* Effect.promise(() => fs.unlink(relative))
           yield* watcher.emit({ type: "delete", path: relative })
           yield* waitUntil(system().pipe(Effect.map((value) => !value.includes("RELATIVE_UPDATED"))))
@@ -829,7 +983,7 @@ Missing: {env:OPENCODE_TEST_AGENT_MISSING}`,
           })
           yield* config.emitChange({ type: "update", path: markdown })
           yield* waitFor("SECOND_REFERENCE")
-          expect(reloads).toBe(6)
+          expect(reloads).toBe(7)
 
           const beforeStaleEvents = reloads
           yield* watcher.emit({ type: "update", path: relative })

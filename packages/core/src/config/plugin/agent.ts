@@ -4,7 +4,8 @@ import { define } from "@opencode/plugin/effect/plugin"
 import { Document, Info, type Entry } from "@opencode/schema/config"
 import { ConfigAgent } from "@opencode/schema/config/agent"
 import path from "path"
-import { Effect, FiberMap, PubSub, Result, SchemaIssue, SchemaParser, Semaphore, Stream } from "effect"
+import { readlink } from "node:fs/promises"
+import { Deferred, Effect, Fiber, FiberMap, PubSub, Result, SchemaIssue, SchemaParser, Semaphore, Stream } from "effect"
 import { Agent } from "../../agent.js"
 import { Config } from "../../config.js"
 import { ConfigMarkdown } from "../markdown.js"
@@ -44,7 +45,10 @@ export const Plugin = define({
     const global = yield* Global.Service
     const promptWatches = yield* promptReferenceWatches()
     const loadLock = Semaphore.makeUnsafe(1)
-    const loadEntry = Effect.fnUntraced(function* (entry: Entry, references: Set<string>) {
+    const loadEntry = Effect.fnUntraced(function* (
+      entry: Entry,
+      beforeRead: (reference: string) => Effect.Effect<void>,
+    ) {
       if (entry.type === "document") return [entry]
       if (entry.type !== "directory") return []
       const files = yield* discover(fs, entry.path)
@@ -52,7 +56,7 @@ export const Plugin = define({
         fs.readFileStringSafe(file.filepath).pipe(
           Effect.flatMap((content) =>
             content
-              ? decode(file, content, references).pipe(Effect.provideService(FSUtil.Service, fs))
+              ? decode(file, content, beforeRead).pipe(Effect.provideService(FSUtil.Service, fs))
               : Effect.succeed(undefined),
           ),
           Effect.orElseSucceed(() => undefined),
@@ -62,12 +66,11 @@ export const Plugin = define({
     const load = Effect.fn("ConfigAgentPlugin.load")(
       function* () {
         const entries = yield* config.entries()
-        const references = new Set<string>()
-        const documents = yield* Effect.forEach(entries, (entry) => loadEntry(entry, references)).pipe(
+        const tracking = promptWatches.begin(entries)
+        return yield* Effect.forEach(entries, (entry) => loadEntry(entry, tracking.beforeRead)).pipe(
           Effect.map((documents) => documents.flat()),
+          Effect.ensuring(tracking.finish()),
         )
-        yield* promptWatches.sync(references, entries)
-        return documents
       },
       (effect) => loadLock.withPermit(effect),
     )
@@ -130,66 +133,126 @@ export const Plugin = define({
 })
 
 const promptReferenceWatches = Effect.fnUntraced(function* () {
+  type Request =
+    | {
+        readonly type: "watch"
+        readonly target: string
+        readonly desired: Set<string>
+        readonly complete: Deferred.Deferred<void>
+      }
+    | { readonly type: "finish"; readonly desired: Set<string>; readonly complete: Deferred.Deferred<void> }
+
   const fs = yield* FSUtil.Service
   const watcher = yield* Watcher.Service
   const watches = yield* FiberMap.make<string>()
+  const requests = yield* PubSub.unbounded<Request>()
+  const requestUpdates = yield* PubSub.subscribe(requests)
   const changes = yield* PubSub.sliding<void>(1)
+  const states = new Set<string>()
   const key = (target: string) => {
     const resolved = path.resolve(target)
     return process.platform === "win32" ? resolved.toLowerCase() : resolved
   }
-  let kept: Set<string> | undefined
 
-  // Watch the first missing path component so creating deeper parent directories can advance the subscription.
   const firstMissing: (target: string) => Effect.Effect<string | undefined> = (target) => {
     const parent = path.dirname(target)
     if (parent === target) return Effect.undefined
     return fs.isDir(parent).pipe(Effect.flatMap((exists) => (exists ? Effect.succeed(target) : firstMissing(parent))))
   }
 
-  const watch = Effect.fn("ConfigAgentPlugin.watchPromptReference")(function* (target: string) {
+  const watch = Effect.fn("ConfigAgentPlugin.watchPromptReference")(function* (target: string, desired: Set<string>) {
     const resolved = path.resolve(target)
     const targetToWatch = (yield* firstMissing(resolved)) ?? resolved
     const id = key(targetToWatch)
-    kept?.add(id)
-    const updates = yield* watcher.subscribe({ path: targetToWatch, type: "file", sensitive: true })
-    yield* FiberMap.run(
+    desired.add(id)
+    if (states.has(id)) return true
+    states.add(id)
+
+    const ready = yield* Deferred.make<void>()
+    const fiber = yield* FiberMap.run(
       watches,
       id,
-      updates.pipe(Stream.runForEach(() => PubSub.publish(changes, undefined).pipe(Effect.asVoid))),
+      watcher
+        .subscribe(
+          { path: targetToWatch, type: "file", sensitive: true },
+          Deferred.succeed(ready, undefined).pipe(Effect.asVoid),
+        )
+        .pipe(
+          Effect.flatMap((updates) =>
+            updates.pipe(Stream.runForEach(() => PubSub.publish(changes, undefined).pipe(Effect.asVoid))),
+          ),
+          Effect.ensuring(Effect.sync(() => states.delete(id)).pipe(Effect.asVoid)),
+        ),
       { onlyIfMissing: true, startImmediately: true },
     )
+    const active = yield* Effect.race(
+      Deferred.await(ready).pipe(Effect.as(true)),
+      Fiber.await(fiber).pipe(Effect.as(false)),
+    )
+    if (!active) states.delete(id)
+    return active
   })
 
-  const sync = (references: ReadonlySet<string>, entries: readonly Entry[]) =>
-    Effect.suspend(() => {
-      const desired = new Set<string>()
-      kept = desired
-      const targets = new Map<string, string>()
-      return Effect.gen(function* () {
-        for (const reference of references) {
-          const real = yield* fs.realPath(reference).pipe(Effect.orElseSucceed(() => undefined))
-          for (const target of real && real !== reference ? [reference, real] : [reference]) {
-            if (ConfigEntryObserver.isDirectorySource(entries, target, sourceDirectories)) continue
-            targets.set(key(target), target)
-          }
-        }
-        yield* Effect.forEach(targets.values(), watch, { discard: true })
-        yield* Effect.forEach(
-          Array.from(watches, ([id]) => id).filter((id) => !desired.has(id)),
-          (id) => FiberMap.remove(watches, id),
-          { discard: true },
-        )
-      }).pipe(
-        Effect.ensuring(
-          Effect.sync(() => {
-            if (kept === desired) kept = undefined
-          }),
-        ),
-      )
-    })
+  const finish = (desired: Set<string>) =>
+    Effect.forEach(
+      Array.from(watches, ([id]) => id).filter((id) => !desired.has(id)),
+      (id) => FiberMap.remove(watches, id),
+      { discard: true },
+    )
 
-  return { changes: () => Stream.fromPubSub(changes), sync }
+  const handleRequest = Effect.fnUntraced(function* (request: Request) {
+    const complete = Deferred.succeed(request.complete, undefined).pipe(Effect.asVoid)
+    if (request.type === "finish")
+      return yield* finish(request.desired).pipe(
+        Effect.catchCause(() => Effect.logWarning("prompt reference watcher cleanup failed").pipe(Effect.asVoid)),
+        Effect.ensuring(complete),
+      )
+    return yield* watch(request.target, request.desired).pipe(
+      Effect.tap((active) => (active ? Effect.void : Effect.logWarning("prompt reference watcher unavailable"))),
+      Effect.catchCause(() => Effect.logWarning("prompt reference watcher unavailable")),
+      Effect.ensuring(complete),
+      Effect.asVoid,
+    )
+  })
+  yield* Stream.fromSubscription(requestUpdates).pipe(
+    Stream.runForEach(handleRequest),
+    Effect.forkScoped({ startImmediately: true }),
+  )
+
+  const begin = (entries: readonly Entry[]) => {
+    const desired = new Set<string>()
+    const beforeRead = Effect.fn("ConfigAgentPlugin.watchPromptReferenceBeforeRead")(function* (reference: string) {
+      const resolved = path.resolve(reference)
+      const real = yield* fs.realPath(resolved).pipe(Effect.orElseSucceed(() => undefined))
+      const link = real
+        ? undefined
+        : yield* Effect.tryPromise({
+            try: () => readlink(resolved),
+            catch: () => new Error("not a symbolic link"),
+          }).pipe(
+            Effect.map((target) => path.resolve(path.dirname(resolved), target)),
+            Effect.orElseSucceed(() => undefined),
+          )
+      const targets = real
+        ? [resolved, ...(real === resolved ? [] : [real])]
+        : [resolved, ...(link === undefined ? [] : [path.resolve(path.dirname(resolved), link)])]
+      for (const target of targets) {
+        if (ConfigEntryObserver.isDirectorySource(entries, target, sourceDirectories)) continue
+        const complete = yield* Deferred.make<void>()
+        yield* PubSub.publish(requests, { type: "watch", target, desired, complete })
+        yield* Deferred.await(complete)
+      }
+    })
+    const finish = () =>
+      Effect.gen(function* () {
+        const complete = yield* Deferred.make<void>()
+        yield* PubSub.publish(requests, { type: "finish", desired, complete })
+        yield* Deferred.await(complete)
+      })
+    return { beforeRead, finish }
+  }
+
+  return { begin, changes: () => Stream.fromPubSub(changes) }
 })
 
 function expandPermissions(rules: Permission.Ruleset, home: string): Permission.Ruleset {
@@ -227,7 +290,7 @@ function discover(fs: FSUtil.Interface, directory: string) {
 const decode = Effect.fnUntraced(function* (
   file: { directory: string; filepath: string; primary: boolean },
   content: string,
-  references: Set<string>,
+  beforeRead: (reference: string) => Effect.Effect<void>,
 ) {
   const markdown = ConfigMarkdown.parseOption(content)
   if (!markdown) {
@@ -247,7 +310,7 @@ const decode = Effect.fnUntraced(function* (
     path: file.filepath,
     text: markdown.content.trim() || String(markdown.data.prompt ?? ""),
     format: "text",
-    references,
+    beforeRead,
   })
   const keys = Object.keys(markdown.data)
   const unsupported = keys.filter((key) => !agentKeys.has(key))
