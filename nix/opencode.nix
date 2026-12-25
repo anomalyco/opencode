@@ -111,6 +111,7 @@ stdenvNoCC.mkDerivation (finalAttrs: {
     install -Dm755 dist/cli-*/bin/opencode $out/bin/opencode
 
     wrapProgram $out/bin/opencode \
+      --set OPENCODE_DISABLE_AUTOUPDATE true \
       --prefix PATH : ${
         lib.makeBinPath (
           [
