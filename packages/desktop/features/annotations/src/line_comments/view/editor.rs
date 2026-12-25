@@ -88,6 +88,7 @@ fn on_submit_hover(host: &mut dyn LineCommentsHost, spot: &Spot, tx: &mut Tx) {
 }
 
 fn field_input_shell(host: &dyn LineCommentsHost, p: &Pal, spot: &Spot, draft: &Draft, style: TextStyle, placeholder: &str) -> El {
+    let subs = rune::spell::system_substitution_prefs();
     session_view::style::field(&draft.text, style)
         .key(spot.field_key())
         .label_static(opencode_i18n::t!("ui.lineComment.submit"))
@@ -97,6 +98,8 @@ fn field_input_shell(host: &dyn LineCommentsHost, p: &Pal, spot: &Spot, draft: &
         .caret(p.text, p.selection)
         .selection_style(p.field_selection)
         .spellcheck(host.spellcheck())
+        .smart_period(subs.smart_period)
+        .text_replacement(subs.text_replacement)
         // `dir="auto"` and `unicode-bidi: plaintext` (`line-comment.tsx`): each line in its own direction.
         .dir(rune::Direction::Auto)
         .dir_by_paragraph()
