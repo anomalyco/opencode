@@ -363,7 +363,7 @@ describe("fetch opencode:// URLs", () => {
     for (const [url] of cases) {
       expect(await run(`return await (await fetch(${JSON.stringify(url)})).text()`, { permission, api })).toBe("ok")
     }
-    expect(asked).toEqual(cases.map(([, expected]) => `opencode api get ${expected}`))
+    expect(asked).toEqual(cases.map(([, expected]) => `GET ${expected.split("?")[0]}`))
     expect(sent).toEqual(cases.map(([, expected]) => `http://opencode.local${expected}`))
   })
 
