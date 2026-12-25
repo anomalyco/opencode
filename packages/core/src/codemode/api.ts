@@ -38,6 +38,7 @@ export const allowed = [
   "GET /api/session/active",
   "GET /api/session/{sessionID}",
   "PATCH /api/session/{sessionID}",
+  "DELETE /api/session/{sessionID}",
   "POST /api/session/{sessionID}/fork",
   "POST /api/session/{sessionID}/agent",
   "POST /api/session/{sessionID}/model",
@@ -57,8 +58,10 @@ export const allowed = [
   "GET /api/session/{sessionID}/permission*",
   "GET /api/form",
   "GET /api/permission/request",
-  // Scheduling.
+  // Scheduling and background jobs.
   "* /api/experimental/automation*",
+  "GET /api/experimental/job",
+  "POST /api/experimental/job/{id}/cancel",
   // Where the session is: location, projects, worktrees and version control.
   "* /api/location*",
   "* /api/project*",
@@ -71,6 +74,14 @@ export const allowed = [
   "GET /api/skill",
   "GET /api/model*",
   "GET /api/provider*",
+  "GET /api/reference",
+  "GET /api/experimental/usage/limits",
+  "GET /api/mcp",
+  "GET /api/mcp/resource",
+  "POST /api/experimental/mcp/{server}/connect",
+  "POST /api/experimental/mcp/{server}/disconnect",
+  "GET /api/plugin",
+  "POST /api/plugin/check",
   // Generation (excluding the deprecated `POST /api/experimental/generate`), and the stored blobs it returns.
   "* /api/experimental/generate/*",
   "* /api/experimental/blob*",
