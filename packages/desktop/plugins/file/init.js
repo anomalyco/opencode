@@ -13,6 +13,7 @@ const PANEL = "main";
 module.exports = plugin.defineWindow((ctx) => {
     const I18n = ctx.GetService("I18n");
     const Sessions = ctx.GetService("Sessions");
+    const Server = ctx.GetService("Server");
     const Layout = ctx.GetService("Layout");
     const App = ctx.GetService("App");
     const Workspace = ctx.GetService("Workspace");
@@ -95,7 +96,7 @@ module.exports = plugin.defineWindow((ctx) => {
             required: ["path"],
             additionalProperties: false,
         },
-        call(args, context) {
+        async call(args, context) {
             const raw = typeof args.path === "string" ? args.path : "";
             if (/^\s*$/.test(raw)) {
                 throw new Error("Missing 'path'");
@@ -135,6 +136,19 @@ module.exports = plugin.defineWindow((ctx) => {
             const path = unsafe ? null : Workspace.Relative(raw, dir);
             if (path == null) {
                 throw new Error(`Path '${raw}' is outside the session folder '${dir}'`);
+            }
+            // OpenFile queues a tab before the file loads. Check the target session's file first.
+            const encoded = path.split("/").map((part) => Server.EncodeUri(part)).join("/");
+            const res = await Server.RequestAsync("HEAD", `/api/fs/read/${encoded}`, null, {
+                server: session?.serverId,
+                directory: dir,
+                timeout: 10,
+            });
+            if (res.status === 404) {
+                throw new Error(`File not found: ${path}`);
+            }
+            if (!res.ok) {
+                throw new Error(`Cannot open '${path}': ${res.error || `HTTP ${res.status}`}`);
             }
             const first = typeof args.startLine === "number" ? Math.max(1, Math.floor(args.startLine)) : null;
             let last = first;
