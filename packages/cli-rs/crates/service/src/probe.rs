@@ -101,9 +101,27 @@ pub fn decide(service: &LocalService, required: Requirement<'_>) -> Decision {
     }
 }
 
+/// Rewrites a wildcard bind host to loopback so local clients can dial it on Windows (`localURL`).
+pub fn local_url(value: &str) -> String {
+    let Ok(mut url) = opencode_api::js::parse_url(value) else { return value.to_owned() };
+    let host = match url.host_str() {
+        Some("0.0.0.0") => "127.0.0.1",
+        Some("[::]") => "[::1]",
+        _ => return value.to_owned(),
+    };
+    if opencode_api::js::set_host(&mut url, Some(host)).is_err() {
+        return value.to_owned();
+    }
+    let mut text = String::from(url);
+    if !value.ends_with('/') && text.ends_with('/') {
+        text.pop();
+    }
+    text
+}
+
 /// A missing response or a PID or version inconsistent with the registration counts as no service.
 pub async fn probe(transport: &dyn Transport, registration: &Registration, timeout: Duration) -> Probe {
-    let endpoint = Endpoint::new(&registration.url, registration.password.clone());
+    let endpoint = Endpoint::new(local_url(&registration.url), registration.password.clone());
     match tokio::time::timeout(timeout, answer(transport, &endpoint)).await {
         Err(_) => Probe { service: None, timed_out: true },
         Ok(answer) => {
@@ -264,5 +282,36 @@ mod tests {
         let slow = Server::default().reply("http://127.0.0.1:4096/api/info", Reply::Hang);
         let probe = probe(&slow, &registration(None), Duration::from_millis(10)).await;
         assert_eq!(probe, Probe { service: None, timed_out: true });
+    }
+
+    #[tokio::test]
+    async fn probe_rewrites_wildcard_hosts_to_loopback() {
+        for (input, expected) in [
+            ("http://0.0.0.0:4096", "http://127.0.0.1:4096"),
+            ("http://0.0.0.0:4096/", "http://127.0.0.1:4096/"),
+            ("http://0.0.0.0:4096/prefix", "http://127.0.0.1:4096/prefix"),
+            ("http://[::]:4096", "http://[::1]:4096"),
+            ("http://[0:0:0:0:0:0:0:0]:4096", "http://[::1]:4096"),
+            ("http://127.0.0.1:4096", "http://127.0.0.1:4096"),
+            ("http://[::1]:4096", "http://[::1]:4096"),
+            ("http://localhost:4096", "http://localhost:4096"),
+            ("http://192.168.1.5:4096", "http://192.168.1.5:4096"),
+            ("https://Bücher.example", "https://Bücher.example"),
+            ("not a url", "not a url"),
+        ] {
+            assert_eq!(local_url(input), expected, "{input}");
+        }
+        for (raw, expected) in
+            [("http://0.0.0.0:4096", "http://127.0.0.1:4096"), ("http://[::]:4096", "http://[::1]:4096")]
+        {
+            let info_url = format!("{expected}/api/info");
+            let server = Server::default().reply(&info_url, Reply::json(200, r#"{"version":"1.0.0","pid":7}"#));
+            let info = Registration { url: raw.to_owned(), ..registration(Some("1.0.0")) };
+            let found = probe(&server, &info, REQUEST_TIMEOUT).await.service.unwrap();
+            assert_eq!(found.endpoint.url, expected);
+            assert_eq!(found.registration.url, raw);
+            let urls: Vec<String> = server.requests().into_iter().map(|(url, _)| url).collect();
+            assert_eq!(urls, [info_url]);
+        }
     }
 }

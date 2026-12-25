@@ -49,14 +49,25 @@ export function same(left: Info, right: Info) {
   return left.id === right.id && left.version === right.version && left.url === right.url && left.pid === right.pid
 }
 
+/** Rewrite a wildcard bind host to loopback so local clients can dial it on Windows. */
+export function localURL(value: string) {
+  const url = URL.parse(value)
+  if (url === null) return value
+  const host = url.hostname === "0.0.0.0" ? "127.0.0.1" : url.hostname === "[::]" ? "[::1]" : undefined
+  if (host === undefined) return value
+  url.hostname = host
+  return value.endsWith("/") ? url.href : url.href.replace(/\/$/, "")
+}
+
 /** Ask a registered owner for its health and classify the answer. */
 export async function probeResult(info: Info, timeout = defaultEnsureTiming.requestTimeout) {
+  const url = localURL(info.url)
   const endpoint = {
-    url: info.url,
+    url,
     auth: info.password === undefined ? undefined : { type: "basic", username: "opencode", password: info.password },
   } satisfies Endpoint
   const signal = AbortSignal.timeout(timeout)
-  const result = await fetch(new URL("/api/info", info.url), { headers: headers(endpoint), signal })
+  const result = await fetch(new URL("/api/info", url), { headers: headers(endpoint), signal })
     .then(async (response) => ({
       response,
       body: response.status === 404 ? undefined : ((await response.json()) as unknown),

@@ -43,10 +43,10 @@ pub fn run(_context: &Context, args: &PairArgs) -> error::Result<()> {
             code => return Err(Exit(u8::try_from(code).unwrap_or(1)).into()),
         }
     }
-    block_on(pair(&local, args))?
+    block_on(pair(&local, args, config.hostname.as_deref()))?
 }
 
-async fn pair(local: &Local, args: &PairArgs) -> error::Result<()> {
+async fn pair(local: &Local, args: &PairArgs, hostname: Option<&str>) -> error::Result<()> {
     let found = local.ensure().await?;
     let endpoint = found.service.endpoint;
     let client = endpoint.client(local.transport())?;
@@ -63,7 +63,7 @@ async fn pair(local: &Local, args: &PairArgs) -> error::Result<()> {
     if args.remote || args.url.is_some() {
         return Ok(());
     }
-    if let Some(hint) = ssh_hint(&endpoint.url) {
+    if let Some(hint) = ssh_hint(&endpoint.url, &urls, hostname) {
         eprint!("{hint}");
     }
     Ok(())
@@ -89,10 +89,7 @@ fn links(urls: &[String], code: &str, expires_in: i64) -> String {
         })
         .collect();
     // Loopback URLs are useless to the scanning device, so the QR code only carries reachable addresses.
-    let remote: Vec<&String> = urls
-        .iter()
-        .filter(|url| !opencode_api::js::parse_url(url).is_ok_and(|url| is_loopback(url.host_str().unwrap_or(""))))
-        .collect();
+    let remote = remote_urls(urls);
     let mut lines = vec![
         String::new(),
         format!(
@@ -120,8 +117,19 @@ fn links(urls: &[String], code: &str, expires_in: i64) -> String {
     lines.join("\n") + "\n"
 }
 
+fn remote_urls(urls: &[String]) -> Vec<&String> {
+    urls.iter()
+        .filter(|url| !opencode_api::js::parse_url(url).is_ok_and(|url| is_loopback(url.host_str().unwrap_or(""))))
+        .collect()
+}
+
 /// The SSH port-forwarding hint for a service on a loopback address, for stderr.
-fn ssh_hint(endpoint: &str) -> Option<String> {
+fn ssh_hint(endpoint: &str, urls: &[String], hostname: Option<&str>) -> Option<String> {
+    // Wildcard binds register a loopback URL so local clients can dial them; skip the hint when the
+    // server already advertises a non-loopback URL or is configured to bind a wildcard host.
+    if !remote_urls(urls).is_empty() || matches!(hostname, Some("0.0.0.0" | "::" | "[::]")) {
+        return None;
+    }
     let url = opencode_api::js::parse_url(endpoint).ok()?;
     let host = url.host_str()?;
     if !["localhost", "127.0.0.1", "[::1]"].contains(&host) {
@@ -245,6 +253,20 @@ mod tests {
         let url = "https://Bücher.example";
         assert!(matches!(opencode_api::js::parse_url(url), Err(opencode_api::js::UrlError::NonAsciiHost(_))));
         assert!(links(&[url.into()], "abc", 600).contains("  https://Bücher.example/auth/connect/abc\n\n  ████"));
-        assert_eq!(ssh_hint(url), None);
+        assert_eq!(ssh_hint(url, &[], None), None);
+    }
+
+    #[test]
+    fn ssh_hint_skips_wildcard_and_remote_services() {
+        let local = ["http://127.0.0.1:4096".to_owned()];
+        let local_v6 = ["http://[::1]:4096".to_owned()];
+        let lan = ["http://127.0.0.1:4096".to_owned(), "http://192.168.1.20:4096".to_owned()];
+        assert!(ssh_hint("http://127.0.0.1:4096", &local, None).is_some());
+        assert!(ssh_hint("http://127.0.0.1:4096", &local, Some("127.0.0.1")).is_some());
+        assert_eq!(ssh_hint("http://127.0.0.1:4096", &lan, None), None);
+        assert_eq!(ssh_hint("http://127.0.0.1:4096", &local, Some("0.0.0.0")), None);
+        assert_eq!(ssh_hint("http://[::1]:4096", &local_v6, Some("::")), None);
+        assert_eq!(ssh_hint("http://[::1]:4096", &local_v6, Some("[::]")), None);
+        assert_eq!(ssh_hint("http://192.168.1.20:4096", &[], None), None);
     }
 }

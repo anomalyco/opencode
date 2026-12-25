@@ -1,5 +1,5 @@
-// `pair` against the registered service: links for every server URL, a QR code of the reachable ones, and the
-// SSH hint on stderr because the service listens on a loopback address.
+// `pair` against the registered service: links for every server URL, a QR code of the reachable ones, and no
+// SSH hint on stderr because a non-loopback URL is advertised.
 import { defineCli } from "../../cli/run"
 import { env, info, masked, pairRoute, register } from "../C.8/fixture"
 

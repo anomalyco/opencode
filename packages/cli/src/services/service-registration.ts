@@ -1,6 +1,6 @@
 export * as ServiceRegistration from "./service-registration"
 
-import { Service, type Info } from "@opencode/client/effect/service"
+import { localURL, Service, type Info } from "@opencode/client/effect/service"
 import path from "node:path"
 import { Duration, Effect, FileSystem, Schedule, Schema } from "effect"
 import { HttpServer } from "effect/http"
@@ -25,7 +25,7 @@ export const register = Effect.fnUntraced(function* (options: {
   const info = {
     id: options.id,
     version: OPENCODE_VERSION,
-    url: HttpServer.formatAddress(options.address),
+    url: localURL(HttpServer.formatAddress(options.address)),
     pid: process.pid,
     password: options.password,
   }

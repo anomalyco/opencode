@@ -9,6 +9,7 @@ use opencode_local::paths::{self, Paths};
 use opencode_local::registration;
 use opencode_service::connect::{self, Env, Options, Source};
 use opencode_service::delegate;
+use opencode_service::probe;
 use opencode_tui::plugins::host::External;
 use opencode_tui::{Args, Deps, Launch, Route, app::Roots};
 use opencode_util::{err, error, retained};
@@ -156,7 +157,9 @@ fn storage_key(state: &std::path::Path, channel: &str, server: &str) -> Option<S
     let url = opencode_api::js::parse_url(server).ok()?;
     let address = url.origin().ascii_serialization() + url.path().trim_end_matches('/');
     let registered = registration::read(&state.join(channel::filename(channel)));
-    if registered.is_some_and(|registered| registered.url.trim_end_matches('/') == address) {
+    if registered
+        .is_some_and(|registered| probe::local_url(&registered.url).trim_end_matches('/') == probe::local_url(&address))
+    {
         return None;
     }
     Some(opencode_util::hash::sha256_hex(address.as_bytes()))
@@ -195,12 +198,30 @@ mod tests {
         std::fs::write(state.path().join("service.json"), json!({ "url": local, "pid": 1 }).to_string()).unwrap();
         let key = |server: &str| super::storage_key(state.path(), "dev", server);
         assert_eq!(key(&format!("{local}/")), None);
+        assert_eq!(key("http://0.0.0.0:49374"), None);
         let first = key("https://EXAMPLE.com:443/first/");
         // `Hash.sha256(url.origin + pathname)` as TypeScript names the file.
         assert_eq!(first, Some(opencode_util::hash::sha256_hex(b"https://example.com/first")));
         assert_eq!(key("https://example.com/first"), first);
         assert_ne!(key("https://example.com/second"), first);
         assert!(key("http://127.0.0.1:5000").is_some());
+        assert_eq!(key("http://0.0.0.0:5000"), Some(opencode_util::hash::sha256_hex(b"http://0.0.0.0:5000")));
+        std::fs::write(
+            state.path().join("service.json"),
+            json!({ "url": "http://0.0.0.0:49374", "pid": 1 }).to_string(),
+        )
+        .unwrap();
+        assert_eq!(key(local), None);
+        assert_eq!(key("http://0.0.0.0:49374"), None);
+        assert_eq!(key("http://0.0.0.0:49374/"), None);
+        assert!(key("http://[::]:49374").is_some());
+        for registered in ["http://[::1]:49374", "http://[::]:49374"] {
+            std::fs::write(state.path().join("service.json"), json!({ "url": registered, "pid": 1 }).to_string())
+                .unwrap();
+            assert_eq!(key("http://[::1]:49374"), None);
+            assert_eq!(key("http://[::]:49374"), None);
+            assert_eq!(key("http://[::]:49374/"), None);
+        }
     }
 
     #[test]

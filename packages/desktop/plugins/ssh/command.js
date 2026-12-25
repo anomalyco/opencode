@@ -641,7 +641,7 @@ command.remoteAddress = function remoteAddress(url) {
     if (!(lower === "127.0.0.1" || lower === "localhost" || lower === "0.0.0.0" || lower === "[::]" || lower === "[::1]")) {
         return [null, null];
     }
-    return [lower === "[::1]" ? "[::1]" : "127.0.0.1", Number(port)];
+    return [lower === "[::1]" || lower === "[::]" ? "[::1]" : "127.0.0.1", Number(port)];
 };
 
 // `sshHostname`: the host a target ends with, for display.
