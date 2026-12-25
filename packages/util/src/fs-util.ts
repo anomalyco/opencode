@@ -110,10 +110,10 @@ export namespace FSUtil {
 
       const ensureDir = Effect.fn("FileSystem.ensureDir")(function* (path: string) {
         yield* fs.makeDirectory(path, { recursive: true }).pipe(
-          // Bun on Windows can throw EEXIST here despite recursive mode.
-          // https://github.com/oven-sh/bun/issues/21901
+          // Bun on Windows can throw EEXIST here despite recursive mode (oven-sh/bun#21901),
+          // and CreateDirectoryW returns ERROR_ACCESS_DENIED (EPERM) on existing volume roots.
           Effect.catchIf(
-            (error) => error.reason._tag === "AlreadyExists",
+            (error) => error.reason._tag === "AlreadyExists" || isAccessDenied(error),
             (error) => isDir(path).pipe(Effect.flatMap((exists) => (exists ? Effect.void : Effect.fail(error)))),
           ),
         )
@@ -131,7 +131,7 @@ export namespace FSUtil {
             (e) => e.reason._tag === "NotFound",
             () =>
               Effect.gen(function* () {
-                yield* fs.makeDirectory(dirname(path), { recursive: true })
+                yield* ensureDir(dirname(path))
                 yield* write
               }),
           ),
