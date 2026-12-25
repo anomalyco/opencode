@@ -442,8 +442,29 @@ pub fn maker_of(id: &str, family: Option<&str>) -> Option<&'static str> {
         {
             return Some("mistral");
         }
-        if has("llama") {
+        if has("llama") || has("muse") {
             return Some("meta");
+        }
+        if has("mimo") {
+            return Some("xiaomi");
+        }
+        if has("nemotron") {
+            return Some("nvidia");
+        }
+        if has("hy3") || has("hy4") {
+            return Some("tencent");
+        }
+        if has("longcat") {
+            return Some("meituan");
+        }
+        if has("step-") {
+            return Some("stepfun");
+        }
+        if has("inkling") {
+            return Some("thinkingmachines");
+        }
+        if has("beam") {
+            return Some("reflection");
         }
         if has("minimax") {
             return Some("minimax");

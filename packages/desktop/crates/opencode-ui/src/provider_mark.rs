@@ -82,8 +82,29 @@ pub fn downstream_maker(model_id: &str) -> Option<&'static str> {
             if starts_with_ascii_ci(bytes, b"qwen") || tok.eq_ignore_ascii_case("qwq") {
                 return Some("alibaba");
             }
-            if starts_with_ascii_ci(bytes, b"llama") {
+            if starts_with_ascii_ci(bytes, b"llama") || tok.eq_ignore_ascii_case("muse") {
                 return Some("meta");
+            }
+            if tok.eq_ignore_ascii_case("mimo") {
+                return Some("xiaomi");
+            }
+            if starts_with_ascii_ci(bytes, b"nemotron") {
+                return Some("nvidia");
+            }
+            if eq_any_ascii_ci(tok, &["hy3", "hy4"]) {
+                return Some("tencent");
+            }
+            if tok.eq_ignore_ascii_case("longcat") {
+                return Some("meituan");
+            }
+            if tok_idx == 0 && tok.eq_ignore_ascii_case("step") {
+                return Some("stepfun");
+            }
+            if tok.eq_ignore_ascii_case("inkling") {
+                return Some("thinkingmachines");
+            }
+            if tok.eq_ignore_ascii_case("beam") {
+                return Some("reflection");
             }
             prev = tok;
         }
