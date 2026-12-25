@@ -164,6 +164,41 @@ fn turn_translation() {
             ] }),
         ),
         (
+            "ignores empty and rewritten ended snapshots and separates shared ordinals",
+            false,
+            live(vec![
+                text_delta(ROOT, "msg_a", "same", 0),
+                reasoning_delta(ROOT, "msg_a", "thi", 0),
+                durable_event(
+                    "session.text.ended",
+                    json!({ "sessionID": ROOT, "assistantMessageID": "msg_a", "ordinal": 0, "text": "same" }),
+                ),
+                durable_event(
+                    "session.reasoning.ended",
+                    json!({ "sessionID": ROOT, "assistantMessageID": "msg_a", "ordinal": 0, "text": "think" }),
+                ),
+                text_delta(ROOT, "msg_b", "draft", 0),
+                durable_event(
+                    "session.text.ended",
+                    json!({ "sessionID": ROOT, "assistantMessageID": "msg_b", "ordinal": 0, "text": "revised" }),
+                ),
+                durable_event(
+                    "session.text.ended",
+                    json!({ "sessionID": ROOT, "assistantMessageID": "msg_c", "ordinal": 0, "text": "" }),
+                ),
+                durable_event(
+                    "session.reasoning.ended",
+                    json!({ "sessionID": ROOT, "assistantMessageID": "msg_c", "ordinal": 0, "text": "" }),
+                ),
+            ]),
+            json!({ "updates": [
+                { "sessionUpdate": "agent_message_chunk", "messageId": "msg_a", "content": { "text": "same" } },
+                { "sessionUpdate": "agent_thought_chunk", "messageId": "msg_a:reasoning:0", "content": { "text": "thi" } },
+                { "sessionUpdate": "agent_thought_chunk", "messageId": "msg_a:reasoning:0", "content": { "text": "nk" } },
+                { "sessionUpdate": "agent_message_chunk", "messageId": "msg_b", "content": { "text": "draft" } },
+            ] }),
+        ),
+        (
             "ends a length-limited step with max_tokens",
             false,
             live(vec![step_ended(ROOT, "msg_1", "length", usage(1, 1, 0, 0, 0)), succeeded(ROOT)]),

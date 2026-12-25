@@ -147,6 +147,32 @@ const rows: Row[] = [
     },
   },
   {
+    name: "ignores empty and rewritten ended snapshots and separates shared ordinals",
+    events: live(
+      textDelta(root, "msg_a", "same"),
+      reasoningDelta(root, "msg_a", "thi", 0),
+      durableEvent("session.text.ended", { sessionID: root, assistantMessageID: "msg_a", ordinal: 0, text: "same" }),
+      durableEvent("session.reasoning.ended", {
+        sessionID: root,
+        assistantMessageID: "msg_a",
+        ordinal: 0,
+        text: "think",
+      }),
+      textDelta(root, "msg_b", "draft"),
+      durableEvent("session.text.ended", { sessionID: root, assistantMessageID: "msg_b", ordinal: 0, text: "revised" }),
+      durableEvent("session.text.ended", { sessionID: root, assistantMessageID: "msg_c", ordinal: 0, text: "" }),
+      durableEvent("session.reasoning.ended", { sessionID: root, assistantMessageID: "msg_c", ordinal: 0, text: "" }),
+    ),
+    expected: {
+      updates: [
+        { sessionUpdate: "agent_message_chunk", messageId: "msg_a", content: { text: "same" } },
+        { sessionUpdate: "agent_thought_chunk", messageId: "msg_a:reasoning:0", content: { text: "thi" } },
+        { sessionUpdate: "agent_thought_chunk", messageId: "msg_a:reasoning:0", content: { text: "nk" } },
+        { sessionUpdate: "agent_message_chunk", messageId: "msg_b", content: { text: "draft" } },
+      ],
+    },
+  },
+  {
     name: "ends a normal turn with end_turn",
     events: live(stepEnded(root, "msg_1"), succeeded(root)),
     expected: { response: { stopReason: "end_turn", usage: { inputTokens: 1, outputTokens: 1, totalTokens: 2 } } },
