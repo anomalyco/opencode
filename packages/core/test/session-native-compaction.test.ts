@@ -334,6 +334,24 @@ it.live(
   15000,
 )
 
+it.live("trigger compaction retains earlier users across pages of history in order", () =>
+  Effect.gen(function* () {
+    const fixture = yield* setup()
+    const texts = Array.from({ length: 120 }, (_, index) => `Request ${index}`)
+    yield* Effect.forEach(texts, (text, index) =>
+      index === 60
+        ? Effect.andThen(fixture.prompt("Synthetic context", "shell"), fixture.prompt(text))
+        : fixture.prompt(text),
+    )
+    expect(yield* fixture.compact).toEqual({ status: "completed" })
+    expect(
+      decode(yield* fixture.checkpoint)
+        .filter((message) => message.role === "user")
+        .map((message) => message.content),
+    ).toEqual(texts.map((text) => [TextPart.make(text)]))
+  }),
+)
+
 it.live("manual and automatic endpoint compaction keep the provider replacement unchanged", () =>
   Effect.gen(function* () {
     const fixture = yield* setup({ endpoint: true })

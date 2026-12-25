@@ -28,6 +28,7 @@ import type { SessionContext } from "./context.js"
 import { SessionEvent } from "./event.js"
 import { SessionHistory } from "./history.js"
 import type { SessionMessage } from "./message.js"
+import type { SessionSchema } from "./schema.js"
 import { SessionModelRequest } from "./model-request.js"
 import { SessionRunnerModel } from "./runner/model.js"
 import { SessionRunnerRetry } from "./runner/retry.js"
@@ -619,8 +620,7 @@ export const layer = Layer.effect(
       const send = (request: LLMRequest) => {
         if (ai.canCompact(request, { mechanism: "trigger" })) {
           return Effect.gen(function* () {
-            const history = yield* SessionHistory.load(db, context.session.id, "local").pipe(Effect.orDie)
-            const retained = recentUserMessages(history, context.model, keep)
+            const retained = yield* retainedUserMessages(db, context.session.id, context.model, keep)
             const response = yield* llm
               .compact(request, { ...prepared.options, mechanism: "trigger" })
               .pipe(Effect.provideContext(prepared.context ?? Context.empty()))
@@ -1174,8 +1174,39 @@ export const recentUserMessages = (
   model: Pick<SessionContext.Loaded["model"], "ref" | "capabilities" | "model">,
   keep: number,
 ) => {
+  const sendable = sendableTaskInputs(messages, model)
+  return sendable.slice(oldestToDrop(sendable, estimateMessage, keep))
+}
+
+/**
+ * {@link recentUserMessages} over the session's original transcript, read newest first only until older messages
+ * would fall outside `keep`, so a long session is not loaded whole.
+ */
+const retainedUserMessages = Effect.fnUntraced(function* (
+  db: Database.Interface["db"],
+  sessionID: SessionSchema.ID,
+  model: Pick<SessionContext.Loaded["model"], "ref" | "capabilities" | "model">,
+  keep: number,
+) {
+  let messages: ReadonlyArray<SessionMessage.Info> = []
+  let before: number | undefined
+  // Pages double, so a few large messages read little and many small ones take few queries.
+  for (let limit = 8; ; limit = Math.min(limit * 2, 512)) {
+    const page = yield* SessionHistory.inputs(db, sessionID, limit, before).pipe(Effect.orDie)
+    messages = [...page.messages, ...messages]
+    const sendable = sendableTaskInputs(messages, model)
+    const start = oldestToDrop(sendable, estimateMessage, keep)
+    if (start > 0 || page.done || page.seq === undefined) return sendable.slice(start)
+    before = page.seq
+  }
+})
+
+const sendableTaskInputs = (
+  messages: ReadonlyArray<SessionMessage.Info>,
+  model: Pick<SessionContext.Loaded["model"], "ref" | "capabilities" | "model">,
+) => {
   const users = messages.filter(isTaskInput).map((message) => ({ ...message, skills: undefined }))
-  const sendable = SessionModelRequest.boundMedia(
+  return SessionModelRequest.boundMedia(
     SessionModelRequest.unsupportedParts(
       toLLMMessages(users, model.ref),
       model.capabilities,
@@ -1183,7 +1214,6 @@ export const recentUserMessages = (
       model.model.api.name,
     ),
   )
-  return sendable.slice(oldestToDrop(sendable, estimateMessage, keep))
 }
 
 const total = (estimate: Estimate) => estimate.measured + estimate.estimated

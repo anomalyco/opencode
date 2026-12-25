@@ -357,6 +357,37 @@ export const load = Effect.fn("SessionHistory.load")(function* (
   return (yield* messageEntries(db, sessionID, boundary)).map((entry) => entry.message)
 })
 
+/**
+ * The user and synthetic messages `load(db, sessionID, "local")` would return, newest first in pages of `limit`, each
+ * page in chronological order. Pass the first `seq` of a page as `before` for the next one. Reads no assistant rows.
+ */
+export const inputs = Effect.fn("SessionHistory.inputs")(function* (
+  db: DatabaseService,
+  sessionID: SessionSchema.ID,
+  limit: number,
+  before?: number,
+) {
+  const compaction = yield* latestCompaction(db, sessionID, "local")
+  const rows = yield* db
+    .select()
+    .from(SessionMessageTable)
+    .where(
+      and(
+        eq(SessionMessageTable.session_id, sessionID),
+        inArray(SessionMessageTable.type, ["user", "synthetic"]),
+        compaction ? gte(SessionMessageTable.seq, compaction.seq) : undefined,
+        before === undefined ? undefined : lt(SessionMessageTable.seq, before),
+      ),
+    )
+    .orderBy(desc(SessionMessageTable.seq))
+    .limit(limit)
+    .all()
+    .pipe(Effect.orDie)
+  const page = rows.toReversed()
+  const messages = yield* decodeMessageRows(db, page)
+  return { seq: page[0]?.seq, messages, done: rows.length < limit }
+})
+
 /** Message-only replay skips loading and rendering the instruction baseline. */
 export const entriesForRunner = Effect.fn("SessionHistory.entriesForRunner")(function* (
   db: DatabaseService,
