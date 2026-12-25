@@ -154,6 +154,47 @@ const rejectSessionPermissions = (body: NonNullable<Init["body"]>) =>
       return yield* Effect.fail(new Error("opencode:// cannot set session permissions."))
   })
 
+const BODY_PREVIEW_LIMIT = 500
+
+const truncateBody = (value: string) =>
+  value.length > BODY_PREVIEW_LIMIT ? `${value.slice(0, BODY_PREVIEW_LIMIT)}…` : value
+
+const decodeDirectory = (value: string) => {
+  try {
+    return decodeURIComponent(value)
+  } catch {
+    return value
+  }
+}
+
+const apiDirectory = (headers: Headers, target: URL) => {
+  const header = headers.get("x-opencode-directory")
+  if (header) return decodeDirectory(header)
+  return target.searchParams.get("location[directory]") || undefined
+}
+
+const bodyPreview = (body: Init["body"] | null | undefined): string | undefined => {
+  if (body === undefined || body === null) return undefined
+  if (typeof body === "string") return body.length === 0 ? undefined : truncateBody(body)
+  if (body instanceof URLSearchParams) {
+    const text = body.toString()
+    return text.length === 0 ? undefined : truncateBody(text)
+  }
+  if (body instanceof Blob) return body.size === 0 ? undefined : `<${body.size} bytes>`
+  if (body instanceof Uint8Array || body instanceof ArrayBuffer) {
+    const bytes = body instanceof Uint8Array ? body : new Uint8Array(body)
+    if (bytes.byteLength === 0) return undefined
+    if (bytes.byteLength > BODY_PREVIEW_LIMIT * 4) return `<${bytes.byteLength} bytes>`
+    try {
+      return truncateBody(new TextDecoder("utf-8", { fatal: true }).decode(bytes))
+    } catch {
+      return `<${bytes.byteLength} bytes>`
+    }
+  }
+  const text = String(body)
+  return text.length === 0 ? undefined : truncateBody(text)
+}
+
 // No timeout: the request runs in this process and ends with the execute call.
 const fetchOpencode = (url: string, init: Init) =>
   Effect.gen(function* () {
@@ -169,8 +210,7 @@ const fetchOpencode = (url: string, init: Init) =>
     if (!apiMethods.has(method))
       return yield* Effect.fail(new TypeError(`Unsupported HTTP method "${String(init.method)}" for opencode:// URLs.`))
     const api = Option.getOrElse(yield* Effect.serviceOption(CodeModeApi.Service), () => CodeModeApi.unavailable)
-    if (api === CodeModeApi.unavailable || api === CodeModeApi.disabled)
-      return streamingResponse(yield* api.fetch(new Request(target.href)), false)
+    if (!CodeModeApi.isAvailable(api)) return streamingResponse(yield* api.fetch(new Request(target.href)), false)
     const signal = init.signal ? AbortSignal.any([execution.signal, init.signal]) : execution.signal
     if (signal.aborted)
       return yield* Effect.fail(
@@ -186,13 +226,19 @@ const fetchOpencode = (url: string, init: Init) =>
     const body = method === "GET" || method === "HEAD" ? undefined : yield* resolveBody(init.body)
     if (body !== undefined && body !== null && isSessionWrite(method, target.pathname))
       yield* rejectSessionPermissions(body)
-    // The call is checked as the `opencode api` command that would make it, so shell rules for that command cover it
-    // too, and saving approval saves what the shell tool saves for it.
-    yield* ask(permission, url, {
-      action: "shell",
-      resources: [`opencode api ${method.toLowerCase()} ${path}`],
-      save: [`opencode api ${method.toLowerCase()} *`],
-      metadata: display([url, init]),
+    const canonical = `opencode://${path}`
+    const directory = apiDirectory(headers, target)
+    const preview = bodyPreview(body)
+    yield* ask(permission, canonical, {
+      action: "opencode_api",
+      resources: [`${method} ${path}`],
+      save: [`${method} *`],
+      metadata: {
+        method,
+        url: canonical,
+        ...(directory !== undefined ? { directory } : {}),
+        ...(preview !== undefined ? { body: preview } : {}),
+      },
       ...Permission.invocation(execution),
     })
     if (method !== "GET" && method !== "HEAD" && typeof body === "string" && !headers.has("content-type"))

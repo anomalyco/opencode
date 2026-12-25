@@ -14,6 +14,9 @@ import { Image } from "../image.js"
 import { Mime } from "../mime.js"
 import { Plugin } from "../plugin/service.js"
 import { PluginHooks } from "../plugin/hooks.js"
+import { Agent } from "../agent.js"
+import { PermissionPolicy } from "../permission/policy.js"
+import { SkillPlugin } from "../plugin/skill.js"
 import { Skill } from "../skill.js"
 import { SessionBlob } from "./blob.js"
 import { AttachmentError, SkillNotFoundError } from "./error.js"
@@ -50,7 +53,7 @@ export const prepare = Effect.fn("SessionPrompt.prepare")(function* (request: {
     metadata: structuredClone(request.input.metadata),
     delivery: request.input.delivery ?? "steer",
   })
-  const prompt = yield* materialize(event.prompt, { stage: true })
+  const prompt = yield* materialize(event.prompt, { stage: true, session: request.session })
   return {
     type: "user",
     payload: SessionInbox.UserPayload.make({ ...prompt, metadata: event.metadata }),
@@ -60,7 +63,7 @@ export const prepare = Effect.fn("SessionPrompt.prepare")(function* (request: {
 
 export const materialize = Effect.fn("SessionPrompt.materialize")(function* (
   input: PromptInput.Prompt,
-  options: { stage: boolean },
+  options: { stage: boolean; session?: Session.Info },
 ) {
   const files = input.files
     ? yield* Effect.forEach(input.files, (file) => materializeAttachment(file, options.stage), { concurrency: 8 })
@@ -79,12 +82,25 @@ export const materialize = Effect.fn("SessionPrompt.materialize")(function* (
         const skill = yield* skillService.resolve(attachment.id)
         if (!skill) return yield* new SkillNotFoundError({ skill: attachment.id })
         prepared.set(skill.id, skill.name)
-        const content = yield* skillService.instructions(skill.id)
+        const loaded = { ...skill, content: yield* skillService.instructions(skill.id) }
         const files = yield* skillService.files(skill.id)
+        const session = options.session
+        const scoped =
+          session && SkillPlugin.isOpencodeSkill(loaded)
+            ? yield* Effect.gen(function* () {
+                const agents = Option.getOrUndefined(yield* Effect.serviceOption(Agent.Service))
+                const agent = agents ? yield* agents.resolve(session.agent) : undefined
+                const policy = PermissionPolicy.fromRules(
+                  agents ? (agent?.permissions ?? [{ action: "*", resource: "*", effect: "deny" }]) : [],
+                  session.permissions ?? [],
+                )
+                return SkillPlugin.forPolicy(loaded, files, policy)
+              })
+            : { skill: loaded, files }
         return {
           id: skill.id,
           name: skill.name,
-          text: (yield* Skill.prepare(fs, { ...skill, content }, files).pipe(Effect.orDie)).output,
+          text: (yield* Skill.prepare(fs, scoped.skill, scoped.files).pipe(Effect.orDie)).output,
           mention: attachment.mention,
         }
       }),

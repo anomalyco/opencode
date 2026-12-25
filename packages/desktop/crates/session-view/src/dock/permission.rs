@@ -391,6 +391,7 @@ fn question(action: &str, count: usize) -> String {
         "edit" => t!("rune.permission.edit"),
         "external_directory" => t!("rune.permission.directory"),
         "webfetch" => t!("rune.permission.fetch"),
+        "opencode_api" => t!("rune.permission.api"),
         "websearch" => t!("rune.permission.search"),
         "glob" => t!("rune.permission.glob"),
         "grep" => t!("rune.permission.grep"),
@@ -426,7 +427,7 @@ fn detail_row(p: &Pal, action: &str, index: usize, line: String, kind: Detail) -
             let glyph = match action {
                 "read" | "edit" => &ic::FILE_DOCUMENT,
                 "external_directory" | "list" => &ic::FOLDER,
-                "webfetch" => &ic::GLOBE,
+                "webfetch" | "opencode_api" => &ic::GLOBE,
                 "websearch" | "glob" | "grep" => &ic::MAGNIFYING_GLASS,
                 _ => return words.dir(Direction::Auto),
             };
@@ -524,6 +525,23 @@ fn build_permission_details(
                 })
                 .collect();
             push_resources(&mut lines, is_shell, remaining);
+        }
+    } else if let Some(PermissionInput::Api { method, url, directory, body }) = input {
+        let target = match (method.is_empty(), url.is_empty()) {
+            (false, false) => format!("{method} {url}"),
+            (true, false) => url.clone(),
+            _ => String::new(),
+        };
+        if !target.is_empty() {
+            lines.push((target, Detail::Target));
+        } else {
+            push_resources(&mut lines, false, resources);
+        }
+        if !directory.is_empty() {
+            lines.push((format!("Directory: {directory}"), Detail::Argument));
+        }
+        if !body.is_empty() {
+            lines.push((format!("Body: {body}"), Detail::Argument));
         }
     } else if let Some(PermissionInput::Publish { title, provider, destination, visibility }) = input {
         if expanded {
@@ -662,6 +680,7 @@ fn face_inner(s: &dyn face_ops::PermFaceOps, p: &Pal) -> Option<Vec<El>> {
         _ if code.is_some() => Some(t!("rune.permission.script").to_owned()),
         _ if automation.is_some() => None,
         Some(PermissionInput::Publish { provider, .. }) if !provider.is_empty() => Some(capitalize(provider)),
+        Some(PermissionInput::Api { .. }) => None,
         Some(_) => Some(t!("rune.permission.details").to_owned()),
         None => None,
     };

@@ -727,6 +727,7 @@
   "rune.permission.allFiles": "All files (*)",
   "rune.permission.allResources": "All resources (*)",
   "rune.permission.allowAutomation": "Allow automation",
+  "rune.permission.api": "Call the OpenCode API?",
   "rune.permission.automation": "Allow this automation to use {{action}}?",
   "rune.permission.automationRead": "Allow this automation to read files?",
   "rune.permission.command": "Run this command?",

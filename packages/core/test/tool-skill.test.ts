@@ -4,9 +4,12 @@ import { describe, expect } from "bun:test"
 import { Effect, Layer } from "effect"
 import { AppNodeBuilder } from "@opencode/core/effect/app-node-builder"
 import { LayerNode } from "@opencode/util/effect/layer-node"
+import { Agent } from "@opencode/core/agent"
 import { Permission } from "@opencode/core/permission"
+import { SkillPlugin } from "@opencode/core/plugin/skill"
 import { AbsolutePath } from "@opencode/core/schema"
 import { Session } from "@opencode/core/session"
+import { SessionStore } from "@opencode/core/session/store"
 import { Skill } from "@opencode/core/skill"
 import { Config } from "@opencode/core/config"
 import { Bus } from "@opencode/core/bus"
@@ -25,12 +28,60 @@ import { registerIntegrationPolicy, setOrganizationPolicy } from "./fixture/poli
 const skillToolNode = makeLocationNode({
   name: "test/skill-tool-plugin",
   layer: Layer.effectDiscard(registerToolPlugin(SkillTool.Plugin)),
-  deps: [Tool.node, FSUtil.node, Skill.node, Permission.node],
+  deps: [Tool.node, FSUtil.node, Skill.node, Permission.node, Agent.node, SessionStore.node],
 })
 
 const sessionID = Session.ID.make("ses_skill_tool_test")
 
 describe("SkillTool", () => {
+  it.effect("hides opencode:// from the opencode skill when the session agent denies opencode_api", () =>
+    Effect.gen(function* () {
+      const skills = yield* Skill.Service
+      const tools = yield* Tool.Service
+      const agents = yield* Agent.Service
+      yield* skills.transform((editor) =>
+        editor.add(
+          Skill.Info.make({
+            id: Skill.ID.make("opencode"),
+            name: Skill.Name.make("OpenCode"),
+            path: AbsolutePath.make("skill://opencode/SKILL.md"),
+            content: 'Use fetch("opencode:///api/info")',
+          }),
+          { "api.md": "endpoints", "api/session.md": "sessions" },
+        ),
+      )
+      yield* agents.transform((editor) =>
+        editor.update(toolIdentity.agent, (agent) => {
+          agent.permissions = [
+            { action: "*", resource: "*", effect: "allow" },
+            { action: "opencode_api", resource: "*", effect: "deny" },
+          ]
+        }),
+      )
+      const result = yield* executeTool(tools, {
+        sessionID,
+        ...toolIdentity,
+        call: { type: "tool-call", id: "call-opencode-skill", name: "skill", input: { id: "opencode" } },
+      })
+      const text = result.content?.map((part) => (part.type === "text" ? part.text : "")).join("") ?? ""
+      expect(text).toContain(SkillPlugin.OpencodeContent.trim())
+      expect(text).not.toContain("opencode://")
+      expect(text).not.toContain("api.md")
+      expect(text).not.toContain("api/session.md")
+    }).pipe(
+      Effect.provide(
+        AppNodeBuilder.build(
+          LayerNode.group([Tool.node, skillToolNode, Skill.node, Agent.node, Config.node, Bus.node]),
+          [
+            Config.node.replace(Config.testLayer()),
+            Permission.node.replace(permissionLayer({ assert: () => Effect.void })),
+            Image.node.replace(imagePassthrough),
+          ],
+        ),
+      ),
+    ),
+  )
+
   it.effect("refuses a policy-blocked skill before authorization or content preparation", () =>
     Effect.gen(function* () {
       const skills = yield* Skill.Service

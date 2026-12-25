@@ -122,6 +122,10 @@ struct PermissionMeta {
     destination: String,
     title: String,
     visibility: String,
+    method: String,
+    url: String,
+    directory: String,
+    body: String,
     required: bool,
 }
 
@@ -139,6 +143,10 @@ strict_map!('de, PermissionMeta, PermissionMeta::default(), |map| {
             "destination" => out.destination = map.next_value::<StrictLenientString>()?.0.unwrap_or_default(),
             "title" => out.title = map.next_value::<StrictLenientString>()?.0.unwrap_or_default(),
             "visibility" => out.visibility = map.next_value::<StrictLenientString>()?.0.unwrap_or_default(),
+            "method" => out.method = map.next_value::<StrictLenientString>()?.0.unwrap_or_default(),
+            "url" => out.url = map.next_value::<StrictLenientString>()?.0.unwrap_or_default(),
+            "directory" => out.directory = map.next_value::<StrictLenientString>()?.0.unwrap_or_default(),
+            "body" => out.body = map.next_value::<StrictLenientString>()?.0.unwrap_or_default(),
             "input" => out.input = map.next_value::<InputLines>()?.0,
             "required" => out.required = map.next_value::<StrictLenientBool>()?.0 == Some(true),
             _ => {
@@ -199,6 +207,13 @@ strict_map!('de, WirePermission, WirePermission(None), |map| {
             provider: meta.provider,
             destination: meta.destination,
             visibility: meta.visibility,
+        })
+    } else if action == "opencode_api" && (!meta.method.is_empty() || !meta.url.is_empty()) {
+        Some(PermissionInput::Api {
+            method: meta.method,
+            url: meta.url,
+            directory: meta.directory,
+            body: meta.body,
         })
     } else {
         meta.input.map(PermissionInput::Arguments)

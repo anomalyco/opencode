@@ -1,7 +1,9 @@
 import { describe, expect } from "bun:test"
 import { AppNodeBuilder } from "@opencode/core/effect/app-node-builder"
+import { CodeModeApi } from "@opencode/core/codemode/api"
 import { Config } from "@opencode/core/config"
 import { Environment } from "@opencode/core/environment/index"
+import { PermissionPolicy } from "@opencode/core/permission/policy"
 import { Workspace } from "@opencode/core/workspace"
 import { Document, Info } from "@opencode/schema/config"
 import { Effect, Layer, Stream } from "effect"
@@ -21,6 +23,9 @@ const sandboxEnvironment = Layer.succeed(
   Environment.Service,
   Environment.workspace(Workspace.ID.make("wrk_skill"), Environment.makeMemoryDriver()),
 )
+const liveApi = Layer.succeed(CodeModeApi.Service, { fetch: () => Effect.succeed(new Response("ok")) })
+const unavailableApi = Layer.succeed(CodeModeApi.Service, CodeModeApi.unavailable)
+const disabledApi = Layer.succeed(CodeModeApi.Service, CodeModeApi.disabled)
 const config = (plugins: Info["plugins"] = []) =>
   Layer.succeed(
     Config.Service,
@@ -43,7 +48,12 @@ describe("SkillPlugin.Plugin", () => {
             reload: skill.reload,
           },
         }),
-      ).pipe(Effect.provide(config()), Effect.provide(Flag.testLayer()), Effect.provide(localEnvironment))
+      ).pipe(
+        Effect.provide(config()),
+        Effect.provide(Flag.testLayer()),
+        Effect.provide(localEnvironment),
+        Effect.provide(unavailableApi),
+      )
       const skills = yield* skill.list()
       const report = skills.find((item) => item.id === "report")
 
@@ -88,6 +98,7 @@ describe("SkillPlugin.Plugin", () => {
       ),
       Effect.provide(Flag.testLayer()),
       Effect.provide(localEnvironment),
+      Effect.provide(unavailableApi),
     ),
   )
 
@@ -102,27 +113,82 @@ describe("SkillPlugin.Plugin", () => {
         Effect.provide(config()),
         Effect.provide(Flag.testLayer([], { app: { channel: "local" } })),
         Effect.provide(sandboxEnvironment),
+        Effect.provide(liveApi),
       )
       const opencode = (yield* skill.list()).find((item) => item.id === "opencode")
       expect(opencode?.content).toBe(SkillPlugin.OpencodeContent)
       expect(opencode?.content).not.toContain("opencode://")
+      expect(yield* skill.files(Skill.ID.make("opencode"))).toEqual([])
     }),
   )
 
-  it.effect("advertises opencode:// fetch in the opencode skill on the server's own environment", () =>
+  it.effect("leaves opencode:// fetch out of the opencode skill when CodeModeApi is unavailable or disabled", () =>
     Effect.gen(function* () {
       const skill = yield* Skill.Service
-      yield* SkillPlugin.Plugin.effect(
-        host({
-          skill: { list: () => Effect.die("unused skill.list"), transform: skill.transform, reload: skill.reload },
-        }),
-      ).pipe(
-        Effect.provide(config()),
-        Effect.provide(Flag.testLayer([], { app: { channel: "local" } })),
-        Effect.provide(localEnvironment),
-      )
-      const opencode = (yield* skill.list()).find((item) => item.id === "opencode")
-      expect(opencode?.content).toContain("opencode://")
+      for (const apiLayer of [unavailableApi, disabledApi]) {
+        yield* SkillPlugin.Plugin.effect(
+          host({
+            skill: { list: () => Effect.die("unused skill.list"), transform: skill.transform, reload: skill.reload },
+          }),
+        ).pipe(
+          Effect.provide(config()),
+          Effect.provide(Flag.testLayer([], { app: { channel: "local" } })),
+          Effect.provide(localEnvironment),
+          Effect.provide(apiLayer),
+        )
+        const opencode = (yield* skill.list()).find((item) => item.id === "opencode")
+        expect(opencode?.content).toBe(SkillPlugin.OpencodeContent)
+        expect(opencode?.content).not.toContain("opencode://")
+        expect(yield* skill.files(Skill.ID.make("opencode"))).toEqual([])
+      }
     }),
+  )
+
+  it.effect(
+    "advertises opencode:// fetch when available and strips it when policy denies opencode_api or execute",
+    () =>
+      Effect.gen(function* () {
+        const skill = yield* Skill.Service
+        yield* SkillPlugin.Plugin.effect(
+          host({
+            skill: { list: () => Effect.die("unused skill.list"), transform: skill.transform, reload: skill.reload },
+          }),
+        ).pipe(
+          Effect.provide(config()),
+          Effect.provide(Flag.testLayer([], { app: { channel: "local" } })),
+          Effect.provide(localEnvironment),
+          Effect.provide(liveApi),
+        )
+        const opencode = (yield* skill.list()).find((item) => item.id === "opencode")!
+        const files = yield* skill.files(opencode.id)
+        expect(opencode.content).toContain("opencode://")
+        expect(files).toContain(Skill.parseFilePath("api.md")!)
+
+        const shellDenied = SkillPlugin.forPolicy(
+          opencode,
+          files,
+          PermissionPolicy.fromRules([
+            { action: "*", resource: "*", effect: "allow" },
+            { action: "shell", resource: "*", effect: "deny" },
+            { action: "webfetch", resource: "*", effect: "deny" },
+          ]),
+        )
+        expect(shellDenied.skill.content).toContain("opencode://")
+        expect(shellDenied.files).toEqual(files)
+
+        for (const action of ["opencode_api", "execute"] as const) {
+          const stripped = SkillPlugin.forPolicy(
+            opencode,
+            files,
+            PermissionPolicy.fromRules([
+              { action: "*", resource: "*", effect: "allow" },
+              { action, resource: "*", effect: "deny" },
+            ]),
+          )
+          expect(stripped.skill.content).toBe(SkillPlugin.OpencodeContent)
+          expect(stripped.skill.content).not.toContain("opencode://")
+          expect(stripped.files).toEqual([])
+        }
+      }),
   )
 })

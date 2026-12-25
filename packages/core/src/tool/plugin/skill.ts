@@ -4,8 +4,11 @@ import type { Context } from "@opencode/plugin/effect/plugin"
 import { ToolFailure } from "@opencode/ai/effect"
 import { Effect, Schema } from "effect"
 import { FSUtil } from "@opencode/util/fs-util"
+import { Agent } from "../../agent.js"
 import { Skill } from "../../skill.js"
 import { Permission } from "../../permission.js"
+import { SkillPlugin } from "../../plugin/skill.js"
+import { SessionStore } from "../../session/store.js"
 
 export const name = "skill"
 
@@ -34,6 +37,8 @@ export const Plugin = {
     const fs = yield* FSUtil.Service
     const skills = yield* Skill.Service
     const permission = yield* Permission.Service
+    const agents = yield* Agent.Service
+    const sessions = yield* SessionStore.Service
     yield* ctx.tool
       .transform((editor) =>
         editor.add({
@@ -54,11 +59,20 @@ export const Plugin = {
                   ...(yield* skills.approval(skill.id)),
                   ...Permission.invocation(context),
                 })
-                const { directory, output: content } = yield* Skill.prepare(
-                  fs,
-                  { ...skill, content: yield* skills.instructions(skill.id) },
-                  yield* skills.files(skill.id),
-                )
+                const loaded = { ...skill, content: yield* skills.instructions(skill.id) }
+                const virtualFiles = yield* skills.files(skill.id)
+                const scoped = SkillPlugin.isOpencodeSkill(loaded)
+                  ? yield* Effect.gen(function* () {
+                      const session = yield* sessions.get(context.sessionID)
+                      const agent = yield* agents.resolve(context.agent ?? session?.agent)
+                      const policy = Permission.Policy.fromRules(
+                        agent?.permissions ?? [{ action: "*", resource: "*", effect: "deny" }],
+                        session?.permissions ?? [],
+                      )
+                      return SkillPlugin.forPolicy(loaded, virtualFiles, policy)
+                    })
+                  : { skill: loaded, files: virtualFiles }
+                const { directory, output: content } = yield* Skill.prepare(fs, scoped.skill, scoped.files)
                 return {
                   output: { directory, content },
                   content,

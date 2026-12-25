@@ -149,6 +149,30 @@ pub fn presentation(
                 ..Presentation::default()
             }
         }
+        _ if action == "opencode_api" => {
+            let method = text(&metadata, "method");
+            let url = text(&metadata, "url");
+            let directory = text(&metadata, "directory");
+            let body = text(&metadata, "body");
+            let target =
+                if !method.is_empty() && !url.is_empty() { format!("{method} {url}") } else { or(&url, &first) };
+            let mut lines = Vec::new();
+            if !target.is_empty() {
+                lines.push(format!("Request: {target}"));
+            }
+            if !directory.is_empty() {
+                lines.push(format!("Directory: {}", format_path(&directory)));
+            }
+            if !body.is_empty() {
+                lines.push(format!("Body: {body}"));
+            }
+            Presentation {
+                icon: "%",
+                title: if target.is_empty() { "OpenCode API".to_owned() } else { format!("OpenCode API {target}") },
+                lines,
+                ..Presentation::default()
+            }
+        }
         _ if action == "artifact_publish" => Presentation {
             icon: "↑",
             title: format!(
