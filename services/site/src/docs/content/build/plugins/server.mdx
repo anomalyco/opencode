@@ -797,6 +797,15 @@ const session = await ctx.session.get({ sessionID })
 const messages = await ctx.session.context({ sessionID })
 ```
 
+Server plugins can also look up a session's current internal location, including its workspace ID when present:
+
+```ts
+const location = await ctx.session.location({ sessionID })
+```
+
+This trusted plugin-only lookup can differ from `ctx.location`, which identifies the plugin instance's location.
+A session can move, so look up its current location when needed. The public session API is unchanged.
+
 List sessions a page at a time. To get the next page, pass `cursor.next` back as `cursor`. The cursor remembers your
 filters, so you don't need to repeat them.
 
@@ -879,6 +888,7 @@ Schemas: [`Session.Info`](/build/api#schema-Session.Info), [`Model.Ref`](/build/
 interface SessionContext {
   create(input?: SessionCreateInput, requestOptions?: RequestOptions): Promise<SessionInfo>
   get(input: SessionGetInput, requestOptions?: RequestOptions): Promise<SessionInfo>
+  location(input: { sessionID: string }): Promise<{ directory: string; workspaceID?: string }>
   remove(input: SessionRemoveInput, requestOptions?: RequestOptions): Promise<void>
   context(input: SessionContextInput, requestOptions?: RequestOptions): Promise<readonly SessionMessageInfo[]>
   form: {
