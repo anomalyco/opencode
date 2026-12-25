@@ -12,6 +12,7 @@ import {
 import type { Credential } from "@opencode/schema/credential"
 import type { Model } from "@opencode/schema/model"
 import { getFilename } from "@opencode/util/path"
+import { isRecord } from "@opencode/util/record"
 import { Option, Schema } from "effect"
 import { extension } from "mime-types"
 import path from "path"
@@ -394,6 +395,10 @@ function toLLMMessage(
         }),
       ]
     case "synthetic":
+      // Why: opt-out control messages are durable session
+      // state, not model context; filtering them keeps the prompt and token estimates exact.
+      const adherence = message.metadata?.skillAdherence
+      if (isRecord(adherence) && (adherence.kind === "exclude" || adherence.kind === "include")) return []
       return [Message.make({ id: message.id, role: "user", content: message.text })]
     case "skill":
       return [Message.make({ id: message.id, role: "user", content: message.text })]

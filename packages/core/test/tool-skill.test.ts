@@ -25,7 +25,8 @@ import { registerIntegrationPolicy, setOrganizationPolicy } from "./fixture/poli
 const skillToolNode = makeLocationNode({
   name: "test/skill-tool-plugin",
   layer: Layer.effectDiscard(registerToolPlugin(SkillTool.Plugin)),
-  deps: [Tool.node, FSUtil.node, Skill.node, Permission.node],
+  // WHY (K04): the skill tool now also publishes adherence controls through Bus.
+  deps: [Tool.node, FSUtil.node, Skill.node, Permission.node, Bus.node],
 })
 
 const sessionID = Session.ID.make("ses_skill_tool_test")

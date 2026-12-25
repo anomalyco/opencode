@@ -13,6 +13,7 @@ import { Image } from "../../image.js"
 import { Location } from "../../location.js"
 import { AbsolutePath } from "../../schema.js"
 import { SessionCompaction } from "../../session/compaction.js"
+import { SessionSkillAdherence } from "../../session/skill-adherence.js"
 import { ShellSelect } from "../../shell/select.js"
 import { Snapshot } from "../../snapshot.js"
 import { ToolOutput } from "../../tool-output.js"
@@ -74,11 +75,17 @@ export const compaction = observer({
     compaction.transform((editor) => {
       for (const entry of layers(loaded.entries, "compaction")) {
         if (entry.type !== "document" || !entry.info.compaction) continue
+        const decoded =
+          entry.info.compaction.skills === undefined
+            ? undefined
+            : SessionSkillAdherence.decode(entry.info.compaction.skills)
         editor.configure({
           ...(entry.info.compaction.auto === undefined ? {} : { auto: entry.info.compaction.auto }),
           ...(entry.info.compaction.background === undefined ? {} : { background: entry.info.compaction.background }),
           ...(entry.info.compaction.buffer === undefined ? {} : { buffer: entry.info.compaction.buffer }),
           ...(entry.info.compaction.keep?.tokens === undefined ? {} : { keep: entry.info.compaction.keep.tokens }),
+          // Why: global skill-adherence policy beside the trigger.
+          ...(decoded?.ok ? { skillAdherence: decoded.value } : {}),
         })
       }
     }),

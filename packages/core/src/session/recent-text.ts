@@ -2,6 +2,7 @@ export * as SessionRecentText from "./recent-text.js"
 
 import type { SessionMessage } from "./message.js"
 import type { SessionStored } from "./stored.js"
+import { isRecord } from "@opencode/util/record"
 
 const TOOL_OUTPUT_MAX_CHARS = 1_250
 
@@ -13,7 +14,10 @@ export const kept = (message: SessionMessage.CompactionCompleted) =>
   typeof message.metadata?.recent === "string" ? message.metadata.recent : ""
 
 /** One message as the recent, verbatim part of a summary shows it. Empty for messages that part leaves out. */
-export const messageToText = (message: SessionMessage.Info | SessionStored.User): string => {
+export const messageToText = (
+  message: SessionMessage.Info | SessionStored.User,
+  options: { readonly omitSkills?: boolean } = {},
+): string => {
   switch (message.type) {
     // Earlier summaries and instruction updates are handled outside the recent part.
     case "compaction":
@@ -21,10 +25,13 @@ export const messageToText = (message: SessionMessage.Info | SessionStored.User)
       return ""
 
     case "user": {
-      const skills =
-        message.skills?.flatMap((skill) =>
-          skill.text === undefined ? [] : [`[Skill activated: ${skill.name}]\n${skill.text}`],
-        ) ?? []
+      // Why: in `big` Liste B (skill paths and suggestions)
+      // is omitted from compaction output because the full skills are re-injected as synthetics.
+      const skills = options.omitSkills
+        ? []
+        : (message.skills?.flatMap((skill) =>
+            skill.text === undefined ? [] : [`[Skill activated: ${skill.name}]\n${skill.text}`],
+          ) ?? [])
       const files =
         message.files?.map((file) => {
           const name = file.name ?? (file.source.type === "uri" ? file.source.uri : "inline attachment")
@@ -55,10 +62,14 @@ export const messageToText = (message: SessionMessage.Info | SessionStored.User)
         .join("\n")
 
     case "synthetic":
+      // WHY: skill-adherence control, reinjection and notice synthetics are already rendered
+      // by their own prompt path. In `big` mode they must not be flattened into recent text,
+      // or a replay can expose the skill body or the notice a second time.
+      if (options.omitSkills && isRecord(message.metadata?.skillAdherence)) return ""
       return `[Synthetic context]: ${message.text}`
 
     case "skill":
-      return `[Skill activated: ${message.name}]\n${message.text}`
+      return options.omitSkills ? "" : `[Skill activated: ${message.name}]\n${message.text}`
 
     case "shell":
       if (message.metadata?.background === true) return ""

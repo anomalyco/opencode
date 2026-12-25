@@ -16,6 +16,40 @@ function decoded(input: unknown) {
   return Schema.decodeUnknownSync(Info, options)(normalized(input).encoded)
 }
 
+// WHY (K02): the schema alone permits any PositiveInt warn triple and a custom mode
+// without include, while decode() requires notice < strong < stop <= 100 and a
+// non-empty include for custom. The round-trip property therefore generates only
+// semantically valid skill settings (derived deterministically from the generated
+// values) instead of feeding configurations the product must reject fail-loud.
+function withValidSkillSettings(input: Record<string, unknown>) {
+  const result = structuredClone(input)
+  if (typeof result.compaction !== "object" || result.compaction === null || Array.isArray(result.compaction)) return result
+  const compaction = result.compaction as Record<string, unknown>
+  if (typeof compaction.skills !== "object" || compaction.skills === null || Array.isArray(compaction.skills)) return result
+  const skills = compaction.skills as Record<string, unknown>
+  if (skills.mode === "custom") {
+    const custom = skills.custom
+    const include =
+      typeof custom === "object" && custom !== null && !Array.isArray(custom)
+        ? (custom as Record<string, unknown>).include
+        : undefined
+    if (!Array.isArray(include) || include.length === 0 || !include.every((id) => typeof id === "string" && id.length > 0))
+      skills.custom = { include: ["todo"] }
+  }
+  if (typeof skills.warn === "object" && skills.warn !== null && !Array.isArray(skills.warn)) {
+    const warn = skills.warn as Record<string, unknown>
+    const mapped = [warn.notice, warn.strong, warn.stop].map((value) =>
+      typeof value === "number" && Number.isFinite(value) ? 1 + ((Math.abs(Math.trunc(value)) - 1) % 100) : 50,
+    )
+    const [first, second, third] = [...mapped].sort((a, b) => a - b)
+    const notice = Math.min(Math.max(first, 1), 98)
+    const strong = Math.min(Math.max(second, notice + 1), 99)
+    const stop = Math.min(Math.max(third, strong + 1), 100)
+    skills.warn = { notice, strong, stop }
+  }
+  return result
+}
+
 function withoutEmptyCompatibilityContainers(input: Record<string, unknown>) {
   const result = structuredClone(input)
   if (typeof result.mcp === "object" && result.mcp !== null && !Array.isArray(result.mcp)) {
@@ -122,7 +156,7 @@ describe("ConfigNormalize", () => {
       Arbitrary.checkEffect(
         Arbitrary.schema(Info),
         (info) => {
-          const source = JSON.parse(JSON.stringify(Schema.encodeSync(Info)(info)))
+          const source = withValidSkillSettings(JSON.parse(JSON.stringify(Schema.encodeSync(Info)(info))))
           const result = normalized(source)
           expect(Schema.decodeUnknownSync(Info)(result.encoded)).toEqual(
             Schema.decodeUnknownSync(Info)(withoutEmptyCompatibilityContainers(source)),
@@ -910,5 +944,69 @@ describe("ConfigNormalize", () => {
       experimental: { subagent_depth: 0, location_idle_timeout: false },
     })
     expect(result.encoded.share).toBeUndefined()
+  })
+
+  // Why: config decoding must keep valid skill adherence
+  // settings end-to-end and fail loudly with a field path on malformed values.
+  test("decodes compaction.skills and reports malformed values with a field path", () => {
+    const valid = normalized({
+      compaction: {
+        skills: {
+          mode: "custom",
+          custom: { include: ["todo"] },
+          warn: { notice: 10, strong: 25, stop: 50 },
+        },
+      },
+    })
+    expect(valid.diagnostics).toEqual([])
+    expect(decoded({ compaction: valid.encoded.compaction }).compaction?.skills).toMatchObject({
+      mode: "custom",
+      custom: { include: ["todo"] },
+      warn: { notice: 10, strong: 25, stop: 50 },
+    })
+
+    const badMode = normalized({ compaction: { skills: { mode: "unknown" } } })
+    expect(badMode.diagnostics.filter((item) => item.kind === "invalid").map((item) => item.path)).toEqual([
+      ["compaction", "skills"],
+    ])
+    const badWarn = normalized({
+      compaction: { skills: { mode: "big", warn: { notice: 30, strong: 25, stop: 50 } } },
+    })
+    expect(badWarn.diagnostics.filter((item) => item.kind === "invalid").map((item) => item.path)).toEqual([
+      ["compaction", "skills", "warn"],
+    ])
+
+    // WHY (K02): fixed counterexample from the property failure. The complete skills
+    // field is discarded fail-loud, while an independent valid buffer field stays.
+    const buffer = 16000
+    const counterexample = normalized({
+      compaction: { buffer, skills: { mode: "big", warn: { notice: 79, strong: 82, stop: 6 } } },
+    })
+    expect(counterexample.diagnostics.filter((item) => item.kind === "invalid").map((item) => item.path)).toEqual([
+      ["compaction", "skills", "warn"],
+    ])
+    // WHY: `encoded` is schemaless normalized output; narrow the compaction slice once here.
+    const compactionOf = (value: unknown) =>
+      value as { readonly skills?: unknown; readonly buffer?: unknown } | undefined
+    expect(compactionOf(counterexample.encoded.compaction)?.skills).toBeUndefined()
+    expect(compactionOf(counterexample.encoded.compaction)?.buffer).toEqual(buffer)
+
+    for (const warn of [
+      { notice: 25, strong: 25, stop: 50 },
+      { notice: 10, strong: 50, stop: 50 },
+      { notice: 10, strong: 25, stop: 101 },
+    ]) {
+      const invalid = normalized({ compaction: { skills: { mode: "big", warn } } })
+      expect(invalid.diagnostics.filter((item) => item.kind === "invalid").map((item) => item.path)).toEqual([
+        ["compaction", "skills", "warn"],
+      ])
+      expect(compactionOf(invalid.encoded.compaction)?.skills).toBeUndefined()
+    }
+
+    const missingInclude = normalized({ compaction: { skills: { mode: "custom" } } })
+    expect(missingInclude.diagnostics.filter((item) => item.kind === "invalid").map((item) => item.path)).toEqual([
+      ["compaction", "skills", "custom", "include"],
+    ])
+    expect(compactionOf(missingInclude.encoded.compaction)?.skills).toBeUndefined()
   })
 })

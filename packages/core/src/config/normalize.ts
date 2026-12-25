@@ -17,6 +17,7 @@ import { ConfigPlugin } from "@opencode/schema/config/plugin"
 import { ConfigPolicy } from "@opencode/schema/config/policy"
 import { ConfigProvider } from "@opencode/schema/config/provider"
 import { ConfigReference } from "@opencode/schema/config/reference"
+import { SessionSkillAdherence } from "../session/skill-adherence.js"
 import { ConfigExperimental } from "@opencode/schema/config/experimental"
 import { Permission } from "@opencode/schema/permission"
 import { ConfigAgentV1 } from "../v1/config/agent.js"
@@ -443,6 +444,21 @@ function normalizeCompaction(
     : undefined
   const buffer = prefer(legacyBuffer, nativeBuffer, ["compaction", "buffer"], diagnostics)
   if (buffer !== undefined) result.buffer = buffer
+  // Why: skill adherence settings are additive and optional;
+  // validate cross-field rules here so an invalid mode, include or warn order fails with a field path.
+  if (own(input.compaction, "skills")) {
+    const skills = decodeEncoded(
+      ConfigCompaction.Info.fields.skills,
+      input.compaction.skills,
+      ["compaction", "skills"],
+      diagnostics,
+    )
+    if (skills !== undefined) {
+      const checked = SessionSkillAdherence.decode(skills)
+      if (checked.ok) result.skills = skills
+      else invalid(checked.path, diagnostics)
+    }
+  }
   if (Object.keys(result).length || !Object.keys(input.compaction).length) encoded.compaction = result
 }
 
