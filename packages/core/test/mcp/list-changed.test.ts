@@ -72,4 +72,60 @@ describe("MCP list-changed listen", () => {
       expect(listens).toHaveLength(2)
     }),
   )
+  it.effect("delivers a tool list change that arrived before registration, during the first tools/list", () =>
+    Effect.gen(function* () {
+      const [client, server] = InMemoryTransport.createLinkedPair()
+      const listens: (string | number)[] = []
+      let lists = 0
+      const reply = (id: string | number, result: Record<string, unknown>) =>
+        server.send({ jsonrpc: "2.0", id, result: { resultType: "complete", ...result } })
+      server.onmessage = (message: JSONRPCMessage) => {
+        if (!("method" in message) || !("id" in message)) return
+        if (message.method === "server/discover")
+          void reply(message.id, {
+            _meta: { "io.modelcontextprotocol/serverInfo": { name: "tools", version: "1.0.0" } },
+            supportedVersions: ["2026-07-28"],
+            capabilities: { tools: { listChanged: true } },
+          })
+        if (message.method === "subscriptions/listen") {
+          listens.push(message.id)
+          void server.send({
+            jsonrpc: "2.0",
+            method: "notifications/subscriptions/acknowledged",
+            params: {
+              notifications: message.params?.notifications,
+              _meta: { "io.modelcontextprotocol/subscriptionId": message.id },
+            },
+          })
+        }
+        if (message.method === "tools/list") {
+          lists++
+          // The server registers another tool while answering the first list, and says so first.
+          if (lists === 1)
+            void server.send({
+              jsonrpc: "2.0",
+              method: "notifications/tools/list_changed",
+              params: { _meta: { "io.modelcontextprotocol/subscriptionId": listens[0] } },
+            })
+          void reply(message.id, {
+            tools: [{ name: lists === 1 ? "first" : "late", inputSchema: { type: "object" } }],
+          })
+        }
+      }
+      yield* Effect.promise(() => server.start())
+      const connection = yield* McpClient.connect({
+        server: "tools",
+        target: { type: "attached", transport: client, protocol: "2026-07-28" },
+        directory: import.meta.dir,
+      })
+      yield* reached(() => listens.length === 1)
+      // No consumer registered yet, as in connection.ts / Mcp.attach, which list first and watch after.
+      expect((yield* connection.tools()).map((tool) => tool.name)).toEqual(["first"])
+      yield* Effect.promise(() => Bun.sleep(10))
+
+      const changes = { count: 0 }
+      connection.onToolsChanged(() => changes.count++)
+      expect(changes.count).toBe(1)
+    }),
+  )
 })

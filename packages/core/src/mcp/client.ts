@@ -389,7 +389,19 @@ export const connect = Effect.fnUntraced(function* (options: ConnectOptions) {
   const timeout: (typeof ConfigMCP.Server.Type)["timeout"] =
     target.type === "attached" ? { execution: ATTACHED_EXECUTION_TIMEOUT } : target.config.timeout
   const protocol = target.type === "attached" ? (target.protocol ?? "legacy") : (target.config.protocol ?? "auto")
-  const changed = { tools: () => {}, prompts: () => {}, resources: () => {} }
+  // A list change can arrive before the consumer registers (e.g. during the first tools/list, while
+  // the server is still registering tools at startup). Remember it and deliver it on registration,
+  // so the consumer relists instead of keeping the stale first list until the next change.
+  const pending = new Set<"tools" | "prompts" | "resources">()
+  const changed = {
+    tools: () => pending.add("tools"),
+    prompts: () => pending.add("prompts"),
+    resources: () => pending.add("resources"),
+  }
+  const register = (key: keyof typeof changed, callback: () => void) => {
+    changed[key] = callback
+    if (pending.delete(key)) callback()
+  }
   const listChanged = (key: keyof typeof changed) => ({
     autoRefresh: false,
     debounceMs: 0,
@@ -1012,15 +1024,9 @@ export const connect = Effect.fnUntraced(function* (options: ConnectOptions) {
       onSessionExpired: (callback) => {
         session.expired = callback
       },
-      onToolsChanged: (callback) => {
-        changed.tools = callback
-      },
-      onPromptsChanged: (callback) => {
-        changed.prompts = callback
-      },
-      onResourcesChanged: (callback) => {
-        changed.resources = callback
-      },
+      onToolsChanged: (callback) => register("tools", callback),
+      onPromptsChanged: (callback) => register("prompts", callback),
+      onResourcesChanged: (callback) => register("resources", callback),
     }
     // On a modern connection list changes arrive on the `subscriptions/listen` stream the SDK opened during connect,
     // which it never reopens. Held for the connection's life like the event list listen below: a listen the server
