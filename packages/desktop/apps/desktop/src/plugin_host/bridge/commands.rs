@@ -38,7 +38,7 @@ pub fn spawn(app: &mut App, i: usize, f: &JsFn, args: &[Data], tx: &mut Tx) {
     dormant::note_in_use(app, &p.manifest.id);
     let Some(script) = p.adopted_script() else { return };
     let Some(eng) = engine::ready(app) else { engine::request_load(app, Some(tx)); return };
-    cx::enter(app, || (eng.spawn_fn)(script, f, args, Some(&mut *tx)));
+    cx::enter(app, || cx::enter_ui_callback(|| (eng.spawn_fn)(script, f, args, Some(&mut *tx))));
     super::requests::carry_out(app, tx);
 }
 
@@ -239,7 +239,7 @@ pub(in crate::plugin_host) fn run_fn_impl(app: &mut App, i: usize, f: &JsFn, inp
     struct RestoreDeclined(bool);
     impl Drop for RestoreDeclined { fn drop(&mut self) { DECLINED.set(self.0); } }
     let restore = RestoreDeclined(DECLINED.replace(false));
-    let spawned = cx::enter(app, || script.spawn_fn_with(&wrap, |ctx| [f.val(ctx), input.map_or(Val::UNDEFINED, |s| ctx.new_str(s))], Some(&mut *tx))).is_ok();
+    let spawned = cx::enter(app, || cx::enter_ui_callback(|| script.spawn_fn_with(&wrap, |ctx| [f.val(ctx), input.map_or(Val::UNDEFINED, |s| ctx.new_str(s))], Some(&mut *tx)))).is_ok();
     let declined = DECLINED.get();
     drop(restore);
     super::requests::carry_out(app, tx);

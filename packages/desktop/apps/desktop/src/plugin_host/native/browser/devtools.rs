@@ -12,7 +12,7 @@ use opencode_plugin_runtime::js::{
 use rune::Tx;
 use rune::time::Instant;
 
-use super::{App, scope, with_app};
+use super::{App, cx, scope, with_app};
 
 /// How long a DevTools call may take before it fails.
 const DEVTOOLS_TIMEOUT: Duration = Duration::from_secs(10);
@@ -28,11 +28,19 @@ pub(super) fn app_later(
     })
 }
 
-/// Whether the caller is the built-in `browser` plugin's UI outside any MCP tool coroutine
-/// (strict: also rejects when any MCP tool is in flight, preventing `task.spawn` escapes).
+/// Whether the current stack is built-in `browser` plugin UI: a render it owns, a rune UI
+/// callback, or a host-fired signal.
+pub(super) fn in_builtin_ui_context() -> bool {
+    cx::in_ui_callback()
+        || cx::rendering().is_some_and(|plugin| &*plugin == crate::surfaces::browser::PLUGIN)
+}
+
+/// Whether the caller is the built-in `browser` plugin's UI outside any MCP tool coroutine.
+/// A concurrent MCP tool in flight is allowed only for the plugin's own UI work inside
+/// [`in_builtin_ui_context`]'s dynamic extent; MCP tool wrappers and work running outside that
+/// extent are refused.
 pub(super) fn is_builtin_user(ctx: &HostCtx<'_>) -> bool {
-    let sc = scope::TabScope::capture(ctx);
-    sc.is_builtin_browser && sc.tool_sid.is_none() && sc.in_flight.is_empty()
+    scope::TabScope::capture(ctx).is_builtin_ui()
 }
 
 /// Whether the caller is the built-in `browser` plugin outside an MCP tool coroutine.

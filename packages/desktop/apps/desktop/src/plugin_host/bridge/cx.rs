@@ -19,6 +19,26 @@ thread_local! {
     static VIEW_APP: Cell<(*const App, Option<*const str>)> = const { Cell::new((std::ptr::null(), None)) };
     static ACTIVE_VMS: RefCell<Vec<u64>> = const { RefCell::new(Vec::new()) };
     static READS: RefCell<Option<Vec<Dep>>> = const { RefCell::new(None) };
+    static UI_CALLBACK: Cell<bool> = const { Cell::new(false) };
+}
+
+/// Marks host-invoked plugin UI work (rune event callbacks and host-fired signals) for the dynamic
+/// extent of `f`, so the built-in browser plugin's own chrome methods stay available while an MCP
+/// tool call is in flight. Never wraps `Script::poll` or MCP tool wrappers.
+pub fn enter_ui_callback<R>(f: impl FnOnce() -> R) -> R {
+    struct Restore(bool);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            UI_CALLBACK.set(self.0);
+        }
+    }
+    let _restore = Restore(UI_CALLBACK.replace(true));
+    f()
+}
+
+/// Whether the current stack frame is inside a host-invoked plugin UI callback.
+pub fn in_ui_callback() -> bool {
+    UI_CALLBACK.get()
 }
 
 /// Runs `f` with `app` reachable from the bindings via [`with_app`]. Nests: an inner call
