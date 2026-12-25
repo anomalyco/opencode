@@ -11,7 +11,7 @@ use std::sync::Arc;
 
 use serde_json::Value;
 
-use crate::protocols::{anthropic_messages, open_responses, openai_chat};
+use crate::protocols::{anthropic_messages, open_responses, openai_chat, openai_responses};
 use crate::provider::{AuthSource, Model, ModelDefinition, Provider};
 use crate::providers::cloudflare_shared::{
     GATEWAY_AUTH_ENV_VARS, ai_v1_base_url, encode_path_segment, gateway_compatibility,
@@ -101,11 +101,12 @@ impl CloudflareAiGatewayConfig {
     }
 }
 
-/// Typed Cloudflare AI Gateway provider handle serving Chat Completions, Open Responses,
+/// Typed Cloudflare AI Gateway provider handle serving Chat Completions, OpenAI Responses,
 /// Anthropic Messages, and decisions.
 #[derive(Debug, Clone)]
 pub struct CloudflareAiGateway {
     inner: Provider,
+    gateway_id: String,
     native_passthrough: bool,
 }
 
@@ -128,8 +129,10 @@ impl CloudflareAiGateway {
     /// Build a Cloudflare AI Gateway provider from [`CloudflareAiGatewayConfig`].
     pub fn from_config(config: CloudflareAiGatewayConfig) -> Self {
         let native_passthrough = config.base_url.is_none();
+        let gateway_id = normalize_gateway_id(config.gateway_id.as_deref());
         Self {
-            inner: build_gateway_provider(config),
+            inner: build_gateway_provider(config, &gateway_id),
+            gateway_id,
             native_passthrough,
         }
     }
@@ -160,7 +163,19 @@ impl CloudflareAiGateway {
     /// Set base URL.
     pub fn base_url(mut self, base_url: impl Into<String>) -> Self {
         self.inner = self.inner.base_url(base_url);
-        self.native_passthrough = false;
+        if self.native_passthrough {
+            for name in ["responses", "messages"] {
+                self.inner
+                    .update_api_overrides(crate::api::ApiKind::Language, name, |o| {
+                        o.base_url = None;
+                        o.auth = None;
+                        o.http
+                            .headers
+                            .insert("cf-aig-gateway-id".into(), self.gateway_id.clone());
+                    });
+            }
+            self.native_passthrough = false;
+        }
         self
     }
 
@@ -246,7 +261,7 @@ impl CloudflareAiGateway {
         )
     }
 
-    /// Build a Cloudflare AI Gateway Open Responses model.
+    /// Build a Cloudflare AI Gateway OpenAI Responses model.
     pub fn responses(&self, model_id: impl Into<crate::schema::ids::ModelId>) -> Model {
         self.inner.expect_model_for_kind(
             crate::api::ApiKind::Language,
@@ -306,14 +321,16 @@ impl CloudflareAiGatewayConfig {
     }
 }
 
-fn build_gateway_provider(config: CloudflareAiGatewayConfig) -> Provider {
-    let gateway = config
-        .gateway_id
-        .as_deref()
+fn normalize_gateway_id(gateway_id: Option<&str>) -> String {
+    gateway_id
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .unwrap_or("default")
-        .to_owned();
+        .to_owned()
+}
+
+fn build_gateway_provider(config: CloudflareAiGatewayConfig, gateway: &str) -> Provider {
+    let gateway = gateway.to_owned();
     let native = config.base_url.is_none();
 
     let passthrough = |upstream: &str| -> Option<String> {
@@ -337,7 +354,7 @@ fn build_gateway_provider(config: CloudflareAiGatewayConfig) -> Provider {
         o.model_compatibility = Some(Arc::new(gateway_compatibility));
     });
 
-    let responses_api = open_responses::api().with(|o| {
+    let responses_api = openai_responses::api().with(|o| {
         o.native_defaults = open_responses::stateless_responses();
         if native {
             o.base_url = passthrough("openai");

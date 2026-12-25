@@ -856,6 +856,7 @@ fn cloudflare_gateway_selects_native_protocols_by_model_id() {
         ))
         .unwrap();
     assert_eq!(r.api, "responses");
+    assert_eq!(r.protocol, "openai-responses");
     assert_eq!(
         r.http_request.url,
         "https://gateway.ai.cloudflare.com/v1/test-account/test-gateway/openai/responses"
@@ -1056,6 +1057,186 @@ async fn cloudflare_gateway_preserves_reasoning_details_and_base_url_override() 
         "https://gateway.proxy.test/v1/messages"
     );
     assert_eq!(comp.body["model"], json!("anthropic/claude-sonnet-4.6"));
+}
+
+#[test]
+fn cloudflare_gateway_post_build_base_url_clears_native_passthrough() {
+    let client = compiler();
+    let gw = cloudflare_ai_gateway::CloudflareAiGateway::from_config(cf_gateway_cfg())
+        .header("x-custom", "1")
+        .base_url("https://gateway.proxy.test/v1");
+
+    for (model_id, expected_url) in [
+        ("openai/gpt-5.4", "https://gateway.proxy.test/v1/responses"),
+        (
+            "anthropic/claude-sonnet-4.6",
+            "https://gateway.proxy.test/v1/messages",
+        ),
+    ] {
+        let comp = client
+            .compile_request(&Request::prompt(gw.model(model_id), "Hi"))
+            .unwrap();
+        assert_eq!(comp.http_request.url, expected_url);
+        assert_eq!(comp.body["model"], json!(model_id));
+        assert_eq!(
+            comp.http_request
+                .headers
+                .get("authorization")
+                .map(String::as_str),
+            Some("Bearer test-token")
+        );
+        assert!(
+            !comp
+                .http_request
+                .headers
+                .contains_key("cf-aig-authorization")
+        );
+        assert_eq!(
+            comp.http_request
+                .headers
+                .get("cf-aig-gateway-id")
+                .map(String::as_str),
+            Some("test-gateway")
+        );
+        assert_eq!(
+            comp.http_request
+                .headers
+                .get("x-custom")
+                .map(String::as_str),
+            Some("1")
+        );
+    }
+
+    let no_auth = cloudflare_ai_gateway::CloudflareAiGateway::from_config(cf_gateway_cfg())
+        .no_auth()
+        .base_url("https://gateway.proxy.test/v1");
+    let comp = client
+        .compile_request(&Request::prompt(no_auth.model("openai/gpt-5.4"), "Hi"))
+        .unwrap();
+    assert!(!comp.http_request.headers.contains_key("authorization"));
+    assert!(
+        !comp
+            .http_request
+            .headers
+            .contains_key("cf-aig-authorization")
+    );
+
+    let later_key = cloudflare_ai_gateway::CloudflareAiGateway::account("test-account")
+        .gateway_id("test-gateway")
+        .build()
+        .base_url("https://gateway.proxy.test/v1")
+        .api_key("later-token");
+    let comp = client
+        .compile_request(&Request::prompt(later_key.model("openai/gpt-5.4"), "Hi"))
+        .unwrap();
+    assert_eq!(
+        comp.http_request
+            .headers
+            .get("authorization")
+            .map(String::as_str),
+        Some("Bearer later-token")
+    );
+    assert!(
+        !comp
+            .http_request
+            .headers
+            .contains_key("cf-aig-authorization")
+    );
+}
+
+#[test]
+fn handle_no_auth_clears_per_api_auth_while_defaults_stay_intact() {
+    use opencode_ai::AuthSource;
+    use opencode_ai::providers::{amazon_bedrock, azure, google_vertex, opencode};
+
+    let client = compiler();
+
+    // Default-constructed providers with per-API auth keep sending credentials.
+    let az = azure::Azure::resource("my-res")
+        .api_key("az-key")
+        .build()
+        .unwrap();
+    let az_default = client
+        .compile_request(&Request::prompt(az.responses("gpt-5.4"), "Hi"))
+        .unwrap();
+    assert_eq!(
+        az_default
+            .http_request
+            .headers
+            .get("api-key")
+            .map(String::as_str),
+        Some("az-key")
+    );
+    let az_none = az.clone().no_auth().responses("gpt-5.4");
+    assert!(matches!(az_none.auth(), AuthSource::None));
+    let az_none_req = client
+        .compile_request(&Request::prompt(az_none, "Hi"))
+        .unwrap();
+    assert!(!az_none_req.http_request.headers.contains_key("api-key"));
+    assert!(matches!(
+        az.auth(AuthSource::None)
+            .messages("claude-sonnet-4-6")
+            .auth(),
+        AuthSource::None
+    ));
+
+    let br = amazon_bedrock::AmazonBedrock::builder()
+        .region("us-east-1")
+        .api_key("br-key")
+        .build()
+        .unwrap();
+    assert!(!matches!(
+        br.model("anthropic.claude-sonnet-4-6").auth(),
+        AuthSource::None
+    ));
+    assert!(matches!(
+        br.no_auth().model("anthropic.claude-sonnet-4-6").auth(),
+        AuthSource::None
+    ));
+
+    let gv_static = google_vertex::GoogleVertex::builder()
+        .project("proj")
+        .location("global")
+        .access_token("tok")
+        .build();
+    assert!(!matches!(
+        gv_static.model("gemini-2.5-flash").unwrap().auth(),
+        AuthSource::None
+    ));
+    assert!(matches!(
+        gv_static
+            .no_auth()
+            .model("gemini-2.5-flash")
+            .unwrap()
+            .auth(),
+        AuthSource::None
+    ));
+
+    let gv_adc = google_vertex::GoogleVertex::builder()
+        .project("proj")
+        .location("global")
+        .build();
+    assert!(!matches!(
+        gv_adc.model("gemini-2.5-flash").unwrap().auth(),
+        AuthSource::None
+    ));
+    assert!(matches!(
+        gv_adc
+            .auth(AuthSource::None)
+            .model("gemini-2.5-flash")
+            .unwrap()
+            .auth(),
+        AuthSource::None
+    ));
+
+    let oc = opencode::OpenCode::from_env().api_key("oc-key");
+    let oc_none = oc.no_auth().messages("claude-sonnet-4-6");
+    assert!(matches!(oc_none.auth(), AuthSource::None));
+    let oc_req = client
+        .compile_request(&Request::prompt(oc_none, "Hi"))
+        .unwrap();
+    assert!(!oc_req.http_request.headers.contains_key("x-api-key"));
+    assert!(!oc_req.http_request.headers.contains_key("authorization"));
 }
 
 #[test]
@@ -1383,6 +1564,29 @@ async fn openrouter_preserves_native_finish_reason_and_classifies_stream_error()
 // =============================================================================
 // 6. Vercel AI Gateway (vercel-ai-gateway.test.ts)
 // =============================================================================
+
+#[test]
+fn vercel_gateway_messages_omits_anthropic_beta_header() {
+    let client = compiler();
+    let gw = vercel_ai_gateway::VercelAiGateway::from_env().api_key("fixture");
+    for id in ["anthropic/claude-sonnet-5.5", "google/gemini-3.8-flash"] {
+        let comp = client
+            .compile_request(&Request::prompt(gw.messages(id), "Hello"))
+            .unwrap();
+        assert_eq!(
+            comp.http_request
+                .headers
+                .get("anthropic-version")
+                .map(String::as_str),
+            Some("2023-06-01")
+        );
+        assert!(
+            !comp.http_request.headers.contains_key("anthropic-beta"),
+            "unexpected anthropic-beta header for {id}: {:?}",
+            comp.http_request.headers.get("anthropic-beta")
+        );
+    }
+}
 
 #[test]
 fn vercel_gateway_selects_api_by_family_and_applies_cache_markers() {

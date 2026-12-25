@@ -625,15 +625,37 @@ impl Provider {
     }
 
     /// Return a modified copy that sends no authentication header.
-    pub fn no_auth(mut self) -> Self {
-        self.auth = AuthSource::None;
-        self
+    pub fn no_auth(self) -> Self {
+        self.auth(AuthSource::None)
     }
 
     /// Return a modified copy replacing the authentication source.
     pub fn auth(mut self, auth: AuthSource) -> Self {
+        if matches!(auth, AuthSource::None) {
+            for apis in self.apis.values_mut() {
+                for api in apis {
+                    api.overrides.auth = None;
+                }
+            }
+        }
         self.auth = auth;
         self
+    }
+
+    #[cfg(feature = "cloudflare-ai-gateway")]
+    pub(crate) fn update_api_overrides(
+        &mut self,
+        kind: ApiKind,
+        name: &str,
+        f: impl FnOnce(&mut crate::api::ApiOverrides),
+    ) {
+        if let Some(api) = self
+            .apis
+            .get_mut(&kind)
+            .and_then(|list| list.iter_mut().find(|a| a.name() == name))
+        {
+            f(&mut api.overrides);
+        }
     }
 
     /// Return a modified copy overriding `base_url` across every API served by this provider.
