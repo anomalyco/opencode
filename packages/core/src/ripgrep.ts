@@ -126,6 +126,9 @@ export class Service extends Context.Service<Service, Interface>()("@opencode/Ri
 
 const failure = (message: string, cause?: unknown) => new Error({ message, cause })
 
+// Ripgrep matches globs against paths without a leading `./`. A leading `/` keeps `./*.ts` in the search root.
+const rooted = (glob: string) => glob.replace(/^(?:\.\/)+/, "/")
+
 const normalizePath = (value: string, environment: Environment.Interface) => {
   const path = environment.path.sep === "\\" ? value.replaceAll("\\", "/") : value
   return path.replace(/^(?:\.\/)+/u, "").replace(/^\/+/u, "")
@@ -224,7 +227,7 @@ const layer = Layer.effect(
             "--files",
             ...(input.hidden ? ["--hidden"] : []),
             ...(input.follow ? ["--follow"] : []),
-            `--glob=${input.pattern}`,
+            `--glob=${rooted(input.pattern)}`,
             // Positive globs override rg's hidden-file filter; exclude before applying the result limit.
             ...(input.hidden ? [] : ["--glob=!**/.*"]),
             "--glob=!**/.git/**",
@@ -279,7 +282,7 @@ const layer = Layer.effect(
             "--no-messages",
             ...(input.literal ? ["--fixed-strings"] : []),
             ...(input.caseSensitive === false ? ["--ignore-case"] : []),
-            ...(input.include ? [`--glob=${input.include}`] : []),
+            ...(input.include ? [`--glob=${rooted(input.include)}`] : []),
             "--glob=!**/.git/**",
             "--",
             input.pattern,
