@@ -44,6 +44,7 @@ import type { Automation } from "@opencode/schema/automation"
 import type { Artifact } from "@opencode/schema/artifact"
 import type { Job } from "@opencode/schema/job"
 import type { Push } from "@opencode/schema/push"
+import type { PromptMention } from "@opencode/schema/prompt"
 import type { Reference } from "@opencode/schema/reference"
 import type { Worktree } from "@opencode/schema/worktree"
 import type { Vcs } from "@opencode/schema/vcs"
@@ -2937,6 +2938,425 @@ export type ExperimentalPushSettingsSetOperation<E = never> = (
   input: ExperimentalPushSettingsSetInput,
 ) => Effect.Effect<ExperimentalPushSettingsSetOutput, E>
 
+export type ExperimentalSessionViewMessageInput = {
+  readonly sessionID: Session.ID
+  readonly before?: string | undefined
+  readonly maxBytes?: string | undefined
+}
+export type ExperimentalSessionViewMessageOutput = {
+  readonly messages: ReadonlyArray<
+    | {
+        readonly id: SessionMessage.ID
+        readonly seq: number
+        readonly time: { readonly created: DateTime.Utc }
+        readonly incomplete?: true | undefined
+        readonly detailRevision?: string | undefined
+        readonly type: "user"
+        readonly text: string
+        readonly textCut?: true | undefined
+        readonly files?:
+          | ReadonlyArray<{
+              readonly index: number
+              readonly mime: string
+              readonly name?: string | undefined
+              readonly ref?: string | undefined
+              readonly bytes?: number | undefined
+              readonly width?: number | undefined
+              readonly height?: number | undefined
+              readonly thumbhash?: string | undefined
+              readonly unavailable?: true | undefined
+              readonly source: { readonly type: "inline" } | { readonly type: "uri"; readonly uri: string }
+              readonly description?: string | undefined
+              readonly mention?: PromptMention | undefined
+            }>
+          | undefined
+        readonly agents?: ReadonlyArray<AgentAttachment> | undefined
+        readonly skills?:
+          | ReadonlyArray<{
+              readonly id: Skill.ID
+              readonly name: Skill.Name
+              readonly mention?: PromptMention | undefined
+            }>
+          | undefined
+        readonly metadata?: { readonly [x: string]: unknown } | undefined
+      }
+    | {
+        readonly id: SessionMessage.ID
+        readonly seq: number
+        readonly time: {
+          readonly created: DateTime.Utc
+          readonly firstToken?: DateTime.Utc | undefined
+          readonly streamed?: DateTime.Utc | undefined
+          readonly completed?: DateTime.Utc | undefined
+        }
+        readonly incomplete?: true | undefined
+        readonly type: "assistant"
+        readonly agent: Agent.ID
+        readonly model: Model.Ref
+        readonly content: ReadonlyArray<
+          | {
+              readonly type: "text"
+              readonly text: string
+              readonly textCut?: true | undefined
+              readonly detailRevision?: string | undefined
+              readonly streaming?: true | undefined
+              readonly phase?: string | undefined
+            }
+          | {
+              readonly type: "reasoning"
+              readonly title?: string | undefined
+              readonly titleCut?: true | undefined
+              readonly bytes: number
+              readonly time?:
+                | { readonly created: DateTime.Utc; readonly completed?: DateTime.Utc | undefined }
+                | undefined
+              readonly streaming?: true | undefined
+              readonly detailRevision: string
+            }
+          | {
+              readonly type: "tool"
+              readonly id: string
+              readonly name: string
+              readonly status: "streaming" | "running" | "completed" | "error"
+              readonly time: {
+                readonly created: DateTime.Utc
+                readonly ran?: DateTime.Utc | undefined
+                readonly completed?: DateTime.Utc | undefined
+              }
+              readonly failure?: "failed" | "aborted" | "denied" | "dismissed" | undefined
+              readonly error?: string | undefined
+              readonly errorCut?: true | undefined
+              readonly path?: string | undefined
+              readonly subtitle?: string | undefined
+              readonly subtitleCut?: true | undefined
+              readonly files?:
+                | ReadonlyArray<{
+                    readonly path: string
+                    readonly status?: "added" | "deleted" | "modified" | undefined
+                    readonly additions?: number | undefined
+                    readonly deletions?: number | undefined
+                    readonly patch?: true | undefined
+                  }>
+                | undefined
+              readonly media?:
+                | ReadonlyArray<{
+                    readonly index: number
+                    readonly mime: string
+                    readonly name?: string | undefined
+                    readonly ref?: string | undefined
+                    readonly bytes?: number | undefined
+                    readonly width?: number | undefined
+                    readonly height?: number | undefined
+                    readonly thumbhash?: string | undefined
+                    readonly unavailable?: true | undefined
+                  }>
+                | undefined
+              readonly shellID?: string | undefined
+              readonly sessionID?: string | undefined
+              readonly jobID?: string | undefined
+              readonly outputLines?: number | undefined
+              readonly detail:
+                | {
+                    readonly type: "shell"
+                    readonly command: string
+                    readonly commandCut?: true | undefined
+                    readonly description?: string | undefined
+                    readonly workdir?: string | undefined
+                    readonly state?: string | undefined
+                    readonly exit?: number | undefined
+                    readonly timeout?: boolean | undefined
+                  }
+                | { readonly type: "read"; readonly offset?: number | undefined; readonly limit?: number | undefined }
+                | { readonly type: "write"; readonly lines: number }
+                | { readonly type: "edit" }
+                | {
+                    readonly type: "search"
+                    readonly pattern: string
+                    readonly patternCut?: true | undefined
+                    readonly include?: string | undefined
+                    readonly count?: number | undefined
+                    readonly truncated?: boolean | undefined
+                  }
+                | {
+                    readonly type: "web"
+                    readonly url?: string | undefined
+                    readonly query?: string | undefined
+                    readonly queryCut?: true | undefined
+                    readonly provider?: string | undefined
+                  }
+                | { readonly type: "skill"; readonly id?: string | undefined; readonly name?: string | undefined }
+                | {
+                    readonly type: "subagent"
+                    readonly agent?: string | undefined
+                    readonly description?: string | undefined
+                    readonly model?: string | undefined
+                    readonly state?: string | undefined
+                    readonly background?: boolean | undefined
+                  }
+                | {
+                    readonly type: "question"
+                    readonly questions: ReadonlyArray<{
+                      readonly question: string
+                      readonly header?: string | undefined
+                      readonly multiple?: boolean | undefined
+                      readonly options: ReadonlyArray<{
+                        readonly label: string
+                        readonly description?: string | undefined
+                      }>
+                    }>
+                    readonly answers?: ReadonlyArray<ReadonlyArray<string>> | undefined
+                  }
+                | {
+                    readonly type: "todo"
+                    readonly todos: ReadonlyArray<{ readonly content: string; readonly status: string }>
+                  }
+                | {
+                    readonly type: "script"
+                    readonly total: number
+                    readonly failed: number
+                    readonly calls: ReadonlyArray<{
+                      readonly tool: string
+                      readonly status: string
+                      readonly count: number
+                      readonly subtitle?: string | undefined
+                      readonly subtitleCut?: true | undefined
+                      readonly path?: string | undefined
+                      readonly shellID?: string | undefined
+                      readonly sessionID?: string | undefined
+                    }>
+                    readonly callsCut?: true | undefined
+                    readonly code: string
+                    readonly codeCut?: true | undefined
+                    readonly threw?: true | undefined
+                  }
+                | { readonly type: "app"; readonly app: Schema.Json; readonly input: Schema.Json }
+                | {
+                    readonly type: "plain"
+                    readonly args: ReadonlyArray<{
+                      readonly name: string
+                      readonly value: string
+                      readonly valueCut?: true | undefined
+                    }>
+                    readonly argsCut?: true | undefined
+                  }
+              readonly detailRevision: string
+              readonly incomplete?: true | undefined
+            }
+        >
+        readonly finish?: "stop" | "length" | "tool-calls" | "content-filter" | "error" | "unknown" | undefined
+        readonly cost?: Money.USD | undefined
+        readonly tokens?:
+          | {
+              readonly input: number
+              readonly output: number
+              readonly reasoning: number
+              readonly cache: { readonly read: number; readonly write: number }
+            }
+          | undefined
+        readonly error?:
+          | {
+              readonly type: string
+              readonly message: string
+              readonly status?: number | undefined
+              readonly response?: { readonly body: string } | undefined
+              readonly retryAfterMs?: number | undefined
+            }
+          | undefined
+        readonly retry?: SessionMessage.AssistantRetry | undefined
+      }
+    | {
+        readonly id: SessionMessage.ID
+        readonly seq: number
+        readonly time: { readonly created: DateTime.Utc }
+        readonly incomplete?: true | undefined
+        readonly detailRevision: string
+        readonly description?: string | undefined
+        readonly bytes: number
+        readonly metadata?: { readonly [x: string]: Schema.Json } | undefined
+        readonly metadataCut?: true | undefined
+        readonly type: "synthetic"
+      }
+    | {
+        readonly id: SessionMessage.ID
+        readonly seq: number
+        readonly time: { readonly created: DateTime.Utc }
+        readonly incomplete?: true | undefined
+        readonly detailRevision: string
+        readonly description?: string | undefined
+        readonly bytes: number
+        readonly metadata?: { readonly [x: string]: Schema.Json } | undefined
+        readonly metadataCut?: true | undefined
+        readonly type: "system"
+      }
+    | {
+        readonly id: SessionMessage.ID
+        readonly seq: number
+        readonly time: { readonly created: DateTime.Utc }
+        readonly incomplete?: true | undefined
+        readonly detailRevision: string
+        readonly type: "skill"
+        readonly skill: Skill.ID
+        readonly name: Skill.Name
+        readonly bytes: number
+      }
+    | {
+        readonly id: SessionMessage.ID
+        readonly seq: number
+        readonly time: { readonly created: DateTime.Utc; readonly completed?: DateTime.Utc | undefined }
+        readonly incomplete?: true | undefined
+        readonly detailRevision: string
+        readonly type: "shell"
+        readonly shellID: Shell.ID
+        readonly command: string
+        readonly commandCut?: true | undefined
+        readonly status: "running" | "exited" | "timeout" | "killed"
+        readonly exit?: number | undefined
+        readonly outputLines?: number | undefined
+      }
+    | {
+        readonly id: SessionMessage.ID
+        readonly seq: number
+        readonly time: { readonly created: DateTime.Utc }
+        readonly incomplete?: true | undefined
+        readonly detailRevision: string
+        readonly type: "compaction"
+        readonly status: "running" | "completed" | "failed"
+        readonly reason: "auto" | "manual"
+        readonly bytes: number
+        readonly provider?: true | undefined
+        readonly model?: Model.Ref | undefined
+        readonly cost?: Money.USD | undefined
+        readonly tokens?:
+          | {
+              readonly input: number
+              readonly output: number
+              readonly reasoning: number
+              readonly cache: { readonly read: number; readonly write: number }
+            }
+          | undefined
+        readonly error?:
+          | {
+              readonly type: string
+              readonly message: string
+              readonly status?: number | undefined
+              readonly response?: { readonly body: string } | undefined
+              readonly retryAfterMs?: number | undefined
+            }
+          | undefined
+      }
+    | {
+        readonly id: SessionMessage.ID
+        readonly seq: number
+        readonly time: { readonly created: DateTime.Utc }
+        readonly incomplete?: true | undefined
+        readonly type: "idle"
+        readonly outcome: "succeeded" | "failed" | "interrupted"
+        readonly error?:
+          | {
+              readonly type: string
+              readonly message: string
+              readonly status?: number | undefined
+              readonly response?: { readonly body: string } | undefined
+              readonly retryAfterMs?: number | undefined
+            }
+          | undefined
+      }
+    | {
+        readonly id: SessionMessage.ID
+        readonly seq: number
+        readonly time: { readonly created: DateTime.Utc }
+        readonly incomplete?: true | undefined
+        readonly type: "agent-switched"
+        readonly agent: Agent.ID
+        readonly previous?: Agent.ID | undefined
+      }
+    | {
+        readonly id: SessionMessage.ID
+        readonly seq: number
+        readonly time: { readonly created: DateTime.Utc }
+        readonly incomplete?: true | undefined
+        readonly type: "model-switched"
+        readonly model: Model.Ref
+        readonly previous?: Model.Ref | undefined
+      }
+    | {
+        readonly id: SessionMessage.ID
+        readonly seq: number
+        readonly time: { readonly created: DateTime.Utc }
+        readonly incomplete?: true | undefined
+        readonly type: "location-switched"
+        readonly location: Location.PublicRef
+        readonly previous?: Location.PublicRef | undefined
+      }
+  >
+  readonly before?: number | undefined
+}
+export type ExperimentalSessionViewMessageOperation<E = never> = (
+  input: ExperimentalSessionViewMessageInput,
+) => Effect.Effect<ExperimentalSessionViewMessageOutput, E>
+
+export type ExperimentalSessionViewPartInput = {
+  readonly sessionID: Session.ID
+  readonly messageID: SessionMessage.ID
+  readonly ordinal: string
+  readonly detailRevision?: string | undefined
+}
+export type ExperimentalSessionViewPartOutput = {
+  readonly detailRevision: string
+  readonly detail:
+    | { readonly type: "text"; readonly text: string }
+    | {
+        readonly type: "reasoning"
+        readonly text: string
+        readonly time?: { readonly created: DateTime.Utc; readonly completed?: DateTime.Utc | undefined } | undefined
+      }
+    | {
+        readonly type: "tool"
+        readonly id: string
+        readonly name: string
+        readonly executed?: boolean | undefined
+        readonly state:
+          | SessionMessage.ToolStateStreaming
+          | SessionMessage.ToolStateRunning
+          | SessionMessage.ToolStateCompleted
+          | SessionMessage.ToolStateError
+        readonly time: {
+          readonly created: DateTime.Utc
+          readonly ran?: DateTime.Utc | undefined
+          readonly completed?: DateTime.Utc | undefined
+        }
+      }
+    | SessionMessage.MediaUser
+    | SessionMessage.Synthetic
+    | SessionMessage.System
+    | SessionMessage.Skill
+    | SessionMessage.Shell
+    | SessionMessage.CompactionRunning
+    | {
+        readonly type: "compaction"
+        readonly id: SessionMessage.ID
+        readonly metadata?: { readonly [x: string]: unknown } | undefined
+        readonly time: { readonly created: DateTime.Utc }
+        readonly status: "completed"
+        readonly reason: "auto" | "manual"
+        readonly model?: Model.Ref | undefined
+        readonly summary: string
+        readonly cost?: Money.USD | undefined
+        readonly tokens?:
+          | {
+              readonly input: number
+              readonly output: number
+              readonly reasoning: number
+              readonly cache: { readonly read: number; readonly write: number }
+            }
+          | undefined
+      }
+    | SessionMessage.CompactionFailed
+}
+export type ExperimentalSessionViewPartOperation<E = never> = (
+  input: ExperimentalSessionViewPartInput,
+) => Effect.Effect<ExperimentalSessionViewPartOutput, E>
+
 export type ExperimentalSpaceWriteInput = {
   readonly changes: ReadonlyArray<{ readonly space: string; readonly key: string; readonly value: string | null }>
 }
@@ -3063,6 +3483,10 @@ export interface ExperimentalApi<E = never> {
       readonly remove: ExperimentalPushSessionRemoveOperation<E>
     }
     readonly settings: { readonly set: ExperimentalPushSettingsSetOperation<E> }
+  }
+  readonly sessionView: {
+    readonly message: ExperimentalSessionViewMessageOperation<E>
+    readonly part: ExperimentalSessionViewPartOperation<E>
   }
   readonly space: {
     readonly write: ExperimentalSpaceWriteOperation<E>

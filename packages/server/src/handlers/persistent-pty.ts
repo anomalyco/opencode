@@ -35,6 +35,7 @@ import { makeMachine, makeMachineLink } from "./machine"
 import { makePersistentPtyHandoff } from "./persistent-pty-handoff"
 import { makeMediaGet } from "./media"
 import { makePush } from "./push"
+import { makeSessionView } from "./session-view"
 import { makeSpace } from "./space"
 import { type Outbound, runPtySocket } from "./pty-socket"
 
@@ -71,6 +72,7 @@ export const PersistentPtyHandler = HttpApiBuilder.group(Api, "server.experiment
     const machineLink = yield* makeMachineLink
     const browserTunnel = yield* makeBrowserTunnel
     const push = yield* makePush
+    const sessionView = yield* makeSessionView
 
     return handlers
       .handleRaw("media.get", (ctx) => mediaGet(ctx.params.hash, ctx.request))
@@ -102,6 +104,8 @@ export const PersistentPtyHandler = HttpApiBuilder.group(Api, "server.experiment
       .handle("push.session.set", (ctx) => push.setSessionBell(ctx.params.sessionID, ctx.payload))
       .handle("push.session.remove", (ctx) => push.removeSessionBell(ctx.params.sessionID))
       .handle("push.settings.set", (ctx) => push.setSettings(ctx.payload))
+      .handleRaw("sessionView.message", (ctx) => sessionView.message(ctx.params.sessionID, ctx.query, ctx.request))
+      .handleRaw("sessionView.part", (ctx) => sessionView.part(ctx.params, ctx.query, ctx.request))
       .handle("space.write", (ctx) => space.write(ctx.payload.changes))
       .handle("space.sync", (ctx) => space.sync(ctx.payload.spaces))
       .handle("space.subscribe", (ctx) => space.subscribe(ctx.payload))

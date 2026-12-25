@@ -340,6 +340,10 @@ import type {
   ExperimentalPushSessionRemoveOutput,
   ExperimentalPushSettingsSetInput,
   ExperimentalPushSettingsSetOutput,
+  ExperimentalSessionViewMessageInput,
+  ExperimentalSessionViewMessageOutput,
+  ExperimentalSessionViewPartInput,
+  ExperimentalSessionViewPartOutput,
   ExperimentalSpaceWriteInput,
   ExperimentalSpaceWriteOutput,
   ExperimentalSpaceSyncInput,
@@ -2293,6 +2297,32 @@ export function make(options: ClientOptions) {
               requestOptions,
             ).then((value) => value.data),
         },
+      },
+      sessionView: {
+        message: (input: ExperimentalSessionViewMessageInput, requestOptions?: RequestOptions) =>
+          request<ExperimentalSessionViewMessageOutput>(
+            {
+              method: "GET",
+              path: `/api/experimental/session/${encodeURIComponent(input.sessionID)}/view/message`,
+              query: { before: input["before"], maxBytes: input["maxBytes"] },
+              successStatus: 200,
+              declaredStatuses: [400, 401, 404, 503],
+              empty: false,
+            },
+            requestOptions,
+          ),
+        part: (input: ExperimentalSessionViewPartInput, requestOptions?: RequestOptions) =>
+          request<ExperimentalSessionViewPartOutput>(
+            {
+              method: "GET",
+              path: `/api/experimental/session/${encodeURIComponent(input.sessionID)}/view/message/${encodeURIComponent(input.messageID)}/part/${encodeURIComponent(input.ordinal)}`,
+              query: { detailRevision: input["detailRevision"] },
+              successStatus: 200,
+              declaredStatuses: [400, 401, 404, 409, 503],
+              empty: false,
+            },
+            requestOptions,
+          ),
       },
       space: {
         write: (input: ExperimentalSpaceWriteInput, requestOptions?: RequestOptions) =>

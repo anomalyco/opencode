@@ -1479,6 +1479,7 @@ declare module "opencode:plugin" {
       todo?: boolean
       media_blob?: boolean
       session_asset?: boolean
+      session_view?: boolean
       artifacts?: boolean
       console_watches?: boolean
       model_promotions?: boolean
@@ -3044,6 +3045,8 @@ declare module "opencode:plugin" {
     mention?: PromptMention
   }
 
+  export type PromptAttachment = PromptFileAttachment | PromptMediaFileAttachment
+
   export type PromptBase64 = string
 
   export type PromptFileAttachment = {
@@ -3074,6 +3077,20 @@ declare module "opencode:plugin" {
     id: SkillID
     mention?: PromptMention
   }
+
+  export type PromptMediaFileAttachment = {
+    mime: string
+    source: PromptFileSource
+    name?: string
+    description?: string
+    mention?: PromptMention
+    uri: PromptMediaRef
+    bytes?: number
+    width?: number
+    height?: number
+  }
+
+  export type PromptMediaRef = string
 
   export type PromptMention = {
     start: number
@@ -3862,6 +3879,19 @@ declare module "opencode:plugin" {
     } | null
   }
 
+  export type SessionMessageMediaUser = {
+    id: SessionMessageID
+    metadata?: Record<string, unknown>
+    time: {
+      created: number
+    }
+    text: string
+    files?: PromptAttachment[]
+    agents?: PromptAgentAttachment[]
+    skills?: PromptSkillAttachment[]
+    type: "user"
+  }
+
   export type SessionMessageModelSelected = {
     id: SessionMessageID
     metadata?: Record<string, unknown>
@@ -4305,6 +4335,50 @@ declare module "opencode:plugin" {
     cost: MoneyUSD
     tokens: TokenUsageInfo
   }>
+
+  export type SessionViewPage = {
+    messages: unknown
+    before?: number
+  }
+
+  export type SessionViewPartDetail = {
+    detailRevision: unknown
+    detail: {
+      type: "text"
+      text: string
+    } | {
+      type: "reasoning"
+      text: string
+      time?: {
+        created: number
+        completed?: number
+      }
+    } | {
+      type: "tool"
+      id: string
+      name: string
+      executed?: boolean
+      state: SessionMessageToolStateStreaming | SessionMessageToolStateRunning | SessionMessageToolStateCompleted | SessionMessageToolStateError
+      time: {
+        created: number
+        ran?: number
+        completed?: number
+      }
+    } | SessionMessageMediaUser | SessionMessageSynthetic | SessionMessageSystem | SessionMessageSkill | SessionMessageShell | SessionMessageCompactionRunning | {
+      type: "compaction"
+      id: SessionMessageID
+      metadata?: Record<string, unknown>
+      time: {
+        created: number
+      }
+      status: "completed"
+      reason: "auto" | "manual"
+      model?: ModelRef
+      summary: string
+      cost?: MoneyUSD
+      tokens?: TokenUsageInfo
+    } | SessionMessageCompactionFailed
+  }
 
   export type SessionViewed = _Event2<"session.viewed", {
     sessionID: SessionID
@@ -5475,6 +5549,19 @@ declare module "opencode:plugin" {
         wait: (input: {
           sessionID: string
         }) => Promise<void>
+      }
+      sessionView: {
+        message: (input: {
+          sessionID: string
+          before?: string
+          maxBytes?: string
+        }) => Promise<SessionViewPage>
+        part: (input: {
+          sessionID: string
+          messageID: string
+          ordinal: string
+          detailRevision?: string
+        }) => Promise<SessionViewPartDetail>
       }
       skill: {
         file: (input: {

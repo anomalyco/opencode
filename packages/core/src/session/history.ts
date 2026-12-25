@@ -161,13 +161,17 @@ export const withParts = Effect.fnUntraced(function* (
     }
   }
   if (partsByMessage.size === 0) return rows
-  return rows.map((row) => {
-    const parts = partsByMessage.get(row.id)
-    if (!parts) return row
-    const inline = "content" in row.data ? row.data.content : undefined
-    return { ...row, data: { ...row.data, content: Array.isArray(inline) ? [...parts, ...inline] : parts } }
-  })
+  return rows.map((row) => joinParts(row, partsByMessage.get(row.id)))
 })
+
+function joinParts(
+  row: typeof SessionMessageTable.$inferSelect,
+  parts: ReadonlyArray<(typeof SessionPartTable.$inferSelect)["data"]> | undefined,
+) {
+  if (!parts) return row
+  const inline = "content" in row.data ? row.data.content : undefined
+  return { ...row, data: { ...row.data, content: Array.isArray(inline) ? [...parts, ...inline] : [...parts] } }
+}
 
 // Every stored message row decodes through here, so rows written in older shapes are upgraded in one place.
 const rowInput = (row: typeof SessionMessageTable.$inferSelect) => ({
@@ -230,20 +234,43 @@ export const decodeMessageRowsWithRefs = Effect.fnUntraced(function* (
   rows: ReadonlyArray<typeof SessionMessageTable.$inferSelect>,
 ) {
   const kept = yield* SessionBlob.keepRefs(db, yield* withParts(db, rows))
-  return yield* Effect.forEach(
-    kept.rows,
-    (row) =>
-      decodeMedia(rowInput(row)).pipe(
-        Effect.mapError(decodeError(row)),
-        Effect.map((message) =>
-          message.type === "user" && message.files
-            ? { ...message, files: SessionBlob.describe(message.files, kept.meta) }
-            : message,
-        ),
-      ),
-    { concurrency: 1 },
-  )
+  return yield* Effect.forEach(kept.rows, (row) => decodeKept(row, kept.meta), { concurrency: 1 })
 })
+
+/** A message as SQLite holds it, with the JSON of its parts. */
+export interface StoredRow extends Omit<typeof SessionMessageTable.$inferSelect, "data"> {
+  readonly data: string
+  readonly parts: ReadonlyArray<string>
+}
+
+/** Decodes a row read as text. `meta` holds the blobs the message references itself; other refs read as unavailable. */
+export const decodeStored = (row: StoredRow, meta: ReadonlyMap<string, SessionBlob.Meta>) =>
+  Effect.try({
+    // Everything that looks into the row before it is decoded, since valid JSON may still have any shape.
+    try: () => {
+      const { parts, ...message } = row
+      const joined = joinParts(
+        { ...message, data: JSON.parse(row.data) },
+        parts.length > 0 ? parts.map((part) => JSON.parse(part)) : undefined,
+      )
+      return decodeKept(SessionBlob.keepToolRefs(joined, meta), meta)
+    },
+    catch: () => new MessageDecodeError({ sessionID: row.session_id, messageID: row.id }),
+  }).pipe(Effect.flatten)
+
+const decodeKept = (
+  row: typeof SessionMessageTable.$inferSelect,
+  meta: ReadonlyMap<string, SessionBlob.Meta>,
+): Effect.Effect<SessionMessage.MediaInfo, MessageDecodeError> => {
+  if (row.type !== "user") return decodeMedia(rowInput(row)).pipe(Effect.mapError(decodeError(row)))
+  // As stored, a file has no size. Only `meta` gives it one, whatever the row says.
+  return decodeStoredUser(rowInput(row)).pipe(
+    Effect.mapError(decodeError(row)),
+    Effect.map((message) =>
+      message.files ? { ...message, files: SessionBlob.describe(message.files, meta) } : message,
+    ),
+  )
+}
 
 const messageEntries = Effect.fnUntraced(function* (
   db: DatabaseService,

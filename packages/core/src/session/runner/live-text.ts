@@ -20,6 +20,8 @@ export function append(messageID: string, delta: string) {
   live.set(messageID, text + delta)
 }
 
+export const get = (messageID: string) => live.get(messageID)
+
 export function clear(messageID: string) {
   live.delete(messageID)
 }

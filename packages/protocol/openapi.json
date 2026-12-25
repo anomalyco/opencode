@@ -16924,6 +16924,208 @@
         }
       }
     },
+    "/api/experimental/session/{sessionID}/view/message": {
+      "get": {
+        "tags": ["experimental"],
+        "operationId": "experimental.sessionView.message",
+        "parameters": [
+          {
+            "name": "sessionID",
+            "in": "path",
+            "schema": {
+              "$ref": "#/components/schemas/Session.ID"
+            },
+            "required": true
+          },
+          {
+            "name": "before",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            },
+            "required": false,
+            "description": "Only messages with a lower seq."
+          },
+          {
+            "name": "maxBytes",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            },
+            "required": false,
+            "description": "How much JSON the messages may take, before compression: 40960 unless given, and clamped to between 4096 and 1048576. The newest message is always sent."
+          }
+        ],
+        "security": [],
+        "responses": {
+          "200": {
+            "description": "Session.View.Page",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Session.View.Page"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "InvalidRequestError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InvalidRequestErrorEncoded"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "UnauthorizedError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UnauthorizedErrorEncoded"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "SessionNotFoundError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SessionNotFoundErrorEncoded"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "ServiceUnavailableError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ServiceUnavailableErrorEncoded"
+                }
+              }
+            }
+          }
+        },
+        "description": "Get a page of a session's newest messages, or those before `before`, with tool calls, reasoning and synthetic messages reduced to what a transcript shows. The ETag covers the body, so If-None-Match answers 304 while nothing changed. Behind the session_view flag. Experimental: may change without compatibility guarantees.",
+        "summary": "List compact session messages"
+      }
+    },
+    "/api/experimental/session/{sessionID}/view/message/{messageID}/part/{ordinal}": {
+      "get": {
+        "tags": ["experimental"],
+        "operationId": "experimental.sessionView.part",
+        "parameters": [
+          {
+            "name": "sessionID",
+            "in": "path",
+            "schema": {
+              "$ref": "#/components/schemas/Session.ID"
+            },
+            "required": true
+          },
+          {
+            "name": "messageID",
+            "in": "path",
+            "schema": {
+              "$ref": "#/components/schemas/Session.Message.ID"
+            },
+            "required": true
+          },
+          {
+            "name": "ordinal",
+            "in": "path",
+            "schema": {
+              "type": "string"
+            },
+            "required": true
+          },
+          {
+            "name": "detailRevision",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            },
+            "required": false,
+            "description": "The one in the summary this is for. Answers 409 once the content has changed since."
+          }
+        ],
+        "security": [],
+        "responses": {
+          "200": {
+            "description": "Session.View.PartDetail",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Session.View.PartDetail"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "InvalidRequestError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InvalidRequestErrorEncoded"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "UnauthorizedError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UnauthorizedErrorEncoded"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "SessionNotFoundError | MessageNotFoundError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/SessionNotFoundErrorEncoded"
+                    },
+                    {
+                      "$ref": "#/components/schemas/MessageNotFoundErrorEncoded"
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "ConflictError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ConflictErrorEncoded"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "ServiceUnavailableError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ServiceUnavailableErrorEncoded"
+                }
+              }
+            }
+          }
+        },
+        "description": "Get everything behind a compact message: one part of an assistant message by its position in `content`, or a whole message of another kind at position 0. The ETag covers the body. The detail of a text with streaming: true or of a running tool call keeps growing under one detailRevision until it ends, so don't cache it by that. Behind the session_view flag. Experimental: may change without compatibility guarantees.",
+        "summary": "Get compact message detail"
+      }
+    },
     "/api/experimental/space/write": {
       "post": {
         "tags": ["experimental"],
@@ -21616,6 +21818,9 @@
                 "type": "boolean"
               },
               "session_asset": {
+                "type": "boolean"
+              },
+              "session_view": {
                 "type": "boolean"
               },
               "artifacts": {
@@ -27778,6 +27983,16 @@
         "additionalProperties": false,
         "description": "An agent @-mentioned in the prompt, such as @explore, to suggest the model use it. Only the @name in text reaches the model; this records which agent it names and doesn't change the session's own agent."
       },
+      "Prompt.Attachment": {
+        "anyOf": [
+          {
+            "$ref": "#/components/schemas/Prompt.FileAttachment"
+          },
+          {
+            "$ref": "#/components/schemas/Prompt.MediaFileAttachment"
+          }
+        ]
+      },
       "Prompt.Base64": {
         "type": "string",
         "pattern": "^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$"
@@ -27835,6 +28050,49 @@
             "additionalProperties": false
           }
         ]
+      },
+      "Prompt.MediaFileAttachment": {
+        "type": "object",
+        "properties": {
+          "mime": {
+            "type": "string"
+          },
+          "source": {
+            "$ref": "#/components/schemas/Prompt.FileSource"
+          },
+          "name": {
+            "type": "string"
+          },
+          "description": {
+            "type": "string"
+          },
+          "mention": {
+            "$ref": "#/components/schemas/Prompt.Mention"
+          },
+          "uri": {
+            "$ref": "#/components/schemas/Prompt.MediaRef"
+          },
+          "bytes": {
+            "type": "integer",
+            "minimum": -9007199254740991,
+            "maximum": 9007199254740991
+          },
+          "width": {
+            "type": "integer",
+            "minimum": -9007199254740991,
+            "maximum": 9007199254740991
+          },
+          "height": {
+            "type": "integer",
+            "minimum": -9007199254740991,
+            "maximum": 9007199254740991
+          }
+        },
+        "required": ["mime", "source", "uri"],
+        "additionalProperties": false
+      },
+      "Prompt.MediaRef": {
+        "type": "string"
       },
       "Prompt.Mention": {
         "type": "object",
@@ -29871,6 +30129,54 @@
         "required": ["id", "time", "type", "location"],
         "additionalProperties": false
       },
+      "Session.Message.MediaUser": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "$ref": "#/components/schemas/Session.Message.ID"
+          },
+          "metadata": {
+            "type": "object"
+          },
+          "time": {
+            "type": "object",
+            "properties": {
+              "created": {
+                "type": "number"
+              }
+            },
+            "required": ["created"],
+            "additionalProperties": false
+          },
+          "text": {
+            "type": "string"
+          },
+          "files": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Prompt.Attachment"
+            }
+          },
+          "agents": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Prompt.AgentAttachment"
+            }
+          },
+          "skills": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Prompt.SkillAttachment"
+            }
+          },
+          "type": {
+            "type": "string",
+            "enum": ["user"]
+          }
+        },
+        "required": ["id", "time", "text", "type"],
+        "additionalProperties": false
+      },
       "Session.Message.ModelSelected": {
         "type": "object",
         "properties": {
@@ -30280,6 +30586,1517 @@
           }
         },
         "required": ["type", "message"],
+        "additionalProperties": false
+      },
+      "Session.View.AgentSelected": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "$ref": "#/components/schemas/Session.Message.ID"
+          },
+          "seq": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          },
+          "time": {
+            "type": "object",
+            "properties": {
+              "created": {
+                "type": "number"
+              }
+            },
+            "required": ["created"],
+            "additionalProperties": false
+          },
+          "incomplete": {
+            "type": "boolean",
+            "enum": [true]
+          },
+          "type": {
+            "type": "string",
+            "enum": ["agent-switched"]
+          },
+          "agent": {
+            "$ref": "#/components/schemas/Agent.ID"
+          },
+          "previous": {
+            "$ref": "#/components/schemas/Agent.ID"
+          }
+        },
+        "required": ["id", "seq", "time", "type", "agent"],
+        "additionalProperties": false
+      },
+      "Session.View.Assistant": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "$ref": "#/components/schemas/Session.Message.ID"
+          },
+          "seq": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          },
+          "time": {
+            "type": "object",
+            "properties": {
+              "created": {
+                "type": "number"
+              },
+              "firstToken": {
+                "type": "number"
+              },
+              "streamed": {
+                "type": "number"
+              },
+              "completed": {
+                "type": "number"
+              }
+            },
+            "required": ["created"],
+            "additionalProperties": false
+          },
+          "incomplete": {
+            "type": "boolean",
+            "enum": [true]
+          },
+          "type": {
+            "type": "string",
+            "enum": ["assistant"]
+          },
+          "agent": {
+            "$ref": "#/components/schemas/Agent.ID"
+          },
+          "model": {
+            "$ref": "#/components/schemas/Model.Ref"
+          },
+          "content": {
+            "type": "array",
+            "items": {
+              "anyOf": [
+                {
+                  "$ref": "#/components/schemas/Session.View.Text"
+                },
+                {
+                  "$ref": "#/components/schemas/Session.View.Reasoning"
+                },
+                {
+                  "$ref": "#/components/schemas/Session.View.Tool"
+                }
+              ]
+            }
+          },
+          "finish": {
+            "type": "string",
+            "enum": ["stop", "length", "tool-calls", "content-filter", "error", "unknown"]
+          },
+          "cost": {
+            "$ref": "#/components/schemas/Money.USD"
+          },
+          "tokens": {
+            "$ref": "#/components/schemas/TokenUsage.Info"
+          },
+          "error": {
+            "$ref": "#/components/schemas/Session.StructuredError"
+          },
+          "retry": {
+            "$ref": "#/components/schemas/Session.Message.Assistant.Retry"
+          }
+        },
+        "required": ["id", "seq", "time", "type", "agent", "model", "content"],
+        "additionalProperties": false
+      },
+      "Session.View.Attachment": {
+        "type": "object",
+        "properties": {
+          "index": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          },
+          "mime": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "ref": {
+            "$ref": "#/components/schemas/Prompt.MediaRef"
+          },
+          "bytes": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          },
+          "width": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          },
+          "height": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          },
+          "thumbhash": {
+            "type": "string"
+          },
+          "unavailable": {
+            "type": "boolean",
+            "enum": [true]
+          },
+          "source": {
+            "$ref": "#/components/schemas/Prompt.FileSource"
+          },
+          "description": {
+            "type": "string"
+          },
+          "mention": {
+            "$ref": "#/components/schemas/Prompt.Mention"
+          }
+        },
+        "required": ["index", "mime", "source"],
+        "additionalProperties": false
+      },
+      "Session.View.Compaction": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "$ref": "#/components/schemas/Session.Message.ID"
+          },
+          "seq": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          },
+          "time": {
+            "type": "object",
+            "properties": {
+              "created": {
+                "type": "number"
+              }
+            },
+            "required": ["created"],
+            "additionalProperties": false
+          },
+          "incomplete": {
+            "type": "boolean",
+            "enum": [true]
+          },
+          "detailRevision": {
+            "type": "string"
+          },
+          "type": {
+            "type": "string",
+            "enum": ["compaction"]
+          },
+          "status": {
+            "type": "string",
+            "enum": ["running", "completed", "failed"]
+          },
+          "reason": {
+            "type": "string",
+            "enum": ["auto", "manual"]
+          },
+          "bytes": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          },
+          "provider": {
+            "type": "boolean",
+            "enum": [true]
+          },
+          "model": {
+            "$ref": "#/components/schemas/Model.Ref"
+          },
+          "cost": {
+            "$ref": "#/components/schemas/Money.USD"
+          },
+          "tokens": {
+            "$ref": "#/components/schemas/TokenUsage.Info"
+          },
+          "error": {
+            "$ref": "#/components/schemas/Session.StructuredError"
+          }
+        },
+        "required": ["id", "seq", "time", "detailRevision", "type", "status", "reason", "bytes"],
+        "additionalProperties": false
+      },
+      "Session.View.File": {
+        "type": "object",
+        "properties": {
+          "path": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string",
+            "enum": ["added", "deleted", "modified"]
+          },
+          "additions": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          },
+          "deletions": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          },
+          "patch": {
+            "type": "boolean",
+            "enum": [true]
+          }
+        },
+        "required": ["path"],
+        "additionalProperties": false
+      },
+      "Session.View.Idle": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "$ref": "#/components/schemas/Session.Message.ID"
+          },
+          "seq": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          },
+          "time": {
+            "type": "object",
+            "properties": {
+              "created": {
+                "type": "number"
+              }
+            },
+            "required": ["created"],
+            "additionalProperties": false
+          },
+          "incomplete": {
+            "type": "boolean",
+            "enum": [true]
+          },
+          "type": {
+            "type": "string",
+            "enum": ["idle"]
+          },
+          "outcome": {
+            "type": "string",
+            "enum": ["succeeded", "failed", "interrupted"]
+          },
+          "error": {
+            "$ref": "#/components/schemas/Session.StructuredError"
+          }
+        },
+        "required": ["id", "seq", "time", "type", "outcome"],
+        "additionalProperties": false
+      },
+      "Session.View.LocationSwitched": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "$ref": "#/components/schemas/Session.Message.ID"
+          },
+          "seq": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          },
+          "time": {
+            "type": "object",
+            "properties": {
+              "created": {
+                "type": "number"
+              }
+            },
+            "required": ["created"],
+            "additionalProperties": false
+          },
+          "incomplete": {
+            "type": "boolean",
+            "enum": [true]
+          },
+          "type": {
+            "type": "string",
+            "enum": ["location-switched"]
+          },
+          "location": {
+            "$ref": "#/components/schemas/Location.PublicRef"
+          },
+          "previous": {
+            "$ref": "#/components/schemas/Location.PublicRef"
+          }
+        },
+        "required": ["id", "seq", "time", "type", "location"],
+        "additionalProperties": false
+      },
+      "Session.View.Media": {
+        "type": "object",
+        "properties": {
+          "index": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          },
+          "mime": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "ref": {
+            "$ref": "#/components/schemas/Prompt.MediaRef"
+          },
+          "bytes": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          },
+          "width": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          },
+          "height": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          },
+          "thumbhash": {
+            "type": "string"
+          },
+          "unavailable": {
+            "type": "boolean",
+            "enum": [true]
+          }
+        },
+        "required": ["index", "mime"],
+        "additionalProperties": false
+      },
+      "Session.View.Message": {
+        "anyOf": [
+          {
+            "$ref": "#/components/schemas/Session.View.User"
+          },
+          {
+            "$ref": "#/components/schemas/Session.View.Assistant"
+          },
+          {
+            "$ref": "#/components/schemas/Session.View.Synthetic"
+          },
+          {
+            "$ref": "#/components/schemas/Session.View.System"
+          },
+          {
+            "$ref": "#/components/schemas/Session.View.Skill"
+          },
+          {
+            "$ref": "#/components/schemas/Session.View.Shell"
+          },
+          {
+            "$ref": "#/components/schemas/Session.View.Compaction"
+          },
+          {
+            "$ref": "#/components/schemas/Session.View.Idle"
+          },
+          {
+            "$ref": "#/components/schemas/Session.View.AgentSelected"
+          },
+          {
+            "$ref": "#/components/schemas/Session.View.ModelSelected"
+          },
+          {
+            "$ref": "#/components/schemas/Session.View.LocationSwitched"
+          }
+        ]
+      },
+      "Session.View.ModelSelected": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "$ref": "#/components/schemas/Session.Message.ID"
+          },
+          "seq": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          },
+          "time": {
+            "type": "object",
+            "properties": {
+              "created": {
+                "type": "number"
+              }
+            },
+            "required": ["created"],
+            "additionalProperties": false
+          },
+          "incomplete": {
+            "type": "boolean",
+            "enum": [true]
+          },
+          "type": {
+            "type": "string",
+            "enum": ["model-switched"]
+          },
+          "model": {
+            "$ref": "#/components/schemas/Model.Ref"
+          },
+          "previous": {
+            "$ref": "#/components/schemas/Model.Ref"
+          }
+        },
+        "required": ["id", "seq", "time", "type", "model"],
+        "additionalProperties": false
+      },
+      "Session.View.Page": {
+        "type": "object",
+        "properties": {
+          "messages": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Session.View.Message"
+            },
+            "allOf": [
+              {
+                "description": "By seq, oldest first."
+              }
+            ]
+          },
+          "before": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          }
+        },
+        "required": ["messages"],
+        "additionalProperties": false
+      },
+      "Session.View.PartDetail": {
+        "type": "object",
+        "properties": {
+          "detailRevision": {
+            "type": "string",
+            "allOf": [
+              {
+                "description": "The one its summary has, when it has one."
+              }
+            ]
+          },
+          "detail": {
+            "anyOf": [
+              {
+                "type": "object",
+                "properties": {
+                  "type": {
+                    "type": "string",
+                    "enum": ["text"]
+                  },
+                  "text": {
+                    "type": "string"
+                  }
+                },
+                "required": ["type", "text"],
+                "additionalProperties": false
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "type": {
+                    "type": "string",
+                    "enum": ["reasoning"]
+                  },
+                  "text": {
+                    "type": "string"
+                  },
+                  "time": {
+                    "type": "object",
+                    "properties": {
+                      "created": {
+                        "type": "number"
+                      },
+                      "completed": {
+                        "type": "number"
+                      }
+                    },
+                    "required": ["created"],
+                    "additionalProperties": false
+                  }
+                },
+                "required": ["type", "text"],
+                "additionalProperties": false
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "type": {
+                    "type": "string",
+                    "enum": ["tool"]
+                  },
+                  "id": {
+                    "type": "string"
+                  },
+                  "name": {
+                    "type": "string"
+                  },
+                  "executed": {
+                    "type": "boolean"
+                  },
+                  "state": {
+                    "anyOf": [
+                      {
+                        "$ref": "#/components/schemas/Session.Message.ToolState.Streaming"
+                      },
+                      {
+                        "$ref": "#/components/schemas/Session.Message.ToolState.Running"
+                      },
+                      {
+                        "$ref": "#/components/schemas/Session.Message.ToolState.Completed"
+                      },
+                      {
+                        "$ref": "#/components/schemas/Session.Message.ToolState.Error"
+                      }
+                    ]
+                  },
+                  "time": {
+                    "type": "object",
+                    "properties": {
+                      "created": {
+                        "type": "number"
+                      },
+                      "ran": {
+                        "type": "number"
+                      },
+                      "completed": {
+                        "type": "number"
+                      }
+                    },
+                    "required": ["created"],
+                    "additionalProperties": false
+                  }
+                },
+                "required": ["type", "id", "name", "state", "time"],
+                "additionalProperties": false
+              },
+              {
+                "$ref": "#/components/schemas/Session.Message.MediaUser"
+              },
+              {
+                "$ref": "#/components/schemas/Session.Message.Synthetic"
+              },
+              {
+                "$ref": "#/components/schemas/Session.Message.System"
+              },
+              {
+                "$ref": "#/components/schemas/Session.Message.Skill"
+              },
+              {
+                "$ref": "#/components/schemas/Session.Message.Shell"
+              },
+              {
+                "$ref": "#/components/schemas/Session.Message.Compaction.Running"
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "type": {
+                    "type": "string",
+                    "enum": ["compaction"]
+                  },
+                  "id": {
+                    "$ref": "#/components/schemas/Session.Message.ID"
+                  },
+                  "metadata": {
+                    "type": "object"
+                  },
+                  "time": {
+                    "type": "object",
+                    "properties": {
+                      "created": {
+                        "type": "number"
+                      }
+                    },
+                    "required": ["created"],
+                    "additionalProperties": false
+                  },
+                  "status": {
+                    "type": "string",
+                    "enum": ["completed"]
+                  },
+                  "reason": {
+                    "type": "string",
+                    "enum": ["auto", "manual"]
+                  },
+                  "model": {
+                    "$ref": "#/components/schemas/Model.Ref"
+                  },
+                  "summary": {
+                    "type": "string"
+                  },
+                  "cost": {
+                    "$ref": "#/components/schemas/Money.USD"
+                  },
+                  "tokens": {
+                    "$ref": "#/components/schemas/TokenUsage.Info"
+                  }
+                },
+                "required": ["type", "id", "time", "status", "reason", "summary"],
+                "additionalProperties": false
+              },
+              {
+                "$ref": "#/components/schemas/Session.Message.Compaction.Failed"
+              }
+            ]
+          }
+        },
+        "required": ["detailRevision", "detail"],
+        "additionalProperties": false
+      },
+      "Session.View.Question": {
+        "type": "object",
+        "properties": {
+          "question": {
+            "type": "string"
+          },
+          "header": {
+            "type": "string"
+          },
+          "multiple": {
+            "type": "boolean"
+          },
+          "options": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "label": {
+                  "type": "string"
+                },
+                "description": {
+                  "type": "string"
+                }
+              },
+              "required": ["label"],
+              "additionalProperties": false
+            }
+          }
+        },
+        "required": ["question", "options"],
+        "additionalProperties": false
+      },
+      "Session.View.Reasoning": {
+        "type": "object",
+        "properties": {
+          "type": {
+            "type": "string",
+            "enum": ["reasoning"]
+          },
+          "title": {
+            "type": "string"
+          },
+          "titleCut": {
+            "type": "boolean",
+            "enum": [true]
+          },
+          "bytes": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          },
+          "time": {
+            "type": "object",
+            "properties": {
+              "created": {
+                "type": "number"
+              },
+              "completed": {
+                "type": "number"
+              }
+            },
+            "required": ["created"],
+            "additionalProperties": false
+          },
+          "streaming": {
+            "type": "boolean",
+            "enum": [true]
+          },
+          "detailRevision": {
+            "type": "string"
+          }
+        },
+        "required": ["type", "bytes", "detailRevision"],
+        "additionalProperties": false
+      },
+      "Session.View.ScriptCall": {
+        "type": "object",
+        "properties": {
+          "tool": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string"
+          },
+          "count": {
+            "type": "integer",
+            "maximum": 9007199254740991,
+            "exclusiveMinimum": 0
+          },
+          "subtitle": {
+            "type": "string"
+          },
+          "subtitleCut": {
+            "type": "boolean",
+            "enum": [true]
+          },
+          "path": {
+            "type": "string"
+          },
+          "shellID": {
+            "type": "string"
+          },
+          "sessionID": {
+            "type": "string"
+          }
+        },
+        "required": ["tool", "status", "count"],
+        "additionalProperties": false
+      },
+      "Session.View.Shell": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "$ref": "#/components/schemas/Session.Message.ID"
+          },
+          "seq": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          },
+          "time": {
+            "type": "object",
+            "properties": {
+              "created": {
+                "type": "number"
+              },
+              "completed": {
+                "type": "number"
+              }
+            },
+            "required": ["created"],
+            "additionalProperties": false
+          },
+          "incomplete": {
+            "type": "boolean",
+            "enum": [true]
+          },
+          "detailRevision": {
+            "type": "string"
+          },
+          "type": {
+            "type": "string",
+            "enum": ["shell"]
+          },
+          "shellID": {
+            "$ref": "#/components/schemas/Shell.ID"
+          },
+          "command": {
+            "type": "string"
+          },
+          "commandCut": {
+            "type": "boolean",
+            "enum": [true]
+          },
+          "status": {
+            "type": "string",
+            "enum": ["running", "exited", "timeout", "killed"]
+          },
+          "exit": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "string",
+                "enum": ["Infinity", "-Infinity", "NaN"]
+              }
+            ]
+          },
+          "outputLines": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          }
+        },
+        "required": ["id", "seq", "time", "detailRevision", "type", "shellID", "command", "status"],
+        "additionalProperties": false
+      },
+      "Session.View.Skill": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "$ref": "#/components/schemas/Session.Message.ID"
+          },
+          "seq": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          },
+          "time": {
+            "type": "object",
+            "properties": {
+              "created": {
+                "type": "number"
+              }
+            },
+            "required": ["created"],
+            "additionalProperties": false
+          },
+          "incomplete": {
+            "type": "boolean",
+            "enum": [true]
+          },
+          "detailRevision": {
+            "type": "string"
+          },
+          "type": {
+            "type": "string",
+            "enum": ["skill"]
+          },
+          "skill": {
+            "$ref": "#/components/schemas/Skill.ID"
+          },
+          "name": {
+            "$ref": "#/components/schemas/Skill.Name"
+          },
+          "bytes": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          }
+        },
+        "required": ["id", "seq", "time", "detailRevision", "type", "skill", "name", "bytes"],
+        "additionalProperties": false
+      },
+      "Session.View.Synthetic": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "$ref": "#/components/schemas/Session.Message.ID"
+          },
+          "seq": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          },
+          "time": {
+            "type": "object",
+            "properties": {
+              "created": {
+                "type": "number"
+              }
+            },
+            "required": ["created"],
+            "additionalProperties": false
+          },
+          "incomplete": {
+            "type": "boolean",
+            "enum": [true]
+          },
+          "detailRevision": {
+            "type": "string"
+          },
+          "description": {
+            "type": "string"
+          },
+          "bytes": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          },
+          "metadata": {
+            "type": "object"
+          },
+          "metadataCut": {
+            "type": "boolean",
+            "enum": [true]
+          },
+          "type": {
+            "type": "string",
+            "enum": ["synthetic"]
+          }
+        },
+        "required": ["id", "seq", "time", "detailRevision", "bytes", "type"],
+        "additionalProperties": false
+      },
+      "Session.View.System": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "$ref": "#/components/schemas/Session.Message.ID"
+          },
+          "seq": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          },
+          "time": {
+            "type": "object",
+            "properties": {
+              "created": {
+                "type": "number"
+              }
+            },
+            "required": ["created"],
+            "additionalProperties": false
+          },
+          "incomplete": {
+            "type": "boolean",
+            "enum": [true]
+          },
+          "detailRevision": {
+            "type": "string"
+          },
+          "description": {
+            "type": "string"
+          },
+          "bytes": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          },
+          "metadata": {
+            "type": "object"
+          },
+          "metadataCut": {
+            "type": "boolean",
+            "enum": [true]
+          },
+          "type": {
+            "type": "string",
+            "enum": ["system"]
+          }
+        },
+        "required": ["id", "seq", "time", "detailRevision", "bytes", "type"],
+        "additionalProperties": false
+      },
+      "Session.View.Text": {
+        "type": "object",
+        "properties": {
+          "type": {
+            "type": "string",
+            "enum": ["text"]
+          },
+          "text": {
+            "type": "string"
+          },
+          "textCut": {
+            "type": "boolean",
+            "enum": [true]
+          },
+          "detailRevision": {
+            "type": "string"
+          },
+          "streaming": {
+            "type": "boolean",
+            "enum": [true]
+          },
+          "phase": {
+            "type": "string"
+          }
+        },
+        "required": ["type", "text"],
+        "additionalProperties": false
+      },
+      "Session.View.Tool": {
+        "type": "object",
+        "properties": {
+          "type": {
+            "type": "string",
+            "enum": ["tool"]
+          },
+          "id": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string",
+            "enum": ["streaming", "running", "completed", "error"]
+          },
+          "time": {
+            "type": "object",
+            "properties": {
+              "created": {
+                "type": "number"
+              },
+              "ran": {
+                "type": "number"
+              },
+              "completed": {
+                "type": "number"
+              }
+            },
+            "required": ["created"],
+            "additionalProperties": false
+          },
+          "failure": {
+            "type": "string",
+            "enum": ["failed", "aborted", "denied", "dismissed"]
+          },
+          "error": {
+            "type": "string"
+          },
+          "errorCut": {
+            "type": "boolean",
+            "enum": [true]
+          },
+          "path": {
+            "type": "string"
+          },
+          "subtitle": {
+            "type": "string"
+          },
+          "subtitleCut": {
+            "type": "boolean",
+            "enum": [true]
+          },
+          "files": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Session.View.File"
+            }
+          },
+          "media": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Session.View.Media"
+            }
+          },
+          "shellID": {
+            "type": "string"
+          },
+          "sessionID": {
+            "type": "string"
+          },
+          "jobID": {
+            "type": "string"
+          },
+          "outputLines": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          },
+          "detail": {
+            "$ref": "#/components/schemas/Session.View.ToolDetail"
+          },
+          "detailRevision": {
+            "type": "string"
+          },
+          "incomplete": {
+            "type": "boolean",
+            "enum": [true]
+          }
+        },
+        "required": ["type", "id", "name", "status", "time", "detail", "detailRevision"],
+        "additionalProperties": false
+      },
+      "Session.View.ToolDetail": {
+        "anyOf": [
+          {
+            "type": "object",
+            "properties": {
+              "type": {
+                "type": "string",
+                "enum": ["shell"]
+              },
+              "command": {
+                "type": "string"
+              },
+              "commandCut": {
+                "type": "boolean",
+                "enum": [true]
+              },
+              "description": {
+                "type": "string"
+              },
+              "workdir": {
+                "type": "string"
+              },
+              "state": {
+                "type": "string"
+              },
+              "exit": {
+                "type": "number"
+              },
+              "timeout": {
+                "type": "boolean"
+              }
+            },
+            "required": ["type", "command"],
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "properties": {
+              "type": {
+                "type": "string",
+                "enum": ["read"]
+              },
+              "offset": {
+                "type": "number"
+              },
+              "limit": {
+                "type": "number"
+              }
+            },
+            "required": ["type"],
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "properties": {
+              "type": {
+                "type": "string",
+                "enum": ["write"]
+              },
+              "lines": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 9007199254740991
+              }
+            },
+            "required": ["type", "lines"],
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "properties": {
+              "type": {
+                "type": "string",
+                "enum": ["edit"]
+              }
+            },
+            "required": ["type"],
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "properties": {
+              "type": {
+                "type": "string",
+                "enum": ["search"]
+              },
+              "pattern": {
+                "type": "string"
+              },
+              "patternCut": {
+                "type": "boolean",
+                "enum": [true]
+              },
+              "include": {
+                "type": "string"
+              },
+              "count": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 9007199254740991
+              },
+              "truncated": {
+                "type": "boolean"
+              }
+            },
+            "required": ["type", "pattern"],
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "properties": {
+              "type": {
+                "type": "string",
+                "enum": ["web"]
+              },
+              "url": {
+                "type": "string"
+              },
+              "query": {
+                "type": "string"
+              },
+              "queryCut": {
+                "type": "boolean",
+                "enum": [true]
+              },
+              "provider": {
+                "type": "string"
+              }
+            },
+            "required": ["type"],
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "properties": {
+              "type": {
+                "type": "string",
+                "enum": ["skill"]
+              },
+              "id": {
+                "type": "string"
+              },
+              "name": {
+                "type": "string"
+              }
+            },
+            "required": ["type"],
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "properties": {
+              "type": {
+                "type": "string",
+                "enum": ["subagent"]
+              },
+              "agent": {
+                "type": "string"
+              },
+              "description": {
+                "type": "string"
+              },
+              "model": {
+                "type": "string"
+              },
+              "state": {
+                "type": "string"
+              },
+              "background": {
+                "type": "boolean"
+              }
+            },
+            "required": ["type"],
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "properties": {
+              "type": {
+                "type": "string",
+                "enum": ["question"]
+              },
+              "questions": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/components/schemas/Session.View.Question"
+                }
+              },
+              "answers": {
+                "type": "array",
+                "items": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  }
+                }
+              }
+            },
+            "required": ["type", "questions"],
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "properties": {
+              "type": {
+                "type": "string",
+                "enum": ["todo"]
+              },
+              "todos": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "content": {
+                      "type": "string"
+                    },
+                    "status": {
+                      "type": "string"
+                    }
+                  },
+                  "required": ["content", "status"],
+                  "additionalProperties": false
+                }
+              }
+            },
+            "required": ["type", "todos"],
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "properties": {
+              "type": {
+                "type": "string",
+                "enum": ["script"]
+              },
+              "total": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 9007199254740991
+              },
+              "failed": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 9007199254740991
+              },
+              "calls": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/components/schemas/Session.View.ScriptCall"
+                }
+              },
+              "callsCut": {
+                "type": "boolean",
+                "enum": [true]
+              },
+              "code": {
+                "type": "string"
+              },
+              "codeCut": {
+                "type": "boolean",
+                "enum": [true]
+              },
+              "threw": {
+                "type": "boolean",
+                "enum": [true]
+              }
+            },
+            "required": ["type", "total", "failed", "calls", "code"],
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "properties": {
+              "type": {
+                "type": "string",
+                "enum": ["app"]
+              },
+              "app": {},
+              "input": {}
+            },
+            "required": ["type", "app", "input"],
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "properties": {
+              "type": {
+                "type": "string",
+                "enum": ["plain"]
+              },
+              "args": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "name": {
+                      "type": "string"
+                    },
+                    "value": {
+                      "type": "string"
+                    },
+                    "valueCut": {
+                      "type": "boolean",
+                      "enum": [true]
+                    }
+                  },
+                  "required": ["name", "value"],
+                  "additionalProperties": false
+                }
+              },
+              "argsCut": {
+                "type": "boolean",
+                "enum": [true]
+              }
+            },
+            "required": ["type", "args"],
+            "additionalProperties": false
+          }
+        ]
+      },
+      "Session.View.User": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "$ref": "#/components/schemas/Session.Message.ID"
+          },
+          "seq": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          },
+          "time": {
+            "type": "object",
+            "properties": {
+              "created": {
+                "type": "number"
+              }
+            },
+            "required": ["created"],
+            "additionalProperties": false
+          },
+          "incomplete": {
+            "type": "boolean",
+            "enum": [true]
+          },
+          "detailRevision": {
+            "type": "string"
+          },
+          "type": {
+            "type": "string",
+            "enum": ["user"]
+          },
+          "text": {
+            "type": "string"
+          },
+          "textCut": {
+            "type": "boolean",
+            "enum": [true]
+          },
+          "files": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Session.View.Attachment"
+            }
+          },
+          "agents": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Prompt.AgentAttachment"
+            }
+          },
+          "skills": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "id": {
+                  "$ref": "#/components/schemas/Skill.ID"
+                },
+                "name": {
+                  "$ref": "#/components/schemas/Skill.Name"
+                },
+                "mention": {
+                  "$ref": "#/components/schemas/Prompt.Mention"
+                }
+              },
+              "required": ["id", "name"],
+              "additionalProperties": false
+            }
+          },
+          "metadata": {
+            "type": "object"
+          }
+        },
+        "required": ["id", "seq", "time", "type", "text"],
         "additionalProperties": false
       },
       "SessionActive": {

@@ -25,6 +25,7 @@ import { Session } from "@opencode/core/session"
 import { Instance } from "@opencode/core/instance/service"
 import { SessionAsset } from "@opencode/core/session/asset"
 import { SessionTransfer } from "@opencode/core/session/transfer"
+import { SessionViewReader } from "@opencode/core/session/view-reader"
 import { InstructionEntry } from "@opencode/core/session/instruction-entry"
 import { ShellSelect } from "@opencode/core/shell/select"
 import { Shell } from "@opencode/core/shell"
@@ -101,6 +102,7 @@ const applicationServiceNodes = [
   Instance.node,
   SessionTransfer.node,
   SessionAsset.node,
+  SessionViewReader.node,
   InstructionEntry.node,
   SdkPlugins.node,
   PluginUpdate.node,

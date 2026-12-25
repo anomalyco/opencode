@@ -491,6 +491,53 @@ export type PushLevel = "all" | "attention" | "none"
 
 export type PushRegistered = { publicKey: string }
 
+export type PromptMediaRef = string
+
+export type SessionViewText = {
+  type: "text"
+  text: string
+  textCut?: true
+  detailRevision?: string
+  streaming?: true
+  phase?: string
+}
+
+export type SessionViewReasoning = {
+  type: "reasoning"
+  title?: string
+  titleCut?: true
+  bytes: number
+  time?: { created: number; completed?: number }
+  streaming?: true
+  detailRevision: string
+}
+
+export type SessionViewFile = {
+  path: string
+  status?: "added" | "deleted" | "modified"
+  additions?: number
+  deletions?: number
+  patch?: true
+}
+
+export type SessionViewQuestion = {
+  question: string
+  header?: string
+  multiple?: boolean
+  options: Array<{ label: string; description?: string }>
+}
+
+export type SessionViewScriptCall = {
+  tool: string
+  status: string
+  count: number
+  subtitle?: string
+  subtitleCut?: true
+  path?: string
+  shellID?: string
+  sessionID?: string
+}
+
 export type SpaceCursor = string
 
 export type SpaceEpoch = string
@@ -619,6 +666,42 @@ export type SessionMessageCompactionRunning = {
   summary: string
 }
 
+export type SessionViewSynthetic = {
+  id: SessionMessageID
+  seq: number
+  time: { created: number }
+  incomplete?: true
+  detailRevision: string
+  description?: string
+  bytes: number
+  metadata?: { [x: string]: JsonValue }
+  metadataCut?: true
+  type: "synthetic"
+}
+
+export type SessionViewSystem = {
+  id: SessionMessageID
+  seq: number
+  time: { created: number }
+  incomplete?: true
+  detailRevision: string
+  description?: string
+  bytes: number
+  metadata?: { [x: string]: JsonValue }
+  metadataCut?: true
+  type: "system"
+}
+
+export type SessionViewAgentSelected = {
+  id: SessionMessageID
+  seq: number
+  time: { created: number }
+  incomplete?: true
+  type: "agent-switched"
+  agent: AgentID
+  previous?: AgentID
+}
+
 export type UsageLimitsBudgetModel = { providerID: ProviderID; modelID: string; name: string; spent?: MoneyUSD }
 
 export type SessionGenerateResponse = { data: { text: string; tokens: TokenUsageInfo; cost: MoneyUSD } }
@@ -666,6 +749,18 @@ export type SkillInfo = {
   content: string
 }
 
+export type SessionViewSkill = {
+  id: SessionMessageID
+  seq: number
+  time: { created: number }
+  incomplete?: true
+  detailRevision: string
+  type: "skill"
+  skill: SkillID
+  name: SkillName
+  bytes: number
+}
+
 export type SessionInboxSynthetic = {
   id: SessionMessageID
   sessionID: SessionID
@@ -708,6 +803,21 @@ export type ShellInfo = {
   signal?: string
   metadata: { [x: string]: any }
   time: { started: number; completed?: number }
+}
+
+export type SessionViewShell = {
+  id: SessionMessageID
+  seq: number
+  time: { created: number; completed?: number }
+  incomplete?: true
+  detailRevision: string
+  type: "shell"
+  shellID: ShellID
+  command: string
+  commandCut?: true
+  status: "running" | "exited" | "timeout" | "killed"
+  exit?: number | "Infinity" | "-Infinity" | "NaN"
+  outputLines?: number
 }
 
 export type ShellInfo1 = {
@@ -753,6 +863,16 @@ export type SessionMessageIdle = {
   id: SessionMessageID
   metadata?: { [x: string]: JsonValue }
   time: { created: number }
+  type: "idle"
+  outcome: "succeeded" | "failed" | "interrupted"
+  error?: SessionStructuredError
+}
+
+export type SessionViewIdle = {
+  id: SessionMessageID
+  seq: number
+  time: { created: number }
+  incomplete?: true
   type: "idle"
   outcome: "succeeded" | "failed" | "interrupted"
   error?: SessionStructuredError
@@ -1346,6 +1466,78 @@ export type PushDeviceSettings = { default: PushLevel }
 
 export type PushBell = { level: PushLevel; until?: number }
 
+export type SessionViewAttachment = {
+  index: number
+  mime: string
+  name?: string
+  ref?: PromptMediaRef
+  bytes?: number
+  width?: number
+  height?: number
+  thumbhash?: string
+  unavailable?: true
+  source: PromptFileSource
+  description?: string
+  mention?: PromptMention
+}
+
+export type SessionViewMedia = {
+  index: number
+  mime: string
+  name?: string
+  ref?: PromptMediaRef
+  bytes?: number
+  width?: number
+  height?: number
+  thumbhash?: string
+  unavailable?: true
+}
+
+export type PromptMediaFileAttachment = {
+  mime: string
+  source: PromptFileSource
+  name?: string
+  description?: string
+  mention?: PromptMention
+  uri: PromptMediaRef
+  bytes?: number
+  width?: number
+  height?: number
+}
+
+export type SessionViewToolDetail =
+  | {
+      type: "shell"
+      command: string
+      commandCut?: true
+      description?: string
+      workdir?: string
+      state?: string
+      exit?: number
+      timeout?: boolean
+    }
+  | { type: "read"; offset?: number; limit?: number }
+  | { type: "write"; lines: number }
+  | { type: "edit" }
+  | { type: "search"; pattern: string; patternCut?: true; include?: string; count?: number; truncated?: boolean }
+  | { type: "web"; url?: string; query?: string; queryCut?: true; provider?: string }
+  | { type: "skill"; id?: string; name?: string }
+  | { type: "subagent"; agent?: string; description?: string; model?: string; state?: string; background?: boolean }
+  | { type: "question"; questions: Array<SessionViewQuestion>; answers?: Array<Array<string>> }
+  | { type: "todo"; todos: Array<{ content: string; status: string }> }
+  | {
+      type: "script"
+      total: number
+      failed: number
+      calls: Array<SessionViewScriptCall>
+      callsCut?: true
+      code: string
+      codeCut?: true
+      threw?: true
+    }
+  | { type: "app"; app: JsonValue; input: JsonValue }
+  | { type: "plain"; args: Array<{ name: string; value: string; valueCut?: true }>; argsCut?: true }
+
 export type VcsInfo = { provider?: string; branch: VcsBranch }
 
 export type WebSearchProvider = { id: WebSearchID; name: string }
@@ -1391,6 +1583,16 @@ export type V2EventServerConnected = {
   data: { stream?: string | undefined }
 }
 
+export type SessionViewLocationSwitched = {
+  id: SessionMessageID
+  seq: number
+  time: { created: number }
+  incomplete?: true
+  type: "location-switched"
+  location: LocationPublicRef
+  previous?: LocationPublicRef
+}
+
 export type ReferenceSource = ReferenceLocalSource | ReferenceGitSource
 
 export type WorktreeList = Array<WorktreeDirectory>
@@ -1429,6 +1631,33 @@ export type SessionContextUsageWindow = {
   lastOutput: number
   lastReasoning: number
   model?: ModelRef
+}
+
+export type SessionViewCompaction = {
+  id: SessionMessageID
+  seq: number
+  time: { created: number }
+  incomplete?: true
+  detailRevision: string
+  type: "compaction"
+  status: "running" | "completed" | "failed"
+  reason: "auto" | "manual"
+  bytes: number
+  provider?: true
+  model?: ModelRef
+  cost?: MoneyUSD
+  tokens?: TokenUsageInfo
+  error?: SessionStructuredError
+}
+
+export type SessionViewModelSelected = {
+  id: SessionMessageID
+  seq: number
+  time: { created: number }
+  incomplete?: true
+  type: "model-switched"
+  model: ModelRef
+  previous?: ModelRef
 }
 
 export type ProviderSettings = {
@@ -2805,6 +3034,46 @@ export type PushDevice = {
   time: { created: number; updated: number }
 }
 
+export type SessionViewUser = {
+  id: SessionMessageID
+  seq: number
+  time: { created: number }
+  incomplete?: true
+  detailRevision?: string
+  type: "user"
+  text: string
+  textCut?: true
+  files?: Array<SessionViewAttachment>
+  agents?: Array<PromptAgentAttachment>
+  skills?: Array<{ id: SkillID; name: SkillName; mention?: PromptMention }>
+  metadata?: { [x: string]: JsonValue }
+}
+
+export type PromptAttachment = PromptFileAttachment | PromptMediaFileAttachment
+
+export type SessionViewTool = {
+  type: "tool"
+  id: string
+  name: string
+  status: "streaming" | "running" | "completed" | "error"
+  time: { created: number; ran?: number; completed?: number }
+  failure?: "failed" | "aborted" | "denied" | "dismissed"
+  error?: string
+  errorCut?: true
+  path?: string
+  subtitle?: string
+  subtitleCut?: true
+  files?: Array<SessionViewFile>
+  media?: Array<SessionViewMedia>
+  shellID?: string
+  sessionID?: string
+  jobID?: string
+  outputLines?: number
+  detail: SessionViewToolDetail
+  detailRevision: string
+  incomplete?: true
+}
+
 export type SessionInboxMove = {
   id: SessionMessageID
   sessionID: SessionID
@@ -3153,6 +3422,7 @@ export type ConfigEntry =
           todo?: boolean
           media_blob?: boolean
           session_asset?: boolean
+          session_view?: boolean
           artifacts?: boolean
           console_watches?: boolean
           model_promotions?: boolean
@@ -3312,6 +3582,33 @@ export type SpacePage = SpaceSnapshot | SpaceDelta
 
 export type PushInfo = { settings: PushSettings; devices: Array<PushDevice>; sessions: { [x: string]: PushBell } }
 
+export type SessionMessageMediaUser = {
+  id: SessionMessageID
+  metadata?: { [x: string]: JsonValue }
+  time: { created: number }
+  text: string
+  files?: Array<PromptAttachment>
+  agents?: Array<PromptAgentAttachment>
+  skills?: Array<PromptSkillAttachment>
+  type: "user"
+}
+
+export type SessionViewAssistant = {
+  id: SessionMessageID
+  seq: number
+  time: { created: number; firstToken?: number; streamed?: number; completed?: number }
+  incomplete?: true
+  type: "assistant"
+  agent: AgentID
+  model: ModelRef
+  content: Array<SessionViewText | SessionViewReasoning | SessionViewTool>
+  finish?: "stop" | "length" | "tool-calls" | "content-filter" | "error" | "unknown"
+  cost?: MoneyUSD
+  tokens?: TokenUsageInfo
+  error?: SessionStructuredError
+  retry?: SessionMessageAssistantRetry
+}
+
 export type AgentInfo = {
   id: AgentID
   name: string
@@ -3427,6 +3724,57 @@ export type GenerateDecisionsResponse = { data: GenerateDecisionResult }
 
 export type FormInfo1 = { id: FormID; sessionID: string; title: string; metadata?: FormMetadata1; fields: FormFields1 }
 
+export type SessionViewPartDetail = {
+  detailRevision: string
+  detail:
+    | { type: "text"; text: string }
+    | { type: "reasoning"; text: string; time?: { created: number; completed?: number } }
+    | {
+        type: "tool"
+        id: string
+        name: string
+        executed?: boolean
+        state:
+          | SessionMessageToolStateStreaming
+          | SessionMessageToolStateRunning
+          | SessionMessageToolStateCompleted
+          | SessionMessageToolStateError
+        time: { created: number; ran?: number; completed?: number }
+      }
+    | SessionMessageMediaUser
+    | SessionMessageSynthetic
+    | SessionMessageSystem
+    | SessionMessageSkill
+    | SessionMessageShell
+    | SessionMessageCompactionRunning
+    | {
+        type: "compaction"
+        id: SessionMessageID
+        metadata?: { [x: string]: JsonValue }
+        time: { created: number }
+        status: "completed"
+        reason: "auto" | "manual"
+        model?: ModelRef
+        summary: string
+        cost?: MoneyUSD
+        tokens?: TokenUsageInfo
+      }
+    | SessionMessageCompactionFailed
+}
+
+export type SessionViewMessage =
+  | SessionViewUser
+  | SessionViewAssistant
+  | SessionViewSynthetic
+  | SessionViewSystem
+  | SessionViewSkill
+  | SessionViewShell
+  | SessionViewCompaction
+  | SessionViewIdle
+  | SessionViewAgentSelected
+  | SessionViewModelSelected
+  | SessionViewLocationSwitched
+
 export type SessionMessageInfo =
   | SessionMessageAgentSelected
   | SessionMessageModelSelected
@@ -3467,6 +3815,8 @@ export type FormCreated = {
   location?: LocationRef
   data: { form: FormInfo1 }
 }
+
+export type SessionViewPage = { messages: Array<SessionViewMessage>; before?: number }
 
 export type SessionTransferData = { info: SessionInfo; messages: Array<SessionMessageInfo> }
 
@@ -5710,6 +6060,23 @@ export type ExperimentalPushSessionRemoveOutput = void
 export type ExperimentalPushSettingsSetInput = { readonly paused: boolean; readonly until?: number | undefined }
 
 export type ExperimentalPushSettingsSetOutput = { data: PushSettings }["data"]
+
+export type ExperimentalSessionViewMessageInput = {
+  readonly sessionID: string
+  readonly before?: string | undefined
+  readonly maxBytes?: string | undefined
+}
+
+export type ExperimentalSessionViewMessageOutput = SessionViewPage
+
+export type ExperimentalSessionViewPartInput = {
+  readonly sessionID: string
+  readonly messageID: string
+  readonly ordinal: string
+  readonly detailRevision?: string | undefined
+}
+
+export type ExperimentalSessionViewPartOutput = SessionViewPartDetail
 
 export type ExperimentalSpaceWriteInput = {
   readonly changes: ReadonlyArray<{ readonly space: string; readonly key: string; readonly value: string | null }>
