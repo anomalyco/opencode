@@ -7,11 +7,14 @@ import { Hash } from "@opencode/util/hash"
 // should reload changed local graphs, not repeat unchanged evaluations.
 export function createPluginSources(watch: (file: string) => Promise<void>) {
   const sources = new Map<string, Source>()
-  const cleanups: Array<() => void> = []
   const watching = new Set<Promise<void>>()
+  let disposed = false
+  const settle = async () => {
+    await Promise.allSettled(watching)
+  }
   return {
     read: async (entrypoint: string) => {
-      await Promise.all(watching)
+      await settle()
       const previous = sources.get(entrypoint)
       if (previous && [...previous.files].every(([file, item]) => item.digest === digest(file, item.directory)))
         return previous.loaded
@@ -20,10 +23,11 @@ export function createPluginSources(watch: (file: string) => Promise<void>) {
       const track = (file: string, directory = false) => {
         if (files.has(file)) return
         files.set(file, { digest: digest(file, directory), directory })
-        const pending = watch(file).finally(() => watching.delete(pending))
+        // Watch setup can fail or be interrupted without invalidating a loaded module.
+        const pending = watch(file)
+          .catch(() => {})
+          .finally(() => watching.delete(pending))
         watching.add(pending)
-        // Watch setup can be interrupted while module evaluation is still pending.
-        void pending.catch(() => {})
       }
       track(fileURLToPath(entrypoint))
       const { prepareSource } = await import("#plugin-source")
@@ -31,15 +35,21 @@ export function createPluginSources(watch: (file: string) => Promise<void>) {
         entrypoint,
         track,
       )
-      if (prepared.dispose) cleanups.push(prepared.dispose)
+      if (disposed) {
+        const loaded = prepared.load().then((module) => ({ version: prepared.version, module }))
+        void loaded.finally(() => prepared.dispose?.()).catch(() => {})
+        return loaded.finally(settle)
+      }
+      sources.get(entrypoint)?.dispose?.()
       // Cache the attempt before evaluating it: unchanged failing modules must
       // not repeat import-time effects on every filesystem notification.
       const loaded = prepared.load().then((module) => ({ version: prepared.version, module }))
-      sources.set(entrypoint, { loaded, files })
-      return loaded.finally(() => Promise.all(watching))
+      sources.set(entrypoint, { loaded, files, dispose: prepared.dispose })
+      return loaded.finally(settle)
     },
     dispose: () => {
-      for (const cleanup of cleanups.splice(0)) cleanup()
+      disposed = true
+      for (const source of sources.values()) source.dispose?.()
       sources.clear()
     },
   }
@@ -48,6 +58,7 @@ export function createPluginSources(watch: (file: string) => Promise<void>) {
 type Source = {
   loaded: Promise<{ version: string; module: unknown }>
   files: Map<string, { digest: string; directory: boolean }>
+  dispose?: () => void
 }
 
 function digest(file: string, directory: boolean) {

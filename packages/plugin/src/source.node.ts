@@ -14,6 +14,7 @@ export async function prepareSource(entrypoint: string, track: (file: string, di
     url.searchParams.set("__opencode_reload", version)
     return url.href
   }
+  const specifier = fresh(entrypoint)
   const hook = registerHooks({
     resolve(specifier, context, nextResolve) {
       if (!context.parentURL || new URL(context.parentURL).searchParams.get("__opencode_reload") !== version)
@@ -47,6 +48,5 @@ export async function prepareSource(entrypoint: string, track: (file: string, di
       return { ...resolved, url: fresh(resolved.url) }
     },
   })
-  const specifier = fresh(entrypoint)
   return { version: specifier, load: () => Host.load(specifier), dispose: () => hook.deregister() }
 }
