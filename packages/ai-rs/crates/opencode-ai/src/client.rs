@@ -266,12 +266,12 @@ impl Client {
                     };
                     if let Some(ws_support) = protocol.websocket_support() {
                         let ws_url = to_websocket_url(&compiled.http_request.url)?;
-                        let mut handshake = WebSocketHandshake::new(ws_url);
-                        for (k, v) in &compiled.http_request.headers {
-                            if k != "content-length" {
-                                handshake.set_header(k.clone(), v.clone());
-                            }
-                        }
+                        let mut handshake = WebSocketHandshake::from_http_headers(
+                            ws_url,
+                            &compiled.http_request.headers,
+                            resolved.model.headers(),
+                            &merged_http.headers,
+                        );
                         for (k, v) in &ws_support.default_headers {
                             handshake
                                 .headers
@@ -1686,5 +1686,74 @@ mod tests {
                 "{name}: expected stream to end after Err, got {second:?}"
             );
         }
+    }
+
+    #[cfg(feature = "openai")]
+    #[tokio::test]
+    async fn websocket_handshake_omits_default_content_type() {
+        use crate::transport::ws_trait::{
+            WebSocketChannel, WebSocketConnector, WebSocketHandshake, WebSocketOptions, WsBoxFuture,
+        };
+        use std::sync::Mutex;
+
+        struct CaptureConnector(Mutex<Vec<WebSocketHandshake>>);
+        impl WebSocketConnector for CaptureConnector {
+            fn connect(
+                &self,
+                _session: &str,
+                handshake: WebSocketHandshake,
+            ) -> WsBoxFuture<'_, Result<Box<dyn WebSocketChannel>>> {
+                self.0.lock().unwrap().push(handshake);
+                Box::pin(async { Err(AiError::invalid_request("stop")) })
+            }
+        }
+
+        let connector = Arc::new(CaptureConnector(Mutex::new(Vec::new())));
+        let client = Client::builder()
+            .websocket_source(WebSocketSource::Connector(connector.clone()))
+            .build()
+            .unwrap();
+        let model = crate::providers::openai::OpenAi::from_env()
+            .api_key("test")
+            .base_url("http://127.0.0.1:1/v1")
+            .model("gpt-5.4");
+
+        let _ = client
+            .stream(Request::prompt(model.clone(), "hi"))
+            .websocket(WebSocketOptions::session("s1"))
+            .await;
+
+        let mut explicit = Request::prompt(model.clone(), "hi");
+        explicit
+            .http
+            .headers
+            .insert("Content-Type".into(), "application/custom+json".into());
+        let _ = client
+            .stream(explicit.clone())
+            .websocket(WebSocketOptions::session("s2"))
+            .await;
+
+        let _ = client
+            .compact_checkpoint(Request::prompt(model, "hi"))
+            .websocket(WebSocketOptions::session("s3"))
+            .await;
+        let _ = client
+            .compact_checkpoint(explicit)
+            .websocket(WebSocketOptions::session("s4"))
+            .await;
+
+        let captured = connector.0.lock().unwrap();
+        assert_eq!(captured.len(), 4);
+        assert!(
+            !captured[0].headers.contains_key("content-type"),
+            "unexpected content-type on WS handshake: {:?}",
+            captured[0].headers
+        );
+        assert_eq!(
+            captured[1].headers.get("content-type").map(String::as_str),
+            Some("application/custom+json")
+        );
+        assert_eq!(captured[2], captured[0]);
+        assert_eq!(captured[3], captured[1]);
     }
 }

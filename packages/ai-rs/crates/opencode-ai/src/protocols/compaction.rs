@@ -669,12 +669,12 @@ async fn execute_trigger_compaction(
 
     if let Some((ws_source, ws_options)) = websocket {
         let ws_url = to_websocket_url(&url)?;
-        let mut handshake = WebSocketHandshake::new(ws_url);
-        for (k, v) in &http_req.headers {
-            if k != "content-length" {
-                handshake.set_header(k.clone(), v.clone());
-            }
-        }
+        let mut handshake = WebSocketHandshake::from_http_headers(
+            ws_url,
+            &http_req.headers,
+            request.model.headers(),
+            &merged_http.headers,
+        );
         handshake
             .headers
             .entry("openai-beta".into())

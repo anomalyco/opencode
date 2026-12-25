@@ -868,6 +868,7 @@ async fn trigger_compaction_keeps_controls_correlates_idless_and_rejects_bad_inp
 // =============================================================================
 
 struct ScriptedWsConnector {
+    handshakes: Arc<Mutex<Vec<WebSocketHandshake>>>,
     sent: Arc<Mutex<Vec<Value>>>,
     responses: Arc<Mutex<Vec<Vec<Value>>>>,
 }
@@ -882,9 +883,10 @@ impl WebSocketConnector for ScriptedWsConnector {
     fn connect(
         &self,
         _session: &str,
-        _handshake: WebSocketHandshake,
+        handshake: WebSocketHandshake,
     ) -> opencode_ai::transport::WsBoxFuture<'_, opencode_ai::Result<Box<dyn WebSocketChannel>>>
     {
+        self.handshakes.lock().unwrap().push(handshake);
         let sent = self.sent.clone();
         let responses = self.responses.clone();
         Box::pin(async move {
@@ -930,8 +932,10 @@ impl WebSocketChannel for ScriptedWsChannel {
 #[tokio::test]
 async fn websocket_preserves_compaction_options_and_trigger_clears_continuation_baseline() {
     let checkpoint = json!({ "type": "compaction", "id": "cmp_ws", "encrypted_content": "opaque" });
+    let handshakes = Arc::new(Mutex::new(Vec::new()));
     let sent = Arc::new(Mutex::new(Vec::new()));
     let connector = Arc::new(ScriptedWsConnector {
+        handshakes: handshakes.clone(),
         sent: sent.clone(),
         responses: Arc::new(Mutex::new(vec![
             // Call 1: normal generation emitting in-band compaction
@@ -1031,6 +1035,10 @@ async fn websocket_preserves_compaction_options_and_trigger_clears_continuation_
         // Call 3 after trigger must NOT carry previous_response_id.
         assert!(frames[2].get("previous_response_id").is_none());
         assert_eq!(frames[2]["input"][0]["type"], "compaction");
+        // Generate, trigger compaction, and follow-up share one pooled socket (matching handshake affinity).
+        let seen = handshakes.lock().unwrap();
+        assert_eq!(seen.len(), 1, "expected pooled socket reuse, got {seen:?}");
+        assert!(!seen[0].headers.contains_key("content-type"));
     }
     pool.close_all().await;
 }
