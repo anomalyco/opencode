@@ -142,9 +142,17 @@ let
     fetchurl {
       urls = zigMirrors name;
       inherit hash;
-      # Fail over promptly on dead or throttled mirrors; do not pass --remove-on-error
-      # because nixpkgs fetchurl passes -C - (mutually exclusive in curl).
+      # Match build_support.rs TLS/size guards (ZIG_ARCHIVE_MAX_BYTES = 128 MiB) and fail over
+      # promptly on dead or throttled mirrors. Do not pass --remove-on-error because nixpkgs
+      # fetchurl passes -C - (mutually exclusive in curl).
       curlOptsList = [
+        "--proto"
+        "=https"
+        "--proto-redir"
+        "=https"
+        "--tlsv1.2"
+        "--max-filesize"
+        "134217728"
         "--retry"
         "0"
         "--connect-timeout"
