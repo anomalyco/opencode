@@ -672,6 +672,8 @@ struct ActiveExchange {
     tx: mpsc::UnboundedSender<Result<String>>,
     /// Frames the reader may queue ahead of the consumer. Failures skip it, so a full buffer never blocks them.
     credits: Arc<Semaphore>,
+    /// Data frames claimed by the duplex reader for this exchange (including any not yet sent to `tx`).
+    claimed: usize,
     delivery: ActiveDelivery,
 }
 
@@ -883,6 +885,7 @@ impl ConnectionLifecycle {
                 exchange: ActiveExchange {
                     tx,
                     credits,
+                    claimed: 0,
                     delivery: ActiveDelivery::SendAttempted,
                 },
                 pending: None,
@@ -909,9 +912,12 @@ impl ConnectionLifecycle {
         }
     }
 
-    fn active_sender(&self) -> Option<(mpsc::UnboundedSender<Result<String>>, Arc<Semaphore>)> {
+    fn active_sender(&mut self) -> Option<(mpsc::UnboundedSender<Result<String>>, Arc<Semaphore>)> {
         match self {
-            Self::Active { exchange, .. } => Some((exchange.tx.clone(), exchange.credits.clone())),
+            Self::Active { exchange, .. } => {
+                exchange.claimed += 1;
+                Some((exchange.tx.clone(), exchange.credits.clone()))
+            }
             Self::Idle { .. } | Self::Closing => None,
         }
     }
@@ -930,8 +936,8 @@ impl ConnectionLifecycle {
         }
     }
 
-    /// Transition `Active -> Idle`, returning the delivery phase reached by the exchange.
-    fn finish_exchange(&mut self) -> ActiveDelivery {
+    /// Transition `Active -> Idle`, returning the delivery phase and duplex frames claimed.
+    fn finish_exchange(&mut self) -> (ActiveDelivery, usize) {
         let prev = std::mem::replace(self, Self::idle());
         match prev {
             Self::Active { exchange, pending } => {
@@ -939,11 +945,11 @@ impl ConnectionLifecycle {
                     checkpoint: None,
                     pending,
                 };
-                exchange.delivery
+                (exchange.delivery, exchange.claimed)
             }
             other => {
                 *self = other;
-                ActiveDelivery::SendAttempted
+                (ActiveDelivery::SendAttempted, 0)
             }
         }
     }
@@ -1412,9 +1418,14 @@ impl WebSocketPool {
         else {
             return false;
         };
-        let _ = socket.close_tx.send(true);
         let had_active = active.is_some();
         let is_poison = error.is_some();
+        // Record the failure before waking the consumer so it cannot settle, release the session
+        // permit, or reset `stream_failures` ahead of this increment.
+        if is_poison && had_active {
+            self.record_stream_failure(owner);
+        }
+        let _ = socket.close_tx.send(true);
         if let Some(active) = active {
             let delivery = if active.delivery == ActiveDelivery::SendAttempted {
                 NetworkDelivery::Ambiguous
@@ -1433,9 +1444,6 @@ impl WebSocketPool {
                 )
             });
             let _ = active.tx.send(Err(fail_err));
-        }
-        if is_poison && had_active {
-            self.record_stream_failure(owner);
         }
         self.emit(
             &owner.session,
@@ -2111,6 +2119,7 @@ impl WebSocketPool {
             permit: guard.into_permit(),
             rx,
             credits,
+            received: 0,
             close_rx,
             driver: exchange.driver,
             create,
@@ -2204,6 +2213,8 @@ struct PooledExchangeState {
     permit: Option<OwnedSemaphorePermit>,
     rx: mpsc::UnboundedReceiver<Result<String>>,
     credits: Arc<Semaphore>,
+    /// Data frames popped from `rx` on the duplex path, compared against `ActiveExchange::claimed`.
+    received: usize,
     close_rx: watch::Receiver<bool>,
     driver: Box<dyn WebSocketChannelDriver>,
     create: ChannelCreate,
@@ -2246,7 +2257,7 @@ impl PooledExchangeState {
         }
         self.settled = true;
 
-        let delivery = self
+        let (delivery, claimed) = self
             .socket
             .lifecycle
             .lock()
@@ -2257,7 +2268,11 @@ impl PooledExchangeState {
         // subsequent `tx.send` fails and triggers socket retirement in the reader.
         self.rx.close();
 
-        let mut has_trailing = false;
+        // Any frame the duplex reader already claimed under the lifecycle lock beyond what we
+        // popped is trailing data (even if still awaiting a credit or preempted before `tx.send`),
+        // so retire the socket before releasing `self.permit` rather than letting a later exchange
+        // reuse and get poisoned by it.
+        let mut has_trailing = claimed > self.received;
         let mut has_queued_error = false;
         while let Ok(item) = self.rx.try_recv() {
             match item {
@@ -2454,6 +2469,7 @@ impl Stream for PooledExchangeStream {
                             Poll::Ready(Some(Ok(frame))) => {
                                 this.idle_armed = false;
                                 state.fallback = None;
+                                state.received += 1;
                                 state.credits.add_permits(1);
                                 match Self::process_duplex_frame(&mut state, frame) {
                                     Ok(out_frame) => {
@@ -2797,6 +2813,7 @@ async fn receive_one_frame(state: &mut PooledExchangeState) -> Result<String> {
         };
         match recv_opt {
             Some(Ok(frame)) => {
+                state.received += 1;
                 state.credits.add_permits(1);
                 Ok(frame)
             }

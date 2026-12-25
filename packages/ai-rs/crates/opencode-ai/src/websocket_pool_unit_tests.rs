@@ -1986,25 +1986,25 @@ async fn duplex_stray_frame_after_terminal_retires_socket_instead_of_leaving_zom
     }
     drop(exec);
 
-    // Let the reader wake up, fail to deliver the stray frame, and retire socket 0.
-    for _ in 0..4 {
-        tokio::task::yield_now().await;
-    }
+    // Start the next exchange immediately (without yielding to the parked reader first):
+    // settlement must already have retired socket 0 before releasing the session permit so
+    // exchange 2 opens a fresh socket instead of reusing socket 0 and getting poisoned.
+    let mut exec2 = tokio::task::unconstrained(pool.execute(
+        &WebSocketOptions::session("zombie"),
+        make_exchange("two", None, None, None),
+    ))
+    .now_or_never()
+    .expect("execute must complete immediately without waiting on the parked reader")
+    .unwrap();
+    assert_eq!(conn.opened.lock().unwrap().len(), 2);
+
+    sock0.wait_closed().await;
     assert_eq!(
         sock0.closed.load(Ordering::SeqCst),
         1,
-        "reader must retire the socket when delivering a post-terminal frame fails"
+        "socket 0 must be retired and closed when a post-terminal frame was in flight"
     );
 
-    // Next exchange must open a fresh socket rather than hanging on a readerless zombie.
-    let mut exec2 = pool
-        .execute(
-            &WebSocketOptions::session("zombie"),
-            make_exchange("two", None, None, None),
-        )
-        .await
-        .unwrap();
-    assert_eq!(conn.opened.lock().unwrap().len(), 2);
     conn.opened.lock().unwrap()[1].push_text("completed:two");
     assert_eq!(exec2.frames.next().await.unwrap().unwrap(), "completed:two");
     assert!(exec2.frames.next().await.is_none());
