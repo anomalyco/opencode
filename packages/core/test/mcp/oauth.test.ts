@@ -898,6 +898,38 @@ const refreshes: ReadonlyArray<{
     },
   },
   {
+    name: "registers a new client at the next sign-in after invalid_client, but not after invalid_grant",
+    server: { guarded: true },
+    config: (server) => remote(server.url),
+    saved: (server) => ({ metadata: { client: { client_id: "earlier", issuer: server.origin } } }),
+    run: async (server, saved) => {
+      const next = async (error: "invalid_grant" | "invalid_client") => {
+        server.state.token = { _tag: "Reject", error }
+        await saved.first.runPromise(
+          Credential.Service.use((credentials) =>
+            credentials.update(id, {
+              value: credential({
+                url: server.url,
+                metadata: { client: { client_id: "earlier", issuer: server.origin } },
+              }).value,
+            }),
+          ),
+        )
+        expect(await unauthorized(await saved.provider(), server.url)).toBeInstanceOf(UnauthorizedError)
+        expect(invalidated(await saved.stored())).toBe(true)
+        return saved.first.runPromise(
+          Credential.Service.use((credentials) =>
+            Effect.scoped(signIn(server.url, undefined, credentials)).pipe(
+              Effect.map(({ sent }) => sent.searchParams.get("client_id")),
+            ),
+          ),
+        )
+      }
+      expect(await next("invalid_grant")).toBe("earlier")
+      expect(await next("invalid_client")).toBe("registered")
+    },
+  },
+  {
     name: "signs out when the token endpoint names invalid_grant in `code` instead of `error` (#71723)",
     server: { guarded: true },
     run: async (server, saved) => {

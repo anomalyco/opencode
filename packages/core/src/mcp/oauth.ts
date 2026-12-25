@@ -39,7 +39,10 @@ import { McpTarget } from "./target.js"
 export const CLIENT_METADATA_URL = "https://opencode.ai/oauth/opencode/client.json"
 
 // The authorization server refused the refresh token or the client: only a new login helps.
-class RefreshRejected extends Data.TaggedError("McpOAuth.RefreshRejected")<{ readonly message: string }> {}
+class RefreshRejected extends Data.TaggedError("McpOAuth.RefreshRejected")<{
+  readonly message: string
+  readonly code?: string
+}> {}
 
 // Discovery named another authorization server than the one that issued the credential. Its tokens are not sent
 // there; the credential stays for its own server, and a new login is needed meanwhile.
@@ -332,6 +335,12 @@ const decodeMetadata = Schema.decodeUnknownOption(Metadata)
 const metadataOf = (credential: Credential.OAuth): typeof Metadata.Type =>
   Option.getOrElse(decodeMetadata(credential.metadata ?? {}), () => ({}))
 
+// The authorization server no longer knows this client, so the next login must register a new one.
+const withoutClient = (credential: Credential.OAuth): Credential.OAuth => {
+  const { client: _, ...metadata } = credential.metadata ?? {}
+  return { ...credential, metadata }
+}
+
 export const clientFromCredential = (credential: Credential.OAuth) => metadataOf(credential).client
 
 // A client without registered redirect URIs (a client ID metadata document) is not tied to one port.
@@ -403,7 +412,11 @@ export const connectProvider = Effect.fnUntraced(function* (input: {
           Effect.catch((error) =>
             options.signOut && error instanceof RefreshRejected
               ? Effect.logWarning("mcp oauth credential invalidated", { credentialID: id, reason: error.message }).pipe(
-                  Effect.as(Credential.invalidated(current)),
+                  Effect.as(
+                    Credential.invalidated(
+                      error.code === OAuthErrorCode.InvalidClient ? withoutClient(current) : current,
+                    ),
+                  ),
                 )
               : Effect.fail(error),
           ),
@@ -598,7 +611,7 @@ const exchange = (input: {
       error instanceof RefreshRejected || error instanceof IssuerChanged
         ? error
         : error instanceof OAuthError && rejections.has(error.code)
-          ? new RefreshRejected({ message: error.message })
+          ? new RefreshRejected({ message: error.message, code: error.code })
           : error,
   }).pipe(Effect.flatMap((fields) => Effect.map(Clock.currentTimeMillis, (now) => toCredential({ ...fields, now }))))
 
