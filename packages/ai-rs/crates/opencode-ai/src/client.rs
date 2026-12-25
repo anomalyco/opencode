@@ -3,12 +3,14 @@
 use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::SystemTime;
 
 use bytes::Bytes;
 use futures_util::StreamExt;
 
 use crate::api::{ApiImpl, CompiledRequest, LanguageProtocol};
 use crate::async_tools::apply_async_tools;
+use crate::cost::{body_service_tier, cost_facts_for_tier, estimate_cost};
 use crate::error::{AiError, AiErrorReason, Result};
 use crate::loop_runner::{
     Collected, LoopOptions, drive_loop, incomplete_answer_error, single_step_stream,
@@ -23,11 +25,11 @@ use crate::protocols::prepare::{
 use crate::protocols::shared::{join_url, project_tool_schemas};
 use crate::schema::events::{
     CompactionCheckpointResponse, CompactionMechanism, CompactionResponse, EventStream,
-    TextResponse,
+    StreamEvent, TextResponse, UsageCost, UsageCostSource,
 };
 use crate::schema::media::{MediaAsset, MediaSource};
 use crate::schema::messages::{AssistantContentPart, Message, UserContentPart};
-use crate::schema::options::{HttpOptions, deep_merge_json};
+use crate::schema::options::{CachePolicy, HttpOptions, deep_merge_json, format_cache_ttl};
 use crate::schema::request::Request;
 use crate::schema::tools::{ToolChoice, ToolEntry, ToolResultContentPart, ToolResultValue};
 use crate::transport::TimedBodyStream;
@@ -248,7 +250,9 @@ impl Client {
         match request.model.api().implementation.clone() {
             ApiImpl::CustomLanguage(custom) => {
                 validate_request(request)?;
-                custom(request.clone())
+                let pricing = PricingContext::from_request(request, None);
+                let stream = custom(request.clone())?;
+                Ok(price_stream(stream, pricing))
             }
             ApiImpl::Language(protocol) => {
                 let (resolved, mut compiled) =
@@ -256,6 +260,7 @@ impl Client {
                 let merged_http = resolved.model.http().merge(&resolved.http);
                 apply_request_auth(&resolved, &merged_http, &mut compiled.http_request).await?;
                 let timeouts = merged_http.timeout.unwrap_or_default();
+                let pricing = PricingContext::from_request(&resolved, Some(&compiled.body));
 
                 if let Some(ws_options) = options.websocket.as_ref() {
                     let Some(ws_source) = websocket.as_ref() else {
@@ -298,13 +303,15 @@ impl Client {
                             request: Some(resolved.clone()),
                         };
                         let execution = ws_source.execute(ws_options, exchange).await?;
-                        return Ok((ws_support.decode_ws_stream)(&resolved, execution));
+                        let stream = (ws_support.decode_ws_stream)(&resolved, execution);
+                        return Ok(price_stream(stream, pricing));
                     }
                 }
 
-                protocol
+                let stream = protocol
                     .execute_stream(&resolved, compiled, executor, timeouts, &options)
-                    .await
+                    .await?;
+                Ok(price_stream(stream, pricing))
             }
             #[cfg(any(
                 feature = "embedding",
@@ -327,7 +334,7 @@ impl Client {
         }
     }
 
-    /// Stream provider-neutral [`StreamEvent`](crate::StreamEvent)s for a single model call.
+    /// Stream provider-neutral [`StreamEvent`]s for a single model call.
     ///
     /// Await directly (`client.stream(req).await?`) or chain `.middleware(...)` /
     /// `.websocket(...)` before awaiting.
@@ -1401,6 +1408,63 @@ fn compile_language_request(
     Ok((resolved, compiled))
 }
 
+struct PricingContext {
+    model: crate::provider::Model,
+    service_tier: Option<String>,
+    cache_ttl: Option<String>,
+}
+
+impl PricingContext {
+    fn from_request(
+        request: &Request,
+        body: Option<&serde_json::Map<String, serde_json::Value>>,
+    ) -> Option<Self> {
+        request.model.cost()?;
+        Some(Self {
+            model: request.model.clone(),
+            service_tier: body.and_then(body_service_tier).map(str::to_owned),
+            cache_ttl: request
+                .cache
+                .as_ref()
+                .and_then(CachePolicy::ttl)
+                .map(format_cache_ttl),
+        })
+    }
+}
+
+// A host's reported charge wins (including 0); without one, a model with prices gets its estimate
+// when its usage arrives.
+fn price_stream(stream: EventStream, pricing: Option<PricingContext>) -> EventStream {
+    let Some(pricing) = pricing else {
+        return stream;
+    };
+    EventStream::new(stream.map(move |item| {
+        item.map(|mut event| {
+            let usage = match &mut event {
+                StreamEvent::StepFinish(step) => step.usage.as_mut(),
+                StreamEvent::Finish(finish) => finish.usage.as_mut(),
+                _ => None,
+            };
+            if let Some(usage) = usage
+                && usage.cost.is_none()
+                && let Some(cost) = pricing.model.cost()
+            {
+                let facts = cost_facts_for_tier(
+                    usage,
+                    pricing.service_tier.as_deref(),
+                    SystemTime::now(),
+                    pricing.cache_ttl.as_deref(),
+                );
+                usage.cost = Some(UsageCost {
+                    usd: estimate_cost(cost, usage, &facts),
+                    source: UsageCostSource::Estimate,
+                });
+            }
+            event
+        })
+    }))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1928,5 +1992,226 @@ mod tests {
             custom_hs.headers.get("openai-beta").map(String::as_str),
             Some("custom=2")
         );
+    }
+
+    fn sample_model_cost() -> crate::schema::options::ModelCost {
+        serde_json::from_value(serde_json::json!({
+            "text": {
+                "input": { "price": 3, "cache": { "read": 0.3, "write": { "5m": 3.75, "1h": 6 } } },
+                "output": { "price": 15 }
+            },
+            "multipliers": [
+                { "when": { "serviceTier": { "equals": "priority" } }, "factor": { "text": 2 } }
+            ]
+        }))
+        .unwrap()
+    }
+
+    fn custom_model_with_cost(
+        events: Vec<StreamEvent>,
+        cost: Option<crate::schema::options::ModelCost>,
+    ) -> crate::provider::Model {
+        let api = Api::custom_language("stub", move |_| {
+            Ok(EventStream::new(futures_util::stream::iter(
+                events.clone().into_iter().map(Ok),
+            )))
+        });
+        Provider::builder("stub")
+            .api(api)
+            .build()
+            .unwrap()
+            .try_model_with(
+                "m",
+                crate::provider::ModelDefinition {
+                    cost,
+                    ..crate::provider::ModelDefinition::default()
+                },
+            )
+            .unwrap()
+    }
+
+    #[tokio::test]
+    async fn estimates_usage_cost_on_step_finish_and_finish_with_cache_ttl() {
+        use std::time::Duration;
+
+        use crate::schema::events::{StepFinishEvent, Usage};
+        use crate::schema::options::CachePolicyObject;
+
+        let usage = Usage {
+            input_tokens: Some(1_000_000),
+            cache_write_input_tokens: Some(1_000_000),
+            ..Usage::default()
+        };
+        let model = custom_model_with_cost(
+            vec![
+                StreamEvent::StepFinish(StepFinishEvent {
+                    index: 0,
+                    finish: FinishDetails::new(FinishReason::Stop),
+                    usage: Some(usage.clone()),
+                    native: None,
+                }),
+                StreamEvent::Finish(FinishEvent {
+                    finish: FinishDetails::new(FinishReason::Stop),
+                    usage: Some(usage),
+                    message: None,
+                    native: None,
+                }),
+            ],
+            Some(sample_model_cost()),
+        );
+        let req = Request::prompt(model, "hi").cache(CachePolicy::Custom(CachePolicyObject {
+            ttl: Some(Duration::from_secs(3600)),
+            ..CachePolicyObject::default()
+        }));
+        let mut stream = Client::default().stream(req).await.unwrap();
+        let mut seen = Vec::new();
+        while let Some(event) = stream.next().await {
+            match event.unwrap() {
+                StreamEvent::StepFinish(step) => seen.push(step.usage.unwrap().cost.unwrap()),
+                StreamEvent::Finish(finish) => seen.push(finish.usage.unwrap().cost.unwrap()),
+                _ => {}
+            }
+        }
+        assert_eq!(seen.len(), 2);
+        for cost in seen {
+            assert_eq!(cost.source, UsageCostSource::Estimate);
+            assert!((cost.usd - 6.0).abs() < 1e-9, "got {}", cost.usd);
+        }
+    }
+
+    #[tokio::test]
+    async fn preserves_provider_reported_zero_cost_and_skips_when_model_has_no_cost() {
+        use crate::schema::events::Usage;
+
+        let client = Client::default();
+
+        let zero_model = custom_model_with_cost(
+            vec![StreamEvent::Finish(FinishEvent {
+                finish: FinishDetails::new(FinishReason::Stop),
+                usage: Some(Usage {
+                    input_tokens: Some(1_000_000),
+                    cost: Some(UsageCost {
+                        usd: 0.0,
+                        source: UsageCostSource::Provider,
+                    }),
+                    ..Usage::default()
+                }),
+                message: None,
+                native: None,
+            })],
+            Some(sample_model_cost()),
+        );
+        let zero_resp = client
+            .generate(Request::prompt(zero_model, "hi"))
+            .await
+            .unwrap();
+        assert_eq!(
+            zero_resp.usage.unwrap().cost,
+            Some(UsageCost {
+                usd: 0.0,
+                source: UsageCostSource::Provider,
+            })
+        );
+
+        let unpriced_model = custom_model_with_cost(
+            vec![StreamEvent::Finish(FinishEvent {
+                finish: FinishDetails::new(FinishReason::Stop),
+                usage: Some(Usage {
+                    input_tokens: Some(1_000_000),
+                    ..Usage::default()
+                }),
+                message: None,
+                native: None,
+            })],
+            None,
+        );
+        let unpriced_resp = client
+            .generate(Request::prompt(unpriced_model, "hi"))
+            .await
+            .unwrap();
+        assert_eq!(unpriced_resp.usage.unwrap().cost, None);
+    }
+
+    #[tokio::test]
+    async fn estimates_usage_cost_using_compiled_body_service_tier() {
+        use std::collections::BTreeMap;
+
+        use futures_util::future::BoxFuture;
+
+        use crate::schema::events::Usage;
+        use crate::transport::{HttpResponse, TransportError};
+
+        struct PriorityProto;
+        impl LanguageProtocol for PriorityProto {
+            fn id(&self) -> &'static str {
+                "priority-stub"
+            }
+            fn path(&self) -> &'static str {
+                "/stub"
+            }
+            fn encode_request(
+                &self,
+                _: &Request,
+            ) -> Result<serde_json::Map<String, serde_json::Value>> {
+                let mut body = serde_json::Map::new();
+                body.insert("service_tier".into(), "priority".into());
+                Ok(body)
+            }
+            fn decode_stream(
+                &self,
+                _: &Request,
+                _: crate::transport::ExecutedResponse,
+            ) -> EventStream {
+                EventStream::new(futures_util::stream::iter([Ok(StreamEvent::Finish(
+                    FinishEvent {
+                        finish: FinishDetails::new(FinishReason::Stop),
+                        usage: Some(Usage {
+                            input_tokens: Some(1_000_000),
+                            ..Usage::default()
+                        }),
+                        message: None,
+                        native: None,
+                    },
+                ))]))
+            }
+        }
+
+        struct OkTransport;
+        impl Transport for OkTransport {
+            fn send(
+                &self,
+                _: HttpRequest,
+            ) -> BoxFuture<'_, std::result::Result<HttpResponse, TransportError>> {
+                Box::pin(async {
+                    Ok(HttpResponse {
+                        status: 200,
+                        headers: BTreeMap::new(),
+                        body: Box::pin(futures_util::stream::empty()),
+                    })
+                })
+            }
+        }
+
+        let model = Provider::builder("stub")
+            .base_url("https://example.invalid")
+            .api(Api::language("priority-stub", Arc::new(PriorityProto)))
+            .build()
+            .unwrap()
+            .try_model_with(
+                "m",
+                crate::provider::ModelDefinition {
+                    cost: Some(sample_model_cost()),
+                    ..crate::provider::ModelDefinition::default()
+                },
+            )
+            .unwrap();
+        let client = Client::builder()
+            .transport(Arc::new(OkTransport))
+            .build()
+            .unwrap();
+        let resp = client.generate(Request::prompt(model, "hi")).await.unwrap();
+        let cost = resp.usage.unwrap().cost.unwrap();
+        assert_eq!(cost.source, UsageCostSource::Estimate);
+        assert!((cost.usd - 6.0).abs() < 1e-9, "got {}", cost.usd);
     }
 }

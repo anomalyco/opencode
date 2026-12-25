@@ -156,6 +156,7 @@ base64.workspace = true
 bytes.workspace = true
 futures-core.workspace = true
 futures-util.workspace = true
+indexmap.workspace = true
 regex.workspace = true
 reqwest = { workspace = true, optional = true }
 ring = { workspace = true, optional = true }
