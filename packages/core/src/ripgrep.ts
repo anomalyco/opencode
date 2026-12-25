@@ -70,6 +70,9 @@ const preview = (data: typeof RawData.Type, match = 0) => {
   return text.length <= MAX_LINE_CHARS ? text : around(text, bytes.subarray(0, match).toString("utf8").length)
 }
 
+// rg matches globs against paths without a leading "./", so "./src/*.ts" would never match src/a.ts.
+const relativeGlob = (pattern: string) => pattern.replace(/^(?:\.\/+)+/, "")
+
 export class Error extends Schema.TaggedError<Error>()("Ripgrep.Error", {
   message: Schema.String,
   cause: Schema.optional(Schema.Defect()),
@@ -224,7 +227,7 @@ const layer = Layer.effect(
             "--files",
             ...(input.hidden ? ["--hidden"] : []),
             ...(input.follow ? ["--follow"] : []),
-            `--glob=${input.pattern}`,
+            `--glob=${relativeGlob(input.pattern)}`,
             // Positive globs override rg's hidden-file filter; exclude before applying the result limit.
             ...(input.hidden ? [] : ["--glob=!**/.*"]),
             "--glob=!**/.git/**",
@@ -253,7 +256,7 @@ const layer = Layer.effect(
             "--files",
             ...(input.hidden ? ["--hidden"] : []),
             ...(input.follow ? ["--follow"] : []),
-            ...(input.pattern === "*" ? [] : [`--glob=${input.pattern}`]),
+            ...(input.pattern === "*" ? [] : [`--glob=${relativeGlob(input.pattern)}`]),
             ...(input.exclude ?? []).map((pattern) => `--glob=!${pattern}`),
             "--glob=!**/.git/**",
             ".",
@@ -279,7 +282,7 @@ const layer = Layer.effect(
             "--no-messages",
             ...(input.literal ? ["--fixed-strings"] : []),
             ...(input.caseSensitive === false ? ["--ignore-case"] : []),
-            ...(input.include ? [`--glob=${input.include}`] : []),
+            ...(input.include ? [`--glob=${relativeGlob(input.include)}`] : []),
             "--glob=!**/.git/**",
             "--",
             input.pattern,
