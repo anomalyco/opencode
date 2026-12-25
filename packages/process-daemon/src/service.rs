@@ -740,12 +740,13 @@ fn start_actor(
 fn is_terminal_identity(key: &str) -> bool {
     // VS Code's git askpass variables (`VSCODE_GIT_*`) are kept: the inherited `GIT_ASKPASS`
     // needs them, so only its shell-integration markers are removed.
-    const NAMES: [&str; 8] = [
+    const NAMES: [&str; 9] = [
         "TERM_PROGRAM",
         "TERM_PROGRAM_VERSION",
         "LC_TERMINAL",
         "LC_TERMINAL_VERSION",
         "WT_SESSION",
+        "VTE_VERSION",
         "VSCODE_INJECTION",
         "VSCODE_SHELL_INTEGRATION",
         "VSCODE_NONCE",
