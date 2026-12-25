@@ -7,6 +7,27 @@ import { Model } from "../model.js"
 import { Provider } from "../provider.js"
 import { Variant } from "../variant.js"
 
+export const apiVersion = "2026-08-01"
+
+const decodeDecision = Schema.decodeUnknownOption(
+  Schema.Struct({
+    id: Schema.NonEmptyString,
+    name: Schema.NonEmptyString,
+    supported_endpoints: Schema.Array(Schema.String),
+    policy: Schema.optional(Schema.Struct({ state: Schema.String })),
+    capabilities: Schema.Struct({
+      type: Schema.Literal("decisions"),
+      family: Schema.NonEmptyString,
+      limits: Schema.optional(
+        Schema.Struct({
+          max_context_window_tokens: Schema.optional(Schema.Int),
+          max_prompt_tokens: Schema.optional(Schema.Int),
+        }),
+      ),
+    }),
+  }),
+)
+
 const RemoteModel = Schema.Struct({
   model_picker_enabled: Schema.Boolean,
   is_chat_fallback: Schema.optional(Schema.Boolean),
@@ -129,7 +150,10 @@ export function get(
   return load(http, baseURL, headers).pipe(Effect.map((remote) => derive(baseURL, remote, existing)))
 }
 
-export type Snapshot = ReadonlyMap<string, UsableModel>
+export interface Snapshot {
+  readonly catalog: ReadonlyMap<string, UsableModel>
+  readonly decisions: readonly Model.Info[]
+}
 
 export const load = Effect.fn("CopilotModels.load")(function* (
   http: HttpClient.HttpClient,
@@ -139,12 +163,46 @@ export const load = Effect.fn("CopilotModels.load")(function* (
   const response = yield* HttpClient.filterStatusOk(http)
     .execute(HttpClientRequest.get(`${baseURL}/models`).pipe(HttpClientRequest.setHeaders(headers)))
     .pipe(Effect.flatMap(HttpClientResponse.schemaBodyJson(Response)), Effect.timeout("5 seconds"))
-  return new Map(
-    response.data.flatMap((raw) => {
-      const model = Option.getOrUndefined(decodeModel(raw))
-      return model && usable(model) ? ([[model.id, model]] as const) : []
-    }),
-  )
+  const catalog = new Map<string, UsableModel>()
+  const decisions: Model.Info[] = []
+  for (const raw of response.data) {
+    const decision = Option.getOrUndefined(decodeDecision(raw))
+    if (decision) {
+      if (decision.policy && decision.policy.state !== "enabled") continue
+      const pkg = decision.supported_endpoints.includes("/v1/decisions")
+        ? "@opencode/ai/providers/openai/decisions"
+        : decision.supported_endpoints.includes("/v1/systemone")
+          ? "@opencode/ai/providers/openai-compatible/decisions"
+          : undefined
+      if (!pkg) continue
+      const limits = decision.capabilities.limits
+      // model_picker_enabled controls the chat picker. Decisions are listed only by type.
+      decisions.push(
+        Model.Info.make({
+          ...Model.Info.default(Provider.ID.githubCopilot, Model.ID.make(decision.id)),
+          type: "decision",
+          name: decision.name,
+          family: Model.Family.make(decision.capabilities.family),
+          package: pkg,
+          settings: { baseURL: `${baseURL}/v1` },
+          headers: { "X-GitHub-Api-Version": apiVersion },
+          capabilities: { tools: false, input: ["text"], output: ["decision"] },
+          limit: {
+            context:
+              limits?.max_context_window_tokens ??
+              limits?.max_prompt_tokens ??
+              (decision.id === "microsoft-decision-1-1" ? 32768 : 0),
+            input: limits?.max_prompt_tokens,
+            output: 0,
+          },
+        }),
+      )
+      continue
+    }
+    const model = Option.getOrUndefined(decodeModel(raw))
+    if (model && usable(model)) catalog.set(model.id, model)
+  }
+  return { catalog, decisions }
 })
 
 /** Combine remote facts with source templates, never a previously transformed model result. */
@@ -154,7 +212,7 @@ export function derive(baseURL: string, remote: Snapshot, existing: readonly Mod
   // Keep aliases and local metadata, but only when their advertised API model
   // still exists. A partial or malformed item cannot create a broken model.
   for (const [id, model] of result) {
-    const current = remote.get(model.modelID)
+    const current = remote.catalog.get(model.modelID)
     if (!current) {
       result.delete(id)
       continue
@@ -162,12 +220,13 @@ export function derive(baseURL: string, remote: Snapshot, existing: readonly Mod
     result.set(id, build(id, current, baseURL, model))
   }
 
-  for (const [id, model] of remote) {
+  for (const [id, model] of remote.catalog) {
     const key = Model.ID.make(id)
     if (result.has(key)) continue
     result.set(key, build(key, model, baseURL))
   }
 
+  for (const model of remote.decisions) result.set(model.id, model)
   return result
 }
 
@@ -175,7 +234,7 @@ export function derive(baseURL: string, remote: Snapshot, existing: readonly Mod
 export const auto = Model.ID.make("auto")
 
 export function autoModel(baseURL: string, remote: Snapshot, tiers: readonly string[] = []) {
-  const pool = Array.from(remote.values())
+  const pool = Array.from(remote.catalog.values())
     .filter(isChat)
     .filter((model) => model.auto === true || model.billing?.auto_discount !== undefined)
   if (pool.length === 0) return
@@ -210,6 +269,8 @@ function usableChat(model: RemoteModel): model is UsableChatModel {
   return (
     model.policy?.state !== "disabled" &&
     model.capabilities.type !== "image" &&
+    model.capabilities.type !== "decisions" &&
+    !model.supported_endpoints?.some((path) => path === "/v1/decisions" || path === "/v1/systemone") &&
     model.capabilities.limits?.max_output_tokens !== undefined &&
     model.capabilities.limits.max_prompt_tokens !== undefined &&
     model.capabilities.supports.tool_calls !== undefined

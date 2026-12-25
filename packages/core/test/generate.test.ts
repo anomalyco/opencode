@@ -8,6 +8,7 @@ import { AISDK } from "@opencode/core/aisdk"
 import { App } from "@opencode/core/app"
 import { Credential } from "@opencode/core/credential"
 import { Generate } from "@opencode/core/generate"
+import { CopilotModels } from "@opencode/core/github-copilot/models"
 import { Integration } from "@opencode/core/integration"
 import { IntegrationConnection } from "@opencode/core/integration/connection"
 import { ModelResolver } from "@opencode/core/model-resolver"
@@ -1316,6 +1317,220 @@ const driveClock = <A, E>(fiber: Fiber.Fiber<A, E>, firstRequest: Deferred.Defer
     }
     return yield* Fiber.join(fiber)
   })
+
+describe("Copilot decisions", () => {
+  const luna = "gpt-6-luna-decisions"
+  const microsoft = "microsoft-decision-1-1"
+  const providerID = Provider.ID.githubCopilot
+  const model = (id: string) => Ref.make({ providerID, id: ID.make(id) })
+  const predicate = {
+    type: "predicate",
+    name: "bug",
+    instructions: "Is there a defect?",
+    criteria: { true: "Crash" },
+  } as const
+  const input = [{ type: "json", value: { report: "Save crashes" } }] as const
+  const request = { model: model(luna), input, questions: [predicate] }
+  const fixture = Effect.fn(function* (respond: Effect.Effect<Response>) {
+    const first = yield* Deferred.make<void>()
+    const calls: { url: string; body: unknown }[] = []
+    const client = HttpClient.make((req) =>
+      Effect.gen(function* () {
+        if (req.url.endsWith("/models"))
+          return HttpClientResponse.fromWeb(
+            req,
+            Response.json({
+              data: [luna, microsoft].map((id) => ({
+                id,
+                name: id,
+                capabilities: { type: "decisions", family: id },
+                supported_endpoints: [id === luna ? "/v1/decisions" : "/v1/systemone"],
+              })),
+            }),
+          )
+        calls.push({
+          url: req.url,
+          body: req.body._tag === "Uint8Array" ? JSON.parse(new TextDecoder().decode(req.body.body)) : undefined,
+        })
+        yield* Deferred.succeed(first, undefined)
+        return HttpClientResponse.fromWeb(req, yield* respond)
+      }),
+    )
+    const entries = yield* CopilotModels.get(client, "https://copilot.test", {}, [])
+    const models = Layer.mock(Model.Service, { available: () => Effect.succeed([...entries.values()]) })
+    const providers = Layer.mock(Provider.Service, {
+      get: () =>
+        Effect.succeed(
+          Provider.Info.make({
+            ...Provider.Info.empty(providerID),
+            activation: "enabled",
+            settings: { apiKey: "test", timeout: 1000 },
+          }),
+        ),
+    })
+    const http = Layer.succeed(HttpClient.HttpClient, client)
+    const resolver = ModelResolver.layer.pipe(
+      Layer.provide(Layer.mergeAll(providers, models, integrations, noIdentities, npm, aisdk)),
+    )
+    const layer = Generate.layer.pipe(
+      Layer.provide(Layer.mergeAll(App.layer(), resolver, AI.layer.pipe(Layer.provide(http)), models, aiHttp(http))),
+    )
+    const ask = (body: Parameters<Generate.Interface["decisions"]>[0]) =>
+      Generate.Service.pipe(
+        Effect.flatMap((generate) => generate.decisions(body)),
+        Effect.provide(layer),
+      )
+    return { ask, calls, first }
+  })
+  const it = testEffect(Layer.empty)
+  it.effect("keeps named answers and per-question refusals in request order", () =>
+    Effect.gen(function* () {
+      const { ask, calls } = yield* fixture(
+        Effect.succeed(
+          Response.json({
+            model: luna,
+            answers: [
+              { type: "refusal", name: "other" },
+              { type: "predicate", name: "bug", probability: 0.91 },
+            ],
+            usage: { input_tokens: 22, output_tokens: 0, total_tokens: 22 },
+          }),
+        ),
+      )
+      const result = yield* ask({ ...request, questions: [predicate, { ...predicate, name: "other" }] })
+      expect(result.answers).toEqual([
+        { type: "predicate", name: "bug", probability: 0.91 },
+        { type: "error", name: "other", reason: "refusal" },
+      ])
+      expect(result.tokens).toEqual({ input: 22, output: 0 })
+      expect(calls[0]).toMatchObject({
+        url: "https://copilot.test/v1/decisions",
+        body: { model: luna, input: [{ role: "user", content: [{ type: "input_json", data: input[0].value }] }] },
+      })
+    }),
+  )
+  it.effect("sends nonempty System One criteria and preserves typed choices and scores", () =>
+    Effect.gen(function* () {
+      const { ask, calls } = yield* fixture(
+        Effect.succeed(
+          Response.json({
+            model: microsoft,
+            answers: {
+              category: { type: "choice", choice: "true", probabilities: { true: 0.9, feature: 0.1 }, confidence: 0.8 },
+              severity: {
+                type: "score",
+                score: 0.7,
+                probabilities: { "0": 0.3, "1": 0.7 },
+                confidence: 0.4,
+                legend: { "0": "Low", "1": "High" },
+              },
+              bug: { type: "noul", noul: 0.96 },
+            },
+          }),
+        ),
+      )
+      const result = yield* ask({
+        model: model(microsoft),
+        input: [{ type: "text", text: "Save crashes" }],
+        questions: [
+          predicate,
+          {
+            type: "choice",
+            name: "category",
+            instructions: "Classify",
+            choices: [{ value: true, description: "Bug" }, { value: "feature" }],
+          },
+          { type: "score", name: "severity", instructions: "Severity?", levels: [{ label: "Low" }, { label: "High" }] },
+        ],
+      })
+      expect(calls[0]).toMatchObject({
+        url: "https://copilot.test/v1/systemone",
+        body: {
+          model: microsoft,
+          questions: {
+            bug: { criteria: predicate.criteria },
+            category: { criteria: { true: "Bug", feature: "feature" } },
+            severity: { criteria: ["Low", "High"] },
+          },
+        },
+      })
+      expect(result.answers).toEqual([
+        { type: "predicate", name: "bug", probability: 0.96 },
+        {
+          type: "choice",
+          name: "category",
+          choice: true,
+          confidence: 0.8,
+          probabilities: [
+            { value: true, probability: 0.9 },
+            { value: "feature", probability: 0.1 },
+          ],
+        },
+        {
+          type: "score",
+          name: "severity",
+          score: 0.7,
+          confidence: 0.4,
+          probabilities: [
+            { value: 0, label: "Low", probability: 0.3 },
+            { value: 1, label: "High", probability: 0.7 },
+          ],
+        },
+      ])
+    }),
+  )
+  it.effect("rejects unsupported requests before inference", () =>
+    Effect.gen(function* () {
+      const { ask, calls } = yield* fixture(Effect.die("unexpected request"))
+      for (const body of [
+        { ...request, questions: Array.from({ length: 33 }, (_, i) => ({ ...predicate, name: String(i) })) },
+        {
+          ...request,
+          questions: [{ type: "choice", name: "category", instructions: "?", choices: [{ value: "only" }] }],
+        },
+        { ...request, input: [{ type: "file", mime: "image/png", data: "eA==" }] },
+        { ...request, input: [{ type: "text", text: "é".repeat(131072) }] },
+      ] as const)
+        expect((yield* ask(body).pipe(Effect.flip))._tag).toBe("Generate.InvalidRequestError")
+      expect(calls).toHaveLength(0)
+    }),
+  )
+  for (const [status, reason] of [
+    [401, "authentication"],
+    [429, "rate_limit"],
+    [200, "provider"],
+  ] as const)
+    it.effect(`reports ${status === 200 ? "missing answers" : status} as a provider failure`, () =>
+      Effect.gen(function* () {
+        const { ask, first } = yield* fixture(
+          Effect.sync(() =>
+            Response.json(status === 200 ? { model: luna, answers: [] } : { error: { message: "Rejected" } }, {
+              status,
+            }),
+          ),
+        )
+        const fiber = yield* ask(request).pipe(Effect.flip, Effect.forkChild({ startImmediately: true }))
+        expect(yield* driveClock(fiber, first)).toMatchObject({ _tag: "Generate.ProviderRequestError", reason })
+      }),
+    )
+  it.effect("interrupts in-flight decisions and honors the provider timeout", () =>
+    Effect.gen(function* () {
+      const { ask, first, calls } = yield* fixture(Effect.never)
+      const fiber = yield* ask(request).pipe(Effect.forkChild({ startImmediately: true }))
+      yield* Deferred.await(first)
+      yield* Fiber.interrupt(fiber)
+      expect(Exit.hasInterrupts(yield* Fiber.await(fiber))).toBe(true)
+      expect(calls).toHaveLength(1)
+      const slow = yield* fixture(Effect.never)
+      const timed = yield* slow.ask(request).pipe(Effect.flip, Effect.forkChild({ startImmediately: true }))
+      expect(yield* driveClock(timed, slow.first)).toMatchObject({
+        _tag: "Generate.ProviderRequestError",
+        reason: "provider",
+      })
+      expect(slow.calls).toHaveLength(1)
+    }),
+  )
+})
 
 describe("queued image retry safety", () => {
   const catalog = [
