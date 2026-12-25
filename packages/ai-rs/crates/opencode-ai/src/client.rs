@@ -13,7 +13,8 @@ use crate::async_tools::apply_async_tools;
 use crate::cost::{body_service_tier, cost_facts_for_tier, estimate_cost};
 use crate::error::{AiError, AiErrorReason, Result};
 use crate::loop_runner::{
-    Collected, LoopOptions, drive_loop, incomplete_answer_error, single_step_stream,
+    Collected, LoopOptions, drive_loop, incomplete_answer_error, require_terminal_event,
+    single_step_stream,
 };
 use crate::media::job::Clock;
 #[cfg(any_queued_media)]
@@ -250,8 +251,16 @@ impl Client {
         match request.model.api().implementation.clone() {
             ApiImpl::CustomLanguage(custom) => {
                 validate_request(request)?;
-                let pricing = PricingContext::from_request(request, None);
-                let stream = custom(request.clone())?;
+                let mut resolved = prepare_request(request, &CustomLanguagePrepare);
+                resolved.http = resolved.model.http().merge(&resolved.http);
+                validate_request(&resolved)?;
+                let route = format!(
+                    "{}/{}",
+                    resolved.model.provider(),
+                    resolved.model.api().name()
+                );
+                let pricing = PricingContext::from_request(&resolved, None);
+                let stream = require_terminal_event(custom(resolved)?, route);
                 Ok(price_stream(stream, pricing))
             }
             ApiImpl::Language(protocol) => {
@@ -1273,6 +1282,46 @@ fn inject_reasoning_effort(
     }
 }
 
+/// Preparation target for custom language APIs (TS `prepareRequest` on an `Api.make` route): no
+/// async tools, in-place tool updates, or effort markers, and no tool-schema sanitizer (not even
+/// the model-name fallback). Custom APIs never encode or decode through it.
+struct CustomLanguagePrepare;
+
+impl LanguageProtocol for CustomLanguagePrepare {
+    fn id(&self) -> &'static str {
+        "custom"
+    }
+
+    fn path(&self) -> &'static str {
+        ""
+    }
+
+    fn sanitizer(&self) -> Option<crate::schema::options::ToolSchemaSanitizer> {
+        Some(crate::schema::options::ToolSchemaSanitizer::None)
+    }
+
+    fn encode_request(
+        &self,
+        _request: &Request,
+    ) -> Result<serde_json::Map<String, serde_json::Value>> {
+        Err(AiError::unsupported(
+            "encode_request",
+            "Custom language APIs do not encode a wire body",
+        ))
+    }
+
+    fn decode_stream(
+        &self,
+        _request: &Request,
+        _response: crate::transport::ExecutedResponse,
+    ) -> EventStream {
+        EventStream::new(futures_util::stream::iter([Err(AiError::unsupported(
+            "decode_stream",
+            "Custom language APIs do not decode a wire stream",
+        ))]))
+    }
+}
+
 fn prepare_request(request: &Request, protocol: &dyn LanguageProtocol) -> Request {
     let mut resolved = apply_async_tools(request, protocol.supports_async_tools());
     let defaults = request.model.generation();
@@ -1504,6 +1553,79 @@ mod tests {
             message: None,
             native: None,
         })
+    }
+
+    #[tokio::test]
+    async fn agent_loop_rejects_non_raw_event_after_finish_on_custom_api() {
+        let model = custom_model(vec![
+            StreamEvent::TextDelta(TextDeltaEvent {
+                id: "t1".into(),
+                text: "hi".into(),
+                native: None,
+            }),
+            finish_event(),
+            StreamEvent::TextDelta(TextDeltaEvent {
+                id: "t1".into(),
+                text: "late".into(),
+                native: None,
+            }),
+        ]);
+        let mut events = Client::default()
+            .agent_loop(Request::prompt(model, "hello"))
+            .await
+            .unwrap();
+        let mut last = None;
+        while let Some(item) = events.next().await {
+            if let Ok(StreamEvent::TextDelta(delta)) = &item {
+                assert_ne!(delta.text, "late", "post-finish delta must not be yielded");
+            }
+            last = Some(item);
+        }
+        let err = last
+            .unwrap()
+            .expect_err("expected post-finish event to fail");
+        assert!(matches!(err.reason(), AiErrorReason::InvalidOutput { .. }));
+    }
+
+    #[tokio::test]
+    async fn custom_api_receives_prepared_request() {
+        use crate::provider::ModelDefinition;
+        use crate::schema::options::{Capabilities, GenerationOptions};
+
+        let seen: Arc<std::sync::Mutex<Option<Request>>> = Arc::default();
+        let sink = seen.clone();
+        let api = Api::custom_language("stub", move |request: Request| {
+            *sink.lock().unwrap() = Some(request);
+            Ok(EventStream::new(futures_util::stream::iter([Ok(
+                finish_event(),
+            )])))
+        });
+        let provider = Provider::builder("stub").api(api).build().unwrap();
+        let generation = GenerationOptions {
+            temperature: Some(0.3),
+            max_tokens: Some(123),
+            ..GenerationOptions::default()
+        };
+        let capabilities = Capabilities {
+            top_p: Some(false),
+            ..Capabilities::default()
+        };
+        let model = provider
+            .try_model_with(
+                "m",
+                ModelDefinition::default()
+                    .generation(generation)
+                    .capabilities(capabilities),
+            )
+            .unwrap();
+        let mut request = Request::prompt(model, "hello");
+        request.top_p = Some(0.9);
+        Client::default().generate(request).await.unwrap();
+
+        let seen = seen.lock().unwrap().take().unwrap();
+        assert_eq!(seen.temperature, Some(0.3));
+        assert_eq!(seen.max_tokens, Some(123));
+        assert_eq!(seen.top_p, None);
     }
 
     #[tokio::test]

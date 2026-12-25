@@ -585,6 +585,57 @@ fn incomplete_stream_error(
     .with_partial(partial)
 }
 
+/// Phase of [`require_terminal_event`]: before the terminal `Finish`, after it, or failed.
+enum TerminalGuardPhase {
+    Streaming(EventStream),
+    AfterFinish(EventStream),
+    Done,
+}
+
+/// Enforce one terminal `Finish` on a custom API stream (TS `requireTerminalEvent`): only `Raw`
+/// frames may trail it, and a stream that ends without one fails as incomplete.
+pub(crate) fn require_terminal_event(stream: EventStream, route: String) -> EventStream {
+    let stream =
+        futures_util::stream::unfold(TerminalGuardPhase::Streaming(stream), move |phase| {
+            let route = route.clone();
+            async move {
+                match phase {
+                    TerminalGuardPhase::Done => None,
+                    TerminalGuardPhase::Streaming(mut raw) => match raw.next().await {
+                        Some(Ok(event @ StreamEvent::Finish(_))) => {
+                            Some((Ok(event), TerminalGuardPhase::AfterFinish(raw)))
+                        }
+                        Some(Ok(event)) => Some((Ok(event), TerminalGuardPhase::Streaming(raw))),
+                        Some(Err(err)) => Some((Err(err), TerminalGuardPhase::Done)),
+                        None => Some((
+                            Err(incomplete_stream_error(
+                                "The provider response ended unexpectedly.",
+                                None,
+                            )),
+                            TerminalGuardPhase::Done,
+                        )),
+                    },
+                    TerminalGuardPhase::AfterFinish(mut raw) => match raw.next().await {
+                        Some(Ok(event @ StreamEvent::Raw(_))) => {
+                            Some((Ok(event), TerminalGuardPhase::AfterFinish(raw)))
+                        }
+                        Some(Ok(_)) => Some((
+                            Err(AiError::invalid_output(
+                                route,
+                                "Provider emitted event after the terminal finish event",
+                                None,
+                            )),
+                            TerminalGuardPhase::Done,
+                        )),
+                        Some(Err(err)) => Some((Err(err), TerminalGuardPhase::Done)),
+                        None => None,
+                    },
+                }
+            }
+        });
+    EventStream::new(stream)
+}
+
 /// Build an [`AiErrorReason::Incomplete`] error when `response.finish.reason != Stop`,
 /// matching TS `incompleteAnswer` messages and attaching `partial`.
 pub(crate) fn incomplete_answer_error(response: &TextResponse) -> Option<AiError> {
