@@ -1,12 +1,18 @@
 import { readdir, readFile } from "node:fs/promises"
 import path from "node:path"
+import { isMissingPath } from "../util/config-directories"
 
-export async function discoverThemes(directories: string[]) {
+export type DiscoverThemesOptions = {
+  previous?: Record<string, unknown>
+  onError?: (name: string, error: unknown) => void
+}
+
+export async function discoverThemes(directories: string[], options?: DiscoverThemesOptions) {
   const result: Record<string, unknown> = {}
   for (const directory of directories) {
     const themeDirectory = path.join(directory, "themes")
     const entries = await readdir(themeDirectory, { withFileTypes: true }).catch((error: unknown) => {
-      if (error && typeof error === "object" && "code" in error && error.code === "ENOENT") return []
+      if (isMissingPath(error)) return []
       return Promise.reject(error)
     })
     const files = entries
@@ -14,7 +20,16 @@ export async function discoverThemes(directories: string[]) {
       .map((entry) => path.join(themeDirectory, entry.name))
       .sort()
     for (const file of files) {
-      result[path.basename(file, ".json")] = JSON.parse(await readFile(file, "utf8")) as unknown
+      const name = path.basename(file, ".json")
+      try {
+        result[name] = JSON.parse(await readFile(file, "utf8")) as unknown
+      } catch (error) {
+        if (isMissingPath(error)) continue
+        options?.onError?.(name, error)
+        if (options?.previous && Object.hasOwn(options.previous, name)) {
+          result[name] = options.previous[name]
+        }
+      }
     }
   }
   return result

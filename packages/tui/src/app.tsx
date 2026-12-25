@@ -512,7 +512,7 @@ function App() {
   const toast = useToast()
   const updater = useUpdateNotification()
   const theme = useTheme()
-  const { mode, supports, setMode, locked, lock, unlock, afterPaint } = useThemes()
+  const { mode, supports, setMode, locked, lock, unlock, refresh: refreshThemes, afterPaint } = useThemes()
   const data = useData()
   const location = useLocation()
   const exit = useExit()
@@ -1159,8 +1159,7 @@ function App() {
         run: async () => {
           dialog.clear()
           toast.show({ variant: "info", message: "Reloading configuration…", duration: 30000 })
-          await client.api.location
-            .reload()
+          await Promise.all([client.api.location.reload(), refreshThemes()])
             .then(() => {
               toast.show({ variant: "success", message: "Configuration reloaded" })
             })

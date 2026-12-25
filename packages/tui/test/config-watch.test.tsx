@@ -52,3 +52,62 @@ test.skipIf(process.platform === "win32")("reloads when the target of a symlinke
     app.renderer.destroy()
   }
 })
+
+test("reloads external cli.json edits and keeps last valid config across invalid writes", async () => {
+  await using tmp = await tmpdir()
+  const configDir = path.join(tmp.path, "config")
+  const file = path.join(configDir, "cli.json")
+  await mkdir(configDir, { recursive: true })
+  await Bun.write(file, JSON.stringify({ mouse: true }))
+  const service: Interface = {
+    path: file,
+    get: () => Bun.file(file).json(),
+    update: () => Promise.reject(new Error("unused")),
+  }
+  let context: ReturnType<typeof useConfig> | undefined
+
+  function Consumer() {
+    context = useConfig()
+    return <text>{String(context.data.mouse)}</text>
+  }
+
+  const app = await testRender(
+    () => (
+      <ConfigProvider config={resolve({ mouse: true }, { terminalSuspend: true })} service={service}>
+        <Consumer />
+      </ConfigProvider>
+    ),
+    { width: 40, height: 5 },
+  )
+  try {
+    await app.renderOnce()
+    expect(app.captureCharFrame()).toContain("true")
+
+    const deadline = Date.now() + 5_000
+    while (context?.data.mouse !== false && Date.now() < deadline) {
+      await Bun.write(file, JSON.stringify({ mouse: false }))
+      await Bun.sleep(50)
+    }
+    expect(context?.data.mouse).toBe(false)
+    await app.renderOnce()
+    expect(app.captureCharFrame()).toContain("false")
+
+    // Invalid intermediate write retains last valid config.
+    await Bun.write(file, "{ invalid json")
+    await Bun.sleep(150)
+    await app.renderOnce()
+    expect(context?.data.mouse).toBe(false)
+
+    // Next valid write recovers.
+    const recoverDeadline = Date.now() + 5_000
+    while (context?.data.mouse !== true && Date.now() < recoverDeadline) {
+      await Bun.write(file, JSON.stringify({ mouse: true }))
+      await Bun.sleep(50)
+    }
+    expect(context?.data.mouse).toBe(true)
+    await app.renderOnce()
+    expect(app.captureCharFrame()).toContain("true")
+  } finally {
+    app.renderer.destroy()
+  }
+})
