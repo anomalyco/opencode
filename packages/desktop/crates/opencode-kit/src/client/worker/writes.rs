@@ -478,6 +478,7 @@ async fn handle_write(w: Write, server: Server, inbox_tx: Sender<Incoming>, wake
         Write::Metadata { session, metadata } => server.set_metadata(&session, metadata).await,
         Write::Background { session, quiet } => server.background(&session).await.or_else(|e| if quiet { Ok(()) } else { Err(e) }),
         Write::Compact { session, id, model } => server.compact(&session, &id, model.as_ref()).await,
+        Write::Retry { session, model } => server.retry(&session, model.as_ref()).await,
         Write::Reload => server.write("POST", "/api/location/reload", None).await
             .map(|_| { inbox_tx.send(Incoming::Status("Configuration reloaded".into())).ok(); }),
         Write::OpenProject { directory, start_session } => {

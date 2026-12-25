@@ -513,8 +513,8 @@ const layer = Layer.unwrap(
         }
         let coordinator: SessionRunCoordinator.Coordinator<Session.ID, SessionRunner.RunError, "user">
         coordinator = yield* SessionRunCoordinator.make<Session.ID, SessionRunner.RunError, "user">({
-          drain: (sessionID, force) =>
-            drain(sessionID, { _tag: "Fresh", forced: force }, (reason) =>
+          drain: (sessionID, force, continued) =>
+            drain(sessionID, continued ? { _tag: "Continue", step: 1 } : { _tag: "Fresh", forced: force }, (reason) =>
               coordinator.interrupt(sessionID, reason).pipe(Effect.asVoid),
             ),
           settled: (sessionID, exit, reason) =>
@@ -524,6 +524,7 @@ const layer = Layer.unwrap(
           active: coordinator.active,
           isActive: coordinator.isActive,
           resume: coordinator.run,
+          tryResume: coordinator.tryStart,
           wake: coordinator.wake,
           // The in-memory doorbell never hears SQLite rings, so a poke rings it.
           poke: (sessionID) => coordinator.wake(sessionID),
@@ -8866,5 +8867,64 @@ describe("SessionRunnerLLM", () => {
           JSON.stringify(item.content).includes("web_search_call"),
       ),
     ).toBe(false)
+  })
+
+  scenario("manual retry keeps completed local tool results without replaying them and drops trailing partial output", function* (s) {
+    const registry = yield* Tool.Service
+    let runs = 0
+    const ran = yield* Deferred.make<void>()
+    yield* transformTools(
+      registry,
+      {
+        side_effect: {
+          name: "side_effect",
+          description: "Record an execution",
+          input: Schema.Struct({ label: Schema.String }),
+          output: Schema.Struct({ ok: Schema.Boolean }),
+          execute: () =>
+            Effect.sync(() => {
+              runs++
+              return { output: { ok: true } }
+            }).pipe(Effect.tap(() => Deferred.succeed(ran, undefined))),
+        },
+      },
+      { codemode: false },
+    )
+    yield* s.admit("Run once then finish")
+    yield* s.llm.push(
+      Stream.make(StreamEvent.toolCall({ id: "call-done", name: "side_effect", input: { label: "first" } })).pipe(
+        Stream.concat(Stream.fromEffect(Deferred.await(ran)).pipe(Stream.drain)),
+        Stream.concat(
+          Stream.make(
+            StreamEvent.textStart({ id: "tail" }),
+            StreamEvent.textDelta({ id: "tail", text: "Trailing partial" }),
+            StreamEvent.toolInputStart({ id: "call-unrun", name: "side_effect" }),
+          ),
+        ),
+        Stream.concat(Stream.fail(providerRejected({ message: "stream rejected" }))),
+      ),
+    )
+
+    const failed = yield* s.resume.pipe(Effect.exit)
+    expect(Exit.isFailure(failed)).toBe(true)
+    expect(runs).toBe(1)
+
+    // The test coordinator records settlements in memory; publish the terminal event as SessionExecution does.
+    yield* s.bus.publish(SessionEvent.Execution.Failed, {
+      sessionID,
+      error: { type: "provider.invalid-request", message: "stream rejected" },
+    })
+
+    yield* s.llm.push(TestLLM.text("Done after retry", "final"))
+    yield* s.session.retry(sessionID)
+    yield* s.session.wait(sessionID)
+
+    expect(runs).toBe(1)
+    expect(s.requests).toHaveLength(2)
+    const serialized = JSON.stringify(s.requests[1]?.messages)
+    expect(serialized).toContain("call-done")
+    expect(serialized).not.toContain("Trailing partial")
+    expect(serialized).not.toContain("call-unrun")
+    expect((yield* s.messages).filter((m) => m.type === "user")).toHaveLength(1)
   })
 })

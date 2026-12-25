@@ -598,6 +598,12 @@ export type ExperimentalSessionWaitOperation<E = never> = (
   input: ExperimentalSessionWaitInput,
 ) => Effect.Effect<ExperimentalSessionWaitOutput, E>
 
+export type ExperimentalSessionRetryInput = { readonly sessionID: Session.ID }
+export type ExperimentalSessionRetryOutput = void
+export type ExperimentalSessionRetryOperation<E = never> = (
+  input: ExperimentalSessionRetryInput,
+) => Effect.Effect<ExperimentalSessionRetryOutput, E>
+
 export type ExperimentalSessionContextUsageInput = {
   readonly sessionID: Session.ID
   readonly topItems?: number | undefined
@@ -1514,6 +1520,7 @@ export interface ExperimentalSessionApi<E = never> {
   readonly export: ExperimentalSessionExportOperation<E>
   readonly skill: ExperimentalSessionSkillOperation<E>
   readonly wait: ExperimentalSessionWaitOperation<E>
+  readonly retry: ExperimentalSessionRetryOperation<E>
   readonly contextUsage: ExperimentalSessionContextUsageOperation<E>
   readonly contextRaw: ExperimentalSessionContextRawOperation<E>
   readonly asset: ExperimentalSessionAssetOperation<E>

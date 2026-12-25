@@ -354,6 +354,12 @@ pub trait TimelineHost: Sized + 'static {
         false
     }
     fn switch_model(&mut self, _tx: &mut Tx) {}
+    /// Whether to show a manual `Retry` action on `session`'s latest terminal failed turn error row.
+    fn turn_retry_state(&self, _session: &str) -> crate::turn_errors::TurnRetryState {
+        crate::turn_errors::TurnRetryState::Hidden
+    }
+    /// Retries `session`'s last failed turn when the user presses its error row's `Retry` button.
+    fn retry_turn(&mut self, _session: &str, _tx: &mut Tx) {}
     /// Returns focus to the composer after a keyboard-triggered Jump to latest (`virtualizer.tsx:1171`).
     fn focus_composer(&mut self, _tx: &mut Tx) {}
     fn model_name(&self, model: &ModelRef) -> String {

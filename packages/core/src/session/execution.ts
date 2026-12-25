@@ -34,6 +34,14 @@ export interface Interface {
     options?: { readonly continued?: boolean },
   ) => Effect.Effect<void, SessionRunner.RunError>
   /**
+   * Atomically starts execution without waiting for it when idle. Returns false when this process
+   * already owns an execution (including cleanup and settlement) or is shutting down.
+   */
+  readonly tryResume: (
+    sessionID: SessionSchema.ID,
+    options?: { readonly continued?: boolean },
+  ) => Effect.Effect<boolean>
+  /**
    * Rings the Session's doorbell for newly recorded work, then pokes it. Repeated wakeups may
    * coalesce. Callers whose admission already rang the doorbell in its own transaction poke instead.
    */
@@ -360,6 +368,7 @@ export const layer = Layer.effect(
           return interrupted
         }),
       resume: coordinator.run,
+      tryResume: coordinator.tryStart,
       wake: coordinator.wake,
       poke: coordinator.poke,
       awaitIdle: coordinator.awaitIdle,
@@ -417,6 +426,7 @@ export const noopLayer = Layer.succeed(
     active: Effect.succeed(new Set()),
     isActive: () => Effect.succeed(false),
     resume: () => Effect.void,
+    tryResume: () => Effect.succeed(true),
     wake: () => Effect.void,
     poke: () => Effect.void,
     interrupt: () => Effect.succeed(false),

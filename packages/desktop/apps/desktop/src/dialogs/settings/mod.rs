@@ -399,7 +399,8 @@ impl SettingsHost for App {
     }
 
     fn commands_catalog_version(&self) -> u64 {
-        crate::plugin_host::contrib::epoch()
+        crate::plugin_host::contrib::epoch().rotate_left(1)
+            ^ u64::from(crate::session::inbox::retry::any_flag_enabled(self))
     }
 
     fn has_command(&self, id: &str) -> bool {

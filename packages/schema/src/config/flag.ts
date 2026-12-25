@@ -45,11 +45,13 @@ export const registry = {
     "Show MCP Apps (the io.modelcontextprotocol/ui extension) in the desktop app: the interactive view an MCP server attaches to a tool draws in a sandboxed frame under the call, and can call that server's tools with the session's permissions. Tools the server shows only to its app are hidden from the model.",
   sidebar_multi_select:
     "In the desktop and web app sidebar, select several sessions or tabs with shift-click and cmd/ctrl-click and act on them together: archive, delete, pin, mute, mark read, regenerate titles and close tabs.",
+  session_retry:
+    "Retry a session's last failed turn at POST /api/experimental/session/:sessionID/retry without adding a user message or replaying completed tool calls, with a Retry action and /retry command in the desktop app.",
 } as const satisfies Record<string, string>
 export type Key = keyof typeof registry
 
 /** Flags the server reports to clients at `GET /api/experimental/flag`, so they can adapt their UI. */
-export const ui: readonly Key[] = ["full_codemode", "mcp_apps", "sidebar_multi_select"]
+export const ui: readonly Key[] = ["full_codemode", "mcp_apps", "sidebar_multi_select", "session_retry"]
 
 export const optInOnly: ReadonlySet<Key> = new Set(["todo", "model_speeds"])
 

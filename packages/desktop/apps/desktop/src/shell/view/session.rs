@@ -136,7 +136,10 @@ pub(super) fn session_body(s: &App, p: &Pal, id: &str, page_key: &'static str, w
                     crate::plugin_host::services::timeline::highlighted_row(s, shown),
                     if shown == id { session_chrome_id } else { session_chrome_stamp(s, shown) },
                     s.session_executing(shown),
-                    session_view::TimelineHost::full_codemode(s, shown),
+                    (
+                        session_view::TimelineHost::full_codemode(s, shown),
+                        session_view::TimelineHost::turn_retry_state(s, shown),
+                    ),
                     session_view::TimelineHost::mcp_apps_enabled(s, shown),
                     session_view::TimelineHost::mcp_apps_stamp(s, shown),
                     fork_origin_stamp(s, shown),

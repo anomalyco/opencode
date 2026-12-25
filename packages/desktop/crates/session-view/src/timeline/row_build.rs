@@ -28,6 +28,16 @@ use crate::TimelineHost;
 use crate::palette::Pal;
 use crate::style::UI;
 
+/// True when `message` is the newest error row with no later user or assistant row (trailing
+/// notices such as a model switch keep the failed turn's retry button visible).
+fn is_latest_error(proj: &Projection, message: usize) -> bool {
+    proj.iter().rev().find_map(|r| match &r.content {
+        RowContent::Error { message: m, .. } => Some(*m == message),
+        RowContent::User { .. } | RowContent::Turn { .. } | RowContent::TurnText { .. } => Some(false),
+        _ => None,
+    }) == Some(true)
+}
+
 fn interrupted_divider<S: TimelineHost>(s: &S, p: &Pal, run: crate::compaction::Run) -> El {
     crate::compaction::divider_of(s, p, text(opencode_i18n::t!("ui.message.interrupted")).key("label").font(UI).color(p.faint), run)
 }
@@ -376,11 +386,14 @@ impl RowSpec {
                 _ => unreachable!(),
             },
             RowContent::PendingNotice(id, subagent, pt) => s.pending_notice_el(p, &t.session, &self.key, id, (*subagent, *pt)),
-            RowContent::Error { message, pt, .. } => match &t.messages[*message] {
-                Message::Assistant(a) => s.turn_error(p, a).pt(*pt),
-                Message::Notice(n) => s.step_error(p, n.idle_error(), "", n.idle_created_ms()).pt(*pt),
-                _ => unreachable!(),
-            },
+            RowContent::Error { message, pt, .. } => {
+                let latest = is_latest_error(proj, *message);
+                match &t.messages[*message] {
+                    Message::Assistant(a) => s.turn_error(p, &t.session, a, latest).pt(*pt),
+                    Message::Notice(n) => s.step_error(p, &t.session, n.idle_error(), "", n.idle_created_ms(), latest).pt(*pt),
+                    _ => unreachable!(),
+                }
+            }
             RowContent::Compaction { message, piece, run } => match &t.messages[*message as usize] {
                 Message::Compaction(c) => s.compaction_view(p, c, *piece, *run),
                 _ => unreachable!(),
@@ -499,8 +512,8 @@ mod ops {
         fn build_user_unmemoized(&self, spec: &RowSpec, p: &Pal, t: &Transcript, msg: usize, layout: pending::PromptLayout) -> El;
         fn build_pending_unmemoized(&self, spec: &RowSpec, p: &Pal, t: &Transcript, id: &str, lp: (PromptPosition, pending::PromptLayout)) -> El;
         fn pending_notice_el(&self, p: &Pal, session: &str, key: &str, id: &str, opts: (bool, f32)) -> El;
-        fn turn_error(&self, p: &Pal, a: &Assistant) -> El;
-        fn step_error(&self, p: &Pal, err: Option<&StepError>, fallback: &str, ms: i64) -> El;
+        fn turn_error(&self, p: &Pal, session: &str, a: &Assistant, latest: bool) -> El;
+        fn step_error(&self, p: &Pal, session: &str, err: Option<&StepError>, fallback: &str, ms: i64, latest: bool) -> El;
         fn pending_footer_row(&self, p: &Pal, id: Option<&str>) -> El;
         fn attachments_view(&self, p: &Pal, id: &str) -> Option<El>;
         fn inbox_for(&self, session: &str) -> Option<&Inbox>;
@@ -574,8 +587,16 @@ mod ops {
                 None => col(),
             }
         }
-        fn turn_error(&self, p: &Pal, a: &Assistant) -> El { crate::turn_errors::error(self, p, a) }
-        fn step_error(&self, p: &Pal, err: Option<&StepError>, fallback: &str, ms: i64) -> El { crate::turn_errors::step_error(self, p, err, fallback, ms) }
+        fn turn_error(&self, p: &Pal, session: &str, a: &Assistant, latest: bool) -> El {
+            let body = crate::turn_errors::error(self, p, a);
+            if !latest { return body; }
+            crate::turn_errors::with_retry::<S>(p, session, <S as TimelineHost>::turn_retry_state(self, session), a.failure(), a.completed.unwrap_or(a.created), body)
+        }
+        fn step_error(&self, p: &Pal, session: &str, err: Option<&StepError>, fallback: &str, ms: i64, latest: bool) -> El {
+            let body = crate::turn_errors::step_error(self, p, err, fallback, ms);
+            if !latest { return body; }
+            crate::turn_errors::with_retry::<S>(p, session, <S as TimelineHost>::turn_retry_state(self, session), err, ms, body)
+        }
         fn pending_footer_row(&self, p: &Pal, id: Option<&str>) -> El { parts::pending_footer_row(self, p, id) }
         fn attachments_view(&self, p: &Pal, id: &str) -> Option<El> { attachments::view(self, p, id) }
         fn inbox_for(&self, session: &str) -> Option<&Inbox> { <S as TimelineHost>::inbox_for(self, session) }
