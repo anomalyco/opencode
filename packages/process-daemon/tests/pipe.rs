@@ -588,6 +588,36 @@ fn signal_reaches_a_backgrounded_child_in_the_group() {
     service.terminate(info.id).unwrap();
 }
 
+fn stop_with_ignoring_child(handler: &str) -> ProcessExit {
+    let service = TerminalService::default();
+    // The sleeper inherits SIG_IGN before the leader sets its own TERM handler.
+    let (info, file) = start(
+        &service,
+        &format!("trap '' TERM; sleep 30 >/dev/null 2>&1 & {handler}; echo $!; wait"),
+    );
+    let child = KillOnDrop(first_line(&file).parse().unwrap());
+    service.signal(info.id, ProcessSignal::Term).unwrap();
+    let exit = service.wait(info.id).unwrap().recv().unwrap();
+    service.terminate(info.id).unwrap();
+    // Exit is reported promptly and removing the record preserves the grace period.
+    assert!(alive(child.0));
+    wait_dead(child.0, Duration::from_secs(5));
+    wait_dead(info.pid.unwrap() as i32, Duration::from_secs(1));
+    exit
+}
+
+#[test]
+fn stopping_a_pipe_kills_a_child_that_ignores_term_after_the_leader_exits() {
+    let exit = stop_with_ignoring_child("trap - TERM");
+    assert_eq!(exit.signal.as_deref(), Some("SIGTERM"));
+}
+
+#[test]
+fn stopping_a_pipe_still_kills_descendants_when_the_leader_traps_term_and_exits_zero() {
+    let exit = stop_with_ignoring_child("trap 'exit 0' TERM");
+    assert_eq!(exit.exit_code, Some(0));
+}
+
 #[test]
 fn a_failed_commands_background_process_that_ignores_term_is_killed() {
     let service = TerminalService::default();

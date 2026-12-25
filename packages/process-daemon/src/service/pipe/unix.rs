@@ -4,7 +4,7 @@
 //! choices keep the daemon safe from what the child leaves behind:
 //!
 //! - The waiter observes the exit with `WNOWAIT` so it can signal a failed
-//!   command's group while the leader still reserves its ID, then reaps it.
+//!   or stopped command's group while the leader still reserves its ID.
 //! - The reader polls a cancel pipe as well as the output pipe, so shutdown
 //!   never waits on a pipe that a descendant which left the process group
 //!   still holds open.
@@ -34,6 +34,7 @@ use crate::service::{CreatePipe, ProcessSignal, TerminalHandle, TerminalId};
 /// pipes open. Pipes are created under the read lock, children spawned under
 /// the write lock.
 static SPAWN_LOCK: RwLock<()> = RwLock::new(());
+const STOP_GRACE: Duration = Duration::from_secs(3);
 
 struct Pipes {
     output: PipeReader,
@@ -121,7 +122,10 @@ impl TerminalHandle {
         drop(command);
         let process = Arc::new(Process {
             pid: child.id(),
-            child: Mutex::new(Some(child)),
+            child: Mutex::new(Some(PipeChild {
+                handle: child,
+                stop_deadline: None,
+            })),
         });
 
         start_pipe(
@@ -170,7 +174,13 @@ fn reset_signals() -> io::Result<()> {
 #[derive(Debug)]
 pub(in crate::service) struct Process {
     pid: u32,
-    child: Mutex<Option<Child>>,
+    child: Mutex<Option<PipeChild>>,
+}
+
+#[derive(Debug)]
+struct PipeChild {
+    handle: Child,
+    stop_deadline: Option<Instant>,
 }
 
 impl Process {
@@ -178,10 +188,23 @@ impl Process {
         self.pid
     }
 
-    fn wait(&self, escalations: WaitGroup) -> io::Result<Exit> {
+    fn wait(self: &Arc<Self>, escalations: WaitGroup) -> io::Result<Exit> {
         let exit = wait_exit(self.pid);
-        // Like the old spawner, leave background processes alone on a signal
-        // death (no numeric code). Only a non-zero exit code stops them.
+        // A stop targets the group even if the leader exits first or traps TERM
+        // and exits successfully. Keep the leader unreaped to reserve its PGID.
+        let deadline = self
+            .child
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .as_ref()
+            .and_then(|child| child.stop_deadline);
+        if exit.is_ok()
+            && let Some(deadline) = deadline
+        {
+            escalate(self, deadline, escalations);
+            return exit;
+        }
+        // Without a stop request, only a non-zero exit code triggers cleanup.
         let failed = matches!(exit, Ok(Exit::Code(code)) if code != 0);
         let pgid = self.pid as libc::pid_t;
         if failed {
@@ -190,7 +213,7 @@ impl Process {
         }
         self.reap();
         if failed && unsafe { libc::killpg(pgid, 0) } == 0 {
-            escalate(pgid, escalations);
+            escalate(self, Instant::now() + STOP_GRACE, escalations);
         }
         exit
     }
@@ -212,50 +235,63 @@ impl Process {
         }
     }
 
-    /// Sends `signal` to the process group and the child until the waiter reaps it.
+    /// Sends `signal` to the process group and the child while the child is running.
     pub(in crate::service) fn signal(&self, signal: ProcessSignal) -> Result<()> {
         let signal = match signal {
             ProcessSignal::Term => libc::SIGTERM,
             ProcessSignal::Int => libc::SIGINT,
             ProcessSignal::Kill => libc::SIGKILL,
         };
-        let child = self.child.lock().unwrap_or_else(PoisonError::into_inner);
-        if child.is_none() || has_exited(self.pid) {
+        let mut child = self.child.lock().unwrap_or_else(PoisonError::into_inner);
+        let Some(child) = child.as_mut() else {
+            return Ok(());
+        };
+        if has_exited(self.pid) {
             return Ok(());
         }
         let pid = i32::try_from(self.pid).context("invalid pid")?;
         // SAFETY: the unreaped child keeps its PID and group ID reserved.
         check_signal(unsafe { libc::killpg(pid, signal) }, self.pid)?;
+        // Serialize the request with the waiter. Repeated TERM must not extend the grace.
+        if signal == libc::SIGTERM {
+            child
+                .stop_deadline
+                .get_or_insert_with(|| Instant::now() + STOP_GRACE);
+        } else if signal == libc::SIGKILL {
+            child.stop_deadline = None;
+        }
         // Signal the child directly too, in case it moved to another group.
         // SAFETY: as above.
         check_signal(unsafe { libc::kill(pid, signal) }, self.pid)
     }
 
-    /// Called by the waiter after observing exit, or after a startup failure
-    /// has killed the child. Serialize waitpid with all client signals.
+    /// Serialize waitpid with all client signals.
     pub(super) fn reap(&self) {
         let mut child = self.child.lock().unwrap_or_else(PoisonError::into_inner);
         if let Some(mut child) = child.take() {
-            let _ = child.wait();
+            let _ = child.handle.wait();
         }
     }
 }
 
-/// Like the spawner after Node reaped its child, escalate by numeric PGID.
-/// The PGID stays reserved while the original group has members. If it empties
-/// during the grace, killpg gives ESRCH unless the number has been recycled.
-fn escalate(pgid: libc::pid_t, pending: WaitGroup) {
-    let deadline = Instant::now() + Duration::from_secs(3);
+/// A stopped leader stays unreaped until the group signal, independently of
+/// exit reporting and record deletion. For failures the leader is already
+/// reaped, so the numeric PGID is reserved only while the group has members.
+fn escalate(process: &Arc<Process>, deadline: Instant, pending: WaitGroup) {
+    let pgid = process.pid as libc::pid_t;
+    let leader = Arc::clone(process);
     if let Err(error) = std::thread::Builder::new()
         .name(format!("opencode-pty-escalate-{pgid}"))
         .spawn(move || {
             std::thread::sleep(deadline.saturating_duration_since(Instant::now()));
             unsafe { libc::killpg(pgid, libc::SIGKILL) };
+            leader.reap();
             drop(pending);
         })
     {
         eprintln!("process group {pgid}: cannot schedule SIGKILL: {error}");
         unsafe { libc::killpg(pgid, libc::SIGKILL) };
+        process.reap();
     }
 }
 
