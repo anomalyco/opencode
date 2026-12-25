@@ -1350,7 +1350,8 @@ off.effect("leaves a local file failure's model-visible text as it was", () =>
         call("write", { path: "blocker/child.txt", content: "blocked\n" }),
       )
       expect(result.status).toBe("error")
-      expect(result.error?.message).toBe("Unable to write blocker/child.txt")
+      // POSIX fails on stat with ENOTDIR; Windows fails after ENOENT -> mkdir with EEXIST.
+      expect(result.error?.message).toMatch(/^Unable to write blocker\/child\.txt: (ENOTDIR|EEXIST): /)
     }).pipe(Effect.provide(graph(tools)))
   }),
 )
