@@ -650,14 +650,18 @@ impl PluginLifecycleVmHost for App {
             VA::CloseOverlay => self.plugins.overlay = Overlay::Closed,
             VA::CloseOverlayFor(id) => self.plugins.overlay.close_for(id),
             VA::ClearTitlebarPill(id) => ui::titlebar_pill::clear_plugin(self, id),
-            VA::ClearPluginScroll(id) => services::ui::clear_plugin_scroll(self, id),
+            VA::ClearPluginScroll(id) => { services::ui::clear_plugin_scroll(self, id); if id == ui::panel_scroll::PLUGIN_ID { ui::panel_scroll::forget_media_scroll(self); } }
             VA::ReapShaders { id, keep_vm } => services::shaders::reap_plugin(self, id, keep_vm),
             VA::ReapShadersAndSessionOwners { id, keep_vm } => { services::shaders::reap_plugin(self, id, keep_vm); services::session::owners::reap_plugin(self, id, keep_vm); }
         }
     }
     fn vm_run_ro(&self, action: VR<'_>) {
         match action {
-            VR::ReapMediaVm { id, keep_vm } => { let s = &self.plugins.shared; s.images.borrow_mut().reap_vm(id, keep_vm); s.videos.borrow_mut().reap_vm(id, keep_vm); s.audio.borrow_mut().reap_vm(id, keep_vm); }
+            VR::ReapMediaVm { id, keep_vm } => {
+                let s = &self.plugins.shared;
+                s.images.borrow_mut().reap_vm(id, keep_vm); s.videos.borrow_mut().reap_vm(id, keep_vm); s.audio.borrow_mut().reap_vm(id, keep_vm);
+                if id == ui::panel_scroll::PLUGIN_ID { ui::panel_scroll::forget_media_scroll(self); }
+            }
             VR::ForgetMedia(id) => { let s = &self.plugins.shared; s.images.borrow_mut().forget(id); s.videos.borrow_mut().forget(id); s.audio.borrow_mut().forget(id); }
             VR::WithdrawWindowStoreOwner { id, keep_vm } => services::store::withdraw_owner(id, plugin::Kind::Window, services::store::window_scope(self), keep_vm),
             VR::WithdrawWindowStoreVm { id, vm: vm_id } => services::store::withdraw_vm(id, plugin::Kind::Window, vm_id),
