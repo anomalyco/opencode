@@ -907,3 +907,46 @@ it.effect("unknown event type warnings name the subscribing plugin", () =>
     expect(warnings).toEqual([["ignoring unknown event types", { pluginID: "probe", types: ["test.unknown"] }]])
   }),
 )
+
+it.effect("forwards untracked option through plugin ctx.vcs.diff", () =>
+  Effect.gen(function* () {
+    const plugins = yield* Plugin.Service
+    const seen: (string | undefined)[] = []
+    const results: unknown[] = []
+    yield* plugins.activate([
+      {
+        ...fromPromise({
+          id: "vcs-diff-untracked",
+          async setup(ctx) {
+            await ctx.vcs.transform((editor) => {
+              editor.add({
+                id: "probe-vcs",
+                name: "Probe VCS",
+                info: async () => ({ branch: {} }),
+                branches: async () => [],
+                status: async () => [],
+                diff: async (input) => {
+                  seen.push(input.untracked)
+                  return input.untracked === "folders"
+                    ? [{ file: "newdir/", patch: "", additions: 0, deletions: 0, status: "added" }]
+                    : [
+                        { file: "newdir/a.txt", patch: "", additions: 1, deletions: 0, status: "added" },
+                        { file: "newdir/b.txt", patch: "", additions: 1, deletions: 0, status: "added" },
+                      ]
+                },
+              })
+              editor.default.set("probe-vcs")
+            })
+            results.push(await ctx.vcs.diff({ mode: "working", untracked: "folders" }))
+          },
+        }),
+        revision: "1",
+      },
+    ])
+    yield* plugins.awaitActivation
+
+    expect(seen).toEqual(["folders"])
+    expect(results).toMatchObject([{ data: [{ file: "newdir/" }] }])
+  }),
+)
+
