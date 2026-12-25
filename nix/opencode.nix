@@ -69,6 +69,7 @@ stdenvNoCC.mkDerivation (finalAttrs: {
 
     # OpenTUI dlopens Wayland for clipboard images.
     wrapProgram $out/bin/opencode \
+      --set OPENCODE_DISABLE_AUTOUPDATE true \
       --prefix PATH : ${
         lib.makeBinPath (
           [
