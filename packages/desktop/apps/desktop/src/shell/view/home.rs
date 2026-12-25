@@ -300,11 +300,6 @@ fn sessions_column(s: &App, p: &Pal, selected: Option<&model::Project>, tier: Ti
     let mut list = col().key("groups").w_full().on_hover_change(|s: &mut App, inside, tx: &mut Tx| s.hold_home_order(inside, tx));
     if has_items { list = list.role("list"); }
     if count > 0 { list = list.pt(tier.pick(4.0, 12.0)).pb(64.0); }
-    // While it lists a query's results, presses on it keep the field focused, as the results
-    // panel's do (`home/search.rs`): blurring would clear the query and swap in the unfiltered
-    // list under the pointer, dropping a result that isn't in it before the press lands (#75912).
-    let filtering = s.settings.home_search() && !s.search.text.trim().is_empty();
-    if filtering { list = list.keeps_text_selection(); }
     // Headers and rows are siblings, as Desktop's are, so a stuck header stays until the next
     // one, drawn over it, takes its place; its title fades out as that one comes up
     // (`packages/app/src/home/scroll.ts`: `fadeEnd = stickyTop + 16` over 16, opencode#64665).
@@ -372,6 +367,7 @@ fn sessions_column(s: &App, p: &Pal, selected: Option<&model::Project>, tier: Ti
         let (first, last) = (first.into_key(), last.into_key());
         list = list.on_key(move |s: &mut App, ev, tx: &mut Tx| handle_groups_key(s, ev, tx, &first, &last));
     }
+    let filtering = s.settings.home_search() && !s.search.text.trim().is_empty();
     let project_loading = selected.is_some() && {
         let (scope, _) = crate::home_search::home_search_scope(s);
         s.kernel.slots.get(&crate::home_search::HOME_SEARCH).project_sessions.is_loading(&scope)
