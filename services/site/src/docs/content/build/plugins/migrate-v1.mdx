@@ -164,6 +164,10 @@ export default Plugin.define({
 })
 ```
 
+Built-in tool IDs are not all the same as in V1. The command tool is `bash` in V1 and `shell` in V2, and its input
+carries `command` and `workdir` (plus `timeout`). A guard that still checks `event.tool === "bash"` never matches, so the
+hook is skipped without any error.
+
 Registrations stay active for the plugin's lifetime and are disposed when it unloads. Retain the returned registration
 only when the plugin needs to remove that particular hook or transform earlier with `registration.dispose()`.
 
