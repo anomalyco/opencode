@@ -420,7 +420,9 @@ export const make = Effect.gen(function* () {
         if (record.failure) return yield* new StepFailedError({ error: record.failure })
         const needsContinuation = !endsTurn && !input.lastStep && record.needsContinuation
         if (record.finish?.finish === "length") return Outcome.OutputLimit({ needsContinuation })
-        if (record.finish?.finish === "stop" && !record.hasVisibleOutput) return Outcome.EmptyResponse()
+        // A tool-calls finish that carried no tool calls is as empty as a bare stop.
+        if ((record.finish?.finish === "stop" || record.finish?.finish === "tool-calls") && !record.hasVisibleOutput)
+          return Outcome.EmptyResponse()
         return Outcome.Completed({ needsContinuation })
       }),
     )
