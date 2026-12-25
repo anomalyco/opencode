@@ -27,7 +27,7 @@ Returns: `{ data: Blob.Info }`
 Read a stored blob's info. Its bytes are at /content.
 
 Parameters:
-- `blobID: string` A stored blob, such as a generated video or an uploaded image
+- `blobID: string` ID of a stored blob, such as a generated video or an uploaded image
 
 Returns: `{ data: Blob.Info }`
 
@@ -36,7 +36,7 @@ Returns: `{ data: Blob.Info }`
 Change a blob's name or metadata. Its bytes, and what was read from them, never change.
 
 Parameters:
-- `blobID: string` A stored blob, such as a generated video or an uploaded image
+- `blobID: string` ID of a stored blob, such as a generated video or an uploaded image
 
 Body:
 - `name?: string`
@@ -49,7 +49,7 @@ Returns: `{ data: Blob.Info }`
 Delete a blob and its bytes. Returns 409 if it is still referenced by a session.
 
 Parameters:
-- `blobID: string` A stored blob, such as a generated video or an uploaded image
+- `blobID: string` ID of a stored blob, such as a generated video or an uploaded image
 
 Returns: nothing
 
@@ -58,7 +58,7 @@ Returns: nothing
 Stream a stored blob's bytes, such as a generated video, with single byte Range, ETag and 304 Not Modified support.
 
 Parameters:
-- `blobID: string` A stored blob, such as a generated video or an uploaded image
+- `blobID: string` ID of a stored blob, such as a generated video or an uploaded image
 
 Returns: application/octet-stream
 

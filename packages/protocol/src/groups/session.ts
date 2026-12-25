@@ -675,7 +675,8 @@ export const makeSessionGroup = <I extends HttpApiMiddleware.AnyId, S, FormI ext
         OpenApi.annotations({
           identifier: "session.context",
           summary: "Get session context",
-          description: "Retrieve the active context messages for a session (all messages after the last compaction).",
+          description:
+            "Retrieve the active context messages for a session (the last completed compaction and all messages after it).",
         }),
       ),
     )
