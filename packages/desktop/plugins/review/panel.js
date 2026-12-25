@@ -58,6 +58,7 @@ panel.doc = function (env, sid) {
     if (doc == null) {
         const stored = env.source.Get(sid);
         doc = env.Diff.Open({ sessionId: sid, source: stored.mode || "git" });
+        doc.Tree().SetRootSort(env.expand.Get().rootSort || "main-first");
         env.docs[sid] = doc;
         touchSessionOrder(env, sid);
         evictSessions(env, sid);
@@ -406,6 +407,17 @@ function noGit(env) {
     );
 }
 
+// The reference-root folders in the change tree: the `@alias/…` paths the core prefixes.
+function rootAliases(doc) {
+    const aliases = new Set();
+    for (const file of doc.Files()) {
+        if (!file.path.startsWith("@")) continue;
+        const slash = file.path.indexOf("/");
+        if (slash > 1) aliases.add(file.path.slice(0, slash));
+    }
+    return [...aliases].sort();
+}
+
 // The sidebar: its header (source, totals, Open in without changes), the filter and the tree.
 function sidebar(env, view, sid, doc, marks, active, treeVer, side, compact) {
     const totals = doc.Totals();
@@ -416,6 +428,66 @@ function sidebar(env, view, sid, doc, marks, active, treeVer, side, compact) {
         ui.row({ align: "center", shrink: true, minW: 0 }, [panel.title(env, view, sid, "review-mode-btn")])
     );
     const headerEnd = [];
+    const roots = rootAliases(doc);
+    if (roots.length > 0) {
+        const viewPrefs = env.expand.Get();
+        const tree = doc.Tree();
+        const rootsMode = tree.RootsMode ? tree.RootsMode() : (viewPrefs.rootsMode || "expand");
+        const rootSort = viewPrefs.rootSort || "main-first";
+        headerEnd.push(
+            ui.segmented({
+                key: "review-roots-seg",
+                shrink: true,
+                value: rootsMode,
+                items: [
+                    {
+                        id: "expand",
+                        icon: "review-expand-lines",
+                        label: env.I18n.T("ui.sessionReviewV2.expandRoots"),
+                        key: "review-roots-expand",
+                    },
+                    {
+                        id: "collapse",
+                        icon: "review-collapse-lines",
+                        label: env.I18n.T("ui.sessionReviewV2.collapseRoots"),
+                        key: "review-roots-collapse",
+                    },
+                ],
+                onChange: (event) => {
+                    const mode = event.value === "expand" ? "expand" : "collapse";
+                    env.expand.Set({ ...env.expand.Get(), rootsMode: mode });
+                    for (const alias of roots) {
+                        if (mode === "expand") tree.Expand(alias);
+                        else tree.Collapse(alias);
+                    }
+                },
+            }),
+            ui.iconButton({
+                key: "review-roots-sort",
+                icon: "sliders",
+                label: env.I18n.T("ui.sessionReviewV2.sortRoots"),
+                help: env.I18n.T("ui.sessionReviewV2.sortRoots"),
+                onPress: async () => {
+                    const items = [
+                        {
+                            id: "main-first",
+                            title: env.I18n.T("ui.sessionReviewV2.sortRoots.mainFirst"),
+                            checked: rootSort === "main-first",
+                        },
+                        {
+                            id: "name",
+                            title: env.I18n.T("ui.sessionReviewV2.sortRoots.name"),
+                            checked: rootSort === "name",
+                        },
+                    ];
+                    const picked = await env.Menu.OpenAsync({ anchorKey: "review-roots-sort", items, minWidth: 180 });
+                    if (picked == null || picked === rootSort) return;
+                    env.expand.Set({ ...env.expand.Get(), rootSort: picked });
+                    doc.Tree().SetRootSort(picked);
+                },
+            })
+        );
+    }
     if (totals.added + totals.removed > 0) {
         headerEnd.push(counts(totals.added, totals.removed));
     }
@@ -616,7 +688,9 @@ function toolbar(env, view, sid, doc, order, active, opened, treeVer, side, main
                         },
                     ],
                     onChange: (event) => {
-                        env.expand.Set({ expandMode: event.value || "collapse" });
+                        const next = event.value || "collapse";
+                        if (env.expand.Get().expandMode === next) return;
+                        env.expand.Set({ ...env.expand.Get(), expandMode: next });
                     },
                 })
             );
@@ -640,7 +714,9 @@ function toolbar(env, view, sid, doc, order, active, opened, treeVer, side, main
                         },
                     ],
                     onChange: (event) => {
-                        panel.setStyle(env, event.value || "split");
+                        const next = event.value || "split";
+                        if (env.style.Get().diffStyle === next) return;
+                        panel.setStyle(env, next);
                     },
                 })
             );
@@ -760,7 +836,7 @@ panel.wide = function (env, view, props) {
         main.push(ui.diffView(diffProps));
     }
     return ui.panelSidebar({ id: "review", maxWidth: maxW }, [
-        bar.opened ? sidebar(env, view, sid, doc, cur.marks, active, cur.treeVersion, bar.side, compact) : ui.col({}, []),
+        bar.opened ? sidebar(env, view, sid, doc, cur.kinds, active, cur.treeVersion, bar.side, compact) : ui.col({}, []),
         ui.col({ w: "full", h: "full" }, main),
     ]);
 };

@@ -69,13 +69,7 @@ impl ClosedHandles {
         if self.contains(id) {
             return;
         }
-        let prev_start = id.checked_sub(1).and_then(|prev| {
-            self.ranges
-                .range(..=prev)
-                .next_back()
-                .filter(|&(_, &end)| end == prev)
-                .map(|(&start, _)| start)
-        });
+        let prev_start = id.checked_sub(1).and_then(|prev| self.ranges.range(..=prev).next_back().filter(|&(_, &end)| end == prev).map(|(&start, _)| start));
         let next_end = id.checked_add(1).and_then(|next| self.ranges.remove(&next));
         self.ranges.insert(prev_start.unwrap_or(id), next_end.unwrap_or(id));
     }
@@ -113,35 +107,22 @@ pub fn reap_plugin(app: &mut App, plugin: &str, keep_vm: Option<u64>) {
         slot.handles.borrow().values().any(|v| is_reaped_vm(&v.owner, v.vm, plugin, keep_vm))
             || slot.closed.keys().any(|(owner, vm)| is_reaped_vm(owner, Some(*vm), plugin, keep_vm))
     });
-    if !has_match {
-        return;
-    }
+    if !has_match { return; }
     let Some(slot) = app.kernel.slots.try_get_mut(&PLUGIN_TREE_HANDLES) else { return };
     let handles = slot.handles.get_mut();
     handles.retain(|_, v| !is_reaped_vm(&v.owner, v.vm, plugin, keep_vm));
-    if handles.is_empty() {
-        handles.shrink_to_fit();
-    }
+    if handles.is_empty() { handles.shrink_to_fit(); }
     slot.closed.retain(|(owner, vm), _| !is_reaped_vm(owner, Some(*vm), plugin, keep_vm));
-    if slot.closed.is_empty() {
-        slot.closed.shrink_to_fit();
-    }
+    if slot.closed.is_empty() { slot.closed.shrink_to_fit(); }
 }
 
 pub fn estimated_bytes(app: &App) -> usize {
     let Some(slot) = app.kernel.slots.try_untracked(&PLUGIN_TREE_HANDLES) else { return 0 };
     let map = slot.handles.borrow();
     let mut total = map.capacity().saturating_mul(std::mem::size_of::<u64>() + std::mem::size_of::<TreeHandleState>() + 1);
-    for st in map.values() {
-        total = total.saturating_add(st.owner.capacity()).saturating_add(st.filter.capacity());
-    }
-    total = total.saturating_add(slot.closed.capacity().saturating_mul(
-        std::mem::size_of::<(String, u64)>() + std::mem::size_of::<ClosedHandles>() + 1,
-    ));
-    for ((owner, _), set) in &slot.closed {
-        total = total.saturating_add(owner.capacity()).saturating_add(set.estimated_bytes());
-    }
-    total
+    total += map.values().map(|st| st.owner.capacity() + st.filter.capacity()).sum::<usize>();
+    total += slot.closed.capacity().saturating_mul(std::mem::size_of::<(String, u64)>() + std::mem::size_of::<ClosedHandles>() + 1);
+    total + slot.closed.iter().map(|((owner, _), set)| owner.capacity() + set.estimated_bytes()).sum::<usize>()
 }
 
 /// Per-window slot holding `FileTreeModel` active filter and closed state (zero `struct App` fields).
@@ -215,6 +196,40 @@ pub(super) fn make_model(ctx: &mut HostCtx<'_>, kind: TreeKind, root: Option<&st
             Ok(Val::UNDEFINED)
         });
     }
+
+    // The review tree's root ordering (`"main-first"` | `"name"`), set from the panel's sort menu.
+    let k_sort = kind.clone();
+    method(ctx, obj, "SetRootSort", move |ctx, args| {
+        let sort = arg_str(ctx, args, 0)?.to_owned();
+        let TreeKind::Diff { sid } = &k_sort else { return Ok(Val::UNDEFINED) };
+        let sid = sid.clone();
+        with_app("FileTreeModel", |app| {
+            app.later(Box::new(move |s: &mut App, tx: &mut Tx| {
+                tx.instant();
+                crate::review::set_root_sort(s, &sid, &sort);
+            }));
+            Ok(())
+        })?;
+        Ok(Val::UNDEFINED)
+    });
+
+    // Whether the review tree's root folders are all expanded ("expand") or not ("collapse"),
+    // so the panel's expand/collapse-all control reflects the panel state on open.
+    let k_mode = kind.clone();
+    method(ctx, obj, "RootsMode", move |ctx, _| {
+        let mode = match &k_mode {
+            TreeKind::Diff { sid } => with_app("FileTreeModel.RootsMode", |app| {
+                cx::read(Dep::DiffTree(sid.clone()));
+                let expanded = session_review(app, sid).is_some_and(|sr| {
+                    let roots: Vec<&str> = sr.tree.children(None).filter(|id| id.starts_with('@')).collect();
+                    roots.is_empty() || roots.iter().all(|id| sr.tree.is_expanded(id))
+                });
+                Ok(if expanded { "expand" } else { "collapse" }.to_owned())
+            })?,
+            TreeKind::Workspace { .. } | TreeKind::CustomDiff { .. } => "expand".to_owned(),
+        };
+        Ok(ctx.new_str(&mode))
+    });
 
     let k_rev = kind.clone();
     method(ctx, obj, "Reveal", move |ctx, args| {
@@ -306,9 +321,7 @@ pub(super) fn make_model(ctx: &mut HostCtx<'_>, kind: TreeKind, root: Option<&st
         };
         let _ok = with_app("FileTreeModel.SetFilter", |app| {
             app.later(Box::new(move |s: &mut App, tx: &mut Tx| {
-                if !is_owner_vm_live(s, &owner, half_instance, vm) {
-                    return;
-                }
+                if !is_owner_vm_live(s, &owner, half_instance, vm) { return; }
                 let no_op = s.kernel.slots.try_untracked(&PLUGIN_TREE_HANDLES).is_none_or(|slot| {
                     if slot.is_closed(handle_id) {
                         return true;
@@ -324,16 +337,12 @@ pub(super) fn make_model(ctx: &mut HostCtx<'_>, kind: TreeKind, root: Option<&st
                         }
                     }
                 });
-                if no_op {
-                    return;
-                }
+                if no_op { return; }
                 let Some(slot) = s.kernel.slots.try_get_mut(&PLUGIN_TREE_HANDLES) else { return };
                 let map = slot.handles.get_mut();
                 if query.is_empty() {
                     map.remove(&handle_id);
-                    if map.is_empty() {
-                        map.shrink_to_fit();
-                    }
+                    if map.is_empty() { map.shrink_to_fit(); }
                 } else if let Some(entry) = map.get_mut(&handle_id) {
                     entry.filter = query;
                 } else {
@@ -352,9 +361,7 @@ pub(super) fn make_model(ctx: &mut HostCtx<'_>, kind: TreeKind, root: Option<&st
         };
         let _ok = with_app("FileTreeModel.Close", |app| {
             app.later(Box::new(move |s: &mut App, tx: &mut Tx| {
-                if !is_owner_vm_live(s, &owner, half_instance, vm) {
-                    return;
-                }
+                if !is_owner_vm_live(s, &owner, half_instance, vm) { return; }
                 let already_closed = s
                     .kernel
                     .slots
@@ -366,9 +373,7 @@ pub(super) fn make_model(ctx: &mut HostCtx<'_>, kind: TreeKind, root: Option<&st
                 let Some(slot) = s.kernel.slots.try_get_mut(&PLUGIN_TREE_HANDLES) else { return };
                 let handles = slot.handles.get_mut();
                 handles.remove(&handle_id);
-                if handles.is_empty() {
-                    handles.shrink_to_fit();
-                }
+                if handles.is_empty() { handles.shrink_to_fit(); }
                 slot.closed.entry((owner, vm)).or_default().insert(handle_id);
                 tx.instant();
                 crate::plugin_host::bump();
@@ -401,9 +406,7 @@ pub fn view(a: &mut NodeArgs) -> Result<El, String> {
         let handle_filter = if let Some(id) = handle_id
             && let Some(slot) = app.kernel.slots.try_get(&PLUGIN_TREE_HANDLES)
         {
-            if slot.is_closed(id) {
-                return Ok(el());
-            }
+            if slot.is_closed(id) { return Ok(el()); }
             slot.handles.borrow().get(&id).map(|st| st.filter.clone())
         } else {
             None
@@ -658,10 +661,13 @@ fn change_tree(app: &App, p: &Pal, sid: &str, kinds: Rc<HashMap<String, String>>
                 let (id, dir) = (tr.id.to_owned(), node.dir);
                 let glyph = (!dir).then(|| tree_icons::file(node.name.as_str()));
                 let on = selected.as_deref() == Some(tr.id);
+                // Root folder rows (`@<root>` ids, bare names shown) draw in the base text colour
+                // so a multi-root tree's roots read apart from the rows inside them.
+                let strong = dir && tr.depth == 0 && id.starts_with('@');
                 // Review uses the same `@pierre/trees` component (`12px`, weight `500`) as Files
                 // (`packages/gui-plugins/src/review/panel.tsx:473`, `file/pierre-tree.tsx:37, 79`).
                 let status = (!dir).then(|| kinds.get(tr.id).and_then(|k| kind_status(k))).flatten();
-                let mut row = chrome::tree_row_in(&pal, node.name.as_str(), tr.depth, dir.then(|| sr.tree.is_expanded(tr.id)), glyph, on, chrome::PIERRE)
+                let mut row = chrome::tree_row_in(&pal, node.name.as_str(), tr.depth, dir.then(|| sr.tree.is_expanded(tr.id)), glyph, on, chrome::PIERRE, strong)
                     .position_in_set(i + 1, count)
                     .children(status.map(|st| chrome::change_letter(&pal, st).ml(6.0)))
                     .children(sr.folder_label(tr.id).map(|label| text(label).font(MONO_COUNT).color(pal.faint).ml(6.0)));

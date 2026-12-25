@@ -52,8 +52,7 @@ pub(crate) fn view_impl(app: &App, pal: &crate::palette::Pal, args: crate::files
     let crate::files::split::DiffViewArgs { sid, mode, expand, file, list, title, is_bundled_review } = args;
     let pal = *pal;
     if list {
-        let server = app.comment_server_for_session(&sid);
-        let notes = crate::line_comments::host::Notes::new(server, &sid, crate::line_comments::Surface::Narrow)
+        let notes = crate::line_comments::review_notes(app, &sid, crate::line_comments::Surface::Narrow)
             as Rc<dyn crate::code_view::notes::LineNotes<App>>;
         return crate::review::mobile::view(app, &pal, &sid, title, Some(notes));
     }
@@ -129,7 +128,7 @@ pub(crate) fn view_impl(app: &App, pal: &crate::palette::Pal, args: crate::files
         })
         .overview(true)
         .on_fetch_text(|s: &mut App, f: usize| s.request_review_file_text(f))
-        .notes(crate::line_comments::host::Notes::new(app.comment_server_for_session(&sid), &sid, crate::line_comments::Surface::Review))
+        .notes(crate::line_comments::review_notes(app, &sid, crate::line_comments::Surface::Review))
         .build(app, &pal);
         let bar = sr.filter(|sr| sr.diffs.find_open()).map(|sr| {
             let d = &sr.diffs;

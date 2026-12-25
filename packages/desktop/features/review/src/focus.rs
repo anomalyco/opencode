@@ -68,6 +68,9 @@ pub fn locate(fd: &FileDiff, anchor: &Anchor) -> Option<Located> {
 
 /// Scrolls Changes to `path` and selects its change; returns `false` when Changes doesn't list it.
 pub fn focus_change(host: &mut dyn ReviewHost, sid: &str, path: &str, anchor: Option<&Anchor>, tx: &mut Tx) -> bool {
+    let main = host.review().sessions.get(sid).and_then(|sr| sr.main_root.clone());
+    let path = crate::with_main_prefix(path, main.as_deref());
+    let path = path.as_str();
     {
         let Some(sr) = host.review_mut().sessions.get_mut(sid) else { return false };
         let Some(file) = sr.diffs.file_index(path) else { return false };

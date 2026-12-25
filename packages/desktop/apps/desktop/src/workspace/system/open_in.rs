@@ -445,6 +445,20 @@ pub fn context(row: El, rel: String) -> El {
 /// opening isn't possible.
 #[cfg(not(target_arch = "wasm32"))]
 pub fn button(s: &App, p: &Pal, key: &'static str, rel: &str) -> Option<El> {
+    // A multi-root review path carries its root (`@<root>/rel`); only the open session's main
+    // root resolves to a workspace file here (a reference root has no Files namespace yet).
+    let rel = {
+        let main = s
+            .active_session_id()
+            .and_then(|id| s.session(id))
+            .map(|info| opencode_kit::references::main_display(&info.directory));
+        match opencode_kit::references::parse_reference_path(rel) {
+            Some((root, rest)) if main.as_deref() == Some(root) => rest.to_owned(),
+            Some(_) => return None,
+            None => rel.to_owned(),
+        }
+    };
+    let rel = rel.as_str();
     // No app is handed a file outside the session's folder (#294, #855), here as on the
     // file's own toolbar (`features/files/src/viewer/toolbar.rs` `open_in_button`). Official
     // offers Open in for such a file, but not for a skill's virtual file, which is on no disk

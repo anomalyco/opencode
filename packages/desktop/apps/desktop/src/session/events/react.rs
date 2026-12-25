@@ -567,6 +567,11 @@ impl App {
                 self.note_review_branch_updated(dir, branch);
                 true
             }
+            "reference.updated" => {
+                // The config's references changed: every live catalog instance re-asks
+                // (Asa Q3). Files' catalog joins this arm when its multiroot lands.
+                self.note_references_updated()
+            }
             "permission.asked" | "form.created" => {
                 let id = if data["form"].is_object() {
                     &data["form"]["id"]

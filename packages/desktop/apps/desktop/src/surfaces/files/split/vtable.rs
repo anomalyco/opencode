@@ -97,6 +97,7 @@ pub(crate) struct WorkspaceCodeModule {
     pub(crate) refresh_review_on_open: fn(&mut App, &str),
     pub(crate) note_review_event: fn(&mut App, &str, &Value) -> bool,
     pub(crate) note_review_branch_updated: fn(&mut App, &str, Option<String>),
+    pub(crate) note_references_updated: fn(&mut App) -> bool,
     pub(crate) set_review_change_mode: fn(&mut App, ChangeMode),
     pub(crate) set_session_change_mode: fn(&mut App, &str, ChangeMode, bool),
     pub(crate) set_review_diff_mode: fn(&mut App, DiffMode),
@@ -282,6 +283,7 @@ pub(super) fn build() -> WorkspaceCodeModule {
         refresh_review_on_open: |s, sid| review_feat::refresh_on_open(s, sid),
         note_review_event: |s, ty, d| review_feat::note_event(s, ty, d),
         note_review_branch_updated: |s, dir, br| review_feat::note_branch_updated(s, dir, br),
+        note_references_updated: |s| review_feat::note_references_updated(s),
         set_review_change_mode: |s, m| review_feat::set_mode(s, m),
         set_session_change_mode: |s, sid, m, wait| {
             if wait { s.kernel.slots.get_mut(&REVIEW).wait_for_listing(sid); }

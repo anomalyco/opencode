@@ -1,6 +1,8 @@
 //! Per-session review state and hydration of summary and full diff payloads.
 
 mod file_text;
+mod load;
+pub use load::Load;
 
 use std::collections::HashMap;
 use std::rc::Rc;
@@ -19,59 +21,10 @@ use rune_kit::{FileNode, TreeModel};
 
 pub(crate) use file_text::FileTextFailure;
 use crate::{
-    Anchor, AppliedPrepared, CachedReview, CachedVcs, ChangeMode, DiffWidthMode,
+    Anchor, AppliedPrepared, CachedReview, CachedVcs, ChangeMode, DiffWidthMode, RefState, RootSort,
     REVIEW_CACHE_MAX_BYTES, REVIEW_CACHE_MAX_LINES, SharedSlice, diff_bytes, folders, meta_lines,
     mobile,
 };
-
-/// Where a session's changes stand, as Desktop's `gui-plugins/src/review/machine.ts`
-/// (`ReviewDiffState`) shows them (`ReviewDiffView`): loading, or landed for a mode and file
-/// revision, where a project without a repository has none to show (`no-vcs`). A newer revision
-/// reads again while the landed changes stay shown (`refreshing`).
-#[derive(Debug)]
-pub enum Load {
-    /// The mode's changes haven't landed; `focus` is a change to scroll to once they do.
-    Loading { focus: Option<(String, Option<Anchor>)> },
-    Ready { mode: ChangeMode, revision: u64 },
-    NoVcs { mode: ChangeMode, revision: u64 },
-    /// Beyond Desktop, which shows "No file changes yet" when the read fails: the read failed,
-    /// `why` in the host's words; the changes it showed before stay.
-    Failed { mode: ChangeMode, revision: u64, why: String, offline: bool },
-}
-
-impl Load {
-    /// The changes landed: what's listed is what there is.
-    pub fn ready(&self) -> bool { matches!(self, Load::Ready { .. } | Load::NoVcs { .. }) }
-    /// Why the last read failed, when it did.
-    pub fn failed(&self) -> Option<&str> { match self { Load::Failed { why, .. } => Some(why), _ => None } }
-    /// The last read failed for want of the server.
-    pub fn offline(&self) -> bool { matches!(self, Load::Failed { offline: true, .. }) }
-    pub fn no_git(&self) -> bool { matches!(self, Load::NoVcs { .. }) }
-
-    /// The mode and revision whose changes landed.
-    pub fn loaded_revision(&self) -> Option<(ChangeMode, u64)> {
-        match *self {
-            Load::Loading { .. } => None,
-            Load::Ready { mode, revision } | Load::NoVcs { mode, revision } | Load::Failed { mode, revision, .. } => Some((mode, revision)),
-        }
-    }
-
-    /// Changes of `mode` at `revision` landed; returns the change waiting to be shown.
-    pub(crate) fn landed(&mut self, mode: ChangeMode, revision: u64, no_git: bool) -> Option<(String, Option<Anchor>)> {
-        let next = if no_git { Load::NoVcs { mode, revision } } else { Load::Ready { mode, revision } };
-        match std::mem::replace(self, next) {
-            Load::Loading { focus } => focus,
-            Load::Ready { .. } | Load::NoVcs { .. } | Load::Failed { .. } => None,
-        }
-    }
-
-    /// The read of `mode` at `revision` failed; a change waiting to be shown waits for the next.
-    pub(crate) fn failed_with(&mut self, mode: ChangeMode, revision: u64, why: String, offline: bool) {
-        *self = Load::Failed { mode, revision, why, offline };
-    }
-    /// Another mode: its changes load from scratch.
-    pub(crate) fn restart(&mut self) { *self = Load::Loading { focus: None }; }
-}
 
 /// Explicit hydration phase of diff payloads on [`SessionReview`], paired with [`Load::Ready`] so
 /// callers never infer payload residency from `diffs.files().is_empty()`.
@@ -125,6 +78,13 @@ pub struct SessionReview {
     pub seeded_pane_width: std::cell::Cell<Option<u32>>,
     pub meta: SharedSlice<Arc<ReviewFileMeta>>,
     pub root_count: usize,
+    /// Per-reference load state of the session's last fetch, keyed by reference alias (Asa Q2).
+    pub ref_states: HashMap<String, RefState>,
+    /// The `@<root>/` display prefix the session's paths carry in Git/Branch modes (`None` in
+    /// Turn mode, where paths stay bare); the inverse strip boundaries read it.
+    pub main_root: Option<String>,
+    /// Root folder ordering of the change tree (main root pinned first by default).
+    pub root_sort: RootSort,
     pub(crate) generation: u64,
     pub(crate) folders: HashMap<String, folders::Listing>,
     /// The changed files as the server listed them, newest change first.
@@ -168,7 +128,7 @@ impl Default for SessionReview {
             mode: ChangeMode::Git, server_base: String::new(), payloads: DiffPayloads::Empty, diffs: DiffDocState::default(),
             diff_width: DiffWidthMode::Wide, deferred_pane_width: std::cell::Cell::new(None),
             seeded_pane_width: std::cell::Cell::new(None),
-            meta: SharedSlice::default(), root_count: 0,
+            meta: SharedSlice::default(), root_count: 0, ref_states: HashMap::new(), main_root: None, root_sort: RootSort::MainFirst,
             generation: 0, folders: HashMap::new(), listed: SharedSlice::default(),
             tree: TreeModel::new().key("review-tree"), active_path: None,
             highlighted_filter_path: None, load: Load::Loading { focus: None },
@@ -417,6 +377,8 @@ impl SessionReview {
     /// Defers jumping to `(path, anchor)` while diffs are loading or only `SummaryOnly` is
     /// resident (or when `rev` is newer than the landed revision and `path` is not listed yet).
     pub fn defer_focus(&mut self, path: &str, anchor: Option<&Anchor>, rev: Option<u64>) -> bool {
+        let path = crate::with_main_prefix(path, self.main_root.as_deref());
+        let path = path.as_str();
         match &mut self.load {
             Load::Loading { focus } => {
                 *focus = Some((path.to_owned(), anchor.cloned()));
