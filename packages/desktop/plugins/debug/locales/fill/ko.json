@@ -1,0 +1,16 @@
+{
+  "console.clear": "지우기",
+  "console.costs": "{{plugin}} · {{kb}} KB · 렌더당 {{us}} µs · 메모 히트 {{hits}}",
+  "console.errors.one": "오류 {{count}}개",
+  "console.errors.other": "오류 {{count}}개",
+  "console.label": "CONSOLE",
+  "console.lines.one": "{{count}}줄",
+  "console.lines.other": "{{count}}줄",
+  "console.placeholder": "JavaScript 표현식이나 명령문을 입력하고 Enter를 눌러 실행",
+  "console.stopped": "{{plugin}} · 실행 중이 아님",
+  "console.summary": "{{lines}}, {{errors}}",
+  "console.target": "{{plugin}}에서 실행",
+  "console.target.tip": "명령 입력줄이 실행되는 플러그인입니다. 클릭하면 다음 플러그인으로 바뀝니다.",
+  "console.tip": "플러그인 콘솔: 모든 플러그인의 출력과 오류를 보고, 명령 입력줄에서 플러그인의 JavaScript를 실행합니다",
+  "console.title": "플러그인 콘솔"
+}
