@@ -474,8 +474,16 @@ const Root = Spec.make(typeof OPENCODE_CLI_NAME === "string" ? OPENCODE_CLI_NAME
       globalFlags: ServerFlags,
       commands: [
         Spec.make("list", {
-          description: "List top-level sessions in the current project, newest first",
+          description: "List top-level sessions in the current project (use --all for every project), newest first",
           params: {
+            all: Flag.Boolean("all").pipe(
+              Flag.withDescription("List sessions across all projects instead of only the current project"),
+              Flag.withDefault(false),
+            ),
+            search: Flag.String("search").pipe(
+              Flag.withDescription("Only sessions whose title contains this text, ignoring case"),
+              Flag.optional,
+            ),
             maxCount: Flag.Int("max-count").pipe(
               Flag.withAlias("n"),
               Flag.withSchema(Schema.Int.check(Schema.isGreaterThanOrEqualTo(1))),

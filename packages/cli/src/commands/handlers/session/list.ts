@@ -12,15 +12,18 @@ const handler = Effect.fn("cli.session.list")(function* (
 ) {
   const server = yield* ServerConnection.resolve()
   const client = OpenCode.make({ baseUrl: server.endpoint.url, headers: Service.headers(server.endpoint) })
-  const location = yield* Effect.tryPromise({
-    try: (signal) => client.location.get({ location: { directory: process.cwd() } }, { signal }),
-    catch: (cause) => cause,
-  })
+  const location = input.all
+    ? undefined
+    : yield* Effect.tryPromise({
+        try: (signal) => client.location.get({ location: { directory: process.cwd() } }, { signal }),
+        catch: (cause) => cause,
+      })
   const page = yield* Effect.tryPromise({
     try: (signal) =>
       client.session.list(
         {
-          project: location.project.id,
+          project: location?.project.id,
+          search: Option.getOrUndefined(input.search),
           parentID: null,
           order: "desc",
           limit: Option.getOrElse(input.maxCount, () => 100),
@@ -100,6 +103,7 @@ function formatList(sessions: ReadonlyArray<SessionInfo>) {
         session.id,
         (session.title ?? "Untitled session").replace(/[\r\n\t]/g, " "),
         new Date(session.time.updated).toLocaleString(),
+        session.location.directory.replace(/[\r\n\t]/g, " "),
       ].join("\t"),
     )
     .join(EOL)
