@@ -1,4 +1,4 @@
-import { and, asc, desc, eq, gte, inArray, lt, or, sql } from "drizzle-orm"
+import { and, asc, between, desc, eq, gte, inArray, lt, or, sql } from "drizzle-orm"
 import { Message } from "@opencode/ai/effect"
 import { Effect, Option, Schema, SchemaGetter } from "effect"
 import type { Credential } from "@opencode/schema/credential"
@@ -364,6 +364,70 @@ export const load = Effect.fn("SessionHistory.load")(function* (
 ) {
   return (yield* messageEntries(db, sessionID, boundary)).map((entry) => entry.message)
 })
+
+export interface TaskInputsCursor {
+  readonly before: number
+  readonly after: number | undefined
+}
+
+/**
+ * The user messages and automation tasks (`metadata.source === "automation"`) `load(db, sessionID, "local")` would
+ * return, newest first in chronological pages of up to `2 * limit - 1` rows. Pass `next` back as `cursor` for the next
+ * page; it carries the resolved local compaction boundary so compaction rows are scanned once. Queries `user` and
+ * `synthetic` separately so both use `session_message_session_type_seq_idx` instead of walking assistant rows.
+ */
+export const taskInputs = Effect.fn("SessionHistory.taskInputs")(function* (
+  db: DatabaseService,
+  sessionID: SessionSchema.ID,
+  limit: number,
+  cursor?: TaskInputsCursor,
+) {
+  const after = cursor === undefined ? (yield* latestCompaction(db, sessionID, "local"))?.seq : cursor.after
+  const before = cursor?.before
+  const users = yield* db
+    .select()
+    .from(SessionMessageTable)
+    .where(
+      and(eq(SessionMessageTable.session_id, sessionID), eq(SessionMessageTable.type, "user"), seqRange(after, before)),
+    )
+    .orderBy(desc(SessionMessageTable.seq))
+    .limit(limit)
+    .all()
+    .pipe(Effect.orDie)
+  // On a full user page, bound synthetics to the oldest user row so non-automation synthetics are not re-scanned later.
+  const oldestUser = users.length === limit ? users.at(-1)?.seq : undefined
+  const synthetics = yield* db
+    .select()
+    .from(SessionMessageTable)
+    .where(
+      and(
+        eq(SessionMessageTable.session_id, sessionID),
+        eq(SessionMessageTable.type, "synthetic"),
+        sql`json_extract(${SessionMessageTable.data}, '$.metadata.source') = 'automation'`,
+        seqRange(oldestUser ?? after, before),
+      ),
+    )
+    .orderBy(desc(SessionMessageTable.seq))
+    .limit(limit)
+    .all()
+    .pipe(Effect.orDie)
+  // A full synthetic page may leave older automation rows above `oldestUser`; stop at `oldestSynth` to leave no gap.
+  const oldestSynth = synthetics.length === limit ? synthetics.at(-1)?.seq : undefined
+  const keptUsers = oldestSynth === undefined ? users : users.filter((row) => row.seq >= oldestSynth)
+  const page = [...keptUsers, ...synthetics].sort((a, b) => a.seq - b.seq)
+  const messages = yield* decodeMessageRows(db, page)
+  const floor = oldestSynth ?? oldestUser
+  return { messages, next: floor === undefined ? undefined : { before: floor, after } }
+})
+
+// Without `sqlite_stat1`, SQLite picks the unique `(session_id, seq)` index for `seq >= ? AND seq < ?` and walks
+// intervening assistant rows; `BETWEEN` keeps both-bounded queries on `session_message_session_type_seq_idx`.
+const seqRange = (after: number | undefined, before: number | undefined) => {
+  if (after !== undefined && before !== undefined) return between(SessionMessageTable.seq, after, before - 1)
+  if (after !== undefined) return gte(SessionMessageTable.seq, after)
+  if (before !== undefined) return lt(SessionMessageTable.seq, before)
+  return undefined
+}
 
 /** Message-only replay skips loading and rendering the instruction baseline. */
 export const entriesForRunner = Effect.fn("SessionHistory.entriesForRunner")(function* (
