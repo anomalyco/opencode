@@ -1604,7 +1604,7 @@ const job = await ai.video.start({
 
 const status = await ai.video.status(model, job.id) // "running" | "completed" | "failed" | "cancelled" | "expired"
 if (status.status !== "completed") {
-  // xAI has no cancel endpoint, so `cancel` fails with an Unsupported reason before sending anything.
+  // xAI cancels via DELETE /videos/{id}; providers without a cancel endpoint fail with an Unsupported reason.
   await ai.video.cancel(model, job.id).catch((error) => {
     if (!(error instanceof AIError && error.reason._tag === "Unsupported")) throw error
   })

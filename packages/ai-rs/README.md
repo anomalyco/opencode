@@ -837,7 +837,7 @@ let job = client
 
 let status = client.video().status(&model, &job.id).await?;
 if !status.is_completed() {
-    // xAI has no cancel endpoint, so `cancel` fails with Unsupported before sending anything.
+    // xAI cancels via DELETE /videos/{id}; providers without a cancel endpoint fail with Unsupported.
     if let Err(err) = client.video().cancel(&model, &job.id).await
         && !matches!(err.reason(), AiErrorReason::Unsupported { .. })
     {

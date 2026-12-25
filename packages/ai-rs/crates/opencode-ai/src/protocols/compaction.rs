@@ -19,7 +19,8 @@ use crate::protocols::openai_responses::{
     provider_failure, resolve_freeform_tools, resolve_options, to_ws_response_create,
 };
 use crate::protocols::shared::{
-    fold_tool_updates, join_url, mint_item_id, prompt_cache_key, strip_effort_updates,
+    apply_openai_request_ttl, fold_tool_updates, join_url, mint_item_id, prompt_cache_key,
+    strip_effort_updates,
 };
 use crate::schema::events::{CompactionCheckpointResponse, CompactionResponse};
 use crate::schema::media::MediaAsset;
@@ -27,7 +28,7 @@ use crate::schema::messages::{
     AssistantContentPart, AssistantMessage, CompactionPart, MediaPart, Message, MessagePhase,
     ReasoningPart, TextPart, UserContentPart, UserMessage,
 };
-use crate::schema::options::deep_merge_json;
+use crate::schema::options::{CachePolicy, deep_merge_json, format_cache_ttl};
 use crate::schema::request::Request;
 use crate::transport::sse::{SseOptions, SseStream};
 use crate::transport::websocket::{
@@ -184,15 +185,14 @@ async fn execute_endpoint_compaction(
     if let Some(cache_key) = prompt_cache_key(request) {
         candidate.insert("prompt_cache_key".into(), Value::String(cache_key));
     }
+    let ttl = request
+        .cache
+        .as_ref()
+        .and_then(CachePolicy::ttl)
+        .map(format_cache_ttl);
+    apply_openai_request_ttl(ttl.as_deref(), &mut candidate);
 
-    let merged_http = request.model.http().merge(&request.http);
-    let http_overlay = merged_http.body_object()?.cloned();
-    if let Some(overlay) = http_overlay.clone() {
-        deep_merge_json(&mut candidate, overlay);
-    }
-
-    // Filter to the `/compact` contract keys (dropping generation-only fields like `store`, `stream`)
-    // and validate key types.
+    // Filter to the `/compact` contract keys and validate before applying the caller's `http.body` overlay.
     let mut final_body = Map::new();
     for &key in COMPACT_ALLOWED_KEYS {
         if let Some(val) = candidate.remove(key) {
@@ -200,6 +200,20 @@ async fn execute_endpoint_compaction(
         }
     }
     validate_compact_request_body(&final_body)?;
+
+    let merged_http = request.model.http().merge(&request.http);
+    if let Some(overlay) = merged_http.body_object()? {
+        // Shared generation/compaction requests often carry `stream` or `store` in `http.body`,
+        // which `/compact` rejects.
+        let filtered: Map<String, Value> = overlay
+            .iter()
+            .filter(|(k, _)| k.as_str() != "stream" && k.as_str() != "store")
+            .map(|(k, v)| (k.clone(), v.clone()))
+            .collect();
+        if !filtered.is_empty() {
+            deep_merge_json(&mut final_body, filtered);
+        }
+    }
 
     let base_path = request
         .model
