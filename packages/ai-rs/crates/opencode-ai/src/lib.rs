@@ -20,6 +20,7 @@ pub mod auth;
 pub(crate) mod catalog;
 pub(crate) mod classify;
 pub mod client;
+pub(crate) mod cost;
 /// Unified error type (`AiError`), tagged failure reasons (`AiErrorReason`), and HTTP/transport diagnostics.
 pub mod error;
 #[cfg(feature = "experimental")]
@@ -29,7 +30,6 @@ pub mod experimental;
 pub(crate) mod generation;
 pub mod loop_runner;
 pub mod media;
-pub(crate) mod partial_json;
 pub(crate) mod protocols;
 pub mod provider;
 pub mod providers;
@@ -247,6 +247,14 @@ pub mod ai {
         DEFAULT_CLIENT.extract(request)
     }
 
+    /// Experimental: negotiate a realtime voice session (WebRTC SDP answer or WebSocket URL and token).
+    #[cfg(feature = "experimental")]
+    pub fn realtime_connect(
+        input: crate::media::realtime::RealtimeConnectInput,
+    ) -> crate::media::realtime::RealtimeConnectCall<'static> {
+        DEFAULT_CLIENT.realtime_connect(input)
+    }
+
     /// Whether `request`'s model API supports compaction through `mechanism`.
     pub fn can_compact(request: &Request, mechanism: CompactionMechanism) -> bool {
         DEFAULT_CLIENT.can_compact(request, mechanism)
@@ -296,8 +304,8 @@ pub use media::image::{
     ImageClient, ImageEvent, ImageEventStream, ImageFinishEvent, ImageRequest, ImageResponse,
 };
 pub use media::job::{
-    AwaitOptions, Clock, DEFAULT_POLL_INTERVAL, DEFAULT_POLL_TIMEOUT, Job, JobOptions, JobStatus,
-    PollConfig, ProgressEvent, SystemClock,
+    AwaitOptions, Clock, DEFAULT_POLL_INTERVAL, DEFAULT_POLL_TIMEOUT, Job, JobOptions, JobProgress,
+    JobStatus, PollConfig, ProgressEvent, SystemClock,
 };
 #[cfg(feature = "speech")]
 pub use media::speech::{
@@ -336,12 +344,13 @@ pub use schema::messages::{
 pub use schema::options::{
     AnthropicSpeed, AspectRatio, CacheCapabilities, CacheHint, CacheHintKind, CacheMessagesPolicy,
     CachePolicy, CachePolicyObject, CachePrice, CacheTarget, CacheTierConfig, CacheWritePrice,
-    Capabilities, ClientTls, Compatibility, DEFAULT_CHUNK_TIMEOUT, DEFAULT_HEADERS_TIMEOUT,
-    ExplicitCacheCapability, FreeformFormat, HttpOptions, MaxTokensField, MediaInput, ModelCost,
+    Capabilities, ClientTls, Compatibility, CostBound, CostCondition, CostFactor, CostMultiplier,
+    CostValue, CostWhen, DEFAULT_CHUNK_TIMEOUT, DEFAULT_HEADERS_TIMEOUT, ExplicitCacheCapability,
+    FreeformFormat, GenerationOptions, HttpOptions, MaxTokensField, MediaInput, ModelCost,
     ModelLimits, ModelModalities, NativeMetadata, ReasoningBudget, ReasoningCapabilities,
     ReasoningDefault, ReasoningEffort, RequestEncoding, Resolution, ServiceTier, SpeechFormat,
-    TextCost, Timeout, TimeoutConfig, TokenPrice, ToolCapabilities, ToolChoiceCapability,
-    ToolSchemaSanitizer, ToolUpdateKind, UnitCost,
+    TextCost, Timeout, TimeoutConfig, TokenPrice, TokenPriceOverride, ToolCapabilities,
+    ToolChoiceCapability, ToolSchemaSanitizer, ToolUpdateKind, UnitCost, UnitCostOverride,
 };
 #[cfg(feature = "decision")]
 pub use schema::provider_options::DecisionProviderOptions;
