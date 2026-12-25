@@ -74,7 +74,7 @@ pub(crate) fn poll(s: &mut App, tx: &mut rune::Tx) -> bool {
         store.poll_stamp.set(Some(FlagsPollCache { stamp, retry_due }));
     };
     let server = crate::servers::runtime::active(s).clone();
-    // New session needs the server default's no_project flag in every tab layout.
+    // Sidebar multi-select reads the default location's flags.
     apply(s, Event::EnsureDefault(server.clone()), Some(tx));
     if settings_open {
         // Settings reads the server's default-location flags (the MCP Apps toggle).
@@ -149,7 +149,7 @@ pub(crate) fn connection_replaced(s: &mut App, server: &ServerKey) {
 }
 
 /// Sets a feature flag directly for stories and headless verification scenes.
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(all(not(target_arch = "wasm32"), feature = "stories"))]
 pub(crate) fn set_fixture(s: &mut App, directory: Option<String>, name: &str, enabled: bool) {
     let server = crate::servers::runtime::active(s).clone();
     s.kernel.slots.get_mut(&FLAGS).set_fixture(&server, directory.as_deref(), name, enabled);

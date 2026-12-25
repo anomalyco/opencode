@@ -2380,13 +2380,12 @@ describe("OpenAI Chat route", () => {
 
       expect(response.events).toEqual([
         { type: "tool-input-start", id: "call_1", name: "lookup", native: undefined },
-        { type: "tool-input-delta", id: "call_1", name: "lookup", text: '{"query"', input: {} },
+        { type: "tool-input-delta", id: "call_1", name: "lookup", text: '{"query"' },
         {
           type: "tool-input-delta",
           id: "call_1",
           name: "lookup",
           text: ':"weather"}',
-          input: { query: "weather" },
         },
         { type: "tool-input-end", id: "call_1", name: "lookup", native: undefined },
         {
@@ -2525,7 +2524,6 @@ describe("OpenAI Chat route", () => {
           id: "call_1",
           name: "lookup",
           text: '{"query":"weather"',
-          input: { query: "weather" },
         },
         { type: "finish", reason: "content-filter", raw: "content_filter", usage: undefined },
       ])
@@ -2572,7 +2570,6 @@ describe("OpenAI Chat route", () => {
           id: "call_1",
           name: "lookup",
           text: '{"query":"weather"}',
-          input: { query: "weather" },
         },
         { type: "finish", reason: "length", raw: "length", usage: undefined },
       ])
@@ -2687,13 +2684,12 @@ describe("OpenAI Chat route", () => {
 
       expect(response.events).toEqual([
         { type: "tool-input-start", id: "call_1", name: "lookup", native: undefined },
-        { type: "tool-input-delta", id: "call_1", name: "lookup", text: '{"query"', input: {} },
+        { type: "tool-input-delta", id: "call_1", name: "lookup", text: '{"query"' },
         {
           type: "tool-input-delta",
           id: "call_1",
           name: "lookup",
           text: ':"weather"}',
-          input: { query: "weather" },
         },
         { type: "tool-input-end", id: "call_1", name: "lookup", native: undefined },
         {

@@ -1,6 +1,6 @@
 //! OpenCode Zen / Go inference provider ([`OpenCode`]).
 
-use crate::protocols::{anthropic_messages, openai_chat};
+use crate::protocols::{anthropic_messages, mistral_chat, openai_chat};
 #[cfg(feature = "google")]
 use crate::protocols::{gemini, google_interactions};
 use crate::provider::{AuthSource, Provider};
@@ -10,6 +10,9 @@ pub(crate) const DEFAULT_MESSAGES_BASE_URL: &str = "https://opencode.ai/inferenc
 pub(crate) const DEFAULT_GOOGLE_BASE_URL: &str = "https://opencode.ai/inference/google/v1beta";
 pub(crate) const DEFAULT_XAI_BASE_URL: &str = "https://opencode.ai/inference/xai/v1";
 pub(crate) const DEFAULT_MINIMAX_VIDEO_BASE_URL: &str = "https://opencode.ai/inference/minimax";
+#[cfg(feature = "video")]
+pub(crate) const DEFAULT_BYTEPLUS_VIDEO_BASE_URL: &str =
+    "https://opencode.ai/inference/byteplus/api/v3";
 pub(crate) const DEFAULT_SYSTEM_ONE_BASE_URL: &str = "https://opencode.ai/inference/systemone/v1";
 
 define_provider_handle! {
@@ -75,6 +78,10 @@ impl OpenCode {
                 o.base_url = Some(DEFAULT_MESSAGES_BASE_URL.to_owned());
                 o.auth = Some(AuthSource::header_env("x-api-key", ["OPENCODE_API_KEY"]));
                 o.metadata_key = Some("anthropic".to_owned());
+            }))
+            .api(mistral_chat::api().with(|o| {
+                o.base_url = Some(DEFAULT_CHAT_BASE_URL.to_owned());
+                o.metadata_key = Some("mistral".to_owned());
             }));
         #[cfg(feature = "google")]
         {
@@ -184,6 +191,9 @@ impl OpenCode {
                 }))
                 .api(crate::protocols::minimax_video::api().with(|o| {
                     o.base_url = Some(DEFAULT_MINIMAX_VIDEO_BASE_URL.to_owned());
+                }))
+                .api(crate::protocols::seedance_video::api().with(|o| {
+                    o.base_url = Some(DEFAULT_BYTEPLUS_VIDEO_BASE_URL.to_owned());
                 }));
         }
         #[cfg(feature = "catalog")]

@@ -179,6 +179,7 @@ fn child() {
                 "warp": env::vars().any(|(key, _)| key.starts_with("WARP_")),
                 "lc_terminal": env::var("LC_TERMINAL").ok(),
                 "kitty_window_id": env::var("KITTY_WINDOW_ID").ok(),
+                "vte_version": env::var("VTE_VERSION").ok(),
                 "vscode_injection": env::var("VSCODE_INJECTION").ok(),
                 "vscode_git_ipc_handle": env::var("VSCODE_GIT_IPC_HANDLE").ok(),
             }),

@@ -43,7 +43,6 @@ pub(super) struct RowCtx<'a> {
     locale_id: &'static str,
     hover_none: bool,
     reduced_motion: bool,
-    virtual_band: bool,
     show_hints: bool,
     sidebar_w: f32,
     touch_caps: Option<(u8, u8)>,
@@ -56,7 +55,7 @@ pub(super) struct RowCtx<'a> {
 }
 
 impl<'a> RowCtx<'a> {
-    pub(super) fn new(s: &'a App, p: &Pal, show_hints: bool, virtual_band: bool) -> Self {
+    pub(super) fn new(s: &'a App, p: &Pal, show_hints: bool) -> Self {
         // Keep enclosing `sidebar-list` subscribed to async project-icon loads even on per-row hits.
         let _ = &*s.appearance_state.icons;
         let sidebar_w = *s.sidebar_w;
@@ -82,7 +81,6 @@ impl<'a> RowCtx<'a> {
             locale_id: opencode_i18n::locale().id(),
             hover_none,
             reduced_motion,
-            virtual_band,
             show_hints,
             sidebar_w,
             touch_caps,
@@ -624,7 +622,7 @@ pub(super) fn preview_tab(
     drag_count: Option<usize>,
     bare: bool,
 ) -> El {
-    let ctx = RowCtx::new(s, p, show_hints, false);
+    let ctx = RowCtx::new(s, p, show_hints);
     let meta = tab_meta(s, t, nav_order, ctx.current_tab == Some(t.uid_str()), None, look, ctx.shown, ctx.now_minute_ms, ctx.actions, bare);
     let touch_cap = ctx.touch_caps.map(|(with_av, no_av)| if meta.draft || (!bare && meta.line2.design.tile()) { with_av } else { no_av });
     let built = build_pill(s, p, &meta, None, ctx.sidebar_w, touch_cap, show_hints, ctx.hover_none, None, lifted, drag_count, look, bare);
@@ -723,7 +721,7 @@ fn build_tab_row(
             })
             .on_secondary_press(move |s: &mut App, press: PointerPress, tx: &mut Tx| super::menu::tab(s, &menu_uid, press, tx));
     }
-    let mut slot = super::look::tab_slot(slot_key, m.uid, row_h, place, ctx.reduced_motion, ctx.virtual_band, body)
+    let mut slot = super::look::tab_slot(slot_key, m.uid, row_h, place, ctx.reduced_motion, body)
         .on_focus_within_change(move |s: &mut App, focused, tx: &mut Tx| {
             sec::on_band_focus(s, &uid, &anchor, focused, tx);
         });
@@ -776,7 +774,7 @@ pub(super) fn tab_row(
     let mut h = DefaultHasher::new();
     (
         (ctx.pal_key, ctx.icons_ver, ctx.scale_bits, ctx.font_epoch, ctx.locale_id),
-        (ctx.hover_none, ctx.reduced_motion, ctx.virtual_band, ctx.show_hints, ctx.sidebar_w.to_bits(), touch_fit_count),
+        (ctx.hover_none, ctx.reduced_motion, ctx.show_hints, ctx.sidebar_w.to_bits(), touch_fit_count),
         (uid, t.server.as_str(), t.id.as_str(), meta.draft, index, meta.heard, place.bare, place.moved),
         (meta.active, meta.picked, meta.marked, meta.raw_mark, meta.muted, meta.has_draft, meta.shortcut, meta.face.title.as_str(), meta.face.dir, project_key),
         (&meta.line2, meta.act.as_ref().map(|(row, actions)| (row.activity, row.hideable, *actions))),

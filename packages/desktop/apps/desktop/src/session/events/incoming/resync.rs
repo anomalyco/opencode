@@ -228,7 +228,7 @@ fn settle_and_wake(s: &mut App, key: &ServerKey, tx: Option<&mut Tx>) {
     if let Some(tx) = tx {
         if matches!(&*Tracked::untracked(&s.route), Route::Session { server, .. } if server == key) {
             session_view::line_reveal::settle(s, tx);
-            session_view::jump::settle(s, tx);
+            session_view::jump::settle_in_place(s, tx);
         }
         tx.wake_after(Duration::ZERO);
     } else if let Some(w) = Tracked::untracked(&s.waker).as_ref() {

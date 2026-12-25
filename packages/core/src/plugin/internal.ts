@@ -106,7 +106,6 @@ import { CodeModeRepl } from "../codemode/repl.js"
 import { TodoTool } from "../tool/plugin/todo.js"
 import { Tool } from "../tool.js"
 import { ToolOutput } from "../tool-output.js"
-import { WebFetchTool } from "../tool/plugin/webfetch.js"
 import { WebSearchTool } from "../tool/plugin/websearch.js"
 import { WellKnown } from "../wellknown.js"
 import { WriteTool } from "../tool/plugin/write.js"
@@ -267,7 +266,6 @@ const pre = [
   SubagentTool.Plugin,
   CodeModeAgentsPlugin.Plugin,
   TodoTool.Plugin,
-  WebFetchTool.Plugin,
   WebSearchTool.Plugin,
   WriteTool.Plugin,
   WarmingPlugin.Plugin,

@@ -34,6 +34,7 @@ The last published release is `2.5.1`. Breaking changes since `2.5.1` are marked
 
 ### Changed
 
+- **Open Responses WebSocket:** deferred HTTP fallback body serialization (when auth does not read the body) and request compression (`zstd`/`gzip`) until a WebSocket turn actually falls back to HTTP, avoiding wasted CPU and retained buffers on successful WebSocket turns.
 - **OpenAI Chat hoisted tool attachments:** image, video, and audio attachments hoisted from tool results into the trailing `user` message now emit a preceding text part with the file's `name` (when non-empty) so parallel tool results remain distinguishable; PDF `file` parts continue to carry `file.filename` directly.
 - **OpenAI Chat streaming:** added a fast-path decoder for common SSE delta frames to reduce per-chunk CPU overhead.
 - **OpenAI Chat `systemUpdates`:** Chat Completions models declaring `capabilities.systemUpdates: true` (such as DeepSeek V4.1-Flash and DeepSeek V4-Pro) now emit mid-conversation system updates as standalone `role: "system"` messages (preserving prefix caches and deferring updates across pending tool calls).
@@ -51,6 +52,7 @@ The last published release is `2.5.1`. Breaking changes since `2.5.1` are marked
 
 ### Removed
 
+- **Breaking: Tool input deltas:** removed `ToolInputDelta.input`. Delta events now carry only raw `text` fragments without reparsing accumulated JSON; parsed input remains available on the final `tool-call` event.
 - **Breaking: Structured output:** removed `ai.object`, the `schema` option on `generate`, `stream`, and `loop`, and `ObjectResponse`.
 - **Breaking: Internal entry point:** removed the `@opencode/ai/internal` export.
 - **Breaking: `openaiCompatibleResponses`:** removed `openaiCompatibleResponses` and `@opencode/ai/providers/openai-compatible-responses`. Use `openaiCompatible({ baseURL }).model(id, { api: "responses" })` or `@opencode/ai/providers/openai-compatible/responses`.
@@ -59,6 +61,8 @@ The last published release is `2.5.1`. Breaking changes since `2.5.1` are marked
 ### Fixed
 
 - **OpenAI Images:** responses and streamed events that send an optional field such as `quality`, `background` or `usage` as `null`, as some OpenAI-compatible hosts do, now decode with that field absent instead of failing as an invalid response.
+- **Usage cost estimation:** apply merged `http.body` overlays (`service_tier` and `speed`) when estimating `usage.cost`, matching the sent request body and Rust.
+- **JSON encoding and Anthropic server tool results:** `encodeJson` now preserves native `JSON.stringify` errors and reports `undefined` clearly; omitted Anthropic server tool-result content is represented as `null` for stateless replay, matching Rust.
 - **Provider settings:** strip `accessToken` and `gatewayApiKey` from flat settings in `Provider.make` (matching `authToken`) so providers that do not consume those credentials never forward them as `native` options.
 - **Tool finalization and loop dispatch:** gated end-of-stream tool finalization (`openai-chat`, `mistral-chat`, and `open-responses` `response.completed`) and `ai.loop()` tool dispatch on a shared `stop | tool-calls` allowlist so truncated, content-filtered, and unrecognized finish reasons never emit or dispatch unconfirmed tool calls.
 - **Unclosed tool calls:** Anthropic Messages, Cohere Chat, and Google Interactions now discard unclosed tool calls at stream end instead of fabricating finalized tool calls without their per-tool stop event.

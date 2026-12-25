@@ -438,12 +438,110 @@ fn kind(ty: &str, m: &Value) -> Option<NoticeKind> {
                 return Some(NoticeKind::Job { id: id.to_owned(), description: label, script: None, required, body: None });
             }
             let text = description
-                .map(str::to_owned)
+                .map(|d| {
+                    if source == Some("automation")
+                        && let Some(name) = m["metadata"]["automation"]["name"].as_str()
+                        && let Some(full) = expand_automation_name(d, name)
+                    {
+                        return full;
+                    }
+                    d.to_owned()
+                })
                 .or_else(|| bg.as_ref().and_then(super::BackgroundResult::fallback_description))?;
             NoticeKind::Text(text)
         }
         _ => return None,
     })
+}
+
+/// Restores the full automation name in a synthetic wake notice whose `description` was clipped to
+/// 48 UTF-16 code units by `AutomationEvent.description` (`packages/core/src/automation/event.ts`),
+/// preserving any trailing ` · server/event[: summary]` suffix.
+fn expand_automation_name(description: &str, raw_name: &str) -> Option<String> {
+    const PREFIX: &str = "Automation \"";
+    const LIMIT: usize = 48;
+    // Every UTF-8 scalar uses at least as many bytes as UTF-16 code units.
+    if raw_name.len() <= LIMIT {
+        return None;
+    }
+    let rest = description.strip_prefix(PREFIX)?;
+    if !rest.contains("\u{2026}\"") {
+        return None;
+    }
+    let clean = clean_automation_line(raw_name);
+    if rest.strip_prefix(clean.as_str()).is_some_and(|s| s == "\"" || s.starts_with("\" \u{00b7} ")) {
+        return None;
+    }
+    let mut utf16 = 0usize;
+    let mut head_end = 0usize;
+    for (idx, ch) in clean.char_indices() {
+        let next = utf16 + ch.len_utf16();
+        if next < LIMIT {
+            head_end = idx + ch.len_utf8();
+        }
+        utf16 = next;
+        if utf16 > LIMIT {
+            break;
+        }
+    }
+    if utf16 <= LIMIT {
+        return None;
+    }
+    let suffix = rest.strip_prefix(&clean[..head_end])?.strip_prefix("\u{2026}\"")?;
+    if !suffix.is_empty() && !suffix.starts_with(" \u{00b7} ") {
+        return None;
+    }
+    let mut out = String::with_capacity(PREFIX.len() + clean.len() + 1 + suffix.len());
+    out.push_str(PREFIX);
+    out.push_str(&clean);
+    out.push('"');
+    out.push_str(suffix);
+    Some(out)
+}
+
+/// Matches `text.replace(/[\s\p{Cc}\p{Cf}]+/gu, " ").trim()` in `packages/core/src/automation/event.ts`.
+fn clean_automation_line(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut pending_space = false;
+    for ch in text.chars() {
+        if ch.is_whitespace() || ch.is_control() || is_unicode_format(ch) {
+            pending_space = !out.is_empty();
+            continue;
+        }
+        if pending_space {
+            out.push(' ');
+            pending_space = false;
+        }
+        out.push(ch);
+    }
+    out
+}
+
+fn is_unicode_format(ch: char) -> bool {
+    matches!(
+        ch,
+        '\u{00ad}'
+            | '\u{0600}'..='\u{0605}'
+            | '\u{061c}'
+            | '\u{06dd}'
+            | '\u{070f}'
+            | '\u{0890}'..='\u{0891}'
+            | '\u{08e2}'
+            | '\u{180e}'
+            | '\u{200b}'..='\u{200f}'
+            | '\u{202a}'..='\u{202e}'
+            | '\u{2060}'..='\u{2064}'
+            | '\u{2066}'..='\u{206f}'
+            | '\u{feff}'
+            | '\u{fff9}'..='\u{fffb}'
+            | '\u{110bd}'
+            | '\u{110cd}'
+            | '\u{13430}'..='\u{1343f}'
+            | '\u{1bca0}'..='\u{1bca3}'
+            | '\u{1d173}'..='\u{1d17a}'
+            | '\u{e0001}'
+            | '\u{e0020}'..='\u{e007f}'
+    )
 }
 
 /// The notice a `session.*` event appends, under the id its message takes (`evt_` → `msg_`).

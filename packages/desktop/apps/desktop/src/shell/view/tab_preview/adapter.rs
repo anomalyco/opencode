@@ -151,6 +151,20 @@ impl TabPreviewHost for App {
         Tracked::untracked(&self.gestures.tab_preview)
     }
 
+    fn allows_preview_untracked(&self) -> bool {
+        #[cfg(target_arch = "wasm32")]
+        {
+            true
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            Tracked::untracked(&self.window).focused
+                || crate::headless()
+                || crate::launch::drive::requested()
+                || self.fixture_run.stage.is_some()
+        }
+    }
+
     fn preview_mut(&mut self) -> &mut Preview {
         &mut self.gestures.tab_preview
     }

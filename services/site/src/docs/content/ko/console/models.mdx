@@ -120,6 +120,8 @@ Console은 OpenCode의 다른 제공자와 똑같이 동작합니다. **완전�
 | Kimi K3.1 Pro Fast          | kimi-k3.1-pro-fast          | `https://opencode.ai/inference/openai/v1/chat/completions`                                  | `@ai-sdk/openai-compatible` |
 | Mistral Large 4             | mistral-large-4             | `https://opencode.ai/inference/openai/v1/chat/completions`                                  | `@ai-sdk/openai-compatible` |
 | Nemotron 3.5 Super VL       | nemotron-3.5-super-vl       | `https://opencode.ai/inference/openai/v1/chat/completions`                                  | `@ai-sdk/openai-compatible` |
+| SubQ Savant 1.5             | subq-savant-1.5             | `https://opencode.ai/inference/openai/v1/responses`                                         | `@ai-sdk/openai`            |
+| SubQ Savant 1.4             | subq-savant-1.4             | `https://opencode.ai/inference/openai/v1/responses`                                         | `@ai-sdk/openai`            |
 | GPT 6 Luna Decision         | gpt-6-luna-decision         | `https://opencode.ai/inference/systemone/v1/systemone`                                      | -                           |
 | Gemini Decision 1           | gemini-decision-1           | `https://opencode.ai/inference/systemone/v1/systemone`                                      | -                           |
 | Jev 1.14                    | jev-1.14                    | `https://opencode.ai/inference/systemone/v1/systemone`                                      | -                           |
@@ -146,7 +148,7 @@ Console은 OpenCode의 다른 제공자와 똑같이 동작합니다. **완전�
 | DeepSeek V4.1 Flash 1214 Free    | deepseek-v4.1-flash-free    | `https://opencode.ai/inference/openai/v1/chat/completions`                                  | `@ai-sdk/openai-compatible` |
 | Beam Free                   | beam-free                   | `https://opencode.ai/inference/openai/v1/chat/completions`                                  | `@ai-sdk/openai-compatible` |
 | Flint 1.1 Free              | flint-v1.1-free             | `https://opencode.ai/inference/openai/v1/chat/completions`                                  | `@ai-sdk/openai-compatible` |
-| Hy4 flash Free              | hy4-flash-free              | `https://opencode.ai/inference/openai/v1/chat/completions`                                  | `@ai-sdk/openai-compatible` |
+| Hy4.1 flash Free            | hy4-flash-free              | `https://opencode.ai/inference/openai/v1/chat/completions`                                  | `@ai-sdk/openai-compatible` |
 | MiMo-V2.6-Flash Free        | mimo-v2.6-flash-free        | `https://opencode.ai/inference/openai/v1/chat/completions`                                  | `@ai-sdk/openai-compatible` |
 | Nemotron 3.5 Lightning Free | nemotron-3.5-lightning-free | `https://opencode.ai/inference/openai/v1/chat/completions`                                  | `@ai-sdk/openai-compatible` |
 | Nemotron 3.5 Super VL Free  | nemotron-3.5-super-vl-free  | `https://opencode.ai/inference/openai/v1/chat/completions`                                  | `@ai-sdk/openai-compatible` |
@@ -308,7 +310,7 @@ Console은 종량제 가격을 사용합니다. 아래는 **1M 토큰당** 가�
 | DeepSeek V4.1 Flash 1214 Free            | 무료            | 무료              | 무료               | -            |
 | Beam Free                           | 무료            | 무료              | 무료               | -            |
 | Flint 1.1 Free                      | 무료            | 무료              | 무료               | -            |
-| Hy4 flash Free                      | 무료            | 무료              | 무료               | -            |
+| Hy4.1 flash Free                    | 무료            | 무료              | 무료               | -            |
 | MiMo-V2.6-Flash Free                | 무료            | 무료              | 무료               | -            |
 | Nemotron 3.5 Lightning Free         | 무료            | 무료              | 무료               | -            |
 | Nemotron 3.5 Super VL Free          | 무료            | 무료              | 무료               | -            |
@@ -333,6 +335,8 @@ Console은 종량제 가격을 사용합니다. 아래는 **1M 토큰당** 가�
 | Kimi K2.5                           | $0.60           | $3.00             | $0.10              | -            |
 | Mistral Large 4 (50% off)           | ~~$1.36~~ $0.68 | ~~$4.18~~ $2.09   | ~~$0.14~~ $0.07    | -            |
 | Nemotron 3.5 Super VL               | $0.15           | $0.50             | $0.02              | -            |
+| SubQ Savant 1.5                     | $0.10           | $0.50             | $0.01              | -            |
+| SubQ Savant 1.4                     | $0.10           | $0.50             | $0.01              | -            |
 | Qwen3.8 Max                         | $2.00           | $6.00             | $0.25              | $2.50        |
 | Qwen3.8 Flash                       | $0.15           | $0.47             | $0.016             | $0.20        |
 | Qwen3.6 Plus                        | $0.50           | $3.00             | $0.05              | $0.625       |
@@ -474,7 +478,7 @@ Console은 종량제 가격을 사용합니다. 아래는 **1M 토큰당** 가�
 - Iceman Free는 기간 한정으로 OpenCode에서 무료인 스텔스 모델입니다. 팀은 이 기간을 피드백 수집과 모델 개선에 사용하고 있습니다.
 - Beam Free는 기간 한정으로 OpenCode에서 무료입니다. 제공자는 모델 학습에 데이터를 사용하지 않으며, 안전을 위해 30일 동안 보관합니다. 앙골라, 벨라루스, 캄보디아, 중국(홍콩과 마카오 포함), 쿠바, 콩고 민주 공화국, 적도 기니, 이란, 이라크, 라오스, 리비아, 나이지리아, 북한, 러시아, 시리아, 투르크메니스탄, 우즈베키스탄, 베네수엘라, 우크라이나의 크림반도·도네츠크·루한스크 지역에서는 사용할 수 없습니다.
 - Flint 1.1 Free는 기간 한정으로 OpenCode에서 무료입니다. 팀은 이 기간을 피드백 수집과 모델 개선에 사용하고 있습니다.
-- Hy4 flash Free는 기간 한정으로 OpenCode에서 무료입니다. 제공자는 데이터 보존 없음 정책을 따르며 모델 학습에 데이터를 사용하지 않습니다.
+- Hy4.1 flash Free는 기간 한정으로 OpenCode에서 무료입니다. 제공자는 데이터 보존 없음 정책을 따르며 모델 학습에 데이터를 사용하지 않습니다.
 - Jev 1.13 Free는 기간 한정으로 OpenCode에서 사용할 수 있습니다.
 
 OpenCode에서 무료 모델을 숨기려면 `OPENCODE_DISABLE_FREE_MODELS=1`을 설정하세요. [무료 모델](/models#free-models)을 참고하세요.
@@ -532,6 +536,8 @@ OpenCode에서 무료 모델을 숨기려면 `OPENCODE_DISABLE_FREE_MODELS=1`을
 - Mistral APIs: 프롬프트와 기타 입력은 학습에 사용되지 않습니다. 데이터는 [Mistral의 데이터 보존 정책](https://docs.mistral.ai/admin/monitor-comply/zero-data-retention)에 따라 보관됩니다.
 - Google APIs: 요청은 [Google의 Gemini API 약관](https://ai.google.dev/gemini-api/terms)에 따라 남용 모니터링을 위해 최대 55일 동안 보관됩니다.
 - xAI APIs: 요청은 [xAI의 개인정보처리방침](https://x.ai/legal/privacy-policy)에 따라 30일 동안 보관됩니다.
+- SubQ Savant 1.5: 모델 학습에 사용되지 않습니다. 데이터는 30일 동안 보관되며, 안전 검토를 위해 플래그가 지정된 콘텐츠는 더 오래 보관될 수 있습니다.
+- SubQ Savant 1.4: 모델 학습에 사용되지 않습니다. 데이터는 30일 동안 보관되며, 안전 검토를 위해 플래그가 지정된 콘텐츠는 더 오래 보관될 수 있습니다.
 - Beam Free: 프롬프트와 기타 입력은 학습에 사용되지 않습니다. 데이터는 안전을 위해 30일 동안 보관됩니다.
 
 구독 모델은 [Go 개인정보](/console/go#privacy)를 참고하세요.

@@ -980,6 +980,20 @@ it.effect("compaction keeps the output limit for a request that fits its target"
   }),
 )
 
+it.effect("a buffer under the minimum reserve does not become the summary output limit", () =>
+  Effect.gen(function* () {
+    requests = []
+    const compaction = yield* SessionCompaction.Service
+    // Legacy `reserved: 2000` is read as this buffer.
+    yield* compaction.transform((editor) => editor.configure({ buffer: 2_000 }))
+    const session = yield* insertSession(Session.ID.make("ses_small_buffer_compaction"))
+
+    expect(yield* compactManually(session, [textUser("Short conversation")])).toEqual({ status: "completed" })
+    expect(requests).toHaveLength(1)
+    expect(requests[0]?.maxTokens).toBe(16_000)
+  }),
+)
+
 it.effect("compaction hooks can supply the summary instead of the model", () =>
   Effect.gen(function* () {
     requests = []

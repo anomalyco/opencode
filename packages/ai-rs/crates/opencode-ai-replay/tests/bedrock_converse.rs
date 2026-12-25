@@ -903,8 +903,8 @@ fn lowers_tools_choice_blank_descriptions_sanitized_names_and_empty_input_keys()
         compiled.body["toolConfig"],
         json!({
             "tools": [
-                { "toolSpec": { "name": "blank", "inputSchema": { "json": {} } } },
-                { "toolSpec": { "name": "spaced", "description": "  kept desc  ", "inputSchema": { "json": {} } } }
+                { "toolSpec": { "name": "blank", "inputSchema": { "json": { "type": "object" } } } },
+                { "toolSpec": { "name": "spaced", "description": "  kept desc  ", "inputSchema": { "json": { "type": "object" } } } }
             ]
         })
     );

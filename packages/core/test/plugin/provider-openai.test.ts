@@ -108,12 +108,12 @@ describe("OpenAIPlugin", () => {
         {
           id: Integration.MethodID.make("chatgpt-browser"),
           type: "oauth",
-          label: "Codex browser (legacy)",
+          label: "Codex browser",
         },
         {
           id: Integration.MethodID.make("chatgpt-headless"),
           type: "oauth",
-          label: "Codex device code (legacy)",
+          label: "Codex device code",
         },
       ])
     }),

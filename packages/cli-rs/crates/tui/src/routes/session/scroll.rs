@@ -339,12 +339,12 @@ impl Inner {
         let grouping = session.grouping != Some(Grouping::None);
         let verbosity = session.verbosity.unwrap_or(DEFAULT_VERBOSITY);
         let commands = vec![
-            command("session.page.up", "Page up", |inner, tui| inner.move_by(tui, -inner.height() / 2.0)),
-            command("session.page.down", "Page down", |inner, tui| inner.move_by(tui, inner.height() / 2.0)),
+            command("session.page.up", "Page up", |inner, tui| inner.move_by(tui, -inner.height())),
+            command("session.page.down", "Page down", |inner, tui| inner.move_by(tui, inner.height())),
             command("session.line.up", "Line up", |inner, tui| inner.move_by(tui, -1.0)),
             command("session.line.down", "Line down", |inner, tui| inner.move_by(tui, 1.0)),
-            command("session.half.page.up", "Half page up", |inner, tui| inner.move_by(tui, -inner.height() / 4.0)),
-            command("session.half.page.down", "Half page down", |inner, tui| inner.move_by(tui, inner.height() / 4.0)),
+            command("session.half.page.up", "Half page up", |inner, tui| inner.move_by(tui, -inner.height() / 2.0)),
+            command("session.half.page.down", "Half page down", |inner, tui| inner.move_by(tui, inner.height() / 2.0)),
             command("session.first", "First message", Inner::first),
             command("session.last", "Last message", Inner::to_bottom),
             command("session.toggle.scrollbar", "Toggle session scrollbar", |inner, tui| {
