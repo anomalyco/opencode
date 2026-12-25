@@ -124,6 +124,8 @@ pub struct Pal {
     pub diff: DiffInk,
     /// The rest of Desktop's v2 semantic tokens, each theme's own.
     pub v2: V2,
+    /// Optional `markdown-*` overrides resolved once from a custom or plugin theme.
+    pub markdown: Option<crate::markdown_tokens::MarkdownTokens>,
 }
 
 impl Pal {
@@ -514,10 +516,12 @@ fn build(theme: usize, generation: u64, dark: bool, raised: bool, readable: bool
         operator: c(k!("syntax-operator")),
         regexp: t.try_color(k!("syntax-regexp")).unwrap_or(code_text_base),
     };
+    let forced = raised || is_contrast(theme);
     Pal {
         dark, theme, readable, generation, on_fill: Color::WHITE,
         // The contrast theme's highlights, also over any theme when the system asks for more contrast.
-        forced: raised || is_contrast(theme),
+        forced,
+        markdown: if forced || fell_back { None } else { loaded.as_ref().and_then(crate::markdown_tokens::MarkdownTokens::from_theme) },
         dim: if themed { c(k!("overlay-simple-overlay-scrim")) } else { Color::BLACK.alpha(if dark { 0.5 } else { 0.25 }) },
         switch_thumb: if dark { hex_or("#d9d9d9", Color::WHITE) } else { Color::WHITE },
         lift: if dark { text } else { Color::WHITE },
