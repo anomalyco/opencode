@@ -119,6 +119,7 @@ impl Transport for ScriptedTransport {
 
             let mut headers = BTreeMap::new();
             headers.insert("content-type".into(), "text/event-stream".into());
+            headers.insert("x-request-id".into(), format!("req-{idx}"));
 
             let body: opencode_ai::transport::BodyStream =
                 match resp {
@@ -1261,6 +1262,11 @@ async fn reconnects_three_times_without_progress_and_surfaces_last_disconnect() 
         }
     ));
     assert!(err.message().contains("connection reset"));
+    let http = err.http().expect("dropped hop HTTP context");
+    assert_eq!(
+        http.headers.get("x-request-id").map(String::as_str),
+        Some("req-3")
+    );
     assert!(err.is_retryable());
 }
 

@@ -373,7 +373,7 @@ pub(crate) fn execute_gemini_stream(
         struct Resume {
             token: String,
             reconnects_without_progress: usize,
-            last_error: Option<(String, Option<HttpContext>)>,
+            last_error: Option<(String, HttpContext)>,
         }
 
         struct ContinuationDriver {
@@ -530,7 +530,12 @@ pub(crate) fn execute_gemini_stream(
                     };
                     let last_error = dropped
                         .as_ref()
-                        .map(|e| (e.message().to_owned(), e.http().cloned()))
+                        .map(|e| {
+                            (
+                                e.message().to_owned(),
+                                e.http().cloned().unwrap_or_else(|| drv.parser.http.clone()),
+                            )
+                        })
                         .or_else(|| {
                             if new_token {
                                 None
@@ -544,10 +549,10 @@ pub(crate) fn execute_gemini_stream(
                             (
                                 "Gemini stream ended without advancing its continuation token"
                                     .to_owned(),
-                                Some(drv.parser.http.clone()),
+                                drv.parser.http.clone(),
                             )
                         });
-                        let code = reported_code(None, http.as_ref());
+                        let code = reported_code(None, Some(&http));
                         return Err(AiError::new(
                             AiErrorReason::Provider {
                                 problem: ProviderProblem::IncompleteStream,
@@ -555,7 +560,7 @@ pub(crate) fn execute_gemini_stream(
                             },
                             message,
                         )
-                        .with_http(http)
+                        .with_http(Some(http))
                         .with_code(code));
                     }
 
