@@ -24,7 +24,8 @@ use rune::{ColorSpan, El, Icon, Span, Spring, Transition, Tx, col, el, icon, ric
 use rune_theme_opencode::icons as ic;
 use rustc_hash::FxHasher;
 
-use super::{FAVORITES, FREE, Item, Kind, ModelAction, PickerHost, WorkspaceRole, flyout, hover, workspace};
+use super::fold::{self, Fold};
+use super::{FAVORITES, FREE, Item, Kind, ModelAction, PickerHost, Pickers, WorkspaceRole, flyout, hover, workspace};
 
 /// `<Dialog size="large" fit>` (`select-dialog.tsx`): the large size, 32 short of a narrower window
 /// and 96 short of a shorter one (the scrim's padding). It fits its rows up to the size's
@@ -231,13 +232,14 @@ fn dialog<S: PickerHost>(s: &S, p: &Pal, has_flyout: bool) -> El {
 
 /// Exact total height of `items` under `stuck_headers`, used to clamp stale scroll windows when
 /// filtering shrinks the list before the scroll reset commits.
-fn exact_list_height(items: &[Item], has_ws_header: bool) -> f32 {
+fn exact_list_height(pk: &Pickers, items: &[Item], has_ws_header: bool) -> f32 {
     if items.is_empty() {
         return LIST.inset + EMPTY_H;
     }
     let mut h = LIST.inset;
     let mut count = 0usize;
     let mut group = "";
+    let mut shut = false;
     for item in items {
         if item.group != group {
             let content_h = if has_ws_header && item.workspace == Some(WorkspaceRole::Lead) {
@@ -248,6 +250,10 @@ fn exact_list_height(items: &[Item], has_ws_header: bool) -> f32 {
             h += LIST.head + content_h + if count == 0 { 0.0 } else { LIST.row_gap };
             count += 1;
             group = &item.group;
+            shut = fold::of(pk, group) == Fold::Shut;
+        }
+        if shut {
+            continue;
         }
         h += LIST.row_h + if count == 0 { 0.0 } else { LIST.row_gap };
         count += 1;
@@ -264,7 +270,7 @@ fn list<S: PickerHost>(s: &S, p: &Pal) -> El {
     let ws_header = s.picker_workspace_header();
     let flyout_model = pk.hover.flyout_model();
     let max_vp_h = (SIZE.height(f32::INFINITY) - (pop::SEARCH_H + 2.0 * LIST.inset + 1.0)).max(240.0);
-    let total_h = exact_list_height(&items, ws_header.is_some());
+    let total_h = exact_list_height(pk, &items, ws_header.is_some());
     let mut list = pop::List::new("picker-options", LIST)
         .role("listbox")
         .label(opencode_i18n::t!("dialog.model.select.title"))
@@ -273,22 +279,37 @@ fn list<S: PickerHost>(s: &S, p: &Pal) -> El {
         list = list.windowed(window);
     }
     let mut group = "";
-    for item in &items {
+    let mut shut = false;
+    for (at, item) in items.iter().enumerate() {
         let mut is_first_in_group = false;
         if item.group != group {
             let heading = if item.heading.is_empty() { item.group.as_str() } else { item.heading.as_str() };
             let key = ["group-", item.group.as_str()].concat();
+            let state = fold::of(pk, &item.group);
+            shut = state == Fold::Shut;
+            let toggle = |name: &str| {
+                let count = items[at..].iter().take_while(|i| i.group == item.group).count();
+                let id = item.group.clone();
+                fold::face(p, name, count, !shut, pop::HEADER, p.faint)
+                    .on_press(move |s: &mut S, tx: &mut Tx| fold::toggle(s, &id, tx))
+            };
             if item.workspace == Some(WorkspaceRole::Lead)
                 && let Some(info) = ws_header.as_ref()
             {
-                let first_row_key = Some(["option-", item.key.as_str()].concat());
+                let first_row_key = Some(if shut { key.clone() } else { ["option-", item.key.as_str()].concat() });
+                let title = (state != Fold::Fixed).then(|| toggle(workspace::lead_title(item)));
                 let h = workspace::lead_header_height(item);
-                list.custom_header(p, key, workspace::lead_header(s, p, info, item, first_row_key), h);
-            } else {
+                list.custom_header(p, key, workspace::lead_header(s, p, info, item, title, first_row_key), h);
+            } else if state == Fold::Fixed {
                 list.header(p, key, heading);
+            } else {
+                list.custom_header(p, key, toggle(heading), pop::HEADER_H);
             }
             group = &item.group;
             is_first_in_group = true;
+        }
+        if shut {
+            continue;
         }
         let lit = active.as_deref() == Some(item.key.as_str());
         let has_flyout = flyout_model == Some(item.key.as_str());

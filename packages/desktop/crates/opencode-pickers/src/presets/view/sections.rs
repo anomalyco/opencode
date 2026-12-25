@@ -10,6 +10,7 @@ use super::{HEADING, ROW_TEXT, SMALL, heading_key, speed_icon};
 use crate::presets::reorder::{EDGE, FIRST_HEADING_H, Placement, ROW_H as PRESET_ROW_H};
 use crate::presets::state::{Entry, Heading, Row, RowKind, row_offer};
 use crate::presets::{PRESET_SLOTS, Preset, STAR, same_preset, speed_name, speed_query};
+use crate::fold::{self, Fold};
 use crate::{PickerHost, Pickers};
 
 const PRESET_BANNER_EST_H: f32 = 34.0;
@@ -29,6 +30,7 @@ fn list_section_inner(
     current: Option<&Preset>,
     max_h: f32,
     render_row: &dyn Fn(PresetRowData<'_>) -> El,
+    wire_fold: &dyn Fn(El, &str) -> El,
 ) -> El {
     let (_, speed_rest) = speed_query(query);
     let highlight_q = if speed_rest.is_empty() {
@@ -95,8 +97,23 @@ fn list_section_inner(
         let mut slot = 0;
         for (index, section) in entry_list.iter().enumerate() {
             match section {
-                Entry::Section { heading, label, rows } => {
+                Entry::Section { heading, label, fold, count, rows } => {
                     let h = heading_height(index);
+                    let title = match (heading, fold) {
+                        (Heading::Account(id), Fold::Open | Fold::Shut) => {
+                            let face = fold::face(p, label, *count, *fold == Fold::Open, HEADING, p.muted);
+                            // Its words sit where a plain heading's do.
+                            wire_fold(face.mb((HEADING.line_height - fold::FACE_H) / 2.0), id)
+                        }
+                        _ => text(label.clone())
+                            .font(HEADING)
+                            .color(p.muted)
+                            .help_when_truncated(label)
+                            .help_above()
+                            .truncate_fade()
+                            .shrink()
+                            .min_w(0.0),
+                    };
                     // The section bounds push the pinned heading out as the next one arrives.
                     // Keep the scroll anchor on the section's unpinned origin when starring.
                     let mut group = col().key(heading_key(*heading)).role("group").label(label.clone()).w_full().child(
@@ -109,16 +126,7 @@ fn list_section_inner(
                             .px(8.0)
                             .pb(7.0)
                             .items_end()
-                            .child(
-                                text(label.clone())
-                                    .font(HEADING)
-                                    .color(p.muted)
-                                    .help_when_truncated(label)
-                                    .help_above()
-                                    .truncate_fade()
-                                    .shrink()
-                                    .min_w(0.0),
-                            ),
+                            .child(title),
                     );
                     y += h;
                     let mut skipped = None;
@@ -251,6 +259,10 @@ pub(super) fn list_section<S: PickerHost>(
                 data.number = None;
             }
             memo_preset_row::<S>(p, pk, data)
+        },
+        &|face, account| {
+            let account = account.to_owned();
+            face.on_press(move |s: &mut S, tx: &mut Tx| crate::presets::actions::toggle_fold(s, &account, tx))
         },
     );
     list.on_wheel(|s: &mut S, _, tx: &mut Tx| {
