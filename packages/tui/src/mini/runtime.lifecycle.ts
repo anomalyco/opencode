@@ -19,6 +19,7 @@ import {
 import { isFallbackTitle } from "@opencode/util/session-title-fallback"
 import { createSignal } from "solid-js"
 import { setTerminalTitle } from "../util/renderer"
+import { installGlyphFallback } from "../ui/glyphs"
 import { monoSnapshot } from "./mono"
 import { entrySplash, exitSplash } from "./splash"
 import { resolveRunTheme } from "./theme"
@@ -175,6 +176,7 @@ export async function createRuntimeLifecycle(input: LifecycleInput): Promise<Lif
     consoleMode: "disabled",
     clearOnShutdown: false,
   })
+  installGlyphFallback(renderer)
   if (mono) renderer.on(CliRenderEvents.EXTERNAL_OUTPUT, monoSnapshot)
   const [session, setSession] = createSignal({ id: input.sessionID, title: input.sessionTitle })
   const setTitle = (title?: string) => {
