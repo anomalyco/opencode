@@ -1,7 +1,7 @@
 /** @jsxImportSource @opentui/solid */
 import { CliRenderEvents, RGBA, type TerminalColors } from "@opentui/core"
 import { testRender } from "@opentui/solid"
-import { expect, test } from "bun:test"
+import { expect, spyOn, test } from "bun:test"
 import { resolveThemeDocument } from "@opencode/theme/tui"
 import { ConfigProvider, useConfig, type Info } from "../../src/config"
 import { ThemeProvider, useTheme, useThemes } from "../../src/context/theme"
@@ -181,3 +181,43 @@ test("removing theme or theme.name from config reverts to opencode", async () =>
     app.renderer.destroy()
   }
 })
+
+test.skipIf(process.platform !== "darwin")(
+  "unlocking the mode picks up an appearance change made while locked",
+  async () => {
+    await using temporary = await tmpdir()
+    const settings: Info = { theme: { name: "opencode" } }
+    let themes!: ReturnType<typeof useThemes>
+    function Probe() {
+      themes = useThemes()
+      return null
+    }
+    // `defaults read -g AppleInterfaceStyle` exits 0 in dark mode and 1 in light mode.
+    const appearance = { exit: 0 }
+    using _spawn = spyOn(Bun, "spawn").mockImplementation(
+      () => ({ exited: Promise.resolve(appearance.exit), stderr: new ReadableStream(), kill() {} }) as never,
+    )
+    const app = await testRender(() => (
+      <TestTuiContexts paths={{ state: temporary.path }}>
+        <ConfigProvider
+          config={createTuiResolvedConfig(settings)}
+          service={{ get: async () => settings, update: async () => settings }}
+        >
+          <ThemeProvider mode="dark" source={emptyThemeSource}>
+            <Probe />
+          </ThemeProvider>
+        </ConfigProvider>
+      </TestTuiContexts>
+    ))
+    try {
+      app.renderer.getPalette = () => Promise.reject(new Error("no reply"))
+      await app.waitFor(() => themes !== undefined)
+      themes.lock()
+      appearance.exit = 1
+      themes.unlock()
+      await app.waitFor(() => themes.mode() === "light")
+    } finally {
+      app.renderer.destroy()
+    }
+  },
+)
