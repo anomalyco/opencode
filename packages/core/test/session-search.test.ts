@@ -324,6 +324,79 @@ describe("SessionSearch", () => {
     }),
   )
 
+  it.effect("matches exact directories and descendants across POSIX, Unicode, long, and Windows paths", () =>
+    Effect.gen(function* () {
+      const { search, addSession, buildIndex } = yield* setup
+      // 79 bytes, well past Durable Objects SQLite's 50-byte LIKE pattern limit.
+      const longDir = "/home/dev/.local/share/opencode/worktree/abc123/feature-directory-prefix-search"
+      const posix = [
+        { id: "root", directory: "/" },
+        { id: "app", directory: "/work/app" },
+        { id: "app-sub", directory: "/work/app/pkg" },
+        { id: "app-dash", directory: "/work/app-2" },
+        { id: "app-dot", directory: "/work/app.bak" },
+        { id: "app-zero", directory: "/work/app0" },
+        { id: "app-under", directory: "/work/app_2" },
+        { id: "app-upper", directory: "/Work/App" },
+        { id: "app-upper-sub", directory: "/Work/App/pkg" },
+        { id: "wild", directory: "/work/my_app%1" },
+        { id: "wild-sub", directory: "/work/my_app%1/pkg" },
+        { id: "wild-other", directory: "/work/myXappY1/pkg" },
+        { id: "unicode-sub", directory: "/work/café/🚀/pkg" },
+        { id: "unicode-sib", directory: "/work/café/🚀0" },
+        { id: "long", directory: longDir },
+        { id: "long-sub", directory: `${longDir}/packages/core` },
+        { id: "long-sib", directory: `${longDir}-2` },
+      ]
+      // directoryColumn stores Windows paths with forward slashes.
+      const winDrives = [
+        { id: "win-root", directory: "C:/" },
+        { id: "win-app", directory: "C:/Users/dev/app" },
+        { id: "win-sub", directory: "C:/Users/dev/app/pkg" },
+        { id: "win-sib", directory: "C:/Users/dev/app0" },
+        { id: "win-other", directory: "D:/other" },
+      ]
+      const unc = [
+        { id: "unc-sub", directory: "//server/share/repo/pkg" },
+        { id: "unc-sib", directory: "//server/share/repo0" },
+      ]
+      yield* Effect.forEach([...posix, ...winDrives, ...unc], (entry) =>
+        addSession({ id: entry.id, title: "Narwhal", directory: entry.directory }),
+      )
+      yield* buildIndex
+
+      const expectMatches = (directory: string, expected: string[]) =>
+        Effect.gen(function* () {
+          const want = expected.map(ses).toSorted()
+          const listed = yield* search.search({ directory, limit: 100 })
+          expect(listed.items.map((item) => item.sessionID).toSorted()).toEqual(want)
+          const found = yield* search.search({ query: "narwhal", directory, limit: 20 })
+          expect(found.items.map((item) => item.sessionID).toSorted()).toEqual(want)
+        })
+
+      yield* expectMatches("/work/app", ["app", "app-sub"])
+      yield* expectMatches("/work/app/", ["app", "app-sub"])
+      yield* expectMatches("/work/my_app%1", ["wild", "wild-sub"])
+      yield* expectMatches("/work/café/🚀", ["unicode-sub"])
+      yield* expectMatches(longDir, ["long", "long-sub"])
+      yield* expectMatches("C:\\Users\\dev\\app\\", ["win-app", "win-sub"])
+      yield* expectMatches("C:\\", ["win-root", "win-app", "win-sub", "win-sib"])
+      yield* expectMatches("\\\\server\\share\\repo", ["unc-sub"])
+
+      const posixIDs = posix.map((entry) => ses(entry.id))
+      for (const directory of ["/", "///"]) {
+        const listed = (yield* search.search({ directory, limit: 100 })).items.map((item) => item.sessionID)
+        const found = (yield* search.search({ query: "narwhal", directory, limit: 20 })).items.map(
+          (item) => item.sessionID,
+        )
+        for (const ids of [listed, found]) {
+          expect(ids).toEqual(expect.arrayContaining(posixIDs))
+          for (const entry of winDrives) expect(ids).not.toContain(ses(entry.id))
+        }
+      }
+    }),
+  )
+
   it.effect("limits results to one project unless sessionID or directory is set", () =>
     Effect.gen(function* () {
       const { db, search, addSession, buildIndex } = yield* setup
