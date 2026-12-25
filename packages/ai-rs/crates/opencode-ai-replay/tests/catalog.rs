@@ -10,7 +10,7 @@ use serde_json::Value;
 
 /// Bundled catalog APIs not yet registered on their Rust provider (currently falling back
 /// to the provider's default language API). Remove an entry once the API is registered.
-const KNOWN_MISSING_CATALOG_APIS: &[(&str, &str)] = &[("opencode", "mistral-chat")];
+const KNOWN_MISSING_CATALOG_APIS: &[(&str, &str)] = &[];
 
 fn list_json_files(dir: &Path) -> BTreeSet<String> {
     std::fs::read_dir(dir)
@@ -266,4 +266,21 @@ fn bundled_model_uses_catalog_definition_unless_caller_defines_explicitly() {
         "chat-completions"
     );
     assert_eq!(oc.model("unknown-model").api().name(), "chat-completions");
+
+    let mistral = oc.model("mistral-large-4");
+    assert_eq!(mistral.api().name(), "mistral-chat");
+    assert_eq!(mistral.metadata_key(), "mistral");
+    assert_eq!(
+        mistral.base_url(),
+        Some("https://opencode.ai/inference/openai/v1")
+    );
+
+    let seedance = oc
+        .video_with("seedance-2.0", ModelDefinition::api("seedance-video"))
+        .unwrap();
+    assert_eq!(seedance.api().name(), "seedance-video");
+    assert_eq!(
+        seedance.base_url(),
+        Some("https://opencode.ai/inference/byteplus/api/v3")
+    );
 }

@@ -198,7 +198,9 @@ static PROVIDER: LazyLock<Provider> = LazyLock::new(|| {
         "messages",
         Arc::new(GatewayProtocol::new(
             "vercel-ai-gateway-messages",
-            Arc::new(anthropic_messages::AnthropicMessagesProtocol),
+            Arc::new(anthropic_messages::PlainAnthropicMessagesProtocol {
+                version_header: anthropic_messages::VersionHeader::Omit,
+            }),
             |req| prepare_gateway(GatewayApiKind::Messages, req),
         )),
     )
