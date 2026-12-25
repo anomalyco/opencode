@@ -116,6 +116,7 @@ pub(crate) mod mistral_content;
     feature = "amazon-bedrock",
     feature = "cloudflare-ai-gateway",
     feature = "digitalocean",
+    feature = "google-vertex",
     feature = "meta",
     feature = "minimax",
     feature = "moonshot",

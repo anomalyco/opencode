@@ -563,10 +563,15 @@ pub fn api() -> Api {
 }
 
 /// Plain HTTP/SSE Messages API without Anthropic-only beta headers or message threads,
-/// used by compatible hosts (Moonshot, MiniMax).
-#[cfg(any(feature = "minimax", feature = "moonshot"))]
+/// used by compatible hosts (Moonshot, MiniMax, Vercel AI Gateway).
+#[cfg(any(
+    feature = "minimax",
+    feature = "moonshot",
+    feature = "vercel-ai-gateway"
+))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum VersionHeader {
+    #[cfg_attr(not(feature = "minimax"), allow(dead_code))]
     Send,
     Omit,
 }
@@ -582,12 +587,20 @@ pub(crate) fn api_plain(version_header: VersionHeader) -> Api {
     })
 }
 
-#[cfg(any(feature = "minimax", feature = "moonshot"))]
-struct PlainAnthropicMessagesProtocol {
-    version_header: VersionHeader,
+#[cfg(any(
+    feature = "minimax",
+    feature = "moonshot",
+    feature = "vercel-ai-gateway"
+))]
+pub(crate) struct PlainAnthropicMessagesProtocol {
+    pub(crate) version_header: VersionHeader,
 }
 
-#[cfg(any(feature = "minimax", feature = "moonshot"))]
+#[cfg(any(
+    feature = "minimax",
+    feature = "moonshot",
+    feature = "vercel-ai-gateway"
+))]
 impl LanguageProtocol for PlainAnthropicMessagesProtocol {
     fn id(&self) -> &'static str {
         ADAPTER
@@ -2409,12 +2422,13 @@ fn decode_anthropic_stream(
                                     if let Some(obs) = observer.as_mut() {
                                         obs.observe(&raw_json);
                                     }
-                                    if include_raw {
+                                    let res = state.step_value(&raw_json, &frame.data);
+                                    if include_raw && res.is_ok() {
                                         pending.push_back(StreamEvent::Raw(RawEvent {
-                                            data: raw_json.clone(),
+                                            data: raw_json,
                                         }));
                                     }
-                                    state.step_value(&raw_json, &frame.data)
+                                    res
                                 }
                                 Err(_) => Err(state.invalid_event_raw(&frame.data)),
                             }

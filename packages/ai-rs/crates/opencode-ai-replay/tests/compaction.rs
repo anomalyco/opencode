@@ -14,12 +14,13 @@ use opencode_ai::providers::openai_compatible;
 
 use opencode_ai::transport::{BoxFuture, HttpRequest, HttpResponse, Transport, TransportError};
 use opencode_ai::{
-    AiErrorReason, Api, AssistantContentPart, AssistantMessage, Client, CompactionMechanism,
-    CompactionPart, CompactionResponse, HttpOptions, MediaAsset, MediaPart, Message, MessagePhase,
-    ModelDefinition, NativeMetadata, ReasoningEffort, Request, RunOptions, StreamEvent, TextPart,
-    ToolCallPart, ToolChoice, ToolDefinition, ToolResultPart, ToolResultValue, UserContentPart,
-    WebSocketChannel, WebSocketConnector, WebSocketFallback, WebSocketFrame, WebSocketHandshake,
-    WebSocketOptions, WebSocketPool, WebSocketPoolSettings, middleware_fn,
+    AiErrorReason, Api, AssistantContentPart, AssistantMessage, CachePolicy, CachePolicyObject,
+    Client, CompactionMechanism, CompactionPart, CompactionResponse, HttpOptions, MediaAsset,
+    MediaPart, Message, MessagePhase, ModelDefinition, NativeMetadata, ReasoningEffort, Request,
+    RunOptions, StreamEvent, TextPart, ToolCallPart, ToolChoice, ToolDefinition, ToolResultPart,
+    ToolResultValue, UserContentPart, WebSocketChannel, WebSocketConnector, WebSocketFallback,
+    WebSocketFrame, WebSocketHandshake, WebSocketOptions, WebSocketPool, WebSocketPoolSettings,
+    middleware_fn,
 };
 use serde_json::{Map, Value, json};
 
@@ -396,8 +397,8 @@ async fn explicit_compaction_shares_headers_query_auth_middleware_and_filters_bo
             // Generation-only keys from http.body must not leak into /compact.
             assert!(body.get("store").is_none());
             assert!(body.get("stream").is_none());
-            // Unknown keys are also filtered out of /compact's strict contract.
-            assert!(body.get("custom_native_flag").is_none());
+            // Custom http.body overlay keys are merged after filtering to the /compact contract.
+            assert_eq!(body["custom_native_flag"], true);
             json_response(
                 200,
                 json!({
@@ -463,6 +464,41 @@ async fn explicit_compaction_shares_headers_query_auth_middleware_and_filters_bo
         *seen_paths.lock().unwrap(),
         vec!["/v1/responses", "/v1/responses/compact"]
     );
+}
+
+#[tokio::test]
+async fn explicit_compaction_lowers_cache_ttl() {
+    let seen: Arc<Mutex<Vec<Value>>> = Arc::new(Mutex::new(Vec::new()));
+    let seen_clone = seen.clone();
+    let transport = MockTransport::new(move |req| {
+        seen_clone.lock().unwrap().push(parse_body(&req));
+        json_response(
+            200,
+            json!({
+                "object": "response.compaction",
+                "output": [{ "type": "compaction", "id": "cmp_1", "encrypted_content": "opaque" }]
+            }),
+        )
+    });
+    let client = Client::builder().transport(transport).build().unwrap();
+    let model = openai::OpenAi::from_env()
+        .api_key("test")
+        .model("gpt-5.4-mini");
+
+    for secs in [24 * 3600, 3600] {
+        let req =
+            Request::prompt(model.clone(), "hello").cache(CachePolicy::Custom(CachePolicyObject {
+                ttl: Some(std::time::Duration::from_secs(secs)),
+                ..Default::default()
+            }));
+        client.compact(req).await.unwrap();
+    }
+
+    let bodies = seen.lock().unwrap();
+    assert_eq!(bodies[0]["prompt_cache_retention"], "24h");
+    assert!(bodies[0].get("prompt_cache_options").is_none());
+    assert_eq!(bodies[1]["prompt_cache_options"], json!({ "ttl": "1h" }));
+    assert!(bodies[1].get("prompt_cache_retention").is_none());
 }
 
 #[tokio::test]
@@ -832,6 +868,7 @@ async fn trigger_compaction_keeps_controls_correlates_idless_and_rejects_bad_inp
 // =============================================================================
 
 struct ScriptedWsConnector {
+    handshakes: Arc<Mutex<Vec<WebSocketHandshake>>>,
     sent: Arc<Mutex<Vec<Value>>>,
     responses: Arc<Mutex<Vec<Vec<Value>>>>,
 }
@@ -846,9 +883,10 @@ impl WebSocketConnector for ScriptedWsConnector {
     fn connect(
         &self,
         _session: &str,
-        _handshake: WebSocketHandshake,
+        handshake: WebSocketHandshake,
     ) -> opencode_ai::transport::WsBoxFuture<'_, opencode_ai::Result<Box<dyn WebSocketChannel>>>
     {
+        self.handshakes.lock().unwrap().push(handshake);
         let sent = self.sent.clone();
         let responses = self.responses.clone();
         Box::pin(async move {
@@ -894,8 +932,10 @@ impl WebSocketChannel for ScriptedWsChannel {
 #[tokio::test]
 async fn websocket_preserves_compaction_options_and_trigger_clears_continuation_baseline() {
     let checkpoint = json!({ "type": "compaction", "id": "cmp_ws", "encrypted_content": "opaque" });
+    let handshakes = Arc::new(Mutex::new(Vec::new()));
     let sent = Arc::new(Mutex::new(Vec::new()));
     let connector = Arc::new(ScriptedWsConnector {
+        handshakes: handshakes.clone(),
         sent: sent.clone(),
         responses: Arc::new(Mutex::new(vec![
             // Call 1: normal generation emitting in-band compaction
@@ -995,6 +1035,10 @@ async fn websocket_preserves_compaction_options_and_trigger_clears_continuation_
         // Call 3 after trigger must NOT carry previous_response_id.
         assert!(frames[2].get("previous_response_id").is_none());
         assert_eq!(frames[2]["input"][0]["type"], "compaction");
+        // Generate, trigger compaction, and follow-up share one pooled socket (matching handshake affinity).
+        let seen = handshakes.lock().unwrap();
+        assert_eq!(seen.len(), 1, "expected pooled socket reuse, got {seen:?}");
+        assert!(!seen[0].headers.contains_key("content-type"));
     }
     pool.close_all().await;
 }
