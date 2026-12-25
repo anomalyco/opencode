@@ -398,6 +398,27 @@ fn turn_translation() {
             }),
         ),
         (
+            "clears a child's retry when its next step starts, after sending the step's model",
+            true,
+            live(vec![
+                child_created("ses_child", ROOT, "Explore"),
+                durable_event(
+                    "session.retry.scheduled",
+                    json!({
+                        "sessionID": "ses_child", "assistantMessageID": "msg_child", "attempt": 2, "at": 1_000,
+                        "error": { "type": "provider.transport", "message": "lost" },
+                    }),
+                ),
+                step_started("ses_child", json!({ "id": "first", "providerID": "test" })),
+            ]),
+            json!({ "children": [
+                { "type": "status", "status": "created" },
+                { "type": "update", "update": { "_meta": { "opencode/retry": { "attempt": 2 } } } },
+                { "type": "model", "model": { "id": "first", "providerID": "test" } },
+                { "type": "update", "update": { "sessionUpdate": "session_info_update", "_meta": { "opencode/retry": null } } },
+            ] }),
+        ),
+        (
             "keeps a child's model and token total from clients without the extension",
             false,
             live(vec![
