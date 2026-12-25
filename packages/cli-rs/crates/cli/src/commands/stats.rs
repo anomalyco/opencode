@@ -482,10 +482,11 @@ fn pad_start(value: &str, width: usize) -> String {
 }
 
 fn format_number(value: f64) -> String {
-    if value >= 1_000_000_000.0 {
+    // Values that round up to 1000 of one unit use the next one: 999_950 is `1m`, not `1000k`.
+    if value >= 999_950_000.0 {
         return format!("{}b", trim_decimal(value / 1_000_000_000.0));
     }
-    if value >= 1_000_000.0 {
+    if value >= 999_950.0 {
         return format!("{}m", trim_decimal(value / 1_000_000.0));
     }
     if value >= 1_000.0 {

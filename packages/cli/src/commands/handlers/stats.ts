@@ -290,8 +290,9 @@ function truncate(value: string, width: number) {
 }
 
 function formatNumber(value: number) {
-  if (value >= 1_000_000_000) return `${trimDecimal(value / 1_000_000_000)}b`
-  if (value >= 1_000_000) return `${trimDecimal(value / 1_000_000)}m`
+  // Values that round up to 1000 of one unit use the next one: 999_950 is `1m`, not `1000k`.
+  if (value >= 999_950_000) return `${trimDecimal(value / 1_000_000_000)}b`
+  if (value >= 999_950) return `${trimDecimal(value / 1_000_000)}m`
   if (value >= 1_000) return `${trimDecimal(value / 1_000)}k`
   return Math.round(value).toLocaleString("en-US")
 }
