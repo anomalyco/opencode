@@ -29,7 +29,9 @@ use crate::schema::events::{
 };
 use crate::schema::media::{MediaAsset, MediaSource};
 use crate::schema::messages::{AssistantContentPart, Message, UserContentPart};
-use crate::schema::options::{CachePolicy, HttpOptions, deep_merge_json, format_cache_ttl};
+use crate::schema::options::{
+    CachePolicy, HttpOptions, ToolSchemaSanitizer, deep_merge_json, format_cache_ttl,
+};
 use crate::schema::request::Request;
 use crate::schema::tools::{ToolChoice, ToolEntry, ToolResultContentPart, ToolResultValue};
 use crate::transport::TimedBodyStream;
@@ -250,8 +252,32 @@ impl Client {
         match request.model.api().implementation.clone() {
             ApiImpl::CustomLanguage(custom) => {
                 validate_request(request)?;
-                let pricing = PricingContext::from_request(request, None);
-                let stream = custom(request.clone())?;
+                let mut resolved = prepare_request(request, None);
+                let mut merged_http = resolved.model.http().merge(&resolved.http);
+                for (k, v) in resolved.model.headers() {
+                    if !merged_http
+                        .headers
+                        .keys()
+                        .any(|hk| hk.eq_ignore_ascii_case(k))
+                    {
+                        merged_http.headers.insert(k.clone(), v.clone());
+                    }
+                }
+                for (k, v) in resolved.model.query() {
+                    merged_http
+                        .query
+                        .entry(k.clone())
+                        .or_insert_with(|| v.clone());
+                }
+                resolved.http = merged_http;
+                validate_request(&resolved)?;
+                let pricing = PricingContext::from_request(&resolved, None);
+                let route = format!(
+                    "{}/{}",
+                    resolved.model.provider(),
+                    resolved.model.api().name()
+                );
+                let stream = require_terminal_event(custom(resolved)?, route);
                 Ok(price_stream(stream, pricing))
             }
             ApiImpl::Language(protocol) => {
@@ -480,7 +506,7 @@ impl Client {
         if let Some(opts) = &request.provider_options {
             opts.validate_for(protocol.id(), request.model.provider().as_str())?;
         }
-        let prepared = prepare_request(&request, protocol.as_ref());
+        let prepared = prepare_request(&request, Some(protocol.as_ref()));
         compaction
             .compact_endpoint(&prepared, executor, &options.middlewares)
             .await
@@ -546,7 +572,7 @@ impl Client {
         if let Some(opts) = &request.provider_options {
             opts.validate_for(protocol.id(), request.model.provider().as_str())?;
         }
-        let prepared = prepare_request(&request, protocol.as_ref());
+        let prepared = prepare_request(&request, Some(protocol.as_ref()));
         compaction
             .compact_trigger(&prepared, executor, &options.middlewares, ws)
             .await
@@ -1273,8 +1299,11 @@ fn inject_reasoning_effort(
     }
 }
 
-fn prepare_request(request: &Request, protocol: &dyn LanguageProtocol) -> Request {
-    let mut resolved = apply_async_tools(request, protocol.supports_async_tools());
+fn prepare_request(request: &Request, protocol: Option<&dyn LanguageProtocol>) -> Request {
+    let mut resolved = apply_async_tools(
+        request,
+        protocol.is_some_and(LanguageProtocol::supports_async_tools),
+    );
     let defaults = request.model.generation();
     resolved.max_tokens = resolved.max_tokens.or(defaults.max_tokens);
     resolved.temperature = resolved.temperature.or(defaults.temperature);
@@ -1288,7 +1317,11 @@ fn prepare_request(request: &Request, protocol: &dyn LanguageProtocol) -> Reques
     }
     let mut effective_native = request.model.native_defaults().clone();
     if let Some(effort) = &request.reasoning_effort {
-        inject_reasoning_effort(&mut effective_native, effort, protocol.id());
+        inject_reasoning_effort(
+            &mut effective_native,
+            effort,
+            protocol.map_or("", LanguageProtocol::id),
+        );
     }
     if let Some(opts) = &request.provider_options {
         deep_merge_json(&mut effective_native, opts.to_wire_map());
@@ -1309,7 +1342,13 @@ fn prepare_request(request: &Request, protocol: &dyn LanguageProtocol) -> Reques
     resolved.messages = normalize_tool_history(resolved.messages);
     resolved = plan_tool_updates(resolved, protocol);
     dedupe_request_tools(&mut resolved);
-    project_tool_schemas(&mut resolved, protocol.sanitizer());
+    // Custom language APIs convert tool schemas themselves unless the model sets an explicit
+    // sanitizer; `Some(None)` skips the model-name fallback while still applying `object_root`.
+    let sanitizer = match protocol {
+        Some(protocol) => protocol.sanitizer(),
+        None => Some(ToolSchemaSanitizer::None),
+    };
+    project_tool_schemas(&mut resolved, sanitizer);
     resolved = apply_effort_updates(resolved, protocol);
     apply_cache_policy(resolved)
 }
@@ -1342,7 +1381,7 @@ fn compile_language_request(
     if let Some(opts) = &request.provider_options {
         opts.validate_for(protocol.id(), request.model.provider().as_str())?;
     }
-    let resolved = prepare_request(request, protocol);
+    let resolved = prepare_request(request, Some(protocol));
 
     validate_request(&resolved)?;
 
@@ -1414,6 +1453,56 @@ fn compile_language_request(
         body,
     };
     Ok((resolved, compiled))
+}
+
+enum TerminalGuardPhase {
+    Streaming(EventStream),
+    AfterFinish(EventStream),
+    Done,
+}
+
+// Mirror `@opencode/ai`'s `requireTerminalEvent`: fail with `IncompleteStream` if a stream ends
+// before `Finish`, and reject any non-`Raw` event emitted after `Finish`.
+fn require_terminal_event(stream: EventStream, route: String) -> EventStream {
+    let initial = (TerminalGuardPhase::Streaming(stream), route);
+    EventStream::new(futures_util::stream::unfold(
+        initial,
+        |(phase, route)| async move {
+            match phase {
+                TerminalGuardPhase::Done => None,
+                TerminalGuardPhase::Streaming(mut inner) => match inner.next().await {
+                    Some(Ok(event @ StreamEvent::Finish(_))) => {
+                        Some((Ok(event), (TerminalGuardPhase::AfterFinish(inner), route)))
+                    }
+                    Some(Ok(event)) => {
+                        Some((Ok(event), (TerminalGuardPhase::Streaming(inner), route)))
+                    }
+                    Some(Err(err)) => Some((Err(err), (TerminalGuardPhase::Done, route))),
+                    None => Some((
+                        Err(AiError::incomplete_stream(
+                            "The provider response ended unexpectedly.",
+                        )),
+                        (TerminalGuardPhase::Done, route),
+                    )),
+                },
+                TerminalGuardPhase::AfterFinish(mut inner) => match inner.next().await {
+                    Some(Ok(event @ StreamEvent::Raw(_))) => {
+                        Some((Ok(event), (TerminalGuardPhase::AfterFinish(inner), route)))
+                    }
+                    Some(Ok(_)) => Some((
+                        Err(AiError::invalid_output(
+                            route.clone(),
+                            "Provider emitted event after the terminal finish event",
+                            None,
+                        )),
+                        (TerminalGuardPhase::Done, route),
+                    )),
+                    Some(Err(err)) => Some((Err(err), (TerminalGuardPhase::Done, route))),
+                    None => None,
+                },
+            }
+        },
+    ))
 }
 
 struct PricingContext {
@@ -1644,7 +1733,7 @@ mod tests {
             ns_v2,
         ];
 
-        let prepared = prepare_request(&req, &StubProto(&[ToolUpdateKind::Add]));
+        let prepared = prepare_request(&req, Some(&StubProto(&[ToolUpdateKind::Add])));
         let summary: Vec<(&str, &str, &str)> = prepared
             .tools
             .iter()
@@ -2288,7 +2377,8 @@ mod tests {
             .unwrap();
         assert_eq!(model.default_top_p(), Some(0.95));
 
-        let from_defaults = prepare_request(&Request::prompt(model.clone(), "hi"), &NoopProto);
+        let from_defaults =
+            prepare_request(&Request::prompt(model.clone(), "hi"), Some(&NoopProto));
         assert_eq!(from_defaults.max_tokens, Some(200));
         assert_eq!(from_defaults.temperature, Some(0.5));
         assert_eq!(from_defaults.top_p, Some(0.95));
@@ -2316,7 +2406,7 @@ mod tests {
             .presence_penalty(0.4)
             .seed(42)
             .stop(Vec::<String>::new());
-        let overridden = prepare_request(&req, &NoopProto);
+        let overridden = prepare_request(&req, Some(&NoopProto));
         assert_eq!(overridden.max_tokens, Some(300));
         assert_eq!(overridden.temperature, Some(0.2));
         assert_eq!(overridden.top_p, Some(0.6));
@@ -2346,7 +2436,7 @@ mod tests {
                     ),
             )
             .unwrap();
-        let stripped = prepare_request(&Request::prompt(restricted, "hi"), &NoopProto);
+        let stripped = prepare_request(&Request::prompt(restricted, "hi"), Some(&NoopProto));
         assert_eq!(stripped.temperature, None);
         assert_eq!(stripped.top_p, None);
         assert_eq!(stripped.top_k, None);
@@ -2368,5 +2458,207 @@ mod tests {
             url,
             "https://gateway.example/v1/chat/completions?keep=1&deployment=private"
         );
+    }
+
+    #[tokio::test]
+    async fn custom_language_runs_prepare_request() {
+        use std::sync::Mutex;
+
+        use crate::provider::ModelDefinition;
+        use crate::schema::options::{Capabilities, GenerationOptions};
+        use crate::schema::tools::ToolDefinition;
+
+        let seen: Arc<Mutex<Option<Request>>> = Arc::new(Mutex::new(None));
+        let seen_clone = seen.clone();
+        let api = Api::custom_language("capture", move |req| {
+            *seen_clone.lock().unwrap() = Some(req);
+            Ok(EventStream::new(futures_util::stream::iter([Ok(
+                finish_event(),
+            )])))
+        });
+        let provider = Provider::builder("custom")
+            .header("x-provider", "p")
+            .header("x-model", "provider")
+            .header("x-case", "provider")
+            .query_param("p", "1")
+            .query_param("q", "provider")
+            .api(api)
+            .build()
+            .unwrap();
+
+        let mut model_http = HttpOptions::default();
+        model_http.headers.insert("x-model".into(), "1".into());
+        model_http.headers.insert("X-Case".into(), "model".into());
+        model_http.headers.insert("x-shared".into(), "model".into());
+        model_http.query.insert("q".into(), "model".into());
+
+        // Name contains "kimi" to verify custom APIs skip the model-name schema sanitizer fallback
+        // while still applying `object_root`.
+        let model = provider
+            .try_model_with(
+                "kimi-custom",
+                ModelDefinition::default()
+                    .generation(GenerationOptions::new().max_tokens(128).temperature(0.7))
+                    .capabilities(Capabilities {
+                        temperature: Some(false),
+                        ..Capabilities::default()
+                    })
+                    .http(model_http),
+            )
+            .unwrap();
+
+        let raw_enum_schema = serde_json::json!({
+            "type": "object",
+            "properties": { "mode": { "enum": ["a", "b"] } },
+        });
+        let mut req_http = HttpOptions::default();
+        req_http.headers.insert("x-req".into(), "2".into());
+        req_http.headers.insert("x-shared".into(), "req".into());
+        req_http.query.insert("r".into(), "2".into());
+
+        let req = Request::prompt(model, "hi")
+            .tools([
+                ToolDefinition::new("plain", "empty root", serde_json::json!({})),
+                ToolDefinition::new("rich", "unsanitized", raw_enum_schema.clone()),
+            ])
+            .temperature(0.3)
+            .http(req_http);
+
+        Client::default().generate(req).await.unwrap();
+
+        let prepared = seen.lock().unwrap().take().expect("custom API called");
+        assert_eq!(prepared.max_tokens, Some(128));
+        assert_eq!(prepared.temperature, None);
+
+        // Provider/API headers and query merge under model HTTP options, then request HTTP options.
+        let hdr = |k: &str| prepared.http.headers.get(k).map(String::as_str);
+        assert_eq!(hdr("x-provider"), Some("p"));
+        assert_eq!(hdr("x-model"), Some("1"));
+        assert_eq!(hdr("X-Case"), Some("model"));
+        assert_eq!(hdr("x-case"), None);
+        assert_eq!(hdr("x-req"), Some("2"));
+        assert_eq!(hdr("x-shared"), Some("req"));
+        let qp = |k: &str| prepared.http.query.get(k).map(String::as_str);
+        assert_eq!(
+            (qp("p"), qp("q"), qp("r")),
+            (Some("1"), Some("model"), Some("2"))
+        );
+
+        // `object_root` runs, while the `kimi` model-name sanitizer fallback is skipped.
+        let ToolEntry::Tool(plain) = &prepared.tools[0] else {
+            panic!("expected plain tool");
+        };
+        assert_eq!(plain.input_schema, serde_json::json!({"type": "object"}));
+        let ToolEntry::Tool(rich) = &prepared.tools[1] else {
+            panic!("expected rich tool");
+        };
+        assert_eq!(rich.input_schema, raw_enum_schema);
+    }
+
+    #[tokio::test]
+    async fn custom_language_enforces_terminal_event() {
+        use crate::error::ProviderProblem;
+
+        let client = Client::default();
+
+        // Missing Finish fails directly on `raw_stream_with` (not only in `single_step_stream`).
+        let unfinished = custom_model(vec![StreamEvent::TextDelta(TextDeltaEvent {
+            id: "t1".into(),
+            text: "hi".into(),
+            native: None,
+        })]);
+        let mut raw = client
+            .raw_stream_with(
+                &Request::prompt(unfinished.clone(), "hello"),
+                RunOptions::default(),
+            )
+            .await
+            .unwrap();
+        assert!(matches!(
+            raw.next().await,
+            Some(Ok(StreamEvent::TextDelta(_)))
+        ));
+        let err = raw
+            .next()
+            .await
+            .expect("expected terminal error")
+            .expect_err("expected IncompleteStream");
+        assert!(matches!(
+            err.reason(),
+            AiErrorReason::Provider {
+                problem: ProviderProblem::IncompleteStream,
+                ..
+            }
+        ));
+        assert!(raw.next().await.is_none());
+
+        // `client.stream` also surfaces `IncompleteStream`.
+        let mut stream = client
+            .stream(Request::prompt(unfinished, "hello"))
+            .await
+            .unwrap();
+        assert!(matches!(
+            stream.next().await,
+            Some(Ok(StreamEvent::TextDelta(_)))
+        ));
+        let err = stream
+            .next()
+            .await
+            .expect("expected terminal error")
+            .expect_err("expected IncompleteStream");
+        assert!(matches!(
+            err.reason(),
+            AiErrorReason::Provider {
+                problem: ProviderProblem::IncompleteStream,
+                ..
+            }
+        ));
+
+        // Non-raw event after Finish fails even in `agent_loop` (which consumes `raw_stream_with`).
+        let trailing = custom_model(vec![
+            StreamEvent::TextDelta(TextDeltaEvent {
+                id: "t1".into(),
+                text: "hi".into(),
+                native: None,
+            }),
+            finish_event(),
+            StreamEvent::TextDelta(TextDeltaEvent {
+                id: "t1".into(),
+                text: "late".into(),
+                native: None,
+            }),
+        ]);
+        let err = client
+            .agent_loop(Request::prompt(trailing, "hello"))
+            .collect()
+            .await
+            .expect_err("expected post-finish event to fail in agent_loop");
+        assert!(matches!(err.reason(), AiErrorReason::InvalidOutput { .. }));
+
+        // Trailing Raw events after Finish remain allowed.
+        let trailing_raw = custom_model(vec![
+            StreamEvent::TextDelta(TextDeltaEvent {
+                id: "t1".into(),
+                text: "hi".into(),
+                native: None,
+            }),
+            finish_event(),
+            StreamEvent::Raw(RawEvent {
+                data: serde_json::json!("[DONE]"),
+            }),
+        ]);
+        let mut raw = client
+            .raw_stream_with(
+                &Request::prompt(trailing_raw, "hello"),
+                RunOptions::default(),
+            )
+            .await
+            .unwrap();
+        let mut count = 0;
+        while let Some(item) = raw.next().await {
+            item.expect("trailing raw event should succeed");
+            count += 1;
+        }
+        assert_eq!(count, 3);
     }
 }

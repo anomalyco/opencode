@@ -778,7 +778,7 @@ fn plan_tool_updates_all_combinations() {
     let run = |kinds: Option<&[ToolUpdateKind]>| {
         let model = model_with_updates(kinds);
         let req = Request::messages(model, history.clone()).tools([read.clone(), edit.clone()]);
-        let planned = plan_tool_updates(req, &proto);
+        let planned = plan_tool_updates(req, Some(&proto));
         let top: Vec<String> = planned.tools.iter().map(|t| t.name().to_owned()).collect();
         let kept: Vec<ToolChanges> = planned
             .messages
@@ -851,7 +851,7 @@ fn plan_tool_updates_counts_namespace_redefinition_as_remove() {
     )
     .tools([ns_full.clone()]);
     assert!(
-        plan_tool_updates(req_ns_no_rm, &proto)
+        plan_tool_updates(req_ns_no_rm, Some(&proto))
             .messages
             .iter()
             .all(|m| !matches!(m, Message::System(_)))
@@ -865,7 +865,7 @@ fn plan_tool_updates_counts_namespace_redefinition_as_remove() {
     )
     .tools([ns_full]);
     assert!(
-        plan_tool_updates(req_ns_all, &proto)
+        plan_tool_updates(req_ns_all, Some(&proto))
             .messages
             .iter()
             .any(|m| matches!(m, Message::System(s) if s.tools.is_some()))
