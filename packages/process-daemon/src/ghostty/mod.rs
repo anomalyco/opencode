@@ -198,8 +198,17 @@ impl Terminal {
         Ok(Some(if blinking { steady - 1 } else { steady }))
     }
 
-    pub fn format(&self, format: Format) -> Result<Vec<u8>> {
-        let formatter = Formatter::new(self, format, None)?;
+    /// Formats the rows from `first_row` to the last one, with the terminal state.
+    pub fn format(&self, format: Format, first_row: usize) -> Result<Vec<u8>> {
+        let selection = if first_row == 0 {
+            None
+        } else {
+            let first = u32::try_from(first_row).context("terminal row index exceeds u32")?;
+            let last = u32::try_from(self.total_rows()?.saturating_sub(1))
+                .context("terminal row index exceeds u32")?;
+            Some(self.selection((0, first), (self.cols()? - 1, last))?)
+        };
+        let formatter = Formatter::new(self, format, selection.as_ref(), true)?;
         let mut ptr = ptr::null_mut();
         let mut len = 0;
         // SAFETY: formatter is live, out pointers are valid, allocator matches Allocation::drop.
@@ -229,7 +238,7 @@ impl Terminal {
 
     pub fn format_row(&self, y: u32, buffer: &mut [u8]) -> Result<usize> {
         let selection = self.selection((0, y), (self.cols()? - 1, y))?;
-        let formatter = Formatter::new(self, Format::Plain, Some(&selection))?;
+        let formatter = Formatter::new(self, Format::Plain, Some(&selection), false)?;
         let mut written = 0;
         // SAFETY: terminal and selection outlive formatter; the buffer is valid for its length.
         check(unsafe {
@@ -369,8 +378,8 @@ impl<'a> Formatter<'a> {
         terminal: &'a Terminal,
         format: Format,
         selection: Option<&'a ffi::GhosttySelection>,
+        extras: bool,
     ) -> Result<Self> {
-        let extras = selection.is_none();
         let options = ffi::GhosttyFormatterTerminalOptions {
             size: size_of::<ffi::GhosttyFormatterTerminalOptions>(),
             emit: match format {
