@@ -432,6 +432,10 @@ const layer = Layer.effect(
             recoverMedia: (failure, request) =>
               Effect.sync(() => {
                 if (mediaRecoveries <= 0) return false
+                if (failure.reason._tag === "InvalidRequest") {
+                  const hash = SessionModelRequest.singlePdf(request.messages)
+                  return hash !== undefined && mediaLimits.rejectPdf(sessionID, loaded.model, hash)
+                }
                 const media = SessionModelRequest.measureMedia(request.messages)
                 if (failure.reason._tag === "MediaLimit") {
                   const detail = [failure.message, failure.reason.body]

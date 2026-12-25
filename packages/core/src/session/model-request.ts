@@ -31,6 +31,7 @@ import { Cause, Context, Effect, Layer, Option, Result, Stream } from "effect"
 import { HttpClientRequest, HttpClientResponse } from "effect/http"
 import { makeLocationNode } from "@opencode/util/effect/app-node"
 import { FSUtil } from "@opencode/util/fs-util"
+import { Hash } from "@opencode/util/hash"
 import { Global } from "@opencode/util/global"
 import { App } from "../app.js"
 import { Environment } from "../environment/index.js"
@@ -343,6 +344,22 @@ export const unsupportedParts = (
 
 const mediaKind = (mime: string): MediaLimit.MediaKind | undefined => mimeToModality(Mime.essence(mime))
 
+const pdfHash = (media: { mime: string; data: () => Uint8Array | undefined }) => {
+  if (mediaKind(media.mime) !== "pdf") return
+  const bytes = media.data()
+  if (bytes) return Hash.sha256(Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength))
+}
+
+/** A generic provider error does not identify which of several documents was rejected. */
+export const singlePdf = (messages: LLMRequest["messages"]) => {
+  if (measureMedia(messages).counts.pdf !== 1) return
+  let hash: string | undefined
+  replaceMedia(messages, (media) => {
+    hash ??= pdfHash(media)
+  })
+  return hash
+}
+
 const removedNote = (media: { mime: string; name: string | undefined }) => {
   const kind = mediaKind(media.mime)
   if (kind === "image") return IMAGE_REMOVED
@@ -380,9 +397,16 @@ export const measureMedia = (messages: LLMRequest["messages"]) => {
 
 /** Keeps the newest media within default and learned budgets, replacing older items with a note to read them again. */
 export const boundMedia = (messages: LLMRequest["messages"], overrides?: MediaLimit.Bounds) => {
+  const rejected = overrides?.rejectedPdfs
   const base = bound(
     bound(
-      messages,
+      rejected
+        ? replaceMedia(messages, (media) => {
+            const hash = pdfHash(media)
+            if (hash !== undefined && rejected.has(hash))
+              return `[The provider rejected ${media.name ?? "this PDF"}. Its contents are unavailable; ask for a different copy if needed.]`
+          })
+        : messages,
       (mime) => mediaKind(mime) === "image",
       { bytes: IMAGE_BYTES_TRIGGER },
       { bytes: IMAGE_BYTES_TARGET },

@@ -39,6 +39,7 @@ import { SessionEvent } from "@opencode/core/session/event"
 import { SessionCompaction } from "@opencode/core/session/compaction"
 import { SessionInbox } from "@opencode/core/session/inbox"
 import { SessionMessage } from "@opencode/core/session/message"
+import { SessionModelRequest } from "@opencode/core/session/model-request"
 import { SessionModelTransport } from "@opencode/core/session/model-transport"
 import { Money } from "@opencode/schema/money"
 import { SessionProjector } from "@opencode/core/session/projector"
@@ -383,7 +384,7 @@ const layer = Layer.unwrap(
           Effect.map(() => {
             const selected = session.model?.id === "replacement" ? replacementModel : state.currentModel
             return SessionRunnerModel.resolved(selected, {
-              capabilities: { tools: true, input: ["text", "image"], output: ["text"] },
+              capabilities: { tools: true, input: ["text", "image", "pdf"], output: ["text"] },
               cost: [],
               limit: modelLimits.get(String(selected.id)) ?? defaultModelLimit,
               variant: session.model?.variant,
@@ -4373,6 +4374,72 @@ describe("SessionRunnerLLM", () => {
         { role: "user" },
       ],
     })
+  })
+
+  scenario("recovers from a rejected tool PDF without dropping later attachments", function* (s) {
+    const uri = "data:application/pdf;base64,JVBERi1icm9rZW4="
+    yield* s.llm.push(
+      TestLLM.stop(
+        StreamEvent.toolCall({ id: "read-pdf", name: "read", input: {}, providerExecuted: true }),
+        StreamEvent.toolResult({
+          id: "read-pdf",
+          name: "read",
+          result: { type: "content", value: [{ type: "file", name: "report.pdf", mime: "application/pdf", uri }] },
+          providerExecuted: true,
+        }),
+      ),
+      Stream.fail(
+        new AIError({
+          reason: new AIError.InvalidRequest({
+            message: "messages.1.content.0.document.source.base64.data: The PDF specified was not valid.",
+            http: new HttpContext({ url: "https://example.com", status: 400, headers: {} }),
+          }),
+        }),
+      ),
+      TestLLM.text("4", "recovered"),
+      TestLLM.text("New document", "next"),
+    )
+    yield* s.runPrompt("Read report.pdf")
+    yield* s.runPrompt("What is 2 + 2?")
+    yield* s.session.prompt({
+      sessionID,
+      text: "Read a different document",
+      files: [{ uri: "data:application/pdf;base64,JVBERi1uZXc=" }],
+      resume: false,
+    })
+    yield* s.resume
+    expect(s.requests.map((request) => SessionModelRequest.measureMedia(request.messages).counts.pdf)).toEqual([
+      0, 1, 0, 1,
+    ])
+    expect(JSON.stringify(s.requests[2]?.messages)).toContain("provider rejected")
+    expect(JSON.stringify(yield* s.context)).toContain(uri)
+  })
+
+  scenario("retries compaction as text after a PDF page limit", function* (s) {
+    yield* s.llm.push(TestLLM.text("Read", "answer"))
+    yield* s.session.prompt({
+      sessionID,
+      text: "Read report.pdf",
+      files: [{ uri: "data:application/pdf;base64,JVBERi1tYW55" }],
+      resume: false,
+    })
+    yield* s.resume
+    s.requests.length = 0
+    yield* s.llm.push(
+      Stream.fail(
+        new AIError({
+          reason: new AIError.InvalidRequest({
+            message: "messages.12.content.0.pdf.source.base64.data: A maximum of 100 PDF pages may be provided.",
+            http: new HttpContext({ url: "https://example.com", status: 422, headers: {} }),
+          }),
+        }),
+      ),
+      TestLLM.text("## Objective\n- Compacted", "summary"),
+    )
+    const compaction = yield* s.session.compact({ sessionID })
+    yield* s.resume
+    expect(s.requests.map((request) => SessionModelRequest.measureMedia(request.messages).counts.pdf)).toEqual([1, 0])
+    expect((yield* s.messages).find((message) => message.id === compaction.id)).toMatchObject({ status: "completed" })
   })
 
   scenario("learns a per-route image cap and retries after media-limit without mutating history", function* (s) {

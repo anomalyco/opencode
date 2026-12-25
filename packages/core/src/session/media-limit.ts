@@ -1,5 +1,6 @@
 export * as MediaLimit from "./media-limit.js"
 
+import type { AIError } from "@opencode/ai/effect"
 import { makeGlobalNode } from "@opencode/util/effect/app-node"
 import { Context, Layer } from "effect"
 import { SessionRunnerModel } from "./runner/model.js"
@@ -16,6 +17,7 @@ export interface Window {
 
 export interface Bounds {
   readonly counts?: Readonly<Partial<Record<MediaKind, Window>>>
+  readonly rejectedPdfs?: ReadonlySet<string>
   readonly totalBytes?: Window
 }
 
@@ -35,11 +37,22 @@ export interface Interface {
     resolved: SessionRunnerModel.Resolved,
     sentBytes: number,
   ) => boolean
+  /** Remembers one rejected PDF for this session and route, without retaining its bytes. */
+  readonly rejectPdf: (sessionID: SessionSchema.ID, resolved: SessionRunnerModel.Resolved, hash: string) => boolean
   /** Clears a session's learned per-session media caps after compaction shrinks its history. */
   readonly clearSession: (sessionID: SessionSchema.ID) => void
 }
 
 export class Service extends Context.Service<Service, Interface>()("@opencode/MediaLimit") {}
+
+/** A document validation failure is not a request-wide limit on the number of PDFs. */
+export const isPdfRejection = (error: AIError) =>
+  error.reason._tag === "InvalidRequest" &&
+  (error.status === 400 || error.status === 422) &&
+  (/\b(?:the pdf specified was not valid|invalid pdf|malformed pdf|corrupt(?:ed)? pdf)\b/i.test(error.message) ||
+    /\b(?:too many pdf pages|pdf (?:document )?(?:has|with) \d+ pages[^.\n]*exceeds|(?:maximum of|at most|up to|only provide) \d+ pdf pages)\b/i.test(
+      error.message,
+    ))
 
 const KIND_PATTERNS: ReadonlyArray<readonly [MediaKind, RegExp]> = [
   ["pdf", /\bpdfs?\b|\bdocuments?\b|\btoo_many_pdfs\b/i],
@@ -117,8 +130,8 @@ export const layer = Layer.sync(Service, () => {
       const key = SessionRunnerModel.routeKey(resolved)
       const session = sessions.get(sessionID)?.get(key)
       const counts = mergeCounts(routeCounts.get(key), session?.counts)
-      if (counts === undefined && session?.totalBytes === undefined) return undefined
-      return { counts, totalBytes: session?.totalBytes }
+      if (session === undefined && counts === undefined) return undefined
+      return { ...session, counts }
     },
     recordCountFailure: (sessionID, resolved, message, sent) => {
       const parsed = parseMediaCountLimit(message)
@@ -159,6 +172,13 @@ export const layer = Layer.sync(Service, () => {
       const trigger = prev === undefined ? sentBytes - 1 : Math.min(prev - 1, sentBytes - 1)
       if (trigger < 0) return false
       setSession(sessionID, key, { totalBytes: { trigger, target: Math.floor(trigger / 2) } })
+      return true
+    },
+    rejectPdf: (sessionID, resolved, hash) => {
+      const key = SessionRunnerModel.routeKey(resolved)
+      const rejected = sessions.get(sessionID)?.get(key)?.rejectedPdfs
+      if (rejected?.has(hash)) return false
+      setSession(sessionID, key, { rejectedPdfs: new Set(rejected).add(hash) })
       return true
     },
     clearSession: (sessionID) => {

@@ -26,6 +26,7 @@ import { SessionCompactionBackground } from "./compaction-background.js"
 import { SessionCompactionSubagents } from "./compaction-subagents.js"
 import type { SessionContext } from "./context.js"
 import { SessionEvent } from "./event.js"
+import { MediaLimit } from "./media-limit.js"
 import { SessionHistory } from "./history.js"
 import type { SessionMessage } from "./message.js"
 import type { SessionSchema } from "./schema.js"
@@ -712,7 +713,9 @@ export const layer = Layer.effect(
         const tooLarge = cause.reason._tag === "PayloadTooLarge"
 
         if (
-          (tooLarge || cause.reason._tag === "MediaLimit") &&
+          (tooLarge ||
+            cause.reason._tag === "MediaLimit" ||
+            (MediaLimit.isPdfRejection(cause) && SessionModelRequest.measureMedia(request.messages).counts.pdf > 0)) &&
           (request === prepared.request || request === shrink.history)
         ) {
           asText = true

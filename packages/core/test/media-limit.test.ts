@@ -1,8 +1,8 @@
 import { describe, expect, test } from "bun:test"
-import { Media, Message } from "@opencode/ai/effect"
+import { AIError, HttpContext, Media, Message } from "@opencode/ai/effect"
 import { Effect } from "effect"
 import { MediaLimit } from "../src/session/media-limit.js"
-import { boundMedia, measureMedia } from "../src/session/model-request.js"
+import { boundMedia, measureMedia, singlePdf } from "../src/session/model-request.js"
 import type { SessionRunnerModel } from "../src/session/runner/model.js"
 import { SessionSchema } from "../src/session/schema.js"
 
@@ -37,6 +37,29 @@ describe("MediaLimit.parseMediaCountLimit", () => {
     for (const [message, kinds, max] of cases) {
       expect(MediaLimit.parseMediaCountLimit(message)).toEqual({ kinds, max })
     }
+  })
+
+  test("only matches PDF validation failures from 400 and 422 responses", () => {
+    const matches = (status: number, message: string) =>
+      MediaLimit.isPdfRejection(
+        new AIError({
+          reason: new AIError.InvalidRequest({
+            message,
+            http: new HttpContext({ url: "https://example.com", status, headers: {} }),
+          }),
+        }),
+      )
+    expect(matches(400, "PDF document with 157 pages exceeds maximum of 100 pages.")).toBe(true)
+    expect(matches(400, "model does not support structured outputs")).toBe(false)
+    expect(matches(400, "too many images, max 100")).toBe(false)
+    expect(matches(503, "The PDF specified was not valid.")).toBe(false)
+  })
+
+  test("does not blame an inline PDF when a second document could have caused the rejection", () => {
+    const inline = Message.user({ type: "media", media: Media.base64("AAAA", "application/pdf") })
+    const remote = Message.user({ type: "media", media: Media.ref("openai", "file-1", "application/pdf") })
+    expect(singlePdf([inline, remote])).toBeUndefined()
+    expect(singlePdf([remote])).toBeUndefined()
   })
 
   test("applies count hysteresis so following turns keep a stable trimmed prefix", () => {
