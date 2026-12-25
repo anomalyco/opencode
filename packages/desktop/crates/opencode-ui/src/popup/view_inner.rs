@@ -460,6 +460,7 @@ pub(super) struct BuildParams {
     pub(super) level: usize,
     pub(super) has_search: bool,
     pub(super) at_point: bool,
+    pub(super) focusable_rows: bool,
     pub(super) max_width: Option<f32>,
     pub(super) search_el: Option<El>,
     pub(super) surface: El,
@@ -519,7 +520,7 @@ pub(super) fn build_inner(p: &Pal, menu: &Menu, params: BuildParams, hooks: &Bui
                     project_badge,
                 );
                 let row = (hooks.item_row)(item_look, o, n);
-                list.row(if i.enabled { takes_focus(row) } else { row });
+                list.row(if i.enabled && params.focusable_rows { takes_focus(row) } else { row });
             }
             Entry::Separator => {
                 let (line, h) = build_separator(p, menu.card, n);
@@ -532,7 +533,7 @@ pub(super) fn build_inner(p: &Pal, menu: &Menu, params: BuildParams, hooks: &Bui
                         || (params.active.is_none() && params.open == Some(n)));
                 let o = build_sub_opt(p, sub, is_lit);
                 let row = (hooks.sub_row)(menu.sub_look(), o, n);
-                list.row(if sub.enabled { takes_focus(row) } else { row });
+                list.row(if sub.enabled && params.focusable_rows { takes_focus(row) } else { row });
             }
         }
     }

@@ -603,6 +603,10 @@ impl ComposerHost for App {
         self.kernel.slots.get(&crate::suggestions::SUGGEST).state.held_height()
     }
     fn composer_on_change(&mut self, tx: &mut Tx) {
+        // Typing while a passive touch field menu is open dismisses the menu and edits the field.
+        if opencode_ui::style::touch_controls() && crate::popup::field_menu_open(self) {
+            crate::popup::dismiss(self, tx);
+        }
         // A commit can arrive before the sequence's focus poll ever sees the preedit.
         if tx.input_cause() == Some(rune::InputCause::ImeCommit) {
             crate::key_sequence::cancel(self, tx);
