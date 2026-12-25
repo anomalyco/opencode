@@ -9,14 +9,13 @@ use bytes::Bytes;
 use futures_util::StreamExt;
 use serde_json::{Map, Value, json};
 
-use crate::api::CompactionProtocol;
+use crate::api::{ApiImpl, CompactionProtocol};
 use crate::classify::reported_code;
 use crate::error::{AiError, AiErrorReason, HttpContext, Result};
 use crate::protocols::openai_responses::{
-    OPENAI_RESPONSES_ADAPTER, OpenResponsesContinuationDriver, PATH, PERSISTENT_ITEMS,
-    WEBSOCKET_PROTOCOL_HEADER, WEBSOCKET_ROTATE_AFTER, encode_openai_responses_body,
-    lower_conversation, lower_openai_tool_entry, map_usage, persistent_reasoning_deadline,
-    provider_failure, resolve_freeform_tools, resolve_options, to_ws_response_create,
+    PATH, PERSISTENT_ITEMS, encode_openai_responses_body, lower_conversation,
+    lower_openai_tool_entry, map_usage, persistent_reasoning_deadline, provider_failure,
+    resolve_freeform_tools, resolve_options,
 };
 use crate::protocols::shared::{
     apply_openai_request_ttl, fold_tool_updates, join_url, mint_item_id, prompt_cache_key,
@@ -31,12 +30,8 @@ use crate::schema::messages::{
 use crate::schema::options::{CachePolicy, deep_merge_json, format_cache_ttl};
 use crate::schema::request::Request;
 use crate::transport::sse::{SseOptions, SseStream};
-use crate::transport::websocket::{
-    FrameStream, WebSocketChannelExchange, WebSocketSource, to_websocket_url,
-};
-use crate::transport::{
-    BoxFuture, HttpMiddleware, HttpRequest, RequestExecutor, WebSocketHandshake, WebSocketOptions,
-};
+use crate::transport::websocket::{FrameStream, WebSocketChannelExchange, WebSocketSource};
+use crate::transport::{BoxFuture, HttpMiddleware, HttpRequest, RequestExecutor, WebSocketOptions};
 
 /// Allowed top-level wire keys on `POST /responses/compact` before lowered `ProviderOptions` keys.
 const COMPACT_ALLOWED_KEYS: &[&str] = &[
@@ -89,6 +84,26 @@ impl CompactionProtocol for OpenAiResponsesCompaction {
             middlewares,
             websocket,
         ))
+    }
+}
+
+/// Endpoint-only compaction for OpenAI Responses hosts without `compaction_trigger` (e.g. Azure).
+#[cfg(feature = "azure")]
+pub(crate) struct OpenAiResponsesEndpointCompaction;
+
+#[cfg(feature = "azure")]
+impl CompactionProtocol for OpenAiResponsesEndpointCompaction {
+    fn supports_endpoint(&self) -> bool {
+        true
+    }
+
+    fn compact_endpoint<'a>(
+        &'a self,
+        request: &'a Request,
+        executor: &'a RequestExecutor,
+        middlewares: &'a [Arc<dyn HttpMiddleware>],
+    ) -> BoxFuture<'a, Result<CompactionResponse>> {
+        Box::pin(execute_endpoint_compaction(request, executor, middlewares))
     }
 }
 
@@ -667,25 +682,19 @@ async fn execute_trigger_compaction(
 
     let timeouts = merged_http.timeout.unwrap_or_default();
 
-    if let Some((ws_source, ws_options)) = websocket {
-        let ws_url = to_websocket_url(&url)?;
-        let mut handshake = WebSocketHandshake::from_http_headers(
-            ws_url,
+    let ws_support = match &request.model.api().implementation {
+        ApiImpl::Language(protocol) => protocol.websocket_support(),
+        _ => None,
+    };
+    if let (Some((ws_source, ws_options)), Some(ws_support)) = (websocket, ws_support)
+        && let Some(handshake) = ws_support.prepare_handshake(
+            &url,
             &http_req.headers,
             request.model.headers(),
             &merged_http.headers,
-        );
-        handshake
-            .headers
-            .entry("openai-beta".into())
-            .or_insert_with(|| WEBSOCKET_PROTOCOL_HEADER.to_owned());
-
-        let ws_body = to_ws_response_create(body)?;
-        let driver = Box::new(OpenResponsesContinuationDriver::new(
-            OPENAI_RESPONSES_ADAPTER,
-            "OpenAI Responses",
-            ws_body,
-        ));
+        )?
+    {
+        let driver = (ws_support.make_driver)(body)?;
         let exec_clone = executor.clone();
         let req_clone = http_req.clone();
         let mw_clone = middlewares.to_vec();
@@ -700,7 +709,7 @@ async fn execute_trigger_compaction(
 
         let exchange = WebSocketChannelExchange {
             handshake,
-            rotate_after: Some(WEBSOCKET_ROTATE_AFTER),
+            rotate_after: ws_support.rotate_after,
             fallback,
             driver,
             request: Some(request.clone()),

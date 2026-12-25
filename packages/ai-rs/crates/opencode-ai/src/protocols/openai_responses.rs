@@ -542,9 +542,41 @@ impl From<OpenAiResponsesOptions> for NativeOptions {
 /// OpenAI Responses protocol (`id = "openai-responses"`, HTTP SSE + WebSocket + compaction).
 pub struct OpenAiResponsesProtocol;
 
-/// Construct the OpenAI Responses [`Api`] handle (used by `providers::openai`, `providers::azure`, and `providers::opencode`).
+/// Construct the OpenAI Responses [`Api`] handle (used by `providers::openai`, `providers::opencode`, and `providers::cloudflare_ai_gateway`).
+#[cfg_attr(
+    not(any(
+        feature = "openai",
+        feature = "opencode",
+        feature = "cloudflare-ai-gateway"
+    )),
+    allow(dead_code)
+)]
 pub fn api() -> Api {
     Api::language("responses", Arc::new(OpenAiResponsesProtocol))
+}
+
+/// Build the base OpenAI Responses WebSocket channel configuration for a host (port of
+/// `OpenAIResponses.channelTransport`), leaving `enabled`, `url`, and `headers` unset.
+pub(crate) fn channel_support(
+    id: &'static str,
+    name: &'static str,
+    rotate_after: Option<Duration>,
+) -> WebSocketProtocolSupport {
+    WebSocketProtocolSupport {
+        rotate_after,
+        enabled: None,
+        url: None,
+        headers: None,
+        make_driver: Box::new(move |body| {
+            let ws_body = to_ws_response_create(body)?;
+            Ok(Box::new(OpenResponsesContinuationDriver::new(
+                id, name, ws_body,
+            )))
+        }),
+        decode_ws_stream: Box::new(|request, execution| {
+            decode_ws_frame_stream(request, execution, true)
+        }),
+    }
 }
 
 impl LanguageProtocol for OpenAiResponsesProtocol {
@@ -577,21 +609,17 @@ impl LanguageProtocol for OpenAiResponsesProtocol {
     }
 
     fn websocket_support(&self) -> Option<WebSocketProtocolSupport> {
-        Some(WebSocketProtocolSupport {
-            rotate_after: Some(WEBSOCKET_ROTATE_AFTER),
-            default_headers: vec![("openai-beta".into(), WEBSOCKET_PROTOCOL_HEADER.to_owned())],
-            make_driver: Box::new(|body| {
-                let ws_body = to_ws_response_create(body)?;
-                Ok(Box::new(OpenResponsesContinuationDriver::new(
-                    OPENAI_RESPONSES_ADAPTER,
-                    "OpenAI Responses",
-                    ws_body,
-                )))
-            }),
-            decode_ws_stream: Box::new(|request, execution| {
-                decode_ws_frame_stream(request, execution, true)
-            }),
-        })
+        let mut support = channel_support(
+            OPENAI_RESPONSES_ADAPTER,
+            "OpenAI Responses",
+            Some(WEBSOCKET_ROTATE_AFTER),
+        );
+        support.headers = Some(Box::new(|headers| {
+            headers
+                .entry("openai-beta".into())
+                .or_insert_with(|| WEBSOCKET_PROTOCOL_HEADER.to_owned());
+        }));
+        Some(support)
     }
 
     fn compaction(&self) -> Option<Arc<dyn CompactionProtocol>> {
