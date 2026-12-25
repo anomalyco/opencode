@@ -165,103 +165,10 @@ impl Usage {
     /// Combine two optional [`Usage`] records across steps or batched requests (mirrors TS `addUsage`).
     #[cfg(feature = "embedding")]
     pub(crate) fn add(left: Option<Self>, right: Option<Self>) -> Option<Self> {
-        let (Some(a), Some(b)) = (left.as_ref(), right.as_ref()) else {
-            return left.or(right);
-        };
-        let sum_u64 = |x: Option<u64>, y: Option<u64>| match (x, y) {
-            (None, None) => None,
-            (l, r) => Some(l.unwrap_or(0).saturating_add(r.unwrap_or(0))),
-        };
-        let sum_f64 = |x: Option<f64>, y: Option<f64>| match (x, y) {
-            (None, None) => None,
-            (l, r) => Some(l.unwrap_or(0.0) + r.unwrap_or(0.0)),
-        };
-        let add_image = |x: Option<&ImageMeter>, y: Option<&ImageMeter>| match (x, y) {
-            (None, None) => None,
-            (Some(m), None) | (None, Some(m)) => Some(m.clone()),
-            (Some(l), Some(r)) => Some(ImageMeter {
-                tokens: sum_u64(l.tokens, r.tokens),
-                images: sum_u64(l.images, r.images),
-                megapixels: sum_f64(l.megapixels, r.megapixels),
-            }),
-        };
-        let add_audio = |x: Option<&AudioMeter>, y: Option<&AudioMeter>| match (x, y) {
-            (None, None) => None,
-            (Some(m), None) | (None, Some(m)) => Some(m.clone()),
-            (Some(l), Some(r)) => Some(AudioMeter {
-                tokens: sum_u64(l.tokens, r.tokens),
-                seconds: sum_f64(l.seconds, r.seconds),
-            }),
-        };
-        let add_video = |x: Option<&VideoMeter>, y: Option<&VideoMeter>| match (x, y) {
-            (None, None) => None,
-            (Some(m), None) | (None, Some(m)) => Some(m.clone()),
-            (Some(l), Some(r)) => Some(VideoMeter {
-                tokens: sum_u64(l.tokens, r.tokens),
-                seconds: sum_f64(l.seconds, r.seconds),
-            }),
-        };
-        let add_image_flow =
-            |x: Option<&UsageFlow<ImageMeter>>, y: Option<&UsageFlow<ImageMeter>>| match (x, y) {
-                (None, None) => None,
-                (Some(f), None) | (None, Some(f)) => Some(f.clone()),
-                (Some(l), Some(r)) => Some(UsageFlow {
-                    input: add_image(l.input.as_ref(), r.input.as_ref()),
-                    output: add_image(l.output.as_ref(), r.output.as_ref()),
-                }),
-            };
-        let add_audio_flow =
-            |x: Option<&UsageFlow<AudioMeter>>, y: Option<&UsageFlow<AudioMeter>>| match (x, y) {
-                (None, None) => None,
-                (Some(f), None) | (None, Some(f)) => Some(f.clone()),
-                (Some(l), Some(r)) => Some(UsageFlow {
-                    input: add_audio(l.input.as_ref(), r.input.as_ref()),
-                    output: add_audio(l.output.as_ref(), r.output.as_ref()),
-                }),
-            };
-        let add_video_flow =
-            |x: Option<&UsageFlow<VideoMeter>>, y: Option<&UsageFlow<VideoMeter>>| match (x, y) {
-                (None, None) => None,
-                (Some(f), None) | (None, Some(f)) => Some(f.clone()),
-                (Some(l), Some(r)) => Some(UsageFlow {
-                    input: add_video(l.input.as_ref(), r.input.as_ref()),
-                    output: add_video(l.output.as_ref(), r.output.as_ref()),
-                }),
-            };
-        let cost = match (&a.cost, &b.cost) {
-            (Some(l), Some(r)) => Some(UsageCost {
-                usd: l.usd + r.usd,
-                source: if l.source == UsageCostSource::Provider
-                    && r.source == UsageCostSource::Provider
-                {
-                    UsageCostSource::Provider
-                } else {
-                    UsageCostSource::Estimate
-                },
-            }),
-            (Some(c), None) | (None, Some(c)) => Some(c.clone()),
-            (None, None) => None,
-        };
-        Some(Self {
-            context_tokens: b.context_tokens.or(a.context_tokens),
-            input_tokens: sum_u64(a.input_tokens, b.input_tokens),
-            output_tokens: sum_u64(a.output_tokens, b.output_tokens),
-            non_cached_input_tokens: sum_u64(a.non_cached_input_tokens, b.non_cached_input_tokens),
-            cache_read_input_tokens: sum_u64(a.cache_read_input_tokens, b.cache_read_input_tokens),
-            cache_write_input_tokens: sum_u64(
-                a.cache_write_input_tokens,
-                b.cache_write_input_tokens,
-            ),
-            reasoning_tokens: sum_u64(a.reasoning_tokens, b.reasoning_tokens),
-            total_tokens: sum_u64(a.total_tokens, b.total_tokens),
-            web_searches: sum_u64(a.web_searches, b.web_searches),
-            image: add_image_flow(a.image.as_ref(), b.image.as_ref()),
-            audio: add_audio_flow(a.audio.as_ref(), b.audio.as_ref()),
-            video: add_video_flow(a.video.as_ref(), b.video.as_ref()),
-            experimental: None,
-            cost,
-            native: None,
-        })
+        match (left.as_ref(), right.as_ref()) {
+            (Some(_), Some(_)) => crate::loop_runner::add_usage(left.as_ref(), right.as_ref()),
+            _ => left.or(right),
+        }
     }
 }
 
@@ -654,9 +561,23 @@ impl EventStream {
     /// On a mid-stream failure, attaches any partial text received so far to [`AiError::partial`].
     pub async fn collect_response(mut self) -> Result<TextResponse> {
         let mut fold = ResponseFold::new();
+        let mut finished = false;
         while let Some(item) = self.inner.next().await {
             match item {
-                Ok(event) => fold.push(event),
+                Ok(event) => {
+                    if finished && !matches!(event, StreamEvent::Raw(_)) {
+                        return Err(AiError::invalid_output(
+                            "stream",
+                            "Provider emitted event after the terminal finish event",
+                            None,
+                        )
+                        .with_partial(fold.partial()));
+                    }
+                    if matches!(event, StreamEvent::Finish(_)) {
+                        finished = true;
+                    }
+                    fold.push(event);
+                }
                 Err(err) => return Err(err.with_partial(fold.partial())),
             }
         }
@@ -684,5 +605,58 @@ impl Stream for EventStream {
 
     fn poll_next(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Self::Item>> {
         self.inner.as_mut().poll_next(cx)
+    }
+}
+
+#[cfg(all(test, feature = "embedding"))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn usage_add_sums_experimental_fields() {
+        let left = Usage {
+            input_tokens: Some(10),
+            experimental: Some(ExperimentalUsage {
+                input_characters: Some(40),
+                plan_credits: Some(1.5),
+            }),
+            ..Usage::default()
+        };
+        let right = Usage {
+            input_tokens: Some(5),
+            experimental: Some(ExperimentalUsage {
+                input_characters: Some(20),
+                plan_credits: Some(2.25),
+            }),
+            ..Usage::default()
+        };
+        let sum = Usage::add(Some(left), Some(right)).unwrap();
+        assert_eq!(sum.input_tokens, Some(15));
+        assert_eq!(
+            sum.experimental,
+            Some(ExperimentalUsage {
+                input_characters: Some(60),
+                plan_credits: Some(3.75),
+            })
+        );
+
+        let one_sided = Usage::add(
+            Some(Usage {
+                experimental: Some(ExperimentalUsage {
+                    input_characters: Some(7),
+                    plan_credits: None,
+                }),
+                ..Usage::default()
+            }),
+            Some(Usage::default()),
+        )
+        .unwrap();
+        assert_eq!(
+            one_sided.experimental,
+            Some(ExperimentalUsage {
+                input_characters: Some(7),
+                plan_credits: None,
+            })
+        );
     }
 }

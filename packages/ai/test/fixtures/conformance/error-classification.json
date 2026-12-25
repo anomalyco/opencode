@@ -93,15 +93,13 @@
     "name": "400 tokenhub 400001 input tokens count exceeds model context limit",
     "status": 400,
     "body": "{\"error\":{\"type\":\"server_error\",\"message\":\"[400001] Input tokens (1185478) exceed the model context limit 1048576. Please shorten the input.\"}}",
-    "expected": { "reason": "ContextOverflow", "retryable": false, "code": "server_error" },
-    "rustPending": true
+    "expected": { "reason": "ContextOverflow", "retryable": false, "code": "server_error" }
   },
   {
     "name": "400 tokenhub model context limit tokens exceeded",
     "status": 400,
     "body": "{\"error\":{\"message\":\"[BadRequestError] Input too long: model context limit 1048576 tokens exceeded\"}}",
-    "expected": { "reason": "ContextOverflow", "retryable": false },
-    "rustPending": true
+    "expected": { "reason": "ContextOverflow", "retryable": false }
   },
   {
     "name": "400 media limit code too_many_images",
@@ -173,8 +171,7 @@
     "name": "429 token_quota_exceeded alongside insufficient balance is quota",
     "status": 429,
     "body": "{\"error\":{\"message\":\"token_quota_exceeded: insufficient balance on account\"}}",
-    "expected": { "reason": "QuotaExceeded", "retryable": false },
-    "rustPending": true
+    "expected": { "reason": "QuotaExceeded", "retryable": false }
   },
   {
     "name": "429 insufficient_quota code",

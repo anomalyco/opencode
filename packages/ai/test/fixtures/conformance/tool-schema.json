@@ -9,22 +9,19 @@
     "name": "none adds object root to empty schema",
     "sanitizer": "none",
     "input": {},
-    "expected": { "type": "object" },
-    "rustPending": true
+    "expected": { "type": "object" }
   },
   {
     "name": "none replaces not-null empty-struct marker with object root",
     "sanitizer": "none",
     "input": { "not": { "type": "null" }, "description": "No args" },
-    "expected": { "type": "object", "description": "No args" },
-    "rustPending": true
+    "expected": { "type": "object", "description": "No args" }
   },
   {
     "name": "none replaces anyOf object-or-array marker with object root",
     "sanitizer": "none",
     "input": { "anyOf": [{ "type": "object" }, { "type": "array" }] },
-    "expected": { "type": "object" },
-    "rustPending": true
+    "expected": { "type": "object" }
   },
   {
     "name": "gemini adds object root to empty schema",

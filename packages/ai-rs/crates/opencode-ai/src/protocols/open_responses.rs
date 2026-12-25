@@ -2233,25 +2233,26 @@ impl ParserState {
             }));
         }
 
-        let reason = if self.refused {
-            FinishReason::ContentFilter
+        let mapped_reason =
+            map_finish_reason(is_completed, incomplete_reason, self.has_function_call);
+        let detail = (mapped_reason == FinishReason::ContentFilter)
+            .then(|| {
+                resp_obj
+                    .and_then(|r| r.get("content_filters"))
+                    .and_then(extract_content_filter_detail)
+            })
+            .flatten();
+        let (reason, raw_reason) = if self.refused && mapped_reason == FinishReason::Stop {
+            (FinishReason::ContentFilter, Some("refusal"))
         } else {
-            map_finish_reason(is_completed, incomplete_reason, self.has_function_call)
+            (mapped_reason, incomplete_reason)
         };
 
         let mut finish = FinishDetails::new(reason);
-        if let Some(raw_r) = incomplete_reason {
+        if let Some(raw_r) = raw_reason {
             finish = finish.with_raw(raw_r);
-        } else if self.refused {
-            finish = finish.with_raw("refusal");
         }
-        if reason == FinishReason::ContentFilter
-            && let Some(detail) = resp_obj
-                .and_then(|r| r.get("content_filters"))
-                .and_then(extract_content_filter_detail)
-        {
-            finish.detail = Some(detail);
-        }
+        finish.detail = detail;
 
         let resp_val = obj.get("response");
         let usage = resp_obj
@@ -2891,5 +2892,96 @@ mod tests {
             null_reason.last(),
             Some(StreamEvent::Finish(f)) if f.finish.reason == FinishReason::ToolCalls
         ));
+    }
+
+    #[test]
+    fn refusal_only_rewrites_stop_finish_reason() {
+        let run = |extra: &[Value], terminal: Value| -> FinishDetails {
+            let provider = Provider::builder("fixture").api(api()).build().unwrap();
+            let request = Request::prompt(provider.try_model("model").unwrap(), "Hi");
+            let mut parser = ParserState::new(&request, Arc::new(BaseAdapter));
+            let refusal = json!({
+                "type": "response.output_item.done",
+                "item": {
+                    "type": "message",
+                    "id": "msg_1",
+                    "role": "assistant",
+                    "content": [{ "type": "refusal", "refusal": "Cannot comply." }]
+                }
+            });
+            let mut out = Vec::new();
+            for frame in std::iter::once(&refusal).chain(extra).chain([&terminal]) {
+                let raw = frame.to_string();
+                out.extend(parser.step(frame, &raw).unwrap());
+            }
+            match out.pop() {
+                Some(StreamEvent::Finish(f)) => f.finish,
+                other => panic!("expected Finish event, got {other:?}"),
+            }
+        };
+
+        let content_filters = json!([{
+            "blocked": true,
+            "source_type": "completion",
+            "content_filter_raw": [{"action": "BLOCK", "result": true, "label": "hate"}]
+        }]);
+        let stop = run(
+            &[],
+            json!({
+                "type": "response.completed",
+                "response": {"id": "resp_1", "content_filters": content_filters}
+            }),
+        );
+        assert_eq!(stop.reason, FinishReason::ContentFilter);
+        assert_eq!(stop.raw.as_deref(), Some("refusal"));
+        assert_eq!(stop.detail, None);
+
+        let filtered = run(
+            &[],
+            json!({
+                "type": "response.incomplete",
+                "response": {
+                    "id": "resp_1b",
+                    "incomplete_details": {"reason": "content_filter"},
+                    "content_filters": content_filters
+                }
+            }),
+        );
+        assert_eq!(filtered.reason, FinishReason::ContentFilter);
+        assert_eq!(filtered.detail.as_deref(), Some("hate"));
+
+        let length = run(
+            &[],
+            json!({
+                "type": "response.incomplete",
+                "response": {"id": "resp_2", "incomplete_details": {"reason": "max_output_tokens"}}
+            }),
+        );
+        assert_eq!(length.reason, FinishReason::Length);
+        assert_eq!(length.raw.as_deref(), Some("max_output_tokens"));
+
+        let tool_call = json!({
+            "type": "response.output_item.done",
+            "item": {
+                "type": "function_call",
+                "id": "fc_1",
+                "call_id": "call_1",
+                "name": "lookup",
+                "arguments": "{}"
+            }
+        });
+        let tools = run(
+            &[tool_call],
+            json!({"type": "response.completed", "response": {"id": "resp_3"}}),
+        );
+        assert_eq!(tools.reason, FinishReason::ToolCalls);
+        assert_eq!(tools.raw, None);
+
+        let unknown = run(
+            &[],
+            json!({"type": "response.incomplete", "response": {"id": "resp_4"}}),
+        );
+        assert_eq!(unknown.reason, FinishReason::Unknown);
+        assert_eq!(unknown.raw, None);
     }
 }

@@ -2281,7 +2281,7 @@ impl ParserState {
 
         let mut choice_finish: Option<FinishDetails> = None;
 
-        if let Some(raw_reason) = choice.finish_reason.as_deref() {
+        if let Some(raw_reason) = choice.finish_reason.as_deref().filter(|s| !s.is_empty()) {
             let mut details = map_finish_reason(raw_reason, raw_str)?;
             if let Some(native_raw) = choice.native_finish_reason.as_deref() {
                 details = details.with_raw(native_raw);
@@ -3051,6 +3051,35 @@ there"));
         assert!(matches!(
             missing_out.back(),
             Some(StreamEvent::Finish(f)) if f.finish.reason == FinishReason::Unknown
+        ));
+    }
+
+    #[test]
+    fn empty_finish_reason_is_ignored_and_does_not_drop_tool_calls() {
+        let mut state = test_state();
+        let mut out = VecDeque::new();
+        state
+            .step_str_into(
+                r#"{"choices":[{"delta":{"tool_calls":[{"index":0,"id":"call_1","function":{"name":"lookup","arguments":"{\"q\":\"a\"}"}}]},"finish_reason":""}]}"#,
+                &mut out,
+            )
+            .unwrap();
+        state
+            .step_str_into(
+                r#"{"choices":[{"delta":{},"finish_reason":"tool_calls"}]}"#,
+                &mut out,
+            )
+            .unwrap();
+        out.extend(state.finalize().unwrap());
+        assert!(out.iter().any(|e| matches!(
+            e,
+            StreamEvent::ToolCall(tc) if tc.id == "call_1" && tc.name == "lookup"
+        )));
+        assert!(matches!(
+            out.back(),
+            Some(StreamEvent::Finish(f))
+                if f.finish.reason == FinishReason::ToolCalls
+                    && f.finish.raw.as_deref() == Some("tool_calls")
         ));
     }
 }
