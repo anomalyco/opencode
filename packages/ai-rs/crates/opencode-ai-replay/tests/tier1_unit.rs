@@ -2455,6 +2455,280 @@ async fn xai_responses_routes_reasoning_and_handles_hosted_tools() {
     );
 }
 
+#[tokio::test]
+async fn xai_responses_websocket_handshake_hosted_tool_and_untyped_error() {
+    use std::collections::VecDeque;
+
+    use opencode_ai::transport::{
+        BoxFuture, WebSocketChannel, WebSocketConnector, WebSocketFrame, WebSocketHandshake,
+        WebSocketOptions, WsBoxFuture,
+    };
+
+    struct FailHttp;
+    impl Transport for FailHttp {
+        fn send(&self, req: HttpRequest) -> BoxFuture<'_, Result<HttpResponse, TransportError>> {
+            panic!("unexpected HTTP request to {}", req.url);
+        }
+    }
+
+    struct StubChannel {
+        sent: Arc<Mutex<Vec<String>>>,
+        frames: VecDeque<String>,
+    }
+    impl WebSocketChannel for StubChannel {
+        fn send(&mut self, frame: WebSocketFrame) -> WsBoxFuture<'_, opencode_ai::Result<()>> {
+            if let WebSocketFrame::Text(text) = frame {
+                self.sent.lock().unwrap().push(text);
+            }
+            Box::pin(async { Ok(()) })
+        }
+        fn recv(&mut self) -> WsBoxFuture<'_, opencode_ai::Result<Option<WebSocketFrame>>> {
+            let next = self.frames.pop_front().map(WebSocketFrame::Text);
+            Box::pin(async move { Ok(next) })
+        }
+        fn close(&mut self) -> WsBoxFuture<'_, opencode_ai::Result<()>> {
+            Box::pin(async { Ok(()) })
+        }
+    }
+
+    struct CaptureWs {
+        handshakes: Mutex<Vec<WebSocketHandshake>>,
+        sent: Arc<Mutex<Vec<String>>>,
+        script: Mutex<VecDeque<Vec<String>>>,
+    }
+    impl WebSocketConnector for CaptureWs {
+        fn connect(
+            &self,
+            _session: &str,
+            handshake: WebSocketHandshake,
+        ) -> WsBoxFuture<'_, opencode_ai::Result<Box<dyn WebSocketChannel>>> {
+            self.handshakes.lock().unwrap().push(handshake);
+            let frames = self.script.lock().unwrap().pop_front().unwrap_or_default();
+            let channel = StubChannel {
+                sent: self.sent.clone(),
+                frames: VecDeque::from(frames),
+            };
+            Box::pin(async move { Ok(Box::new(channel) as Box<dyn WebSocketChannel>) })
+        }
+    }
+
+    let envelope = json!({
+        "error": {
+            "message": "Request validation error: {\"code\":\"400\",\"error\":\"Argument not supported: instructions and previous_response_id together\"}",
+            "type": "api_error",
+        }
+    })
+    .to_string();
+
+    let ws = Arc::new(CaptureWs {
+        handshakes: Mutex::new(Vec::new()),
+        sent: Arc::new(Mutex::new(Vec::new())),
+        script: Mutex::new(VecDeque::from([
+            vec![
+                json!({ "type": "response.created", "response": { "id": "resp_xai" } }).to_string(),
+                json!({
+                    "type": "response.output_item.done",
+                    "item": { "type": "x_search_call", "id": "xs_1", "status": "completed", "action": { "query": "news" } }
+                })
+                .to_string(),
+                json!({ "type": "response.completed", "response": { "id": "resp_xai" } })
+                    .to_string(),
+            ],
+            vec![envelope.clone()],
+        ])),
+    });
+
+    let client = Client::builder()
+        .transport(Arc::new(FailHttp))
+        .websocket_connector(ws.clone())
+        .build()
+        .unwrap();
+    let model = xai::Xai::from_env().api_key("test").model("grok-4.6");
+
+    let res = client
+        .generate(Request::prompt(model.clone(), "Say hello."))
+        .websocket(WebSocketOptions::session("xai-s1"))
+        .await
+        .unwrap();
+    assert_eq!(res.finish.reason, FinishReason::Stop);
+    assert_eq!(res.message.tool_calls()[0].name, "x_search");
+    assert_eq!(res.message.tool_calls()[0].provider_executed, Some(true));
+
+    {
+        let handshakes = ws.handshakes.lock().unwrap();
+        assert_eq!(handshakes[0].url, "wss://api.x.ai/v1/responses");
+        assert_eq!(
+            handshakes[0]
+                .headers
+                .get("authorization")
+                .map(String::as_str),
+            Some("Bearer test")
+        );
+        assert!(!handshakes[0].headers.contains_key("openai-beta"));
+    }
+
+    let sent: Value = serde_json::from_str(&ws.sent.lock().unwrap()[0]).unwrap();
+    assert_eq!(sent["type"], "response.create");
+    assert_eq!(sent["model"], "grok-4.6");
+    assert_eq!(sent["store"], false);
+    assert!(sent.get("stream").is_none());
+
+    let err = client
+        .generate(Request::prompt(model, "Hello"))
+        .websocket(WebSocketOptions::session("xai-s2"))
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(err.reason(), AiErrorReason::Provider { .. }),
+        "expected Provider error, got {err:?}"
+    );
+    assert!(
+        err.message()
+            .contains("Argument not supported: instructions and previous_response_id together")
+    );
+    assert_eq!(err.body(), Some(envelope.as_str()));
+}
+
+#[tokio::test]
+async fn xai_responses_endpoint_compaction_parity() {
+    use opencode_ai::{CompactionContent, CompactionMechanism};
+
+    let model = xai::Xai::from_env().api_key("test").model("grok-4.6");
+    let chat_model = xai::Xai::from_env().api_key("test").chat("grok-4.6");
+
+    let (client, captured) = MockTransport::fixed_raw(
+        200,
+        "application/json",
+        json!({
+            "object": "response.compaction",
+            "output": [
+                { "type": "message", "role": "developer", "content": "Keep the context" },
+                { "type": "compaction", "id": "cmp_1", "encrypted_content": "opaque" }
+            ],
+            "usage": { "input_tokens": 100, "output_tokens": 20, "total_tokens": 120 }
+        })
+        .to_string(),
+    );
+
+    assert!(client.can_compact(
+        &Request::prompt(model.clone(), "hi"),
+        CompactionMechanism::Endpoint
+    ));
+    assert!(!client.can_compact(
+        &Request::prompt(model.clone(), "hi"),
+        CompactionMechanism::Trigger
+    ));
+    assert!(!client.can_compact(
+        &Request::prompt(chat_model.clone(), "hi"),
+        CompactionMechanism::Endpoint
+    ));
+    assert!(!client.can_compact(
+        &Request::prompt(chat_model, "hi"),
+        CompactionMechanism::Trigger
+    ));
+
+    let trigger_err = client
+        .compact_checkpoint(Request::prompt(model.clone(), "hi"))
+        .await
+        .unwrap_err();
+    assert!(matches!(
+        trigger_err.reason(),
+        AiErrorReason::Unsupported { .. }
+    ));
+    assert!(captured.lock().unwrap().is_empty());
+
+    let hosted = json!({ "type": "x_search_call", "id": "hosted_1", "status": "completed" });
+    let mut inner = Map::new();
+    inner.insert("itemId".into(), json!("hosted_1"));
+    let mut meta = NativeMetadata::new();
+    meta.insert("xai".into(), inner);
+
+    let req = Request::messages(
+        model.clone(),
+        [Message::assistant_parts([
+            AssistantContentPart::ToolResult(ToolResultPart {
+                id: "hosted_1".into(),
+                name: "x_search_call".into(),
+                namespace: None,
+                result: ToolResultValue::Json {
+                    value: hosted.clone(),
+                },
+                running: None,
+                provider_executed: Some(true),
+                cache: None,
+                native: Some(meta),
+            }),
+        ])],
+    )
+    .system("Keep the context")
+    // Unrelated generation-only option is rejected by `generate` but ignored by `/compact`.
+    .provider_options(
+        opencode_ai::providers::openai::OpenAiResponsesOptions::default().context_management(vec![
+            opencode_ai::providers::openai::ContextManagementEntry::compaction(Some(50_000)),
+        ]),
+    )
+    .http(HttpOptions::default().body(json!({ "stream": true, "store": false, "extra": 1 })));
+
+    let compacted = client.compact(req).await.unwrap();
+    assert_eq!(compacted.replacement.len(), 1);
+    match &compacted.replacement[0] {
+        Message::Assistant(msg) => match &msg.content[0] {
+            AssistantContentPart::Compaction(part) => {
+                assert_eq!(part.provider.as_ref().map(|p| p.as_str()), Some("xai"));
+                assert_eq!(part.id.as_deref(), Some("cmp_1"));
+                assert_eq!(
+                    part.content,
+                    CompactionContent::Encrypted("opaque".to_owned())
+                );
+            }
+            other => panic!("expected compaction part, got {other:?}"),
+        },
+        other => panic!("expected assistant message, got {other:?}"),
+    }
+    let usage = compacted.usage.expect("expected usage");
+    assert_eq!(usage.input_tokens, Some(100));
+    assert_eq!(usage.output_tokens, Some(20));
+    assert!(usage.native.as_ref().unwrap().contains_key("xai"));
+
+    {
+        let reqs = captured.lock().unwrap();
+        assert_eq!(reqs.len(), 1);
+        assert_eq!(reqs[0].method, "POST");
+        assert_eq!(reqs[0].url, "https://api.x.ai/v1/responses/compact");
+        assert_eq!(
+            reqs[0].headers.get("authorization").map(String::as_str),
+            Some("Bearer test")
+        );
+        let body: Value = serde_json::from_slice(reqs[0].body.as_ref().unwrap()).unwrap();
+        assert_eq!(
+            body,
+            json!({
+                "model": "grok-4.6",
+                "input": [
+                    { "type": "message", "role": "developer", "content": "Keep the context" },
+                    hosted,
+                ],
+                "include": ["reasoning.encrypted_content"],
+                "extra": 1,
+            })
+        );
+    }
+
+    let bad_tool_err = client
+        .compact(Request::prompt(model, "hi").tools([ToolDefinition::hosted(
+            "unsupported",
+            "Generation only",
+            "unsupported",
+            json!({}),
+        )]))
+        .await
+        .unwrap_err();
+    assert!(matches!(
+        bad_tool_err.reason(),
+        AiErrorReason::InvalidRequest { .. }
+    ));
+}
+
 // =============================================================================
 // 9. Mistral Chat (mistral-chat.test.ts)
 // =============================================================================

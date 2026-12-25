@@ -5,6 +5,7 @@ use std::borrow::Cow;
 #[cfg(any(
     test,
     feature = "openai-responses",
+    feature = "xai",
     feature = "mistral",
     feature = "google-vertex",
     feature = "amazon-bedrock"
@@ -26,7 +27,7 @@ use crate::schema::events::{StreamEvent, ToolCallEvent, ToolInputErrorEvent};
 use crate::schema::finish::FinishReason;
 #[cfg(feature = "google")]
 use crate::schema::media::MediaAsset;
-#[cfg(any(test, feature = "openai-responses"))]
+#[cfg(any(test, feature = "openai-responses", feature = "xai"))]
 use crate::schema::messages::EffortPart;
 use crate::schema::messages::Message;
 #[cfg(any(test, any_language_protocol))]
@@ -40,7 +41,11 @@ use crate::schema::options::NativeMetadata;
     feature = "opencode"
 ))]
 use crate::schema::options::NativeOptions;
+#[cfg(any(test, feature = "openai-responses"))]
+use crate::schema::options::ReasoningEffort;
 use crate::schema::options::ToolSchemaSanitizer;
+#[cfg(any(test, feature = "openai-responses", feature = "xai"))]
+use crate::schema::options::ToolUpdateKind;
 #[cfg(any(
     feature = "decision",
     feature = "embedding",
@@ -51,10 +56,8 @@ use crate::schema::options::ToolSchemaSanitizer;
     feature = "opencode"
 ))]
 use crate::schema::options::deep_merge_json;
-#[cfg(any(test, feature = "openai-responses"))]
-use crate::schema::options::{ReasoningEffort, ToolUpdateKind};
 use crate::schema::request::Request;
-#[cfg(any(test, feature = "openai-responses"))]
+#[cfg(any(test, feature = "openai-responses", feature = "xai"))]
 use crate::schema::tools::ToolChanges;
 #[cfg(any(test, any_language_protocol))]
 use crate::schema::tools::ToolResultValue;
@@ -1303,7 +1306,7 @@ pub(crate) fn apply_openai_request_ttl(ttl: Option<&str>, body: &mut Map<String,
 // =============================================================================
 
 /// Whether a system message is a pure reasoning-effort update marker.
-#[cfg(any(test, feature = "openai-responses"))]
+#[cfg(any(test, feature = "openai-responses", feature = "xai"))]
 pub fn effort_update(message: &Message) -> Option<&EffortPart> {
     match message {
         Message::System(sys) if sys.content.is_empty() && sys.tools.is_none() => {
@@ -1332,7 +1335,7 @@ pub fn adds_tools(request: &Request) -> bool {
 }
 
 /// Remove all reasoning-effort markers from `request.messages`.
-#[cfg(any(test, feature = "openai-responses"))]
+#[cfg(any(test, feature = "openai-responses", feature = "xai"))]
 pub fn strip_effort_updates(request: &Request) -> Request {
     let mut next = request.clone();
     next.messages.retain(|m| effort_update(m).is_none());
@@ -1356,7 +1359,7 @@ pub fn resolve_effort_updates(
     (Cow::Borrowed(request), initial_effort)
 }
 
-#[cfg(any(test, feature = "openai-responses"))]
+#[cfg(any(test, feature = "openai-responses", feature = "xai"))]
 pub fn fold_tools(tools: &[ToolEntry], add: &[ToolEntry], remove: &[String]) -> Vec<ToolEntry> {
     let added_map: HashMap<&str, &ToolEntry> = add.iter().map(|t| (t.name(), t)).collect();
     let mut kept: Vec<ToolEntry> = tools
@@ -1378,7 +1381,7 @@ pub fn fold_tools(tools: &[ToolEntry], add: &[ToolEntry], remove: &[String]) -> 
     kept
 }
 
-#[cfg(any(test, feature = "openai-responses"))]
+#[cfg(any(test, feature = "openai-responses", feature = "xai"))]
 fn withdrawn_tools(before: &[ToolEntry], after: &[ToolEntry]) -> Vec<String> {
     let kept: HashSet<String> = flatten_tools(after).into_iter().map(|t| t.name).collect();
     flatten_tools(before)
@@ -1389,12 +1392,12 @@ fn withdrawn_tools(before: &[ToolEntry], after: &[ToolEntry]) -> Vec<String> {
 }
 
 /// Fold every `Message::tools(...)` marker into the request's top-level `tools`.
-#[cfg(any(test, feature = "openai-responses"))]
+#[cfg(any(test, feature = "openai-responses", feature = "xai"))]
 pub fn fold_tool_updates(request: Request) -> Request {
     plan_tool_updates_with(request, &[], |_| true, |_, _| true)
 }
 
-#[cfg(any(test, feature = "openai-responses"))]
+#[cfg(any(test, feature = "openai-responses", feature = "xai"))]
 fn plan_tool_updates_with(
     request: Request,
     supported: &[ToolUpdateKind],
