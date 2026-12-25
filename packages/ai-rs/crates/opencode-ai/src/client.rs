@@ -1275,8 +1275,16 @@ fn inject_reasoning_effort(
 
 fn prepare_request(request: &Request, protocol: &dyn LanguageProtocol) -> Request {
     let mut resolved = apply_async_tools(request, protocol.supports_async_tools());
-    if resolved.top_p.is_none() {
-        resolved.top_p = request.model.default_top_p();
+    let defaults = request.model.generation();
+    resolved.max_tokens = resolved.max_tokens.or(defaults.max_tokens);
+    resolved.temperature = resolved.temperature.or(defaults.temperature);
+    resolved.top_p = resolved.top_p.or(defaults.top_p);
+    resolved.top_k = resolved.top_k.or(defaults.top_k);
+    resolved.frequency_penalty = resolved.frequency_penalty.or(defaults.frequency_penalty);
+    resolved.presence_penalty = resolved.presence_penalty.or(defaults.presence_penalty);
+    resolved.seed = resolved.seed.or(defaults.seed);
+    if resolved.stop.is_none() {
+        resolved.stop = defaults.stop.clone();
     }
     let mut effective_native = request.model.native_defaults().clone();
     if let Some(effort) = &request.reasoning_effort {
@@ -2213,5 +2221,152 @@ mod tests {
         let cost = resp.usage.unwrap().cost.unwrap();
         assert_eq!(cost.source, UsageCostSource::Estimate);
         assert!((cost.usd - 6.0).abs() < 1e-9, "got {}", cost.usd);
+    }
+
+    #[test]
+    fn prepare_request_merges_model_generation_defaults_with_precedence() {
+        use crate::provider::ModelDefinition;
+        use crate::schema::options::{Capabilities, GenerationOptions};
+
+        struct NoopProto;
+        impl LanguageProtocol for NoopProto {
+            fn id(&self) -> &'static str {
+                "noop"
+            }
+            fn path(&self) -> &'static str {
+                "/v1/chat"
+            }
+            fn encode_request(
+                &self,
+                _request: &Request,
+            ) -> Result<serde_json::Map<String, serde_json::Value>> {
+                Ok(serde_json::Map::new())
+            }
+            fn decode_stream(
+                &self,
+                _request: &Request,
+                _response: crate::transport::ExecutedResponse,
+            ) -> EventStream {
+                unreachable!()
+            }
+        }
+
+        let api = Api::language("noop", Arc::new(NoopProto)).with(|o| {
+            o.default_top_p = Some(0.95);
+        });
+        let provider = Provider::builder("stub")
+            .base_url("https://example.invalid")
+            .api(api)
+            .catalog_model(
+                "noop",
+                "m",
+                ModelDefinition::default().generation(
+                    GenerationOptions::new()
+                        .max_tokens(100)
+                        .temperature(0.8)
+                        .top_k(40)
+                        .frequency_penalty(0.1)
+                        .presence_penalty(0.2)
+                        .seed(7)
+                        .stop(["catalog"]),
+                ),
+            )
+            .build()
+            .unwrap();
+
+        // API default_top_p < catalog_model < explicit ModelDefinition.
+        let model = provider
+            .try_model_with(
+                "m",
+                ModelDefinition::default().generation(
+                    GenerationOptions::new()
+                        .max_tokens(200)
+                        .temperature(0.5)
+                        .stop(["model"]),
+                ),
+            )
+            .unwrap();
+        assert_eq!(model.default_top_p(), Some(0.95));
+
+        let from_defaults = prepare_request(&Request::prompt(model.clone(), "hi"), &NoopProto);
+        assert_eq!(from_defaults.max_tokens, Some(200));
+        assert_eq!(from_defaults.temperature, Some(0.5));
+        assert_eq!(from_defaults.top_p, Some(0.95));
+        assert_eq!(from_defaults.top_k, Some(40));
+        assert_eq!(from_defaults.frequency_penalty, Some(0.1));
+        assert_eq!(from_defaults.presence_penalty, Some(0.2));
+        assert_eq!(from_defaults.seed, Some(7));
+        assert_eq!(from_defaults.stop, Some(vec!["model".to_owned()]));
+
+        // ModelDefinition top_p overrides API default_top_p, and request wins per field (including empty stop).
+        let model_top_p = provider
+            .try_model_with(
+                "m",
+                ModelDefinition::default().generation(GenerationOptions::new().top_p(0.7)),
+            )
+            .unwrap();
+        assert_eq!(model_top_p.default_top_p(), Some(0.7));
+
+        let req = Request::prompt(model_top_p, "hi")
+            .max_tokens(300)
+            .temperature(0.2)
+            .top_p(0.6)
+            .top_k(10)
+            .frequency_penalty(0.3)
+            .presence_penalty(0.4)
+            .seed(42)
+            .stop(Vec::<String>::new());
+        let overridden = prepare_request(&req, &NoopProto);
+        assert_eq!(overridden.max_tokens, Some(300));
+        assert_eq!(overridden.temperature, Some(0.2));
+        assert_eq!(overridden.top_p, Some(0.6));
+        assert_eq!(overridden.top_k, Some(10));
+        assert_eq!(overridden.frequency_penalty, Some(0.3));
+        assert_eq!(overridden.presence_penalty, Some(0.4));
+        assert_eq!(overridden.seed, Some(42));
+        assert_eq!(overridden.stop, Some(Vec::new()));
+
+        // Unsupported sampling capabilities strip merged model defaults while keeping other defaults.
+        let restricted = provider
+            .try_model_with(
+                "m",
+                ModelDefinition::default()
+                    .capabilities(Capabilities {
+                        temperature: Some(false),
+                        top_p: Some(false),
+                        top_k: Some(false),
+                        ..Capabilities::default()
+                    })
+                    .generation(
+                        GenerationOptions::new()
+                            .max_tokens(50)
+                            .temperature(0.5)
+                            .top_p(0.8)
+                            .top_k(20),
+                    ),
+            )
+            .unwrap();
+        let stripped = prepare_request(&Request::prompt(restricted, "hi"), &NoopProto);
+        assert_eq!(stripped.temperature, None);
+        assert_eq!(stripped.top_p, None);
+        assert_eq!(stripped.top_k, None);
+        assert_eq!(stripped.max_tokens, Some(50));
+        assert_eq!(stripped.seed, Some(7));
+    }
+
+    #[test]
+    fn join_url_replaces_existing_query_param_without_duplicates() {
+        let mut query = std::collections::BTreeMap::new();
+        query.insert("deployment".to_owned(), "private".to_owned());
+        let url = join_url(
+            "https://gateway.example/v1",
+            "/chat/completions?deployment=old&keep=1",
+            &query,
+        )
+        .unwrap();
+        assert_eq!(
+            url,
+            "https://gateway.example/v1/chat/completions?keep=1&deployment=private"
+        );
     }
 }

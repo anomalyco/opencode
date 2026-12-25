@@ -346,11 +346,11 @@ pub use schema::options::{
     CachePolicy, CachePolicyObject, CachePrice, CacheTarget, CacheTierConfig, CacheWritePrice,
     Capabilities, ClientTls, Compatibility, CostBound, CostCondition, CostFactor, CostMultiplier,
     CostValue, CostWhen, DEFAULT_CHUNK_TIMEOUT, DEFAULT_HEADERS_TIMEOUT, ExplicitCacheCapability,
-    FreeformFormat, HttpOptions, MaxTokensField, MediaInput, ModelCost, ModelLimits,
-    ModelModalities, NativeMetadata, ReasoningBudget, ReasoningCapabilities, ReasoningDefault,
-    ReasoningEffort, RequestEncoding, Resolution, ServiceTier, SpeechFormat, TextCost, Timeout,
-    TimeoutConfig, TokenPrice, TokenPriceOverride, ToolCapabilities, ToolChoiceCapability,
-    ToolSchemaSanitizer, ToolUpdateKind, UnitCost, UnitCostOverride,
+    FreeformFormat, GenerationOptions, HttpOptions, MaxTokensField, MediaInput, ModelCost,
+    ModelLimits, ModelModalities, NativeMetadata, ReasoningBudget, ReasoningCapabilities,
+    ReasoningDefault, ReasoningEffort, RequestEncoding, Resolution, ServiceTier, SpeechFormat,
+    TextCost, Timeout, TimeoutConfig, TokenPrice, TokenPriceOverride, ToolCapabilities,
+    ToolChoiceCapability, ToolSchemaSanitizer, ToolUpdateKind, UnitCost, UnitCostOverride,
 };
 #[cfg(feature = "decision")]
 pub use schema::provider_options::DecisionProviderOptions;

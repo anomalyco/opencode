@@ -661,9 +661,21 @@ pub fn join_url(base_url: &str, path: &str, query: &BTreeMap<String, String>) ->
         AiError::invalid_request(format!("Invalid request URL `{combined}`: {err}"))
     })?;
     if !query.is_empty() {
-        let mut pairs = parsed.query_pairs_mut();
-        for (k, v) in query {
-            pairs.append_pair(k, v);
+        if parsed.query().is_some() {
+            let existing: Vec<(String, String)> = parsed
+                .query_pairs()
+                .filter(|(k, _)| !query.contains_key(k.as_ref()))
+                .map(|(k, v)| (k.into_owned(), v.into_owned()))
+                .collect();
+            let mut pairs = parsed.query_pairs_mut();
+            pairs.clear();
+            pairs.extend_pairs(existing);
+            pairs.extend_pairs(query.iter());
+        } else {
+            let mut pairs = parsed.query_pairs_mut();
+            for (k, v) in query {
+                pairs.append_pair(k, v);
+            }
         }
     }
     Ok(parsed.to_string())
