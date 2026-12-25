@@ -73,6 +73,7 @@ features/settings/src/pages/about/notices.rs | Default | 2 | a notice's name: an
 features/settings/src/pages/providers/view.rs | Default | 1 | View all providers: Desktop's reset names .settings-providers-view-all (styles.css:15)
 
 # Text links (`.link`)
+crates/opencode-ui/src/markdown_tokens.rs | link | 1 | not a text link: the Markdown style's link ink
 crates/opencode-ui/src/style.rs | link | 1 | not a text link: the Markdown style's link ink
 crates/session-view/src/timeline/parts.rs | link | 1 | a link in a user message: packages/session-ui/src/components/message-part.css:200 [data-slot=user-message-link] pointer
 crates/session-view/src/tools/plain.rs | link | 1 | a URL in a tool's text: official's linked-text-link is a plain <a>, the arrow (packages/ui/src/styles/base.css:84): link_cursor(Cursor::Default) follows it
