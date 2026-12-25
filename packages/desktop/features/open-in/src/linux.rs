@@ -67,6 +67,61 @@ fn spec_for(app: &str) -> Option<LinuxSpec> {
             fixed: &["/opt/android-studio/bin/studio.sh", "/usr/local/android-studio/bin/studio.sh"],
             flatpak: &["com.google.AndroidStudio"],
         },
+        "idea" => LinuxSpec {
+            commands: &["idea", "idea.sh", "intellij-idea"],
+            fixed: &[],
+            flatpak: &["com.jetbrains.IntelliJ-IDEA-Ultimate"],
+        },
+        "pycharm" => LinuxSpec {
+            commands: &["pycharm", "pycharm.sh"],
+            fixed: &[],
+            flatpak: &["com.jetbrains.PyCharm-Professional"],
+        },
+        "webstorm" => LinuxSpec {
+            commands: &["webstorm", "webstorm.sh"],
+            fixed: &[],
+            flatpak: &["com.jetbrains.WebStorm"],
+        },
+        "phpstorm" => LinuxSpec {
+            commands: &["phpstorm", "phpstorm.sh"],
+            fixed: &[],
+            flatpak: &["com.jetbrains.PhpStorm"],
+        },
+        "goland" => LinuxSpec {
+            commands: &["goland", "goland.sh"],
+            fixed: &[],
+            flatpak: &["com.jetbrains.GoLand"],
+        },
+        "rustrover" => LinuxSpec {
+            commands: &["rustrover", "rustrover.sh"],
+            fixed: &[],
+            flatpak: &["com.jetbrains.RustRover"],
+        },
+        "clion" => LinuxSpec {
+            commands: &["clion", "clion.sh"],
+            fixed: &[],
+            flatpak: &["com.jetbrains.CLion"],
+        },
+        "rider" => LinuxSpec {
+            commands: &["rider", "rider.sh"],
+            fixed: &[],
+            flatpak: &["com.jetbrains.Rider"],
+        },
+        "rubymine" => LinuxSpec {
+            commands: &["rubymine", "rubymine.sh"],
+            fixed: &[],
+            flatpak: &["com.jetbrains.RubyMine"],
+        },
+        "datagrip" => LinuxSpec {
+            commands: &["datagrip", "datagrip.sh"],
+            fixed: &[],
+            flatpak: &["com.jetbrains.DataGrip"],
+        },
+        "dataspell" => LinuxSpec {
+            commands: &["dataspell", "dataspell.sh"],
+            fixed: &[],
+            flatpak: &[],
+        },
         "subl" => LinuxSpec {
             commands: &["subl", "sublime_text"],
             fixed: &["/opt/sublime_text/sublime_text"],

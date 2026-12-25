@@ -2,10 +2,7 @@
 //! open an external URL, as Desktop's file panel does (`gui-plugins/src/file/open-in-app.tsx`,
 //! `desktop/src/main/files`).
 //!
-//! Each platform lists Desktop's apps for it (macOS's editors and terminals; on Windows VS Code,
-//! Cursor, Zed, PowerShell, Windows Terminal, and beyond Desktop's PowerShell 7, then Sublime
-//! Text; on Linux VS Code, Cursor, Zed, Antigravity, Terminal, Ghostty, Android Studio, and
-//! Sublime Text), only those installed (checked once, off the UI thread), with the file manager
+//! Each platform lists only installed apps (checked once, off the UI thread), with the file manager
 //! first (Finder, File Explorer, File Manager). The choice is kept across launches and defaults to
 //! the file manager, as Desktop's does. Nothing shows unless the server shares this machine's
 //! files.
@@ -65,6 +62,17 @@ pub const APPS: &[OpenApp] = &[
     app("warp", opencode_i18n::key!("plugin.file.open.app.warp"), "warp", "dev.warp.Warp-Stable"),
     app("xcode", opencode_i18n::key!("plugin.file.open.app.xcode"), "xcode", "com.apple.dt.Xcode"),
     app("android-studio", opencode_i18n::key!("plugin.file.open.app.androidStudio"), "android-studio", "com.google.android.studio"),
+    app("intellij", opencode_i18n::key!("plugin.file.open.app.intellij"), "intellij", "com.jetbrains.intellij"),
+    app("pycharm", opencode_i18n::key!("plugin.file.open.app.pycharm"), "pycharm", "com.jetbrains.pycharm"),
+    app("webstorm", opencode_i18n::key!("plugin.file.open.app.webstorm"), "webstorm", "com.jetbrains.WebStorm"),
+    app("phpstorm", opencode_i18n::key!("plugin.file.open.app.phpstorm"), "phpstorm", "com.jetbrains.PhpStorm"),
+    app("goland", opencode_i18n::key!("plugin.file.open.app.goland"), "goland", "com.jetbrains.goland"),
+    app("rustrover", opencode_i18n::key!("plugin.file.open.app.rustrover"), "rustrover", "com.jetbrains.rustrover"),
+    app("clion", opencode_i18n::key!("plugin.file.open.app.clion"), "clion", "com.jetbrains.CLion"),
+    app("rider", opencode_i18n::key!("plugin.file.open.app.rider"), "rider", "com.jetbrains.rider"),
+    app("rubymine", opencode_i18n::key!("plugin.file.open.app.rubymine"), "rubymine", "com.jetbrains.rubymine"),
+    app("datagrip", opencode_i18n::key!("plugin.file.open.app.datagrip"), "datagrip", "com.jetbrains.datagrip"),
+    app("dataspell", opencode_i18n::key!("plugin.file.open.app.dataspell"), "dataspell", "com.jetbrains.dataspell"),
     app("sublime-text", opencode_i18n::key!("plugin.file.open.app.sublimeText"), "sublime-text", "com.sublimetext.4"),
 ];
 
@@ -91,6 +99,17 @@ pub const APPS: &[OpenApp] = &[
     app("terminal", opencode_i18n::key!("plugin.file.open.app.terminal"), "terminal", "terminal"),
     app("ghostty", opencode_i18n::key!("plugin.file.open.app.ghostty"), "ghostty", "ghostty"),
     app("android-studio", opencode_i18n::key!("plugin.file.open.app.androidStudio"), "android-studio", "android-studio"),
+    app("intellij", opencode_i18n::key!("plugin.file.open.app.intellij"), "intellij", "idea"),
+    app("pycharm", opencode_i18n::key!("plugin.file.open.app.pycharm"), "pycharm", "pycharm"),
+    app("webstorm", opencode_i18n::key!("plugin.file.open.app.webstorm"), "webstorm", "webstorm"),
+    app("phpstorm", opencode_i18n::key!("plugin.file.open.app.phpstorm"), "phpstorm", "phpstorm"),
+    app("goland", opencode_i18n::key!("plugin.file.open.app.goland"), "goland", "goland"),
+    app("rustrover", opencode_i18n::key!("plugin.file.open.app.rustrover"), "rustrover", "rustrover"),
+    app("clion", opencode_i18n::key!("plugin.file.open.app.clion"), "clion", "clion"),
+    app("rider", opencode_i18n::key!("plugin.file.open.app.rider"), "rider", "rider"),
+    app("rubymine", opencode_i18n::key!("plugin.file.open.app.rubymine"), "rubymine", "rubymine"),
+    app("datagrip", opencode_i18n::key!("plugin.file.open.app.datagrip"), "datagrip", "datagrip"),
+    app("dataspell", opencode_i18n::key!("plugin.file.open.app.dataspell"), "dataspell", "dataspell"),
     app("sublime-text", opencode_i18n::key!("plugin.file.open.app.sublimeText"), "sublime-text", "subl"),
 ];
 
