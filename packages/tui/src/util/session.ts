@@ -111,11 +111,19 @@ export function scriptLabel(messages: readonly SessionMessageInfo[], job: JobInf
         : [],
     )
     .at(-1)
-  const line = code
-    ?.split("\n")
-    .map((item) => item.trim())
-    .find((item) => item.length > 0)
+  const line = code ? firstNonEmptyLine(code) : undefined
   return line ?? job.title ?? "Script"
+}
+
+function firstNonEmptyLine(value: string) {
+  let start = 0
+  while (start <= value.length) {
+    const newline = value.indexOf("\n", start)
+    const line = value.slice(start, newline === -1 ? value.length : newline).trim()
+    if (line) return line
+    if (newline === -1) return
+    start = newline + 1
+  }
 }
 
 type ListedJob = Extract<JobInfo, { kind: "codemode" | "image" | "video" }>

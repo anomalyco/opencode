@@ -109,7 +109,7 @@ import { useMediaSources } from "../../component/media/source"
 import { useClipboard } from "../../context/clipboard"
 import { nextThinkingMode, type ThinkingMode } from "../../context/thinking"
 import { getScrollAcceleration } from "../../util/scroll"
-import { collapseShellOutput, collapseToolOutput } from "../../util/collapse-tool-output"
+import { collapseShellOutput, collapseToolOutput, createShellOutputCollapser } from "../../util/collapse-tool-output"
 import { Keymap, type KeymapCommand } from "../../context/keymap"
 import { usePathFormatter } from "../../context/path-format"
 import { useLocation } from "../../context/location"
@@ -3559,7 +3559,34 @@ function ShellDisplay(props: {
   const maxChars = createMemo(() => maxLines * Math.max(20, ctx.width - 8 - (isRunning() ? 2 : 0)))
   const prefix = createMemo(() => (workdir() && workdir() !== "." ? `cd ${workdir()} && ` : ""))
   const input = createMemo(() => (props.command ? `${isRunning() ? "" : "$ "}${prefix()}${props.command}` : ""))
-  const collapsed = createMemo(() => collapseShellOutput(input(), output(), maxLines, maxChars()))
+  let stream: ReturnType<typeof createShellOutputCollapser> | undefined
+  let streamInput = ""
+  let streamMaxChars = 0
+  let streamOutput = ""
+  let streamResult: ReturnType<typeof collapseShellOutput> | undefined
+  const collapsed = createMemo(() => {
+    const nextInput = input()
+    const nextOutput = output()
+    const nextMaxChars = maxChars()
+    if (
+      !stream ||
+      nextInput !== streamInput ||
+      nextMaxChars !== streamMaxChars ||
+      !nextOutput.startsWith(streamOutput)
+    ) {
+      stream = createShellOutputCollapser(nextInput, maxLines, nextMaxChars)
+      streamInput = nextInput
+      streamMaxChars = nextMaxChars
+      streamOutput = nextOutput
+      streamResult = stream.append(nextOutput)
+      return streamResult
+    }
+    if (nextOutput !== streamOutput) {
+      streamResult = stream.append(nextOutput.slice(streamOutput.length))
+      streamOutput = nextOutput
+    }
+    return streamResult!
+  })
   const limitedInput = createMemo(() => (expanded() ? input() : collapsed().input))
   const limitedOutput = createMemo(() => (expanded() ? output() : collapsed().output))
   const expandable = createMemo(() => Boolean(props.shellID) || collapsed().overflow)
