@@ -30,7 +30,14 @@ const ROUTE: MediaIdentity = MediaIdentity::new("xai-video", "xAI Video", "xai")
 
 const STATUS_TABLE: &[(&str, StatusState)] = &[
     ("pending", StatusState::Running),
+    ("queued", StatusState::Running),
+    ("running", StatusState::Running),
+    ("processing", StatusState::Running),
+    ("in_progress", StatusState::Running),
     ("done", StatusState::Completed),
+    ("completed", StatusState::Completed),
+    ("cancelled", StatusState::Cancelled),
+    ("canceled", StatusState::Cancelled),
     ("failed", StatusState::Failed),
     ("expired", StatusState::Expired),
 ];
@@ -79,6 +86,13 @@ fn media_input_json(asset: &MediaAsset) -> Result<Value> {
 }
 
 fn map_job_status(output: &TextOutput, doc: &XaiVideoStatusDoc) -> Result<GenerationStatus> {
+    if doc.status == "expired"
+        && doc.phase.as_deref().is_some_and(|p| {
+            p.eq_ignore_ascii_case("cancelled") || p.eq_ignore_ascii_case("canceled")
+        })
+    {
+        return Ok(GenerationStatus::Cancelled);
+    }
     output.map_status(STATUS_TABLE, &doc.status, || {
         let code = doc.error.as_ref().and_then(|e| e.code.as_deref());
         let detail = doc.error.as_ref().and_then(|e| e.message.as_deref());
@@ -258,9 +272,14 @@ impl VideoRouteProtocol for XaiVideoProtocol {
             };
 
             let mut asset = MediaAsset::from_url(url).media_type("video/mp4");
-            if let Some(dur) = decoded.video.as_ref().and_then(|v| v.duration) {
+            let duration = decoded.video.as_ref().and_then(|v| v.duration);
+            let width = decoded.video.as_ref().and_then(|v| v.width);
+            let height = decoded.video.as_ref().and_then(|v| v.height);
+            if duration.is_some() || width.is_some() || height.is_some() {
                 asset = asset.with_info(MediaInfo {
-                    duration_seconds: Some(dur),
+                    duration_seconds: duration,
+                    width,
+                    height,
                     ..MediaInfo::default()
                 });
             }
@@ -289,6 +308,13 @@ impl VideoRouteProtocol for XaiVideoProtocol {
             })
         })
     }
+
+    fn cancel_request(&self, token: &str) -> Option<(&'static str, String)> {
+        Some((
+            "DELETE",
+            format!("{STATUS_PATH}/{}", encode_uri_component(token)),
+        ))
+    }
 }
 
 #[derive(Debug, Deserialize)]
@@ -300,6 +326,7 @@ struct XaiStartDoc {
 struct XaiVideoStatusDoc {
     status: String,
     progress: Option<f64>,
+    phase: Option<String>,
     video: Option<XaiVideoResult>,
     error: Option<XaiVideoError>,
     model: Option<String>,
@@ -310,6 +337,8 @@ struct XaiVideoStatusDoc {
 struct XaiVideoResult {
     url: Option<String>,
     duration: Option<f64>,
+    width: Option<u32>,
+    height: Option<u32>,
     respect_moderation: Option<bool>,
 }
 

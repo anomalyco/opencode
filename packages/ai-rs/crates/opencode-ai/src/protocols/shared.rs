@@ -58,7 +58,7 @@ use crate::schema::request::Request;
 use crate::schema::tools::ToolChanges;
 #[cfg(any(test, any_language_protocol))]
 use crate::schema::tools::ToolResultValue;
-use crate::schema::tools::{ToolDefinition, ToolEntry, ToolNamespace};
+use crate::schema::tools::{ToolDefinition, ToolEntry};
 
 #[cfg(feature = "openai-responses")]
 static MINTED_ID_COUNTER: AtomicU64 = AtomicU64::new(1);
@@ -262,49 +262,37 @@ pub(crate) fn project_tool_schemas(
                 None
             }
         });
-    if matches!(sanitizer, None | Some(ToolSchemaSanitizer::None)) {
-        return;
-    }
-
-    let project_entries = |entries: Vec<ToolEntry>| -> Vec<ToolEntry> {
-        entries
-            .into_iter()
-            .map(|e| project_tool_entry(e, sanitizer))
-            .collect()
-    };
-
-    if !request.tools.is_empty() {
-        let tools = std::mem::take(&mut request.tools);
-        request.tools = project_entries(tools);
+    for entry in &mut request.tools {
+        project_tool_entry(entry, sanitizer);
     }
     for msg in &mut request.messages {
         if let Message::System(sys) = msg
             && let Some(changes) = &mut sys.tools
-            && !changes.add.is_empty()
         {
-            let add = std::mem::take(&mut changes.add);
-            changes.add = project_entries(add);
+            for entry in &mut changes.add {
+                project_tool_entry(entry, sanitizer);
+            }
         }
     }
 }
 
-fn project_tool_entry(entry: ToolEntry, sanitizer: Option<ToolSchemaSanitizer>) -> ToolEntry {
+fn project_tool_entry(entry: &mut ToolEntry, sanitizer: Option<ToolSchemaSanitizer>) {
     match entry {
-        ToolEntry::Tool(mut def) => {
+        ToolEntry::Tool(def) => {
             if let Some(map) = def.input_schema.as_object() {
+                if matches!(sanitizer, None | Some(ToolSchemaSanitizer::None))
+                    && !needs_object_root(map)
+                {
+                    return;
+                }
                 def.input_schema = Value::Object(project_schema(map, sanitizer));
             }
-            ToolEntry::Tool(def)
         }
-        ToolEntry::Namespace(ns) => ToolEntry::Namespace(ToolNamespace {
-            name: ns.name,
-            description: ns.description,
-            tools: ns
-                .tools
-                .into_iter()
-                .map(|t| project_tool_entry(t, sanitizer))
-                .collect(),
-        }),
+        ToolEntry::Namespace(ns) => {
+            for tool in &mut ns.tools {
+                project_tool_entry(tool, sanitizer);
+            }
+        }
     }
 }
 
@@ -315,18 +303,27 @@ fn project_schema(
     match sanitizer {
         Some(ToolSchemaSanitizer::Gemini) => gemini_json_schema_normalize(&object_root(schema)),
         Some(ToolSchemaSanitizer::Moonshot) => moonshot_json_schema_normalize(&object_root(schema)),
-        Some(ToolSchemaSanitizer::None) | None => schema.clone(),
+        Some(ToolSchemaSanitizer::None) | None => object_root(schema),
     }
 }
 
-fn object_root(schema: &Map<String, Value>) -> Map<String, Value> {
+fn has_not_null_marker(schema: &Map<String, Value>) -> bool {
     let type_ok = schema.get("type").is_none()
         || schema.get("type").and_then(Value::as_str) == Some("object");
-    if type_ok
-        && let Some(Value::Object(not)) = schema.get("not")
-        && not.len() == 1
-        && not.get("type").and_then(Value::as_str) == Some("null")
-    {
+    type_ok
+        && matches!(
+            schema.get("not"),
+            Some(Value::Object(not))
+                if not.len() == 1 && not.get("type").and_then(Value::as_str) == Some("null")
+        )
+}
+
+fn needs_object_root(schema: &Map<String, Value>) -> bool {
+    has_not_null_marker(schema) || !schema.contains_key("type")
+}
+
+fn object_root(schema: &Map<String, Value>) -> Map<String, Value> {
+    if has_not_null_marker(schema) {
         let mut out = Map::new();
         out.insert("type".into(), Value::String("object".into()));
         for (k, v) in schema {
@@ -842,6 +839,16 @@ pub fn require_inline_media(
     )))
 }
 
+/// Return `true` when `url` starts with an ASCII case-insensitive `http://` or `https://` scheme.
+#[cfg(any(feature = "image", feature = "video"))]
+pub(crate) fn is_http_url(url: &str) -> bool {
+    url.get(..7)
+        .is_some_and(|p| p.eq_ignore_ascii_case("http://"))
+        || url
+            .get(..8)
+            .is_some_and(|p| p.eq_ignore_ascii_case("https://"))
+}
+
 /// Wire string referencing a media asset (inline data URL, remote URL, or provider file ref).
 #[cfg(feature = "decision")]
 pub fn media_reference(
@@ -852,8 +859,11 @@ pub fn media_reference(
     if let Some(data_url) = asset.inline_data_url() {
         return Ok(data_url);
     }
-    match &asset.source {
-        crate::schema::media::MediaSource::Url { url } => Ok(url.clone()),
+    let got = match &asset.source {
+        crate::schema::media::MediaSource::Url { url } if !url.is_empty() => {
+            return Ok(url.clone());
+        }
+        crate::schema::media::MediaSource::Url { .. } => String::new(),
         crate::schema::media::MediaSource::Ref {
             provider: ref_provider,
             id,
@@ -861,17 +871,18 @@ pub fn media_reference(
             if provider.is_some_and(|expected| expected == ref_provider) {
                 return Ok(id.clone());
             }
-            let accepted = match provider {
-                Some(p) => format!(", and {p} references"),
-                None => String::new(),
-            };
-            Err(AiError::invalid_request(format!(
-                "{label} accepts inline bytes, data URLs, http(s) URLs{accepted}; got {ref_provider}:{id}"
-            )))
+            format!("; got {ref_provider}:{id}")
         }
         crate::schema::media::MediaSource::Bytes { .. }
         | crate::schema::media::MediaSource::Base64 { .. } => unreachable!(),
-    }
+    };
+    let accepted = match provider {
+        Some(p) => format!(", and {p} references"),
+        None => String::new(),
+    };
+    Err(AiError::invalid_request(format!(
+        "{label} accepts inline bytes, data URLs, http(s) URLs{accepted}{got}"
+    )))
 }
 
 /// Merge two JSON objects with `overlay` winning on conflicts (mirrors TS `mergeJsonRecords`).
@@ -1598,5 +1609,114 @@ mod flatten_tools_tests {
         assert_eq!(flat.len(), 1);
         assert_eq!(flat[0].name, "crm_lookup");
         assert_eq!(flat[0].description, "b");
+    }
+
+    #[test]
+    fn tool_schema_conformance_vectors() {
+        use serde_json::{Map, Value};
+
+        use crate::schema::options::ToolSchemaSanitizer;
+
+        #[derive(serde::Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct Vector {
+            name: String,
+            sanitizer: String,
+            input: Map<String, Value>,
+            expected: Map<String, Value>,
+            #[serde(default)]
+            rust_pending: bool,
+        }
+
+        let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../../ai/test/fixtures/conformance/tool-schema.json");
+        let raw = std::fs::read_to_string(&path)
+            .unwrap_or_else(|e| panic!("failed to read {}: {e}", path.display()));
+        let vectors: Vec<Vector> = serde_json::from_str(&raw)
+            .unwrap_or_else(|e| panic!("invalid JSON in {}: {e}", path.display()));
+        assert!(
+            !vectors.is_empty(),
+            "expected tool-schema conformance vectors"
+        );
+
+        for case in vectors {
+            let sanitizer = match case.sanitizer.as_str() {
+                "none" => ToolSchemaSanitizer::None,
+                "gemini" => ToolSchemaSanitizer::Gemini,
+                "moonshot" => ToolSchemaSanitizer::Moonshot,
+                other => panic!("unknown sanitizer {other:?} in {:?}", case.name),
+            };
+
+            #[cfg(feature = "openai-compatible")]
+            let actual = {
+                use crate::provider::ModelDefinition;
+                use crate::providers::openai_compatible::OpenAiCompatible;
+                use crate::schema::options::Compatibility;
+                use crate::schema::request::Request;
+
+                let model = OpenAiCompatible::with_id("conformance", "https://api.example/v1")
+                    .api_key("test")
+                    .model_with(
+                        "conformance-model",
+                        ModelDefinition::default().compatibility(Compatibility {
+                            sanitizer: Some(sanitizer),
+                            ..Compatibility::default()
+                        }),
+                    )
+                    .expect("conformance model");
+                let mut req = Request::prompt(model, "hi");
+                req.tools = vec![
+                    ToolDefinition::new("probe", "Probe", Value::Object(case.input.clone())).into(),
+                ];
+                super::project_tool_schemas(&mut req, None);
+                match req.tools.pop() {
+                    Some(ToolEntry::Tool(def)) => def
+                        .input_schema
+                        .as_object()
+                        .expect("projected object schema")
+                        .clone(),
+                    other => panic!("expected tool entry, got {other:?}"),
+                }
+            };
+            #[cfg(not(feature = "openai-compatible"))]
+            let actual = super::project_schema(&case.input, Some(sanitizer));
+
+            if case.rust_pending {
+                assert_ne!(
+                    actual, case.expected,
+                    "tool-schema case {:?} is marked rustPending but now matches — remove rustPending from tool-schema.json",
+                    case.name
+                );
+            } else {
+                assert_eq!(
+                    actual, case.expected,
+                    "tool-schema case {:?} failed",
+                    case.name
+                );
+            }
+        }
+    }
+
+    #[cfg(feature = "decision")]
+    #[test]
+    fn media_reference_rejects_empty_url() {
+        use crate::error::AiErrorReason;
+        use crate::schema::media::MediaAsset;
+
+        let asset = MediaAsset::from_url("");
+        let err = super::media_reference(&asset, None, "Decision input")
+            .expect_err("empty URL must be rejected");
+        assert!(matches!(err.reason(), AiErrorReason::InvalidRequest { .. }));
+        assert_eq!(
+            err.message(),
+            "Decision input accepts inline bytes, data URLs, http(s) URLs"
+        );
+
+        let err_with_provider = super::media_reference(&asset, Some("google"), "Decision input")
+            .expect_err("empty URL must be rejected");
+        assert_eq!(
+            err_with_provider.message(),
+            "Decision input accepts inline bytes, data URLs, http(s) URLs, and google references"
+        );
     }
 }
