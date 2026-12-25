@@ -20,6 +20,7 @@ pub mod auth;
 pub(crate) mod catalog;
 pub(crate) mod classify;
 pub mod client;
+pub(crate) mod cost;
 /// Unified error type (`AiError`), tagged failure reasons (`AiErrorReason`), and HTTP/transport diagnostics.
 pub mod error;
 #[cfg(feature = "experimental")]
@@ -335,12 +336,13 @@ pub use schema::messages::{
 pub use schema::options::{
     AnthropicSpeed, AspectRatio, CacheCapabilities, CacheHint, CacheHintKind, CacheMessagesPolicy,
     CachePolicy, CachePolicyObject, CachePrice, CacheTarget, CacheTierConfig, CacheWritePrice,
-    Capabilities, ClientTls, Compatibility, DEFAULT_CHUNK_TIMEOUT, DEFAULT_HEADERS_TIMEOUT,
-    ExplicitCacheCapability, FreeformFormat, HttpOptions, MaxTokensField, MediaInput, ModelCost,
-    ModelLimits, ModelModalities, NativeMetadata, ReasoningBudget, ReasoningCapabilities,
-    ReasoningDefault, ReasoningEffort, RequestEncoding, Resolution, ServiceTier, SpeechFormat,
-    TextCost, Timeout, TimeoutConfig, TokenPrice, ToolCapabilities, ToolChoiceCapability,
-    ToolSchemaSanitizer, ToolUpdateKind, UnitCost,
+    Capabilities, ClientTls, Compatibility, CostBound, CostCondition, CostFactor, CostMultiplier,
+    CostValue, CostWhen, DEFAULT_CHUNK_TIMEOUT, DEFAULT_HEADERS_TIMEOUT, ExplicitCacheCapability,
+    FreeformFormat, HttpOptions, MaxTokensField, MediaInput, ModelCost, ModelLimits,
+    ModelModalities, NativeMetadata, ReasoningBudget, ReasoningCapabilities, ReasoningDefault,
+    ReasoningEffort, RequestEncoding, Resolution, ServiceTier, SpeechFormat, TextCost, Timeout,
+    TimeoutConfig, TokenPrice, TokenPriceOverride, ToolCapabilities, ToolChoiceCapability,
+    ToolSchemaSanitizer, ToolUpdateKind, UnitCost, UnitCostOverride,
 };
 #[cfg(feature = "decision")]
 pub use schema::provider_options::DecisionProviderOptions;

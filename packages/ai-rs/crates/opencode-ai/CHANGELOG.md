@@ -8,6 +8,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ### Added
 
+- **Cost estimation:** `Client` now estimates `usage.cost` (`UsageCostSource::Estimate`) on `StepFinish` and `Finish` events when a model advertises `ModelCost` and the provider reported no cost (preserving any provider-reported charge, including `0`), matching `@opencode/ai`'s internal models.dev v2 pricing (including `service_tier`/`speed` from the compiled request body and the request's cache TTL). Extended `ModelCost`, `TokenPrice`, `CachePrice`, and `UnitCost` with `image`, `video`, `multipliers`, `reasoning`, `unit`, `storage`, `explicit`, and conditional `overrides` (`CostBound`, `CostCondition`, `CostFactor`, `CostMultiplier`, `CostValue`, `CostWhen`, `TokenPriceOverride`, `UnitCostOverride`).
 - **Breaking: Queued-job progress telemetry and xAI Video:** added `JobProgress` (re-exported at the crate root) with `window`, `total_windows`, `rendered_seconds`, `eta_seconds`, `queue_position`, `queue_wait_seconds`, `phase`, `step`, `total_steps`, `refine_step`, `refine_total`, and `preview_urls`, changed `JobStatus::Running { progress }` to `JobStatus::Running(Box<JobProgress>)` (with `JobStatus::running()`, `JobStatus::as_running()`, and `From<JobProgress>`), added the streamed render-progress fields (`window`, `total_windows`, `rendered_seconds`, `eta_seconds`, `phase`, `refine_step`, `refine_total`, `preview_urls`, plus `Default`) to `ProgressEvent` with camelCase serde names, and populated all telemetry fields in `xai-video` status responses.
 - **Anthropic Messages and Bedrock Converse:** attached the `thinking-display-titles-2026-12-01` beta only when `thinking.display` is `"titles"`.
 - **Decisions:** Azure OpenAI and Google Vertex AI now expose `decision()` with the `decision` feature.
@@ -22,6 +23,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ### Changed
 
+- **Breaking: `CacheWritePrice::ByTtl`:** changed the inner map from `BTreeMap<String, f64>` to `indexmap::IndexMap<String, f64>` (adding `indexmap` 2.x as a public dependency on `CacheWritePrice::ByTtl` and `CostFactor::Map`) so JSON insertion order is preserved when falling back to the first listed cache-write lifetime (such as `"5m"` before `"1h"`).
 - **OpenAI Chat hoisted tool attachments:** image, video, and audio attachments hoisted from tool results into the trailing `user` message now emit a preceding text part with the file's `filename` (when non-empty) so parallel tool results remain distinguishable; PDF `file` parts continue to carry `file.filename` directly.
 - **OpenAI Chat `system_updates`:** Chat Completions models declaring `capabilities.system_updates == Some(true)` (such as DeepSeek V4.1-Flash and DeepSeek V4-Pro) now emit mid-conversation system updates as standalone `role: "system"` messages (preserving prefix caches and deferring updates across pending tool calls).
 
