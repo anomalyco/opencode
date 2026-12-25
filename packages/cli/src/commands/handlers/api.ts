@@ -1,9 +1,11 @@
 import { EOL } from "node:os"
 import { Effect, Option } from "effect"
+import { OpenCode } from "@opencode/client"
 import { Commands } from "../commands"
 import { Runtime } from "../../framework/runtime"
 import { Service, type Endpoint } from "@opencode/client/effect/service"
 import { ServerConnection } from "../../services/server-connection"
+import { waitForPlugins } from "../../services/plugin-startup"
 
 const methods = new Set(["delete", "get", "head", "options", "patch", "post", "put"])
 
@@ -33,8 +35,13 @@ export default Runtime.handler(
     const body = Option.getOrUndefined(input.data)
     if (body !== undefined && !headers.has("content-type")) headers.set("content-type", "application/json")
 
+    const url = new URL(request.path, endpoint.url)
+    yield* waitForPlugins(
+      OpenCode.make({ baseUrl: endpoint.url, headers }),
+      url.searchParams.get("location[directory]") ?? undefined,
+    )
     const response = yield* Effect.tryPromise(() =>
-      fetch(new URL(request.path, endpoint.url), {
+      fetch(url, {
         method: request.method,
         headers,
         body,
