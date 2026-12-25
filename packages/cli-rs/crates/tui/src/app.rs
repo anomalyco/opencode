@@ -129,6 +129,7 @@ type Follower = Rc<dyn Fn(&Tui, &Changes) -> bool>;
 struct Files {
     config: CliConfig,
     storage: Option<Storage>,
+    home: std::path::PathBuf,
     state: std::path::PathBuf,
     cache: std::path::PathBuf,
 }
@@ -200,6 +201,10 @@ impl Tui {
 
     pub fn cache_dir(&self) -> Option<std::path::PathBuf> {
         self.files.as_ref().map(|files| files.cache.clone())
+    }
+
+    pub fn home_dir(&self) -> Option<std::path::PathBuf> {
+        self.files.as_ref().map(|files| files.home.clone())
     }
 
     /// The event connection's state while it is open.
@@ -598,6 +603,7 @@ pub fn mount_with(app: &App, deps: Deps, args: Args) -> Rc<Tui> {
             .inspect_err(|error| log::warn!("TUI storage is unavailable: {error}"))
             .ok()
             .map(|storage| storage.with_server(args.storage_key.clone())),
+        home: roots.paths.home.clone(),
         state: roots.paths.state.clone(),
         cache: roots.paths.cache.clone(),
     });
