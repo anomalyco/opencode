@@ -274,7 +274,7 @@ fn has_duplicate_sibling(tools: &[ToolEntry]) -> bool {
 
 /// Fold tool-update markers up to the last one this route cannot emit in place into top-level
 /// `request.tools`, keeping later markers trimmed to their effective changes.
-pub fn plan_tool_updates(mut request: Request, protocol: &dyn LanguageProtocol) -> Request {
+pub fn plan_tool_updates(mut request: Request, protocol: Option<&dyn LanguageProtocol>) -> Request {
     let has_markers = request
         .messages
         .iter()
@@ -283,7 +283,7 @@ pub fn plan_tool_updates(mut request: Request, protocol: &dyn LanguageProtocol) 
         return request;
     }
 
-    let protocol_kinds = protocol.tool_update_kinds();
+    let protocol_kinds = protocol.map_or(&[][..], LanguageProtocol::tool_update_kinds);
     let caps = request.model.capabilities();
     let supported: Vec<ToolUpdateKind> = caps
         .tools
@@ -346,8 +346,8 @@ pub fn plan_tool_updates(mut request: Request, protocol: &dyn LanguageProtocol) 
                 .add
                 .iter()
                 .chain(removed.iter())
-                .all(|t| protocol.tool_update_declarable(t))
-            && protocol.tool_update_placeable(&request, index);
+                .all(|t| protocol.is_none_or(|p| p.tool_update_declarable(t)))
+            && protocol.is_none_or(|p| p.tool_update_placeable(&request, index));
         for name in added_names {
             declared.insert(name.to_owned());
         }
@@ -416,8 +416,8 @@ pub fn strip_effort_updates(mut request: Request) -> Request {
     request
 }
 
-pub fn apply_effort_updates(request: Request, protocol: &dyn LanguageProtocol) -> Request {
-    if protocol.supports_effort_updates(&request) {
+pub fn apply_effort_updates(request: Request, protocol: Option<&dyn LanguageProtocol>) -> Request {
+    if protocol.is_some_and(|p| p.supports_effort_updates(&request)) {
         request
     } else {
         strip_effort_updates(request)
