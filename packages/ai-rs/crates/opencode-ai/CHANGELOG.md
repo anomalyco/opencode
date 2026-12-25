@@ -30,6 +30,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ### Fixed
 
+- **OpenAI Responses `/responses/compact`:** the request cache `ttl` is now sent as `prompt_cache_retention` / `prompt_cache_options.ttl`, and `HttpOptions::body` overlays apply after the `/compact` key filter (minus `stream` and `store`) instead of being silently dropped, matching `@opencode/ai`.
 - **OpenCode provider:** registered `mistral-chat` (`metadata_key: "mistral"`) and `seedance-video` (`https://opencode.ai/inference/byteplus/api/v3`, under `video`), and enabled `google` and `mistral` from the `opencode` feature so bundled catalog models no longer silently fall back to `chat-completions`.
 - **Vercel AI Gateway:** wrapped the plain Anthropic Messages protocol for `messages` so `anthropic-beta` headers are no longer injected on every request.
 - **Cloudflare AI Gateway:** wired `responses` to `openai-responses` (enabling `openai-responses` from the `cloudflare-ai-gateway` feature), and cleared native passthrough `cf-aig-authorization` auth while restoring `cf-aig-gateway-id` when calling `.base_url(...)` on a built handle.

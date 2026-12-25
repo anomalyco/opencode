@@ -19,7 +19,8 @@ use crate::protocols::openai_responses::{
     provider_failure, resolve_freeform_tools, resolve_options, to_ws_response_create,
 };
 use crate::protocols::shared::{
-    fold_tool_updates, join_url, mint_item_id, prompt_cache_key, strip_effort_updates,
+    apply_openai_request_ttl, fold_tool_updates, join_url, mint_item_id, prompt_cache_key,
+    strip_effort_updates,
 };
 use crate::schema::events::{CompactionCheckpointResponse, CompactionResponse};
 use crate::schema::media::MediaAsset;
@@ -185,14 +186,14 @@ async fn execute_endpoint_compaction(
         candidate.insert("prompt_cache_key".into(), Value::String(cache_key));
     }
 
-    let merged_http = request.model.http().merge(&request.http);
-    let http_overlay = merged_http.body_object()?.cloned();
-    if let Some(overlay) = http_overlay.clone() {
-        deep_merge_json(&mut candidate, overlay);
-    }
+    let ttl = request
+        .cache
+        .as_ref()
+        .and_then(crate::schema::options::CachePolicy::ttl)
+        .map(crate::schema::options::format_cache_ttl);
+    apply_openai_request_ttl(ttl.as_deref(), &mut candidate);
 
-    // Filter to the `/compact` contract keys (dropping generation-only fields like `store`, `stream`)
-    // and validate key types.
+    // Filter to the `/compact` contract keys and validate key types.
     let mut final_body = Map::new();
     for &key in COMPACT_ALLOWED_KEYS {
         if let Some(val) = candidate.remove(key) {
@@ -200,6 +201,15 @@ async fn execute_endpoint_compaction(
         }
     }
     validate_compact_request_body(&final_body)?;
+
+    // Raw `http.body` overlays apply after filtering, like every other route. Shared
+    // generation/compaction requests often carry `stream` or `store`, which `/compact` rejects.
+    let merged_http = request.model.http().merge(&request.http);
+    if let Some(mut overlay) = merged_http.body_object()?.cloned() {
+        overlay.remove("stream");
+        overlay.remove("store");
+        deep_merge_json(&mut final_body, overlay);
+    }
 
     let base_path = request
         .model
@@ -983,5 +993,81 @@ impl CheckpointCollector {
             }
             _ => Ok(None),
         }
+    }
+}
+
+#[cfg(all(test, feature = "openai"))]
+mod tests {
+    use std::collections::BTreeMap;
+    use std::sync::{Arc, Mutex};
+    use std::time::Duration;
+
+    use super::*;
+    use crate::client::Client;
+    use crate::providers::openai::OpenAi;
+    use crate::schema::options::{CachePolicy, CachePolicyObject, HttpOptions};
+    use crate::transport::{HttpResponse, Transport, TransportError};
+
+    struct CapturingTransport(Arc<Mutex<Option<Value>>>);
+
+    impl Transport for CapturingTransport {
+        fn send(
+            &self,
+            req: HttpRequest,
+        ) -> BoxFuture<'_, std::result::Result<HttpResponse, TransportError>> {
+            *self.0.lock().unwrap() = req
+                .body
+                .as_ref()
+                .map(|body| serde_json::from_slice(body).unwrap());
+            let body = Bytes::from_static(
+                br#"{"id":"resp_1","object":"response.compaction","output":[{"type":"compaction","id":"cmp_1","encrypted_content":"enc"}],"usage":{"input_tokens":1,"output_tokens":1,"total_tokens":2}}"#,
+            );
+            Box::pin(async move {
+                Ok(HttpResponse {
+                    status: 200,
+                    headers: BTreeMap::new(),
+                    body: Box::pin(futures_util::stream::once(async move { Ok(body) })),
+                })
+            })
+        }
+    }
+
+    async fn compact_body(ttl: Duration) -> Value {
+        let seen = Arc::new(Mutex::new(None));
+        let client = Client::builder()
+            .transport(Arc::new(CapturingTransport(seen.clone())))
+            .build()
+            .unwrap();
+        let request = Request::messages(
+            OpenAi::from_env()
+                .base_url("https://example.test/v1")
+                .api_key("sk-test")
+                .model("gpt-5.4-mini"),
+            [Message::user("hello")],
+        )
+        .cache(CachePolicy::Custom(CachePolicyObject {
+            ttl: Some(ttl),
+            ..Default::default()
+        }))
+        .http(HttpOptions::default().body(json!({
+            "custom": { "kept": true },
+            "stream": true,
+            "store": true,
+        })));
+        client.compact(request).await.unwrap();
+        seen.lock().unwrap().take().unwrap()
+    }
+
+    #[tokio::test]
+    async fn endpoint_lowers_cache_ttl_and_keeps_custom_overlay_keys() {
+        let body = compact_body(Duration::from_secs(24 * 60 * 60)).await;
+        assert_eq!(body["prompt_cache_retention"], json!("24h"));
+        assert_eq!(body["custom"], json!({ "kept": true }));
+        assert!(body.get("stream").is_none());
+        assert!(body.get("store").is_none());
+
+        let body = compact_body(Duration::from_secs(60 * 60)).await;
+        assert_eq!(body["prompt_cache_options"], json!({ "ttl": "1h" }));
+        assert!(body.get("prompt_cache_retention").is_none());
     }
 }
