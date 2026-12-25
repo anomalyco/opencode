@@ -494,6 +494,39 @@ rustPlatform.buildRustPackage (finalAttrs: {
       install -Dm755 ${lib.getExe opencode} "$out/share/opencode/opencode-cli"
       printf '%s\n' "${opencode.version}" > "$out/share/opencode/opencode-cli.version"
 
+      # Externalized non-English locales emitted by crates/opencode-i18n/build.rs when
+      # OPENCODE_RUNE_BUILD_CHANNEL is non-local; bundle.rs resolves <prefix>/share/<exe_name>/i18n
+      # against the unwrapped $out/bin/opencode-desktop binary.
+      i18n_src="target/${stdenv.hostPlatform.rust.cargoShortTarget}/$cargoBuildType/i18n"
+      if [[ ! -d "$i18n_src" ]]; then
+        echo "nix/desktop.nix: missing required i18n directory $i18n_src" >&2
+        exit 1
+      fi
+      shopt -s nullglob
+      i18n_files=("$i18n_src"/*.txt "$i18n_src"/*.spans)
+      shopt -u nullglob
+      i18n_txt_stems=()
+      i18n_spans_stems=()
+      for f in "''${i18n_files[@]}"; do
+        [[ -f "$f" ]] || continue
+        base="''${f##*/}"
+        if [[ "$base" == *.txt ]]; then
+          i18n_txt_stems+=("''${base%.txt}")
+        else
+          i18n_spans_stems+=("''${base%.spans}")
+        fi
+        install -Dm644 "$f" "$out/share/opencode-desktop/i18n/$base"
+      done
+      if (( ''${#i18n_txt_stems[@]} == 0 && ''${#i18n_spans_stems[@]} == 0 )); then
+        echo "nix/desktop.nix: empty required i18n directory $i18n_src" >&2
+        exit 1
+      fi
+      if (( ''${#i18n_txt_stems[@]} != ''${#i18n_spans_stems[@]} )) \
+        || [[ "$(printf '%s\n' "''${i18n_txt_stems[@]}" | LC_ALL=C sort)" != "$(printf '%s\n' "''${i18n_spans_stems[@]}" | LC_ALL=C sort)" ]]; then
+        echo "nix/desktop.nix: mismatched i18n locale pairs in $i18n_src (''${#i18n_txt_stems[@]} .txt, ''${#i18n_spans_stems[@]} .spans)" >&2
+        exit 1
+      fi
+
       install -Dm644 LICENSE "$out/share/doc/opencode-desktop/LICENSE"
       install -Dm644 THIRD_PARTY_NOTICES.md "$out/share/doc/opencode-desktop/THIRD_PARTY_NOTICES.md"
     ''
