@@ -379,6 +379,42 @@ describe("Git trees", () => {
       expect(yield* read(path.join(root.path, "outside.txt"))).toBe("changed outside\n")
     }),
   )
+
+  it.live("restores every file when a file was replaced by a directory", () =>
+    Effect.gen(function* () {
+      const root = yield* tmpdirScoped()
+      const project = path.join(root.path, "project")
+      yield* Effect.promise(async () => {
+        await fs.mkdir(project)
+        await initRepo(project)
+        await fs.writeFile(path.join(project, "a"), "file\n")
+        await fs.writeFile(path.join(project, "c.txt"), "one\n")
+        await $`git add .`.cwd(project).quiet()
+        await $`git commit -m initial`.cwd(project).quiet()
+      })
+      const git = yield* Git.Service
+      const source = yield* git.repo.discover(AbsolutePath.make(project))
+      if (!source) throw new Error("Repository not found")
+      const storage = AbsolutePath.make(path.join(root.path, "storage"))
+      const repository = yield* git.repo.create({ worktree: source.worktree, gitDirectory: storage, seed: source })
+      const capture = () => git.tree.capture({ repository, scopes: [RelativePath.make(".")], ignores: source })
+      const before = yield* capture()
+
+      yield* Effect.promise(async () => {
+        await fs.rm(path.join(project, "a"))
+        await fs.mkdir(path.join(project, "a"))
+        await fs.writeFile(path.join(project, "a", "b"), "new\n")
+        await fs.writeFile(path.join(project, "c.txt"), "two\n")
+      })
+      const after = yield* capture()
+      const changed = yield* git.tree.files({ repository, from: before, to: after })
+      expect(changed).toEqual([RelativePath.make("a"), RelativePath.make("a/b"), RelativePath.make("c.txt")])
+
+      yield* git.tree.restore({ repository, files: new Map(changed.map((file) => [file, before])) })
+      expect(yield* read(path.join(project, "a"))).toBe("file\n")
+      expect(yield* read(path.join(project, "c.txt"))).toBe("one\n")
+    }),
+  )
 })
 
 describe("Git objects", () => {
