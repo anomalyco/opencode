@@ -52,6 +52,18 @@ describe("Session.list", () => {
     }),
   )
 
+  it.effect("matches directory filters case-insensitively on Windows", () =>
+    Effect.gen(function* () {
+      if (process.platform !== "win32") return
+      const session = yield* Session.Service
+      yield* session.create({ location: project, title: "case check" })
+      const store = yield* SessionStore.Service
+      const found = yield* store.list({ directory: AbsolutePath.make("/PROJECT") })
+
+      expect(found.map((item) => item.title)).toEqual(["case check"])
+    }),
+  )
+
   it.effect("returns 50 sessions when no limit is given", () =>
     Effect.gen(function* () {
       const session = yield* Session.Service

@@ -187,7 +187,13 @@ const layer = Layer.effect(
         const order = direction === "previous" ? (requestedOrder === "asc" ? "desc" : "asc") : requestedOrder
         const sortColumn = SessionTable.time_updated
         const conditions: SQL[] = []
-        if ("directory" in input) conditions.push(eq(SessionTable.directory, input.directory))
+        // Windows paths are case-insensitive, so the same directory spelled with different casing must match.
+        if ("directory" in input)
+          conditions.push(
+            process.platform === "win32"
+              ? sql`lower(${SessionTable.directory}) = lower(${input.directory})`
+              : eq(SessionTable.directory, input.directory),
+          )
         if (input.workspaceID) conditions.push(eq(SessionTable.workspace_id, input.workspaceID))
         if ("project" in input) conditions.push(eq(SessionTable.project_id, input.project))
         if ("project" in input && input.subpath !== undefined) {
