@@ -101,7 +101,6 @@ describe("MCP list-changed listen", () => {
         directory: import.meta.dir,
       })
       yield* connection.tools()
-      yield* Effect.promise(() => Bun.sleep(10))
       const changes = { count: 0 }
       connection.onToolsChanged(() => changes.count++)
       expect(changes.count).toBe(1)
