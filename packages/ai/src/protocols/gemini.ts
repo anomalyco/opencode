@@ -775,6 +775,15 @@ export interface Prepared {
 
 const sse = HttpTransport.sseJson.with<GeminiBody>()
 
+// Consecutive resumes from an unchanged token before the transport gives up.
+const MAX_STREAM_RECONNECTS_WITHOUT_PROGRESS = 3
+
+interface Resume {
+  readonly token: string
+  readonly reconnectsWithoutProgress: number
+  readonly lastError?: AIError
+}
+
 /**
  * SSE transport that continues responses Gemini splits across requests. Chunks carry `continuationToken` checkpoints,
  * and a request that reaches its output cap finishes with `CONTINUATION`. The transport resends the original body with
@@ -789,7 +798,17 @@ export const transport: Transport<GeminiBody, Prepared, unknown> = {
       const label = `${request.model.provider}/${route}`
       // Frames are parsed once here, so errors recover each frame's raw text for their body.
       const raw = new WeakMap<object, string>()
-      const respond = (execution: TransportExecution<string>): Stream.Stream<unknown, AIError> =>
+      const incomplete = (message: string, http: TransportExecution<string>["http"], cause?: AIError) =>
+        new AIError({
+          reason: new AIError.Provider({
+            message,
+            problem: "incomplete-stream",
+            cause,
+            http,
+            code: reportedCode(undefined, http),
+          }),
+        })
+      const respond = (execution: TransportExecution<string>, resume?: Resume): Stream.Stream<unknown, AIError> =>
         Stream.suspend(() => {
           let token: string | undefined
           let finishReason: string | undefined
@@ -801,7 +820,8 @@ export const transport: Transport<GeminiBody, Prepared, unknown> = {
                   if (typeof event === "object" && event !== null) raw.set(event, frame)
                   const candidate = Option.getOrUndefined(decodeCheckpoint(event))?.candidates?.[0]
                   const candidateFinishReason = terminalFinishReason(candidate?.finishReason)
-                  token = candidate?.continuationToken ?? (candidateFinishReason ? undefined : token)
+                  // An empty token is no checkpoint.
+                  token = (candidate?.continuationToken || undefined) ?? (candidateFinishReason ? undefined : token)
                   finishReason = candidateFinishReason ?? finishReason
                   return event
                 }),
@@ -817,8 +837,24 @@ export const transport: Transport<GeminiBody, Prepared, unknown> = {
             ),
             Stream.concat(
               Stream.suspend(() => {
-                if (token !== undefined && (finishReason === undefined || finishReason === CONTINUATION))
-                  return Stream.concat(Stream.succeed(new NextRequest()), next(token))
+                if (token !== undefined && (finishReason === undefined || finishReason === CONTINUATION)) {
+                  const newToken = token !== resume?.token
+                  if (finishReason === CONTINUATION && !newToken)
+                    return Stream.fail(incomplete(`${label} repeated its continuation token`, execution.http))
+                  // Resuming from the same token makes no progress, so only a few such reconnects are allowed in a row.
+                  const reconnectsWithoutProgress = newToken ? 0 : (resume?.reconnectsWithoutProgress ?? 0) + 1
+                  const lastError = dropped ?? (newToken ? undefined : resume?.lastError)
+                  if (reconnectsWithoutProgress > MAX_STREAM_RECONNECTS_WITHOUT_PROGRESS)
+                    return Stream.fail(
+                      lastError
+                        ? incomplete(lastError.reason.message, lastError.reason.http, lastError)
+                        : incomplete(`${label} stream ended repeatedly without progress`, execution.http),
+                    )
+                  return Stream.concat(
+                    Stream.succeed(new NextRequest()),
+                    next({ token, reconnectsWithoutProgress, lastError }),
+                  )
+                }
                 if (dropped) return Stream.fail(dropped)
                 if (finishReason === CONTINUATION)
                   return Stream.fail(ProviderShared.eventError(label, "Gemini continued the response without a token"))
@@ -827,11 +863,11 @@ export const transport: Transport<GeminiBody, Prepared, unknown> = {
             ),
           )
         })
-      const next = (continuationToken: string) =>
+      const next = (resume: Resume) =>
         Stream.unwrap(
-          sse.prepare({ ...prepared.input, body: { ...prepared.input.body, continuationToken } }).pipe(
+          sse.prepare({ ...prepared.input, body: { ...prepared.input.body, continuationToken: resume.token } }).pipe(
             Effect.flatMap((continued) => sse.execute(continued, request, runtime)),
-            Effect.map(respond),
+            Effect.map((execution) => respond(execution, resume)),
           ),
         )
       const first = yield* sse.execute(prepared.http, request, runtime)

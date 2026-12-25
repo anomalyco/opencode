@@ -2244,6 +2244,70 @@ describe("Gemini response continuation", () => {
     }),
   )
 
+  it.effect("ignores an empty continuation token", () =>
+    Effect.gen(function* () {
+      const server = scripted([sseEvents(text("Partial", { continuationToken: "" }), continuation(""))])
+      const error = yield* ai.generate(continuedRequest).pipe(Effect.provide(server.layer), Effect.flip)
+
+      expect(error.message).toBe("Gemini continued the response without a token")
+      expect(server.bodies).toHaveLength(1)
+    }),
+  )
+
+  it.effect("fails a continuation that repeats its own token", () =>
+    Effect.gen(function* () {
+      const server = scripted([sseEvents(continuation("token-1")), sseEvents(continuation("token-1"))])
+      const error = yield* ai.generate(continuedRequest).pipe(Effect.provide(server.layer), Effect.flip)
+
+      expect(error.reason).toMatchObject({ _tag: "Provider", problem: "incomplete-stream" })
+      expect(server.bodies).toHaveLength(2)
+    }),
+  )
+
+  it.effect("stops resuming drops that make no progress", () =>
+    Effect.gen(function* () {
+      const drop = { dropped: chunks(text("x", { continuationToken: "checkpoint-1" })) }
+      const server = scripted([drop, drop, drop, drop, drop, drop])
+      const error = yield* ai.generate(continuedRequest).pipe(Effect.provide(server.layer), Effect.flip)
+
+      expect(error.reason).toMatchObject({ _tag: "Provider", problem: "incomplete-stream" })
+      expect(error.reason).toHaveProperty("cause.reason._tag", "Network")
+      expect(server.bodies).toHaveLength(5)
+    }),
+  )
+
+  it.effect("stops resuming clean ends that make no progress", () =>
+    Effect.gen(function* () {
+      const end = sseEvents(text("x", { continuationToken: "checkpoint-1" }))
+      const server = scripted([end, end, end, end, end, end])
+      const error = yield* ai.generate(continuedRequest).pipe(Effect.provide(server.layer), Effect.flip)
+
+      expect(error.reason).toMatchObject({ _tag: "Provider", problem: "incomplete-stream" })
+      expect(server.bodies).toHaveLength(5)
+    }),
+  )
+
+  it.effect("keeps resuming drops while the token advances", () =>
+    Effect.gen(function* () {
+      const drop = (token: string) => ({ dropped: chunks(text("x", { continuationToken: token })) })
+      const server = scripted([
+        drop("checkpoint-1"),
+        drop("checkpoint-1"),
+        drop("checkpoint-1"),
+        drop("checkpoint-1"),
+        drop("checkpoint-2"),
+        drop("checkpoint-2"),
+        drop("checkpoint-2"),
+        drop("checkpoint-2"),
+        sseEvents(text("y", { finishReason: "STOP" })),
+      ])
+      const response = yield* ai.generate(continuedRequest).pipe(Effect.provide(server.layer))
+
+      expect(response.finish).toEqual({ reason: "stop", raw: "STOP" })
+      expect(server.bodies).toHaveLength(9)
+    }),
+  )
+
   it.effect("does not continue a length finish", () =>
     Effect.gen(function* () {
       const server = scripted([

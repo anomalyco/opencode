@@ -41,6 +41,8 @@ use crate::transport::{BoxFuture, ExecutedResponse, HttpMiddleware, RequestExecu
 pub const ADAPTER: &str = "gemini";
 pub const DEFAULT_BASE_URL: &str = "https://generativelanguage.googleapis.com/v1beta";
 const CONTINUATION: &str = "CONTINUATION";
+/// Consecutive resumes from an unchanged token before the transport gives up.
+const MAX_STREAM_RECONNECTS_WITHOUT_PROGRESS: usize = 3;
 // Google documents this sentinel for replaying function calls after their original signature was lost.
 pub const SKIP_THOUGHT_SIGNATURE_VALIDATOR: &str = "skip_thought_signature_validator";
 // Gemini 2.5 rejects a budget under the model's minimum: 512 on Flash-Lite, the highest, and 128 on Pro.
@@ -380,6 +382,10 @@ pub(crate) fn execute_gemini_stream(
             hop_token: Option<String>,
             hop_finish: Option<String>,
             hop_dropped: Option<AiError>,
+            /// Token the current hop resumed from, if any.
+            resume_token: Option<String>,
+            reconnects_without_progress: usize,
+            last_error: Option<(String, Option<HttpContext>)>,
             finished: bool,
         }
 
@@ -395,6 +401,9 @@ pub(crate) fn execute_gemini_stream(
             hop_token: None,
             hop_finish: None,
             hop_dropped: None,
+            resume_token: None,
+            reconnects_without_progress: 0,
+            last_error: None,
             finished: false,
         };
 
@@ -435,6 +444,8 @@ pub(crate) fn execute_gemini_stream(
                             let candidate_token = candidate
                                 .get("continuationToken")
                                 .and_then(Value::as_str)
+                                // An empty token is no checkpoint.
+                                .filter(|tok| !tok.is_empty())
                                 .map(str::to_owned);
                             if let Some(tok) = candidate_token {
                                 drv.hop_token = Some(tok);
@@ -504,6 +515,59 @@ pub(crate) fn execute_gemini_stream(
                 if let Some(tok) = token
                     && (finish_reason.is_none() || finish_reason.as_deref() == Some(CONTINUATION))
                 {
+                    let new_token = drv.resume_token.as_deref() != Some(tok.as_str());
+                    if finish_reason.as_deref() == Some(CONTINUATION) && !new_token {
+                        let http = Some(drv.parser.http.clone());
+                        let code = reported_code(None, http.as_ref());
+                        return Err(AiError::new(
+                            AiErrorReason::Provider {
+                                problem: ProviderProblem::IncompleteStream,
+                                retry_after: None,
+                            },
+                            format!("{} repeated its continuation token", drv.parser.route),
+                        )
+                        .with_http(http)
+                        .with_code(code));
+                    }
+                    // Resuming from the same token makes no progress, so only a few such reconnects are allowed in a row.
+                    drv.reconnects_without_progress = if new_token {
+                        0
+                    } else {
+                        drv.reconnects_without_progress + 1
+                    };
+                    let last_error = dropped
+                        .as_ref()
+                        .map(|err| (err.message().to_owned(), err.http().cloned()))
+                        .or_else(|| {
+                            if new_token {
+                                None
+                            } else {
+                                drv.last_error.take()
+                            }
+                        });
+                    if drv.reconnects_without_progress > MAX_STREAM_RECONNECTS_WITHOUT_PROGRESS {
+                        let (message, http) = last_error.unwrap_or_else(|| {
+                            (
+                                format!(
+                                    "{} stream ended repeatedly without progress",
+                                    drv.parser.route
+                                ),
+                                Some(drv.parser.http.clone()),
+                            )
+                        });
+                        let code = reported_code(None, http.as_ref());
+                        return Err(AiError::new(
+                            AiErrorReason::Provider {
+                                problem: ProviderProblem::IncompleteStream,
+                                retry_after: None,
+                            },
+                            message,
+                        )
+                        .with_http(http)
+                        .with_code(code));
+                    }
+                    drv.last_error = last_error;
+                    drv.resume_token = Some(tok.clone());
                     drv.parser.begin_next_request();
                     let mut next_body = drv.compiled.body.clone();
                     next_body.insert("continuationToken".into(), Value::String(tok));
@@ -1654,5 +1718,110 @@ impl ParserState {
             native,
         }));
         events
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeMap;
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use bytes::Bytes;
+
+    use crate::Client;
+    use crate::error::{AiError, AiErrorReason, ProviderProblem};
+    use crate::providers::google::Google;
+    use crate::schema::request::Request;
+    use crate::transport::{BoxFuture, HttpRequest, HttpResponse, Transport, TransportError};
+
+    /// Answers every request with the same SSE body and counts the requests.
+    struct RepeatingSseTransport {
+        body: &'static str,
+        requests: Arc<AtomicUsize>,
+    }
+
+    impl Transport for RepeatingSseTransport {
+        fn send(
+            &self,
+            _request: HttpRequest,
+        ) -> BoxFuture<'_, std::result::Result<HttpResponse, TransportError>> {
+            self.requests.fetch_add(1, Ordering::SeqCst);
+            let body = Bytes::from_static(self.body.as_bytes());
+            Box::pin(async move {
+                let mut headers = BTreeMap::new();
+                headers.insert("content-type".to_owned(), "text/event-stream".to_owned());
+                Ok(HttpResponse {
+                    status: 200,
+                    headers,
+                    body: Box::pin(futures_util::stream::iter(vec![Ok(body)])),
+                })
+            })
+        }
+    }
+
+    async fn run(body: &'static str) -> (Option<AiError>, usize) {
+        let requests = Arc::new(AtomicUsize::new(0));
+        let client = Client::builder()
+            .transport(Arc::new(RepeatingSseTransport {
+                body,
+                requests: requests.clone(),
+            }))
+            .build()
+            .unwrap();
+        let model = Google::from_env()
+            .api_key("test")
+            .gemini("gemini-2.5-flash");
+        let mut stream = client
+            .stream(Request::prompt(model, "hi"))
+            .await
+            .expect("open stream");
+        let mut error = None;
+        while let Some(item) = stream.next().await {
+            if let Err(err) = item {
+                error = Some(err);
+                break;
+            }
+        }
+        (error, requests.load(Ordering::SeqCst))
+    }
+
+    fn is_incomplete_stream(error: &Option<AiError>) -> bool {
+        matches!(
+            error.as_ref().map(AiError::reason),
+            Some(AiErrorReason::Provider {
+                problem: ProviderProblem::IncompleteStream,
+                ..
+            })
+        )
+    }
+
+    #[tokio::test]
+    async fn fails_a_continuation_that_repeats_its_own_token() {
+        let (error, requests) = run(
+            "data: {\"candidates\":[{\"content\":{\"role\":\"model\",\"parts\":[{\"text\":\"x\"}]},\"finishReason\":\"CONTINUATION\",\"continuationToken\":\"same\"}]}\n\n",
+        )
+        .await;
+        assert!(is_incomplete_stream(&error), "got {error:?}");
+        assert_eq!(requests, 2);
+    }
+
+    #[tokio::test]
+    async fn ignores_an_empty_continuation_token() {
+        let (_, requests) = run(
+            "data: {\"candidates\":[{\"content\":{\"role\":\"model\",\"parts\":[{\"text\":\"x\"}]},\"continuationToken\":\"\"}]}\n\n",
+        )
+        .await;
+        assert_eq!(requests, 1);
+    }
+
+    #[tokio::test]
+    async fn stops_resuming_clean_ends_that_make_no_progress() {
+        let (error, requests) = run(
+            "data: {\"candidates\":[{\"content\":{\"role\":\"model\",\"parts\":[{\"text\":\"x\"}]},\"continuationToken\":\"checkpoint-1\"}]}\n\n",
+        )
+        .await;
+        assert!(is_incomplete_stream(&error), "got {error:?}");
+        assert_eq!(requests, 5);
     }
 }
