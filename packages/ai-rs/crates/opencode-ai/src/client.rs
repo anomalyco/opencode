@@ -34,12 +34,11 @@ use crate::transport::TimedBodyStream;
 use crate::transport::sse::{SseOptions, SseStream};
 use crate::transport::websocket::{
     FrameStream, WebSocketChannelExchange, WebSocketPool, WebSocketPoolSettings, WebSocketSource,
-    to_websocket_url,
 };
 
 use crate::transport::{
     Continuation, HttpMiddleware, HttpRequest, RequestExecutor, Transport, WebSocketConnector,
-    WebSocketHandshake, WebSocketOptions,
+    WebSocketOptions,
 };
 
 /// Per-call execution options (`middlewares`, `websocket`).
@@ -264,20 +263,14 @@ impl Client {
                             "webSocket: { session } needs a WebSocket pool: Client::builder().websocket_pool() or .websocket_pool_with(...)",
                         ));
                     };
-                    if let Some(ws_support) = protocol.websocket_support() {
-                        let ws_url = to_websocket_url(&compiled.http_request.url)?;
-                        let mut handshake = WebSocketHandshake::from_http_headers(
-                            ws_url,
+                    if let Some(ws_support) = protocol.websocket_support()
+                        && let Some(handshake) = ws_support.prepare_handshake(
+                            &compiled.http_request.url,
                             &compiled.http_request.headers,
                             resolved.model.headers(),
                             &merged_http.headers,
-                        );
-                        for (k, v) in &ws_support.default_headers {
-                            handshake
-                                .headers
-                                .entry(k.to_ascii_lowercase())
-                                .or_insert_with(|| v.clone());
-                        }
+                        )?
+                    {
                         let driver = (ws_support.make_driver)(compiled.body)?;
                         let executor = executor.clone();
                         let http_request = compiled.http_request;
@@ -1755,5 +1748,185 @@ mod tests {
         );
         assert_eq!(captured[2], captured[0]);
         assert_eq!(captured[3], captured[1]);
+    }
+
+    #[cfg(feature = "openai")]
+    #[tokio::test]
+    async fn websocket_protocol_support_hooks_gate_url_and_headers() {
+        use std::collections::BTreeMap;
+        use std::sync::Mutex;
+
+        use serde_json::Value;
+
+        use crate::api::{Api, CompactionProtocol, LanguageProtocol, WebSocketProtocolSupport};
+        use crate::protocols::openai_responses::{
+            OpenAiResponsesProtocol, WEBSOCKET_PROTOCOL_HEADER,
+        };
+        use crate::provider::Provider;
+        use crate::transport::ws_trait::{
+            WebSocketChannel, WebSocketConnector, WebSocketHandshake, WebSocketOptions, WsBoxFuture,
+        };
+        use crate::transport::{BoxFuture, ExecutedResponse, HttpResponse, TransportError};
+
+        struct HookedProtocol {
+            allow_ws: bool,
+        }
+        impl LanguageProtocol for HookedProtocol {
+            fn id(&self) -> &'static str {
+                OpenAiResponsesProtocol.id()
+            }
+            fn path(&self) -> &'static str {
+                OpenAiResponsesProtocol.path()
+            }
+            fn websocket_support(&self) -> Option<WebSocketProtocolSupport> {
+                let allow_ws = self.allow_ws;
+                let mut support = OpenAiResponsesProtocol.websocket_support()?;
+                support.enabled =
+                    Some(Box::new(move |url| allow_ws && url.starts_with("https://")));
+                support.url = Some(Box::new(|url| format!("{url}?ws=1")));
+                support.headers = Some(Box::new(|headers| {
+                    headers.remove("x-drop");
+                    headers.insert("x-keep".into(), "overridden".into());
+                    headers.insert("X-Added".into(), "yes".into());
+                    headers.insert("Content-Length".into(), "999".into());
+                }));
+                Some(support)
+            }
+            fn compaction(&self) -> Option<Arc<dyn CompactionProtocol>> {
+                OpenAiResponsesProtocol.compaction()
+            }
+            fn encode_request(&self, request: &Request) -> Result<serde_json::Map<String, Value>> {
+                OpenAiResponsesProtocol.encode_request(request)
+            }
+            fn decode_stream(&self, request: &Request, response: ExecutedResponse) -> EventStream {
+                OpenAiResponsesProtocol.decode_stream(request, response)
+            }
+        }
+
+        #[derive(Default)]
+        struct CaptureWs(Mutex<Vec<WebSocketHandshake>>);
+        impl WebSocketConnector for CaptureWs {
+            fn connect(
+                &self,
+                _session: &str,
+                handshake: WebSocketHandshake,
+            ) -> WsBoxFuture<'_, Result<Box<dyn WebSocketChannel>>> {
+                self.0.lock().unwrap().push(handshake);
+                Box::pin(async { Err(AiError::invalid_request("stop")) })
+            }
+        }
+
+        #[derive(Default)]
+        struct CaptureHttp(Mutex<Vec<String>>);
+        impl Transport for CaptureHttp {
+            fn send(
+                &self,
+                req: HttpRequest,
+            ) -> BoxFuture<'_, std::result::Result<HttpResponse, TransportError>> {
+                self.0.lock().unwrap().push(req.url);
+                Box::pin(async {
+                    Ok(HttpResponse {
+                        status: 200,
+                        headers: BTreeMap::new(),
+                        body: Box::pin(futures_util::stream::empty()),
+                    })
+                })
+            }
+        }
+
+        let make_model = |allow_ws: bool| {
+            let api = Api::language("responses", Arc::new(HookedProtocol { allow_ws })).with(|o| {
+                o.base_url = Some("https://example.test/v1".into());
+            });
+            Provider::builder("hooked")
+                .api(api)
+                .header("x-drop", "gone")
+                .header("x-keep", "orig")
+                .build()
+                .unwrap()
+                .try_model("gpt-5.4")
+                .unwrap()
+        };
+
+        let ws = Arc::new(CaptureWs::default());
+        let http = Arc::new(CaptureHttp::default());
+        let client = Client::builder()
+            .transport(http.clone())
+            .websocket_connector(ws.clone())
+            .build()
+            .unwrap();
+
+        let enabled_model = make_model(true);
+        let _ = client
+            .stream(Request::prompt(enabled_model.clone(), "hi"))
+            .websocket(WebSocketOptions::session("s1"))
+            .await;
+        let _ = client
+            .compact_checkpoint(Request::prompt(enabled_model, "hi"))
+            .websocket(WebSocketOptions::session("s2"))
+            .await;
+
+        let disabled_model = make_model(false);
+        let _ = client
+            .stream(Request::prompt(disabled_model.clone(), "hi"))
+            .websocket(WebSocketOptions::session("s3"))
+            .await;
+        let _ = client
+            .compact_checkpoint(Request::prompt(disabled_model, "hi"))
+            .websocket(WebSocketOptions::session("s4"))
+            .await;
+
+        let handshakes = ws.0.lock().unwrap();
+        assert_eq!(handshakes.len(), 2);
+        for hs in handshakes.iter() {
+            assert_eq!(hs.url, "wss://example.test/v1/responses?ws=1");
+            assert!(!hs.headers.contains_key("x-drop"));
+            assert!(!hs.headers.contains_key("content-length"));
+            assert!(!hs.headers.contains_key("content-type"));
+            assert_eq!(
+                hs.headers.get("x-keep").map(String::as_str),
+                Some("overridden")
+            );
+            assert_eq!(hs.headers.get("x-added").map(String::as_str), Some("yes"));
+        }
+        assert_eq!(
+            *http.0.lock().unwrap(),
+            vec![
+                "https://example.test/v1/responses".to_owned(),
+                "https://example.test/v1/responses".to_owned(),
+            ]
+        );
+
+        // OpenAI Responses sets `openai-beta` by default and preserves a caller-supplied value.
+        let oai = OpenAiResponsesProtocol.websocket_support().unwrap();
+        let empty = BTreeMap::new();
+        let default_hs = oai
+            .prepare_handshake(
+                "https://api.openai.com/v1/responses",
+                &empty,
+                &empty,
+                &empty,
+            )
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            default_hs.headers.get("openai-beta").map(String::as_str),
+            Some(WEBSOCKET_PROTOCOL_HEADER)
+        );
+        let mut custom = BTreeMap::new();
+        custom.insert("OpenAI-Beta".into(), "custom=2".into());
+        let custom_hs = oai
+            .prepare_handshake(
+                "https://api.openai.com/v1/responses",
+                &custom,
+                &empty,
+                &empty,
+            )
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            custom_hs.headers.get("openai-beta").map(String::as_str),
+            Some("custom=2")
+        );
     }
 }
