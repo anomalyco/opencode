@@ -22,7 +22,7 @@ import { GoogleVertex } from "../../src/providers/google-vertex.js"
 import { Meta } from "../../src/providers/meta.js"
 import { continuationRequest, nativeAnthropicMessagesContinuation } from "../continuation-scenarios.js"
 import { it } from "../lib/effect.js"
-import { dynamicResponse, fixedResponse } from "../lib/http.js"
+import { dynamicResponse, fixedResponse, truncatedStream } from "../lib/http.js"
 import { sseEvents, sseNamedEvent, sseRaw } from "../lib/sse.js"
 import { generateResponse } from "../lib/response.js"
 import { languageModel } from "../lib/model.js"
@@ -1424,20 +1424,20 @@ describe("Anthropic Messages route", () => {
         { type: "message_delta", delta: { stop_reason: "end_turn" }, usage: { output_tokens: 1 } },
         { type: "message_stop" },
       )
-      let sent = false
-      const stream = new ReadableStream<Uint8Array>({
-        pull(controller) {
-          if (sent) return controller.error(new Error("connection reset"))
-          sent = true
+      const dropped = yield* generateResponse(request).pipe(Effect.provide(truncatedStream([body])))
+      expect(dropped.text).toBe("Hello")
+      expect(dropped.events.at(-1)).toMatchObject({ type: "finish", reason: "stop" })
+
+      const stalled = new ReadableStream<Uint8Array>({
+        start(controller) {
           controller.enqueue(new TextEncoder().encode(body))
         },
       })
-      const response = yield* generateResponse(request).pipe(
-        Effect.provide(fixedResponse(stream, { headers: { "content-type": "text/event-stream" } })),
+      const open = yield* generateResponse(request).pipe(
+        Effect.provide(fixedResponse(stalled, { headers: { "content-type": "text/event-stream" } })),
       )
-
-      expect(response.text).toBe("Hello")
-      expect(response.events.at(-1)).toMatchObject({ type: "finish", reason: "stop" })
+      expect(open.text).toBe("Hello")
+      expect(open.events.at(-1)).toMatchObject({ type: "finish", reason: "stop" })
     }),
   )
 
