@@ -2,8 +2,8 @@ use opencode_acp::translate::{self, Event, Output, StartKind, Terminal, TurnCont
 use serde_json::{Value, json};
 
 use crate::wire::{
-    assert_matches, background_shell, child_created, delivered, durable_event, failed, shell_notice, step_ended,
-    succeeded, text_delta, tool_called, tool_failed, tool_progress, tool_started, tool_succeeded, usage,
+    assert_matches, background_shell, child_created, delivered, durable_event, failed, reasoning_delta, shell_notice,
+    step_ended, succeeded, text_delta, tool_called, tool_failed, tool_progress, tool_started, tool_succeeded, usage,
 };
 
 const ROOT: &str = "ses_root";
@@ -744,4 +744,52 @@ fn replay_rows() {
         );
         assert!(crate::wire::matches(&actual, &expected), "{name}\n  actual:   {actual}\n  expected: {expected}");
     }
+}
+
+#[test]
+fn buffers_thoughts_that_arrive_after_their_text_until_the_step_ends() {
+    let ctx = ctx(false);
+    // Reasoning streams while the model thinks, but once a message's text is underway no thought lands
+    // between its chunks; the held reasoning flushes as one chunk when the step moves on.
+    let events = live(vec![
+        reasoning_delta(ROOT, "msg_a", "before ", 0),
+        text_delta(ROOT, "msg_a", "Hello", 0),
+        reasoning_delta(ROOT, "msg_a", "mid ", 0),
+        text_delta(ROOT, "msg_a", " world", 0),
+        reasoning_delta(ROOT, "msg_a", "after", 0),
+        step_ended(ROOT, "msg_a", "stop", usage(1, 1, 0, 0, 0)),
+        succeeded(ROOT),
+    ]);
+    let result = run(&events, &ctx);
+    let chunks: Vec<(String, Value)> = result
+        .updates
+        .iter()
+        .filter_map(|update| {
+            let kind = update["sessionUpdate"].as_str()?;
+            (kind == "agent_thought_chunk" || kind == "agent_message_chunk")
+                .then(|| (kind.to_owned(), update["content"]["text"].clone()))
+        })
+        .collect();
+    assert_eq!(
+        chunks,
+        vec![
+            ("agent_thought_chunk".to_owned(), json!("before ")),
+            ("agent_message_chunk".to_owned(), json!("Hello")),
+            ("agent_message_chunk".to_owned(), json!(" world")),
+            ("agent_thought_chunk".to_owned(), json!("mid after")),
+        ]
+    );
+    assert!(matches!(result.terminal, Some(Terminal::Succeeded)));
+}
+
+#[test]
+fn abandon_flushes_thoughts_held_behind_text() {
+    let ctx = ctx(false);
+    let events = live(vec![text_delta(ROOT, "msg_a", "Hello", 0), reasoning_delta(ROOT, "msg_a", "held", 1)]);
+    let mut result = run(&events, &ctx);
+    let abandoned = updates(&translate::abandon(&mut result.state, &ctx).outputs);
+    assert_eq!(
+        abandoned,
+        json!([{ "sessionUpdate": "agent_thought_chunk", "messageId": "msg_a:reasoning:1", "content": { "type": "text", "text": "held" } }]),
+    );
 }
