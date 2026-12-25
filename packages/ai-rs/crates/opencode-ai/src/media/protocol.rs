@@ -224,7 +224,7 @@ impl TextOutput {
             )));
         };
         Ok(match state {
-            StatusState::Running => GenerationStatus::Running { progress: None },
+            StatusState::Running => GenerationStatus::running(),
             StatusState::Completed => GenerationStatus::Completed,
             StatusState::Failed => GenerationStatus::Failed { error: failed() },
             StatusState::Cancelled => GenerationStatus::Cancelled,
@@ -241,7 +241,7 @@ impl TextOutput {
     ) -> AiError {
         match status {
             GenerationStatus::Failed { error } => error,
-            GenerationStatus::Running { .. } => self.job_incomplete(
+            GenerationStatus::Running(_) => self.job_incomplete(
                 JobIncompleteState::Running,
                 job_id,
                 "has not finished; await it before reading the result",

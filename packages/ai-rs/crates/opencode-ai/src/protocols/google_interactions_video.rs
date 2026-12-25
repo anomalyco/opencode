@@ -362,7 +362,7 @@ impl VideoRouteProtocol for GoogleInteractionsVideoProtocol {
                 map_job_status(&output, &decoded)?
             } else {
                 // Google already started a job with this ID; treat unknown start statuses as running.
-                GenerationStatus::Running { progress: None }
+                GenerationStatus::running()
             };
             Ok(StartedToken {
                 token: decoded.id,

@@ -511,7 +511,7 @@ impl ImageRouteProtocol for GoogleInteractionsImagesProtocol {
             let status = if STATUS_TABLE.iter().any(|(k, _)| *k == decoded.status) {
                 map_job_status(&output, &decoded)?
             } else {
-                GenerationStatus::Running { progress: None }
+                GenerationStatus::running()
             };
             Ok(StartedToken {
                 token: decoded.id,
