@@ -144,7 +144,6 @@ impl OpenResponsesContinuationDriver {
     }
 
     /// Configure a route-specific hook that shapes or declines incremental continuations.
-    #[cfg(feature = "xai")]
     pub(crate) fn with_continuation(mut self, continuation: ContinuationShape) -> Self {
         self.continuation = Some(continuation);
         self
