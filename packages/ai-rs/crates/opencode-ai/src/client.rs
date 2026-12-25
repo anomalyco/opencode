@@ -266,20 +266,12 @@ impl Client {
                     };
                     if let Some(ws_support) = protocol.websocket_support() {
                         let ws_url = to_websocket_url(&compiled.http_request.url)?;
-                        let mut handshake = WebSocketHandshake::new(ws_url);
-                        let explicit_content_type = merged_http
-                            .headers
-                            .keys()
-                            .chain(resolved.model.headers().keys())
-                            .any(|k| k.eq_ignore_ascii_case("content-type"));
-                        for (k, v) in &compiled.http_request.headers {
-                            if k == "content-length"
-                                || (k == "content-type" && !explicit_content_type)
-                            {
-                                continue;
-                            }
-                            handshake.set_header(k.clone(), v.clone());
-                        }
+                        let mut handshake = WebSocketHandshake::from_http_headers(
+                            ws_url,
+                            &compiled.http_request.headers,
+                            resolved.model.headers(),
+                            &merged_http.headers,
+                        );
                         for (k, v) in &ws_support.default_headers {
                             handshake
                                 .headers
@@ -1731,18 +1723,27 @@ mod tests {
             .websocket(WebSocketOptions::session("s1"))
             .await;
 
-        let mut explicit = Request::prompt(model, "hi");
+        let mut explicit = Request::prompt(model.clone(), "hi");
         explicit
             .http
             .headers
             .insert("Content-Type".into(), "application/custom+json".into());
         let _ = client
-            .stream(explicit)
+            .stream(explicit.clone())
             .websocket(WebSocketOptions::session("s2"))
             .await;
 
+        let _ = client
+            .compact_checkpoint(Request::prompt(model, "hi"))
+            .websocket(WebSocketOptions::session("s3"))
+            .await;
+        let _ = client
+            .compact_checkpoint(explicit)
+            .websocket(WebSocketOptions::session("s4"))
+            .await;
+
         let captured = connector.0.lock().unwrap();
-        assert_eq!(captured.len(), 2);
+        assert_eq!(captured.len(), 4);
         assert!(
             !captured[0].headers.contains_key("content-type"),
             "unexpected content-type on WS handshake: {:?}",
@@ -1752,5 +1753,7 @@ mod tests {
             captured[1].headers.get("content-type").map(String::as_str),
             Some("application/custom+json")
         );
+        assert_eq!(captured[2], captured[0]);
+        assert_eq!(captured[3], captured[1]);
     }
 }
