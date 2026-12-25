@@ -1,6 +1,6 @@
-//! Prompt history, stash and frecency files have other writers that do not take our locks (the TypeScript stash takes
-//! them since #70886, older TUIs do not). Append on save below a limit, trim on load or past the limit, and base
-//! rewrites on the current file, never a cached copy. Keep unknown prompt fields.
+//! Prompt history, stash and frecency files have other writers that do not take our locks (the TypeScript stash and
+//! history take them, older TUIs and the TypeScript frecency do not). Append on save below a limit, trim on load or past
+//! the limit, and base rewrites on the current file, never a cached copy. Keep unknown prompt fields.
 
 use std::fs;
 use std::io::{self, Read, Seek, SeekFrom, Write};
@@ -220,7 +220,7 @@ impl History {
 }
 
 /// `append(item)`'s write, under the `Flock` lock in `<state>/locks`: skips a repeat of the file's last
-/// entry, else appends the line. It never rewrites the file, because the TypeScript TUI appends without
+/// entry, else appends the line. It never rewrites the file, because older TypeScript TUIs append without
 /// the lock and a rename can drop a line it is writing; [`History::load`] trims the file instead.
 pub fn save_history(state: &Path, entry: &Value) -> Result<(), lock::Error> {
     let file = history_file(state);

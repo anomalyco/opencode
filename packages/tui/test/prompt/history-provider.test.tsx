@@ -74,6 +74,26 @@ test("concurrent stash edits cannot remove another terminal's selection", async 
   expect(await b.pop()).toEqual(second)
 })
 
+test("saving to a full history keeps prompts another terminal saved", async () => {
+  await using tmp = await tmpdir()
+  const saved = Array.from({ length: 50 }, (_, index) => JSON.stringify({ ...entry(), text: `old-${index}` }) + "\n")
+  const a = await renderHistory(tmp.path, saved.join(""))
+  const b = await renderHistory(tmp.path)
+  try {
+    await Promise.all([a.history.loaded, b.history.loaded])
+    await a.history.append({ ...entry(), text: "a-one" })
+    await a.history.append({ ...entry(), text: "a-two" })
+    await b.history.append({ ...entry(), text: "b-one" })
+
+    const lines = (await Bun.file(path.join(tmp.path, "state", "prompt-history.jsonl")).text()).trim().split("\n")
+    expect(lines).toHaveLength(50)
+    expect(lines.slice(-3).map((line) => JSON.parse(line).text)).toEqual(["a-one", "a-two", "b-one"])
+  } finally {
+    a.app.renderer.destroy()
+    b.app.renderer.destroy()
+  }
+})
+
 test("down rejects at the newest history item with an empty prompt", async () => {
   await using tmp = await tmpdir()
   const setup = await renderHistory(tmp.path)

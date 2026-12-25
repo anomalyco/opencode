@@ -2,6 +2,7 @@ import path from "path"
 import { existsSync, mkdirSync, renameSync, utimesSync, writeFileSync } from "node:fs"
 import { readdir, rm, stat } from "node:fs/promises"
 import { pathToFileURL } from "node:url"
+import { Flock } from "@opencode/util/flock"
 import { measureEditText, type WidthMethod } from "@opentui/core"
 import { onMount, useContext } from "solid-js"
 import { createStore, produce, unwrap } from "solid-js/store"
@@ -277,14 +278,33 @@ const { use: useHistoryEntries, provider: PromptHistoryProvider } = createSimple
     const paths = useTuiPaths()
     const client = useContext(ClientContext)
     const historyPath = path.join(paths.state, "prompt-history.jsonl")
+    const locks = path.join(paths.state, "locks")
     const loaded = Promise.withResolvers<void>()
+    let pending = Promise.resolve()
+
+    // Use the same file key and lock directory as the Rust TUI. The queue keeps this terminal's writes in call order.
+    function locked(write: () => Promise<void>) {
+      const result = pending.then(() => Flock.withLock(historyPath, write, { dir: locks }))
+      pending = result.catch(() => {})
+      return result
+    }
+
+    // Other terminals append to this file, so a rewrite starts from its current entries, never this terminal's list.
+    async function rewrite(added: PromptInfo[]) {
+      const text = await readText(historyPath).catch((error) => {
+        if (error.code === "ENOENT") return ""
+        throw error
+      })
+      const lines = [...parsePromptHistory(text), ...added].slice(-MAX_HISTORY_ENTRIES)
+      await writeText(historyPath, lines.map((line) => JSON.stringify(line) + "\n").join(""))
+    }
+
     onMount(async () => {
       const lines = parsePromptHistory(await readText(historyPath).catch(() => ""))
       setStore("history", lines)
 
       // Rewrite valid retained entries to self-heal corruption and enforce the limit.
-      if (lines.length > 0)
-        writeText(historyPath, lines.map((line) => JSON.stringify(line)).join("\n") + "\n").catch(() => {})
+      if (lines.length > 0) locked(() => rewrite([])).catch(console.error)
       await prunePromptMedia(paths.state)
       loaded.resolve()
     })
@@ -313,10 +333,10 @@ const { use: useHistoryEntries, provider: PromptHistoryProvider } = createSimple
         )
 
         if (trimmed)
-          return writeText(historyPath, store.history.map((line) => JSON.stringify(line)).join("\n") + "\n")
+          return locked(() => rewrite([entry]))
             .then(() => prunePromptMedia(paths.state))
-            .catch(() => {})
-        return appendText(historyPath, JSON.stringify(entry) + "\n").catch(() => {})
+            .catch(console.error)
+        return locked(() => appendText(historyPath, JSON.stringify(entry) + "\n")).catch(console.error)
       },
     }
   },
