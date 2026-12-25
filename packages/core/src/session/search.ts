@@ -675,8 +675,14 @@ function sessionConditions(input: {
   if (input.projectID) conditions.push(eq(SessionTable.project_id, input.projectID))
   if (input.directory) {
     const dir = normalizeDir(input.directory)
-    const prefix = dir === "/" ? "/%" : `${escapeLike(dir)}/%`
-    conditions.push(sql`(${SessionTable.directory} = ${dir} OR ${SessionTable.directory} LIKE ${prefix} ESCAPE '\\')`)
+    const base = dir === "/" ? "" : dir
+    // '0' (0x30) immediately follows '/' (0x2F) in SQLite's default BINARY collation, matching the
+    // exact `${base}/` prefix without LIKE's wildcard escaping, ASCII case folding, or 50-byte limit
+    // on Durable Objects (and keeping the predicate usable by an index on directory). Use raw sql
+    // bindings so directoryColumn.toDriver does not reject synthetic bounds like "0" or "C:0".
+    conditions.push(
+      sql`(${SessionTable.directory} = ${dir} OR (${SessionTable.directory} >= ${`${base}/`} AND ${SessionTable.directory} < ${`${base}0`}))`,
+    )
   }
   if (!input.subagents) conditions.push(isNull(SessionTable.parent_id))
   return conditions
@@ -685,10 +691,6 @@ function sessionConditions(input: {
 function normalizeDir(directory: string) {
   const slashed = directory.trim().replaceAll("\\", "/").replace(/\/+$/, "")
   return slashed || "/"
-}
-
-function escapeLike(value: string) {
-  return value.replaceAll("\\", "\\\\").replaceAll("%", "\\%").replaceAll("_", "\\_")
 }
 
 /**
