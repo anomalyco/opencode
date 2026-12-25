@@ -4296,14 +4296,21 @@ impl WebSocketChannelDriver for OpenResponsesContinuationDriver {
                         checkpoint: None,
                     });
                 };
+                // Build the map directly: `json!` expands expressions to `to_value(&expr)` and would deep-copy.
+                let mut value = Map::with_capacity(4);
+                value.insert("version".into(), Value::from(WS_CHECKPOINT_VERSION));
+                value.insert("responseID".into(), Value::String(resp_id.to_owned()));
+                value.insert(
+                    "request".into(),
+                    Value::Object(std::mem::take(&mut self.request)),
+                );
+                value.insert(
+                    "output".into(),
+                    Value::Array(std::mem::take(&mut self.output)),
+                );
                 let cp = ChannelCheckpoint {
                     protocol: WS_CHECKPOINT_PROTOCOL.to_owned(),
-                    value: json!({
-                        "version": WS_CHECKPOINT_VERSION,
-                        "responseID": resp_id,
-                        "request": Value::Object(std::mem::take(&mut self.request)),
-                        "output": Value::Array(std::mem::take(&mut self.output)),
-                    }),
+                    value: Value::Object(value),
                 };
                 Ok(ChannelObservation::Completed {
                     frame,
