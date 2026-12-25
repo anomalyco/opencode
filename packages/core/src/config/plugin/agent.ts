@@ -4,7 +4,7 @@ import { define } from "@opencode/plugin/effect/plugin"
 import { Document, Info, type Entry } from "@opencode/schema/config"
 import { ConfigAgent } from "@opencode/schema/config/agent"
 import path from "path"
-import { readlink } from "node:fs/promises"
+import { lstat, readlink } from "node:fs/promises"
 import { Deferred, Effect, Fiber, FiberMap, PubSub, Result, SchemaIssue, SchemaParser, Semaphore, Stream } from "effect"
 import { Agent } from "../../agent.js"
 import { Config } from "../../config.js"
@@ -159,6 +159,50 @@ const promptReferenceWatches = Effect.fnUntraced(function* () {
     if (parent === target) return Effect.undefined
     return fs.isDir(parent).pipe(Effect.flatMap((exists) => (exists ? Effect.succeed(target) : firstMissing(parent))))
   }
+  const resolveLinks = Effect.fnUntraced(function* (input: string) {
+    const links = new Set<string>()
+    const visited = new Set<string>()
+    let target = path.resolve(input)
+    for (let depth = 0; depth <= 40; depth++) {
+      const root = path.parse(target).root
+      const parts = target.slice(root.length).split(path.sep).filter(Boolean)
+      let current = root
+      let redirected = false
+      for (let index = 0; index < parts.length; index++) {
+        const component = path.join(current, parts[index]!)
+        const info = yield* Effect.tryPromise({
+          try: () => lstat(component),
+          catch: () => new Error("unable to inspect prompt reference"),
+        }).pipe(Effect.orElseSucceed(() => undefined))
+        if (!info)
+          return { target: path.resolve(current, ...parts.slice(index)), links: Array.from(links), cycle: false }
+        if (!info.isSymbolicLink()) {
+          current = component
+          continue
+        }
+        links.add(component)
+        const id = key(component)
+        if (visited.has(id) || depth === 40) return { target: component, links: Array.from(links), cycle: true }
+        visited.add(id)
+        const link = yield* Effect.tryPromise({
+          try: () => readlink(component),
+          catch: () => new Error("unable to read prompt reference link"),
+        }).pipe(Effect.orElseSucceed(() => undefined))
+        if (!link) return { target: component, links: Array.from(links), cycle: true }
+        const destination = path.isAbsolute(link) ? link : path.resolve(path.dirname(component), link)
+        target = path.resolve(destination, ...parts.slice(index + 1))
+        redirected = true
+        break
+      }
+      if (!redirected) return { target: current, links: Array.from(links), cycle: false }
+    }
+    return { target, links: Array.from(links), cycle: true }
+  })
+  const signature = (resolution: {
+    readonly target: string
+    readonly links: readonly string[]
+    readonly cycle: boolean
+  }) => [key(resolution.target), resolution.cycle, ...resolution.links.map(key).toSorted()].join("\0")
 
   const watch = Effect.fn("ConfigAgentPlugin.watchPromptReference")(function* (target: string, desired: Set<string>) {
     const resolved = path.resolve(target)
@@ -223,25 +267,40 @@ const promptReferenceWatches = Effect.fnUntraced(function* () {
     const desired = new Set<string>()
     const beforeRead = Effect.fn("ConfigAgentPlugin.watchPromptReferenceBeforeRead")(function* (reference: string) {
       const resolved = path.resolve(reference)
-      const real = yield* fs.realPath(resolved).pipe(Effect.orElseSucceed(() => undefined))
-      const link = real
-        ? undefined
-        : yield* Effect.tryPromise({
-            try: () => readlink(resolved),
-            catch: () => new Error("not a symbolic link"),
-          }).pipe(
-            Effect.map((target) => path.resolve(path.dirname(resolved), target)),
-            Effect.orElseSucceed(() => undefined),
-          )
-      const targets = real
-        ? [resolved, ...(real === resolved ? [] : [real])]
-        : [resolved, ...(link === undefined ? [] : [path.resolve(path.dirname(resolved), link)])]
-      for (const target of targets) {
-        if (ConfigEntryObserver.isDirectorySource(entries, target, sourceDirectories)) continue
-        const complete = yield* Deferred.make<void>()
-        yield* PubSub.publish(requests, { type: "watch", target, desired, complete })
-        yield* Deferred.await(complete)
+      const ensure = Effect.fnUntraced(function* (
+        resolution: { readonly target: string; readonly links: readonly string[]; readonly cycle: boolean },
+        targetSet: Set<string>,
+      ) {
+        for (const target of new Set([resolved, ...resolution.links, resolution.target])) {
+          if (ConfigEntryObserver.isDirectorySource(entries, target, sourceDirectories)) continue
+          const complete = yield* Deferred.make<void>()
+          yield* PubSub.publish(requests, { type: "watch", target, desired: targetSet, complete })
+          yield* Deferred.await(complete)
+        }
+      })
+      const keep = (targetSet: Set<string>) => Effect.sync(() => targetSet.forEach((target) => desired.add(target)))
+      let current = yield* resolveLinks(resolved)
+      for (let attempt = 0; attempt < 8; attempt++) {
+        const targetSet = new Set<string>()
+        yield* ensure(current, targetSet)
+        const verified = yield* resolveLinks(resolved)
+        if (signature(current) === signature(verified)) {
+          yield* keep(targetSet)
+          return
+        }
+        current = verified
       }
+      const targetSet = new Set<string>()
+      yield* ensure(current, targetSet)
+      const verified = yield* resolveLinks(resolved)
+      if (signature(current) === signature(verified)) {
+        yield* keep(targetSet)
+        return
+      }
+      const latest = new Set<string>()
+      yield* ensure(verified, latest)
+      yield* keep(latest)
+      yield* Effect.logWarning("prompt reference changed repeatedly during watcher setup")
     })
     const finish = () =>
       Effect.gen(function* () {
