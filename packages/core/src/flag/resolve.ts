@@ -50,7 +50,7 @@ export function resolve(input: {
     input.entries.findLast(
       (entry): entry is Document => entry.type === "document" && entry.info.experimental?.all_flags !== undefined,
     )?.info.experimental?.all_flags === true
-  const flags = Record.map(ConfigFlag.registry, (_, key): State => {
+  return Record.map(ConfigFlag.registry, (_, key): State => {
     if (ConfigFlag.localOnly.has(key) && !onByDefault(input.channel)) return { enabled: false, source: "default" }
     const optInOnly = ConfigFlag.optInOnly.has(key)
     const override = env.get(key) ?? (all && !optInOnly ? true : undefined)
@@ -63,7 +63,4 @@ export function resolve(input: {
           : [!optInOnly && onByDefault(input.channel), "default"]
     return { enabled, source }
   })
-  if (flags.codemode_wait.source === "default")
-    flags.codemode_wait = { enabled: flags.full_codemode.enabled, source: "default" }
-  return flags
 }

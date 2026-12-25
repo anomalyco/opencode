@@ -95,7 +95,7 @@ const liveBells = (bells: Record<string, Push.Bell>, now: number) => {
   return live
 }
 
-export const toDevice = (stored: Stored): Push.Device => ({
+const toDevice = (stored: Stored): Push.Device => ({
   id: stored.id,
   name: stored.name,
   platform: stored.platform,

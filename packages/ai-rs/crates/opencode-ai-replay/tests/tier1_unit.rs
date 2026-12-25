@@ -27,8 +27,8 @@ use opencode_ai::{
     CachePolicy, CachePolicyObject, Client, FinishReason, HttpOptions, HttpRequest, HttpResponse,
     MediaAsset, MediaPart, Message, ModelDefinition, NativeMetadata, ProviderProblem,
     ReasoningPart, Request, StreamEvent, SystemPart, TextPart, TimeoutConfig, ToolCallPart,
-    ToolChoice, ToolDefinition, ToolEntry, ToolNamespace, ToolResultPart, ToolResultValue,
-    Transport, TransportError, UserContentPart,
+    ToolChoice, ToolDefinition, ToolEntry, ToolNamespace, ToolResultContentPart, ToolResultPart,
+    ToolResultValue, Transport, TransportError, UserContentPart,
 };
 use serde_json::{Map, Value, json};
 
@@ -567,6 +567,71 @@ async fn cohere_preserves_native_tool_plans_in_continued_history() {
 }
 
 #[test]
+fn cohere_keeps_images_in_their_original_tool_results() {
+    let model = cohere::Cohere::from_env()
+        .api_key("fixture")
+        .model("command-a-plus-05-2026");
+    let file = |uri: &str, mime: &str| ToolResultContentPart::File {
+        uri: Some(uri.into()),
+        data: None,
+        mime: mime.into(),
+        filename: None,
+    };
+    let tool = |id: &str, value| {
+        Message::tool(ToolResultPart::new(
+            id,
+            "read",
+            ToolResultValue::Content { value },
+        ))
+    };
+    let url = "https://example.com/second.jpg";
+    let compiled = compiler()
+        .compile_request(&Request::messages(
+            model.clone(),
+            [
+                tool(
+                    "first",
+                    vec![
+                        ToolResultContentPart::Text {
+                            text: "Before".into(),
+                        },
+                        file("data:image/png;base64,AQID", "image/png"),
+                        ToolResultContentPart::Text {
+                            text: "After".into(),
+                        },
+                    ],
+                ),
+                tool("second", vec![file(url, "image/jpeg")]),
+            ],
+        ))
+        .unwrap();
+    assert_eq!(
+        compiled.body["messages"],
+        json!([
+            {"role": "tool", "tool_call_id": "first", "content": [
+                {"type": "text", "text": "Before"},
+                {"type": "image_url", "image_url": {"url": "data:image/png;base64,AQID"}},
+                {"type": "text", "text": "After"}
+            ]},
+            {"role": "tool", "tool_call_id": "second", "content": [{"type": "image_url", "image_url": {"url": url}}]}
+        ])
+    );
+    let error = compiler()
+        .compile_request(&Request::messages(
+            model,
+            [tool(
+                "audio",
+                vec![file("data:audio/wav;base64,Zm9v", "audio/wav")],
+            )],
+        ))
+        .unwrap_err();
+    assert!(matches!(
+        error.reason(),
+        AiErrorReason::InvalidRequest { .. }
+    ));
+}
+
+#[test]
 fn cohere_validates_media_and_thinking_budget() {
     let prov = cohere::Cohere::from_env().api_key("fixture");
     let bad_media = compiler()
@@ -791,6 +856,7 @@ fn cloudflare_gateway_selects_native_protocols_by_model_id() {
         ))
         .unwrap();
     assert_eq!(r.api, "responses");
+    assert_eq!(r.protocol, "openai-responses");
     assert_eq!(
         r.http_request.url,
         "https://gateway.ai.cloudflare.com/v1/test-account/test-gateway/openai/responses"
@@ -991,6 +1057,362 @@ async fn cloudflare_gateway_preserves_reasoning_details_and_base_url_override() 
         "https://gateway.proxy.test/v1/messages"
     );
     assert_eq!(comp.body["model"], json!("anthropic/claude-sonnet-4.6"));
+}
+
+#[test]
+fn cloudflare_gateway_post_build_base_url_clears_native_passthrough() {
+    let client = compiler();
+    let gw = cloudflare_ai_gateway::CloudflareAiGateway::from_config(cf_gateway_cfg())
+        .header("x-custom", "1")
+        .base_url("https://gateway.proxy.test/v1");
+
+    for (model_id, expected_url) in [
+        ("openai/gpt-5.4", "https://gateway.proxy.test/v1/responses"),
+        (
+            "anthropic/claude-sonnet-4.6",
+            "https://gateway.proxy.test/v1/messages",
+        ),
+    ] {
+        let comp = client
+            .compile_request(&Request::prompt(gw.model(model_id), "Hi"))
+            .unwrap();
+        assert_eq!(comp.http_request.url, expected_url);
+        assert_eq!(comp.body["model"], json!(model_id));
+        assert_eq!(
+            comp.http_request
+                .headers
+                .get("authorization")
+                .map(String::as_str),
+            Some("Bearer test-token")
+        );
+        assert!(
+            !comp
+                .http_request
+                .headers
+                .contains_key("cf-aig-authorization")
+        );
+        assert_eq!(
+            comp.http_request
+                .headers
+                .get("cf-aig-gateway-id")
+                .map(String::as_str),
+            Some("test-gateway")
+        );
+        assert_eq!(
+            comp.http_request
+                .headers
+                .get("x-custom")
+                .map(String::as_str),
+            Some("1")
+        );
+    }
+
+    let no_auth = cloudflare_ai_gateway::CloudflareAiGateway::from_config(cf_gateway_cfg())
+        .no_auth()
+        .base_url("https://gateway.proxy.test/v1");
+    let comp = client
+        .compile_request(&Request::prompt(no_auth.model("openai/gpt-5.4"), "Hi"))
+        .unwrap();
+    assert!(!comp.http_request.headers.contains_key("authorization"));
+    assert!(
+        !comp
+            .http_request
+            .headers
+            .contains_key("cf-aig-authorization")
+    );
+
+    let later_key = cloudflare_ai_gateway::CloudflareAiGateway::account("test-account")
+        .gateway_id("test-gateway")
+        .build()
+        .base_url("https://gateway.proxy.test/v1")
+        .api_key("later-token");
+    let comp = client
+        .compile_request(&Request::prompt(later_key.model("openai/gpt-5.4"), "Hi"))
+        .unwrap();
+    assert_eq!(
+        comp.http_request
+            .headers
+            .get("authorization")
+            .map(String::as_str),
+        Some("Bearer later-token")
+    );
+    assert!(
+        !comp
+            .http_request
+            .headers
+            .contains_key("cf-aig-authorization")
+    );
+}
+
+#[tokio::test]
+async fn handle_no_auth_suppresses_per_api_auth_and_preserves_header_format() {
+    use opencode_ai::AuthSource;
+    use opencode_ai::providers::{amazon_bedrock, azure, google_vertex, opencode};
+
+    let client = compiler();
+
+    // Default-constructed providers with per-API auth keep sending credentials.
+    let az = azure::Azure::resource("my-res")
+        .api_key("az-key")
+        .header("authorization", "Bearer identity-token")
+        .build()
+        .unwrap();
+    let az_default = client
+        .compile_request(&Request::prompt(az.responses("gpt-5.4"), "Hi"))
+        .unwrap();
+    assert_eq!(
+        az_default
+            .http_request
+            .headers
+            .get("api-key")
+            .map(String::as_str),
+        Some("az-key")
+    );
+    assert!(
+        !az_default
+            .http_request
+            .headers
+            .contains_key("authorization")
+    );
+
+    // `.no_auth()` sends no Azure key (keeping caller's authorization), while per-request
+    // `Request::api_key` and a later handle `.api_key` still use `api-key` / `x-api-key`.
+    let az_none = az.clone().no_auth().responses("gpt-5.4");
+    let az_none_req = client
+        .compile_request(&Request::prompt(az_none.clone(), "Hi"))
+        .unwrap();
+    assert!(!az_none_req.http_request.headers.contains_key("api-key"));
+    assert_eq!(
+        az_none_req
+            .http_request
+            .headers
+            .get("authorization")
+            .map(String::as_str),
+        Some("Bearer identity-token")
+    );
+    let az_override_req = client
+        .compile_request(&Request::prompt(az_none, "Hi").api_key("req-key"))
+        .unwrap();
+    assert_eq!(
+        az_override_req
+            .http_request
+            .headers
+            .get("api-key")
+            .map(String::as_str),
+        Some("req-key")
+    );
+    assert!(
+        !az_override_req
+            .http_request
+            .headers
+            .contains_key("authorization")
+    );
+    let az_rekeyed = client
+        .compile_request(&Request::prompt(
+            az.clone().no_auth().api_key("new-key").responses("gpt-5.4"),
+            "Hi",
+        ))
+        .unwrap();
+    assert_eq!(
+        az_rekeyed
+            .http_request
+            .headers
+            .get("api-key")
+            .map(String::as_str),
+        Some("new-key")
+    );
+    let az_msg_none = az.auth(AuthSource::None).messages("claude-sonnet-4-6");
+    let az_msg_req = client
+        .compile_request(&Request::prompt(az_msg_none.clone(), "Hi"))
+        .unwrap();
+    assert!(!az_msg_req.http_request.headers.contains_key("x-api-key"));
+    let az_msg_override = client
+        .compile_request(&Request::prompt(az_msg_none, "Hi").api_key("msg-key"))
+        .unwrap();
+    assert_eq!(
+        az_msg_override
+            .http_request
+            .headers
+            .get("x-api-key")
+            .map(String::as_str),
+        Some("msg-key")
+    );
+
+    // Bedrock suppresses both static bearer and SigV4 when no override key is supplied,
+    // and rejects an empty override key instead of falling back to the old credential.
+    let br = amazon_bedrock::AmazonBedrock::builder()
+        .region("us-east-1")
+        .api_key("br-key")
+        .build()
+        .unwrap();
+    let br_default = client
+        .compile_request(&Request::prompt(
+            br.model("anthropic.claude-sonnet-4-6"),
+            "Hi",
+        ))
+        .unwrap();
+    assert_eq!(
+        br_default
+            .http_request
+            .headers
+            .get("authorization")
+            .map(String::as_str),
+        Some("Bearer br-key")
+    );
+    let br_none = br.no_auth().model("anthropic.claude-sonnet-4-6");
+    let br_none_req = client
+        .compile_request(&Request::prompt(br_none.clone(), "Hi"))
+        .unwrap();
+    assert!(
+        !br_none_req
+            .http_request
+            .headers
+            .contains_key("authorization")
+    );
+    assert!(!br_none_req.http_request.headers.contains_key("x-amz-date"));
+    assert!(
+        client
+            .compile_request(&Request::prompt(br_none, "Hi").api_key("   "))
+            .is_err()
+    );
+
+    // Google Vertex suppresses static access tokens and ADC resolution when no override key
+    // is given, while preserving `x-goog-api-key` for per-request Express Mode overrides.
+    let gv_static = google_vertex::GoogleVertex::builder()
+        .project("proj")
+        .location("global")
+        .access_token("tok")
+        .build();
+    let gv_static_default = gv_static.model("gemini-2.5-flash").unwrap();
+    assert_eq!(
+        gv_static_default
+            .auth()
+            .resolve_async("google-vertex", None)
+            .await
+            .unwrap(),
+        vec![("authorization".to_owned(), "Bearer tok".to_owned())]
+    );
+    let gv_static_none = gv_static.no_auth().model("gemini-2.5-flash").unwrap();
+    assert!(
+        gv_static_none
+            .auth()
+            .resolve_async("google-vertex", None)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    let gv_adc_none = google_vertex::GoogleVertex::builder()
+        .project("proj")
+        .location("global")
+        .build()
+        .auth(AuthSource::None)
+        .model("gemini-2.5-flash")
+        .unwrap();
+    assert!(
+        gv_adc_none
+            .auth()
+            .resolve_async("google-vertex", None)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    let gv_override = client
+        .compile_request(&Request::prompt(gv_adc_none, "Hi").api_key("goog-key"))
+        .unwrap();
+    assert_eq!(
+        gv_override
+            .http_request
+            .headers
+            .get("x-goog-api-key")
+            .map(String::as_str),
+        Some("goog-key")
+    );
+
+    // OpenCode: `.no_auth()` suppresses `x-api-key` on `messages` (and yields `AuthSource::None`
+    // on standard-bearer `chat`), while preserving `x-api-key` for `Request::api_key` and a
+    // subsequent `.api_key("k")`.
+    let oc = opencode::OpenCode::from_env().api_key("oc-key").no_auth();
+    assert!(matches!(
+        oc.chat("deepseek-v4.1-flash").auth(),
+        AuthSource::None
+    ));
+    let oc_none = oc.messages("claude-sonnet-4-6");
+    let oc_req = client
+        .compile_request(&Request::prompt(oc_none.clone(), "Hi"))
+        .unwrap();
+    assert!(!oc_req.http_request.headers.contains_key("x-api-key"));
+    assert!(!oc_req.http_request.headers.contains_key("authorization"));
+    let oc_override = client
+        .compile_request(&Request::prompt(oc_none, "Hi").api_key("req-oc"))
+        .unwrap();
+    assert_eq!(
+        oc_override
+            .http_request
+            .headers
+            .get("x-api-key")
+            .map(String::as_str),
+        Some("req-oc")
+    );
+    assert!(
+        !oc_override
+            .http_request
+            .headers
+            .contains_key("authorization")
+    );
+    let oc_rekeyed = client
+        .compile_request(&Request::prompt(
+            opencode::OpenCode::from_env()
+                .no_auth()
+                .api_key("k")
+                .messages("claude-sonnet-4-6"),
+            "Hi",
+        ))
+        .unwrap();
+    assert_eq!(
+        oc_rekeyed
+            .http_request
+            .headers
+            .get("x-api-key")
+            .map(String::as_str),
+        Some("k")
+    );
+    assert!(
+        !oc_rekeyed
+            .http_request
+            .headers
+            .contains_key("authorization")
+    );
+
+    // Cloudflare AI Gateway native passthrough keeps `cf-aig-authorization` for per-request keys.
+    let cf_none = cloudflare_ai_gateway::CloudflareAiGateway::from_config(cf_gateway_cfg())
+        .no_auth()
+        .responses("gpt-5.4");
+    let cf_none_req = client
+        .compile_request(&Request::prompt(cf_none.clone(), "Hi"))
+        .unwrap();
+    assert!(
+        !cf_none_req
+            .http_request
+            .headers
+            .contains_key("cf-aig-authorization")
+    );
+    assert!(
+        !cf_none_req
+            .http_request
+            .headers
+            .contains_key("authorization")
+    );
+    let cf_override = client
+        .compile_request(&Request::prompt(cf_none, "Hi").api_key("cf-req"))
+        .unwrap();
+    assert_eq!(
+        cf_override
+            .http_request
+            .headers
+            .get("cf-aig-authorization")
+            .map(String::as_str),
+        Some("Bearer cf-req")
+    );
 }
 
 #[test]
@@ -1217,6 +1639,68 @@ fn openrouter_fits_reasoning_budget_filters_invalid_options_and_omits_scalar_rea
 }
 
 #[tokio::test]
+async fn openrouter_replays_tool_call_details_with_a_scalar_reasoning_field() {
+    let model = openrouter::OpenRouter::from_env()
+        .api_key("fixture")
+        .model_with(
+            "deepseek/deepseek-v4-pro",
+            ModelDefinition::default().compatibility(opencode_ai::Compatibility {
+                reasoning_field: Some("reasoning_content".into()),
+                ..Default::default()
+            }),
+        )
+        .unwrap();
+    let details = json!([
+        { "type": "reasoning.text", "text": "Think", "index": 0 },
+        { "type": "reasoning.encrypted", "data": "opaque", "index": 1 }
+    ]);
+    let call = json!({ "id": "call_1", "type": "function", "function": { "name": "lookup", "arguments": "{}" } });
+    let (client, _) = MockTransport::fixed_sse(
+        vec![
+            chat_frame(
+                json!({ "reasoning": "Think", "reasoning_details": details, "reasoning_opaque": "other" }),
+                None,
+            ),
+            chat_frame(json!({ "tool_calls": [call] }), Some("tool_calls")),
+        ],
+        true,
+    );
+    let response = client
+        .generate(Request::prompt(model.clone(), "Look it up").tool(lookup_tool()))
+        .await
+        .unwrap();
+    let replay = client
+        .compile_request(&Request::messages(
+            model,
+            [
+                Message::assistant(AssistantMessage::new(vec![
+                    AssistantContentPart::Reasoning(ReasoningPart::new("Plain")),
+                    AssistantContentPart::Text(TextPart::new("Answer")),
+                ])),
+                Message::user("Look it up"),
+                Message::assistant(response.message),
+                Message::tool(ToolResultPart::new(
+                    "call_1",
+                    "lookup",
+                    ToolResultValue::text("Done"),
+                )),
+            ],
+        ))
+        .unwrap();
+    assert_eq!(
+        replay.body["messages"][0],
+        json!({ "role": "assistant", "content": "Answer" })
+    );
+    assert_eq!(
+        replay.body["messages"][2],
+        json!({
+            "role": "assistant", "content": null, "tool_calls": [call],
+            "reasoning": "Think", "reasoning_details": details
+        })
+    );
+}
+
+#[tokio::test]
 async fn openrouter_preserves_native_finish_reason_and_classifies_stream_error() {
     let prov = openrouter::OpenRouter::from_env().api_key("fixture");
     let (mock, _) = MockTransport::fixed_sse(
@@ -1256,6 +1740,29 @@ async fn openrouter_preserves_native_finish_reason_and_classifies_stream_error()
 // =============================================================================
 // 6. Vercel AI Gateway (vercel-ai-gateway.test.ts)
 // =============================================================================
+
+#[test]
+fn vercel_gateway_messages_omits_anthropic_beta_header() {
+    let client = compiler();
+    let gw = vercel_ai_gateway::VercelAiGateway::from_env().api_key("fixture");
+    for id in ["anthropic/claude-sonnet-5.5", "google/gemini-3.8-flash"] {
+        let comp = client
+            .compile_request(&Request::prompt(gw.messages(id), "Hello"))
+            .unwrap();
+        assert_eq!(
+            comp.http_request
+                .headers
+                .get("anthropic-version")
+                .map(String::as_str),
+            Some("2023-06-01")
+        );
+        assert!(
+            !comp.http_request.headers.contains_key("anthropic-beta"),
+            "unexpected anthropic-beta header for {id}: {:?}",
+            comp.http_request.headers.get("anthropic-beta")
+        );
+    }
+}
 
 #[test]
 fn vercel_gateway_selects_api_by_family_and_applies_cache_markers() {

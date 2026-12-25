@@ -1,6 +1,7 @@
 //! Shared client data store.
 
 pub mod asks;
+pub mod assets;
 pub mod changes;
 pub mod connection;
 mod core;
@@ -20,6 +21,7 @@ pub mod shells;
 pub mod state;
 pub mod target;
 
+pub use assets::AssetStatus;
 pub use changes::{Changes, Dirty, Parts, Selected, Touched};
 pub use connection::HELD;
 pub use driver::{

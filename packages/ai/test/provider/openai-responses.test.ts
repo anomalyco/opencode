@@ -1203,6 +1203,92 @@ describe("OpenAI Responses route", () => {
     }),
   )
 
+  it.effect("matches continuation equality edge cases without stringifying", () =>
+    Effect.gen(function* () {
+      const firstRequest = {
+        type: "response.create",
+        model: "gpt-5.2",
+        store: false,
+        metadata: { a: 1, b: 2, omitted: undefined, zero: -0, empty: null },
+        input: [
+          {
+            type: "function_call",
+            call_id: "call_1",
+            name: "edit",
+            arguments: '{"a":1,"nested":{"x":true,"y":[1,2]}}',
+          },
+          {
+            type: "function_call",
+            call_id: "call_2",
+            name: "raw",
+            arguments: "{not json",
+          },
+        ],
+      }
+      const first = continuationDriver(firstRequest)
+      const saved = checkpoint(
+        yield* first.observe(
+          yield* first.create(undefined),
+          ProviderShared.encodeJson({ type: "response.completed", response: { id: "resp_1" } }),
+        ),
+      )
+      const next = { type: "message", role: "user", content: [{ type: "input_text", text: "Next" }] }
+
+      const equivalent = yield* continuationDriver({
+        store: false,
+        model: "gpt-5.2",
+        type: "response.create",
+        extra: undefined,
+        metadata: { empty: null, zero: 0, b: 2, a: 1, alsoOmitted: undefined },
+        input: [
+          {
+            type: "function_call",
+            call_id: "call_1",
+            name: "edit",
+            arguments: '{ "nested": { "y": [1, 2], "x": true }, "a": 1 }',
+          },
+          {
+            type: "function_call",
+            call_id: "call_2",
+            name: "raw",
+            arguments: "{not json",
+          },
+          next,
+        ],
+      }).create(saved)
+      expect(equivalent.mode).toBe("incremental")
+
+      const mismatches = [
+        // null vs undefined
+        { ...firstRequest, metadata: { a: 1, b: 2, zero: 0, empty: undefined }, input: [...firstRequest.input, next] },
+        // extra defined key on the right
+        { ...firstRequest, metadata: { ...firstRequest.metadata, c: 3 }, input: [...firstRequest.input, next] },
+        // prototype key name must not match inherited Object.prototype property
+        {
+          ...firstRequest,
+          metadata: { ...firstRequest.metadata, toString: "x" },
+          input: [...firstRequest.input, next],
+        },
+        // array element order inside function_call.arguments
+        {
+          ...firstRequest,
+          input: [
+            { ...firstRequest.input[0], arguments: '{"a":1,"nested":{"x":true,"y":[2,1]}}' },
+            firstRequest.input[1],
+            next,
+          ],
+        },
+        // differing invalid-JSON function_call.arguments
+        {
+          ...firstRequest,
+          input: [firstRequest.input[0], { ...firstRequest.input[1], arguments: "{other invalid" }, next],
+        },
+      ]
+      const results = yield* Effect.forEach(mismatches, (changed) => continuationDriver(changed).create(saved))
+      expect(results.map((item) => item.mode)).toEqual(mismatches.map(() => "full"))
+    }),
+  )
+
   it.effect("uses a full request when any non-input invariant changes", () =>
     Effect.gen(function* () {
       const request = {
@@ -2169,12 +2255,12 @@ describe("OpenAI Responses route", () => {
 
       expect(expectToolOutput(prepared.body).output).toEqual([
         { type: "input_text", text: "Image read successfully" },
-        { type: "input_image", image_url: "data:image/png;base64,AAECAw==" },
+        { type: "input_image", image_url: "data:image/png;base64,AAECAw==", detail: "auto" },
       ])
     }),
   )
 
-  it.effect("lowers single-image tool-result content as structured input_image array", () =>
+  it.effect("defaults tool-result image detail to auto without native metadata", () =>
     Effect.gen(function* () {
       const prepared = yield* compileRequest(
         ai.request({
@@ -2192,7 +2278,7 @@ describe("OpenAI Responses route", () => {
       )
 
       expect(expectToolOutput(prepared.body).output).toEqual([
-        { type: "input_image", image_url: "data:image/png;base64,AAECAw==" },
+        { type: "input_image", image_url: "data:image/png;base64,AAECAw==", detail: "auto" },
       ])
     }),
   )
@@ -2334,7 +2420,7 @@ describe("OpenAI Responses route", () => {
       )
 
       expect(expectToolOutput(prepared.body).output).toEqual([
-        { type: "input_image", image_url: "https://example.com/image.png" },
+        { type: "input_image", image_url: "https://example.com/image.png", detail: "auto" },
         { type: "input_file", file_url: "https://example.com/report.pdf" },
       ])
     }),
@@ -2524,7 +2610,7 @@ describe("OpenAI Responses route", () => {
           call_id: "call_mixed",
           output: [
             { type: "input_text", text: "clip.wav" },
-            { type: "input_image", image_url: "data:image/png;base64,AAECAw==" },
+            { type: "input_image", image_url: "data:image/png;base64,AAECAw==", detail: "auto" },
           ],
         },
         {
@@ -2545,13 +2631,13 @@ describe("OpenAI Responses route", () => {
       const meta = Meta.meta({ apiKey: "test" }).model("muse-spark-1.3")
       expect(
         (yield* compileRequest(ai.request({ model: meta, messages }))).body.input.at(-1),
-        "Meta's own API moves the generic path's audio file parts",
+        "Meta's own API moves native audio parts",
       ).toMatchObject({
         type: "message",
         role: "user",
         content: [
-          { type: "input_file", file_data: "data:audio/wav;base64,UklGRg==" },
-          { type: "input_file", file_data: "data:audio/mpeg;base64,SUQz" },
+          { type: "input_audio", audio_url: "data:audio/wav;base64,UklGRg==" },
+          { type: "input_audio", audio_url: "data:audio/mpeg;base64,SUQz" },
         ],
       })
 
@@ -2597,7 +2683,7 @@ describe("OpenAI Responses route", () => {
             role: "user",
             content: [
               { type: "input_text", text: "What is shown here?" },
-              { type: "input_image", image_url: "data:image/png;base64,AAECAw==" },
+              { type: "input_image", image_url: "data:image/png;base64,AAECAw==", detail: "auto" },
             ],
           },
           {
@@ -4643,7 +4729,11 @@ describe("OpenAI Responses route", () => {
       expect(prepared.body.store).toBe(false)
       expect(prepared.body.input).toEqual([
         { type: "message", role: "user", content: [{ type: "input_text", text: "Generate a black triangle." }] },
-        { type: "message", role: "user", content: [{ type: "input_image", image_url: "data:image/png;base64,AQID" }] },
+        {
+          type: "message",
+          role: "user",
+          content: [{ type: "input_image", image_url: "data:image/png;base64,AQID", detail: "auto" }],
+        },
         { type: "message", role: "user", content: [{ type: "input_text", text: "Make it blue." }] },
       ])
     }),
@@ -4680,7 +4770,11 @@ describe("OpenAI Responses route", () => {
       )
 
       expect(prepared.body.input).toEqual([
-        { type: "message", role: "user", content: [{ type: "input_image", image_url: "data:image/png;base64,AQID" }] },
+        {
+          type: "message",
+          role: "user",
+          content: [{ type: "input_image", image_url: "data:image/png;base64,AQID", detail: "auto" }],
+        },
       ])
     }),
   )
@@ -4851,14 +4945,12 @@ describe("OpenAI Responses route", () => {
           id: "call_1",
           name: "lookup",
           text: '{"query"',
-          input: {},
         },
         {
           type: "tool-input-delta",
           id: "call_1",
           name: "lookup",
           text: ':"weather"}',
-          input: { query: "weather" },
         },
         {
           type: "tool-input-end",
@@ -4923,8 +5015,8 @@ describe("OpenAI Responses route", () => {
       const response = yield* generateResponse(request).pipe(Effect.provide(fixedResponse(body)))
 
       expect(response.events.filter((event) => event.type === "tool-input-delta")).toEqual([
-        { type: "tool-input-delta", id: "call_1", name: "lookup", text: '{"query"', input: {} },
-        { type: "tool-input-delta", id: "call_1", name: "lookup", text: ':"weather"}', input: { query: "weather" } },
+        { type: "tool-input-delta", id: "call_1", name: "lookup", text: '{"query"' },
+        { type: "tool-input-delta", id: "call_1", name: "lookup", text: ':"weather"}' },
       ])
       expect(response.events.filter((event) => event.type === "tool-input-end")).toHaveLength(1)
       expect(response.events.filter((event) => event.type === "tool-call")).toEqual([
@@ -4962,7 +5054,6 @@ describe("OpenAI Responses route", () => {
           id: "call_1",
           name: "lookup",
           text: '{"query":"weather"}',
-          input: { query: "weather" },
         },
       ])
       expect(response.events.find((event) => event.type === "tool-call")).toMatchObject({ input: { query: "weather" } })
@@ -5023,7 +5114,6 @@ describe("OpenAI Responses route", () => {
           id: "call_1",
           name: "lookup",
           text: '{"query":"streamed"}',
-          input: { query: "streamed" },
         },
       ])
       expect(response.events.find((event) => event.type === "tool-call")).toMatchObject({ input: { query: "final" } })
@@ -5442,7 +5532,11 @@ describe("OpenAI Responses route", () => {
       expect(prepared.body.input).toMatchObject([
         { type: "message", role: "user" },
         { type: "message", role: "assistant", content: [{ type: "output_text", text: "Here it is." }] },
-        { type: "message", role: "user", content: [{ type: "input_image", image_url: "data:image/png;base64,AQID" }] },
+        {
+          type: "message",
+          role: "user",
+          content: [{ type: "input_image", image_url: "data:image/png;base64,AQID", detail: "auto" }],
+        },
         { type: "message", role: "user" },
       ])
     }),
@@ -5491,14 +5585,14 @@ describe("OpenAI Responses route", () => {
           {
             type: "message",
             role: "user",
-            content: [{ type: "input_image", image_url: "data:image/png;base64,AQID" }],
+            content: [{ type: "input_image", image_url: "data:image/png;base64,AQID", detail: "auto" }],
           },
         ],
         [
           {
             type: "message",
             role: "user",
-            content: [{ type: "input_image", image_url: "data:image/png;base64,AQID" }],
+            content: [{ type: "input_image", image_url: "data:image/png;base64,AQID", detail: "auto" }],
           },
         ],
       ])
@@ -5647,7 +5741,7 @@ describe("OpenAI Responses route", () => {
           type: "message",
           role: "user",
           content: [
-            { type: "input_image", image_url: "data:image/png;base64,AAECAw==" },
+            { type: "input_image", image_url: "data:image/png;base64,AAECAw==", detail: "auto" },
             {
               type: "input_file",
               filename: "report.pdf",
@@ -5738,7 +5832,7 @@ describe("OpenAI Responses route", () => {
           type: "message",
           role: "user",
           content: [
-            { type: "input_image", image_url: "https://example.com/image.png" },
+            { type: "input_image", image_url: "https://example.com/image.png", detail: "auto" },
             { type: "input_file", file_url: "https://example.com/report.pdf" },
           ],
         },

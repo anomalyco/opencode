@@ -43,4 +43,5 @@ export default defineApp({
     { keys: ["escape"] },
     { checkpoint: "closed", until: "A photo." },
   ],
+  requests: { deviation: "RM-session-asset" },
 })

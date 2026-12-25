@@ -116,23 +116,15 @@ function oauth(http: HttpClient.HttpClient) {
           hidden: true,
           default: ConsoleAccess.defaultServer,
         },
-        {
-          // Desktop sends the Go onboarding A/B arm here, and Console records it on the account it creates.
-          key: "arm",
-          type: "string",
-          pattern: "^(on|off)$",
-          hidden: true,
-        },
       ],
     },
     authorize: (answer) =>
       Effect.gen(function* () {
         const server = yield* normalizeServer(answer.server ?? ConsoleAccess.defaultServer)
-        const arm = answer.arm === "on" || answer.arm === "off" ? answer.arm : undefined
         const device = yield* post(
           http,
           `${server}/auth/device/code`,
-          { client_id: clientID, supports_org_scope: true, ...(arm ? { arm } : {}) },
+          { client_id: clientID, supports_org_scope: true },
           Device,
         )
         const verification = yield* Effect.try({
@@ -184,6 +176,23 @@ function oauth(http: HttpClient.HttpClient) {
                 },
         }
       }),
+    // Revoking the refresh token also ends the sessions issued from it.
+    revoke: (credential) =>
+      http
+        .execute(
+          HttpClientRequest.post(`${ConsoleAccess.server(credential)}/auth/oauth/revoke`).pipe(
+            HttpClientRequest.bodyUrlParams({
+              token: credential.refresh,
+              token_type_hint: "refresh_token",
+              client_id: clientID,
+            }),
+          ),
+        )
+        .pipe(
+          Effect.flatMap(HttpClientResponse.filterStatusOk),
+          // Removal waits on this, so give up quickly; an unrevoked token just expires unused.
+          Effect.timeout("5 seconds"),
+        ),
     label: (credential) => (typeof credential.metadata?.orgName === "string" ? credential.metadata.orgName : undefined),
   } satisfies IntegrationOAuthMethodRegistration
 }

@@ -15,8 +15,8 @@ import { Provider } from "../provider.js"
 import { Command } from "../command.js"
 import { Config } from "../config.js"
 import { Credential } from "../credential.js"
-import { EnvSecret } from "../env-secret.js"
-import { aiClient } from "../effect/app-node-platform.js"
+import { Database } from "../database/database.js"
+import { aiClient, aiHttpClient } from "../effect/app-node-platform.js"
 import { ConfigAgentPlugin } from "../config/plugin/agent.js"
 import { ConfigCommandPlugin } from "../config/plugin/command.js"
 import { ConfigFormatterPlugin } from "../config/plugin/formatter.js"
@@ -64,9 +64,11 @@ import { RipgrepBinary } from "../ripgrep/binary.js"
 import { Automation } from "../automation.js"
 import { Session } from "../session.js"
 import { SessionCompaction } from "../session/compaction.js"
+import { SessionContext } from "../session/context.js"
 import { SessionInstructions } from "../session/instructions.js"
 import { SessionSearch } from "../session/search.js"
 import { SessionSearchBuild } from "../session/search-build.js"
+import { SessionStore } from "../session/store.js"
 import { SubagentJob } from "../session/subagent-job.js"
 import { SharedCache } from "../shared-cache.js"
 import { Shell } from "../shell.js"
@@ -77,7 +79,6 @@ import { SkillDiscovery } from "../skill/discovery.js"
 import { Watcher } from "../filesystem/watcher.js"
 import { PatchTool } from "../tool/plugin/patch.js"
 import { EditTool } from "../tool/plugin/edit.js"
-import { EnvSecretTool } from "../tool/plugin/env-secret.js"
 import { GlobTool } from "../tool/plugin/glob.js"
 import { GrepTool } from "../tool/plugin/grep.js"
 import { ClassifyTool } from "../tool/plugin/classify.js"
@@ -95,7 +96,6 @@ import { AutomationTools } from "../tool/plugin/automation.js"
 import { CrossSessionTools } from "../tool/plugin/cross-session.js"
 import { SessionInterruptTool } from "../tool/plugin/session-interrupt.js"
 import { CancelTool } from "../tool/plugin/cancel.js"
-import { WaitTool } from "../tool/plugin/wait.js"
 import { SessionSearchTools } from "../tool/plugin/session-search.js"
 import { ShellTool } from "../tool/plugin/shell.js"
 import { SkillTool } from "../tool/plugin/skill.js"
@@ -106,7 +106,6 @@ import { CodeModeRepl } from "../codemode/repl.js"
 import { TodoTool } from "../tool/plugin/todo.js"
 import { Tool } from "../tool.js"
 import { ToolOutput } from "../tool-output.js"
-import { WebFetchTool } from "../tool/plugin/webfetch.js"
 import { WebSearchTool } from "../tool/plugin/websearch.js"
 import { WellKnown } from "../wellknown.js"
 import { WriteTool } from "../tool/plugin/write.js"
@@ -124,8 +123,10 @@ import { ModelsDevPlugin } from "./models-dev.js"
 import { McpCodeModeDefaultsPlugin } from "./mcp-codemode-defaults.js"
 import { ProviderPlugins } from "./provider.js"
 import { ProviderRefresh } from "./provider/refresh.js"
+import { GatewayDiscoveryPlugin } from "./provider/discovery.js"
 import { DynamicProviderPlugin } from "./provider/dynamic.js"
 import { OpencodePlugin } from "./provider/opencode.js"
+import { ClaudeWebSearch } from "./provider/claude-agent/claude/websearch.js"
 import { WebSearchPlugins } from "./websearch/index.js"
 import { SkillPlugin } from "./skill.js"
 import { McpSkillPlugin } from "./mcp-skill.js"
@@ -145,6 +146,7 @@ const nodes = [
   AppProcess.node,
   BrowserTunnelGateway.node,
   BlobStore.node,
+  ClaudeWebSearch.node,
   CodeModeAgents.node,
   CodeModeRepl.node,
   Provider.node,
@@ -152,7 +154,7 @@ const nodes = [
   Command.node,
   Config.node,
   Credential.node,
-  EnvSecret.node,
+  Database.node,
   Bus.node,
   Environment.node,
   FileAccess.node,
@@ -174,6 +176,7 @@ const nodes = [
   Job.node,
   KV.node,
   aiClient,
+  aiHttpClient,
   Location.node,
   Machines.node,
   ModelsDev.node,
@@ -189,9 +192,11 @@ const nodes = [
   Automation.node,
   Session.node,
   SessionCompaction.node,
+  SessionContext.node,
   SessionInstructions.node,
   SessionSearch.node,
   SessionSearchBuild.node,
+  SessionStore.node,
   SubagentJob.node,
   SharedCache.node,
   Shell.node,
@@ -238,7 +243,6 @@ const pre = [
   VerbosityPlugin.Plugin,
   IdentityPlugin.Plugin,
   EditTool.Plugin,
-  EnvSecretTool.Plugin,
   GlobTool.Plugin,
   GrepTool.Plugin,
   ImageGenerateTool.Plugin,
@@ -252,7 +256,6 @@ const pre = [
   ArtifactTools.Plugin,
   AutomationTools.Plugin,
   CancelTool.Plugin,
-  WaitTool.Plugin,
   CdTool.Plugin,
   MachineTools.Plugin,
   CrossSessionTools.Plugin,
@@ -263,7 +266,6 @@ const pre = [
   SubagentTool.Plugin,
   CodeModeAgentsPlugin.Plugin,
   TodoTool.Plugin,
-  WebFetchTool.Plugin,
   WebSearchTool.Plugin,
   WriteTool.Plugin,
   WarmingPlugin.Plugin,
@@ -288,6 +290,8 @@ const post = [
   McpSkillPlugin.Plugin,
   ConfigIdentityPlugin.Plugin,
   ConfigProviderPlugin.Plugin,
+  // After config's plugin, so the providers it discovers for already carry their configured settings and headers.
+  GatewayDiscoveryPlugin,
   // Run the dynamic npm SDK loader after SDK, instance, and external plugins register their `sdk` hooks.
   DynamicProviderPlugin,
   ConfigObservers.websearch,

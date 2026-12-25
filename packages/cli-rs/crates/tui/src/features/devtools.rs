@@ -5,7 +5,7 @@ use opencode_api::generated::ExperimentalSessionLogInput;
 use opencode_api::generated::ServerInfo;
 use opencode_api::transport::SseResponse;
 use opencode_local::cli_config::{Info, TurnTokens};
-use opencode_ui::theme::ThemeMode;
+use opencode_tui_ui::theme::ThemeMode;
 use std::time::Instant;
 
 use crate::dialogs::settings::{self, set_path};
@@ -604,7 +604,7 @@ impl Bar {
             });
         }
         let run = Rc::new(run);
-        view.mouse_pointer(opencode_ui::click_pointer(!disabled)).on_mouse(bind!(self, |bar, cx, event| {
+        view.mouse_pointer(opencode_tui_ui::click_pointer(!disabled)).on_mouse(bind!(self, |bar, cx, event| {
             if !bar.release(event, &target) {
                 return;
             }

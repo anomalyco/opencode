@@ -1,3 +1,4 @@
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::fmt;
 use std::path::Path;
@@ -555,23 +556,29 @@ impl MediaAsset {
         })
     }
 
-    /// Synchronous inline payload view; `None` for `Url` and `Ref` sources.
-    pub fn inline(&self) -> Option<InlineMedia> {
-        let base64 = match &self.source {
-            MediaSource::Base64 { data } => data.clone(),
+    fn inline_base64_cow(&self) -> Option<Cow<'_, str>> {
+        match &self.source {
+            MediaSource::Base64 { data } => Some(Cow::Borrowed(data.as_str())),
             MediaSource::Bytes { data } => {
-                if let Some((cached_url, cached)) = self.runtime.cached_base64.get()
-                    && cached_url.is_none()
-                {
-                    cached.clone()
+                let (cached_url, cached) = self
+                    .runtime
+                    .cached_base64
+                    .get_or_init(|| (None, STANDARD.encode(data)));
+                // `source` is public and `runtime` is shared across clones, so the cell may
+                // already hold bytes cached for a prior `Url` source.
+                if cached_url.is_none() {
+                    Some(Cow::Borrowed(cached.as_str()))
                 } else {
-                    let encoded = STANDARD.encode(data);
-                    let _ = self.runtime.cached_base64.set((None, encoded.clone()));
-                    encoded
+                    Some(Cow::Owned(STANDARD.encode(data)))
                 }
             }
-            MediaSource::Url { .. } | MediaSource::Ref { .. } => return None,
-        };
+            MediaSource::Url { .. } | MediaSource::Ref { .. } => None,
+        }
+    }
+
+    /// Synchronous inline payload view; `None` for `Url` and `Ref` sources.
+    pub fn inline(&self) -> Option<InlineMedia> {
+        let base64 = self.inline_base64_cow()?.into_owned();
         let media_type = self.media_type.to_ascii_lowercase();
         let data_url = format!("data:{media_type};base64,{base64}");
         Some(InlineMedia {
@@ -584,8 +591,8 @@ impl MediaAsset {
     /// Return a `data:<mediaType>;base64,...` URL for inline sources, or the raw URL for `Url` sources.
     #[cfg(any(test, fuzzing, any_language_protocol, feature = "transcription"))]
     pub(crate) fn wire_url(&self) -> Option<String> {
-        if let Some(inline) = self.inline() {
-            return Some(inline.data_url);
+        if let Some(data_url) = self.inline_data_url() {
+            return Some(data_url);
         }
         match &self.source {
             MediaSource::Url { url } => Some(url.clone()),
@@ -597,12 +604,14 @@ impl MediaAsset {
 
     /// Return inline base64 payload for `Bytes` or `Base64` sources.
     pub fn inline_base64(&self) -> Option<String> {
-        self.inline().map(|i| i.base64)
+        self.inline_base64_cow().map(Cow::into_owned)
     }
 
     /// Return a `data:<mediaType>;base64,...` URL for inline sources only (`Bytes` or `Base64`).
     pub fn inline_data_url(&self) -> Option<String> {
-        self.inline().map(|i| i.data_url)
+        let base64 = self.inline_base64_cow()?;
+        let media_type = self.media_type.to_ascii_lowercase();
+        Some(format!("data:{media_type};base64,{base64}"))
     }
 
     /// Decode base64 bytes synchronously for inline sources (`Bytes` or `Base64`).

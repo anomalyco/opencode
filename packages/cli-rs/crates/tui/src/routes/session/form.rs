@@ -18,7 +18,7 @@ thread_local! {
     static DRAFTS: RefCell<HashMap<FormID, Draft>> = RefCell::default();
 }
 
-pub use opencode_ui::form::*;
+pub use opencode_tui_ui::form::*;
 
 fn truncate(label: &str, max: usize) -> String {
     if label.chars().count() <= max {
@@ -1386,7 +1386,7 @@ impl Inner {
             .height(Length::Cells(lines.min(max) as f32))
             .child(&content);
         if let Some(tui) = self.tui.upgrade() {
-            opencode_ui::scroll::apply(&review, crate::dialogs::scroll_config(&tui.settings.info()));
+            opencode_tui_ui::scroll::apply(&review, crate::dialogs::scroll_config(&tui.settings.info()));
         }
         *self.review.borrow_mut() = Some(review.clone());
         self.review_lines.set(lines);

@@ -6,11 +6,11 @@ use opencode_api::client::Client;
 use opencode_api::generated::{
     ExperimentalMediaGetInput, ExperimentalSessionExportInput, ExperimentalSessionWaitInput, FileNotFoundError,
     MediaHash, MessageListInputType, ModelRef, PromptAgentAttachment, PromptFileAttachment, PromptFileSource,
-    PromptMention, PromptSkillAttachment, ProviderID, SessionInboxCancelInput, SessionInboxInfo, SessionInfo,
-    SessionInterruptInput, SessionMessageAssistantContentItem, SessionMessageCompaction, SessionMessageID,
-    SessionMessageUser, SessionRevertClearInput, SessionRevertStageInput, SessionUpdateInput,
+    PromptMention, PromptSkillAttachment, ProviderID, SessionBackgroundInput, SessionInboxCancelInput,
+    SessionInboxInfo, SessionInfo, SessionInterruptInput, SessionMessageAssistantContentItem, SessionMessageCompaction,
+    SessionMessageID, SessionMessageUser, SessionRevertClearInput, SessionRevertStageInput, SessionUpdateInput,
 };
-use opencode_ui::keymap::Slash;
+use opencode_tui_ui::keymap::Slash;
 
 use super::find_view::{self, FindInner};
 use super::history::{self, Scan};
@@ -127,13 +127,35 @@ impl Inner {
             command("session.parent", "Go to parent session", Inner::parent).enabled(child),
             command("session.media.view", "View media", Inner::media).palette().enabled(media),
         ];
-        let bindings: Vec<String> = commands.iter().filter_map(|command| command.id.clone()).collect();
-        for layer in [KeymapLayer::global(commands), KeymapLayer::default().bindings(bindings)] {
+        let mut bindings: Vec<String> = commands.iter().filter_map(|command| command.id.clone()).collect();
+        bindings.push("session.background".into());
+        // The prompt's `session.background` comes first while it is enabled (TS registers the prompt after the route).
+        // While the right pane has the input, the key is the pane's (TS's `InteractivityProvider`).
+        let interactive = Condition::when(bind!(tui, |tui| crate::frame::session_interactive(&tui)));
+        let background =
+            command("session.background", "Background blocking tools", Inner::background).enabled(interactive);
+        for layer in [
+            KeymapLayer::global(commands),
+            KeymapLayer::global(vec![background]).priority(-1),
+            KeymapLayer::default().bindings(bindings),
+        ] {
             match tui.keymap.layer(layer) {
                 Ok(disposer) => self.layers.borrow_mut().push(disposer),
                 Err(error) => log::error!("session actions keymap layer: {error}"),
             }
         }
+    }
+
+    /// The route's `session.background`, for when the prompt's does not run: the session is not running, or a request
+    /// or a read-only child replaces the prompt.
+    fn background(&self, tui: &Tui, _: Option<&str>) {
+        let (client, input) = (tui.data.client().clone(), SessionBackgroundInput { session_id: self.session.clone() });
+        tui.app.runtime().spawn(async move {
+            if let Err(error) = client.session_background(&input).await {
+                log::warn!("background failed: {error}");
+            }
+        });
+        tui.dialogs.clear();
     }
 
     /// `session.media.view`: the viewer over the session's media, each file once, at the last.
@@ -459,7 +481,7 @@ pub(crate) fn append_prompt(tui: &Tui, session: &SessionID, prompt: Value, redoa
         drafts.record(session, text, prompt["text"].as_str().unwrap_or_default());
     }
     let prompt = match &before {
-        Some(before) => append(before, prompt, opencode_ui::prompt_input::parse::measure(&tui.app, text)),
+        Some(before) => append(before, prompt, opencode_tui_ui::prompt_input::parse::measure(&tui.app, text)),
         None => prompt,
     };
     if let Some(inner) = mounted {
@@ -566,7 +588,7 @@ fn append(prompt: &Value, following: Value, end: u32) -> Value {
 pub(crate) fn restored(app: &App, mut prompt: Value) -> Value {
     let units: Vec<u16> = prompt["text"].as_str().unwrap_or_default().encode_utf16().collect();
     let cells =
-        |index: usize| opencode_ui::prompt_input::parse::measure(app, &String::from_utf16_lossy(&units[..index]));
+        |index: usize| opencode_tui_ui::prompt_input::parse::measure(app, &String::from_utf16_lossy(&units[..index]));
     for key in ["files", "agents", "skills"] {
         let Some(list) = prompt.get_mut(key).and_then(Value::as_array_mut) else { continue };
         for part in list {

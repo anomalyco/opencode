@@ -105,20 +105,12 @@ fn plugin_check_reports_errors_with_relative_paths() {
 fn plugin_check_reports_manifest_and_entry_errors() {
     let dir = opencode_util::temp::tempdir().unwrap();
     let target = dir.path().to_str().unwrap();
-    for (manifest, init_ts, expected) in [
-        ("id = \"test.noentry\"\ncontract = \"2.0\"\n", false, "the plugin has no init.js"),
-        ("contract = \"2.0\"\n", false, "plugin.toml names no id"),
-        ("id = \"test.dts\"\ncontract = \"2.0\"\nentry = \"types.d.ts\"\n", false, "declaration file"),
-        (
-            "id = \"test.ts\"\ncontract = \"2.0\"\n",
-            true,
-            "script plugins are JavaScript: rename init.ts to init.js and remove its types",
-        ),
+    for (manifest, expected) in [
+        ("id = \"test.noentry\"\ncontract = \"2.0\"\n", "the plugin has no init.js"),
+        ("contract = \"2.0\"\n", "plugin.toml names no id"),
+        ("id = \"test.dts\"\ncontract = \"2.0\"\nentry = \"types.d.ts\"\n", "declaration file"),
     ] {
         std::fs::write(dir.path().join("plugin.toml"), manifest).unwrap();
-        if init_ts {
-            std::fs::write(dir.path().join("init.ts"), "export default () => {}\n").unwrap();
-        }
         let output = run_cli(&["plugin", "check", target]);
         assert!(!output.status.success());
         let stderr = String::from_utf8_lossy(&output.stderr);
@@ -127,17 +119,39 @@ fn plugin_check_reports_manifest_and_entry_errors() {
 }
 
 #[test]
-fn plugin_check_refuses_a_typescript_import_as_the_loader_does() {
+fn plugin_check_checks_a_typescript_plugin() {
     let dir = opencode_util::temp::tempdir().unwrap();
+    let target = dir.path().to_str().unwrap();
     std::fs::create_dir_all(dir.path().join("lib")).unwrap();
-    std::fs::write(dir.path().join("plugin.toml"), "id = \"test.tsimport\"\ncontract = \"2.0\"\n").unwrap();
-    std::fs::write(dir.path().join("lib").join("x.ts"), "export const x = 1\n").unwrap();
-    std::fs::write(dir.path().join("init.js"), "import { x } from \"./lib/x.ts\"\nexport default () => x\n").unwrap();
-    let output = run_cli(&["plugin", "check", dir.path().to_str().unwrap()]);
-    assert!(!output.status.success());
-    let stderr = String::from_utf8_lossy(&output.stderr);
-    let expected = "script plugins are JavaScript: rename ./lib/x.ts to ./lib/x.js and remove its types";
-    assert!(stderr.contains(expected), "missing {expected:?} in:\n{stderr}");
+    std::fs::write(dir.path().join("plugin.toml"), "id = \"test.ts\"\ncontract = \"2.0\"\n").unwrap();
+    std::fs::write(
+        dir.path().join("init.ts"),
+        "import { define } from \"opencode:plugin\"\n\
+         import { x } from \"./lib/x.ts\"\n\
+         export default define((setup) => {\n\
+           setup.command({ name: \"ts.hi\" }, (host) => {\n\
+             host.toast({ variant: \"info\", message: String(x) })\n\
+           })\n\
+         })\n",
+    )
+    .unwrap();
+    let x = dir.path().join("lib").join("x.ts");
+    std::fs::write(&x, "export const x: number = 1\n").unwrap();
+    let output = run_cli(&["plugin", "check", target]);
+    assert!(output.status.success(), "stderr: {}", String::from_utf8_lossy(&output.stderr));
+    assert!(String::from_utf8_lossy(&output.stdout).contains("ok: test.ts (2 file(s))"));
+
+    // A type error is tsc's; an enum is the loader's refusal, before tsc runs.
+    for (code, expected) in [
+        ("export const x: number = \"one\"\n", "lib/x.ts(1,14): error TS2322"),
+        ("enum E { A }\nexport const x = E.A\n", "lib/x.ts:1:1: SyntaxError: TypeScript enums are not supported"),
+    ] {
+        std::fs::write(&x, code).unwrap();
+        let output = run_cli(&["plugin", "check", target]);
+        assert!(!output.status.success());
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(stderr.contains(expected), "missing {expected:?} in:\n{stderr}");
+    }
 }
 
 #[test]

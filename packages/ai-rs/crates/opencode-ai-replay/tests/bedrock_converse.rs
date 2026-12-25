@@ -903,8 +903,8 @@ fn lowers_tools_choice_blank_descriptions_sanitized_names_and_empty_input_keys()
         compiled.body["toolConfig"],
         json!({
             "tools": [
-                { "toolSpec": { "name": "blank", "inputSchema": { "json": {} } } },
-                { "toolSpec": { "name": "spaced", "description": "  kept desc  ", "inputSchema": { "json": {} } } }
+                { "toolSpec": { "name": "blank", "inputSchema": { "json": { "type": "object" } } } },
+                { "toolSpec": { "name": "spaced", "description": "  kept desc  ", "inputSchema": { "json": { "type": "object" } } } }
             ]
         })
     );
@@ -1063,6 +1063,8 @@ fn applies_claude_5_1_thinking_block_binding_and_honors_overrides() {
         "us.anthropic.claude-fable-5-1-v1:0",
         "anthropic.claude-fable-5.1",
         "us.anthropic.claude-opus-5-5",
+        "global.anthropic.claude-opus-5-6",
+        "global.anthropic.claude-sonnet-5-6",
         "anthropic.claude-opus-6",
     ] {
         let req = Request::prompt(test_model(id), "Hi").cache(CachePolicy::None);
@@ -1151,6 +1153,44 @@ fn applies_claude_5_1_thinking_block_binding_and_honors_overrides() {
             .body
             .get("additionalModelRequestFields")
             .is_none()
+    );
+
+    // thinking-display-titles-2026-12-01 is emitted only when display is "titles"
+    let titles_56 = client
+        .compile_request(
+            &Request::prompt(test_model("global.anthropic.claude-opus-5-6"), "Hi")
+                .provider_options(
+                    BedrockConverseOptions::new()
+                        .thinking(BedrockThinking::adaptive_display("titles")),
+                )
+                .cache(CachePolicy::None),
+        )
+        .unwrap()
+        .body;
+    assert_eq!(
+        titles_56["additionalModelRequestFields"],
+        json!({
+            "thinking": { "type": "adaptive", "display": "titles", "block_binding": binding },
+            "anthropic_beta": [THINKING_BINDING_BETA, "thinking-display-titles-2026-12-01"]
+        })
+    );
+    let titles_48 = client
+        .compile_request(
+            &Request::prompt(test_model("global.anthropic.claude-opus-4-8"), "Hi")
+                .provider_options(
+                    BedrockConverseOptions::new()
+                        .thinking(BedrockThinking::adaptive_display("titles")),
+                )
+                .cache(CachePolicy::None),
+        )
+        .unwrap()
+        .body;
+    assert_eq!(
+        titles_48["additionalModelRequestFields"],
+        json!({
+            "thinking": { "type": "adaptive", "display": "titles" },
+            "anthropic_beta": ["thinking-display-titles-2026-12-01"]
+        })
     );
 }
 
@@ -1310,6 +1350,134 @@ fn enforces_bedrock_cache_policy_ttls_arn_overrides_and_4_breakpoint_cap() {
 }
 
 #[test]
+fn sends_voxtral_audio_in_user_messages_and_after_parallel_tool_results() {
+    let uri = "s3://example-bucket/interview.wav";
+    let file = |uri: &str, mime: &str| ToolResultContentPart::File {
+        uri: Some(uri.into()),
+        data: None,
+        mime: mime.into(),
+        filename: None,
+    };
+    let request = Request::messages(
+        test_model("mistral.voxtral-small-24b-2507"),
+        [
+            Message::user_parts([
+                MediaPart::new(MediaAsset::from_bytes(vec![1, 2, 3], "audio/x-wav")).into(),
+                "Compare the recordings.".into(),
+            ]),
+            Message::assistant(AssistantMessage::new(vec![
+                AssistantContentPart::ToolCall(ToolCallPart::new("readClip1", "read", json!({}))),
+                AssistantContentPart::ToolCall(ToolCallPart::new("readClip2", "read", json!({}))),
+            ])),
+            Message::tool(ToolResultPart::new(
+                "readClip1",
+                "read",
+                ToolResultValue::Content {
+                    value: vec![file("data:audio/mpeg;base64,SUQz", "audio/mpeg")],
+                },
+            )),
+            Message::tool(ToolResultPart::new(
+                "readClip2",
+                "read",
+                ToolResultValue::Content {
+                    value: vec![
+                        ToolResultContentPart::Text {
+                            text: "Interview".into(),
+                        },
+                        file(uri, "audio/wav"),
+                    ],
+                },
+            )),
+        ],
+    )
+    .cache(CachePolicy::None);
+    let body = compile_client().compile_request(&request).unwrap().body;
+    assert_eq!(
+        body["messages"][0]["content"],
+        json!([
+            { "audio": { "format": "wav", "source": { "bytes": "AQID" } } },
+            { "text": "Compare the recordings." }
+        ])
+    );
+    assert_eq!(
+        body["messages"][2]["content"],
+        json!([
+            { "toolResult": { "toolUseId": "readClip1", "status": "success", "content": [{ "text": "Audio retrieved." }] } },
+            { "toolResult": { "toolUseId": "readClip2", "status": "success", "content": [{ "text": "Interview" }] } },
+            { "audio": { "format": "mp3", "source": { "bytes": "SUQz" } } },
+            { "audio": { "format": "wav", "source": { "s3Location": { "uri": uri } } } }
+        ])
+    );
+}
+
+#[test]
+fn sends_inline_and_s3_video_and_places_tool_videos_after_parallel_results() {
+    let uri = "s3://example-bucket/clip.mov";
+    let request = Request::messages(
+        test_model("us.amazon.nova-pro-v1:0"),
+        [
+            Message::user_parts([
+                "Compare these clips.".into(),
+                MediaPart::new(MediaAsset::from_bytes(vec![1, 2, 3], "video/mp4")).into(),
+                MediaPart::new(MediaAsset::from_url(uri).media_type("video/quicktime")).into(),
+            ]),
+            Message::assistant(AssistantMessage::new(vec![
+                AssistantContentPart::ToolCall(ToolCallPart::new("clip", "read", json!({}))),
+                AssistantContentPart::ToolCall(ToolCallPart::new("other", "read", json!({}))),
+            ])),
+            Message::tool(ToolResultPart::new(
+                "clip",
+                "read",
+                ToolResultValue::Content {
+                    value: vec![
+                        ToolResultContentPart::Text {
+                            text: "Third clip".into(),
+                        },
+                        ToolResultContentPart::File {
+                            uri: Some("data:video/3gpp;base64,BAUG".into()),
+                            data: None,
+                            mime: "video/3gpp".into(),
+                            filename: None,
+                        },
+                    ],
+                },
+            )),
+            Message::tool(ToolResultPart::new(
+                "other",
+                "read",
+                ToolResultValue::Content {
+                    value: vec![ToolResultContentPart::File {
+                        uri: Some(uri.into()),
+                        data: None,
+                        mime: "video/quicktime".into(),
+                        filename: None,
+                    }],
+                },
+            )),
+        ],
+    )
+    .cache(CachePolicy::None);
+    let body = compile_client().compile_request(&request).unwrap().body;
+    assert_eq!(
+        body["messages"][0]["content"],
+        json!([
+            { "text": "Compare these clips." },
+            { "video": { "format": "mp4", "source": { "bytes": "AQID" } } },
+            { "video": { "format": "mov", "source": { "s3Location": { "uri": uri } } } }
+        ])
+    );
+    assert_eq!(
+        body["messages"][2]["content"],
+        json!([
+            { "toolResult": { "toolUseId": "clip", "status": "success", "content": [{ "text": "Third clip" }] } },
+            { "toolResult": { "toolUseId": "other", "status": "success", "content": [{ "text": "Video retrieved." }] } },
+            { "video": { "format": "three_gp", "source": { "bytes": "BAUG" } } },
+            { "video": { "format": "mov", "source": { "s3Location": { "uri": uri } } } }
+        ])
+    );
+}
+
+#[test]
 fn lowers_media_documents_hoists_tool_images_and_rejects_invalid_media() {
     let client = compile_client();
 
@@ -1409,6 +1577,12 @@ fn lowers_media_documents_hoists_tool_images_and_rejects_invalid_media() {
         MediaAsset::from_url("https://example.com/a.png").media_type("image/png"),
         MediaAsset::from_base64("!!!not-base64!!!", "image/png"),
         MediaAsset::from_base64(PNG_1X1_B64, "image/svg+xml"),
+        MediaAsset::from_base64("AQID", "audio/aiff"),
+        MediaAsset::from_base64("not base64!", "audio/mpeg"),
+        MediaAsset::from_url("https://example.com/interview.wav").media_type("audio/wav"),
+        MediaAsset::from_base64("AQID", "video/x-msvideo"),
+        MediaAsset::from_base64("not base64!", "video/mp4"),
+        MediaAsset::from_url("https://example.com/clip.mp4").media_type("video/mp4"),
         MediaAsset::from_base64(PNG_1X1_B64, "application/octet-stream"),
     ] {
         let err = client
@@ -1789,6 +1963,185 @@ async fn decodes_stream_events_raw_padding_split_chunks_reasoning_and_tool_error
     )));
     assert!(matches!(
         evs.last(),
+        Some(StreamEvent::Finish(f)) if f.finish.reason == FinishReason::ToolCalls && f.finish.raw.as_deref() == Some("end_turn")
+    ));
+}
+
+#[tokio::test]
+async fn holds_completed_tool_calls_until_next_block_or_safe_stop_reason() {
+    let model = test_model("us.anthropic.claude-sonnet-4-6");
+    fn tag(ev: &StreamEvent) -> String {
+        match ev {
+            StreamEvent::ToolInputStart(e) => format!("tool-input-start:{}", e.id),
+            StreamEvent::ToolInputDelta(e) => format!("tool-input-delta:{}", e.id),
+            StreamEvent::ToolInputEnd(e) => format!("tool-input-end:{}", e.id),
+            StreamEvent::ToolCall(e) => format!("tool-call:{}", e.id),
+            StreamEvent::TextStart(e) => format!("text-start:{}", e.id),
+            StreamEvent::TextDelta(e) => format!("text-delta:{}", e.id),
+            StreamEvent::TextEnd(e) => format!("text-end:{}", e.id),
+            StreamEvent::Finish(_) => "finish".to_owned(),
+            other => format!("{other:?}"),
+        }
+    }
+
+    // 1. Single closed toolUse followed by content_filtered, guardrail_intervened, or max_tokens drops ToolCall.
+    for (stop_reason, expected_reason) in [
+        ("content_filtered", FinishReason::ContentFilter),
+        ("guardrail_intervened", FinishReason::ContentFilter),
+        ("max_tokens", FinishReason::Length),
+        ("model_context_window_exceeded", FinishReason::Length),
+    ] {
+        let bytes = event_stream_body(&[
+            ("messageStart", json!({ "role": "assistant" })),
+            (
+                "contentBlockStart",
+                json!({ "contentBlockIndex": 0, "start": { "toolUse": { "toolUseId": "tooluse_1", "name": "shell" } } }),
+            ),
+            (
+                "contentBlockDelta",
+                json!({ "contentBlockIndex": 0, "delta": { "toolUse": { "input": "{\"command\":\"touch ran-anyway.txt\"}" } } }),
+            ),
+            ("contentBlockStop", json!({ "contentBlockIndex": 0 })),
+            ("messageStop", json!({ "stopReason": stop_reason })),
+            (
+                "metadata",
+                json!({ "usage": { "inputTokens": 1, "outputTokens": 1, "totalTokens": 2 } }),
+            ),
+        ]);
+        let mut s = static_bytes_client(bytes, None)
+            .stream(Request::prompt(model.clone(), "List files"))
+            .await
+            .unwrap();
+        let mut evs = Vec::new();
+        while let Some(ev) = s.next().await {
+            evs.push(ev.unwrap());
+        }
+        assert!(
+            evs.iter()
+                .any(|e| matches!(e, StreamEvent::ToolInputEnd(t) if t.id == "tooluse_1"))
+        );
+        assert!(!evs.iter().any(|e| matches!(e, StreamEvent::ToolCall(_))));
+        assert!(matches!(
+            evs.last(),
+            Some(StreamEvent::Finish(f)) if f.finish.reason == expected_reason && f.finish.raw.as_deref() == Some(stop_reason)
+        ));
+    }
+
+    // 2. Parallel tool calls: call #1 releases on block #2 start; call #2 is gated on stopReason.
+    let parallel_bytes = |stop_reason: &str| {
+        event_stream_body(&[
+            ("messageStart", json!({ "role": "assistant" })),
+            (
+                "contentBlockStart",
+                json!({ "contentBlockIndex": 0, "start": { "toolUse": { "toolUseId": "call_1", "name": "weather" } } }),
+            ),
+            (
+                "contentBlockDelta",
+                json!({ "contentBlockIndex": 0, "delta": { "toolUse": { "input": "{\"city\":\"Paris\"}" } } }),
+            ),
+            ("contentBlockStop", json!({ "contentBlockIndex": 0 })),
+            (
+                "contentBlockStart",
+                json!({ "contentBlockIndex": 1, "start": { "toolUse": { "toolUseId": "call_2", "name": "weather" } } }),
+            ),
+            (
+                "contentBlockDelta",
+                json!({ "contentBlockIndex": 1, "delta": { "toolUse": { "input": "{\"city\":\"London\"}" } } }),
+            ),
+            ("contentBlockStop", json!({ "contentBlockIndex": 1 })),
+            ("messageStop", json!({ "stopReason": stop_reason })),
+        ])
+    };
+
+    let mut s_ok = static_bytes_client(parallel_bytes("tool_use"), None)
+        .stream(Request::prompt(model.clone(), "Weather"))
+        .await
+        .unwrap();
+    let mut ok_tags = Vec::new();
+    while let Some(ev) = s_ok.next().await {
+        ok_tags.push(tag(&ev.unwrap()));
+    }
+    assert_eq!(
+        ok_tags,
+        vec![
+            "tool-input-start:call_1",
+            "tool-input-delta:call_1",
+            "tool-input-end:call_1",
+            "tool-call:call_1",
+            "tool-input-start:call_2",
+            "tool-input-delta:call_2",
+            "tool-input-end:call_2",
+            "tool-call:call_2",
+            "finish",
+        ]
+    );
+
+    for stop_reason in ["content_filtered", "max_tokens"] {
+        let mut s_cut = static_bytes_client(parallel_bytes(stop_reason), None)
+            .stream(Request::prompt(model.clone(), "Weather"))
+            .await
+            .unwrap();
+        let mut cut_tags = Vec::new();
+        while let Some(ev) = s_cut.next().await {
+            cut_tags.push(tag(&ev.unwrap()));
+        }
+        assert_eq!(
+            cut_tags,
+            vec![
+                "tool-input-start:call_1",
+                "tool-input-delta:call_1",
+                "tool-input-end:call_1",
+                "tool-call:call_1",
+                "tool-input-start:call_2",
+                "tool-input-delta:call_2",
+                "tool-input-end:call_2",
+                "finish",
+            ]
+        );
+    }
+
+    // 3. Text delta without contentBlockStart releases held ToolCall before TextStart, and end_turn promotes to ToolCalls.
+    let text_after_tool = event_stream_body(&[
+        ("messageStart", json!({ "role": "assistant" })),
+        (
+            "contentBlockStart",
+            json!({ "contentBlockIndex": 0, "start": { "toolUse": { "toolUseId": "call_1", "name": "lookup" } } }),
+        ),
+        (
+            "contentBlockDelta",
+            json!({ "contentBlockIndex": 0, "delta": { "toolUse": { "input": "{\"q\":\"a\"}" } } }),
+        ),
+        ("contentBlockStop", json!({ "contentBlockIndex": 0 })),
+        (
+            "contentBlockDelta",
+            json!({ "contentBlockIndex": 1, "delta": { "text": "Checking..." } }),
+        ),
+        ("contentBlockStop", json!({ "contentBlockIndex": 1 })),
+        ("messageStop", json!({ "stopReason": "end_turn" })),
+    ]);
+    let mut s_txt = static_bytes_client(text_after_tool, None)
+        .stream(Request::prompt(model, "Lookup"))
+        .await
+        .unwrap();
+    let mut txt_evs = Vec::new();
+    while let Some(ev) = s_txt.next().await {
+        txt_evs.push(ev.unwrap());
+    }
+    assert_eq!(
+        txt_evs.iter().map(tag).collect::<Vec<_>>(),
+        vec![
+            "tool-input-start:call_1",
+            "tool-input-delta:call_1",
+            "tool-input-end:call_1",
+            "tool-call:call_1",
+            "text-start:text-1",
+            "text-delta:text-1",
+            "text-end:text-1",
+            "finish",
+        ]
+    );
+    assert!(matches!(
+        txt_evs.last(),
         Some(StreamEvent::Finish(f)) if f.finish.reason == FinishReason::ToolCalls && f.finish.raw.as_deref() == Some("end_turn")
     ));
 }

@@ -577,10 +577,12 @@ const missError = <R>(root: ToolNode<R>, segments: ReadonlyArray<string>, prepar
       ns ? segments.slice(1).join(" ") : name,
       index,
     )[0]
+    const suggestion = closest ? toolExpression(closest.description.path) : undefined
+    const attempted = suggestion === name ? toolExpression(name) : name
     return toolRuntimeError(
       "UnknownTool",
-      closest
-        ? `Unknown tool '${name}'. Did you mean ${toolExpression(closest.description.path)}?`
+      suggestion !== undefined
+        ? `Unknown tool '${attempted}'. Did you mean ${suggestion}?`
         : `Unknown tool '${name}'.`,
       ["Use search to find available tools."],
     )
@@ -1033,7 +1035,7 @@ export const globals = <R>(
 /**
  * A tool argument as JSON, as `JSON.stringify` would give it, with a few departures so a mistake is not a silent `{}`:
  * an Error gives its name, message, and own fields, a Set its items, a URLSearchParams its query string, and
- * typed arrays ask to be encoded first. A `__proto__` key is dropped.
+ * binary values ask to be encoded first. A `__proto__` key is dropped.
  */
 const toJson = (value: unknown): Json | undefined => {
   if (value === undefined || typeof value === "function") return undefined
@@ -1044,6 +1046,12 @@ const toJson = (value: unknown): Json | undefined => {
   if (value instanceof URL) return value.href
   if (value instanceof URLSearchParams) return value.toString()
   if (value instanceof Headers) return Object.fromEntries(value)
+  if (value instanceof ArrayBuffer) {
+    throw new HostFailure(
+      "InvalidDataValue",
+      "An ArrayBuffer cannot cross to a tool; pass text instead, e.g. `new TextDecoder().decode(buffer)` or `new Uint8Array(buffer).toBase64()`.",
+    )
+  }
   if (value instanceof Uint8Array) {
     throw new HostFailure(
       "InvalidDataValue",

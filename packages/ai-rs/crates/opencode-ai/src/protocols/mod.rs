@@ -101,17 +101,22 @@ pub mod meta_images;
 pub mod meta_messages;
 #[cfg(feature = "meta")]
 pub mod meta_responses;
+#[cfg(feature = "video")]
+pub mod meta_video;
 #[cfg(feature = "image")]
 pub mod minimax_images;
 #[cfg(feature = "video")]
 pub mod minimax_video;
-#[cfg(feature = "mistral")]
+#[cfg(any(feature = "mistral", feature = "google-vertex"))]
 pub mod mistral_chat;
+#[cfg(any(feature = "mistral", feature = "google-vertex"))]
+pub(crate) mod mistral_content;
 #[cfg(any(
     feature = "alibaba",
     feature = "amazon-bedrock",
     feature = "cloudflare-ai-gateway",
     feature = "digitalocean",
+    feature = "google-vertex",
     feature = "meta",
     feature = "minimax",
     feature = "moonshot",
@@ -222,8 +227,6 @@ pub(crate) mod speaker_turns;
 pub(crate) mod speech_common;
 #[cfg(feature = "decision")]
 pub mod system_one;
-#[cfg(test)]
-pub(crate) mod tool_stream;
 #[cfg(feature = "venice")]
 pub mod venice_chat;
 #[cfg(feature = "image")]

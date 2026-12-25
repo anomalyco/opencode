@@ -6,20 +6,21 @@ use opencode_api::error::Error;
 use opencode_api::generated::{
     ConnectionCredentialInfo, ConnectionInfo, CredentialActivateInput, CredentialID, CredentialRemoveInput,
     CredentialUpdateInput, FormAnswer, IntegrationAttempt, IntegrationAttemptMode, IntegrationAttemptStatus,
-    IntegrationCommandAttemptStatus, IntegrationCommandCancelInput, IntegrationCommandConnectInput,
-    IntegrationCommandMethod, IntegrationCommandStatusInput, IntegrationConnectExternalInput,
-    IntegrationConnectKeyInput, IntegrationExternalMethod, IntegrationID, IntegrationInfo, IntegrationKeyMethod,
-    IntegrationMethod, IntegrationOAuthMethod, IntegrationOauthCancelInput, IntegrationOauthCompleteInput,
-    IntegrationOauthConnectInput, IntegrationOauthStatusInput, LocationQueryInput,
+    IntegrationAttemptTime, IntegrationCommandAttempt, IntegrationCommandAttemptStatus, IntegrationCommandCancelInput,
+    IntegrationCommandConnectInput, IntegrationCommandMethod, IntegrationCommandStatusInput,
+    IntegrationConnectExternalInput, IntegrationConnectKeyInput, IntegrationExternalMethod, IntegrationID,
+    IntegrationInfo, IntegrationKeyMethod, IntegrationMethod, IntegrationNotFoundError, IntegrationOAuthMethod,
+    IntegrationOauthCancelInput, IntegrationOauthCompleteInput, IntegrationOauthConnectInput,
+    IntegrationOauthStatusInput, LocationQueryInput,
 };
 use opencode_api::js::locale_compare;
 use opencode_store::Catalog;
-use opencode_ui::dialog::{
+use opencode_tui_ui::dialog::{
     DIALOG_INSET, DIALOG_LIST_INSET, DialogCx, DialogSize, FooterAction, FooterProps, footer, layout_view,
 };
-use opencode_ui::keymap::Slash;
-use opencode_ui::prompt::{PromptAction, PromptProps, prompt};
-use opencode_ui::select::{Gutter, SelectAction, truncate};
+use opencode_tui_ui::keymap::Slash;
+use opencode_tui_ui::prompt::{PromptAction, PromptProps, prompt};
+use opencode_tui_ui::select::{Gutter, SelectAction, truncate};
 
 use crate::local::Local;
 use crate::prelude::*;
@@ -30,6 +31,9 @@ const PRIORITY: [&str; 8] =
 /// `LISTED_UNDER`: Claude Agent is its own integration and provider. Anthropic's row offers its sign-in and lists its
 /// account, since that is where people look for a Claude subscription.
 const LISTED_UNDER: [(&str, &str); 1] = [("claude-agent", "anthropic")];
+/// `SEARCH_TERMS`: extra search terms for integrations people look up by a related product name, without changing the
+/// displayed label.
+const SEARCH_TERMS: [(&str, &[&str]); 1] = [("google-ai-plan", &["antigravity", "agy", "gemini"])];
 const SIGN_IN: &str = "Sign in required →";
 const POLL: Duration = Duration::from_millis(500);
 
@@ -340,7 +344,7 @@ fn build_list(cx: &Rc<DialogCx>, flow: Flow, only: Option<IntegrationID>) -> Vie
 fn list_options(
     local: &Local,
     only: Option<&IntegrationID>,
-    theme: &opencode_ui::theme::Theme,
+    theme: &opencode_tui_ui::theme::Theme,
 ) -> Vec<SelectOption<IntegrationID>> {
     let success = theme.text.feedback.success.base;
     let warning = theme.text.feedback.warning.base;
@@ -352,11 +356,23 @@ fn list_options(
             let choices = connect_choices(&members);
             let connections: Vec<ConnectionInfo> =
                 members.iter().flat_map(|member| member.connections.clone()).collect();
-            let status = members.iter().any(|member| member.connections.first().is_some_and(signed_out));
+            // The integration's own status covers a sign-in nobody has made yet, which has no connection to carry one.
+            let status = members.iter().any(|member| {
+                member.connections.first().is_some_and(signed_out)
+                    || member.experimental.as_ref().is_some_and(|experimental| experimental.status.is_some())
+            });
             // Matches the ID too, so "google" finds the Google integration that shows as "Gemini API key", and what
             // is listed under the row, so "claude" finds Anthropic.
-            let search = std::iter::once(integration.id.0.clone())
-                .chain(members.iter().skip(1).flat_map(|member| [member.id.0.clone(), member.name.clone()]))
+            let search = std::iter::once(integration.id.0.as_str())
+                .chain(members.iter().skip(1).flat_map(|member| [member.id.0.as_str(), member.name.as_str()]))
+                .chain(members.iter().flat_map(|member| {
+                    SEARCH_TERMS
+                        .iter()
+                        .find(|(id, _)| *id == member.id.0.as_str())
+                        .map_or(&[][..], |(_, terms)| *terms)
+                        .iter()
+                        .copied()
+                }))
                 .collect::<Vec<_>>()
                 .join(" ");
             let mut option = SelectOption::new(integration.name.clone(), integration.id.clone())
@@ -405,7 +421,7 @@ struct Manage {
     select: RefCell<Option<select::Select<Account>>>,
     built: (bool, Vec<CredentialID>),
     reopened: Cell<bool>,
-    theme: opencode_ui::theme::Theme,
+    theme: opencode_tui_ui::theme::Theme,
 }
 
 fn manage(flow: &Flow, members: Vec<IntegrationInfo>, choices: Vec<Choice>) {
@@ -558,7 +574,7 @@ impl Manage {
         select.and_then(|select| select.selected()).map(|option| option.value)
     }
 
-    fn options(&self, theme: &opencode_ui::theme::Theme) -> Vec<SelectOption<Account>> {
+    fn options(&self, theme: &opencode_tui_ui::theme::Theme) -> Vec<SelectOption<Account>> {
         let delete_key = self.flow.local.dialogs.keymap().shortcut("dialog.integration.delete").unwrap_or_default();
         let deleting = self.deleting.borrow().clone();
         let current = self.current();
@@ -641,7 +657,7 @@ impl Manage {
                 match result {
                     // The active account comes first; the marker follows the reloaded list.
                     Ok(()) => local.load_integrations(),
-                    Err(error) => local.toasts.error(error.to_string()),
+                    Err(error) => local.toasts.error(error.tui_message()),
                 }
             }),
         );
@@ -672,7 +688,7 @@ impl Manage {
                                 flow.local.load_integrations();
                                 manage(&flow, members, choices);
                             }
-                            Err(error) => flow.local.toasts.error(error.to_string()),
+                            Err(error) => flow.local.toasts.error(error.tui_message()),
                         },
                     );
                 });
@@ -726,7 +742,7 @@ impl Manage {
                         local.toasts.show(ToastOptions::new(Variant::Success, done));
                         local.dialogs.clear();
                     }
-                    Err(error) => local.toasts.error(error.to_string()),
+                    Err(error) => local.toasts.error(error.tui_message()),
                 }
             }),
         );
@@ -827,7 +843,7 @@ fn key_prompt(flow: &Flow, integration: IntegrationInfo, title: String, answer: 
                 flow.clone().spawn(async move { client.integration_connect_key(&input).await }, move |result| {
                     match result {
                         Ok(()) => connected(&flow, &integration),
-                        Err(error) => set_error(error.to_string()),
+                        Err(error) => set_error(error.tui_message()),
                     }
                 });
             });
@@ -894,7 +910,7 @@ fn external_starting(
     let flow = flow.clone();
     flow.clone().spawn(async move { client.integration_connect_external(&input).await }, move |result| match result {
         Ok(()) => connected(&flow, &integration),
-        Err(error) => flow.fail(error.to_string()),
+        Err(error) => flow.fail(error.tui_message()),
     });
 }
 
@@ -920,7 +936,7 @@ fn oauth_starting(
         let attempt = match result {
             Ok(output) => output.data,
             Err(_) if closed.get() => return,
-            Err(error) => return flow.fail(error.to_string()),
+            Err(error) => return flow.fail(error.tui_message()),
         };
         let oauth = Rc::new(Oauth {
             flow: flow.clone(),
@@ -952,12 +968,16 @@ struct Oauth {
     timer: Cell<Option<TimerId>>,
 }
 
+/// Whether a status check failed only because the integration is not loaded: an attempt outlives its integration's
+/// registration, which is missing while plugins load or reload. Nothing waits past the attempt's expiry.
+fn unloaded(error: &Error, time: &IntegrationAttemptTime) -> bool {
+    error.declared().is_some_and(|error| error.is::<IntegrationNotFoundError>())
+        && (opencode_util::time::now_ms() as f64) < time.expires
+}
+
 /// A pending device flow keeps polling; an unrecognized status expires it.
-pub(super) async fn oauth_complete(
-    client: opencode_api::client::Client,
-    input: IntegrationOauthStatusInput,
-) -> Result<bool, String> {
-    match client.integration_oauth_status(&input).await.map_err(|error| error.to_string())?.data {
+pub(super) fn oauth_complete(status: IntegrationAttemptStatus) -> Result<bool, String> {
+    match status {
         IntegrationAttemptStatus::Pending(_) => Ok(false),
         IntegrationAttemptStatus::Complete(_) => Ok(true),
         IntegrationAttemptStatus::Failed(failed) => Err(failed.message),
@@ -1024,11 +1044,17 @@ impl Oauth {
         let client = self.flow.local.client.clone();
         let input = self.status_input();
         self.flow.local.app.spawn(
-            oauth_complete(client, input),
+            async move { client.integration_oauth_status(&input).await },
             bind!(self, |me, cx, result| {
                 if me.settled.get() {
                     return;
                 }
+                let result = match result {
+                    Ok(output) => oauth_complete(output.data),
+                    Err(error) if unloaded(&error, &me.attempt.time) => Ok(false),
+                    // A failed status check doesn't end the attempt, so closing still cancels it.
+                    Err(error) => return me.flow.fail(error.tui_message()),
+                };
                 if matches!(result, Ok(false)) {
                     me.timer.set(Some(cx.set_timeout(
                         POLL,
@@ -1092,7 +1118,7 @@ impl Oauth {
                     let (error, app) = (error.clone(), me.flow.local.app.clone());
                     me.flow.spawn(async move { client.integration_oauth_complete(&input).await }, move |result| {
                         if let Err(cause) = result {
-                            error.set_text(cause.to_string());
+                            error.set_text(cause.tui_message());
                             error.visible(true);
                             app.request_redraw();
                         }
@@ -1155,7 +1181,7 @@ impl Oauth {
                                 me.settled.set(true);
                                 connected(&me.flow, &me.integration);
                             }
-                            Err(error) => set_error(error.to_string()),
+                            Err(error) => set_error(error.tui_message()),
                         },
                     );
                 }));
@@ -1318,9 +1344,9 @@ fn command_starting(flow: &Flow, integration: IntegrationInfo, method: Integrati
     let flow = flow.clone();
     flow.clone().spawn(async move { client.integration_command_connect(&input).await }, move |result| {
         let attempt = match result {
-            Ok(output) => output.data.attempt_id,
+            Ok(output) => output.data,
             Err(_) if closed.get() => return,
-            Err(error) => return flow.fail(error.to_string()),
+            Err(error) => return flow.fail(error.tui_message()),
         };
         let command = Rc::new(Command {
             flow: flow.clone(),
@@ -1342,7 +1368,7 @@ fn command_starting(flow: &Flow, integration: IntegrationInfo, method: Integrati
 struct Command {
     flow: Flow,
     integration: IntegrationInfo,
-    attempt: opencode_api::generated::IntegrationAttemptID,
+    attempt: IntegrationCommandAttempt,
     output: RefCell<Option<Text>>,
     settled: Cell<bool>,
     timer: Cell<Option<TimerId>>,
@@ -1372,21 +1398,20 @@ impl Command {
         let client = self.flow.local.client.clone();
         let input = IntegrationCommandStatusInput {
             integration_id: self.integration.id.clone(),
-            attempt_id: self.attempt.clone(),
+            attempt_id: self.attempt.attempt_id.clone(),
             location: self.flow.location(),
         };
         self.flow.local.app.spawn(
             async move { client.integration_command_status(&input).await },
-            bind!(self, |me, cx, result| {
+            bind!(self, |me, _, result| {
                 if me.settled.get() {
                     return;
                 }
                 let status = match result {
                     Ok(output) => output.data,
-                    Err(error) => {
-                        me.settled.set(true);
-                        return me.flow.fail(error.to_string());
-                    }
+                    Err(error) if unloaded(&error, &me.attempt.time) => return me.poll_later(),
+                    // As in `Oauth::poll`, closing cancels the attempt.
+                    Err(error) => return me.flow.fail(error.tui_message()),
                 };
                 match status {
                     IntegrationCommandAttemptStatus::Pending(pending) => {
@@ -1394,13 +1419,7 @@ impl Command {
                             output.set_text(pending.message.unwrap_or_default().trim().to_owned());
                         }
                         me.flow.local.app.request_redraw();
-                        me.timer.set(Some(cx.set_timeout(
-                            POLL,
-                            bind!(me, |me, _| {
-                                me.timer.set(None);
-                                me.poll();
-                            }),
-                        )));
+                        me.poll_later();
                     }
                     IntegrationCommandAttemptStatus::Complete(_) => {
                         me.settled.set(true);
@@ -1419,6 +1438,16 @@ impl Command {
         );
     }
 
+    fn poll_later(self: &Rc<Self>) {
+        self.timer.set(Some(self.flow.local.app.set_timeout(
+            POLL,
+            bind!(self, |me, _| {
+                me.timer.set(None);
+                me.poll();
+            }),
+        )));
+    }
+
     fn close(&self) {
         if let Some(timer) = self.timer.take() {
             self.flow.local.app.cancel_timer(timer);
@@ -1433,7 +1462,7 @@ impl Command {
         let client = self.flow.local.client.clone();
         let input = IntegrationCommandCancelInput {
             integration_id: self.integration.id.clone(),
-            attempt_id: self.attempt.clone(),
+            attempt_id: self.attempt.attempt_id.clone(),
             location: self.flow.location(),
         };
         self.flow.spawn(async move { client.integration_command_cancel(&input).await }, |_| {});
@@ -1473,7 +1502,7 @@ fn connected(flow: &Flow, integration: &IntegrationInfo) {
         let local = &flow.local;
         if let Err(error) = result {
             log::warn!("integration catalog: {error}");
-            local.toasts.error(error.to_string());
+            local.toasts.error(error.tui_message());
             return;
         }
         // Says who signed in. A connection nothing named is labeled after the integration, which the message already
@@ -1488,16 +1517,10 @@ fn connected(flow: &Flow, integration: &IntegrationInfo) {
         };
         local.toasts.show(ToastOptions::new(Variant::Success, message));
         match &flow.on_connected {
-            Some(on_connected) => {
-                // One integration can serve several providers, such as OpenCode's workspace models and OpenCode Go, so
-                // the model picker that follows lists all of them rather than the first.
-                let has_provider = local.providers(|providers| {
-                    providers.iter().any(|provider| {
-                        provider.integration_id.as_ref() == Some(&integration.id) || provider.id.0 == integration.id.0
-                    })
-                });
-                on_connected(local, has_provider.then(|| integration.id.0.clone()));
-            }
+            // One integration can serve several providers, such as OpenCode's workspace models and OpenCode Go, so the
+            // model picker that follows lists all of them rather than the first. A gateway such as LiteLLM has no
+            // provider until it discovers its models, so the picker decides once they have had time to arrive.
+            Some(on_connected) => on_connected(local, Some(integration.id.0.clone())),
             None => local.dialogs.clear(),
         }
     });

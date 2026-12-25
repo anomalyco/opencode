@@ -78,7 +78,7 @@ const layer = Layer.effect(
     const decodeInfo = Schema.decodeUnknownEffect(Schema.toType(Info))
     const decodeBase = Schema.decodeUnknownEffect(Schema.NullOr(Base))
     const decodeBranches = Schema.decodeUnknownEffect(BranchList)
-    const decodeStatus = Schema.decodeUnknownEffect(Schema.Array(FileStatus))
+    const decodeStatus = Schema.decodeUnknownEffect(Schema.mutable(Schema.Array(FileStatus)))
     const decodeDiff = Schema.decodeUnknownEffect(Schema.Array(FileDiff.Info))
     const state: State.Interface<Data, VcsEditor> = State.create<Data, VcsEditor>({
       name: "vcs",
@@ -236,15 +236,7 @@ const layer = Layer.effect(
       status: Effect.fn("Vcs.status")(function* () {
         const provider = selected()
         if (provider)
-          return yield* protect(
-            provider,
-            "status",
-            provider.status(scope).pipe(
-              Effect.flatMap(decodeStatus),
-              Effect.map((rows) => Array.from(rows)),
-            ),
-            [],
-          )
+          return yield* protect(provider, "status", provider.status(scope).pipe(Effect.flatMap(decodeStatus)), [])
         return []
       }),
       diff: Effect.fn("Vcs.diff")(function* (mode: Mode, options?: DiffOptions) {

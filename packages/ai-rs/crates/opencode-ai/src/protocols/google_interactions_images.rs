@@ -17,7 +17,7 @@ use crate::media::protocol::{
     encode_uri_component, inline_required, is_gemini_content_filtered, map_failure, modality_usage,
     ref_id, total_tokens,
 };
-use crate::protocols::shared::{subtract_tokens, sum_tokens};
+use crate::protocols::shared::{is_http_url, subtract_tokens, sum_tokens};
 use crate::schema::events::Usage;
 use crate::schema::media::{MediaAsset, MediaKind, MediaSource};
 use crate::schema::options::{NativeMetadata, NativeOptions, deep_merge_json};
@@ -186,7 +186,7 @@ fn interactions_media_content(asset: &MediaAsset, provider: &str) -> Result<Map<
     };
     let uri = if kind == MediaKind::Video
         && let MediaSource::Url { url } = &asset.source
-        && (url.starts_with("http://") || url.starts_with("https://"))
+        && is_http_url(url)
     {
         Some(url.as_str())
     } else {
@@ -580,7 +580,7 @@ impl ImageRouteProtocol for GoogleInteractionsImagesProtocol {
                     continue;
                 }
                 if let Some(uri) = content.uri.as_deref().filter(|u| !u.is_empty()) {
-                    let asset = if uri.starts_with("http://") || uri.starts_with("https://") {
+                    let asset = if is_http_url(uri) {
                         let creds = context.credentials(uri).await?;
                         MediaAsset::url_opt(uri, mt, None)
                             .with_download_headers(creds.headers)
@@ -695,4 +695,82 @@ struct InteractionContent {
 struct InteractionError {
     code: Option<String>,
     message: Option<String>,
+}
+
+#[cfg(all(test, feature = "google"))]
+mod tests {
+    use std::collections::BTreeMap;
+    use std::sync::Arc;
+
+    use bytes::Bytes;
+
+    use super::interactions_media_content;
+    use crate::Client;
+    use crate::providers::google::Google;
+    use crate::schema::media::{MediaAsset, MediaSource};
+    use crate::transport::{BoxFuture, HttpRequest, HttpResponse, Transport, TransportError};
+
+    struct StaticTransport(String);
+
+    impl Transport for StaticTransport {
+        fn send(
+            &self,
+            _request: HttpRequest,
+        ) -> BoxFuture<'_, std::result::Result<HttpResponse, TransportError>> {
+            let body = Bytes::from(self.0.clone());
+            Box::pin(async move {
+                let mut headers = BTreeMap::new();
+                headers.insert("content-type".to_owned(), "application/json".to_owned());
+                Ok(HttpResponse {
+                    status: 200,
+                    headers,
+                    body: Box::pin(futures_util::stream::iter(vec![Ok(body)])),
+                })
+            })
+        }
+    }
+
+    #[tokio::test]
+    async fn accepts_case_insensitive_http_scheme() {
+        let video = MediaAsset::from_url("HTTPS://example.com/in.mp4").media_type("video/mp4");
+        let lowered = interactions_media_content(&video, "google").expect("lower video url");
+        assert_eq!(
+            lowered.get("uri").and_then(serde_json::Value::as_str),
+            Some("HTTPS://example.com/in.mp4")
+        );
+
+        let payload = serde_json::json!({
+            "id": "int_1",
+            "status": "completed",
+            "steps": [{
+                "type": "model_output",
+                "content": [
+                    { "type": "image", "uri": "HTTPS://example.com/a.png", "mime_type": "image/png" },
+                    { "type": "image", "uri": "files/abc", "mime_type": "image/png" }
+                ]
+            }]
+        })
+        .to_string();
+        let client = Client::builder()
+            .transport(Arc::new(StaticTransport(payload)))
+            .build()
+            .unwrap();
+        let model = Google::from_env()
+            .api_key("test")
+            .interactions_image("imagen-4.0");
+        let resp = client
+            .image()
+            .result(&model, "int_1")
+            .await
+            .expect("decode image result");
+        assert_eq!(resp.images.len(), 2);
+        assert!(matches!(
+            &resp.images[0].source,
+            MediaSource::Url { url } if url == "HTTPS://example.com/a.png"
+        ));
+        assert!(matches!(
+            &resp.images[1].source,
+            MediaSource::Ref { id, .. } if id == "files/abc"
+        ));
+    }
 }

@@ -319,6 +319,29 @@ test("search matches integrations by ID as well as name", async () => {
   expect(frame).toContain("Google AI Ultra plan")
 })
 
+test.each(["agy", "anti", "antigravity"])("search matches Google AI Ultra plan for %s", async (query) => {
+  await using fixture = await renderMenu()
+  await fixture.app.waitForFrame(
+    (frame) => frame.includes("OpenAI") && fixture.app.renderer.currentFocusedRenderable instanceof InputRenderable,
+  )
+
+  await fixture.app.mockInput.typeText(query)
+  const frame = await fixture.app.waitForFrame((frame) => !frame.includes("OpenAI"))
+  expect(frame).toContain("Google AI Ultra plan")
+  expect(frame).not.toContain("Gemini API key")
+})
+
+test("search for gemini lists Gemini API key before Google AI Ultra plan", async () => {
+  await using fixture = await renderMenu()
+  await fixture.app.waitForFrame(
+    (frame) => frame.includes("OpenAI") && fixture.app.renderer.currentFocusedRenderable instanceof InputRenderable,
+  )
+
+  await fixture.app.mockInput.typeText("gemini")
+  const frame = await fixture.app.waitForFrame((frame) => !frame.includes("OpenAI"))
+  expect(frame).toMatch(/Gemini API key[\s\S]*Google AI Ultra plan/)
+})
+
 test("lists Claude Agent's account and sign-in under Anthropic", async () => {
   await using fixture = await renderMenu()
   await fixture.app.waitForFrame(
@@ -343,6 +366,18 @@ test("lists Claude Agent's account and sign-in under Anthropic", async () => {
   expect(methods).toMatch(/Claude Agent[\s\S]*API key/)
 })
 
+test("asks for a sign-in an integration reports it needs before it has any connection", async () => {
+  await using fixture = await renderMenu()
+  await fixture.app.waitForFrame(
+    (frame) => frame.includes("LiteLLM") && fixture.app.renderer.currentFocusedRenderable instanceof InputRenderable,
+  )
+
+  await fixture.app.mockInput.typeText("litellm")
+  const frame = await fixture.app.waitForFrame((frame) => !frame.includes("OpenAI"))
+  expect(frame).toContain("Sign in required →")
+  expect(frame).not.toContain("✓")
+})
+
 async function renderMenu(integrationID?: string) {
   const calls = createFetch(async (url, request) => {
     if (url.pathname !== "/api/integration") return undefined
@@ -352,6 +387,13 @@ async function renderMenu(integrationID?: string) {
       data: [
         { id: "openai", name: "OpenAI", methods: [{ type: "key", label: "API key" }], connections: [] },
         { id: "anthropic", name: "Anthropic", methods: [{ type: "key", label: "API key" }], connections: [] },
+        {
+          id: "litellm",
+          name: "LiteLLM",
+          methods: [{ type: "oauth", id: "identity:acme", label: "Sign in with Acme SSO" }],
+          connections: [],
+          experimental: { status: { status: "needs_auth", message: "Sign in with Acme SSO" } },
+        },
         {
           id: "claude-agent",
           name: "Claude Agent",
@@ -624,7 +666,10 @@ test("keeps the toast to the integration's name when the connection is only labe
   expect(frame).not.toContain("Connected opensend as")
 })
 
-/** `signIn` completes the sign-in with a connection under that label. */
+/**
+ * `signIn` completes the sign-in with a connection under that label. `started` holds the attempt's start, and
+ * `status` answers its status checks in place of the default.
+ */
 async function renderOAuth(input: {
   paste?: true
   newDesigns: boolean
@@ -633,10 +678,15 @@ async function renderOAuth(input: {
   url?: string
   width?: number
   height?: number
+  started?: Promise<void>
+  status?: (time: { created: number; expires: number }) => Response | Promise<Response>
 }) {
   const time = { created: Date.now(), expires: Date.now() + 60_000 }
   const state = { complete: false }
+  const requests: Array<{ method: string; path: string }> = []
   const calls = createFetch(async (url, request) => {
+    if (url.pathname.startsWith("/api/integration/opensend/connect/oauth"))
+      requests.push({ method: request.method, path: url.pathname })
     const directory = decodeURIComponent(request.headers.get("x-opencode-directory") ?? process.cwd())
     const location = { directory, project: { id: "proj_test", directory, canonical: directory } }
     if (url.pathname === "/api/integration")
@@ -656,7 +706,8 @@ async function renderOAuth(input: {
         ],
       })
     if (url.pathname === "/api/model" || url.pathname === "/api/provider") return json({ location, data: [] })
-    if (request.method === "POST" && url.pathname === "/api/integration/opensend/connect/oauth")
+    if (request.method === "POST" && url.pathname === "/api/integration/opensend/connect/oauth") {
+      await input.started
       return json({
         location,
         data: {
@@ -669,9 +720,11 @@ async function renderOAuth(input: {
           time,
         },
       })
+    }
     if (request.method === "DELETE" && url.pathname === "/api/integration/opensend/connect/oauth/att_test")
       return new Response(null, { status: 204 })
     if (url.pathname === "/api/integration/opensend/connect/oauth/att_test") {
+      if (input.status) return input.status(time)
       if (!input.signIn) return json({ location, data: { status: "pending" } })
       state.complete = true
       return json({ location, data: { status: "complete", time } })
@@ -719,9 +772,94 @@ async function renderOAuth(input: {
 
   return {
     app,
+    requests,
     [Symbol.asyncDispose]: async () => app.renderer.destroy(),
   }
 }
+
+const cancelled = { method: "DELETE", path: "/api/integration/opensend/connect/oauth/att_test" }
+const statusChecks = (requests: Array<{ method: string; path: string }>) =>
+  requests.filter((request) => request.method === "GET").length
+
+async function until(predicate: () => boolean) {
+  const deadline = Date.now() + 2_000
+  while (!predicate()) {
+    if (Date.now() > deadline) throw new Error("Timed out waiting for the predicate")
+    await Bun.sleep(10)
+  }
+}
+
+test("cancels the sign-in when its status check fails", async () => {
+  await using fixture = await renderOAuth({
+    newDesigns: true,
+    status: () => json({ _tag: "InternalServerError", message: "Status check failed" }, { status: 500 }),
+  })
+  await until(() => fixture.requests.some((request) => request.method === "DELETE"))
+  const frame = await fixture.app.waitForFrame((frame) => !frame.includes("Waiting for authorization"))
+
+  expect(fixture.requests.filter((request) => request.method === "DELETE")).toEqual([cancelled])
+  expect(frame).not.toContain("opensend.example.com")
+})
+
+test("keeps waiting for the sign-in while its integration is not loaded", async () => {
+  const replies = { notFound: 1 }
+  await using fixture = await renderOAuth({
+    newDesigns: true,
+    signIn: "alice@acme.test",
+    status: (time) => {
+      if (replies.notFound-- > 0)
+        return json(
+          { _tag: "IntegrationNotFoundError", integrationID: "opensend", message: "Integration not found: opensend" },
+          { status: 404 },
+        )
+      return json({ location: { directory: process.cwd() }, data: { status: "complete", time } })
+    },
+  })
+  // The second check follows the first after the 500ms poll interval.
+  await until(() => statusChecks(fixture.requests) === 2)
+  await fixture.app.waitForFrame((frame) => frame.includes("Connected opensend"))
+
+  expect(statusChecks(fixture.requests)).toBe(2)
+  expect(fixture.requests.some((request) => request.method === "DELETE")).toBe(false)
+})
+
+test("cancels a sign-in that starts after its dialog was closed", async () => {
+  const started = Promise.withResolvers<void>()
+  await using fixture = await renderOAuth({ newDesigns: true, started: started.promise })
+  await fixture.app.waitForFrame((frame) => frame.includes("Starting authorization"))
+
+  fixture.app.mockInput.pressEscape()
+  await fixture.app.waitForFrame((frame) => !frame.includes("Starting authorization"))
+  started.resolve()
+  await until(() => fixture.requests.some((request) => request.method === "DELETE"))
+
+  expect(fixture.requests).toEqual([{ method: "POST", path: "/api/integration/opensend/connect/oauth" }, cancelled])
+  expect(fixture.app.captureCharFrame()).not.toContain("Waiting for authorization")
+})
+
+test("ignores a status reply that arrives after its dialog was closed", async () => {
+  const reply = Promise.withResolvers<Response>()
+  const sent = Promise.withResolvers<void>()
+  await using fixture = await renderOAuth({
+    newDesigns: true,
+    status: () => {
+      sent.resolve()
+      return reply.promise
+    },
+  })
+  await sent.promise
+  await fixture.app.waitForFrame((frame) => frame.includes("Waiting for authorization"))
+
+  fixture.app.mockInput.pressEscape()
+  await until(() => fixture.requests.some((request) => request.method === "DELETE"))
+  reply.resolve(
+    json({ location: { directory: process.cwd() }, data: { status: "failed", message: "Late failure", time: {} } }),
+  )
+  await fixture.app.waitForVisualIdle({ quietFrames: 3 })
+
+  expect(fixture.app.captureCharFrame()).not.toContain("Late failure")
+  expect(statusChecks(fixture.requests)).toBe(1)
+})
 
 const GOOGLE_NOTICE =
   "Requests on your Google AI Ultra plan follow Google's Unpaid Services Terms: Google logs prompts, code and responses to improve its models, including through human review. https://ai.google.dev/gemini-api/terms#unpaid-services"
@@ -786,7 +924,9 @@ test("needs 19 rows at 60 columns to show the field and submit", async () => {
   expect(frame).toMatch(/submit/i)
 
   await using short = await renderOAuth({ paste: true, notice: GOOGLE_NOTICE, newDesigns: true, width: 60, height: 18 })
-  const clipped = await short.app.waitForFrame((frame) => frame.includes("Redirect URL") && frame.includes("human review"))
+  const clipped = await short.app.waitForFrame(
+    (frame) => frame.includes("Redirect URL") && frame.includes("human review"),
+  )
   expect(clipped).not.toMatch(/submit/i)
 })
 

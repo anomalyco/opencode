@@ -188,7 +188,7 @@ const makeLayer = (options: Options = {}) =>
     Service,
     Effect.gen(function* () {
       const bus = yield* Bus.Service
-      const sessions = yield* SessionStore.Service
+      const sessionStore = yield* SessionStore.Service
       const global = yield* Global.Service
       const runFork = yield* FiberSet.makeRuntime()
       let binary: Promise<string> | undefined
@@ -205,6 +205,9 @@ const makeLayer = (options: Options = {}) =>
       const removing = new Set<Pty.ID>()
       // Controller activity selects a terminal; observer reads and pane visibility do not.
       const current = new Map<Session.ID, Pty.ID>()
+      // A terminal's session never changes, so commands such as typed input need not look it up each time:
+      // on Linux the daemon answers `get` by scanning /proc for the foreground process.
+      const sessions = new Map<Pty.ID, Session.ID>()
 
       const list = Effect.fn("PersistentPty.list")(function* (sessionID?: Session.ID) {
         const response = yield* optionalRequest(daemon, { op: "list", mode: "pty" })
@@ -220,8 +223,13 @@ const makeLayer = (options: Options = {}) =>
         const parsed = parseID(id)
         const found =
           parsed === undefined ? undefined : yield* lookup(daemon, parsed).pipe(Effect.mapError(unavailable))
-        if (found?.mode !== "pty") return yield* new NotFoundError({ ptyID: id })
-        return toInfo(found)
+        if (found?.mode !== "pty") {
+          sessions.delete(id)
+          return yield* new NotFoundError({ ptyID: id })
+        }
+        const info = toInfo(found)
+        sessions.set(id, info.sessionID)
+        return info
       })
 
       const create = Effect.fn("PersistentPty.create")(function* (
@@ -254,6 +262,7 @@ const makeLayer = (options: Options = {}) =>
         )
         if (response.type !== "created") return yield* unexpected(response)
         const terminal = toInfo(response.process)
+        sessions.set(terminal.id, terminal.sessionID)
         yield* bus.publish(Added, { sessionID, terminal })
         return terminal
       })
@@ -261,10 +270,16 @@ const makeLayer = (options: Options = {}) =>
       // Sends a terminal command that answers "ok" and marks the terminal as its session's current one.
       const command = (id: Pty.ID, op: string, body: object) =>
         Effect.gen(function* () {
-          const terminal = yield* get(id)
-          const response = yield* request(daemon, { op, id: fromID(id), ...body })
+          const known = sessions.get(id)
+          const sessionID = known ?? (yield* get(id)).sessionID
+          const response = yield* request(daemon, { op, id: fromID(id), ...body }).pipe(
+            // The daemon refuses a terminal it no longer has; look it up so that surfaces as NotFoundError.
+            Effect.catchTag("PersistentPty.UnavailableError", (error) =>
+              known === undefined ? Effect.fail(error) : get(id).pipe(Effect.andThen(Effect.fail(error))),
+            ),
+          )
           if (response.type !== "ok") return yield* unexpected(response)
-          current.set(terminal.sessionID, id)
+          current.set(sessionID, id)
         })
 
       const resize = (id: Pty.ID, cols: number, rows: number, attachmentID?: string) =>
@@ -335,6 +350,7 @@ const makeLayer = (options: Options = {}) =>
         const response = yield* request(daemon, { op: "terminate", id: fromID(id) })
         if (response.type !== "ok") return yield* unexpected(response)
         if (current.get(terminal.sessionID) === id) current.delete(terminal.sessionID)
+        sessions.delete(id)
         yield* bus.publish(Removed, { sessionID: terminal.sessionID, ptyID: id })
         return undefined
       })
@@ -346,6 +362,7 @@ const makeLayer = (options: Options = {}) =>
         handoffExpiresAt = 0
         const response = yield* daemon.shutdown.pipe(Effect.mapError(unavailable))
         current.clear()
+        sessions.clear()
         if (!response) return
         if (response.type !== "ok") return yield* unexpected(response)
       })
@@ -408,7 +425,7 @@ const makeLayer = (options: Options = {}) =>
         yield* Effect.forEach(
           new Set(terminals.map((terminal) => terminal.sessionID)),
           (sessionID) =>
-            sessions
+            sessionStore
               .get(sessionID)
               .pipe(Effect.flatMap((session) => (session ? Effect.void : removeSession(sessionID)))),
           { discard: true },

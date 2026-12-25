@@ -52,7 +52,7 @@
 
 - **Single cassette store.** Cassettes live only in `packages/ai/test/fixtures/recordings/`. Replay them exactly and in place; never copy, edit, or re-record a cassette for one side only.
 - **Never loosen matching.** If a cassette fails to match in Rust, fix the Rust code rather than loosening the matcher. Any cassette change means both libraries' tests must pass.
-- **Property tests (`tear-pbt`).** `crates/opencode-ai/src/property_tests.rs` and `crates/opencode-ai/tests/protocol_properties.rs` use `tear-pbt` to verify arbitrary chunk-boundary rechunking invariance across every streaming protocol decoder, partial JSON parsing, SSE/event-stream framing, and data URL parsing. They run automatically with `cargo test --locked --workspace --all-features`.
+- **Property tests (`tear-pbt`).** `crates/opencode-ai/src/property_tests.rs` and `crates/opencode-ai/tests/protocol_properties.rs` use `tear-pbt` to verify arbitrary chunk-boundary rechunking invariance across every streaming protocol decoder, SSE/event-stream framing, and data URL parsing. They run automatically with `cargo test --locked --workspace --all-features`.
 - **Run both test suites.** Before finishing a change in either library, run `cargo test` and `cargo test --examples` in `packages/ai-rs` and `bun test` in `packages/ai`. Keep `cargo fmt --check`, `cargo clippy --locked --workspace --all-targets --all-features -- -D warnings`, and `RUSTDOCFLAGS='-D warnings' cargo doc --locked -p opencode-ai --all-features --no-deps` clean in `packages/ai-rs`.
 
 ## Fuzzing

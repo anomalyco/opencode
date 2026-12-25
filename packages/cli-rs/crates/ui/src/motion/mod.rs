@@ -1,17 +1,29 @@
+mod activity;
 mod curve;
+mod kitty_sprite;
+mod oklab;
 mod one_cell;
 mod scanner;
 mod spinner;
 mod text;
 
+pub use activity::{
+    ACTIVITY_FADE, ACTIVITY_MORPH, Activity, ActivityColors, ActivityFrame, ActivityLine, ActivityState,
+    DIM_MARK_SCALE, TargetFn, balanced_opacity,
+};
 pub use curve::{clamp, coast, intensity_at, smootherstep};
+pub use kitty_sprite::{
+    ActivitySprites, ActivityTick, KittyTarget, encode_kitty_command, instance_salt, placeholder_color,
+    resolve_spinner_ink, steady_image_id, transient_image_id,
+};
 pub use one_cell::{
     OneCellClip, OneCellFrame, OneCellMotion, Pace, WORK_SPINNER_NAMES, octant_glyph, one_cell_frame, seed_launch,
     seed_mono, work_spinner,
 };
 pub use scanner::{ScannerOptions, ScannerStyle, scanner_colors, scanner_frames};
 pub use spinner::{
-    ColorFn, SPINNER_FRAMES, SPINNER_FRAMES_LOW, SPINNER_INTERVAL, Spinner, SpinnerColor, one_cell_color, spinner_frame,
+    ColorFn, SPINNER_FRAMES, SPINNER_FRAMES_LOW, SPINNER_INTERVAL, Spinner, SpinnerColor, SpinnerHook, one_cell_color,
+    set_spinner_hook, spinner_frame,
 };
 pub use text::{FadeInText, ShimmerText, fade_strength, shimmer_strength};
 
@@ -96,6 +108,12 @@ impl Motion {
     fn follow(self: &Rc<Self>, widget: &impl Widget) {
         let _ = self.widget.set(widget.downgrade());
         self.start();
+    }
+
+    /// Stops any active stepped animation tick (e.g. when a hooked `Spinner` switches to the shared Kitty ticker).
+    fn stop(&self) {
+        let old = self.tick.borrow_mut().take();
+        drop(old);
     }
 
     /// Called from the widget's paint.

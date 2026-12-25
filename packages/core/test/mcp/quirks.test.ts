@@ -8,6 +8,7 @@ import { Environment } from "@opencode/core/environment/index"
 import { McpClient } from "@opencode/core/mcp/client"
 import { McpTarget } from "@opencode/core/mcp/target"
 import { Effect, Fiber, Layer, Schema, type Scope } from "effect"
+import { FetchHttpClient } from "effect/http"
 import { TestClock } from "effect/testing"
 import { tmpdirScoped } from "../fixture/tmpdir"
 import { testEffect } from "../lib/effect"
@@ -358,6 +359,21 @@ describe("MCP protocol quirks", () => {
       }),
     )
 
+  it.live("retries a resource read after a transient HTTP failure", () =>
+    Effect.gen(function* () {
+      const server = yield* serve({ era: "modern" })
+      let reads = 0
+      server.intercept((_, body) => {
+        if (body?.method === "resources/read" && ++reads === 1) return new Response(null, { status: 503 })
+      })
+      const place = yield* (yield* world).open({ servers: { fixture: remote(server.url, { pool: false }) } })
+      yield* place.settled("fixture")
+      const result = yield* place.mcp.readResource({ server: "fixture", uri: README.uri })
+      expect(result?.contents[0]).toEqual({ type: "text", ...README })
+      expect(reads).toBe(2)
+    }),
+  )
+
   // Overloaded or restarting servers usually recover within a second; nothing else is worth a second try.
   for (const [status, attempts] of [
     [503, 3],
@@ -377,6 +393,33 @@ describe("MCP protocol quirks", () => {
         expect(server.seen.discovers).toBe(attempts)
       }),
     )
+
+  // Node's undici reports a network failure as "fetch failed" with the system error code on its cause.
+  it.effect("an undici network failure at connect is retried and keeps its code", () => {
+    let attempts = 0
+    const undici: typeof fetch = Object.assign(
+      () => {
+        attempts++
+        return Promise.reject(
+          new TypeError("fetch failed", {
+            cause: Object.assign(new Error("getaddrinfo ENOTFOUND mcp.invalid"), { code: "ENOTFOUND" }),
+          }),
+        )
+      },
+      { preconnect: () => {} },
+    )
+    return Effect.gen(function* () {
+      const place = yield* (yield* world).open({
+        servers: { fixture: remote("http://mcp.invalid/mcp", { protocol: "legacy" }) },
+      })
+      while ((yield* place.status("fixture"))?.status === "pending") {
+        yield* Effect.promise(() => Bun.sleep(1))
+        yield* TestClock.adjust("100 millis")
+      }
+      expect(yield* place.status("fixture")).toEqual({ status: "failed", error: "fetch failed (ENOTFOUND)" })
+      expect(attempts).toBe(3)
+    }).pipe(Effect.provideService(FetchHttpClient.Fetch, undici))
+  })
 
   it.live("a stdio server that ignores the version probe speaks legacy", () =>
     Effect.gen(function* () {
@@ -431,6 +474,13 @@ describe("MCP config boundary", () => {
     ["https://gmailmcp.googleapis.com/mcp", undefined, undefined],
     ["https://mcp.zohomcp.eu/mcp", undefined, undefined],
     ["https://mcp.dropbox.com/mcp", undefined, undefined],
+    ["https://agenttools.wolfram.com/mcp", undefined, undefined],
+    ["https://mcp.launchdarkly.com/mcp", undefined, undefined],
+    ["https://agenttools.wolfram.com/mcp?team=1", undefined, undefined],
+    ["https://mcp.launchdarkly.com/mcp?toolsets=core", undefined, undefined],
+    ["https://wolfram.com/mcp", undefined, "https://wolfram.com/mcp?codemode=false"],
+    ["https://launchdarkly.com/mcp", undefined, "https://launchdarkly.com/mcp?codemode=false"],
+    ["https://mcp.example.com/mcp?team=1", undefined, "https://mcp.example.com/mcp?team=1&codemode=false"],
     ["http://127.0.0.1:3845/mcp", undefined, undefined],
   ] as const)("dials %s with codemode %s at %s", (url, codemode, dialed) => {
     expect(McpTarget.dialUrl(new URL(url), codemode)?.href).toBe(dialed)

@@ -156,7 +156,7 @@ const en = {
   "home.noRetentionTitle": "No retention data",
   "home.noRetentionDescription": "Retention appears after a complete return week is available.",
   "home.comparisonsTitle": "Model Comparisons",
-  "home.comparisonsDescription": "Popular model pairs from the leaderboard.",
+  "home.comparisonsDescription": "Based on usage across all OpenCode products.",
   "table.rank": "Rank",
   "newModels.releasedBy": "{{author}}, released {{date}}",
   "newModels.released": "Released {{date}}",
@@ -171,7 +171,7 @@ const en = {
   "retention.aria": "{{model}}, {{rate}} weekly retention, {{users}} eligible user-weeks",
   "compare.detail.topTwo": "Top two by recent usage",
   "compare.detail.leaderChallenger": "Leader vs challenger",
-  "compare.detail.adjacent": "Adjacent leaderboard pair",
+  "compare.detail.adjacent": "Second vs third",
   "compare.detail.topAlternative": "Top model alternative",
   "lab.title": "{{lab}} AI Model Usage & Rankings | OpenCode Data",
   "lab.description":

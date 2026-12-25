@@ -42,7 +42,8 @@ pub fn persistable(prompt: &Value, state: &Path, server: &str) -> Value {
             Some(_) => continue,
         };
         let Some(local) = local.filter(|local| !local.is_empty()) else { continue };
-        let Ok(url) = url::Url::from_file_path(&local) else { continue };
+        // `pathToFileURL` resolves first, so on Windows a rooted path without a drive takes the working directory's.
+        let Ok(url) = std::path::absolute(&local).map_err(drop).and_then(url::Url::from_file_path) else { continue };
         file["uri"] = Value::String(url.into());
         file["path"] = Value::String(local);
     }
@@ -192,7 +193,7 @@ pub fn read_kept(prompt: &Value) -> Vec<(usize, String, String)> {
         .filter_map(|(index, file)| {
             let uri = file["uri"].as_str().filter(|uri| uri.starts_with("file:"))?;
             let path = file["path"].as_str().filter(|path| !path.is_empty())?;
-            let limit = opencode_ui::prompt_input::attach::MAX_LOCAL_ATTACHMENT_BYTES;
+            let limit = opencode_tui_ui::prompt_input::attach::MAX_LOCAL_ATTACHMENT_BYTES;
             let info = fs::metadata(path).ok().filter(|info| info.is_file() && info.len() <= limit)?;
             let bytes = fs::read(path).ok().filter(|bytes| bytes.len() as u64 == info.len())?;
             let extension =

@@ -12,17 +12,15 @@ import { Config } from "../../config.js"
 import { ConfigEntryObserver } from "../../config/plugin/entry-observer.js"
 import { Environment } from "../../environment/index.js"
 import { FileAccess } from "../../file-access.js"
-import { Flag } from "../../flag.js"
 import { BlobStore } from "../../blob-store.js"
 import { Job } from "../../job.js"
 import { Model } from "../../model.js"
 import { Permission } from "../../permission.js"
 import { Session } from "../../session.js"
-import { BackgroundResult } from "../../session/background-result.js"
 import { SessionMessage } from "../../session/message.js"
 import { SessionSchema } from "../../session/schema.js"
 import { VideoGeneration } from "../../video-generation.js"
-import { startedHint, waitOffered } from "../wait-guidance.js"
+import { MediaModel } from "./media-model.js"
 
 export const name = "generate_video"
 export const MAX_INPUT_BYTES = 100 * 1024 * 1024
@@ -89,7 +87,7 @@ export const Output = Schema.String
 
 /** The completion notice for a background video job, tagged with its job ID like `<background-result kind="image" id=…>` notices. */
 export function notice(input: { id: string; state: string; body: string }) {
-  return BackgroundResult.render(`kind="video" id="${input.id}" state="${input.state}"`, input.body)
+  return MediaModel.notice("video", input)
 }
 
 export interface TrackAuthorization {
@@ -154,9 +152,10 @@ export const track = Effect.fnUntraced(function* (input: {
                 resources: [actual.resource],
                 ...Permission.invocation(auth.context),
               }
+              const aliasOptions = { aliases: FileAccess.aliases([actual]) }
               yield* replaces
-                ? auth.permission.assert({ ...request, save: [FileAccess.always(actual)] })
-                : auth.permission.assertNotDenied(request)
+                ? auth.permission.assert({ ...request, save: [FileAccess.always(actual)] }, aliasOptions)
+                : auth.permission.assertNotDenied(request, aliasOptions)
               return actual.absolute
             })
           : file
@@ -204,11 +203,6 @@ export const track = Effect.fnUntraced(function* (input: {
   yield* Effect.gen(function* () {
     const info = (yield* input.jobs.wait({ id: input.videoID })).info
     if (!info || info.status === "running") return
-    // `wait` already returned this result inline, so its notice is skipped rather than sent again.
-    if (!(yield* input.jobs.deliver(input.videoID))) {
-      yield* input.jobs.completeBackground(input.notificationID)
-      return
-    }
     yield* input.sessions.synthetic({
       id: input.notificationID,
       sessionID: input.sessionID,
@@ -238,7 +232,6 @@ export const Plugin = {
     const blobs = yield* BlobStore.Service
     const global = yield* Global.Service
     const jobs = yield* Job.Service
-    const flags = yield* Flag.Service
     const scope = yield* Scope.Scope
     const sessions = yield* Session.Service
     const models = yield* Model.Service
@@ -250,42 +243,14 @@ export const Plugin = {
       sessionID: SessionSchema.ID,
     ) {
       const available = yield* models.available(["video"])
-      if (!input) {
+      return yield* MediaModel.resolveModel(input, available, {
+        kind: "video",
         // A configured default that isn't available falls back to the automatic pick.
-        const configured = configuredModel(yield* config.entries())
-        const preferred = configured
-          ? available.find((model) => model.providerID === configured.providerID && model.id === configured.model)
-          : undefined
-        const variantMissing =
-          configured?.variant !== undefined &&
-          preferred !== undefined &&
-          !preferred.variants.some((variant) => variant.id === configured.variant)
-        if (preferred && !variantMissing) return { model: preferred, variant: configured?.variant }
-        const providerID = (yield* ctx.session.get({ sessionID })).model?.providerID
-        const model = available.find((model) => model.providerID === providerID) ?? available[0]
-        if (!model) return yield* new ToolFailure({ message: "No video model is available." })
-        return { model }
-      }
-      const ref = yield* Effect.try({
-        try: () => Model.Ref.parse(input),
-        catch: () =>
-          new ToolFailure({
-            message: `Invalid model "${input}". Use "providerID/modelID" or "providerID/modelID#variant".`,
-          }),
+        configured: config
+          .entries()
+          .pipe(Effect.map((entries) => MediaModel.configuredModel(videoGenerate(entries)))),
+        providerID: ctx.session.get({ sessionID }).pipe(Effect.map((session) => session.model?.providerID)),
       })
-      const model = available.find((model) => model.providerID === ref.providerID && model.id === ref.id)
-      if (model === undefined)
-        return yield* new ToolFailure({
-          message: `Model "${ref.providerID}/${ref.id}" is not an available video model. Use the models tool with type: "video" to see what is available.`,
-        })
-      if (ref.variant !== undefined && !model.variants.some((variant) => variant.id === ref.variant))
-        return yield* new ToolFailure({
-          message:
-            model.variants.length === 0
-              ? `Model "${ref.providerID}/${ref.id}" has no variants. Omit the variant.`
-              : `Variant "${ref.variant}" is not available for "${ref.providerID}/${ref.id}". Available: ${model.variants.map((variant) => variant.id).join(", ")}.`,
-        })
-      return { model, variant: ref.variant }
     })
 
     // URLs go to the provider as they are, which most video APIs prefer; local files are read and sent inline.
@@ -339,23 +304,11 @@ export const Plugin = {
 
     // Registered only while a video model is available, re-evaluated whenever the catalog changes.
     const wanted = models.available(["video"]).pipe(Effect.map((available) => available.length > 0))
-    let enabled = false
-    const refresh = wanted.pipe(
-      Effect.flatMap((next) => {
-        if (next === enabled) return Effect.void
-        enabled = next
-        return ctx.tool.reload()
-      }),
-    )
-    yield* ctx.event.subscribe({ types: ["model.updated"] }).pipe(
-      Stream.runForEach(() => refresh),
-      Effect.forkScoped({ startImmediately: true }),
-    )
-    enabled = yield* wanted
+    const enabled = yield* MediaModel.observeAvailability(ctx, wanted)
 
     yield* ctx.tool
       .transform((editor) => {
-        if (!enabled || videoGenerate(loaded.entries) === false) return
+        if (!enabled() || videoGenerate(loaded.entries) === false) return
         editor.add({
           name,
           options: { codemode: { pinned: true } },
@@ -373,6 +326,7 @@ export const Plugin = {
                   message: `Invalid aspect "${input.aspect}". Use "width:height", such as "16:9", or "auto".`,
                 })
               const aspect = input.aspect
+              const duration = input.duration ?? configuredDuration(yield* config.entries(), model)
               const target = input.path ? yield* access.resolve({ path: input.path, kind: "file" }) : undefined
               const base = target ? FileAccess.parent(target) : undefined
               const sibling =
@@ -393,12 +347,15 @@ export const Plugin = {
               })
               if (target && sibling) {
                 yield* access.authorizeExternal([target, sibling], context)
-                yield* permission.assert({
-                  action: "edit",
-                  resources: [target.resource],
-                  save: [FileAccess.always(target)],
-                  ...Permission.invocation(context),
-                })
+                yield* permission.assert(
+                  {
+                    action: "edit",
+                    resources: [target.resource],
+                    save: [FileAccess.always(target)],
+                    ...Permission.invocation(context),
+                  },
+                  { aliases: FileAccess.aliases([target]) },
+                )
               }
               const start = input.start ? yield* readFrame(input.start, context) : undefined
               const end = input.end ? yield* readFrame(input.end, context) : undefined
@@ -420,7 +377,7 @@ export const Plugin = {
                   start,
                   end,
                   references,
-                  duration: input.duration,
+                  duration,
                   aspect,
                   resolution: input.resolution,
                   sound: input.sound,
@@ -463,7 +420,7 @@ export const Plugin = {
                   `Video job ${id} started in the background${input.model ? "" : ` with ${ref}`}. It will be saved to ${file}; if the model returns more than one video, the others are saved next to it with -1, -2, … added to the name.`,
                   "You will be notified automatically when it finishes or fails. Videos usually take a few minutes.",
                   "DO NOT sleep, poll, check whether the file exists, or request the same video again while it runs.",
-                  startedHint(waitOffered(flags)),
+                  "Work on other tasks, or briefly tell the user what you started and end your response.",
                 ].join("\n"),
                 metadata: { path: file, model: ref, jobID: id },
               }
@@ -531,9 +488,13 @@ function videoGenerate(entries: readonly Entry[]) {
   )?.info.experimental?.video_generate
 }
 
-function configuredModel(entries: readonly Entry[]) {
+// The default length only goes with the configured model, so a fallback or agent-picked model with a shorter limit
+// never gets a duration it would reject.
+function configuredDuration(entries: readonly Entry[], model: { providerID: string; id: string }) {
   const value = videoGenerate(entries)
-  return typeof value === "object" ? value.model : undefined
+  if (typeof value !== "object" || value.model === undefined) return undefined
+  if (value.model.providerID !== model.providerID || value.model.model !== model.id) return undefined
+  return value.duration
 }
 
 function urlType(url: string) {

@@ -11,7 +11,7 @@ use crate::asks::Pending;
 use crate::changes::{Log, Touched};
 use crate::location::{Location, LocationData};
 use crate::reads::{ReadKey, ReadState};
-use crate::sessions::{SessionKey, Sessions};
+use crate::sessions::{SessionKey, SessionMove, Sessions};
 
 /// A store error. Shared, because one keyed read answers every caller.
 pub type Error = Arc<opencode_api::error::Error>;
@@ -64,6 +64,8 @@ pub struct State {
     next_token: u64,
     /// Status events received while a `session.active` snapshot is in flight, by connection.
     pub(crate) active_updates: Option<(u64, StatusUpdates)>,
+    /// Moves received while each session or family read is in flight, by read ticket token.
+    pub(crate) session_reads: HashMap<u64, HashMap<SessionID, SessionMove>>,
     /// Inbox IDs of optimistic admissions the server has not acknowledged.
     pub(crate) outbox: HashSet<String>,
     pub(crate) deletion_epoch: u64,
@@ -75,6 +77,10 @@ pub struct State {
     ended: IndexSet<SessionKey>,
     /// The token of the newest trailing refetch timer, by the read it refetches.
     pub(crate) settling: HashMap<ReadKey, u64>,
+    /// True once `session_asset` returned `503` or an unrouted `404`; reset on `server.connected`.
+    pub(crate) assets_unavailable: bool,
+    /// Sessions holding cached `SessionAssets`, oldest first, bounded to `MAX_SESSIONS`.
+    pub(crate) assets_order: IndexSet<SessionKey>,
     /// Running background jobs by ID, of the trees synced and of job events since (`store.job`).
     pub(crate) jobs: IndexMap<String, JobInfo>,
     /// The session and position of the message an event edited last.

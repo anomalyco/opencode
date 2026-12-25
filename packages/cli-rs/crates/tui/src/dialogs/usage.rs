@@ -5,8 +5,8 @@ use opencode_api::generated::{
     UsageLimitsBudgetScope, UsageLimitsInfo,
 };
 use opencode_api::js::locale_compare;
-use opencode_ui::dialog::{DIALOG_LIST_INSET, DialogCx, layout};
-use opencode_ui::select::Select;
+use opencode_tui_ui::dialog::{DIALOG_LIST_INSET, DialogCx, layout};
+use opencode_tui_ui::select::Select;
 use opencode_util::time::{self, Zone};
 
 use crate::local::Local;
@@ -283,7 +283,7 @@ fn build(cx: &Rc<DialogCx>, local: &Rc<Local>) -> View {
     .join(" · ");
     let mut props = SelectProps::new("Usage", options(local, &listed.borrow(), &None, error));
     props.description = Some(description);
-    props.placeholder = Some("Search models".into());
+    props.placeholder = Some("Search limits".into());
     let (app, muted) = (cx.app.clone(), cx.theme.text.muted);
     props.empty_view = Some(Rc::new(move || {
         View::new(&app)
