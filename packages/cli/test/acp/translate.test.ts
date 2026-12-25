@@ -467,6 +467,29 @@ const rows: Row[] = [
     },
   },
   {
+    name: "clears a child's retry when its next step starts, after sending the step's model",
+    ctx: { childUpdates: true },
+    events: live(
+      childCreated("ses_child", root, "Explore"),
+      durableEvent("session.retry.scheduled", {
+        sessionID: "ses_child",
+        assistantMessageID: "msg_child",
+        attempt: 2,
+        at: 1_000,
+        error: { type: "provider.transport", message: "lost" },
+      }),
+      stepStarted("ses_child", { id: "first", providerID: "test" }),
+    ),
+    expected: {
+      children: [
+        { type: "status", status: "created" },
+        { type: "update", update: { _meta: { "opencode/retry": { attempt: 2 } } } },
+        { type: "model", model: { id: "first", providerID: "test" } },
+        { type: "update", update: { sessionUpdate: "session_info_update", _meta: { "opencode/retry": null } } },
+      ],
+    },
+  },
+  {
     name: "keeps a child's model and token total from clients without the extension",
     events: live(
       childCreated("ses_child", root, "Explore", { id: "first", providerID: "test" }),
