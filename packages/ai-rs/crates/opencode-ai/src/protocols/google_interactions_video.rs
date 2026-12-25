@@ -17,7 +17,7 @@ use crate::media::protocol::{
     ref_id, total_tokens,
 };
 use crate::media::video::{VideoRequest, VideoResponse};
-use crate::protocols::shared::{subtract_tokens, sum_tokens};
+use crate::protocols::shared::{is_http_url, subtract_tokens, sum_tokens};
 use crate::schema::events::Usage;
 use crate::schema::media::{MediaAsset, MediaKind, MediaSource};
 use crate::schema::options::{NativeMetadata, NativeOptions, deep_merge_json};
@@ -123,7 +123,7 @@ fn interactions_media_content(asset: &MediaAsset) -> Result<Value> {
     };
     let uri = if kind == MediaKind::Video
         && let MediaSource::Url { url } = &asset.source
-        && (url.starts_with("http://") || url.starts_with("https://"))
+        && is_http_url(url)
     {
         Some(url.as_str())
     } else {
@@ -424,13 +424,7 @@ impl VideoRouteProtocol for GoogleInteractionsVideoProtocol {
                                 None,
                             )?
                         } else if let Some(uri) = content.uri.as_deref().filter(|u| !u.is_empty()) {
-                            if uri
-                                .get(..7)
-                                .is_some_and(|p| p.eq_ignore_ascii_case("http://"))
-                                || uri
-                                    .get(..8)
-                                    .is_some_and(|p| p.eq_ignore_ascii_case("https://"))
-                            {
+                            if is_http_url(uri) {
                                 let creds = context.credentials(uri).await?;
                                 MediaAsset::url_opt(uri, mt, None)
                                     .with_download_headers(creds.headers)
@@ -606,5 +600,13 @@ mod tests {
             &resp.videos[3].source,
             MediaSource::Ref { id, .. } if id == "éééééééé"
         ));
+
+        let input = crate::schema::media::MediaAsset::from_url("HTTPS://example.com/in.mp4")
+            .media_type("video/mp4");
+        let lowered = super::interactions_media_content(&input).expect("lower video url");
+        assert_eq!(
+            lowered.get("uri").and_then(serde_json::Value::as_str),
+            Some("HTTPS://example.com/in.mp4")
+        );
     }
 }

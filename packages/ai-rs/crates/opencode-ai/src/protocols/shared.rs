@@ -839,6 +839,16 @@ pub fn require_inline_media(
     )))
 }
 
+/// Return `true` when `url` starts with an ASCII case-insensitive `http://` or `https://` scheme.
+#[cfg(any(feature = "image", feature = "video"))]
+pub(crate) fn is_http_url(url: &str) -> bool {
+    url.get(..7)
+        .is_some_and(|p| p.eq_ignore_ascii_case("http://"))
+        || url
+            .get(..8)
+            .is_some_and(|p| p.eq_ignore_ascii_case("https://"))
+}
+
 /// Wire string referencing a media asset (inline data URL, remote URL, or provider file ref).
 #[cfg(feature = "decision")]
 pub fn media_reference(
