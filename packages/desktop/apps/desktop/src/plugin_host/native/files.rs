@@ -130,13 +130,13 @@ pub(crate) fn open_file_spec(
         let is_builtin = caller.as_deref().is_some_and(|id| rune::Tracked::untracked(&app.plugins).is_builtin_or_override_plugin(id));
         #[cfg_attr(target_arch = "wasm32", allow(unused_variables))]
         let (sid, dir, path) = resolve_confined_session_path(app, "Workspace.OpenFile", &sid, &path, &scope)?;
-        let in_tool = scope.target.is_some() || (!is_builtin && !scope.in_flight.is_empty());
+        // The file tool awaits its existence check, so only its in-flight scope survives here.
+        let file_tool = caller.as_deref() == Some(PLUGIN)
+            && scope.in_flight.iter().any(|call| call.target.as_deref() == Some(sid.as_str()));
+        let in_tool = scope.target.is_some() || file_tool || (!is_builtin && !scope.in_flight.is_empty());
         let tool_sid = scope.target;
-        // Any tool-scoped call (built-in `file` `open_file` included) is an agent request:
-        // hidden/secret HTML entries are refused synchronously and allowed HTML previews are
-        // marked `agent_driven` (`notes/review-rd281.md` PR 2 2nd read #2). When the session
-        // folder is too broad for browser previews (e.g. `$HOME`), non-hidden HTML files fall
-        // back to the Files source viewer instead of falsely claiming the file is hidden/secret.
+        // Refuse hidden/secret HTML and mark tool previews as agent-driven (notes/review-rd281.md).
+        // In broad folders like $HOME, non-hidden HTML falls back to the Files source viewer.
         #[cfg(not(target_arch = "wasm32"))]
         if is_builtin && in_tool && lines.is_none() && app.opens_as_page(&path) {
             let win_rules = browser_policy::preview::root_is_windows(&dir);
