@@ -610,6 +610,48 @@ fn valid_phase(value: Option<&Value>) -> Option<Option<&str>> {
     }
 }
 
+#[derive(Default)]
+struct DecodedMessageMetadata<'a> {
+    item_id: Option<&'a str>,
+    status: Option<&'a str>,
+    phase: Option<Option<&'a str>>,
+}
+
+fn decode_message_metadata<'a>(
+    native: Option<&'a NativeMetadata>,
+    key: &str,
+) -> Result<DecodedMessageMetadata<'a>> {
+    let Some(map) = native.and_then(|m| m.get(key)) else {
+        return Ok(DecodedMessageMetadata::default());
+    };
+    let mut out = DecodedMessageMetadata::default();
+    if let Some(v) = map.get("itemId") {
+        let Some(s) = v.as_str() else {
+            return Err(AiError::invalid_request(
+                "Invalid message metadata: `itemId` must be a string",
+            ));
+        };
+        out.item_id = Some(s);
+    }
+    if let Some(v) = map.get("status") {
+        let Some(s) = v.as_str() else {
+            return Err(AiError::invalid_request(
+                "Invalid message metadata: `status` must be a string",
+            ));
+        };
+        out.status = Some(s);
+    }
+    if let Some(v) = map.get("phase") {
+        let Some(phase) = valid_phase(Some(v)) else {
+            return Err(AiError::invalid_request(format!(
+                "Invalid assistant message phase `{v}`: expected \"commentary\", \"final_answer\", or null"
+            )));
+        };
+        out.phase = Some(phase);
+    }
+    Ok(out)
+}
+
 fn is_common_hosted_tool_item(value: &Value) -> bool {
     let Some(obj) = value.as_object() else {
         return false;
@@ -824,6 +866,7 @@ fn lower_messages(
                 }));
             }
             Message::User(user) => {
+                let meta = decode_message_metadata(user.native.as_ref(), key)?;
                 let mut content = Vec::with_capacity(user.content.len());
                 for part in &user.content {
                     match part {
@@ -836,14 +879,21 @@ fn lower_messages(
                     }
                 }
                 if !content.is_empty() {
-                    input.push(json!({
-                        "type": "message",
-                        "role": "user",
-                        "content": content,
-                    }));
+                    let mut obj = Map::new();
+                    obj.insert("type".into(), Value::String("message".into()));
+                    obj.insert("role".into(), Value::String("user".into()));
+                    obj.insert("content".into(), Value::Array(content));
+                    if let Some(id) = meta.item_id {
+                        obj.insert("id".into(), Value::String(id.to_owned()));
+                    }
+                    if let Some(status) = meta.status {
+                        obj.insert("status".into(), Value::String(status.to_owned()));
+                    }
+                    input.push(Value::Object(obj));
                 }
             }
             Message::Assistant(assistant) => {
+                let meta = decode_message_metadata(assistant.native.as_ref(), key)?;
                 let mut text_buf: Vec<&TextPart> = Vec::new();
                 let mut reasoning_indices: BTreeMap<String, usize> = BTreeMap::new();
                 let mut hosted_seen: BTreeSet<String> = BTreeSet::new();
@@ -860,12 +910,13 @@ fn lower_messages(
                     }
                     let mut groups: Vec<Group<'_>> = Vec::new();
                     for part in buf.drain(..) {
-                        let id = valid_item_id(part.native.as_ref(), key);
+                        let id = valid_item_id(part.native.as_ref(), key).or(meta.item_id);
                         let declared = part
                             .native
                             .as_ref()
                             .and_then(|m| m.get(key))
-                            .and_then(|m| valid_phase(m.get("phase")));
+                            .and_then(|m| valid_phase(m.get("phase")))
+                            .or(meta.phase);
                         let phase = if called
                             && declared == Some(Some("commentary"))
                             && rejects_pending_commentary
@@ -2983,5 +3034,73 @@ mod tests {
         );
         assert_eq!(unknown.reason, FinishReason::Unknown);
         assert_eq!(unknown.raw, None);
+    }
+
+    #[test]
+    fn replays_message_level_native_metadata_and_validates_types() {
+        use crate::schema::messages::{UserContentPart, UserMessage};
+
+        let provider = Provider::builder("fixture").api(api()).build().unwrap();
+        let model = provider.try_model("model").unwrap();
+        let native = |val: Value| -> NativeMetadata {
+            let mut m = NativeMetadata::new();
+            m.insert("fixture".into(), val.as_object().cloned().unwrap());
+            m
+        };
+
+        let user = UserMessage::new(vec![UserContentPart::Text(TextPart::new("hi"))])
+            .native(native(json!({ "itemId": "msg_u1", "status": "completed" })));
+
+        let mut overridden = TextPart::new("second");
+        overridden.native = Some(native(json!({ "itemId": "msg_p2", "phase": null })));
+        let assistant = AssistantMessage::new(vec![
+            AssistantContentPart::Text(TextPart::new("first")),
+            AssistantContentPart::Text(overridden),
+        ])
+        .native(native(json!({ "itemId": "msg_a1", "phase": "commentary" })));
+
+        let req = Request::messages(
+            model.clone(),
+            [Message::User(user), Message::Assistant(assistant)],
+        );
+        let body = encode_request_inner(&req, &BaseAdapter, &|_| None).unwrap();
+        assert_eq!(
+            body["input"],
+            json!([
+                {
+                    "type": "message",
+                    "role": "user",
+                    "content": [{ "type": "input_text", "text": "hi" }],
+                    "id": "msg_u1",
+                    "status": "completed"
+                },
+                {
+                    "type": "message",
+                    "id": "msg_a1",
+                    "role": "assistant",
+                    "status": "completed",
+                    "content": [{ "type": "output_text", "text": "first" }],
+                    "phase": "commentary"
+                },
+                {
+                    "type": "message",
+                    "id": "msg_p2",
+                    "role": "assistant",
+                    "status": "completed",
+                    "content": [{ "type": "output_text", "text": "second" }],
+                    "phase": null
+                }
+            ])
+        );
+
+        let bad_phase = AssistantMessage::new(vec![AssistantContentPart::Text(TextPart::new("x"))])
+            .native(native(json!({ "phase": "bogus" })));
+        let err = encode_request_inner(
+            &Request::messages(model, [Message::Assistant(bad_phase)]),
+            &BaseAdapter,
+            &|_| None,
+        )
+        .unwrap_err();
+        assert!(matches!(err.reason(), AiErrorReason::InvalidRequest { .. }));
     }
 }

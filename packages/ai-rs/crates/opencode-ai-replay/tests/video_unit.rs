@@ -471,16 +471,79 @@ async fn xai_video_status_result_cancel_terminals_poll_stream_and_retries() {
         AiErrorReason::ContentFilter
     ));
 
-    // Cancel fails Unsupported without sending
-    let no_net = ScriptedTransport::new(|_, _| panic!("cancel must not send"));
-    let c_no = Client::builder()
-        .transport(Arc::new(no_net))
+    // Cancel sends DELETE /videos/:id (URL-encoded)
+    let t_cancel = ScriptedTransport::new(|_, _| {
+        json_resp(
+            200,
+            json!({ "request_id": "req_1", "status": "expired", "phase": "cancelled" }),
+        )
+    });
+    let c_cancel = Client::builder()
+        .transport(Arc::new(t_cancel.clone()))
+        .build()
+        .unwrap();
+    c_cancel.video().cancel(&model, "req/1").await.unwrap();
+    assert_eq!(t_cancel.calls().len(), 1);
+    assert_eq!(t_cancel.calls()[0].method, "DELETE");
+    assert_eq!(
+        t_cancel.calls()[0].url,
+        "https://xai.test/v1/videos/req%2F1"
+    );
+
+    // Additional job statuses, expired+cancelled phase, and video width/height
+    for raw in ["queued", "running", "processing", "in_progress"] {
+        let body = json!({ "status": raw });
+        let tt = ScriptedTransport::new(move |_, _| json_resp(200, body.clone()));
+        let cc = Client::builder().transport(Arc::new(tt)).build().unwrap();
+        let st = cc.video().status(&model, "req_1").await.unwrap();
+        assert!(
+            matches!(st, opencode_ai::JobStatus::Running { .. }),
+            "expected Running for {raw}, got {st:?}"
+        );
+    }
+    for body in [
+        json!({ "status": "cancelled" }),
+        json!({ "status": "canceled" }),
+        json!({ "status": "expired", "phase": "cancelled" }),
+        json!({ "status": "expired", "phase": "CANCELED" }),
+    ] {
+        let b = body.clone();
+        let tt = ScriptedTransport::new(move |_, _| json_resp(200, b.clone()));
+        let cc = Client::builder().transport(Arc::new(tt)).build().unwrap();
+        let st = cc.video().status(&model, "req_1").await.unwrap();
+        assert!(
+            matches!(st, opencode_ai::JobStatus::Cancelled),
+            "expected Cancelled for {body}, got {st:?}"
+        );
+    }
+    let t_exp = ScriptedTransport::new(|_, _| json_resp(200, json!({ "status": "expired" })));
+    let c_exp = Client::builder()
+        .transport(Arc::new(t_exp))
         .build()
         .unwrap();
     assert!(matches!(
-        c_no.video().cancel(&model, "req_1").await.unwrap_err().reason(),
-        AiErrorReason::Unsupported { operation, .. } if operation == "video.cancel"
+        c_exp.video().status(&model, "req_1").await.unwrap(),
+        opencode_ai::JobStatus::Expired
     ));
+
+    let t_dim = ScriptedTransport::new(|_, _| {
+        json_resp(
+            200,
+            json!({
+                "status": "completed",
+                "video": { "url": "https://vidgen.x.ai/out.mp4", "width": 1280, "height": 720 }
+            }),
+        )
+    });
+    let c_dim = Client::builder()
+        .transport(Arc::new(t_dim))
+        .build()
+        .unwrap();
+    let dim_res = c_dim.video().result(&model, "req_1").await.unwrap();
+    let info = dim_res.videos[0].info.as_ref().unwrap();
+    assert_eq!(info.width, Some(1280));
+    assert_eq!(info.height, Some(720));
+    assert_eq!(info.duration_seconds, None);
 
     // 4. generate + stream + timeout with ManualClock
     let clock_gen = ManualClock::new();
@@ -650,6 +713,12 @@ async fn xai_video_status_result_cancel_terminals_poll_stream_and_retries() {
         Some("k")
     );
 
+    let c_no = Client::builder()
+        .transport(Arc::new(ScriptedTransport::new(|_, _| {
+            panic!("inline chunks must not send")
+        })))
+        .build()
+        .unwrap();
     let mut ch_inline = c_no
         .media()
         .chunks(&MediaAsset::from_bytes(vec![4, 5], "video/mp4"))

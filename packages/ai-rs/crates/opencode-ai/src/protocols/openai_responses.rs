@@ -4289,25 +4289,52 @@ impl WebSocketChannelDriver for OpenResponsesContinuationDriver {
                     .get("response")
                     .and_then(|r| r.get("id"))
                     .and_then(Value::as_str)
-                    .filter(|s| !s.trim().is_empty());
+                    .filter(|s| !s.trim().is_empty())
+                    .map(str::to_owned);
                 let Some(resp_id) = resp_id else {
                     return Ok(ChannelObservation::Completed {
                         frame,
                         checkpoint: None,
                     });
                 };
+                let mut done_output = std::mem::take(&mut self.output);
+                // Completion can re-encrypt reasoning. Callers replay the item already emitted by output_item.done.
+                let completed_output = obj
+                    .get_mut("response")
+                    .and_then(Value::as_object_mut)
+                    .and_then(|r| r.remove("output"))
+                    .and_then(|v| match v {
+                        Value::Array(arr) if !arr.is_empty() => Some(arr),
+                        _ => None,
+                    });
+                let output = match completed_output {
+                    Some(items) => items
+                        .into_iter()
+                        .map(|item| {
+                            if item.get("type").and_then(Value::as_str) == Some("reasoning")
+                                && let Some(id) = item.get("id").and_then(Value::as_str)
+                                && let Some(pos) = done_output.iter().position(|done| {
+                                    done.get("type").and_then(Value::as_str) == Some("reasoning")
+                                        && done.get("id").and_then(Value::as_str) == Some(id)
+                                })
+                            {
+                                done_output.swap_remove(pos)
+                            } else {
+                                item
+                            }
+                        })
+                        .collect(),
+                    None => done_output,
+                };
                 // Build the map directly: `json!` expands expressions to `to_value(&expr)` and would deep-copy.
                 let mut value = Map::with_capacity(4);
                 value.insert("version".into(), Value::from(WS_CHECKPOINT_VERSION));
-                value.insert("responseID".into(), Value::String(resp_id.to_owned()));
+                value.insert("responseID".into(), Value::String(resp_id));
                 value.insert(
                     "request".into(),
                     Value::Object(std::mem::take(&mut self.request)),
                 );
-                value.insert(
-                    "output".into(),
-                    Value::Array(std::mem::take(&mut self.output)),
-                );
+                value.insert("output".into(), Value::Array(output));
                 let cp = ChannelCheckpoint {
                     protocol: WS_CHECKPOINT_PROTOCOL.to_owned(),
                     value: Value::Object(value),
@@ -4801,6 +4828,85 @@ mod ws_driver_unit_tests {
         let keys: Vec<&str> = ws_body.keys().map(String::as_str).collect();
         assert_eq!(keys, vec!["type", "model", "input"]);
         assert_eq!(ws_body["type"], json!("response.create"));
+    }
+
+    #[test]
+    fn websocket_checkpoint_prefers_completed_output_and_keeps_done_reasoning() {
+        let ws_support = crate::protocols::openai_responses::OpenAiResponsesProtocol
+            .websocket_support()
+            .unwrap();
+        let body = schema_obj(json!({
+            "model": "gpt-5.4",
+            "input": [{ "type": "message", "role": "user", "content": [{ "type": "input_text", "text": "hi" }] }]
+        }));
+
+        // Non-empty response.output wins, except reasoning items with a matching id keep output_item.done.
+        let mut driver = (ws_support.make_driver)(body.clone()).unwrap();
+        let create = driver.create(None).unwrap();
+        driver
+            .observe(
+                &create,
+                r#"{"type":"response.created","response":{"id":"r1"}}"#,
+            )
+            .unwrap();
+        driver
+            .observe(
+                &create,
+                r#"{"type":"response.output_item.done","item":{"type":"reasoning","id":"rs_1","summary":[],"encrypted_content":"enc_done"}}"#,
+            )
+            .unwrap();
+        driver
+            .observe(
+                &create,
+                r#"{"type":"response.output_item.done","item":{"type":"message","id":"msg_1","role":"assistant","content":[{"type":"output_text","text":"streamed"}]}}"#,
+            )
+            .unwrap();
+        let cp = match driver
+            .observe(
+                &create,
+                r#"{"type":"response.completed","response":{"id":"r1","output":[{"type":"reasoning","id":"rs_1","summary":[],"encrypted_content":"enc_reencrypted"},{"type":"reasoning","id":"rs_2","summary":[],"encrypted_content":"enc_new"},{"type":"message","id":"msg_1","role":"assistant","content":[{"type":"output_text","text":"final"}]},{"type":"message","id":"msg_2","role":"assistant","content":[{"type":"output_text","text":"extra"}]}]}}"#,
+            )
+            .unwrap()
+        {
+            ChannelObservation::Completed { checkpoint, .. } => checkpoint.unwrap(),
+            other => panic!("expected Completed, got {other:?}"),
+        };
+        assert_eq!(
+            cp.value["output"],
+            json!([
+                {"type":"reasoning","id":"rs_1","summary":[],"encrypted_content":"enc_done"},
+                {"type":"reasoning","id":"rs_2","summary":[],"encrypted_content":"enc_new"},
+                {"type":"message","id":"msg_1","role":"assistant","content":[{"type":"output_text","text":"final"}]},
+                {"type":"message","id":"msg_2","role":"assistant","content":[{"type":"output_text","text":"extra"}]}
+            ])
+        );
+
+        // Empty response.output falls back to output_item.done.
+        let mut driver2 = (ws_support.make_driver)(body).unwrap();
+        let c2 = driver2.create(None).unwrap();
+        driver2
+            .observe(&c2, r#"{"type":"response.created","response":{"id":"r2"}}"#)
+            .unwrap();
+        driver2
+            .observe(
+                &c2,
+                r#"{"type":"response.output_item.done","item":{"type":"message","id":"msg_1","role":"assistant","content":[{"type":"output_text","text":"done"}]}}"#,
+            )
+            .unwrap();
+        let cp2 = match driver2
+            .observe(
+                &c2,
+                r#"{"type":"response.completed","response":{"id":"r2","output":[]}}"#,
+            )
+            .unwrap()
+        {
+            ChannelObservation::Completed { checkpoint, .. } => checkpoint.unwrap(),
+            other => panic!("expected Completed, got {other:?}"),
+        };
+        assert_eq!(
+            cp2.value["output"],
+            json!([{"type":"message","id":"msg_1","role":"assistant","content":[{"type":"output_text","text":"done"}]}])
+        );
     }
 }
 
