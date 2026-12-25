@@ -17,6 +17,7 @@ import {
   reasoningDelta,
   shellNotice,
   stepEnded,
+  stepStarted,
   succeeded,
   textDelta,
   toolCalled,
@@ -24,6 +25,7 @@ import {
   toolProgress,
   toolStarted,
   toolSucceeded,
+  usageUpdated,
 } from "./wire-fixture"
 
 const root = Session.ID.make("ses_root")
@@ -431,6 +433,47 @@ const rows: Row[] = [
         { childSessionId: "ses_child", type: "status", status: "failed", error: { type: "tool.error" } },
       ],
     },
+  },
+  {
+    name: "sends a child's model at creation and at each step, and its running token total even after it completes",
+    ctx: { childUpdates: true },
+    events: live(
+      childCreated("ses_child", root, "Explore", { id: "first", providerID: "test", variant: "high" }),
+      childCreated("ses_grandchild", "ses_child", "Deeper"),
+      stepStarted("ses_child", { id: "second", providerID: "test" }),
+      usageUpdated("ses_child", usage(0, 0)),
+      usageUpdated("ses_grandchild", usage(4, 6)),
+      usageUpdated("ses_stranger", usage(99, 99)),
+      usageUpdated(root, usage(99, 99)),
+      succeeded("ses_child"),
+      usageUpdated("ses_child", usage(300, 30, 5, 1000, 7)),
+    ),
+    expected: {
+      updates: [],
+      children: [
+        { childSessionId: "ses_child", type: "status", status: "created" },
+        {
+          childSessionId: "ses_child",
+          type: "model",
+          model: { id: "first", providerID: "test", variant: "high" },
+        },
+        { childSessionId: "ses_grandchild", type: "status", status: "created" },
+        { childSessionId: "ses_child", type: "model", model: { id: "second", providerID: "test" } },
+        { childSessionId: "ses_child", type: "usage", tokens: usage(0, 0) },
+        { childSessionId: "ses_grandchild", parentSessionId: "ses_child", type: "usage", tokens: usage(4, 6) },
+        { childSessionId: "ses_child", type: "status", status: "completed" },
+        { childSessionId: "ses_child", type: "usage", tokens: usage(300, 30, 5, 1000, 7) },
+      ],
+    },
+  },
+  {
+    name: "keeps a child's model and token total from clients without the extension",
+    events: live(
+      childCreated("ses_child", root, "Explore", { id: "first", providerID: "test" }),
+      stepStarted("ses_child", { id: "first", providerID: "test" }),
+      usageUpdated("ses_child", usage(10, 1)),
+    ),
+    expected: { updates: [], children: [] },
   },
   {
     name: "fails the tools a cancelled turn left open, including a child's",
