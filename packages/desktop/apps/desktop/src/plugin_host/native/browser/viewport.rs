@@ -41,14 +41,6 @@ pub(super) fn methods(ctx: &mut HostCtx<'_>, obj: Val, id: u64) -> JsResult<()> 
         }))
     });
     method(ctx, obj, "SetViewport", move |ctx, args| {
-        // The channels the browser plugin offers the device toolbar in (`App.Channel` local or
-        // dev, which an unnamed channel such as a PR build's maps to).
-        if !matches!(
-            crate::plugin_host::services::app::channel(),
-            opencode_plugin_spec::Channel::Local | opencode_plugin_spec::Channel::Dev
-        ) {
-            return Err(JsError::runtime("device previews require a development build"));
-        }
         let raw = arg_val(args, 0);
         let device = if raw.is_nullish() { None } else { Some(decode(ctx, raw)?) };
         later(ctx, id, "BrowserTab:SetViewport", move |s, id, _| {

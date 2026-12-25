@@ -9162,10 +9162,7 @@ interface BrowserTab {
     Inspect(enabled?: boolean): void;
     /** The fixed CSS viewport, or `null | undefined` when the page follows the pane. */
     Viewport(): BrowserViewport | null;
-    /**
-     * Apply a device viewport in a local or dev build, or `null | undefined` to restore the page.
-     * @channel local, dev
-     */
+    /** Apply a device viewport, or `null | undefined` to restore the page. */
     SetViewport(viewport?: BrowserViewport): void;
     /** Outlines the DevTools backend node `nodeId` in the page, or clears the outline. */
     Highlight(nodeId?: number): void;

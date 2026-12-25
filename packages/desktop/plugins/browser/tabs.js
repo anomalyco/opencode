@@ -69,7 +69,6 @@ function create(deps) {
         findEditor,
         stored,
         extensionsStore,
-        deviceEnabled,
         getDevice,
         hasDevice,
         getExtensions,
@@ -312,8 +311,8 @@ function create(deps) {
     }
 
     const env = {
-        device: deviceEnabled ? (view, tab, props) => ((hasDevice() || tab.Viewport() != null) ? getDevice().render(view, tab, props) : null) : null,
-        deviceOpen: deviceEnabled ? (tab) => (hasDevice() ? getDevice().isOpen(tab) : tab.Viewport() != null) : null,
+        device: (view, tab, props) => ((hasDevice() || tab.Viewport() != null) ? getDevice().render(view, tab, props) : null),
+        deviceOpen: (tab) => (hasDevice() ? getDevice().isOpen(tab) : tab.Viewport() != null),
         I18n,
         Browser,
         Server,
