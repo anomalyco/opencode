@@ -259,5 +259,9 @@ export type SessionDomain = Pick<
   | "form"
 > &
   Pick<ExperimentalSessionApi, "wait" | "instructions"> & {
+    /** Server-plugin lookup of the current session location, including its workspace ID. */
+    readonly location: (input: {
+      readonly sessionID: string
+    }) => Promise<{ readonly directory: string; readonly workspaceID?: string }>
     readonly hook: ModelHooks<SessionHooks>
   }

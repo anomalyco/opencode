@@ -1,6 +1,7 @@
 import type { ExperimentalSessionApi, SessionApi } from "@opencode/client/effect/api"
 import type { GenerationOptionsFields, SystemPart } from "@opencode/ai/effect"
 import type { Agent } from "@opencode/schema/agent"
+import type { Location } from "@opencode/schema/location"
 import type { Model } from "@opencode/schema/model"
 import type { PromptInput } from "@opencode/schema/prompt-input"
 import type { Session } from "@opencode/schema/session"
@@ -8,7 +9,7 @@ import type { SessionInbox } from "@opencode/schema/session-inbox"
 import type { SessionError } from "@opencode/schema/session-error"
 import type { SessionMessage } from "@opencode/schema/session-message"
 import type { TokenUsage } from "@opencode/schema/token-usage"
-import type { JsonSchema, Types } from "effect"
+import type { Effect, JsonSchema, Types } from "effect"
 import type { Message } from "../message.js"
 import type { ModelHooks } from "./registration.js"
 
@@ -259,5 +260,7 @@ export type SessionDomain = Pick<
   | "form"
 > &
   Pick<ExperimentalSessionApi<unknown>, "wait" | "instructions"> & {
+    /** Server-plugin lookup of the current session location, including its workspace ID. */
+    readonly location: (input: { readonly sessionID: Session.ID }) => Effect.Effect<Location.Ref, unknown>
     readonly hook: ModelHooks<SessionHooks>
   }

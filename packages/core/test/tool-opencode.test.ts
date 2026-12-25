@@ -290,6 +290,19 @@ worktreeIt.live("creates, lists, and removes worktrees for the plugin's project"
   }),
 )
 
+it.effect("does not expose the trusted session location lookup as a model tool", () =>
+  Effect.gen(function* () {
+    const plugins = yield* Plugin.Service
+    yield* OpenCodeTools.Plugin.effect(yield* PluginHost.make(plugins, "test"))
+    const registry = yield* Tool.Service
+    const snapshot = yield* registry.snapshot()
+    const paths = snapshot.codeModeCatalog ? codeModeListings(snapshot.codeModeCatalog).map((entry) => entry.path) : []
+    expect(paths).toContain("opencode.session.move")
+    expect(paths).not.toContain("opencode.session.location")
+    expect(snapshot.definitions.map((tool) => tool.name)).not.toContain("opencode_session_location")
+  }),
+)
+
 it.effect("adapts the worktree session_move hint to execute, direct tools, or neither", () =>
   Effect.gen(function* () {
     const plugins = yield* Plugin.Service
