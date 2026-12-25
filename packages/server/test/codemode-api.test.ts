@@ -16,6 +16,9 @@ import { HttpEffect, HttpRouter, HttpServer } from "effect/http"
 import { tmpdir } from "../../core/test/fixture/tmpdir"
 import { it } from "../../core/test/lib/effect"
 import { noToolCalls } from "../../core/test/lib/tool"
+import { Option } from "effect"
+import type { HttpServerRequest } from "effect/http"
+import { authorizedRequest } from "../src/middleware/authorization"
 import { createRoutes } from "../src/routes"
 
 it.live("sends Code Mode opencode:// requests to the server's own router with the server's credential", () =>
@@ -119,6 +122,18 @@ it.live("sends Code Mode opencode:// requests to the server's own router with th
         handler(new Request(`http://opencode.local/api/info??auth_token=${btoa("opencode:secret")}`)),
       )).status,
     ).toBe(401)
+    // A `?auth_token=` inside a `#` fragment must not be parsed as a query parameter by direct callers.
+    expect(
+      yield* authorizedRequest(
+        { url: `/api/info#?auth_token=${btoa("opencode:secret")}`, headers: {} } as HttpServerRequest.HttpServerRequest,
+        { username: "opencode", password: Option.some("secret") },
+      ),
+    ).toBe(false)
+    // A pre-aborted signal passed directly to CodeModeApi.Service.fetch rejects with AbortError instead of dispatching.
+    const aborted = yield* internal
+      .fetch(new Request("http://opencode.local/api/info", { signal: AbortSignal.abort() }))
+      .pipe(Effect.exit)
+    expect(aborted._tag).toBe("Failure")
 
     // External HTTP callers remain unrestricted.
     const authHeader = { authorization: `Basic ${btoa("opencode:secret")}` }

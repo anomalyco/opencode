@@ -135,10 +135,26 @@ export function disallowed(method: string, route: string) {
 // and the router decodes them before matching, so rejecting encoded forms keeps permission checks aligned with routing.
 const encodedUnreserved = /%(?:2[de]|3[0-9]|4[1-9a-f]|5[0-9af]|6[1-9a-f]|7[0-9ae])/i
 
-// RFC 3986 sub-delims (except `;`, which the router splits queries on) plus `:` and `@`: `! $ & ' ( ) * + , : = @`.
-// Decoding them and uppercasing remaining hex digits gives one canonical spelling for permission checks without
-// breaking callers that pass `encodeURIComponent(id)`.
-const safePathSubDelims = new Set(["21", "24", "26", "27", "28", "29", "2A", "2B", "2C", "3A", "3D", "40"])
+// RFC 3986 sub-delims (except `;`, which the router splits queries on) plus `:`, `@`, `[`, `]`, and `|` — the
+// characters WHATWG URL leaves literal in a pathname and the router decodes identically. Decoding them and uppercasing
+// remaining hex digits gives one canonical spelling without breaking callers that pass `encodeURIComponent(id)`.
+const safePathSubDelims = new Set([
+  "21",
+  "24",
+  "26",
+  "27",
+  "28",
+  "29",
+  "2A",
+  "2B",
+  "2C",
+  "3A",
+  "3D",
+  "40",
+  "5B",
+  "5D",
+  "7C",
+])
 
 /**
  * The canonical API path and query an `opencode:///api/...` URL names.

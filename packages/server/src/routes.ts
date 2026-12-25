@@ -186,7 +186,16 @@ function makeRoutes(
               if (!handle) return Effect.fail(new Error("The OpenCode API is not ready yet."))
               if (Option.isSome(credential)) request.headers.set("authorization", credential.value)
               return Effect.tryPromise({
-                try: (signal) => handle(new Request(request, { signal: AbortSignal.any([request.signal, signal]) })),
+                try: (signal) => {
+                  const combined = AbortSignal.any([request.signal, signal])
+                  if (combined.aborted)
+                    return Promise.reject(
+                      combined.reason instanceof Error
+                        ? combined.reason
+                        : new DOMException("The operation was aborted.", "AbortError"),
+                    )
+                  return handle(new Request(request, { signal: combined }))
+                },
                 catch: (error) => (error instanceof Error ? error : new Error(String(error))),
               })
             }),

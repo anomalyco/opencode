@@ -46,10 +46,10 @@ const fetch = (input: string | URL, given: Init = {}) =>
     // matching.
     const url = String(input).split("#")[0]
     const parsed = URL.parse(url)
-    if (parsed?.protocol === "opencode:") {
+    if (parsed?.protocol === "opencode:" || /^opencode:/i.test(url.replace(/[\t\n\r]/g, "").trim())) {
       if (given.signal !== undefined && given.signal !== null && !(given.signal instanceof AbortSignal))
         return yield* Effect.fail(new TypeError("fetch signal must be an AbortSignal."))
-      if (parsed.username || parsed.password)
+      if (parsed?.username || parsed?.password)
         return yield* Effect.fail(new TypeError("fetch cannot be used with credentials in the URL."))
       return yield* fetchOpencode(url, given)
     }
@@ -171,6 +171,11 @@ const fetchOpencode = (url: string, init: Init) =>
     const api = Option.getOrElse(yield* Effect.serviceOption(CodeModeApi.Service), () => CodeModeApi.unavailable)
     if (api === CodeModeApi.unavailable || api === CodeModeApi.disabled)
       return streamingResponse(yield* api.fetch(new Request(target.href)), false)
+    const signal = init.signal ? AbortSignal.any([execution.signal, init.signal]) : execution.signal
+    if (signal.aborted)
+      return yield* Effect.fail(
+        signal.reason instanceof Error ? signal.reason : new DOMException("The operation was aborted.", "AbortError"),
+      )
     if (!CodeModeApi.allows(method, target.pathname))
       return yield* Effect.fail(new Error(CodeModeApi.disallowed(method, target.pathname)))
     const headers = yield* Effect.try({
@@ -205,7 +210,7 @@ const fetchOpencode = (url: string, init: Init) =>
         method,
         headers,
         body,
-        signal: init.signal ? AbortSignal.any([execution.signal, init.signal]) : execution.signal,
+        signal,
       }),
     )
     if (

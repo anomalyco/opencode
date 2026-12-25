@@ -275,6 +275,21 @@ describe("fetch signal", () => {
     await execArrived.promise
     execution.abort()
     expect(await pending).toMatchObject({ ok: false, isDom: true, name: "AbortError" })
+
+    let asked = 0
+    const permission = permissionService({ assert: () => Effect.sync(() => void (asked += 1)) })
+    const bodySpy = spyOn(CodeModeBun, "body")
+    try {
+      const immediate = await run(
+        caught(`await fetch("opencode:///api/session", { method: "POST", body: "{}", signal: AbortSignal.abort() })`),
+        { api: { fetch: () => Effect.die("never sent") }, permission },
+      )
+      expect(immediate).toMatchObject({ ok: false, isDom: true, name: "AbortError" })
+      expect(asked).toBe(0)
+      expect(bodySpy).not.toHaveBeenCalled()
+    } finally {
+      bodySpy.mockRestore()
+    }
   })
 })
 
@@ -335,6 +350,10 @@ describe("fetch opencode:// URLs", () => {
       ["opencode:///api/agent/my%21agent", "/api/agent/my!agent"],
       ["opencode:///api/agent/a%3bb", "/api/agent/a%3Bb"],
       ["opencode:///api/agent/foo%2521bar", "/api/agent/foo%2521bar"],
+      ["opencode:///api/agent/a%5Bb", "/api/agent/a[b"],
+      ["opencode:///api/agent/a[b", "/api/agent/a[b"],
+      ["opencode:///api/agent/a%5Db", "/api/agent/a]b"],
+      ["opencode:///api/agent/a%7Cb", "/api/agent/a|b"],
       ["opencode:///api/agent/my%20agent", "/api/agent/my%20agent"],
       [
         "opencode:///api/vcs/status?location[directory]=C:\\Users\\dev\\repo",
@@ -382,6 +401,9 @@ describe("fetch opencode:// URLs", () => {
       "opencode:///api/agent/bad%zz",
       "opencode:///api/agent/bad%",
       "opencode:///api/agent/bad%FF",
+      "opencode://u:p@/api/session",
+      "opencode://h:99999/api/session",
+      "opencode://a b/api/session",
       "opencode:///api/info?auth_token=abc",
       "opencode:///api/info?a=1&auth_token=",
     ]
