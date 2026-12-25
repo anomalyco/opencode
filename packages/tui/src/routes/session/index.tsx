@@ -14,7 +14,7 @@ import {
 } from "solid-js"
 import path from "node:path"
 import { EOL, tmpdir } from "node:os"
-import { mkdir, writeFile } from "node:fs/promises"
+import { mkdir, stat, writeFile } from "node:fs/promises"
 import { useRoute, useRouteData } from "../../context/route"
 import { createStore, reconcile } from "solid-js/store"
 import { useData } from "../../context/data"
@@ -1685,8 +1685,13 @@ export function Session(props: {
             return
           }
 
+          // Save next to the session's own folder; a remote server's folder may not exist on this machine.
+          const project = await stat(sessionData.location.directory).then(
+            (info) => (info.isDirectory() ? sessionData.location.directory : paths.cwd),
+            () => paths.cwd,
+          )
           const filepath = path.join(
-            options.location === "temp" ? tmpdir() : paths.cwd,
+            options.location === "temp" ? tmpdir() : project,
             `session-${crypto.randomUUID()}.${options.format === "markdown" ? "md" : "json"}`,
           )
           await writeExport(filepath, content)
