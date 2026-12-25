@@ -60,6 +60,7 @@ The last published release is `2.5.1`. Breaking changes since `2.5.1` are marked
 
 ### Fixed
 
+- **Usage cost estimation:** apply merged `http.body` overlays (`service_tier` and `speed`) when estimating `usage.cost`, matching the sent request body and Rust.
 - **JSON encoding and Anthropic server tool results:** `encodeJson` now preserves native `JSON.stringify` errors and reports `undefined` clearly; omitted Anthropic server tool-result content is represented as `null` for stateless replay, matching Rust.
 - **Provider settings:** strip `accessToken` and `gatewayApiKey` from flat settings in `Provider.make` (matching `authToken`) so providers that do not consume those credentials never forward them as `native` options.
 - **Tool finalization and loop dispatch:** gated end-of-stream tool finalization (`openai-chat`, `mistral-chat`, and `open-responses` `response.completed`) and `ai.loop()` tool dispatch on a shared `stop | tool-calls` allowlist so truncated, content-filtered, and unrecognized finish reasons never emit or dispatch unconfirmed tool calls.
