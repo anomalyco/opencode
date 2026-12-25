@@ -2,6 +2,7 @@ import path from "path"
 import { existsSync, mkdirSync, renameSync, utimesSync, writeFileSync } from "node:fs"
 import { readdir, rm, stat } from "node:fs/promises"
 import { pathToFileURL } from "node:url"
+import { Flock } from "@opencode/util/flock"
 import { measureEditText, type WidthMethod } from "@opentui/core"
 import { onMount, useContext } from "solid-js"
 import { createStore, produce, unwrap } from "solid-js/store"
@@ -310,6 +311,37 @@ const { use: useHistoryEntries, provider: PromptHistoryProvider } = createSimple
     })
 
     const [store, setStore] = createStore({ history: [] as PromptHistoryEntry[] })
+    let pending = Promise.resolve()
+
+    // Use the same file key and lock directory as the Rust TUI. Trim what the file holds now, never this terminal's
+    // cached list, so a full history keeps what other terminals saved since this one loaded. Returns whether it rewrote.
+    function persist(entry: PromptHistoryEntry) {
+      const result = pending.then(() =>
+        Flock.withLock(
+          historyPath,
+          async () => {
+            const text = await readText(historyPath).catch((error) => {
+              if (error?.code === "ENOENT") return ""
+              throw error
+            })
+            const entries = parsePromptHistory(text)
+            const kept = trimPromptHistory([...entries, entry])
+            if (kept.length > entries.length) {
+              await appendText(historyPath, JSON.stringify(entry) + "\n")
+              return false
+            }
+            await writeText(historyPath, kept.map((line) => JSON.stringify(line)).join("\n") + "\n")
+            return true
+          },
+          { dir: path.join(paths.state, "locks") },
+        ),
+      )
+      pending = result.then(
+        () => undefined,
+        () => undefined,
+      )
+      return result
+    }
 
     return {
       /** Settles once the entries are read and the kept videos none of them name are pruned. */
@@ -330,23 +362,19 @@ const { use: useHistoryEntries, provider: PromptHistoryProvider } = createSimple
           sessionID,
         }
         if (isDuplicateEntry(store.history.at(-1), entry)) return Promise.resolve()
-        let trimmed = false
         setStore(
           produce((draft) => {
             draft.history.push(entry)
             const retained = trimPromptHistory(draft.history)
-            if (retained.length !== draft.history.length) {
-              draft.history = retained
-              trimmed = true
-            }
+            if (retained.length !== draft.history.length) draft.history = retained
           }),
         )
 
-        if (trimmed)
-          return writeText(historyPath, store.history.map((line) => JSON.stringify(line)).join("\n") + "\n")
-            .then(() => prunePromptMedia(paths.state))
-            .catch(() => {})
-        return appendText(historyPath, JSON.stringify(entry) + "\n").catch(() => {})
+        return persist(entry)
+          .then(async (rewritten) => {
+            if (rewritten) await prunePromptMedia(paths.state)
+          })
+          .catch(() => {})
       },
     }
   },

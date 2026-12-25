@@ -808,7 +808,9 @@ export const connectorNode = makeGlobalNode({
   service: WorkspaceConnector.Service,
   layer: Layer.effect(
     WorkspaceConnector.Service,
-    Effect.map(Service, (workspaces) => WorkspaceConnector.Service.of({ connect: workspaces.connect })),
+    Effect.map(Service, (workspaces) =>
+      WorkspaceConnector.Service.of({ connect: workspaces.connect, connected: workspaces.connected }),
+    ),
   ),
   deps: [node],
 })

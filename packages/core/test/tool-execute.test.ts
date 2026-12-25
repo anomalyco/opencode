@@ -85,12 +85,12 @@ test("execute takes raw code as freeform text, and Code Mode calls freeform tool
     codeMode.execute({ code: 'await tools.send("first"); await tools.echo({ text: "" })' }, context),
   )
   expect(failed.output.output).toEndWith(
-    'Failed call: echo({"text":""})\n\nTool calls that already ran; a failed script doesn\'t undo them:\n- send({"text":"first"})',
+    'Failed call: echo({"text":""})\n\nThe following tool calls already ran before the script failed:\n- send({"text":"first"})',
   )
 
   const thrown = await Effect.runPromise(codeMode.execute({ code: 'await tools.send("first"); null.x' }, context))
   expect(thrown.output.output).toEndWith(
-    'Tool calls that already ran; a failed script doesn\'t undo them:\n- send({"text":"first"})',
+    'The following tool calls already ran before the script failed:\n- send({"text":"first"})',
   )
 })
 
@@ -1029,7 +1029,7 @@ describe("Code Mode opencode:// fetch", () => {
               body: JSON.stringify({ title: "demo" }),
             })).json()
             const c = await (await fetch("opencode:///api/vcs/status?location[directory]=/query/dir")).json()
-            const d = await (await fetch(\`opencode:///api/experimental/session/\${sessionID}/context/usage?includeText=true\`)).json()
+            const d = await (await fetch(\`opencode:///api/experimental/session/\${sessionID}/wait?timeout=1\`, { method: "POST" })).json()
             return [a.ok, b.ok, c.ok, d.ok]`,
         },
         context,
@@ -1057,8 +1057,8 @@ describe("Code Mode opencode:// fetch", () => {
         body: "",
       },
       {
-        method: "GET",
-        url: `http://opencode.local/api/experimental/session/${context.sessionID}/context/usage?includeText=true`,
+        method: "POST",
+        url: `http://opencode.local/api/experimental/session/${context.sessionID}/wait?timeout=1`,
         directory: encodeURIComponent("/workspace/demo"),
         body: "",
       },
@@ -1084,7 +1084,7 @@ describe("Code Mode opencode:// fetch", () => {
       expect.objectContaining({
         action: "shell",
         resources: [`opencode api post /api/session/${context.sessionID}/prompt`],
-        save: ["opencode *"],
+        save: ["opencode api post *"],
       }),
     ])
     const denied = permissionService({
@@ -1112,6 +1112,13 @@ describe("Code Mode opencode:// fetch", () => {
     expect(await run(`try { await fetch("opencode:///api/info") } catch (e) { return e.message }`)).toContain(
       "opencode:// URLs are unavailable",
     )
+    // An ambient CodeModeApi.Service must not leak in when `api` is omitted (such as in CodeModeTool.check).
+    const ambient = await Effect.runPromise(
+      createCodeMode(new Map(), allowAll)
+        .execute({ code: `try { await fetch("opencode:///api/info") } catch (e) { return e.message }` }, context)
+        .pipe(Effect.provideService(CodeModeApi.Service, { fetch: () => Effect.die("leaked ambient api") })),
+    )
+    expect(ambient.output.output).toContain("opencode:// URLs are unavailable")
   })
 })
 

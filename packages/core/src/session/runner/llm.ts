@@ -515,7 +515,9 @@ const layer = Layer.effect(
               recent.length === 3 &&
               recent.every(
                 (message) =>
-                  message.type === "assistant" && message.finish === "stop" && !hasVisibleAssistantOutput(message),
+                  message.type === "assistant" &&
+                  (message.finish === "stop" || message.finish === "tool-calls") &&
+                  !hasVisibleAssistantOutput(message),
               )
             if (exhausted)
               return yield* new StepFailedError({

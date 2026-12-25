@@ -19,12 +19,13 @@ import type { ReadTool } from "../../tool/plugin/read.js"
 import type { EditTool } from "../../tool/plugin/edit.js"
 import { AbsolutePath } from "../../schema.js"
 
+const agentSources = ConfigMarkdown.sources("agent")
+const modeSources = ConfigMarkdown.sources("mode", "*.md")
 const legacySources = [
-  { pattern: "{agent,agents}/**/*.md", primary: false },
-  { pattern: "{mode,modes}/*.md", primary: true },
+  { pattern: agentSources.pattern, primary: false },
+  { pattern: modeSources.pattern, primary: true },
 ] as const
-// Keep in sync with the legacySources patterns and the name-strip regex in decode.
-const sourceDirectories = ["agent", "agents", "mode", "modes"] as const
+const sourceDirectories = [...agentSources.directories, ...modeSources.directories]
 const decodeAgent = SchemaParser.decodeUnknownResult(ConfigAgent.Info)
 const decodeLegacyAgent = SchemaParser.decodeUnknownResult(ConfigAgentV1.Info)
 const formatIssue = SchemaIssue.makeFormatterDefault()
@@ -123,14 +124,10 @@ function isPathAction(action: string): action is PathAction {
 }
 
 function expandHome(resource: string, home: string) {
-  if (resource === "~" || resource === "$HOME") return home
-  const relative = resource.startsWith("~/")
-    ? resource.slice(2)
-    : resource.startsWith("$HOME/") || resource.startsWith("$HOME\\")
-      ? resource.slice(6)
-      : undefined
-  if (relative !== undefined) return (path.posix.isAbsolute(home) ? path.posix : path.win32).join(home, relative)
-  return resource
+  if (resource === "$HOME") return home
+  if (resource.startsWith("$HOME/") || resource.startsWith("$HOME\\"))
+    return FSUtil.expandHome(`~/${resource.slice(6)}`, home)
+  return FSUtil.expandHome(resource, home)
 }
 
 function discover(fs: FSUtil.Interface, directory: string) {
@@ -161,7 +158,7 @@ const decode = Effect.fnUntraced(function* (
       : path
           .relative(file.directory, file.filepath)
           .replaceAll("\\", "/")
-          .replace(/^(agent|agents|mode|modes)\//, "")
+          .replace(new RegExp(`^(${sourceDirectories.join("|")})/`), "")
           .replace(/\.md$/, "")
   const body = markdown.content.trim()
   const keys = Object.keys(markdown.data)

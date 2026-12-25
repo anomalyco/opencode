@@ -346,12 +346,13 @@ impl LanguageProtocol for CohereChatProtocol {
                             } else {
                                 match serde_json::from_str::<Value>(&frame.data) {
                                     Ok(raw_json) => {
-                                        if include_raw {
+                                        let res = state.step(&raw_json, &frame.data);
+                                        if include_raw && res.is_ok() {
                                             pending.push_back(StreamEvent::Raw(RawEvent {
-                                                data: raw_json.clone(),
+                                                data: raw_json,
                                             }));
                                         }
-                                        state.step(&raw_json, &frame.data)
+                                        res
                                     }
                                     Err(err) => Err(AiError::invalid_output(
                                         ADAPTER,
@@ -659,7 +660,6 @@ impl CohereStreamState {
                             name: existing.name.clone(),
                             namespace: None,
                             text: args.to_owned(),
-                            input: None,
                         }));
                     }
                 } else {
@@ -700,7 +700,6 @@ impl CohereStreamState {
                             name: name.clone(),
                             namespace: None,
                             text: args.to_owned(),
-                            input: None,
                         }));
                     }
                     self.tools.insert(

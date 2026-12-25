@@ -327,6 +327,38 @@ pub(super) fn bump_panel_rev(host: &mut dyn McpAppsHost) {
     state.panel_rev = state.panel_rev.wrapping_add(1).max(1);
 }
 
+pub(super) const INLINE_SURFACE_PREFIX: &str = "mcp-app-surf-i-";
+pub(super) const PANEL_SURFACE_PREFIX: &str = "mcp-app-surf-p-";
+
+/// IME focus, click-anchor, and live caret-rect stamp for the currently focused MCP App surface
+/// matching `placement` (and optional `(server, session)`), or `None` when none is focused.
+pub(super) fn focused_ime_stamp(
+    host: &dyn McpAppsHost,
+    state: &McpApps,
+    placement: Placement,
+    scope: Option<(&ServerKey, &str)>,
+) -> Option<(u64, browser_pane::SurfaceImeStamp)> {
+    let tid = state.focused_tab?;
+    let key = state.tab_to_key.get(&tid)?;
+    if let Some((server, session)) = scope
+        && (key.server != *server || key.session != session)
+    {
+        return None;
+    }
+    if state.entries.get(key)?.placement != placement {
+        return None;
+    }
+    let prefix = match placement {
+        Placement::Inline => INLINE_SURFACE_PREFIX,
+        Placement::SidePanel => PANEL_SURFACE_PREFIX,
+    };
+    let browser = host.browser_host_untracked();
+    let ime = opencode_ui::virtual_key::with_prefixed_key(prefix, &key.tab_id, |k| {
+        browser.surface_ime_stamp(k, tid)
+    });
+    Some((tid, ime))
+}
+
 /// Narrow per-session revision stamp mixed into timeline rows carrying MCP Apps (`0` when a
 /// session has no tracked MCP App entries).
 pub fn stamp(host: &dyn McpAppsHost, session: &str) -> u64 {
@@ -345,8 +377,9 @@ pub fn stamp(host: &dyn McpAppsHost, session: &str) -> u64 {
         return 0;
     }
     let status_seq = host.browser_host_untracked().status_seq();
+    let ime = focused_ime_stamp(host, state, Placement::Inline, Some((active, session)));
     let mut h = DefaultHasher::new();
-    (rev, pending, status_seq).hash(&mut h);
+    (rev, pending, status_seq, ime).hash(&mut h);
     h.finish().max(1)
 }
 

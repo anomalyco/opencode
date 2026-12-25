@@ -259,7 +259,7 @@ pub(crate) fn cloudflare_run_base_url(
     provider_id: &str,
     name: &str,
 ) -> Result<String> {
-    let ai_v1 = match (base_url, account_id) {
+    let ai_v1 = match (base_url.filter(|s| !s.is_empty()), account_id) {
         (Some(url), _) => url.trim_end_matches('/').to_owned(),
         (None, Some(account)) if !account.trim().is_empty() => format!(
             "https://api.cloudflare.com/client/v4/accounts/{}/ai/v1",
@@ -315,4 +315,18 @@ pub fn cloudflare_workers_ai_extraction_model(
         model_id,
         Default::default(),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn empty_base_url_falls_back_to_account_id() {
+        assert_eq!(
+            cloudflare_run_base_url(Some("acct-1"), Some(""), PROVIDER_ID, "CloudflareWorkersAI",)
+                .unwrap(),
+            "https://api.cloudflare.com/client/v4/accounts/acct-1/ai/run"
+        );
+    }
 }

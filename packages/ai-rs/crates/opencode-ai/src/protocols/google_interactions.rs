@@ -237,13 +237,13 @@ impl LanguageProtocol for GoogleInteractionsProtocol {
                                     ));
                                 }
                             };
-                            if include_raw {
-                                pending.push_back(StreamEvent::Raw(RawEvent {
-                                    data: raw_json.clone(),
-                                }));
-                            }
                             match state.step(&raw_json, &frame.data) {
                                 Ok((events, terminal)) => {
+                                    if include_raw {
+                                        pending.push_back(StreamEvent::Raw(RawEvent {
+                                            data: raw_json,
+                                        }));
+                                    }
                                     pending.extend(events);
                                     if terminal {
                                         phase = StreamPhase::Done;
@@ -359,6 +359,12 @@ pub(crate) fn execute_interactions_stream(
             }
         }
 
+        enum DriverPhase {
+            Reading,
+            Failing(AiError),
+            Done,
+        }
+
         struct Driver {
             request: Request,
             compiled: CompiledRequest,
@@ -369,7 +375,7 @@ pub(crate) fn execute_interactions_stream(
             parser: ParserState,
             hop: HopState,
             pending: VecDeque<StreamEvent>,
-            finished: bool,
+            phase: DriverPhase,
         }
 
         let driver = Driver {
@@ -382,7 +388,7 @@ pub(crate) fn execute_interactions_stream(
             parser: state,
             hop: HopState::new(None),
             pending: VecDeque::new(),
-            finished: false,
+            phase: DriverPhase::Reading,
         };
 
         let stream = futures_util::stream::unfold(driver, |mut drv| async move {
@@ -390,8 +396,10 @@ pub(crate) fn execute_interactions_stream(
                 if let Some(ev) = drv.pending.pop_front() {
                     return Some((Ok(ev), drv));
                 }
-                if drv.finished {
-                    return None;
+                match std::mem::replace(&mut drv.phase, DriverPhase::Done) {
+                    DriverPhase::Reading => drv.phase = DriverPhase::Reading,
+                    DriverPhase::Failing(err) => return Some((Err(err), drv)),
+                    DriverPhase::Done => return None,
                 }
 
                 match drv.sse.next().await {
@@ -399,7 +407,7 @@ pub(crate) fn execute_interactions_stream(
                         let raw_json: Value = match serde_json::from_str(&frame.data) {
                             Ok(v) => v,
                             Err(_) => {
-                                drv.finished = true;
+                                drv.phase = DriverPhase::Done;
                                 return Some((
                                     Err(invalid_stream_event(
                                         &drv.parser.route,
@@ -414,7 +422,7 @@ pub(crate) fn execute_interactions_stream(
                         let event = match parse_wire_event(&raw_json) {
                             Ok(ev) => ev,
                             Err(()) => {
-                                drv.finished = true;
+                                drv.phase = DriverPhase::Done;
                                 return Some((
                                     Err(invalid_stream_event(
                                         &drv.parser.route,
@@ -429,47 +437,29 @@ pub(crate) fn execute_interactions_stream(
                         // Track continuation checkpoints & content-since-token for this hop.
                         track_hop_event(&mut drv.hop, &event);
 
-                        if drv.request.include_raw {
-                            drv.pending.push_back(StreamEvent::Raw(RawEvent {
-                                data: raw_json.clone(),
-                            }));
-                        }
-
                         let is_completed_event =
                             matches!(event, WireEvent::InteractionCompleted(_));
 
                         match drv.parser.step_event(&event, &raw_json, &frame.data) {
                             Ok((events, terminal)) => {
+                                if drv.request.include_raw {
+                                    drv.pending
+                                        .push_back(StreamEvent::Raw(RawEvent { data: raw_json }));
+                                }
                                 drv.pending.extend(events);
                                 if terminal {
-                                    drv.finished = true;
+                                    drv.phase = DriverPhase::Done;
                                 } else if is_completed_event {
                                     // `interaction.completed` with `status == "requires_continuation"`:
                                     // mirror TS `Stream.takeUntil(e => e.event_type === "interaction.completed")`
-                                    // and immediately trigger end-of-hop continuation!
-                                    match handle_hop_end(&mut drv).await {
-                                        Ok(true) => continue,
-                                        Ok(false) => {
-                                            drv.finished = true;
-                                            if !drv.parser.terminal_emitted {
-                                                return Some((
-                                                    Err(incomplete_stream_error(
-                                                        None,
-                                                        Some(drv.parser.http.clone()),
-                                                    )),
-                                                    drv,
-                                                ));
-                                            }
-                                        }
-                                        Err(e) => {
-                                            drv.finished = true;
-                                            return Some((Err(e), drv));
-                                        }
-                                    }
+                                    // and trigger end-of-hop continuation, draining queued `Raw` and
+                                    // boundary events before any terminal error is yielded.
+                                    let res = handle_hop_end(&mut drv).await;
+                                    apply_hop_end(&mut drv, res);
                                 }
                             }
                             Err(err) => {
-                                drv.finished = true;
+                                drv.phase = DriverPhase::Done;
                                 return Some((Err(err), drv));
                             }
                         }
@@ -477,50 +467,31 @@ pub(crate) fn execute_interactions_stream(
                     Some(Err(err)) => {
                         if matches!(err.reason(), AiErrorReason::Network { .. }) {
                             drv.hop.dropped = Some(err);
-                            match handle_hop_end(&mut drv).await {
-                                Ok(true) => continue,
-                                Ok(false) => {
-                                    drv.finished = true;
-                                    if !drv.parser.terminal_emitted {
-                                        return Some((
-                                            Err(incomplete_stream_error(
-                                                None,
-                                                Some(drv.parser.http.clone()),
-                                            )),
-                                            drv,
-                                        ));
-                                    }
-                                    continue;
-                                }
-                                Err(e) => {
-                                    drv.finished = true;
-                                    return Some((Err(e), drv));
-                                }
-                            }
-                        }
-                        drv.finished = true;
-                        return Some((Err(err), drv));
-                    }
-                    None => match handle_hop_end(&mut drv).await {
-                        Ok(true) => continue,
-                        Ok(false) => {
-                            drv.finished = true;
-                            if !drv.parser.terminal_emitted {
-                                return Some((
-                                    Err(incomplete_stream_error(
-                                        None,
-                                        Some(drv.parser.http.clone()),
-                                    )),
-                                    drv,
-                                ));
-                            }
+                            let res = handle_hop_end(&mut drv).await;
+                            apply_hop_end(&mut drv, res);
                             continue;
                         }
-                        Err(e) => {
-                            drv.finished = true;
-                            return Some((Err(e), drv));
-                        }
-                    },
+                        drv.phase = DriverPhase::Done;
+                        return Some((Err(err), drv));
+                    }
+                    None => {
+                        let res = handle_hop_end(&mut drv).await;
+                        apply_hop_end(&mut drv, res);
+                    }
+                }
+            }
+
+            fn apply_hop_end(drv: &mut Driver, res: Result<bool>) {
+                match res {
+                    Ok(true) => {}
+                    Ok(false) if !drv.parser.terminal_emitted => {
+                        drv.phase = DriverPhase::Failing(incomplete_stream_error(
+                            None,
+                            Some(drv.parser.http.clone()),
+                        ));
+                    }
+                    Ok(false) => drv.phase = DriverPhase::Done,
+                    Err(e) => drv.phase = DriverPhase::Failing(e),
                 }
             }
 
@@ -1908,7 +1879,6 @@ impl ParserState {
                                 name: tool.name.clone(),
                                 namespace: None,
                                 text: args.clone(),
-                                input: None,
                             })],
                             false,
                         ))
@@ -2092,5 +2062,70 @@ impl ParserState {
                 Ok((events, true))
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeMap;
+    use std::sync::Arc;
+
+    use bytes::Bytes;
+
+    use crate::Client;
+    use crate::providers::google::Google;
+    use crate::schema::events::StreamEvent;
+    use crate::schema::request::Request;
+    use crate::transport::{BoxFuture, HttpRequest, HttpResponse, Transport, TransportError};
+
+    struct StaticSseTransport(&'static str);
+
+    impl Transport for StaticSseTransport {
+        fn send(
+            &self,
+            _request: HttpRequest,
+        ) -> BoxFuture<'_, std::result::Result<HttpResponse, TransportError>> {
+            let body = Bytes::from_static(self.0.as_bytes());
+            Box::pin(async move {
+                let mut headers = BTreeMap::new();
+                headers.insert("content-type".to_owned(), "text/event-stream".to_owned());
+                Ok(HttpResponse {
+                    status: 200,
+                    headers,
+                    body: Box::pin(futures_util::stream::iter(vec![Ok(body)])),
+                })
+            })
+        }
+    }
+
+    #[tokio::test]
+    async fn execute_stream_drains_raw_before_continuation_error() {
+        let sse = "data: {\"event_type\":\"interaction.completed\",\"interaction\":{\"id\":\"int_1\",\"status\":\"requires_continuation\"}}\n\n";
+        let client = Client::builder()
+            .transport(Arc::new(StaticSseTransport(sse)))
+            .build()
+            .unwrap();
+        let model = Google::from_env()
+            .api_key("test")
+            .interactions("gemini-2.5-flash");
+        let mut req = Request::prompt(model, "hi");
+        req.include_raw = true;
+
+        let mut stream = client.stream(req).await.expect("open stream");
+        let first = stream.next().await;
+        assert!(
+            matches!(first, Some(Ok(StreamEvent::Raw(_)))),
+            "expected Raw event before continuation error, got {first:?}"
+        );
+        let second = stream.next().await;
+        assert!(
+            matches!(second, Some(Err(_))),
+            "expected continuation error after Raw, got {second:?}"
+        );
+        let third = stream.next().await;
+        assert!(
+            third.is_none(),
+            "expected stream to end after Err, got {third:?}"
+        );
     }
 }

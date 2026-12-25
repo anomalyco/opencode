@@ -265,8 +265,8 @@ impl History {
 }
 
 /// `append(sessionID, item)`'s write, under the `Flock` lock in `<state>/locks`: skips a repeat of the file's last
-/// entry, else appends the line. It never rewrites the file, because the TypeScript TUI appends without the lock and
-/// a rename can drop a line it is writing; [`History::load`] trims the file instead.
+/// entry, else appends the line. It never rewrites the file, because a TypeScript TUI from before #76153 appends
+/// without the lock and a rename can drop a line it is writing; [`History::load`] trims the file instead.
 pub fn save_history(state: &Path, entry: &Value) -> Result<(), lock::Error> {
     let file = history_file(state);
     with_lock(state, &file, || {

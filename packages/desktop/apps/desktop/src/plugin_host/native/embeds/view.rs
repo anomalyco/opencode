@@ -68,19 +68,24 @@ pub fn view(a: &mut NodeArgs) -> Result<El, String> {
                     let surface_id = crate::surfaces::browser::view::surface_instance_id(1, &plugin, &embed_id, node_key.as_deref());
                     let panel_sc = rune::Tracked::untracked(&app.plugins).panel_scale.get();
                     let scale = if panel_sc > 1.001 { panel_sc } else { crate::windows::view_scale(app) };
+                    // `pressed` runs on `on_drag(Phase::Down)`, including middle-click and
+                    // touch-down where Rune does not move keyboard focus, so only
+                    // `on_focus_change(true)` latches `focused_embed_tab` and blurs unconditionally.
                     let focus = |s: &mut App, tid: u64| {
-                        super::host::EmbedsHost::embeds_mut(s).focused_embed_tab = Some(tid);
+                        if super::host::EmbedsHost::embeds_untracked(s).focused_embed_tab == Some(tid) {
+                            crate::plugin_host::native::blur_composer_and_fields(s);
+                        }
                         s.workspace_panes.browser.host.focus_embed_tab(tid);
                     };
                     let (key, zoom) = (["plugin-embed-", embed_id.as_str()].concat(), app.effective_zoom());
                     app.workspace_panes.browser.host
                         .surface_el(key, surface_id, tab_id, scale / zoom, zoom, |s: &mut App| &mut s.workspace_panes.browser.host, focus)
                         .chain_on_focus_change(move |s: &mut App, focused: bool, _| {
-                            let embeds = super::host::EmbedsHost::embeds_mut(s);
                             if focused {
-                                embeds.focused_embed_tab = Some(tab_id);
-                            } else if embeds.focused_embed_tab == Some(tab_id) {
-                                embeds.focused_embed_tab = None;
+                                crate::plugin_host::native::blur_composer_and_fields(s);
+                                super::host::EmbedsHost::embeds_mut(s).focused_embed_tab = Some(tab_id);
+                            } else if super::host::EmbedsHost::embeds_untracked(s).focused_embed_tab == Some(tab_id) {
+                                super::host::EmbedsHost::embeds_mut(s).focused_embed_tab = None;
                             }
                         })
                 };
