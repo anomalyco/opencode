@@ -6,7 +6,7 @@ use std::sync::{Arc, LazyLock};
 use indexmap::IndexSet;
 use opencode_api::generated::ToolContent;
 use opencode_api::tool::{
-    ExternalDirectoryInput, Field, PatchInput, ShellInput, ToolInput, ToolKind, read_display_text,
+    ExternalDirectoryInput, Field, PatchInput, ShellInput, SubagentInput, ToolInput, ToolKind, read_display_text,
 };
 use regex::Regex;
 use serde_json::{Value, json};
@@ -204,11 +204,18 @@ pub fn absolute_path(path: &str, cwd: &str) -> String {
 }
 
 fn tool_title(tool_name: &str, input: &Input, fallback: Option<&str>) -> String {
-    if tool_kind(tool_name) == ToolKind::Shell {
-        let shell = ShellInput(ToolInput::map(input));
-        return shell.command().str().or(shell.cmd().str()).or(fallback).unwrap_or(tool_name).to_owned();
+    match tool_kind(tool_name) {
+        ToolKind::Shell => {
+            let shell = ShellInput(ToolInput::map(input));
+            shell.command().str().or(shell.cmd().str()).or(fallback).unwrap_or(tool_name).to_owned()
+        }
+        // A delegation's title is its task, like the shell's is its command; the tool name alone says nothing.
+        ToolKind::Subagent => {
+            let description = SubagentInput(ToolInput::map(input)).description().str();
+            description.filter(|title| !title.is_empty()).or(fallback).unwrap_or(tool_name).to_owned()
+        }
+        _ => fallback.filter(|title| !title.is_empty()).unwrap_or(tool_name).to_owned(),
     }
-    fallback.filter(|title| !title.is_empty()).unwrap_or(tool_name).to_owned()
 }
 
 fn raw_input(tool_name: &str, input: &Arc<Input>, cwd: &str) -> Arc<Input> {
@@ -283,5 +290,19 @@ mod tests {
         assert_eq!(locate("bash", json!({ "cwd": "sub" })), vec![at("sub")]);
         assert_eq!(locate("glob", json!({ "path": "/abs/../x" })), vec![Location { path: "/abs/../x".to_owned() }]);
         assert!(locate("webfetch", json!({ "url": "x" })).is_empty());
+    }
+
+    #[test]
+    fn titles_a_subagent_call_with_its_task() {
+        let titled = |input| {
+            let input = Arc::new(serde_json::from_value::<Input>(input).unwrap());
+            pending_tool_call("c".into(), "subagent", &input, None, "/w").title
+        };
+        assert_eq!(titled(json!({ "agent": "explore", "description": "Find the tests" })), "Find the tests");
+        assert_eq!(titled(json!({ "agent": "explore", "description": "" })), "subagent");
+        assert_eq!(titled(json!({ "agent": "explore" })), "subagent");
+        // The legacy `task` name reads the same input.
+        let input = Arc::new(serde_json::from_value::<Input>(json!({ "subagent_type": "explore" })).unwrap());
+        assert_eq!(pending_tool_call("c".into(), "task", &input, None, "/w").title, "task");
     }
 }
