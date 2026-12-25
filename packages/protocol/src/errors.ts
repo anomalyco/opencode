@@ -1,6 +1,7 @@
 import { Schema } from "effect"
 import { Skill } from "@opencode/schema/skill"
 import { Location } from "@opencode/schema/location"
+import { NonNegativeInt } from "@opencode/schema/schema"
 
 export class LocationNotFoundError extends Schema.TaggedError<LocationNotFoundError>()(
   "LocationNotFoundError",
@@ -125,6 +126,23 @@ export class ProjectNotFoundError extends Schema.TaggedError<ProjectNotFoundErro
     message: Schema.String,
   },
   { httpApiStatus: 404 },
+) {}
+
+/**
+ * - `original_smaller`: a variant would take at least as many bytes as the original.
+ * - `too_large`: the image is too large to decode, or stays above the variant's byte cap.
+ * - `undecodable`: not an image this server reads, such as SVG or an animated WebP.
+ * - `unsupported`: this server makes no variants.
+ */
+export class MediaVariantUnavailableError extends Schema.TaggedError<MediaVariantUnavailableError>()(
+  "MediaVariantUnavailableError",
+  {
+    message: Schema.String,
+    reason: Schema.String,
+    /** Size of the original. */
+    bytes: NonNegativeInt,
+  },
+  { httpApiStatus: 422 },
 ) {}
 
 export class FileNotFoundError extends Schema.TaggedError<FileNotFoundError>()(

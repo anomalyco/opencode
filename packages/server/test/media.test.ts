@@ -5,11 +5,14 @@ import path from "node:path"
 import { expect } from "bun:test"
 import { OpenCode, type SessionMessageInfo } from "@opencode/client"
 import { Session } from "@opencode/schema/session"
+import { Global } from "@opencode/util/global"
 import { Effect } from "effect"
+import { HttpServer } from "effect/http"
 import { tmpdirScoped } from "../../core/test/fixture/tmpdir"
 import { it } from "../../core/test/lib/effect"
 import { ContentHeaders } from "../src/content-headers"
 import { ServerFetch } from "../src/fetch"
+import { ServerProcess } from "../src/process"
 
 const png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="
 const text = Buffer.from("workspace file contents").toString("base64")
@@ -337,6 +340,166 @@ it.live("follows experimental.media_blob from the session's project config and s
         expect(attached).toBeDefined()
         expect(await plain.session.inbox.list({ sessionID: session.id })).toHaveLength(1)
       })
+    })
+  }).pipe(Effect.scoped),
+)
+
+it.live("serves byte ranges and image variants of media a message still references", () =>
+  Effect.gen(function* () {
+    const root = (yield* tmpdirScoped("opencode-media-variants-")).path
+    const start = (experimental: Record<string, boolean>) =>
+      ServerProcess.start<never, never>({
+        app: { version: "test" },
+        hostname: "127.0.0.1",
+        port: 0,
+        password: "secret",
+        database: { path: path.join(root, "opencode.db") },
+        config: { directory: root, project: false, content: JSON.stringify({ experimental }) },
+        models: { fetch: false },
+        fetch: () => Promise.resolve(new Response(null, { status: 404 })),
+        fs: { filewatcher: false },
+      }).pipe(Effect.map((server) => HttpServer.formatAddress(server.address)))
+    const base = yield* start({ media_blob: true })
+    const off = yield* start({ media_blob: false })
+    yield* Effect.promise(async () => {
+      const headers = { authorization: `Basic ${btoa("opencode:secret")}` }
+      const api = OpenCode.make({ baseUrl: base, headers })
+      const photo = Buffer.from(await new Bun.Image(Buffer.from(png, "base64")).resize(500, 400).png().bytes())
+      const image = Buffer.concat([photo, Buffer.alloc(300_000, "tail")]).toString("base64")
+      const drawing = Buffer.from("<svg/>").toString("base64")
+      const template = await api.session.create({ location: { directory: root } })
+      const file = (data: string, mime: string) => ({ data, mime, source: { type: "inline" as const } })
+      await api.experimental.session.import({
+        info: { ...template, id: "ses_media_variants" },
+        messages: [
+          { ...user, files: [file(image, "image/png"), file(drawing, "image/svg+xml"), file(png, "image/png")] },
+        ],
+      })
+      const get = async (route: string, more: Record<string, string> = {}, from = base) => {
+        const response = await fetch(`${from}/api/experimental/media/${route}`, { headers: { ...headers, ...more } })
+        return { status: response.status, headers: response.headers, body: Buffer.from(await response.arrayBuffer()) }
+      }
+      const original = Buffer.from(image, "base64")
+      const etag = `"${hash(image)}"`
+
+      const part = await get(hash(image), { range: "bytes=100000-", "if-range": etag })
+      expect(part.status).toBe(206)
+      expect(part.headers.get("content-range")).toBe(`bytes 100000-${original.length - 1}/${original.length}`)
+      expect(part.headers.get("content-length")).toBe(String(original.length - 100000))
+      expect(part.body.equals(original.subarray(100000))).toBe(true)
+      expect((await get(hash(image), { range: "bytes=0-9" })).body.equals(original.subarray(0, 10))).toBe(true)
+      // What the client has began as something else, so it gets all of it.
+      const whole = await get(hash(image), { range: "bytes=100000-", "if-range": '"other"' })
+      expect([whole.status, whole.body.length]).toEqual([200, original.length])
+      expect(whole.headers.get("accept-ranges")).toBe("bytes")
+      const beyond = await get(hash(image), { range: `bytes=${original.length}-` })
+      expect([beyond.status, beyond.headers.get("content-range")]).toEqual([416, `bytes */${original.length}`])
+
+      const small = await get(`${hash(image)}/320w`)
+      expect(small.status).toBe(200)
+      expect(await new Bun.Image(small.body).metadata()).toMatchObject({ format: "webp", width: 320, height: 256 })
+      expect(Object.fromEntries(small.headers)).toMatchObject({
+        "content-type": "image/webp",
+        "cache-control": "private, max-age=31536000, immutable",
+        "x-content-type-options": "nosniff",
+        "content-security-policy": ContentHeaders.CONTENT_SECURITY_POLICY,
+      })
+      const tag = small.headers.get("etag")!
+      expect(tag).not.toBe(etag)
+      expect((await get(`${hash(image)}/320w`, { "if-none-match": tag })).status).toBe(304)
+      expect((await get(`${hash(image)}/320w`, { "if-none-match": etag })).status).toBe(200)
+      expect((await get(`${hash(image)}/640w`)).headers.get("etag")).not.toBe(tag)
+
+      // `*` stands for whatever there is, so it needs a variant to match.
+      expect((await get(`${hash(image)}/320w`, { "if-none-match": "*" })).status).toBe(304)
+      expect((await get(`${hash(drawing)}/320w`, { "if-none-match": "*" })).status).toBe(422)
+
+      const refused = async (route: string, from = base) => {
+        const { status, headers, body } = await get(route, {}, from)
+        return [status, headers.get("retry-after"), JSON.parse(body.toString())]
+      }
+      expect(await refused(`${hash(drawing)}/320w`)).toEqual([
+        422,
+        null,
+        {
+          _tag: "MediaVariantUnavailableError",
+          message: "No 320w variant of this media: undecodable",
+          reason: "undecodable",
+          bytes: 6,
+        },
+      ])
+      expect(await refused(`${"0".repeat(64)}/320w`)).toMatchObject([404, null, { _tag: "FileNotFoundError" }])
+      expect(await refused(`${hash(image)}/320w`, off)).toEqual([
+        503,
+        null,
+        {
+          _tag: "ServiceUnavailableError",
+          message: "Image variants are off. Turn on the media_blob flag.",
+          service: "media_blob",
+        },
+      ])
+      // The original stays readable without the flag.
+      expect((await get(hash(image), {}, off)).status).toBe(200)
+      expect((await get(`${hash(image)}/321w`)).status).toBe(400)
+
+      // Stored, but in no message.
+      const loose = Buffer.from(await new Bun.Image(photo).resize(450).png().bytes())
+      const stored = await fetch(`${base}/api/experimental/blob`, {
+        method: "POST",
+        headers,
+        body: new Uint8Array(loose),
+      })
+      expect(stored.status).toBe(200)
+      const known = hash(loose.toString("base64"))
+      for (const route of [known, `${known}/320w`]) expect((await get(route)).status).toBe(404)
+
+      // Still the client's without reading it again.
+      if (process.platform !== "win32" && process.getuid?.() !== 0) {
+        const kept = path.join(Global.Path.data, "blobs", hash(image))
+        await fs.chmod(kept, 0)
+        try {
+          expect((await get(hash(image), { "if-none-match": etag })).status).toBe(304)
+        } finally {
+          await fs.chmod(kept, 0o400)
+        }
+      }
+
+      await api.session.remove({ sessionID: "ses_media_variants" })
+      for (const route of [hash(image), `${hash(image)}/320w`])
+        for (const known of [undefined, etag, tag, "*"])
+          expect([route, known, (await get(route, known ? { "if-none-match": known } : {})).status]).toEqual([
+            route,
+            known,
+            404,
+          ])
+    })
+  }).pipe(Effect.scoped),
+)
+
+it.live("serves byte ranges of media from before the blob store", () =>
+  Effect.gen(function* () {
+    const dir = (yield* tmpdirScoped("opencode-media-legacy-")).path
+    const database = path.join(dir, "opencode.db")
+    const handler = yield* serve(database, true)
+    yield* Effect.promise(async () => {
+      const session = await client(handler).session.create({})
+      const data = Buffer.from("0123456789")
+      const db = new Sqlite(database)
+      const id = createHash("sha256").update(data).digest("hex")
+      db.run("INSERT INTO blob (hash, mime, bytes, data, time_created) VALUES (?, 'image/png', 10, ?, 1)", [id, data])
+      db.run("INSERT INTO blob_ref (session_id, message_id, hash, seq) VALUES (?, 'msg_legacy', ?, 1)", [
+        session.id,
+        id,
+      ])
+      db.close()
+      const get = async (headers: Record<string, string>) => {
+        const response = await handler(new Request(`http://opencode.local/api/experimental/media/${id}`, { headers }))
+        return [response.status, await response.text()]
+      }
+      expect(await get({})).toEqual([200, "0123456789"])
+      expect(await get({ range: "bytes=3-5" })).toEqual([206, "345"])
+      expect(await get({ range: "bytes=-2" })).toEqual([206, "89"])
+      expect(await get({ "if-none-match": `"${id}"` })).toEqual([304, ""])
     })
   }).pipe(Effect.scoped),
 )

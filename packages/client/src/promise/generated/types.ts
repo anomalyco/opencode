@@ -3940,6 +3940,15 @@ export type PtyFeatureUnsupportedError = {
 export const isPtyFeatureUnsupportedError = (value: unknown): value is PtyFeatureUnsupportedError =>
   typeof value === "object" && value !== null && "_tag" in value && value["_tag"] === "PtyFeatureUnsupportedError"
 
+export type MediaVariantUnavailableError = {
+  readonly _tag: "MediaVariantUnavailableError"
+  readonly message: string
+  readonly reason: string
+  readonly bytes: number
+}
+export const isMediaVariantUnavailableError = (value: unknown): value is MediaVariantUnavailableError =>
+  typeof value === "object" && value !== null && "_tag" in value && value["_tag"] === "MediaVariantUnavailableError"
+
 export type BlobNotFoundError = {
   readonly _tag: "BlobNotFoundError"
   readonly blobID: string
@@ -5416,6 +5425,10 @@ export type ExperimentalPersistentPtyConnectTokenOutput = { data: PtyTicketConne
 export type ExperimentalMediaGetInput = { readonly hash: string }
 
 export type ExperimentalMediaGetOutput = globalThis.Uint8Array
+
+export type ExperimentalMediaVariantInput = { readonly hash: string; readonly variant: "320w" | "640w" | "1280w" }
+
+export type ExperimentalMediaVariantOutput = globalThis.Uint8Array
 
 export type ExperimentalBlobListInput = {
   readonly sessionID?: string | undefined

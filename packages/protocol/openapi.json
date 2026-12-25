@@ -13530,8 +13530,98 @@
             }
           }
         },
-        "description": "Read a content-addressed media blob by SHA-256 hash with immutable Cache-Control, ETag, and 304 Not Modified support. Only blobs a stored message or inbox item still references are served. Experimental: may change without compatibility guarantees.",
+        "description": "Read a content-addressed media blob by SHA-256 hash with immutable Cache-Control, ETag, 304 Not Modified, and single byte Range support. Only blobs a stored message or inbox item still references are served. Experimental: may change without compatibility guarantees.",
         "summary": "Read media blob"
+      }
+    },
+    "/api/experimental/media/{hash}/{variant}": {
+      "get": {
+        "tags": ["experimental"],
+        "operationId": "experimental.media.variant",
+        "parameters": [
+          {
+            "name": "hash",
+            "in": "path",
+            "schema": {
+              "$ref": "#/components/schemas/MediaHash"
+            },
+            "required": true
+          },
+          {
+            "name": "variant",
+            "in": "path",
+            "schema": {
+              "$ref": "#/components/schemas/MediaVariant"
+            },
+            "required": true
+          }
+        ],
+        "security": [],
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/octet-stream": {
+                "schema": {
+                  "type": "string",
+                  "format": "binary"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "InvalidRequestError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InvalidRequestErrorEncoded"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "UnauthorizedError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UnauthorizedErrorEncoded"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "FileNotFoundError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FileNotFoundErrorEncoded"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "MediaVariantUnavailableError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MediaVariantUnavailableErrorEncoded"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "ServiceUnavailableError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ServiceUnavailableErrorEncoded"
+                }
+              }
+            }
+          }
+        },
+        "description": "Read a smaller WebP variant of a stored image, upright, without metadata, and in its original proportions: 320w is at most 320x1280 pixels and 16 KiB, 640w 640x2560 and 64 KiB, 1280w 1280x5120 and 192 KiB. An animated GIF gives its first frame; an animated WebP has no variant. Returns 422 with a reason when there is no variant, such as when the original is smaller, and 503 with Retry-After when too many are being made. Serves the same blobs as media.get. Behind the media_blob flag, read from the server's global configuration rather than a project's; 503 without Retry-After while it is off. Experimental: may change without compatibility guarantees.",
+        "summary": "Read image variant"
       }
     },
     "/api/experimental/blob": {
@@ -26497,6 +26587,32 @@
       "MediaHash": {
         "type": "string",
         "pattern": "^[0-9a-f]{64}$"
+      },
+      "MediaVariant": {
+        "type": "string",
+        "enum": ["320w", "640w", "1280w"]
+      },
+      "MediaVariantUnavailableErrorEncoded": {
+        "type": "object",
+        "properties": {
+          "_tag": {
+            "type": "string",
+            "enum": ["MediaVariantUnavailableError"]
+          },
+          "message": {
+            "type": "string"
+          },
+          "reason": {
+            "type": "string"
+          },
+          "bytes": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          }
+        },
+        "required": ["_tag", "message", "reason", "bytes"],
+        "additionalProperties": false
       },
       "MessageNotFoundErrorEncoded": {
         "type": "object",
