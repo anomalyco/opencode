@@ -1133,6 +1133,226 @@ async fn fails_early_drop_and_missing_continuation_token_and_stops_on_max_tokens
 }
 
 #[tokio::test]
+async fn ignores_empty_continuation_token() {
+    let empty_cont = ScriptedTransport::new(vec![
+        ScriptedResponse::Sse(sse_events(&[
+            text_chunk("Partial", json!({})),
+            cont_chunk(""),
+        ])),
+        ScriptedResponse::Sse(sse_events(&[text_chunk(
+            " DONE",
+            json!({ "finishReason": "STOP" }),
+        )])),
+    ]);
+    let err = client_with(empty_cont.clone())
+        .generate(continued_request())
+        .await
+        .unwrap_err();
+    assert!(matches!(err.reason(), AiErrorReason::InvalidOutput { .. }));
+    assert_eq!(
+        err.message(),
+        "Gemini continued the response without a token"
+    );
+    assert_eq!(empty_cont.bodies().await.len(), 1);
+
+    let empty_drop = ScriptedTransport::new(vec![
+        ScriptedResponse::Dropped(sse_events(&[text_chunk(
+            "Partial",
+            json!({ "continuationToken": "" }),
+        )])),
+        ScriptedResponse::Sse(sse_events(&[text_chunk(
+            " DONE",
+            json!({ "finishReason": "STOP" }),
+        )])),
+    ]);
+    let err = client_with(empty_drop.clone())
+        .generate(continued_request())
+        .await
+        .unwrap_err();
+    assert!(matches!(err.reason(), AiErrorReason::Network { .. }));
+    assert_eq!(empty_drop.bodies().await.len(), 1);
+}
+
+#[tokio::test]
+async fn stops_when_continuation_hop_repeats_start_token() {
+    let transport = ScriptedTransport::new(vec![
+        ScriptedResponse::Sse(sse_events(&[
+            text_chunk("A", json!({})),
+            cont_chunk("repeat"),
+        ])),
+        ScriptedResponse::Sse(sse_events(&[cont_chunk("repeat")])),
+        ScriptedResponse::Sse(sse_events(&[text_chunk(
+            "B",
+            json!({ "finishReason": "STOP" }),
+        )])),
+    ]);
+    let err = client_with(transport.clone())
+        .generate(continued_request())
+        .await
+        .unwrap_err();
+    let tokens: Vec<Option<String>> = transport
+        .bodies()
+        .await
+        .iter()
+        .map(|b| {
+            b.get("continuationToken")
+                .and_then(Value::as_str)
+                .map(str::to_owned)
+        })
+        .collect();
+    assert_eq!(tokens, vec![None, Some("repeat".into())]);
+    assert!(matches!(
+        err.reason(),
+        AiErrorReason::Provider {
+            problem: ProviderProblem::IncompleteStream,
+            ..
+        }
+    ));
+    assert_eq!(
+        err.message(),
+        "Gemini continued the response with a repeated token"
+    );
+    assert!(err.is_retryable());
+}
+
+#[tokio::test]
+async fn reconnects_three_times_without_progress_and_surfaces_last_disconnect() {
+    let stalled = sse_events(&[text_chunk("", json!({ "continuationToken": "repeat" }))]);
+    let transport = ScriptedTransport::new(vec![
+        ScriptedResponse::Sse(sse_events(&[cont_chunk("repeat")])),
+        ScriptedResponse::Dropped(stalled.clone()),
+        ScriptedResponse::Sse(stalled.clone()),
+        ScriptedResponse::Dropped(stalled.clone()),
+        ScriptedResponse::Sse(stalled),
+        ScriptedResponse::Sse(sse_events(&[text_chunk(
+            "DONE",
+            json!({ "finishReason": "STOP" }),
+        )])),
+    ]);
+    let err = client_with(transport.clone())
+        .generate(continued_request())
+        .await
+        .unwrap_err();
+    let tokens: Vec<Option<String>> = transport
+        .bodies()
+        .await
+        .iter()
+        .map(|b| {
+            b.get("continuationToken")
+                .and_then(Value::as_str)
+                .map(str::to_owned)
+        })
+        .collect();
+    assert_eq!(
+        tokens,
+        vec![
+            None,
+            Some("repeat".into()),
+            Some("repeat".into()),
+            Some("repeat".into()),
+            Some("repeat".into()),
+        ]
+    );
+    assert!(matches!(
+        err.reason(),
+        AiErrorReason::Provider {
+            problem: ProviderProblem::IncompleteStream,
+            ..
+        }
+    ));
+    assert!(err.message().contains("connection reset"));
+    assert!(err.is_retryable());
+}
+
+#[tokio::test]
+async fn stops_after_three_eof_reconnects_without_advancing_token() {
+    let stalled = sse_events(&[text_chunk("", json!({ "continuationToken": "repeat" }))]);
+    let transport = ScriptedTransport::new(vec![
+        ScriptedResponse::Sse(sse_events(&[cont_chunk("repeat")])),
+        ScriptedResponse::Sse(stalled.clone()),
+        ScriptedResponse::Sse(stalled.clone()),
+        ScriptedResponse::Sse(stalled.clone()),
+        ScriptedResponse::Sse(stalled),
+        ScriptedResponse::Sse(sse_events(&[text_chunk(
+            "DONE",
+            json!({ "finishReason": "STOP" }),
+        )])),
+    ]);
+    let err = client_with(transport.clone())
+        .generate(continued_request())
+        .await
+        .unwrap_err();
+    assert_eq!(transport.bodies().await.len(), 5);
+    assert!(matches!(
+        err.reason(),
+        AiErrorReason::Provider {
+            problem: ProviderProblem::IncompleteStream,
+            ..
+        }
+    ));
+    assert_eq!(
+        err.message(),
+        "Gemini stream ended without advancing its continuation token"
+    );
+    assert!(err.is_retryable());
+}
+
+#[tokio::test]
+async fn resets_reconnect_budget_after_new_checkpoint() {
+    let stall = |tok: &str| sse_events(&[text_chunk("", json!({ "continuationToken": tok }))]);
+    let transport = ScriptedTransport::new(vec![
+        ScriptedResponse::Sse(sse_events(&[cont_chunk("t1")])),
+        ScriptedResponse::Sse(stall("t1")),
+        ScriptedResponse::Dropped(stall("t1")),
+        ScriptedResponse::Sse(stall("t1")),
+        ScriptedResponse::Sse(sse_events(&[text_chunk(
+            "A",
+            json!({ "continuationToken": "t2" }),
+        )])),
+        ScriptedResponse::Sse(stall("t2")),
+        ScriptedResponse::Sse(stall("t2")),
+        ScriptedResponse::Sse(stall("t2")),
+        ScriptedResponse::Sse(sse_events(&[text_chunk(
+            "B",
+            json!({ "finishReason": "STOP" }),
+        )])),
+    ]);
+    let res = client_with(transport.clone())
+        .generate(continued_request())
+        .await
+        .unwrap();
+    let tokens: Vec<Option<String>> = transport
+        .bodies()
+        .await
+        .iter()
+        .map(|b| {
+            b.get("continuationToken")
+                .and_then(Value::as_str)
+                .map(str::to_owned)
+        })
+        .collect();
+    assert_eq!(
+        tokens,
+        vec![
+            None,
+            Some("t1".into()),
+            Some("t1".into()),
+            Some("t1".into()),
+            Some("t1".into()),
+            Some("t2".into()),
+            Some("t2".into()),
+            Some("t2".into()),
+            Some("t2".into()),
+        ]
+    );
+    assert_eq!(res.message.text(), "AB");
+    assert_eq!(
+        res.finish,
+        FinishDetails::new(FinishReason::Stop).with_raw("STOP")
+    );
+}
+
+#[tokio::test]
 async fn reports_first_request_input_with_all_four_hop_outputs() {
     let transport = ScriptedTransport::new(vec![
         ScriptedResponse::Sse(sse_events(&[

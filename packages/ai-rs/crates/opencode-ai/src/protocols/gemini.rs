@@ -41,6 +41,8 @@ use crate::transport::{BoxFuture, ExecutedResponse, HttpMiddleware, RequestExecu
 pub const ADAPTER: &str = "gemini";
 pub const DEFAULT_BASE_URL: &str = "https://generativelanguage.googleapis.com/v1beta";
 const CONTINUATION: &str = "CONTINUATION";
+// Matches Google's GenAI SDKs (Python, JS, and Go).
+const MAX_STREAM_RECONNECTS_WITHOUT_PROGRESS: usize = 3;
 // Google documents this sentinel for replaying function calls after their original signature was lost.
 pub const SKIP_THOUGHT_SIGNATURE_VALIDATOR: &str = "skip_thought_signature_validator";
 // Gemini 2.5 rejects a budget under the model's minimum: 512 on Flash-Lite, the highest, and 128 on Pro.
@@ -368,6 +370,12 @@ pub(crate) fn execute_gemini_stream(
         );
         let sse = SseStream::new(first_response.body, SseOptions::default());
 
+        struct Resume {
+            token: String,
+            reconnects_without_progress: usize,
+            last_error: Option<(String, Option<HttpContext>)>,
+        }
+
         struct ContinuationDriver {
             request: Request,
             compiled: CompiledRequest,
@@ -377,6 +385,7 @@ pub(crate) fn execute_gemini_stream(
             sse: SseStream<crate::transport::TimedBodyStream>,
             parser: ParserState,
             pending: VecDeque<StreamEvent>,
+            resume: Option<Resume>,
             hop_token: Option<String>,
             hop_finish: Option<String>,
             hop_dropped: Option<AiError>,
@@ -392,6 +401,7 @@ pub(crate) fn execute_gemini_stream(
             sse,
             parser: state,
             pending: VecDeque::new(),
+            resume: None,
             hop_token: None,
             hop_finish: None,
             hop_dropped: None,
@@ -435,6 +445,7 @@ pub(crate) fn execute_gemini_stream(
                             let candidate_token = candidate
                                 .get("continuationToken")
                                 .and_then(Value::as_str)
+                                .filter(|tok| !tok.is_empty())
                                 .map(str::to_owned);
                             if let Some(tok) = candidate_token {
                                 drv.hop_token = Some(tok);
@@ -500,10 +511,60 @@ pub(crate) fn execute_gemini_stream(
                 let token = drv.hop_token.take();
                 let finish_reason = drv.hop_finish.take();
                 let dropped = drv.hop_dropped.take();
+                let needs_continuation = finish_reason.as_deref() == Some(CONTINUATION);
+                let resumable = finish_reason.is_none() || needs_continuation;
+                let prev_token = drv.resume.as_ref().map(|r| r.token.as_str());
+                let new_token = token.as_deref() != prev_token;
 
-                if let Some(tok) = token
-                    && (finish_reason.is_none() || finish_reason.as_deref() == Some(CONTINUATION))
+                if let Some(tok) = token.as_ref()
+                    && resumable
+                    && (!needs_continuation || new_token)
                 {
+                    let reconnects_without_progress = if new_token {
+                        0
+                    } else {
+                        drv.resume
+                            .as_ref()
+                            .map_or(0, |r| r.reconnects_without_progress)
+                            + 1
+                    };
+                    let last_error = dropped
+                        .as_ref()
+                        .map(|e| (e.message().to_owned(), e.http().cloned()))
+                        .or_else(|| {
+                            if new_token {
+                                None
+                            } else {
+                                drv.resume.as_ref().and_then(|r| r.last_error.clone())
+                            }
+                        });
+
+                    if reconnects_without_progress > MAX_STREAM_RECONNECTS_WITHOUT_PROGRESS {
+                        let (message, http) = last_error.unwrap_or_else(|| {
+                            (
+                                "Gemini stream ended without advancing its continuation token"
+                                    .to_owned(),
+                                Some(drv.parser.http.clone()),
+                            )
+                        });
+                        let code = reported_code(None, http.as_ref());
+                        return Err(AiError::new(
+                            AiErrorReason::Provider {
+                                problem: ProviderProblem::IncompleteStream,
+                                retry_after: None,
+                            },
+                            message,
+                        )
+                        .with_http(http)
+                        .with_code(code));
+                    }
+
+                    let tok = tok.clone();
+                    drv.resume = Some(Resume {
+                        token: tok.clone(),
+                        reconnects_without_progress,
+                        last_error,
+                    });
                     drv.parser.begin_next_request();
                     let mut next_body = drv.compiled.body.clone();
                     next_body.insert("continuationToken".into(), Value::String(tok));
@@ -533,14 +594,28 @@ pub(crate) fn execute_gemini_stream(
                 if let Some(err) = dropped {
                     return Err(err);
                 }
-                if finish_reason.as_deref() == Some(CONTINUATION) {
+                if needs_continuation {
+                    if token.is_none() {
+                        return Err(AiError::new(
+                            AiErrorReason::InvalidOutput {
+                                route: Some(drv.parser.route.clone()),
+                            },
+                            "Gemini continued the response without a token",
+                        )
+                        .with_http(Some(drv.parser.http.clone())));
+                    }
+                    // Fail explicitly because `finish()` emits a terminal event once `finish_reason` or `continued_usage` is set.
+                    let http = Some(drv.parser.http.clone());
+                    let code = reported_code(None, http.as_ref());
                     return Err(AiError::new(
-                        AiErrorReason::InvalidOutput {
-                            route: Some(drv.parser.route.clone()),
+                        AiErrorReason::Provider {
+                            problem: ProviderProblem::IncompleteStream,
+                            retry_after: None,
                         },
-                        "Gemini continued the response without a token",
+                        "Gemini continued the response with a repeated token",
                     )
-                    .with_http(Some(drv.parser.http.clone())));
+                    .with_http(http)
+                    .with_code(code));
                 }
                 Ok(false)
             }
