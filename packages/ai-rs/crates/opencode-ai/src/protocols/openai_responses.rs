@@ -2749,7 +2749,10 @@ impl ResponsesParser {
         let (tool_name, input_val): (&str, Value) = match item_type {
             "web_search_call" => (
                 "web_search",
-                item.get("action").cloned().unwrap_or_else(|| json!({})),
+                item.get("action")
+                    .filter(|v| !v.is_null())
+                    .cloned()
+                    .unwrap_or_else(|| json!({})),
             ),
             "file_search_call" => (
                 "file_search",
@@ -2774,11 +2777,17 @@ impl ResponsesParser {
             ),
             "web_search_preview_call" if self.is_openai => (
                 "web_search_preview",
-                item.get("action").cloned().unwrap_or_else(|| json!({})),
+                item.get("action")
+                    .filter(|v| !v.is_null())
+                    .cloned()
+                    .unwrap_or_else(|| json!({})),
             ),
             "computer_call" if self.is_openai => (
                 "computer_use",
-                item.get("action").cloned().unwrap_or_else(|| json!({})),
+                item.get("action")
+                    .filter(|v| !v.is_null())
+                    .cloned()
+                    .unwrap_or_else(|| json!({})),
             ),
             "image_generation_call" if self.is_openai => ("image_generation", json!({})),
             // Each `video_read` call and its output arrive as separate items. They're kept whole, frames and
@@ -4938,5 +4947,41 @@ mod audio_unit_tests {
                 "format": { "type": "audio/pcm", "sample_rate": 16000 }
             })
         );
+    }
+
+    #[test]
+    fn hosted_tool_null_action_defaults_to_empty_object() {
+        let model = crate::providers::openai::OpenAi::from_env()
+            .api_key("test")
+            .model("gpt-5.4");
+        let req = crate::Request::prompt(model, "hi");
+        let mut parser = super::ResponsesParser::new(&req, true);
+        for (item_type, expected_name) in [
+            ("web_search_call", "web_search"),
+            ("web_search_preview_call", "web_search_preview"),
+            ("computer_call", "computer_use"),
+        ] {
+            let item = json!({
+                "id": "it_1",
+                "type": item_type,
+                "status": "completed",
+                "action": null
+            });
+            let mut events = Vec::new();
+            assert!(
+                parser
+                    .on_hosted_tool_done(&mut events, item.as_object().unwrap(), "it_1")
+                    .unwrap()
+            );
+            let call = events
+                .iter()
+                .find_map(|ev| match ev {
+                    crate::StreamEvent::ToolCall(tc) => Some(tc),
+                    _ => None,
+                })
+                .unwrap();
+            assert_eq!(call.name, expected_name);
+            assert_eq!(call.input, json!({}));
+        }
     }
 }
