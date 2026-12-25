@@ -1,4 +1,6 @@
 import type { SessionUpdate } from "@agentclientprotocol/sdk"
+import type { Model } from "@opencode/schema/model"
+import type { TokenUsage } from "@opencode/schema/token-usage"
 
 export const UpdateMethod = "opencode/session/child_update"
 export const MetaKey = "opencode/child-session"
@@ -17,6 +19,9 @@ export type Event =
       readonly status: "created" | "running" | "completed" | "failed" | "interrupted"
       readonly error?: { readonly type: string; readonly message: string }
     }
+  | { readonly type: "model"; readonly model: Model.Ref }
+  /** The child's own running total, without its descendants: each one replaces the last. */
+  | { readonly type: "usage"; readonly tokens: TokenUsage.Info }
 
 export type Update = {
   readonly rootSessionId: string

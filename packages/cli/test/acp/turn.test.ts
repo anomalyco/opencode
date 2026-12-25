@@ -14,10 +14,12 @@ import {
   stepEnded,
   succeeded,
   textDelta,
+  tokens,
   toolCalled,
   toolStarted,
   toolSucceeded,
   turn,
+  usageUpdated,
 } from "./wire-fixture"
 
 const grandchild = {
@@ -61,7 +63,13 @@ describe("acp turn events over the wire", () => {
         { childSessionId: "ses_grandchild", update: { sessionUpdate: "tool_call_update", status: "completed" } },
         { childSessionId: "ses_grandchild", type: "status", status: "completed" },
         { childSessionId: "ses_background", type: "status", status: "created" },
+        {
+          childSessionId: "ses_background",
+          type: "model",
+          model: { id: "small", providerID: "test", variant: "high" },
+        },
         { childSessionId: "ses_child", type: "status", status: "completed" },
+        { childSessionId: "ses_child", type: "usage", tokens: tokens(7) },
         { childSessionId: "ses_background", type: "status", status: "running" },
         { childSessionId: "ses_background", type: "update", update: { sessionUpdate: "agent_message_chunk" } },
         { childSessionId: "ses_background", type: "status", status: "completed" },
@@ -89,8 +97,13 @@ describe("acp turn events over the wire", () => {
                 }),
                 toolSucceeded("ses_grandchild", "call_read", {}, "source"),
                 succeeded("ses_grandchild"),
-                childCreated("ses_background", sessionID, "Research"),
+                childCreated("ses_background", sessionID, "Research", {
+                  id: "small",
+                  providerID: "test",
+                  variant: "high",
+                }),
                 succeeded("ses_child"),
+                usageUpdated("ses_child", tokens(7)),
               ),
         permission: () => ({ outcome: { outcome: "selected", optionId: "once" } }),
       })
