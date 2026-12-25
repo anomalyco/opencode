@@ -879,6 +879,7 @@ impl MistralParserState {
         if let Some(raw_reason) = choice
             .and_then(|c| c.get("finish_reason"))
             .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
         {
             let reason = map_finish_reason(raw_reason);
             if reason == FinishReason::Error {
@@ -1111,6 +1112,27 @@ mod tests {
             events.last(),
             Some(StreamEvent::Finish(f))
                 if f.finish.reason == FinishReason::Unknown && f.finish.raw.as_deref() == Some("paused")
+        ));
+    }
+
+    #[test]
+    fn empty_finish_reason_is_ignored_and_does_not_drop_tool_calls() {
+        let mut state = MistralParserState::default();
+        let delta = serde_json::json!({"choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"id":"abc123456","function":{"name":"lookup","arguments":r#"{"q":"a"}"#}}]},"finish_reason":""}]});
+        let done =
+            serde_json::json!({"choices":[{"index":0,"delta":{},"finish_reason":"tool_calls"}]});
+        let mut events = state.step(&delta, &delta.to_string()).unwrap();
+        events.extend(state.step(&done, &done.to_string()).unwrap());
+        events.extend(state.finalize().unwrap());
+        assert!(events.iter().any(|e| matches!(
+            e,
+            StreamEvent::ToolCall(tc) if tc.id == "abc123456" && tc.name == "lookup"
+        )));
+        assert!(matches!(
+            events.last(),
+            Some(StreamEvent::Finish(f))
+                if f.finish.reason == FinishReason::ToolCalls
+                    && f.finish.raw.as_deref() == Some("tool_calls")
         ));
     }
 }

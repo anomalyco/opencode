@@ -58,7 +58,7 @@ use crate::schema::request::Request;
 use crate::schema::tools::ToolChanges;
 #[cfg(any(test, any_language_protocol))]
 use crate::schema::tools::ToolResultValue;
-use crate::schema::tools::{ToolDefinition, ToolEntry, ToolNamespace};
+use crate::schema::tools::{ToolDefinition, ToolEntry};
 
 #[cfg(feature = "openai-responses")]
 static MINTED_ID_COUNTER: AtomicU64 = AtomicU64::new(1);
@@ -262,49 +262,37 @@ pub(crate) fn project_tool_schemas(
                 None
             }
         });
-    if matches!(sanitizer, None | Some(ToolSchemaSanitizer::None)) {
-        return;
-    }
-
-    let project_entries = |entries: Vec<ToolEntry>| -> Vec<ToolEntry> {
-        entries
-            .into_iter()
-            .map(|e| project_tool_entry(e, sanitizer))
-            .collect()
-    };
-
-    if !request.tools.is_empty() {
-        let tools = std::mem::take(&mut request.tools);
-        request.tools = project_entries(tools);
+    for entry in &mut request.tools {
+        project_tool_entry(entry, sanitizer);
     }
     for msg in &mut request.messages {
         if let Message::System(sys) = msg
             && let Some(changes) = &mut sys.tools
-            && !changes.add.is_empty()
         {
-            let add = std::mem::take(&mut changes.add);
-            changes.add = project_entries(add);
+            for entry in &mut changes.add {
+                project_tool_entry(entry, sanitizer);
+            }
         }
     }
 }
 
-fn project_tool_entry(entry: ToolEntry, sanitizer: Option<ToolSchemaSanitizer>) -> ToolEntry {
+fn project_tool_entry(entry: &mut ToolEntry, sanitizer: Option<ToolSchemaSanitizer>) {
     match entry {
-        ToolEntry::Tool(mut def) => {
+        ToolEntry::Tool(def) => {
             if let Some(map) = def.input_schema.as_object() {
+                if matches!(sanitizer, None | Some(ToolSchemaSanitizer::None))
+                    && !needs_object_root(map)
+                {
+                    return;
+                }
                 def.input_schema = Value::Object(project_schema(map, sanitizer));
             }
-            ToolEntry::Tool(def)
         }
-        ToolEntry::Namespace(ns) => ToolEntry::Namespace(ToolNamespace {
-            name: ns.name,
-            description: ns.description,
-            tools: ns
-                .tools
-                .into_iter()
-                .map(|t| project_tool_entry(t, sanitizer))
-                .collect(),
-        }),
+        ToolEntry::Namespace(ns) => {
+            for tool in &mut ns.tools {
+                project_tool_entry(tool, sanitizer);
+            }
+        }
     }
 }
 
@@ -315,18 +303,27 @@ fn project_schema(
     match sanitizer {
         Some(ToolSchemaSanitizer::Gemini) => gemini_json_schema_normalize(&object_root(schema)),
         Some(ToolSchemaSanitizer::Moonshot) => moonshot_json_schema_normalize(&object_root(schema)),
-        Some(ToolSchemaSanitizer::None) | None => schema.clone(),
+        Some(ToolSchemaSanitizer::None) | None => object_root(schema),
     }
 }
 
-fn object_root(schema: &Map<String, Value>) -> Map<String, Value> {
+fn has_not_null_marker(schema: &Map<String, Value>) -> bool {
     let type_ok = schema.get("type").is_none()
         || schema.get("type").and_then(Value::as_str) == Some("object");
-    if type_ok
-        && let Some(Value::Object(not)) = schema.get("not")
-        && not.len() == 1
-        && not.get("type").and_then(Value::as_str) == Some("null")
-    {
+    type_ok
+        && matches!(
+            schema.get("not"),
+            Some(Value::Object(not))
+                if not.len() == 1 && not.get("type").and_then(Value::as_str) == Some("null")
+        )
+}
+
+fn needs_object_root(schema: &Map<String, Value>) -> bool {
+    has_not_null_marker(schema) || !schema.contains_key("type")
+}
+
+fn object_root(schema: &Map<String, Value>) -> Map<String, Value> {
+    if has_not_null_marker(schema) {
         let mut out = Map::new();
         out.insert("type".into(), Value::String("object".into()));
         for (k, v) in schema {

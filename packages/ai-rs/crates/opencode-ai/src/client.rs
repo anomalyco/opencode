@@ -379,11 +379,13 @@ impl Client {
                 return handler(request).await;
             }
             if let Some(stream_handler) = &test.stream {
-                return stream_handler(request).await?.collect_response().await;
+                return single_step_stream(stream_handler(request).await?)
+                    .collect_response()
+                    .await;
             }
             return Err(crate::testing::TestBackend::not_implemented("generate"));
         }
-        self.raw_stream_with(&request, options)
+        self.run_stream(request, options)
             .await?
             .collect_response()
             .await
@@ -1405,4 +1407,88 @@ fn compile_language_request(
         body,
     };
     Ok((resolved, compiled))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::api::Api;
+    use crate::provider::Provider;
+    use crate::schema::events::{
+        FinishEvent, RawEvent, StreamEvent, TextDeltaEvent, TextStartEvent,
+    };
+    use crate::schema::finish::{FinishDetails, FinishReason};
+
+    fn custom_model(events: Vec<StreamEvent>) -> crate::provider::Model {
+        let api = Api::custom_language("stub", move |_| {
+            Ok(EventStream::new(futures_util::stream::iter(
+                events.clone().into_iter().map(Ok),
+            )))
+        });
+        Provider::builder("stub")
+            .api(api)
+            .build()
+            .unwrap()
+            .try_model("m")
+            .unwrap()
+    }
+
+    fn finish_event() -> StreamEvent {
+        StreamEvent::Finish(FinishEvent {
+            finish: FinishDetails::new(FinishReason::Stop),
+            usage: None,
+            message: None,
+            native: None,
+        })
+    }
+
+    #[tokio::test]
+    async fn generate_rejects_non_raw_event_after_finish_and_allows_raw() {
+        let client = Client::default();
+
+        let bad_model = custom_model(vec![
+            StreamEvent::TextStart(TextStartEvent {
+                id: "t1".into(),
+                native: None,
+            }),
+            StreamEvent::TextDelta(TextDeltaEvent {
+                id: "t1".into(),
+                text: "hi".into(),
+                native: None,
+            }),
+            finish_event(),
+            StreamEvent::TextDelta(TextDeltaEvent {
+                id: "t1".into(),
+                text: "late".into(),
+                native: None,
+            }),
+        ]);
+        let err = client
+            .generate(Request::prompt(bad_model, "hello"))
+            .await
+            .expect_err("expected post-finish event to fail");
+        assert!(matches!(err.reason(), AiErrorReason::InvalidOutput { .. }));
+
+        let raw_model = custom_model(vec![
+            StreamEvent::TextStart(TextStartEvent {
+                id: "t1".into(),
+                native: None,
+            }),
+            StreamEvent::TextDelta(TextDeltaEvent {
+                id: "t1".into(),
+                text: "hi".into(),
+                native: None,
+            }),
+            finish_event(),
+            StreamEvent::Raw(RawEvent {
+                data: serde_json::json!("[DONE]"),
+            }),
+        ]);
+        let resp = client
+            .generate(Request::prompt(raw_model, "hello"))
+            .await
+            .expect("trailing raw event should succeed");
+        assert_eq!(resp.message.text(), "hi");
+        assert_eq!(resp.finish.reason, FinishReason::Stop);
+    }
 }

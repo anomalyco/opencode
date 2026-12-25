@@ -22,7 +22,9 @@ static CONTEXT_OVERFLOW_PATTERNS: LazyLock<Option<RegexSet>> = LazyLock::new(|| 
         r"(?i)prompt is too long",
         r"(?i)input is too long for (?:the )?(?:requested|selected) model",
         r"(?i)too large for the model'?s configured input limit",
-        r"(?i)input tokens exceeds? the model'?s? context limit",
+        // Tencent TokenHub codes 400001/400003, which OpenCode Go passes through.
+        r"(?i)(?:input tokens(?:\s*\([\d,]+\))?|which) exceeds? the model'?s? context limit",
+        r"(?i)\bmodel context limit(?:\s+[\d,]+\s+tokens?)?\s+exceeded\b",
         r"(?i)exceeded this model context window limit",
         r"(?i)exceeds the context window",
         r"(?i)exceeds (?:the )?(?:model'?s )?maximum context length(?: of [\d,]+ tokens?|\s*\([\d,]+\))",
@@ -156,10 +158,10 @@ static QUOTA_TEXT: LazyLock<Option<Regex>> = LazyLock::new(|| {
         r"(?i)insufficient[-_\s]?(?:quota|balance)|quota[-_\s]?exceeded|budget exceeded|usage limit|limit exhausted|package has expired|plan does not yet include",
     )
 });
-static TOKEN_QUOTA_EXCEEDED: LazyLock<Option<Regex>> =
-    LazyLock::new(|| compile_regex(r"(?i)token_quota[-_\s]?exceeded"));
-static RATE_LIMIT_EXHAUSTED: LazyLock<Option<Regex>> =
-    LazyLock::new(|| compile_regex(r"(?i)rate[-_\s]?limit exhausted"));
+static TOKEN_QUOTA_PREFIX: LazyLock<Option<Regex>> =
+    LazyLock::new(|| compile_regex(r"(?i)token_$"));
+static RATE_LIMIT_PREFIX: LazyLock<Option<Regex>> =
+    LazyLock::new(|| compile_regex(r"(?i)rate[-_\s]?$"));
 static CONTENT_POLICY_TEXT: LazyLock<Option<Regex>> = LazyLock::new(|| {
     compile_regex(
         r"(?i)violating our usage policy|blocked by content filtering policy|content[-_\s]?policy|rejected (?:as a result of our|by the) safety system|detected potentially unsafe or sensitive content|rejected in accordance with our terms of use|contains sensitive content",
@@ -413,19 +415,21 @@ fn is_media_limit(message: &str) -> bool {
 }
 
 fn is_quota_text(text: &str) -> bool {
-    if !QUOTA_TEXT.as_ref().is_some_and(|re| re.is_match(text)) {
+    let Some(re) = QUOTA_TEXT.as_ref() else {
         return false;
-    }
-    if TOKEN_QUOTA_EXCEEDED
-        .as_ref()
-        .is_some_and(|re| re.is_match(text))
-        || RATE_LIMIT_EXHAUSTED
-            .as_ref()
-            .is_some_and(|re| re.is_match(text))
-    {
-        return false;
-    }
-    true
+    };
+    re.find_iter(text).any(|m| {
+        let prefix = &text[..m.start()];
+        match m.as_str().as_bytes().first().map(u8::to_ascii_lowercase) {
+            Some(b'q') => !TOKEN_QUOTA_PREFIX
+                .as_ref()
+                .is_some_and(|p| p.is_match(prefix)),
+            Some(b'l') => !RATE_LIMIT_PREFIX
+                .as_ref()
+                .is_some_and(|p| p.is_match(prefix)),
+            _ => true,
+        }
+    })
 }
 
 /// Parse `retry-after-ms` or `retry-after` (numeric seconds or HTTP-date) headers into milliseconds.
@@ -874,11 +878,22 @@ mod tests {
         assert!(AUTH_TEXT.is_some());
         assert!(RATE_LIMIT_TEXT.is_some());
         assert!(QUOTA_TEXT.is_some());
-        assert!(TOKEN_QUOTA_EXCEEDED.is_some());
-        assert!(RATE_LIMIT_EXHAUSTED.is_some());
+        assert!(TOKEN_QUOTA_PREFIX.is_some());
+        assert!(RATE_LIMIT_PREFIX.is_some());
         assert!(CONTENT_POLICY_TEXT.is_some());
         assert!(THINKING_SIGNATURE_TEXT.is_some());
         assert!(SERVER_ERROR_TEXT.is_some());
+    }
+
+    #[test]
+    fn quota_text_exclusions_apply_per_match() {
+        assert!(!is_quota_text("token_quota_exceeded"));
+        assert!(!is_quota_text("rate limit exhausted"));
+        assert!(!is_quota_text("rate_limit exhausted"));
+        assert!(is_quota_text("token_quota_exceeded; insufficient balance"));
+        assert!(is_quota_text("rate_limit exhausted; insufficient_quota"));
+        assert!(is_quota_text("token_quota_exceeded; quota exceeded"));
+        assert!(is_quota_text("rate limit exhausted; limit exhausted"));
     }
 
     #[test]
