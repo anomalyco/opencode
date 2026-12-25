@@ -395,15 +395,35 @@ pub(crate) fn encode_request_with_dialect(
     encode_request_inner(request, dialect, &|tool| dialect.lower_native_tool(tool))
 }
 
-fn encode_request_inner(
+/// Lower a request's system prompt and message history into Open Responses `input` items.
+#[cfg(feature = "xai")]
+pub(crate) fn lower_conversation_with_adapter(
     request: &Request,
     adapter: &dyn ProviderAdapter,
-    lower_native_tool: &dyn Fn(&ToolDefinition) -> Option<Result<Value>>,
-) -> Result<Map<String, Value>> {
-    let definitions = flatten_tools(&request.tools);
-    let options = resolve_options(&request.native);
+) -> Result<Vec<Value>> {
     let custom = openai_freeform::tools(request);
+    lower_conversation_inner(request, adapter, &custom)
+}
 
+/// Flatten and lower a request's tools using the Open Responses baseline and `adapter`.
+#[cfg(feature = "xai")]
+pub(crate) fn lower_tools_with_adapter(
+    request: &Request,
+    adapter: &dyn ProviderAdapter,
+) -> Result<Vec<Value>> {
+    let definitions = flatten_tools(&request.tools);
+    let custom = openai_freeform::tools(request);
+    definitions
+        .iter()
+        .map(|def| lower_tool(def, adapter, custom.get(&def.name), &|_| None))
+        .collect()
+}
+
+fn lower_conversation_inner(
+    request: &Request,
+    adapter: &dyn ProviderAdapter,
+    custom: &BTreeMap<String, CustomToolSpec>,
+) -> Result<Vec<Value>> {
     let mut input = Vec::new();
     let system_text = join_text(request.system.iter().map(|p| p.text.as_str()));
     if !system_text.is_empty() {
@@ -413,10 +433,22 @@ fn encode_request_inner(
             "content": system_text,
         }));
     }
-    lower_messages(request, adapter, &custom, &mut input)?;
+    lower_messages(request, adapter, custom, &mut input)?;
     if crate::protocols::shared::served_by_meta(request) {
         input = crate::protocols::shared::attach_tool_media(input);
     }
+    Ok(input)
+}
+
+fn encode_request_inner(
+    request: &Request,
+    adapter: &dyn ProviderAdapter,
+    lower_native_tool: &dyn Fn(&ToolDefinition) -> Option<Result<Value>>,
+) -> Result<Map<String, Value>> {
+    let definitions = flatten_tools(&request.tools);
+    let options = resolve_options(&request.native);
+    let custom = openai_freeform::tools(request);
+    let input = lower_conversation_inner(request, adapter, &custom)?;
 
     let mut body = Map::new();
     body.insert(
@@ -2498,6 +2530,129 @@ fn map_usage(
         native: Some(native),
         ..Usage::default()
     })
+}
+
+/// Map a standalone `/responses/compact` `usage` object (no surrounding SSE/response frames).
+#[cfg(feature = "xai")]
+pub(crate) fn map_compaction_usage(value: Option<&Value>, metadata_key: &str) -> Option<Usage> {
+    map_usage(value?, metadata_key, &Value::Null, None)
+}
+
+/// Decode an Open Responses WebSocket frame stream using `adapter`, committing the channel
+/// checkpoint only after protocol parsing reaches a terminal finish event.
+#[cfg(feature = "xai")]
+pub(crate) fn decode_ws_stream_with_adapter(
+    request: &Request,
+    mut execution: crate::transport::websocket::WebSocketChannelExecution,
+    adapter: Arc<dyn ProviderAdapter>,
+) -> EventStream {
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    enum StreamPhase {
+        Reading,
+        Done,
+    }
+
+    struct WsDecodeState {
+        frames: crate::transport::websocket::FrameStream,
+        parser: ParserState,
+        pending: VecDeque<StreamEvent>,
+        commit: Option<Box<dyn FnOnce() + Send>>,
+        phase: StreamPhase,
+        include_raw: bool,
+    }
+
+    let initial = WsDecodeState {
+        commit: execution.take_commit(),
+        frames: execution.frames,
+        parser: ParserState::new(request, adapter),
+        pending: VecDeque::new(),
+        phase: StreamPhase::Reading,
+        include_raw: request.include_raw,
+    };
+
+    let stream = futures_util::stream::unfold(initial, |mut st| async move {
+        loop {
+            if let Some(ev) = st.pending.pop_front() {
+                return Some((Ok(ev), st));
+            }
+            if st.phase == StreamPhase::Done {
+                return None;
+            }
+            match st.frames.next().await {
+                Some(Ok(frame)) => {
+                    let step_result = if !st.include_raw
+                        && let Some(fast) = st.parser.try_step_hot_delta(&frame)
+                    {
+                        fast
+                    } else {
+                        match serde_json::from_str::<Value>(&frame) {
+                            Ok(raw_json) => {
+                                let raw_for_event = st.include_raw.then(|| raw_json.clone());
+                                let res = st.parser.step(&raw_json, &frame);
+                                if let Some(raw_data) = raw_for_event
+                                    && res.is_ok()
+                                {
+                                    st.pending
+                                        .push_back(StreamEvent::Raw(RawEvent { data: raw_data }));
+                                }
+                                res
+                            }
+                            Err(err) => Err(AiError::invalid_output(
+                                st.parser.adapter.id(),
+                                format!("Invalid JSON in Open Responses WebSocket frame: {err}"),
+                                Some(frame),
+                            )),
+                        }
+                    };
+                    match step_result {
+                        Ok(events) => {
+                            st.pending.extend(events);
+                            if st.parser.finished {
+                                st.phase = StreamPhase::Done;
+                                if let Some(commit) = st.commit.take() {
+                                    commit();
+                                }
+                            }
+                        }
+                        Err(err) => {
+                            st.phase = StreamPhase::Done;
+                            st.commit.take();
+                            return Some((Err(err), st));
+                        }
+                    }
+                }
+                Some(Err(err)) => {
+                    st.phase = StreamPhase::Done;
+                    st.commit.take();
+                    return Some((Err(err), st));
+                }
+                None => {
+                    st.phase = StreamPhase::Done;
+                    if !st.parser.finished {
+                        st.commit.take();
+                        return Some((
+                            Err(AiError::new(
+                                AiErrorReason::Provider {
+                                    problem: ProviderProblem::IncompleteStream,
+                                    retry_after: None,
+                                },
+                                format!(
+                                    "{} stream ended without response.completed",
+                                    st.parser.adapter.name()
+                                ),
+                            )),
+                            st,
+                        ));
+                    }
+                    if let Some(commit) = st.commit.take() {
+                        commit();
+                    }
+                }
+            }
+        }
+    });
+
+    EventStream::new(stream)
 }
 
 pub fn decode_stream_with_adapter(
