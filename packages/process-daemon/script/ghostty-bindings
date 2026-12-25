@@ -12,6 +12,7 @@ test "$(bindgen --version)" = "bindgen 0.72.1"
 bindgen "$source/include/ghostty/vt.h" \
   --allowlist-function 'ghostty_terminal_(new|free|resize|set|vt_write|get|grid_ref|scroll_viewport|point_from_grid_ref|selection_format_buf)' \
   --allowlist-function 'ghostty_formatter_(terminal_new|format_buf|format_alloc|free)' \
+  --allowlist-function 'ghostty_render_state_(new|free|update|get)' \
   --allowlist-function 'ghostty_free' \
   --allowlist-type 'GhosttyString' \
   --allowlist-type 'GhosttyTerminal(WritePty|TitleChanged)Fn' \
