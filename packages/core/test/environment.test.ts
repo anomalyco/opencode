@@ -437,52 +437,65 @@ describe("localFiles", () => {
 
   const posixTest = process.platform === "win32" ? it.live.skip : it.live
 
+  type FileHandle = Awaited<ReturnType<typeof fs.open>>
+  const enospc = () => Object.assign(new Error("ENOSPC: no space left on device, write"), { code: "ENOSPC" })
+
+  // Patches only the handle localFiles.write opens for `target` while `effect` runs, then restores fs.open.
+  const withPatchedHandle = <A, E, R>(
+    target: string,
+    patch: (handle: FileHandle) => Partial<FileHandle>,
+    effect: Effect.Effect<A, E, R>,
+  ) => {
+    const open = fs.open
+    const patched = async (...args: Parameters<typeof fs.open>) => {
+      const handle = await open(...args)
+      if (args[0] !== target) return handle
+      return Object.assign(handle, patch(handle))
+    }
+    return Effect.acquireUseRelease(
+      Effect.sync(() => {
+        fs.open = patched
+      }),
+      () => effect,
+      () =>
+        Effect.sync(() => {
+          fs.open = open
+        }),
+    )
+  }
+
   it.live("keeps the original bytes when an overwrite fails partway after growing the file", () =>
     Effect.gen(function* () {
       const tmp = yield* tmpdirScoped()
       const target = path.join(tmp.path, "sample.txt")
       const original = "original content\n".repeat(10)
       yield* Effect.promise(() => fs.writeFile(target, original))
-      // Patch only the handle localFiles.write opens for the target: the first write extends past the original
-      // length, the second runs out of space, and rollback truncates before restoring the original prefix.
-      const open = fs.open
+      // The first write extends past the original length, the second runs out of space, and rollback truncates
+      // before restoring the original prefix.
       const steps: string[] = []
       let calls = 0
-      const patched = async (...args: Parameters<typeof fs.open>) => {
-        const handle = await open(...args)
-        if (args[0] !== target) return handle
-        const write = handle.write.bind(handle) as (...args: unknown[]) => Promise<unknown>
-        const truncate = handle.truncate.bind(handle)
-        Object.assign(handle, {
-          write: (buffer: Uint8Array, offset: number, length: number, position: number | null) => {
-            calls++
-            if (calls === 1) return write(buffer, offset, Math.min(length, original.length + 32), position)
-            if (calls === 2)
-              return Promise.reject(
-                Object.assign(new Error("ENOSPC: no space left on device, write"), { code: "ENOSPC" }),
-              )
-            steps.push("restore-write")
-            return write(buffer, offset, length, position)
-          },
-          truncate: (len?: number) => {
-            steps.push(`truncate:${len}`)
-            return truncate(len)
-          },
-        })
-        return handle
-      }
-      const error = yield* Effect.acquireUseRelease(
-        Effect.sync(() => {
-          fs.open = patched
-        }),
-        () =>
-          Environment.localFiles
-            .write(target, new TextEncoder().encode("new content that is longer than the original ".repeat(10)))
-            .pipe(Effect.flip),
-        () =>
-          Effect.sync(() => {
-            fs.open = open
-          }),
+      const error = yield* withPatchedHandle(
+        target,
+        (handle) => {
+          const write = handle.write.bind(handle) as (...args: unknown[]) => Promise<unknown>
+          const truncate = handle.truncate.bind(handle)
+          return {
+            write: ((buffer: Uint8Array, offset: number, length: number, position: number | null) => {
+              calls++
+              if (calls === 1) return write(buffer, offset, Math.min(length, original.length + 32), position)
+              if (calls === 2) return Promise.reject(enospc())
+              steps.push("restore-write")
+              return write(buffer, offset, length, position)
+            }) as FileHandle["write"],
+            truncate: (len?: number) => {
+              steps.push(`truncate:${len}`)
+              return truncate(len)
+            },
+          }
+        },
+        Environment.localFiles
+          .write(target, new TextEncoder().encode("new content that is longer than the original ".repeat(10)))
+          .pipe(Effect.flip),
       )
       expect(error).toBeInstanceOf(Failed)
       expect(String(error.cause)).toContain("ENOSPC")
@@ -496,32 +509,20 @@ describe("localFiles", () => {
       const tmp = yield* tmpdirScoped()
       const target = path.join(tmp.path, "sample.txt")
       yield* Effect.promise(() => fs.writeFile(target, "original content"))
-      const open = fs.open
       let calls = 0
-      const patched = async (...args: Parameters<typeof fs.open>) => {
-        const handle = await open(...args)
-        if (args[0] !== target) return handle
-        const write = handle.write.bind(handle) as (...args: unknown[]) => Promise<unknown>
-        Object.assign(handle, {
-          write: (buffer: Uint8Array, offset: number, length: number, position: number | null) => {
-            calls++
-            if (calls === 1) return write(buffer, offset, 4, position)
-            return Promise.reject(
-              Object.assign(new Error("ENOSPC: no space left on device, write"), { code: "ENOSPC" }),
-            )
-          },
-        })
-        return handle
-      }
-      const error = yield* Effect.acquireUseRelease(
-        Effect.sync(() => {
-          fs.open = patched
-        }),
-        () => Environment.localFiles.write(target, new TextEncoder().encode("replacement content")).pipe(Effect.flip),
-        () =>
-          Effect.sync(() => {
-            fs.open = open
-          }),
+      const error = yield* withPatchedHandle(
+        target,
+        (handle) => {
+          const write = handle.write.bind(handle) as (...args: unknown[]) => Promise<unknown>
+          return {
+            write: ((buffer: Uint8Array, offset: number, _length: number, position: number | null) => {
+              calls++
+              if (calls === 1) return write(buffer, offset, 4, position)
+              return Promise.reject(enospc())
+            }) as FileHandle["write"],
+          }
+        },
+        Environment.localFiles.write(target, new TextEncoder().encode("replacement content")).pipe(Effect.flip),
       )
       expect(error).toBeInstanceOf(Failed)
       expect(String(error.cause)).toContain("ENOSPC")
@@ -534,28 +535,20 @@ describe("localFiles", () => {
     Effect.gen(function* () {
       const tmp = yield* tmpdirScoped()
       const target = path.join(tmp.path, "new.txt")
-      const open = fs.open
-      const patched = async (...args: Parameters<typeof fs.open>) => {
-        const handle = await open(...args)
-        if (args[0] !== target) return handle
-        Object.assign(handle, {
-          write: () =>
-            Promise.reject(Object.assign(new Error("ENOSPC: no space left on device, write"), { code: "ENOSPC" })),
-        })
-        return handle
-      }
-      const error = yield* Effect.acquireUseRelease(
-        Effect.sync(() => {
-          fs.open = patched
-        }),
-        () => Environment.localFiles.write(target, new TextEncoder().encode("hello")).pipe(Effect.flip),
-        () =>
-          Effect.sync(() => {
-            fs.open = open
-          }),
+      const error = yield* withPatchedHandle(
+        target,
+        () => ({ write: (() => Promise.reject(enospc())) as FileHandle["write"] }),
+        Environment.localFiles.write(target, new TextEncoder().encode("hello")).pipe(Effect.flip),
       )
       expect(error).toBeInstanceOf(Failed)
-      expect(yield* Effect.promise(() => fs.stat(target).then(() => true, () => false))).toBe(false)
+      expect(
+        yield* Effect.promise(() =>
+          fs.stat(target).then(
+            () => true,
+            () => false,
+          ),
+        ),
+      ).toBe(false)
     }),
   )
 
