@@ -240,6 +240,31 @@ fn prepares_gemini_target_and_unknown_native_passthrough() {
 }
 
 #[test]
+fn leaves_system_tools_and_tool_config_to_cached_content() {
+    let prepared = offline_client()
+        .compile_request(
+            &Request::prompt(gemini_model("gemini-2.5-flash"), "Say hello.")
+                .system("You are concise.")
+                .tools([lookup_tool()])
+                .tool_choice(ToolChoice::required())
+                .max_tokens(20)
+                .temperature(0.0)
+                .provider_options(
+                    GeminiOptions::default().cached_content("cachedContents/example"),
+                ),
+        )
+        .unwrap();
+    assert_eq!(
+        Value::Object(prepared.body),
+        json!({
+            "cachedContent": "cachedContents/example",
+            "contents": [{ "role": "user", "parts": [{ "text": "Say hello." }] }],
+            "generationConfig": { "maxOutputTokens": 20, "temperature": 0 }
+        })
+    );
+}
+
+#[test]
 fn normalizes_gemini_thinking_options_and_fits_budget() {
     let client = offline_client();
     let model = gemini_model("gemini-2.5-flash");
