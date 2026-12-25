@@ -424,7 +424,13 @@ impl VideoRouteProtocol for GoogleInteractionsVideoProtocol {
                                 None,
                             )?
                         } else if let Some(uri) = content.uri.as_deref().filter(|u| !u.is_empty()) {
-                            if uri.starts_with("http://") || uri.starts_with("https://") {
+                            if uri
+                                .get(..7)
+                                .is_some_and(|p| p.eq_ignore_ascii_case("http://"))
+                                || uri
+                                    .get(..8)
+                                    .is_some_and(|p| p.eq_ignore_ascii_case("https://"))
+                            {
                                 let creds = context.credentials(uri).await?;
                                 MediaAsset::url_opt(uri, mt, None)
                                     .with_download_headers(creds.headers)
@@ -523,4 +529,82 @@ struct InteractionContent {
 struct InteractionError {
     code: Option<String>,
     message: Option<String>,
+}
+
+#[cfg(all(test, feature = "google"))]
+mod tests {
+    use std::collections::BTreeMap;
+    use std::sync::Arc;
+
+    use bytes::Bytes;
+
+    use crate::Client;
+    use crate::providers::google::Google;
+    use crate::schema::media::MediaSource;
+    use crate::transport::{BoxFuture, HttpRequest, HttpResponse, Transport, TransportError};
+
+    struct StaticTransport(String);
+
+    impl Transport for StaticTransport {
+        fn send(
+            &self,
+            _request: HttpRequest,
+        ) -> BoxFuture<'_, std::result::Result<HttpResponse, TransportError>> {
+            let body = Bytes::from(self.0.clone());
+            Box::pin(async move {
+                let mut headers = BTreeMap::new();
+                headers.insert("content-type".to_owned(), "application/json".to_owned());
+                Ok(HttpResponse {
+                    status: 200,
+                    headers,
+                    body: Box::pin(futures_util::stream::iter(vec![Ok(body)])),
+                })
+            })
+        }
+    }
+
+    #[tokio::test]
+    async fn decode_result_accepts_case_insensitive_http_scheme() {
+        let payload = serde_json::json!({
+            "id": "int_1",
+            "status": "completed",
+            "steps": [{
+                "type": "model_output",
+                "content": [
+                    { "type": "video", "uri": "HTTPS://example.com/a.mp4", "mime_type": "video/mp4" },
+                    { "type": "video", "uri": "Http://example.com/b.mp4", "mime_type": "video/mp4" },
+                    { "type": "video", "uri": "files/abc", "mime_type": "video/mp4" },
+                    { "type": "video", "uri": "éééééééé", "mime_type": "video/mp4" }
+                ]
+            }]
+        })
+        .to_string();
+        let client = Client::builder()
+            .transport(Arc::new(StaticTransport(payload)))
+            .build()
+            .unwrap();
+        let model = Google::from_env().api_key("test").video("veo-3.0");
+        let resp = client
+            .video()
+            .result(&model, "int_1")
+            .await
+            .expect("decode video result");
+        assert_eq!(resp.videos.len(), 4);
+        assert!(matches!(
+            &resp.videos[0].source,
+            MediaSource::Url { url } if url == "HTTPS://example.com/a.mp4"
+        ));
+        assert!(matches!(
+            &resp.videos[1].source,
+            MediaSource::Url { url } if url == "Http://example.com/b.mp4"
+        ));
+        assert!(matches!(
+            &resp.videos[2].source,
+            MediaSource::Ref { id, .. } if id == "files/abc"
+        ));
+        assert!(matches!(
+            &resp.videos[3].source,
+            MediaSource::Ref { id, .. } if id == "éééééééé"
+        ));
+    }
 }

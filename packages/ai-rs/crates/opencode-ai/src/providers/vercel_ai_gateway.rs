@@ -185,8 +185,8 @@ fn prepare_gateway(kind: GatewayApiKind, request: &Request) -> Result<PreparedGa
 fn affinity_header() -> RequestHeadersFn {
     Arc::new(|request: &Request| {
         let mut map = BTreeMap::new();
-        if let Some(affinity) = &request.affinity {
-            map.insert("x-session-affinity".into(), affinity.clone());
+        if let Some(affinity) = request.affinity.as_deref().filter(|s| !s.is_empty()) {
+            map.insert("x-session-affinity".into(), affinity.to_owned());
         }
         map
     })
@@ -376,5 +376,28 @@ impl VercelAiGateway {
         definition: ModelDefinition,
     ) -> crate::error::Result<Model> {
         self.inner.try_model_with(model_id, definition)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn affinity_header_skips_empty_string() {
+        let model = VercelAiGateway::from_env().model("anthropic/claude-sonnet-4");
+        let header_fn = affinity_header();
+
+        let mut req = Request::prompt(model.clone(), "hi");
+        req.affinity = Some(String::new());
+        assert!(header_fn(&req).is_empty());
+
+        req.affinity = Some("sess-1".to_owned());
+        assert_eq!(
+            header_fn(&req)
+                .get("x-session-affinity")
+                .map(String::as_str),
+            Some("sess-1")
+        );
     }
 }

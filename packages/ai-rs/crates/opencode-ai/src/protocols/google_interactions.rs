@@ -237,13 +237,13 @@ impl LanguageProtocol for GoogleInteractionsProtocol {
                                     ));
                                 }
                             };
-                            if include_raw {
-                                pending.push_back(StreamEvent::Raw(RawEvent {
-                                    data: raw_json.clone(),
-                                }));
-                            }
                             match state.step(&raw_json, &frame.data) {
                                 Ok((events, terminal)) => {
+                                    if include_raw {
+                                        pending.push_back(StreamEvent::Raw(RawEvent {
+                                            data: raw_json,
+                                        }));
+                                    }
                                     pending.extend(events);
                                     if terminal {
                                         phase = StreamPhase::Done;
@@ -429,17 +429,15 @@ pub(crate) fn execute_interactions_stream(
                         // Track continuation checkpoints & content-since-token for this hop.
                         track_hop_event(&mut drv.hop, &event);
 
-                        if drv.request.include_raw {
-                            drv.pending.push_back(StreamEvent::Raw(RawEvent {
-                                data: raw_json.clone(),
-                            }));
-                        }
-
                         let is_completed_event =
                             matches!(event, WireEvent::InteractionCompleted(_));
 
                         match drv.parser.step_event(&event, &raw_json, &frame.data) {
                             Ok((events, terminal)) => {
+                                if drv.request.include_raw {
+                                    drv.pending
+                                        .push_back(StreamEvent::Raw(RawEvent { data: raw_json }));
+                                }
                                 drv.pending.extend(events);
                                 if terminal {
                                     drv.finished = true;

@@ -285,13 +285,15 @@ impl LanguageProtocol for GeminiProtocol {
                                     ));
                                 }
                             };
-                            if include_raw {
-                                pending.push_back(StreamEvent::Raw(RawEvent {
-                                    data: raw_json.clone(),
-                                }));
-                            }
                             match state.step(&raw_json, &frame.data) {
-                                Ok(events) => pending.extend(events),
+                                Ok(events) => {
+                                    if include_raw {
+                                        pending.push_back(StreamEvent::Raw(RawEvent {
+                                            data: raw_json,
+                                        }));
+                                    }
+                                    pending.extend(events);
+                                }
                                 Err(err) => {
                                     phase = StreamPhase::Done;
                                     return Some((
@@ -444,14 +446,14 @@ pub(crate) fn execute_gemini_stream(
                             }
                         }
 
-                        if drv.request.include_raw {
-                            drv.pending.push_back(StreamEvent::Raw(RawEvent {
-                                data: raw_json.clone(),
-                            }));
-                        }
-
                         match drv.parser.step(&raw_json, &frame.data) {
-                            Ok(events) => drv.pending.extend(events),
+                            Ok(events) => {
+                                if drv.request.include_raw {
+                                    drv.pending
+                                        .push_back(StreamEvent::Raw(RawEvent { data: raw_json }));
+                                }
+                                drv.pending.extend(events);
+                            }
                             Err(err) => {
                                 drv.finished = true;
                                 return Some((Err(err), drv));

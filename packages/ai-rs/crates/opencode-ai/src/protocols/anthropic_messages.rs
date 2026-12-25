@@ -2422,12 +2422,13 @@ fn decode_anthropic_stream(
                                     if let Some(obs) = observer.as_mut() {
                                         obs.observe(&raw_json);
                                     }
-                                    if include_raw {
+                                    let res = state.step_value(&raw_json, &frame.data);
+                                    if include_raw && res.is_ok() {
                                         pending.push_back(StreamEvent::Raw(RawEvent {
-                                            data: raw_json.clone(),
+                                            data: raw_json,
                                         }));
                                     }
-                                    state.step_value(&raw_json, &frame.data)
+                                    res
                                 }
                                 Err(_) => Err(state.invalid_event_raw(&frame.data)),
                             }

@@ -849,8 +849,11 @@ pub fn media_reference(
     if let Some(data_url) = asset.inline_data_url() {
         return Ok(data_url);
     }
-    match &asset.source {
-        crate::schema::media::MediaSource::Url { url } => Ok(url.clone()),
+    let got = match &asset.source {
+        crate::schema::media::MediaSource::Url { url } if !url.is_empty() => {
+            return Ok(url.clone());
+        }
+        crate::schema::media::MediaSource::Url { .. } => String::new(),
         crate::schema::media::MediaSource::Ref {
             provider: ref_provider,
             id,
@@ -858,17 +861,18 @@ pub fn media_reference(
             if provider.is_some_and(|expected| expected == ref_provider) {
                 return Ok(id.clone());
             }
-            let accepted = match provider {
-                Some(p) => format!(", and {p} references"),
-                None => String::new(),
-            };
-            Err(AiError::invalid_request(format!(
-                "{label} accepts inline bytes, data URLs, http(s) URLs{accepted}; got {ref_provider}:{id}"
-            )))
+            format!("; got {ref_provider}:{id}")
         }
         crate::schema::media::MediaSource::Bytes { .. }
         | crate::schema::media::MediaSource::Base64 { .. } => unreachable!(),
-    }
+    };
+    let accepted = match provider {
+        Some(p) => format!(", and {p} references"),
+        None => String::new(),
+    };
+    Err(AiError::invalid_request(format!(
+        "{label} accepts inline bytes, data URLs, http(s) URLs{accepted}{got}"
+    )))
 }
 
 /// Merge two JSON objects with `overlay` winning on conflicts (mirrors TS `mergeJsonRecords`).
@@ -1681,5 +1685,28 @@ mod flatten_tools_tests {
                 );
             }
         }
+    }
+
+    #[cfg(feature = "decision")]
+    #[test]
+    fn media_reference_rejects_empty_url() {
+        use crate::error::AiErrorReason;
+        use crate::schema::media::MediaAsset;
+
+        let asset = MediaAsset::from_url("");
+        let err = super::media_reference(&asset, None, "Decision input")
+            .expect_err("empty URL must be rejected");
+        assert!(matches!(err.reason(), AiErrorReason::InvalidRequest { .. }));
+        assert_eq!(
+            err.message(),
+            "Decision input accepts inline bytes, data URLs, http(s) URLs"
+        );
+
+        let err_with_provider = super::media_reference(&asset, Some("google"), "Decision input")
+            .expect_err("empty URL must be rejected");
+        assert_eq!(
+            err_with_provider.message(),
+            "Decision input accepts inline bytes, data URLs, http(s) URLs, and google references"
+        );
     }
 }

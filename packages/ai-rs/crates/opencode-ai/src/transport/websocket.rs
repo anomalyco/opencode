@@ -3008,7 +3008,8 @@ mod live {
     use tokio::net::TcpStream;
     use tokio_tungstenite::tungstenite::client::IntoClientRequest;
     use tokio_tungstenite::tungstenite::http::{HeaderName, HeaderValue};
-    use tokio_tungstenite::tungstenite::protocol::WebSocketConfig;
+    use tokio_tungstenite::tungstenite::protocol::frame::coding::CloseCode;
+    use tokio_tungstenite::tungstenite::protocol::{CloseFrame, WebSocketConfig};
     use tokio_tungstenite::tungstenite::{Error as WsError, Message as WsMessage};
     use tokio_tungstenite::{MaybeTlsStream, WebSocketStream as TungsteniteStream};
 
@@ -3130,7 +3131,18 @@ mod live {
                 let Some(stream) = self.stream.as_mut() else {
                     return Ok(None);
                 };
-                recv_ws_message(stream, &self.url).await
+                let res = recv_ws_message(stream, &self.url).await;
+                if let Err(err) = &res
+                    && err.code() == Some("message-too-large")
+                {
+                    let _ = stream
+                        .close(Some(CloseFrame {
+                            code: CloseCode::Size,
+                            reason: "Message too large".into(),
+                        }))
+                        .await;
+                }
+                res
             })
         }
 
@@ -3237,6 +3249,19 @@ mod live {
                     return Ok(Some(WebSocketFrame::Text(s)));
                 }
                 Ok(WsMessage::Binary(bytes)) => {
+                    if bytes.len() > MAX_FRAME_BYTES {
+                        let end = bytes.len().min(OVERSIZED_BODY_PREFIX);
+                        let prefix = String::from_utf8_lossy(&bytes[..end]).into_owned();
+                        return Err(ws_transport_error(
+                            "WebSocket message exceeds the 16 MiB limit",
+                            TransportOperation::Read,
+                            Some(url),
+                            Some("message-too-large"),
+                            Some(NetworkPhase::Receive),
+                            None,
+                            Some(prefix),
+                        ));
+                    }
                     return Ok(Some(WebSocketFrame::Binary(Bytes::from(bytes.to_vec()))));
                 }
                 Ok(WsMessage::Ping(_) | WsMessage::Pong(_) | WsMessage::Frame(_)) => continue,
@@ -3327,6 +3352,78 @@ mod live {
             Some(NetworkDelivery::NotSent),
             None,
         )
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+        use tokio::net::TcpListener;
+
+        #[tokio::test]
+        async fn recv_ws_message_rejects_oversized_binary_frame() {
+            let oversized = WsMessage::Binary(vec![b'x'; MAX_FRAME_BYTES + 1].into());
+            let mut stream = futures_util::stream::iter(vec![Ok(oversized)]);
+            let Err(err) = recv_ws_message(&mut stream, "wss://example.invalid").await else {
+                panic!("oversized binary frame must fail");
+            };
+            assert_eq!(err.code(), Some("message-too-large"));
+            assert_eq!(err.body().map(str::len), Some(OVERSIZED_BODY_PREFIX));
+
+            let exact = WsMessage::Binary(vec![b'x'; MAX_FRAME_BYTES].into());
+            let mut ok_stream = futures_util::stream::iter(vec![Ok(exact)]);
+            let frame = recv_ws_message(&mut ok_stream, "wss://example.invalid")
+                .await
+                .expect("exact limit binary frame must succeed");
+            assert!(matches!(
+                frame,
+                Some(WebSocketFrame::Binary(b)) if b.len() == MAX_FRAME_BYTES
+            ));
+        }
+
+        #[tokio::test]
+        async fn tungstenite_channel_sends_1009_on_oversized_frame() {
+            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let addr = listener.local_addr().unwrap();
+            let server = tokio::spawn(async move {
+                let (tcp, _) = listener.accept().await.unwrap();
+                let mut cfg = WebSocketConfig::default();
+                cfg.max_message_size = Some(MAX_FRAME_BYTES + 16);
+                cfg.max_frame_size = Some(MAX_FRAME_BYTES + 16);
+                let mut ws = tokio_tungstenite::accept_async_with_config(tcp, Some(cfg))
+                    .await
+                    .unwrap();
+                ws.send(WsMessage::Binary(vec![b'a'; MAX_FRAME_BYTES + 1].into()))
+                    .await
+                    .unwrap();
+                ws.next().await
+            });
+
+            let connector = TungsteniteConnector;
+            let mut channel = connector
+                .connect(
+                    "test",
+                    WebSocketHandshake {
+                        url: format!("ws://{addr}"),
+                        headers: BTreeMap::new(),
+                        protocols: Vec::new(),
+                    },
+                )
+                .await
+                .unwrap();
+            let Err(err) = channel.recv().await else {
+                panic!("oversized binary frame must fail");
+            };
+            assert_eq!(err.code(), Some("message-too-large"));
+
+            let reply = server.await.unwrap();
+            assert!(
+                matches!(
+                    reply,
+                    Some(Ok(WsMessage::Close(Some(ref cf)))) if cf.code == CloseCode::Size
+                ),
+                "expected 1009 close frame, got {reply:?}"
+            );
+        }
     }
 }
 
