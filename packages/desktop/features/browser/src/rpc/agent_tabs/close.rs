@@ -198,7 +198,7 @@ pub(in super::super) fn close_failed_open_if_eligible(
         return false;
     }
     if let Some(r) = reason {
-        eprintln!(
+        opencode_kernel::diag_eprintln!(
             "browser tab closed: its open failed (session={sid}, tab={}, reason={r})",
             item.host_id
         );

@@ -1273,6 +1273,7 @@ dependencies = [
  "libc",
  "net-trust",
  "opencode-i18n",
+ "opencode-kernel",
  "opencode-plugin-spec",
  "opencode-servers",
  "opencode-storage",
