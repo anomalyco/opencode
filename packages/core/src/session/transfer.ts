@@ -8,6 +8,7 @@ import { Clock, Context, DateTime, Effect, Layer, Schema } from "effect"
 import { map } from "effect/Array"
 import path from "path"
 import { makeGlobalNode } from "@opencode/util/effect/app-node"
+import { subpath } from "@opencode/util/path"
 import { App } from "../app.js"
 import { Bus } from "../bus.js"
 import { Database } from "../database/database.js"
@@ -100,8 +101,9 @@ const layer = Layer.effect(
         })
         yield* upsertProject(db, project, input.location.workspaceID === undefined).pipe(Effect.orDie)
         const importedAt = yield* Clock.currentTimeMillis
-        const subpath = RelativePath.make(
-          path.relative(project.directory, input.location.directory).replaceAll("\\", "/"),
+        const destinationSubpath = RelativePath.make(
+          subpath(project.directory, input.location.directory) ??
+            path.relative(project.directory, input.location.directory).replaceAll("\\", "/"),
         )
         const messages = settled.map((message, index) => {
           const encoded = encodeMessage(message)
@@ -124,7 +126,7 @@ const layer = Layer.effect(
             ...input.data.info,
             projectID: project.id,
             location: input.location,
-            subpath,
+            subpath: destinationSubpath,
           }))
         // Staged before the transaction, so its write lock isn't held while every file is written.
         if (media) yield* Effect.forEach(split, (row) => SessionBlob.save(row.blobs), { discard: true })
@@ -138,7 +140,7 @@ const layer = Layer.effect(
               version: app.version,
               projectID: project.id,
               location: input.location,
-              subpath,
+              subpath: destinationSubpath,
               title: input.data.info.title,
               agent: input.data.info.agent,
               model: input.data.info.model,

@@ -73,6 +73,35 @@ export function sameDirectory(a: string, b: string) {
   return containsDirectory(a, b) && containsDirectory(b, a)
 }
 
+/**
+ * `child` relative to `parent` with `/` separators ("" when they are the same directory), or undefined when
+ * `child` is outside `parent`. Segments are compared after `comparablePath` normalization instead of
+ * `path.relative`, so a POSIX-style root git may report under Cygwin/MSYS (`/home/user/probe`) still matches
+ * the same directory spelled as a Windows drive path (`D:/home/user/probe`), and Windows drive paths compare
+ * case-insensitively. A drive present on only one side is ignored; two different drives never match.
+ */
+export function subpath(parent: string, child: string) {
+  const root = comparablePath(parent)
+  const target = comparablePath(child)
+  const fold = (value: string) => /^[a-z]:\//i.test(value) || value.startsWith("//")
+  const foldCase = fold(root) || fold(target)
+  const segments = (value: string) => [
+    ...(value.startsWith("//") ? ["//"] : []),
+    ...value.split("/").filter((part) => part !== "" && part !== "."),
+  ]
+  const same = (a: string, b: string) => (foldCase ? a.toLowerCase() === b.toLowerCase() : a === b)
+  const rootParts = segments(root)
+  const targetParts = segments(target)
+  const rootDrive = rootParts[0] !== undefined && isDrive(rootParts[0]) ? rootParts[0] : undefined
+  const targetDrive = targetParts[0] !== undefined && isDrive(targetParts[0]) ? targetParts[0] : undefined
+  if (rootDrive && targetDrive && !same(rootDrive, targetDrive)) return undefined
+  const rootSegments = rootDrive && !targetDrive ? rootParts.slice(1) : rootParts
+  const targetSegments = targetDrive && !rootDrive ? targetParts.slice(1) : targetParts
+  if (targetSegments.length < rootSegments.length) return undefined
+  if (rootSegments.some((part, index) => !same(part, targetSegments[index]))) return undefined
+  return targetSegments.slice(rootSegments.length).join("/")
+}
+
 const MACHINE_NAME = /^[a-z][a-z0-9-]{1,62}$/
 const WORKSPACE_ID = /^wrk_[A-Za-z0-9_-]+$/
 

@@ -3,6 +3,7 @@ export * as SessionMove from "./move.js"
 import type { Session } from "@opencode/schema/session"
 import { makeGlobalNode } from "@opencode/util/effect/app-node"
 import { FSUtil } from "@opencode/util/fs-util"
+import { subpath } from "@opencode/util/path"
 import { Global } from "@opencode/util/global"
 import { Cause, Context, Effect, Layer, Schema } from "effect"
 import path from "path"
@@ -91,7 +92,9 @@ const layer = Layer.effect(
       const destination: SessionInbox.MovePayload = {
         location: Location.Ref.make({ directory, workspaceID: input.workspaceID }),
         projectID: project.id,
-        subpath: RelativePath.make(path.relative(project.directory, directory).replaceAll("\\", "/")),
+        subpath: RelativePath.make(
+          subpath(project.directory, directory) ?? path.relative(project.directory, directory).replaceAll("\\", "/"),
+        ),
       }
       yield* locations.contextEffect(destination.location).pipe(
         Effect.scoped,

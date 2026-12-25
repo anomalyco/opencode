@@ -8,6 +8,7 @@ import {
   isMachinePath,
   machineFileURL,
   parseMachinePath,
+  subpath,
   truncateMiddle,
 } from "./path.js"
 import machinePaths from "../test/fixtures/machine-paths.json" with { type: "json" }
@@ -106,6 +107,26 @@ describe("comparablePathKey", () => {
     expect(comparablePathKey("\\\\Server\\Share\\Repo\\")).toBe("//server/share/repo")
     expect(comparablePathKey("/Users/Example/Repo/")).toBe("/Users/Example/Repo")
     expect(comparablePathKey("/")).toBe("/")
+  })
+})
+
+describe("subpath", () => {
+  test("returns the relative path inside the parent, or empty for the parent itself", () => {
+    expect(subpath("C:\\Repo", "C:\\Repo\\src")).toBe("src")
+    expect(subpath("C:\\Repo", "c:/repo")).toBe("")
+    expect(subpath("/repo", "/repo/src/deep")).toBe("src/deep")
+    expect(subpath("/", "/")).toBe("")
+  })
+
+  test("matches a POSIX-style root against the same directory as a Windows drive path", () => {
+    expect(subpath("/home/user/probe", "D:\\home\\user\\probe")).toBe("")
+    expect(subpath("/home/user/probe", "D:/home/user/probe/sub/dir")).toBe("sub/dir")
+  })
+
+  test("rejects children outside the parent or on another drive", () => {
+    expect(subpath("C:\\Repo", "D:\\Repo\\src")).toBeUndefined()
+    expect(subpath("/repo", "/other/src")).toBeUndefined()
+    expect(subpath("/Repo", "/repo/src")).toBeUndefined()
   })
 })
 
