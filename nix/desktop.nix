@@ -112,13 +112,24 @@ let
     else
       builtins.head m;
 
-  # Official download first, followed by community mirrors from crates/terminal/build_support.rs.
+  # Community mirrors from crates/terminal/build_support.rs first and ziglang.org last
+  # (matching ZSF CI mirror policy). Range-capable (HTTP 206) mirrors lead and trail so
+  # fetchurl's `-C -` can resume partial downloads if an earlier mirror aborts mid-file.
   zigMirrors = name: [
-    "https://ziglang.org/download/${zigVersion}/${name}"
-    "https://ziglang.freetls.fastly.net/${name}"
-    "https://pkg.hexops.org/zig/${name}"
-    "https://zigmirror.hryx.net/zig/${name}"
+    "https://zig.squirl.dev/${name}"
+    "https://zig.chainsafe.dev/${name}"
+    "https://zigmirror.com/${name}"
+    "https://zig.vortan.dev/zig/${name}"
     "https://zig.linus.dev/zig/${name}"
+    "https://pkg.alexrp.com/zig/${name}"
+    "https://pkg.earth/zig/${name}"
+    "https://pkg.hexops.org/zig/${name}"
+    "https://zig.karearl.com/zig/${name}"
+    "https://zig.savalione.com/${name}"
+    "https://zig.mirror.mschae23.de/zig/${name}"
+    "https://zig.bcr.ist/${name}"
+    "https://ziglang.freetls.fastly.net/${name}"
+    "https://ziglang.org/download/${zigVersion}/${name}"
   ];
 
   mkZigArchive =
@@ -131,6 +142,26 @@ let
     fetchurl {
       urls = zigMirrors name;
       inherit hash;
+      # Match build_support.rs TLS/size guards (ZIG_ARCHIVE_MAX_BYTES = 128 MiB) and fail over
+      # on dead or stalled mirrors without cutting off users on slow connections. Do not pass
+      # --remove-on-error because nixpkgs fetchurl passes -C - (mutually exclusive in curl).
+      curlOptsList = [
+        "--proto"
+        "=https"
+        "--proto-redir"
+        "=https"
+        "--tlsv1.2"
+        "--max-filesize"
+        "134217728"
+        "--retry"
+        "0"
+        "--connect-timeout"
+        "15"
+        "--speed-limit"
+        "1024"
+        "--speed-time"
+        "30"
+      ];
     };
 
   zigArchive = mkZigArchive stdenv.buildPlatform.system (
