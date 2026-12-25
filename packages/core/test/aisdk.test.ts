@@ -891,6 +891,58 @@ it.effect("keeps malformed provider-executed AI SDK input terminal", () =>
   }),
 )
 
+it.effect("preserves string provider-executed tool results as text instead of json", () =>
+  Effect.gen(function* () {
+    const aisdk = yield* AISDK.Service
+    yield* aisdk.hook.sdk((event) => {
+      event.sdk = {
+        languageModel: () =>
+          streamModel([
+            {
+              type: "tool-call",
+              toolCallId: "call_str",
+              toolName: "custom_tool",
+              input: "{}",
+              providerExecuted: true,
+            },
+            {
+              type: "tool-result",
+              toolCallId: "call_str",
+              toolName: "custom_tool",
+              result: "a\nb",
+            },
+            {
+              type: "tool-call",
+              toolCallId: "call_obj",
+              toolName: "custom_tool",
+              input: "{}",
+              providerExecuted: true,
+            },
+            {
+              type: "tool-result",
+              toolCallId: "call_obj",
+              toolName: "custom_tool",
+              result: { ok: true },
+            },
+            { type: "finish", finishReason: { unified: "stop", raw: "stop" }, usage },
+          ]),
+      }
+    })
+
+    const resolved = yield* aisdk.model(model("hosted-test-ai-sdk"))
+    const events = Array.from(
+      yield* ai
+        .stream(ai.request({ model: resolved, prompt: "Run tools" }))
+        .pipe(Stream.runCollect, Effect.provide(client)),
+    )
+
+    const results = events.filter((event) => event.type === "tool-result")
+    expect(results).toHaveLength(2)
+    expect(results[0]?.result).toEqual({ type: "text", value: "a\nb" })
+    expect(results[1]?.result).toEqual({ type: "json", value: { ok: true } })
+  }),
+)
+
 const failingModel = (failure: unknown): LanguageModelV3 => ({
   specificationVersion: "v3",
   provider: "test",
