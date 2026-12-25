@@ -7,8 +7,8 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use crate::generation::{
-    Clock, GenerationRoute, GenerationStatus, PollConfig, ProgressEvent, StartedGeneration,
-    result_events, wait,
+    Clock, GenerationRoute, GenerationStatus, JobProgress, PollConfig, ProgressEvent,
+    StartedGeneration, result_events, wait,
 };
 use crate::media::image::collect_image_response;
 use crate::media::protocol::{
@@ -330,9 +330,10 @@ fn scripted_route(
                     "failed" => GenerationStatus::Failed {
                         error: AiError::invalid_output("test", "Generation ended failed", None),
                     },
-                    _ => GenerationStatus::Running {
+                    _ => GenerationStatus::from(JobProgress {
                         progress: Some((count as f64) / total),
-                    },
+                        ..JobProgress::default()
+                    }),
                 })
             })
         },
@@ -370,7 +371,7 @@ async fn generation_polls_running_to_completed_and_returns_result() {
         wait(
             StartedGeneration {
                 id: "gen_1".into(),
-                status: GenerationStatus::Running { progress: None },
+                status: GenerationStatus::running(),
                 route,
             },
             PollConfig::new().interval(Duration::from_secs(1)),
@@ -419,7 +420,7 @@ async fn generation_fails_with_poll_timeout_including_sub_millisecond() {
         wait(
             StartedGeneration {
                 id: "gen_1".into(),
-                status: GenerationStatus::Running { progress: None },
+                status: GenerationStatus::running(),
                 route,
             },
             PollConfig::new()
@@ -454,7 +455,7 @@ async fn generation_fails_with_poll_timeout_including_sub_millisecond() {
         wait(
             StartedGeneration {
                 id: "gen_1".into(),
-                status: GenerationStatus::Running { progress: None },
+                status: GenerationStatus::running(),
                 route: route2,
             },
             PollConfig::new()
@@ -492,7 +493,7 @@ async fn generation_stream_fails_at_deadline_when_status_poll_hangs() {
     let mut stream = result_events(
         StartedGeneration {
             id: "gen_1".into(),
-            status: GenerationStatus::Running { progress: None },
+            status: GenerationStatus::running(),
             route,
         },
         |p| format!("progress:{:?}", p.progress),
@@ -531,7 +532,7 @@ async fn generation_stream_fails_at_deadline_when_interval_exceeds_timeout() {
     let mut stream = result_events(
         StartedGeneration {
             id: "gen_1".into(),
-            status: GenerationStatus::Running { progress: None },
+            status: GenerationStatus::running(),
             route,
         },
         |p| format!("progress:{}", p.id),
@@ -569,7 +570,7 @@ async fn generation_surfaces_route_failure_and_streams_progress_then_result() {
         wait(
             StartedGeneration {
                 id: "gen_1".into(),
-                status: GenerationStatus::Running { progress: None },
+                status: GenerationStatus::running(),
                 route,
             },
             PollConfig::new().interval(Duration::from_secs(1)),
@@ -592,7 +593,7 @@ async fn generation_surfaces_route_failure_and_streams_progress_then_result() {
     let mut stream = result_events(
         StartedGeneration {
             id: "gen_1".into(),
-            status: GenerationStatus::Running { progress: None },
+            status: GenerationStatus::running(),
             route: route2,
         },
         |p: ProgressEvent| json!({ "type": "generation-progress", "id": p.id, "progress": p.progress }),
@@ -646,7 +647,7 @@ async fn generation_wait_drop_cancels_upstream_and_bounds_hung_cancel() {
     let route = GenerationRoute::new(
         move || {
             p.notify_one();
-            Box::pin(async { Ok(GenerationStatus::Running { progress: None }) })
+            Box::pin(async { Ok(GenerationStatus::running()) })
         },
         || Box::pin(async { Ok("unused".to_owned()) }),
         Some(Arc::new(move || {
@@ -659,7 +660,7 @@ async fn generation_wait_drop_cancels_upstream_and_bounds_hung_cancel() {
         Box::pin(wait(
             StartedGeneration {
                 id: "gen_drop".into(),
-                status: GenerationStatus::Running { progress: None },
+                status: GenerationStatus::running(),
                 route,
             },
             PollConfig::new().interval(Duration::from_secs(10)),
@@ -693,7 +694,7 @@ async fn generation_wait_drop_cancels_upstream_and_bounds_hung_cancel() {
     let hang_route = GenerationRoute::new(
         move || {
             ph.notify_one();
-            Box::pin(async { Ok(GenerationStatus::Running { progress: None }) })
+            Box::pin(async { Ok(GenerationStatus::running()) })
         },
         || Box::pin(async { Ok("unused".to_owned()) }),
         Some(Arc::new(move || {
@@ -709,7 +710,7 @@ async fn generation_wait_drop_cancels_upstream_and_bounds_hung_cancel() {
         Box::pin(wait(
             StartedGeneration {
                 id: "gen_hang".into(),
-                status: GenerationStatus::Running { progress: None },
+                status: GenerationStatus::running(),
                 route: hang_route,
             },
             PollConfig::new().interval(Duration::from_secs(10)),
@@ -739,9 +740,10 @@ async fn generation_stream_drop_cancels_upstream_even_if_cancel_fails() {
     let route = GenerationRoute::new(
         || {
             Box::pin(async {
-                Ok(GenerationStatus::Running {
+                Ok(GenerationStatus::from(JobProgress {
                     progress: Some(0.25),
-                })
+                    ..JobProgress::default()
+                }))
             })
         },
         || Box::pin(async { Ok("unused".to_owned()) }),
@@ -754,7 +756,7 @@ async fn generation_stream_drop_cancels_upstream_even_if_cancel_fails() {
     let mut stream = result_events(
         StartedGeneration {
             id: "gen_stream_drop".into(),
-            status: GenerationStatus::Running { progress: None },
+            status: GenerationStatus::running(),
             route,
         },
         |p: ProgressEvent| p.id,
@@ -797,7 +799,7 @@ async fn generation_drop_after_terminal_status_does_not_cancel() {
         Box::pin(wait(
             StartedGeneration {
                 id: "gen_done".into(),
-                status: GenerationStatus::Running { progress: None },
+                status: GenerationStatus::running(),
                 route,
             },
             PollConfig::new().interval(Duration::from_secs(1)),
@@ -1146,7 +1148,7 @@ impl ImageRouteProtocol for TestQueuedImageProtocol {
             let (_, doc): (_, TestQueuedStart) = TEST_QUEUED_IMG.decode_json(response).await?;
             Ok(StartedToken {
                 token: doc.id,
-                status: GenerationStatus::Running { progress: None },
+                status: GenerationStatus::running(),
             })
         })
     }
@@ -1166,9 +1168,10 @@ impl ImageRouteProtocol for TestQueuedImageProtocol {
                 out.failed("failed", crate::media::protocol::FailureKind::Provider)
             })?;
             Ok(match status {
-                GenerationStatus::Running { .. } => GenerationStatus::Running {
+                GenerationStatus::Running(_) => GenerationStatus::from(JobProgress {
                     progress: doc.progress,
-                },
+                    ..JobProgress::default()
+                }),
                 other => other,
             })
         })

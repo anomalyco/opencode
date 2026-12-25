@@ -295,8 +295,8 @@ pub use media::image::{
     ImageClient, ImageEvent, ImageEventStream, ImageFinishEvent, ImageRequest, ImageResponse,
 };
 pub use media::job::{
-    AwaitOptions, Clock, DEFAULT_POLL_INTERVAL, DEFAULT_POLL_TIMEOUT, Job, JobOptions, JobStatus,
-    PollConfig, ProgressEvent, SystemClock,
+    AwaitOptions, Clock, DEFAULT_POLL_INTERVAL, DEFAULT_POLL_TIMEOUT, Job, JobOptions, JobProgress,
+    JobStatus, PollConfig, ProgressEvent, SystemClock,
 };
 #[cfg(feature = "speech")]
 pub use media::speech::{

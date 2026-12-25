@@ -9,7 +9,7 @@ use serde_json::{Map, Value, json};
 
 use crate::api::Api;
 use crate::error::Result;
-use crate::generation::GenerationStatus;
+use crate::generation::{GenerationStatus, JobProgress};
 use crate::media::protocol::{
     DecodeContext, FailureKind, MediaBody, MediaIdentity, MediaProtocolKind, MediaReference,
     PollContext, StartedToken, StatusState, TextOutput, VideoRouteProtocol, encode_uri_component,
@@ -213,7 +213,7 @@ impl VideoRouteProtocol for XaiVideoProtocol {
             let (_output, decoded): (_, XaiStartDoc) = ROUTE.decode_json(response).await?;
             Ok(StartedToken {
                 token: decoded.request_id,
-                status: GenerationStatus::Running { progress: None },
+                status: GenerationStatus::running(),
             })
         })
     }
@@ -231,9 +231,21 @@ impl VideoRouteProtocol for XaiVideoProtocol {
             let (output, decoded): (_, XaiVideoStatusDoc) = ROUTE.decode_json(response).await?;
             let status = map_job_status(&output, &decoded)?;
             match status {
-                GenerationStatus::Running { .. } => Ok(GenerationStatus::Running {
+                GenerationStatus::Running(_) => Ok(GenerationStatus::from(JobProgress {
                     progress: progress_fraction(decoded.progress),
-                }),
+                    window: decoded.window,
+                    total_windows: decoded.total_windows,
+                    rendered_seconds: decoded.rendered_s,
+                    eta_seconds: decoded.eta_s,
+                    queue_position: decoded.queue_position,
+                    queue_wait_seconds: decoded.queue_wait_s,
+                    phase: decoded.phase,
+                    step: decoded.step,
+                    total_steps: decoded.total_steps,
+                    refine_step: decoded.refine_step,
+                    refine_total: decoded.refine_total,
+                    preview_urls: decoded.preview_urls,
+                })),
                 other => Ok(other),
             }
         })
@@ -326,7 +338,18 @@ struct XaiStartDoc {
 struct XaiVideoStatusDoc {
     status: String,
     progress: Option<f64>,
+    queue_position: Option<u64>,
+    queue_wait_s: Option<f64>,
+    step: Option<u64>,
+    total_steps: Option<u64>,
+    window: Option<u64>,
+    total_windows: Option<u64>,
+    rendered_s: Option<f64>,
+    eta_s: Option<f64>,
     phase: Option<String>,
+    refine_step: Option<u64>,
+    refine_total: Option<u64>,
+    preview_urls: Option<Vec<String>>,
     video: Option<XaiVideoResult>,
     error: Option<XaiVideoError>,
     model: Option<String>,
