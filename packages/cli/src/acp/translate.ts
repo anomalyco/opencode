@@ -56,6 +56,7 @@ export type TurnState = {
   /** Background shells that will wake their session, with the inbox ID of their notice once it is queued. */
   readonly shells: ReadonlyMap<string, string | undefined>
   readonly asks: ReadonlySet<string>
+  readonly streamed: ReadonlyMap<string, string>
   readonly finish?: SessionMessage.Assistant["finish"]
   readonly usage?: { readonly turn: TokenUsage.Info; readonly last: TokenUsage.Info }
   readonly stepError?: SessionError.Error
@@ -93,6 +94,7 @@ export const initial: TurnState = {
   openChildren: new Set(),
   shells: new Map(),
   asks: new Set(),
+  streamed: new Map(),
 }
 
 export function fold(state: TurnState, event: OpenCodeEvent, ctx: TurnContext): Folded {
@@ -189,7 +191,12 @@ export function response(state: TurnState, sessionID: string, terminal: Terminal
 export function abandon(state: TurnState, ctx: TurnContext): Folded {
   const compaction = state.compactions.get(ctx.sessionID)
   return {
-    state: { ...state, tools: new Map(), compactions: without(state.compactions, ctx.sessionID) },
+    state: {
+      ...state,
+      tools: new Map(),
+      streamed: new Map(),
+      compactions: without(state.compactions, ctx.sessionID),
+    },
     outputs: [
       ...[...state.tools.values()].flatMap((tool) =>
         route(ctx, state.children.get(tool.sessionID), {
@@ -321,23 +328,51 @@ function sessionEvent(state: TurnState, event: OpenCodeEvent, ctx: TurnContext, 
       return { state, outputs: update ? send(update) : [] }
     }
     case "session.text.delta":
+    case "session.reasoning.delta": {
+      const reasoning = event.type === "session.reasoning.delta"
+      const key = streamKey(
+        sessionID,
+        reasoning ? "reasoning" : "text",
+        event.data.assistantMessageID,
+        event.data.ordinal,
+      )
       return {
-        state,
+        state: {
+          ...state,
+          streamed: new Map(state.streamed).set(key, (state.streamed.get(key) ?? "") + event.data.delta),
+        },
         outputs: send({
-          sessionUpdate: "agent_message_chunk",
-          messageId: event.data.assistantMessageID,
+          sessionUpdate: reasoning ? "agent_thought_chunk" : "agent_message_chunk",
+          messageId: reasoning
+            ? reasoningMessageID(event.data.assistantMessageID, event.data.ordinal)
+            : event.data.assistantMessageID,
           content: { type: "text", text: event.data.delta },
         }),
       }
-    case "session.reasoning.delta":
+    }
+    case "session.text.ended":
+    case "session.reasoning.ended": {
+      const reasoning = event.type === "session.reasoning.ended"
+      const key = streamKey(
+        sessionID,
+        reasoning ? "reasoning" : "text",
+        event.data.assistantMessageID,
+        event.data.ordinal,
+      )
+      const tail = missingTail(state.streamed.get(key) ?? "", event.data.text)
       return {
-        state,
-        outputs: send({
-          sessionUpdate: "agent_thought_chunk",
-          messageId: reasoningMessageID(event.data.assistantMessageID, event.data.ordinal),
-          content: { type: "text", text: event.data.delta },
-        }),
+        state: state.streamed.has(key) ? { ...state, streamed: without(state.streamed, key) } : state,
+        outputs: tail
+          ? send({
+              sessionUpdate: reasoning ? "agent_thought_chunk" : "agent_message_chunk",
+              messageId: reasoning
+                ? reasoningMessageID(event.data.assistantMessageID, event.data.ordinal)
+                : event.data.assistantMessageID,
+              content: { type: "text", text: tail },
+            })
+          : [],
       }
+    }
     case "session.tool.input.started":
       return {
         state: {
@@ -514,6 +549,14 @@ function sessionIDFromEvent(event: OpenCodeEvent) {
 
 function toolKey(sessionID: string, id: string) {
   return `${sessionID}:${id}`
+}
+
+function streamKey(sessionID: string, kind: "text" | "reasoning", messageID: string, ordinal: number) {
+  return `${sessionID}:${kind}:${messageID}:${ordinal}`
+}
+
+function missingTail(emitted: string, final: string) {
+  return final.startsWith(emitted) ? final.slice(emitted.length) : ""
 }
 
 function resolveStopReason(input: {

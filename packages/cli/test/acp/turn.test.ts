@@ -13,6 +13,7 @@ import {
   stepEnded,
   succeeded,
   textDelta,
+  textEnded,
   toolCalled,
   toolStarted,
   toolSucceeded,
@@ -315,6 +316,35 @@ describe("acp turn events over the wire", () => {
     ])
   })
 
+  test("carries streamed child text across prompt handoff without duplicating ended chunks", async () => {
+    await using acp = await startSession({
+      capabilities: { childSessionUpdates: true },
+      onPrompt: ({ sessionID, id }) =>
+        acp.server.prompts.length > 1
+          ? turn(sessionID, id, textEnded("ses_background", "msg_bg", "hello"), succeeded("ses_background"))
+          : turn(
+              sessionID,
+              id,
+              childCreated("ses_background", sessionID, "Research"),
+              durableEvent("session.execution.started", { sessionID: "ses_background" }),
+            ),
+    })
+
+    expect((await acp.prompt(acp.sessionId, "first")).stopReason).toBe("end_turn")
+    acp.server.send(textDelta("ses_background", "msg_bg", "hel"))
+    await acp.until(() => acp.childUpdates.some((item) => item.type === "update"), "child delta")
+    expect((await acp.prompt(acp.sessionId, "second")).stopReason).toBe("end_turn")
+
+    expect(
+      acp.childUpdates.flatMap((item) =>
+        item.type === "update" && item.update.sessionUpdate === "agent_message_chunk" ? [item.update.content] : [],
+      ),
+    ).toEqual([
+      { type: "text", text: "hel" },
+      { type: "text", text: "lo" },
+    ])
+  })
+
   test("cancels unsupported session forms so execution can continue", async () => {
     await using acp = await startSession({
       onPrompt: ({ sessionID, id }) => [
@@ -352,7 +382,9 @@ describe("acp turn events over the wire", () => {
 
     acp.server.active.add(acp.sessionId)
     expect(await steer()).toEqual({ outcome: "injected" })
-    expect(acp.server.prompts).toEqual([expect.objectContaining({ text: "redirect", delivery: "steer", resume: false })])
+    expect(acp.server.prompts).toEqual([
+      expect.objectContaining({ text: "redirect", delivery: "steer", resume: false }),
+    ])
   })
 })
 

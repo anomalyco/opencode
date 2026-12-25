@@ -636,6 +636,7 @@ function inherit(state: ACPTranslate.TurnState): ACPTranslate.TurnState {
     shells: state.shells,
     asks: state.asks,
     tools: state.tools,
+    streamed: state.streamed,
   }
 }
 
