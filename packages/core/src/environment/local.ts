@@ -66,13 +66,33 @@ export const localFiles: Files = {
       return entries.map((entry) => ({ name: entry.name, type: fileType(entry) }))
     }),
   write: (value, bytes) =>
-    attempt(value, () =>
-      fs.writeFile(value, bytes).catch(async (cause: unknown) => {
+    attempt(value, async () => {
+      const target = await fs.realpath(value).catch((cause: unknown) => {
         if (errorCode(cause) !== "ENOENT") throw cause
-        await mkdir(path.dirname(value))
-        await fs.writeFile(value, bytes)
-      }),
-    ),
+        return value
+      })
+      await mkdir(path.dirname(target))
+      const temporary = path.join(path.dirname(target), `.${path.basename(target)}.${randomUUID()}.opencode-tmp`)
+      let staged = false
+      try {
+        const initial = await fs.lstat(target).catch((cause: unknown) => {
+          if (errorCode(cause) !== "ENOENT") throw cause
+          return undefined
+        })
+        const handle = await fs.open(temporary, "wx", initial?.isFile() ? 0o600 : 0o666)
+        staged = true
+        try {
+          await writeAll(handle, bytes)
+          if (initial?.isFile() && process.platform !== "win32") await handle.chmod(initial.mode & 0o777)
+        } finally {
+          await handle.close()
+        }
+        await fs.rename(temporary, target)
+        staged = false
+      } finally {
+        if (staged) await fs.rm(temporary, { force: true }).catch(() => undefined)
+      }
+    }),
   remove: (value) => attempt(value, () => fs.rm(value, { recursive: true, force: true })),
   move: (from, to) =>
     Effect.gen(function* () {

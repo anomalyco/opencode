@@ -425,6 +425,40 @@ describe("localFiles", () => {
 
   const posixTest = process.platform === "win32" ? it.live.skip : it.live
 
+  posixTest("writes through a symlink without replacing it", () =>
+    Effect.gen(function* () {
+      const tmp = yield* tmpdirScoped()
+      const target = path.join(tmp.path, "target.txt")
+      const link = path.join(tmp.path, "link.txt")
+      yield* Effect.promise(async () => {
+        await fs.writeFile(target, "before")
+        await fs.symlink(target, link)
+      })
+
+      yield* Environment.localFiles.write(link, new TextEncoder().encode("after"))
+
+      expect((yield* Effect.promise(() => fs.lstat(link))).isSymbolicLink()).toBe(true)
+      expect(yield* Effect.promise(() => fs.readFile(target, "utf8"))).toBe("after")
+    }),
+  )
+
+  it.live("cleans up a staged write when the target cannot be replaced", () =>
+    Effect.gen(function* () {
+      const tmp = yield* tmpdirScoped()
+      const target = path.join(tmp.path, "target")
+      yield* Effect.promise(async () => {
+        await fs.mkdir(target)
+        await fs.writeFile(path.join(target, "keep.txt"), "original")
+      })
+
+      expect(
+        yield* Environment.localFiles.write(target, new TextEncoder().encode("replacement")).pipe(Effect.flip),
+      ).toBeInstanceOf(Failed)
+      expect(yield* Effect.promise(() => fs.readdir(tmp.path))).toEqual(["target"])
+      expect(yield* Effect.promise(() => fs.readFile(path.join(target, "keep.txt"), "utf8"))).toBe("original")
+    }),
+  )
+
   posixTest("strips setuid, setgid and sticky bits from a replaced file while keeping its permissions", () =>
     Effect.gen(function* () {
       const tmp = yield* tmpdirScoped()
