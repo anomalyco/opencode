@@ -234,20 +234,30 @@ if (__ocIsSea()) {
     }
   }
 }
-process.env.OPENCODE_NODE_ASSETS_DIR = __ocAssetRoot
-process.env.OTUI_ASSET_ROOT = __ocAssetRoot
-process.env.OPENCODE_NODE_PTY_PATH = __ocPath.join(__ocAssetRoot, ${JSON.stringify(input.target.nodePtyEntryAsset)})
-process.env.OPENCODE_PARCEL_WATCHER_PATH = __ocPath.join(__ocAssetRoot, ${JSON.stringify(input.target.parcelWatcherAsset)})
-process.env.OPENCODE_PHOTON_WASM_PATH = __ocPath.join(__ocAssetRoot, ${JSON.stringify(photonWasmAsset)})
-process.env.FFF_BINARY_PATH = __ocPath.join(__ocAssetRoot, ${JSON.stringify(input.target.fffAsset)})
-process.env.OPENCODE_FFF_FFI_PATH = __ocPath.join(__ocAssetRoot, ${JSON.stringify(input.target.fffFfiAsset)})
-process.env.OPENCODE_RIPGREP_PATH = __ocPath.join(__ocAssetRoot, ${JSON.stringify(input.target.ripgrepAsset)})
-if (__ocPersistentPty && !process.env.OPENCODE_PTY_BIN) process.env.OPENCODE_PTY_BIN = __ocPath.join(__ocAssetRoot, __ocPersistentPty)
+// Every variable set here is listed in OPENCODE_LAUNCHER_ENV so agent shell commands and session environments can
+// drop them: another opencode started from such a shell must use its own assets, not this build's.
+const __ocLauncherEnv = new Set((process.env.OPENCODE_LAUNCHER_ENV ?? "").split(",").filter(Boolean))
+const __ocSetEnv = (__ocName, __ocValue) => {
+  process.env[__ocName] = __ocValue
+  __ocLauncherEnv.add(__ocName)
+}
+__ocSetEnv("OPENCODE_NODE_ASSETS_DIR", __ocAssetRoot)
+__ocSetEnv("OTUI_ASSET_ROOT", __ocAssetRoot)
+__ocSetEnv("OPENCODE_NODE_PTY_PATH", __ocPath.join(__ocAssetRoot, ${JSON.stringify(input.target.nodePtyEntryAsset)}))
+__ocSetEnv("OPENCODE_PARCEL_WATCHER_PATH", __ocPath.join(__ocAssetRoot, ${JSON.stringify(input.target.parcelWatcherAsset)}))
+__ocSetEnv("OPENCODE_PHOTON_WASM_PATH", __ocPath.join(__ocAssetRoot, ${JSON.stringify(photonWasmAsset)}))
+__ocSetEnv("FFF_BINARY_PATH", __ocPath.join(__ocAssetRoot, ${JSON.stringify(input.target.fffAsset)}))
+__ocSetEnv("OPENCODE_FFF_FFI_PATH", __ocPath.join(__ocAssetRoot, ${JSON.stringify(input.target.fffFfiAsset)}))
+__ocSetEnv("OPENCODE_RIPGREP_PATH", __ocPath.join(__ocAssetRoot, ${JSON.stringify(input.target.ripgrepAsset)}))
+// A value listed in an inherited OPENCODE_LAUNCHER_ENV came from a parent launcher, not the user: replace it.
+if (__ocPersistentPty && (!process.env.OPENCODE_PTY_BIN || __ocLauncherEnv.has("OPENCODE_PTY_BIN")))
+  __ocSetEnv("OPENCODE_PTY_BIN", __ocPath.join(__ocAssetRoot, __ocPersistentPty))
 try {
   globalThis.__OPENCODE_FFF_FFI = require(process.env.OPENCODE_FFF_FFI_PATH)
 } catch {}
 globalThis.__OPENCODE_PHOTON_WASM_PATH = process.env.OPENCODE_PHOTON_WASM_PATH
-if (process.platform === "linux") process.env.OPENTUI_LIBC = "glibc"`
+if (process.platform === "linux") __ocSetEnv("OPENTUI_LIBC", "glibc")
+process.env.OPENCODE_LAUNCHER_ENV = [...__ocLauncherEnv].join(",")`
 }
 
 export type NodeBuildInput = {

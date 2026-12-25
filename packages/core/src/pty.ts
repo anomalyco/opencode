@@ -181,8 +181,11 @@ const layer = Layer.effect(
       const command = input.command || (yield* shell.resolve({ priority: "config" }))
       const args = ShellSelect.login(command) ? [...(input.args ?? []), "-l"] : [...(input.args ?? [])]
       const cwd = input.cwd || location.directory
+      // The standalone Node launcher points these at its own extracted assets; an opencode started in the terminal
+      // must use its own.
+      const launcherEnv = new Set(["OPENCODE_LAUNCHER_ENV", ...(process.env.OPENCODE_LAUNCHER_ENV ?? "").split(",")])
       const env = {
-        ...process.env,
+        ...Object.fromEntries(Object.entries(process.env).filter(([name]) => !launcherEnv.has(name))),
         ...input.env,
         TERM: "xterm-256color",
         OPENCODE_TERMINAL: "1",

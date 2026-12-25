@@ -12,11 +12,17 @@ export const password = Config.Redacted("OPENCODE_PASSWORD").pipe(
   Config.withDefault(undefined),
 )
 
+// Asset paths the standalone Node launcher set for this process are not the user's environment.
 export function session() {
+  const excluded = new Set([
+    "OPENCODE_PASSWORD",
+    "OPENCODE_SERVER_PASSWORD",
+    "OPENCODE_LAUNCHER_ENV",
+    ...(process.env.OPENCODE_LAUNCHER_ENV ?? "").split(","),
+  ])
   return Object.fromEntries(
     Object.entries(process.env).filter(
-      (entry): entry is [string, string] =>
-        entry[1] !== undefined && entry[0] !== "OPENCODE_PASSWORD" && entry[0] !== "OPENCODE_SERVER_PASSWORD",
+      (entry): entry is [string, string] => entry[1] !== undefined && !excluded.has(entry[0]),
     ),
   )
 }

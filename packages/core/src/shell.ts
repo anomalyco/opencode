@@ -934,13 +934,19 @@ const layer = () =>
         const baseEnv = target.local
           ? ((Schema.is(SessionSchema.ID)(sessionID) ? yield* environments.get(sessionID) : undefined) ?? process.env)
           : undefined
+        // The standalone Node launcher points these at its own extracted assets; another opencode started from a
+        // command must not inherit them. The session environment's client may be a launcher build too.
+        const launcherEnv = new Set(["OPENCODE_LAUNCHER_ENV", ...(process.env.OPENCODE_LAUNCHER_ENV ?? "").split(",")])
         const cwdBase = workingDirectory.environment.id === target.id ? workingDirectory.absolute : location.directory
         const invocation: ShellCreateBefore = {
           command: input.command,
           cwd: input.cwd ?? cwdBase,
           timeout: input.timeout ?? 0,
           shell: target.shell ?? input.shell ?? (yield* shell.resolve({ priority: "config" })),
-          env: { ...baseEnv, ...NON_INTERACTIVE_ENV },
+          env: {
+            ...(baseEnv && Object.fromEntries(Object.entries(baseEnv).filter(([name]) => !launcherEnv.has(name)))),
+            ...NON_INTERACTIVE_ENV,
+          },
         }
         yield* hooks.trigger("shell", "create.before", invocation)
         if (before) yield* before(invocation)
