@@ -75,7 +75,7 @@ const Listed = Schema.Struct({
 
 /**
  * The models the signed-in account itself can use, with the service tiers each one offers there, refreshed like GitHub
- * Copilot's list and shared across Locations. `current` maps each model ID to its tiers ("priority", "ultrafast", ...),
+ * Copilot's list and shared across Locations. `current(connection)` maps each model ID to its tiers ("priority", "ultrafast", ...),
  * and is undefined until the first good load for the active account, so callers fall back to the models.dev list.
  * A failed or empty load keeps the account's last good list.
  */
@@ -89,9 +89,9 @@ export const live = Effect.fnUntraced(function* (
   const cache = yield* SharedCache.Service
   const credentials = yield* Credential.Service
   const http = HttpClient.filterStatusOk(yield* HttpClient.HttpClient)
-  return yield* ProviderRefresh.start({
+  const state = yield* ProviderRefresh.start({
     integrationID: "openai",
-    initial: undefined as Readonly<Record<string, readonly string[]>> | undefined,
+    initial: undefined as { key: string; models: Readonly<Record<string, readonly string[]>> } | undefined,
     active: ctx.integration.connection.active("openai"),
     reload: ctx.provider.reload(),
     load: Effect.fn("OpenAISubscriptionModels.live")(function* (_, options) {
@@ -100,10 +100,12 @@ export const live = Effect.fnUntraced(function* (
       if (!stored.connection || stored.credential?.type !== "oauth" || !input.methods.has(stored.credential.methodID))
         return { connection: stored.connection, value: undefined, poll: false }
       const { connection, credential } = yield* activeCredential(ctx, "openai")
-      if (!connection || credential?.type !== "oauth") return { connection, value: undefined }
+      if (!connection || credential?.type !== "oauth" || !input.methods.has(credential.methodID))
+        return { connection, value: undefined }
+      const key = IntegrationConnection.key(connection)!
       const value = yield* cache
         .get({
-          key: `openai-subscription-models:${credential.methodID}:${IntegrationConnection.key(connection)}`,
+          key: `openai-subscription-models:${credential.methodID}:${key}`,
           ...options,
           load: http
             .execute(input.request(credential).pipe(HttpClientRequest.setHeader("User-Agent", App.useragent(ctx.app))))
@@ -122,9 +124,16 @@ export const live = Effect.fnUntraced(function* (
             ),
         })
         .pipe(Effect.orElseSucceed(() => undefined))
-      return { connection, value }
+      return { connection, value: value && { key, models: value } }
     }),
   })
+  // The provider can reload before the new account's model request completes.
+  return {
+    current(connection: Parameters<typeof IntegrationConnection.key>[0]) {
+      const list = state.current
+      return list && list.key === IntegrationConnection.key(connection) ? list.models : undefined
+    },
+  }
 })
 
 // The speeds these sign-ins offer, by model ID suffix, and the tier each one asks for. Any other tier the account

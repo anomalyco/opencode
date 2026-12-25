@@ -1,11 +1,11 @@
 import { Money } from "@opencode/schema/money"
 import { Agent } from "@opencode/schema/agent"
 import { Session } from "@opencode/core/session"
-import { ai, AIError, HttpContext, Message } from "@opencode/ai/effect"
+import { ai, AI, AIError, HttpContext, Message } from "@opencode/ai/effect"
 import { compileRequest } from "@opencode/ai/testing"
 import { describe, expect } from "bun:test"
 // import { DateTime, Deferred, Effect, Schedule } from "effect"
-import { Effect } from "effect"
+import { Deferred, Effect, Layer } from "effect"
 import { HttpClient, HttpClientResponse } from "effect/http"
 import { TestClock } from "effect/testing"
 import { exportJWK, generateKeyPair, SignJWT } from "jose"
@@ -921,8 +921,10 @@ describe("ChatGPTPlugin", () => {
     }),
   )
 
-  it.effect("lets the account's own list replace the models.dev list once it loads", () =>
+  it.effect("uses the active ChatGPT account for requests and only its own live model list", () =>
     Effect.gen(function* () {
+      const release = yield* Deferred.make<void>()
+      const resolver = yield* ModelResolver.Service
       const catalog = yield* Provider.Service
       const models = yield* Model.Service
       const credentials = yield* Credential.Service
@@ -936,7 +938,7 @@ describe("ChatGPTPlugin", () => {
           model.modelID = Model.ID.make("gpt-6.2-sol")
         })
       })
-      yield* credentials.create({
+      const first = yield* credentials.create({
         integrationID: Integration.ID.make("openai"),
         value: Credential.OAuth.make({
           type: "oauth",
@@ -951,6 +953,15 @@ describe("ChatGPTPlugin", () => {
       yield* addPlugin(
         HttpClient.make((request) => {
           requests.push(`${request.url} ${request.headers.authorization}`)
+          if (request.headers.authorization === "Bearer second")
+            return Deferred.await(release).pipe(
+              Effect.as(
+                HttpClientResponse.fromWeb(
+                  request,
+                  Response.json({ models: [{ slug: "gpt-6-sol", visibility: "list", supported_in_api: true }] }),
+                ),
+              ),
+            )
           return Effect.succeed(
             HttpClientResponse.fromWeb(
               request,
@@ -999,7 +1010,49 @@ describe("ChatGPTPlugin", () => {
         const model = required(yield* models.get(Provider.ID.openai, Model.ID.make(id)))
         expect(model.capabilities.input).toEqual(["text", "pdf"])
       }
-    }),
+      const check = Effect.fn(function* (id: Credential.ID, token: string) {
+        const resolved = required(yield* resolver.resolve(Model.Ref.parse("openai/gpt-6.2-sol")))
+        expect(resolved.credentialID).toBe(id)
+        const sent: string[] = []
+        const http = HttpClient.make((request) => {
+          sent.push(`${request.url} ${request.headers.authorization}`)
+          return Effect.succeed(HttpClientResponse.fromWeb(request, new Response(null, { status: 400 })))
+        })
+        yield* ai.generate({ model: resolved.model, prompt: "Hello" }).pipe(
+          Effect.provide(AI.layer.pipe(Layer.provide(Layer.succeed(HttpClient.HttpClient, http)), Layer.fresh)),
+          Effect.provideService(HttpClient.HttpClient, http),
+          Effect.exit,
+        )
+        expect(sent).toEqual([`https://api.openai.com/v1/responses Bearer ${token}`])
+      })
+      yield* check(first.id, "chatgpt-token")
+      // A second ChatGPT account has no cached list yet. Until it loads, use
+      // the catalog, never the previous account's priority speed.
+      const second = yield* credentials.create({
+        integrationID: Integration.ID.make("openai"),
+        activate: false,
+        value: Credential.OAuth.make({
+          type: "oauth",
+          methodID: Integration.MethodID.make("chatgpt-token-sharing"),
+          access: "second",
+          refresh: "second-refresh",
+          expires: Date.now() + 60 * 60_000,
+          metadata: { clientID: "second-client" },
+        }),
+      })
+      yield* credentials.activate(second.id)
+      yield* drain
+      expect(requests).toContain("https://api.openai.com/v1/models Bearer second")
+      yield* check(second.id, "second")
+      expect(yield* available).toBe("gpt-6-sol,gpt-6.2-sol")
+      yield* Deferred.succeed(release, undefined)
+      yield* drain
+      expect(yield* available).toBe("gpt-6-sol")
+      yield* credentials.activate(first.id)
+      yield* drain
+      expect(yield* available).toBe("gpt-6.2-sol,gpt-6.2-sol-fast")
+      yield* check(first.id, "chatgpt-token")
+    }).pipe(Effect.provide(ModelResolver.layer)),
   )
 
   it.effect("keeps the token-sharing safeguards when the token cannot be refreshed at load", () =>
