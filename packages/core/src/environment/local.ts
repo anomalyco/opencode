@@ -67,10 +67,7 @@ export const localFiles: Files = {
     }),
   write: (value, bytes) =>
     attempt(value, async () => {
-      const target = await fs.realpath(value).catch((cause: unknown) => {
-        if (errorCode(cause) !== "ENOENT") throw cause
-        return value
-      })
+      const target = await resolveWriteTarget(value)
       await mkdir(path.dirname(target))
       const temporary = path.join(path.dirname(target), `.${path.basename(target)}.${randomUUID()}.opencode-tmp`)
       let staged = false
@@ -256,6 +253,18 @@ const mkdir = (value: string): Promise<void> =>
 
 const errorCode = (cause: unknown) =>
   cause !== null && typeof cause === "object" && "code" in cause ? cause.code : undefined
+
+async function resolveWriteTarget(value: string): Promise<string> {
+  return fs.realpath(value).catch(async (cause: unknown) => {
+    if (errorCode(cause) !== "ENOENT") throw cause
+    const link = await fs.lstat(value).catch((cause: unknown) => {
+      if (errorCode(cause) !== "ENOENT") throw cause
+      return undefined
+    })
+    if (!link?.isSymbolicLink()) return value
+    return resolveWriteTarget(path.resolve(path.dirname(value), await fs.readlink(value)))
+  })
+}
 
 const isMissing = (cause: unknown) => {
   const code = errorCode(cause)

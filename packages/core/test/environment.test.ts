@@ -430,15 +430,20 @@ describe("localFiles", () => {
       const tmp = yield* tmpdirScoped()
       const target = path.join(tmp.path, "target.txt")
       const link = path.join(tmp.path, "link.txt")
+      const dangling = path.join(tmp.path, "dangling.txt")
       yield* Effect.promise(async () => {
         await fs.writeFile(target, "before")
         await fs.symlink(target, link)
+        await fs.symlink("future.txt", dangling)
       })
 
       yield* Environment.localFiles.write(link, new TextEncoder().encode("after"))
+      yield* Environment.localFiles.write(dangling, new TextEncoder().encode("created"))
 
       expect((yield* Effect.promise(() => fs.lstat(link))).isSymbolicLink()).toBe(true)
       expect(yield* Effect.promise(() => fs.readFile(target, "utf8"))).toBe("after")
+      expect((yield* Effect.promise(() => fs.lstat(dangling))).isSymbolicLink()).toBe(true)
+      expect(yield* Effect.promise(() => fs.readFile(path.join(tmp.path, "future.txt"), "utf8"))).toBe("created")
     }),
   )
 
