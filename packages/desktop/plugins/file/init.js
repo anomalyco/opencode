@@ -10,6 +10,43 @@ const panel = require("./panel");
 // The panel's id: its tabs key as `file:<instance>`, as Desktop's.
 const PANEL = "main";
 
+// `raw` outside `dir` as the absolute path Files reads it by, `..` resolved (`../notes.md`,
+// `/tmp/out.log`, `C:\notes.md`); null for a UNC or drive-relative path, for a relative one
+// against a folder that isn't rooted locally (a UNC share), and for the folder itself or a
+// root. The host checks it again.
+function outsidePath(raw, dir) {
+    const norm = raw.replace(/\\/g, "/");
+    if (norm.trim() === "") {
+        return null;
+    }
+    const rooted = (norm.startsWith("/") && !norm.startsWith("//")) || /^[A-Za-z]:\//.test(norm);
+    const folder = normalize(dir.replace(/\\/g, "/"));
+    if (!rooted && (norm.startsWith("//") || /^[A-Za-z]:/.test(norm) || folder == null)) {
+        return null;
+    }
+    const path = normalize(rooted ? norm : `${folder.replace(/\/$/, "")}/${norm}`);
+    return path == null || path === folder || path.endsWith("/") ? null : path;
+}
+
+// `path` (`/` separators) with `.` and `..` resolved under its root, `/` or `C:/` (`C:` too);
+// null for one with no such root (UNC, drive-relative, relative). The root alone stays `/` or `C:/`.
+function normalize(path) {
+    const drive = /^[A-Za-z]:(\/|$)/.test(path);
+    if (!drive && (!path.startsWith("/") || path.startsWith("//"))) {
+        return null;
+    }
+    const root = drive ? `${path.slice(0, 2)}/` : "/";
+    const parts = [];
+    for (const part of path.slice(drive ? 2 : 1).split("/")) {
+        if (part === "..") {
+            parts.pop();
+        } else if (part !== "" && part !== ".") {
+            parts.push(part);
+        }
+    }
+    return root + parts.join("/");
+}
+
 module.exports = plugin.defineWindow((ctx) => {
     const I18n = ctx.GetService("I18n");
     const Sessions = ctx.GetService("Sessions");
@@ -80,14 +117,14 @@ module.exports = plugin.defineWindow((ctx) => {
         },
     });
 
-    // Opens a workspace file for the agent, as Desktop's file plugin's `open_file` does.
+    // Opens a file for the agent, as Desktop's file plugin's `open_file` does.
     ctx.AddMcpTool({
         name: "open_file",
-        description: "Open a workspace file in the OpenCode (Rune) side panel, optionally selecting a line or line range.",
+        description: "Open a file in the OpenCode (Rune) side panel, optionally selecting a line or line range.",
         inputSchema: {
             type: "object",
             properties: {
-                path: { type: "string", description: "Workspace-relative or absolute file path inside the session folder." },
+                path: { type: "string", description: "Workspace-relative or absolute file path, inside or outside the session folder." },
                 startLine: { type: "integer", minimum: 1, description: "1-based start line to select and scroll into view." },
                 endLine: { type: "integer", minimum: 1, description: "1-based end line (defaults to startLine)." },
                 preview: { type: "boolean", description: "Open in the transient preview tab instead of pinning (default false)." },
@@ -103,38 +140,12 @@ module.exports = plugin.defineWindow((ctx) => {
             const targetSid = context.targetSessionId || context.sessionId;
             const session = Sessions.Get(targetSid);
             const dir = session && session.directory !== "" ? session.directory : context.directory;
-            let norm = raw.replace(/\\/g, "/");
-            const hadDotSlash = norm.startsWith("./");
-            while (norm.startsWith("./")) {
-                norm = norm.slice(2);
-            }
-            let unsafe =
-                norm === "" ||
-                /^[/\\][/\\]/.test(raw) ||
-                /^[/\\]\?\?[/\\]/.test(raw) ||
-                norm.startsWith("//");
-            if (!unsafe) {
-                // Only allow `:` if the original `raw` (without `./` prefix) is a genuine
-                // Windows drive path inside `dir`.
-                let stripped = norm;
-                if (!hadDotSlash && /^[A-Za-z]:\//.test(norm)) {
-                    stripped = norm.slice(3);
-                }
-                if (stripped.includes(":")) {
-                    unsafe = true;
-                } else {
-                    for (const part of stripped.split("/")) {
-                        if (part === "") continue;
-                        if (part === ".." || /[. ]$/.test(part)) {
-                            unsafe = true;
-                            break;
-                        }
-                    }
-                }
-            }
-            const path = unsafe ? null : Workspace.Relative(raw, dir);
+            // A file outside the session folder opens too, read through the server as the
+            // timeline's View file reads one. It only shows the file to the user (nothing of it
+            // comes back here); what the agent may read is up to the server's permissions.
+            const path = Workspace.Relative(raw, dir) || outsidePath(raw, dir);
             if (path == null) {
-                throw new Error(`Path '${raw}' is outside the session folder '${dir}'`);
+                throw new Error(`Path '${raw}' is not a file path`);
             }
             const first = typeof args.startLine === "number" ? Math.max(1, Math.floor(args.startLine)) : null;
             let last = first;
