@@ -347,7 +347,7 @@ export const stepStarted = (sessionID: string, model: ModelRef) =>
   })
 
 export const usageUpdated = (sessionID: string, tokens: TokenUsageInfo) =>
-  ephemeralEvent("session.usage.updated", { sessionID, cost: 0, tokens })
+  ephemeralEvent("session.usage.updated", { sessionID, cost: 1, tokens })
 
 export const childCreated = (sessionID: string, parentID: string, title: string, model?: ModelRef) =>
   durableEvent("session.created", {

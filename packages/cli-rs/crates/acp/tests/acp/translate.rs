@@ -106,6 +106,16 @@ fn step_failed(error: Value, tokens: Option<Value>) -> Value {
     durable_event("session.step.failed", data)
 }
 
+fn child_retry() -> Value {
+    durable_event(
+        "session.retry.scheduled",
+        json!({
+            "sessionID": "ses_child", "assistantMessageID": "msg_child", "attempt": 2, "at": 1_000,
+            "error": { "type": "provider.transport", "message": "lost" },
+        }),
+    )
+}
+
 #[test]
 fn turn_translation() {
     let rows: Vec<(&str, bool, Vec<Value>, Value)> = vec![
@@ -273,13 +283,15 @@ fn turn_translation() {
             }),
         ),
         (
-            "excludes child session steps from the turn usage",
+            "excludes child session steps and running totals from the turn usage",
             false,
             live(vec![
                 child_created("ses_child", ROOT, "Explore"),
                 step_ended("ses_child", "msg_child", "stop", usage(500, 50, 0, 0, 0)),
+                usage_updated("ses_child", usage(500, 50, 0, 0, 0)),
                 succeeded("ses_child"),
                 step_ended(ROOT, "msg_root", "stop", usage(20, 7, 0, 0, 0)),
+                usage_updated(ROOT, usage(99, 99, 0, 0, 0)),
                 succeeded(ROOT),
             ]),
             json!({
@@ -365,68 +377,18 @@ fn turn_translation() {
             }),
         ),
         (
-            "sends a child's model at creation and at each step, and its running token total even after it completes",
-            true,
-            live(vec![
-                child_created_with(
-                    "ses_child",
-                    ROOT,
-                    "Explore",
-                    json!({ "id": "first", "providerID": "test", "variant": "high" }),
-                ),
-                child_created("ses_grandchild", "ses_child", "Deeper"),
-                step_started("ses_child", json!({ "id": "second", "providerID": "test" })),
-                usage_updated("ses_child", usage(0, 0, 0, 0, 0)),
-                usage_updated("ses_grandchild", usage(4, 6, 0, 0, 0)),
-                usage_updated("ses_stranger", usage(99, 99, 0, 0, 0)),
-                usage_updated(ROOT, usage(99, 99, 0, 0, 0)),
-                succeeded("ses_child"),
-                usage_updated("ses_child", usage(300, 30, 5, 1000, 7)),
-            ]),
-            json!({
-                "updates": [],
-                "children": [
-                    { "childSessionId": "ses_child", "type": "status", "status": "created" },
-                    { "childSessionId": "ses_child", "type": "model", "model": { "id": "first", "providerID": "test", "variant": "high" } },
-                    { "childSessionId": "ses_grandchild", "type": "status", "status": "created" },
-                    { "childSessionId": "ses_child", "type": "model", "model": { "id": "second", "providerID": "test" } },
-                    { "childSessionId": "ses_child", "type": "usage", "tokens": usage(0, 0, 0, 0, 0) },
-                    { "childSessionId": "ses_grandchild", "parentSessionId": "ses_child", "type": "usage", "tokens": usage(4, 6, 0, 0, 0) },
-                    { "childSessionId": "ses_child", "type": "status", "status": "completed" },
-                    { "childSessionId": "ses_child", "type": "usage", "tokens": usage(300, 30, 5, 1000, 7) },
-                ],
-            }),
-        ),
-        (
-            "clears a child's retry when its next step starts, after sending the step's model",
-            true,
-            live(vec![
-                child_created("ses_child", ROOT, "Explore"),
-                durable_event(
-                    "session.retry.scheduled",
-                    json!({
-                        "sessionID": "ses_child", "assistantMessageID": "msg_child", "attempt": 2, "at": 1_000,
-                        "error": { "type": "provider.transport", "message": "lost" },
-                    }),
-                ),
-                step_started("ses_child", json!({ "id": "first", "providerID": "test" })),
-            ]),
-            json!({ "children": [
-                { "type": "status", "status": "created" },
-                { "type": "update", "update": { "_meta": { "opencode/retry": { "attempt": 2 } } } },
-                { "type": "model", "model": { "id": "first", "providerID": "test" } },
-                { "type": "update", "update": { "sessionUpdate": "session_info_update", "_meta": { "opencode/retry": null } } },
-            ] }),
-        ),
-        (
-            "keeps a child's model and token total from clients without the extension",
+            "sends a client without the extension no model or token total, and still clears a child's retry",
             false,
             live(vec![
                 child_created_with("ses_child", ROOT, "Explore", json!({ "id": "first", "providerID": "test" })),
+                child_retry(),
                 step_started("ses_child", json!({ "id": "first", "providerID": "test" })),
                 usage_updated("ses_child", usage(10, 1, 0, 0, 0)),
             ]),
-            json!({ "updates": [], "children": [] }),
+            json!({
+                "updates": [{ "_meta": { "opencode/retry": { "attempt": 2 } } }, { "_meta": { "opencode/retry": null } }],
+                "children": [],
+            }),
         ),
         (
             "fails the tools a cancelled turn left open, including a child's",
@@ -531,6 +493,77 @@ fn turn_translation() {
         let actual = translated(&events, &ctx(child_updates));
         assert!(crate::wire::matches(&actual, &expected), "{name}\n  actual:   {actual}\n  expected: {expected}");
     }
+}
+
+#[test]
+fn sends_exactly_each_childs_model_at_creation_and_every_step_and_its_own_running_token_total() {
+    let first = json!({ "id": "first", "providerID": "test", "variant": "high" });
+    let second = json!({ "id": "second", "providerID": "test" });
+    let sent = |id: &str, parent: &str, depth: u64, title: &str, event: Value| {
+        let mut update = json!({
+            "rootSessionId": ROOT, "childSessionId": id, "parentSessionId": parent, "depth": depth, "title": title,
+        });
+        update.as_object_mut().unwrap().extend(event.as_object().unwrap().clone());
+        update
+    };
+    let child = |event| sent("ses_child", ROOT, 1, "Explore", event);
+    let grandchild = |event| sent("ses_grandchild", "ses_child", 2, "Deeper", event);
+    let retried = |retry: Value| {
+        let mut meta = child_meta("ses_child", ROOT, 1, "Explore");
+        meta["opencode/retry"] = retry;
+        child(json!({ "type": "update", "update": { "sessionUpdate": "session_info_update", "_meta": meta } }))
+    };
+    let result = run(
+        &live(vec![
+            child_created_with("ses_child", ROOT, "Explore", first.clone()),
+            child_created("ses_grandchild", "ses_child", "Deeper"),
+            child_retry(),
+            step_started("ses_child", first.clone()),
+            usage_updated("ses_child", usage(0, 0, 0, 0, 0)),
+            step_started("ses_child", second.clone()),
+            step_started("ses_grandchild", second.clone()),
+            usage_updated("ses_grandchild", usage(4, 6, 0, 0, 0)),
+            usage_updated("ses_stranger", usage(99, 99, 0, 0, 0)),
+            usage_updated(ROOT, usage(99, 99, 0, 0, 0)),
+            succeeded("ses_child"),
+            usage_updated("ses_child", usage(300, 30, 5, 1000, 7)),
+        ]),
+        &ctx(true),
+    );
+    assert_eq!(result.updates, Vec::<Value>::new());
+    assert!(result.state.usage.is_none());
+    assert_eq!(
+        result.children,
+        vec![
+            child(json!({ "type": "status", "status": "created" })),
+            child(json!({ "type": "model", "model": first })),
+            grandchild(json!({ "type": "status", "status": "created" })),
+            retried(json!({
+                "attempt": 2, "nextRetryAt": "1970-01-01T00:00:01.000Z",
+                "error": { "type": "provider.transport", "message": "lost" },
+            })),
+            child(json!({ "type": "model", "model": first })),
+            retried(Value::Null),
+            child(json!({ "type": "usage", "tokens": usage(0, 0, 0, 0, 0) })),
+            child(json!({ "type": "model", "model": second })),
+            grandchild(json!({ "type": "model", "model": second })),
+            grandchild(json!({ "type": "usage", "tokens": usage(4, 6, 0, 0, 0) })),
+            child(json!({ "type": "status", "status": "completed" })),
+            child(json!({ "type": "usage", "tokens": usage(300, 30, 5, 1000, 7) })),
+        ]
+    );
+}
+
+#[test]
+fn clears_a_childs_retry_with_an_explicit_null_for_clients_without_the_extension() {
+    let events = live(vec![
+        child_created("ses_child", ROOT, "Explore"),
+        child_retry(),
+        step_started("ses_child", json!({ "id": "first", "providerID": "test" })),
+    ]);
+    let updates = run(&events, &ctx(false)).updates;
+    assert_eq!(updates.len(), 2);
+    assert_eq!(updates[1]["_meta"].get("opencode/retry"), Some(&Value::Null));
 }
 
 #[test]
