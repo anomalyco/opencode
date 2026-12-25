@@ -663,8 +663,90 @@ struct TerminalHandle {
     cancel: Mutex<Option<Box<dyn Send>>>,
     /// Pipe only: the child, for `signal`.
     process: Option<Arc<pipe::Process>>,
+    /// Unix PTY only: the unreaped child, for SIGKILL after an ignored SIGHUP.
+    #[cfg(unix)]
+    pty_child: Option<Arc<PtyChild>>,
     info: Arc<RwLock<ProcessInfo>>,
     joins: Mutex<Option<Vec<JoinHandle<()>>>>,
+}
+
+/// How long a PTY child may outlive the SIGHUP of `terminate` before SIGKILL.
+#[cfg(unix)]
+const PTY_KILL_GRACE: Duration = Duration::from_secs(3);
+
+/// A Unix PTY child's PID while it is unreaped. The waiter clears it under the
+/// lock as it reaps, so SIGKILL never reaches a recycled PID.
+#[cfg(unix)]
+struct PtyChild {
+    pid: Mutex<Option<libc::pid_t>>,
+    reaped: std::sync::Condvar,
+}
+
+#[cfg(unix)]
+impl PtyChild {
+    /// Reaps `child`: waits for it to exit without reaping it, then reaps it
+    /// under the lock, so `escalate` sees either the zombie or no PID.
+    fn reap(&self, child: &mut (dyn portable_pty::Child + Send + Sync)) -> io::Result<u32> {
+        let pid = *self
+            .pid
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let exited = pid.is_some_and(|pid| {
+            loop {
+                // SAFETY: waitid only writes to the zeroed siginfo it is given.
+                let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
+                let flags = libc::WEXITED | libc::WNOWAIT;
+                if unsafe { libc::waitid(libc::P_PID, pid as libc::id_t, &mut info, flags) } == 0 {
+                    break true;
+                }
+                if io::Error::last_os_error().kind() != io::ErrorKind::Interrupted {
+                    break false;
+                }
+            }
+        });
+        let mut guard = self
+            .pid
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if !exited {
+            // Without the zombie to hold the PID, stop escalating before a wait
+            // that could free it.
+            guard.take();
+            drop(guard);
+            self.reaped.notify_all();
+            return child.wait().map(|status| status.exit_code());
+        }
+        guard.take();
+        let result = child.wait().map(|status| status.exit_code());
+        drop(guard);
+        self.reaped.notify_all();
+        result
+    }
+
+    /// Kills the child and its process group if it is still running after `grace`.
+    fn escalate(&self, grace: Duration) {
+        let guard = self
+            .pid
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let (guard, _) = self
+            .reaped
+            .wait_timeout_while(guard, grace, |pid| pid.is_some())
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if let Some(pid) = *guard
+            && pid > 0
+            && !pipe::has_exited(pid as u32)
+        {
+            // SAFETY: portable-pty calls setsid in the child before exec, so the
+            // unreaped child keeps both its PID and process group ID reserved
+            // while the lock is held. Signal the child directly too, matching
+            // pipe processes, in case it is no longer in that group.
+            unsafe {
+                libc::killpg(pid, libc::SIGKILL);
+                libc::kill(pid, libc::SIGKILL);
+            }
+        }
+    }
 }
 
 /// The actor thread and the channels other workers share with it.
@@ -898,6 +980,16 @@ impl TerminalHandle {
             })
             .context("failed to spawn terminal reader")?;
 
+        #[cfg(unix)]
+        let pty_child = Arc::new(PtyChild {
+            pid: Mutex::new(
+                pid.and_then(|pid| libc::pid_t::try_from(pid).ok())
+                    .filter(|&pid| pid > 0),
+            ),
+            reaped: std::sync::Condvar::new(),
+        });
+        #[cfg(unix)]
+        let wait_pty_child = Arc::clone(&pty_child);
         let wait_actor_tx = actor.actor_tx.clone();
         let wait_thread = thread::Builder::new()
             .name(format!("opencode-pty-wait-{id}"))
@@ -907,7 +999,7 @@ impl TerminalHandle {
                 #[cfg(unix)]
                 {
                     let mut child = child;
-                    let result = child.wait().map(|status| Some(status.exit_code()));
+                    let result = wait_pty_child.reap(child.as_mut()).map(Some);
                     let _ = wait_actor_tx.send(ActorMessage::ChildExited(
                         result.map_err(|error| error.to_string()),
                     ));
@@ -924,6 +1016,8 @@ impl TerminalHandle {
             killer: Mutex::new(killer),
             cancel: Mutex::new(None),
             process: None,
+            #[cfg(unix)]
+            pty_child: Some(pty_child),
             info,
             joins: Mutex::new(Some(vec![
                 actor.thread,
@@ -1007,6 +1101,11 @@ impl TerminalHandle {
             .take();
         if let Ok(mut killer) = self.killer.lock() {
             let _ = killer.kill();
+        }
+        // portable-pty's killer only sends SIGHUP, which a program may ignore.
+        #[cfg(unix)]
+        if let Some(child) = &self.pty_child {
+            child.escalate(PTY_KILL_GRACE);
         }
         self.cancel
             .lock()
@@ -2349,6 +2448,8 @@ mod tests {
                 killer: Mutex::new(Box::new(TestKiller)),
                 cancel: Mutex::new(None),
                 process: None,
+                #[cfg(unix)]
+                pty_child: None,
                 info,
                 joins: Mutex::new(Some(vec![
                     actor,
