@@ -1,5 +1,5 @@
-//! Property tests powered by `tear-pbt` covering incremental decoders, partial JSON parsing,
-//! error classification, and data URL parsing.
+//! Property tests powered by `tear-pbt` covering incremental decoders, error classification,
+//! and data URL parsing.
 //!
 //! Re-run with `PBT_SEED=<seed>`, `PBT_REPLAY=tpbt1_...`, `PBT_PROFILE=nightly`, or
 //! `PBT_STATS=1` to reproduce failures or inspect generator distributions.
@@ -17,7 +17,6 @@ use crate::classify::{
     provider_codes_from_value, provider_error_message, reported_code,
 };
 use crate::error::HttpContext;
-use crate::partial_json::{allow, parse_partial_json, repair_json};
 use crate::schema::media::MediaAsset;
 use crate::transport::sse::{SseDecoder, SseEvent, SseOptions};
 
@@ -431,18 +430,6 @@ mod aws_eventstream_properties {
     }
 }
 
-fn gen_json_like_string() -> Gen<String> {
-    let token = r#gen::one_of([
-        r#gen::constant_from([
-            "{", "}", "[", "]", ":", ",", "\"", "\\", "\\u", "\\u00", "\\n", "\\x", "null", "true",
-            "false", "-", "1e", "1.5E+", "0", " ", "\t", "\n", "\x00", "\x1f", "🎉", "é", "中",
-        ])
-        .map(str::to_owned),
-        r#gen::alphanumeric().min_len(1).max_len(6),
-    ]);
-    r#gen::vec(token, 0..=48).map(|parts| parts.concat())
-}
-
 fn gen_json_value() -> Gen<Value> {
     let leaf = r#gen::one_of([
         r#gen::constant(Value::Null),
@@ -460,61 +447,6 @@ fn gen_json_value() -> Gen<Value> {
             .map(|entries| Value::Object(entries.into_iter().collect())),
         ])
     })
-}
-
-#[tear_pbt::test]
-fn partial_json_never_panics_on_arbitrary_strings() {
-    property(
-        r#gen::tuple((r#gen::string().max_len(128), u32::arbitrary())),
-        |_cx, (input, allow_partial)| {
-            let _ = repair_json(&input);
-            let _ = parse_partial_json(&input, allow_partial);
-        },
-    )
-    .example(("{🎉}".to_owned(), allow::ALL))
-    .example((r#"{é"}"#.to_owned(), allow::ALL))
-    .check();
-}
-
-#[tear_pbt::test]
-fn partial_json_never_panics_on_json_biased_strings() {
-    let allow_gen = r#gen::one_of([
-        r#gen::constant_from([
-            0u32,
-            allow::ALL,
-            allow::OBJ | allow::STR,
-            allow::ARR | allow::NUM,
-        ]),
-        u32::arbitrary(),
-    ]);
-    property(
-        r#gen::tuple((gen_json_like_string(), allow_gen)),
-        |cx, (input, allow_partial)| {
-            let _ = repair_json(&input);
-            let parsed = parse_partial_json(&input, allow_partial);
-            cx.collect_in(
-                "partial_json_outcome",
-                if parsed.is_ok() { "ok" } else { "err" },
-            );
-        },
-    )
-    .check();
-}
-
-#[tear_pbt::test]
-fn partial_json_round_trips_valid_json_and_all_utf8_prefixes_never_panic() {
-    property(gen_json_value(), |_cx, value| {
-        let encoded = serde_json::to_string(&value).expect("serialize json");
-        let decoded = parse_partial_json(&encoded, allow::ALL);
-        prop_assert_eq!(decoded, Ok(value));
-
-        for (idx, _) in encoded.char_indices() {
-            let prefix = &encoded[..idx];
-            let _ = parse_partial_json(prefix, allow::ALL);
-            let _ = parse_partial_json(prefix, 0);
-        }
-    })
-    .check();
 }
 
 #[tear_pbt::test]
@@ -644,19 +576,4 @@ fn error_classification_never_panics_on_arbitrary_status_and_bodies() {
         },
     )
     .check();
-}
-
-#[test]
-fn partial_json_rejects_deep_nesting_without_stack_overflow() {
-    let deep_arrays = "[".repeat(20_000);
-    assert!(parse_partial_json(&deep_arrays, allow::ALL).is_err());
-
-    let deep_objects = r#"{"a":"#.repeat(20_000);
-    assert!(parse_partial_json(&deep_objects, allow::ALL).is_err());
-
-    // Non-quote UTF-8 tokens where an object key is expected never slice mid-codepoint.
-    for input in ["{🎉}", r#"{é"}"#, r#"{"a":1, 🎉}"#] {
-        let _ = parse_partial_json(input, allow::ALL);
-        let _ = parse_partial_json(input, 0);
-    }
 }

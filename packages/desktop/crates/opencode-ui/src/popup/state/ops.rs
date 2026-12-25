@@ -129,8 +129,8 @@ pub(super) fn prepare_open_drawn(
     });
     let first = menu.offered().first().copied();
     let active = selected.or(first.filter(|_| modality == focus::Modality::Keyboard));
-    if let Some(id) = menu.selected.clone() {
-        tx.scroll_into_view(row_key(&id));
+    if let Some(id) = menu.selected.as_deref() {
+        tx.scroll_into_view(row_key(id));
     }
     let remembered = menu
         .remembers_focus

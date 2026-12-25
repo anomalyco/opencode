@@ -121,7 +121,7 @@ baseten = ["openai-compatible", "decision"]
 byteplus = ["video"]
 cartesia = ["speech"]
 cerebras = []
-cloudflare-ai-gateway = []
+cloudflare-ai-gateway = ["openai-responses"]
 cloudflare-workers-ai = []
 cohere = []
 deepgram = ["speech", "transcription"]
@@ -140,7 +140,7 @@ moonshot = []
 openai-responses = []
 openai = ["openai-responses"]
 openai-compatible = ["openai-responses"]
-opencode = ["anthropic", "openai-compatible", "openai-responses"]
+opencode = ["anthropic", "google", "mistral", "openai-compatible", "openai-responses"]
 openrouter = []
 togetherai = []
 typesafe-ai = ["decision"]
@@ -156,6 +156,7 @@ base64.workspace = true
 bytes.workspace = true
 futures-core.workspace = true
 futures-util.workspace = true
+indexmap.workspace = true
 regex.workspace = true
 reqwest = { workspace = true, optional = true }
 ring = { workspace = true, optional = true }

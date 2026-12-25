@@ -62,6 +62,7 @@ pub(crate) struct FindModule {
     is_open: fn(&App) -> bool,
     open: fn(&mut App, &mut Tx),
     open_at: fn(&mut App, &str, &str, &mut Tx),
+    #[cfg(not(target_arch = "wasm32"))]
     open_from_menu: fn(&mut App, &mut Tx),
     close: fn(&mut App, &mut Tx),
     step: fn(&mut App, i32, &mut Tx),
@@ -70,6 +71,8 @@ pub(crate) struct FindModule {
     dismiss_key: fn(&mut App, &KeyEvent, &mut Tx),
     bar: fn(&App, &Pal) -> Option<El>,
     preview_overlay: fn(&App, &Pal) -> Option<El>,
+    #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+    pub(super) markdown_find: opencode_feature_files::markdown::split_bridge::MarkdownFindFn,
 }
 
 /// Per-window loader slot and pending Find open stored in [`FIND_SPLIT`].
@@ -85,7 +88,7 @@ pub(crate) struct FindSplit {
     #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
     failure_toast_shown: bool,
     #[cfg_attr(not(all(target_arch = "wasm32", rune_wasm_split)), allow(dead_code))]
-    phase: LoadPhase,
+    pub(super) phase: LoadPhase,
 }
 
 impl Default for FindSplit {
@@ -115,7 +118,7 @@ impl FindSplit {
 #[rune::split("find")]
 pub(crate) async fn load_find_module() -> FindModule {
     #[cfg(target_arch = "wasm32")]
-    opencode_search::install_unicode_ops(opencode_search::default_unicode_ops());
+    crate::workspace::search::unicode_split::request_unicode_ops();
     build_module()
 }
 
@@ -126,6 +129,7 @@ fn build_module() -> FindModule {
         is_open: |s| s.kernel.slots.get(&FIND).is_open(),
         open: |s, tx| opencode_feature_find::open(s, tx),
         open_at: |s, query, message, tx| opencode_feature_find::open_at(s, query, message, tx),
+        #[cfg(not(target_arch = "wasm32"))]
         open_from_menu: |s, tx| opencode_feature_find::open_from_menu(s, tx),
         close: |s, tx| opencode_feature_find::close(s, tx),
         step: |s, delta, tx| opencode_feature_find::step(s, delta, tx),
@@ -136,6 +140,8 @@ fn build_module() -> FindModule {
         },
         bar: opencode_feature_find::bar::<App>,
         preview_overlay: opencode_feature_find::preview_overlay::<App>,
+        #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+        markdown_find: rune_kit::markdown::find_with,
     }
 }
 
@@ -188,7 +194,7 @@ pub(crate) fn set_waker(s: &mut App, waker: Waker) {
 
 #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
 #[inline]
-fn ready_module(s: &App) -> Option<FindModule> {
+pub(super) fn ready_module(s: &App) -> Option<FindModule> {
     let st = s.kernel.slots.try_untracked(&FIND_SPLIT)?;
     (st.phase == LoadPhase::Initialized)
         .then(|| st.slot.value().copied())
@@ -283,6 +289,9 @@ fn park_pending_focus(s: &App, tx: &mut Tx) {
 }
 
 #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+pub(super) fn preload(s: &mut App, tx: &mut Tx) { request_load_inner(s, None, tx); }
+
+#[cfg(all(target_arch = "wasm32", rune_wasm_split))]
 fn request_load_inner(s: &mut App, pending: Option<PendingOpen>, tx: &mut Tx) {
     let keep_existing = pending.is_none()
         && s.kernel
@@ -313,6 +322,7 @@ fn request_load_inner(s: &mut App, pending: Option<PendingOpen>, tx: &mut Tx) {
             LoadPhase::Requested { .. } | LoadPhase::Initialized => {}
         }
         if let LoadPhase::Requested { retry } = st.phase {
+            crate::workspace::search::unicode_split::request_unicode_ops();
             if st.slot.is_idle() {
                 changed |= st.slot.load(tx);
             } else if retry && st.slot.is_failed() {
@@ -443,7 +453,7 @@ pub(crate) fn poll_load(s: &mut App, tx: &mut Tx) -> bool {
             }
         }
         changed |= st.slot.poll(tx);
-        if let Some(module) = st.slot.value().copied() {
+        if let Some(module) = st.slot.value().copied() && crate::workspace::search::unicode_split::wait_settled(wake_app) {
             let became_ready = st.phase != LoadPhase::Initialized;
             if became_ready {
                 st.phase = LoadPhase::Initialized;
@@ -512,6 +522,7 @@ pub(crate) fn poll_load(s: &mut App, tx: &mut Tx) -> bool {
             }
         }
         Outcome::Failed { stale, show_toast } => {
+            super::markdown_find_bridge::on_failed(stale);
             if has_active_banner_in(s) {
                 blur_composer(s, tx);
                 park_pending_focus(s, tx);
@@ -524,6 +535,7 @@ pub(crate) fn poll_load(s: &mut App, tx: &mut Tx) -> bool {
         Outcome::Ready { became_ready, module, waker, pending } => {
             if became_ready {
                 (module.init_state)(s, waker);
+                super::markdown_find_bridge::on_ready(s, module.markdown_find, tx);
             }
             let opened = if let Some(req) = pending && origin_active(&req.origin, s) {
                 match req.target {
@@ -698,17 +710,9 @@ pub(crate) fn open_at(s: &mut App, query: &str, message: &str, tx: &mut Tx) {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn open_from_menu(s: &mut App, tx: &mut Tx) {
-    #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
     (eager_module().open_from_menu)(s, tx);
-    #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
-    if let Some(m) = ready_module(s) {
-        (m.open_from_menu)(s, tx);
-    } else if s.active_session_id().is_some() {
-        open_inner(s, None, tx);
-    } else if matches!(*s.route, Route::Home) {
-        App::focus_home_search(s, tx);
-    }
 }
 
 pub(crate) fn close(s: &mut App, tx: &mut Tx) {

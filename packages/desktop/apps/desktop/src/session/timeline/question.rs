@@ -16,10 +16,6 @@ impl QuestionHost for App {
         self.kernel.slots.get(&QUESTION)
     }
 
-    fn question_dock_mut(&mut self) -> &mut Dock {
-        self.kernel.slots.get_mut(&QUESTION)
-    }
-
     fn knobs(&self) -> &Knobs {
         &self.diag.knobs
     }
@@ -149,6 +145,7 @@ impl App {
             session_view::dock::focus(self, tx);
             return SessionEntryFocus::Focused;
         }
+
         if !rune::Tracked::untracked(&self.composer).focused {
             self.composer.focused = true;
         }

@@ -406,6 +406,12 @@ impl Origin {
         }
     }
 
+    /// Pre-sanitizes embedded `icons/<name>.svg` files fenced by [`crate::icons::rest_generation`].
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn prewarm_icons(&self, rest_gen: u64) {
+        if let Origin::Embedded { files, .. } = self { crate::icons::prewarm_static_files_at(files, rest_gen); }
+    }
+
     /// The SHA-256 of every file (and embedded `.psbc` bytecode) in this origin without cloning
     /// its file list.
     pub fn content_hash(&self) -> String {
@@ -677,17 +683,19 @@ pub fn intern_icons(plugin: &str, files: &[(String, String)]) -> Vec<(String, St
     intern_icons_iter(plugin, files.iter().map(|(p, s)| (p.as_str(), s.as_str())))
 }
 
+pub(crate) fn icon_name(path: &str) -> Option<&str> {
+    let name = path.strip_prefix("icons/")?.strip_suffix(".svg")?;
+    let segs = name.split('/').count();
+    (!name.is_empty() && segs <= 3 && name.split('/').all(|s| !s.is_empty())).then_some(name)
+}
+
 fn intern_icons_iter<'a>(
     plugin: &str,
     files: impl IntoIterator<Item = (&'a str, &'a str)>,
 ) -> Vec<(String, String)> {
     let entries: Vec<(&str, &str)> = files
         .into_iter()
-        .filter_map(|(path, svg)| {
-            let name = path.strip_prefix("icons/")?.strip_suffix(".svg")?;
-            let segs = name.split('/').count();
-            (!name.is_empty() && segs <= 3 && name.split('/').all(|s| !s.is_empty())).then_some((name, svg))
-        })
+        .filter_map(|(path, svg)| icon_name(path).map(|name| (name, svg)))
         .collect();
     crate::icons::replace_plugin(plugin, &entries)
 }

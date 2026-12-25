@@ -94,7 +94,8 @@ mod native {
     }
 
     /// Window `id` queued what it keeps for the quit; the last window to do so lands every window's
-    /// rows in one transaction and waits for it.
+    /// rows in one transaction and waits for it, except on a non-session-ending update restart
+    /// where `launch::quit_last` waits on `storage::close_with` after window teardown.
     pub fn quit_saved(id: &str) {
         let open = registry::open_ids();
         let effect = QUIT.with(|q| {
@@ -109,7 +110,8 @@ mod native {
             } else {
                 opencode_storage::FlushReason::Quit
             };
-            host::storage_flush(reason, true);
+            let wait = reason != opencode_storage::FlushReason::UpdateRestart || rune::session_ending();
+            host::storage_flush(reason, wait);
         }
     }
 

@@ -33,10 +33,21 @@ const checks = [
   { name: "motion-check", script: join(here, "motion-check.mjs") },
 ];
 
+const RS_BATCH_NAMES = new Set([
+  "file-size",
+  "dialog-size",
+  "external-open",
+  "net-trust",
+  "cursor-allow",
+  "text-clip",
+]);
+const RS_BATCH_NAME = "rs-batch";
+
 // Dispatch slowest checks first to shrink tail latency; results still flush in `checks` order.
 const DISPATCH_PRIORITY = [
   "arch-check",
   "tables-check",
+  RS_BATCH_NAME,
   "text-clip",
   "file-size",
   "cursor-allow",
@@ -92,7 +103,8 @@ function prepareCacheEnv(tmpDir) {
   delete env.OPENCODE_GUARDRAILS_GIT_PREFIX;
   delete env.OPENCODE_GUARDRAILS_FILES_PATH;
   delete env.OPENCODE_GUARDRAILS_SLICE_DIR;
-  if (!tmpDir) return env;
+  if (!tmpDir) return { env, rsFiles: null };
+  let rsFiles = null;
   let cached = false;
   if (sameRoot && process.env.OPENCODE_GUARDRAILS_GIT_PREFIX !== undefined) {
     env.OPENCODE_GUARDRAILS_GIT_PREFIX = process.env.OPENCODE_GUARDRAILS_GIT_PREFIX;
@@ -134,6 +146,15 @@ function prepareCacheEnv(tmpDir) {
     writeNulList(join(sliceDir, "rs.nul"), rs);
     writeNulList(join(sliceDir, "desktop-src-rs.nul"), desktopSrcRs);
     writeNulList(join(sliceDir, "session-view-rs.nul"), sessionViewRs);
+    try {
+      const rawWorktree = execFileSync("git", ["ls-files", "-z", "--cached", "--others", "--exclude-standard"], {
+        cwd: root,
+        maxBuffer: 32 * 1024 * 1024,
+        stdio: ["ignore", "pipe", "ignore"],
+      });
+      writeFileSync(join(sliceDir, "worktree.nul"), rawWorktree);
+    } catch {}
+    rsFiles = rs;
     env.OPENCODE_GUARDRAILS_FILES_PATH = allPath;
     env.OPENCODE_GUARDRAILS_SLICE_DIR = sliceDir;
     cached = true;
@@ -141,7 +162,7 @@ function prepareCacheEnv(tmpDir) {
   if (cached) {
     env.OPENCODE_GUARDRAILS_ROOT = resolvedRoot;
   }
-  return env;
+  return { env, rsFiles };
 }
 
 function runCheck(check, index, tmpDir, env) {
@@ -182,13 +203,117 @@ function runCheck(check, index, tmpDir, env) {
   });
 }
 
+async function runRsBatch(indices, rsFiles, env) {
+  const t0 = Date.now();
+  const [fileSize, dialogSize, externalOpen, netTrust, cursorAllow, textClip, rustScan] = await Promise.all([
+    import("./file-size.mjs"),
+    import("./dialog-size.mjs"),
+    import("./external-open.mjs"),
+    import("./net-trust.mjs"),
+    import("./cursor-allow.mjs"),
+    import("./text-clip.mjs"),
+    import("./rust-scan.mjs"),
+  ]);
+  const factories = new Map([
+    ["file-size", fileSize.createFileSizeCheck],
+    ["dialog-size", dialogSize.createDialogSizeCheck],
+    ["external-open", externalOpen.createExternalOpenCheck],
+    ["net-trust", netTrust.createNetTrustCheck],
+    ["cursor-allow", cursorAllow.createCursorAllowCheck],
+    ["text-clip", textClip.createTextClipCheck],
+  ]);
+  const gh = env.GITHUB_ACTIONS === "true";
+  const ghPrefix = gh ? (env.OPENCODE_GUARDRAILS_GIT_PREFIX ?? rustScan.gitPrefix(root)) : "";
+  const batch = indices.map((index) => {
+    const out = [];
+    const err = [];
+    const item = { index, out, err, check: null, failed: false };
+    try {
+      const create = factories.get(checks[index].name);
+      item.check = create({
+        root,
+        gh,
+        ghPrefix,
+        log: (line) => out.push(`${line}\n`),
+        error: (line) => err.push(`${line}\n`),
+      });
+    } catch (error) {
+      item.failed = true;
+      err.push(`${error?.stack ?? error}\n`);
+    }
+    return item;
+  });
+  const shared = {
+    raw: "",
+    lines: null,
+    cleanBlank: null,
+    getLines() {
+      return (this.lines ??= this.raw.split(/\r?\n/));
+    },
+    getCleanBlank() {
+      return (this.cleanBlank ??= rustScan.stripRust(this.raw, { blankStrings: true }));
+    },
+  };
+  const eligible = [];
+  for (let i = 0; i < rsFiles.length; i++) {
+    const rel = rsFiles[i];
+    eligible.length = 0;
+    for (const item of batch) {
+      if (!item.failed && item.check.accepts(rel)) eligible.push(item);
+    }
+    if (eligible.length === 0) continue;
+    let text;
+    try {
+      text = readFileSync(join(root, rel), "utf8");
+    } catch (error) {
+      if (error?.code === "ENOENT") continue;
+      const msg = `${error?.stack ?? error}\n`;
+      for (const item of eligible) {
+        item.failed = true;
+        item.err.push(msg);
+      }
+      if (batch.every((item) => item.failed)) break;
+      continue;
+    }
+    shared.raw = text;
+    shared.lines = null;
+    shared.cleanBlank = null;
+    for (const item of eligible) {
+      try {
+        item.check.visit(rel, text, shared);
+      } catch (error) {
+        item.failed = true;
+        item.err.push(`${error?.stack ?? error}\n`);
+      }
+    }
+    if ((i & 127) === 127) await new Promise((done) => setImmediate(done));
+  }
+  const ms = Date.now() - t0;
+  for (const item of batch) {
+    let status = item.failed ? 1 : 0;
+    if (!item.failed) {
+      try {
+        status = item.check.finish();
+      } catch (error) {
+        status = 1;
+        item.err.push(`${error?.stack ?? error}\n`);
+      }
+    }
+    results[item.index] = {
+      error: null,
+      status,
+      signal: null,
+      out: item.out.join(""),
+      err: item.err.join(""),
+      ms,
+    };
+  }
+}
+
 const started = Date.now();
-const dispatchOrder = checks
-  .map((check, index) => ({ index, rank: DISPATCH_RANK.get(check.name) ?? checks.length }))
-  .sort((a, b) => a.rank - b.rank || a.index - b.index)
-  .map((entry) => entry.index);
 const results = new Array(checks.length);
 const failed = [];
+const tasks = [];
 let nextStart = 0;
 let nextFlush = 0;
 
@@ -209,6 +334,8 @@ function flushReady() {
       failed.push(check.name);
       continue;
     }
+    if (result.out) process.stdout.write(result.out);
+    if (result.err) process.stderr.write(result.err);
     const outError = flushFile(result.outPath, process.stdout);
     const errError = flushFile(result.errPath, process.stderr);
     if (outError) {
@@ -231,19 +358,39 @@ function flushReady() {
 
 const tmpDir = checks.length > 0 ? mkdtempSync(join(os.tmpdir(), "opencode-guardrails-")) : "";
 let childEnv;
+let cachedRsFiles = null;
 
 async function worker() {
-  while (nextStart < dispatchOrder.length) {
-    const index = dispatchOrder[nextStart];
+  while (nextStart < tasks.length) {
+    const task = tasks[nextStart];
     nextStart++;
-    results[index] = await runCheck(checks[index], index, tmpDir, childEnv);
+    if (task.indices) {
+      await runRsBatch(task.indices, cachedRsFiles, childEnv);
+    } else {
+      results[task.index] = await runCheck(checks[task.index], task.index, tmpDir, childEnv);
+    }
     flushReady();
   }
 }
 
 try {
-  childEnv = prepareCacheEnv(tmpDir);
-  const concurrency = Math.min(checks.length, Math.max(1, os.availableParallelism?.() ?? 4));
+  const prepared = prepareCacheEnv(tmpDir);
+  childEnv = prepared.env;
+  cachedRsFiles = prepared.rsFiles;
+  const rsIndices = [];
+  for (let index = 0; index < checks.length; index++) {
+    const name = checks[index].name;
+    if (cachedRsFiles !== null && RS_BATCH_NAMES.has(name)) {
+      rsIndices.push(index);
+    } else {
+      tasks.push({ index, rank: DISPATCH_RANK.get(name) ?? checks.length, order: index });
+    }
+  }
+  if (rsIndices.length > 0) {
+    tasks.push({ indices: rsIndices, rank: DISPATCH_RANK.get(RS_BATCH_NAME) ?? checks.length, order: rsIndices[0] });
+  }
+  tasks.sort((a, b) => a.rank - b.rank || a.order - b.order);
+  const concurrency = Math.min(tasks.length, Math.max(1, os.availableParallelism?.() ?? 4));
   await Promise.all(Array.from({ length: concurrency }, worker));
 } finally {
   if (tmpDir) {

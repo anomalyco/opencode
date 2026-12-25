@@ -2,10 +2,10 @@
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
-use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 
-use rune::Tx;
+use rune::{Tx, Waker};
 use rune_update::machine::View;
 use rune_update::policy::{self, Decision, StartInputs};
 use rune_update::service::{QuitDecision, QuitRequester, UpdaterService};
@@ -47,6 +47,38 @@ static RELAUNCH_ON_QUIT: AtomicBool = AtomicBool::new(false);
 static QUIT_INSTALL_HANDED_OFF: AtomicBool = AtomicBool::new(false);
 static QUIT_INSTALL: Mutex<Option<std::thread::JoinHandle<()>>> = Mutex::new(None);
 static HANDOFF_CONSENT: AtomicU8 = AtomicU8::new(HandoffConsent::Idle as u8);
+static WAKE_SEQ: AtomicU64 = AtomicU64::new(0);
+static POLLED_WAKE_SEQ: AtomicU64 = AtomicU64::new(0);
+
+/// Records an incoming updater wake before notifying the host event loop.
+#[inline]
+pub fn note_wake() {
+    WAKE_SEQ.fetch_add(1, Ordering::Release);
+}
+
+/// Monotonic wake counter folded into cadence certificates so pending updater wakes invalidate them.
+#[inline]
+pub fn wake_seq() -> u64 {
+    WAKE_SEQ.load(Ordering::Acquire)
+}
+
+/// True when an updater wake arrived after the last `poll()` snapshot of `WAKE_SEQ`.
+#[inline]
+pub fn has_pending_wake() -> bool {
+    WAKE_SEQ.load(Ordering::Acquire) != POLLED_WAKE_SEQ.load(Ordering::Acquire)
+}
+
+#[inline]
+fn acknowledge_wake(seq: u64) {
+    POLLED_WAKE_SEQ.store(seq, Ordering::Release);
+}
+
+fn wrap_wake(waker: Waker) -> Waker {
+    Arc::new(move || {
+        note_wake();
+        waker();
+    })
+}
 
 fn set_handoff_consent(next: HandoffConsent) {
     HANDOFF_CONSENT.store(next as u8, Ordering::Release);
@@ -111,6 +143,7 @@ impl Updater {
                 }
             }
             SHARED.with(|s| s.borrow_mut().take());
+            acknowledge_wake(WAKE_SEQ.load(Ordering::Acquire));
         }
     }
 }
@@ -418,7 +451,7 @@ fn make_quit_requester() -> Option<QuitRequester> {
 }
 
 fn attach_service(s: &mut dyn UpdaterHost) {
-    let waker = s.waker();
+    let waker = s.waker().map(wrap_wake);
     let shared = SHARED.with(|shared| shared.borrow().clone());
     let service = match shared {
         Some(service) => {
@@ -479,6 +512,9 @@ pub fn poll(s: &mut dyn UpdaterHost, tx: &mut Tx) -> Polled {
         progress_seen,
     } = &s.updater().state
     else {
+        if SHARED.with(|shared| shared.borrow().is_none()) {
+            acknowledge_wake(WAKE_SEQ.load(Ordering::Acquire));
+        }
         return Polled::Unchanged;
     };
     let (service, seen) = (service.clone(), *seen);
@@ -486,7 +522,9 @@ pub fn poll(s: &mut dyn UpdaterHost, tx: &mut Tx) -> Polled {
     let (quit, relaunch, in_installing, revision, version) = {
         let mut service = service.borrow_mut();
         service.set_app_focused(focused);
+        let polled_seq = WAKE_SEQ.load(Ordering::Acquire);
         service.poll();
+        acknowledge_wake(polled_seq);
         let in_installing = matches!(service.snapshot().state, View::Installing(_));
         let progressed =
             progress_seen.replace(service.progress_revision()) != service.progress_revision();

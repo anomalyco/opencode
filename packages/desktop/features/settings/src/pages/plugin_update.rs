@@ -164,6 +164,9 @@ pub(crate) fn step_impl(state: &mut State, event: Event) -> Vec<Effect> {
             Vec::new()
         }
         Event::ServerChanged { unsupported } => {
+            #[cfg(target_arch = "wasm32")]
+            super::extensions::split_bridge::reset_plugin_updates(state, unsupported);
+            #[cfg(not(target_arch = "wasm32"))]
             reset_for_server(state, unsupported);
             Vec::new()
         }

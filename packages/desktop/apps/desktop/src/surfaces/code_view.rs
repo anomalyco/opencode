@@ -26,11 +26,12 @@ impl KeyMatch for DesktopKeys {
     }
 }
 
-/// Synchronously installs `opencode-code-view`'s core, diff, and file hook tables before Frame 0 on unsplit web.
+/// Synchronously installs `opencode-code-view`'s core, diff, overview, and file hook tables before Frame 0 on unsplit web.
 #[cfg(all(target_arch = "wasm32", not(rune_wasm_split)))]
 #[inline]
 pub(super) fn install_eager() {
     opencode_code_view::core_ops::install_core_ops();
+    opencode_code_view::diff::overview::split_bridge::install_hooks::<crate::App>();
     opencode_code_view::diff::split_bridge::install_eager::<crate::App>();
     opencode_code_view::file::split_bridge::install_eager::<crate::App>();
 }
@@ -39,21 +40,6 @@ pub(super) fn install_eager() {
 pub(super) use imp::{on_close, setup_waker};
 #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
 pub(super) use file_imp::{on_file_close, setup_file_waker};
-
-#[cfg(all(target_arch = "wasm32", rune_wasm_split))]
-mod workspace_code_unicode {
-    #[allow(unused_braces)]
-    mod loader {
-        use opencode_search::UnicodeOps;
-
-        #[rune::split("workspace_code", symbol = "search_unicode_ops")]
-        pub(in super::super) async fn load_workspace_code_unicode_ops() -> UnicodeOps {
-            opencode_search::default_unicode_ops()
-        }
-    }
-
-    pub(super) use loader::load_workspace_code_unicode_ops;
-}
 
 #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
 mod workspace_code_core_ops {
@@ -90,19 +76,12 @@ fn install_workspace_code_core_ops_when_loaded() -> bool {
     false
 }
 
-/// Installs `opencode-search`'s Unicode tables and `opencode-code-view`'s core hook table
-/// synchronously once `workspace_code` is already loaded (without starting a fetch or editing
-/// `surfaces/files/split.rs`).
+/// Requests the lazy `search_unicode` chunk once `workspace_code` is already loaded and installs
+/// `opencode-code-view`'s core hook table synchronously (without starting a `workspace_code` fetch
+/// or editing `surfaces/files/split.rs`).
 #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
 pub(crate) fn install_workspace_code_unicode_when_loaded() {
-    if !opencode_search::has_unicode_ops()
-        && rune::split::is_chunk_loaded("workspace_code")
-        && let Some(Ok(ops)) = opencode_kit::async_task::try_block_on_ready(
-            workspace_code_unicode::load_workspace_code_unicode_ops(),
-        )
-    {
-        opencode_search::install_unicode_ops(ops);
-    }
+    crate::workspace::search::unicode_split::request_when_chunk_loaded("workspace_code");
     let _ready = install_workspace_code_core_ops_when_loaded();
 }
 
@@ -158,6 +137,7 @@ mod imp {
     };
 
     fn install_hooks(s: &mut App, tx: &mut Tx) {
+        opencode_code_view::diff::overview::split_bridge::install_hooks::<App>();
         let deferred = split_bridge::install_hooks::<App>();
         let deferred_narrow = split_bridge::take_deferred_narrow();
         let mut refound = false;
@@ -192,7 +172,7 @@ mod imp {
 
         #[rune::split("workspace_diff")]
         pub(super) async fn load_workspace_diff_module() -> HookModule {
-            opencode_search::install_unicode_ops(opencode_search::default_unicode_ops());
+            crate::workspace::search::unicode_split::request_unicode_ops();
             HookModule(install_hooks)
         }
     }
@@ -201,9 +181,17 @@ mod imp {
         Box::pin(loader::load_workspace_diff_module())
     }
 
+    fn wake_on_unicode(_: &App) {
+        wake_if_requested();
+    }
+
     fn poll(s: &mut App, tx: &mut Tx) -> bool {
         if !super::install_workspace_code_core_ops_when_loaded() && split_bridge::has_request() {
+            crate::workspace::search::unicode_split::request_unicode_ops();
             crate::files::split::ensure_loaded(s, tx);
+            return false;
+        }
+        if split_bridge::has_request() && !crate::workspace::search::unicode_split::wait_settled(wake_on_unicode) {
             return false;
         }
         SPEC.poll(s, tx)
@@ -312,9 +300,8 @@ mod file_imp {
         use super::install_hooks;
         use crate::surfaces::split::hook_driver::HookModule;
 
-        #[rune::split("workspace_file")]
+        #[rune::split("workspace_code", symbol = "workspace_file")]
         pub(super) async fn load_workspace_file_module() -> HookModule {
-            opencode_search::install_unicode_ops(opencode_search::default_unicode_ops());
             HookModule(install_hooks)
         }
     }
@@ -323,9 +310,17 @@ mod file_imp {
         Box::pin(loader::load_workspace_file_module())
     }
 
+    fn wake_on_unicode(_: &App) {
+        wake_if_requested();
+    }
+
     fn poll(s: &mut App, tx: &mut Tx) -> bool {
         if !super::install_workspace_code_core_ops_when_loaded() && split_bridge::has_request() {
+            crate::workspace::search::unicode_split::request_unicode_ops();
             crate::files::split::ensure_loaded(s, tx);
+            return false;
+        }
+        if split_bridge::has_request() && !crate::workspace::search::unicode_split::wait_settled(wake_on_unicode) {
             return false;
         }
         SPEC.poll(s, tx)

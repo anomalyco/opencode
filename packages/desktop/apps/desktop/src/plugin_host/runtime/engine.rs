@@ -218,6 +218,10 @@ pub(crate) struct PsychoscriptEngine {
     pub(crate) eval_composer_pill: fn(&dyn LiveVm, &JsFn, &str, &str, bool) -> Option<(opencode_plugin_spec::ComposerPillView, Vec<Option<JsFn>>)>,
     pub(crate) spawn_fn: fn(&dyn LiveVm, &JsFn, &[Data], Option<&mut Tx>),
     pub(crate) run_command_fn: fn(&mut App, usize, &JsFn, Option<&str>, &mut Tx) -> bool,
+    #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+    pub(crate) message_menu_items: fn(&App, &str, &str, &str, &str) -> Vec<commands::menus::MessageMenuItem>,
+    #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+    pub(crate) run_message_menu_item: fn(&mut App, &str, &str, &str, &str, &str, &mut Tx) -> bool,
     pub(crate) run_mcp_call: fn(&mut App, usize, &JsFn, McpCall, &str, &str, &mut Tx),
     pub(crate) run_server_source:
         fn(&dyn LiveVm, &JsFn, &str, Option<server_sources::Settle>, &mut Tx),
@@ -246,6 +250,37 @@ pub(crate) struct PsychoscriptEngine {
     pub(crate) collect_garbage: fn(&App),
     pub(crate) collect_garbage_sweep: fn(&mut App, bool, bool) -> bool,
     pub(crate) reset_gc_cursor: fn(&mut App),
+    #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+    pub(crate) dormant_note_started: fn(&mut App, usize),
+    #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+    pub(crate) dormant_save: fn(&mut App),
+    #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+    pub(crate) dormant_sleep_recorded: fn(&mut App, &str) -> bool,
+    #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+    pub(crate) dormant_sleep_unused: fn(&mut App),
+    #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+    pub(crate) dormant_poll_active_sleep: fn(&mut App, &Tx) -> bool,
+    #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+    pub(crate) dormant_build_started_record:
+        fn(&App, usize) -> Option<(String, opencode_plugin_runtime::dormant::Record)>,
+    #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+    pub(crate) dormant_write_records: fn(String, bool),
+    #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+    pub(crate) dormant_merge_fresh_records: fn(&mut App),
+    #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+    pub(crate) dormant_window_contract_busy: fn(&App, usize, &str) -> bool,
+    #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+    pub(crate) dormant_mcp_tools_busy: fn(&App, usize) -> bool,
+    #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+    pub(crate) dormant_has_visible_titlebar_item: fn(&App, usize, &str) -> bool,
+    #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+    pub(crate) dormant_has_visible_composer_pill:
+        fn(&App, usize, &str, &str, &opencode_plugin_runtime::dormant::Record) -> bool,
+    #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+    pub(crate) dormant_app_half_entries:
+        fn(&App, &str) -> Vec<opencode_feature_plugin_dormancy::dormant::host::AppHalfFlags>,
+    #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+    pub(crate) dormant_evict_app_half_compiled: fn(&dyn Fn(&str) -> bool) -> usize,
     #[cfg(feature = "perf-monitor")]
     pub(crate) breakdown_vm_bytes: fn(&dyn LiveVm, &mut HashSet<usize>) -> (AllocatedBytes, usize, usize),
     #[cfg(feature = "perf-monitor")]
@@ -292,6 +327,10 @@ pub(crate) async fn load_psychoscript_engine() -> PsychoscriptEngine {
             }
         },
         run_command_fn: commands::run_fn_impl,
+        #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+        message_menu_items: commands::menus::message_menu_items_impl,
+        #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+        run_message_menu_item: commands::menus::run_message_menu_item_impl,
         run_mcp_call: commands::run_mcp_call_impl,
         run_server_source: server_sources::run_impl,
         render_opt_lazy: ui::surfaces::render_opt_lazy_impl,
@@ -322,6 +361,34 @@ pub(crate) async fn load_psychoscript_engine() -> PsychoscriptEngine {
         collect_garbage: memory::collect_garbage_impl,
         collect_garbage_sweep: memory::collect_garbage_sweep_impl,
         reset_gc_cursor: memory::reset_gc_cursor_impl,
+        #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+        dormant_note_started: super::dormant::note_started_impl,
+        #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+        dormant_save: super::dormant::save_impl,
+        #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+        dormant_sleep_recorded: super::dormant_sweep::sleep_recorded_impl,
+        #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+        dormant_sleep_unused: super::dormant_sweep::sleep_unused_impl,
+        #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+        dormant_poll_active_sleep: super::dormant_sweep::poll_active_sleep_impl,
+        #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+        dormant_build_started_record: super::dormant::build_started_record,
+        #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+        dormant_write_records: super::dormant::write_records,
+        #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+        dormant_merge_fresh_records: super::boot::merge_fresh_dormant_records,
+        #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+        dormant_window_contract_busy: super::dormant::window_contract_busy,
+        #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+        dormant_mcp_tools_busy: super::dormant::mcp_tools_busy_at,
+        #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+        dormant_has_visible_titlebar_item: super::dormant::has_visible_titlebar_item,
+        #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+        dormant_has_visible_composer_pill: super::event_wakes::has_visible_composer_pill,
+        #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+        dormant_app_half_entries: super::dormant::app_half_entries,
+        #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+        dormant_evict_app_half_compiled: super::dormant::evict_app_half_compiled,
         #[cfg(feature = "perf-monitor")]
         breakdown_vm_bytes: |vm, seen| {
             let Some(s) = as_script(vm) else {

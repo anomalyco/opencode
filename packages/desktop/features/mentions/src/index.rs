@@ -8,19 +8,21 @@
 //! (`sortGroupsBy`). A query with a space lists only sessions. A frame asking for the same rows
 //! again gets the list it built.
 
-use std::cmp::Ordering;
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::rc::Rc;
 
-use opencode_kit::model::SessionInfo;
 use opencode_kit::servers::ServerKey;
 use opencode_search::case_fold::lower_query;
 use opencode_search::file_rank::file_tab_path;
 
-use crate::fuzzysort::{self, Target, rank_session_title};
-use crate::wire::session_id_ok;
-use crate::{FILE_LIMIT, Item, Kind, MentionsHost, Reference, SESSIONS, search, shown_path, title_of};
+use crate::fuzzysort::{self, Target};
+use crate::{FILE_LIMIT, Item, Kind, MentionsHost, Reference, search};
+
+mod sessions;
+
+use sessions::{BaseSessions, search_sessions};
+pub use sessions::{mention_sessions, merged_roots};
 
 /// Host-supplied cache invalidation stamp for loaded sessions, projects, and open tabs.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -37,7 +39,7 @@ pub struct SessionsStamp {
 
 #[derive(Default)]
 pub(crate) struct Cache {
-    sessions: Option<Sessions>,
+    base_sessions: Option<BaseSessions>,
     items: Option<(ItemsKey, Rc<[Item]>)>,
     plugin_items: Vec<Item>,
     prepared: Option<PreparedCatalog>,
@@ -53,8 +55,8 @@ struct PreparedKey {
     /// Content digest over every reference, skill, and agent field read by `context_items`, so
     /// same-length renames or replacements invalidate even when counts and slice pointers match.
     catalog_hash: u64,
-    recent: Vec<String>,
-    attachments: Vec<(String, String, String)>,
+    recent: Rc<[String]>,
+    attachments: Rc<[(String, String, String)]>,
 }
 
 struct PreparedCatalog {
@@ -73,20 +75,6 @@ struct SessionsKey {
     /// Moves when a session is added, renamed or updated: the sessions' and projects' cells (a
     /// window holds another server's when it moves to it) and versions, and the tabs' version.
     stamp: ((u64, u64), (u64, u64), u64),
-}
-
-struct Session {
-    id: String,
-    title: String,
-    description: String,
-    local: bool,
-    open: bool,
-    updated: i64,
-}
-
-struct Sessions {
-    key: SessionsKey,
-    rows: Vec<Session>,
 }
 
 #[derive(Clone, PartialEq, Eq)]
@@ -122,9 +110,9 @@ struct ItemsKey {
     files: FilesKey,
     catalog: (usize, usize, usize),
     context_stamp: (u64, u64, u64),
-    recent: Vec<String>,
+    recent: Rc<[String]>,
     /// Current prompt attachments `(id, label, detail)` for `@` attachment mentions (`opencode#68157`).
-    attachments: Vec<(String, String, String)>,
+    attachments: Rc<[(String, String, String)]>,
 }
 
 /// `sortGroupsBy`'s order (`interaction.ts:354`, `opencode#68157`).
@@ -140,57 +128,33 @@ fn group(item: &Item) -> u8 {
     }
 }
 
-/// Loaded root sessions and `extra` server matches satisfying `keep`, newest metadata winning.
-/// `keep` must depend only on `s.id` so every record for a given ID is filtered identically.
-fn dedup_roots<'a>(sessions: &'a [SessionInfo], extra: &'a [SessionInfo], keep: impl Fn(&'a SessionInfo) -> bool) -> Vec<&'a SessionInfo> {
-    let mut by_id: HashMap<&str, &SessionInfo> = HashMap::new();
-    for s in sessions.iter().filter(|s| s.parent.is_none()).chain(extra) {
-        if keep(s) && by_id.get(s.id.as_str()).is_none_or(|old| s.updated >= old.updated) {
-            by_id.insert(&s.id, s);
-        }
-    }
-    by_id.into_values().collect()
-}
-
-/// Loaded root sessions and `extra` server matches, newest metadata winning, newest first.
-pub fn merged_roots<'a>(sessions: &'a [SessionInfo], extra: &'a [SessionInfo]) -> Vec<&'a SessionInfo> {
-    let mut all = dedup_roots(sessions, extra, |_| true);
-    // Newest idle activity first, then by id, a code unit at a time.
-    all.sort_unstable_by(|a, b| b.active_ms().cmp(&a.active_ms()).then_with(|| a.id.encode_utf16().cmp(b.id.encode_utf16())));
-    all
-}
-
-/// Sessions a mention can name: loaded roots and what the server found, newest first by
-/// clamped recency (`MentionsHost::session_active_ms`), not the open one.
-pub fn mention_sessions(host: &dyn MentionsHost) -> Vec<&SessionInfo> {
-    let current = host.active_session_id();
-    let server = host.server_key();
-    let found = host.mentions().found_sessions_matching(&server, |a, b| host.same_peer_key(a, b));
-    // Skip `merged_roots`'s raw-recency pre-sort: `host.session_active_ms` can differ from
-    // `SessionInfo::active_ms`, and unique IDs make the UTF-16 tie-break a total order.
-    let mut all = dedup_roots(host.sessions(), found, |s| Some(s.id.as_str()) != current && session_id_ok(&s.id));
-    all.sort_unstable_by(|a, b| {
-        host.session_active_ms(b)
-            .cmp(&host.session_active_ms(a))
-            .then_with(|| a.id.encode_utf16().cmp(b.id.encode_utf16()))
-    });
-    all
-}
-
 /// Extracts open file paths from side-region tab keys, deduplicated in strip order with the
 /// active file first (`plugins.files.opened()`, `host-apis.tsx:928-932, 1228-1231`).
 pub fn recent_files_from_tabs(strip: &[String], active: Option<&str>) -> Vec<String> {
     let file = |key: &str| key.strip_prefix("file:").and_then(file_tab_path);
-    let mut all: Vec<String> = Vec::new();
+    let mut all: Vec<String> = Vec::with_capacity(strip.len().min(32));
+    if let Some(first) = active.and_then(file) {
+        all.push(first);
+    }
+    if strip.len() <= 16 {
+        for path in strip.iter().filter_map(|key| file(key)) {
+            if !all.contains(&path) {
+                all.push(path);
+            }
+        }
+        return all;
+    }
+    let mut seen: HashSet<String> = HashSet::with_capacity(strip.len().saturating_add(all.len()));
+    if let Some(first) = all.first() {
+        seen.insert(first.clone());
+    }
     for path in strip.iter().filter_map(|key| file(key)) {
-        if !all.contains(&path) {
+        if !seen.contains(&path) {
+            seen.insert(path.clone());
             all.push(path);
         }
     }
-    match active.and_then(file) {
-        Some(active) => std::iter::once(active.clone()).chain(all.into_iter().filter(|p| *p != active)).collect(),
-        None => all,
-    }
+    all
 }
 
 fn sessions_key_matches(
@@ -219,8 +183,8 @@ fn items_key_eq(a: &ItemsKey, b: &ItemsKey, same_peer: impl Fn(&ServerKey, &Serv
         // only affects `attachments` via `attachment_mention_labels`, already compared below.
         && a.context_stamp.0 == b.context_stamp.0
         && a.context_stamp.1 == b.context_stamp.1
-        && a.recent == b.recent
-        && a.attachments == b.attachments
+        && (Rc::ptr_eq(&a.recent, &b.recent) || a.recent == b.recent)
+        && (Rc::ptr_eq(&a.attachments, &b.attachments) || a.attachments == b.attachments)
 }
 
 fn search_matches_scope(host: &dyn MentionsHost, server: &ServerKey, directory: &str) -> bool {
@@ -247,48 +211,11 @@ fn catalog_for<'a>(
     }
 }
 
-fn build_sessions(host: &dyn MentionsHost, key: SessionsKey) -> Sessions {
-    let project = host.project_id_at(&key.directory);
-    let mut labels = HashMap::new();
-    let rows = mention_sessions(host)
-        .into_iter()
-        .map(|s| Session {
-            id: s.id.to_string(),
-            description: labels.entry((s.project.as_str(), s.directory.as_str())).or_insert_with(|| rune::text::collapse_whitespace_owned(host.project_label(s))).clone(),
-            local: project.as_ref().is_none_or(|id| *id == s.project) || s.directory == key.directory,
-            open: host.is_session_tab_open(&s.id),
-            updated: host.session_active_ms(s),
-            title: title_of(s),
-        })
-        .collect();
-    Sessions { key, rows }
-}
-
 /// `plugins.files.opened()` with the selected one first: the files the routed session's side
 /// tabs show, in strip order (`host-apis.tsx:928-932, 1228-1231`).
 fn recent_files(host: &dyn MentionsHost) -> Vec<String> {
     let Some((strip, active)) = host.side_tab_keys() else { return Vec::new() };
     recent_files_from_tabs(&strip, active.as_deref())
-}
-
-/// The server's latest file search, which stays listed until the next answers; in the fixture,
-/// its files as a search would find them (fuzzysort standing in for the server's), and none
-/// for a query the live search skips (`search::next_files`).
-fn searched_files(host: &dyn MentionsHost, server: &ServerKey, directory: &str, query: &str) -> Vec<String> {
-    if host.is_live() {
-        if !search_matches_scope(host, server, directory) {
-            return Vec::new();
-        }
-        let search = &host.mentions().search;
-        if !matches!(search.files_root(), Some(search::FileRoot::Workspace)) {
-            return Vec::new();
-        }
-        return search.files().iter().map(|p| shown_path(p)).collect();
-    }
-    if query.trim().is_empty() || query.chars().any(char::is_whitespace) {
-        return Vec::new();
-    }
-    host.mentions().local_paths(query, FILE_LIMIT)
 }
 
 fn reference_files(host: &dyn MentionsHost, server: &ServerKey, directory: &str, reference: &Reference, query: &str) -> Vec<Item> {
@@ -341,7 +268,9 @@ pub fn mention_items_shared(host: &dyn MentionsHost) -> Rc<[Item]> {
     let route = host.active_session_id();
     let directory = host.active_directory();
     let same = |a: &ServerKey, b: &ServerKey| host.same_peer_key(a, b);
-    let counts = (host.sessions().len(), m.found_sessions_matching(&server, same).len(), stamp.tabs_len);
+    let host_sessions = host.sessions();
+    let found_sessions = m.found_sessions_matching(&server, same);
+    let counts = (host_sessions.len(), found_sessions.len(), stamp.tabs_len);
     let sessions_stamp = (stamp.sessions, stamp.projects, stamp.tabs_version);
     let (live_files, fixture_files) = if host.is_live() {
         if search_matches_scope(host, &server, &directory) {
@@ -392,7 +321,7 @@ pub fn mention_items_shared(host: &dyn MentionsHost) -> Rc<[Item]> {
             && same(&k.sessions.server, &server)
             && k.sessions.route.as_deref() == route
         {
-            Some(k.recent.clone())
+            Some(Rc::clone(&k.recent))
         } else {
             None
         };
@@ -402,15 +331,15 @@ pub fn mention_items_shared(host: &dyn MentionsHost) -> Rc<[Item]> {
             && same(&k.sessions.server, &server)
             && (k.attachments.is_empty() || k.context_stamp.2 == context_stamp.2)
         {
-            Some(k.attachments.clone())
+            Some(Rc::clone(&k.attachments))
         } else {
             None
         };
         (reused_recent, reused_attachments)
     };
 
-    let recent = reused_recent.unwrap_or_else(|| recent_files(host));
-    let attachments = reused_attachments.unwrap_or_else(|| attached_entries(host));
+    let recent = reused_recent.unwrap_or_else(|| Rc::from(recent_files(host)));
+    let attachments = reused_attachments.unwrap_or_else(|| Rc::from(attached_entries(host)));
     let sessions_key = SessionsKey {
         server,
         route: route.map(str::to_owned),
@@ -426,7 +355,7 @@ pub fn mention_items_shared(host: &dyn MentionsHost) -> Rc<[Item]> {
     };
     let key = ItemsKey {
         query: query.to_owned(),
-        sessions: sessions_key.clone(),
+        sessions: sessions_key,
         files,
         catalog,
         context_stamp,
@@ -436,18 +365,29 @@ pub fn mention_items_shared(host: &dyn MentionsHost) -> Rc<[Item]> {
     let builtin = {
         let mut cache_ref = m.cache.borrow_mut();
         let cache = &mut *cache_ref;
-        if cache.sessions.as_ref().is_none_or(|s| !sessions_key_eq(&s.key, &sessions_key, same)) {
-            cache.sessions = Some(build_sessions(host, sessions_key));
-            cache.items = None;
-        }
         if let Some((k, items)) = &mut cache.items
             && items_key_eq(k, &key, same)
         {
             k.context_stamp.2 = key.context_stamp.2;
             Rc::clone(items)
         } else {
-            let rows = cache.sessions.as_ref().map_or(&[][..], |s| &s.rows[..]);
-            let sessions = search_sessions(rows, &key.query);
+            let base = BaseSessions::sync(
+                &mut cache.base_sessions,
+                &key.sessions.server,
+                same,
+                host_sessions,
+                stamp.sessions,
+                (stamp.tabs_version, stamp.tabs_len),
+            );
+            let sessions = search_sessions(
+                host,
+                base,
+                host_sessions,
+                found_sessions,
+                key.sessions.route.as_deref(),
+                &key.sessions.directory,
+                &key.query,
+            );
             // Only session titles and attachment filenames hold spaces; fuzzy matches elsewhere would keep
             // the popover over prose (`interaction.ts:319-324`, `opencode#68157`).
             let items = if key.query.chars().any(char::is_whitespace) {
@@ -499,6 +439,23 @@ pub fn mention_items(host: &dyn MentionsHost) -> Vec<Item> {
     mention_items_shared(host).to_vec()
 }
 
+#[cfg(target_arch = "wasm32")]
+thread_local! {
+    static ITEMS_HOOK: std::cell::Cell<Option<fn(&dyn MentionsHost) -> Rc<[Item]>>> = const { std::cell::Cell::new(None) };
+}
+
+/// Installs the full `mention_items_shared` implementation once `mentions_search` loads on split
+/// `wasm32` (or eagerly before Frame 0 on unsplit `wasm32`).
+#[cfg(target_arch = "wasm32")]
+pub fn install_items_hook(hook: fn(&dyn MentionsHost) -> Rc<[Item]>) { ITEMS_HOOK.set(Some(hook)); }
+
+pub(crate) fn popover_items_shared(host: &dyn MentionsHost) -> Rc<[Item]> {
+    #[cfg(not(target_arch = "wasm32"))]
+    { mention_items_shared(host) }
+    #[cfg(target_arch = "wasm32")]
+    match ITEMS_HOOK.get() { Some(hook) => hook(host), None => Rc::<[Item]>::from([]) }
+}
+
 fn hash_catalog(refs: &[Reference], skills: &[crate::Skill], agents: &[(String, String)]) -> u64 {
     let mut h = DefaultHasher::new();
     (refs.len(), skills.len(), agents.len()).hash(&mut h);
@@ -515,6 +472,12 @@ fn tagged_item(prefix: &str, id: &str, kind: Kind, name: &str, description: Stri
 
 fn file_item(path: &str, recent: bool) -> Item {
     Item { key: ["file:", path].concat(), kind: Kind::File, label: path.to_owned(), description: String::new(), content: ["@", path].concat(), recent }
+}
+
+fn file_item_owned(path: String, recent: bool) -> Item {
+    let key = ["file:", path.as_str()].concat();
+    let content = ["@", path.as_str()].concat();
+    Item { key, kind: Kind::File, label: path, description: String::new(), content, recent }
 }
 
 fn prepared_entry(item: Item) -> PreparedEntry {
@@ -535,14 +498,14 @@ fn prepared_entries(slot: &mut Option<PreparedCatalog>, host: &dyn MentionsHost,
         && cached.key.catalog_hash == catalog_hash
         && cached.key.directory == directory
         && host.same_peer_key(&cached.key.server, server)
-        && cached.key.recent == key.recent
-        && cached.key.attachments == key.attachments
+        && (Rc::ptr_eq(&cached.key.recent, &key.recent) || cached.key.recent == key.recent)
+        && (Rc::ptr_eq(&cached.key.attachments, &key.attachments) || cached.key.attachments == key.attachments)
     {
         return Rc::clone(&cached.entries);
     }
     let total = key.attachments.len() + refs.len() + skills_list.len() + agents_list.len() + key.recent.len();
     let mut entries = Vec::with_capacity(total);
-    for (id, label, detail) in &key.attachments {
+    for (id, label, detail) in key.attachments.iter() {
         entries.push(prepared_entry(attachment_item(id, label, detail)));
     }
     for r in refs {
@@ -554,7 +517,7 @@ fn prepared_entries(slot: &mut Option<PreparedCatalog>, host: &dyn MentionsHost,
     for (name, _) in agents_list {
         entries.push(prepared_entry(tagged_item("agent:", name, Kind::Agent, name, String::new())));
     }
-    for path in &key.recent {
+    for path in key.recent.iter() {
         entries.push(prepared_entry(file_item(path, true)));
     }
     let entries: Rc<[PreparedEntry]> = Rc::from(entries);
@@ -565,8 +528,8 @@ fn prepared_entries(slot: &mut Option<PreparedCatalog>, host: &dyn MentionsHost,
             directory: directory.to_owned(),
             catalog_counts,
             catalog_hash,
-            recent: key.recent.clone(),
-            attachments: key.attachments.clone(),
+            recent: Rc::clone(&key.recent),
+            attachments: Rc::clone(&key.attachments),
         },
         entries: Rc::clone(&entries),
     });
@@ -582,71 +545,60 @@ fn context_items(host: &dyn MentionsHost, key: &ItemsKey, sessions: Vec<Item>, p
         return reference_files(host, server, directory, reference, &key.query);
     }
     let prepared = prepared_entries(prepared_slot, host, key, (refs, skills_list, agents_list));
-    let searched = searched_files(host, server, directory, &key.query)
-        .into_iter()
-        .filter(|p| !key.recent.contains(p))
-        .map(|p| file_item(&p, false));
+    let live = host.is_live();
+    let live_paths: &[String] = if live
+        && search_matches_scope(host, server, directory)
+        && matches!(host.mentions().search.files_root(), Some(search::FileRoot::Workspace))
+    {
+        host.mentions().search.files()
+    } else {
+        &[]
+    };
+    let fixture_paths: Vec<String> = if !live
+        && !key.query.trim().is_empty()
+        && !key.query.chars().any(char::is_whitespace)
+    {
+        host.mentions().local_paths(&key.query, FILE_LIMIT)
+    } else {
+        Vec::new()
+    };
+    let searched_len = if live { live_paths.len() } else { fixture_paths.len() };
+    let recent_set: Option<HashSet<&str>> = (key.recent.len() > 8 && searched_len > 8)
+        .then(|| key.recent.iter().map(String::as_str).collect());
+    let is_recent = |p: &str| match &recent_set {
+        Some(set) => set.contains(p),
+        None => key.recent.iter().any(|r| r.as_str() == p),
+    };
     let needle = lower_query(&key.query);
     let mut items: Vec<Item> = if needle.is_empty() {
-        prepared.iter().map(|(item, _)| item.clone()).chain(sessions).chain(searched).collect()
+        let mut out = Vec::with_capacity(prepared.len() + sessions.len() + searched_len);
+        out.extend(prepared.iter().map(|(item, _)| item.clone()));
+        out
     } else {
         let objects: Vec<&[Target]> = prepared.iter().map(|(_, t)| &t[..]).collect();
         let found = fuzzysort::go(&needle, &objects);
-        found.into_iter().map(|i| prepared[i].0.clone()).chain(sessions).chain(searched).collect()
+        let mut out = Vec::with_capacity(found.len() + sessions.len() + searched_len);
+        out.extend(found.into_iter().map(|i| prepared[i].0.clone()));
+        out
     };
+    items.extend(sessions);
+    if live {
+        for raw in live_paths {
+            let shown = raw.strip_prefix("./").or_else(|| raw.strip_prefix(".\\")).unwrap_or(raw.as_str());
+            if !is_recent(shown) {
+                items.push(file_item(shown, false));
+            }
+        }
+    } else {
+        for path in fixture_paths {
+            if !is_recent(&path) {
+                items.push(file_item_owned(path, false));
+            }
+        }
+    }
     // `groupItems` keeps each group's order; the groups sort stably by kind.
     items.sort_by_key(group);
     items
-}
-
-fn top_k_unstable_by<T>(items: &mut Vec<T>, keep: usize, mut cmp: impl FnMut(&T, &T) -> Ordering) {
-    if keep == 0 {
-        items.clear();
-        return;
-    }
-    if items.len() > keep {
-        items.select_nth_unstable_by(keep - 1, &mut cmp);
-        items.truncate(keep);
-    }
-    items.sort_unstable_by(cmp);
-}
-
-/// `searchSessions`: not the open session; a bare `@` offers this project's, a query any whose
-/// title words it starts (or whose id matches an exact session-ID query); this project's first,
-/// then the closer match, those in a tab, the newest; at most 5.
-fn search_sessions(rows: &[Session], query: &str) -> Vec<Item> {
-    let exact_id = crate::parse_session_id_word(query);
-    let mut found: Vec<(&Session, u8)> = rows
-        .iter()
-        .filter(|s| !query.is_empty() || s.local)
-        .filter_map(|s| {
-            let rank = if query.is_empty() || exact_id == Some(s.id.as_str()) {
-                0
-            } else {
-                rank_session_title(&s.title, query)?
-            };
-            Some((s, rank))
-        })
-        .collect();
-    top_k_unstable_by(&mut found, SESSIONS, |(a, x), (b, y)| {
-        b.local
-            .cmp(&a.local)
-            .then(x.cmp(y))
-            .then(b.open.cmp(&a.open))
-            .then(b.updated.cmp(&a.updated))
-            .then_with(|| a.id.encode_utf16().cmp(b.id.encode_utf16()))
-    });
-    found
-        .into_iter()
-        .map(|(s, _)| Item {
-            key: ["session:", s.id.as_str()].concat(),
-            kind: Kind::Session,
-            content: ["@", s.title.as_str()].concat(),
-            label: s.title.clone(),
-            description: s.description.clone(),
-            recent: false,
-        })
-        .collect()
 }
 
 fn attached_entries(host: &dyn MentionsHost) -> Vec<(String, String, String)> {
@@ -681,31 +633,38 @@ fn attachment_item(id: &str, label: &str, detail: &str) -> Item {
 }
 
 impl Cache {
+    /// Drops rendered rows and prepared catalog targets after a catalog reply while preserving the
+    /// deduplicated loaded-session index.
+    pub(crate) fn invalidate_catalog(&mut self) {
+        self.items = None;
+        self.plugin_items.clear();
+        self.prepared = None;
+    }
+
+    /// Drops rendered rows after server-found session results update while preserving both the
+    /// deduplicated loaded-session index and prepared catalog targets.
+    pub(crate) fn invalidate_sessions(&mut self) {
+        self.items = None;
+        self.plugin_items.clear();
+    }
+
     pub(crate) fn has_server(&self, server: &ServerKey, same_peer: impl Fn(&ServerKey, &ServerKey) -> bool) -> bool {
-        self.sessions.as_ref().is_some_and(|s| same_peer(&s.key.server, server))
+        self.base_sessions.as_ref().is_some_and(|s| s.matches_server(server, &same_peer))
             || self.items.as_ref().is_some_and(|(k, _)| same_peer(&k.sessions.server, server))
             || self.prepared.as_ref().is_some_and(|p| same_peer(&p.key.server, server))
     }
 
     pub(crate) fn estimated_bytes(&self, seen_bytes: &mut HashSet<usize>) -> usize {
         let mut total = 0usize;
-        if let Some(s) = &self.sessions {
-            total = total
-                .saturating_add(sessions_key_bytes(&s.key, seen_bytes))
-                .saturating_add(s.rows.capacity().saturating_mul(size_of::<Session>()));
-            for row in &s.rows {
-                total = total
-                    .saturating_add(row.id.capacity())
-                    .saturating_add(row.title.capacity())
-                    .saturating_add(row.description.capacity());
-            }
+        if let Some(s) = &self.base_sessions {
+            total = total.saturating_add(s.estimated_bytes(seen_bytes));
         }
         if let Some((key, items)) = &self.items {
             total = total
                 .saturating_add(key.query.capacity())
                 .saturating_add(sessions_key_bytes(&key.sessions, seen_bytes))
                 .saturating_add(key.files.estimated_bytes())
-                .saturating_add(context_lists_bytes(key.recent.capacity(), &key.recent, key.attachments.capacity(), &key.attachments))
+                .saturating_add(context_lists_bytes(&key.recent, &key.attachments, seen_bytes))
                 .saturating_add(items.len().saturating_mul(size_of::<Item>()));
             for item in items.iter() {
                 total = total.saturating_add(item_heap_bytes(item));
@@ -720,7 +679,7 @@ impl Cache {
             total = total
                 .saturating_add(crate::bytes::server_key_bytes(&p.key.server, seen_bytes))
                 .saturating_add(p.key.directory.capacity())
-                .saturating_add(context_lists_bytes(p.key.recent.capacity(), &p.key.recent, p.key.attachments.capacity(), &p.key.attachments))
+                .saturating_add(context_lists_bytes(&p.key.recent, &p.key.attachments, seen_bytes))
                 .saturating_add(p.entries.len().saturating_mul(size_of::<PreparedEntry>()));
             for (item, _) in p.entries.iter() {
                 total = total
@@ -732,10 +691,24 @@ impl Cache {
     }
 }
 
-fn context_lists_bytes(recent_cap: usize, recent: &[String], attachments_cap: usize, attachments: &[(String, String, String)]) -> usize {
-    let mut total = recent_cap.saturating_mul(size_of::<String>()).saturating_add(attachments_cap.saturating_mul(size_of::<(String, String, String)>()));
-    for r in recent { total = total.saturating_add(r.capacity()); }
-    for (a, b, c) in attachments { total = total.saturating_add(a.capacity()).saturating_add(b.capacity()).saturating_add(c.capacity()); }
+fn rc_slice_unseen<T>(rc: &Rc<[T]>, seen_bytes: &mut HashSet<usize>) -> bool {
+    !rc.is_empty() && seen_bytes.insert(Rc::as_ptr(rc).cast::<()>().addr())
+}
+
+fn context_lists_bytes(
+    recent: &Rc<[String]>,
+    attachments: &Rc<[(String, String, String)]>,
+    seen_bytes: &mut HashSet<usize>,
+) -> usize {
+    let mut total = 0usize;
+    if rc_slice_unseen(recent, seen_bytes) {
+        total = total.saturating_add(recent.len().saturating_mul(size_of::<String>()));
+        for r in recent.iter() { total = total.saturating_add(r.capacity()); }
+    }
+    if rc_slice_unseen(attachments, seen_bytes) {
+        total = total.saturating_add(attachments.len().saturating_mul(size_of::<(String, String, String)>()));
+        for (a, b, c) in attachments.iter() { total = total.saturating_add(a.capacity()).saturating_add(b.capacity()).saturating_add(c.capacity()); }
+    }
     total
 }
 

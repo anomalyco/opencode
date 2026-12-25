@@ -272,6 +272,10 @@ pub struct SideState {
     /// Side/bottom region keyboard focus and composer-shortcut quiet state machine.
     pub focus: SideFocus,
     pub active_pane_focus: SessionPane,
+    /// `(session_id, focus_key)` captured when opening the side region to restore on close.
+    pub(crate) side_return_focus: Option<(String, String)>,
+    /// `(session_id, focus_key)` captured when opening the bottom dock to restore on close.
+    pub(crate) bottom_return_focus: Option<(String, String)>,
     /// A tab is opening for someone other than the user ([`keeping_keyboard`]), carrying the
     /// saved keyboard focus snapshot until completion.
     pub background_open: BackgroundOpen,
@@ -457,6 +461,8 @@ impl Default for SideState {
             pane_drag: Default::default(),
             focus: SideFocus::default(),
             active_pane_focus: SessionPane::Side,
+            side_return_focus: None,
+            bottom_return_focus: None,
             background_open: BackgroundOpen::Idle,
             close_guard: CloseTabGuard::Disarmed,
             closing: Default::default(),

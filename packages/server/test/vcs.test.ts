@@ -216,7 +216,33 @@ it.live("uses the loaded custom VCS provider and returns 501 when it has no init
 
 const describeHg = Bun.which("hg") ? describe : describe.skip
 
-describeHg("Mercurial initialization", () => {
+describeHg("Mercurial", () => {
+  it.live("reads Mercurial branch information without loading a cold location", () =>
+    Effect.gen(function* () {
+      const tmp = yield* Effect.acquireDisposable(Effect.promise(() => tmpdir("opencode-vcs-hg-cold-")))
+      yield* Effect.promise(async () => {
+        await $`hg init`.cwd(tmp.path).quiet()
+        await $`hg branch feature`.cwd(tmp.path).quiet()
+      })
+      const server = yield* serveRoutes({
+        database: { path: ":memory:" },
+        config: { directory: path.join(tmp.path, "config") },
+        fs: { filewatcher: false },
+        models: { fetch: false },
+      })
+      const url = new URL("http://opencode.local/api/vcs")
+      url.searchParams.set("location[directory]", tmp.path)
+      const info = yield* Effect.promise(() => server.fetch(url))
+      expect(info.status).toBe(200)
+      expect(yield* Effect.promise(() => info.json())).toMatchObject({
+        location: { directory: tmp.path },
+        data: { provider: "hg", branch: { current: "feature", default: "default" } },
+      })
+      const loaded = yield* Effect.promise(() => server.fetch("http://opencode.local/api/debug/location"))
+      expect(yield* Effect.promise(() => loaded.json())).toEqual([])
+    }),
+  )
+
   it.live("initializes and serves an untracked-file diff through the Hg provider", () =>
     Effect.gen(function* () {
       const tmp = yield* Effect.acquireDisposable(Effect.promise(() => tmpdir("opencode-vcs-hg-init-")))

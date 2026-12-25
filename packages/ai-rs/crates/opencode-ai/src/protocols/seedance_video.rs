@@ -241,7 +241,7 @@ impl VideoRouteProtocol for SeedanceVideoProtocol {
             let (_output, decoded): (_, SeedanceStartDoc) = ROUTE.decode_json(response).await?;
             Ok(StartedToken {
                 token: decoded.id,
-                status: GenerationStatus::Running { progress: None },
+                status: GenerationStatus::running(),
             })
         })
     }

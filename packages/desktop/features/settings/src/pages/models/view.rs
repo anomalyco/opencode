@@ -571,6 +571,7 @@ fn provider_visibility_menu<H: ModelsHost>(p: &Pal, anchor: String, provider: &s
             },
         );
     })
+    .label(format!("{}: {provider}", t!("common.moreOptions")))
 }
 
 /// A direct provider's section: its header folds it and offers the bulk visibility menu; its models
@@ -666,9 +667,11 @@ fn build_model_row<H: ModelsHost>(p: &Pal, m: &Model, shown: bool) -> El {
     let switch = Switch::new(shown).web().label(m.name.to_string()).hide_label()
         .on_toggle_tx(move |s: &mut H, tx: &mut Tx| <H as ModelsHost>::with_host_mut(s, |h| toggle_model_visibility(h, &key, !shown, tx)))
         .build(&kit(p))
-        .on_drag_handler(drag.clone());
+        .on_drag_handler(drag.clone())
+        .touch_drag_axis(true);
     model_row_frame(p, &m.name, switch)
         .on_layout_tx(move |s: &mut H, rect: [f32; 4], tx: &mut Tx| <H as ModelsHost>::with_host(&*s, |h| record_model_rect(h, &layout_key, rect, tx)))
         .on_drag_handler(drag)
+        .touch_drag_axis(true)
         .on_press(move |s: &mut H, tx: &mut Tx| <H as ModelsHost>::with_host_mut(s, |h| toggle_model_visibility(h, &press_key, !shown, tx)))
 }

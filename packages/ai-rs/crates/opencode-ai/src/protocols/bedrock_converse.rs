@@ -20,12 +20,12 @@ use crate::protocols::anthropic_messages::{
 };
 use crate::protocols::prepare::{fit_thinking_budget, wrap_system_update};
 use crate::protocols::shared::{
-    flatten_tools, json_number_f64, sanitize_tool_name, sum_tokens, tool_call_from_json_text,
-    total_tokens,
+    can_finalize_tools, flatten_tools, json_number_f64, sanitize_tool_name, sum_tokens,
+    tool_call_from_json_text, total_tokens,
 };
 use crate::schema::events::{
     EventStream, FinishEvent, RawEvent, ReasoningDeltaEvent, ReasoningEndEvent,
-    ReasoningStartEvent, StreamEvent, TextDeltaEvent, TextEndEvent, TextStartEvent,
+    ReasoningStartEvent, StreamEvent, TextDeltaEvent, TextEndEvent, TextStartEvent, ToolCallEvent,
     ToolInputDeltaEvent, ToolInputEndEvent, ToolInputStartEvent, Usage,
 };
 use crate::schema::finish::{FinishDetails, FinishReason};
@@ -344,11 +344,9 @@ impl LanguageProtocol for BedrockConverseProtocol {
                     }
                     match frames.next().await {
                         Some(Ok(frame)) => {
-                            if include_raw {
+                            let raw_data = if include_raw {
                                 match frame.to_wrapped_json() {
-                                    Ok(data) => {
-                                        pending.push_back(StreamEvent::Raw(RawEvent { data }));
-                                    }
+                                    Ok(data) => Some(data),
                                     Err(err) => {
                                         phase = DecodePhase::Done;
                                         return Some((
@@ -357,9 +355,16 @@ impl LanguageProtocol for BedrockConverseProtocol {
                                         ));
                                     }
                                 }
-                            }
+                            } else {
+                                None
+                            };
                             match state.step_frame(&frame) {
-                                Ok(events) => pending.extend(events),
+                                Ok(events) => {
+                                    if let Some(data) = raw_data {
+                                        pending.push_back(StreamEvent::Raw(RawEvent { data }));
+                                    }
+                                    pending.extend(events);
+                                }
                                 Err(err) => {
                                     phase = DecodePhase::Done;
                                     return Some((
@@ -1426,6 +1431,10 @@ struct ParserState {
     finish: Option<FinishDetails>,
     usage: Option<Usage>,
     tool_calls_seen: usize,
+    // Hold the last completed tool-call until another block starts or a safe
+    // terminal stopReason arrives, so content_filtered / guardrail_intervened /
+    // max_tokens replies never dispatch a truncated tool call.
+    pending_tool_call: Option<ToolCallEvent>,
     phase: ParserPhase,
 }
 
@@ -1438,7 +1447,15 @@ impl ParserState {
             finish: None,
             usage: None,
             tool_calls_seen: 0,
+            pending_tool_call: None,
             phase: ParserPhase::Active,
+        }
+    }
+
+    fn release_pending_tool_call(&mut self, events: &mut Vec<StreamEvent>) {
+        if let Some(call) = self.pending_tool_call.take() {
+            self.tool_calls_seen += 1;
+            events.push(StreamEvent::ToolCall(call));
         }
     }
 
@@ -1498,6 +1515,8 @@ impl ParserState {
             TypedEventKind::Event { event_type } => match event_type.as_str() {
                 "contentBlockStart" => {
                     let start: WireContentBlockStart = self.decode_payload(frame)?;
+                    let mut events = Vec::new();
+                    self.release_pending_tool_call(&mut events);
                     if let Some(tool_use) = start.start.and_then(|s| s.tool_use) {
                         self.blocks.insert(
                             start.content_block_index,
@@ -1507,15 +1526,15 @@ impl ParserState {
                                 input: String::new(),
                             }),
                         );
-                        return Ok(vec![StreamEvent::ToolInputStart(ToolInputStartEvent {
+                        events.push(StreamEvent::ToolInputStart(ToolInputStartEvent {
                             id: tool_use.tool_use_id,
                             name: tool_use.name,
                             namespace: None,
                             provider_executed: None,
                             native: None,
-                        })]);
+                        }));
                     }
-                    Ok(Vec::new())
+                    Ok(events)
                 }
                 "contentBlockDelta" => {
                     let delta_wrap: WireContentBlockDelta = self.decode_payload(frame)?;
@@ -1531,6 +1550,7 @@ impl ParserState {
                         msg_stop.stop_reason.as_str(),
                         "malformed_model_output" | "malformed_tool_use"
                     ) {
+                        self.pending_tool_call = None;
                         let body = frame
                             .to_wrapped_json()
                             .ok()
@@ -1546,8 +1566,14 @@ impl ParserState {
                         .with_http(Some(self.http.clone())));
                     }
                     let reason = map_finish_reason(&msg_stop.stop_reason);
+                    let mut events = Vec::new();
+                    if can_finalize_tools(reason) {
+                        self.release_pending_tool_call(&mut events);
+                    } else {
+                        self.pending_tool_call = None;
+                    }
                     self.finish = Some(FinishDetails::new(reason).with_raw(msg_stop.stop_reason));
-                    Ok(Vec::new())
+                    Ok(events)
                 }
                 "metadata" => {
                     let meta: WireMetadata = self.decode_payload(frame)?;
@@ -1584,6 +1610,7 @@ impl ParserState {
         if let Some(text) = delta.text
             && !text.is_empty()
         {
+            self.release_pending_tool_call(&mut events);
             let id = match self.blocks.get(&index) {
                 Some(OpenBlock::Text { id }) => id.clone(),
                 _ => {
@@ -1633,6 +1660,7 @@ impl ParserState {
             let open_needed = emit_delta || redacted_chunk.is_some();
 
             if open_needed {
+                self.release_pending_tool_call(&mut events);
                 let id = match self.blocks.get_mut(&index) {
                     Some(OpenBlock::Reasoning {
                         id,
@@ -1689,7 +1717,6 @@ impl ParserState {
                     name: tool.name.clone(),
                     namespace: None,
                     text: tool_delta.input,
-                    input: None,
                 }));
             }
             return Ok(events);
@@ -1712,13 +1739,21 @@ impl ParserState {
                 });
                 let call_ev =
                     tool_call_from_json_text(tool.id, tool.name, None, tool.input, None, None);
-                if matches!(
-                    call_ev,
-                    StreamEvent::ToolCall(_) | StreamEvent::ToolInputError(_)
-                ) {
-                    self.tool_calls_seen += 1;
+                match call_ev {
+                    StreamEvent::ToolCall(call) => {
+                        let mut events = Vec::with_capacity(2);
+                        self.release_pending_tool_call(&mut events);
+                        self.pending_tool_call = Some(call);
+                        events.push(end);
+                        events
+                    }
+                    other => {
+                        if matches!(other, StreamEvent::ToolInputError(_)) {
+                            self.tool_calls_seen += 1;
+                        }
+                        vec![end, other]
+                    }
                 }
-                vec![end, call_ev]
             }
             OpenBlock::Text { id } => vec![StreamEvent::TextEnd(TextEndEvent {
                 id,
@@ -1751,6 +1786,7 @@ impl ParserState {
         self.phase = ParserPhase::Finalized;
 
         let Some(mut finish) = self.finish.take() else {
+            self.pending_tool_call = None;
             return Err(AiError::new(
                 AiErrorReason::Provider {
                     problem: ProviderProblem::IncompleteStream,
@@ -1760,6 +1796,13 @@ impl ParserState {
             )
             .with_http(Some(self.http.clone())));
         };
+
+        let mut pending_events = Vec::new();
+        if can_finalize_tools(finish.reason) {
+            self.release_pending_tool_call(&mut pending_events);
+        } else {
+            self.pending_tool_call = None;
+        }
 
         let remaining = std::mem::take(&mut self.blocks);
         let mut reasoning_ends = Vec::new();
@@ -1797,7 +1840,9 @@ impl ParserState {
             finish.reason = FinishReason::ToolCalls;
         }
 
-        let mut events = Vec::with_capacity(reasoning_ends.len() + text_ends.len() + 1);
+        let mut events =
+            Vec::with_capacity(pending_events.len() + reasoning_ends.len() + text_ends.len() + 1);
+        events.extend(pending_events);
         events.extend(reasoning_ends);
         events.extend(text_ends);
         events.push(StreamEvent::Finish(FinishEvent {

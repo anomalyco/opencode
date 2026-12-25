@@ -19,7 +19,13 @@ use opencode_ui::popup::Menu;
 #[cfg(not(target_arch = "wasm32"))]
 use rune::Waker;
 use rune::{Direction, Tx};
-#[cfg(feature = "knobs")]
+#[cfg(all(
+    feature = "knobs",
+    any(
+        all(not(target_arch = "wasm32"), feature = "stories"),
+        all(target_arch = "wasm32", feature = "web-preview"),
+    )
+))]
 use rune_knobs::{Group, Knob};
 use rune_knobs::Knobs;
 use serde_json::Value;
@@ -55,15 +61,19 @@ pub(super) struct LaunchEnv {
     pub(super) storage_boot_writes_drained: fn() -> bool,
     #[cfg(not(target_arch = "wasm32"))]
     pub(super) storage_flush_close_confirmed: fn() -> bool,
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(super) eager_fonts: fn() -> &'static [&'static [u8]],
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(super) lazy_pua_fonts: fn() -> &'static [&'static [u8]],
     #[cfg(target_os = "linux")]
     pub(super) saved_appearance_dark: fn() -> Option<bool>,
 }
 
 /// Focused control that fades out or unmounts when blocking work moves to the background.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum BackgroundFocusOrigin {
-    Hint,
-    Timeline { was_screen_reader: bool, ring: bool },
+    Hint { prior: Option<String> },
+    Timeline { prior: Option<String>, ring: bool },
 }
 
 /// Non-generic, object-safe per-window host boundary for appearance, language, text rendering,
@@ -99,7 +109,13 @@ pub(crate) trait AppearanceHost {
     fn write_preference_switch(&mut self, write: SwitchWrite, on: bool, tx: &mut Tx);
     #[cfg(feature = "knobs")]
     fn ime_composing(&self) -> bool;
-    #[cfg(feature = "knobs")]
+    #[cfg(all(
+        feature = "knobs",
+        any(
+            all(not(target_arch = "wasm32"), feature = "stories"),
+            all(target_arch = "wasm32", feature = "web-preview"),
+        )
+    ))]
     fn story_knob(&self, name: &str) -> Option<(&'static Group, &'static Knob)>;
     fn dev_storage_json(&self, key: &str) -> Option<Value>;
     fn dev_storage_set_json_owned(&self, key: &str, value: Value);

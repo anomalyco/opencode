@@ -38,10 +38,12 @@ impl Drop for Watch {
     }
 }
 
-/// Whether `OPENCODE_FILEWATCHER_DISABLE`, else `OPENCODE_DISABLE_FILEWATCHER`, is `1` or `true`.
+/// Whether `OPENCODE_FILEWATCHER_DISABLE`, else `OPENCODE_DISABLE_FILEWATCHER`, else
+/// `OPENCODE_EXPERIMENTAL_DISABLE_FILEWATCHER`, is `1` or `true`.
 pub fn disabled(var: impl Fn(&str) -> Option<String>) -> bool {
     var("OPENCODE_FILEWATCHER_DISABLE")
         .or_else(|| var("OPENCODE_DISABLE_FILEWATCHER"))
+        .or_else(|| var("OPENCODE_EXPERIMENTAL_DISABLE_FILEWATCHER"))
         .is_some_and(|value| value == "1" || value.to_lowercase() == "true")
 }
 
@@ -584,6 +586,11 @@ mod tests {
         assert!(disabled(env(&[("OPENCODE_FILEWATCHER_DISABLE", "1")])));
         assert!(disabled(env(&[("OPENCODE_DISABLE_FILEWATCHER", "TRUE")])));
         assert!(!disabled(env(&[("OPENCODE_FILEWATCHER_DISABLE", "0"), ("OPENCODE_DISABLE_FILEWATCHER", "1")])));
+        assert!(disabled(env(&[("OPENCODE_EXPERIMENTAL_DISABLE_FILEWATCHER", "true")])));
+        assert!(!disabled(env(&[
+            ("OPENCODE_DISABLE_FILEWATCHER", "0"),
+            ("OPENCODE_EXPERIMENTAL_DISABLE_FILEWATCHER", "1"),
+        ])));
         assert!(!disabled(env(&[])));
     }
 

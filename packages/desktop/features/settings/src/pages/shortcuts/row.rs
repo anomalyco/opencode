@@ -12,11 +12,21 @@ use rune_theme_opencode::icons as ic;
 use super::cache::Entry;
 use super::render::{DESC, KEYS, KEYS_BUTTON, TITLE, UNASSIGNED, label};
 use super::{
-    Capture, ConflictTarget, Event, cancel_conflict, confirm_replace, reset_one_shortcut,
-    start_capture, unbind_shortcut,
+    Capture, ConflictTarget, Event, ShortcutsHost, cancel_conflict, confirm_replace,
+    reset_one_shortcut, start_capture, unbind_shortcut,
 };
-use crate::host::SettingsHost;
+#[cfg(not(target_arch = "wasm32"))]
 use crate::pages;
+
+#[cfg(not(target_arch = "wasm32"))]
+fn revealed_row(p: &Pal, lit: Option<bool>, inset: f32, item: El) -> El { pages::revealed(p, lit, inset, item) }
+#[cfg(target_arch = "wasm32")]
+fn revealed_row(p: &Pal, lit: Option<bool>, inset: f32, item: El) -> El { super::split_bridge::revealed(p, lit, inset, item) }
+
+#[cfg(not(target_arch = "wasm32"))]
+fn is_compact() -> bool { crate::compact() }
+#[cfg(target_arch = "wasm32")]
+fn is_compact() -> bool { super::split_bridge::compact() }
 
 /// Decorative 5×5 accent dot indicating a shortcut differs from its default.
 #[inline(never)]
@@ -85,7 +95,7 @@ fn shortcut_row_frame(
         .border_layout()
         .child(main)
         .children(conflict);
-    pages::revealed(p, lit, 20.0, container)
+    revealed_row(p, lit, 20.0, container)
 }
 
 #[inline(never)]
@@ -186,28 +196,30 @@ fn controls_frame(button: El, unbind: Option<El>, reset: Option<El>, add: Option
         .children(add)
 }
 
-fn controls<H: SettingsHost + 'static>(p: &Pal, capture: &Capture, e: &Entry) -> El {
+fn controls<H: ShortcutsHost>(p: &Pal, capture: &Capture, e: &Entry) -> El {
     let (button_face, show_unbind, show_reset, extendable) = shortcut_button_face(p, capture, e);
     let id = e.id.clone();
     let button = button_face.on_press(move |s: &mut H, tx: &mut Tx| {
-        start_capture(s, Event::Toggled(id.clone()), tx);
+        let id = id.clone();
+        <H as ShortcutsHost>::with_host_mut(s, |h| start_capture(h, Event::Toggled(id), tx));
     });
     let unbind = show_unbind.then(|| {
         let id = e.id.clone();
         unbind_button_face(p, &e.id, &e.title)
-            .on_press(move |s: &mut H, tx: &mut Tx| unbind_shortcut(s, &id, tx))
+            .on_press(move |s: &mut H, tx: &mut Tx| <H as ShortcutsHost>::with_host_mut(s, |h| unbind_shortcut(h, &id, tx)))
     });
     let reset = show_reset.then(|| {
         let id = e.id.clone();
         with_prefixed_key("shortcut-reset-", &e.id, |k| {
             reset_button_face_inner(p, k, &e.title)
         })
-        .on_press(move |s: &mut H, tx: &mut Tx| reset_one_shortcut(s, &id, tx))
+        .on_press(move |s: &mut H, tx: &mut Tx| <H as ShortcutsHost>::with_host_mut(s, |h| reset_one_shortcut(h, &id, tx)))
     });
     let add = extendable.then(|| {
         let (id, chord) = (e.id.clone(), e.first().to_vec());
         add_key_button_face(p, &e.id, &e.title).on_press(move |s: &mut H, tx: &mut Tx| {
-            start_capture(s, Event::Extended { id: id.clone(), chord: chord.clone() }, tx);
+            let (id, chord) = (id.clone(), chord.clone());
+            <H as ShortcutsHost>::with_host_mut(s, |h| start_capture(h, Event::Extended { id, chord }, tx));
         })
     });
     controls_frame(button, unbind, reset, add)
@@ -253,7 +265,7 @@ fn conflict_bar_frame(
     cancel: El,
     replace: El,
 ) -> El {
-    let compact = crate::compact();
+    let compact = is_compact();
     // Keep `role("alert")` on the text-only node so assistive technology does not inherit
     // `LiveRegion::Assertive` onto the Cancel/Replace buttons and emit duplicate alerts on mount.
     let lead = row()
@@ -289,7 +301,7 @@ fn conflict_bar_frame(
         .box_shadow(Pal::ring_in(p.v2.warning.border))
 }
 
-fn conflict_bar<H: SettingsHost + 'static>(
+fn conflict_bar<H: ShortcutsHost>(
     p: &Pal,
     id: &str,
     title: &str,
@@ -308,13 +320,13 @@ fn conflict_bar<H: SettingsHost + 'static>(
         titles = titles.as_str()
     );
     let cancel = conflict_cancel_face(p, id)
-        .on_press(|s: &mut H, tx: &mut Tx| cancel_conflict(s, tx));
+        .on_press(|s: &mut H, tx: &mut Tx| <H as ShortcutsHost>::with_host_mut(s, |h| cancel_conflict(h, tx)));
     let replace = conflict_replace_face(p, id, title)
-        .on_press(|s: &mut H, tx: &mut Tx| confirm_replace(s, tx));
+        .on_press(|s: &mut H, tx: &mut Tx| <H as ShortcutsHost>::with_host_mut(s, |h| confirm_replace(h, tx)));
     conflict_bar_frame(p, id, message, spoken_message, cancel, replace)
 }
 
-pub(super) fn build_shortcut_row<H: SettingsHost + 'static>(
+pub(super) fn build_shortcut_row<H: ShortcutsHost>(
     p: &Pal,
     capture: &Capture,
     revealed_in_section: Option<(&str, bool)>,

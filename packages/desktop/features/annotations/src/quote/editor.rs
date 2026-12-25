@@ -443,7 +443,7 @@ impl<H: QuoteHost + 'static> QuoteEditorOps for HostQuoteEditor<'_, H> {
     }
 
     fn wire_editor_press(&self, el: El, size: [f32; 2], chip: Option<[f32; 4]>) -> El {
-        el.on_press(|_: &mut H| {})
+        el.on_background_press(|_: &mut H| {})
             .on_any_press(move |s: &mut H, _, at, tx: &mut Tx| on_press_anywhere(s, size, chip, at, tx))
     }
 }

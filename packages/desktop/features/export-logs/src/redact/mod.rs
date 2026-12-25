@@ -4,6 +4,7 @@
 //! [`Redactor`] before bytes enter the `.zip` archive. Pure-Rust linear byte/ASCII scanning:
 //! zero regex dependencies, zero ReDoS surface, zero `unsafe`, and UTF-8 boundary safe.
 
+mod keys;
 mod logfmt;
 mod network;
 mod paths;
@@ -15,6 +16,8 @@ use std::collections::HashMap;
 use std::path::Path;
 
 use serde_json::{Map, Value};
+
+use keys::{KeyWords, eq_ascii_ci};
 
 /// Maximum single JSONL line size parsed as JSON before failing closed.
 const MAX_JSONL_LINE_BYTES: usize = 512 * 1024;
@@ -29,6 +32,8 @@ pub(super) struct Redactor {
     /// Home path variants ordered longest-first (raw, slash/backslash, JSON-escaped,
     /// double-escaped logfmt-JSON, percent-encoded).
     home_variants: Vec<String>,
+    /// 256-bit ASCII case-insensitive first-byte filter covering every entry in `home_variants`.
+    home_first_byte: [u8; 32],
     /// Stable per-export `raw session ID -> <SESSION_NNN>` mapping so sessions stay correlatable
     /// across log lines and JSON files without leaking real IDs.
     sessions: RefCell<HashMap<String, String>>,
@@ -53,7 +58,16 @@ impl Redactor {
             push_unique(&mut variants, percent_encode_path(&back));
             variants.sort_by(|a, b| b.len().cmp(&a.len()));
         }
-        Self { home_variants: variants, sessions: RefCell::new(HashMap::new()) }
+        let mut home_first_byte = [0u8; 32];
+        for v in &variants {
+            if let Some(&first) = v.as_bytes().first() {
+                let lo = first.to_ascii_lowercase();
+                let hi = first.to_ascii_uppercase();
+                home_first_byte[usize::from(lo >> 3)] |= 1u8 << (lo & 7);
+                home_first_byte[usize::from(hi >> 3)] |= 1u8 << (hi & 7);
+            }
+        }
+        Self { home_variants: variants, home_first_byte, sessions: RefCell::new(HashMap::new()) }
     }
 
     /// Maps a raw session ID to a stable per-export pseudonym (`<SESSION_001>`, `<SESSION_002>`,
@@ -92,8 +106,8 @@ impl Redactor {
 
     /// Runs the full ordered scrubbing pipeline over arbitrary UTF-8 text, returning
     /// `Cow::Borrowed` when unchanged and eliminating the 9 redundant per-pass output `String`
-    /// buffers. Pre-existing internal helper allocations (such as loopback-URL formatting in
-    /// `paths::scrub_urls_and_git` and key splitting via `split_key_words`) are unchanged.
+    /// buffers. Key splitting uses the stack-allocated [`KeyWords`] parser; pre-existing
+    /// loopback-URL formatting allocations in `paths::scrub_urls_and_git` remain separate.
     pub(super) fn redact_cow<'a>(&self, input: &'a str) -> Cow<'a, str> {
         if input.is_empty() {
             return Cow::Borrowed(input);
@@ -134,8 +148,8 @@ impl Redactor {
         self.redact_cow(input).into_owned()
     }
 
-    /// Recursively scrubs every string value, path/URL-like object key, and sensitive-key value
-    /// at any depth in a JSON tree.
+    /// Recursively scrubs every string value, object key, and sensitive-key value at any depth in
+    /// a JSON tree.
     pub(super) fn redact_json(&self, value: &mut Value) {
         match value {
             Value::String(s) => {
@@ -149,21 +163,33 @@ impl Redactor {
                 }
             }
             Value::Object(map) => {
-                if !map.keys().any(|k| key_may_contain_pii(k)) {
-                    for (k, v) in map.iter_mut() {
-                        self.redact_json_entry(k, v);
+                let mut split = None;
+                for (idx, (k, v)) in map.iter_mut().enumerate() {
+                    match self.redact_cow(k) {
+                        Cow::Borrowed(_) => self.redact_json_entry(k, v),
+                        Cow::Owned(first_clean_key) => {
+                            split = Some((idx, first_clean_key));
+                            break;
+                        }
                     }
-                } else {
-                    let mut rebuilt = Map::with_capacity(map.len());
-                    for (k, mut v) in std::mem::take(map) {
-                        let clean_key = if key_may_contain_pii(&k) {
-                            match self.redact_cow(&k) {
-                                Cow::Borrowed(_) => k,
-                                Cow::Owned(cleaned) => cleaned,
-                            }
-                        } else {
-                            k
+                }
+                if let Some((split_idx, first_clean_key)) = split {
+                    let old = std::mem::take(map);
+                    let mut rebuilt = Map::with_capacity(old.len());
+                    let mut iter = old.into_iter();
+                    for (k, v) in iter.by_ref().take(split_idx) {
+                        rebuilt.insert(k, v);
+                    }
+                    if let Some((_, mut v)) = iter.next() {
+                        self.redact_json_entry(&first_clean_key, &mut v);
+                        rebuilt.insert(first_clean_key, v);
+                    }
+                    for (k, mut v) in iter {
+                        let replaced = match self.redact_cow(&k) {
+                            Cow::Borrowed(_) => None,
+                            Cow::Owned(cleaned) => Some(cleaned),
                         };
+                        let clean_key = replaced.unwrap_or(k);
                         self.redact_json_entry(&clean_key, &mut v);
                         rebuilt.insert(clean_key, v);
                     }
@@ -175,26 +201,32 @@ impl Redactor {
     }
 
     fn redact_json_entry(&self, clean_key: &str, v: &mut Value) {
+        if v.is_null() || v.is_boolean() {
+            return;
+        }
         if let Value::String(raw) = v
-            && is_session_id_words(&split_key_words(clean_key))
+            && matches!(clean_key, "installedVersion" | "servedVersion")
+            && is_four_part_engine_version(raw)
+        {
+            // Preserve 4-part CEF/engine versions (e.g. "158.0.7.64") from `match_ipv4`.
+            return;
+        }
+        let words = KeyWords::parse(clean_key);
+        if let Value::String(raw) = v
+            && is_session_id_words(&words)
         {
             let tag = self.pseudonymize_session(raw);
             if tag != *raw {
                 *raw = tag;
             }
-        } else if let Value::String(raw) = v
-            && matches!(clean_key, "installedVersion" | "servedVersion")
-            && is_four_part_engine_version(raw)
-        {
-            // Preserve 4-part CEF/engine versions (e.g. "158.0.7.64") from `match_ipv4`.
-        } else if let Some(placeholder) = sensitive_key_placeholder(clean_key, v) {
+        } else if let Some(placeholder) = sensitive_key_placeholder_words(&words, v) {
             *v = Value::String(placeholder.to_owned());
         } else if let Value::Array(items) = v
-            && is_argv_key(clean_key)
+            && is_argv_key(&words)
         {
             logfmt::redact_argv_array(self, items);
         } else if let Value::String(raw) = v
-            && is_argv_key(clean_key)
+            && is_argv_key(&words)
             && let Some(scrubbed) = logfmt::try_redact_argv_json(self, raw)
         {
             *raw = scrubbed;
@@ -288,6 +320,11 @@ impl Redactor {
         let mut i = 0;
         let mut copy_from = 0;
         while i < bytes.len() {
+            let b = bytes[i];
+            if (self.home_first_byte[usize::from(b >> 3)] & (1u8 << (b & 7))) == 0 {
+                i += next_char_len(bytes, i);
+                continue;
+            }
             let mut matched = None;
             for v in &self.home_variants {
                 let vb = v.as_bytes();
@@ -429,12 +466,8 @@ fn scrub_tunnel_dedupe_key(key: &str) -> String {
     key.to_owned()
 }
 
-fn key_may_contain_pii(k: &str) -> bool {
-    k.contains('/') || k.contains('\\') || k.contains("://") || k.contains('@')
-}
-
-fn is_argv_key(key: &str) -> bool {
-    split_key_words(key).last().is_some_and(|w| matches!(w.as_str(), "args" | "argv"))
+fn is_argv_key(words: &KeyWords<'_>) -> bool {
+    words.last_eq_any(&["args", "argv"])
 }
 
 /// Returns `true` for strict 4-part decimal browser/engine versions (`0..=9999` per segment, no
@@ -487,10 +520,8 @@ fn is_numeric_counts_tree(value: &Value, depth: u8) -> bool {
         return false;
     }
     map.iter().all(|(k, v)| {
-        let words = split_key_words(k);
-        if words.last().map_or("", String::as_str) == "pid"
-            || k.eq_ignore_ascii_case("mainpid")
-        {
+        let words = KeyWords::parse(k);
+        if words.last_eq("pid") || k.eq_ignore_ascii_case("mainpid") {
             return false;
         }
         match v {
@@ -521,173 +552,117 @@ pub(super) fn looks_like_fs_path(s: &str) -> bool {
 
 /// Returns `true` when split key words identify a session ID (`sessionID`, `session_id`,
 /// `parentSessionID`, etc.) rather than a session credential/token/cookie.
-pub(super) fn is_session_id_words(words: &[String]) -> bool {
-    let Some(last) = words.last().map(String::as_str) else {
+fn is_session_id_words(words: &KeyWords<'_>) -> bool {
+    let Some(prev_idx) = words.len().checked_sub(2) else {
         return false;
     };
-    if last != "id" || words.len() < 2 || words[words.len() - 2] != "session" {
+    if !words.last_eq("id") || !words.get(prev_idx).is_some_and(|w| eq_ascii_ci(w, "session")) {
         return false;
     }
-    !words.iter().any(|w| {
-        matches!(
-            w.as_str(),
-            "secret"
-                | "secrets"
-                | "token"
-                | "tokens"
-                | "key"
-                | "password"
-                | "passwd"
-                | "cookie"
-                | "cookies"
-                | "auth"
-                | "authorization"
-                | "credential"
-                | "credentials"
-                | "jwt"
-                | "bearer"
-        )
-    })
+    !words.has_any(&[
+        "secret", "secrets", "token", "tokens", "key", "password", "passwd", "cookie", "cookies",
+        "auth", "authorization", "credential", "credentials", "jwt", "bearer",
+    ])
 }
 
-/// Returns a redaction placeholder when a JSON object key matches a sensitive secret, header,
-/// environment, prompt/content/body/text, or network/PII pattern (case-insensitive, any nesting
-/// depth). Never replaces `Value::Bool` or `Value::Number` except strictly for PID keys.
-pub(super) fn sensitive_key_placeholder(key: &str, value: &Value) -> Option<&'static str> {
-    if value.is_null() || value.is_boolean() {
+/// Returns a redaction placeholder when a parsed JSON object key matches a sensitive secret,
+/// header, environment, prompt/content/body/text, or network/PII pattern (case-insensitive, any
+/// nesting depth). Never replaces `Value::Bool` or `Value::Number` except strictly for PID keys.
+fn sensitive_key_placeholder_words(words: &KeyWords<'_>, value: &Value) -> Option<&'static str> {
+    if value.is_null() || value.is_boolean() || words.is_empty() {
         return None;
     }
-    let compact: String = key
-        .bytes()
-        .filter(u8::is_ascii_alphanumeric)
-        .map(|b| b.to_ascii_lowercase() as char)
-        .collect();
-    if compact.is_empty() {
-        return None;
-    }
-    let words = split_key_words(key);
-    let last = words.last().map_or("", String::as_str);
-    let is_pid_key = matches!(compact.as_str(), "pid" | "mainpid") || last == "pid";
+    let is_pid_key = words.compact_eq_any(&["pid", "mainpid"]) || words.last_eq("pid");
     if value.is_number() {
         return is_pid_key.then_some("<REDACTED>");
     }
-    if (matches!(compact.as_str(), "tokens" | "sessions")
-        || matches!(last, "tokens" | "sessions"))
+    if (words.compact_eq_any(&["tokens", "sessions"])
+        || words.last_eq_any(&["tokens", "sessions"]))
         && is_numeric_counts_tree(value, 0)
     {
         return None;
     }
-
-    let is_credential_word = words.iter().any(|w| {
-        matches!(
-            w.as_str(),
-            "password"
-                | "passwd"
-                | "passphrase"
-                | "secret"
-                | "secrets"
-                | "token"
-                | "tokens"
-                | "apikey"
-                | "auth"
-                | "authorization"
-                | "cookie"
-                | "cookies"
-                | "session"
-                | "sessions"
-                | "credential"
-                | "credentials"
-                | "refresh"
-                | "bearer"
-                | "jwt"
-        )
-    });
-    if is_credential_word
-        || compact.contains("apikey")
-        || compact.contains("privatekey")
-        || compact.contains("accesskey")
-        || compact.contains("secretkey")
-        || compact.contains("signingkey")
-        || compact.contains("setcookie")
-        || compact.contains("password")
-        || compact.contains("passwd")
-    {
-        return Some("<REDACTED>");
-    }
-
-    if words.iter().any(|w| w == "email") || compact == "emailaddress" {
-        return Some("<email>");
-    }
-
-    if matches!(
-        last,
-        "directory"
-            | "dir"
-            | "cwd"
-            | "workdir"
-            | "worktree"
-            | "workspace"
-            | "path"
-            | "file"
-            | "filepath"
-            | "dirpath"
-            | "root"
-    ) && value.as_str().is_some_and(looks_like_fs_path)
-    {
-        return Some("<path>");
-    }
-
-    match compact.as_str() {
-        "headers" | "header" | "requestheaders" | "responseheaders" | "env" | "environ"
-        | "environment" | "envvars" | "prompt" | "prompts" | "content" | "contents" | "body"
-        | "text" | "title" | "pid" | "mainpid" => return Some("<REDACTED>"),
-        "url" | "href" => return Some("<redacted-url>"),
-        "origin" => return Some("<origin>"),
-        "host" | "hostname" => return Some("<redacted-host>"),
-        "ip" | "ipaddress" | "ipaddr" | "address" => return Some("<redacted-ip>"),
-        "user" | "username" | "userid" => return Some("<USER>"),
-        _ => {}
-    }
-
-    match last {
-        "headers" | "header" | "env" | "environ" | "environment" | "prompt" | "prompts"
-        | "content" | "contents" | "body" | "text" | "title" | "pid" => Some("<REDACTED>"),
-        "url" | "href" => Some("<redacted-url>"),
-        "origin" => Some("<origin>"),
-        "host" | "hostname" => Some("<redacted-host>"),
-        "ip" | "ipaddr" | "address" => Some("<redacted-ip>"),
-        "user" | "username" => Some("<USER>"),
-        _ => None,
-    }
+    classify_sensitive_key(words, value.as_str())
 }
 
-/// Splits camelCase, snake_case, kebab-case, and dot-separated keys into lowercase ASCII words.
-pub(super) fn split_key_words(key: &str) -> Vec<String> {
-    let bytes = key.as_bytes();
-    let mut words = Vec::new();
-    let mut cur = String::new();
-    for (i, &b) in bytes.iter().enumerate() {
-        if !b.is_ascii_alphanumeric() {
-            if !cur.is_empty() {
-                words.push(std::mem::take(&mut cur));
-            }
-            continue;
-        }
-        let is_upper = b.is_ascii_uppercase();
-        if is_upper && !cur.is_empty() {
-            let prev_lower_or_digit =
-                i > 0 && (bytes[i - 1].is_ascii_lowercase() || bytes[i - 1].is_ascii_digit());
-            let next_lower = bytes.get(i + 1).is_some_and(u8::is_ascii_lowercase);
-            if prev_lower_or_digit || next_lower {
-                words.push(std::mem::take(&mut cur));
-            }
-        }
-        cur.push(b.to_ascii_lowercase() as char);
+/// String-only entry point used by `logfmt` without allocating a temporary `Value::String`.
+fn sensitive_key_str_placeholder(
+    words: &KeyWords<'_>,
+    value: &str,
+) -> Option<&'static str> {
+    if words.is_empty() {
+        return None;
     }
-    if !cur.is_empty() {
-        words.push(cur);
+    classify_sensitive_key(words, Some(value))
+}
+
+fn classify_sensitive_key(words: &KeyWords<'_>, str_val: Option<&str>) -> Option<&'static str> {
+    const CREDENTIAL_WORDS: &[&str] = &[
+        "password", "passwd", "passphrase", "secret", "secrets", "token", "tokens", "apikey",
+        "auth", "authorization", "cookie", "cookies", "session", "sessions", "credential",
+        "credentials", "refresh", "bearer", "jwt",
+    ];
+    const CREDENTIAL_SUBSTRINGS: &[&str] = &[
+        "apikey", "privatekey", "accesskey", "secretkey", "signingkey", "setcookie", "password",
+        "passwd",
+    ];
+    const PATH_LAST: &[&str] = &[
+        "directory", "dir", "cwd", "workdir", "worktree", "workspace", "path", "file", "filepath",
+        "dirpath", "root",
+    ];
+    const COMPACT_REDACTED: &[&str] = &[
+        "headers", "header", "requestheaders", "responseheaders", "env", "environ", "environment",
+        "envvars", "prompt", "prompts", "content", "contents", "body", "text", "title", "pid",
+        "mainpid",
+    ];
+    const LAST_REDACTED: &[&str] = &[
+        "headers", "header", "env", "environ", "environment", "prompt", "prompts", "content",
+        "contents", "body", "text", "title", "pid",
+    ];
+
+    if words.has_any(CREDENTIAL_WORDS) || words.compact_contains_any(CREDENTIAL_SUBSTRINGS) {
+        return Some("<REDACTED>");
     }
-    words
+    if words.has_word("email") || words.compact_eq_ascii_ci("emailaddress") {
+        return Some("<email>");
+    }
+    if words.last_eq_any(PATH_LAST) && str_val.is_some_and(looks_like_fs_path) {
+        return Some("<path>");
+    }
+    if words.compact_eq_any(COMPACT_REDACTED) {
+        return Some("<REDACTED>");
+    }
+    if words.compact_eq_any(&["url", "href"]) {
+        return Some("<redacted-url>");
+    }
+    if words.compact_eq_ascii_ci("origin") {
+        return Some("<origin>");
+    }
+    if words.compact_eq_any(&["host", "hostname"]) {
+        return Some("<redacted-host>");
+    }
+    if words.compact_eq_any(&["ip", "ipaddress", "ipaddr", "address"]) {
+        return Some("<redacted-ip>");
+    }
+    if words.compact_eq_any(&["user", "username", "userid"]) {
+        return Some("<USER>");
+    }
+    if words.last_eq_any(LAST_REDACTED) {
+        return Some("<REDACTED>");
+    }
+    if words.last_eq_any(&["url", "href"]) {
+        return Some("<redacted-url>");
+    }
+    if words.last_eq("origin") {
+        return Some("<origin>");
+    }
+    if words.last_eq_any(&["host", "hostname"]) {
+        return Some("<redacted-host>");
+    }
+    if words.last_eq_any(&["ip", "ipaddr", "address"]) {
+        return Some("<redacted-ip>");
+    }
+    words.last_eq_any(&["user", "username"]).then_some("<USER>")
 }
 
 #[inline]

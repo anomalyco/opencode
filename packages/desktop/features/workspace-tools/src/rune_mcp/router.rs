@@ -71,11 +71,15 @@ fn route(
     // Hard enforcement at execution time (not merely hiding from `tools/list`): refuse `browser_*`
     // and raw `browser_cdp` unconditionally on remote servers, and per session on local servers
     // when that session is attached via `experimental.browser` v4.
-    if is_browser_tool(&call.name)
-        && let Some(reason) = hub.browser_tools_refusal(server, call.session_id.as_deref())
-    {
-        call.respond(McpResult::error(reason));
-        return ControlFlow::Continue(());
+    if is_browser_tool(&call.name) {
+        #[cfg(not(target_arch = "wasm32"))]
+        let refusal = hub.browser_tools_refusal(server, call.session_id.as_deref());
+        #[cfg(target_arch = "wasm32")]
+        let refusal = hub.browser_tools_refusal(server);
+        if let Some(reason) = refusal {
+            call.respond(McpResult::error(reason));
+            return ControlFlow::Continue(());
+        }
     }
     if is_host_control_tool(&call.name)
         && let Some(reason) = hub.host_control_tools_refusal(server)

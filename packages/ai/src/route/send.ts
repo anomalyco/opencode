@@ -11,14 +11,14 @@ import { mergeJsonRecords, type LLMRequest, type RequestHttpOptions } from "../s
 type Execute = Interface["execute"]
 
 const bodyWithOverlay = <Body>(body: Body, request: LLMRequest, encodeBody: (body: Body) => string) => {
-  if (request.http?.body === undefined) return Effect.succeed({ jsonBody: body, bodyText: encodeBody(body) })
+  if (request.http?.body === undefined) return Effect.succeed({ jsonBody: body, encode: () => encodeBody(body) })
   if (!ProviderShared.isRecord(body))
     return ProviderShared.invalidRequest("http.body can only overlay JSON object request bodies")
   const overlaid = mergeJsonRecords(body, request.http.body) ?? {}
-  return Effect.succeed({ jsonBody: overlaid, bodyText: ProviderShared.encodeJson(overlaid) })
+  return Effect.succeed({ jsonBody: overlaid, encode: () => ProviderShared.encodeJson(overlaid) })
 }
 
-export const jsonParts = <Body>(input: TransportPrepareInput<Body>) =>
+export const jsonParts = <Body>(input: TransportPrepareInput<Body>, options?: { readonly deferBody?: boolean }) =>
   Effect.gen(function* () {
     const endpoint = Endpoint.applyQuery(
       yield* Endpoint.render(input.endpoint, { request: input.request, body: input.body }),
@@ -26,14 +26,20 @@ export const jsonParts = <Body>(input: TransportPrepareInput<Body>) =>
     )
     const url = endpoint.toString()
     const body = yield* bodyWithOverlay(input.body, input.request, input.encodeBody)
+    let encoded: string | undefined
+    const bodyText = () => {
+      if (encoded === undefined) encoded = body.encode()
+      return encoded
+    }
+    const eager = !options?.deferBody || Auth.needsBody(input.auth)
     const headers = yield* Auth.toEffect(input.auth)({
       request: input.request,
       method: "POST",
       url,
-      body: body.bodyText,
+      body: eager ? bodyText() : "",
       headers: Headers.fromInput({ ...input.headers?.({ request: input.request }), ...input.request.http?.headers }),
     })
-    return { url, jsonBody: body.jsonBody, bodyText: body.bodyText, headers }
+    return { url, jsonBody: body.jsonBody, bodyText, headers }
   })
 
 export const prepareJson = <Body>(input: TransportPrepareInput<Body>) =>
@@ -41,7 +47,7 @@ export const prepareJson = <Body>(input: TransportPrepareInput<Body>) =>
     Effect.flatMap((parts) =>
       ProviderShared.jsonPostEffect({
         url: parts.url,
-        body: parts.bodyText,
+        body: parts.bodyText(),
         headers: parts.headers,
         encoding: input.request.http?.encoding,
       }),

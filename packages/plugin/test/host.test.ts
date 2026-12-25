@@ -263,6 +263,50 @@ describe("Host.resolve", () => {
     })
   })
 
+  it("ignores conventional contract 2.x plugin.toml manifests in local directories", async () => {
+    for (const [manifest, expected] of [
+      ['id = "native"\ncontract = "2.0"\n', false],
+      ["id = 'native'\r\ncontract = '2.1' # native\r\n", false],
+      ['id = "desktop"\ncontract = "1.19"\n', true],
+      ['id = "desktop"\ncontract = "1.20" # "2.0"\n', true],
+      ['id = "omitted"\n', true],
+      ['id = "table"\n[meta]\ncontract = "2.0"\n', true],
+      ['id = "bare"\ncontract = "2"\n', true],
+      ['id = "bad"\ncontract = "2.bad"\n', true],
+      ['id = "future"\ncontract = "3.0"\n', true],
+    ] as const) {
+      await using plugin = await fixture({ "plugin.toml": manifest, "init.js": source })
+      const resolved = Host.resolve(plugin.target)
+      assert.equal(resolved.guiError, undefined, manifest)
+      assert.deepEqual(
+        resolved.gui,
+        expected ? { format: "psychoscript", manifest: plugin.url("plugin.toml") } : undefined,
+        manifest,
+      )
+    }
+
+    await using fallback = await fixture({
+      "plugin.toml": 'id = "native"\ncontract = "2.0"\n',
+      "gui-experimental.cjs": source,
+    })
+    assert.deepEqual(Host.resolve(fallback.target).gui, {
+      format: "legacy-cjs",
+      file: fallback.url("gui-experimental.cjs"),
+    })
+
+    await using exported = await fixture({
+      "package.json": JSON.stringify({
+        name: "opencode-explicit-v2",
+        exports: { "./gui-experimental": "./gui/plugin.toml" },
+      }),
+      "gui/plugin.toml": 'id = "explicit"\ncontract = "2.0"\n',
+    })
+    assert.deepEqual(Host.resolve(exported.target).gui, {
+      format: "psychoscript",
+      manifest: exported.url("gui/plugin.toml"),
+    })
+  })
+
   it("rejects TypeScript, ES module, and non-manifest TOML GUI sources", async () => {
     await using local = await fixture({ "index.ts": source, "gui.tsx": source })
     await using mjs = await fixture(

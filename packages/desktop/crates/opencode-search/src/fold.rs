@@ -1,6 +1,8 @@
+use std::num::NonZeroUsize;
 use std::ops::Range;
 
 use icu_normalizer::ComposingNormalizerBorrowed;
+#[cfg(not(target_arch = "wasm32"))]
 use unicode_segmentation::UnicodeSegmentation;
 
 static NFKC: ComposingNormalizerBorrowed<'static> = ComposingNormalizerBorrowed::new_nfkc();
@@ -73,7 +75,7 @@ impl SearchFold {
         #[cfg(target_arch = "wasm32")]
         {
             match crate::unicode_ops() {
-                Some(ops) => (ops.fold_into)(self, s, out),
+                Some(ops) => (ops.fold_into)(self, s, out, ops.for_each_grapheme),
                 None => fold_unicode_into_fallback(s, out),
             }
         }
@@ -85,7 +87,7 @@ impl SearchFold {
 
     fn push(self, cluster: &str, out: &mut String) {
         if cluster.is_ascii() {
-            out.extend(cluster.bytes().map(|b| char::from(b.to_ascii_lowercase())));
+            append_ascii_lower(cluster, out);
             return;
         }
         // Compose before folding, including half-width kana plus a voiced mark and
@@ -167,7 +169,7 @@ impl SearchFold {
         #[cfg(target_arch = "wasm32")]
         {
             match crate::unicode_ops() {
-                Some(ops) => (ops.fold_with_map)(self, s),
+                Some(ops) => (ops.fold_with_map)(self, s, ops.for_each_grapheme),
                 None => fold_with_map_unicode_fallback(s),
             }
         }
@@ -242,23 +244,99 @@ fn for_query_unicode_fallback(s: &str) -> SearchFold {
     f
 }
 
+/// True for ASCII bytes that never join with an adjacent safe ASCII byte under UAX #29
+/// (only `\r` can join forward into `\r\n`).
+#[inline]
+fn is_safe_ascii(b: u8) -> bool {
+    b.is_ascii() && b != b'\r'
+}
+
+/// Returns the end of a contiguous safe ASCII prefix of `bytes[start..]`, leaving one guard
+/// byte before any non-ASCII byte so base-plus-combining-mark clusters stay together.
+#[inline]
+fn safe_ascii_run_end(bytes: &[u8], start: usize) -> usize {
+    let Some(rel) = bytes[start..].iter().position(|&b| !is_safe_ascii(b)) else {
+        return bytes.len();
+    };
+    let end = start + rel;
+    if rel > 0 && !bytes[end].is_ascii() {
+        end - 1
+    } else {
+        end
+    }
+}
+
+#[inline]
+fn append_ascii_lower(src: &str, out: &mut String) {
+    let start = out.len();
+    out.push_str(src);
+    out[start..].make_ascii_lowercase();
+}
+
+/// Splits `s` into guaranteed-independent 1:1 ASCII runs (`true`) and minimal slow slices
+/// (`false`) that preserve exact UAX #29 extended grapheme cluster boundaries, keeping one
+/// guard ASCII byte before any non-ASCII byte (combining marks) and one guard ASCII byte after
+/// any non-ASCII byte or `\r` (`Prepend` and `\r\n`).
+#[inline]
+fn visit_unicode_runs(s: &str, mut visit: impl FnMut(Range<usize>, bool)) {
+    let bytes = s.as_bytes();
+    let mut i = 0;
+    let mut fast_end = safe_ascii_run_end(bytes, 0);
+    while i < bytes.len() {
+        if fast_end > i {
+            visit(i..fast_end, true);
+            i = fast_end;
+            if i == bytes.len() {
+                break;
+            }
+        }
+        let slow_start = i;
+        i += 1;
+        while i < bytes.len() {
+            if is_safe_ascii(bytes[i - 1]) {
+                fast_end = safe_ascii_run_end(bytes, i);
+                if fast_end > i {
+                    break;
+                }
+            }
+            i += 1;
+        }
+        visit(slow_start..i, false);
+    }
+}
+
 #[cfg(target_arch = "wasm32")]
 fn fold_unicode_into_fallback(s: &str, out: &mut String) {
     out.reserve(s.len());
-    out.extend(s.chars().flat_map(char::to_lowercase));
+    visit_unicode_runs(s, |range, is_ascii| {
+        if is_ascii {
+            append_ascii_lower(&s[range], out);
+            return;
+        }
+        out.extend(s[range].chars().flat_map(char::to_lowercase));
+    });
 }
 
 #[cfg(target_arch = "wasm32")]
 fn fold_with_map_unicode_fallback(s: &str) -> Folded {
     let mut text = String::with_capacity(s.len());
     let mut spans = Vec::new();
-    for (at, c) in s.char_indices() {
-        let start = text.len();
-        text.extend(c.to_lowercase());
-        if start != text.len() {
-            spans.push((start, at..at + c.len_utf8()));
+    visit_unicode_runs(s, |range, is_ascii| {
+        if is_ascii {
+            spans.push(Span::ascii(text.len(), range.start));
+            append_ascii_lower(&s[range], &mut text);
+            return;
         }
-    }
+        let base = range.start;
+        for (rel, c) in s[range].char_indices() {
+            let folded_start = text.len();
+            text.extend(c.to_lowercase());
+            if folded_start != text.len() {
+                let at = base + rel;
+                spans.push(Span::cluster(folded_start, at, at + c.len_utf8()));
+            }
+        }
+    });
     Folded { text, spans }
 }
 
@@ -281,31 +359,111 @@ pub(crate) fn for_query_unicode_impl(s: &str) -> SearchFold {
 }
 
 #[cfg_attr(target_arch = "wasm32", inline(never))]
-pub(crate) fn fold_unicode_into_impl(fold: SearchFold, s: &str, out: &mut String) {
+pub(crate) fn fold_unicode_into_impl(
+    fold: SearchFold,
+    s: &str,
+    out: &mut String,
+    #[cfg(target_arch = "wasm32")] graphemes: crate::GraphemeVisitor,
+) {
     out.reserve(s.len());
-    for cluster in s.graphemes(true) {
-        fold.push(cluster, out);
-    }
+    visit_unicode_runs(s, |range, is_ascii| {
+        if is_ascii {
+            append_ascii_lower(&s[range], out);
+            return;
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        for cluster in s[range].graphemes(true) {
+            fold.push(cluster, out);
+        }
+        #[cfg(target_arch = "wasm32")]
+        crate::visit_graphemes(graphemes, &s[range], |_, cluster| {
+            fold.push(cluster, out);
+            true
+        });
+    });
 }
 
 #[cfg_attr(target_arch = "wasm32", inline(never))]
-pub(crate) fn fold_with_map_unicode_impl(fold: SearchFold, s: &str) -> Folded {
+pub(crate) fn fold_with_map_unicode_impl(
+    fold: SearchFold,
+    s: &str,
+    #[cfg(target_arch = "wasm32")] graphemes: crate::GraphemeVisitor,
+) -> Folded {
     let mut text = String::with_capacity(s.len());
     let mut spans = Vec::new();
-    for (at, g) in s.grapheme_indices(true) {
-        let start = text.len();
-        fold.push(g, &mut text);
-        if start != text.len() {
-            spans.push((start, at..at + g.len()));
+    visit_unicode_runs(s, |range, is_ascii| {
+        if is_ascii {
+            spans.push(Span::ascii(text.len(), range.start));
+            append_ascii_lower(&s[range], &mut text);
+            return;
+        }
+        let base = range.start;
+        #[cfg(not(target_arch = "wasm32"))]
+        for (rel, g) in s[range].grapheme_indices(true) {
+            let folded_start = text.len();
+            fold.push(g, &mut text);
+            if folded_start != text.len() {
+                let at = base + rel;
+                spans.push(Span::cluster(folded_start, at, at + g.len()));
+            }
+        }
+        #[cfg(target_arch = "wasm32")]
+        crate::visit_graphemes(graphemes, &s[range], |rel, g| {
+            let folded_start = text.len();
+            fold.push(g, &mut text);
+            if folded_start != text.len() {
+                let at = base + rel;
+                spans.push(Span::cluster(folded_start, at, at + g.len()));
+            }
+            true
+        });
+    });
+    Folded { text, spans }
+}
+
+/// One folded-to-source span (`3 * size_of::<usize>()` via `Option<NonZeroUsize>` niche, matching
+/// `(usize, Range<usize>)` so dense non-ASCII rows pay no extra bytes).
+#[derive(Debug)]
+struct Span {
+    folded_start: usize,
+    src_start: usize,
+    /// Exclusive source end for an atomic cluster/char span; `None` for a 1:1 ASCII run.
+    cluster_src_end: Option<NonZeroUsize>,
+}
+
+impl Span {
+    #[inline]
+    fn ascii(folded_start: usize, src_start: usize) -> Self {
+        Self { folded_start, src_start, cluster_src_end: None }
+    }
+
+    #[inline]
+    fn cluster(folded_start: usize, src_start: usize, src_end: usize) -> Self {
+        debug_assert!(src_end > src_start);
+        Self { folded_start, src_start, cluster_src_end: NonZeroUsize::new(src_end) }
+    }
+
+    #[inline]
+    fn source_start(&self, folded: usize) -> usize {
+        match self.cluster_src_end {
+            Some(_) => self.src_start,
+            None => self.src_start + (folded - self.folded_start),
         }
     }
-    Folded { text, spans }
+
+    #[inline]
+    fn source_end(&self, folded_end: usize) -> usize {
+        match self.cluster_src_end {
+            Some(end) => end.get(),
+            None => self.src_start + (folded_end - self.folded_start),
+        }
+    }
 }
 
 #[derive(Debug)]
 pub struct Folded {
     pub(crate) text: String,
-    spans: Vec<(usize, Range<usize>)>,
+    spans: Vec<Span>,
 }
 
 impl Folded {
@@ -317,7 +475,7 @@ impl Folded {
         self.text.capacity().saturating_add(
             self.spans
                 .capacity()
-                .saturating_mul(std::mem::size_of::<(usize, Range<usize>)>()),
+                .saturating_mul(std::mem::size_of::<Span>()),
         )
     }
 
@@ -329,8 +487,8 @@ impl Folded {
         if self.spans.is_empty() {
             return Some(range);
         }
-        let a = self.spans.partition_point(|(i, _)| *i <= range.start) - 1;
-        let b = self.spans.partition_point(|(i, _)| *i < range.end) - 1;
-        Some(self.spans[a].1.start..self.spans[b].1.end)
+        let a = self.spans.partition_point(|s| s.folded_start <= range.start) - 1;
+        let b = self.spans.partition_point(|s| s.folded_start < range.end) - 1;
+        Some(self.spans[a].source_start(range.start)..self.spans[b].source_end(range.end))
     }
 }

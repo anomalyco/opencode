@@ -54,11 +54,15 @@ export function localRoot(fs: FSUtil.Interface, directory: AbsolutePath) {
   return fs.realPath(directory).pipe(
     // Linux realpath succeeds on an unreadable directory, so probe readability explicitly.
     Effect.tap((real) => fs.access(real, { readable: true })),
-    Effect.catch((cause): Effect.Effect<never, DirectoryNotFoundError | DirectoryAccessDeniedError> => {
-      if (cause.reason._tag === "NotFound") return Effect.fail(new DirectoryNotFoundError({ directory, cause }))
-      if (FSUtil.isAccessDenied(cause)) return Effect.fail(new DirectoryAccessDeniedError({ directory, cause }))
-      return Effect.die(cause)
-    }),
+    Effect.catchReason(
+      "PlatformError",
+      "NotFound",
+      (_, cause) => Effect.fail(new DirectoryNotFoundError({ directory, cause })),
+      (_, cause) =>
+        FSUtil.isAccessDenied(cause)
+          ? Effect.fail(new DirectoryAccessDeniedError({ directory, cause }))
+          : Effect.die(cause),
+    ),
   )
 }
 

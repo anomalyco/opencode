@@ -2,7 +2,9 @@
 
 #[cfg(feature = "perf-monitor")]
 pub use opencode_feature_mcp::Detail;
-pub use opencode_feature_mcp::{OVERLAY_ID, SIGN_IN_OVERLAY_ID, SIGN_OUT_OVERLAY_ID, view};
+#[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
+pub use opencode_feature_mcp::view;
+pub use opencode_feature_mcp::{OVERLAY_ID, SIGN_IN_OVERLAY_ID, SIGN_OUT_OVERLAY_ID};
 
 use std::time::Duration;
 
@@ -21,6 +23,52 @@ use crate::keymap::Bind;
 use crate::pickers::PickerHost as _;
 
 pub(crate) static MCP: Slot<Mcp> = Slot::new();
+
+/// Split `wasm32` row-trailing shim for `settings.wasm`: reads `MCP` and `ConnectHost::catalogs`
+/// directly and routes clicks into `connect_aux` via `aux_loader` without referencing `McpHost`.
+#[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+pub mod view {
+    use opencode_feature_mcp::view::{TrailingActions, TrailingArgs, trailing_with};
+    use opencode_kit::integration::{McpServer, McpStatus};
+    use opencode_kit::servers::ServerKey;
+    use rune::{El, Tx};
+    use session_view::palette::Pal;
+
+    use super::{MCP, active_mcp_server};
+    use crate::App;
+    use crate::connect::ConnectHost;
+    use crate::connect::split::aux_loader::{McpRowAction, run_mcp_row_action};
+
+    /// The switch or Sign in a server row ends with, and View error before it when it failed.
+    pub fn trailing(s: &App, p: &Pal, dir: &str, m: &McpServer) -> El {
+        let server = active_mcp_server(s);
+        let busy = s.kernel.slots.get(&MCP).is_busy_on(&server, dir, &m.name);
+        let pending = busy || m.status == McpStatus::Pending;
+        let has_credentials = !pending
+            && m.integration
+                .as_deref()
+                .and_then(|id| ConnectHost::catalogs(s).integration_of(&server, Some(dir), id))
+                .is_some_and(|integration| integration.connections.iter().any(|c| c.credential));
+        trailing_with(
+            s,
+            p,
+            TrailingArgs { server: &server, dir, mcp: m, busy, has_credentials },
+            TrailingActions { on_view_error: view_error, on_toggle: toggle, on_sign_out: sign_out },
+        )
+    }
+
+    fn view_error(s: &mut App, server: &ServerKey, dir: &str, name: &str, tx: &mut Tx) {
+        run_mcp_row_action(s, server, dir, name, McpRowAction::ViewError, tx);
+    }
+
+    fn toggle(s: &mut App, server: &ServerKey, dir: &str, name: &str, enabled: bool, tx: &mut Tx) {
+        run_mcp_row_action(s, server, dir, name, McpRowAction::Toggle { enabled }, tx);
+    }
+
+    fn sign_out(s: &mut App, server: &ServerKey, dir: &str, name: &str, tx: &mut Tx) {
+        run_mcp_row_action(s, server, dir, name, McpRowAction::SignOut, tx);
+    }
+}
 
 impl McpHost for App {
     fn mcp(&self) -> &Mcp {
@@ -126,10 +174,12 @@ pub(crate) fn before_mcp_dialog_open(s: &mut App) {
 }
 
 /// Restores composer focus after closing the MCP or sign-in dialog, without referencing `McpHost`.
-pub(crate) fn auto_focus_after_mcp(s: &mut App, tx: &Tx) {
-    if crate::auto_focus_composer(tx) {
-        let mcp = s.kernel.slots.get(&MCP);
-        s.composer.focused = s.has_composer() && !s.settings_open() && mcp.open.is_none() && mcp.sign_in.is_none() && mcp.sign_out.is_none();
+pub(crate) fn auto_focus_after_mcp(s: &mut App, tx: &mut Tx) {
+    let closed = { let mcp = s.kernel.slots.get(&MCP); mcp.open.is_none() && mcp.sign_in.is_none() && mcp.sign_out.is_none() };
+    if closed && s.has_composer() && !s.settings_open() {
+        crate::settings::focus_session_heading_or_composer(s, false, tx);
+    } else if crate::auto_focus_composer(tx) {
+        s.composer.focused = false;
     }
 }
 

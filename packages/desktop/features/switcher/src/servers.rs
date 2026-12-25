@@ -9,7 +9,7 @@
 //! server finds for the query.
 
 use std::cell::Cell;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -22,7 +22,6 @@ use opencode_kit::servers::ServerKey;
 use opencode_search::case_fold::LowerQuery;
 use opencode_search::query::upsert_latest;
 use rune::{Tx, WakeKey};
-use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::entries::{Action, Entry, Listed, MATCHES, RECENT_SESSIONS, asks_sessions};
 use crate::{Reply, SwitcherHost, SwitcherMode, clean_dir, encode, is_automation, project_or_dir, search, title_of};
@@ -71,7 +70,7 @@ pub struct RemoteSeed {
     /// Its root sessions loaded when the search opened.
     pub known: Vec<SessionInfo>,
     /// Clamped recency `(active_ms, idle)` indexed per session id from that server's `recent_page`.
-    pub indexed: FxHashMap<SharedStr, (i64, i64)>,
+    pub indexed: HashMap<SharedStr, (i64, i64)>,
     /// Its projects, for each row's name and avatar.
     pub projects: Vec<Project>,
     /// What Quick Open lists of them: this client's used projects, most recently active first,
@@ -90,7 +89,7 @@ pub struct SharedRemoteSeed {
     /// Shared root sessions snapshot loaded when the search opened.
     pub known: Arc<[SessionInfo]>,
     /// Shared clamped recency `(active_ms, idle)` indexed per session id.
-    pub indexed: Arc<FxHashMap<SharedStr, (i64, i64)>>,
+    pub indexed: Arc<HashMap<SharedStr, (i64, i64)>>,
     /// Shared projects slice, for each row's name and avatar.
     pub projects: Arc<[Project]>,
     /// Shared used projects for Quick Open (empty outside Quick Open).
@@ -125,9 +124,9 @@ pub(crate) struct Remote {
     /// Delta sessions received from live remote search replies or local `set_archived` edits.
     extra_known: Vec<SessionInfo>,
     /// Shared clamped recency `(active_ms, idle)` indexed per session id (`mergeRootSessionIndex`).
-    base_indexed: Arc<FxHashMap<SharedStr, (i64, i64)>>,
+    base_indexed: Arc<HashMap<SharedStr, (i64, i64)>>,
     /// Delta recency entries merged from live remote search replies.
-    extra_indexed: FxHashMap<SharedStr, (i64, i64)>,
+    extra_indexed: HashMap<SharedStr, (i64, i64)>,
     /// Its projects, for each row's name and avatar.
     pub projects: Arc<[Project]>,
     /// Its used projects and the others, for Quick Open.
@@ -161,7 +160,7 @@ fn shared_projects_bytes(projects: &Arc<[Project]>, seen_bytes: &mut HashSet<usi
     projects.iter().fold(base, |acc, p| acc.saturating_add(project_heap_bytes(p, seen_bytes)))
 }
 
-fn indexed_map_bytes(map: &FxHashMap<SharedStr, (i64, i64)>, seen_bytes: &mut HashSet<usize>) -> usize {
+fn indexed_map_bytes(map: &HashMap<SharedStr, (i64, i64)>, seen_bytes: &mut HashSet<usize>) -> usize {
     let mut total = map
         .capacity()
         .saturating_mul(size_of::<SharedStr>() + size_of::<(i64, i64)>() + 1);
@@ -340,7 +339,7 @@ fn remote(seed: SharedRemoteSeed, asked: Listed, waker: Option<rune::Waker>) -> 
         base_known: seed.known,
         extra_known: Vec::new(),
         base_indexed: seed.indexed,
-        extra_indexed: FxHashMap::default(),
+        extra_indexed: HashMap::new(),
         projects: seed.projects,
         used: seed.used,
         other: seed.other,
@@ -412,7 +411,7 @@ pub(crate) fn remote_matches(host: &dyn SwitcherHost, q: &str, group: &'static s
         if filter.is_some_and(|f| f.server != r.server) {
             continue;
         }
-        let mut by_dir: FxHashMap<&str, &Project> = FxHashMap::with_capacity_and_hasher(r.projects.len(), Default::default());
+        let mut by_dir: HashMap<&str, &Project> = HashMap::with_capacity(r.projects.len());
         for p in r.projects.iter() {
             // Preserve `Iterator::find`'s first-match semantics on duplicate directories.
             by_dir.entry(opencode_kit::path::trim(p.directory.trim())).or_insert(p);
@@ -428,7 +427,7 @@ pub(crate) fn remote_matches(host: &dyn SwitcherHost, q: &str, group: &'static s
                     }
                 }
             } else {
-                let extra_ids: FxHashSet<&str> = r.extra_known.iter().map(|e| e.id.as_str()).collect();
+                let extra_ids: HashSet<&str> = r.extra_known.iter().map(|e| e.id.as_str()).collect();
                 for s in r.extra_known.iter() {
                     if keep(s) {
                         crate::insert_top_k(&mut top, recent, (r.active_ms(s), s), cmp);
@@ -445,7 +444,7 @@ pub(crate) fn remote_matches(host: &dyn SwitcherHost, q: &str, group: &'static s
             let mut rows: Vec<(i64, &SessionInfo)> = if r.extra_known.is_empty() {
                 r.base_known.iter().filter(|s| keep(s)).map(|s| (r.active_ms(s), s)).collect()
             } else {
-                let extra_ids: FxHashSet<&str> = r.extra_known.iter().map(|e| e.id.as_str()).collect();
+                let extra_ids: HashSet<&str> = r.extra_known.iter().map(|e| e.id.as_str()).collect();
                 let mut merged: Vec<(i64, &SessionInfo)> = r.extra_known.iter().filter(|s| keep(s)).map(|s| (r.active_ms(s), s)).collect();
                 for s in r.base_known.iter() {
                     if keep(s) && !extra_ids.contains(s.id.as_str()) {
@@ -466,7 +465,7 @@ pub(crate) fn remote_matches(host: &dyn SwitcherHost, q: &str, group: &'static s
         if rows.is_empty() {
             continue;
         }
-        let mut by_id: Option<FxHashMap<&str, &Project>> = None;
+        let mut by_id: Option<HashMap<&str, &Project>> = None;
         out.reserve(rows.len());
         for (updated, ses) in rows {
             let (project_id, project) = project_of(r, &by_dir, &mut by_id, ses);
@@ -621,8 +620,8 @@ pub(crate) fn poll_remotes(host: &mut dyn SwitcherHost, now: f64, tx: &mut Tx) -
                     if !roots.is_empty() {
                         // Seed `extra_known` with any newer base copy so `upsert_latest` preserves newest metadata.
                         let to_seed: Vec<SessionInfo> = {
-                            let extra_ids: FxHashSet<&str> = r.extra_known.iter().map(|e| e.id.as_str()).collect();
-                            let base_by_id: FxHashMap<&str, &SessionInfo> = r.base_known.iter().map(|b| (b.id.as_str(), b)).collect();
+                            let extra_ids: HashSet<&str> = r.extra_known.iter().map(|e| e.id.as_str()).collect();
+                            let base_by_id: HashMap<&str, &SessionInfo> = r.base_known.iter().map(|b| (b.id.as_str(), b)).collect();
                             roots
                                 .iter()
                                 .filter(|s| !extra_ids.contains(s.id.as_str()))
@@ -732,7 +731,7 @@ pub(crate) async fn found(server: &Server, q: &str, asked: Listed, project: Opti
 }
 
 /// Whether `ses` is project `id`'s, as [`project_of`] names its project.
-fn in_project(by_dir: &FxHashMap<&str, &Project>, ses: &SessionInfo, id: &str) -> bool {
+fn in_project(by_dir: &HashMap<&str, &Project>, ses: &SessionInfo, id: &str) -> bool {
     match by_dir.get(opencode_kit::path::trim(ses.directory.trim())) {
         Some(p) => p.id == id,
         None => ses.project != "global" && ses.project.as_str() == id,
@@ -743,8 +742,8 @@ fn in_project(by_dir: &FxHashMap<&str, &Project>, ses: &SessionInfo, id: &str) -
 /// else its folder's name (`projectForSession`).
 fn project_of<'r>(
     r: &'r Remote,
-    by_dir: &FxHashMap<&'r str, &'r Project>,
-    by_id: &mut Option<FxHashMap<&'r str, &'r Project>>,
+    by_dir: &HashMap<&'r str, &'r Project>,
+    by_id: &mut Option<HashMap<&'r str, &'r Project>>,
     ses: &SessionInfo,
 ) -> (String, String) {
     // Keep `crate::clean_dir` referenced while `lib.rs` stays untouched in this change.
@@ -755,7 +754,7 @@ fn project_of<'r>(
             return None;
         }
         let map = by_id.get_or_insert_with(|| {
-            let mut map = FxHashMap::with_capacity_and_hasher(r.projects.len(), Default::default());
+            let mut map = HashMap::with_capacity(r.projects.len());
             for p in r.projects.iter() {
                 map.entry(p.id.as_str()).or_insert(p);
             }

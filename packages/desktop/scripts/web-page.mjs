@@ -144,7 +144,7 @@ const snippets = files(join(out, "snippets"))
   .map(rel)
   .filter((f) => f.endsWith(".js"))
   .sort()
-const snippetJs = new Map(snippets.map((snippet) => [snippet, minifyJs(readFileSync(join(out, snippet), "utf8"))]))
+const snippetJs = new Map(snippets.map((snippet) => [snippet, Buffer.from(minifyJs(readFileSync(join(out, snippet), "utf8")), "utf8")]))
 const pluginPacks = files(join(out, "plugins"))
   .map(rel)
   .filter((f) => f.endsWith(".psbcpack"))
@@ -155,12 +155,12 @@ const SPLIT_CHUNK_RE = /^[a-z0-9][a-z0-9_-]*(?:\.[a-z0-9][a-z0-9_-]*)?\.[0-9a-f]
 const splitManifestPath = join(out, "split-manifest.json")
 const chunkLoaderPath = join(out, "chunk-loader.js")
 const hasSplit = existsSync(splitManifestPath) && existsSync(chunkLoaderPath)
-const chunkLoaderJs = hasSplit ? minifyJs(readFileSync(chunkLoaderPath, "utf8")) : ""
+const chunkLoaderJs = hasSplit ? Buffer.from(minifyJs(readFileSync(chunkLoaderPath, "utf8")), "utf8") : Buffer.alloc(0)
 const splitChunks = []
-let splitManifestJson = ""
+let splitManifestJson = Buffer.alloc(0)
 if (hasSplit) {
   const splitManifest = JSON.parse(readFileSync(splitManifestPath, "utf8"))
-  splitManifestJson = JSON.stringify(splitManifest)
+  splitManifestJson = Buffer.from(JSON.stringify(splitManifest), "utf8")
   const seenChunks = new Set()
   const addChunk = (entry) => {
     if (!entry || typeof entry !== "object" || typeof entry.file !== "string") return
@@ -192,7 +192,7 @@ for (const [marker, label] of [
     throw new Error(`apps/web/index.html is missing the ${label}`)
   }
 }
-const warmJs = minifyJs(readFileSync(join(root, "apps", "web", "warm.js"), "utf8"))
+const warmJs = Buffer.from(minifyJs(readFileSync(join(root, "apps", "web", "warm.js"), "utf8")), "utf8")
 const swTemplate = minifyJs(readFileSync(join(root, "apps", "web", "sw.js"), "utf8"))
 const bootTemplate = readFileSync(join(root, "apps", "web", "boot.js"), "utf8")
 if (!bootTemplate.includes(BODY_MARKER)) {
@@ -200,11 +200,13 @@ if (!bootTemplate.includes(BODY_MARKER)) {
 }
 const bodyJs = readFileSync(join(root, "crates", "ureq-web", "src", "body.js"), "utf8")
   .replace(/\bexport\s+(?=(?:async\s+)?function\b)/g, "")
-const bootJs = minifyJs(bootTemplate.replace(BODY_MARKER, () => bodyJs))
+const bootJs = Buffer.from(minifyJs(bootTemplate.replace(BODY_MARKER, () => bodyJs)), "utf8")
 
 // Hash the Wasm binary together with generated JS bindings (`app.js`, `snippets/**/*.js`),
 // the boot module, the shell templates, WOFF2 fonts, and lazy Rune Wasm/math assets so
 // service-worker cache versions stay atomic across updates.
+const sha256Hex = (data) => createHash("sha256").update(data).digest("hex")
+const preDigests = new Map()
 const hasher = createHash("sha256")
   .update(wasm)
   .update("\0app.js\0")
@@ -220,23 +222,30 @@ const hasher = createHash("sha256")
 for (const [snippet, content] of snippetJs) {
   hasher.update(`\0${snippet}\0`).update(content)
 }
-for (const pack of pluginPacks) {
-  hasher.update(`\0${pack}\0`).update(readFileSync(join(out, pack)))
+const hashAndDigest = (key) => {
+  const buf = readFileSync(join(out, key))
+  hasher.update(`\0${key}\0`).update(buf)
+  preDigests.set(key, sha256Hex(buf))
 }
+for (const pack of pluginPacks) hashAndDigest(pack)
 if (hasSplit) {
   hasher.update("\0chunk-loader.js\0").update(chunkLoaderJs)
   hasher.update("\0split-manifest.json\0").update(splitManifestJson)
-  for (const chunk of splitChunks) {
-    hasher.update(`\0${chunk}\0`).update(readFileSync(join(out, chunk)))
-  }
+  for (const chunk of splitChunks) hashAndDigest(chunk)
 }
+const compacted = new Map()
 for (const asset of ["themes.json", "manifest.webmanifest"]) {
   const file = join(out, asset)
-  if (existsSync(file)) writeFileSync(file, JSON.stringify(JSON.parse(readFileSync(file, "utf8"))))
+  if (!existsSync(file)) continue
+  const buf = Buffer.from(JSON.stringify(JSON.parse(readFileSync(file, "utf8"))), "utf8")
+  writeFileSync(file, buf)
+  compacted.set(asset, buf)
+}
+for (const asset of ["manifest.webmanifest", "themes.json"]) {
+  const buf = compacted.get(asset)
+  if (buf) hasher.update(`\0${asset}\0`).update(buf)
 }
 for (const asset of [
-  "manifest.webmanifest",
-  "themes.json",
   "highlights.wasm",
   "mermaid.wasm",
   "spell.wasm",
@@ -254,18 +263,20 @@ for (const asset of [
   "fonts/CommitMono-400-Italic.woff2", "fonts/CommitMono-700-Italic.woff2",
 ]) {
   const file = join(out, asset)
-  if (existsSync(file)) hasher.update(`\0${asset}\0`).update(readFileSync(file))
+  if (!existsSync(file)) continue
+  if (asset === "terminal.wasm") hashAndDigest(asset)
+  else hasher.update(`\0${asset}\0`).update(readFileSync(file))
 }
 const build = hasher.digest("hex").slice(0, 12)
 
+const manifest = JSON.parse(readFileSync(join(locales, "locales.json"), "utf8"))
 const english = {}
-for (const layer of JSON.parse(readFileSync(join(locales, "locales.json"), "utf8")).layers) {
+for (const layer of manifest.layers) {
   const file = join(locales, layer, "en.json")
   if (!existsSync(file)) continue
   const all = JSON.parse(readFileSync(file, "utf8"))
   for (const [key, value] of Object.entries(all)) if (key.startsWith("rune.web.") || SHARED.includes(key)) english[key] = value
 }
-const manifest = JSON.parse(readFileSync(join(locales, "locales.json"), "utf8"))
 const page = {
   build,
   ...(playground ? { playground: true } : {}),
@@ -279,7 +290,7 @@ const json = JSON.stringify(page).replaceAll("</", "<\\/")
 // Stamp `?v=${build}` on every build-coupled script, modulepreload, and wasm-bindgen snippet
 // import so an in-process PWA reload never pairs a new Wasm binary with a stale JS module from
 // Blink/WebKit's renderer MemoryCache or an upstream URL-keyed proxy cache.
-const stampedAppJs = rawAppJs.replace(SNIPPET_IMPORT_RE, `$1?v=${build}$2`)
+const stampedAppJs = Buffer.from(rawAppJs.replace(SNIPPET_IMPORT_RE, `$1?v=${build}$2`), "utf8")
 const wasmPreload = `<link rel="preload" href="app_bg.wasm?v=${build}" as="fetch" type="application/wasm" crossorigin>`
 const preloads = snippets
   .map((f) => `<link rel="modulepreload" href="${f.replaceAll("&", "&amp;").replaceAll('"', "&quot;")}?v=${build}">`)
@@ -303,29 +314,20 @@ if (hasSplit) { writeFileSync(chunkLoaderPath, chunkLoaderJs); writeFileSync(spl
 // verifies every script/Wasm response before writing it into Cache Storage (preventing
 // mixed-version installs or pathname-routed cache-miss refills during rolling deploys) while
 // allowing reverse proxies and CDNs to transform `index.html` (verified by build marker + `?v=`).
-const sha256Hex = (data) => createHash("sha256").update(data).digest("hex")
 const digests = {
-  "boot.js": sha256Hex(Buffer.from(bootJs, "utf8")),
-  "warm.js": sha256Hex(Buffer.from(warmJs, "utf8")),
-  "app.js": sha256Hex(Buffer.from(stampedAppJs, "utf8")),
+  "boot.js": sha256Hex(bootJs),
+  "warm.js": sha256Hex(warmJs),
+  "app.js": sha256Hex(stampedAppJs),
   "app_bg.wasm": sha256Hex(wasm),
 }
-const terminalWasm = join(out, "terminal.wasm")
-if (existsSync(terminalWasm)) {
-  digests["terminal.wasm"] = sha256Hex(readFileSync(terminalWasm))
-}
-for (const [snippet, content] of snippetJs) {
-  digests[snippet] = sha256Hex(Buffer.from(content, "utf8"))
-}
-for (const pack of pluginPacks) {
-  digests[pack] = sha256Hex(readFileSync(join(out, pack)))
-}
+const terminalDigest = preDigests.get("terminal.wasm")
+if (terminalDigest !== undefined) digests["terminal.wasm"] = terminalDigest
+for (const [snippet, content] of snippetJs) digests[snippet] = sha256Hex(content)
+for (const pack of pluginPacks) digests[pack] = preDigests.get(pack)
 if (hasSplit) {
-  digests["chunk-loader.js"] = sha256Hex(Buffer.from(chunkLoaderJs, "utf8"))
-  digests["split-manifest.json"] = sha256Hex(Buffer.from(splitManifestJson, "utf8"))
-  for (const chunk of splitChunks) {
-    digests[chunk] = sha256Hex(readFileSync(join(out, chunk)))
-  }
+  digests["chunk-loader.js"] = sha256Hex(chunkLoaderJs)
+  digests["split-manifest.json"] = sha256Hex(splitManifestJson)
+  for (const chunk of splitChunks) digests[chunk] = preDigests.get(chunk)
 }
 
 // Keep SHELL minimal: `sw.js` caches `SHELL` and `app_bg.wasm?v=<build>` atomically during install

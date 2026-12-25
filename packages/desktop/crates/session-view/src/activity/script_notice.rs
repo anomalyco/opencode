@@ -10,6 +10,7 @@
 use std::borrow::Cow;
 
 use opencode_kit::model::{Message, Notice, NoticeKind, Outcome, Part, ToolPayload, ToolStatus, Transcript};
+use opencode_ui::virtual_key::with_prefixed_key;
 use rune::{El, Transition, col, el, row, text};
 
 use super::event_row::{self, Mark};
@@ -367,24 +368,25 @@ fn build_notice_head(
     outcome: Outcome,
     first_line: Option<String>,
     expandable: bool,
-    key: String,
+    key: &str,
     open: bool,
     shutting: bool,
 ) -> NoticeHead {
     let full_label = outcome_label(outcome);
-    let words = first_line.as_ref().map_or_else(|| full_label.clone(), |c| [full_label.as_str(), " ", c.as_str()].concat());
-    let (base_trigger, wrap_row) = match style {
+    let (base_trigger, wrap_row, words) = match style {
         NoticeStyle::Tiled(opts) => {
             let pres = tiles::present_script(p, outcome, opts.status);
-            let title_el = if let Some(c) = first_line {
-                command_line(p, c, expandable, UI)
+            let (title_el, words) = if let Some(c) = first_line {
+                let words = [full_label.as_str(), " ", c.as_str()].concat();
+                (command_line(p, c, expandable, UI), words)
             } else {
                 let fallback = if pres.inline_verb.is_some() || pres.right_word.is_some() {
-                    opencode_i18n::t!("ui.timeline.script.title").to_owned()
+                    opencode_i18n::t!("ui.timeline.script.title")
                 } else {
-                    full_label
+                    full_label.as_str()
                 };
-                text(fallback).key("label").font(UI).color(p.muted).truncate_fade().shrink().min_w(0.0)
+                let label_el = text(fallback).key("label").font(UI).color(p.muted).truncate_fade().shrink().min_w(0.0);
+                (label_el, full_label)
             };
             let left = row()
                 .key("left")
@@ -397,7 +399,7 @@ fn build_notice_head(
                 .child(disclosure_arrow_slot(p, open && expandable, expandable, 24.0));
             let slot_el = tiles::slot(p, opts, TileKind::Script, pres.tile_state);
             let right = tiles::right_meta(p, pres.right_word, None, None);
-            (tiles::hoverable_row_line(p, "trigger", slot_el, left, right), false)
+            (tiles::hoverable_row_line(p, "trigger", slot_el, left, right), false, words)
         }
         NoticeStyle::Classic => {
             let ink = super::notice_glyph::outcome_ink(p, outcome);
@@ -406,10 +408,17 @@ fn build_notice_head(
                 Outcome::Cancelled => Mark::Stopped,
                 Outcome::Completed => Mark::Completed,
             };
+            let (label_el, cmd_el, words) = if let Some(c) = first_line {
+                let words = [full_label.as_str(), " ", c.as_str()].concat();
+                (text(full_label), Some(command_line(p, c, expandable, UI_MED)), words)
+            } else {
+                let label_el = text(full_label.as_str());
+                (label_el, None, full_label)
+            };
             // The label keeps its width; a long command gives way, cut by its fade.
-            let mut kids = vec![text(full_label).key("label").font(UI_MED).color(ink)];
-            if let Some(c) = first_line {
-                kids.push(command_line(p, c, expandable, UI_MED));
+            let mut kids = vec![label_el.key("label").font(UI_MED).color(ink)];
+            if let Some(cmd) = cmd_el {
+                kids.push(cmd);
             }
             kids.push(disclosure_arrow_slot(p, open && expandable, expandable, 16.0));
             // Symmetric `-4 pt` vertical overhang gives a `24 pt` hover pill while preserving the
@@ -420,22 +429,17 @@ fn build_notice_head(
             )
             .child(event_row::mark(p, m, &words))
             .children(kids);
-            (trigger, true)
+            (trigger, true, words)
         }
     };
     let body_shown = open || shutting;
     let (trigger, press, open_args) = if expandable {
-        let fold_row = row_key.to_owned();
-        let hold = [row_key, "/trigger"].concat();
-        let (press_key, press_row, press_hold, args) = if body_shown {
-            (key.clone(), fold_row.clone(), hold.clone(), Some((key, fold_row, hold)))
-        } else {
-            (key, fold_row, hold, None)
-        };
+        let owned = (key.to_owned(), row_key.to_owned(), [row_key, "/trigger"].concat());
+        let args = body_shown.then(|| owned.clone());
         let trigger = base_trigger.role("button").label(words).expanded(open);
-        (trigger, Some((press_key, press_row, press_hold)), args)
+        (trigger, Some(owned), args)
     } else {
-        let args = body_shown.then(|| (key, row_key.to_owned(), [row_key, "/trigger"].concat()));
+        let args = body_shown.then(|| (key.to_owned(), row_key.to_owned(), [row_key, "/trigger"].concat()));
         let trigger = base_trigger.hover(rune::Color::TRANSPARENT).disabled(true).focusable(false).role("status").label(words);
         (trigger, None, args)
     };
@@ -457,10 +461,12 @@ fn wrap_notice_head(trigger: El, wrap_row: bool, body: Option<El>) -> El {
 fn render_notice<S: TimelineHost>(s: &S, p: &Pal, style: NoticeStyle, row_key: &str, ctx: ScriptCtx<'_>) -> El {
     let sum = script_summary(s, ctx.session, ctx.job_id);
     let expandable = sum.has_code || has_clean_text(ctx.notice_body, ctx.job_id) || sum.has_call_result;
-    let key = ["ev-", ctx.notice_id].concat();
-    let open = s.expanded().contains(&key);
-    let shutting = crate::disclosure::is_shutting(s, &key);
-    let mut head = build_notice_head(p, style, row_key, ctx.outcome, sum.first_line, expandable, key, open, shutting);
+    let (shutting, mut head) = with_prefixed_key("ev-", ctx.notice_id, |key| {
+        let open = s.expanded().contains(key);
+        let shutting = crate::disclosure::is_shutting(s, key);
+        let head = build_notice_head(p, style, row_key, ctx.outcome, sum.first_line, expandable, key, open, shutting);
+        (shutting, head)
+    });
     if let Some((press_key, press_row, press_hold)) = head.press {
         head.trigger = head.trigger.on_press(crate::disclosure::set_in_row::<S>(press_key, false, press_row, press_hold, 0.0));
     }

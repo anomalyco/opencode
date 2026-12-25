@@ -2,10 +2,9 @@
 //! collapse `transcript_changed_from` to `None` (`from = 0`) or rebuild an unrelated timeline.
 
 use std::cell::{Cell, RefCell};
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{HashMap, HashSet};
 
 use opencode_kit::model::Transcript;
-use rustc_hash::FxHashMap;
 use rune::time::Instant;
 use serde_json::Value;
 
@@ -41,7 +40,7 @@ pub struct TranscriptEdits {
     map_covered_from: u64,
     last_write_ver: u64,
     sessions: HashMap<String, SessionEditLog>,
-    map_ring: VecDeque<MapEditSpan>,
+    map_ring: Vec<MapEditSpan>,
     pub stamp_cache: RefCell<ChildStampCache>,
     /// Monotonic counter bumped whenever any accounted write unpacks cold transcript chunks.
     unpack_seq: u64,
@@ -61,7 +60,7 @@ pub struct TranscriptEdits {
     /// Per-server assistant steps left open when the event stream dropped (`Transcript::apply_caught_from`).
     stream_gaps: HashMap<String, HashSet<String>>,
     /// Per-server pre-gap last message ID per resident transcript, scoping `is_apart` across drops.
-    gap_anchors: FxHashMap<String, String>,
+    gap_anchors: HashMap<String, String>,
     /// Sessions with a new execution, prompt, or inbox delivery awaiting their next step's reload.
     step_reloads: HashSet<String>,
 }
@@ -110,14 +109,14 @@ impl TranscriptEdits {
 
     fn record_map_edit(&mut self, id: &str) {
         let ver = self.last_write_ver;
-        if let Some(back) = self.map_ring.back_mut() && back.session == id {
+        if let Some(back) = self.map_ring.last_mut() && back.session == id {
             back.to_ver = ver;
             return;
         }
-        if self.map_ring.len() >= MAP_RING_CAP && let Some(evicted) = self.map_ring.pop_front() {
-            self.map_covered_from = evicted.to_ver;
+        if self.map_ring.len() >= MAP_RING_CAP {
+            self.map_covered_from = self.map_ring.remove(0).to_ver;
         }
-        self.map_ring.push_back(MapEditSpan { to_ver: ver, session: id.to_owned() });
+        self.map_ring.push(MapEditSpan { to_ver: ver, session: id.to_owned() });
     }
 
     /// Mutates an existing loaded transcript `id`, atomically recording its earliest modified

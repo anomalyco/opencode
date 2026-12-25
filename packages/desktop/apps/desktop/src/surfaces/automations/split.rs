@@ -1,8 +1,9 @@
 //! Lazy WebAssembly code-splitting boundary (`#[rune::split("automations")]`) for
 //! `opencode-feature-automations`.
 //!
-//! Lightweight constants (`CLOCK`, `DELETE_OVERLAY_ID`, `edit::OVERLAY_ID`) and
-//! `format::pending_trigger_label` remain in `main.wasm`. On split `wasm32` builds, `AUTOMATIONS`
+//! Lightweight constants (`CLOCK`, `DELETE_OVERLAY_ID`, `edit::OVERLAY_ID`) remain eager. On split
+//! `wasm32` builds, `init_state_impl` registers the `Cron` formatter for [`super::format`] so
+//! `describe_cron` stays out of `shared.wasm`, and `AUTOMATIONS`
 //! is inserted into `StateSlots` only once this chunk loads so `State`, `State::default`, and its
 //! drop glue stay out of `app_bg.wasm`. On native desktop and unsplit `-Dev` web builds,
 //! [`ready_module`] returns the eagerly built `Copy` vtable synchronously in zero frames.
@@ -26,9 +27,6 @@ use session_view::palette::Pal;
 #[cfg(target_arch = "wasm32")]
 #[path = "edit_split.rs"]
 mod edit_split;
-#[cfg(target_arch = "wasm32")]
-#[path = "once_split.rs"]
-mod once_split;
 
 use super::adapter::AUTOMATIONS;
 use crate::App;
@@ -157,6 +155,8 @@ fn build_module() -> AutomationsModule {
 fn init_state_impl(s: &mut App) {
     #[cfg(target_arch = "wasm32")]
     edit::split_bridge::install_core_for::<App>();
+    #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+    super::format::install_cron_label(opencode_feature_automations::format::pending_trigger_label);
     if s.kernel.slots.try_untracked(&AUTOMATIONS).is_none() {
         s.kernel.slots.insert(&AUTOMATIONS, State::default());
     }
@@ -212,10 +212,7 @@ fn eager_module() -> AutomationsModule {
 pub(crate) fn init_eager(s: &mut App) {
     (eager_module().init_state)(s);
     #[cfg(all(target_arch = "wasm32", not(rune_wasm_split)))]
-    {
-        edit_split::install_eager();
-        once_split::install_eager();
-    }
+    edit_split::install_eager();
     s.kernel
         .slots
         .get_or_default_mut_untracked(&AUTOMATIONS_SPLIT)
@@ -495,8 +492,7 @@ fn poll(s: &mut App, tx: &mut Tx) -> bool {
                     .and_then(|st| st.waker.take())
                     .or_else(|| rune::Tracked::untracked(&s.waker).clone())
                 {
-                    edit_split::setup_waker(s, waker.clone());
-                    once_split::setup_waker(s, waker);
+                    edit_split::setup_waker(s, waker);
                 }
             }
             let selected = if let Some(sel) = pending_select
@@ -525,10 +521,6 @@ pub(crate) fn poll_system(s: &mut App, now: f64, tx: &mut Tx) -> bool {
         if let Some(m) = ready_module(s) {
             changed |= edit_split::poll_if_requested(s, tx);
             changed |= (m.poll_source)(s, now, tx);
-            if edit::split_bridge::picker_needs_poll() {
-                let edit_open = (m.edit_modal_open)(s);
-                changed |= once_split::poll_if_requested(s, tx, edit_open);
-            }
         }
         changed
     }
@@ -589,10 +581,7 @@ pub(crate) fn dismiss_delete_overlay(s: &mut App, tx: &mut Tx) {
 
 pub(crate) fn dismiss_edit_overlay(s: &mut App, tx: &mut Tx) {
     #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
-    {
-        edit_split::on_close(s, Some(tx));
-        once_split::on_close(s, Some(tx));
-    }
+    edit_split::on_close(s, Some(tx));
     if let Some(m) = ready_module(s) {
         (m.close_edit)(s, tx);
     }
@@ -614,7 +603,6 @@ pub(crate) fn toggle(s: &mut App, tx: &mut Tx) {
         (m.toggle)(s, tx);
         if *rune::Tracked::untracked(&s.route) != Route::Automations {
             edit_split::on_close(s, Some(tx));
-            once_split::on_close(s, Some(tx));
         }
     } else {
         s.close_settings();
@@ -664,9 +652,6 @@ pub(crate) fn forget_server(s: &mut App, server: &ServerKey, permanent: bool) {
     if let Some(m) = ready_module(s) {
         edit_split::cancel_for_server(s, server);
         (m.forget_server)(s, server, permanent);
-        if !(m.edit_modal_open)(s) {
-            once_split::on_close(s, None);
-        }
     } else if let Some(st) = s.kernel.slots.try_get_mut_untracked(&AUTOMATIONS_SPLIT)
         && st
             .pending_select

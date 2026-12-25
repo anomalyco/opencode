@@ -311,7 +311,7 @@ pub fn sticky_top() -> f32 { STICKY_TOP.get() }
 /// A text field (`rune::text_input`), as `base.css`'s touch rule has every field: on a phone it
 /// types at 16 (iOS zooms to a smaller one) while its placeholder keeps the design's size.
 pub fn field(edit: &rune::TextEdit, style: TextStyle) -> El {
-    if !touch_controls() {
+    if !cfg!(target_arch = "wasm32") || !touch_controls() {
         return rune::text_input(edit, style);
     }
     rune::text_input(edit, TextStyle { size: 16.0, ..style }).placeholder_font(style)
@@ -393,19 +393,19 @@ pub fn nested(p: &Pal, gap: f32, content: El) -> El {
 /// Interactive nested rail strip (`nested-rail.ts`, `timeline-next.css:130-146`): 14 pt hit strip
 /// holding a 1 pt rail 2 pt in that rests at half `p.border`, brightens to full `p.border` on
 /// hover, and runs `collapse` on click without entering Tab order.
-pub fn nested_rail<S: 'static>(p: &Pal, top: f32, bottom: f32, collapse: impl Fn(&mut S, &mut rune::Tx) + 'static) -> El {
-    let (strip, line) = rail_parts(p, top, bottom, collapse);
-    strip.child(line)
+#[inline] pub fn nested_rail<S: 'static>(p: &Pal, top: f32, bottom: f32, collapse: impl Fn(&mut S, &mut rune::Tx) + 'static) -> El {
+    nested_rail_inner(p, top, bottom, rune::TxHandler::new(collapse))
 }
+#[inline(never)] fn nested_rail_inner(p: &Pal, top: f32, bottom: f32, collapse: rune::TxHandler) -> El { let (s, l) = rail_parts(p, top, bottom, collapse); s.child(l) }
 
 /// A rail spanning a growth row. Stretching the hit strip leaves its children's layout
 /// alone, so the ink needs to follow the same presented bottom independently.
-pub fn growing_rail<S: 'static>(p: &Pal, top: f32, bottom: f32, collapse: impl Fn(&mut S, &mut rune::Tx) + 'static) -> El {
-    let (strip, line) = rail_parts(p, top, bottom, collapse);
-    strip.stretch_bottom().child(line.stretch_bottom())
+#[inline] pub fn growing_rail<S: 'static>(p: &Pal, top: f32, bottom: f32, collapse: impl Fn(&mut S, &mut rune::Tx) + 'static) -> El {
+    growing_rail_inner(p, top, bottom, rune::TxHandler::new(collapse))
 }
+#[inline(never)] fn growing_rail_inner(p: &Pal, top: f32, bottom: f32, collapse: rune::TxHandler) -> El { let (s, l) = rail_parts(p, top, bottom, collapse); s.stretch_bottom().child(l.stretch_bottom()) }
 
-fn rail_parts<S: 'static>(p: &Pal, top: f32, bottom: f32, collapse: impl Fn(&mut S, &mut rune::Tx) + 'static) -> (El, El) {
+fn rail_parts(p: &Pal, top: f32, bottom: f32, collapse: rune::TxHandler) -> (El, El) {
     let line = el().key("rail-line").pin(Some(2.0), Some(0.0), None, Some(0.0)).w(1.0).fill(p.border).group_opacity(0.5, 1.0);
     let strip = el().key("rail").pin(Some(0.0), Some(top), None, Some(bottom)).w(14.0).hover_group().focusable(false).a11y_hidden().on_press(collapse);
     (strip, line)
@@ -413,10 +413,10 @@ fn rail_parts<S: 'static>(p: &Pal, top: f32, bottom: f32, collapse: impl Fn(&mut
 
 /// Like [`nested`], with an interactive rail strip that brightens on hover and collapses the
 /// open row on click (`nested-rail.ts`, `timeline-next.css:130-146`).
-pub fn nested_collapsible<S: 'static>(p: &Pal, gap: f32, content: El, collapse: impl Fn(&mut S, &mut rune::Tx) + 'static) -> El {
-    let ink = nested_ink(gap);
-    nested_wrap(gap, nested_rail(p, gap + ink, ink, collapse), content)
+#[inline] pub fn nested_collapsible<S: 'static>(p: &Pal, gap: f32, content: El, collapse: impl Fn(&mut S, &mut rune::Tx) + 'static) -> El {
+    nested_collapsible_inner(p, gap, content, rune::TxHandler::new(collapse))
 }
+#[inline(never)] fn nested_collapsible_inner(p: &Pal, gap: f32, content: El, collapse: rune::TxHandler) -> El { let ink = nested_ink(gap); nested_wrap(gap, nested_rail_inner(p, gap + ink, ink, collapse), content) }
 
 /// Row-scoped key for an inactive Find highlight (`Tx::read_highlights_after_layout`).
 pub fn find_hit_key(row_key: &str, i: usize) -> String {

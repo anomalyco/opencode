@@ -18,7 +18,7 @@ use opencode_ui::focus::FocusExt;
 use opencode_ui::palette::Pal;
 use opencode_ui::style::UI;
 use opencode_ui::virtual_key::with_prefixed_key;
-use rune::{Align, El, TextStyle, Tracked, Tx, col, el, row, text};
+use rune::{Align, El, TextStyle, Tracked, Tx, col, el, row, text, text_static};
 
 use super::cache::OFF_UI_MIN_BYTES;
 use super::state::{CodeDocState, Content, ContentEvent, digits_for};
@@ -336,7 +336,7 @@ pub(super) fn refresh(doc: &mut CodeDocState, prepared: Prepared) {
     }
     doc.restart_find();
     find_recompute(doc);
-    doc.bump_keys();
+    doc.bump_keys_impl();
 }
 
 pub(super) fn find_recompute(doc: &mut CodeDocState) {
@@ -386,17 +386,17 @@ pub(super) fn build_viewer<S: 'static>(viewer: CodeViewer<S>, s: &S, p: &Pal) ->
 }
 
 fn unloaded_non_text_view(st: &CodeDocState, p: &Pal, root_key: &str) -> Option<El> {
-    let base = || col().key(root_key.to_owned()).w_full().grow(1.0).min_h(0.0).fill(p.bg_base).center();
+    let base = || col().key(root_key).w_full().grow(1.0).min_h(0.0).fill(p.bg_base).center();
     match st.content() {
         Content::Loading => Some(
-            base().child(text(opencode_i18n::t!("rune.file.loading")).font(LABEL).color(p.muted)),
+            base().child(text_static(opencode_i18n::t!("rune.file.loading")).font(LABEL).color(p.muted)),
         ),
         Content::Failed { what, why } => Some(
             base()
                 .gap(4.0)
                 .px(24.0)
-                .child(text(what.clone()).key("file-read-failed").font(LABEL).color(p.text))
-                .child(text(why.clone()).font(LABEL).color(p.muted).wrap().max_w(448.0).align(Align::Center)),
+                .child(text(what.as_str()).key("file-read-failed").font(LABEL).color(p.text))
+                .child(text(why.as_str()).font(LABEL).color(p.muted).wrap().max_w(448.0).align(Align::Center)),
         ),
         Content::Missing => {
             let name = opencode_kit::path::basename(st.path());
@@ -430,7 +430,7 @@ fn recovery_button(p: &Pal, stale: bool) -> El {
         .press(p.pressed)
         .focusable(true)
         .focus_default(p)
-        .child(text(label).font(UI).color(p.text));
+        .child(text_static(label).font(UI).color(p.text));
     match HOST_WIRE_RECOVERY.get() {
         Some(wire) => wire(btn, stale),
         None => btn,
@@ -461,7 +461,7 @@ fn unloaded_file_surface(p: &Pal, viewer_key: &str) -> El {
                     .gap(8.0)
                     .px(24.0)
                     .child(
-                        text(opencode_i18n::t!("plugin.file.view.loadFailed"))
+                        text_static(opencode_i18n::t!("plugin.file.view.loadFailed"))
                             .key("status")
                             .font(UI)
                             .color(p.muted)
@@ -498,7 +498,7 @@ fn unloaded_file_surface(p: &Pal, viewer_key: &str) -> El {
                                 .h(LINE_H)
                                 .px(16.0)
                                 .center_y()
-                                .child(text(loading).key("status").font(UI).color(p.faint)),
+                                .child(text_static(loading).key("status").font(UI).color(p.faint)),
                         );
                     for &(sk, w) in &BARS {
                         body = body.child(

@@ -1,39 +1,36 @@
-//! Safe function-pointer hook tables, load-state tracking, and unloaded fallbacks for the lazy
-//! `automations_edit` (`dialog`, `schedule`, `schedule_view`, and edit save state machine) and
-//! `automations_once` (`DateTimeField` / `TimeField` controls and calendar popover) WebAssembly
-//! chunks, plus the `automations`-owned `CoreOps` vtable.
+//! Safe function-pointer hook table, load-state tracking, and unloaded fallback for the lazy
+//! `automations_edit` (`dialog`, `schedule`, `schedule_view`, `DateTimeField` / `TimeField`
+//! pickers, and edit save state machine) WebAssembly chunk, plus the `automations`-owned `CoreOps`
+//! vtable.
 //!
 //! Compiled strictly under `target_arch = "wasm32"` because `opencode-feature-automations` has no
 //! `build.rs` check-cfg for split web builds. Native builds bypass this module completely.
 //! `opencode-desktop` calls [`install_core_for`] inside `automations` initialization (and before
-//! Frame 0 on unsplit web builds), [`install_for`] from `automations_edit`, and
-//! [`install_picker_for`] from `automations_once` (first rendered on `Once | Daily | ends_on`).
+//! Frame 0 on unsplit web builds) and [`install_for`] from `automations_edit`.
 
 #![forbid(unsafe_code)]
 
 use std::any::Any;
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
-use std::thread::LocalKey;
 
 use opencode_i18n::t;
-use opencode_kit::model::{AutomationInfo, AutomationUpdate};
+use opencode_kit::model::{AutomationInfo, AutomationTrigger, AutomationUpdate};
 use opencode_kit::servers::ServerKey;
 use opencode_ui::dialog::TITLE;
 use opencode_ui::palette::{Pal, kit};
 use opencode_ui::widgets::{
     BODY, DialogKind, DialogSize, Fit, button, dialog_card, dialog_window, sized_modal,
 };
-use rune::{Cx, El, Tracked, Tx, col, row, spacer, text};
-use rune_kit::{ButtonVariant, ControlSize, DateTimeFieldState, Kit, Loader, TimeFieldState};
+use rune::{Cx, El, Tracked, Tx, col, el, row, spacer, text};
+use rune_kit::{ButtonVariant, DateTimeFieldState, Kit, Loader, TimeFieldState};
 
 use super::Event;
-use super::schedule_view::{DateTimeFieldSpec, DateTimeSlot, EditPickerAccess};
+use super::schedule_view::{DateTimeFieldSpec, EditPickerAccess};
 use crate::source::{Entry, ProbeToken};
 use crate::{AutomationsHost, State};
 
-/// Load lifecycle mirrored from `opencode-desktop`'s `automations_edit` and `automations_once`
-/// split drivers.
+/// Load lifecycle mirrored from `opencode-desktop`'s `automations_edit` split driver.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum LoadState {
     #[default]
@@ -43,7 +40,7 @@ pub enum LoadState {
     Failed { stale: bool },
 }
 
-/// Narrow mutable slot accessor implemented by `opencode-desktop`'s `App` for `automations_once`
+/// Narrow mutable slot accessor implemented by `opencode-desktop`'s `App` for `automations_edit`
 /// so `DateTimeField::on_edit` / `TimeField::on_edit` bind without referencing `AutomationsHost`.
 pub trait AutomationsStateMut: 'static {
     fn automations_state_mut(&mut self) -> &mut State;
@@ -89,6 +86,8 @@ struct CoreOps {
     at_trigger_instant: fn(&AutomationInfo) -> Option<i64>,
     parse_iso_instant: fn(&str, &str) -> Option<i64>,
     parse_cron_field: fn(&str, u32, u32, bool) -> Option<Vec<u32>>,
+    instant_input: fn(i64) -> String,
+    pending_trigger_label: fn(&AutomationTrigger) -> String,
 }
 
 #[derive(Clone, Copy)]
@@ -97,25 +96,9 @@ struct EditHooks {
     open: OpenHook,
     dispatch: DispatchHook,
     close: CloseHook,
-}
-
-#[derive(Clone, Copy)]
-struct PickerHooks {
     date_time: DateTimeHook,
     time: TimeHook,
 }
-
-#[derive(Clone, Copy)]
-struct PickerKeys {
-    loading: &'static str,
-    failed: &'static str,
-    retry: &'static str,
-    reload: &'static str,
-}
-
-const ONCE_KEYS: PickerKeys = PickerKeys { loading: "auto-edit-once-loading", failed: "auto-edit-once-failed", retry: "auto-edit-once-retry", reload: "auto-edit-once-reload" };
-const ENDS_KEYS: PickerKeys = PickerKeys { loading: "auto-edit-ends-loading", failed: "auto-edit-ends-failed", retry: "auto-edit-ends-retry", reload: "auto-edit-ends-reload" };
-const AT_KEYS: PickerKeys = PickerKeys { loading: "auto-edit-at-loading", failed: "auto-edit-at-failed", retry: "auto-edit-at-retry", reload: "auto-edit-at-reload" };
 
 struct LoadChannel {
     ready: Tracked<()>,
@@ -154,7 +137,7 @@ impl LoadChannel {
         self.touch();
     }
 
-    fn clear_and_maybe_reset(&self, notify: bool) {
+    fn clear_and_maybe_reset(&self) {
         let cleared_load = self.load_req.replace(false);
         let cleared_retry = self.retry_req.replace(false);
         let cur = self.state.get();
@@ -163,9 +146,7 @@ impl LoadChannel {
         if should_reset {
             self.state.set(LoadState::Idle);
             self.needs_reset.set(true);
-            if notify {
-                self.touch();
-            }
+            self.touch();
         }
     }
 
@@ -192,21 +173,16 @@ thread_local! {
     static EDIT: LoadChannel = LoadChannel::new();
     static HOST_CANCEL: Cell<Option<CancelHook>> = const { Cell::new(None) };
     static PENDING: RefCell<Option<PendingOpen>> = const { RefCell::new(None) };
-    static PICKER_HOOKS: Cell<Option<PickerHooks>> = const { Cell::new(None) };
-    static PICKER: LoadChannel = LoadChannel::new();
-    static PICKER_DEMAND: Cell<bool> = const { Cell::new(false) };
-    static PICKER_SEEN: Cell<bool> = const { Cell::new(false) };
-    static PICKER_RENDER_VISIBLE: Cell<bool> = const { Cell::new(false) };
 }
 
-fn wake_channel(ch: &'static LocalKey<LoadChannel>) {
-    if let Some(wake) = ch.with(|c| c.wake.get()) {
+fn wake_edit() {
+    if let Some(wake) = EDIT.with(|c| c.wake.get()) {
         wake();
     }
 }
 
 /// Registers the `automations`-owned `CoreOps` table (idempotent) for host `H` so
-/// `automations_edit` and `automations_once` never hold direct edges into `source::entries`,
+/// `automations_edit` never holds direct edges into `source::entries`,
 /// `source::mutate`, shared `format` helpers, or `<H as AutomationsHost>` vtables.
 #[inline(never)]
 pub fn install_core_for<H: AutomationsHost + 'static>() {
@@ -234,6 +210,12 @@ pub(crate) fn parse_iso_instant(s: &str, tz: &str) -> Option<i64> { CORE_OPS.get
 pub(super) fn parse_cron_field(raw: &str, min: u32, max: u32, dow: bool) -> Option<Vec<u32>> { CORE_OPS.get().and_then(|c| (c.parse_cron_field)(raw, min, max, dow)) }
 pub(super) fn relative_time(at_ms: i64, now_ms: i64) -> String {
     match CORE_OPS.get() { Some(c) => (c.relative_time)(at_ms, now_ms), None => String::new() }
+}
+pub(super) fn instant_input(at_ms: i64) -> String {
+    match CORE_OPS.get() { Some(c) => (c.instant_input)(at_ms), None => String::new() }
+}
+pub(super) fn pending_trigger_label(trigger: &AutomationTrigger) -> String {
+    match CORE_OPS.get() { Some(c) => (c.pending_trigger_label)(trigger), None => String::new() }
 }
 
 /// Registers host callbacks used to schedule chunk loads, reload after a stale build, or cancel
@@ -268,7 +250,7 @@ pub fn clear_pending() -> bool {
 /// a fresh `SplitSlot` deadline. Returns `true` when a pending modal was cleared.
 pub fn cancel_pending() -> bool {
     let had = clear_pending();
-    EDIT.with(|c| c.clear_and_maybe_reset(true));
+    EDIT.with(LoadChannel::clear_and_maybe_reset);
     had
 }
 
@@ -288,7 +270,7 @@ pub fn reset_on_close() { cancel_pending(); }
 
 /// Installs the live `EditHooks` table (idempotent) for host `H` without binding `AutomationsHost`.
 #[inline(never)]
-pub fn install_for<H: 'static>() {
+pub fn install_for<H: AutomationsStateMut>() {
     if HOOKS.get().is_none() {
         HOOKS.set(Some(cold::build::<H>()));
     }
@@ -350,7 +332,7 @@ pub(super) fn open(s: &mut dyn AutomationsHost, entry: &Entry) {
         LoadState::Loading | LoadState::Failed { stale: true } | LoadState::Ready => false,
     });
     if should_wake {
-        wake_channel(&EDIT);
+        wake_edit();
     }
     EDIT.with(LoadChannel::touch);
     s.touch_automations();
@@ -358,21 +340,14 @@ pub(super) fn open(s: &mut dyn AutomationsHost, entry: &Entry) {
 
 pub(super) fn close(s: &mut dyn AutomationsHost, tx: &mut Tx) -> bool {
     if let Some(hooks) = HOOKS.get() {
-        let closed = (hooks.close)(s, tx);
-        if closed && !is_picker_ready() {
-            cancel_picker_pending();
-            if picker_needs_reset() {
-                wake_channel(&PICKER);
-            }
-        }
-        return closed;
+        return (hooks.close)(s, tx);
     }
     let had = cancel_pending();
     if had {
         s.touch_automations();
         tx.animated();
         if EDIT.with(|c| c.needs_reset.get()) {
-            wake_channel(&EDIT);
+            wake_edit();
         }
     }
     had
@@ -409,12 +384,12 @@ fn dismiss_from_view<H: AutomationsHost + 'static>(s: &mut H, tx: &mut Tx) {
     close(s, tx);
 }
 
-fn retry_or_reload(ch: &'static LocalKey<LoadChannel>, stale: bool, host: &mut dyn Any) {
+fn retry_or_reload(stale: bool, host: &mut dyn Any) {
     if stale {
-        if let Some(reload) = ch.with(|c| c.reload.get()) { reload(host); }
+        if let Some(reload) = EDIT.with(|c| c.reload.get()) { reload(host); }
         return;
     }
-    if ch.with(LoadChannel::arm_retry) { wake_channel(ch); }
+    if EDIT.with(LoadChannel::arm_retry) { wake_edit(); }
 }
 
 fn failure_action_label(stale: bool) -> &'static str {
@@ -441,7 +416,7 @@ fn fallback_modal<H: AutomationsHost + 'static>(s: &H, p: &Pal, cx: &Cx<H>, stat
             let primary = button(failure_action_label(stale), ButtonVariant::Contrast)
                 .on_press(move |s: &mut H, tx: &mut Tx| {
                     tx.instant();
-                    retry_or_reload(&EDIT, stale, s);
+                    retry_or_reload(stale, s);
                     if !stale { s.touch_automations(); }
                 })
                 .build(k).key(action_key).autofocus();
@@ -470,151 +445,30 @@ fn fallback_modal<H: AutomationsHost + 'static>(s: &H, p: &Pal, cx: &Cx<H>, stat
     sized_modal("auto-edit-dialog", p, DialogSize::Normal, Fit::Content, dialog_window(cx, s.zoom()), card)
 }
 
-/// Registers host callbacks for the lazy `automations_once` date/time picker chunk.
-pub fn register_picker_host(wake: fn(), reload: ReloadHook) {
-    PICKER.with(|c| {
-        c.wake.set(Some(wake));
-        c.reload.set(Some(reload));
-    });
-}
-
-/// Updates the mirrored `automations_once` loader phase and invalidates subscribed views on change.
-pub fn set_picker_state(next: LoadState) { PICKER.with(|c| c.set_state(next)); }
-pub fn picker_load_state() -> LoadState { PICKER.with(|c| c.state.get()) }
-pub fn is_picker_ready() -> bool { PICKER_HOOKS.get().is_some() }
-pub fn has_picker_demand() -> bool { PICKER_DEMAND.get() }
-pub fn has_picker_request() -> bool { PICKER.with(LoadChannel::has_request) }
-pub fn picker_needs_reset() -> bool { PICKER.with(|c| c.needs_reset.get()) }
-pub fn take_picker_requests() -> (bool, bool) { PICKER.with(LoadChannel::take_requests) }
-pub fn take_picker_driver_reset() -> bool { PICKER.with(|c| c.needs_reset.replace(false)) }
-
-pub fn picker_needs_poll() -> bool {
-    !is_picker_ready()
-        && (has_picker_demand()
-            || has_picker_request()
-            || picker_needs_reset()
-            || picker_load_state() == LoadState::Loading)
-}
-
-fn cancel_picker_pending_inner(notify: bool) -> bool {
-    let had = PICKER_DEMAND.replace(false);
-    PICKER_SEEN.set(false);
-    PICKER_RENDER_VISIBLE.set(false);
-    PICKER.with(|c| c.clear_and_maybe_reset(notify));
-    had
-}
-
-/// Cancels any pending picker load and resets non-terminal loader state (preserving `Ready` and
-/// stale-build state). Returns `true` when active picker demand was cleared.
-pub fn cancel_picker_pending() -> bool { cancel_picker_pending_inner(true) }
-
-/// Clears pending picker state when the host closes before the chunk settles.
-pub fn reset_picker_on_close() { cancel_picker_pending(); }
-
-/// Installs the live `PickerHooks` table (idempotent) for host `H`.
-#[inline(never)]
-pub fn install_picker_for<H: AutomationsStateMut>() {
-    if PICKER_HOOKS.get().is_none() {
-        PICKER_HOOKS.set(Some(picker_cold::build::<H>()));
-    }
-    PICKER_DEMAND.set(false);
-    PICKER_SEEN.set(false);
-    PICKER_RENDER_VISIBLE.set(false);
-    PICKER.with(LoadChannel::mark_ready);
-}
-
-pub(super) fn begin_picker_render() {
-    if !is_picker_ready() {
-        PICKER_RENDER_VISIBLE.set(true);
-        PICKER_SEEN.set(false);
-    }
-}
-
-pub(super) fn clear_picker_demand_silent() {
-    PICKER_RENDER_VISIBLE.set(false);
-    if is_picker_ready() {
-        return;
-    }
-    let had = cancel_picker_pending_inner(false);
-    if had || picker_needs_reset() {
-        wake_channel(&PICKER);
-    }
-}
-
-pub(super) fn end_picker_render() {
-    PICKER_RENDER_VISIBLE.set(false);
-    if !PICKER_SEEN.get() {
-        clear_picker_demand_silent();
-    }
-}
-
-fn note_picker_needed() {
-    PICKER.with(LoadChannel::subscribe);
-    if !PICKER_RENDER_VISIBLE.get() {
-        return;
-    }
-    PICKER_SEEN.set(true);
-    PICKER_DEMAND.set(true);
-    let should_wake = PICKER.with(|c| c.state.get() == LoadState::Idle && !c.load_req.replace(true));
-    if should_wake {
-        wake_channel(&PICKER);
-    }
-}
-
-pub(super) fn date_time_field<H: 'static>(
-    p: &Pal,
+#[inline]
+pub(super) fn date_time_field(
     k: &Kit,
     state: &DateTimeFieldState,
     spec: DateTimeFieldSpec,
     access: EditPickerAccess,
     layer: &mut Vec<El>,
 ) -> El {
-    if let Some(hooks) = PICKER_HOOKS.get() {
-        return (hooks.date_time)(k, state, spec, access, layer);
+    match HOOKS.get() {
+        Some(hooks) => (hooks.date_time)(k, state, spec, access, layer),
+        None => el(),
     }
-    note_picker_needed();
-    let keys = match spec.slot {
-        DateTimeSlot::Once => &ONCE_KEYS,
-        DateTimeSlot::Ends => &ENDS_KEYS,
-    };
-    fallback_picker::<H>(p, k, keys, spec.label, 260.0)
 }
 
-pub(super) fn time_field<H: 'static>(
-    p: &Pal,
+#[inline]
+pub(super) fn time_field(
     k: &Kit,
     state: &TimeFieldState,
     saving: bool,
     access: EditPickerAccess,
 ) -> El {
-    if let Some(hooks) = PICKER_HOOKS.get() {
-        return (hooks.time)(k, state, saving, access);
-    }
-    note_picker_needed();
-    fallback_picker::<H>(p, k, &AT_KEYS, t!("rune.automations.edit.time"), 140.0)
-}
-
-fn fallback_picker<H: 'static>(p: &Pal, k: &Kit, keys: &PickerKeys, label_text: &'static str, width: f32) -> El {
-    let shell = |key| row().key(key).min_w(width).px(10.0).gap(8.0).center_y().radius(6.0).border(0.5, p.border).fill(p.layer2);
-    match picker_load_state() {
-        LoadState::Failed { stale } => {
-            let action_key = if stale { keys.reload } else { keys.retry };
-            let action = button(failure_action_label(stale), ButtonVariant::Neutral)
-                .control_size(ControlSize::Small)
-                .on_press(move |s: &mut H, tx: &mut Tx| {
-                    tx.instant();
-                    if !stale { PICKER_DEMAND.set(true); }
-                    retry_or_reload(&PICKER, stale, s);
-                    if !stale { with_host_mut(s, |h| h.touch_automations()); }
-                })
-                .build(k).key(action_key);
-            shell(keys.failed).role("alert").min_h(32.0).py(4.0)
-                .child(text(t!("common.requestFailed")).font(BODY).color(p.muted))
-                .child(action)
-        }
-        LoadState::Idle | LoadState::Loading | LoadState::Ready => {
-            shell(keys.loading).label_static(label_text).h(32.0).child(loading_status_row(p, k))
-        }
+    match HOOKS.get() {
+        Some(hooks) => (hooks.time)(k, state, saving, access),
+        None => el(),
     }
 }
 
@@ -664,6 +518,8 @@ mod core_cold {
             at_trigger_instant: format::at_trigger_instant,
             parse_iso_instant: format::parse_iso_instant,
             parse_cron_field: format::parse_cron_field,
+            instant_input: format::instant_input,
+            pending_trigger_label: format::pending_trigger_label,
         }
     }
 }
@@ -673,11 +529,12 @@ mod cold {
     use std::any::Any;
 
     use opencode_ui::palette::Pal;
-    use rune::{Cx, El, Tx};
+    use rune::{Cx, El};
+    use rune_kit::{DateTimeFieldState, Kit, TimeFieldState};
 
-    use super::EditHooks;
-    use crate::AutomationsHost;
-    use crate::edit::{Event, close_impl, dialog, dispatch_impl, open_impl};
+    use super::{AutomationsStateMut, EditHooks};
+    use crate::edit::schedule_view::{self, DateTimeFieldSpec, EditPickerAccess, PickerBind};
+    use crate::edit::{close_impl, dialog, dispatch_impl, open_impl};
 
     fn view_hook<H: 'static>(host: &dyn Any, p: &Pal, cx: &dyn Any) -> Vec<El> {
         let Some(cx) = cx.downcast_ref::<Cx<H>>() else {
@@ -686,28 +543,12 @@ mod cold {
         dialog::view_any::<H>(host, p, cx)
     }
 
-    fn dispatch_hook(s: &mut dyn AutomationsHost, event: Event, tx: &mut Tx) {
-        if matches!(event, Event::Submit(_)) && dialog::picker_blocks_submit(s) {
-            return;
-        }
-        dispatch_impl(s, event, tx);
-    }
-
-    pub(super) fn build<H: 'static>() -> EditHooks {
-        EditHooks { view: view_hook::<H>, open: open_impl, dispatch: dispatch_hook, close: close_impl }
-    }
-}
-
-/// Cold submodule bindings reachable exclusively through [`install_picker_for`].
-mod picker_cold {
-    use rune::El;
-    use rune_kit::{DateTimeFieldState, Kit, TimeFieldState};
-
-    use super::{AutomationsStateMut, PickerHooks};
-    use crate::edit::schedule_view::{self, DateTimeFieldSpec, EditPickerAccess, PickerBind};
-
     fn bind<H: AutomationsStateMut>(access: EditPickerAccess) -> PickerBind<H> {
-        PickerBind { state: H::automations_state_mut, access, with_host: |s, f| super::with_host_mut(s, f) }
+        PickerBind {
+            state: H::automations_state_mut,
+            access,
+            with_host: |s, f| super::with_host_mut(s, f),
+        }
     }
 
     fn date_time_hook<H: AutomationsStateMut>(
@@ -720,11 +561,23 @@ mod picker_cold {
         schedule_view::build_date_time_field::<H>(k, state, spec, bind::<H>(access), layer)
     }
 
-    fn time_hook<H: AutomationsStateMut>(k: &Kit, state: &TimeFieldState, saving: bool, access: EditPickerAccess) -> El {
+    fn time_hook<H: AutomationsStateMut>(
+        k: &Kit,
+        state: &TimeFieldState,
+        saving: bool,
+        access: EditPickerAccess,
+    ) -> El {
         schedule_view::build_time_field::<H>(k, state, saving, bind::<H>(access))
     }
 
-    pub(super) fn build<H: AutomationsStateMut>() -> PickerHooks {
-        PickerHooks { date_time: date_time_hook::<H>, time: time_hook::<H> }
+    pub(super) fn build<H: AutomationsStateMut>() -> EditHooks {
+        EditHooks {
+            view: view_hook::<H>,
+            open: open_impl,
+            dispatch: dispatch_impl,
+            close: close_impl,
+            date_time: date_time_hook::<H>,
+            time: time_hook::<H>,
+        }
     }
 }

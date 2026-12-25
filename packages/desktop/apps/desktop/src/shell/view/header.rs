@@ -489,7 +489,7 @@ pub(super) fn crumb(ink: El, launch: bool, beat: usize) -> El {
 
 /// `SessionHeaderSeparator`: a 13 pt `/` in `icon-faint`, `before` and `after` points of margin.
 fn slash(p: &Pal, before: f32, after: f32) -> El {
-    text("/").font(SLASH).color(p.icon_faint).ml(before).mr(after)
+    text("/").font(SLASH).color(p.icon_faint).ml(before).mr(after).a11y_hidden()
 }
 
 /// The separator between the header's crumbs. `pill` when a subagent's ancestor pill (6 in)
@@ -707,7 +707,7 @@ fn header_key(scope: &str) -> String {
 fn header_title(s: &App, p: &Pal, info: &SessionInfo, launch: bool, beat: usize) -> Vec<El> {
     if info.parent.is_some() {
         // The page's one level-1 heading, as official's `<h1>`.
-        return vec![text(title_of(info)).key("title").role("heading").level(1).font(CRUMB).color(p.text).truncate_fade().px(4.0).py(6.0).shrink().min_w(0.0).dir(rune::Direction::Auto)];
+        return vec![text(title_of(info)).key("title").role("heading").level(1).focusable(true).tab_index(-1).no_focus_ring().landmark_entry().font(CRUMB).color(p.text).truncate_fade().px(4.0).py(6.0).shrink().min_w(0.0).dir(rune::Direction::Auto)];
     }
     let target = Target::on(s.checkout.active_untracked(), &info.id, Spot::Header);
     let dots_target = target.clone();
@@ -741,7 +741,7 @@ fn header_title(s: &App, p: &Pal, info: &SessionInfo, launch: bool, beat: usize)
             // wrapper so screen readers do not announce the session title twice (ancestor heading +
             // focused button) while keeping the `h1` landmark/heading in both native and Web trees.
             let heading_title = title_of(info);
-            let heading = el().key("title-heading").absolute(0.0, 0.0).w(1.0).h(1.0).clip_soft(0.0).role("heading").level(1).label(heading_title.clone()).child(text(heading_title).color(rune::Color::TRANSPARENT).nowrap());
+            let heading = el().key("title-heading").absolute(0.0, 0.0).w(1.0).h(1.0).clip_soft(0.0).role("heading").level(1).focusable(true).tab_index(-1).no_focus_ring().landmark_entry().label(heading_title.clone()).child(text(heading_title).color(rune::Color::TRANSPARENT).nowrap());
             let t = row().key("title").dir(rune::Direction::Auto).min_w(0.0).shrink().child(heading).child(b);
             crate::session_menu::on(t, target)
         }

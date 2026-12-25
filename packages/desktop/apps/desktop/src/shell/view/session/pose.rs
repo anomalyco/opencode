@@ -1,8 +1,6 @@
 //! Single-window `PoseOnly` ownership and `on_near_top_if` wiring for the session timeline
 //! (`rune#6503`).
 
-use session_view::palette::Pal;
-
 use crate::{App, Route};
 
 /// Handles `El::on_near_top_if` crossings for session `session`, recording raw scrollport
@@ -20,10 +18,8 @@ pub(crate) fn on_near_top(app: &mut App, session: &str, near_top: bool) -> bool 
 /// loading, Settings, fixture stages, assistive speech, settled pure-CPU software mode, narrow
 /// non-conversation tabs, or empty transcripts.
 ///
-/// Keeps `RetainedLayerSpec` attached across sidebar/panel flights and resizes: Rune already
-/// declines `PoseOnly` live during active animations, layout changes, and pointer captures, so
-/// staying attached avoids dropping/reallocating the timeline layer and triggering double
-/// `timeline-area` + `timeline-fade` rebuilds on toggle/resize boundaries.
+/// Keeps pose ownership attached across sidebar/panel flights and resizes so toggle/resize
+/// boundaries avoid triggering double `timeline-area` + `timeline-fade` rebuilds.
 pub(crate) fn timeline_owns_pose(app: &App) -> Option<&str> {
     let Route::Session { id, .. } = rune::Tracked::untracked(&app.route) else {
         return None;
@@ -44,23 +40,6 @@ pub(crate) fn timeline_owns_pose(app: &App) -> Option<&str> {
         .get(shown)
         .is_some_and(|t| !t.messages.is_empty());
     non_empty.then_some(shown)
-}
-
-/// Resolves the certified `owner_slot = 0` [`rune::present::RetainedLayerId`] for `session` when
-/// the timeline currently owns this window's `PoseOnly` slot.
-pub(crate) fn layer_id(
-    app: &App,
-    p: &Pal,
-    session: &str,
-) -> Option<rune::present::RetainedLayerId> {
-    if !opencode_ui::scroller::use_legacy_retained_layer()
-        || timeline_owns_pose(app) != Some(session)
-    {
-        return None;
-    }
-    let window_id = app.kernel.slots.untracked(&crate::panels::SIDE).window_id();
-    let scale = opencode_ui::scroller::device_scale();
-    Some(session_view::timeline::pose_layer_id(window_id, session, p, scale))
 }
 
 fn shown_session(app: &App) -> Option<&str> {

@@ -17,7 +17,6 @@ use rune_theme_opencode::icons as ic;
 use rustc_hash::FxHasher;
 
 use super::super::Pickers;
-#[cfg(not(target_arch = "wasm32"))]
 use super::super::mark;
 use super::{ManageSection, ProviderMenu};
 
@@ -229,6 +228,7 @@ fn activate_menu_item(
 pub(super) fn search_field_face(p: &Pal, search: &TextEdit) -> El {
     opencode_ui::style::field(search, UI)
         .key("manage-models-input")
+        .label_static(opencode_i18n::t!("dialog.model.search.placeholder"))
         .single_line()
         .grow(1.0)
         .shrink()
@@ -444,10 +444,7 @@ pub(super) fn header_trigger_face(p: &Pal, sec: &ManageSection<'_>, open: bool) 
             .map_or(sec.category.as_str(), |m| m.group.as_ref())
     };
     let first: &str = sec.models.first().map_or("", |m| m.key.as_ref());
-    #[cfg(target_arch = "wasm32")]
-    let glyph = super::split_bridge::provider_mark(first);
-    #[cfg(not(target_arch = "wasm32"))]
-    let glyph = Some(mark::mark(first));
+    let glyph = mark::mark(first);
     row()
         .key("trigger")
         .role("button")
@@ -466,7 +463,7 @@ pub(super) fn header_trigger_face(p: &Pal, sec: &ManageSection<'_>, open: bool) 
                 .center_y()
                 .shrink()
                 .min_w(0.0)
-                .children(glyph.map(|g| icon(g, 16.0).color(p.icon)))
+                .child(icon(glyph, 16.0).color(p.icon))
                 .child(
                     text(name.to_owned())
                         .font(UI_MED)

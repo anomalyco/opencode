@@ -10,7 +10,11 @@ pub mod notices;
 #[cfg(target_arch = "wasm32")]
 pub mod split_bridge;
 
+#[cfg(target_arch = "wasm32")]
+use std::any::Any;
 use std::cell::Cell;
+#[cfg(not(debug_assertions))]
+use std::sync::OnceLock;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use opencode_i18n::t;
@@ -50,7 +54,33 @@ const WRITERS: [&str; 16] = [
 ];
 const ILLUSTRATORS: [&str; 4] = ["usrnk1", "ludvigrask_", "arvsrn", "iamdavidhill"];
 
-static LEGAL: Icon = Icon { name: "about-legal", view: 91.0, body: include_str!("../../assets/legal.svg.body") };
+const LEGAL_NAME: &str = "about-legal";
+const LEGAL_VIEW: f32 = 91.0;
+
+#[cfg(debug_assertions)]
+static LEGAL: Icon = Icon { name: LEGAL_NAME, view: LEGAL_VIEW, body: include_str!("../../assets/legal.svg.body") };
+
+#[cfg(debug_assertions)]
+fn legal_icon() -> Option<&'static Icon> {
+    Some(&LEGAL)
+}
+
+#[cfg(not(debug_assertions))]
+opencode_kit::pack_raw_deflate!(packed_legal, include_str!("../../assets/legal.svg.body").as_bytes());
+
+#[cfg(not(debug_assertions))]
+#[cold]
+#[inline(never)]
+fn decode_legal() -> Option<Icon> {
+    let text = opencode_kit::json::decompress_raw_utf8_exact(&packed_legal::DATA, packed_legal::RAW_LEN)?;
+    Some(Icon { name: LEGAL_NAME, view: LEGAL_VIEW, body: Box::leak(text.into_boxed_str()) })
+}
+
+#[cfg(not(debug_assertions))]
+fn legal_icon() -> Option<&'static Icon> {
+    static ICON: OnceLock<Option<Icon>> = OnceLock::new();
+    ICON.get_or_init(decode_legal).as_ref()
+}
 
 fn copy_version(host: &mut dyn SettingsHost, value: &str, tx: &mut Tx) {
     tx.copy(value.to_owned());
@@ -69,8 +99,54 @@ fn open_notices(host: &mut dyn SettingsHost, tx: &mut Tx) {
     notices::open(host, tx);
 }
 
-fn wire_external_link<H: SettingsHost + 'static>(el: El) -> El {
-    el.on_link(|s: &mut H, url: &str, tx: &mut Tx| crate::open_external(s, url, tx))
+// Associated functions only (no `self` receiver): the `wasm32` blanket impl covers every
+// `H: 'static`, so call sites use explicit UFCS `<H as AboutHost>::...` to avoid E0521.
+trait AboutHost: 'static + Sized {
+    fn with_host_mut(host: &mut Self, f: impl FnOnce(&mut dyn SettingsHost));
+    fn open_external(host: &mut dyn SettingsHost, url: &str, tx: &mut Tx);
+    fn dialog_close_button(p: &Pal, key: &'static str, press: fn(&mut dyn SettingsHost, &mut Tx)) -> El;
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl<H: SettingsHost + 'static> AboutHost for H {
+    #[inline]
+    fn with_host_mut(host: &mut Self, f: impl FnOnce(&mut dyn SettingsHost)) { f(host); }
+    #[inline]
+    fn open_external(host: &mut dyn SettingsHost, url: &str, tx: &mut Tx) { crate::open_external(host, url, tx); }
+    #[inline]
+    fn dialog_close_button(p: &Pal, key: &'static str, press: fn(&mut dyn SettingsHost, &mut Tx)) -> El {
+        crate::dialog_close_button::<H>(p, key, move |s: &mut H, tx: &mut Tx| press(s, tx))
+    }
+}
+
+#[cfg(target_arch = "wasm32")]
+impl<H: 'static> AboutHost for H {
+    #[inline]
+    fn with_host_mut(host: &mut Self, f: impl FnOnce(&mut dyn SettingsHost)) {
+        split_bridge::with_settings_host_mut(host, f);
+    }
+    #[inline]
+    fn open_external(host: &mut dyn SettingsHost, url: &str, tx: &mut Tx) {
+        split_bridge::open_external(host, url, tx);
+    }
+    #[inline]
+    fn dialog_close_button(p: &Pal, key: &'static str, press: fn(&mut dyn SettingsHost, &mut Tx)) -> El {
+        split_bridge::dialog_close_button(p, key, press)
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[inline]
+fn build_version() -> &'static str { crate::build_version() }
+
+#[cfg(target_arch = "wasm32")]
+#[inline]
+fn build_version() -> &'static str { split_bridge::build_version() }
+
+fn wire_external_link<H: AboutHost>(el: El) -> El {
+    el.on_link(|s: &mut H, url: &str, tx: &mut Tx| {
+        <H as AboutHost>::with_host_mut(s, |h| <H as AboutHost>::open_external(h, url, tx));
+    })
 }
 
 fn credit_line(p: &Pal, key: &str, words: String, entries: &[(String, String)], wire_link: fn(El) -> El) -> El {
@@ -95,20 +171,29 @@ pub fn view<H: SettingsHost + 'static>(s: &H, p: &Pal) -> El {
     }
     #[cfg(not(target_arch = "wasm32"))]
     {
-        view_impl(s, p)
+        view_impl::<H>(s, p)
     }
 }
 
-fn view_impl<H: SettingsHost + 'static>(s: &H, p: &Pal) -> El {
+#[cfg(target_arch = "wasm32")]
+#[inline]
+fn view_any<H: 'static>(host: &dyn Any, p: &Pal) -> El {
+    let Some(s) = split_bridge::as_settings_host(host) else {
+        return el();
+    };
+    view_impl::<H>(s, p)
+}
+
+fn view_impl<H: AboutHost>(s: &dyn SettingsHost, p: &Pal) -> El {
     let info = s.about_info();
-    let version = if info.version.is_empty() { crate::build_version().to_owned() } else { info.version };
+    let version = if info.version.is_empty() { build_version().to_owned() } else { info.version };
     let label = t!("settings.about.version", version = version);
     let copied = s.is_copied("settings-about-version");
     let copy = label.clone();
     let version_button = row()
         .key("settings-about-version")
         .role("button")
-        .label(if copied { t!("common.copied") } else { t!("ui.message.copy") })
+        .label(if copied { t!("common.copied").to_owned() } else { format!("{label}, {}", t!("ui.message.copy")) })
         .help(if copied { t!("common.copied") } else { t!("ui.message.copy") })
         .help_above()
         .help_open(copied)
@@ -123,17 +208,20 @@ fn view_impl<H: SettingsHost + 'static>(s: &H, p: &Pal) -> El {
         .hover(p.layer2)
         // The ring follows the hover fill, which reaches past the label (`settings.css`, opencode#65215).
         .focus_default(p)
-        .on_press(move |s: &mut H, tx: &mut Tx| copy_version(s, &copy, tx))
+        .on_press(move |s: &mut H, tx: &mut Tx| {
+            <H as AboutHost>::with_host_mut(s, |h| copy_version(h, &copy, tx));
+        })
         .child(text(label).font(BODY).color(p.muted).group_color(p.text));
     let link_hover = LinkPaint::new().color(p.text).underline(p.text);
     let site_words = t!("settings.about.website");
-    let site = text(site_words)
-        .key("settings-about-site")
-        .dir(rune::Direction::Ltr)
-        .font(BODY)
-        .color(p.faint)
-        .link(Link::new(0..site_words.len(), "https://opencode.ai").role("link").label(site_words).hover(link_hover))
-        .on_link(|s: &mut H, url: &str, tx: &mut Tx| crate::open_external(s, url, tx));
+    let site = wire_external_link::<H>(
+        text(site_words)
+            .key("settings-about-site")
+            .dir(rune::Direction::Ltr)
+            .font(BODY)
+            .color(p.faint)
+            .link(Link::new(0..site_words.len(), "https://opencode.ai").role("link").label(site_words).hover(link_hover)),
+    );
     let notices_words = t!("settings.about.notices.title");
     let notices = row()
         .key(notices::TRIGGER_KEY)
@@ -143,7 +231,9 @@ fn view_impl<H: SettingsHost + 'static>(s: &H, p: &Pal) -> El {
         .focus_default(p)
         .hover_group_focus()
         .radius(4.0)
-        .on_press(|s: &mut H, tx: &mut Tx| open_notices(s, tx))
+        .on_press(|s: &mut H, tx: &mut Tx| {
+            <H as AboutHost>::with_host_mut(s, |h| open_notices(h, tx));
+        })
         .child(
             col()
                 .child(text(notices_words).font(BODY).color(p.muted).group_color(p.text))
@@ -183,8 +273,14 @@ fn build_about_page(s: &dyn SettingsHost, p: &Pal, others: u32, parts: [El; 3], 
     let brush = brush_native::icon().map(|ic| clipped("settings-about-anomaly-brush", ic.into(), 126.72, 48.384));
     #[cfg(target_arch = "wasm32")]
     let brush = brush_web::icon_for(s.waker()).map(|ic| clipped("settings-about-anomaly-brush", ic.into(), 126.72, 48.384));
+    let heading = el()
+        .key("settings-about-heading")
+        .absolute(0.0, 0.0).w(1.0).h(1.0).clip_soft(0.0)
+        .role("heading").level(1).label_static(t!("settings.tab.about"))
+        .child(text(t!("settings.tab.about")).color(rune::Color::TRANSPARENT).nowrap());
     let content = col()
         .key("settings-about-content")
+        .child(heading)
         .w_full()
         .max_w(560.0)
         .min_h(462.0)
@@ -224,7 +320,7 @@ fn build_about_page(s: &dyn SettingsHost, p: &Pal, others: u32, parts: [El; 3], 
                 .child(notices),
         )
         .child(line("tagline", t!("settings.about.tagline"), false))
-        .child(clipped("settings-about-legal", (&LEGAL).into(), 109.2, 19.2))
+        .children(legal_icon().map(|ic| clipped("settings-about-legal", ic.into(), 109.2, 19.2)))
         .child(
             col()
                 .key("settings-about-copyright")

@@ -4,9 +4,10 @@
 
 use std::borrow::Cow;
 
+use super::keys::KeyWords;
 use super::{
     finish_cow, is_ident_byte, is_path_end_boundary, is_word_boundary_before, looks_like_fs_path,
-    next_char_len, push_replacement, split_key_words,
+    next_char_len, push_replacement,
 };
 
 #[inline]
@@ -400,18 +401,8 @@ fn match_path_kv(input: &str, bytes: &[u8], start: usize) -> Option<(usize, usiz
     if key_end == start || key_end >= bytes.len() {
         return None;
     }
-    let key = &input[start..key_end];
-    let words = split_key_words(key);
-    let last = words.last().map_or("", String::as_str);
-    let keep_file = match last {
-        "directory" | "dir" | "cwd" | "workdir" | "worktree" | "workspace" | "dirpath" | "root" => {
-            false
-        }
-        "path" | "file" | "filepath" => true,
-        _ => return None,
-    };
     let mut p = key_end;
-    if p < bytes.len() && matches!(bytes[p], b'"' | b'\'') {
+    if matches!(bytes[p], b'"' | b'\'') {
         p += 1;
     }
     while p < bytes.len() && matches!(bytes[p], b' ' | b'\t') {
@@ -429,6 +420,16 @@ fn match_path_kv(input: &str, bytes: &[u8], start: usize) -> Option<(usize, usiz
     if val_start >= bytes.len() || !starts_like_fs_path(bytes, val_start) {
         return None;
     }
+    let words = KeyWords::parse(&input[start..key_end]);
+    let keep_file = if words.last_eq_any(&[
+        "directory", "dir", "cwd", "workdir", "worktree", "workspace", "dirpath", "root",
+    ]) {
+        false
+    } else if words.last_eq_any(&["path", "file", "filepath"]) {
+        true
+    } else {
+        return None;
+    };
     let val_end = quote
         .and_then(|q| scan_quoted_fs_path(bytes, val_start, q))
         .unwrap_or_else(|| scan_fs_path(bytes, val_start, true));

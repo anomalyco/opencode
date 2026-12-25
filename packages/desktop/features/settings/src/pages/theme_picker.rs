@@ -371,7 +371,7 @@ fn popover_portals_inner(
         INPUT_KEY,
         query,
         t!("settings.appearance.theme.search"),
-    );
+    ).role("combobox").has_popup(rune::HasPopup::Listbox).auto_complete(rune::AutoComplete::List);
     if !active_id.is_empty() && filtered.iter().any(|t| t.id.as_str() == active_id.as_str()) {
         input = input.active_descendant(option_key(active_id));
     }
@@ -419,7 +419,8 @@ fn popover_portals_inner(
             .child(text(t!("palette.empty")).font(OPTION_TEXT).color(p.faint))
     } else {
         let mut list = col().w_full().padding(4.0);
-        for theme in filtered {
+        let total = filtered.len();
+        for (idx, theme) in filtered.iter().enumerate() {
             let id = theme.id.as_str();
             let selected = id == committed_id;
             let active = id == active_id.as_str();
@@ -429,6 +430,8 @@ fn popover_portals_inner(
                     .role("option")
                     .label(theme.name.clone())
                     .checked(selected)
+                    .focus_selected(active)
+                    .position_in_set(idx + 1, total)
                     .w_full()
                     .h(28.0)
                     .px(8.0)

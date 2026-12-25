@@ -44,7 +44,7 @@ fn swatch_from_hex(b: [u32; 5]) -> ThemeSwatch {
 }
 
 /// Packed ASCII theme ids for [`BUNDLED_SWATCHES`] (zero pointer relocations).
-const BUNDLED_IDS: &str = concat!(
+const BUNDLED_IDS_INIT: &str = concat!(
     "alabaster", "amoled", "aura", "ayu", "carbonfox", "catppuccin",
     "catppuccin-frappe", "catppuccin-macchiato", "cobalt2", "cursor", "cyberdream", "dracula",
     "dune", "eink", "espresso", "everforest", "flexoki", "github",
@@ -54,6 +54,7 @@ const BUNDLED_IDS: &str = concat!(
     "rosepine", "sakura", "shadesofpurple", "solarized", "synthwave84", "tokyonight",
     "vercel", "vesper", "vscode", "witchhazel", "zenburn",
 );
+static BUNDLED_IDS: &str = BUNDLED_IDS_INIT;
 
 #[derive(Clone, Copy)]
 struct BundledSwatch {
@@ -78,7 +79,7 @@ const fn swatch(id_off: u16, id_len: u8, dark: [u32; 5], light: [u32; 5]) -> Bun
 
 /// Bundled theme swatches sorted strictly by ASCII `id` byte order, matching
 /// `packages/ui/src/theme/swatch.ts` (offset-indexed into [`BUNDLED_IDS`], zero relocations).
-const BUNDLED_SWATCHES: [BundledSwatch; 47] = [
+const BUNDLED_SWATCHES_INIT: [BundledSwatch; 47] = [
     swatch(0, 9, band(0x0e1415, 0x1b2122, 0x262d2e, 0x71ade7, 0xcc8bc9), band(0xe7e7e7, 0xf7f7f7, 0xdfdfdf, 0x325cc0, 0x7a3e9d)), // alabaster
     swatch(9, 6, band(0x000000, 0x0e0e0e, 0x191919, 0xb388ff, 0xff4081), band(0xe0e0e0, 0xf0f0f0, 0xd8d8d8, 0x6200ff, 0xff0080)), // amoled
     swatch(15, 4, band(0x15141b, 0x222129, 0x2e2d35, 0xa277ff, 0xff6767), band(0xe6dff2, 0xf5f0ff, 0xded8ea, 0x996df5, 0xd94f4f)), // aura
@@ -127,6 +128,7 @@ const BUNDLED_SWATCHES: [BundledSwatch; 47] = [
     swatch(358, 10, band(0x282236, 0x332d41, 0x3c364b, 0xceb1ff, 0xffb8d1), band(0xe3d5ef, 0xf1e6fb, 0xdbcde7, 0x732bc4, 0xad1f73)), // witchhazel
     swatch(368, 7, band(0x3d3d3a, 0x444441, 0x4a4a47, 0xcc9393, 0x7f9f7f), band(0xefefdc, 0xffffef, 0xe7e7d3, 0x9c4f4f, 0x476b47)), // zenburn
 ];
+static BUNDLED_SWATCHES: [BundledSwatch; 47] = BUNDLED_SWATCHES_INIT;
 
 const fn bytes_lt(bytes: &[u8], a_start: usize, a_len: usize, b_start: usize, b_len: usize) -> bool {
     let min_len = if a_len < b_len { a_len } else { b_len };
@@ -143,11 +145,11 @@ const fn bytes_lt(bytes: &[u8], a_start: usize, a_len: usize, b_start: usize, b_
 }
 
 const _: () = {
-    let ids = BUNDLED_IDS.as_bytes();
+    let ids = BUNDLED_IDS_INIT.as_bytes();
     let mut i = 0;
     let mut cursor = 0;
-    while i < BUNDLED_SWATCHES.len() {
-        let cur = BUNDLED_SWATCHES[i];
+    while i < BUNDLED_SWATCHES_INIT.len() {
+        let cur = BUNDLED_SWATCHES_INIT[i];
         let start = cur.id_off as usize;
         let len = cur.id_len as usize;
         assert!(start == cursor);
@@ -159,7 +161,7 @@ const _: () = {
             j += 1;
         }
         if i > 0 {
-            let prev = BUNDLED_SWATCHES[i - 1];
+            let prev = BUNDLED_SWATCHES_INIT[i - 1];
             assert!(bytes_lt(ids, prev.id_off as usize, prev.id_len as usize, start, len));
         }
         cursor = start + len;

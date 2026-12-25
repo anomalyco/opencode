@@ -475,11 +475,7 @@ fn embed_js_plugins(
         writeln!(code, "    ({id:?}, {len}),").ok();
     }
     code.push_str("];\n");
-    if wasm {
-        emit_wasm_host_chunks(manifest_dir, out, &cache_dir, compiler_fp.as_deref(), &mut code);
-    } else {
-        code.push_str("#[allow(dead_code)]\npub static HOST_CHUNKS: &[(&str, &[u8])] = &[];\n");
-    }
+    emit_host_chunks(manifest_dir, out, &cache_dir, compiler_fp.as_deref(), wasm, &mut code);
     let packs_dir = if wasm {
         Some(out.join("web-plugins"))
     } else {

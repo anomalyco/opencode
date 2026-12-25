@@ -1,6 +1,5 @@
 //! Object-safe host boundary for system notifications and actionable permission/question toasts.
 
-use opencode_kit::client::Server;
 use opencode_kit::servers::ServerKey;
 use rune::Tx;
 use serde_json::Value;
@@ -29,10 +28,6 @@ pub trait NotificationsHost: opencode_kernel::AppEnv {
     /// Which notification kinds are enabled (`Settings › Notifications`).
     fn notification_prefs(&self) -> Kinds {
         Kinds::default()
-    }
-    /// Live server connection, when on a live source.
-    fn live_server(&self) -> Option<&Server> {
-        None
     }
 
     /// Whether the app window is currently focused (defaults to `rune_notify::app_focused()`).
@@ -184,10 +179,6 @@ pub trait NotificationsHost: opencode_kernel::AppEnv {
         if *server == self.active_server_key() {
             self.reply_permission_or_question(request_id, reply);
         }
-    }
-    /// Marks `session_id` as read locally (optional host hook for callers coordinating read state).
-    fn mark_read(&mut self, session_id: &str) {
-        let _ = session_id;
     }
     /// Dispatches a click on an OS notification created by a browser extension (`chrome.notifications`).
     fn on_extension_notification_clicked(&mut self, ext_id: &str, notif_id: &str) {
