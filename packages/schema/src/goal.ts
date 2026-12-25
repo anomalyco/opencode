@@ -16,7 +16,7 @@ export const State = Schema.Struct({
   reason: optional(Schema.String),
   /** Continuations sent since the goal was set or last resumed. */
   rounds: Schema.Number,
-  /** A backstop for loops that stall detection misses. */
+  /** A backstop for loops that stall detection misses; zero disables only this backstop. */
   maxRounds: Schema.Number,
   /** Rounds in a row without progress: no tool calls, or the same reason as the round before. */
   stalls: optional(Schema.Number),

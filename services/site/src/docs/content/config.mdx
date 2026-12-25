@@ -645,6 +645,22 @@ All experimental settings live under the `experimental` key:
 }
 ```
 
+### Goal mode
+
+Set `experimental.goal.max_rounds` to a positive integer to change how many continuations `/goal` can run before
+pausing. The default is `50`. Set it to `"unlimited"` to disable only the round limit:
+
+```json title="opencode.json"
+{
+  "experimental": {
+    "goal": { "max_rounds": "unlimited" }
+  }
+}
+```
+
+The setting is read when a goal starts and kept on `/goal resume`. Stall detection, manual pauses, and provider limits
+still apply.
+
 ### Todos
 
 Set `todo` to `true` to give agents a `todowrite` tool for tracking multi-step work. Defaults to `false`.

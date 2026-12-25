@@ -21763,6 +21763,25 @@
                 "minimum": 0,
                 "maximum": 9007199254740991
               },
+              "goal": {
+                "type": "object",
+                "properties": {
+                  "max_rounds": {
+                    "anyOf": [
+                      {
+                        "type": "integer",
+                        "maximum": 9007199254740991,
+                        "exclusiveMinimum": 0
+                      },
+                      {
+                        "type": "string",
+                        "enum": ["unlimited"]
+                      }
+                    ]
+                  }
+                },
+                "additionalProperties": false
+              },
               "location_idle_timeout": {
                 "anyOf": [
                   {

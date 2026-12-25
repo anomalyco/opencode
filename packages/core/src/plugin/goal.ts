@@ -6,6 +6,7 @@ import type { SessionIdleBackground } from "@opencode/plugin/effect/session"
 import { Goal } from "@opencode/schema/goal"
 import { isExactRootFallback } from "@opencode/util/session-title-fallback"
 import { Cause, Clock, DateTime, Duration, Effect, FiberMap, Option, Schema, Stream } from "effect"
+import { Config } from "../config.js"
 import { Database } from "../database/database.js"
 import { KeyedMutex } from "../effect/keyed-mutex.js"
 import { KV } from "../kv.js"
@@ -21,6 +22,7 @@ import REMINDER from "./goal/reminder.txt"
 
 export const MAX_OBJECTIVE = 4_000
 export const MAX_ROUNDS = 50
+const UNLIMITED_ROUNDS = 0
 export const MAX_STALLS = 3
 /** How long an active goal may sit idle, waiting on background work that never reports, before it pauses. */
 export const WAIT_LIMIT = Duration.minutes(30)
@@ -52,6 +54,7 @@ export const Plugin = define({
     const sessions = yield* Session.Service
     const database = yield* Database.Service
     const context = yield* SessionContext.Service
+    const config = yield* Config.Service
 
     const read = Effect.fn("GoalPlugin.read")(function* (sessionID: string) {
       return Option.getOrUndefined(decodeState(yield* ctx.storage.get(PREFIX + sessionID)))
@@ -215,7 +218,7 @@ export const Plugin = define({
       if (yield* pending(sessionID, goal.id)) return
       const current = yield* round(sessionID, goal.id)
       if (!current.found) return
-      if (goal.rounds >= goal.maxRounds)
+      if (goal.maxRounds !== UNLIMITED_ROUNDS && goal.rounds >= goal.maxRounds)
         return yield* settle(sessionID, goal, "paused", `Reached the limit of ${goal.maxRounds} rounds`)
 
       // Only the Session's own shells wake it when they finish. A subagent's leftover shell wakes the subagent, so
@@ -467,12 +470,17 @@ export const Plugin = define({
               return yield* Effect.fail(
                 new Error(`A goal objective is limited to ${MAX_OBJECTIVE} characters (got ${text.length}).`),
               )
+            const maxRounds = (yield* config.entries()).reduce<number | "unlimited">(
+              (limit, entry) =>
+                (entry.type === "document" ? entry.info.experimental?.goal?.max_rounds : undefined) ?? limit,
+              MAX_ROUNDS,
+            )
             const created: State = {
               id: crypto.randomUUID(),
               objective: text,
               status: "active",
               rounds: 0,
-              maxRounds: MAX_ROUNDS,
+              maxRounds: maxRounds === "unlimited" ? UNLIMITED_ROUNDS : maxRounds,
               boot: boot(),
               updatedAt: yield* Clock.currentTimeMillis,
             }

@@ -2,7 +2,7 @@ export * as ConfigExperimental from "./experimental.js"
 
 import { Record, Schema } from "effect"
 import { Machine } from "../machine.js"
-import { NonNegativeInt, optional } from "../schema.js"
+import { NonNegativeInt, optional, PositiveInt } from "../schema.js"
 import { ConfigFlag } from "./flag.js"
 import { ConfigModel } from "./model.js"
 import { ConfigPolicy } from "./policy.js"
@@ -15,7 +15,8 @@ export class Info extends Schema.Class<Info>("ConfigExperimental.Info")({
     description: "Deprecated: ignored because Code Mode always runs on the VM.",
   }),
   session_tools: Schema.Boolean.pipe(optional).annotate({
-    description: "Deprecated: opencode.session.create and opencode.session.prompt are now always available in local sessions.",
+    description:
+      "Deprecated: opencode.session.create and opencode.session.prompt are now always available in local sessions.",
   }),
   all_flags: Schema.Boolean.pipe(optional).annotate({
     description:
@@ -68,6 +69,14 @@ export class Info extends Schema.Class<Info>("ConfigExperimental.Info")({
   subagent_depth: NonNegativeInt.pipe(optional).annotate({
     description: "Maximum subagent nesting depth. Defaults to 2.",
   }),
+  goal: Schema.Struct({
+    max_rounds: Schema.Union([PositiveInt, Schema.Literal("unlimited")])
+      .pipe(optional)
+      .annotate({
+        description:
+          'Maximum continuations per /goal run (default: 50). Set to "unlimited" to disable the round limit.',
+      }),
+  }).pipe(optional),
   location_idle_timeout: Schema.Union([Schema.DurationFromString, Schema.Literal(false)])
     .pipe(optional)
     .annotate({
