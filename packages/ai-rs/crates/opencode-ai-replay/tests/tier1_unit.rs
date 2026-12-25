@@ -1144,8 +1144,8 @@ fn cloudflare_gateway_post_build_base_url_clears_native_passthrough() {
     );
 }
 
-#[test]
-fn handle_no_auth_clears_per_api_auth_while_defaults_stay_intact() {
+#[tokio::test]
+async fn handle_no_auth_suppresses_per_api_auth_and_preserves_header_format() {
     use opencode_ai::AuthSource;
     use opencode_ai::providers::{amazon_bedrock, azure, google_vertex, opencode};
 
@@ -1154,6 +1154,7 @@ fn handle_no_auth_clears_per_api_auth_while_defaults_stay_intact() {
     // Default-constructed providers with per-API auth keep sending credentials.
     let az = azure::Azure::resource("my-res")
         .api_key("az-key")
+        .header("authorization", "Bearer identity-token")
         .build()
         .unwrap();
     let az_default = client
@@ -1167,76 +1168,251 @@ fn handle_no_auth_clears_per_api_auth_while_defaults_stay_intact() {
             .map(String::as_str),
         Some("az-key")
     );
+    assert!(
+        !az_default
+            .http_request
+            .headers
+            .contains_key("authorization")
+    );
+
+    // `.no_auth()` sends no Azure key (keeping caller's authorization), while per-request
+    // `Request::api_key` and a later handle `.api_key` still use `api-key` / `x-api-key`.
     let az_none = az.clone().no_auth().responses("gpt-5.4");
-    assert!(matches!(az_none.auth(), AuthSource::None));
     let az_none_req = client
-        .compile_request(&Request::prompt(az_none, "Hi"))
+        .compile_request(&Request::prompt(az_none.clone(), "Hi"))
         .unwrap();
     assert!(!az_none_req.http_request.headers.contains_key("api-key"));
-    assert!(matches!(
-        az.auth(AuthSource::None)
-            .messages("claude-sonnet-4-6")
-            .auth(),
-        AuthSource::None
-    ));
+    assert_eq!(
+        az_none_req
+            .http_request
+            .headers
+            .get("authorization")
+            .map(String::as_str),
+        Some("Bearer identity-token")
+    );
+    let az_override_req = client
+        .compile_request(&Request::prompt(az_none, "Hi").api_key("req-key"))
+        .unwrap();
+    assert_eq!(
+        az_override_req
+            .http_request
+            .headers
+            .get("api-key")
+            .map(String::as_str),
+        Some("req-key")
+    );
+    assert!(
+        !az_override_req
+            .http_request
+            .headers
+            .contains_key("authorization")
+    );
+    let az_rekeyed = client
+        .compile_request(&Request::prompt(
+            az.clone().no_auth().api_key("new-key").responses("gpt-5.4"),
+            "Hi",
+        ))
+        .unwrap();
+    assert_eq!(
+        az_rekeyed
+            .http_request
+            .headers
+            .get("api-key")
+            .map(String::as_str),
+        Some("new-key")
+    );
+    let az_msg_none = az.auth(AuthSource::None).messages("claude-sonnet-4-6");
+    let az_msg_req = client
+        .compile_request(&Request::prompt(az_msg_none.clone(), "Hi"))
+        .unwrap();
+    assert!(!az_msg_req.http_request.headers.contains_key("x-api-key"));
+    let az_msg_override = client
+        .compile_request(&Request::prompt(az_msg_none, "Hi").api_key("msg-key"))
+        .unwrap();
+    assert_eq!(
+        az_msg_override
+            .http_request
+            .headers
+            .get("x-api-key")
+            .map(String::as_str),
+        Some("msg-key")
+    );
 
+    // Bedrock suppresses both static bearer and SigV4 when no override key is supplied,
+    // and rejects an empty override key instead of falling back to the old credential.
     let br = amazon_bedrock::AmazonBedrock::builder()
         .region("us-east-1")
         .api_key("br-key")
         .build()
         .unwrap();
-    assert!(!matches!(
-        br.model("anthropic.claude-sonnet-4-6").auth(),
-        AuthSource::None
-    ));
-    assert!(matches!(
-        br.no_auth().model("anthropic.claude-sonnet-4-6").auth(),
-        AuthSource::None
-    ));
+    let br_default = client
+        .compile_request(&Request::prompt(
+            br.model("anthropic.claude-sonnet-4-6"),
+            "Hi",
+        ))
+        .unwrap();
+    assert_eq!(
+        br_default
+            .http_request
+            .headers
+            .get("authorization")
+            .map(String::as_str),
+        Some("Bearer br-key")
+    );
+    let br_none = br.no_auth().model("anthropic.claude-sonnet-4-6");
+    let br_none_req = client
+        .compile_request(&Request::prompt(br_none.clone(), "Hi"))
+        .unwrap();
+    assert!(
+        !br_none_req
+            .http_request
+            .headers
+            .contains_key("authorization")
+    );
+    assert!(!br_none_req.http_request.headers.contains_key("x-amz-date"));
+    assert!(
+        client
+            .compile_request(&Request::prompt(br_none, "Hi").api_key("   "))
+            .is_err()
+    );
 
+    // Google Vertex suppresses static access tokens and ADC resolution when no override key
+    // is given, while preserving `x-goog-api-key` for per-request Express Mode overrides.
     let gv_static = google_vertex::GoogleVertex::builder()
         .project("proj")
         .location("global")
         .access_token("tok")
         .build();
-    assert!(!matches!(
-        gv_static.model("gemini-2.5-flash").unwrap().auth(),
-        AuthSource::None
-    ));
-    assert!(matches!(
-        gv_static
-            .no_auth()
-            .model("gemini-2.5-flash")
+    let gv_static_default = gv_static.model("gemini-2.5-flash").unwrap();
+    assert_eq!(
+        gv_static_default
+            .auth()
+            .resolve_async("google-vertex", None)
+            .await
+            .unwrap(),
+        vec![("authorization".to_owned(), "Bearer tok".to_owned())]
+    );
+    let gv_static_none = gv_static.no_auth().model("gemini-2.5-flash").unwrap();
+    assert!(
+        gv_static_none
+            .auth()
+            .resolve_async("google-vertex", None)
+            .await
             .unwrap()
-            .auth(),
-        AuthSource::None
-    ));
-
-    let gv_adc = google_vertex::GoogleVertex::builder()
+            .is_empty()
+    );
+    let gv_adc_none = google_vertex::GoogleVertex::builder()
         .project("proj")
         .location("global")
-        .build();
-    assert!(!matches!(
-        gv_adc.model("gemini-2.5-flash").unwrap().auth(),
-        AuthSource::None
-    ));
-    assert!(matches!(
-        gv_adc
-            .auth(AuthSource::None)
-            .model("gemini-2.5-flash")
+        .build()
+        .auth(AuthSource::None)
+        .model("gemini-2.5-flash")
+        .unwrap();
+    assert!(
+        gv_adc_none
+            .auth()
+            .resolve_async("google-vertex", None)
+            .await
             .unwrap()
-            .auth(),
+            .is_empty()
+    );
+    let gv_override = client
+        .compile_request(&Request::prompt(gv_adc_none, "Hi").api_key("goog-key"))
+        .unwrap();
+    assert_eq!(
+        gv_override
+            .http_request
+            .headers
+            .get("x-goog-api-key")
+            .map(String::as_str),
+        Some("goog-key")
+    );
+
+    // OpenCode: `.no_auth()` suppresses `x-api-key` on `messages` (and yields `AuthSource::None`
+    // on standard-bearer `chat`), while preserving `x-api-key` for `Request::api_key` and a
+    // subsequent `.api_key("k")`.
+    let oc = opencode::OpenCode::from_env().api_key("oc-key").no_auth();
+    assert!(matches!(
+        oc.chat("deepseek-v4.1-flash").auth(),
         AuthSource::None
     ));
-
-    let oc = opencode::OpenCode::from_env().api_key("oc-key");
-    let oc_none = oc.no_auth().messages("claude-sonnet-4-6");
-    assert!(matches!(oc_none.auth(), AuthSource::None));
+    let oc_none = oc.messages("claude-sonnet-4-6");
     let oc_req = client
-        .compile_request(&Request::prompt(oc_none, "Hi"))
+        .compile_request(&Request::prompt(oc_none.clone(), "Hi"))
         .unwrap();
     assert!(!oc_req.http_request.headers.contains_key("x-api-key"));
     assert!(!oc_req.http_request.headers.contains_key("authorization"));
+    let oc_override = client
+        .compile_request(&Request::prompt(oc_none, "Hi").api_key("req-oc"))
+        .unwrap();
+    assert_eq!(
+        oc_override
+            .http_request
+            .headers
+            .get("x-api-key")
+            .map(String::as_str),
+        Some("req-oc")
+    );
+    assert!(
+        !oc_override
+            .http_request
+            .headers
+            .contains_key("authorization")
+    );
+    let oc_rekeyed = client
+        .compile_request(&Request::prompt(
+            opencode::OpenCode::from_env()
+                .no_auth()
+                .api_key("k")
+                .messages("claude-sonnet-4-6"),
+            "Hi",
+        ))
+        .unwrap();
+    assert_eq!(
+        oc_rekeyed
+            .http_request
+            .headers
+            .get("x-api-key")
+            .map(String::as_str),
+        Some("k")
+    );
+    assert!(
+        !oc_rekeyed
+            .http_request
+            .headers
+            .contains_key("authorization")
+    );
+
+    // Cloudflare AI Gateway native passthrough keeps `cf-aig-authorization` for per-request keys.
+    let cf_none = cloudflare_ai_gateway::CloudflareAiGateway::from_config(cf_gateway_cfg())
+        .no_auth()
+        .responses("gpt-5.4");
+    let cf_none_req = client
+        .compile_request(&Request::prompt(cf_none.clone(), "Hi"))
+        .unwrap();
+    assert!(
+        !cf_none_req
+            .http_request
+            .headers
+            .contains_key("cf-aig-authorization")
+    );
+    assert!(
+        !cf_none_req
+            .http_request
+            .headers
+            .contains_key("authorization")
+    );
+    let cf_override = client
+        .compile_request(&Request::prompt(cf_none, "Hi").api_key("cf-req"))
+        .unwrap();
+    assert_eq!(
+        cf_override
+            .http_request
+            .headers
+            .get("cf-aig-authorization")
+            .map(String::as_str),
+        Some("Bearer cf-req")
+    );
 }
 
 #[test]
