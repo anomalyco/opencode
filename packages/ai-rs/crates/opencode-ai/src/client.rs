@@ -253,7 +253,23 @@ impl Client {
             ApiImpl::CustomLanguage(custom) => {
                 validate_request(request)?;
                 let mut resolved = prepare_request(request, None);
-                resolved.http = resolved.model.http().merge(&resolved.http);
+                let mut merged_http = resolved.model.http().merge(&resolved.http);
+                for (k, v) in resolved.model.headers() {
+                    if !merged_http
+                        .headers
+                        .keys()
+                        .any(|hk| hk.eq_ignore_ascii_case(k))
+                    {
+                        merged_http.headers.insert(k.clone(), v.clone());
+                    }
+                }
+                for (k, v) in resolved.model.query() {
+                    merged_http
+                        .query
+                        .entry(k.clone())
+                        .or_insert_with(|| v.clone());
+                }
+                resolved.http = merged_http;
                 validate_request(&resolved)?;
                 let pricing = PricingContext::from_request(&resolved, None);
                 let route = format!(
@@ -2463,11 +2479,21 @@ mod tests {
                 finish_event(),
             )])))
         });
-        let provider = Provider::builder("custom").api(api).build().unwrap();
+        let provider = Provider::builder("custom")
+            .header("x-provider", "p")
+            .header("x-model", "provider")
+            .header("x-case", "provider")
+            .query_param("p", "1")
+            .query_param("q", "provider")
+            .api(api)
+            .build()
+            .unwrap();
 
         let mut model_http = HttpOptions::default();
         model_http.headers.insert("x-model".into(), "1".into());
+        model_http.headers.insert("X-Case".into(), "model".into());
         model_http.headers.insert("x-shared".into(), "model".into());
+        model_http.query.insert("q".into(), "model".into());
 
         // Name contains "kimi" to verify custom APIs skip the model-name schema sanitizer fallback
         // while still applying `object_root`.
@@ -2504,6 +2530,7 @@ mod tests {
         let mut req_http = HttpOptions::default();
         req_http.headers.insert("x-req".into(), "2".into());
         req_http.headers.insert("x-shared".into(), "req".into());
+        req_http.query.insert("r".into(), "2".into());
 
         let req = Request::messages(
             model,
@@ -2547,11 +2574,20 @@ mod tests {
             prepared.native.get("reasoningEffort"),
             Some(&serde_json::json!("high"))
         );
-        // Model HTTP options merge under request HTTP options.
+        // Provider/API headers and query merge under model HTTP options, then request HTTP options.
+        assert_eq!(
+            prepared.http.headers.get("x-provider").map(String::as_str),
+            Some("p")
+        );
         assert_eq!(
             prepared.http.headers.get("x-model").map(String::as_str),
             Some("1")
         );
+        assert_eq!(
+            prepared.http.headers.get("X-Case").map(String::as_str),
+            Some("model")
+        );
+        assert!(!prepared.http.headers.contains_key("x-case"));
         assert_eq!(
             prepared.http.headers.get("x-req").map(String::as_str),
             Some("2")
@@ -2560,6 +2596,12 @@ mod tests {
             prepared.http.headers.get("x-shared").map(String::as_str),
             Some("req")
         );
+        assert_eq!(prepared.http.query.get("p").map(String::as_str), Some("1"));
+        assert_eq!(
+            prepared.http.query.get("q").map(String::as_str),
+            Some("model")
+        );
+        assert_eq!(prepared.http.query.get("r").map(String::as_str), Some("2"));
 
         // Tool updates fold into top-level tools, sibling duplicates dedupe last-wins, `object_root`
         // runs, and the model-name sanitizer fallback is skipped.
