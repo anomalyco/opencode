@@ -348,7 +348,10 @@ fn view_inner(s: &dyn SettingsHost, ops: &dyn AppearanceOps, p: &Pal) -> El {
         .map(|l| (format!("{}", (l * 100.0).round() as i32), opencode_i18n::percent(f64::from(*l))))
         .collect();
     if !levels.iter().any(|(id, _)| *id == zoom_pct) {
-        levels.push((zoom_pct.clone(), opencode_i18n::percent(f64::from(current_zoom))));
+        // Round in f32 like `zoom_percent` and `save_zoom` so halfway values (e.g. 1.1 * 1.05)
+        // never pair a "116" option id with a "115%" label.
+        let rounded = f64::from((current_zoom * 100.0).round()) / 100.0;
+        levels.push((zoom_pct.clone(), opencode_i18n::percent(rounded)));
         levels.sort_by_key(|(id, _)| id.parse::<i32>().unwrap_or(0));
     }
     let (current_theme, current_theme_name) = themes

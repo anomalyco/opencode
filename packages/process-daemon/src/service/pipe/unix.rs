@@ -274,7 +274,7 @@ fn check_signal(result: libc::c_int, pid: u32) -> Result<()> {
 }
 
 /// Whether the child has exited, without reaping it.
-fn has_exited(pid: u32) -> bool {
+pub(in crate::service) fn has_exited(pid: u32) -> bool {
     // SAFETY: siginfo_t is plain data, and all-zero is a valid value.
     let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
     // SAFETY: `info` is a valid out pointer; WNOWAIT leaves the zombie.

@@ -8,6 +8,7 @@ import {
   durableEvent,
   ephemeralEvent,
   permissionAsked,
+  reasoningDelta,
   shellNotice,
   startSession,
   stepEnded,
@@ -138,6 +139,48 @@ describe("acp turn events over the wire", () => {
       ])
     },
   )
+
+  test("does not duplicate background child text or reasoning across prompts", async () => {
+    await using acp = await startSession({
+      capabilities: { childSessionUpdates: true },
+      onPrompt: ({ sessionID, id, text }) => {
+        if (text === "launch") return turn(sessionID, id, childCreated("ses_background", sessionID, "Research"))
+        return turn(
+          sessionID,
+          id,
+          durableEvent("session.text.ended", {
+            sessionID: "ses_background",
+            assistantMessageID: "msg_bg",
+            ordinal: 0,
+            text: "hello",
+          }),
+          durableEvent("session.reasoning.ended", {
+            sessionID: "ses_background",
+            assistantMessageID: "msg_bg",
+            ordinal: 0,
+            text: "thi",
+          }),
+          succeeded("ses_background"),
+        )
+      },
+    })
+
+    expect((await acp.prompt(acp.sessionId, "launch")).stopReason).toBe("end_turn")
+    acp.server.send(
+      durableEvent("session.execution.started", { sessionID: "ses_background" }),
+      textDelta("ses_background", "msg_bg", "hel", 0),
+      reasoningDelta("ses_background", "msg_bg", "thi", 0),
+    )
+    await acp.until(() => acp.childUpdates.length === 4, "background child deltas")
+
+    expect((await acp.prompt(acp.sessionId, "chat")).stopReason).toBe("end_turn")
+    const chunks = acp.childUpdates.filter((item) => item.type === "update")
+    expect(chunks).toMatchObject([
+      { childSessionId: "ses_background", update: { sessionUpdate: "agent_message_chunk", content: { text: "hel" } } },
+      { childSessionId: "ses_background", update: { sessionUpdate: "agent_thought_chunk", content: { text: "thi" } } },
+      { childSessionId: "ses_background", update: { sessionUpdate: "agent_message_chunk", content: { text: "lo" } } },
+    ])
+  })
 
   test("streams resumed parent turns after background children report across prompts", async () => {
     await using acp = await startSession({
