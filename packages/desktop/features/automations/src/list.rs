@@ -114,16 +114,28 @@ fn pane_inner(s: &dyn AutomationsHost, ops: &dyn ListOps, p: &Pal, viewport: El,
         } else if status != AutomationStatus::Active {
             let label = t!("automations.status.paused");
             let count_text = opencode_i18n::integer(count as i64);
+            let full_label = [label, ", ", count_text.as_str()].concat();
             section = section.child(
                 row()
+                    .key("auto-group-paused-heading")
                     .w_full()
                     .h(32.0)
                     .px(16.0)
                     .center_y()
                     .role("heading")
                     .level(2)
-                    .label([label, ", ", count_text.as_str()].concat())
+                    .label(full_label.clone())
                     .gap(6.0)
+                    // Expose one single-line text run for UIA Document TextPattern without
+                    // splitting the two styled labels across lines (avoid `opacity(0.0)`,
+                    // which drops the node from the accessibility tree).
+                    .child(
+                        el().absolute(0.0, 0.0)
+                            .w(1.0)
+                            .h(1.0)
+                            .clip_soft(0.0)
+                            .child(text(full_label).color(Color::TRANSPARENT).nowrap()),
+                    )
                     .child(text(label).font(GROUP_LABEL).color(p.muted).a11y_hidden())
                     .child(text(count_text).font(ROW_SUB).color(p.faint).a11y_hidden()),
             );
