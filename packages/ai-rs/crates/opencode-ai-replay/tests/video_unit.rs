@@ -373,6 +373,26 @@ async fn xai_video_parses_rich_progress_telemetry_and_streams_progress_event() {
                 "preview_urls": null
             }),
         ),
+        4 => json_resp(
+            200,
+            json!({
+                "status": "running",
+                "queue_position": 4.0,
+                "step": -1,
+                "total_steps": 2.5,
+                "window": 1.0,
+                "total_windows": 1e30,
+                "refine_step": 0.0,
+                "refine_total": -3.5
+            }),
+        ),
+        5 => json_resp(
+            200,
+            json!({
+                "status": "running",
+                "step": "bad"
+            }),
+        ),
         _ => json_resp(
             200,
             json!({
@@ -423,6 +443,19 @@ async fn xai_video_parses_rich_progress_telemetry_and_streams_progress_event() {
         nulls.as_running(),
         Some(&opencode_ai::JobProgress::default())
     );
+
+    let lenient = c_status.video().status(&model, "req_1").await.unwrap();
+    assert_eq!(
+        lenient.as_running(),
+        Some(&opencode_ai::JobProgress {
+            queue_position: Some(4),
+            window: Some(1),
+            refine_step: Some(0),
+            ..opencode_ai::JobProgress::default()
+        })
+    );
+
+    assert!(c_status.video().status(&model, "req_1").await.is_err());
 
     let completed = c_status.video().status(&model, "req_1").await.unwrap();
     assert!(completed.is_completed());

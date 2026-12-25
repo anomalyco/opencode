@@ -4,7 +4,7 @@
 
 use std::sync::Arc;
 
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::{Map, Value, json};
 
 use crate::api::Api;
@@ -334,20 +334,47 @@ struct XaiStartDoc {
     request_id: String,
 }
 
+// Matches TS `Schema.Number` for optional telemetry counts: non-numbers still fail, whole
+// non-negative floats like `4.0` convert to `u64`, and negative/fractional/out-of-range numbers
+// become `None` so best-effort telemetry cannot fail a status poll or result decode.
+fn deserialize_optional_count<'de, D>(deserializer: D) -> std::result::Result<Option<u64>, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    let Some(n) = Option::<serde_json::Number>::deserialize(deserializer)? else {
+        return Ok(None);
+    };
+    if let Some(v) = n.as_u64() {
+        return Ok(Some(v));
+    }
+    Ok(n.as_f64()
+        .filter(|v| {
+            v.is_finite() && *v >= 0.0 && v.fract() == 0.0 && *v < 18_446_744_073_709_551_616.0
+        })
+        .map(|v| v as u64))
+}
+
 #[derive(Debug, Deserialize)]
 struct XaiVideoStatusDoc {
     status: String,
     progress: Option<f64>,
+    #[serde(default, deserialize_with = "deserialize_optional_count")]
     queue_position: Option<u64>,
     queue_wait_s: Option<f64>,
+    #[serde(default, deserialize_with = "deserialize_optional_count")]
     step: Option<u64>,
+    #[serde(default, deserialize_with = "deserialize_optional_count")]
     total_steps: Option<u64>,
+    #[serde(default, deserialize_with = "deserialize_optional_count")]
     window: Option<u64>,
+    #[serde(default, deserialize_with = "deserialize_optional_count")]
     total_windows: Option<u64>,
     rendered_s: Option<f64>,
     eta_s: Option<f64>,
     phase: Option<String>,
+    #[serde(default, deserialize_with = "deserialize_optional_count")]
     refine_step: Option<u64>,
+    #[serde(default, deserialize_with = "deserialize_optional_count")]
     refine_total: Option<u64>,
     preview_urls: Option<Vec<String>>,
     video: Option<XaiVideoResult>,
