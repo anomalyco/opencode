@@ -20,7 +20,9 @@ use super::host::{EngineProgressKeys, McpAppsHost};
 use super::machine::{Placement, ReadyView, ViewPhase};
 use super::panel;
 use super::protocol::{MCP_APP_INITIAL_HEIGHT, MCP_APP_MAX_HEIGHT, extract_views, tab_id};
-use super::state::{McpAppEntry, PendingEnsure, ViewKey, retry_view};
+use super::state::{
+    INLINE_SURFACE_PREFIX, McpAppEntry, PANEL_SURFACE_PREFIX, PendingEnsure, ViewKey, retry_view,
+};
 
 const PROGRESS_KEYS: EngineProgressKeys = EngineProgressKeys {
     card: "mcp-app-engine-installing",
@@ -38,7 +40,12 @@ fn mut_browser_host<H: McpAppsHost>(host: &mut H) -> &mut BrowserHost {
 }
 
 fn focus_mcp_tab<H: McpAppsHost>(host: &mut H, tid: u64) {
-    host.mcp_apps_mut().focused_tab = Some(tid);
+    // `pressed` runs on `on_drag(Phase::Down)`, including middle-click and touch-down where Rune
+    // does not move keyboard focus, so only `on_surface_focus(..., true)` latches `focused_tab`
+    // and blurs unconditionally.
+    if host.mcp_apps_untracked().focused_tab == Some(tid) {
+        host.blur_composer_and_plugin_fields();
+    }
     host.browser_host_mut().focus_embed_tab(tid);
 }
 
@@ -119,11 +126,11 @@ fn on_inline_unmount(s: &mut dyn McpAppsHost, key: &ViewKey, mount_gen: u64, tx:
 
 #[inline(never)]
 fn on_surface_focus(s: &mut dyn McpAppsHost, tid: u64, focused: bool) {
-    let st = s.mcp_apps_mut();
     if focused {
-        st.focused_tab = Some(tid);
-    } else if st.focused_tab == Some(tid) {
-        st.focused_tab = None;
+        s.blur_composer_and_plugin_fields();
+        s.mcp_apps_mut().focused_tab = Some(tid);
+    } else if s.mcp_apps_untracked().focused_tab == Some(tid) {
+        s.mcp_apps_mut().focused_tab = None;
     }
 }
 
@@ -409,12 +416,8 @@ fn render_frame(
                 let surface_id =
                     host.surface_instance_id(kind, panel::PLUGIN, &key.session, Some(&key.tab_id));
                 let capture_wheel = fill || ready.height >= MCP_APP_MAX_HEIGHT;
-                let surf_key = [
-                    "mcp-app-surf-",
-                    if fill { "p-" } else { "i-" },
-                    key.tab_id.as_str(),
-                ]
-                .concat();
+                let prefix = if fill { PANEL_SURFACE_PREFIX } else { INLINE_SURFACE_PREFIX };
+                let surf_key = [prefix, key.tab_id.as_str()].concat();
                 let surf = ops.surface(
                     browser,
                     SurfaceSpec {

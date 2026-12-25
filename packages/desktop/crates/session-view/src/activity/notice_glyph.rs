@@ -165,7 +165,7 @@ impl NoticeHeading {
             HeadingStyle::Plain => p.muted,
         };
         let title = text(&*self.title).key("title").font(UI).color(ink).truncate_fade().shrink().min_w(0.0);
-        let words = row().key("words").gap(tiles::TILE_GAP).center_y().shrink().min_w(0.0).child(mark).child(title);
+        let words = row().key("words").gap(tiles::TILE_GAP).center_y().shrink().min_w(0.0).child(mark.a11y_hidden()).child(title);
         if matches!(self.style, HeadingStyle::FailedJob) {
             let failed = opencode_i18n::t!("ui.toolErrorCard.failed");
             return words.child(text(failed).key("failed").font(UI).color(p.danger));
@@ -208,7 +208,7 @@ pub(super) fn tile_impl<S: TimelineHost>(s: &S, p: &Pal, session: &str, n: &Noti
 fn tile_plain(p: &Pal, opts: TileOpts, n: &Notice) -> El {
     let kind = NoticeGlyph::of(n).tile();
     let notice_row = |st: TileState, left: El, right: Option<El>| {
-        let slot_el = tiles::slot(p, opts, kind, st);
+        let slot_el = tiles::slot(p, opts, kind, st).a11y_hidden();
         tiles::row_line("notice-tile", slot_el, left, right).role("status")
     };
     match &n.kind {
@@ -288,7 +288,7 @@ fn classic_plain(p: &Pal, n: &Notice) -> El {
             .min_h(16.0)
             .transition(Transition::none())
             .role("status")
-            .child(event_row::notice_mark(p, glyph, failed, said))
+            .child(event_row::notice_mark(p, glyph, failed, said).a11y_hidden())
             .children(kids)
     };
     match &n.kind {

@@ -154,14 +154,82 @@ pub struct Job {
     pub id: String,
 }
 
+/// Progress telemetry reported while a queued generation is running.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct JobProgress {
+    /// Normalized `0.0..=1.0` when the provider reports progress.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub progress: Option<f64>,
+    /// Provider-defined render window, when a result is produced in segments.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub window: Option<u64>,
+    /// Total number of render windows, when reported.
+    #[serde(rename = "totalWindows", skip_serializing_if = "Option::is_none")]
+    pub total_windows: Option<u64>,
+    /// Seconds of output rendered so far, when reported.
+    #[serde(rename = "renderedSeconds", skip_serializing_if = "Option::is_none")]
+    pub rendered_seconds: Option<f64>,
+    /// Estimated seconds remaining until completion, when reported.
+    #[serde(rename = "etaSeconds", skip_serializing_if = "Option::is_none")]
+    pub eta_seconds: Option<f64>,
+    /// Provider-defined queue position while queued.
+    #[serde(rename = "queuePosition", skip_serializing_if = "Option::is_none")]
+    pub queue_position: Option<u64>,
+    /// Estimated queue wait time in seconds while queued.
+    #[serde(rename = "queueWaitSeconds", skip_serializing_if = "Option::is_none")]
+    pub queue_wait_seconds: Option<f64>,
+    /// Provider-defined render phase (e.g. `"refining"`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub phase: Option<String>,
+    /// Current render step, when reported.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub step: Option<u64>,
+    /// Total render steps, when reported.
+    #[serde(rename = "totalSteps", skip_serializing_if = "Option::is_none")]
+    pub total_steps: Option<u64>,
+    /// Current refinement step, when reported.
+    #[serde(rename = "refineStep", skip_serializing_if = "Option::is_none")]
+    pub refine_step: Option<u64>,
+    /// Total refinement steps, when reported.
+    #[serde(rename = "refineTotal", skip_serializing_if = "Option::is_none")]
+    pub refine_total: Option<u64>,
+    /// Progressive previews safe to play while the final result is still rendering.
+    #[serde(rename = "previewUrls", skip_serializing_if = "Option::is_none")]
+    pub preview_urls: Option<Vec<String>>,
+}
+
 /// Progress observation emitted while polling a queued generation.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct ProgressEvent {
     /// Unique identifier.
     pub id: String,
     /// Optional completion progress in `0.0..=1.0`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub progress: Option<f64>,
+    /// Provider-defined render window, when a result is produced in segments.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub window: Option<u64>,
+    /// Total number of render windows, when reported.
+    #[serde(rename = "totalWindows", skip_serializing_if = "Option::is_none")]
+    pub total_windows: Option<u64>,
+    /// Seconds of output rendered so far, when reported.
+    #[serde(rename = "renderedSeconds", skip_serializing_if = "Option::is_none")]
+    pub rendered_seconds: Option<f64>,
+    /// Estimated seconds remaining until completion, when reported.
+    #[serde(rename = "etaSeconds", skip_serializing_if = "Option::is_none")]
+    pub eta_seconds: Option<f64>,
+    /// Provider-defined render phase (e.g. `"refining"`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub phase: Option<String>,
+    /// Current refinement step, when reported.
+    #[serde(rename = "refineStep", skip_serializing_if = "Option::is_none")]
+    pub refine_step: Option<u64>,
+    /// Total refinement steps, when reported.
+    #[serde(rename = "refineTotal", skip_serializing_if = "Option::is_none")]
+    pub refine_total: Option<u64>,
+    /// Progressive previews safe to play while the final result is still rendering.
+    #[serde(rename = "previewUrls", skip_serializing_if = "Option::is_none")]
+    pub preview_urls: Option<Vec<String>>,
 }
 
 /// One status read of a submitted generation.
@@ -169,10 +237,7 @@ pub struct ProgressEvent {
 #[non_exhaustive]
 pub enum JobStatus {
     /// Running variant.
-    Running {
-        /// Normalized 0..1 when the provider reports progress.
-        progress: Option<f64>,
-    },
+    Running(Box<JobProgress>),
     /// Completed variant.
     Completed,
     /// Failed variant.
@@ -186,15 +251,26 @@ pub enum JobStatus {
     Expired,
 }
 
+impl From<JobProgress> for JobStatus {
+    fn from(progress: JobProgress) -> Self {
+        Self::Running(Box::new(progress))
+    }
+}
+
 impl JobStatus {
+    /// Create a running status with no progress telemetry.
+    pub fn running() -> Self {
+        Self::Running(Box::default())
+    }
+
     /// Return whether terminal.
     pub fn is_terminal(&self) -> bool {
-        !matches!(self, Self::Running { .. })
+        !matches!(self, Self::Running(_))
     }
 
     /// Return whether running.
     pub fn is_running(&self) -> bool {
-        matches!(self, Self::Running { .. })
+        matches!(self, Self::Running(_))
     }
 
     /// Return whether completed.
@@ -207,12 +283,17 @@ impl JobStatus {
         matches!(self, Self::Failed { .. })
     }
 
-    /// Return progress.
-    pub fn progress(&self) -> Option<f64> {
+    /// Return the running progress telemetry if this status is [`JobStatus::Running`].
+    pub fn as_running(&self) -> Option<&JobProgress> {
         match self {
-            Self::Running { progress } => *progress,
+            Self::Running(progress) => Some(progress),
             _ => None,
         }
+    }
+
+    /// Return progress.
+    pub fn progress(&self) -> Option<f64> {
+        self.as_running().and_then(|p| p.progress)
     }
 
     /// Return label.
@@ -223,7 +304,7 @@ impl JobStatus {
     /// Return status str.
     pub fn status_str(&self) -> &'static str {
         match self {
-            Self::Running { .. } => "running",
+            Self::Running(_) => "running",
             Self::Completed => "completed",
             Self::Failed { .. } => "failed",
             Self::Cancelled => "cancelled",
@@ -351,7 +432,7 @@ enum PollPhase {
 impl PollPhase {
     fn from_initial(status: &JobStatus) -> Self {
         match status {
-            JobStatus::Running { .. } => Self::PollStatus,
+            JobStatus::Running(_) => Self::PollStatus,
             JobStatus::Completed
             | JobStatus::Failed { .. }
             | JobStatus::Cancelled
@@ -455,7 +536,7 @@ where
                     }
                 };
                 phase = match status {
-                    JobStatus::Running { .. } => PollPhase::SleepUntilNextPoll,
+                    JobStatus::Running(_) => PollPhase::SleepUntilNextPoll,
                     JobStatus::Completed
                     | JobStatus::Failed { .. }
                     | JobStatus::Cancelled
@@ -658,10 +739,18 @@ impl<R: Send + 'static, E: Send + 'static> Stream for PollStream<R, E> {
                     };
                 }
                 PollStreamState::Checking { fut, deadline } => match fut.as_mut().poll(cx) {
-                    Poll::Ready(Ok(JobStatus::Running { progress })) => {
+                    Poll::Ready(Ok(JobStatus::Running(running))) => {
                         let ev = (this.map_progress)(ProgressEvent {
                             id: this.id.clone(),
-                            progress,
+                            progress: running.progress,
+                            window: running.window,
+                            total_windows: running.total_windows,
+                            rendered_seconds: running.rendered_seconds,
+                            eta_seconds: running.eta_seconds,
+                            phase: running.phase,
+                            refine_step: running.refine_step,
+                            refine_total: running.refine_total,
+                            preview_urls: running.preview_urls,
                         });
                         this.state = PollStreamState::StartSleep;
                         return Poll::Ready(Some(Ok(ev)));
@@ -915,16 +1004,17 @@ mod poll_unit_tests {
         let res = poll_wait(
             StartedJob {
                 id: "gen_1".into(),
-                status: JobStatus::Running { progress: None },
+                status: JobStatus::running(),
             },
             PollConfig::new().interval(Duration::from_secs(1)),
             move || {
                 let n = p.fetch_add(1, Ordering::SeqCst) + 1;
                 async move {
                     if n < 3 {
-                        Ok(JobStatus::Running {
+                        Ok(JobStatus::from(JobProgress {
                             progress: Some(n as f64 / 3.0),
-                        })
+                            ..JobProgress::default()
+                        }))
                     } else {
                         Ok(JobStatus::Completed)
                     }
@@ -965,14 +1055,14 @@ mod poll_unit_tests {
         let err = poll_wait(
             StartedJob {
                 id: "gen_1".into(),
-                status: JobStatus::Running { progress: None },
+                status: JobStatus::running(),
             },
             PollConfig::new()
                 .interval(Duration::from_secs(1))
                 .timeout(Duration::from_secs(5)),
             move || {
                 p.fetch_add(1, Ordering::SeqCst);
-                async { Ok(JobStatus::Running { progress: None }) }
+                async { Ok(JobStatus::running()) }
             },
             || async { Ok::<_, AiError>("never") },
         )
@@ -994,12 +1084,12 @@ mod poll_unit_tests {
         let sub_err = poll_wait(
             StartedJob {
                 id: "gen_sub".into(),
-                status: JobStatus::Running { progress: None },
+                status: JobStatus::running(),
             },
             PollConfig::new()
                 .interval(Duration::from_secs(1))
                 .timeout(Duration::from_micros(500)),
-            || async { Ok(JobStatus::Running { progress: None }) },
+            || async { Ok(JobStatus::running()) },
             || async { Ok::<_, AiError>("never") },
         )
         .await
@@ -1023,7 +1113,7 @@ mod poll_unit_tests {
         let mut s = poll_stream(
             StartedJob {
                 id: "gen_1".into(),
-                status: JobStatus::Running { progress: None },
+                status: JobStatus::running(),
             },
             PollConfig::new().interval(Duration::from_secs(1)),
             |r: String| vec![TranscriptionEvent::TextDelta { text: r }],
@@ -1031,9 +1121,10 @@ mod poll_unit_tests {
                 let n = p.fetch_add(1, Ordering::SeqCst) + 1;
                 async move {
                     if n < 3 {
-                        Ok(JobStatus::Running {
+                        Ok(JobStatus::from(JobProgress {
                             progress: Some(n as f64 / 3.0),
-                        })
+                            ..JobProgress::default()
+                        }))
                     } else {
                         Ok(JobStatus::Completed)
                     }
@@ -1051,10 +1142,12 @@ mod poll_unit_tests {
                 TranscriptionEvent::GenerationProgress(ProgressEvent {
                     id: "gen_1".into(),
                     progress: Some(1.0 / 3.0),
+                    ..ProgressEvent::default()
                 }),
                 TranscriptionEvent::GenerationProgress(ProgressEvent {
                     id: "gen_1".into(),
                     progress: Some(2.0 / 3.0),
+                    ..ProgressEvent::default()
                 }),
                 TranscriptionEvent::TextDelta {
                     text: "done".into(),
@@ -1066,7 +1159,7 @@ mod poll_unit_tests {
         let mut s_hang = poll_stream(
             StartedJob {
                 id: "gen_hang".into(),
-                status: JobStatus::Running { progress: None },
+                status: JobStatus::running(),
             },
             PollConfig::new()
                 .interval(Duration::from_secs(1))
@@ -1093,7 +1186,7 @@ mod poll_unit_tests {
         let mut s_long = poll_stream(
             StartedJob {
                 id: "gen_long".into(),
-                status: JobStatus::Running { progress: None },
+                status: JobStatus::running(),
             },
             PollConfig::new()
                 .interval(Duration::from_secs(30))
@@ -1101,7 +1194,7 @@ mod poll_unit_tests {
             |r: String| vec![TranscriptionEvent::TextDelta { text: r }],
             move || {
                 c.fetch_add(1, Ordering::SeqCst);
-                async { Ok(JobStatus::Running { progress: None }) }
+                async { Ok(JobStatus::running()) }
             },
             || async { Ok::<_, AiError>("never".to_owned()) },
         );
@@ -1118,16 +1211,17 @@ mod poll_unit_tests {
         let err = poll_wait(
             StartedJob {
                 id: "gen_fail".into(),
-                status: JobStatus::Running { progress: None },
+                status: JobStatus::running(),
             },
             PollConfig::new().interval(Duration::from_secs(1)),
             move || {
                 let n = p.fetch_add(1, Ordering::SeqCst) + 1;
                 async move {
                     if n == 1 {
-                        Ok(JobStatus::Running {
+                        Ok(JobStatus::from(JobProgress {
                             progress: Some(0.5),
-                        })
+                            ..JobProgress::default()
+                        }))
                     } else {
                         Ok(JobStatus::Failed {
                             error: AiError::invalid_output("test", "Generation ended failed", None),
@@ -1151,7 +1245,7 @@ mod poll_unit_tests {
         // Aborting a hung poll via `tokio::select!` / drop terminates cleanly without blocking.
         let started = StartedJob {
             id: "gen_abort".into(),
-            status: JobStatus::Running { progress: None },
+            status: JobStatus::running(),
         };
         let aborted = tokio::select! {
             _ = poll_wait(
@@ -1166,5 +1260,67 @@ mod poll_unit_tests {
             _ = tokio::time::sleep(Duration::from_millis(5)) => true,
         };
         assert!(aborted);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn poll_stream_forwards_rich_progress_fields_and_omits_unset_on_serde() {
+        let polls = Arc::new(AtomicUsize::new(0));
+        let p = polls.clone();
+        let mut s = poll_stream(
+            StartedJob {
+                id: "gen_rich".into(),
+                status: JobStatus::running(),
+            },
+            PollConfig::new().interval(Duration::from_secs(1)),
+            |r: String| vec![TranscriptionEvent::TextDelta { text: r }],
+            move || {
+                let n = p.fetch_add(1, Ordering::SeqCst) + 1;
+                async move {
+                    if n == 1 {
+                        Ok(JobStatus::from(JobProgress {
+                            progress: Some(0.5),
+                            window: Some(2),
+                            total_windows: Some(4),
+                            rendered_seconds: Some(6.5),
+                            eta_seconds: Some(7.0),
+                            queue_position: Some(1),
+                            queue_wait_seconds: Some(2.0),
+                            phase: Some("refining".into()),
+                            step: Some(3),
+                            total_steps: Some(6),
+                            refine_step: Some(1),
+                            refine_total: Some(2),
+                            preview_urls: Some(vec!["https://example.test/p1.mp4".into()]),
+                        }))
+                    } else {
+                        Ok(JobStatus::Completed)
+                    }
+                }
+            },
+            || async { Ok::<_, AiError>("done".to_owned()) },
+        );
+        let first = s.next().await.unwrap().unwrap();
+        let expected = ProgressEvent {
+            id: "gen_rich".into(),
+            progress: Some(0.5),
+            window: Some(2),
+            total_windows: Some(4),
+            rendered_seconds: Some(6.5),
+            eta_seconds: Some(7.0),
+            phase: Some("refining".into()),
+            refine_step: Some(1),
+            refine_total: Some(2),
+            preview_urls: Some(vec!["https://example.test/p1.mp4".into()]),
+        };
+        assert_eq!(first, TranscriptionEvent::GenerationProgress(expected));
+
+        let minimal = ProgressEvent {
+            id: "gen_min".into(),
+            ..ProgressEvent::default()
+        };
+        assert_eq!(
+            serde_json::to_value(&minimal).unwrap(),
+            serde_json::json!({ "id": "gen_min" })
+        );
     }
 }
