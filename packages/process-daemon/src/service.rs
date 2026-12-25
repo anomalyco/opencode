@@ -793,6 +793,17 @@ impl TerminalHandle {
             .spawn_command(command)
             .with_context(|| format!("failed to spawn {}", request.program))?;
         let pid = child.process_id();
+        // The waiter reaps the child under `reaped`, and the killer only
+        // signals under it while the child is unreaped, so a kill can never
+        // reach another process that was given the freed PID.
+        #[cfg(unix)]
+        let reaped = Arc::new(Mutex::new(false));
+        #[cfg(unix)]
+        let killer: Box<dyn ChildKiller + Send + Sync> = Box::new(UnreapedKiller {
+            killer: child.clone_killer(),
+            reaped: reaped.clone(),
+        });
+        #[cfg(not(unix))]
         let killer = child.clone_killer();
         let mut reader = pair
             .master
@@ -906,7 +917,17 @@ impl TerminalHandle {
                 #[cfg(unix)]
                 {
                     let mut child = child;
+                    // Observe the exit without reaping, so the PID stays
+                    // reserved until the reap below, which excludes kills.
+                    if let Some(pid) = pid {
+                        let _ = wait_unreaped(pid);
+                    }
+                    let mut reaped = reaped
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner);
                     let result = child.wait().map(|status| Some(status.exit_code()));
+                    *reaped = true;
+                    drop(reaped);
                     let _ = wait_actor_tx.send(ActorMessage::ChildExited(
                         result.map_err(|error| error.to_string()),
                     ));
@@ -1015,6 +1036,62 @@ impl TerminalHandle {
             let _ = join.join();
         }
         Ok(())
+    }
+}
+
+/// Kills a PTY child only while it is unreaped: once reaped, its PID may
+/// belong to another process.
+#[cfg(unix)]
+#[derive(Debug)]
+struct UnreapedKiller {
+    killer: Box<dyn ChildKiller + Send + Sync>,
+    /// Set by the waiter, under this lock, when it reaps the child.
+    reaped: Arc<Mutex<bool>>,
+}
+
+#[cfg(unix)]
+impl ChildKiller for UnreapedKiller {
+    fn kill(&mut self) -> io::Result<()> {
+        let reaped = self
+            .reaped
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if *reaped {
+            return Ok(());
+        }
+        self.killer.kill()
+    }
+
+    fn clone_killer(&self) -> Box<dyn ChildKiller + Send + Sync> {
+        Box::new(Self {
+            killer: self.killer.clone_killer(),
+            reaped: self.reaped.clone(),
+        })
+    }
+}
+
+/// Waits for the child to exit without reaping it.
+#[cfg(unix)]
+fn wait_unreaped(pid: u32) -> io::Result<()> {
+    loop {
+        // SAFETY: siginfo_t is plain data, and all-zero is a valid value.
+        let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
+        // SAFETY: `info` is a valid out pointer; WNOWAIT leaves the zombie.
+        let result = unsafe {
+            libc::waitid(
+                libc::P_PID,
+                pid as libc::id_t,
+                &mut info,
+                libc::WEXITED | libc::WNOWAIT,
+            )
+        };
+        if result == 0 {
+            return Ok(());
+        }
+        let error = io::Error::last_os_error();
+        if error.kind() != io::ErrorKind::Interrupted {
+            return Err(error);
+        }
     }
 }
 
