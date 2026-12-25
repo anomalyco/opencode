@@ -120,6 +120,8 @@ converte as requisições. Consulte [URLs base](/console/harnesses#base-urls) pa
 | Kimi K3.1 Pro Fast          | kimi-k3.1-pro-fast          | `https://opencode.ai/inference/openai/v1/chat/completions`                                  | `@ai-sdk/openai-compatible` |
 | Mistral Large 4             | mistral-large-4             | `https://opencode.ai/inference/openai/v1/chat/completions`                                  | `@ai-sdk/openai-compatible` |
 | Nemotron 3.5 Super VL       | nemotron-3.5-super-vl       | `https://opencode.ai/inference/openai/v1/chat/completions`                                  | `@ai-sdk/openai-compatible` |
+| SubQ Savant 1.5             | subq-savant-1.5             | `https://opencode.ai/inference/openai/v1/responses`                                         | `@ai-sdk/openai`            |
+| SubQ Savant 1.4             | subq-savant-1.4             | `https://opencode.ai/inference/openai/v1/responses`                                         | `@ai-sdk/openai`            |
 | GPT 6 Luna Decision         | gpt-6-luna-decision         | `https://opencode.ai/inference/systemone/v1/systemone`                                      | -                           |
 | Gemini Decision 1           | gemini-decision-1           | `https://opencode.ai/inference/systemone/v1/systemone`                                      | -                           |
 | Jev 1.14                    | jev-1.14                    | `https://opencode.ai/inference/systemone/v1/systemone`                                      | -                           |
@@ -332,6 +334,8 @@ indicado.
 | Kimi K2.5                           | $0.60           | $3.00             | $0.10              | -            |
 | Mistral Large 4 (50% de desconto)           | ~~$1.36~~ $0.68 | ~~$4.18~~ $2.09   | ~~$0.14~~ $0.07    | -            |
 | Nemotron 3.5 Super VL                       | $0.15           | $0.50             | $0.02              | -            |
+| SubQ Savant 1.5                     | $0.10           | $0.50             | $0.01              | -            |
+| SubQ Savant 1.4                     | $0.10           | $0.50             | $0.01              | -            |
 | Qwen3.8 Max                         | $2.00           | $6.00             | $0.25              | $2.50        |
 | Qwen3.8 Flash                       | $0.15           | $0.47             | $0.016             | $0.20        |
 | Qwen3.6 Plus                        | $0.50           | $3.00             | $0.05              | $0.625       |
@@ -531,6 +535,8 @@ Todos os nossos modelos são hospedados nos EUA e na UE. Nossos provedores segue
 - APIs da Mistral: prompts e outras entradas não são usados para treinamento. Os dados são retidos conforme a [Política de Retenção de Dados da Mistral](https://docs.mistral.ai/admin/monitor-comply/zero-data-retention).
 - APIs do Google: as requisições são retidas por até 55 dias para monitoramento de abuso, conforme os [Termos da API Gemini do Google](https://ai.google.dev/gemini-api/terms).
 - APIs da xAI: as requisições são retidas por 30 dias conforme a [Política de Privacidade da xAI](https://x.ai/legal/privacy-policy).
+- SubQ Savant 1.5: Não é usado para treinamento de modelos. Os dados são retidos por 30 dias; conteúdo sinalizado para revisão de segurança pode ser mantido por mais tempo.
+- SubQ Savant 1.4: Não é usado para treinamento de modelos. Os dados são retidos por 30 dias; conteúdo sinalizado para revisão de segurança pode ser mantido por mais tempo.
 - Beam Free: prompts e outras entradas não são usados para treinamento. Os dados são retidos por 30 dias por motivos de segurança.
 
 Para modelos por assinatura, consulte a [privacidade do Go](/console/go#privacy).

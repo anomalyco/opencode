@@ -1410,7 +1410,7 @@ async fn maps_finish_reasons_refusal_details_nullable_usage_and_streamed_tools()
     assert_eq!(nat["output_tokens_details"]["start_detail"], "preserved");
     assert_eq!(nat["output_tokens_details"]["terminal_detail"], "preserved");
 
-    // Streamed tool call with partial JSON delta previews + orphaned delta ignored + unclosed tool discarded at message_stop
+    // Streamed tool call with raw JSON deltas + orphaned delta ignored + unclosed tool discarded at message_stop
     for (stop_reason, expected_reason, second_delta) in [
         ("tool_use", FinishReason::ToolCalls, Some(":\"weather\"}")),
         ("max_tokens", FinishReason::Length, None),
@@ -1444,11 +1444,11 @@ async fn maps_finish_reasons_refusal_details_nullable_usage_and_streamed_tools()
             .collect();
         if second_delta.is_some() {
             assert_eq!(deltas.len(), 2);
-            assert_eq!(deltas[0].input, Some(json!({})));
-            assert_eq!(deltas[1].input, Some(json!({ "query": "weather" })));
+            assert_eq!(deltas[0].text, "{\"query\"");
+            assert_eq!(deltas[1].text, ":\"weather\"}");
         } else {
             assert_eq!(deltas.len(), 1);
-            assert_eq!(deltas[0].input, Some(json!({})));
+            assert_eq!(deltas[0].text, "{\"query\"");
         }
         assert!(!events.iter().any(|e| matches!(
             e,
