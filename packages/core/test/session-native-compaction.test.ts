@@ -24,7 +24,10 @@ import { SessionRunnerModel } from "@opencode/core/session/runner/model"
 import { SessionSchema } from "@opencode/core/session/schema"
 import { SessionStore } from "@opencode/core/session/store"
 import { LayerNode } from "@opencode/util/effect/layer-node"
-import { DateTime, Deferred, Effect, Fiber, Schema } from "effect"
+import { DateTime, Deferred, Effect, Fiber, Layer, Schema } from "effect"
+import { SqlClient } from "effect/sql"
+import { tempGlobalLayer } from "./fixture/global"
+import { recordedSql } from "./fixture/recorded-sql"
 import { testEffect } from "./lib/effect"
 
 const decode = (checkpoint: { readonly native: { readonly messages: unknown } }) =>
@@ -239,6 +242,7 @@ const setup = Effect.fnUntraced(function* (options: { endpoint?: boolean } = {})
     hooks,
     model,
     compaction,
+    db,
   }
 })
 
@@ -350,6 +354,169 @@ it.live("trigger compaction retains earlier users across pages of history in ord
         .map((message) => message.content),
     ).toEqual(texts.map((text) => [TextPart.make(text)]))
   }),
+)
+
+it.live("trigger compaction stops paging at keep without decoding older, assistant, or non-automation rows", () =>
+  Effect.gen(function* () {
+    const fixture = yield* setup()
+    const insertCorrupt = (type: string, seq: number, data: string) =>
+      fixture.db.$client.unsafe(
+        "INSERT INTO session_message (id, session_id, type, seq, time_created, time_updated, data) VALUES (?, ?, ?, ?, 0, 0, ?)",
+        [SessionMessage.ID.create(), fixture.sessionID, type, seq, data],
+      )
+    // 26 prompts of 40 chars (10 tokens each): page 1 (8 = 80) fits `keep: 100`, page 2 (16, total 24 = 240) stops.
+    const texts = Array.from({ length: 26 }, (_, index) => `req-${String(index).padStart(2, "0")}-`.padEnd(40, "x"))
+    yield* Effect.forEach(texts.slice(0, 20), (text) => fixture.prompt(text))
+    yield* fixture.prompt("subagent report", "subagent")
+    // Place a native checkpoint after the first 20 prompts so `fixture.load` ignores the corrupt rows below,
+    // while reading the full "local" history or decoding non-automation synthetics would fail.
+    expect(yield* fixture.compact).toEqual({ status: "completed" })
+    yield* insertCorrupt("user", -3, "{}")
+    yield* insertCorrupt("assistant", -2, "{}")
+    yield* insertCorrupt("synthetic", -1, '{"metadata":{"source":"shell"}}')
+    // Corrupt the non-automation synthetic inside the scanned range (between the 20th and 21st user prompts).
+    yield* fixture.db.$client.unsafe(
+      "UPDATE session_message SET data = ? WHERE session_id = ? AND type = 'synthetic'",
+      ['{"metadata":{"source":"subagent"}}', fixture.sessionID],
+    )
+
+    yield* Effect.forEach(texts.slice(20), (text) => fixture.prompt(text))
+    yield* fixture.compaction.transform((editor) => editor.configure({ keep: 100 }))
+    expect(yield* fixture.compact).toEqual({ status: "completed" })
+    expect(
+      decode(yield* fixture.checkpoint)
+        .filter((message) => message.role === "user")
+        .map((message) => message.content),
+    ).toEqual(texts.slice(-10).map((text) => [TextPart.make(text)]))
+
+    // `keep: 0` retains nothing, even when a 1-character prompt estimates to 0 tokens.
+    yield* fixture.prompt("a")
+    yield* fixture.compaction.transform((editor) => editor.configure({ keep: 0 }))
+    expect(yield* fixture.compact).toEqual({ status: "completed" })
+    expect(decode(yield* fixture.checkpoint).filter((message) => message.role === "user")).toEqual([])
+  }),
+)
+
+const recorded = recordedSql()
+const recordedIt = testEffect(
+  Database.layerFromClient.pipe(Layer.provideMerge(recorded.layer), Layer.provide(tempGlobalLayer)),
+)
+
+recordedIt.effect(
+  "taskInputs uses the type-seq index, resolves the local boundary once, and interleaves automation",
+  () =>
+    Effect.gen(function* () {
+      const db = (yield* Database.Service).db
+      const client = yield* SqlClient.SqlClient
+      const sessionID = SessionSchema.ID.create()
+      yield* db
+        .insert(ProjectTable)
+        .values({ id: Project.ID.global, worktree: AbsolutePath.make("/project"), sandboxes: [] })
+        .run()
+      yield* client.unsafe(
+        "INSERT INTO session_v2 (id, project_id, directory, slug, title, version, time_created, time_updated) VALUES (?, ?, '/project', 's', 's', 'test', 0, 0)",
+        [sessionID, Project.ID.global],
+      )
+      const insert = (seq: number, type: string, data: Record<string, unknown>) =>
+        client.unsafe(
+          "INSERT INTO session_message (id, session_id, type, seq, time_created, time_updated, data) VALUES (?, ?, ?, ?, 0, 0, ?)",
+          [SessionMessage.ID.create(), sessionID, type, seq, JSON.stringify(data)],
+        )
+      const user = (seq: number, text: string) => insert(seq, "user", { text, time: { created: 0 } })
+      const synth = (seq: number, text: string, source: string) =>
+        insert(seq, "synthetic", { text, metadata: { source }, time: { created: 0 } })
+      const native = (seq: number) =>
+        insert(seq, "compaction", {
+          status: "completed",
+          reason: "auto",
+          summary: "",
+          native: { messages: [] },
+          time: { created: 0 },
+        })
+
+      // Interleave users and automation bursts with non-automation synthetics and native compactions so paging with
+      // limit 2 hits full-user/partial-synth, full-user/full-synth, partial-user/full-synth, and partial/partial.
+      yield* user(0, "u0")
+      yield* synth(1, "a1", "automation")
+      yield* synth(2, "a2", "automation")
+      yield* synth(3, "a3", "automation")
+      yield* insert(4, "assistant", {})
+      yield* native(5)
+      yield* synth(7, "skip-shell", "shell")
+      yield* synth(8, "a8", "automation")
+      yield* user(9, "u9")
+      yield* synth(10, "a10", "automation")
+      yield* user(11, "u11")
+      yield* user(12, "u12")
+      yield* synth(13, "skip-subagent", "subagent")
+      yield* native(14)
+
+      const drain = Effect.fnUntraced(function* (limit: number) {
+        let all: ReadonlyArray<SessionMessage.Info> = []
+        let cursor: SessionHistory.TaskInputsCursor | undefined
+        for (;;) {
+          const page = yield* SessionHistory.taskInputs(db, sessionID, limit, cursor)
+          all = [...page.messages, ...all]
+          if (page.next === undefined) return all
+          cursor = page.next
+        }
+      })
+
+      recorded.statements.length = 0
+      const all = yield* drain(2)
+      expect(all.map((message) => ("text" in message ? message.text : ""))).toEqual([
+        "u0",
+        "a1",
+        "a2",
+        "a3",
+        "a8",
+        "u9",
+        "a10",
+        "u11",
+        "u12",
+      ])
+
+      const selects = recorded.statements.filter((statement) => /^\s*select\b/iu.test(statement.query))
+      const compactionQueries = selects.filter((statement) => statement.params.includes("compaction"))
+      expect(compactionQueries).toHaveLength(1)
+      const plans = yield* Effect.forEach(selects, (statement) =>
+        client
+          .unsafe<{ detail: string }>(`EXPLAIN QUERY PLAN ${statement.query}`, statement.params)
+          .pipe(Effect.map((rows) => rows.map((row) => row.detail))),
+      )
+      for (const [index, plan] of plans.entries()) {
+        expect({ query: selects[index]?.query, plan }).toMatchObject({
+          plan: [expect.stringContaining("session_message_session_type_seq_idx")],
+        })
+      }
+
+      // A local summary compaction bounds the read, unlike native compactions, and multi-page reads stay on the index.
+      yield* insert(15, "compaction", { status: "completed", reason: "manual", summary: "sum", time: { created: 0 } })
+      yield* user(16, "u16")
+      yield* synth(17, "a17", "automation")
+      yield* user(18, "u18")
+      yield* user(19, "u19")
+      recorded.statements.length = 0
+      const afterSummary = yield* drain(2)
+      expect(afterSummary.map((message) => ("text" in message ? message.text : ""))).toEqual([
+        "u16",
+        "a17",
+        "u18",
+        "u19",
+      ])
+      const boundedSelects = recorded.statements.filter((statement) => /^\s*select\b/iu.test(statement.query))
+      expect(boundedSelects.filter((statement) => statement.params.includes("compaction"))).toHaveLength(1)
+      const boundedPlans = yield* Effect.forEach(boundedSelects, (statement) =>
+        client
+          .unsafe<{ detail: string }>(`EXPLAIN QUERY PLAN ${statement.query}`, statement.params)
+          .pipe(Effect.map((rows) => rows.map((row) => row.detail))),
+      )
+      for (const [index, plan] of boundedPlans.entries()) {
+        expect({ query: boundedSelects[index]?.query, plan }).toMatchObject({
+          plan: [expect.stringContaining("session_message_session_type_seq_idx")],
+        })
+      }
+    }),
 )
 
 it.live("manual and automatic endpoint compaction keep the provider replacement unchanged", () =>

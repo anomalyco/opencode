@@ -1174,7 +1174,8 @@ export const recentUserMessages = (
   model: Pick<SessionContext.Loaded["model"], "ref" | "capabilities" | "model">,
   keep: number,
 ) => {
-  const sendable = sendableTaskInputs(messages, model)
+  if (keep <= 0) return []
+  const sendable = SessionModelRequest.boundMedia(taskInputMessages(messages, model))
   return sendable.slice(oldestToDrop(sendable, estimateMessage, keep))
 }
 
@@ -1188,31 +1189,32 @@ const retainedUserMessages = Effect.fnUntraced(function* (
   model: Pick<SessionContext.Loaded["model"], "ref" | "capabilities" | "model">,
   keep: number,
 ) {
-  let messages: ReadonlyArray<SessionMessage.Info> = []
-  let before: number | undefined
-  // Pages double, so a few large messages read little and many small ones take few queries.
-  for (let limit = 8; ; limit = Math.min(limit * 2, 512)) {
-    const page = yield* SessionHistory.inputs(db, sessionID, limit, before).pipe(Effect.orDie)
-    messages = [...page.messages, ...messages]
-    const sendable = sendableTaskInputs(messages, model)
+  if (keep <= 0) return []
+  let converted: ReadonlyArray<Message> = []
+  let cursor: SessionHistory.TaskInputsCursor | undefined
+  // Pages double, so a few large messages read little and many small ones take few queries;
+  // capping at 128 limits how many extra attachments one page hydrates before `keep` is checked.
+  for (let limit = 8; ; limit = Math.min(limit * 2, 128)) {
+    const page = yield* SessionHistory.taskInputs(db, sessionID, limit, cursor).pipe(Effect.orDie)
+    // `toLLMMessages` and `unsupportedParts` are per-message, so convert only the new page before bounding media.
+    converted = [...taskInputMessages(page.messages, model), ...converted]
+    const sendable = SessionModelRequest.boundMedia(converted)
     const start = oldestToDrop(sendable, estimateMessage, keep)
-    if (start > 0 || page.done || page.seq === undefined) return sendable.slice(start)
-    before = page.seq
+    if (start > 0 || page.next === undefined) return sendable.slice(start)
+    cursor = page.next
   }
 })
 
-const sendableTaskInputs = (
+const taskInputMessages = (
   messages: ReadonlyArray<SessionMessage.Info>,
   model: Pick<SessionContext.Loaded["model"], "ref" | "capabilities" | "model">,
 ) => {
   const users = messages.filter(isTaskInput).map((message) => ({ ...message, skills: undefined }))
-  return SessionModelRequest.boundMedia(
-    SessionModelRequest.unsupportedParts(
-      toLLMMessages(users, model.ref),
-      model.capabilities,
-      model.model.provider,
-      model.model.api.name,
-    ),
+  return SessionModelRequest.unsupportedParts(
+    toLLMMessages(users, model.ref),
+    model.capabilities,
+    model.model.provider,
+    model.model.api.name,
   )
 }
 
