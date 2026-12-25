@@ -278,7 +278,7 @@ impl Client {
                                 .entry(k.to_ascii_lowercase())
                                 .or_insert_with(|| v.clone());
                         }
-                        let driver = (ws_support.make_driver)(&compiled.body)?;
+                        let driver = (ws_support.make_driver)(compiled.body)?;
                         let executor = executor.clone();
                         let http_request = compiled.http_request;
                         let middlewares = options.middlewares.clone();

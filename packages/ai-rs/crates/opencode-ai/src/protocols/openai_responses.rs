@@ -3973,14 +3973,14 @@ pub(crate) fn decode_ws_frame_stream(
 
 /// Convert an HTTP `/responses` JSON body into a WebSocket `response.create` payload,
 /// stripping HTTP-only fields (`stream`, `stream_options`, `background`).
-pub(crate) fn to_ws_response_create(body: &Map<String, Value>) -> Result<Map<String, Value>> {
-    let mut out = Map::new();
+pub(crate) fn to_ws_response_create(body: Map<String, Value>) -> Result<Map<String, Value>> {
+    let mut out = Map::with_capacity(body.len() + 1);
     out.insert("type".into(), Value::String("response.create".into()));
     for (k, v) in body {
         if matches!(k.as_str(), "stream" | "stream_options" | "background") {
             continue;
         }
-        out.insert(k.clone(), v.clone());
+        out.insert(k, v);
     }
     Ok(out)
 }
@@ -4129,11 +4129,20 @@ impl WebSocketChannelDriver for OpenResponsesContinuationDriver {
             && let Some(prev) = decode_ws_checkpoint(&cp.value)
             && let Some(delta) = incremental_delta(&self.request, &prev)
         {
-            let mut msg = self.request.clone();
-            msg.insert("input".into(), Value::Array(delta));
+            let mut msg = Map::with_capacity(self.request.len() + 1);
+            let mut delta = Some(delta);
+            for (k, v) in &self.request {
+                if k == "input" {
+                    if let Some(items) = delta.take() {
+                        msg.insert(k.clone(), Value::Array(items));
+                    }
+                } else {
+                    msg.insert(k.clone(), v.clone());
+                }
+            }
             msg.insert(
                 "previous_response_id".into(),
-                Value::String(prev.response_id),
+                Value::String(prev.response_id.to_owned()),
             );
             let text = serde_json::to_string(&msg).map_err(|e| {
                 AiError::invalid_request(format!("Failed to serialize WS create: {e}"))
@@ -4236,9 +4245,9 @@ impl WebSocketChannelDriver for OpenResponsesContinuationDriver {
         }
         let obs = self.observe_base(frame, &obj)?;
         if obj.get("type").and_then(Value::as_str) == Some("response.output_item.done")
-            && let Some(item) = obj.get("item").filter(|v| v.is_object())
+            && let Some(item) = obj.remove("item").filter(Value::is_object)
         {
-            self.output.push(item.clone());
+            self.output.push(item);
         }
 
         match obs {
@@ -4292,8 +4301,8 @@ impl WebSocketChannelDriver for OpenResponsesContinuationDriver {
                     value: json!({
                         "version": WS_CHECKPOINT_VERSION,
                         "responseID": resp_id,
-                        "request": Value::Object(self.request.clone()),
-                        "output": Value::Array(self.output.clone()),
+                        "request": Value::Object(std::mem::take(&mut self.request)),
+                        "output": Value::Array(std::mem::take(&mut self.output)),
                     }),
                 };
                 Ok(ChannelObservation::Completed {
@@ -4328,13 +4337,13 @@ fn rejected_observation(error: AiError, recovery: NetworkRecovery) -> ChannelObs
     }
 }
 
-struct WsCheckpointData {
-    response_id: String,
-    request: Map<String, Value>,
-    output: Vec<Value>,
+struct WsCheckpointData<'a> {
+    response_id: &'a str,
+    request: &'a Map<String, Value>,
+    output: &'a [Value],
 }
 
-fn decode_ws_checkpoint(val: &Value) -> Option<WsCheckpointData> {
+fn decode_ws_checkpoint(val: &Value) -> Option<WsCheckpointData<'_>> {
     let obj = val.as_object()?;
     if obj.get("version").and_then(Value::as_u64) != Some(WS_CHECKPOINT_VERSION) {
         return None;
@@ -4342,10 +4351,9 @@ fn decode_ws_checkpoint(val: &Value) -> Option<WsCheckpointData> {
     let response_id = obj
         .get("responseID")
         .and_then(Value::as_str)
-        .filter(|s| !s.trim().is_empty())?
-        .to_owned();
-    let request = obj.get("request")?.as_object()?.clone();
-    let output = obj.get("output")?.as_array()?.clone();
+        .filter(|s| !s.trim().is_empty())?;
+    let request = obj.get("request")?.as_object()?;
+    let output = obj.get("output")?.as_array()?;
     Some(WsCheckpointData {
         response_id,
         request,
@@ -4353,143 +4361,207 @@ fn decode_ws_checkpoint(val: &Value) -> Option<WsCheckpointData> {
     })
 }
 
-fn canonical_ws_value(value: &Value) -> String {
-    match value {
-        Value::Array(arr) => {
-            let parts: Vec<String> = arr.iter().map(canonical_ws_value).collect();
-            format!("[{}]", parts.join(","))
+/// Key-order-independent equality matching canonical JSON serialization (including `-0.0 != 0.0`).
+fn ws_value_eq(a: &Value, b: &Value) -> bool {
+    match (a, b) {
+        (Value::Array(aa), Value::Array(ba)) => {
+            aa.len() == ba.len() && aa.iter().zip(ba).all(|(x, y)| ws_value_eq(x, y))
         }
-        Value::Object(map) => {
-            let mut keys: Vec<&String> = map.keys().collect();
-            keys.sort();
-            let parts: Vec<String> = keys
-                .into_iter()
-                .map(|k| {
-                    format!(
-                        "{}:{}",
-                        serde_json::to_string(k).unwrap_or_default(),
-                        canonical_ws_value(&map[k])
-                    )
-                })
-                .collect();
-            format!("{{{}}}", parts.join(","))
-        }
-        other => serde_json::to_string(other).unwrap_or_default(),
-    }
-}
-
-fn comparable_ws_item(value: &Value) -> Value {
-    let Some(obj) = value.as_object() else {
-        return value.clone();
-    };
-    let ty = obj.get("type").and_then(Value::as_str).unwrap_or("");
-    if ty == "message" && obj.get("role").and_then(Value::as_str) == Some("assistant") {
-        let mut out = Map::new();
-        out.insert("role".into(), Value::String("assistant".into()));
-        let content = match obj.get("content") {
-            Some(Value::Array(parts)) => Value::Array(
-                parts
+        (Value::Object(am), Value::Object(bm)) => {
+            am.len() == bm.len()
+                && am
                     .iter()
-                    .map(|part| {
-                        if let Some(p) = part.as_object()
-                            && p.get("type").and_then(Value::as_str) == Some("output_text")
-                        {
-                            json!({
-                                "type": "output_text",
-                                "text": p.get("text").cloned().unwrap_or(Value::Null),
-                            })
-                        } else {
-                            part.clone()
-                        }
-                    })
-                    .collect(),
-            ),
-            Some(other) => other.clone(),
-            None => Value::Null,
-        };
-        out.insert("content".into(), content);
-        if let Some(phase) = obj.get("phase") {
-            out.insert("phase".into(), phase.clone());
+                    .all(|(k, av)| bm.get(k).is_some_and(|bv| ws_value_eq(av, bv)))
         }
-        return Value::Object(out);
-    }
-    if ty == "function_call" {
-        let args = match obj.get("arguments") {
-            Some(Value::String(s)) => {
-                serde_json::from_str::<Value>(s).unwrap_or_else(|_| Value::String(s.clone()))
-            }
-            Some(other) => other.clone(),
-            None => Value::Null,
-        };
-        return json!({
-            "type": "function_call",
-            "call_id": obj.get("call_id").cloned().unwrap_or(Value::Null),
-            "name": obj.get("name").cloned().unwrap_or(Value::Null),
-            "arguments": args,
-        });
-    }
-    if ty == "custom_tool_call" {
-        return json!({
-            "type": "custom_tool_call",
-            "call_id": obj.get("call_id").cloned().unwrap_or(Value::Null),
-            "name": obj.get("name").cloned().unwrap_or(Value::Null),
-            "input": obj.get("input").cloned().unwrap_or(Value::Null),
-        });
-    }
-    if ty == "reasoning" {
-        let mut out = Map::new();
-        out.insert("type".into(), Value::String("reasoning".into()));
-        if let Some(sum) = obj.get("summary") {
-            out.insert("summary".into(), sum.clone());
+        (Value::Number(an), Value::Number(bn)) => {
+            an == bn && an.as_f64().map(f64::to_bits) == bn.as_f64().map(f64::to_bits)
         }
-        if let Some(enc) = obj.get("encrypted_content") {
-            out.insert("encrypted_content".into(), enc.clone());
-        }
-        return Value::Object(out);
+        _ => a == b,
     }
-    value.clone()
 }
 
-fn ws_invariant(req: &Map<String, Value>) -> Value {
-    let mut rest = Map::new();
-    for (k, v) in req {
-        if matches!(k.as_str(), "type" | "input" | "previous_response_id") {
-            continue;
-        }
-        if k == "max_output_tokens" {
-            rest.insert(k.clone(), Value::Bool(true));
-            continue;
-        }
-        rest.insert(k.clone(), v.clone());
+fn opt_ws_value_eq(a: Option<&Value>, b: Option<&Value>) -> bool {
+    match (a, b) {
+        (Some(av), Some(bv)) => ws_value_eq(av, bv),
+        (None, None) => true,
+        _ => false,
     }
-    Value::Object(rest)
+}
+
+fn nullable_ws_value_eq(a: Option<&Value>, b: Option<&Value>) -> bool {
+    ws_value_eq(a.unwrap_or(&Value::Null), b.unwrap_or(&Value::Null))
+}
+
+fn as_output_text_part(part: &Value) -> Option<&Map<String, Value>> {
+    part.as_object()
+        .filter(|p| p.get("type").and_then(Value::as_str) == Some("output_text"))
+}
+
+fn assistant_content_eq(a: Option<&Value>, b: Option<&Value>) -> bool {
+    match (a, b) {
+        (Some(Value::Array(ap)), Some(Value::Array(bp))) => {
+            ap.len() == bp.len()
+                && ap.iter().zip(bp).all(|(x, y)| {
+                    match (as_output_text_part(x), as_output_text_part(y)) {
+                        (Some(xo), Some(yo)) => {
+                            nullable_ws_value_eq(xo.get("text"), yo.get("text"))
+                        }
+                        (None, None) => ws_value_eq(x, y),
+                        _ => false,
+                    }
+                })
+        }
+        _ => nullable_ws_value_eq(a, b),
+    }
+}
+
+/// Compare a normalized `type: "message", role: "assistant"` item (whose `"type"` is stripped)
+/// against a raw object that did not take the assistant-message branch (e.g. omitted `"type"`).
+fn assistant_message_eq_raw(msg: &Map<String, Value>, raw: &Map<String, Value>) -> bool {
+    if raw.len() != 2 + usize::from(msg.contains_key("phase"))
+        || raw.get("role").and_then(Value::as_str) != Some("assistant")
+        || !opt_ws_value_eq(msg.get("phase"), raw.get("phase"))
+    {
+        return false;
+    }
+    let Some(raw_content) = raw.get("content") else {
+        return false;
+    };
+    match (msg.get("content"), raw_content) {
+        (Some(Value::Array(ap)), Value::Array(bp)) => {
+            ap.len() == bp.len()
+                && ap.iter().zip(bp).all(|(part, raw_part)| {
+                    let Some(po) = as_output_text_part(part) else {
+                        return ws_value_eq(part, raw_part);
+                    };
+                    let Some(ro) = as_output_text_part(raw_part) else {
+                        return false;
+                    };
+                    ro.len() == 2
+                        && ro
+                            .get("text")
+                            .is_some_and(|rt| nullable_ws_value_eq(po.get("text"), Some(rt)))
+                })
+        }
+        (other, raw_other) => nullable_ws_value_eq(other, Some(raw_other)),
+    }
+}
+
+fn ws_function_call_args_eq(a: Option<&Value>, b: Option<&Value>) -> bool {
+    fn normalize(v: Option<&Value>) -> Cow<'_, Value> {
+        match v {
+            Some(val @ Value::String(s)) => {
+                serde_json::from_str::<Value>(s).map_or(Cow::Borrowed(val), Cow::Owned)
+            }
+            Some(other) => Cow::Borrowed(other),
+            None => Cow::Borrowed(&Value::Null),
+        }
+    }
+    if let (Some(Value::String(sa)), Some(Value::String(sb))) = (a, b)
+        && sa == sb
+    {
+        return true;
+    }
+    ws_value_eq(&normalize(a), &normalize(b))
+}
+
+enum WsItemKind<'a> {
+    AssistantMessage(&'a Map<String, Value>),
+    FunctionCall(&'a Map<String, Value>),
+    CustomToolCall(&'a Map<String, Value>),
+    Reasoning(&'a Map<String, Value>),
+    Other,
+}
+
+fn classify_ws_item(value: &Value) -> WsItemKind<'_> {
+    let Some(obj) = value.as_object() else {
+        return WsItemKind::Other;
+    };
+    match obj.get("type").and_then(Value::as_str).unwrap_or("") {
+        "message" if obj.get("role").and_then(Value::as_str) == Some("assistant") => {
+            WsItemKind::AssistantMessage(obj)
+        }
+        "function_call" => WsItemKind::FunctionCall(obj),
+        "custom_tool_call" => WsItemKind::CustomToolCall(obj),
+        "reasoning" => WsItemKind::Reasoning(obj),
+        _ => WsItemKind::Other,
+    }
+}
+
+fn comparable_ws_item_eq(a: &Value, b: &Value) -> bool {
+    match (classify_ws_item(a), classify_ws_item(b)) {
+        (WsItemKind::AssistantMessage(ao), WsItemKind::AssistantMessage(bo)) => {
+            opt_ws_value_eq(ao.get("phase"), bo.get("phase"))
+                && assistant_content_eq(ao.get("content"), bo.get("content"))
+        }
+        (WsItemKind::AssistantMessage(ao), WsItemKind::Other) => b
+            .as_object()
+            .is_some_and(|bo| assistant_message_eq_raw(ao, bo)),
+        (WsItemKind::Other, WsItemKind::AssistantMessage(bo)) => a
+            .as_object()
+            .is_some_and(|ao| assistant_message_eq_raw(bo, ao)),
+        (WsItemKind::FunctionCall(ao), WsItemKind::FunctionCall(bo)) => {
+            nullable_ws_value_eq(ao.get("call_id"), bo.get("call_id"))
+                && nullable_ws_value_eq(ao.get("name"), bo.get("name"))
+                && ws_function_call_args_eq(ao.get("arguments"), bo.get("arguments"))
+        }
+        (WsItemKind::CustomToolCall(ao), WsItemKind::CustomToolCall(bo)) => {
+            nullable_ws_value_eq(ao.get("call_id"), bo.get("call_id"))
+                && nullable_ws_value_eq(ao.get("name"), bo.get("name"))
+                && nullable_ws_value_eq(ao.get("input"), bo.get("input"))
+        }
+        (WsItemKind::Reasoning(ao), WsItemKind::Reasoning(bo)) => {
+            opt_ws_value_eq(ao.get("summary"), bo.get("summary"))
+                && opt_ws_value_eq(ao.get("encrypted_content"), bo.get("encrypted_content"))
+        }
+        (WsItemKind::Other, WsItemKind::Other) => ws_value_eq(a, b),
+        _ => false,
+    }
+}
+
+fn is_ws_invariant_ignored(key: &str) -> bool {
+    matches!(key, "type" | "input" | "previous_response_id")
+}
+
+fn ws_invariant_eq(a: &Map<String, Value>, b: &Map<String, Value>) -> bool {
+    let a_count = a.keys().filter(|k| !is_ws_invariant_ignored(k)).count();
+    let b_count = b.keys().filter(|k| !is_ws_invariant_ignored(k)).count();
+    if a_count != b_count {
+        return false;
+    }
+    a.iter().all(|(k, av)| {
+        if is_ws_invariant_ignored(k) {
+            return true;
+        }
+        let Some(bv) = b.get(k) else {
+            return false;
+        };
+        k == "max_output_tokens" || ws_value_eq(av, bv)
+    })
 }
 
 fn incremental_delta(
     request: &Map<String, Value>,
-    checkpoint: &WsCheckpointData,
+    checkpoint: &WsCheckpointData<'_>,
 ) -> Option<Vec<Value>> {
     let input = request.get("input")?.as_array()?;
     let prev_input = checkpoint.request.get("input")?.as_array()?;
-    if canonical_ws_value(&ws_invariant(request))
-        != canonical_ws_value(&ws_invariant(&checkpoint.request))
+    let baseline_len = prev_input.len() + checkpoint.output.len();
+    if input.len() <= baseline_len {
+        return None;
+    }
+    if !ws_invariant_eq(request, checkpoint.request) {
+        return None;
+    }
+    if !prev_input
+        .iter()
+        .chain(checkpoint.output.iter())
+        .zip(input.iter())
+        .all(|(base_item, item)| comparable_ws_item_eq(base_item, item))
     {
         return None;
     }
-    let mut baseline = Vec::with_capacity(prev_input.len() + checkpoint.output.len());
-    baseline.extend(prev_input.iter().cloned());
-    baseline.extend(checkpoint.output.iter().cloned());
-    if input.len() <= baseline.len() {
-        return None;
-    }
-    for (i, base_item) in baseline.iter().enumerate() {
-        if canonical_ws_value(&comparable_ws_item(base_item))
-            != canonical_ws_value(&comparable_ws_item(&input[i]))
-        {
-            return None;
-        }
-    }
-    Some(input[baseline.len()..].to_vec())
+    Some(input[baseline_len..].to_vec())
 }
 
 #[cfg(all(test, feature = "openai"))]
@@ -4517,7 +4589,7 @@ mod ws_driver_unit_tests {
             "input": [{ "type": "message", "role": "user", "content": [{ "type": "input_text", "text": "hi" }] }],
             "max_output_tokens": 100
         }));
-        let mut driver = (ws_support.make_driver)(&body).unwrap();
+        let mut driver = (ws_support.make_driver)(body.clone()).unwrap();
         let create = driver.create(None).unwrap();
         assert_eq!(create.mode, ChannelMode::Full);
 
@@ -4535,7 +4607,7 @@ mod ws_driver_unit_tests {
         assert!(matches!(err.reason(), AiErrorReason::InvalidOutput { .. }));
 
         // Fresh driver: duplicate response.created rejected.
-        let mut driver2 = (ws_support.make_driver)(&body).unwrap();
+        let mut driver2 = (ws_support.make_driver)(body.clone()).unwrap();
         let c2 = driver2.create(None).unwrap();
         driver2
             .observe(&c2, r#"{"type":"response.created","response":{"id":"r1"}}"#)
@@ -4555,7 +4627,7 @@ mod ws_driver_unit_tests {
         assert!(matches!(err.reason(), AiErrorReason::InvalidOutput { .. }));
 
         // Connection limit reached -> RotateAndRetryFull.
-        let mut driver3 = (ws_support.make_driver)(&body).unwrap();
+        let mut driver3 = (ws_support.make_driver)(body.clone()).unwrap();
         let c3 = driver3.create(None).unwrap();
         let obs = driver3
         .observe(
@@ -4572,7 +4644,7 @@ mod ws_driver_unit_tests {
         ));
 
         // Continuation allows changing `max_output_tokens` value, but removing it forces Full.
-        let mut d4 = (ws_support.make_driver)(&body).unwrap();
+        let mut d4 = (ws_support.make_driver)(body).unwrap();
         let c4 = d4.create(None).unwrap();
         d4.observe(
             &c4,
@@ -4598,7 +4670,7 @@ mod ws_driver_unit_tests {
             ],
             "max_output_tokens": 200
         }));
-        let mut d5 = (ws_support.make_driver)(&body_bigger_budget).unwrap();
+        let mut d5 = (ws_support.make_driver)(body_bigger_budget).unwrap();
         let c5 = d5.create(Some(&cp)).unwrap();
         assert_eq!(c5.mode, ChannelMode::Incremental);
 
@@ -4609,9 +4681,119 @@ mod ws_driver_unit_tests {
                 { "type": "message", "role": "user", "content": [{ "type": "input_text", "text": "next" }] }
             ]
         }));
-        let mut d6 = (ws_support.make_driver)(&body_no_budget).unwrap();
+        let mut d6 = (ws_support.make_driver)(body_no_budget).unwrap();
         let c6 = d6.create(Some(&cp)).unwrap();
         assert_eq!(c6.mode, ChannelMode::Full);
+    }
+
+    #[test]
+    fn comparable_ws_item_eq_and_wire_order_parity() {
+        use super::{comparable_ws_item_eq, to_ws_response_create, ws_invariant_eq};
+
+        // Assistant message strips `type`, extra fields, and `output_text` annotations,
+        // and matches a raw object that omitted `type` (without stripping the raw object's extras).
+        let typed = json!({
+            "type": "message",
+            "id": "msg_1",
+            "role": "assistant",
+            "content": [{ "type": "output_text", "text": "hi", "annotations": [] }]
+        });
+        let typed_other = json!({
+            "type": "message",
+            "role": "assistant",
+            "status": "completed",
+            "content": [{ "text": "hi", "type": "output_text" }]
+        });
+        let untyped_clean = json!({
+            "role": "assistant",
+            "content": [{ "type": "output_text", "text": "hi" }]
+        });
+        let untyped_extra = json!({
+            "role": "assistant",
+            "content": [{ "type": "output_text", "text": "hi", "annotations": [] }]
+        });
+        assert!(comparable_ws_item_eq(&typed, &typed_other));
+        assert!(comparable_ws_item_eq(&typed, &untyped_clean));
+        assert!(comparable_ws_item_eq(&untyped_clean, &typed));
+        assert!(!comparable_ws_item_eq(&typed, &untyped_extra));
+
+        // `phase` distinguishes absent from explicit `null`; `content` treats absent as `null`.
+        let with_null_phase = json!({
+            "type": "message",
+            "role": "assistant",
+            "content": null,
+            "phase": null
+        });
+        let without_phase = json!({ "type": "message", "role": "assistant" });
+        let without_phase_null_content = json!({
+            "type": "message",
+            "role": "assistant",
+            "content": null
+        });
+        assert!(!comparable_ws_item_eq(&with_null_phase, &without_phase));
+        assert!(comparable_ws_item_eq(
+            &without_phase,
+            &without_phase_null_content
+        ));
+
+        // `function_call.arguments` parses JSON strings and compares key-order independently.
+        assert!(comparable_ws_item_eq(
+            &json!({ "type": "function_call", "call_id": "c1", "name": "f", "arguments": "{\"b\":2,\"a\":1}", "id": "fc_1" }),
+            &json!({ "type": "function_call", "call_id": "c1", "name": "f", "arguments": "{ \"a\": 1, \"b\": 2 }" }),
+        ));
+        assert!(comparable_ws_item_eq(
+            &json!({ "type": "function_call", "call_id": "c1", "name": "f", "arguments": "null" }),
+            &json!({ "type": "function_call", "call_id": "c1", "name": "f" }),
+        ));
+        assert!(comparable_ws_item_eq(
+            &json!({ "type": "function_call", "call_id": "c1", "name": "f", "arguments": "not-json" }),
+            &json!({ "type": "function_call", "call_id": "c1", "name": "f", "arguments": "\"not-json\"" }),
+        ));
+
+        // `reasoning` distinguishes absent from explicit `null` for `summary` and `encrypted_content`.
+        assert!(comparable_ws_item_eq(
+            &json!({ "type": "reasoning", "id": "rs_1", "summary": [] }),
+            &json!({ "type": "reasoning", "summary": [] }),
+        ));
+        assert!(!comparable_ws_item_eq(
+            &json!({ "type": "reasoning", "summary": null }),
+            &json!({ "type": "reasoning" }),
+        ));
+
+        // Numbers match canonical JSON formatting (`1 != 1.0`, `-0.0 != 0.0`).
+        assert!(!comparable_ws_item_eq(&json!(1), &json!(1.0)));
+        assert!(!comparable_ws_item_eq(&json!(-0.0), &json!(0.0)));
+
+        // `ws_invariant_eq` ignores `type`/`input`/`previous_response_id` and key order,
+        // and treats any present `max_output_tokens` as equal.
+        let inv_a = schema_obj(json!({
+            "type": "response.create",
+            "model": "gpt-5.4",
+            "input": [1],
+            "max_output_tokens": null,
+            "metadata": { "a": 1, "b": 2 }
+        }));
+        let inv_b = schema_obj(json!({
+            "metadata": { "b": 2, "a": 1 },
+            "model": "gpt-5.4",
+            "previous_response_id": "resp_1",
+            "input": [1, 2],
+            "max_output_tokens": 500
+        }));
+        assert!(ws_invariant_eq(&inv_a, &inv_b));
+
+        // `to_ws_response_create` keeps `type` first and strips HTTP-only fields.
+        let ws_body = to_ws_response_create(schema_obj(json!({
+            "model": "gpt-5.4",
+            "stream": true,
+            "stream_options": { "include_obfuscation": false },
+            "background": false,
+            "input": []
+        })))
+        .unwrap();
+        let keys: Vec<&str> = ws_body.keys().map(String::as_str).collect();
+        assert_eq!(keys, vec!["type", "model", "input"]);
+        assert_eq!(ws_body["type"], json!("response.create"));
     }
 }
 

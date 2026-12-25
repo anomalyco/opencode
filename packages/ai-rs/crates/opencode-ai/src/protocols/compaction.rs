@@ -666,7 +666,7 @@ async fn execute_trigger_compaction(
             .entry("openai-beta".into())
             .or_insert_with(|| WEBSOCKET_PROTOCOL_HEADER.to_owned());
 
-        let ws_body = to_ws_response_create(&body)?;
+        let ws_body = to_ws_response_create(body)?;
         let driver = Box::new(OpenResponsesContinuationDriver::new(
             OPENAI_RESPONSES_ADAPTER,
             "OpenAI Responses",

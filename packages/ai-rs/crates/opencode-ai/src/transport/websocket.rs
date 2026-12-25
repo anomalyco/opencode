@@ -416,15 +416,16 @@ async fn execute_direct(
     let http_ctx = channel.http().cloned();
     let http_slot = Arc::new(Mutex::new(http_ctx.clone()));
 
-    let create = match exchange.driver.create(None) {
+    let mut create = match exchange.driver.create(None) {
         Ok(c) => c,
         Err(err) => {
             let _ = channel.close().await;
             return Err(err);
         }
     };
+    // Drain the serialized payload on send; drivers only inspect `create.mode` in `observe`.
     if let Err(err) = channel
-        .send(WebSocketFrame::Text(create.message.clone()))
+        .send(WebSocketFrame::Text(std::mem::take(&mut create.message)))
         .await
     {
         let _ = channel.close().await;
@@ -764,13 +765,13 @@ enum ConnectionLifecycle {
     /// Ready for the next exchange. `pending` holds a checkpoint staged by the just-finished
     /// exchange until the outer stream commits it; starting a new exchange without commit clears it.
     Idle {
-        checkpoint: Option<ChannelCheckpoint>,
-        pending: Option<(u64, ChannelCheckpoint)>,
+        checkpoint: Option<Arc<ChannelCheckpoint>>,
+        pending: Option<(u64, Arc<ChannelCheckpoint>)>,
     },
     /// Serving one in-flight exchange.
     Active {
         exchange: ActiveExchange,
-        pending: Option<(u64, ChannelCheckpoint)>,
+        pending: Option<(u64, Arc<ChannelCheckpoint>)>,
     },
     /// Terminal state after retirement or close.
     Closing,
@@ -794,7 +795,7 @@ impl ConnectionLifecycle {
 
     /// Read the committed checkpoint before starting a new exchange, discarding any uncommitted
     /// pending checkpoint left by an abandoned previous exchange.
-    fn checkpoint_for_create(&mut self) -> Option<ChannelCheckpoint> {
+    fn checkpoint_for_create(&mut self) -> Option<Arc<ChannelCheckpoint>> {
         match self {
             Self::Idle {
                 checkpoint,
@@ -879,7 +880,7 @@ impl ConnectionLifecycle {
     fn stage_terminal(&mut self, staged: Option<(u64, ChannelCheckpoint)>) {
         if let Self::Active { exchange, pending } = self {
             exchange.delivery = ActiveDelivery::Terminal;
-            *pending = staged;
+            *pending = staged.map(|(token, cp)| (token, Arc::new(cp)));
         }
     }
 
@@ -1859,7 +1860,7 @@ impl WebSocketPool {
             .unwrap_or_else(PoisonError::into_inner)
             .checkpoint_for_create();
 
-        let create = match exchange.driver.create(checkpoint.as_ref()) {
+        let mut create = match exchange.driver.create(checkpoint.as_deref()) {
             Ok(c) => c,
             Err(err) => {
                 self.retire(&owner, &socket, None, false).await;
@@ -1867,6 +1868,7 @@ impl WebSocketPool {
                 return Err(err);
             }
         };
+        drop(checkpoint);
         if create.mode == ChannelMode::Full {
             socket
                 .lifecycle
@@ -1876,12 +1878,14 @@ impl WebSocketPool {
         }
         guard.retire_on_drop(socket.clone());
 
+        // Drain the serialized payload on send; drivers only inspect `create.mode` in `observe`.
+        let message = std::mem::take(&mut create.message);
         let outbound = if let Some(hook) = &self.settings.on_send {
             let ctx = WebSocketHookContext {
                 session: owner.session.clone(),
                 request: exchange.request.clone(),
             };
-            match hook(ctx, create.message.clone()).await {
+            match hook(ctx, message).await {
                 Ok(frame) => frame,
                 Err(err) => {
                     self.retire(&owner, &socket, None, false).await;
@@ -1890,7 +1894,7 @@ impl WebSocketPool {
                 }
             }
         } else {
-            create.message.clone()
+            message
         };
 
         let (tx, rx) = mpsc::unbounded_channel::<Result<String>>();
@@ -2015,8 +2019,13 @@ impl WebSocketPool {
             driver: exchange.driver,
             create,
             url: exchange.handshake.url,
-            request: exchange.request,
-            fallback: Some(exchange.fallback),
+            request: if self.settings.on_receive.is_some() {
+                exchange.request
+            } else {
+                None
+            },
+            fallback: (self.settings.fallback != WebSocketFallback::Never)
+                .then_some(exchange.fallback),
             fallback_stream: None,
             idle_timeout,
             token,
@@ -2337,6 +2346,7 @@ impl Stream for PooledExchangeStream {
                         match state.rx.poll_recv(cx) {
                             Poll::Ready(Some(Ok(frame))) => {
                                 this.idle_armed = false;
+                                state.fallback = None;
                                 state.credits.add_permits(1);
                                 match Self::process_duplex_frame(&mut state, frame) {
                                     Ok(out_frame) => {
@@ -2536,7 +2546,10 @@ async fn pooled_next_step(
 
     let raw_result = receive_one_frame(&mut state).await;
     let raw_frame = match raw_result {
-        Ok(frame) => frame,
+        Ok(frame) => {
+            state.fallback = None;
+            frame
+        }
         Err(err) => {
             let is_1009_rejected = matches!(
                 err.reason(),
