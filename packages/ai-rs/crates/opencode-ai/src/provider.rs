@@ -13,8 +13,8 @@ use crate::error::{AiError, AiErrorReason, Result};
 use crate::schema::events::CompactionMechanism;
 use crate::schema::ids::{ModelId, ProviderId};
 use crate::schema::options::{
-    Capabilities, Compatibility, HttpOptions, ModelCost, ModelLimits, ModelModalities,
-    NativeOptions, deep_merge_json,
+    Capabilities, Compatibility, GenerationOptions, HttpOptions, ModelCost, ModelLimits,
+    ModelModalities, NativeOptions, deep_merge_json,
 };
 use crate::secret::Secret;
 use crate::transport::{BoxFuture, HttpRequest};
@@ -305,6 +305,8 @@ pub struct ModelDefinition {
     /// HTTP transport overrides (headers, query parameters, timeouts, TLS, raw body overlay).
     /// Default HTTP overrides applied to requests for this model.
     pub http: HttpOptions,
+    /// Default portable generation options applied under each language request for this model.
+    pub generation: GenerationOptions,
     pub(crate) native_defaults: NativeOptions,
     /// Optional token and context limits from the bundled catalog.
     pub limits: Option<ModelLimits>,
@@ -342,6 +344,12 @@ impl ModelDefinition {
         self
     }
 
+    /// Merge default portable generation options into this model definition.
+    pub fn generation(mut self, generation: GenerationOptions) -> Self {
+        self.generation = self.generation.merge(&generation);
+        self
+    }
+
     /// Set default typed per-provider options applied to every language request on this model.
     pub fn provider_options(
         mut self,
@@ -372,7 +380,7 @@ struct ModelInner {
     capabilities: Capabilities,
     compatibility: Compatibility,
     native_defaults: NativeOptions,
-    default_top_p: Option<f64>,
+    generation: GenerationOptions,
     limits: Option<ModelLimits>,
     cost: Option<ModelCost>,
     modalities: Option<ModelModalities>,
@@ -396,7 +404,7 @@ impl fmt::Debug for ModelInner {
             .field("capabilities", &self.capabilities)
             .field("compatibility", &self.compatibility)
             .field("native_defaults", &self.native_defaults)
-            .field("default_top_p", &self.default_top_p)
+            .field("generation", &self.generation)
             .field("limits", &self.limits)
             .field("cost", &self.cost)
             .field("modalities", &self.modalities)
@@ -475,9 +483,14 @@ impl Model {
         &self.0.native_defaults
     }
 
+    /// Return default portable generation options applied under each language request.
+    pub fn generation(&self) -> &GenerationOptions {
+        &self.0.generation
+    }
+
     /// Return default top p.
     pub fn default_top_p(&self) -> Option<f64> {
-        self.0.default_top_p
+        self.0.generation.top_p
     }
 
     /// Return limits.
@@ -709,6 +722,12 @@ impl Provider {
         self
     }
 
+    /// Return a modified copy with an additional default URL query parameter.
+    pub fn query_param(mut self, name: impl Into<String>, value: impl Into<String>) -> Self {
+        self.query.insert(name.into(), value.into());
+        self
+    }
+
     fn default_language_definition(&self, id: &ModelId) -> ModelDefinition {
         self.bundled_catalog
             .as_ref()
@@ -923,6 +942,7 @@ impl Provider {
                             &definition.compatibility,
                         ),
                         http: cat_def.http.merge(&definition.http),
+                        generation: cat_def.generation.merge(&definition.generation),
                         native_defaults,
                         limits: definition.limits.or(cat_def.limits),
                         cost: definition.cost.or(cat_def.cost),
@@ -1001,7 +1021,11 @@ impl Provider {
             .clone()
             .or_else(|| self.metadata_key.clone())
             .unwrap_or_else(|| self.id.as_str().to_owned());
-        let default_top_p = api.overrides.default_top_p;
+        let generation = GenerationOptions {
+            top_p: api.overrides.default_top_p,
+            ..GenerationOptions::default()
+        }
+        .merge(&definition.generation);
 
         let auth = if self.auth_disabled {
             override_only_auth(
@@ -1069,7 +1093,7 @@ impl Provider {
             capabilities,
             compatibility,
             native_defaults,
-            default_top_p,
+            generation,
             limits: definition.limits,
             cost: definition.cost,
             modalities: definition.modalities,

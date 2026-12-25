@@ -757,6 +757,113 @@ impl HttpOptions {
     }
 }
 
+/// Portable sampling defaults applied under each language request; per-request values win per field.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct GenerationOptions {
+    /// Maximum number of output tokens to generate.
+    #[serde(rename = "maxTokens", default, skip_serializing_if = "Option::is_none")]
+    pub max_tokens: Option<u64>,
+    /// Sampling temperature controlling randomness.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub temperature: Option<f64>,
+    /// Nucleus sampling probability mass.
+    #[serde(rename = "topP", default, skip_serializing_if = "Option::is_none")]
+    pub top_p: Option<f64>,
+    /// Top-k sampling cutoff.
+    #[serde(rename = "topK", default, skip_serializing_if = "Option::is_none")]
+    pub top_k: Option<u64>,
+    /// Penalty applied to repeated tokens based on frequency.
+    #[serde(
+        rename = "frequencyPenalty",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub frequency_penalty: Option<f64>,
+    /// Penalty applied to tokens that have already appeared.
+    #[serde(
+        rename = "presencePenalty",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub presence_penalty: Option<f64>,
+    /// Best-effort deterministic sampling seed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub seed: Option<i64>,
+    /// Stop sequences that terminate generation when emitted.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stop: Option<Vec<String>>,
+}
+
+impl GenerationOptions {
+    /// Create empty generation options.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Set max tokens.
+    pub fn max_tokens(mut self, max_tokens: u64) -> Self {
+        self.max_tokens = Some(max_tokens);
+        self
+    }
+
+    /// Set temperature.
+    pub fn temperature(mut self, temperature: f64) -> Self {
+        self.temperature = Some(temperature);
+        self
+    }
+
+    /// Set top p.
+    pub fn top_p(mut self, top_p: f64) -> Self {
+        self.top_p = Some(top_p);
+        self
+    }
+
+    /// Set top k.
+    pub fn top_k(mut self, top_k: u64) -> Self {
+        self.top_k = Some(top_k);
+        self
+    }
+
+    /// Set frequency penalty.
+    pub fn frequency_penalty(mut self, penalty: f64) -> Self {
+        self.frequency_penalty = Some(penalty);
+        self
+    }
+
+    /// Set presence penalty.
+    pub fn presence_penalty(mut self, penalty: f64) -> Self {
+        self.presence_penalty = Some(penalty);
+        self
+    }
+
+    /// Set seed.
+    pub fn seed(mut self, seed: i64) -> Self {
+        self.seed = Some(seed);
+        self
+    }
+
+    /// Set stop sequences.
+    pub fn stop(mut self, sequences: impl IntoIterator<Item = impl Into<String>>) -> Self {
+        self.stop = Some(sequences.into_iter().map(Into::into).collect());
+        self
+    }
+
+    /// Merge `overlay` on top of `self`; set fields in `overlay` win per knob.
+    pub fn merge(&self, overlay: &Self) -> Self {
+        Self {
+            max_tokens: overlay.max_tokens.or(self.max_tokens),
+            temperature: overlay.temperature.or(self.temperature),
+            top_p: overlay.top_p.or(self.top_p),
+            top_k: overlay.top_k.or(self.top_k),
+            frequency_penalty: overlay.frequency_penalty.or(self.frequency_penalty),
+            presence_penalty: overlay.presence_penalty.or(self.presence_penalty),
+            seed: overlay.seed.or(self.seed),
+            stop: overlay.stop.clone().or_else(|| self.stop.clone()),
+        }
+    }
+}
+
 /// Which max-tokens wire key OpenAI Chat Completions uses for a host.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum MaxTokensField {
