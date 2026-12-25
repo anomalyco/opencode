@@ -12,8 +12,7 @@ mod scroll;
 mod toolbar;
 pub(super) mod touch;
 
-#[cfg(any(not(target_arch = "wasm32"), feature = "web-preview"))]
-pub(super) use dock::composer_dock;
+pub(crate) use dock::composer_dock;
 #[cfg(all(not(target_arch = "wasm32"), feature = "stories"))]
 pub(crate) use dock::composer_in;
 pub(crate) use dock::{COMPOSER_EDITOR_REGION, note_draft_title_rendered};
@@ -338,9 +337,11 @@ impl ComposerHost for App {
     }
     fn composer_send(&mut self, tx: &mut Tx) {
         self.send(tx);
+        crate::shell::focus_mode::on_prompt_sent(self, tx);
     }
     fn composer_send_in_place(&mut self, tx: &mut Tx) {
         self.submit_mode(crate::send::SubmitMode::InPlace, tx);
+        crate::shell::focus_mode::on_prompt_sent(self, tx);
     }
     fn composer_shift_held(&self) -> bool {
         *self.kernel.slots.get(&crate::attachments::SHIFT_HELD)

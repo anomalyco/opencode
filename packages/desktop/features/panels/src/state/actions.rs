@@ -315,9 +315,20 @@ pub fn toggle_side_region(host: &mut dyn PanelsHost, tx: &mut Tx) {
     toggle_side_region_inner(host, tx, false);
 }
 
-/// Toggles the right-hand side region from the header/strip review toggle button itself.
+/// Toggles the right-hand side region from the header/strip panel toggle button itself.
 pub fn press_side_toggle(host: &mut dyn PanelsHost, tx: &mut Tx) {
+    if host.on_side_toggle(tx) {
+        return;
+    }
     toggle_side_region_inner(host, tx, true);
+}
+
+/// Opens or closes the right-hand side region idempotently (no-op when already in `open`).
+pub fn set_side_region_open(host: &mut dyn PanelsHost, open: bool, from_toggle: bool, tx: &mut Tx) {
+    if side_stored_open(host) == open {
+        return;
+    }
+    toggle_side_region_inner(host, tx, from_toggle);
 }
 
 fn capture_return_focus(sid: &str, tx: &Tx) -> Option<(String, String)> {

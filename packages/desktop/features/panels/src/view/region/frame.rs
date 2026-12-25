@@ -18,7 +18,7 @@ use crate::state::{
     CloseTabGuardEvent, FocusMode, ResolvedEntry, ResolvedRegion, resolve_side_region, side_open,
 };
 use crate::{SessionPane, SessionTabs};
-use crate::width::{side_slot_width, side_width, split_ratio};
+use crate::width::{side_width, split_ratio};
 
 /// Desktop's `panelOpacity` (`panel-motion.ts`): a side card's contents fade only across the
 /// last 15% of its travel, `min(1, (1 - closed) / 0.15)`. Over SIDE_SPRING (critically damped,
@@ -63,6 +63,7 @@ pub(super) struct SideFramePrep {
     pub w: f32,
     pub col_open: bool,
     pub in_strip: bool,
+    pub left_inset: f32,
     pub slot_w: f32,
     pub resizing_w: bool,
     pub resizing_split: bool,
@@ -98,7 +99,9 @@ pub(super) fn prepare_side_frame(
     let col_open = on_session && side_open(host) && w > 0.0;
     let in_strip = toggle_in_strip(host);
     let chrome = host.panel_chrome();
-    let slot_w = if col_open { side_slot_width(w) } else { 0.0 };
+    let flush = host.timeline_hidden();
+    let left_inset = 0.0;
+    let slot_w = if col_open { if flush { w } else { crate::width::side_slot_width(w) } } else { 0.0 };
     let side = host.side();
     let resizing_w = side.chat_resize.dragging() || host.sidebar_resizing();
     let resizing_split = side.split_resize.dragging();
@@ -125,7 +128,7 @@ pub(super) fn prepare_side_frame(
         SlotPhase::Resting(_) => follow_sidebar,
         SlotPhase::Dragging => false,
     };
-    let col_bottom = 8.0 + chrome.foot;
+    let col_bottom = if flush { 0.0 } else { 8.0 } + chrome.foot;
     let top = chrome.top;
     let layer_top = if scale > 0.0 {
         ((main_top * scale + 0.5).floor() + ((top - main_top) * scale + 0.5).floor()) / scale
@@ -137,6 +140,7 @@ pub(super) fn prepare_side_frame(
         w,
         col_open,
         in_strip,
+        left_inset,
         slot_w,
         resizing_w,
         resizing_split,
@@ -404,6 +408,12 @@ pub(super) fn prepare_open_side_body<'a>(
                 })
             }),
         };
+    let side_browser_auto = host.timeline_hidden() && reg.as_deref().is_some_and(|r| {
+        let stored = side.sessions.get(&r.session_id).map_or(SessionTabs::empty(), |st| &st.tab_state.tabs);
+        held.0.or_else(|| r.pane_active(SessionPane::Side, stored).and_then(|k| r.entry(&k)))
+            .is_some_and(|e| e.plugin == "browser" && host.browser_bar_auto_hide(SessionPane::Side, &e.tab.id))
+    });
+    let side_browser_shown = !side_browser_auto || host.browser_bar_shown(SessionPane::Side);
     let mut h = DefaultHasher::new();
     (
         (p.theme, p.generation, p.dark),
@@ -428,7 +438,7 @@ pub(super) fn prepare_open_side_body<'a>(
         (host.panel_tabs_stamp(), pose_chrome, reg_stamp, host.panel_header_window_drag()),
         host.plugin_surfaces_version(),
         host.plugin_tooltip_version(),
-        (composer_dims_strip, opencode_ui::style::a11y_active()),
+        (composer_dims_strip, opencode_ui::style::a11y_active(), host.timeline_hidden(), side_browser_auto, side_browser_shown),
     )
         .hash(&mut h);
     OpenSideBodyPrep {
@@ -472,9 +482,9 @@ pub(super) fn finish_side_region(
     let column = col()
         .key("side-column")
         .pin(
-            Some(SIDE_BLEED),
+            Some(SIDE_BLEED + prep.left_inset),
             Some(prep.layer_top),
-            prep.follow_sidebar.then_some(prep.slot_w - prep.w),
+            prep.follow_sidebar.then_some(prep.slot_w - prep.w - prep.left_inset),
             Some(prep.col_bottom - (prep.layer_top - prep.top)),
         )
         .paint_contained_self();
@@ -603,7 +613,7 @@ pub(super) fn finish_story_card(
     bottom_corners: Option<[f32; 2]>,
 ) -> El {
     card_frame(p)
-        .child(wrap_body_clip(p, body, true, bottom_corners))
+        .child(wrap_body_clip(p, body, true, false, bottom_corners))
         .key("side-panel")
         .size(width, height)
 }
@@ -630,13 +640,9 @@ pub(super) fn side_bottom_corners(
 /// so slide start and settle switch between axis-aligned `clip_soft(0.0)` and rounded clipping
 /// without rebuilding the retained side-body region.
 #[inline(never)]
-pub(super) fn wrap_body_clip(
-    p: &Pal,
-    body: El,
-    clip_rounded: bool,
-    bottom_corners: Option<[f32; 2]>,
-) -> El {
+pub(super) fn wrap_body_clip(p: &Pal, body: El, clip_rounded: bool, flush: bool, bottom_corners: Option<[f32; 2]>) -> El {
     let mut wrap = col().key("side-body-clip").w_full().grow(1.0).min_h(0.0);
+    if flush { return wrap.clip_soft(0.0).child(body); }
     // While the side slot slides open or shut (`slot_w < w`), `side-region-clip` cuts across the
     // panel; axis-aligned `clip_soft(0.0)` avoids forcing an off-screen pass (`cut != mask`) each
     // slide frame, while settled open restores exact rounded clipping with zero extra passes.

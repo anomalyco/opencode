@@ -15,6 +15,7 @@ mod field_selection;
 pub use field_selection::{SystemAccentGuard, enter_system_accent};
 pub mod find_bar;
 pub mod focus;
+pub mod glass;
 pub mod go_meter;
 pub mod inline;
 pub mod keycap;

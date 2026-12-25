@@ -180,19 +180,22 @@ fn surface_inner<S: 'static>(p: &Pal, look: Look, key: String, label: String) ->
 }
 
 fn surface_shell(p: &Pal, look: Look, key: String, label: String) -> El {
-    col()
+    let base = col()
         .key(key)
         .role("menu")
         .label(label)
         .radius(look.radius())
-        .fill(p.layer1)
-        .elevate(p.floating)
         .clip_soft(0.0)
         .transition(Transition::none())
         // Its height and rows follow a filter in the keystroke, and what it holds comes and goes
         // with it, in commits that play its entrance or exit.
         .motion(rune::Spring::NONE)
-        .instant_changes()
+        .instant_changes();
+    if crate::glass::is_active() {
+        crate::glass::apply(base, crate::glass::popover_tier())
+    } else {
+        base.fill(p.layer1).elevate(p.floating)
+    }
 }
 
 /// Puts `surface` on `side` of the element keyed `anchor`, `gap` away. It flips when it doesn't
@@ -755,7 +758,14 @@ fn composer_popup_inner(
     };
     let frame = match style {
         ComposerPopupStyle::ListSurface => surface_shell(p, LIST, spec.key.to_owned(), spec.label.to_owned()),
-        ComposerPopupStyle::ComposerRaised => col().elevate(p.raised).key(spec.key).radius(10.0).fill(crate::style::composer_fill(p)),
+        ComposerPopupStyle::ComposerRaised => {
+            let base = col().key(spec.key).radius(10.0);
+            if crate::glass::is_active() {
+                crate::glass::apply(base, crate::glass::GlassTier::Popover)
+            } else {
+                base.elevate(p.raised).fill(crate::style::composer_fill(p))
+            }
+        }
     };
     frame
         .role("listbox").label(spec.label).above("composer", 8.0).w(spec.width).clip_soft(0.0).transition(Transition::none())

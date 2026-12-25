@@ -633,10 +633,15 @@ fn menu_impl(s: &App, p: &Pal) -> Option<[El; 2]> {
     let active_plugin = s.kernel.slots.get(&ADD_MENU).active_plugin.as_deref().filter(|&pk| plugin_add.iter().any(|(k, _, en, _)| *en && k.as_str() == pk));
     // `menu-v2-content` (`menu.css:6-21`): layer 1, 2 pt inset, 6 pt corners, floating elevation.
     // `on_key` runs before `focus_key` so `web_focus` Enter does not hit the backdrop-guard `on_press`.
-    let mut menu = col()
+    let base_menu = col()
         .key("add-menu").role("menu").label_static(t!("ui.common.add"))
         .focusable(true).tab_index(-1).no_focus_ring()
-        .above("add", 6.0).min_w(180.0).padding(2.0).radius(6.0).fill(p.layer1).elevate(p.floating)
+        .above("add", 6.0).min_w(180.0).padding(2.0).radius(6.0);
+    let mut menu = (if opencode_ui::glass::is_active() {
+        opencode_ui::glass::apply_menu(base_menu)
+    } else {
+        base_menu.fill(p.layer1).elevate(p.floating)
+    })
         .transition(crate::popover::motion::transition(&s.diag.knobs, rune::Side::Top, rune::Align::Start))
         .instant_changes().on_key(App::add_key).on_press(|_: &mut App| {});
     if let Some(pk) = active_plugin {

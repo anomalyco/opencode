@@ -149,20 +149,23 @@ fn frame_shell(p: &Pal, width: f32, list_h: f32, search: El, row_els: Vec<El>, w
         // Opt out of GPU pose-only scroll so `window_layout_with` wakes on band crossings.
         viewport = viewport.on_scroll_offset(|_| {});
     }
-    col()
-        .elevate(p.raised)
+    let base = col()
         .key("history")
         .above("composer", 8.0)
         .w(width)
         .padding(PAD)
         .radius(10.0)
-        .fill(composer_fill(p))
         .clip_soft(0.0)
         .transition(Transition::none())
         .preserve_focus_on_press(true)
         .child(search)
         // `MenuScroll` (`editor.tsx:1314`).
-        .child(scroller("history-scroll").bar(Bar::MenuScroll).build::<()>(p, viewport, items))
+        .child(scroller("history-scroll").bar(Bar::MenuScroll).build::<()>(p, viewport, items));
+    if opencode_ui::glass::is_active() {
+        opencode_ui::glass::apply(base, opencode_ui::glass::GlassTier::Popover)
+    } else {
+        base.elevate(p.raised).fill(composer_fill(p))
+    }
 }
 
 pub fn view<H: SuggestionsHost + 'static>(s: &H, p: &Pal, cx: &Cx<H>) -> Option<El> {

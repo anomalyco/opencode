@@ -188,8 +188,8 @@ pub(super) fn setup_waker(s: &mut App, w: Waker) {
 }
 
 fn render_ready_overlay(s: &App, cx: &Cx<App>, m: MentionsModule) -> Vec<El> {
-    let p = &crate::palette::pal(s.dark(cx));
-    (m.view)(s, p, cx).into_iter().collect()
+    let hud = crate::shell::focus_mode::enter_overlay_palette(s, cx);
+    (m.view)(s, &hud, cx).into_iter().collect()
 }
 
 pub(super) fn is_open(s: &App) -> bool {

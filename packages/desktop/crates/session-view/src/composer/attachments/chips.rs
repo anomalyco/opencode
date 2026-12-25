@@ -194,11 +194,12 @@ fn chips_inner(s: &dyn ops::ChipsOps, p: &Pal) -> Option<El> {
     // fade on each side that shows while chips hide under it (`attachments.css`).
     let fade = |key: &'static str, side: &'static rune::tls::LocalKey<Live<f32>>, angle: f32| {
         let (left, right) = if angle > 0.0 { (Some(0.0), None) } else { (None, Some(0.0)) };
+        let fade_color = if opencode_ui::glass::is_active() { rune::Color::TRANSPARENT } else { p.bg_base };
         side.with(|o| {
             el().key(key)
                 .pin(left, Some(0.0), right, Some(0.0))
                 .w(24.0)
-                .linear_gradient(angle, [(0.0, p.bg_base), (1.0, p.bg_base.alpha(0.0))])
+                .linear_gradient(angle, [(0.0, fade_color), (1.0, fade_color.alpha(0.0))])
                 .live_opacity(o)
                 .inert()
         })

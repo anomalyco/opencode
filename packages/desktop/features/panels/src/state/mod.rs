@@ -26,7 +26,7 @@ use crate::{Launch, PanelLauncherDesc, PanelRegistration, PanelTabDesc, SessionP
 pub use actions::{
     adopt_child_strip, begin_keeping_keyboard, close_side_tab, close_side_tab_for_session, dismiss_side_new_tab, end_keeping_keyboard, finish_show_pane_tab,
     hide_side_tab, keeping_keyboard, move_side_tab, open_side_new_tab, open_side_tab, open_side_tab_for_session,
-    press_side_toggle, promote_preview_tab, reopen_closed_side_tab, routed_unlisted, select_side_tab, show_pane_tab, show_side_tab,
+    press_side_toggle, promote_preview_tab, reopen_closed_side_tab, routed_unlisted, select_side_tab, set_side_region_open, show_pane_tab, show_side_tab,
     sync_empty_side, toggle_bottom_region, toggle_side_region,
 };
 pub(crate) use actions::shut_side_region_left_empty;

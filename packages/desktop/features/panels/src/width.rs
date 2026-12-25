@@ -322,6 +322,9 @@ pub fn side_wide(host: &dyn PanelsHost) -> bool {
 
 /// The chat panel's width beside an open side region (`resizedWidth`).
 pub fn chat_width(host: &dyn PanelsHost, zoomed_w: f32) -> f32 {
+    if host.timeline_hidden() {
+        return 0.0;
+    }
     let avail = session_row_available(host, zoomed_w);
     if active_compact_in_pane(host, SessionPane::Side).is_some() {
         let min_total = SESSION_MIN_W + COMPACT_SIDE_W;
@@ -334,8 +337,12 @@ pub fn chat_width(host: &dyn PanelsHost, zoomed_w: f32) -> f32 {
     clamp_session_width(width, avail, side_wide(host), resized)
 }
 
-/// The side region's open width: what the chat panel leaves of the row.
+/// The side region's open width: what the chat panel leaves of the row (or the full row width
+/// with no outer left/right insets when the timeline is hidden).
 pub fn side_width(host: &dyn PanelsHost, zoomed_w: f32) -> f32 {
+    if host.timeline_hidden() {
+        return (zoomed_w - host.sidebar_shown_w()).max(0.0);
+    }
     let avail = session_row_available(host, zoomed_w);
     (avail - chat_width(host, zoomed_w)).max(0.0)
 }

@@ -231,7 +231,7 @@ impl List {
     fn header_inner(&mut self, p: &Pal, key: String, label: &str) {
         let top = if self.logical_count == 0 { (self.look.head - self.top).max(0.0) } else { self.look.head };
         let mut h = DefaultHasher::new();
-        (p.theme, p.generation, p.dark, p.forced, p.readable).hash(&mut h);
+        (p.theme, p.generation, p.dark, p.forced, p.readable, crate::glass::stamp()).hash(&mut h);
         (self.key.as_str(), key.as_str(), label, top.to_bits(), self.stuck.is_some()).hash(&mut h);
         (
             self.look.inset.to_bits(),

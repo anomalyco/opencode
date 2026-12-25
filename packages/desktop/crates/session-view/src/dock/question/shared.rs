@@ -61,10 +61,15 @@ pub(super) fn options_scroll<S: DockHost>(s: &S, form_id: &str, tab: usize, oute
 #[inline(never)]
 fn wrap_body_card_inner(p: &Pal, fade: Transition, header: El, options: Option<El>, extra: Option<El>, layout: ([f32; 4], f32, Option<f32>)) -> El {
     let (pad, gap, max_h) = layout;
-    let body = col()
+    let base = col()
         .key("question").w_full().pt(pad[0]).pr(pad[1]).pb(pad[2]).pl(pad[3]).gap(gap)
-        .radius(crate::composer::RADIUS).fill(p.bg_base).transition(fade)
-        .child(header).children(options).children(extra).elevate(p.raised);
+        .radius(crate::composer::RADIUS).transition(fade)
+        .child(header).children(options).children(extra);
+    let body = if opencode_ui::glass::is_active() {
+        opencode_ui::glass::apply(base, opencode_ui::glass::GlassTier::Popover)
+    } else {
+        base.fill(p.bg_base).elevate(p.raised)
+    };
     match max_h { Some(m) => body.max_h(m), None => body }
 }
 

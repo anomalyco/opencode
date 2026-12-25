@@ -255,15 +255,19 @@ fn speed_submenu_layout(offered: &[Speed], menu_w: f32, win_w: f32) -> SpeedMenu
 
 #[inline(never)]
 fn speed_submenu_surface_face(p: &Pal, width: f32) -> El {
-    col()
+    let shell = col()
         .key("model-presets-speeds")
         .role("menu")
         .label_static(opencode_i18n::t!("model.presets.speeds"))
         .w(width)
         .padding(4.0)
-        .radius(8.0)
-        .fill(p.layer2)
-        .elevate(p.floating)
+        .radius(8.0);
+    let shell = if opencode_ui::glass::is_active() {
+        opencode_ui::glass::apply_menu(shell)
+    } else {
+        shell.fill(p.layer2).elevate(p.floating)
+    };
+    shell
         .transition(Transition::none())
         .motion(Spring::NONE)
         .preserve_focus_on_press(true)

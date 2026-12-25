@@ -548,8 +548,8 @@ impl Feature<App> for ComposerInputFeature {
             OverlayRegistration::<App>::new("overlay.add_menu")
                 .with_is_open(|s| s.kernel.slots.get(&crate::add_menu::ADD_MENU).open())
                 .with_render(crate::overlays::layer::SURFACE_POPOVER, |s, cx| {
-                    let p = &crate::palette::pal(s.dark(cx));
-                    crate::add_menu::menu(s, p).into_iter().flatten().collect()
+                    let hud = crate::shell::focus_mode::enter_menu_palette(s, cx);
+                    crate::add_menu::menu(s, &hud).into_iter().flatten().collect()
                 })
                 .above("overlay.history_suggestions"),
         );

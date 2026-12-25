@@ -348,7 +348,7 @@ fn permission_card_frame(
             .child(deny)
             .child(approve),
     );
-    col()
+    let card = col()
         .key(PERMISSION_FOCUS)
         .role("region")
         .labelled_by("permission-title")
@@ -360,13 +360,17 @@ fn permission_card_frame(
         .padding(12.0)
         .gap(10.0)
         .radius(crate::composer::RADIUS)
-        .fill(crate::composer::composer_fill(p))
-        .box_shadow(Pal::ring_out(p.bg_base))
-        .elevate(p.raised)
         .transition(fade)
         .children(header)
         .children(details)
-        .child(footer)
+        .child(footer);
+    if opencode_ui::glass::is_active() {
+        opencode_ui::glass::apply(card, opencode_ui::glass::GlassTier::Popover)
+    } else {
+        card.fill(crate::composer::composer_fill(p))
+            .box_shadow(Pal::ring_out(p.bg_base))
+            .elevate(p.raised)
+    }
 }
 
 /// The approval covers future runs of the named automation rather than a single invocation.

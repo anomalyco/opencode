@@ -5,10 +5,11 @@ use std::any::Any;
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
 
-use rune::{Color, El, col, el, text};
+use rune::{Anim, Color, El, PointerEvent, Tx, col, el, text};
 use opencode_ui::palette::Pal;
 use opencode_ui::virtual_key::{with_prefixed_key, with_stack_key_parts};
 
+use super::SIDE_SPRING;
 use crate::host::PanelsHost;
 use crate::keys::closing_side_entry;
 use crate::menus::{LauncherPoseInput, launcher_pose_scroll, new_tab_view_in_pane};
@@ -175,10 +176,14 @@ struct TabBarRender<'a> {
     compact_side: bool,
 }
 
+/// Rendered height of `plugins/browser/panel.js`'s address bar (`43 pt` border-box row + `1 pt` rule).
+pub(crate) const BROWSER_BAR_H: f32 = 44.0;
+
 trait PaneBoxOps {
     fn render_bar(&self, p: &Pal, bar: &TabBarRender<'_>) -> El;
     fn new_tab_view(&self, p: &Pal, reg: &ResolvedRegion, pane: SessionPane, pane_w: f32, pose: LauncherPoseInput) -> El;
     fn wire_background_press(&self, frame: El, pane: SessionPane) -> El;
+    fn wire_browser_bar_hover(&self, frame: El, tab_bar_h: f32) -> El;
 }
 
 impl<H: PanelsHost + 'static> PaneBoxOps for H {
@@ -200,6 +205,20 @@ impl<H: PanelsHost + 'static> PaneBoxOps for H {
 
     fn wire_background_press(&self, frame: El, pane: SessionPane) -> El {
         frame.on_background_press(move |s: &mut H| focus_pane_background(s, pane))
+    }
+
+    fn wire_browser_bar_hover(&self, frame: El, tab_bar_h: f32) -> El {
+        frame
+            .on_pointer_move_local(move |s: &mut H, ev: PointerEvent, tx: &mut Tx| {
+                s.on_browser_pane_pointer(ev.y, tab_bar_h, tx);
+            })
+            .on_hover_change(|s: &mut H, inside: bool, tx: &mut Tx| {
+                if !inside {
+                    s.on_browser_pane_leave(tx);
+                } else {
+                    tx.live_only();
+                }
+            })
     }
 }
 
@@ -349,10 +368,27 @@ fn pane_box_inner(host: &dyn PanelsHost, ops: &dyn PaneBoxOps, p: &Pal, args: Pa
         is_owner: pose_owner == Some(pane),
         env_scale,
     };
+    let selected = if shown_new.is_some() {
+        None
+    } else {
+        held.or_else(|| pane_active.as_deref().and_then(|k| reg.entry(k)))
+    };
+    let tab_bar_h = if hide_bar {
+        0.0
+    } else if pane == SessionPane::Bottom && compact_active {
+        crate::width::COMPACT_BOTTOM_BAR_H + 0.5
+    } else if pane != SessionPane::Bottom && pane_size.0 <= 88.0 {
+        crate::width::COMPACT_SIDE_BAR_H + 0.5
+    } else {
+        48.5
+    };
+    let auto_hide_bar = selected.is_some_and(|e| e.plugin == "browser" && host.browser_bar_auto_hide(pane, &e.tab.id));
+    let bar_shown = !auto_hide_bar || host.browser_bar_shown(pane);
+
     let content = if shown_new.is_some() {
         ops.new_tab_view(p, reg, pane, pane_size.0, pose_input)
-    } else if let Some(selected) = held.or_else(|| pane_active.as_deref().and_then(|k| reg.entry(k))) {
-        render_selected_panel(host, p, reg, pane, pane_size, env_scale, selected, hide_bar, compact_active, pane_visible)
+    } else if let Some(selected) = selected {
+        render_selected_panel(host, p, reg, pane, pane_size, env_scale, selected, tab_bar_h, auto_hide_bar, bar_shown, pane_visible)
     } else if unlisted && stored.all.iter().any(|k| host.side_tab_on_active_server(k)) {
         // Desktop lists a restored tab hidden while its plugin loads the session's store (`btw/renderer.tsx`):
         // no tab is drawn and the pane stays blank; the placeholder is for a strip that stores no tab.
@@ -364,18 +400,23 @@ fn pane_box_inner(host: &dyn PanelsHost, ops: &dyn PaneBoxOps, p: &Pal, args: Pa
     };
 
     let slug = pane_slug(pane);
-    let frame = ops.wire_background_press(
+    let mut frame = ops.wire_background_press(
         with_prefixed_key("pane-", slug, |k| col().key(k)).w_full().min_w(0.0).min_h(0.0),
         pane,
     );
+    if auto_hide_bar {
+        frame = ops.wire_browser_bar_hover(frame, tab_bar_h);
+    }
     // Keep `pane-panel-{slug}` mounted unconditionally so showing or hiding the tab bar, opening a
     // launcher, or emptying the pane does not shift descendant key paths and drop focus or scroll.
     let mut panel = with_prefixed_key("pane-panel-", slug, |k| col().key(k))
         .w_full()
         .grow(1.0)
         .shrink()
-        .min_w(0.0)
         .min_h(0.0);
+    if auto_hide_bar {
+        panel = panel.clip_soft(0.0);
+    }
     if let Some(bar) = bar {
         let is_compact = side_pane && compact_bar;
         let active_tab_key = if let Some(nt) = shown_new {
@@ -450,6 +491,8 @@ fn compute_bar_hash(
             (
                 host.panel_end_slots_version(),
                 pane == SessionPane::Side && host.panel_header_window_drag(),
+                if pane == SessionPane::Side { host.panel_chrome().lead_inset.to_bits() } else { 0 },
+                host.timeline_hidden(),
             ),
         ),
     )
@@ -486,27 +529,20 @@ fn render_selected_panel(
     pane_size: (f32, f32),
     env_scale: f32,
     selected: &ResolvedEntry,
-    hide_bar: bool,
-    compact_active: bool,
+    bar_h: f32,
+    auto_hide_bar: bool,
+    bar_shown: bool,
     visible: bool,
 ) -> El {
-    let bar_h = if hide_bar {
-        0.0
-    } else if pane == SessionPane::Bottom && compact_active {
-        crate::width::COMPACT_BOTTOM_BAR_H + 0.5
-    } else if pane != SessionPane::Bottom && pane_size.0 <= 88.0 {
-        crate::width::COMPACT_SIDE_BAR_H + 0.5
-    } else {
-        48.5
-    };
     let side = host.side_untracked();
+    let avail_h = (pane_size.1 - bar_h).max(1.0) + if auto_hide_bar { BROWSER_BAR_H } else { 0.0 };
     let vctx = PanelViewCtx {
         plugin: selected.plugin,
         session_id: &reg.view_session,
         directory: &reg.directory,
         project_id: &reg.project_id,
         pane,
-        pane_size: (pane_size.0, (pane_size.1 - bar_h).max(1.0)),
+        pane_size: (pane_size.0, avail_h),
         env_scale,
         tab: &selected.tab,
         visible,
@@ -518,7 +554,15 @@ fn render_selected_panel(
         Some(g) => with_stack_key_parts(&["panel-", selected.plugin, "-", g], |k| col().key(k)),
         None => with_prefixed_key("panel-", &selected.key, |k| col().key(k)),
     };
-    wrap.w_full().grow(1.0).min_h(0.0).child(panel_el)
+    if auto_hide_bar {
+        let sw = opencode_ui::style::settled_software();
+        wrap.pin(Some(0.0), Some(-BROWSER_BAR_H), Some(0.0), Some(0.0))
+            .offset(0.0, if bar_shown { BROWSER_BAR_H } else { 0.0 })
+            .offset_motion(if sw { Anim::INSTANT } else { SIDE_SPRING.into() })
+            .child(panel_el)
+    } else {
+        wrap.w_full().grow(1.0).min_h(0.0).child(panel_el)
+    }
 }
 
 /// A pane that shows nothing (`side-region.tsx`'s empty state): OpenCode's mark, 56 wide at 10%,

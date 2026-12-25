@@ -159,23 +159,42 @@ impl PanelsHost for App {
 
     fn panel_chrome(&self) -> PanelChrome {
         let c = crate::view::chrome();
+        let focused = crate::shell::focus_mode::is_active(self);
+        let lead_inset = if focused && c.sidebar_header() {
+            let open = *self.sidebar_open;
+            let ts = c.toggle_space(open || !self.shows_sidebar());
+            if ts > 0.0 { ts + 4.0 } else if !self.shows_sidebar() && c.lights_end > 0.0 { c.lights_end } else { 0.0 }
+        } else {
+            0.0
+        };
         let mut h = DefaultHasher::new();
-        (
-            c.lights_end.to_bits(),
-            c.row_h.to_bits(),
-            c.row_pad.to_bits(),
-            c.caption_w.to_bits(),
-            c.hairline.to_bits(),
-            std::mem::discriminant(&c.layout),
-            c.narrow,
-            c.bottom,
-        )
-            .hash(&mut h);
-        PanelChrome {
-            top: c.top(),
-            foot: c.foot(),
-            stamp: h.finish(),
-        }
+        (c.lights_end.to_bits(), c.row_h.to_bits(), c.row_pad.to_bits(), c.caption_w.to_bits(), c.hairline.to_bits(), std::mem::discriminant(&c.layout), c.narrow, c.bottom, lead_inset.to_bits(), focused).hash(&mut h);
+        PanelChrome { top: c.top(), foot: c.foot(), lead_inset, stamp: h.finish() }
+    }
+
+    fn timeline_hidden(&self) -> bool {
+        crate::shell::focus_mode::is_active(self)
+    }
+
+    fn on_side_toggle(&mut self, tx: &mut Tx) -> bool {
+        crate::shell::focus_mode::cycle_panel_layout(self, tx);
+        true
+    }
+
+    fn browser_bar_auto_hide(&self, pane: SessionPane, tab_id: &str) -> bool {
+        pane == SessionPane::Side && crate::shell::focus_mode::browser_bar_auto_hide(self, tab_id)
+    }
+
+    fn browser_bar_shown(&self, pane: SessionPane) -> bool {
+        pane != SessionPane::Side || crate::shell::focus_mode::browser_bar_shown(self)
+    }
+
+    fn on_browser_pane_pointer(&mut self, y: f32, tab_bar_h: f32, tx: &mut Tx) {
+        crate::shell::focus_mode::on_browser_pane_pointer(self, y, tab_bar_h, tx);
+    }
+
+    fn on_browser_pane_leave(&mut self, tx: &mut Tx) {
+        crate::shell::focus_mode::on_browser_pane_leave(self, tx);
     }
 
     fn panel_header_window_drag(&self) -> bool {
@@ -244,7 +263,9 @@ impl PanelsHost for App {
 
     fn panel_tabs_stamp(&self) -> u64 { tabs_stamp::panel_tabs_stamp(self) }
     fn panel_end_slots_version(&self) -> u64 { crate::plugin_host::panel_end_slots_version(self) }
-    fn panel_end_slots(&self, p: &Pal, sid: &str, pane: SessionPane) -> Vec<El> { crate::plugin_host::panel_end_slots(self, p, sid, pane) }
+    fn panel_end_slots(&self, p: &Pal, sid: &str, pane: SessionPane) -> Vec<El> {
+        crate::plugin_host::panel_end_slots(self, p, sid, pane)
+    }
     fn panel_new_slots(&self, p: &Pal, sid: &str, pane: SessionPane, w: f32) -> Vec<El> { crate::plugin_host::panel_new_slots(self, p, sid, pane, w) }
     fn panel_new_list_slots(&self, p: &Pal, sid: &str, pane: SessionPane, w: f32) -> Vec<El> { crate::plugin_host::panel_new_list_slots(self, p, sid, pane, w) }
 
@@ -339,7 +360,7 @@ impl PanelsHost for App {
     }
 
     fn on_side_visibility_changed(&mut self, tx: &mut Tx) {
-        if !self.side_open() { crate::files::split::cancel_review_opens(self); crate::files::split::cancel_file_opens(self, None); }
+        if !self.side_open() { crate::shell::focus_mode::on_side_closed(self, tx); crate::files::split::cancel_review_opens(self); crate::files::split::cancel_file_opens(self, None); }
         if !self.side_open() && !self.bottom_open() { crate::terminal::split::cancel_pending_opens(self, "Terminal panel hidden"); }
         self.sync_visible_browser_tabs();
         trim_panel_root_cache(self, false);
@@ -749,7 +770,7 @@ impl Feature<App> for PanelsFeature {
         builder.add_command(
             CommandEntry::<App>::from_key(
                 "side",
-                opencode_i18n::key!("command.review.toggle"),
+                opencode_i18n::key!("rune.panel.toggle"),
                 crate::commands::order::SIDE,
                 |s, tx| s.toggle_side_region(tx),
             )

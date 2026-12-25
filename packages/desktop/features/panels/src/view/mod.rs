@@ -33,18 +33,26 @@ pub const SIDE_REST: f64 = 1.0;
 
 const INSTANT: Anim = Anim::INSTANT;
 
-/// The review toggle's own glyph (`session-header-actions.tsx`), mirrored so its pane sits on
-/// the right, as Desktop draws it at 16 px.
-static LAYOUT_RIGHT: Icon = Icon {
+/// Three-state panel layout glyphs on the `20×20` layout grid (`2.917..17.084`):
+/// - `LAYOUT_RIGHT`: chat only (unfilled frame with centered bottom composer bar).
+/// - `LAYOUT_RIGHT_FULL`: 50/50 split (unfilled left pane, tinted right pane).
+/// - `LAYOUT_FULL`: full panel (full tinted canvas with centered bottom composer bar).
+pub static LAYOUT_RIGHT: Icon = Icon {
     name: "layout-right",
     view: 20.0,
-    body: r#"<g transform="matrix(-1 0 0 1 20 0)"><path d="M2.917 2.916H17.084V17.083H2.917ZM7.917 2.916V17.083" stroke="currentColor" stroke-linecap="square"/></g>"#,
+    body: r#"<path d="M2.917 2.916H17.084V17.083H2.917Z" stroke="currentColor" stroke-linecap="square"/><rect x="6.25" y="13.3" width="7.5" height="1.6" fill="currentColor"/>"#,
 };
 
-static LAYOUT_RIGHT_FULL: Icon = Icon {
+pub static LAYOUT_RIGHT_FULL: Icon = Icon {
     name: "layout-right-full",
     view: 20.0,
-    body: r#"<g transform="matrix(-1 0 0 1 20 0)"><path d="M2.917 2.916H7.917V17.083H2.917Z" fill="currentColor"/><path d="M2.917 2.916H17.084V17.083H2.917ZM7.917 2.916V17.083" stroke="currentColor" stroke-linecap="square"/></g>"#,
+    body: r#"<path d="M10 2.916H17.084V17.083H10Z" fill="currentColor" fill-opacity="0.20"/><path d="M2.917 2.916H17.084V17.083H2.917ZM10 2.916V17.083" stroke="currentColor" stroke-linecap="square"/>"#,
+};
+
+pub static LAYOUT_FULL: Icon = Icon {
+    name: "layout-full",
+    view: 20.0,
+    body: r#"<path d="M2.917 2.916H17.084V17.083H2.917Z" fill="currentColor" fill-opacity="0.20"/><path d="M2.917 2.916H17.084V17.083H2.917Z" stroke="currentColor" stroke-linecap="square"/><rect x="6.25" y="13.3" width="7.5" height="1.6" fill="currentColor"/>"#,
 };
 
 /// The split's `ResizeHandle` (`direction="vertical" edge="start"`, `resize-handle.css`,
@@ -64,11 +72,17 @@ fn split_handle<H: PanelsHost + 'static>(col_h: f32, split_h: f32, anchor_h: f32
 /// inside `side-region-clip` while its glyph cross-fades `LAYOUT_RIGHT` <-> `LAYOUT_RIGHT_FULL`.
 /// While the open strip owns the toggle (`toggle_in_strip`), `side-toggle-slot` holds the Tab stop
 /// right after the strip's `+` (`opencode#65213`, `UP-131`) and `side-toggle` draws its focus ring.
-pub fn side_toggle<H: PanelsHost + 'static>(host: &H, p: &Pal) -> Option<El> {
-    Some(
-        side_toggle_shell(host, p)?
-            .on_press(|s: &mut H, tx: &mut Tx| press_side_toggle(s, tx)),
-    )
+/// Unpinned 28×28 panel toggle button paired with its `(top, right)` anchor insets in `window`.
+pub struct SideToggle {
+    pub el: El,
+    pub top: f32,
+    pub right: f32,
+}
+
+pub fn side_toggle<H: PanelsHost + 'static>(host: &H, p: &Pal) -> Option<SideToggle> {
+    let mut toggle = side_toggle_shell(host, p)?;
+    toggle.el = toggle.el.on_press(|s: &mut H, tx: &mut Tx| press_side_toggle(s, tx));
+    Some(toggle)
 }
 
 /// Whether the floating top-end `side-toggle` chrome button is shown: active session header in a
@@ -95,29 +109,32 @@ pub fn toggle_in_strip(host: &dyn PanelsHost) -> bool {
     side_open(host) && toggle_in_strip_when_open(host)
 }
 
-fn side_toggle_shell(host: &dyn PanelsHost, p: &Pal) -> Option<El> {
+fn side_toggle_shell(host: &dyn PanelsHost, p: &Pal) -> Option<SideToggle> {
     // A narrow window has none (`screen.tsx:456`).
     if !side_toggle_shown(host) {
         return None;
     }
     let open = side_open(host);
+    let expanded = open && host.timeline_hidden();
     let laid_w = host.side().laid_w.get();
     let in_strip = open && !crate::width::side_bar_hidden(host) && session_row_available(host, laid_w) > 0.0;
     // On the session header's and strip's centre line, 12 pt inside the card's end edge (`8 + 12 = 20`).
     // When the side region is open without a tab bar (sole-tab compact strip), slide inward on
-    // `SIDE_SPRING` along the chat panel's end edge.
-    let side_offset = if open && !in_strip {
+    // `SIDE_SPRING` along the chat panel's end edge (never when expanded full width).
+    let side_offset = if open && !in_strip && !expanded {
         side_slot_width(side_width(host, laid_w))
     } else {
         0.0
     };
+    let top = host.panel_chrome().top + 10.0;
+    let right = if expanded { 12.0 } else { 20.0 + side_offset };
     let sw = opencode_ui::style::settled_software();
     let icon_fade: Anim = if sw { INSTANT } else { SIDE_SPRING.into() };
+    let label = opencode_i18n::t!("rune.panel.toggle");
     let mut toggle = el()
         .key("side-toggle")
-        .pin(None, Some(host.panel_chrome().top + 10.0), Some(20.0 + side_offset), None)
-        .motion(if sw { Spring::NONE } else { SIDE_SPRING })
-        .help(opencode_i18n::t!("command.review.toggle"))
+        .help(label)
+        .help_side(rune::Side::Left)
         .help_keys(Bind::SideToggle.keycaps())
         .size(28.0, 28.0)
         .radius(6.0)
@@ -137,30 +154,35 @@ fn side_toggle_shell(host: &dyn PanelsHost, p: &Pal) -> Option<El> {
     } else {
         toggle
             .role("button")
-            // `SessionHeaderActions`: "Toggle review" and its keybind in the tooltip under it.
-            .label_static(opencode_i18n::t!("command.review.toggle"))
+            .label_static(label)
             .expanded(open)
             .focus_inset(p)
     };
-    Some(
-        toggle
-            .child(
-                icon(&LAYOUT_RIGHT_FULL, 16.0)
-                    .color(p.icon_muted)
-                    .mirror_in_rtl()
-                    .absolute(6.0, 6.0)
-                    .opacity(if open { 1.0 } else { 0.0 })
-                    .opacity_motion(icon_fade),
-            )
-            .child(
-                icon(&LAYOUT_RIGHT, 16.0)
-                    .color(p.icon_muted)
-                    .mirror_in_rtl()
-                    .absolute(6.0, 6.0)
-                    .opacity(if open { 0.0 } else { 1.0 })
-                    .opacity_motion(icon_fade),
-            ),
-    )
+    let el = toggle
+        .child(
+            icon(&LAYOUT_FULL, 16.0)
+                .color(p.icon_muted)
+                .absolute(6.0, 6.0)
+                .opacity(if expanded { 1.0 } else { 0.0 })
+                .opacity_motion(icon_fade),
+        )
+        .child(
+            icon(&LAYOUT_RIGHT_FULL, 16.0)
+                .color(p.icon_muted)
+                .mirror_in_rtl()
+                .absolute(6.0, 6.0)
+                .opacity(if open && !expanded { 1.0 } else { 0.0 })
+                .opacity_motion(icon_fade),
+        )
+        .child(
+            icon(&LAYOUT_RIGHT, 16.0)
+                .color(p.icon_muted)
+                .mirror_in_rtl()
+                .absolute(6.0, 6.0)
+                .opacity(if open { 0.0 } else { 1.0 })
+                .opacity_motion(icon_fade),
+        );
+    Some(SideToggle { el, top, right })
 }
 
 /// The chat panel's `ResizeHandle` (`screen.tsx`): 8 wide across the gap after the chat panel.
@@ -188,7 +210,7 @@ pub fn resize_handle<H: PanelsHost + 'static>(host: &H, _p: &Pal, zoomed_w: f32)
         None
     };
     // The left sidebar can resize the timeline without a mounted side region.
-    if !side_open(host) || zoomed_w <= 0.0 {
+    if host.timeline_hidden() || !side_open(host) || zoomed_w <= 0.0 {
         return estimate;
     }
     let side_w = side_width(host, zoomed_w);

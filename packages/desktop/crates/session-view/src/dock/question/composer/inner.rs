@@ -8,7 +8,7 @@ use super::super::shared::{
 };
 use super::super::{Enter, Problem, digit_option, enter, focus_in_options, submit_keys};
 use super::FOOTER_H;
-use crate::dock::{Variant, button, flat};
+use crate::dock::{Variant, button};
 use crate::focus::FocusExt;
 use crate::palette::{Elevate as _, Pal};
 
@@ -272,16 +272,19 @@ pub(super) fn composer_footer_frame(
         .mt(8.0)
         .transition(fade);
     if allow_custom {
-        base_footer
+        let foot = base_footer
             .padding(8.0)
             .gap(4.0)
             .items_end()
             .radius(crate::composer::RADIUS)
-            .fill(if p.dark { p.layer1 } else { p.bg_base })
-            .elevate(p.raised)
             .children(custom_mark)
             .child(input_wrap)
-            .child(actions_el)
+            .child(actions_el);
+        if opencode_ui::glass::is_active() {
+            opencode_ui::glass::apply(foot, opencode_ui::glass::GlassTier::Composer)
+        } else {
+            foot.fill(if p.dark { p.layer1 } else { p.bg_base }).elevate(p.raised)
+        }
     } else {
         base_footer.justify_end().child(actions_el)
     }
@@ -326,9 +329,9 @@ fn option_row(
         if picked && next_picked { 0.0 } else { 6.0 },
     );
     let bg = match (picked, active) {
-        (true, true) => flat(p.hover, p.layer2),
+        (true, true) => opencode_ui::glass::row_fill_picked_active(p),
         (true, false) => p.layer2,
-        (false, true) => p.layer1,
+        (false, true) => if opencode_ui::glass::is_active() { p.hover } else { p.layer1 },
         (false, false) => Color::TRANSPARENT,
     };
     let r = row()

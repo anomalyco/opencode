@@ -162,7 +162,8 @@ fn prepare_tab_bar(
     // (`tab-strip-scroll.ts`).
     let keys = pane_keys(pane);
     let controls = pane == SessionPane::Bottom || reserve_toggle;
-    let room = pane_w - 24.0 - if controls { 36.0 } else { 0.0 } - 36.0;
+    let lead_inset = if pane == SessionPane::Side { host.panel_chrome().lead_inset } else { 0.0 };
+    let room = pane_w - 24.0 - lead_inset - if controls { 36.0 } else { 0.0 } - 36.0;
     let new_natural = new_tab_natural();
     let active_of =
         |e: &ResolvedEntry| shown_new_id.is_none() && pane_active == Some(e.key.as_str());
@@ -300,9 +301,10 @@ fn side_toggle_slot_face(in_strip: bool) -> El {
     let slot = el().key("side-toggle-slot").size(28.0, 28.0);
     if in_strip {
         slot.role("button")
-            .label_static(opencode_i18n::t!("command.review.toggle"))
+            .label_static(opencode_i18n::t!("rune.panel.toggle"))
             .expanded(true)
-            .help(opencode_i18n::t!("command.review.toggle"))
+            .help(opencode_i18n::t!("rune.panel.toggle"))
+            .help_side(rune::Side::Left)
             .help_keys(opencode_ui::keymap::Bind::SideToggle.keycaps())
             .radius(6.0)
             .no_focus_ring()
@@ -321,6 +323,7 @@ fn assemble_tab_bar(
     strip: El,
     add_btn: El,
     compact: bool,
+    lead_inset: f32,
     end_slots: Vec<El>,
     trailing: Option<El>,
 ) -> El {
@@ -383,7 +386,7 @@ fn assemble_tab_bar(
     row()
         .w_full()
         .h(bar_h)
-        .pl(pad_x)
+        .pl(pad_x + lead_inset)
         .pr(pad_x)
         .gap(gap)
         .center_y()
@@ -504,7 +507,8 @@ fn tab_bar_inner(host: &dyn PanelsHost, ops: &dyn TabBarOps, p: &Pal, args: TabB
         None
     };
     let end_slots = host.panel_end_slots(p, session_id, pane);
-    let bar = assemble_tab_bar(p, prep.keys, viewport, fades, strip, add_btn, compact, end_slots, trailing);
+    let lead_inset = if pane == SessionPane::Side && !compact { host.panel_chrome().lead_inset } else { 0.0 };
+    let bar = assemble_tab_bar(p, prep.keys, viewport, fades, strip, add_btn, compact, lead_inset, end_slots, trailing);
     if pane == SessionPane::Side && !compact && host.panel_header_window_drag() { bar.window_drag_thresholded() } else { bar }
 }
 

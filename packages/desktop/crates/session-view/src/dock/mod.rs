@@ -113,7 +113,9 @@ pub trait DockHost: ComposerHost {
     }
     /// The height of the pane the dock sits in, which a long question keeps to part of.
     fn dock_pane_h(&self) -> Option<f32> {
-        ["story-session", "panel"].into_iter().find_map(|k| rune::memo::layout_with(k, |r| r[3]))
+        ["story-session", "panel", "window-main", "zoom"]
+            .into_iter()
+            .find_map(|k| rune::memo::layout_with(k, |r| r[3]))
     }
 }
 
@@ -249,6 +251,7 @@ pub fn button(p: &Pal, key: &str, label: &str, variant: Variant, hint: Option<&s
         Variant::Ghost => (Color::TRANSPARENT, p.text),
         // Dark's neutral fill is translucent (`alpha-light-6`), and the theme flattens it over
         // `bg-base`; the docks it sits on are `layer-01`, so it's laid over that instead.
+        Variant::Neutral if opencode_ui::glass::is_active() => (if p.dark { Color::WHITE.alpha(0.10) } else { Color::BLACK.alpha(0.06) }, p.text),
         Variant::Neutral if p.dark && p.theme == 0 => (flat(Color::WHITE.alpha(0.06), p.layer1), p.text),
         Variant::Neutral => (p.q.neutral, p.text),
         Variant::Submit => (p.q.submit, p.q.submit_text),

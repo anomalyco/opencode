@@ -163,7 +163,16 @@ pub(super) fn is_overlay_open(s: &App) -> bool {
 
 /// Renders the open picker overlay directly when ready, or via `LazyView` on split web.
 pub(super) fn render_layer(s: &App, cx: &mut Cx<App>) -> Vec<El> {
-    let p = &crate::palette::pal(s.dark(cx));
+    let use_hud = s.composer_ext.pickers.open().is_some_and(|k| !matches!(k, opencode_pickers::Kind::Project));
+    let win_pal;
+    let hud_pal;
+    let p: &opencode_ui::palette::Pal = if use_hud {
+        hud_pal = crate::shell::focus_mode::enter_menu_palette(s, cx);
+        &hud_pal
+    } else {
+        win_pal = crate::palette::pal(s.dark(cx));
+        &win_pal
+    };
     #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))] { (eager_module().view_layer)(s, p) }
     #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
     {

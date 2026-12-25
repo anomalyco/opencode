@@ -195,7 +195,7 @@ pub(super) fn prompt_pad_version(
         (&f.mime, &f.name, &f.path).hash(&mut h);
     }
     (
-        (p.theme, p.generation, p.dark, p.forced, p.readable, opencode_ui::readability::stamp()),
+        (p.theme, p.generation, p.dark, p.forced, p.readable, opencode_ui::readability::stamp(), opencode_ui::glass::stamp()),
         (opencode_ui::style::touch_controls(), opencode_ui::keymap::overrides::version(), opencode_i18n::locale().id()),
         (prep.shell, prep.fade, prep.empty, prep.assistive, prep.spellcheck, prep.smart_period, prep.text_replacement),
         (prep.ghost, &prep.placeholder.0, prep.active_popup, prep.active_option.as_deref()),

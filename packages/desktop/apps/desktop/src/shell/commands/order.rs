@@ -113,3 +113,5 @@ pub const MCP_TOGGLE: u16 = 540;
 pub const TEXT_RENDERING_CYCLE: u16 = 550;
 #[cfg(feature = "perf-monitor")]
 pub const PERF_TOGGLE: u16 = 560;
+pub const FOCUS_TOGGLE: u16 = 565;
+pub const FOCUS_OVERLAY_TOGGLE: u16 = 566;

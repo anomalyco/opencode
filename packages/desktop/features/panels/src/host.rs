@@ -15,6 +15,9 @@ pub struct PanelChrome {
     pub top: f32,
     /// Bottom inset above a bottom-mounted narrow titlebar.
     pub foot: f32,
+    /// Extra leading inset reserved in the top-level side tab strip (for traffic lights and
+    /// collapsed sidebar toggle when the main timeline is hidden in vertical-tab layout).
+    pub lead_inset: f32,
     /// Fingerprint of the full window chrome for `rune::region_with` invalidation.
     pub stamp: u64,
 }
@@ -87,8 +90,28 @@ pub trait PanelsHost: opencode_kernel::AppEnv {
     }
     /// Window chrome metrics for positioning and caching the side region.
     fn panel_chrome(&self) -> PanelChrome {
-        PanelChrome { top: 8.0, foot: 0.0, stamp: 0 }
+        PanelChrome { top: 8.0, foot: 0.0, lead_inset: 0.0, stamp: 0 }
     }
+    /// Whether the main session timeline is hidden so the side panel spans the full row width.
+    fn timeline_hidden(&self) -> bool {
+        false
+    }
+    /// Intercepts the side-panel toggle button press (returns `true` when handled, e.g. 3-state cycling).
+    fn on_side_toggle(&mut self, _tx: &mut Tx) -> bool {
+        false
+    }
+    /// Whether the 44 pt browser address bar should auto-hide for `tab_id` in `pane`.
+    fn browser_bar_auto_hide(&self, _pane: SessionPane, _tab_id: &str) -> bool {
+        false
+    }
+    /// Whether the auto-hiding browser address bar is currently revealed for `pane`.
+    fn browser_bar_shown(&self, _pane: SessionPane) -> bool {
+        true
+    }
+    /// Reports pointer `y` (local to the pane frame) while a browser tab auto-hides its address bar.
+    fn on_browser_pane_pointer(&mut self, _y: f32, _tab_bar_h: f32, _tx: &mut Tx) {}
+    /// Reports when the pointer leaves the pane frame while a browser tab auto-hides its address bar.
+    fn on_browser_pane_leave(&mut self, _tx: &mut Tx) {}
     /// Whether the top-level `Side` panel tab strip acts as a window drag surface (only when the
     /// host renders no main top titlebar row, such as macOS/Linux vertical tabs).
     fn panel_header_window_drag(&self) -> bool {

@@ -123,7 +123,8 @@ pub(super) fn setup_waker(s: &mut App, w: Waker) {
 }
 
 pub(super) fn render_slash_overlay(s: &App, cx: &Cx<App>) -> Vec<El> {
-    let p = &crate::palette::pal(s.dark(cx));
+    let hud = crate::shell::focus_mode::enter_overlay_palette(s, cx);
+    let p = &*hud;
     #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
     if lazy::input_ready_tracked(s).is_none() {
         return lazy::render_pending_overlay(s, p, cx, pending::PopoverSlot::Slash);
@@ -132,7 +133,8 @@ pub(super) fn render_slash_overlay(s: &App, cx: &Cx<App>) -> Vec<El> {
 }
 
 pub(super) fn render_directory_overlay(s: &App, cx: &Cx<App>) -> Vec<El> {
-    let p = &crate::palette::pal(s.dark(cx));
+    let hud = crate::shell::focus_mode::enter_overlay_palette(s, cx);
+    let p = &*hud;
     #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
     {
         (eager_module().directory_view)(s, p, cx).into_iter().collect()
@@ -142,7 +144,8 @@ pub(super) fn render_directory_overlay(s: &App, cx: &Cx<App>) -> Vec<El> {
 }
 
 pub(super) fn render_history_overlay(s: &App, cx: &Cx<App>) -> Vec<El> {
-    let p = &crate::palette::pal(s.dark(cx));
+    let hud = crate::shell::focus_mode::enter_overlay_palette(s, cx);
+    let p = &*hud;
     #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
     if lazy::input_ready_tracked(s).is_none() {
         return lazy::render_pending_overlay(s, p, cx, pending::PopoverSlot::History);

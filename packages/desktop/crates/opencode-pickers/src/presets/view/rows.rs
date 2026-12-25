@@ -51,7 +51,7 @@ fn preset_row_hash(
         RowKind::Model => (0u8, 0),
     };
     let mut h = FxHasher::default();
-    (type_id, p.theme, p.generation, p.dark, p.forced, p.readable).hash(&mut h);
+    (type_id, p.theme, p.generation, p.dark, p.forced, p.readable, opencode_ui::glass::stamp()).hash(&mut h);
     (
         opencode_i18n::locale().id(),
         opencode_i18n::direction() as u8,

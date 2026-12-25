@@ -37,6 +37,9 @@ fn point_in_rect(r: [f32; 4], [x, y]: [f32; 2]) -> bool {
 }
 
 fn point_in_panel_regions(s: &App, at: [f32; 2]) -> bool {
+    if crate::shell::focus_mode::point_in_floating_ui(s, at) {
+        return false;
+    }
     let side = s.kernel.slots.untracked(&SIDE);
     if side.menu.is_open() && side.drawn_rects.menu.get().is_some_and(|r| point_in_rect(r, at)) {
         return true;
@@ -133,6 +136,7 @@ pub(super) fn on_panel_focused(app: &mut App, plugin: &str, session: &str, tab: 
 
 pub(super) fn register(builder: &mut KernelBuilder<App>) {
     builder.register_slot(&SIDE_REOPENING);
+    crate::shell::focus_mode::register(builder);
     // A shortcut from the composer that moved the keyboard into the side region (its command
     // may run a frame later) leaves the selected tab's label muted (`FocusMode::Quiet`).
     // Known: `egg.poll` (in `INGEST_LOCAL`) and `notifications.poll` can focus the composer;
