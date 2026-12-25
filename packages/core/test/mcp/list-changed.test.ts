@@ -72,4 +72,42 @@ describe("MCP list-changed listen", () => {
       expect(listens).toHaveLength(2)
     }),
   )
+
+  it.effect("replays a tool list change announced before a handler is registered", () =>
+    Effect.gen(function* () {
+      const [client, server] = InMemoryTransport.createLinkedPair()
+      server.onmessage = (message: JSONRPCMessage) => {
+        if (!("method" in message)) return
+        if (message.method === "initialize" && "id" in message)
+          void server.send({
+            jsonrpc: "2.0",
+            id: message.id,
+            result: {
+              protocolVersion: message.params?.protocolVersion,
+              capabilities: { tools: { listChanged: true } },
+              serverInfo: { name: "tools", version: "1.0.0" },
+            },
+          })
+        // Announces a change while answering the first list, before a consumer registers for changes.
+        if (message.method === "tools/list" && "id" in message)
+          void server
+            .send({ jsonrpc: "2.0", method: "notifications/tools/list_changed" })
+            .then(() => server.send({ jsonrpc: "2.0", id: message.id, result: { tools: [] } }))
+      }
+      yield* Effect.promise(() => server.start())
+      const connection = yield* McpClient.connect({
+        server: "tools",
+        target: { type: "attached", transport: client, protocol: "legacy" },
+        directory: import.meta.dir,
+      })
+      yield* connection.tools()
+      yield* Effect.promise(() => Bun.sleep(10))
+      const changes = { count: 0 }
+      connection.onToolsChanged(() => changes.count++)
+      expect(changes.count).toBe(1)
+      // Replayed once: registering again does not announce the change a second time.
+      connection.onToolsChanged(() => changes.count++)
+      expect(changes.count).toBe(1)
+    }),
+  )
 })
