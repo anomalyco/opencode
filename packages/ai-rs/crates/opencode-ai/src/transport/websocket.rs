@@ -3000,7 +3000,8 @@ fn attach_body_if_missing(error: AiError, frame: &str) -> AiError {
 #[cfg(feature = "websocket")]
 mod live {
     use std::collections::BTreeMap;
-    use std::sync::Once;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::{Arc, Once};
 
     use bytes::Bytes;
     use futures_util::stream::{SplitSink, SplitStream};
@@ -3162,14 +3163,17 @@ mod live {
         fn take_split(&mut self) -> Option<SplitWebSocketChannel> {
             let stream = self.stream.take()?;
             let (sink, reader) = stream.split();
+            let oversized = Arc::new(AtomicBool::new(false));
             Some(SplitWebSocketChannel {
                 sink: Box::new(TungsteniteSink {
                     url: self.url.clone(),
                     sink,
+                    oversized: Arc::clone(&oversized),
                 }),
                 stream: Box::new(TungsteniteReader {
                     url: self.url.clone(),
                     reader,
+                    oversized,
                 }),
                 http: self.http.clone(),
             })
@@ -3179,6 +3183,7 @@ mod live {
     struct TungsteniteSink {
         url: String,
         sink: SplitSink<InnerStream, WsMessage>,
+        oversized: Arc<AtomicBool>,
     }
 
     impl WebSocketSink for TungsteniteSink {
@@ -3188,6 +3193,15 @@ mod live {
 
         fn close(&mut self) -> WsBoxFuture<'_, Result<()>> {
             Box::pin(async move {
+                if self.oversized.load(Ordering::Acquire) {
+                    let _ = self
+                        .sink
+                        .send(WsMessage::Close(Some(CloseFrame {
+                            code: CloseCode::Size,
+                            reason: "Message too large".into(),
+                        })))
+                        .await;
+                }
                 let _ = self.sink.close().await;
                 Ok(())
             })
@@ -3197,11 +3211,20 @@ mod live {
     struct TungsteniteReader {
         url: String,
         reader: SplitStream<InnerStream>,
+        oversized: Arc<AtomicBool>,
     }
 
     impl WebSocketStream for TungsteniteReader {
         fn recv(&mut self) -> WsBoxFuture<'_, Result<Option<WebSocketFrame>>> {
-            Box::pin(async move { recv_ws_message(&mut self.reader, &self.url).await })
+            Box::pin(async move {
+                let res = recv_ws_message(&mut self.reader, &self.url).await;
+                if let Err(err) = &res
+                    && err.code() == Some("message-too-large")
+                {
+                    self.oversized.store(true, Ordering::Release);
+                }
+                res
+            })
         }
     }
 
@@ -3420,6 +3443,54 @@ mod live {
                 matches!(
                     reply,
                     Some(Ok(WsMessage::Close(Some(ref cf)))) if cf.code == CloseCode::Size
+                ),
+                "expected 1009 close frame, got {reply:?}"
+            );
+        }
+
+        #[tokio::test]
+        async fn tungstenite_split_channel_sends_1009_on_oversized_frame() {
+            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let addr = listener.local_addr().unwrap();
+            let server = tokio::spawn(async move {
+                let (tcp, _) = listener.accept().await.unwrap();
+                let mut cfg = WebSocketConfig::default();
+                cfg.max_message_size = Some(MAX_FRAME_BYTES + 16);
+                cfg.max_frame_size = Some(MAX_FRAME_BYTES + 16);
+                let mut ws = tokio_tungstenite::accept_async_with_config(tcp, Some(cfg))
+                    .await
+                    .unwrap();
+                ws.send(WsMessage::Binary(vec![b'a'; MAX_FRAME_BYTES + 1].into()))
+                    .await
+                    .unwrap();
+                ws.next().await
+            });
+
+            let connector = TungsteniteConnector;
+            let mut channel = connector
+                .connect(
+                    "test",
+                    WebSocketHandshake {
+                        url: format!("ws://{addr}"),
+                        headers: BTreeMap::new(),
+                        protocols: Vec::new(),
+                    },
+                )
+                .await
+                .unwrap();
+            let mut split = channel.take_split().expect("split channel");
+            let Err(err) = split.stream.recv().await else {
+                panic!("oversized binary frame must fail");
+            };
+            assert_eq!(err.code(), Some("message-too-large"));
+            split.sink.close().await.unwrap();
+
+            let reply = server.await.unwrap();
+            assert!(
+                matches!(
+                    reply,
+                    Some(Ok(WsMessage::Close(Some(ref cf))))
+                        if cf.code == CloseCode::Size && cf.reason == "Message too large"
                 ),
                 "expected 1009 close frame, got {reply:?}"
             );

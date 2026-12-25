@@ -73,7 +73,7 @@ pub fn common_hosted_tool(item_type: &str) -> Option<HostedToolDef> {
             name: "file_search",
             input: |item| {
                 json!({
-                    "queries": item.get("queries").cloned().unwrap_or_else(|| json!([]))
+                    "queries": item.get("queries").filter(|v| !v.is_null()).cloned().unwrap_or_else(|| json!([]))
                 })
             },
         }),
@@ -3102,5 +3102,19 @@ mod tests {
         )
         .unwrap_err();
         assert!(matches!(err.reason(), AiErrorReason::InvalidRequest { .. }));
+    }
+
+    #[test]
+    fn file_search_call_null_queries_defaults_to_empty_array() {
+        let def = common_hosted_tool("file_search_call").unwrap();
+        let item = json!({
+            "id": "fs_1",
+            "type": "file_search_call",
+            "queries": null
+        });
+        assert_eq!(
+            (def.input)(item.as_object().unwrap()),
+            json!({ "queries": [] })
+        );
     }
 }

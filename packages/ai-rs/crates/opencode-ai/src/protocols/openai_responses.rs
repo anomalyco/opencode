@@ -2757,7 +2757,7 @@ impl ResponsesParser {
             "file_search_call" => (
                 "file_search",
                 json!({
-                    "queries": item.get("queries").cloned().unwrap_or_else(|| json!([]))
+                    "queries": item.get("queries").filter(|v| !v.is_null()).cloned().unwrap_or_else(|| json!([]))
                 }),
             ),
             "code_interpreter_call" => (
@@ -4983,5 +4983,35 @@ mod audio_unit_tests {
             assert_eq!(call.name, expected_name);
             assert_eq!(call.input, json!({}));
         }
+    }
+
+    #[test]
+    fn file_search_call_null_queries_defaults_to_empty_array() {
+        let model = crate::providers::openai::OpenAi::from_env()
+            .api_key("test")
+            .model("gpt-5.4");
+        let req = crate::Request::prompt(model, "hi");
+        let mut parser = super::ResponsesParser::new(&req, true);
+        let item = json!({
+            "id": "fs_1",
+            "type": "file_search_call",
+            "status": "completed",
+            "queries": null
+        });
+        let mut events = Vec::new();
+        assert!(
+            parser
+                .on_hosted_tool_done(&mut events, item.as_object().unwrap(), "fs_1")
+                .unwrap()
+        );
+        let call = events
+            .iter()
+            .find_map(|ev| match ev {
+                crate::StreamEvent::ToolCall(tc) => Some(tc),
+                _ => None,
+            })
+            .unwrap();
+        assert_eq!(call.name, "file_search");
+        assert_eq!(call.input, json!({ "queries": [] }));
     }
 }

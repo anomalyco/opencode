@@ -652,7 +652,13 @@ impl Provider {
         self
     }
 
-    #[cfg(feature = "cloudflare-ai-gateway")]
+    #[cfg(any(
+        feature = "cloudflare-ai-gateway",
+        all(
+            feature = "cloudflare-workers-ai",
+            any(feature = "image", feature = "decision")
+        )
+    ))]
     pub(crate) fn update_api_overrides(
         &mut self,
         kind: ApiKind,
@@ -666,6 +672,23 @@ impl Provider {
         {
             f(&mut api.overrides);
         }
+    }
+
+    #[cfg(all(feature = "openai", feature = "image"))]
+    pub(crate) fn replace_api(&mut self, api: Api) {
+        if let Some(slot) = self
+            .apis
+            .get_mut(&api.kind())
+            .and_then(|list| list.iter_mut().find(|a| a.name() == api.name()))
+        {
+            *slot = api;
+        }
+    }
+
+    #[cfg(any(feature = "cloudflare-ai-gateway", feature = "cloudflare-workers-ai"))]
+    pub(crate) fn set_default_base_url(&mut self, base_url: Option<String>) {
+        self.default_base_url = base_url;
+        self.base_url_override = None;
     }
 
     /// Return a modified copy overriding `base_url` across every API served by this provider.
