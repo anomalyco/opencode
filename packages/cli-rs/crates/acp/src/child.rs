@@ -1,6 +1,7 @@
 use std::borrow::Cow;
 use std::sync::Arc;
 
+use opencode_api::generated::{ModelRef, TokenUsageInfo};
 use serde::ser::SerializeMap;
 use serde::{Serialize, Serializer};
 
@@ -47,6 +48,9 @@ pub struct Update<'a> {
 pub enum Event<'a> {
     Status(&'static str, Option<&'a serde_json::Value>),
     Update(update::Update<'a>),
+    Model(&'a ModelRef),
+    /// The child's own running total, without its descendants: each one replaces the last.
+    Usage(&'a TokenUsageInfo),
 }
 
 impl Serialize for Update<'_> {
@@ -70,6 +74,14 @@ impl Serialize for Update<'_> {
             Event::Update(update) => {
                 map.serialize_entry("type", "update")?;
                 map.serialize_entry("update", update)?;
+            }
+            Event::Model(model) => {
+                map.serialize_entry("type", "model")?;
+                map.serialize_entry("model", model)?;
+            }
+            Event::Usage(tokens) => {
+                map.serialize_entry("type", "usage")?;
+                map.serialize_entry("tokens", tokens)?;
             }
         }
         map.end()
