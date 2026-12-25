@@ -65,7 +65,6 @@ const ALLOWED_OPEN_IN_APPS: &[&str] = &[
     "rider",
     "rubymine",
     "datagrip",
-    "dataspell",
     "powershell",
     "windows-terminal",
     "pwsh",

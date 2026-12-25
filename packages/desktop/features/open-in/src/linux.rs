@@ -117,11 +117,6 @@ fn spec_for(app: &str) -> Option<LinuxSpec> {
             fixed: &[],
             flatpak: &["com.jetbrains.DataGrip"],
         },
-        "dataspell" => LinuxSpec {
-            commands: &["dataspell", "dataspell.sh"],
-            fixed: &[],
-            flatpak: &[],
-        },
         "subl" => LinuxSpec {
             commands: &["subl", "sublime_text"],
             fixed: &["/opt/sublime_text/sublime_text"],

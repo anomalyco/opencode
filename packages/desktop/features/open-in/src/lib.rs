@@ -72,7 +72,6 @@ pub const APPS: &[OpenApp] = &[
     app("rider", opencode_i18n::key!("plugin.file.open.app.rider"), "rider", "com.jetbrains.rider"),
     app("rubymine", opencode_i18n::key!("plugin.file.open.app.rubymine"), "rubymine", "com.jetbrains.rubymine"),
     app("datagrip", opencode_i18n::key!("plugin.file.open.app.datagrip"), "datagrip", "com.jetbrains.datagrip"),
-    app("dataspell", opencode_i18n::key!("plugin.file.open.app.dataspell"), "dataspell", "com.jetbrains.dataspell"),
     app("sublime-text", opencode_i18n::key!("plugin.file.open.app.sublimeText"), "sublime-text", "com.sublimetext.4"),
 ];
 
@@ -109,7 +108,6 @@ pub const APPS: &[OpenApp] = &[
     app("rider", opencode_i18n::key!("plugin.file.open.app.rider"), "rider", "rider"),
     app("rubymine", opencode_i18n::key!("plugin.file.open.app.rubymine"), "rubymine", "rubymine"),
     app("datagrip", opencode_i18n::key!("plugin.file.open.app.datagrip"), "datagrip", "datagrip"),
-    app("dataspell", opencode_i18n::key!("plugin.file.open.app.dataspell"), "dataspell", "dataspell"),
     app("sublime-text", opencode_i18n::key!("plugin.file.open.app.sublimeText"), "sublime-text", "subl"),
 ];
 
