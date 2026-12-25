@@ -31,7 +31,7 @@ mod example {
                 return Err(err);
             }
             return Ok(match status {
-                JobStatus::Running { .. } => "running".into(),
+                JobStatus::Running(_) => "running".into(),
                 JobStatus::Completed => "completed".into(),
                 JobStatus::Failed { .. } => "failed".into(),
                 JobStatus::Cancelled => "cancelled".into(),
