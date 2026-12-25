@@ -3,9 +3,9 @@ use std::sync::Arc;
 use serde_json::{Value, json};
 
 use crate::wire::{
-    Reply, Server, Wire, WireOptions, assert_matches, background_shell, child_created, delivered, durable_event,
-    ephemeral_event, events, lock, permission_asked, reasoning_delta, shell_notice, start_session, step_ended,
-    succeeded, text_delta, tokens, tool_called, tool_started, tool_succeeded, turn,
+    Reply, Server, Wire, WireOptions, assert_matches, background_shell, child_created, child_created_with, delivered,
+    durable_event, ephemeral_event, events, lock, permission_asked, reasoning_delta, shell_notice, start_session,
+    step_ended, succeeded, text_delta, tokens, tool_called, tool_started, tool_succeeded, turn, usage_updated,
 };
 
 fn child_work() -> WireOptions {
@@ -31,8 +31,14 @@ fn child_work() -> WireOptions {
                     ),
                     tool_succeeded("ses_grandchild", "call_read", json!({}), "source"),
                     succeeded("ses_grandchild"),
-                    child_created("ses_background", session, "Research"),
+                    child_created_with(
+                        "ses_background",
+                        session,
+                        "Research",
+                        json!({ "id": "small", "providerID": "test", "variant": "high" }),
+                    ),
                     succeeded("ses_child"),
+                    usage_updated("ses_child", tokens(7)),
                 ],
             )
         })),
@@ -121,7 +127,9 @@ async fn sends_nested_and_background_child_work_through_the_extension() {
             { "childSessionId": "ses_grandchild", "update": { "sessionUpdate": "tool_call_update", "status": "completed" } },
             { "childSessionId": "ses_grandchild", "type": "status", "status": "completed" },
             { "childSessionId": "ses_background", "type": "status", "status": "created" },
+            { "childSessionId": "ses_background", "type": "model", "model": { "id": "small", "providerID": "test", "variant": "high" } },
             { "childSessionId": "ses_child", "type": "status", "status": "completed" },
+            { "childSessionId": "ses_child", "type": "usage", "tokens": tokens(7) },
             { "childSessionId": "ses_background", "type": "status", "status": "running" },
             { "childSessionId": "ses_background", "type": "update", "update": { "sessionUpdate": "agent_message_chunk" } },
             { "childSessionId": "ses_background", "type": "status", "status": "completed" },

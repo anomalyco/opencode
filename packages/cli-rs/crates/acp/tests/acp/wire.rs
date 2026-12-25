@@ -95,6 +95,23 @@ pub fn child_created(session_id: &str, parent_id: &str, title: &str) -> Value {
     )
 }
 
+pub fn child_created_with(session_id: &str, parent_id: &str, title: &str, model: Value) -> Value {
+    let mut event = child_created(session_id, parent_id, title);
+    event["data"]["model"] = model;
+    event
+}
+
+pub fn step_started(session_id: &str, model: Value) -> Value {
+    durable_event(
+        "session.step.started",
+        json!({ "sessionID": session_id, "assistantMessageID": "msg_step", "agent": "build", "model": model, "started": 0 }),
+    )
+}
+
+pub fn usage_updated(session_id: &str, tokens: Value) -> Value {
+    ephemeral_event("session.usage.updated", json!({ "sessionID": session_id, "cost": 0, "tokens": tokens }))
+}
+
 pub fn tool_started(session_id: &str, id: &str, name: &str) -> Value {
     durable_event(
         "session.tool.input.started",

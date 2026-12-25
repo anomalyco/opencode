@@ -2,8 +2,9 @@ use opencode_acp::translate::{self, Event, Output, StartKind, Terminal, TurnCont
 use serde_json::{Value, json};
 
 use crate::wire::{
-    assert_matches, background_shell, child_created, delivered, durable_event, failed, reasoning_delta, shell_notice,
-    step_ended, succeeded, text_delta, tool_called, tool_failed, tool_progress, tool_started, tool_succeeded, usage,
+    assert_matches, background_shell, child_created, child_created_with, delivered, durable_event, failed,
+    reasoning_delta, shell_notice, step_ended, step_started, succeeded, text_delta, tool_called, tool_failed,
+    tool_progress, tool_started, tool_succeeded, usage, usage_updated,
 };
 
 const ROOT: &str = "ses_root";
@@ -362,6 +363,49 @@ fn turn_translation() {
                     { "childSessionId": "ses_child", "type": "status", "status": "failed", "error": { "type": "tool.error" } },
                 ],
             }),
+        ),
+        (
+            "sends a child's model at creation and at each step, and its running token total even after it completes",
+            true,
+            live(vec![
+                child_created_with(
+                    "ses_child",
+                    ROOT,
+                    "Explore",
+                    json!({ "id": "first", "providerID": "test", "variant": "high" }),
+                ),
+                child_created("ses_grandchild", "ses_child", "Deeper"),
+                step_started("ses_child", json!({ "id": "second", "providerID": "test" })),
+                usage_updated("ses_child", usage(0, 0, 0, 0, 0)),
+                usage_updated("ses_grandchild", usage(4, 6, 0, 0, 0)),
+                usage_updated("ses_stranger", usage(99, 99, 0, 0, 0)),
+                usage_updated(ROOT, usage(99, 99, 0, 0, 0)),
+                succeeded("ses_child"),
+                usage_updated("ses_child", usage(300, 30, 5, 1000, 7)),
+            ]),
+            json!({
+                "updates": [],
+                "children": [
+                    { "childSessionId": "ses_child", "type": "status", "status": "created" },
+                    { "childSessionId": "ses_child", "type": "model", "model": { "id": "first", "providerID": "test", "variant": "high" } },
+                    { "childSessionId": "ses_grandchild", "type": "status", "status": "created" },
+                    { "childSessionId": "ses_child", "type": "model", "model": { "id": "second", "providerID": "test" } },
+                    { "childSessionId": "ses_child", "type": "usage", "tokens": usage(0, 0, 0, 0, 0) },
+                    { "childSessionId": "ses_grandchild", "parentSessionId": "ses_child", "type": "usage", "tokens": usage(4, 6, 0, 0, 0) },
+                    { "childSessionId": "ses_child", "type": "status", "status": "completed" },
+                    { "childSessionId": "ses_child", "type": "usage", "tokens": usage(300, 30, 5, 1000, 7) },
+                ],
+            }),
+        ),
+        (
+            "keeps a child's model and token total from clients without the extension",
+            false,
+            live(vec![
+                child_created_with("ses_child", ROOT, "Explore", json!({ "id": "first", "providerID": "test" })),
+                step_started("ses_child", json!({ "id": "first", "providerID": "test" })),
+                usage_updated("ses_child", usage(10, 1, 0, 0, 0)),
+            ]),
+            json!({ "updates": [], "children": [] }),
         ),
         (
             "fails the tools a cancelled turn left open, including a child's",
