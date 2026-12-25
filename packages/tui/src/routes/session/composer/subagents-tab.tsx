@@ -3,6 +3,7 @@ import { createStore } from "solid-js/store"
 import { TextAttributes, ScrollBoxRenderable } from "@opentui/core"
 import { useRenderer } from "@opentui/solid"
 import type { SessionInfo } from "@opencode/client"
+import { TokenUsage } from "@opencode/schema/token-usage"
 import { useRoute, useRouteData } from "../../../context/route"
 import { useData } from "../../../context/data"
 import { useClient } from "../../../context/client"
@@ -12,7 +13,7 @@ import { Locale } from "../../../util/locale"
 import { Keymap } from "../../../context/keymap"
 import { useComposerTab } from "./context"
 import { withTimestampedFallback } from "@opencode/util/session-title-fallback"
-import { ownedJobs, sessionFamily } from "../../../util/session"
+import { contextUsage, formatContextUsage, ownedJobs, sessionFamily } from "../../../util/session"
 
 interface SubagentEntry {
   sessionID: string
@@ -69,6 +70,22 @@ export function SubagentsTab(props: { sessionID: string }) {
     )
 
     return result.filter((entry) => filter.active === (entry.status === "running" || entry.jobs.length > 0))
+  })
+
+  createEffect(() => {
+    if (!composer.active("subagents") || client.connection.status() !== "connected") return
+    const sessionIDs = entries().map((entry) => entry.sessionID)
+    let stale = false
+    onCleanup(() => {
+      stale = true
+    })
+    void (async () => {
+      for (const sessionID of sessionIDs) {
+        if (stale) return
+        // Best effort: a failed read leaves the row without usage until the entries change again.
+        await data.session.message.sync(sessionID).catch(() => undefined)
+      }
+    })()
   })
 
   let selectedSessionID = ""
@@ -214,8 +231,24 @@ export function SubagentsTab(props: { sessionID: string }) {
             {(entry, index) => {
               const active = createMemo(() => index() === store.selected)
               const cost = createMemo(() => data.session.cost(entry.sessionID))
+              const total = createMemo(() => {
+                const session = data.session.get(entry.sessionID)
+                return session ? TokenUsage.total(session.tokens) : 0
+              })
+              const usage = createMemo(() => {
+                const session = data.session.get(entry.sessionID)
+                if (!session) return
+                return contextUsage(
+                  data.session.message.list(entry.sessionID),
+                  data.location.model.list(session.location),
+                  session.revert?.messageID,
+                )
+              })
               const status = createMemo(() => {
                 const parts: string[] = []
+                const current = usage()
+                if (current) parts.push(formatContextUsage(current.tokens, current.percent))
+                if (total() > 0) parts.push(`${Locale.number(total())} total`)
                 if (cost() > 0) parts.push(subagentTabMoney.format(cost()))
                 if (entry.status === "running") parts.push("Running")
                 return parts.join(" · ")
