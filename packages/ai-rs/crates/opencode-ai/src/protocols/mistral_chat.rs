@@ -217,13 +217,15 @@ impl LanguageProtocol for MistralChatProtocol {
                                     ));
                                 }
                             };
-                            if include_raw {
-                                pending.push_back(StreamEvent::Raw(RawEvent {
-                                    data: raw_json.clone(),
-                                }));
-                            }
                             match state.step(&raw_json, &frame.data) {
-                                Ok(events) => pending.extend(events),
+                                Ok(events) => {
+                                    if include_raw {
+                                        pending.push_back(StreamEvent::Raw(RawEvent {
+                                            data: raw_json,
+                                        }));
+                                    }
+                                    pending.extend(events);
+                                }
                                 Err(err) => {
                                     finished = true;
                                     return Some((
