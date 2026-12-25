@@ -109,7 +109,7 @@ pub fn step_started(session_id: &str, model: Value) -> Value {
 }
 
 pub fn usage_updated(session_id: &str, tokens: Value) -> Value {
-    ephemeral_event("session.usage.updated", json!({ "sessionID": session_id, "cost": 0, "tokens": tokens }))
+    ephemeral_event("session.usage.updated", json!({ "sessionID": session_id, "cost": 1, "tokens": tokens }))
 }
 
 pub fn tool_started(session_id: &str, id: &str, name: &str) -> Value {

@@ -12,6 +12,7 @@ import {
   shellNotice,
   startSession,
   stepEnded,
+  stepStarted,
   succeeded,
   textDelta,
   tokens,
@@ -73,6 +74,9 @@ describe("acp turn events over the wire", () => {
         { childSessionId: "ses_background", type: "status", status: "running" },
         { childSessionId: "ses_background", type: "update", update: { sessionUpdate: "agent_message_chunk" } },
         { childSessionId: "ses_background", type: "status", status: "completed" },
+        { childSessionId: "ses_background", type: "usage", tokens: tokens(9) },
+        { childSessionId: "ses_background", type: "model", model: { id: "large", providerID: "test" } },
+        { childSessionId: "ses_background", type: "usage", tokens: tokens(12) },
       ],
     },
   ])(
@@ -82,7 +86,12 @@ describe("acp turn events over the wire", () => {
         capabilities: { childSessionUpdates: row.childSessionUpdates },
         onPrompt: ({ sessionID, id }) =>
           acp.server.prompts.length > 1
-            ? turn(sessionID, id)
+            ? turn(
+                sessionID,
+                id,
+                stepStarted("ses_background", { id: "large", providerID: "test" }),
+                usageUpdated("ses_background", tokens(12)),
+              )
             : turn(
                 sessionID,
                 id,
@@ -118,6 +127,7 @@ describe("acp turn events over the wire", () => {
         }),
         textDelta("ses_background", "msg_background", "late"),
         succeeded("ses_background"),
+        usageUpdated("ses_background", tokens(9)),
         permissionAsked("ses_background", "perm_after_end", { action: "read" }),
       )
       await acp.until(() => acp.server.replies.length === 2, "child permission replies")
