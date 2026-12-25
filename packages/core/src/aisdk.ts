@@ -743,7 +743,7 @@ function streamPartEvents(state: StreamState, event: LanguageModelV3StreamPart):
         StreamEvent.toolResult({
           id: event.toolCallId,
           name: event.toolName,
-          result: ToolResultValue.make(event.result, event.isError ? "error" : "json"),
+          result: ToolResultValue.make(event.result, event.isError ? "error" : undefined),
           providerExecuted: true,
           native: nativeMetadata(event.providerMetadata),
         }),
