@@ -8,6 +8,8 @@ import { type Driver, EnvironmentDriver } from "./driver.js"
 export interface Interface {
   /** A per-operation driver for a workspace sandbox; never wakes or provisions it here. */
   readonly connect: (workspaceID: Workspace.ID) => Effect.Effect<Driver>
+  /** Whether a workspace sandbox already has a live connection, without waking or provisioning it. */
+  readonly connected: (workspaceID: Workspace.ID) => Effect.Effect<boolean>
 }
 
 export class Service extends Context.Service<Service, Interface>()("@opencode/WorkspaceConnector") {}
@@ -31,6 +33,7 @@ export const node = makeGlobalNode({
           }),
         )
       },
+      connected: () => Effect.succeed(false),
     }),
   ),
   deps: [],

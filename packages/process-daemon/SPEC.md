@@ -138,7 +138,7 @@ starts a pipe process: any command without a terminal. Both return
 
 - A PTY child inherits the daemon's environment minus the launching
   terminal's identity (`TERM_PROGRAM`, `TERM_PROGRAM_VERSION`, `LC_TERMINAL`,
-  `LC_TERMINAL_VERSION`, `WT_SESSION`, `VSCODE_INJECTION`,
+  `LC_TERMINAL_VERSION`, `WT_SESSION`, `VTE_VERSION`, `VSCODE_INJECTION`,
   `VSCODE_SHELL_INTEGRATION`, `VSCODE_NONCE`, and `WARP_*`, `ITERM_*`,
   `KITTY_*`, `KONSOLE_*`, `WEZTERM_*`, `GHOSTTY_*`), then gets `env`,
   `TERM=xterm-256color` and `COLORTERM=truecolor`. VS Code's git askpass

@@ -398,7 +398,7 @@ fn failure_action_label(stale: bool) -> &'static str {
 
 fn loading_status_row(p: &Pal, k: &Kit) -> El {
     row().role("status").gap(8.0).center_y()
-        .child(Loader::new().size(14.0).build(k))
+        .child(Loader::new().size(14.0).build(k).a11y_hidden())
         .child(text(t!("common.loading")).font(BODY).color(p.muted))
 }
 

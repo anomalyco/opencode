@@ -1,13 +1,16 @@
 //! Native transient `"mcp-app"` side-panel provider (parity with
 //! `packages/gui-plugins/src/mcp-app/renderer.tsx` and `packages/session-ui/src/tools/mcp-app-panel.ts`).
 
+use std::collections::hash_map::DefaultHasher;
+use std::hash::{Hash, Hasher};
+
 use opencode_i18n::t;
 use opencode_ui::palette::Pal;
 use rune::{El, Tx, col};
 
 use super::host::McpAppsHost;
 use super::machine::Placement;
-use super::state::{ViewKey, bump_panel_rev, bump_session_rev};
+use super::state::{ViewKey, bump_panel_rev, bump_session_rev, focused_ime_stamp};
 use super::view;
 
 /// Panel namespace for moved MCP App tabs (`mcp-app:<tab_id>`).
@@ -29,7 +32,15 @@ pub fn panel_key(tab_id: &str) -> String {
 }
 
 pub fn panel_version(host: &dyn McpAppsHost) -> u64 {
-    host.try_mcp_apps_untracked().map_or(0, |s| s.panel_rev)
+    let Some(state) = host.try_mcp_apps_untracked() else {
+        return 0;
+    };
+    let Some(ime) = focused_ime_stamp(host, state, Placement::SidePanel, None) else {
+        return state.panel_rev;
+    };
+    let mut h = DefaultHasher::new();
+    (state.panel_rev, ime).hash(&mut h);
+    h.finish().max(1)
 }
 
 pub fn panel_tab_on_active_server(host: &dyn McpAppsHost, tab_id: &str) -> bool {
