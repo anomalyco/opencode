@@ -886,6 +886,42 @@ describe("provider error messages", () => {
     )
   })
 
+  test("unwraps OpenRouter upstream messages from error.metadata.raw", () => {
+    const upstream = "Requests ending with a model turn are not supported."
+    const body = JSON.stringify({
+      error: {
+        code: 400,
+        message: "Provider returned error",
+        metadata: {
+          raw: JSON.stringify({
+            error: { code: 400, message: upstream, status: "INVALID_ARGUMENT" },
+          }),
+          provider_name: "Google",
+          is_byok: false,
+          provider_error_code: "400",
+        },
+      },
+    })
+    expect(providerErrorMessage(body)).toBe(upstream)
+    expect(
+      providerErrorMessage(
+        JSON.stringify({
+          error: {
+            message: "Provider returned error",
+            metadata: { raw: JSON.stringify([{ error: { message: "Array-wrapped upstream" } }]) },
+          },
+        }),
+      ),
+    ).toBe("Array-wrapped upstream")
+    for (const raw of ["not json", "{}", JSON.stringify({ error: { message: "  " } })])
+      expect(
+        providerErrorMessage(JSON.stringify({ error: { message: "Provider returned error", metadata: { raw } } })),
+      ).toBe("Provider returned error")
+    expect(
+      providerErrorMessage(JSON.stringify({ error: { message: "Provider returned error", metadata: { raw: 42 } } })),
+    ).toBe("Provider returned error")
+  })
+
   test("unwraps array-wrapped Google/Vertex error envelopes for message and code", () => {
     const quotaMessage = "Quota exceeded for aiplatform.googleapis.com/global_online_prediction_requests_per_base_model"
     const quotaBody = JSON.stringify([
