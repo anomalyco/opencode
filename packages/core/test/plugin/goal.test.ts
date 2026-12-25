@@ -18,6 +18,7 @@ import { Provider } from "@opencode/core/provider"
 import { AbsolutePath } from "@opencode/core/schema"
 import { Session } from "@opencode/core/session"
 import { SessionRunnerModel } from "@opencode/core/session/runner/model"
+import type { ConfigExperimental } from "@opencode/schema/config/experimental"
 import { Goal } from "@opencode/schema/goal"
 import { LayerNode } from "@opencode/util/effect/layer-node"
 import { Global } from "@opencode/util/global"
@@ -119,10 +120,23 @@ describe("goal plugin", () => {
       tools: false,
       reasons: ["Two tests fail.", "One test fails.", "The lint step fails."],
     },
+    {
+      name: "rounds without tool calls reach the configured stall limit",
+      tools: false,
+      limits: { max_stalls: 4 },
+      reasons: Array<string>(4).fill("Tests still fail."),
+    },
+    {
+      name: "the configured round limit is reached even with progress",
+      tools: true,
+      limits: { max_rounds: 2 },
+      reasons: ["Two tests fail.", "One test fails."],
+      pause: { reason: "Reached the limit of 2 rounds", rounds: 2 },
+    },
   ])
     it.live(`pauses when ${scenario.name}`, () =>
       Effect.gen(function* () {
-        const session = yield* project()
+        const session = yield* project(scenario.limits)
         const sessions = yield* Session.Service
         const verdicts = reviewer(
           ...scenario.reasons.map((reason) => JSON.stringify({ verdict: "continue", reason })),
@@ -133,12 +147,11 @@ describe("goal plugin", () => {
         yield* sessions.command({ sessionID: session.id, command: "goal", text: "Fix the flaky test" })
         yield* sessions.wait(session.id)
 
-        // The third stalled round in a row pauses instead of sending another continuation.
         expect(verdicts.asked()).toBe(scenario.reasons.length)
         expect(yield* goal(session.id)).toMatchObject({
           status: "paused",
-          reason: `Not making progress: ${scenario.reasons.at(-1)}`,
-          rounds: scenario.reasons.length - 1,
+          reason: scenario.pause?.reason ?? `Not making progress: ${scenario.reasons.at(-1)}`,
+          rounds: scenario.pause?.rounds ?? scenario.reasons.length - 1,
         })
       }),
     )
@@ -899,7 +912,7 @@ describe("goal plugin", () => {
 
   it.live("pauses, resumes and clears a goal through its subcommands", () =>
     Effect.gen(function* () {
-      const session = yield* project()
+      const session = yield* project({ max_rounds: 200, max_stalls: 100 })
       const sessions = yield* Session.Service
       const verdicts = reviewer(
         '{"verdict":"paused","reason":"The user asked to stop for now."}',
@@ -922,7 +935,7 @@ describe("goal plugin", () => {
       expect(paused._tag).toBe("Failure")
 
       yield* sessions.command({ sessionID: session.id, command: "goal", text: "Resume" })
-      expect(yield* goal(session.id)).toMatchObject({ status: "active", rounds: 1 })
+      expect(yield* goal(session.id)).toMatchObject({ status: "active", rounds: 1, maxRounds: 200, maxStalls: 100 })
       yield* sessions.wait(session.id)
       expect(yield* goal(session.id)).toMatchObject({ status: "complete", rounds: 1 })
       const resumed = (yield* sessions.messages({ sessionID: session.id, order: "asc" })).filter(
@@ -1066,9 +1079,11 @@ function eventually<A, R>(effect: Effect.Effect<A, unknown, R>, done: (value: A)
   )
 }
 
-function project() {
+function project(goal?: ConfigExperimental.Info["goal"]) {
   return Effect.gen(function* () {
     const tmp = yield* tmpdirScoped()
+    if (goal)
+      yield* Effect.promise(() => Bun.write(`${tmp.path}/opencode.json`, JSON.stringify({ experimental: { goal } })))
     const sessions = yield* Session.Service
     return yield* sessions.create({
       location: { directory: AbsolutePath.make(tmp.path) },

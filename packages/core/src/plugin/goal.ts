@@ -6,6 +6,7 @@ import type { SessionIdleBackground } from "@opencode/plugin/effect/session"
 import { Goal } from "@opencode/schema/goal"
 import { isExactRootFallback } from "@opencode/util/session-title-fallback"
 import { Cause, Clock, DateTime, Duration, Effect, FiberMap, Option, Schema, Stream } from "effect"
+import { Config } from "../config.js"
 import { Database } from "../database/database.js"
 import { KeyedMutex } from "../effect/keyed-mutex.js"
 import { KV } from "../kv.js"
@@ -52,6 +53,7 @@ export const Plugin = define({
     const sessions = yield* Session.Service
     const database = yield* Database.Service
     const context = yield* SessionContext.Service
+    const config = yield* Config.Service
 
     const read = Effect.fn("GoalPlugin.read")(function* (sessionID: string) {
       return Option.getOrUndefined(decodeState(yield* ctx.storage.get(PREFIX + sessionID)))
@@ -247,7 +249,7 @@ export const Plugin = define({
 
       const stalled = sameReason(goal.reason, verdict.reason) || !current.progress
       const stalls = stalled ? (goal.stalls ?? 0) + 1 : 0
-      if (stalls >= MAX_STALLS)
+      if (stalls >= (goal.maxStalls ?? MAX_STALLS))
         return yield* settle(sessionID, goal, "paused", `Not making progress: ${verdict.reason}`)
 
       const next = {
@@ -447,6 +449,7 @@ export const Plugin = define({
                 // The resume continuation is the first round of the new budget.
                 rounds: 1,
                 maxRounds: goal.maxRounds,
+                maxStalls: goal.maxStalls,
                 boot: boot(),
                 updatedAt: yield* updatedAt(goal),
               }
@@ -467,12 +470,17 @@ export const Plugin = define({
               return yield* Effect.fail(
                 new Error(`A goal objective is limited to ${MAX_OBJECTIVE} characters (got ${text.length}).`),
               )
+            const limits = (yield* config.entries()).reduce(
+              (limits, entry) => (entry.type === "document" ? { ...limits, ...entry.info.experimental?.goal } : limits),
+              { max_rounds: MAX_ROUNDS, max_stalls: MAX_STALLS },
+            )
             const created: State = {
               id: crypto.randomUUID(),
               objective: text,
               status: "active",
               rounds: 0,
-              maxRounds: MAX_ROUNDS,
+              maxRounds: limits.max_rounds,
+              maxStalls: limits.max_stalls,
               boot: boot(),
               updatedAt: yield* Clock.currentTimeMillis,
             }

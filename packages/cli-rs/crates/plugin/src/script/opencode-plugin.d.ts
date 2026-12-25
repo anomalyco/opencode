@@ -1514,6 +1514,10 @@ declare module "opencode:plugin" {
         }
       }
       subagent_depth?: number
+      goal?: {
+        max_rounds?: number
+        max_stalls?: number
+      }
       location_idle_timeout?: string | false
       machine_relays?: string[] | false
       policies?: Array<{

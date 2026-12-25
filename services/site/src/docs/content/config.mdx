@@ -639,11 +639,15 @@ All experimental settings live under the `experimental` key:
   "experimental": {
     "todo": true,
     "subagent_depth": 2,
+    "goal": { "max_rounds": 200, "max_stalls": 100 },
     "image_generate": { "model": "openai/gpt-image-2" },
     "location_idle_timeout": "4 hours",
   },
 }
 ```
+
+By default, `/goal` pauses after 50 continuations (`goal.max_rounds`) or 3 consecutive rounds without progress
+(`goal.max_stalls`). Set either limit to a positive integer. `/goal resume` keeps the limits set when the goal started.
 
 ### Todos
 

@@ -18,6 +18,8 @@ export const State = Schema.Struct({
   rounds: Schema.Number,
   /** A backstop for loops that stall detection misses. */
   maxRounds: Schema.Number,
+  /** Consecutive stalled rounds before pausing. Absent on older goals. */
+  maxStalls: optional(Schema.Number),
   /** Rounds in a row without progress: no tool calls, or the same reason as the round before. */
   stalls: optional(Schema.Number),
   /** The server process that armed the goal. */
