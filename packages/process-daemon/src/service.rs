@@ -3,6 +3,8 @@ use std::collections::HashSet;
 use std::collections::{HashMap, VecDeque};
 use std::env;
 use std::io::{self, Read, Write};
+#[cfg(unix)]
+use std::os::fd::{AsFd, AsRawFd, BorrowedFd, OwnedFd};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, RwLock, mpsc as std_mpsc};
@@ -13,6 +15,10 @@ use anyhow::{Context, Result, anyhow, bail};
 use crossbeam_channel::{Receiver, Sender, bounded};
 #[cfg(unix)]
 use crossbeam_utils::sync::WaitGroup;
+#[cfg(unix)]
+use nix::errno::Errno;
+#[cfg(unix)]
+use nix::poll::{PollFd, PollFlags, PollTimeout, poll};
 use portable_pty::{ChildKiller, CommandBuilder, MasterPty, PtySize, native_pty_system};
 use serde::{Deserialize, Serialize};
 
@@ -659,7 +665,8 @@ struct TerminalHandle {
     shutdown_tx: Mutex<Option<Sender<()>>>,
     killer: Mutex<Box<dyn ChildKiller + Send + Sync>>,
     /// Dropped at shutdown, before the joins, to cancel a pipe reader that a
-    /// surviving descendant would otherwise keep blocked.
+    /// surviving descendant would otherwise keep blocked, or a PTY writer
+    /// waiting for a program that stopped reading its input.
     cancel: Mutex<Option<Box<dyn Send>>>,
     /// Pipe only: the child, for `signal`.
     process: Option<Arc<pipe::Process>>,
@@ -773,6 +780,8 @@ impl TerminalHandle {
                 pixel_height: 0,
             })
             .context("failed to open PTY")?;
+        #[cfg(unix)]
+        let (writer_stop, reader_stop, stop_writer) = pty_stops(pair.master.as_ref())?;
 
         let mut command = CommandBuilder::new(&request.program);
         command.args(request.args.iter());
@@ -853,7 +862,16 @@ impl TerminalHandle {
         let writer_shutdown = actor.shutdown.clone();
         let writer_thread = thread::Builder::new()
             .name(format!("opencode-pty-writer-{id}"))
-            .spawn(move || run_writer(writer, writer_rx, writer_actor_tx, writer_shutdown))
+            .spawn(move || {
+                run_writer(
+                    writer,
+                    writer_rx,
+                    writer_actor_tx,
+                    writer_shutdown,
+                    #[cfg(unix)]
+                    writer_stop,
+                )
+            })
             .context("failed to spawn terminal writer")?;
 
         let reader_actor_tx = actor.actor_tx.clone();
@@ -883,6 +901,18 @@ impl TerminalHandle {
                             // this sole reader draining without forwarding.
                         }
                         Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+                        #[cfg(unix)]
+                        Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
+                            match reader_stop.wait(PollFlags::POLLIN) {
+                                Ok(true) => continue,
+                                Ok(false) => break,
+                                Err(error) => {
+                                    let _ = reader_actor_tx
+                                        .send(ActorMessage::ReaderFailed(error.to_string()));
+                                    break;
+                                }
+                            }
+                        }
                         #[cfg(unix)]
                         Err(error) if error.raw_os_error() == Some(libc::EIO) => {
                             let _ = reader_actor_tx.send(ActorMessage::ReaderEof);
@@ -922,6 +952,9 @@ impl TerminalHandle {
             actor_done: actor.actor_done,
             shutdown_tx: Mutex::new(Some(actor.shutdown_tx)),
             killer: Mutex::new(killer),
+            #[cfg(unix)]
+            cancel: Mutex::new(Some(Box::new(stop_writer))),
+            #[cfg(windows)]
             cancel: Mutex::new(None),
             process: None,
             info,
@@ -1923,6 +1956,7 @@ fn run_writer(
     writer_rx: Receiver<WriterMessage>,
     actor_tx: Sender<ActorMessage>,
     shutdown: Receiver<()>,
+    #[cfg(unix)] stop: PtyStop,
 ) {
     loop {
         let message = crossbeam_channel::select_biased! {
@@ -1933,13 +1967,129 @@ fn run_writer(
             },
         };
         let result = match message {
-            WriterMessage::Bytes(bytes) => writer.write_all(&bytes).and_then(|_| writer.flush()),
+            WriterMessage::Bytes(bytes) => write_pty(
+                writer.as_mut(),
+                &bytes,
+                #[cfg(unix)]
+                &stop,
+            ),
         };
-        if let Err(error) = result {
-            let _ = actor_tx.send(ActorMessage::WriterFailed(error.to_string()));
-            break;
+        match result {
+            Ok(true) => {}
+            Ok(false) => break,
+            Err(error) => {
+                let _ = actor_tx.send(ActorMessage::WriterFailed(error.to_string()));
+                break;
+            }
         }
     }
+}
+
+/// Writes all of `bytes`; false when shutdown stopped the write first.
+fn write_pty(
+    writer: &mut dyn Write,
+    mut bytes: &[u8],
+    #[cfg(unix)] stop: &PtyStop,
+) -> io::Result<bool> {
+    while !bytes.is_empty() {
+        match writer.write(bytes) {
+            Ok(0) => return Err(io::ErrorKind::WriteZero.into()),
+            Ok(length) => bytes = &bytes[length..],
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
+            #[cfg(unix)]
+            Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
+                if !stop.wait(PollFlags::POLLOUT)? {
+                    return Ok(false);
+                }
+            }
+            Err(error) => return Err(error),
+        }
+    }
+    writer.flush()?;
+    Ok(true)
+}
+
+/// A PTY master that never blocks the reader or writer past shutdown. A
+/// program that stops reading its input fills the PTY, and a child that keeps
+/// the slave open withholds EOF; either would hold a blocking `write` or
+/// `read` forever, and shutdown joins both threads. The master is therefore
+/// non-blocking, and each thread waits in `poll` on it and on a stop pipe
+/// whose write end shutdown drops.
+#[cfg(unix)]
+struct PtyStop {
+    master: OwnedFd,
+    stop: io::PipeReader,
+    /// The last wait returned on an error or hang-up alone.
+    faulted: std::cell::Cell<bool>,
+}
+
+#[cfg(unix)]
+impl PtyStop {
+    /// Waits until the master is ready for `events`; false once shutdown
+    /// closed the stop pipe.
+    fn wait(&self, events: PollFlags) -> io::Result<bool> {
+        loop {
+            let mut fds = [
+                PollFd::new(self.master.as_fd(), events),
+                PollFd::new(self.stop.as_fd(), PollFlags::POLLIN),
+            ];
+            match poll(&mut fds, PollTimeout::NONE) {
+                Ok(_) => {}
+                Err(Errno::EINTR) => continue,
+                Err(error) => return Err(error.into()),
+            }
+            if !fds[1].revents().is_none_or(|events| events.is_empty()) {
+                return Ok(false);
+            }
+            let master = fds[0].revents().unwrap_or(PollFlags::empty());
+            if master.contains(PollFlags::POLLNVAL) {
+                return Err(io::Error::other("PTY master is not pollable"));
+            }
+            // An error or hang-up alone lets the read or write report it
+            // (EIO, EOF). If that still finds nothing ready, `poll` would
+            // keep returning at once, so fail instead of spinning.
+            if master.intersects(events) {
+                self.faulted.set(false);
+            } else if master.intersects(PollFlags::POLLERR | PollFlags::POLLHUP)
+                && self.faulted.replace(true)
+            {
+                return Err(io::Error::other(
+                    "PTY master reported an error but is not ready",
+                ));
+            }
+            return Ok(true);
+        }
+    }
+}
+
+/// Makes the master non-blocking and returns the writer's and reader's
+/// `PtyStop` and the stop pipe's write end.
+#[cfg(unix)]
+fn pty_stops(master: &dyn MasterPty) -> Result<(PtyStop, PtyStop, io::PipeWriter)> {
+    let fd = master
+        .as_raw_fd()
+        .context("PTY master has no file descriptor")?;
+    // SAFETY: `master` owns the descriptor and outlives this borrow.
+    let fd = unsafe { BorrowedFd::borrow_raw(fd) };
+    // SAFETY: F_GETFL and F_SETFL only read and set the status flags.
+    let flags = unsafe { libc::fcntl(fd.as_raw_fd(), libc::F_GETFL) };
+    if flags < 0
+        || unsafe { libc::fcntl(fd.as_raw_fd(), libc::F_SETFL, flags | libc::O_NONBLOCK) } < 0
+    {
+        return Err(io::Error::last_os_error()).context("failed to make the PTY non-blocking");
+    }
+    let (stop, stop_writer) = io::pipe().context("failed to create PTY stop pipe")?;
+    let writer = PtyStop {
+        master: fd.try_clone_to_owned()?,
+        stop: stop.try_clone()?,
+        faulted: Default::default(),
+    };
+    let reader = PtyStop {
+        master: fd.try_clone_to_owned()?,
+        stop,
+        faulted: Default::default(),
+    };
+    Ok((writer, reader, stop_writer))
 }
 
 /// Applies an optional user-title update and stores the effective title under

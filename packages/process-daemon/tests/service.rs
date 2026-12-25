@@ -564,3 +564,31 @@ fn controller_switches_without_disconnecting_observers() {
         .expect("latest remaining controller is promoted on detach");
     service.terminate(terminal.id).expect("terminal removed");
 }
+
+#[test]
+fn terminate_returns_when_the_program_stops_reading_input() {
+    let service = std::sync::Arc::new(TerminalService::new(64 * 1024));
+    let terminal = service
+        .create_pty(command("stty raw -echo; printf ready; exec sleep 100000"))
+        .expect("terminal created");
+    wait_for(|| {
+        service
+            .snapshot(terminal.id)
+            .is_ok_and(|snapshot| snapshot.text.contains("ready"))
+    });
+    // More than the PTY holds, so the writer waits for room that never comes.
+    service
+        .write(terminal.id, vec![b'x'; 256 * 1024])
+        .expect("input queued");
+    thread::sleep(Duration::from_millis(200));
+
+    let (done_tx, done_rx) = std::sync::mpsc::channel();
+    let terminating = std::sync::Arc::clone(&service);
+    thread::spawn(move || {
+        let _ = done_tx.send(terminating.terminate(terminal.id));
+    });
+    done_rx
+        .recv_timeout(Duration::from_secs(2))
+        .expect("terminate returned")
+        .expect("terminal removed");
+}
