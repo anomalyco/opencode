@@ -220,6 +220,15 @@ const decodeMessage = Schema.decodeUnknownOption(
 
 export const providerErrorMessage = (body: string) => Option.getOrUndefined(decodeMessage(body))
 
+const decodeDetailFreeFailedResponse = Schema.decodeUnknownOption(
+  Schema.fromJsonString(
+    Schema.Struct({
+      type: Schema.Literal("response.failed"),
+      response: Schema.Struct({ status: Schema.Literal("failed"), error: Schema.Null }),
+    }),
+  ),
+)
+
 export interface ProviderFailure {
   readonly message: string
   readonly status?: number | undefined
@@ -333,6 +342,15 @@ export function classifyProviderFailure(input: ProviderFailure): AIError["reason
   // Any remaining 4xx is a deterministic rejection of this request.
   if (input.status !== undefined && input.status >= 400 && input.status < 500)
     return new AIError.InvalidRequest(details)
+  // An explicit failed Responses result without error details is terminal. Do not
+  // replay it automatically; leave recognized transient failures above retryable.
+  if (
+    input.status === undefined &&
+    codes.length === 0 &&
+    input.message === body &&
+    Option.isSome(decodeDetailFreeFailedResponse(body))
+  )
+    return new AIError.InvalidOutput(details)
   return new AIError.Provider({ ...details, problem: "unknown" })
 }
 

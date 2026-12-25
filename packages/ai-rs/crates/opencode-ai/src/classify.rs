@@ -745,6 +745,18 @@ pub fn classify_provider_failure(input: ProviderFailureInput) -> crate::error::A
     } else if any_in(INVALID_REQUEST_CODES) || input.status.is_some_and(|s| (400..500).contains(&s))
     {
         AiErrorReason::InvalidRequest { parameter: None }
+    // An explicit failed Responses result without error details is terminal. Do not
+    // replay it automatically; recognized transient failures were handled above.
+    } else if input.status.is_none()
+        && codes.is_empty()
+        && input.message == body
+        && serde_json::from_str::<Value>(body).is_ok_and(|frame| {
+            frame.get("type").and_then(Value::as_str) == Some("response.failed")
+                && frame.pointer("/response/status").and_then(Value::as_str) == Some("failed")
+                && frame.pointer("/response/error") == Some(&Value::Null)
+        })
+    {
+        AiErrorReason::InvalidOutput { route: None }
     } else {
         AiErrorReason::Provider {
             problem: ProviderProblem::Unknown,
@@ -780,6 +792,21 @@ mod tests {
             retry_after_ms,
             rate_limit,
         })
+    }
+
+    #[test]
+    fn does_not_retry_explicit_terminal_failure_without_error_detail() {
+        let body = r#"{"type":"response.failed","response":{"id":"resp_failed","status":"failed","error":null}}"#;
+        let err = classify(None, body, BTreeMap::new());
+        assert!(!err.is_retryable());
+        assert_eq!(err.body(), Some(body));
+        for body in [
+            r#"{"type":"response.failed","response":{"id":"resp_failed","status":"failed"}}"#,
+            r#"{"type":"response.failed","response":{"id":"resp_failed","status":"failed","error":{"code":"server_error"}}}"#,
+            r#"{"type":"error","code":"server_error"}"#,
+        ] {
+            assert!(classify(None, body, BTreeMap::new()).is_retryable());
+        }
     }
 
     #[test]
