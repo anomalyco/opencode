@@ -5,6 +5,7 @@ import { optional } from "../schema.js"
 
 export class Entry extends Schema.Class<Entry>("Config.Plugin.Entry")({
   package: Schema.String,
+  inheritOptions: Schema.Boolean.pipe(optional),
   options: Schema.Record(Schema.String, Schema.Unknown).pipe(optional),
 }) {}
 
