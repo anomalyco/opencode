@@ -123,6 +123,7 @@ export function ReasoningBody(props: { content: string; streaming: boolean; sour
   const thinkingSyntax = createSyntaxStyleMemo(() =>
     generateThinkingSyntax(syntax(), theme.text.muted, renderer.nativeScene),
   )
+  const tableOptions = createMemo(() => ({ style: "grid" as const, cellPaddingX: 1, borderColor: theme.border.base }))
   return (
     <Show
       when={ctx.markdownMode() === "rendered"}
@@ -142,7 +143,7 @@ export function ReasoningBody(props: { content: string; streaming: boolean; sour
         streaming={props.streaming}
         syntaxStyle={thinkingSyntax()}
         content={props.content}
-        tableOptions={{ style: "grid", cellPaddingX: 1, borderColor: theme.border.base }}
+        tableOptions={tableOptions()}
         conceal={true}
         fg={theme.text.muted}
       />
@@ -216,13 +217,16 @@ export function TextPart(props: {
   const plugins = usePlugin()
   const links = useSessionLinks()
   const math = useInlineMath()
-  const find = useFindHighlight(() => ({
+  const content = createMemo(() => props.part.text.trim())
+  const tableOptions = createMemo(() => ({ style: "grid" as const, cellPaddingX: 1, borderColor: theme.border.base }))
+  const findPart = createMemo(() => ({
     messageID: props.message.id,
     partID: props.partID,
-    text: props.part.text.trim(),
+    text: content(),
   }))
+  const find = useFindHighlight(findPart)
   return (
-    <Show when={props.part.text.trim()}>
+    <Show when={content()}>
       <box paddingLeft={3} flexShrink={0}>
         {/* Configure custom nodes before parsing; apply content before streaming so completion keeps the final tokens. */}
         <markdown
@@ -233,9 +237,9 @@ export function TextPart(props: {
           }}
           syntaxStyle={syntax()}
           renderBlock={plugins.markdown()}
-          content={props.part.text.trim()}
+          content={content()}
           streaming={props.message.time.completed === undefined}
-          tableOptions={{ style: "grid", cellPaddingX: 1, borderColor: theme.border.base }}
+          tableOptions={tableOptions()}
           conceal={ctx.markdownMode() === "rendered"}
           fg={theme.markdown.text}
           bg={theme.background.base}
