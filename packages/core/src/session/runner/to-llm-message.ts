@@ -139,6 +139,22 @@ const storedFile = (file: FileAttachment, savedPath: string, viewable: boolean) 
   )
 }
 
+const unsupportedAttachment = (file: FileAttachment) => {
+  const location = attachmentLocation(file)
+  if (location !== undefined) {
+    const label = file.name && file.name !== location ? `"${file.name}" at "${location}"` : `"${location}"`
+    return TextPart.make(
+      `Attached file ${label} (${file.mime}) cannot be viewed directly. Read it with your file tools if needed.`,
+    )
+  }
+  const name = file.name ?? (file.source.type === "uri" ? file.source.uri : undefined)
+  const label = [name ? `"${name}"` : undefined, file.mention?.text ? `(${file.mention.text})` : undefined]
+    .filter((part): part is string => part !== undefined)
+    .join(" ")
+  const subject = label ? `File ${label}` : "An attached file"
+  return TextPart.make(`${subject} (${file.mime}) cannot be viewed directly by the model.`)
+}
+
 const attachmentContent = (
   file: FileAttachment,
   labelAllInline = false,
@@ -156,7 +172,7 @@ const attachmentContent = (
   }
   // A type the model can't take as media is still a file its tools can open.
   if (saved !== undefined) return [storedFile(file, saved, false)]
-  return []
+return [unsupportedAttachment(file)]
 }
 
 export const userContent = (message: Prompt, paths?: AttachmentPaths) => [
