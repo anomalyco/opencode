@@ -405,18 +405,23 @@ export const makeMachine = Effect.gen(function* () {
     return yield* new ForbiddenError({ message: "Machines are disabled; enable experimental.machines" })
   })
   const iroh = yield* Effect.cached(
-    Effect.flatMap(relays, (configured) =>
-      Iroh.listen(enabled, { relays: configured }).pipe(
-        Effect.map((endpoint) => ({
-          endpoint,
-          relays: Array.isArray(configured) && configured.length > 0 ? configured : undefined,
-        })),
-      ),
-    ).pipe(
-      Effect.tapError((error) =>
-        Effect.logWarning("Machines connect over WebSockets only: Iroh is unavailable", error),
-      ),
-      Effect.option,
+    Effect.suspend(() => {
+      if (["1", "true"].includes(globalThis.process?.env?.OPENCODE_DISABLE_IROH?.toLowerCase() ?? ""))
+        return Effect.succeed(Option.none())
+      return Effect.flatMap(relays, (configured) =>
+        Iroh.listen(enabled, { relays: configured }).pipe(
+          Effect.map((endpoint) => ({
+            endpoint,
+            relays: Array.isArray(configured) && configured.length > 0 ? configured : undefined,
+          })),
+        ),
+      ).pipe(
+        Effect.tapError((error) =>
+          Effect.logWarning("Machines connect over WebSockets only: Iroh is unavailable", error),
+        ),
+        Effect.option,
+      )
+    }).pipe(
       Scope.provide(yield* Effect.scope),
       Effect.provide(yield* Effect.context<Machines.Service | Identity.Service>()),
     ),
