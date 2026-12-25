@@ -6,6 +6,7 @@ use opencode_feature_switcher::project::{
     ListedServer, ProjectSwitcher, ProjectSwitcherHost, ServerKind, apply_branch_answer,
 };
 
+use std::borrow::Cow;
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
 
@@ -47,12 +48,8 @@ impl ProjectSwitcherHost for App {
         App::project_worktrees(self, id, root)
     }
 
-    fn offers_scratch(&self) -> bool {
-        self.is_draft_route() && crate::start_location::no_project(self)
-    }
-
-    fn choose_scratch(&mut self, tx: &mut Tx) {
-        self.start_scratch(crate::start_location::Scratch::Pick, tx);
+    fn home_folder(&self) -> Option<Cow<'_, str>> {
+        App::home_folder(self)
     }
 
     fn is_draft_route(&self) -> bool {
@@ -114,6 +111,10 @@ impl ProjectSwitcherHost for App {
 
     fn set_draft_dir(&mut self, directory: String) {
         App::set_draft_dir(self, directory);
+    }
+
+    fn set_draft_project(&mut self, directory: String) {
+        App::set_draft_project(self, directory);
     }
 
     fn note_existing_worktree(&mut self, project_id: &str, directory: String) {
@@ -290,7 +291,7 @@ impl ProjectSwitcherHost for App {
             let draft_id = tab.id.clone();
             tab.set_server(server.clone());
             crate::servers::runtime::switch(self, server);
-            App::set_draft_dir(self, directory);
+            App::set_draft_project(self, directory);
             self.save_tabs();
             crate::shell::navigation::list::reveal_draft(self, &draft_id, tx);
             return;

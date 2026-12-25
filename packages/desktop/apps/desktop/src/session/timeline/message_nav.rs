@@ -246,6 +246,8 @@ impl Feature<App> for HistoryFeature {
         builder.add_setup("history.split_waker", |s, w| {
             rune::split::set_stale_build_waker(w.clone());
             s.kernel.slots.get_or_default_mut_untracked(&HISTORY_SPLIT).set_waker(w);
+            #[cfg(all(target_arch = "wasm32", not(rune_wasm_split)))]
+            opencode_kit::client::install_rewind_write_hook();
             #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
             split::init_eager(s);
         });

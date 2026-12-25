@@ -1,11 +1,8 @@
-import type { ProviderEditor } from "@opencode/plugin/effect/provider"
 import { define } from "@opencode/plugin/effect/plugin"
 import { Form } from "@opencode/schema/form"
-import { Money } from "@opencode/schema/money"
-import { Effect, Option, Result, Schema, Stream } from "effect"
+import { Effect, Option, Result, Schema } from "effect"
 import { HttpClient, HttpClientRequest, HttpClientResponse } from "effect/http"
 import { App } from "../../app.js"
-import { Bus } from "../../bus.js"
 import { Config } from "../../config.js"
 import { Credential } from "../../credential.js"
 import { Flag } from "../../flag.js"
@@ -17,7 +14,17 @@ import { Provider } from "../../provider.js"
 import { SharedCache } from "../../shared-cache.js"
 import { Variant } from "../../variant.js"
 import type { PluginInternal } from "../internal.js"
-import { configuredAPIKey, foldProvider } from "./configured.js"
+import {
+  catalogBare,
+  chatAuth,
+  configuration,
+  filterStatus,
+  fingerprint,
+  positive,
+  pricing,
+  Rejected,
+  watch,
+} from "./gateway.js"
 import { ProviderRefresh } from "./refresh.js"
 
 const providerID = Provider.ID.make("bifrost")
@@ -28,16 +35,6 @@ const baseURLEnv = "BIFROST_BASE_URL"
 // Bifrost reads a virtual key from `x-bf-vk` before any other header, and only from there when it lacks the `sk-bf-`
 // prefix. A bearer token stays free for an identity provider's token, which Bifrost Enterprise accepts.
 const keyHeader = "x-bf-vk"
-// Bifrost names a model `<provider>/<model>`. The providers whose name differs from their models.dev ID.
-const catalogIDs: Record<string, string> = {
-  bedrock: "amazon-bedrock",
-  fireworks: "fireworks-ai",
-  gemini: "google",
-  "opencode-zen": "opencode",
-  vertex: "google-vertex",
-}
-// When the provider's own catalog doesn't know a model, its maker's entry has the limits and capabilities.
-const makers = ["openai", "anthropic", "google", "xai", "mistral", "deepseek"]
 // A provider lists its embeddings and media models too. models.dev's type decides for a model it knows; these names
 // leave out the rest.
 const nonChat = /embed|rerank|moderation|whisper|transcri|tts|dall-e|image|audio|realtime|speech|container/i
@@ -85,16 +82,6 @@ const decodeRefusal = Schema.decodeUnknownOption(
   ),
 )
 
-/** Bifrost refused the virtual key or token. */
-class Rejected extends Schema.TaggedError<Rejected>()("Bifrost.Rejected", {
-  status: Schema.Number,
-  reason: Schema.optional(Schema.String),
-}) {
-  override get message() {
-    return `Bifrost rejected the virtual key (HTTP ${this.status})${this.reason ? `: ${this.reason}` : ""}`
-  }
-}
-
 const baseURLField = Form.StringField.make({
   type: "string",
   key: "baseURL",
@@ -109,16 +96,16 @@ export const BifrostPlugin = define({
   effect: Effect.fn(function* (ctx) {
     if (!(yield* Flag.enabled("bifrost"))) return
     const config = yield* Effect.serviceOption(Config.Service)
-    const bus = yield* Bus.Service
     const providers = yield* Provider.Service
     const identities = yield* Identity.Service
     const cache = yield* SharedCache.Service
     const http = yield* HttpClient.HttpClient
     const credentials = yield* Credential.Service
+    const providerConfig = configuration(config, providers, providerID)
     const readConfigured = Effect.fnUntraced(function* () {
       const entries = Option.isSome(config) ? yield* config.value.entries() : []
       return {
-        ...foldProvider(entries, providerID),
+        ...(yield* providerConfig.read(entries)),
         // Models listed by hand, which need Bifrost's package even when discovery fails.
         models: entries.flatMap((entry) =>
           entry.type === "document" ? Object.keys(entry.info.providers?.[providerID]?.models ?? {}) : [],
@@ -127,18 +114,7 @@ export const BifrostPlugin = define({
     })
     const configured = yield* readConfigured()
     // Chat requests send the catalog provider's headers and fall back to its `settings.apiKey` without a connection.
-    // Config's own plugin puts them there only after this one starts, so until then they come from config directly.
-    const requestAuth = Effect.fnUntraced(function* () {
-      const provider = yield* providers.get(providerID)
-      return {
-        identity: provider?.experimental?.identity ?? configured.identity,
-        headers: provider?.headers ?? configured.headers ?? {},
-        apiKey:
-          configured.env.map((name) => process.env[name]).find(Boolean) ??
-          configuredAPIKey(provider?.settings) ??
-          configuredAPIKey(configured.settings),
-      }
-    })
+    const requestAuth = () => providerConfig.auth(configured)
     // The key chat sends without an identity: the active saved or environment key, else the configured one.
     const activeKey = Effect.fnUntraced(function* () {
       const connection = yield* ctx.integration.connection.active(integrationID)
@@ -181,9 +157,14 @@ export const BifrostPlugin = define({
         // As in chat: a provider that names an identity sends its token and never a saved key, and `{identity:<id>}`
         // in a header value is filled with that identity's token.
         const named = request.identity
-        const auth = yield* Effect.all({
-          token: named ? identities.token(named) : Effect.succeed(undefined),
-          headers: identities.headers(request.headers),
+        const auth = yield* chatAuth(ctx, identities, {
+          integrationID,
+          identity: named,
+          headers: request.headers,
+          apiKey: request.apiKey,
+          connection,
+          bearer: false,
+          allowOAuth: false,
         }).pipe(Effect.result)
         // Without a sign-in for the identity, chat asks for one, so the discovered models go until it signs in again.
         // Any other failure fails chat too, so the list stays as it was.
@@ -196,33 +177,20 @@ export const BifrostPlugin = define({
                 : current,
             poll: true,
           }
-        // The connection is the one requests use: a saved key first, then the integration's env variables, which
-        // include a configured provider's `env` list.
-        const credential =
-          !named && connection
-            ? yield* ctx.integration.connection.resolve(connection).pipe(Effect.orElseSucceed(() => undefined))
-            : undefined
         // Config overlays the provider's settings after this plugin, so it also wins for discovery. Bifrost is
         // self-hosted, so without a URL this provider isn't in use.
         const root = resolveRoot(
-          configured.settings?.baseURL ?? credential?.metadata?.baseURL ?? process.env[baseURLEnv],
+          configured.settings?.baseURL ?? auth.success.credential?.metadata?.baseURL ?? process.env[baseURLEnv],
         )
         if (!root) return { connection, value: undefined, poll: false }
-        const apiKey = named ? undefined : credential?.type === "key" ? credential.key : request.apiKey
+        const apiKey = named
+          ? undefined
+          : auth.success.credential?.type === "key"
+            ? auth.success.credential.key
+            : request.apiKey
         // What a chat request sends once the hook below has moved the key.
-        const headers = {
-          ...(named && auth.success.token !== undefined
-            ? Identity.requestHeaders({
-                identity: named,
-                token: auth.success.token,
-                headers: request.headers,
-                filled: auth.success.headers,
-              })
-            : auth.success.headers),
-          ...(apiKey ? { [keyHeader]: apiKey } : {}),
-        }
-        // An identity's token changes on every renewal, but the user it names stays the same.
-        const secret = named ? `identity:${named}` : fingerprint(apiKey)
+        const headers = { ...auth.success.headers, ...(apiKey ? { [keyHeader]: apiKey } : {}) }
+        const secret = auth.success.secret
         const key = `bifrost:${IntegrationConnection.key(connection) ?? "settings"}:${secret}:${fingerprint(JSON.stringify(request.headers))}:${root}`
         const previous = current?.key === key ? current : undefined
         const loaded = yield* cache
@@ -259,40 +227,15 @@ export const BifrostPlugin = define({
         fingerprint(JSON.stringify(request.headers)),
       ].join(":")
     })
-    const watched = { inputs: yield* inputs(), models: configured.models.join("\n") }
-    // Config's own plugin applies the provider's headers, key and env variables after this one starts, and again after
-    // each config change, so discovery follows the catalog as well as the config.
-    yield* ctx.event.subscribe({ types: ["config.updated", "provider.updated", "integration.updated"] }).pipe(
-      Stream.runForEach(() =>
-        Effect.gen(function* () {
-          Object.assign(configured, yield* readConfigured())
-          const models = configured.models.join("\n")
-          if (models !== watched.models) {
-            watched.models = models
-            yield* ctx.provider.reload()
-          }
-          const next = yield* inputs()
-          if (next === watched.inputs) return
-          watched.inputs = next
-          yield* ctx.integration.reload()
-          yield* discovered.refresh
-        }),
-      ),
-      Effect.forkScoped({ startImmediately: true }),
-    )
-    // An identity keeps its sign-in under its own integration, so signing in or out of it switches no Bifrost credential.
-    yield* bus.subscribe(Credential.Event.Switched).pipe(
-      Stream.filterEffect((event) =>
-        requestAuth().pipe(
-          Effect.map(
-            (request) =>
-              request.identity !== undefined && event.data.integrationID === Identity.integrationID(request.identity),
-          ),
-        ),
-      ),
-      Stream.runForEach(() => discovered.refresh),
-      Effect.forkScoped({ startImmediately: true }),
-    )
+    yield* watch(ctx, {
+      configured,
+      read: readConfigured(),
+      auth: requestAuth(),
+      inputs: inputs(),
+      models: (configured) => configured.models.join("\n"),
+      modelsFirst: true,
+      refresh: discovered.refresh,
+    })
 
     // The package sends the key as a bearer token, which Bifrost reads only with the `sk-bf-` prefix. Only a key
     // OpenCode knows is moved, so an identity's token or one set in the provider's headers is left as it is. Saved keys
@@ -360,7 +303,7 @@ export const BifrostPlugin = define({
         const slash = item.id.indexOf("/")
         const prefix = slash > 0 ? item.id.slice(0, slash) : undefined
         const bare = slash > 0 ? item.id.slice(slash + 1) : item.id
-        const known = lookup(editor, prefix, bare)
+        const known = catalogBare(editor, prefix, bare)
         const outputs = item.architecture?.output_modalities
         if (
           known
@@ -369,7 +312,7 @@ export const BifrostPlugin = define({
         )
           continue
         const claude = bare.toLowerCase().includes("claude")
-        const cost = pricing(item)
+        const cost = pricing(item.pricing)
         editor.models.update(providerID, item.id, (model) => {
           model.modelID = Model.ID.make(item.id)
           model.name = known && prefix ? `${known.name} (${prefix})` : item.id
@@ -431,16 +374,12 @@ function fetchModels(
         ),
       )
       .pipe(
-        Effect.flatMap(
-          Effect.fnUntraced(function* (response) {
-            if (response.status !== 401 && response.status !== 403)
-              return yield* HttpClientResponse.filterStatusOk(response)
-            const text = yield* response.text.pipe(Effect.orElseSucceed(() => ""))
-            return yield* new Rejected({
-              status: response.status,
-              reason: Option.getOrUndefined(decodeRefusal(text))?.error?.message,
-            })
-          }),
+        Effect.flatMap((response) =>
+          filterStatus(
+            response,
+            "Bifrost rejected the virtual key",
+            (body) => Option.getOrUndefined(decodeRefusal(body))?.error?.message,
+          ),
         ),
         Effect.flatMap(HttpClientResponse.schemaBodyJson(Page)),
         Effect.timeout("15 seconds"),
@@ -457,41 +396,6 @@ function fetchModels(
   })
 }
 
-// The model's entry in its provider's models.dev catalog, else in its maker's.
-function lookup(editor: ProviderEditor, prefix: string | undefined, bare: string) {
-  const own = prefix ? (catalogIDs[prefix] ?? prefix) : undefined
-  return [...(own ? [own] : []), ...makers.filter((maker) => maker !== own)]
-    .map((catalog) => editor.get(Provider.ID.make(catalog))?.models.get(bare))
-    .find((model) => model !== undefined && model.enabled)
-}
-
-// Bifrost prices per token as decimal strings; OpenCode per million. Rounding drops the float noise of the conversion.
-function pricing(item: Listed): Model.Info["cost"][number] | undefined {
-  const input = perMillion(item.pricing?.prompt)
-  const output = perMillion(item.pricing?.completion)
-  if (input === undefined || output === undefined) return undefined
-  // Without a cache price, cached tokens are priced as input so a cost is never understated.
-  return {
-    input,
-    output,
-    cache: {
-      read: perMillion(item.pricing?.input_cache_read) ?? input,
-      write: perMillion(item.pricing?.input_cache_write) ?? input,
-    },
-  }
-}
-
-function perMillion(perToken: string | null | undefined) {
-  const value = perToken ? Number(perToken) : Number.NaN
-  return Number.isFinite(value) && value >= 0
-    ? Money.USDPerMillionTokens.make(Math.round(value * 1e12) / 1e6)
-    : undefined
-}
-
-function positive(value: number | null | undefined) {
-  return typeof value === "number" && value > 0 ? Math.floor(value) : undefined
-}
-
 // Bifrost serves its OpenAI-compatible API under `/v1`, behind any `server.base_path`, so both spellings of the URL
 // name the same gateway.
 function resolveRoot(input: unknown) {
@@ -499,8 +403,4 @@ function resolveRoot(input: unknown) {
   const url = URL.parse(input.trim())
   if (!url || (url.protocol !== "http:" && url.protocol !== "https:")) return undefined
   return `${url.origin}${url.pathname}`.replace(/\/+$/, "").replace(/\/v1$/, "")
-}
-
-function fingerprint(secret: string | undefined) {
-  return secret ? SharedCache.fingerprint(secret) : ""
 }

@@ -22,6 +22,7 @@ const {
   rawSetOwner,
   rawSetup,
   rawSleep,
+  rawSnapshot,
   ready,
   regCodeBlock,
   regCommand,
@@ -47,10 +48,55 @@ export const KEEP = Object.freeze({ type: "keep" })
 export const HIDE = Object.freeze({ type: "hide" })
 
 const SLOTS = 64
+const MAX_LOC_CACHE = 8
 const CHANGED_LISTS = ["sessions", "lists", "messages", "locations"]
 const handlers = []
 // The promises of waits the host started, by its id; `dispatch` settles them.
 const waits = new Map()
+// Stamp-cached, deep-frozen snapshots for heavy reads; callers receive a shallow `.slice()` copy.
+const snapshots = { models: new Map(), providers: new Map(), sessions: null, tabs: null }
+
+function locKey(loc) {
+  if (loc === undefined || loc === null) return ""
+  if (typeof loc !== "object" || Array.isArray(loc) || typeof loc.directory !== "string") return null
+  const ws = loc.workspace
+  if (ws !== undefined && ws !== null && typeof ws !== "string") return null
+  return ws === undefined || ws === null
+    ? "0:" + loc.directory
+    : "1:" + loc.directory.length + ":" + loc.directory + ":" + ws
+}
+
+function cachedList(slot, kind) {
+  const hit = snapshots[slot]
+  const res = rawSnapshot(kind, hit ? hit.stamp : 0)
+  if (res === true) return hit.value.slice()
+  snapshots[slot] = res[0] ? { stamp: res[0], value: res[1] } : null
+  return res[1].slice()
+}
+
+function cachedCatalog(slot, kind, loc) {
+  const key = locKey(loc)
+  if (key === null) {
+    const res = rawSnapshot(kind, 0, loc)
+    return res === undefined ? undefined : res[1].slice()
+  }
+  const map = snapshots[slot]
+  const hit = map.get(key)
+  const res = rawSnapshot(kind, hit ? hit.stamp : 0, loc)
+  if (res === undefined) {
+    if (hit) map.delete(key)
+    return undefined
+  }
+  if (res === true) return hit.value.slice()
+  if (hit) {
+    hit.stamp = res[0]
+    hit.value = res[1]
+  } else {
+    if (map.size >= MAX_LOC_CACHE) map.delete(map.keys().next().value)
+    map.set(key, { stamp: res[0], value: res[1] })
+  }
+  return res[1].slice()
+}
 
 // A wait's promise: `started` is its id, or why the host could not start it.
 function wait(started) {
@@ -294,7 +340,13 @@ export function define(setup) {
 function tasked() {
   setCanWait(false)
   const [setupId, setupOptions] = rawSetup()
-  const readObj = Object.freeze({ ...rawRead })
+  const cachedReads = {
+    models: (loc) => cachedCatalog("models", 0, loc),
+    providers: (loc) => cachedCatalog("providers", 1, loc),
+    sessions: () => cachedList("sessions", 2),
+    tabs: () => cachedList("tabs", 3),
+  }
+  const readObj = Object.freeze({ ...rawRead, ...cachedReads })
   const dialogs = new Map()
   const slots = new Array(SLOTS).fill(null)
   const closedCmd = setupId + ".task.closed"
@@ -335,6 +387,7 @@ function tasked() {
 
   const hostObj = Object.freeze({
     ...rawHost,
+    ...cachedReads,
     fetch: (spec) => wait(rawFetch(spec)),
     foreground: (spec) => wait(rawForeground(spec)),
     select: (spec) => askDialog("host.select", "select", spec),

@@ -7,7 +7,7 @@ pub use calls::{has_drawn_running_subagent_row, has_shown_running_subagent_row, 
 
 mod bytes;
 use std::cell::{Cell, RefCell};
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{HashMap, HashSet};
 use std::hash::{Hash, Hasher};
 
 use opencode_kit::model::{SessionInfo, ToolStatus, Transcript};
@@ -15,7 +15,7 @@ use rune::{Tx, WakeKey};
 use serde_json::Value;
 use session_view::activity::tiles::SubagentTimer;
 
-const AGENT_ROWS_WAKE_KEY: WakeKey = WakeKey::new(0x6167_656e_7472_6f77);
+const AGENT_ROWS_WAKE_KEY: WakeKey = WakeKey::new(0x6167_656e_7472_7730);
 
 pub use session_view::subagent_card::{Run, State};
 
@@ -142,7 +142,7 @@ pub struct Live {
     /// Cached `(armed_at, due_clock)` in `tx.clock()` domain before which no ended entry expires.
     next_prune_clock: Cell<Option<(f64, f64)>>,
     /// When each `(scope, subagent)`'s runs ended while we watched, and whether they failed, oldest first.
-    pub(crate) ends: HashMap<(String, String), VecDeque<(i64, bool)>>,
+    pub(crate) ends: HashMap<(String, String), Vec<(i64, bool)>>,
     /// When each `(scope, subagent call)` began, by its tool part, for calls made while we watched.
     pub called: HashMap<(String, String), i64>,
     /// The last poll's clock while a running time is shown (`None` while hidden so idle sessions
@@ -231,13 +231,13 @@ impl Live {
         if steps.is_none() && began.is_none() && run.is_none() && ends.is_none() { return 0; }
         let mut h = std::hash::DefaultHasher::new();
         (
-            steps.map(|l| (l.list.len(), l.dropped, l.dropped_at, l.list.back().map(|(at, s)| (*at, s.as_str())))),
+            steps.map(|l| (l.list.len(), l.dropped, l.dropped_at, l.list.last().map(|(at, s)| (*at, s.as_str())))),
             began.copied(),
             run.map(|r| match r {
                 LiveRun::Running { started_at } => (*started_at, None, None),
                 LiveRun::Ended { ended_at, outcome } => (*ended_at, Some(std::mem::discriminant(outcome)), outcome.error()),
             }),
-            ends.map(|e| (e.len(), e.back().copied())),
+            ends.map(|e| (e.len(), e.last().copied())),
         ).hash(&mut h);
         h.finish().max(1)
     }
@@ -301,10 +301,10 @@ impl Live {
                     }
                 }
                 let ends = self.ends.entry(key).or_default();
-                ends.push_back((now_ms, failed));
-                if ends.len() > ENDS {
-                    ends.pop_front();
+                if ends.len() >= ENDS {
+                    ends.remove(0);
                 }
+                ends.push((now_ms, failed));
                 true
             }
             LiveEvent::PruneExpired { now_ms } => self.prune_expired(now_ms),
@@ -313,8 +313,8 @@ impl Live {
 
     fn session_last_at(&self, key: &(String, String)) -> Option<i64> {
         let ended = match self.runs.get(key) { Some(LiveRun::Ended { ended_at, .. }) => Some(*ended_at), _ => None };
-        let step_at = self.steps.get(key).and_then(|l| l.list.back().map(|(at, _)| *at).or((l.dropped > 0).then_some(l.dropped_at)));
-        [self.began.get(key).copied(), ended, self.ends.get(key).and_then(VecDeque::back).map(|(at, _)| *at), step_at].into_iter().flatten().max()
+        let step_at = self.steps.get(key).and_then(|l| l.list.last().map(|(at, _)| *at).or((l.dropped > 0).then_some(l.dropped_at)));
+        [self.began.get(key).copied(), ended, self.ends.get(key).and_then(|e| e.last().map(|(at, _)| *at)), step_at].into_iter().flatten().max()
     }
 
     fn is_orphan_expired(&self, key: &(String, String), now_ms: i64) -> bool {
@@ -432,7 +432,7 @@ pub(super) fn shrink_map<K: Eq + Hash, V>(m: &mut HashMap<K, V>) {
 /// One session's latest steps and when each came, newest last, and the steps it let go of.
 #[derive(Default)]
 struct Log {
-    list: VecDeque<(i64, String)>,
+    list: Vec<(i64, String)>,
     dropped: usize,
     /// When the newest step it let go of came.
     dropped_at: i64,
@@ -440,30 +440,23 @@ struct Log {
 
 /// "Read backoff.ts", "Grep reconnect", "Shell bun test": a tool call as a one-line step.
 pub fn step_of(name: &str, input: &Value) -> String {
-    let get = |k: &str| input[k].as_str().map(str::to_owned);
+    let get = |k: &str| input[k].as_str();
     let target = match name {
         "shell" | "bash" => get("description").or_else(|| get("command")),
-        "read" | "write" | "edit" => get("filePath").or_else(|| get("path")).map(|p| opencode_kit::path::basename(&p).to_owned()),
+        "read" | "write" | "edit" => get("filePath").or_else(|| get("path")).map(opencode_kit::path::basename),
         "grep" | "glob" => get("pattern"),
         "task" | "subagent" => get("description"),
         "webfetch" => get("url"),
         "skill" => get("name"),
         _ => None,
     };
-    format_step_target(name, target.as_deref())
+    format_step_target(name, target)
 }
 
 pub fn step_of_summary(name: &str, sum: &opencode_kit::model::ToolSummary) -> String {
-    let base;
     let target = match name {
         "shell" | "bash" => sum.input.description().or_else(|| sum.input.command()),
-        "read" | "write" | "edit" => match sum.input.raw_file_or_path() {
-            Some(p) => {
-                base = opencode_kit::path::basename(p).to_owned();
-                Some(base.as_str())
-            }
-            None => None,
-        },
+        "read" | "write" | "edit" => sum.input.raw_file_or_path().map(opencode_kit::path::basename),
         "grep" | "glob" => sum.input.pattern(),
         "task" | "subagent" => sum.input.description(),
         "webfetch" => sum.input.url(),
@@ -526,18 +519,16 @@ pub fn note_agent(host: &mut dyn AgentRowsHost, ty: &str, data: &Value, sid: &st
     let scope = host.server_scope();
     let began = get_scoped(&host.agent_rows().began, scope, sid).copied().unwrap_or(i64::MIN);
     // The same step again, in the same run.
-    if get_scoped(&host.agent_rows().steps, scope, sid).and_then(|log| log.list.back()).is_some_and(|l| l.1 == step && l.0 >= began) {
+    if get_scoped(&host.agent_rows().steps, scope, sid).and_then(|log| log.list.last()).is_some_and(|l| l.1 == step && l.0 >= began) {
         return false;
     }
     let key = (scope.to_owned(), sid.to_owned());
     let log = host.agent_rows_mut().steps.entry(key).or_default();
-    log.list.push_back((now_ms, step));
-    if log.list.len() > LOG
-        && let Some((at, _)) = log.list.pop_front()
-    {
+    if log.list.len() >= LOG {
         log.dropped += 1;
-        log.dropped_at = at;
+        log.dropped_at = log.list.remove(0).0;
     }
+    log.list.push((now_ms, step));
     true
 }
 
@@ -599,11 +590,9 @@ pub(super) fn quiet_cache(scope: String, poll_stamp: Option<[(u64, u64); 3]>, fa
 
 pub(super) fn disarm_clock(host: &mut dyn AgentRowsHost, tx: &mut Tx) {
     let rows = host.agent_rows();
-    let was_armed = matches!(rows.wake.get(), ClockWake::Armed { .. });
-    rows.wake.set(ClockWake::Idle);
+    if matches!(rows.wake.replace(ClockWake::Idle), ClockWake::Armed { .. }) { tx.cancel_wake(AGENT_ROWS_WAKE_KEY); }
     rows.observed_sec.set(None);
     rows.live_sec.set(None);
-    if was_armed { tx.cancel_wake(AGENT_ROWS_WAKE_KEY); }
     if rows.polled.is_some() { host.agent_rows_mut().polled = None; }
 }
 
@@ -619,11 +608,13 @@ pub(super) fn arm_next_second(rows: &Live, tx: &mut Tx, now: i64, second: i64, n
     }
 }
 
-fn clear_and_disarm(host: &mut dyn AgentRowsHost, tx: &mut Tx) {
+fn clear_and_disarm(host: &mut dyn AgentRowsHost, tx: &mut Tx, keep_observed: bool) {
     let rows = host.agent_rows();
     if rows.poll_cache.borrow().is_some() { *rows.poll_cache.borrow_mut() = None; }
-    if !matches!(rows.wake.get(), ClockWake::Idle) || rows.polled.is_some() || rows.observed_sec.get().is_some() || rows.live_sec.get().is_some() {
+    let keep = keep_observed.then(|| rows.observed_sec.get().or_else(|| rows.polled.map(|ms| ms.div_euclid(1000).saturating_sub(1)))).flatten();
+    if !matches!(rows.wake.get(), ClockWake::Idle) || rows.polled.is_some() || rows.observed_sec.get() != keep || rows.live_sec.get().is_some() {
         disarm_clock(host, tx);
+        if keep.is_some() { host.agent_rows().observed_sec.set(keep); }
     }
 }
 
@@ -632,7 +623,7 @@ fn clear_and_disarm(host: &mut dyn AgentRowsHost, tx: &mut Tx) {
 /// true when [`run_clock`] advanced to a new whole second.
 pub fn poll(host: &mut dyn AgentRowsHost, tx: &mut Tx) -> bool {
     if !host.active_route_matches_server() {
-        clear_and_disarm(host, tx);
+        clear_and_disarm(host, tx, false);
         return false;
     }
     let now_clock = tx.clock();
@@ -655,9 +646,10 @@ pub fn poll(host: &mut dyn AgentRowsHost, tx: &mut Tx) -> bool {
         }
     }
     let Some(active_sid) = host.session_view_visible().then(|| host.active_session_id()).flatten() else {
-        clear_and_disarm(host, tx);
+        clear_and_disarm(host, tx, false);
         return false;
     };
+    if !tx.window_visible() { clear_and_disarm(host, tx, true); return false; }
     let rows_ref = host.agent_rows();
     if host.running_sessions().is_empty()
         && !((rows_ref.observed_sec.get().is_some() || rows_ref.polled.is_some() || rows_ref.has_live_timers())
@@ -665,7 +657,7 @@ pub fn poll(host: &mut dyn AgentRowsHost, tx: &mut Tx) -> bool {
     {
         calls::prune_live_timers(host);
         calls::clear_drawn_scope(host.agent_rows(), host.server_scope());
-        clear_and_disarm(host, tx);
+        clear_and_disarm(host, tx, false);
         return false;
     }
     let live_mode = host.live_timer_mode();

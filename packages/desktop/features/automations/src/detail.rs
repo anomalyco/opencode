@@ -4,18 +4,22 @@ use std::rc::Rc;
 
 use opencode_i18n::t;
 use opencode_kit::model::{AutomationAction, AutomationOutcome, AutomationStatus, AutomationTarget, AutomationTrigger};
+use opencode_kit::servers::ServerKey;
 use opencode_ui::palette::{Pal, kit};
 use opencode_ui::widgets::button;
-use rune::{Direction, El, Tx, col, el, row, text};
+use rune::{Direction, El, TextStyle, Tx, col, el, row, text};
 use rune_kit::{Button, ButtonVariant, ControlSize};
 use rune_theme_opencode::icons as ic;
 use serde_json::Value;
 
 use super::AutomationsHost;
-use super::format::{at_trigger_instant, format_date, instant_zone_tooltip, relative_time, status_label, trigger_time_span};
+use super::format::{
+    at_trigger_instant, format_date, instant_zone_tooltip, relative_time, status_label,
+    trigger_time_span,
+};
 use super::parts::{
-    BODY, BODY_MED, CODE, META, META_MED, TITLE, Body, Section, rule, copy_path_button, field, inline_token,
-    selectable_text, session_link,
+    BODY, BODY_MED, CODE, META, META_MED, TITLE, Body, Section, copy_path_button, field,
+    inline_token, rule, selectable_text, session_link,
 };
 use super::source::{self, Entry, MutatePhase, Operation};
 
@@ -32,24 +36,28 @@ enum EntryAction {
     Fix,
 }
 
+fn run_mutate(s: &mut dyn AutomationsHost, target: &Entry, op: Operation, tx: &mut Tx) {
+    source::mutate(s, target, op, tx);
+}
+
 fn run_entry_action(s: &mut dyn AutomationsHost, target: &Entry, action: EntryAction, tx: &mut Tx) {
     match action {
-        EntryAction::Run => source::mutate(s, target, Operation::Run, tx),
-        EntryAction::Pause => source::mutate(s, target, Operation::Pause, tx),
-        EntryAction::Resume => source::mutate(s, target, Operation::Resume, tx),
+        EntryAction::Run => run_mutate(s, target, Operation::Run, tx),
+        EntryAction::Pause => run_mutate(s, target, Operation::Pause, tx),
+        EntryAction::Resume => run_mutate(s, target, Operation::Resume, tx),
         EntryAction::Edit => {
             tx.instant();
             super::edit::open(s, target);
         }
         EntryAction::Delete => {
             tx.instant();
-            super::ask_delete(
-                s,
+            let (key, server, id, name) = (
                 target.key.clone(),
                 target.server.clone(),
                 target.row.id.clone(),
                 target.row.name.clone(),
             );
+            super::ask_delete(s, key, server, id, name);
         }
         EntryAction::Fix => super::fix_in_session(s, target, tx),
     }
@@ -63,28 +71,36 @@ struct HeaderSpec {
     width: f32,
 }
 
+struct SessionLinkArgs<'a> {
+    key: &'a str,
+    server: ServerKey,
+    id: &'a str,
+    title: String,
+    font: TextStyle,
+}
+
 trait DetailOps {
-    fn action_section(&self, p: &Pal, entry: &Entry) -> El;
+    fn session_link(&self, p: &Pal, args: SessionLinkArgs<'_>) -> El;
+    fn copy_path_button(&self, p: &Pal, id: &str, shown: String, full_path: String) -> El;
     fn render_section(&self, section: Section, p: &Pal, id: &str) -> El;
-    fn details(&self, p: &Pal, entry: &Entry) -> El;
     fn scroll_pane(&self, key: &'static str, p: &Pal, viewport: El, content: El) -> El;
     fn scroll_failure(&self, p: &Pal, viewport: El, content: El) -> El;
-    fn wire_entry_button(&self, btn: Button, target: Rc<Entry>, action: EntryAction) -> Button;
+    fn wire_entry_button(&self, btn: Button, target: &Rc<Entry>, action: EntryAction) -> Button;
 }
 
 const _: Option<&dyn DetailOps> = None;
 
 impl<H: AutomationsHost + 'static> DetailOps for H {
-    fn action_section(&self, p: &Pal, entry: &Entry) -> El {
-        action_section(p, self, entry)
+    fn session_link(&self, p: &Pal, args: SessionLinkArgs<'_>) -> El {
+        session_link::<H>(p, args.key, args.server, args.id, args.title, args.font)
+    }
+
+    fn copy_path_button(&self, p: &Pal, id: &str, shown: String, full_path: String) -> El {
+        copy_path_button(self, p, id, shown, full_path)
     }
 
     fn render_section(&self, section: Section, p: &Pal, id: &str) -> El {
         section.render(self, p, id)
-    }
-
-    fn details(&self, p: &Pal, entry: &Entry) -> El {
-        details(self, p, entry)
     }
 
     fn scroll_pane(&self, key: &'static str, p: &Pal, viewport: El, content: El) -> El {
@@ -97,7 +113,8 @@ impl<H: AutomationsHost + 'static> DetailOps for H {
         session_view::scroller::scroller("auto-failure-output").build::<H>(p, viewport, content)
     }
 
-    fn wire_entry_button(&self, btn: Button, target: Rc<Entry>, action: EntryAction) -> Button {
+    fn wire_entry_button(&self, btn: Button, target: &Rc<Entry>, action: EntryAction) -> Button {
+        let target = Rc::clone(target);
         btn.on_press(move |s: &mut H, tx: &mut Tx| run_entry_action(s, &target, action, tx))
     }
 }
@@ -112,7 +129,7 @@ fn inspector_inner(s: &dyn AutomationsHost, ops: &dyn DetailOps, p: &Pal, entry:
     let failed = info.last_outcome == Some(AutomationOutcome::Failed) && info.status != AutomationStatus::Done;
     let busy = !matches!(s.automations().mutate, MutatePhase::Idle);
     let running = source::is_running(s, entry);
-    let mut definition = col().w_full().child(ops.action_section(p, entry));
+    let mut definition = col().w_full().child(action_section(p, ops, entry));
     if let Some(body) = entry.pretty_args() {
         let args = Section {
             slot: "auto-do-args",
@@ -147,7 +164,7 @@ fn inspector_inner(s: &dyn AutomationsHost, ops: &dyn DetailOps, p: &Pal, entry:
     };
     let result = col().w_full()
         .children(output.map(|out| col().w_full().child(out).child(rule(p))))
-        .child(ops.details(p, entry));
+        .child(details(s, ops, p, entry));
     let scroll = |key: &'static str, content: El, weight: f32| {
         let viewport = col().min_w(0.0).min_h(0.0).grow(weight).shrink().scroll_fade(rune::ScrollFade::strength(16.0));
         ops.scroll_pane(key, p, viewport, content)
@@ -179,7 +196,7 @@ fn header(p: &Pal, entry: &Rc<Entry>, spec: HeaderSpec, ops: &dyn DetailOps) -> 
         row()
             .gap(6.0)
             .center_y()
-            .child(rune_kit::Loader::new().size(12.0).build(&kit(p)))
+            .child(rune_kit::Loader::new().size(12.0).build(&kit(p)).a11y_hidden())
             .child(text(t!("automations.status.running")).font(BODY).color(p.text))
     } else if failed {
         status_pill(p.danger, true, text(t!("automations.note.failed")).font(BODY).color(p.danger))
@@ -247,7 +264,7 @@ fn header(p: &Pal, entry: &Rc<Entry>, spec: HeaderSpec, ops: &dyn DetailOps) -> 
             actions = actions.child(
                 button(t!("automations.action.running"), ButtonVariant::Loading)
                     .control_size(ControlSize::Small)
-                    .leading(rune_kit::Loader::new().size(14.0).build(&kit(p)))
+                    .leading(rune_kit::Loader::new().size(14.0).build(&kit(p)).a11y_hidden())
                     .build(&kit(p))
                     .key("auto-run-now"),
             );
@@ -255,7 +272,7 @@ fn header(p: &Pal, entry: &Rc<Entry>, spec: HeaderSpec, ops: &dyn DetailOps) -> 
             let btn = button(t!("automations.action.runNow"), ButtonVariant::Neutral)
                 .control_size(ControlSize::Small)
                 .disabled(busy);
-            actions = actions.child(ops.wire_entry_button(btn, Rc::clone(entry), EntryAction::Run).build(&kit(p)).key("auto-run-now"));
+            actions = actions.child(ops.wire_entry_button(btn, entry, EntryAction::Run).build(&kit(p)).key("auto-run-now"));
         }
     }
     if info.status != AutomationStatus::Done {
@@ -263,16 +280,16 @@ fn header(p: &Pal, entry: &Rc<Entry>, spec: HeaderSpec, ops: &dyn DetailOps) -> 
         let label = if paused { t!("automations.action.resume") } else { t!("automations.action.pause") };
         let action = if paused { EntryAction::Resume } else { EntryAction::Pause };
         let btn = button(label, ButtonVariant::Neutral).control_size(ControlSize::Small).disabled(busy);
-        actions = actions.child(ops.wire_entry_button(btn, Rc::clone(entry), action).build(&kit(p)).key("auto-pause-resume"));
+        actions = actions.child(ops.wire_entry_button(btn, entry, action).build(&kit(p)).key("auto-pause-resume"));
     }
     let edit_btn = button(t!("common.edit"), ButtonVariant::Neutral).control_size(ControlSize::Small).disabled(busy);
-    actions = actions.child(ops.wire_entry_button(edit_btn, Rc::clone(entry), EntryAction::Edit).build(&kit(p)).key("auto-edit"));
+    actions = actions.child(ops.wire_entry_button(edit_btn, entry, EntryAction::Edit).build(&kit(p)).key("auto-edit"));
     let delete_btn = button(t!("automations.delete.button"), ButtonVariant::Danger).control_size(ControlSize::Small).disabled(busy);
-    actions = actions.child(ops.wire_entry_button(delete_btn, Rc::clone(entry), EntryAction::Delete).build(&kit(p)).key("auto-delete"));
+    actions = actions.child(ops.wire_entry_button(delete_btn, entry, EntryAction::Delete).build(&kit(p)).key("auto-delete"));
 
     let heading = col()
         .min_w(0.0)
-        .child(text(&entry.name).key("auto-detail-name").font(TITLE).color(p.text).truncate().dir(Direction::Auto))
+        .child(text(&entry.name).key("auto-detail-name").role("heading").level(2).font(TITLE).color(p.text).truncate().dir(Direction::Auto))
         .child(sub);
     let controls = if width < 490.0 {
         col().gap(10.0).child(heading.w_full()).child(actions.flex_wrap())
@@ -312,14 +329,14 @@ fn failure_card(s: &dyn AutomationsHost, p: &Pal, entry: &Rc<Entry>, busy: bool,
 
     let fix_btn = button(t!("automations.action.fixInSession"), ButtonVariant::Neutral).control_size(ControlSize::Small);
     let mut btns = row().w_full().flex_wrap().gap(8.0).center_y().child(
-        ops.wire_entry_button(fix_btn, Rc::clone(entry), EntryAction::Fix).build(&kit(p)).key("auto-fix-in-session"),
+        ops.wire_entry_button(fix_btn, entry, EntryAction::Fix).build(&kit(p)).key("auto-fix-in-session"),
     );
     if info.status == AutomationStatus::Paused {
         let resume_btn = button(t!("automations.action.resume"), ButtonVariant::Neutral)
             .control_size(ControlSize::Small)
             .disabled(busy);
         btns = btns.child(
-            ops.wire_entry_button(resume_btn, Rc::clone(entry), EntryAction::Resume)
+            ops.wire_entry_button(resume_btn, entry, EntryAction::Resume)
                 .build(&kit(p))
                 .key("auto-failure-resume"),
         );
@@ -336,12 +353,16 @@ fn failure_card(s: &dyn AutomationsHost, p: &Pal, entry: &Rc<Entry>, busy: bool,
         .child(btns)
 }
 
-fn action_section<H: AutomationsHost + 'static>(p: &Pal, s: &H, entry: &Entry) -> El {
+#[inline(never)]
+fn action_section(p: &Pal, ops: &dyn DetailOps, entry: &Entry) -> El {
     let (desc, kind) = match &entry.row.action {
         AutomationAction::Prompt { to, .. } => {
             let desc = match to {
                 AutomationTarget::Session(id) => {
-                    let link = session_link::<H>(p, "auto-recipient-link", entry.server.clone(), id, unknown_session(entry.recipient.clone()), BODY_MED);
+                    let link = ops.session_link(
+                        p,
+                        SessionLinkArgs { key: "auto-recipient-link", server: entry.server.clone(), id, title: unknown_session(entry.recipient.clone()), font: BODY_MED },
+                    );
                     sentence(t!("automations.do.prompt", session = SLOT), link, p.muted)
                 }
                 AutomationTarget::Subagent { agent, .. } => text(t!("automations.do.subagent", agent = agent)).font(BODY).color(p.muted).wrap(),
@@ -357,17 +378,24 @@ fn action_section<H: AutomationsHost + 'static>(p: &Pal, s: &H, entry: &Entry) -
             (desc, Body::Command)
         }
     };
-    Section {
-        slot: DO_BODY,
-        glyph: super::list::action_icon(&entry.row.action),
-        title: t!("automations.action"),
-        description: Some(desc),
-        body: entry.action_body(),
-        kind,
-    }.render(s, p, &entry.key)
+    let glyph = super::list::action_icon(&entry.row.action);
+    let body = entry.action_body();
+    ops.render_section(
+        Section {
+            slot: DO_BODY,
+            glyph,
+            title: t!("automations.action"),
+            description: Some(desc),
+            body,
+            kind,
+        },
+        p,
+        &entry.key,
+    )
 }
 
-fn details<H: AutomationsHost + 'static>(s: &H, p: &Pal, entry: &Entry) -> El {
+#[inline(never)]
+fn details(s: &dyn AutomationsHost, ops: &dyn DetailOps, p: &Pal, entry: &Entry) -> El {
     let info = &entry.row;
     let mut rows = col().key("auto-detail-meta").w_full().padding(18.0).gap(12.0)
         .child(text(t!("plugin.browser.review.details")).font(BODY_MED).color(p.text));
@@ -387,13 +415,16 @@ fn details<H: AutomationsHost + 'static>(s: &H, p: &Pal, entry: &Entry) -> El {
     rows = rows.child(field(
         p,
         t!("automations.folder"),
-        row().child(copy_path_button(s, p, &entry.key, shown, info.directory.clone())),
+        row().child(ops.copy_path_button(p, &entry.key, shown, info.directory.clone())),
     ));
     if let (Some(id), Some(name)) = (&info.session_id, &entry.creator) {
         rows = rows.child(field(
             p,
             t!("automations.creator"),
-            row().child(session_link::<H>(p, "auto-creator-link", entry.server.clone(), id, name.clone(), META_MED)),
+            row().child(ops.session_link(
+                p,
+                SessionLinkArgs { key: "auto-creator-link", server: entry.server.clone(), id, title: name.clone(), font: META_MED },
+            )),
         ));
     }
     if info.status != AutomationStatus::Done

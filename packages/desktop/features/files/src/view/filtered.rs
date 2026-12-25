@@ -6,7 +6,7 @@ use std::rc::Rc;
 use opencode_ui::palette::Pal;
 use opencode_ui::panel_chrome as chrome;
 use opencode_ui::style::{UI_MED, UI_SMALL};
-use rune::{Color, Direction, El, GrowthSpec, Span, Tx, col, icon, rich, row, text};
+use rune::{Color, ColorSpan, Direction, El, GrowthSpec, Tx, col, icon, row, text};
 use rune_theme_opencode::tree_icons;
 
 use super::{attach_open_in_context, kind_status};
@@ -107,13 +107,18 @@ fn render_filtered_row(
     // `#6f6f6f` / `#a0a0a0`, selected or not), both `.text-12-medium`.
     // Single head-elided rich text keeps the filename whole and flush against `dir/`
     // instead of crushing `name` beside an un-shrunk directory prefix.
-    let shown = opencode_ui::one_line::one_line(trimmed).into_owned();
+    let shown = opencode_ui::one_line::one_line(trimmed);
     let label = if !dir.is_empty() && !name.is_empty() {
         let dir_len = opencode_ui::one_line::one_line(dir).len();
-        rich(shown.clone(), vec![Span::new(dir_len, shown.len()).color(pal.v1_text_base)])
-            .font(LIST_LABEL)
-            .color(pal.muted)
-            .truncate_head()
+        let shown_len = shown.len();
+        let base = text(shown).font(LIST_LABEL).color(pal.muted).truncate_head();
+        if dir_len < shown_len
+            && let (Ok(start), Ok(end)) = (u32::try_from(dir_len), u32::try_from(shown_len))
+        {
+            base.color_spans_shared(Rc::from([ColorSpan::new(start, end, pal.v1_text_base)]))
+        } else {
+            base
+        }
     } else {
         text(shown)
             .font(LIST_LABEL)
@@ -136,10 +141,16 @@ fn render_filtered_row(
         .hover(if on { pal.pressed } else { pal.hover })
         .role("option")
         .checked(highlighted)
+        .focus_selected(highlighted)
+        .position_in_set(i + 1, ctx.filtered.len())
         .child(icon(t.icon(), 16.0).color(if on { t.color(pal.dark) } else { pal.icon_muted }))
         .child(label);
     let r = attach_pick(r, Rc::clone(&id));
     let status = ctx.kinds.and_then(|k| k.get(path.as_str())).and_then(|k| kind_status(k));
+    let r = match status {
+        Some(st) => r.label(format!("{trimmed}, {}", chrome::status_label(st))),
+        None => r,
+    };
     let r = r.children(status.map(|st| chrome::change_letter(pal, st)));
     attach_ctx(r, id)
 }
@@ -158,6 +169,7 @@ pub fn filtered_files_view_with_pick<H: FilesHost + 'static>(
         return filtered_empty(p);
     };
     let (count, keys_vec, act_owned, pal) = (filtered.len(), Rc::clone(&filtered), active_path.map(str::to_owned), *p);
+    let sid_owned: Rc<str> = Rc::from(session_id);
     let list = filtered_list_shell()
         .virtual_rows_key_with(
             count,
@@ -177,9 +189,9 @@ pub fn filtered_files_view_with_pick<H: FilesHost + 'static>(
                     &|r, id| match &pick {
                         Some(attach) => attach(r, id.to_string()),
                         None => {
-                            let dbl = Rc::clone(&id);
-                            r.on_press(move |s: &mut H, tx: &mut Tx| ops::open_workspace_file_or_page(s, &id, true, tx))
-                                .on_double_press(move |s: &mut H, tx: &mut Tx| ops::open_workspace_file_or_page(s, &dbl, false, tx))
+                            let (sid, sid_dbl, dbl) = (Rc::clone(&sid_owned), Rc::clone(&sid_owned), Rc::clone(&id));
+                            r.on_press(move |s: &mut H, tx: &mut Tx| ops::open_workspace_file_or_page_in(s, &sid, &id, true, tx))
+                                .on_double_press(move |s: &mut H, tx: &mut Tx| ops::open_workspace_file_or_page_in(s, &sid_dbl, &dbl, false, tx))
                         }
                     },
                     attach_open_in_context::<H>,

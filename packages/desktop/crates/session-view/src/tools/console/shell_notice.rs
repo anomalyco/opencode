@@ -4,11 +4,11 @@
 
 use std::borrow::Cow;
 use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
 use std::sync::Arc;
 
 use opencode_kit::model::{Inbox, Message, Notice, NoticeKind, ShellFinished, Transcript};
 use rune::{El, col, el, text};
-use rustc_hash::FxHashMap;
 
 use super::{
     Call, ConsoleFold, Part, RING, console_shell, exceeds_inline_console, follow, log, output,
@@ -41,7 +41,51 @@ struct IndexEntry {
     source: u64,
     session: Box<str>,
     version: u64,
-    by_shell: FxHashMap<Box<str>, Arc<ShellFinished>>,
+    structural_rev: u64,
+    cold_count: usize,
+    hot_len: usize,
+    first_id: Box<str>,
+    last_id: Box<str>,
+    // SipHash because `shell_id` keys come from untrusted wire notices.
+    by_shell: HashMap<Box<str>, Arc<ShellFinished>>,
+}
+
+impl IndexEntry {
+    fn new(source: u64, session: &str, version: u64, t: &Transcript) -> Self {
+        let mut by_shell = HashMap::new();
+        scan_range(&t.messages, &mut by_shell);
+        Self {
+            source, session: Box::from(session), version,
+            structural_rev: t.structural_rev(), cold_count: t.cold_message_count(),
+            hot_len: t.messages.len(),
+            first_id: Box::from(t.messages.first().map_or("", Message::id)),
+            last_id: Box::from(t.messages.last().map_or("", Message::id)),
+            by_shell,
+        }
+    }
+
+    fn sync(&mut self, version: u64, t: &Transcript) {
+        if self.version == version { return; }
+        let (rev, cold, len) = (t.structural_rev(), t.cold_message_count(), t.messages.len());
+        let same_prefix = self.structural_rev != 0
+            && rev == self.structural_rev && cold == self.cold_count && len >= self.hot_len
+            && (self.hot_len == 0
+                || (!self.first_id.is_empty() && !self.last_id.is_empty()
+                    && t.messages.first().is_some_and(|m| m.id() == &*self.first_id)
+                    && t.messages.get(self.hot_len - 1).is_some_and(|m| m.id() == &*self.last_id)));
+        let start = if same_prefix { self.hot_len } else {
+            self.by_shell.clear();
+            (self.structural_rev, self.cold_count) = (rev, cold);
+            0
+        };
+        if let Some(tail) = t.messages.get(start..) && !tail.is_empty() { scan_range(tail, &mut self.by_shell); }
+        self.version = version;
+        if start == 0 || self.hot_len != len {
+            self.hot_len = len;
+            sync_anchor(&mut self.first_id, t.messages.first().map_or("", Message::id));
+            sync_anchor(&mut self.last_id, t.messages.last().map_or("", Message::id));
+        }
+    }
 }
 
 thread_local! {
@@ -69,8 +113,7 @@ pub(super) fn cache_bytes() -> usize {
                 .saturating_add(
                     list.iter()
                         .map(|e| {
-                            e.session
-                                .len()
+                            e.session.len().saturating_add(e.first_id.len()).saturating_add(e.last_id.len())
                                 .saturating_add(
                                     e.by_shell.capacity().saturating_mul(
                                         std::mem::size_of::<(Box<str>, Arc<ShellFinished>)>(),
@@ -93,9 +136,10 @@ fn ensure_rest_hook() {
     });
 }
 
-fn build_index(t: &Transcript) -> FxHashMap<Box<str>, Arc<ShellFinished>> {
-    let mut map = FxHashMap::default();
-    for m in &t.messages {
+fn sync_anchor(slot: &mut Box<str>, next: &str) { if &**slot != next { *slot = Box::from(next); } }
+
+fn scan_range(messages: &[Message], map: &mut HashMap<Box<str>, Arc<ShellFinished>>) {
+    for m in messages {
         if let Message::Notice(Notice { kind: NoticeKind::Finished(fin), .. }) = m
             && !fin.subagent
             && let Some(id) = fin.shell.as_deref().filter(|id| !id.is_empty())
@@ -104,7 +148,32 @@ fn build_index(t: &Transcript) -> FxHashMap<Box<str>, Arc<ShellFinished>> {
             map.insert(Box::from(id), Arc::clone(sr));
         }
     }
-    map
+}
+
+fn find_in_messages(messages: &[Message], shell_id: &str) -> Option<Arc<ShellFinished>> {
+    messages.iter().rev().find_map(|m| match m {
+        Message::Notice(Notice { kind: NoticeKind::Finished(fin), .. })
+            if !fin.subagent && fin.shell.as_deref() == Some(shell_id) => fin.shell_result.clone(),
+        _ => None,
+    })
+}
+
+fn sync_and_lookup(
+    source: u64, session: &str, version: u64, shell_id: &str, t: &Transcript,
+) -> (Option<Arc<ShellFinished>>, bool) {
+    FINISHED_INDEX.with(|cell| {
+        let Ok(mut list) = cell.try_borrow_mut() else { return (find_in_messages(&t.messages, shell_id), false); };
+        if let Some(pos) = list.iter().position(|e| e.source == source && &*e.session == session) {
+            if pos > 0 { list[..=pos].rotate_right(1); }
+            list[0].sync(version, t);
+            return (list[0].by_shell.get(shell_id).cloned(), false);
+        }
+        let entry = IndexEntry::new(source, session, version, t);
+        let found = entry.by_shell.get(shell_id).cloned();
+        if list.len() >= MAX_INDEX_SESSIONS { list.pop(); }
+        list.insert(0, entry);
+        (found, true)
+    })
 }
 
 fn find_in_inbox(inbox: &Inbox, shell_id: &str) -> Option<Arc<ShellFinished>> {
@@ -117,7 +186,7 @@ fn find_in_inbox(inbox: &Inbox, shell_id: &str) -> Option<Arc<ShellFinished>> {
 }
 
 /// Returns the retained [`ShellFinished`] for `shell_id` in `session`'s transcript (via a bounded
-/// per-`(source, session, transcript_version)` TLS index) or waiting inbox.
+/// per-`(source, session)` TLS index updated incrementally on tail appends) or waiting inbox.
 pub(crate) fn lookup_finished<S: TimelineHost>(
     s: &S,
     session: &str,
@@ -126,43 +195,25 @@ pub(crate) fn lookup_finished<S: TimelineHost>(
     if shell_id.is_empty() || session.is_empty() {
         return None;
     }
-    // Keyed on `transcript_version` because `TimelineHost` exposes no notice-only version
-    // guaranteed to advance across append, cold-chunk hydrate, merge_listed, and truncate.
+    // Same `transcript_version` hits without inspecting the transcript. When `version` advances
+    // (such as on streaming text deltas), `IndexEntry::sync` scans only `hot_len..` while
+    // `structural_rev`, `cold_count`, and the non-empty `[0]` / `[hot_len - 1]` IDs hold; any
+    // structural edit (`merge_from`, prepend, cold pack/unpack, revert, or in-place replacement)
+    // clears and rebuilds `by_shell` in place.
     let from_transcript = match s.transcript_version(session) {
         Some(version) => {
             let source = s.transcript_source_id();
             let hit = FINISHED_INDEX.with(|cell| {
                 let Ok(mut list) = cell.try_borrow_mut() else { return None };
-                let pos = list
-                    .iter()
-                    .position(|e| e.source == source && &*e.session == session && e.version == version)?;
-                if pos > 0 {
-                    let entry = list.remove(pos);
-                    list.insert(0, entry);
-                }
+                let pos = list.iter().position(|e| e.source == source && &*e.session == session && e.version == version)?;
+                if pos > 0 { list[..=pos].rotate_right(1); }
                 Some(list[0].by_shell.get(shell_id).cloned())
             });
             match hit {
                 Some(found) => found,
-                None => match s.with_transcript(session, build_index) {
-                    Some(map) => {
-                        let found = map.get(shell_id).cloned();
-                        ensure_rest_hook();
-                        FINISHED_INDEX.with(|cell| {
-                            let Ok(mut list) = cell.try_borrow_mut() else { return };
-                            if let Some(pos) = list
-                                .iter()
-                                .position(|e| e.source == source && &*e.session == session)
-                            {
-                                list.remove(pos);
-                            } else if list.len() >= MAX_INDEX_SESSIONS {
-                                list.pop();
-                            }
-                            list.insert(
-                                0,
-                                IndexEntry { source, session: Box::from(session), version, by_shell: map },
-                            );
-                        });
+                None => match s.with_transcript(session, |t| sync_and_lookup(source, session, version, shell_id, t)) {
+                    Some((found, inserted)) => {
+                        if inserted { ensure_rest_hook(); }
                         found
                     }
                     None => {
@@ -176,18 +227,7 @@ pub(crate) fn lookup_finished<S: TimelineHost>(
                 },
             }
         }
-        None => s
-            .with_transcript(session, |t| {
-                t.messages.iter().rev().find_map(|m| match m {
-                    Message::Notice(Notice { kind: NoticeKind::Finished(fin), .. })
-                        if !fin.subagent && fin.shell.as_deref() == Some(shell_id) =>
-                    {
-                        fin.shell_result.clone()
-                    }
-                    _ => None,
-                })
-            })
-            .flatten(),
+        None => s.with_transcript(session, |t| find_in_messages(&t.messages, shell_id)).flatten(),
     };
     from_transcript.or_else(|| s.inbox_for(session).and_then(|ib| find_in_inbox(ib, shell_id)))
 }
@@ -283,6 +323,8 @@ impl SharedOutput<'_> {
 pub(super) fn event_open<S: TimelineHost>(s: &S, c: &Call) -> bool {
     let exp = s.expanded();
     if exp.none_touched() {
+        #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+        split_bridge::forget_call_event_keys(s, c);
         return false;
     }
     let Some(shell_id) = c.summary().shell_id().filter(|id| !id.is_empty()) else {
@@ -291,11 +333,23 @@ pub(super) fn event_open<S: TimelineHost>(s: &S, c: &Call) -> bool {
     let Some(session) = s.active_session_id() else {
         return false;
     };
+    #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
+    { event_open_impl(s, session, shell_id) }
+    #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+    {
+        if !exp.any_open_shell_key(shell_id, |k| item_key_visible(exp, k)) {
+            split_bridge::forget_event_keys(session, shell_id);
+            return false;
+        }
+        split_bridge::event_open(s, session, shell_id)
+    }
+}
+
+fn event_open_impl<S: TimelineHost>(s: &S, session: &str, shell_id: &str) -> bool {
+    let exp = s.expanded();
     let tiles = s.timeline_tiles();
-    exp.iter().any(|k| {
-        if !k.strip_suffix(shell_id).is_some_and(|head| head.ends_with(":sh:"))
-            || !item_key_visible(exp, k)
-        {
+    exp.any_open_shell_key(shell_id, |k| {
+        if !item_key_visible(exp, k) {
             return false;
         }
         if let Some((parent, _)) = k.split_once(":solo:sh:") {
@@ -338,6 +392,19 @@ pub(super) fn current_output_shared<'a, S: TimelineHost>(
     session: Option<&str>,
     c: &Call<'a>,
 ) -> SharedOutput<'a> {
+    let out = current_output_shared_inner(s, session, c);
+    #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+    if !out.as_str().is_empty() && out.as_str() != "\n" {
+        split_bridge::note_open_call(s, session, c);
+    }
+    out
+}
+
+fn current_output_shared_inner<'a, S: TimelineHost>(
+    s: &'a S,
+    session: Option<&str>,
+    c: &Call<'a>,
+) -> SharedOutput<'a> {
     if let Some((id, _)) = follow(c, |_| false) {
         match resolve_output(s, session, Some(id), None) {
             ResolvedShellOutput::Live(live) => return SharedOutput::Borrowed(Cow::Borrowed(live), None),
@@ -359,6 +426,8 @@ pub(super) fn current_output_len<S: TimelineHost>(
     session: Option<&str>,
     c: &Call<'_>,
 ) -> usize {
+    #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+    split_bridge::sync_call_state(s, session, c);
     if let Some((id, _)) = follow(c, |_| false) {
         match resolve_output(s, session, Some(id), None) {
             ResolvedShellOutput::Live(live) => return live.len(),
@@ -368,6 +437,15 @@ pub(super) fn current_output_len<S: TimelineHost>(
         }
     }
     crate::tools::output_len(c)
+}
+
+struct ShellConsoleSpec<'a> {
+    session: &'a str,
+    card_id: &'a str,
+    command: Option<&'a str>,
+    body: Option<&'a str>,
+    shared: Option<Arc<str>>,
+    empty_label: Option<&'a str>,
 }
 
 /// Reuses [`super::console`]'s card, hairline border, `MAX_H`-capped scroll viewport, and
@@ -385,14 +463,39 @@ pub(crate) fn shell_console<S: TimelineHost>(
     copy_command: impl Fn(&mut S) -> Option<String> + 'static,
     copy_output: impl Fn(&mut S) -> Option<String> + 'static,
 ) -> El {
+    let spec = ShellConsoleSpec { session, card_id, command, body, shared, empty_label };
+    #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
+    { shell_console_impl(s, p, spec, copy_command, copy_output) }
+    #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+    { split_bridge::shell_console(s, p, spec, copy_command, copy_output) }
+}
+
+#[inline(never)]
+fn empty_result_section(p: &Pal, note: &str, has_cmd: bool) -> El {
+    let rule_h = if has_cmd { crate::scroller::border_width(RING) } else { 0.0 };
+    let words = text(note).font(TOOL_CODE).color(p.faint).wrap_anywhere();
+    let mut sec = col().key("result").w_full().fill(p.layer1).child(section_text(p, words, rule_h));
+    if has_cmd {
+        sec = sec.child(el().key("rule").absolute(0.0, 0.0).w_full().h(rule_h).fill(p.border));
+    }
+    sec
+}
+
+fn shell_console_impl<S: TimelineHost>(
+    s: &S,
+    p: &Pal,
+    spec: ShellConsoleSpec<'_>,
+    copy_command: impl Fn(&mut S) -> Option<String> + 'static,
+    copy_output: impl Fn(&mut S) -> Option<String> + 'static,
+) -> El {
     let mut stack = col().key("bash-body").w_full();
     let mut has_cmd = false;
-    if let Some(cmd) = command.filter(|c| !c.is_empty()) {
+    if let Some(cmd) = spec.command.filter(|c| !c.is_empty()) {
         has_cmd = true;
         let words = if exceeds_inline_console(cmd) {
             log::rows::<S>(p, cmd, TOOL_CODE, p.text, false, TOOL_CODE.line_px())
         } else {
-            text(cmd.to_owned()).font(TOOL_CODE).color(p.text).wrap_anywhere()
+            text(cmd).font(TOOL_CODE).color(p.text).wrap_anywhere()
         };
         let part = Part {
             name: "command",
@@ -400,25 +503,187 @@ pub(crate) fn shell_console<S: TimelineHost>(
             label: opencode_i18n::t!("ui.message.copy"),
             rule: false,
         };
-        stack = stack.child(section(s, p, card_id, part, words, copy_command));
+        stack = stack.child(section(s, p, spec.card_id, part, words, copy_command));
     }
-    if let Some(raw) = body.filter(|b| !b.is_empty()) {
-        let words = output_view_opt::<S>(p, session, None, raw, shared, true);
+    if let Some(raw) = spec.body.filter(|b| !b.is_empty()) {
+        let words = output_view_opt::<S>(p, spec.session, None, raw, spec.shared, true);
         let part = Part {
             name: "result",
             fill: p.layer1,
             label: opencode_i18n::t!("ui.message.copyOutput"),
             rule: has_cmd,
         };
-        stack = stack.child(section(s, p, card_id, part, words, copy_output));
-    } else if let Some(note) = empty_label.filter(|n| !n.is_empty()) {
-        let rule_h = if has_cmd { crate::scroller::border_width(RING) } else { 0.0 };
-        let words = text(note.to_owned()).font(TOOL_CODE).color(p.faint).wrap_anywhere();
-        let mut sec = col().key("result").w_full().fill(p.layer1).child(section_text(p, words, rule_h));
-        if has_cmd {
-            sec = sec.child(el().key("rule").absolute(0.0, 0.0).w_full().h(rule_h).fill(p.border));
-        }
-        stack = stack.child(sec);
+        stack = stack.child(section(s, p, spec.card_id, part, words, copy_output));
+    } else if let Some(note) = spec.empty_label.filter(|n| !n.is_empty()) {
+        stack = stack.child(empty_result_section(p, note, has_cmd));
     }
     console_shell(p, stack, ConsoleFold::Static, false)
+}
+
+#[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+mod split_bridge {
+    use std::any::Any;
+    use std::cell::Cell;
+    use std::rc::Rc;
+
+    use rune::{El, col};
+
+    use super::super::{ConsoleFold, console_shell};
+    use super::{Call, ShellConsoleSpec, event_open_impl, shell_console_impl};
+    use crate::TimelineHost;
+    use crate::diagram::DetailsSplitBridge;
+    use crate::disclosure::Disclosure;
+    use crate::palette::Pal;
+    use crate::tools::log;
+
+    type CopyAction = Rc<dyn Fn(&mut dyn Any) -> Option<String>>;
+
+    #[derive(Clone, Copy)]
+    struct ShellNoticeHooks {
+        event_open: fn(&dyn Any, &str, &str) -> bool,
+        shell_console: fn(&dyn Any, &Pal, ShellConsoleSpec<'_>, CopyAction, CopyAction) -> El,
+    }
+
+    thread_local! {
+        static HOOKS: Cell<Option<ShellNoticeHooks>> = const { Cell::new(None) };
+    }
+
+    fn call_is_open<S: TimelineHost>(s: &S, c: &Call<'_>) -> bool {
+        s.expanded()
+            .get_prefixed("tool:", c.id)
+            .map_or_else(|| crate::tools::default_open(s, c), Disclosure::is_open)
+    }
+
+    fn shell_key_id(card_id: &str) -> &str {
+        card_id.rsplit_once(":sh:").map_or(card_id, |(_, id)| id)
+    }
+
+    fn wrap_copy<S: TimelineHost>(f: impl Fn(&mut S) -> Option<String> + 'static) -> CopyAction {
+        Rc::new(move |host: &mut dyn Any| {
+            let s = host.downcast_mut::<S>()?;
+            f(s)
+        })
+    }
+
+    fn event_open_hook<S: TimelineHost>(h: &dyn Any, session: &str, shell_id: &str) -> bool {
+        h.downcast_ref::<S>().is_some_and(|s| event_open_impl(s, session, shell_id))
+    }
+
+    fn shell_console_hook<S: TimelineHost>(
+        h: &dyn Any,
+        p: &Pal,
+        spec: ShellConsoleSpec<'_>,
+        copy_command: CopyAction,
+        copy_output: CopyAction,
+    ) -> El {
+        let Some(s) = h.downcast_ref::<S>() else { return col() };
+        shell_console_impl(
+            s,
+            p,
+            spec,
+            move |app: &mut S| copy_command(app),
+            move |app: &mut S| copy_output(app),
+        )
+    }
+
+    impl DetailsSplitBridge {
+        #[doc(hidden)]
+        pub fn console_logs_install_shell_notice<S: TimelineHost>() {
+            HOOKS.set(Some(ShellNoticeHooks {
+                event_open: event_open_hook::<S>,
+                shell_console: shell_console_hook::<S>,
+            }));
+        }
+    }
+
+    pub(super) fn sync_call_state<S: TimelineHost>(s: &S, session: Option<&str>, c: &Call<'_>) {
+        if HOOKS.get().is_some() || !log::split_bridge::has_seen() {
+            return;
+        }
+        if s.expanded().none_touched()
+            && let Some(sid) = session.filter(|v| !v.is_empty())
+            && let Some(shell_id) = c.summary().shell_id().filter(|id| !id.is_empty())
+        {
+            forget_event_keys(sid, shell_id);
+        }
+        if call_is_open(s, c) {
+            log::split_bridge::forget_seen(log::split_bridge::hash_key(b'm', "", c.id));
+        } else {
+            log::split_bridge::forget_seen(log::split_bridge::hash_key(
+                b'l',
+                session.unwrap_or(""),
+                c.id,
+            ));
+        }
+    }
+
+    pub(super) fn note_open_call<S: TimelineHost>(s: &S, session: Option<&str>, c: &Call<'_>) {
+        if HOOKS.get().is_none() && call_is_open(s, c) {
+            log::split_bridge::request_load_for_key(log::split_bridge::hash_key(
+                b'l',
+                session.unwrap_or(""),
+                c.id,
+            ));
+        }
+    }
+
+    pub(super) fn event_open<S: TimelineHost>(s: &S, session: &str, shell_id: &str) -> bool {
+        if let Some(h) = HOOKS.get() {
+            return (h.event_open)(s, session, shell_id);
+        }
+        log::split_bridge::defer_event_open_for_key(log::split_bridge::hash_key(
+            b'e', session, shell_id,
+        ));
+        false
+    }
+
+    pub(super) fn forget_call_event_keys<S: TimelineHost>(s: &S, c: &Call<'_>) {
+        if HOOKS.get().is_some() || !log::split_bridge::has_seen() {
+            return;
+        }
+        if let Some(shell_id) = c.summary().shell_id().filter(|id| !id.is_empty())
+            && let Some(session) = s.active_session_id()
+        {
+            forget_event_keys(session, shell_id);
+        }
+    }
+
+    pub(super) fn forget_event_keys(session: &str, shell_id: &str) {
+        if HOOKS.get().is_none() && log::split_bridge::has_seen() {
+            log::split_bridge::forget_seen(log::split_bridge::hash_key(b'e', session, shell_id));
+            log::split_bridge::forget_seen(log::split_bridge::hash_key(b'c', session, shell_id));
+        }
+    }
+
+    pub(super) fn shell_console<S: TimelineHost>(
+        s: &S,
+        p: &Pal,
+        spec: ShellConsoleSpec<'_>,
+        copy_command: impl Fn(&mut S) -> Option<String> + 'static,
+        copy_output: impl Fn(&mut S) -> Option<String> + 'static,
+    ) -> El {
+        if let Some(h) = HOOKS.get() {
+            return (h.shell_console)(s, p, spec, wrap_copy(copy_command), wrap_copy(copy_output));
+        }
+        let key = log::split_bridge::hash_key(b'c', spec.session, shell_key_id(spec.card_id));
+        let open = s.expanded().contains(spec.card_id);
+        if !open {
+            log::split_bridge::forget_seen(key);
+        }
+        let has_content = spec.command.is_some_and(|c| !c.is_empty())
+            || spec.body.is_some_and(|b| !b.is_empty())
+            || spec.empty_label.is_some_and(|n| !n.is_empty());
+        let stack = if has_content {
+            log::split_bridge::unloaded_shell_body(
+                p,
+                spec.command,
+                spec.body,
+                spec.empty_label,
+                open.then_some(key),
+            )
+        } else {
+            col().key("bash-body").w_full()
+        };
+        console_shell(p, stack, ConsoleFold::Static, false)
+    }
 }

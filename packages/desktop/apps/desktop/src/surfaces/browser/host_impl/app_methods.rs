@@ -297,8 +297,8 @@ impl App {
     pub fn poll_browser(&mut self) -> bool {
         poll::poll_browser(self)
     }
-    pub(crate) fn poll_browser_at(&mut self, now: Instant) -> (bool, bool, bool) {
-        poll::poll_browser_at(self, now)
+    pub(crate) fn poll_browser_at(&mut self, now: Instant, now_clock: f64) -> (bool, bool, bool) {
+        poll::poll_browser_at(self, now, now_clock)
     }
 
     // --- preview ---

@@ -5,11 +5,13 @@
 //! and the zoom controls over the corner. Each page draws its Vello scene in an effect slot
 //! (`compositor.rs`); only pages a viewport either side of the screen ask for theirs.
 
-use rune::{El, ScrollPos, TextStyle, Tx, col, el, row, text};
-use opencode_ui::palette::{Elevate as _, Pal};
-use opencode_ui::virtual_key::with_u64_key;
+use std::hash::{DefaultHasher, Hash, Hasher};
 
-use super::registry::{self, Snapshot};
+use opencode_ui::palette::{Elevate as _, Pal};
+use opencode_ui::virtual_key::{format_u64, with_u64_key};
+use rune::{El, ScrollPos, TextStyle, Tx, col, el, row, text};
+
+use super::registry;
 
 pub const MIN_ZOOM: f32 = 0.25;
 pub const MAX_ZOOM: f32 = 2.0;
@@ -49,7 +51,7 @@ pub fn view<H: 'static>(p: &Pal, id: u64, labels: &Labels) -> El {
     let snap = registry::snapshot(id).unwrap_or_default();
     let width = snap.width;
     let zoom = snap.zoom;
-    let column = col()
+    let mut column = col()
         .key("office-column")
         .min_w(width.max(0.0))
         .pl(gutter(width))
@@ -57,8 +59,15 @@ pub fn view<H: 'static>(p: &Pal, id: u64, labels: &Labels) -> El {
         .pt(1.0)
         .pb(72.0)
         .gap(16.0)
-        .items_center()
-        .children(snap.pages.iter().enumerate().map(|(i, page)| page_row(p, id, i, page, &snap, labels, width)));
+        .items_center();
+    if !snap.pages.is_empty() {
+        let row_env = RowEnv::new(p, id, width, zoom, labels);
+        column = column.children(snap.pages.iter().enumerate().map(|(i, page)| {
+            // `Snapshot::failed_pages` is sorted ascending without duplicates by `registry::snapshot`.
+            let is_failed = snap.failed_pages.binary_search(&i).is_ok();
+            page_row(p, row_env, i, page, is_failed, labels)
+        }));
+    }
     let scroller = col()
         .key("office-scroll")
         .w_full()
@@ -71,13 +80,14 @@ pub fn view<H: 'static>(p: &Pal, id: u64, labels: &Labels) -> El {
             }
         })
         .on_scroll_offset(move |at: ScrollPos| {
-            registry::set_page_scroll(id, at.offset[1], at.viewport[1]);
-            near(id, at.offset[1], at.viewport[1]);
+            registry::scroll_pages(id, at.offset[1], at.viewport[1]);
         })
         .child(column);
-    if width > 0.0 {
+    if width > 0.0 && !snap.pages.is_empty() {
         let (offset_y, viewport_h) = registry::page_scroll(id).unwrap_or((0.0, 0.0));
-        near(id, offset_y, viewport_h);
+        if let Some((from, to)) = visible_window(&snap.pages, width, zoom, offset_y, viewport_h) {
+            registry::show_pages(id, from, to);
+        }
     }
     let disabled = width <= 0.0 || snap.pages.is_empty();
     let controls = row()
@@ -99,74 +109,115 @@ pub fn view<H: 'static>(p: &Pal, id: u64, labels: &Labels) -> El {
     el().key("office-stage").w_full().grow(1.0).min_h(0.0).fill(p.layer1).child(scroller).child(controls)
 }
 
+/// Per-view inputs hashed once for every memoized `page_row` in `view`.
+#[derive(Clone, Copy)]
+struct RowEnv {
+    id: u64,
+    width: f32,
+    zoom: f32,
+    stamp: u64,
+}
+
+impl RowEnv {
+    fn new(p: &Pal, id: u64, width: f32, zoom: f32, labels: &Labels) -> Self {
+        let mut h = DefaultHasher::new();
+        (p.theme, p.generation, p.dark, p.forced, p.readable).hash(&mut h);
+        (opencode_ui::readability::stamp(), rune::text::font_epoch(), rune::theme::blends_srgb()).hash(&mut h);
+        (opencode_ui::themes::raised_contrast(), opencode_ui::style::settled_software()).hash(&mut h);
+        (opencode_i18n::direction() == opencode_i18n::Direction::Rtl, id, width.to_bits(), zoom.to_bits()).hash(&mut h);
+        (&labels.page, &labels.hidden, &labels.failed, &labels.notes).hash(&mut h);
+        Self { id, width, zoom, stamp: h.finish() }
+    }
+}
+
 /// One page or slide: its surface, and under a slide its Hidden badge and notes.
-fn page_row(p: &Pal, id: u64, i: usize, page: &office_protocol::PageInfo, snap: &Snapshot, labels: &Labels, width: f32) -> El {
-    let scale = fit(width, snap.zoom, page.width);
-    let (w, h) = (page.width as f32 * scale, page.height as f32 * scale);
-    let label = labels.page.replace("{{number}}", &(i + 1).to_string());
-    let mut inner = el()
-        .w_full()
-        .h_full()
-        .clip_rounded(8.0)
-        .child(el().w_full().h_full().effect(registry::page_mark(id, i)));
-    // A hidden slide fades the way paper over it would, in every theme.
-    if page.hidden {
-        inner = inner.child(el().pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0)).fill(rune::Color::WHITE.alpha(0.5)));
-    }
-    if snap.failed_pages.contains(&i) {
-        inner = inner.child(
-            row()
-                .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
-                .padding(16.0)
-                .center()
-                .child(text(labels.failed.clone()).font(NOTE).color(p.muted).role("status").fill(p.bg_base).radius(6.0).px(12.0).py(6.0).elevate(p.raised)),
-        );
-    }
-    // `p.raised` already draws the 0.5 pt outer ring around the clipped sheet; omit
-    // `document-surface.css`'s inner `::after` border so the two 0.5 pt rings do not double up.
-    let surface = with_u64_key("office-page-", i as u64, |k| el().key(k))
-        .role("img")
-        .label(label)
-        .size(w, h)
-        .radius(8.0)
-        .fill(rune::Color::WHITE)
-        .elevate(p.raised)
-        .child(inner);
-    let mut entry = with_u64_key("office-row-", i as u64, |k| col().key(k)).gap(12.0).items_center().child(surface);
-    if page.hidden || !page.notes.is_empty() {
-        let mut foot = col().w(w).gap(6.0).items_start();
-        if page.hidden {
-            foot = foot.child(text(labels.hidden.clone()).font(BADGE).color(p.muted).radius(4.0).border(1.0, p.border).px(6.0));
-        }
-        if !page.notes.is_empty() {
-            foot = foot.child(text(page.notes.clone()).font(NOTE).color(p.muted).wrap().wrap_anywhere().selectable(true).role("note").label(labels.notes.clone()).w_full());
-        }
-        entry = entry.child(foot);
-    }
-    entry
+fn page_row(p: &Pal, env: RowEnv, i: usize, page: &office_protocol::PageInfo, is_failed: bool, labels: &Labels) -> El {
+    let scale = fit(env.width, env.zoom, page.width);
+    // Resolve the effect-slot mark outside the memo so a recycled mark after wraparound busts it;
+    // newly rasterized bitmaps repaint through `OfficeCompositor` reading `registry::bitmap(mark)`.
+    let mark = registry::page_mark(env.id, i);
+    let has_notes = !page.notes.is_empty();
+    let notes_hash = if has_notes {
+        let mut h = DefaultHasher::new();
+        page.notes.hash(&mut h);
+        h.finish()
+    } else {
+        0
+    };
+    let key = (
+        env.stamp,
+        (env.id, i, mark),
+        (page.width.to_bits(), page.height.to_bits(), scale.to_bits()),
+        (page.hidden, is_failed, has_notes, notes_hash),
+    );
+    with_u64_key("office-row-", i as u64, |k| {
+        rune::memo(k, key, || {
+            let (w, h) = (page.width as f32 * scale, page.height as f32 * scale);
+            let mut num_buf = [0u8; 20];
+            let label = labels.page.replace("{{number}}", format_u64((i + 1) as u64, &mut num_buf));
+            let mut inner = el()
+                .w_full()
+                .h_full()
+                .clip_rounded(8.0)
+                .child(el().w_full().h_full().effect(mark));
+            // A hidden slide fades the way paper over it would, in every theme.
+            if page.hidden {
+                inner = inner.child(el().pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0)).fill(rune::Color::WHITE.alpha(0.5)));
+            }
+            if is_failed {
+                inner = inner.child(
+                    row()
+                        .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
+                        .padding(16.0)
+                        .center()
+                        .child(text(labels.failed.as_str()).font(NOTE).color(p.muted).role("status").fill(p.bg_base).radius(6.0).px(12.0).py(6.0).elevate(p.raised)),
+                );
+            }
+            // `p.raised` already draws the 0.5 pt outer ring around the clipped sheet; omit
+            // `document-surface.css`'s inner `::after` border so the two 0.5 pt rings do not double up.
+            let surface = with_u64_key("office-page-", i as u64, |pk| el().key(pk))
+                .role("img")
+                .label(label)
+                .size(w, h)
+                .radius(8.0)
+                .fill(rune::Color::WHITE)
+                .elevate(p.raised)
+                .child(inner);
+            // Omit `.key(...)`: `rune::memo` assigns `office-row-{i}` as the root element's key.
+            let mut entry = col().gap(12.0).items_center().child(surface);
+            if page.hidden || has_notes {
+                let mut foot = col().w(w).gap(6.0).items_start();
+                if page.hidden {
+                    foot = foot.child(text(labels.hidden.as_str()).font(BADGE).color(p.muted).radius(4.0).border(1.0, p.border).px(6.0));
+                }
+                if has_notes {
+                    foot = foot.child(text(page.notes.as_str()).font(NOTE).color(p.muted).wrap().wrap_anywhere().selectable(true).role("note").label(labels.notes.clone()).w_full());
+                }
+                entry = entry.child(foot);
+            }
+            entry
+        })
+    })
 }
 
 /// The pages a viewport either side of the one shown (Desktop's observer, `rootMargin: 100%`).
-fn near(id: u64, offset_y: f32, viewport_h: f32) {
-    let Some(snap) = registry::snapshot(id) else { return };
-    if snap.width <= 0.0 || snap.pages.is_empty() {
-        return;
+pub(crate) fn visible_window(pages: &[office_protocol::PageInfo], width: f32, zoom: f32, offset_y: f32, viewport_h: f32) -> Option<(usize, usize)> {
+    if width <= 0.0 || pages.is_empty() {
+        return None;
     }
     let viewport = if viewport_h > 0.0 { viewport_h } else { 900.0 };
     let (top, bottom) = (offset_y - viewport, offset_y + viewport * 2.0);
-    let mut y = 1.0;
-    let (mut from, mut to) = (usize::MAX, 0);
-    for (i, page) in snap.pages.iter().enumerate() {
-        let h = page.height as f32 * fit(snap.width, snap.zoom, page.width);
+    let mut y = 1.0_f32;
+    let (mut from, mut to) = (usize::MAX, 0usize);
+    for (i, page) in pages.iter().enumerate() {
+        let h = page.height as f32 * fit(width, zoom, page.width);
         if y + h >= top && y <= bottom {
             from = from.min(i);
             to = i + 1;
         }
         y += h + 16.0;
     }
-    if from < to {
-        registry::show_pages(id, from, to);
-    }
+    (from < to).then_some((from, to))
 }
 
 /// A large ghost-muted `IconButton` with its tooltip above (`preview-controls.tsx`).

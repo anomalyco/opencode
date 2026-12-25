@@ -11,21 +11,19 @@
 // `#[unsafe(link_section)]` / `extern "C"` under `all(target_arch = "wasm32", rune_wasm_split)`.
 #![deny(unsafe_code)]
 
+mod core_ops;
 #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
 mod sync;
 
 #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
 use std::sync::OnceLock;
 
-use opencode_feature_subagents::shells::PollChange;
-use opencode_feature_subagents::{Running, jobs, marks, reply, shells};
 use opencode_kernel::Slot;
-use opencode_kit::model::Message;
 use rune::split::{SplitSlot, slot};
 use rune::{Cx, El, Transition, Tx, Waker, el};
-use serde_json::Value;
-use session_view::activity::events::SubagentTarget;
-use session_view::palette::Pal;
+
+pub(super) use self::core_ops::SubagentsModule;
+use self::core_ops::build_module;
 
 #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
 use super::SHELLS;
@@ -34,34 +32,6 @@ use crate::{App, Route};
 
 /// Per-window split slot and deferred hydration/open state (`0` new `App` fields).
 pub(super) static SUBAGENTS_SPLIT: Slot<SubagentsSplit> = Slot::new_untracked_mut();
-
-/// `Copy` vtable of plain function pointers returned across `#[rune::split("subagents")]`.
-#[derive(Clone, Copy)]
-pub(super) struct SubagentsModule {
-    pub(super) running_subagents: fn(&App, &str) -> Vec<Running>,
-    pub(super) resolve_target: for<'a> fn(&'a App, &str, SubagentTarget<'a>) -> Option<&'a str>,
-    #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
-    toggle_activity: fn(&mut App, &mut Tx),
-    pub(super) has_capsule: fn(&App, &str) -> bool,
-    pub(super) counts: fn(&App, &str) -> (usize, usize, usize),
-    pub(super) capsule: fn(&App, &Pal, &str) -> Option<El>,
-    panel: fn(&App, &Pal, &str) -> Option<El>,
-    pub(super) shells_set_open: fn(&mut App, bool),
-    pub(super) shells_list: fn(&mut App, &str),
-    pub(super) shells_forget_lists: fn(&mut App),
-    pub(super) shells_event: fn(&mut App, &str, &Value) -> bool,
-    pub(super) shells_poll: fn(&mut App, &mut Tx) -> PollChange,
-    pub(super) shells_sync_capsule: fn(&App, Option<&str>) -> bool,
-    pub(super) jobs_list_all: fn(&mut App),
-    pub(super) jobs_list: fn(&mut App, &str),
-    pub(super) jobs_reset: fn(&mut App),
-    pub(super) jobs_event: fn(&mut App, &str, &Value) -> bool,
-    pub(super) marks_event: fn(&mut App, &str, &Value, &str, &[String]) -> bool,
-    pub(super) marks_reset: fn(&mut App),
-    pub(super) marks_note_messages: fn(&mut App, &str, &[Message]) -> bool,
-    pub(super) marks_note_transcript: fn(&mut App, &str) -> bool,
-    pub(super) reply_status_line: fn(&App, &Pal, &str) -> Option<El>,
-}
 
 /// Per-window loader slot and lazy state stored in [`SUBAGENTS_SPLIT`].
 pub(super) struct SubagentsSplit {
@@ -92,38 +62,6 @@ mod loader {
 
     #[rune::split("subagents")]
     pub(super) async fn load_subagents_module() -> SubagentsModule { build_module() }
-}
-
-fn resolve_target_impl<'a>(s: &'a App, parent: &str, target: SubagentTarget<'a>) -> Option<&'a str> {
-    opencode_feature_subagents::resolve_target(s, parent, target)
-}
-
-fn build_module() -> SubagentsModule {
-    SubagentsModule {
-        running_subagents: |s, id| opencode_feature_subagents::running_subagents(s, id),
-        resolve_target: resolve_target_impl,
-        #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
-        toggle_activity: |s, tx| opencode_feature_subagents::toggle_activity(s, tx),
-        has_capsule: |s, id| opencode_feature_subagents::has_capsule(s, id),
-        counts: |s, id| opencode_feature_subagents::counts(s, id),
-        capsule: opencode_feature_subagents::capsule::<App>,
-        panel: opencode_feature_subagents::panel::<App>,
-        shells_set_open: |s, open| shells::set_open(s, open),
-        shells_list: |s, dir| shells::list(s, dir),
-        shells_forget_lists: |s| shells::forget_lists(s),
-        shells_event: |s, ty, data| shells::event(s, ty, data),
-        shells_poll: |s, tx| shells::poll(s, tx),
-        shells_sync_capsule: |s, active| shells::sync_capsule(s, active),
-        jobs_list_all: |s| jobs::list_all(s),
-        jobs_list: |s, sid| jobs::list(s, sid),
-        jobs_reset: |s| jobs::reset(s),
-        jobs_event: |s, ty, data| jobs::event(s, ty, data),
-        marks_event: |s, ty, data, sid, deleted| marks::event(s, ty, data, sid, deleted),
-        marks_reset: |s| marks::reset(s),
-        marks_note_messages: |s, id, messages| marks::note_messages(s, id, messages),
-        marks_note_transcript: |s, id| marks::note_transcript(s, id),
-        reply_status_line: reply::status_line::<App>,
-    }
 }
 
 #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
@@ -194,14 +132,19 @@ pub(super) fn dismiss(s: &mut App, restore_focus: bool, tx: &mut Tx) {
     #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
     { let _ = (restore_focus, tx); (eager_module().shells_set_open)(s, false); }
     #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
-    if let Some(m) = ready_module(s) { let _ = (restore_focus, tx); (m.shells_set_open)(s, false); }
+    if let Some(m) = ready_module(s) { let _unused = (restore_focus, tx); (m.shells_set_open)(s, false); }
     else { lazy::cancel_pending(s, restore_focus, Some(tx)); }
 }
+
+/// Retained as a no-op because `panel` is folded into `subagents`; called by `shells_split`.
+#[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+#[inline]
+pub(super) fn dismiss_for_shells(_s: &mut App, _restore: bool, _tx: Option<&mut Tx>) -> bool { false }
 
 #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
 pub(super) mod lazy {
     use std::cell::Cell;
-    use std::sync::{Arc, Mutex, atomic::{AtomicBool, AtomicU64, Ordering}};
+    use std::sync::Arc;
 
     use opencode_feature_subagents::activity::{self, MediaCount};
     use opencode_i18n::t;
@@ -217,16 +160,16 @@ pub(super) mod lazy {
     use session_view::style::{UI, activity_ring_sized, activity_ring_static};
 
     use super::sync::{
-        self, PendingSync, ServerSync, apply_mark, apply_sync, prepare_mark_event,
-        prepare_note_messages, prepare_note_transcript, prepare_reset_marks, prepare_sync,
+        self, PendingSync, ProbeReply, ProbeRequest, ServerSync, SyncOutcome, apply_mark,
+        apply_probe, apply_sync, matches_probe, prepare_mark_event, prepare_note_messages,
+        prepare_note_transcript, prepare_reset_marks, prepare_sync, spawn_probe,
     };
     use super::{SUBAGENTS_SPLIT, SubagentsModule, SubagentsSplit, dismiss, dismiss_scrim, ready_module};
-    use crate::jobs::Apply;
     use crate::palette::kit;
     use crate::pill_menu::PillMenu;
     use crate::surfaces::split::{
-        ActionOrigin, LoadPhase, reload_browser_page, skeleton_bar, slot_failed_stale,
-        toast_load_failure, wake_app,
+        ActionOrigin, LoadPhase, WakeGate, arm_deadline, build_poll_waker, reload_browser_page,
+        skeleton_bar, slot_failed_stale, toast_load_failure, wake_app,
     };
     use crate::{App, Route, Source, widgets};
 
@@ -239,26 +182,6 @@ pub(super) mod lazy {
 
     pub(in super::super) enum SyncOp<'a> {
         ListAllJobs, ListJob(&'a str), ListShell(&'a str), ShellEvent(&'a str, &'a Value), JobEvent(&'a str, &'a Value), ForgetShells, ResetJobs,
-    }
-
-    #[derive(Default)]
-    struct WakeGate { next_gen: AtomicU64, armed_gen: AtomicU64, bits: AtomicU64, failed: AtomicBool }
-
-    impl WakeGate {
-        fn arm(&self, bits: u64, now_past_due: bool) -> Option<u64> {
-            let same = self.bits.load(Ordering::Acquire) == bits;
-            if self.armed_gen.load(Ordering::Acquire) != 0 && same { return None; }
-            if self.failed.load(Ordering::Acquire) && same && !now_past_due { return None; }
-            let mut id = self.next_gen.fetch_add(1, Ordering::Relaxed).wrapping_add(1);
-            if id == 0 { id = self.next_gen.fetch_add(1, Ordering::Relaxed).wrapping_add(1); }
-            self.bits.store(bits, Ordering::Release);
-            self.failed.store(false, Ordering::Release);
-            self.armed_gen.store(id, Ordering::Release);
-            Some(id)
-        }
-        fn mark_failed(&self, id: u64) { if self.take_fired(id) { self.failed.store(true, Ordering::Release); } }
-        fn disarm(&self) { self.armed_gen.store(0, Ordering::Release); self.failed.store(false, Ordering::Release); }
-        fn take_fired(&self, id: u64) -> bool { self.armed_gen.compare_exchange(id, 0, Ordering::AcqRel, Ordering::Acquire).is_ok() }
     }
 
     struct ModalOrigin {
@@ -350,14 +273,7 @@ pub(super) mod lazy {
     }
 
     pub(super) fn setup_waker(s: &mut App) {
-        let queued = Arc::new(AtomicBool::new(false));
-        let deliver = Mutex::new(s.deliverer());
-        let schedule: Waker = Arc::new(move || {
-            if queued.swap(true, Ordering::AcqRel) { return; }
-            let clear = Arc::clone(&queued);
-            let job: Apply = Box::new(move |app: &mut App, tx: &mut Tx| { clear.store(false, Ordering::Release); let _polled = poll(app, tx); });
-            match deliver.lock() { Ok(send) => send(job), Err(poisoned) => (poisoned.into_inner())(job) }
-        });
+        let schedule = build_poll_waker(s, poll);
         let st = s.kernel.slots.get_or_default_mut_untracked(&SUBAGENTS_SPLIT);
         st.lazy.schedule_poll = Some(Arc::clone(&schedule));
         st.slot.set_waker(schedule);
@@ -371,19 +287,9 @@ pub(super) mod lazy {
     fn sync_wake_timer(s: &App, now: f64) {
         let Some(st) = s.kernel.slots.try_untracked(&SUBAGENTS_SPLIT) else { return };
         let Some(due) = st.slot.next_wake_at().filter(|d| d.is_finite()) else { st.lazy.wake_gate.disarm(); return };
-        let (Some(window), Some(schedule)) = (web_sys::window(), st.lazy.schedule_poll.clone()) else { return };
-        let Some(id) = st.lazy.wake_gate.arm(due.to_bits(), now >= due) else { return };
-        let gate = Arc::clone(&st.lazy.wake_gate);
-        let delay_ms = ((due - now).max(0.0) * 1000.0).ceil().clamp(1.0, 300_000.0);
-        let mut scheduled = false;
-        let promise = js_sys::Promise::new(&mut |resolve, _| {
-            if let Ok(val) = js_sys::Reflect::get(&window, &wasm_bindgen::JsValue::from_str("setTimeout"))
-                && let Ok(func) = wasm_bindgen::JsCast::dyn_into::<js_sys::Function>(val)
-                && func.call2(&window, &resolve, &wasm_bindgen::JsValue::from_f64(delay_ms)).is_ok() { scheduled = true; return; }
-            drop(resolve.call0(&wasm_bindgen::JsValue::UNDEFINED));
-        });
-        if !scheduled { gate.mark_failed(id); return; }
-        wasm_bindgen_futures::spawn_local(async move { drop(wasm_bindgen_futures::JsFuture::from(promise).await); if gate.take_fired(id) { schedule(); } });
+        if let Some(schedule) = st.lazy.schedule_poll.as_ref() {
+            arm_deadline(&st.lazy.wake_gate, schedule, Some(due), now);
+        }
     }
 
     fn request_load(s: &mut App, allow_retry: bool, explicit: bool, mut tx: Option<&mut Tx>) {
@@ -452,16 +358,37 @@ pub(super) mod lazy {
         }
     }
 
+    fn sync_action(st: &mut SubagentsSplit, out: &SyncOutcome, now: f64) -> Option<bool> {
+        if out.distinct_activity { st.lazy.activity_seq = st.lazy.activity_seq.wrapping_add(1); }
+        if out.wants_load && st.phase == LoadPhase::Idle && st.slot.is_idle() { Some(false) }
+        else if out.distinct_activity && consume_background_retry(st, now) { Some(true) }
+        else { None }
+    }
+
     pub(in super::super) fn sync(s: &mut App, op: SyncOp<'_>) {
         let Some(input) = prepare_sync(s, &op) else { return };
         let now = *s.clock;
-        let (pill_changed, action) = {
+        let (pill_changed, action, probe) = {
             let st = s.kernel.slots.get_or_default_mut_untracked(&SUBAGENTS_SPLIT);
             let stale = is_slot_stale(st);
-            let out = apply_sync(&mut st.lazy.pending_sync, stale, input, op);
-            if out.distinct_activity { st.lazy.activity_seq = st.lazy.activity_seq.wrapping_add(1); }
-            let action = if out.wants_load && st.phase == LoadPhase::Idle && st.slot.is_idle() { Some(false) }
-                else if out.distinct_activity && consume_background_retry(st, now) { Some(true) } else { None };
+            let defer_lists = !stale && st.phase == LoadPhase::Idle && st.slot.is_idle() && st.slot.value().is_none();
+            let out = apply_sync(&mut st.lazy.pending_sync, stale, defer_lists, input, op);
+            let action = sync_action(st, &out, now);
+            (out.pill_changed, action, out.probe)
+        };
+        if pill_changed { touch_shells(s); }
+        if let Some(req) = probe { spawn_probe(s, req); }
+        if let Some(allow_retry) = action { request_load(s, allow_retry, false, None); }
+    }
+
+    pub(super) fn finish_probe(s: &mut App, req: ProbeRequest, reply: ProbeReply) {
+        if ready_module(s).is_some() || !matches_probe(s, &req) { return; }
+        let now = *s.clock;
+        let (pill_changed, action) = {
+            let Some(st) = s.kernel.slots.try_get_mut_untracked(&SUBAGENTS_SPLIT) else { return };
+            let stale = is_slot_stale(st);
+            let out = apply_probe(&mut st.lazy.pending_sync, stale, req, reply);
+            let action = sync_action(st, &out, now);
             (out.pill_changed, action)
         };
         if pill_changed { touch_shells(s); }

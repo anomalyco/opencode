@@ -21,6 +21,7 @@ use std::sync::mpsc::{Receiver, TryRecvError, channel};
 use std::task::Poll;
 use std::time::Duration;
 
+use opencode_kit::async_task::spawn_async;
 use opencode_kit::client::Server;
 use opencode_kit::persistent_pty::{PersistentPtySnapshot, attachment_id};
 use rune_core::Waker;
@@ -461,7 +462,7 @@ pub(crate) fn start(
     shared: Arc<SharedState>,
     waker: Waker,
 ) {
-    wasm_bindgen_futures::spawn_local(async move {
+    drop(spawn_async("terminal-pty", async move {
         let control = Rc::new(RefCell::new(PageControl::default()));
         let _lifecycle_guard = PageLifecycleGuard::attach(&control, &wait);
         let mut buffered = BufferedCmds::default();
@@ -595,7 +596,7 @@ pub(crate) fn start(
             }
             return;
         }
-    });
+    }));
 }
 
 /// Explicit browser `WebSocket` lifecycle machine (replaces `open`/`closed` booleans).
@@ -686,9 +687,12 @@ impl PageSocket {
                 Closure::<dyn FnMut(web_sys::Event)>::new(move |event: web_sys::Event| {
                     let Some(m) = event.dyn_ref::<web_sys::MessageEvent>() else { return };
                     let data = m.data();
-                    let message = match data.as_string() {
-                        Some(text) => WsMsg::Text(text),
-                        None => WsMsg::Binary(js_sys::Uint8Array::new(&data).to_vec()),
+                    let message = if let Some(buf) = data.dyn_ref::<js_sys::ArrayBuffer>() {
+                        WsMsg::Binary(js_sys::Uint8Array::new(buf).to_vec())
+                    } else if let Some(text) = data.as_string() {
+                        WsMsg::Text(text)
+                    } else {
+                        WsMsg::Binary(js_sys::Uint8Array::new(&data).to_vec())
                     };
                     let msg_len = match &message {
                         WsMsg::Text(t) => t.len(),

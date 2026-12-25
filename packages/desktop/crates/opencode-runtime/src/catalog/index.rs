@@ -1,9 +1,10 @@
 //! Compact row-ID lookup and lazy parent-to-children adjacency indices for [`super::Catalog`].
 
+use std::collections::HashMap;
 use std::hash::Hasher;
 
 use opencode_kit::model::SessionInfo;
-use rustc_hash::{FxHashMap, FxHasher};
+use rustc_hash::FxHasher;
 
 /// Sentinel session index marking an unoccupied slot in [`RowIndex`] or end-of-list in
 /// [`ChildrenIndex`].
@@ -139,7 +140,7 @@ pub(super) struct ChildrenIndex {
     next_sibling: Vec<u32>,
     /// Head row index (threaded through `next_sibling`) for children whose `parent` is not yet in
     /// `sessions`, so descendant walks for unloaded parents and late parent arrivals stay `O(1)`.
-    orphans: FxHashMap<Box<str>, u32>,
+    orphans: HashMap<Box<str>, u32>,
 }
 
 impl ChildrenIndex {
@@ -147,7 +148,7 @@ impl ChildrenIndex {
         let mut index = Self {
             first_child: vec![EMPTY_SLOT; sessions.len()],
             next_sibling: vec![EMPTY_SLOT; sessions.len()],
-            orphans: FxHashMap::default(),
+            orphans: HashMap::new(),
         };
         for i in 0..sessions.len() {
             index.link_parent(sessions, row, i);

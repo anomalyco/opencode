@@ -3,15 +3,75 @@
 use std::collections::HashMap;
 
 use opencode_kit::servers::ServerKey;
-use rune::Tx;
+use rune::{Tx, WakeKey};
 
+#[cfg(not(target_arch = "wasm32"))]
 use super::cards::{add_line_comment, remove_line_comment, update_line_comment};
 use super::{
     Discarded, LineCommentsHost, Mode, Spot, Surface, host, machine, resolve_bucket, selection,
     session_bucket, sync_view_selection,
 };
 use crate::quote::comment::{self as field, Config, FieldEffect, FieldEvent, Mention};
-use crate::quote::editor::{dispatch_path_search, insert_mention, mod_only, prepare_path_search};
+use crate::quote::editor::{
+    PathSearch, insert_mention, mod_only, prepare_path_search, request_path_search,
+};
+
+/// Unique even ASCII `WakeKey` (`b"lnc_mnt0"`, LSB `0`) for line-comment `@` mention timeout wakes.
+const LINE_COMMENT_MENTION_WAKE_KEY: WakeKey = WakeKey::new(0x6c6e_635f_6d6e_7430);
+
+fn is_loading_mode(mode: &Mode) -> bool {
+    matches!(mode.draft().map(|d| &d.field.mention), Some(Mention::Loading { .. }))
+}
+
+/// Earliest finite `Mention::Loading` deadline to keep `LINE_COMMENT_MENTION_WAKE_KEY` armed:
+/// any active-server draft (including already-elapsed ones that the next `poll` times out), or a
+/// strictly future draft on another server so switching back still wakes on schedule without
+/// spinning on already-elapsed inactive-server drafts.
+fn earliest_loading_due(host: &dyn LineCommentsHost, now: f64) -> Option<f64> {
+    let lc = host.line_comments_untracked();
+    if !lc.mode_summary().any_mode {
+        return None;
+    }
+    let mut active: Option<ServerKey> = None;
+    let mut earliest: Option<f64> = None;
+    for (server, sessions) in &lc.by_server {
+        let mut is_active: Option<bool> = None;
+        for c in sessions.values() {
+            for m in c.modes.values() {
+                for mode in m.values() {
+                    let Some(Mention::Loading { due, .. }) = mode.draft().map(|d| &d.field.mention) else {
+                        continue;
+                    };
+                    if !due.is_finite() {
+                        continue;
+                    }
+                    let on_active = *is_active.get_or_insert_with(|| {
+                        let cur = active.get_or_insert_with(|| host.active_server());
+                        host.same_peer_key(server, cur)
+                    });
+                    if on_active || (now.is_finite() && now + 1e-9 < *due) {
+                        earliest = Some(earliest.map_or(*due, |e| e.min(*due)));
+                    }
+                }
+            }
+        }
+    }
+    earliest
+}
+
+fn apply_mention_wake(due: Option<f64>, tx: &mut Tx) {
+    match due {
+        Some(due) => tx.wake_at_key(LINE_COMMENT_MENTION_WAKE_KEY, due),
+        None => tx.cancel_wake(LINE_COMMENT_MENTION_WAKE_KEY),
+    }
+}
+
+// Non-`Tx` session/server pruning helpers in `peers.rs` cannot cancel directly; any armed wake
+// they orphan is resynced on the next `poll` scan while another mode remains open, replaced by
+// the next `wake_at_key`, or drains once as a no-op.
+fn sync_mention_wake(host: &dyn LineCommentsHost, tx: &mut Tx) {
+    apply_mention_wake(earliest_loading_due(host, tx.clock()), tx);
+}
 
 /// Undo on a closed comment box's toast: it opens again where it stood, its words in it and
 /// the caret after them.
@@ -46,17 +106,14 @@ fn mention_matches_spot(host: &dyn LineCommentsHost, spot: &Spot) -> bool {
         .is_some_and(|m| same_spot_key(m, spot, |a, b| host.same_peer_key(a, b)))
 }
 
-fn clear_idle_mention_for(host: &mut dyn LineCommentsHost, spot: &Spot) {
+fn clear_idle_mention_for(host: &mut dyn LineCommentsHost, spot: &Spot, tx: &mut Tx) {
     let clear = mention_matches_spot(host, spot)
-        && !matches!(
-            host.line_comments_untracked()
-                .mode_matching(spot, |a, b| host.same_peer_key(a, b))
-                .draft()
-                .map(|d| &d.field.mention),
-            Some(Mention::Loading { .. })
+        && !is_loading_mode(
+            host.line_comments_untracked().mode_matching(spot, |a, b| host.same_peer_key(a, b)),
         );
     if clear {
         host.line_comments_mut().mention_for = None;
+        sync_mention_wake(host, tx);
     }
 }
 
@@ -65,6 +122,10 @@ pub fn line_comment(host: &mut dyn LineCommentsHost, spot: &Spot, event: machine
     if !host.spot_on_active_server(spot) {
         return;
     }
+    #[cfg(target_arch = "wasm32")]
+    let Some(hooks) = super::cards_hooks() else {
+        return;
+    };
     tx.instant();
     let bucket = resolve_bucket(host, &spot.server);
     let resolved = Spot { server: bucket.clone(), session: spot.session.clone(), surface: spot.surface, path: spot.path.clone() };
@@ -72,17 +133,14 @@ pub fn line_comment(host: &mut dyn LineCommentsHost, spot: &Spot, event: machine
     let mention_on_surface = host.line_comments_untracked().mention_for.as_ref().is_some_and(|m| {
         m.session == spot.session && m.surface == spot.surface && host.same_peer_key(&m.server, &spot.server)
     });
-    let effects = {
+    let (effects, resync_wake) = {
         let lc = host.line_comments_mut();
-        let modes = lc
-            .by_server
-            .entry(bucket)
-            .or_default()
-            .entry(spot.session.clone())
-            .or_default()
-            .modes
-            .entry(spot.surface)
-            .or_default();
+        #[cfg(not(target_arch = "wasm32"))]
+        let session = lc.by_server.entry(bucket).or_default().entry(spot.session.clone()).or_default();
+        #[cfg(target_arch = "wasm32")]
+        let session = (hooks.ensure_session)(&mut lc.by_server, bucket, spot.session.clone());
+        let modes = session.modes.entry(spot.surface).or_default();
+        let had_loading = modes.values().filter(|m| is_loading_mode(m)).count();
         let (effects, changed) = if spot.surface == Surface::Narrow {
             let prev_len = modes.len();
             let prev_sel = modes.get(&spot.path).and_then(Mode::selected);
@@ -99,21 +157,21 @@ pub fn line_comment(host: &mut dyn LineCommentsHost, spot: &Spot, event: machine
             }
             (step.effects, step.changed)
         };
-        if mention_on_surface
-            && lc.mention_for.as_ref().is_some_and(|m| {
-                !matches!(
-                    modes.get(&m.path).and_then(Mode::draft).map(|d| &d.field.mention),
-                    Some(Mention::Loading { .. })
-                )
-            })
-        {
+        let cleared_mention = mention_on_surface
+            && lc.mention_for.as_ref().is_some_and(|m| modes.get(&m.path).is_none_or(|mode| !is_loading_mode(mode)));
+        if cleared_mention {
             lc.mention_for = None;
         }
+        let lost_loading =
+            had_loading > 0 && modes.values().filter(|m| is_loading_mode(m)).count() < had_loading;
         if changed {
             lc.bump_modes();
         }
-        effects
+        (effects, cleared_mention || lost_loading)
     };
+    if resync_wake {
+        sync_mention_wake(host, tx);
+    }
     // A box that opens takes the keyboard from the prompt (its field mounts focused).
     if host.line_comments().mode(&resolved).draft().is_some_and(|d| d.text.focused) {
         host.set_composer_focused(false);
@@ -121,9 +179,24 @@ pub fn line_comment(host: &mut dyn LineCommentsHost, spot: &Spot, event: machine
     for effect in effects {
         match effect {
             machine::Effect::Sync(range) => sync_view_selection(host, &resolved, range),
-            machine::Effect::SubmitDraft { comment, selection, send } => add_line_comment(host, &resolved, selection, comment, send, tx),
-            machine::Effect::SubmitEdit { id, comment, selection, send } => update_line_comment(host, &resolved, &id, selection, comment, send, tx),
-            machine::Effect::Delete { id } => remove_line_comment(host, &resolved.server, &resolved.session, &id),
+            machine::Effect::SubmitDraft { comment, selection, send } => {
+                #[cfg(not(target_arch = "wasm32"))]
+                add_line_comment(host, &resolved, selection, comment, send, tx);
+                #[cfg(target_arch = "wasm32")]
+                (hooks.add)(host, &resolved, selection, comment, send, tx);
+            }
+            machine::Effect::SubmitEdit { id, comment, selection, send } => {
+                #[cfg(not(target_arch = "wasm32"))]
+                update_line_comment(host, &resolved, &id, selection, comment, send, tx);
+                #[cfg(target_arch = "wasm32")]
+                (hooks.update)(host, &resolved, &id, selection, comment, send, tx);
+            }
+            machine::Effect::Delete { id } => {
+                #[cfg(not(target_arch = "wasm32"))]
+                remove_line_comment(host, &resolved.server, &resolved.session, &id);
+                #[cfg(target_arch = "wasm32")]
+                (hooks.remove)(host, &resolved.server, &resolved.session, &id);
+            }
             machine::Effect::Discarded { comment, selection, edit } => {
                 let discarded = Discarded { spot: resolved.clone(), selection, comment, edit };
                 host.offer_discarded_comment(opencode_i18n::t!("rune.undo.commentDiscarded"), discarded);
@@ -138,6 +211,16 @@ pub fn line_comment(host: &mut dyn LineCommentsHost, spot: &Spot, event: machine
 
 /// The editor field's own event at `spot` (keys, buttons, the `@` list).
 pub fn line_comment_field(host: &mut dyn LineCommentsHost, spot: &Spot, event: FieldEvent, tx: &mut Tx) -> bool {
+    step_line_comment_field(host, spot, event, tx, true)
+}
+
+fn step_line_comment_field(
+    host: &mut dyn LineCommentsHost,
+    spot: &Spot,
+    event: FieldEvent,
+    tx: &mut Tx,
+    sync_on_exit: bool,
+) -> bool {
     if !host.spot_on_active_server(spot) {
         return false;
     }
@@ -151,7 +234,7 @@ pub fn line_comment_field(host: &mut dyn LineCommentsHost, spot: &Spot, event: F
     }
     let editing = matches!(mode, Mode::Editing { .. });
     let mention_matches = mention_matches_spot(host, &resolved);
-    let (effects, handled) = {
+    let (effects, handled, was_loading, exited_loading) = {
         let lc = host.line_comments_mut();
         let mode = lc
             .by_server
@@ -161,33 +244,46 @@ pub fn line_comment_field(host: &mut dyn LineCommentsHost, spot: &Spot, event: F
             .and_then(|m| m.get_mut(&resolved.path));
         let Some(draft) = mode.and_then(Mode::draft_mut) else { return false };
         let was_loading = matches!(draft.field.mention, Mention::Loading { .. });
-        let res = field::field_step(&mut lc.field_seq, &mut draft.field, event);
+        let (effects, handled) = field::field_step(&mut lc.field_seq, &mut draft.field, event);
         let is_loading = matches!(draft.field.mention, Mention::Loading { .. });
         if !is_loading && mention_matches {
             lc.mention_for = None;
         }
-        if was_loading && !is_loading {
+        let exited_loading = was_loading && !is_loading;
+        if exited_loading {
             lc.poll.invalidate_mention();
         }
-        res
+        (effects, handled, was_loading, exited_loading)
     };
+    if exited_loading && sync_on_exit {
+        sync_mention_wake(host, tx);
+    }
     for effect in effects {
         match effect {
-            FieldEffect::Search { attempt, query, due } => {
+            FieldEffect::Search { attempt, query, .. } => {
                 let ps = prepare_path_search(host, &query);
                 let clear_if_immediate = mention_matches_spot(host, &resolved);
-                let immediate = {
-                    let lc = host.line_comments_mut();
-                    let immediate = dispatch_path_search(ps, &mut lc.mention_fetch, attempt, query, due, tx);
-                    if immediate.is_none() {
-                        lc.mention_for = Some(resolved.clone());
-                    } else if clear_if_immediate {
-                        lc.mention_for = None;
+                match ps {
+                    PathSearch::Immediate(items) => {
+                        if clear_if_immediate {
+                            host.line_comments_mut().mention_for = None;
+                        }
+                        step_line_comment_field(
+                            host,
+                            &resolved,
+                            FieldEvent::Loaded { attempt, items },
+                            tx,
+                            was_loading || clear_if_immediate,
+                        );
                     }
-                    immediate
-                };
-                if let Some(items) = immediate {
-                    line_comment_field(host, &resolved, FieldEvent::Loaded { attempt, items }, tx);
+                    PathSearch::Live { server, directory } => {
+                        {
+                            let lc = host.line_comments_mut();
+                            request_path_search(&mut lc.mention_fetch, server, directory, attempt, query);
+                            lc.mention_for = Some(resolved.clone());
+                        }
+                        sync_mention_wake(host, tx);
+                    }
                 }
             }
             FieldEffect::Insert { path, token } => {
@@ -288,10 +384,11 @@ pub fn poll(host: &mut dyn LineCommentsHost, tx: &mut Tx) -> bool {
                 items.map_or(FieldEvent::Failed { attempt }, |items| FieldEvent::Loaded { attempt, items }),
                 tx,
             );
-            clear_idle_mention_for(host, &spot);
+            clear_idle_mention_for(host, &spot, tx);
             changed = true;
         } else {
             host.line_comments_mut().mention_for = None;
+            sync_mention_wake(host, tx);
         }
     }
     let check_mentions = {
@@ -343,16 +440,22 @@ pub fn poll(host: &mut dyn LineCommentsHost, tx: &mut Tx) -> bool {
             if lc.field_seq == seq {
                 lc.poll.set_mention_scan(next);
             }
+            // Rune drains any keyed wake at `<= now` before calling `poll`, so an elapsed
+            // inactive-server draft or a draft pruned without `Tx` can consume the shared key
+            // while a later draft is still pending; unconditionally re-arm the earliest
+            // strictly-future deadline (`> now + 1e-9`), or cancel when none remains.
+            apply_mention_wake(earliest_future.filter(|_| now.is_finite()), tx);
         } else {
             for spot in spots {
                 if !host.spot_on_active_server(&spot) {
                     continue;
                 }
                 let attempt = host.line_comments_untracked().mode(&spot).draft().map(|d| d.field.attempt).unwrap_or_default();
-                line_comment_field(host, &spot, FieldEvent::Failed { attempt }, tx);
+                step_line_comment_field(host, &spot, FieldEvent::Failed { attempt }, tx, false);
                 changed = true;
             }
             host.line_comments_untracked().poll.invalidate_mention();
+            apply_mention_wake(earliest_future.filter(|_| now.is_finite()), tx);
         }
     }
     changed | host::reveal(host, tx)

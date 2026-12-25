@@ -4,11 +4,13 @@
 //! Decouples background rendering unthrottle from security-sticky `agent_driven` so idle
 //! agent tabs return to 1 FPS + `was_hidden(1)` + released GPU textures once work finishes.
 
+use std::cell::Cell;
 use std::collections::BTreeMap;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use opencode_kit::servers::ServerKey;
-use rune::time::Instant;
+use rune::{Tx, WakeKey, time::Instant};
 use rustc_hash::FxHashSet;
 
 use super::session::SessionAttachment;
@@ -91,6 +93,74 @@ pub(super) fn acquire_now(att: &mut SessionAttachment, app: &mut dyn BrowserRpcH
 /// Minimum wake floor for [`RpcWake::step`] to avoid spinning on near-due deadlines.
 const RPC_WAKE_FLOOR: Duration = Duration::from_millis(10);
 
+/// Allocates unique even [`WakeKey`]s in `0x0600_BRPC_...` (disjoint from `0x0100..=0x05ff`,
+/// `0x646f_...`, `0xD100..=0xD3ff`, static ASCII keys, and odd `| 1` `cold_pack` keys) so
+/// multiple `BrowserRpcState` instances sharing a Rune runtime never collide.
+static NEXT_BROWSER_RPC_WAKE_KEY: AtomicU64 = AtomicU64::new(0x0600_4252_5043_0000);
+
+/// Explicit registration state of this instance's keyed wake on Rune's `Tx`, tracked separately
+/// from [`RpcWake`] so a `Tx`-less reset in `comes_back::deactivate_if_active` still cancels the
+/// armed runtime deadline on the next poll without allocating `TxCold` while idle.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum TxWakeState {
+    #[default]
+    Disarmed,
+    Armed,
+}
+
+/// Per-[`super::BrowserRpcState`] keyed wake handle (`Cell`: zero tracked slot bumps).
+pub(super) struct RpcWakeHandle {
+    key: WakeKey,
+    registered: Cell<TxWakeState>,
+}
+
+impl Default for RpcWakeHandle {
+    fn default() -> Self {
+        Self {
+            key: WakeKey::new(NEXT_BROWSER_RPC_WAKE_KEY.fetch_add(2, Ordering::Relaxed)),
+            registered: Cell::new(TxWakeState::Disarmed),
+        }
+    }
+}
+
+impl RpcWakeHandle {
+    #[inline]
+    pub(super) fn is_armed(&self) -> bool {
+        self.registered.get() == TxWakeState::Armed
+    }
+
+    /// Cancels this instance's keyed wake when currently armed; no-op when already disarmed.
+    #[inline]
+    pub(super) fn cancel(&self, tx: &mut Tx) {
+        if self.registered.replace(TxWakeState::Disarmed) == TxWakeState::Armed {
+            tx.cancel_wake(self.key);
+        }
+    }
+
+    /// Applies `effect` from [`RpcWake::step`], leaving `Tx` untouched on steady/idle polls and
+    /// cancelling if a `Tx`-less reset left `wake_idle` while still registered on `Tx`.
+    #[inline]
+    pub(super) fn apply(&self, effect: RpcWakeEffect, wake_idle: bool, tx: &mut Tx) {
+        match effect {
+            RpcWakeEffect::None if wake_idle => self.cancel(tx),
+            RpcWakeEffect::None => {}
+            RpcWakeEffect::Arm(delay) => {
+                self.registered.set(TxWakeState::Armed);
+                tx.wake_after_key(self.key, delay);
+            }
+            RpcWakeEffect::Cancel => self.cancel(tx),
+        }
+    }
+}
+
+/// Pure effect emitted by [`RpcWake::step`] for [`RpcWakeHandle::apply`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum RpcWakeEffect {
+    None,
+    Arm(Duration),
+    Cancel,
+}
+
 /// Explicit timer-arming state for browser RPC polling deadlines so each deadline is scheduled
 /// once instead of re-pushing a wake on every poll.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -126,15 +196,16 @@ impl RpcWake {
         }
     }
 
-    pub(super) fn step(&mut self, now: Instant, want: Option<Instant>) -> Option<Duration> {
+    pub(super) fn step(&mut self, now: Instant, want: Option<Instant>) -> RpcWakeEffect {
         match (*self, want) {
-            (_, None) => {
+            (Self::Idle, None) => RpcWakeEffect::None,
+            (Self::Armed { .. }, None) => {
                 *self = Self::Idle;
-                None
+                RpcWakeEffect::Cancel
             }
             (Self::Armed { requested_due, armed_at }, Some(at)) if armed_at > now => {
                 if armed_at <= at || requested_due <= at {
-                    return None;
+                    return RpcWakeEffect::None;
                 }
                 let delay = at.saturating_duration_since(now).max(RPC_WAKE_FLOOR);
                 let candidate_armed = now + delay;
@@ -142,16 +213,16 @@ impl RpcWake {
                     // Existing physical wake fires no later than a new 10 ms floor wake: keep it
                     // and tighten `requested_due` so `next_due()` reflects the earlier deadline.
                     *self = Self::Armed { requested_due: requested_due.min(at), armed_at };
-                    None
+                    RpcWakeEffect::None
                 } else {
                     *self = Self::Armed { requested_due: at, armed_at: candidate_armed };
-                    Some(delay)
+                    RpcWakeEffect::Arm(delay)
                 }
             }
             (_, Some(at)) => {
                 let delay = at.saturating_duration_since(now).max(RPC_WAKE_FLOOR);
                 *self = Self::Armed { requested_due: at, armed_at: now + delay };
-                Some(delay)
+                RpcWakeEffect::Arm(delay)
             }
         }
     }
@@ -222,7 +293,7 @@ impl RpcHoldManager {
 
     /// Recomputes active RPC holds across all sessions, steps each tab's [`HoldState`],
     /// forwards transitions to `BrowserHost::set_tab_unthrottled`, and returns the earliest
-    /// cooldown deadline to schedule on `tx.wake_after`.
+    /// cooldown deadline to schedule on `tx.wake_after_key`.
     pub fn sync(
         &mut self,
         app: &mut dyn BrowserRpcHost,

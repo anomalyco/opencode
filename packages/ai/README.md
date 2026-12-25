@@ -680,7 +680,9 @@ cloudflareWorkersAI({ accountId }).decision("@cf/cloudflare/clef")
 cloudflareAIGateway({ accountId }).decision("typesafe/jev")
 ```
 
-OpenAI and Vercel AI Gateway use OpenAI's `/v1/decisions` API. Google uses `google-decisions` (`google().decision(...)`).
+OpenAI, Azure OpenAI and Vercel AI Gateway use OpenAI's `/v1/decisions` API. On Azure, pass the deployment name to
+`azure({ resourceName }).decision(deploymentName)`. Google and Vertex AI use `google-decisions`, for example
+`googleVertex({ project, location: "global" }).decision("gemini-decision-2")`.
 TypeSafe, OpenCode, OpenRouter, Baseten, DigitalOcean and `openaiCompatible({ baseURL })` use System One (`/systemone`),
 and Cloudflare sends the System One body through `/ai/run`.
 
@@ -1602,7 +1604,7 @@ const job = await ai.video.start({
 
 const status = await ai.video.status(model, job.id) // "running" | "completed" | "failed" | "cancelled" | "expired"
 if (status.status !== "completed") {
-  // xAI has no cancel endpoint, so `cancel` fails with an Unsupported reason before sending anything.
+  // xAI cancels via DELETE /videos/{id}; providers without a cancel endpoint fail with an Unsupported reason.
   await ai.video.cancel(model, job.id).catch((error) => {
     if (!(error instanceof AIError && error.reason._tag === "Unsupported")) throw error
   })

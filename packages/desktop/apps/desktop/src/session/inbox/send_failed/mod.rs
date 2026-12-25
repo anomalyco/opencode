@@ -25,6 +25,7 @@ use opencode_feature_inbox::send_failed::{SendFailedHost, SendResult};
 use opencode_kit::async_task::AsyncQueue;
 use opencode_kit::client::{PathAttachment, Prompt, Server, Write};
 use opencode_kit::model::{Attachment, Inbox, Message, ModelRef, PromptComment, Transcript};
+use opencode_kit::servers::ServerKey;
 use opencode_kit::wire_error::WireError;
 use opencode_ui::palette::Pal;
 use rune::{El, TextEdit, Tx};
@@ -34,21 +35,34 @@ use crate::{App, Route, Source};
 
 const SIDECAR_URL_NS: &str = "opencode.global.dat";
 const SIDECAR_URL_KEY: &str = "rune.outbox.sidecar_url";
+const SIDECAR_SETTLED_PREFIX: &str = "rune.outbox.sidecar_settled:";
 
 fn recorded_sidecar_urls() -> Vec<String> {
-    let Some(val) = crate::storage::json(SIDECAR_URL_NS, SIDECAR_URL_KEY) else { return Vec::new() };
-    match val {
-        serde_json::Value::String(s) if !s.is_empty() => vec![s],
-        serde_json::Value::Array(items) => items
-            .into_iter()
-            .filter_map(|v| match v {
-                serde_json::Value::String(s) if !s.is_empty() => Some(s),
-                _ => None,
-            })
-            .take(2)
-            .collect(),
+    match crate::storage::json(SIDECAR_URL_NS, SIDECAR_URL_KEY) {
+        Some(serde_json::Value::String(s)) if !s.is_empty() => vec![s],
+        Some(serde_json::Value::Array(items)) => items.into_iter()
+            .filter_map(|v| match v { serde_json::Value::String(s) if !s.is_empty() => Some(s), _ => None })
+            .take(2).collect(),
         _ => Vec::new(),
     }
+}
+
+fn sidecar_settled_key(canonical_base: &str) -> String { format!("{SIDECAR_SETTLED_PREFIX}{canonical_base}") }
+
+fn is_outbox_sidecar_settled(canonical_base: &str) -> bool {
+    let key = sidecar_settled_key(canonical_base);
+    #[cfg(target_arch = "wasm32")]
+    let raw = crate::storage::text_fresh(SIDECAR_URL_NS, &key);
+    #[cfg(not(target_arch = "wasm32"))]
+    let raw = crate::storage::text(SIDECAR_URL_NS, &key);
+    raw.is_some_and(|v| !matches!(v.trim(), "" | "false" | "null"))
+}
+
+/// Permanently records `url`'s canonical base as settled so legacy sidecar adoption runs at most once.
+pub(crate) fn mark_outbox_sidecar_settled(url: &str) {
+    let base = crate::servers::runtime::canonical_outbox_base(url);
+    if base.is_empty() || base == ServerKey::SIDECAR || is_outbox_sidecar_settled(&base) { return; }
+    crate::storage::set(SIDECAR_URL_NS, &sidecar_settled_key(&base), "true".to_owned());
 }
 
 /// Temporarily lifts unresolved local outbox echoes not yet present in `incoming` out of `t`
@@ -75,6 +89,20 @@ pub fn footer_version(host: &App, id: &str) -> u64 { crate::queue::split::footer
 
 /// Status line under a user prompt bubble while sending, waiting, checking delivery, or failed.
 pub fn footer(host: &App, p: &Pal, id: &str) -> Option<El> { crate::queue::split::footer(host, p, id) }
+
+/// Connection-scoped outbox storage/lease key for `(active, server)`.
+pub(crate) fn outbox_server_for(active: &ServerKey, server: &Server) -> Option<String> {
+    let (key, sidecar_base) = crate::servers::runtime::canonical_outbox_endpoint(active, &server.base);
+    if let Some(canonical_base) = sidecar_base {
+        if crate::servers::local_server_disabled() { None }
+        else if crate::servers::has_local_server_slot() && server.is_local() { Some(ServerKey::SIDECAR.to_owned()) }
+        else { Some(format!("sidecar:{canonical_base}")) }
+    } else if key.as_str().contains("://") {
+        Some(key.as_str().trim_end_matches('/').to_owned())
+    } else {
+        Some(server.base.clone())
+    }
+}
 
 impl SendFailedHost for App {
     fn unsent(&self) -> &Log { &self.unsent }
@@ -120,34 +148,42 @@ impl SendFailedHost for App {
 
     fn outbox_server(&self) -> Option<String> {
         let Source::Live { server, .. } = &*self.source else { return None };
-        let is_managed_sidecar = self.checkout.active_untracked().is_sidecar()
-            && crate::servers::has_local_server_slot()
-            && !crate::servers::local_server_disabled()
-            && server.is_local();
-        Some(if is_managed_sidecar { opencode_kit::servers::ServerKey::SIDECAR.to_owned() } else { server.base.clone() })
+        outbox_server_for(self.checkout.active_untracked(), server)
     }
 
     fn outbox_sidecar_adopt(&self) -> (Vec<String>, bool) {
-        if !self.checkout.active_untracked().is_sidecar()
-            || !crate::servers::has_local_server_slot()
-            || crate::servers::local_server_disabled()
-        {
-            return (Vec::new(), false);
+        let Source::Live { server, .. } = &*self.source else { return (Vec::new(), false) };
+        let (active, sidecar_base) = crate::servers::runtime::canonical_outbox_endpoint(self.checkout.active_untracked(), &server.base);
+        let Some(canonical) = sidecar_base else {
+            if !active.as_str().contains("://") { return (Vec::new(), false); }
+            let (target, raw) = (active.as_str().trim_end_matches('/'), server.base.trim_end_matches('/'));
+            let (mut urls, _) = crate::servers::runtime::same_auth_saved_urls(server);
+            if !raw.is_empty() && crate::servers::runtime::same_endpoint_base(raw, target) && !urls.iter().any(|u| u == raw) { urls.push(raw.to_owned()); }
+            urls.retain(|u| u != target && u != ServerKey::SIDECAR);
+            return (urls, false);
+        };
+        if crate::servers::local_server_disabled() { return (Vec::new(), false); }
+        if !crate::servers::has_local_server_slot() || !server.is_local() {
+            if canonical.is_empty() || canonical == ServerKey::SIDECAR || is_outbox_sidecar_settled(&canonical) { return (Vec::new(), false); }
+            let (saved, conflict) = crate::servers::runtime::same_auth_saved_urls(server);
+            if conflict { if self.persists() { mark_outbox_sidecar_settled(&canonical); } return (Vec::new(), false); }
+            let mut urls = Vec::new();
+            for raw in [server.base.as_str(), canonical.as_str()].into_iter().chain(saved.iter().map(String::as_str)) {
+                let clean = raw.trim_end_matches('/');
+                if !clean.is_empty() && clean != ServerKey::SIDECAR && !urls.iter().any(|u| u == clean) { urls.push(clean.to_owned()); }
+            }
+            return (urls, false);
         }
         let excluded: Vec<String> = crate::servers::list().into_iter().map(|s| s.url.trim_end_matches('/').to_owned()).collect();
         let is_excluded = |url: &str| excluded.iter().any(|e| e == url);
         let mut urls = Vec::new();
         let mut push = |raw: &str| {
             let clean = raw.trim_end_matches('/');
-            if !clean.is_empty()
-                && clean != opencode_kit::servers::ServerKey::SIDECAR
-                && !is_excluded(clean)
-                && !urls.iter().any(|u: &String| u == clean)
-            {
+            if !clean.is_empty() && clean != ServerKey::SIDECAR && !is_excluded(clean) && !urls.iter().any(|u: &String| u == clean) {
                 urls.push(clean.to_owned());
             }
         };
-        if let Source::Live { server, .. } = &*self.source && server.is_local() { push(&server.base); }
+        push(&server.base);
         for recorded in recorded_sidecar_urls() { push(&recorded); }
         #[cfg(not(target_arch = "wasm32"))]
         {
@@ -159,23 +195,15 @@ impl SendFailedHost for App {
 
     fn note_outbox_sidecar_url(&mut self, url: &str) {
         if !self.persists() { return; }
+        if let Some(base) = url.strip_prefix("sidecar:") { mark_outbox_sidecar_settled(base); return; }
         let clean = url.trim_end_matches('/');
-        if clean.is_empty()
-            || clean == opencode_kit::servers::ServerKey::SIDECAR
-            || crate::servers::list().iter().any(|s| s.url.trim_end_matches('/') == clean)
-        {
-            return;
-        }
+        if clean.is_empty() || clean == ServerKey::SIDECAR || crate::servers::list().iter().any(|s| s.url.trim_end_matches('/') == clean) { return; }
         let mut list = recorded_sidecar_urls();
         if list.first().map(String::as_str) == Some(clean) { return; }
         list.retain(|u| u != clean);
         list.insert(0, clean.to_owned());
         list.truncate(2);
-        crate::storage::set_json_owned(
-            SIDECAR_URL_NS,
-            SIDECAR_URL_KEY,
-            serde_json::Value::Array(list.into_iter().map(serde_json::Value::String).collect()),
-        );
+        crate::storage::set_json_owned(SIDECAR_URL_NS, SIDECAR_URL_KEY, serde_json::Value::Array(list.into_iter().map(serde_json::Value::String).collect()));
     }
 
     fn is_transcript_cold(&self, session: &str) -> bool { rune::Tracked::untracked(&self.launch).cold_transcripts.contains_key(session) }
@@ -221,38 +249,27 @@ impl SendFailedHost for App {
         self.composer_ext.attach.files.clear();
         self.composer_ext.attach.paths.clear();
         let _ = self.kernel.slots.get_mut(&crate::quote::QUOTE).take();
-        crate::session::composer::secrets::clear_attached(self);
     }
 
     fn add_composer_file(&mut self, file: Attachment) { self.composer_ext.attach.add(file); }
     fn add_composer_path(&mut self, path: PathAttachment) { self.composer_ext.attach.add_path(path); }
     fn push_composer_quote(&mut self, quote: PromptComment) { self.kernel.slots.get_mut(&crate::quote::QUOTE).push(quote); }
-    fn composer_secrets(&self) -> Vec<opencode_kit::model::AttachedSecret> { crate::session::composer::secrets::capture(self) }
-
-    fn restore_composer_secrets(&mut self, session: Option<&str>, secrets: Vec<opencode_kit::model::AttachedSecret>) {
-        let key = match session {
-            Some(sid) => crate::session::composer::secrets::session_scope_key(crate::servers::runtime::active(self), sid),
-            None => crate::session::composer::secrets::scope_key(self),
-        };
-        crate::session::composer::secrets::restore_for(self, key, secrets);
-    }
-
     fn retain_echoes_without(&mut self, id: &str) { self.composer_ext.attach.echoes.retain(|e| e.1 != id); }
     fn remove_prompt_history(&mut self, entry: &Entry) { self.kernel.slots.get_mut(&crate::prompt_history::PROMPTS).remove(entry, false); }
 
-    fn restore_inactive_draft(&mut self, session: &str, entry: Entry, files: Vec<Attachment>, paths: Vec<PathAttachment>, quotes: Vec<PromptComment>) -> bool {
-        let key = crate::session::composer::secrets::session_scope_key(crate::servers::runtime::active(self), session);
-        if !self.capture_draft(session).is_empty() || crate::session::composer::secrets::has_attached_for(self, &key) {
-            return false;
+    fn restore_inactive_draft(&mut self, session: &str, entry: Entry, files: Vec<Attachment>, paths: Vec<PathAttachment>, quotes: Vec<PromptComment>) {
+        if self.capture_draft(session).is_empty() {
+            let caret = entry.text.len();
+            self.apply_draft(session, crate::rewind::SavedDraft { entry, caret, files, dehydrated: Vec::new(), paths, context: Vec::new(), quotes });
         }
-        let caret = entry.text.len();
-        self.apply_draft(session, crate::rewind::SavedDraft { entry, caret, files, dehydrated: Vec::new(), paths, context: Vec::new(), quotes });
-        true
     }
 
     fn picked_choice(&self) -> (Option<String>, Option<ModelRef>) { crate::pickers::PickerHost::picked_choice(self) }
 
     fn on_send_result(&mut self, id: &str, result: SendResult) {
+        if result == SendResult::Failed && let Some(sid) = rune::Tracked::untracked(&self.unsent).get(id).map(|s| s.session.clone()) {
+            crate::stop::send_failed(self, &sid, id);
+        }
         let active_server = self.checkout.active_untracked().clone();
         let in_flight = self.kernel.slots.try_untracked(&crate::quote::QUOTE).and_then(|q| {
             let (_, prompt) = q.comment.send()?;
@@ -365,7 +382,11 @@ impl App {
     pub(crate) fn enqueue_prepared(&mut self, sent: Sent, write: Write) -> bool { crate::queue::split::enqueue_prepared(self, sent, write) }
     pub(crate) fn release_prepared(&mut self, id: &str, directory: Option<String>) { crate::queue::split::release_prepared(self, id, directory); }
     pub(crate) fn enqueue_prompt(&mut self, sent: Sent, write: Write) -> bool { crate::queue::split::enqueue_prompt(self, sent, write) }
-    pub(crate) fn tick_outbox(&mut self, tx: &mut Tx) -> bool { let c = crate::queue::split::tick_outbox(self, tx); if c { crate::windows::peer::touch(self); } c }
+    pub(crate) fn tick_outbox(&mut self, tx: &mut Tx) -> bool {
+        let c = crate::queue::split::tick_outbox(self, tx);
+        #[cfg(all(target_arch = "wasm32", rune_wasm_split))] fallback::flush_wakes(self, tx);
+        if c { crate::windows::peer::touch(self); } c
+    }
     pub(crate) fn pump_outbox(&mut self) -> bool { crate::queue::split::pump_outbox(self) }
     pub(crate) fn restore_draft(&mut self, sent: Sent) { crate::queue::split::restore_draft(self, sent); }
     pub(crate) fn retry_restored(&mut self) -> bool {
@@ -395,7 +416,7 @@ pub(crate) mod fallback {
     use opencode_ui::prompt_history::Entry;
     use opencode_ui::style::{UI_MED, UI_SMALL, dock_w};
     use opencode_ui::virtual_key::with_prefixed_key;
-    use rune::{El, Tracked, Transition, Tx, col, row, text};
+    use rune::{El, Tracked, Transition, Tx, WakeKey, col, row, text};
     use rustc_hash::FxHasher;
     use serde_json::Value;
 
@@ -466,15 +487,19 @@ pub(crate) mod fallback {
     }
 
     /// Probes storage metadata in read-only mode so an empty outbox never downloads `inbox`.
-    pub(crate) fn probe_outbox_non_empty(base: String, on_hit: impl FnOnce() + Send + 'static) {
+    pub(crate) fn probe_outbox_non_empty(base: String, adopt: Vec<String>, on_done: impl FnOnce(bool) + Send + 'static) {
         crate::storage::with_storage(move |storage| {
-            if let Some(rows) = storage.outbox().rows(&base) {
-                if !rows.is_empty() { on_hit(); }
+            let outbox = storage.outbox();
+            if let Some(rows) = outbox.rows(&base) {
+                on_done(!rows.is_empty() || adopt.iter().any(|k| outbox.rows(k).is_some_and(|r| !r.is_empty())));
                 return;
             }
-            storage.outbox().load(Some(Box::new(move || {
+            outbox.load(Some(Box::new(move || {
                 crate::storage::with_storage(move |storage| {
-                    if storage.outbox().rows(&base).is_some_and(|rows| !rows.is_empty()) { on_hit(); }
+                    let outbox = storage.outbox();
+                    if let Some(rows) = outbox.rows(&base) {
+                        on_done(!rows.is_empty() || adopt.iter().any(|k| outbox.rows(k).is_some_and(|r| !r.is_empty())));
+                    }
                 });
             })));
         });
@@ -541,9 +566,6 @@ pub(crate) mod fallback {
             q.quotes()
         });
         hash_draft_parts(&mut h, &entry.text, &entry.pills, &attach.files, &attach.paths, &attach.context, &live_quotes);
-        let secrets = crate::session::composer::secrets::capture(s);
-        secrets.len().hash(&mut h);
-        for sec in &secrets { (sec.name.as_str(), sec.scope, sec.project_id.as_deref()).hash(&mut h); }
         if let Some(menu) = s.kernel.slots.try_untracked(&crate::add_menu::ADD_MENU) { menu.shell().hash(&mut h); }
         if let Route::Session { id, .. } = Tracked::untracked(&s.route)
             && let Some(ops) = s.kernel.slots.try_untracked(&QUEUE_OPS)
@@ -578,7 +600,6 @@ pub(crate) mod fallback {
             && s.composer_ext.attach.context.is_empty()
             && !s.has_any_draft_blobs()
             && !s.kernel.slots.get(&crate::quote::QUOTE).any()
-            && crate::session::composer::secrets::capture(s).is_empty()
     }
 
     pub(crate) fn restore_draft_lite(s: &mut App, sent: Sent) { restore_draft_with_context(s, sent, Vec::new()); }
@@ -594,10 +615,6 @@ pub(crate) mod fallback {
         s.composer_ext.attach.context.extend(context);
         if let Some(prompt) = sent.prompt {
             for quote in prompt.comments { s.kernel.slots.get_mut(&crate::quote::QUOTE).push(quote); }
-            if !prompt.secrets.is_empty() {
-                let key = crate::session::composer::secrets::scope_key(s);
-                crate::session::composer::secrets::restore_for(s, key, prompt.secrets);
-            }
         }
     }
 
@@ -720,48 +737,57 @@ pub(crate) mod fallback {
         })
     }
 
-    /// Deduplicates `setTimeout` retry wakes for the `inbox` split slot.
+    /// Even ASCII `WakeKey`s (LSB `0`) for `inbox` retry cooldown (`snd_fld0`) and gate fallback (`snd_gtw0`).
+    const SEND_FAILED_LOAD_WAKE_KEY: WakeKey = WakeKey::new(0x736e_645f_666c_6430);
+    const SEND_FAILED_GATE_WAKE_KEY: WakeKey = WakeKey::new(0x736e_645f_6774_7730);
+    /// Deduplicates `setTimeout` retry wakes and keyed fallback `Tx` wakes for the `inbox` split slot.
     #[derive(Default)]
-    pub(crate) struct WakeGate { next_gen: AtomicU64, armed_gen: AtomicU64, bits: AtomicU64 }
-
+    pub(crate) struct WakeGate { next_gen: AtomicU64, armed_gen: AtomicU64, bits: AtomicU64, tx_armed: AtomicBool, load_armed: AtomicBool, load_bits: AtomicU64, load_servers: std::sync::Mutex<Vec<opencode_kit::servers::ServerKey>> }
     impl WakeGate {
         fn arm(&self, bits: u64) -> Option<u64> {
             if self.armed_gen.load(Ordering::Acquire) != 0 && self.bits.load(Ordering::Acquire) == bits { return None; }
             let mut id = self.next_gen.fetch_add(1, Ordering::Relaxed).wrapping_add(1);
             if id == 0 { id = self.next_gen.fetch_add(1, Ordering::Relaxed).wrapping_add(1); }
-            self.bits.store(bits, Ordering::Release);
-            self.armed_gen.store(id, Ordering::Release);
-            Some(id)
+            self.bits.store(bits, Ordering::Release); self.armed_gen.store(id, Ordering::Release); Some(id)
         }
         pub(crate) fn disarm(&self) { self.armed_gen.store(0, Ordering::Release); }
         fn take_fired(&self, id: u64) -> bool { self.armed_gen.compare_exchange(id, 0, Ordering::AcqRel, Ordering::Acquire).is_ok() }
+        fn cancel_tx(&self, tx: &mut Tx) { if self.tx_armed.swap(false, Ordering::AcqRel) { tx.cancel_wake(SEND_FAILED_GATE_WAKE_KEY); } }
+        fn cancel_load(&self, tx: &mut Tx) { if self.load_armed.swap(false, Ordering::AcqRel) { self.load_servers.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clear(); tx.cancel_wake(SEND_FAILED_LOAD_WAKE_KEY); } }
     }
-
+    pub(crate) fn flush_wakes(s: &App, tx: &mut Tx) {
+        let Some(st) = s.kernel.slots.try_untracked(&crate::queue::split::INBOX_SPLIT) else { return };
+        if st.lazy.wake_gate.armed_gen.load(Ordering::Acquire) == 0 { st.lazy.wake_gate.cancel_tx(tx); }
+        if st.phase == LoadPhase::Initialized { st.lazy.wake_gate.cancel_load(tx); }
+    }
+    pub(crate) fn sync_load_wake(s: &App, due: Option<f64>, tx: &mut Tx) {
+        let Some(st) = s.kernel.slots.try_untracked(&crate::queue::split::INBOX_SPLIT) else { return };
+        let (gate, active) = (&st.lazy.wake_gate, s.checkout.active_untracked());
+        if let Some(until) = due.filter(|d| d.is_finite() && matches!(st.phase, LoadPhase::Failed { stale: false }) && !st.slot.is_waiting_retry()) {
+            { let mut v = gate.load_servers.lock().unwrap_or_else(std::sync::PoisonError::into_inner); if !v.iter().any(|k| same_peer_key(k, active)) { v.push(active.clone()); } }
+            let (bits, clock) = (until.to_bits(), tx.clock());
+            if gate.load_armed.load(Ordering::Acquire) && gate.load_bits.load(Ordering::Acquire) == bits && clock.is_finite() && clock < until { return; }
+            gate.load_bits.store(bits, Ordering::Release); gate.load_armed.store(true, Ordering::Release); tx.wake_at_key(SEND_FAILED_LOAD_WAKE_KEY, until); return;
+        }
+        if !gate.load_armed.load(Ordering::Acquire) { return; }
+        let now = *s.clock;
+        let done = !matches!(st.phase, LoadPhase::Failed { stale: false }) || st.slot.is_waiting_retry() || !matches!(st.lazy.retry, crate::queue::split::lazy::RetryState::Cooldown { until } if until.is_finite() && now.is_finite() && until > now);
+        if done || { let mut v = gate.load_servers.lock().unwrap_or_else(std::sync::PoisonError::into_inner); v.retain(|k| !same_peer_key(k, active) && s.checkout.keys_untracked_ref().any(|p| same_peer_key(p, k))); v.is_empty() } { gate.cancel_load(tx); }
+    }
     pub(crate) fn sync_wake_timer(s: &App, tx: &mut Tx) {
         let now = tx.clock();
         let Some(st) = s.kernel.slots.try_untracked(&crate::queue::split::INBOX_SPLIT) else { return };
-        let Some(due) = st.slot.next_wake_at().filter(|d| d.is_finite()) else { st.lazy.wake_gate.disarm(); return };
-        if now >= due { st.lazy.wake_gate.disarm(); return; }
-        let (Some(window), Some(schedule)) = (web_sys::window(), st.lazy.schedule_poll.clone()) else { return };
-        let Some(id) = st.lazy.wake_gate.arm(due.to_bits()) else { return };
-        let gate = Arc::clone(&st.lazy.wake_gate);
-        let delay_ms = ((due - now) * 1000.0).ceil().clamp(1.0, 300_000.0);
-        let mut scheduled = false;
+        let gate = &st.lazy.wake_gate;
+        let Some(due) = st.slot.next_wake_at().filter(|d| d.is_finite() && now.is_finite() && now < *d) else { gate.disarm(); gate.cancel_tx(tx); return };
+        let (Some(window), Some(schedule)) = (web_sys::window(), st.lazy.schedule_poll.clone()) else { gate.disarm(); gate.cancel_tx(tx); return };
+        let Some(id) = gate.arm(due.to_bits()) else { return };
+        let (gate_cb, delay_ms, mut scheduled) = (Arc::clone(gate), ((due - now) * 1000.0).ceil().clamp(1.0, 300_000.0), false);
         let promise = js_sys::Promise::new(&mut |resolve, _| {
-            if let Ok(tfn) = js_sys::Reflect::get(&window, &wasm_bindgen::JsValue::from_str("setTimeout"))
-                && let Ok(f) = wasm_bindgen::JsCast::dyn_into::<js_sys::Function>(tfn)
-                && f.call2(&window, &resolve, &wasm_bindgen::JsValue::from_f64(delay_ms)).is_ok()
-            {
-                scheduled = true;
-                return;
-            }
+            if let Ok(tfn) = js_sys::Reflect::get(&window, &wasm_bindgen::JsValue::from_str("setTimeout")) && let Ok(f) = wasm_bindgen::JsCast::dyn_into::<js_sys::Function>(tfn) && f.call2(&window, &resolve, &wasm_bindgen::JsValue::from_f64(delay_ms)).is_ok() { scheduled = true; return; }
             drop(resolve.call0(&wasm_bindgen::JsValue::UNDEFINED));
         });
-        if !scheduled { tx.wake_at(due); return; }
-        wasm_bindgen_futures::spawn_local(async move {
-            drop(wasm_bindgen_futures::JsFuture::from(promise).await);
-            if gate.take_fired(id) { schedule(); }
-        });
+        if !scheduled { gate.tx_armed.store(true, Ordering::Release); tx.wake_at_key(SEND_FAILED_GATE_WAKE_KEY, due); return; }
+        gate.cancel_tx(tx);
+        wasm_bindgen_futures::spawn_local(async move { drop(wasm_bindgen_futures::JsFuture::from(promise).await); if gate_cb.take_fired(id) { schedule(); } });
     }
-
 }

@@ -20,7 +20,6 @@ const SHRINK_CAPACITY: usize = 128;
 const MAX_BODY_SLACK_BYTES: usize = 4 << 10;
 
 const SENSITIVE_PREFIXES: &[&str] = &[
-    "/api/experimental/env-secret",
     "/api/credential",
     "/api/pair",
     "/api/fs/read",

@@ -47,7 +47,6 @@ fn serialize_prompt_with_blobs(
         comments,
         agent,
         model,
-        secrets,
     } = p;
     let mut out = Vec::with_capacity(text.len().saturating_add(256));
     out.push(b'{');
@@ -111,10 +110,6 @@ fn serialize_prompt_with_blobs(
     serde_json::to_writer(&mut out, agent)?;
     push_key(&mut out, &mut first, "model");
     serde_json::to_writer(&mut out, model)?;
-    if !secrets.is_empty() {
-        push_key(&mut out, &mut first, "secrets");
-        serde_json::to_writer(&mut out, secrets)?;
-    }
     out.push(b'}');
     Ok(String::from_utf8(out).unwrap_or_else(|_| "null".into()))
 }

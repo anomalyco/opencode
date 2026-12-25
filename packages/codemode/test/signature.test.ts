@@ -726,6 +726,17 @@ describe("union schemas render every alternative", () => {
     ).toBe("number")
   })
 
+  test("renders an empty enum as never", () => {
+    expect(jsonSchemaToTypeScript({ enum: [] })).toBe("never")
+    expect(
+      jsonSchemaToTypeScript({
+        type: "object",
+        properties: { x: { enum: [] }, label: { type: "string" } },
+        required: ["x", "label"],
+      }),
+    ).toBe("{ x: never; label: string }")
+  })
+
   test("keeps string enums with other values alongside numbers", () => {
     expect(
       jsonSchemaToTypeScript({

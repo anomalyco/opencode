@@ -409,6 +409,8 @@ fn plugin_manager_toggles_checks_and_updates() {
     assert!(active(tui, "team.tui"));
     assert_eq!(activations(), 2);
 
+    // Wait for `GET /api/plugin` before moving down; `"disable enter"` appears for `team.tui` alone.
+    wait_for(&app, "team.plugins");
     app.press("down");
     app.press("down");
     wait_for(&app, "update ctrl+u");

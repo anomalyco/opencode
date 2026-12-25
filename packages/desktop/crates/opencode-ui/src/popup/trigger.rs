@@ -5,7 +5,11 @@
 //! this machine keeps only whether a mouse press opened the menu, to pick the row under a release
 //! away from the trigger.
 
-use rune::{Drag, El, Phase, PointerButton, Tx};
+use rune::{Color, Drag, El, Phase, PointerButton, Tx, el, icon};
+use rune_theme_opencode::icons as ic;
+
+use crate::focus::FocusExt;
+use crate::palette::Pal;
 
 use super::PopupHost;
 
@@ -56,6 +60,45 @@ pub fn step(state: &mut Press, event: Event<'_>) -> Effect {
     }
 }
 
+/// Square `⋯` ("More options") face: `label` names its menu for assistive technology, `open`
+/// lights it while its menu is open, and `size` is its box (20, 24 or 32).
+#[inline]
+pub fn dots_menu_button_face(p: &Pal, anchor: &str, label: impl Into<String>, size: f32, open: bool) -> El {
+    dots_menu_button_face_inner(p, anchor, label.into(), size, open)
+}
+
+#[inline(never)]
+fn dots_menu_button_face_inner(p: &Pal, anchor: &str, label: String, size: f32, open: bool) -> El {
+    el()
+        .key(anchor)
+        .role("button")
+        .label(label)
+        .expanded(open)
+        .size(size, size)
+        .center()
+        .radius(if size > 24.0 { 6.0 } else { 4.0 })
+        .focus_default(p)
+        .fill(if open { p.pressed } else { Color::TRANSPARENT })
+        .hover(if open { p.pressed } else { p.hover })
+        .press(p.pressed)
+        .child(icon(&ic::OUTLINE_DOTS, 16.0).color(p.icon_muted))
+}
+
+/// Square `⋯` ("More options") popup menu trigger (`size × size`), anchored at its own key.
+#[inline]
+pub fn dots_menu_button<S: PopupHost + 'static>(
+    p: &Pal, anchor: impl Into<String>, label: impl Into<String>, size: f32, open: bool, on_open: impl Fn(&mut S, &mut Tx) + 'static,
+) -> El {
+    let anchor = anchor.into();
+    let base = dots_menu_button_base::<S>(p, &anchor, label.into(), size, open);
+    attach_menu_press(base, anchor, on_open)
+}
+
+#[inline(never)]
+fn dots_menu_button_base<S: PopupHost + 'static>(p: &Pal, anchor: &str, label: String, size: f32, open: bool) -> El {
+    menu_button_drag::<S>(dots_menu_button_face_inner(p, anchor, label, size, open), anchor)
+}
+
 /// `el` as the menu button anchoring menus at `anchor` (its key): `open` builds and opens the
 /// menu ([`super::open`]), as its `on_press` did.
 #[inline]
@@ -63,15 +106,29 @@ pub fn menu_button<S: PopupHost + 'static>(el: El, anchor: impl Into<String>, op
     menu_button_inner(el, anchor.into(), open)
 }
 
+#[inline]
 fn menu_button_inner<S: PopupHost + 'static>(el: El, anchor: String, open: impl Fn(&mut S, &mut Tx) + 'static) -> El {
-    let pressed = anchor.clone();
-    menu_button_drag::<S>(el.has_popup(rune::HasPopup::Menu), pressed).on_press(move |s: &mut S, tx: &mut Tx| {
-        if !tx.by_keys() && s.popup().open_at(&anchor) {
-            super::dismiss(s, tx);
-        } else {
+    let el = menu_button_drag::<S>(el, &anchor);
+    attach_menu_press(el, anchor, open)
+}
+
+#[inline]
+fn attach_menu_press<S: PopupHost + 'static>(el: El, anchor: String, open: impl Fn(&mut S, &mut Tx) + 'static) -> El {
+    el.on_press(move |s: &mut S, tx: &mut Tx| {
+        if !dismiss_if_open(s, &anchor, tx) {
             open(s, tx);
         }
     })
+}
+
+#[inline(never)]
+fn dismiss_if_open<S: PopupHost + 'static>(s: &mut S, anchor: &str, tx: &mut Tx) -> bool {
+    if !tx.by_keys() && s.popup().open_at(anchor) {
+        super::dismiss(s, tx);
+        true
+    } else {
+        false
+    }
 }
 
 mod ops {
@@ -135,9 +192,15 @@ fn on_menu_drag(s: &mut dyn ops::TriggerOps, pressed: &str, d: &mut Drag, tx: &m
 }
 
 #[inline(never)]
-fn menu_button_drag<S: PopupHost + 'static>(el: El, pressed: String) -> El {
-    let el = if super::PRESS_ON_DOWN { el.press_on_down() } else { el };
-    el.on_drag(move |s: &mut S, d: &mut Drag, tx: &mut Tx| on_menu_drag(s, &pressed, d, tx))
+fn menu_button_el(el: El) -> El {
+    let el = el.has_popup(rune::HasPopup::Menu);
+    if super::PRESS_ON_DOWN { el.press_on_down() } else { el }
+}
+
+#[inline(never)]
+fn menu_button_drag<S: PopupHost + 'static>(el: El, anchor: &str) -> El {
+    let pressed = anchor.to_owned();
+    menu_button_el(el).on_drag(move |s: &mut S, d: &mut Drag, tx: &mut Tx| on_menu_drag(s, &pressed, d, tx))
 }
 
 /// [`menu_button`] as a builder step: `.menu_button(key, open)` where a trigger had `.on_press(open)`.

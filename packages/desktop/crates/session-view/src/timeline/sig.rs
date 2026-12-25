@@ -3,7 +3,7 @@
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::num::NonZeroU64;
 
-use opencode_kit::model::{Message, ModelRef, NoticeKind, ProseText, ToolStatus, Transcript};
+use opencode_kit::model::{Message, ModelRef, NoticeKind, Part, ProseText, ToolStatus, Transcript};
 
 use super::super::group_hash::{self, BaseStamp, SubagentRowStamp};
 use super::super::{Projection, RowContent, RowSpec, TurnRowKind};
@@ -32,6 +32,7 @@ struct SpecSigHost<'a> {
     now_minute_ms: &'a dyn Fn() -> i64,
     model_name: &'a dyn Fn(&ModelRef) -> String,
     model_speed_switch: &'a dyn Fn(&ModelRef, &ModelRef) -> Option<Option<String>>,
+    code_blocks_version: &'a dyn Fn() -> u64,
 }
 
 /// Returns `true` when a subagent step is still running or awaiting user attention.
@@ -342,12 +343,14 @@ fn spec_sig_inner(
     if !skips_dynamic {
         ctx.dynamic_hash.hash(&mut h);
     }
+    (ctx.assistive && r.is_reply_head()).hash(&mut h);
     match &r.content {
         RowContent::TurnText {
             message,
             part,
             live: false,
             pt,
+            ..
         } => {
             if (host.is_turn_text_settling)(&r.key) {
                 return None;
@@ -356,6 +359,9 @@ fn spec_sig_inner(
                 return None;
             };
             let part_gen: NonZeroU64 = a.part_gen(*part)?;
+            let Some(Part::Text { text: body }) = a.parts.get(*part) else {
+                return None;
+            };
             let hold = (host.line_hold)();
             if !hold.is_empty() && hold.paced(&t.session, &a.id, *part).is_some() {
                 return None;
@@ -368,6 +374,7 @@ fn spec_sig_inner(
                 part_gen,
                 ctx.last_text_part == Some((*message, *part)),
                 (host.expanded)().stamp(&r.key),
+                body.may_have_fence().then(|| (host.code_blocks_version)()),
             )
                 .hash(&mut h);
         }
@@ -383,10 +390,11 @@ fn spec_sig_inner(
             let Message::User { id, text, .. } = t.messages.get(*message)? else {
                 return None;
             };
+            let has_ses = text.len() <= crate::user_markdown::MAX_USER_MARKDOWN_BYTES && text.may_have_session_id();
             if (host.user_blocked)(id)
                 || !opencode_kit::model::user_comments(id).is_empty()
                 || (ctx.fold_user
-                    && text.may_have_session_id()
+                    && has_ses
                     && !crate::user_markdown::active_on_prose(text))
             {
                 return None;
@@ -397,8 +405,8 @@ fn spec_sig_inner(
                 .map(|d| std::mem::discriminant(&d));
             let quotes = expanded.stamp_parts("quote-open:", id, ":");
             let may_fold = ctx.fold_user
-                && (text.may_have_session_id()
-                    || text.len() > 80
+                && (text.len() > 80
+                    || has_ses
                     || crate::user_markdown::scan_prose(text).has_newline());
             (
                 TAG_USER,
@@ -409,7 +417,12 @@ fn spec_sig_inner(
                 (host.user_status_version)(id),
                 (host.prompt_footer)(id),
                 p_state,
-                quotes,
+                (
+                    quotes,
+                    (crate::user_markdown::enabled()
+                        && crate::user_markdown::scan_prose(text).has_code_block())
+                        .then(|| (host.code_blocks_version)()),
+                ),
                 (p_state.is_some() || quotes != 0 || may_fold).then_some(ctx.springing),
                 (host.user_mentions_hash)(id, text),
             )
@@ -484,6 +497,22 @@ fn spec_sig_inner(
                             Some(d) => (d.is_open(), false),
                         }
                     };
+                    let thought_cbv = if open || shutting {
+                        let slice = t.messages.get(*start..)?;
+                        let mut has_fence = false;
+                        for loc in group.iter() {
+                            let step = loc.step(slice, ctx.script_diffs)?;
+                            if let Step::Thought { body, .. } = step
+                                && body.may_have_fence()
+                            {
+                                has_fence = true;
+                                break;
+                            }
+                        }
+                        has_fence.then(|| (host.code_blocks_version)())
+                    } else {
+                        None
+                    };
                     (
                         TAG_THOUGHT,
                         start_key,
@@ -492,6 +521,7 @@ fn spec_sig_inner(
                         group.as_ref(),
                         [open, shutting],
                         (open || shutting).then_some(ctx.springing),
+                        thought_cbv,
                     )
                         .hash(&mut h);
                 }
@@ -682,6 +712,7 @@ pub(in super::super) fn spec_sig<S: TimelineHost>(
             now_minute_ms: &|| s.now_minute_ms(),
             model_name: &|m| s.model_name(m),
             model_speed_switch: &|m, pr| s.model_speed_switch(m, pr),
+            code_blocks_version: &|| s.code_blocks_version(),
         },
     )
 }

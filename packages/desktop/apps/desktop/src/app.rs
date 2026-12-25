@@ -446,7 +446,7 @@ impl App {
         let is_settings = self.window.is_settings();
         let mut doc = if is_settings { Default::default() } else { telemetry::startup("launch.window_doc", || restore::read_window(self)) };
         let explicit_session = arg("--session");
-        if explicit_session.is_some() { doc.last_active_url = None; }
+        let saved_session_server = launch::boot::evict::prepare_explicit_session_doc(&mut doc, explicit_session.as_deref());
         if !is_settings {
             let saved_tabs = doc.tabs.as_ref().map(|list| list.iter().map(|t| Tab::from_doc(t, doc.info(&t.key()))).collect());
             self.kernel.slots.get_mut(&restore::RESTORE).unread_tabs = doc.unread_tabs.clone();
@@ -478,9 +478,7 @@ impl App {
         let boot_previews_deferred = !is_settings && deferred && !local_disabled;
         if !is_settings {
             telemetry::startup("launch.restore_ui", || self.restore_ui(&doc, &server.base));
-            if let Some(id) = explicit_session.as_deref().and_then(crate::switcher::parse_session_id) {
-                *self.route = Route::Session { id: id.to_owned(), server: ServerKey::sidecar() };
-            }
+            launch::boot::evict::apply_explicit_session_route(self, explicit_session.as_deref(), saved_session_server);
             if local_disabled {
                 let on_sidecar = match &*self.route {
                     Route::Session { server, .. } => server.is_sidecar(),
@@ -512,6 +510,10 @@ impl App {
             let _ = launch::saved_list::restore(self);
             launch::saved_catalog::restore(self);
             launch::saved_gutters::restore(self);
+        }
+        // And what its other servers last listed.
+        if deferred {
+            servers::runtime::list_saved(self);
         }
         model_prefs::hydrate_or_defer_launch(self, deferred, is_settings, boot_previews_deferred);
         if let Route::Session { server: ref srv, ref id } = *self.route
@@ -649,7 +651,7 @@ impl App {
 
     fn active_unsynced(&self) -> bool { !self.live() || !self.stops.active_sync.synced() }
 
-    fn last_settled_for(&self, id: &str) -> Option<&Message> {
+    pub(crate) fn last_settled_for(&self, id: &str) -> Option<&Message> {
         Tracked::untracked(&self.transcripts).get(id).and_then(|t| self.last_settled_message(t))
     }
 
@@ -755,31 +757,31 @@ impl App {
 
     /// `+`, ⌘T and New session: a new "New session" draft tab, as Desktop's `openDraft`, where
     /// Settings › New sessions start in says (`start_location`): the server's default directory,
-    /// or the open session's or draft's project. On Home and in Settings that's Home's project,
-    /// else a fresh scratch folder when enabled, or the last used or first listed project.
+    /// or the open session's, draft's or Home page's project. Without one it's the home folder
+    /// (`App::home_folder`), else on Home and in Settings the last used or first listed project.
     pub fn new_session(&mut self, tx: &mut Tx) {
         let home = self.settings_open() || self.route == Route::Home;
         if home && crate::projects::home::is_verifying(self) {
             return;
         }
-        let scratch = start_location::scratch_default(self);
         let here = if home && let Some(dir) = crate::projects::home::selected_directory(self) {
             Some(start_location::Here::Selected(dir))
-        } else if home && scratch {
-            self.home_selected().map(|p| start_location::Here::Page(p.directory.clone()))
         } else if home {
-            self.home_selected().or_else(|| self.last_used_project()).or_else(|| self.projects.first()).map(|p| start_location::Here::Page(p.directory.clone()))
+            self.home_selected().map(|p| start_location::Here::Page(p.directory.clone()))
         } else {
             match &*self.route {
-                Route::Session { id, .. } => self.session(id).map(|s| start_location::Here::Page(s.directory.clone())),
+                Route::Session { id, .. } => self.session(id).map(|s| start_location::Here::Page(self.session_draft_dir(s))),
                 Route::Draft(_) => Some(start_location::Here::Page(self.draft_dir().to_owned())),
                 Route::Home | Route::Automations => None,
             }
         };
-        let here = here.filter(|h| !opencode_kit::path::is_scratch(h.as_str()));
-        if here.is_none() && scratch {
-            return self.start_scratch(start_location::Scratch::New, tx);
-        }
+        let here = here
+            .filter(|h| !opencode_kit::path::is_scratch(h.as_str()))
+            .or_else(|| self.home_folder().map(|dir| start_location::Here::Selected(dir.into_owned())))
+            .or_else(|| {
+                let last = self.last_used_project().or_else(|| self.projects.first()).filter(|_| home)?;
+                Some(start_location::Here::Page(last.directory.clone()))
+            });
         let dir = start_location::resolve_for_new_session(self, here, home);
         if home && dir.is_none() { return; }
         self.close_settings();

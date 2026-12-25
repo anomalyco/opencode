@@ -2,7 +2,11 @@ use std::collections::HashMap;
 
 use rune_psychoscript::Data;
 
-use super::{SessionInputs, observe_payload, observe_version, session_data, with_session_sweep};
+use super::index::is_subtree_running;
+use super::{
+    SessionInputs, observe_payload, observe_version, session_data, session_data_for, with_key_buf,
+    with_session_sweep,
+};
 use crate::App;
 use crate::plugin_host::fire_named;
 use crate::plugin_host::services::{self, app_meta, map, session};
@@ -100,143 +104,164 @@ pub fn fire_watched(app: &App, i: usize, vm: u64) -> bool {
         let Some(vm_signals) = signals.get(&vm) else {
             return false;
         };
+        if vm_signals.is_empty() {
+            return false;
+        }
         let mut seen = half.seen.borrow_mut();
         let same_server = services::origin_matches_app(half.server.as_deref(), app);
-        let mut key_buf = String::new();
-        for name in vm_signals.keys() {
-            if name == "Sessions.Changed" {
-                if !same_server {
-                    continue;
-                }
-                let inputs = SessionInputs::read(app);
-                let previous = half.sessions_read.take();
-                if previous.as_ref().is_some_and(|p| p.same_effective(&inputs)) {
-                    half.sessions_read.set(Some(inputs));
-                    continue;
-                }
-                let edited = previous
-                    .filter(|p| {
-                        p.server == inputs.server
-                            && p.shared == inputs.shared
-                            && p.sandboxes_ver == inputs.sandboxes_ver
-                            && p.transcript.0 == inputs.transcript.0
-                    })
-                    .and_then(|p| app.transcript_edits.edited_sessions(inputs.transcript.0, p.transcript.1, inputs.transcript.1));
-                if let Some(ids) = edited {
-                    for id in ids {
-                        if let Some(info) = app.session(id) {
-                            let ver = session::session_version_for(app, info, app.subtree_running(id));
-                            key_buf.clear();
-                            key_buf.push_str("Sessions.Changed:");
-                            key_buf.push_str(id);
-                            if update_seen(&mut seen, key_buf.as_str(), ver) {
-                                to_fire.push((name.clone(), session_data(app, id)));
-                            }
-                        }
-                    }
-                } else {
-                    let fired_ids = with_session_sweep(app, &inputs, |rows| {
-                        let mut moved = Vec::new();
-                        for (id, ver) in rows {
-                            key_buf.clear();
-                            key_buf.push_str("Sessions.Changed:");
-                            key_buf.push_str(id);
-                            if update_seen(&mut seen, key_buf.as_str(), *ver) {
-                                moved.push(id.clone());
-                            }
-                        }
-                        moved
-                    });
-                    for id in fired_ids {
-                        to_fire.push((name.clone(), session_data(app, &id)));
-                    }
-                }
-                half.sessions_read.set(Some(inputs));
-                continue;
-            }
-            // Each page whose address, title or loading moved, or that closed, by its id.
-            #[cfg(not(target_arch = "wasm32"))]
-            if name == "Browser.Changed" {
-                const PREFIX: &str = "Browser.Changed:";
-                let include_find = half.is_builtin("browser");
-                if !native::browser::has_pages(app, include_find) {
-                    let engine_hash = include_find
-                        .then(|| native::browser::engine_state_hash(app))
-                        .flatten();
-                    let has_stale = seen.keys().any(|k| {
-                        k.strip_prefix(PREFIX).is_some_and(|id| engine_hash.is_none() || !id.is_empty())
-                    });
-                    if !has_stale {
-                        if let Some(eh) = engine_hash {
-                            let changed = match seen.get_mut(PREFIX) {
-                                Some(prev) if *prev == eh => false,
-                                Some(prev) => {
-                                    *prev = eh;
-                                    true
-                                }
-                                None => {
-                                    seen.insert(PREFIX.to_owned(), eh);
-                                    true
-                                }
-                            };
-                            if changed {
-                                to_fire.push((name.clone(), Data::String(String::new())));
-                            }
-                        }
+        let mut session_inputs = None;
+        let mut store_sessions_read = false;
+        with_key_buf(|key_buf| {
+            for name in vm_signals.keys() {
+                if name == "Sessions.Changed" {
+                    if !same_server {
                         continue;
                     }
-                }
-                let pages = native::browser::pages(app, include_find);
-                diff_prefixed(&mut seen, name, PREFIX, pages, &mut key_buf, &mut to_fire);
-                continue;
-            }
-            if name == "App.HostWindowClosed" {
-                let (seq, counts) = app_meta::host_window_closed_since(half.host_window_closed_seq.get());
-                half.host_window_closed_seq.set(seq);
-                for remaining in counts {
-                    to_fire.push((name.clone(), Data::Integer(remaining as i64)));
-                }
-                continue;
-            }
-            if name == "Workspace.Removed" {
-                let (seq, items) = app_meta::workspace_removed_since(half.workspace_removed_seq.get());
-                half.workspace_removed_seq.set(seq);
-                let origin = half.server.as_deref();
-                for (server, directory) in items.into_iter().filter(|(s, _)| services::origin_allows_server(origin, s)) {
-                    to_fire.push((
-                        name.clone(),
-                        map([("server", Data::String(server)), ("directory", Data::String(directory))]),
-                    ));
-                }
-                continue;
-            }
-            #[cfg(not(target_arch = "wasm32"))]
-            if name == "Embeds.Changed" || name == "Windows.Changed" {
-                let is_embeds = name == "Embeds.Changed";
-                let prefix = if is_embeds { "Embeds.Changed:" } else { "Windows.Changed:" };
-                let has_live = if is_embeds {
-                    native::embeds::has_any(app, &half.id)
-                } else {
-                    !half.contribs.borrow().windows.is_empty()
-                };
-                if !has_live && !seen.keys().any(|k| k.starts_with(prefix)) {
+                    let inputs = session_inputs.get_or_insert_with(|| SessionInputs::read(app));
+                    let previous = half.sessions_read.take();
+                    if previous.as_ref().is_some_and(|p| p.same_effective(inputs)) {
+                        store_sessions_read = true;
+                        continue;
+                    }
+                    let edited = previous
+                        .filter(|p| {
+                            p.server == inputs.server
+                                && p.shared == inputs.shared
+                                && p.sandboxes_ver == inputs.sandboxes_ver
+                                && p.transcript.0 == inputs.transcript.0
+                        })
+                        .and_then(|p| app.transcript_edits.edited_sessions(inputs.transcript.0, p.transcript.1, inputs.transcript.1));
+                    if let Some(ids) = edited {
+                        let cache_running = ids.len() > 1;
+                        let mut running = None;
+                        for id in ids {
+                            if let Some(info) = app.session(id) {
+                                let busy = is_subtree_running(app, id, &mut running, cache_running);
+                                let ver = session::session_version_for(app, info, busy);
+                                key_buf.clear();
+                                key_buf.push_str("Sessions.Changed:");
+                                key_buf.push_str(id);
+                                if update_seen(&mut seen, key_buf.as_str(), ver) {
+                                    to_fire.push((name.clone(), session_data_for(app, info, busy, ver)));
+                                }
+                            }
+                        }
+                    } else {
+                        let fired_ids = with_session_sweep(app, inputs, |rows| {
+                            let mut moved = Vec::new();
+                            for (id, ver) in rows {
+                                key_buf.clear();
+                                key_buf.push_str("Sessions.Changed:");
+                                key_buf.push_str(id);
+                                if update_seen(&mut seen, key_buf.as_str(), *ver) {
+                                    moved.push(id.clone());
+                                }
+                            }
+                            moved
+                        });
+                        for id in fired_ids {
+                            to_fire.push((name.clone(), session_data(app, &id)));
+                        }
+                    }
+                    store_sessions_read = true;
                     continue;
                 }
-                let items = if is_embeds {
-                    native::embeds::changes(app, &half.id)
-                } else {
-                    aux_windows::changes(app, &half.id)
-                };
-                diff_prefixed(&mut seen, name, prefix, items, &mut key_buf, &mut to_fire);
-                continue;
+                // Each page whose address, title or loading moved, or that closed, by its id.
+                #[cfg(not(target_arch = "wasm32"))]
+                if name == "Browser.Changed" {
+                    const PREFIX: &str = "Browser.Changed:";
+                    let include_find = half.is_builtin("browser");
+                    if !native::browser::has_pages(app, include_find) {
+                        let engine_hash = include_find
+                            .then(|| native::browser::engine_state_hash(app))
+                            .flatten();
+                        let has_stale = seen.keys().any(|k| {
+                            k.strip_prefix(PREFIX).is_some_and(|id| engine_hash.is_none() || !id.is_empty())
+                        });
+                        if !has_stale {
+                            if let Some(eh) = engine_hash {
+                                let changed = match seen.get_mut(PREFIX) {
+                                    Some(prev) if *prev == eh => false,
+                                    Some(prev) => {
+                                        *prev = eh;
+                                        true
+                                    }
+                                    None => {
+                                        seen.insert(PREFIX.to_owned(), eh);
+                                        true
+                                    }
+                                };
+                                if changed {
+                                    to_fire.push((name.clone(), Data::String(String::new())));
+                                }
+                            }
+                            continue;
+                        }
+                    }
+                    let pages = native::browser::pages(app, include_find);
+                    diff_prefixed(&mut seen, name, PREFIX, pages, key_buf, &mut to_fire);
+                    continue;
+                }
+                if name == "App.HostWindowClosed" {
+                    let (seq, counts) = app_meta::host_window_closed_since(half.host_window_closed_seq.get());
+                    half.host_window_closed_seq.set(seq);
+                    for remaining in counts {
+                        to_fire.push((name.clone(), Data::Integer(remaining as i64)));
+                    }
+                    continue;
+                }
+                if name == "Workspace.Removed" {
+                    let (seq, items) = app_meta::workspace_removed_since(half.workspace_removed_seq.get());
+                    half.workspace_removed_seq.set(seq);
+                    let origin = half.server.as_deref();
+                    for (server, directory) in items.into_iter().filter(|(s, _)| services::origin_allows_server(origin, s)) {
+                        to_fire.push((
+                            name.clone(),
+                            map([("server", Data::String(server)), ("directory", Data::String(directory))]),
+                        ));
+                    }
+                    continue;
+                }
+                #[cfg(not(target_arch = "wasm32"))]
+                if name == "Embeds.Changed" || name == "Windows.Changed" {
+                    let is_embeds = name == "Embeds.Changed";
+                    let prefix = if is_embeds { "Embeds.Changed:" } else { "Windows.Changed:" };
+                    let has_live = if is_embeds {
+                        native::embeds::has_any(app, &half.id)
+                    } else {
+                        !half.contribs.borrow().windows.is_empty()
+                    };
+                    if !has_live && !seen.keys().any(|k| k.starts_with(prefix)) {
+                        continue;
+                    }
+                    let items = if is_embeds {
+                        native::embeds::changes(app, &half.id)
+                    } else {
+                        aux_windows::changes(app, &half.id)
+                    };
+                    diff_prefixed(&mut seen, name, prefix, items, key_buf, &mut to_fire);
+                    continue;
+                }
+                if !same_server && is_server_scoped_signal(name) {
+                    continue;
+                }
+                let Some(ver) = observe_version(app, &half.id, name) else { continue };
+                // Hold a focused plugin editor's blur while a drawn Rune field menu owns focus so
+                // picking Copy/Cut/Paste/Select All does not unmount the field first.
+                if ver == 0
+                    && seen.get(name.as_str()).copied() == Some(1)
+                    && super::editor_index(name, ".FocusChanged").is_some()
+                    && crate::popup::field_menu_open(app)
+                {
+                    continue;
+                }
+                if update_seen(&mut seen, name, ver) {
+                    to_fire.push((name.clone(), observe_payload(app, &half, vm, name, &mut session_inputs)));
+                }
             }
-            if !same_server && is_server_scoped_signal(name) {
-                continue;
-            }
-            let Some(ver) = observe_version(app, &half.id, name) else { continue };
-            if update_seen(&mut seen, name, ver) {
-                to_fire.push((name.clone(), observe_payload(app, &half.id, name)));
-            }
+        });
+        if store_sessions_read {
+            half.sessions_read.set(session_inputs);
         }
     }
     if to_fire.is_empty() {
@@ -254,7 +279,7 @@ pub fn fire_watched(app: &App, i: usize, vm: u64) -> bool {
         {
             let stale = update_seen(&mut half.seen.borrow_mut(), &name, ver);
             if stale {
-                payload = observe_payload(app, &half.id, &name);
+                payload = observe_payload(app, &half, vm, &name, &mut None);
             }
         }
         fired |= fire_named(app, i, &name, payload);

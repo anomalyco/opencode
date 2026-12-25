@@ -463,14 +463,12 @@ describe("Mistral Chat", () => {
           id: "Ab12Cd34E",
           name: "lookup",
           text: '{"city":',
-          input: {},
         },
         {
           type: "tool-input-delta",
           id: "Ab12Cd34E",
           name: "lookup",
           text: '"Paris"}',
-          input: { city: "Paris" },
         },
         { type: "tool-input-end", id: "Ab12Cd34E", name: "lookup", native: undefined },
         {
@@ -721,6 +719,21 @@ describe("Mistral Chat", () => {
         Effect.flip,
       )
       expect(lateContent.message).toContain("content after the finish reason")
+
+      const unknownFinish = yield* generateResponse(request).pipe(
+        Effect.provide(
+          fixedResponse(
+            sseEvents(
+              chunk({
+                tool_calls: [{ index: 0, id: "abc123456", function: { name: "lookup", arguments: '{"q":"a"}' } }],
+              }),
+              chunk({}, "paused"),
+            ),
+          ),
+        ),
+      )
+      expect(unknownFinish.toolCalls).toEqual([])
+      expect(unknownFinish.finish).toEqual({ reason: "unknown", raw: "paused" })
     }),
   )
 

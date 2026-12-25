@@ -57,6 +57,12 @@ impl session_view::TimelineHost for App {
     fn assistive(&self) -> bool {
         speech::listening(self)
     }
+    fn screen_reader(&self) -> bool {
+        speech::screen_reader(self)
+    }
+    fn inside_root_document(&self) -> bool {
+        super::super::root_document_active(self)
+    }
     fn clock(&self) -> f64 {
         *self.clock
     }
@@ -116,6 +122,19 @@ impl session_view::TimelineHost for App {
         native: rune::El,
     ) -> Option<rune::El> {
         plugin_host::surfaces::code_block(self, p, language, key, code, streaming, version, native)
+    }
+    fn code_blocks_version(&self) -> u64 { plugin_host::surfaces::code_blocks_version(self) }
+    fn enter_code_blocks<R>(&self, session: Option<&str>, f: impl FnOnce() -> R) -> R {
+        plugin_host::bridge::cx::enter_view(self, session, f)
+    }
+    fn active_code_blocks_version() -> u64 { plugin_host::surfaces::active_code_blocks_version() }
+    fn has_markdown_code_blocks() -> bool { plugin_host::surfaces::has_markdown_code_blocks() }
+    fn may_match_markdown_code_block(language: &str) -> bool { plugin_host::surfaces::may_match_markdown_code_block(language) }
+    fn has_diff_code_blocks() -> bool { plugin_host::surfaces::has_diff_code_blocks() }
+    fn markdown_code_block(
+        p: &palette::Pal, language: &str, key: &str, code: &str, streaming: bool,
+    ) -> Option<rune::El> {
+        plugin_host::surfaces::markdown_code_block(p, language, key, code, streaming)
     }
     fn shell_output(&self, shell: &str) -> Option<&str> {
         self.kernel.slots.untracked(&crate::subagents::SHELLS).follow.output(shell)
@@ -296,31 +315,6 @@ impl session_view::TimelineHost for App {
     }
     fn session_waiting(&self, session: &str) -> Option<session_view::working::Waiting> {
         state::session_waiting(self, session)
-    }
-    fn background_wait_detail(&self, session: &str) -> Option<String> {
-        use opencode_kit::model::JobKind;
-        use crate::subagents::activity;
-
-        // The wait tool watches only this session, not its descendants (core/src/tool/plugin/wait.ts).
-        let mut counts = [0usize; 3];
-        let mut task = None;
-        for job in self.running_jobs_untracked().filter(|j| j.session_id == session) {
-            match &job.kind {
-                JobKind::Subagent { description, .. } => {
-                    counts[0] += 1;
-                    task = description.lines().map(str::trim).find(|s| !s.is_empty());
-                }
-                JobKind::CodeMode => counts[1] += 1,
-                JobKind::Shell { .. } => counts[2] += 1,
-                // Don't present a partial inventory, raw command, path or job ID.
-                _ => return None,
-            }
-        }
-        match counts {
-            [0, 0, 0] => None,
-            [1, 0, 0] if task.is_some() => task.map(str::to_owned),
-            [agents, scripts, shells] => Some(activity::summary(agents, scripts, activity::MediaCount::default(), shells).label),
-        }
     }
     fn session_revert(&self, session: &str) -> Option<&str> {
         self.session_untracked(session).and_then(opencode_kit::model::SessionInfo::revert)
@@ -663,9 +657,6 @@ impl session_view::TimelineHost for App {
     fn on_timeline_near_top(&mut self, session: &str, near_top: bool) -> bool {
         super::pose::on_near_top(self, session, near_top)
     }
-    fn timeline_pose_layer_id(&self, p: &palette::Pal, session: &str) -> Option<rune::present::RetainedLayerId> {
-        super::pose::layer_id(self, p, session)
-    }
     fn on_timeline_selection_change(s: &mut Self, change: &rune::SelectionChange, tx: &mut Tx) {
         quote::selection_changed(s, change, tx);
     }
@@ -738,35 +729,5 @@ impl session_view::TimelineHost for App {
     }
     fn message_footer_version(&self) -> u64 {
         plugin_host::message_footer_version(self)
-    }
-    fn secret_form_pending(
-        &self,
-        call_id: &str,
-        name: &str,
-    ) -> Option<session_view::dock::secret::PendingSecretForm> {
-        state::secret_form_pending(self, call_id, name)
-    }
-    fn secret_draft(&self, form_id: &str) -> Option<&session_view::dock::secret::Draft> {
-        state::secret_draft(self, form_id)
-    }
-    fn secret_draft_mut(
-        &mut self,
-        form_id: &str,
-        default_scope: opencode_kit::model::EnvSecretScope,
-    ) -> Option<&mut session_view::dock::secret::Draft> {
-        Some(
-            self.kernel
-                .slots
-                .get_mut(&crate::question::QUESTION)
-                .secret
-                .draft_mut(form_id, default_scope),
-        )
-    }
-    fn secret_save(&mut self, req: session_view::dock::secret::SaveRequest, _tx: &mut Tx) {
-        self.save_secret_form(req);
-    }
-    fn secret_dismiss(&mut self, form_id: &str, _tx: &mut Tx) {
-        self.kernel.slots.get_mut(&crate::question::QUESTION).secret.forget(form_id);
-        self.dismiss_form(form_id);
     }
 }

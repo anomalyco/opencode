@@ -63,7 +63,7 @@ mod picker_ops {
             surface
                 .on_escape(|s: &mut H, tx: &mut Tx| close_branch_picker(s, tx))
                 .modal_tx(true, |s: &mut H, tx: &mut Tx| close_branch_picker_outside(s, tx))
-                .on_press(|_: &mut H| {})
+                .on_background_press(|_: &mut H| {})
         }
 
         fn build_scroll(&self, p: &Pal, vp: El, list: El) -> El {
@@ -119,7 +119,7 @@ fn picker_row_shell(p: &Pal, b: &str, active: Option<&str>, stale: bool, selecte
     let checkout = b == CHECKOUT;
     let title = if checkout { opencode_i18n::t!("session.new.workspace.useMainCheckout") } else { b };
     row()
-        .key(format!("branch-{b}")).role("option").label(title.to_owned())
+        .key(format!("branch-{b}")).role("option").label(title.to_owned()).focus_selected(active == Some(b))
         .w_full().h(28.0).px(8.0).gap(8.0).center_y().radius(4.0)
         .fill(if active == Some(b) { p.hover } else { Color::TRANSPARENT })
         // Rows the pending query hasn't confirmed (`opacity-50`).
@@ -144,12 +144,10 @@ fn picker_inner(host: &dyn NewWorktreeHost, p: &Pal, ops: &dyn picker_ops::Picke
     let checkout_branch = host.checkout_branch(source).unwrap_or("");
     let selected = draft_base(host).map(str::to_owned).or_else(|| host.checkout_branch(source).map(str::to_owned));
     // The search row: 32 tall, 12 in and 8 from the end, the glyph 8 before the field.
-    let input = ops.wire_input(dlg::compact_search_field_colored(
-        &picker.search,
-        p,
-        "branch-picker-input",
-        opencode_i18n::t!("session.new.workspace.branch.search.placeholder"),
-        p.faint,
+    let placeholder = opencode_i18n::t!("session.new.workspace.branch.search.placeholder");
+    let input = ops.wire_input(dlg::combobox_field(
+        dlg::compact_search_field_colored(&picker.search, p, "branch-picker-input", placeholder, p.faint).label_static(placeholder),
+        active.as_deref().map(|b| format!("branch-{b}")),
     ));
     let clear = (!picker.search.text.is_empty()).then(|| {
         ops.wire_clear(
@@ -158,15 +156,15 @@ fn picker_inner(host: &dyn NewWorktreeHost, p: &Pal, ops: &dyn picker_ops::Picke
         )
     });
     let search = dlg::compact_search_row("branch-picker-search", dlg::SearchRowMetrics { h: 32.0, pl: 12.0, pr: 8.0, gap: 8.0 }, icon(&ic::MAGNIFYING_GLASS, 14.0).color(p.icon_muted), input, clear);
-    let mut list = col().key("branch-picker-rows").w_full().padding(4.0);
+    let mut list = col().key("branch-picker-rows").role("listbox").label_static(placeholder).w_full().padding(4.0);
     let list_h = 8.0 + if rows.is_empty() { 36.0 } else { 28.0 * rows.len() as f32 };
     if rows.is_empty() {
         let words = if picker.typeahead.failed() { opencode_i18n::t!("rune.branch.loadFailed") } else { opencode_i18n::t!("palette.empty") };
         list = list.child(row().key("branch-picker-empty").h(36.0).mx(4.0).px(8.0).py(4.0).center_y().child(text(words).font(UI).color(p.faint)));
     }
-    for b in &rows {
+    for (idx, b) in rows.iter().enumerate() {
         list = list.child(ops.wire_row(
-            picker_row_shell(p, b, active.as_deref(), stale, selected.as_deref(), checkout_branch),
+            picker_row_shell(p, b, active.as_deref(), stale, selected.as_deref(), checkout_branch).position_in_set(idx + 1, rows.len()),
             b.clone(),
         ));
     }

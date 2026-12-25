@@ -10,12 +10,11 @@
 //! `CommitKind::Retained` without running root `view::app()`.
 
 use std::cell::Cell;
-use std::hash::{Hash, Hasher};
+use std::hash::{DefaultHasher, Hash, Hasher};
 
 use opencode_kernel::Slot;
 use opencode_kit::model::{SessionInfo, SharedStr, intern_directory};
 use rune::{Cx, El, RetainedRegion, Tx, col};
-use rustc_hash::FxHasher;
 
 use super::super::chrome::{WindowChrome, chrome, replace_chrome};
 use super::super::header::{self, plugins as header_plugins};
@@ -113,7 +112,7 @@ pub(super) struct JumpMount<'a> {
 
 #[inline]
 fn shown_hash(shown: &str) -> u64 {
-    let mut h = FxHasher::default();
+    let mut h = DefaultHasher::new();
     shown.hash(&mut h);
     h.finish().max(1)
 }

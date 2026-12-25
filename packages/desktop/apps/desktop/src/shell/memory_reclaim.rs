@@ -10,6 +10,8 @@ mod soak;
 mod sweep;
 pub(crate) mod trim;
 
+use std::collections::HashSet;
+
 use opencode_kit::servers::ServerKey;
 use rune::Tracked;
 
@@ -485,6 +487,9 @@ pub(crate) fn on_tab_closed(
     was_shown: bool,
     tx: &mut rune::Tx,
 ) {
+    if !Tracked::untracked(&s.tabs).iter().any(|t| !t.is_draft() && crate::servers::runtime::same_peer_key(&t.server, server) && t.id.as_str() == id)
+        && !matches!(Tracked::untracked(&s.route), Route::Session { server: srv, id: rid } if crate::servers::runtime::same_peer_key(srv, server) && rid.as_str() == id)
+    { crate::view::forget_editor_scroll_for(s, server, id); }
     let id = id.to_owned();
     let is_active_srv = *server == *crate::servers::runtime::active(s);
     let other_unreported = windows::any_other_window_unreported(&s.window.id);
@@ -493,27 +498,46 @@ pub(crate) fn on_tab_closed(
         let mut dropped_transcripts = Vec::new();
         let active_server = crate::servers::runtime::active(s).clone();
         let other_shown = windows::other_windows_shown(&s.window.id, &active_server);
-        let same_srv = |srv: &ServerKey| crate::servers::runtime::same_peer_key(srv, &active_server);
-        let held_opening = s.opening.as_ref().and_then(|o| match &o.from {
-            Route::Session { server: srv, id: rid } if same_srv(srv) => Some(rid.as_str()),
-            _ => None,
-        });
-        let kept_here = |sid: &str| {
-            s.tabs.iter().any(|t| !t.is_draft() && same_srv(&t.server) && t.id == sid)
-                || matches!(&*s.route, Route::Session { server: srv, id: rid } if same_srv(srv) && rid == sid)
-                || held_opening == Some(sid)
-                || s.running.iter().any(|r| r == sid)
-                || s.queue.starts.has(sid)
-                || other_shown.iter().any(|r| r == sid)
+        let to_drop = {
+            let same_srv = |srv: &ServerKey| crate::servers::runtime::same_peer_key(srv, &active_server);
+            let held_opening = s.opening.as_ref().and_then(|o| match &o.from {
+                Route::Session { server: srv, id: rid } if same_srv(srv) => Some(rid.as_str()),
+                _ => None,
+            });
+            let tabs = &*s.tabs;
+            let open_tabs: Option<HashSet<&str>> = (tabs.len() > 16).then(|| {
+                tabs.iter()
+                    .filter(|t| !t.is_draft() && same_srv(&t.server))
+                    .map(|t| t.id.as_str())
+                    .collect()
+            });
+            let other_shown_set: Option<HashSet<&str>> = (other_shown.len() > 16)
+                .then(|| other_shown.iter().map(String::as_str).collect());
+            let kept_here = |sid: &str| {
+                open_tabs.as_ref().map_or_else(
+                    || tabs.iter().any(|t| !t.is_draft() && same_srv(&t.server) && t.id == sid),
+                    |set| set.contains(sid),
+                ) || matches!(&*s.route, Route::Session { server: srv, id: rid } if same_srv(srv) && rid == sid)
+                    || held_opening == Some(sid)
+                    || s.running.contains(sid)
+                    || s.queue.starts.has(sid)
+                    || other_shown_set.as_ref().map_or_else(
+                        || other_shown.iter().any(|r| r == sid),
+                        |set| set.contains(sid),
+                    )
+            };
+            (!kept_here(&id)).then(|| {
+                let mut subagents: Vec<String> = s.transcripts.keys()
+                    .chain(Tracked::untracked(&s.services.session_states).ids(active_server.as_str()))
+                    .filter(|sid| *sid != &id && s.ancestors(sid).any(|a| a == id) && !s.ancestors(sid).any(&kept_here))
+                    .cloned()
+                    .collect();
+                subagents.sort_unstable();
+                subagents.dedup();
+                subagents
+            })
         };
-        if !kept_here(&id) {
-            let mut subagents: Vec<String> = s.transcripts.keys()
-                .chain(Tracked::untracked(&s.services.session_states).ids(active_server.as_str()))
-                .filter(|sid| *sid != &id && s.ancestors(sid).any(|a| a == id) && !s.ancestors(sid).any(&kept_here))
-                .cloned()
-                .collect();
-            subagents.sort_unstable();
-            subagents.dedup();
+        if let Some(subagents) = to_drop {
             for sid in std::iter::once(id.clone()).chain(subagents) {
                 crate::restore::clear_boot_preview(s, &active_server, &sid);
                 if Tracked::untracked(&s.services.session_states).get(active_server.as_str(), &sid).is_some() {
@@ -563,6 +587,15 @@ pub(crate) fn on_tab_closed(
     } else {
         Vec::new()
     };
+    let open_tabs: Option<HashSet<String>> = (dropped_ids.len() > 2 && Tracked::untracked(&s.tabs).len() > 16).then(|| {
+        Tracked::untracked(&s.tabs)
+            .iter()
+            .filter(|t| !t.is_draft())
+            .map(|t| t.id.clone())
+            .collect()
+    });
+    let other_shown_set: Option<HashSet<&str>> = (dropped_ids.len() > 2 && other_all_shown.len() > 16)
+        .then(|| other_all_shown.iter().map(String::as_str).collect());
     let mut forget_tls = Vec::new();
     for sid in &dropped_ids {
         let same = crate::servers::runtime::same_peer_key;
@@ -573,7 +606,11 @@ pub(crate) fn on_tab_closed(
         {
             let _ = s.kernel.slots.get_mut(&crate::line_comments::LINE_COMMENTS).forget_session(server, sid, same);
         }
-        let open_elsewhere = s.tabs.iter().any(|t| !t.is_draft() && t.id == *sid)
+        let in_tabs = match &open_tabs {
+            Some(set) => set.contains(sid.as_str()),
+            None => s.tabs.iter().any(|t| !t.is_draft() && t.id == *sid),
+        };
+        let open_elsewhere = in_tabs
             || matches!(&*s.route, Route::Session { id: rid, .. } if rid == sid)
             || matches!(s.opening.as_ref().map(|o| &o.from), Some(Route::Session { id: rid, .. }) if rid == sid);
         if open_elsewhere {
@@ -597,8 +634,11 @@ pub(crate) fn on_tab_closed(
             let _ = s.kernel.slots.get_mut(&crate::app::CODE_WRAP).forget_session(sid);
         }
         let parent_open = s.ancestors(sid).skip(1).any(|anc| {
-            s.tabs.iter().any(|t| !t.is_draft() && t.id == anc)
-                || matches!(&*s.route, Route::Session { id: rid, .. } if rid == anc)
+            let anc_in_tabs = match &open_tabs {
+                Some(set) => set.contains(anc),
+                None => s.tabs.iter().any(|t| !t.is_draft() && t.id == anc),
+            };
+            anc_in_tabs || matches!(&*s.route, Route::Session { id: rid, .. } if rid == anc)
         });
         if !parent_open
             && s.kernel
@@ -616,7 +656,11 @@ pub(crate) fn on_tab_closed(
         {
             let _ = s.kernel.slots.get_mut(&crate::panels::SIDE).forget_transient_session(sid);
         }
-        if !other_unreported && !other_all_shown.iter().any(|r| r == sid) {
+        if !other_unreported
+            && !other_shown_set
+                .as_ref()
+                .map_or_else(|| other_all_shown.iter().any(|r| r == sid), |set| set.contains(sid.as_str()))
+        {
             forget_tls.push(sid.clone());
         }
     }

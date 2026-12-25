@@ -38,6 +38,8 @@ impl Touched {
     pub const JOBS: Self = Self(1 << 7);
     /// An agent or model was selected.
     pub const SELECTED: Self = Self(1 << 8);
+    /// The session's indexed media assets changed.
+    pub const ASSETS: Self = Self(1 << 9);
 
     pub fn any(self, other: Self) -> bool {
         self.0 & other.0 != 0

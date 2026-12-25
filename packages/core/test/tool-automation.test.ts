@@ -356,25 +356,15 @@ describe("AutomationTools", () => {
       ])
         expect(yield* call(registry, "automation_update", input)).toMatchObject({ metadata: { error: true } })
       expect(rows.get(Automation.ID.make("aut_1"))).toMatchObject({ name: "x" })
-    }),
-  )
-
-  it.effect("rejects an update with no recognized field instead of reporting success", () =>
-    Effect.gen(function* () {
-      const { registry, rows, service } = yield* setup()
-      yield* run(registry, "automation_create", {
-        name: "x",
-        trigger: { type: "every", every: "1 hour" },
-        action: { type: "prompt", prompt: "ping" },
-      })
-      const update = spyOn(service, "update")
-      // `prompt` is not an update field: it belongs under action, and dropping it must not look like a successful edit.
-      expect(yield* call(registry, "automation_update", { id: "aut_1", prompt: "new text" })).toMatchObject({
-        content: [{ type: "text", text: expect.stringContaining("No update fields") }],
+      // Unknown keys are dropped, so an update with nothing else must fail rather than report a no-op as a success.
+      expect(yield* call(registry, "automation_update", { id: "aut_1", prompt: "pong" })).toMatchObject({
+        content: [{ type: "text", text: expect.stringContaining("No changes given") }],
         metadata: { error: true },
       })
-      expect(update).not.toHaveBeenCalled()
-      expect(rows.get(Automation.ID.make("aut_1"))).toMatchObject({ name: "x" })
+      expect(yield* run(registry, "automation_update", { id: "aut_1", state: null })).toMatchObject({ id: "aut_1" })
+      expect(
+        yield* run(registry, "automation_update", { id: "aut_1", action: { type: "prompt", prompt: "pong" } }),
+      ).toMatchObject({ action: { type: "prompt", prompt: "pong" } })
     }),
   )
 

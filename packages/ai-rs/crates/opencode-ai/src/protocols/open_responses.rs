@@ -17,8 +17,8 @@ use crate::error::{AiError, AiErrorReason, ProviderProblem, Result};
 use crate::protocols::openai_freeform::{self, CustomToolSpec};
 use crate::protocols::responses_reasoning::{Channel, ReasoningText};
 use crate::protocols::shared::{
-    flatten_tools, join_text, json_number_f64, prompt_cache_key, reported_billing, subtract_tokens,
-    sum_tokens, tool_call_from_json_text, tool_result_text,
+    can_finalize_tools, flatten_tools, join_text, json_number_f64, prompt_cache_key,
+    reported_billing, subtract_tokens, sum_tokens, tool_call_from_json_text, tool_result_text,
 };
 use crate::schema::events::{
     EventStream, FinishEvent, RawEvent, ReasoningDeltaEvent, ReasoningEndEvent,
@@ -73,7 +73,7 @@ pub fn common_hosted_tool(item_type: &str) -> Option<HostedToolDef> {
             name: "file_search",
             input: |item| {
                 json!({
-                    "queries": item.get("queries").cloned().unwrap_or_else(|| json!([]))
+                    "queries": item.get("queries").filter(|v| !v.is_null()).cloned().unwrap_or_else(|| json!([]))
                 })
             },
         }),
@@ -395,15 +395,35 @@ pub(crate) fn encode_request_with_dialect(
     encode_request_inner(request, dialect, &|tool| dialect.lower_native_tool(tool))
 }
 
-fn encode_request_inner(
+/// Lower a request's system prompt and message history into Open Responses `input` items.
+#[cfg(feature = "xai")]
+pub(crate) fn lower_conversation_with_adapter(
     request: &Request,
     adapter: &dyn ProviderAdapter,
-    lower_native_tool: &dyn Fn(&ToolDefinition) -> Option<Result<Value>>,
-) -> Result<Map<String, Value>> {
-    let definitions = flatten_tools(&request.tools);
-    let options = resolve_options(&request.native);
+) -> Result<Vec<Value>> {
     let custom = openai_freeform::tools(request);
+    lower_conversation_inner(request, adapter, &custom)
+}
 
+/// Flatten and lower a request's tools using the Open Responses baseline and `adapter`.
+#[cfg(feature = "xai")]
+pub(crate) fn lower_tools_with_adapter(
+    request: &Request,
+    adapter: &dyn ProviderAdapter,
+) -> Result<Vec<Value>> {
+    let definitions = flatten_tools(&request.tools);
+    let custom = openai_freeform::tools(request);
+    definitions
+        .iter()
+        .map(|def| lower_tool(def, adapter, custom.get(&def.name), &|_| None))
+        .collect()
+}
+
+fn lower_conversation_inner(
+    request: &Request,
+    adapter: &dyn ProviderAdapter,
+    custom: &BTreeMap<String, CustomToolSpec>,
+) -> Result<Vec<Value>> {
     let mut input = Vec::new();
     let system_text = join_text(request.system.iter().map(|p| p.text.as_str()));
     if !system_text.is_empty() {
@@ -413,10 +433,22 @@ fn encode_request_inner(
             "content": system_text,
         }));
     }
-    lower_messages(request, adapter, &custom, &mut input)?;
+    lower_messages(request, adapter, custom, &mut input)?;
     if crate::protocols::shared::served_by_meta(request) {
         input = crate::protocols::shared::attach_tool_media(input);
     }
+    Ok(input)
+}
+
+fn encode_request_inner(
+    request: &Request,
+    adapter: &dyn ProviderAdapter,
+    lower_native_tool: &dyn Fn(&ToolDefinition) -> Option<Result<Value>>,
+) -> Result<Map<String, Value>> {
+    let definitions = flatten_tools(&request.tools);
+    let options = resolve_options(&request.native);
+    let custom = openai_freeform::tools(request);
+    let input = lower_conversation_inner(request, adapter, &custom)?;
 
     let mut body = Map::new();
     body.insert(
@@ -608,6 +640,48 @@ fn valid_phase(value: Option<&Value>) -> Option<Option<&str>> {
         Value::String(s) if s == "commentary" || s == "final_answer" => Some(Some(s.as_str())),
         _ => None,
     }
+}
+
+#[derive(Default)]
+struct DecodedMessageMetadata<'a> {
+    item_id: Option<&'a str>,
+    status: Option<&'a str>,
+    phase: Option<Option<&'a str>>,
+}
+
+fn decode_message_metadata<'a>(
+    native: Option<&'a NativeMetadata>,
+    key: &str,
+) -> Result<DecodedMessageMetadata<'a>> {
+    let Some(map) = native.and_then(|m| m.get(key)) else {
+        return Ok(DecodedMessageMetadata::default());
+    };
+    let mut out = DecodedMessageMetadata::default();
+    if let Some(v) = map.get("itemId") {
+        let Some(s) = v.as_str() else {
+            return Err(AiError::invalid_request(
+                "Invalid message metadata: `itemId` must be a string",
+            ));
+        };
+        out.item_id = Some(s);
+    }
+    if let Some(v) = map.get("status") {
+        let Some(s) = v.as_str() else {
+            return Err(AiError::invalid_request(
+                "Invalid message metadata: `status` must be a string",
+            ));
+        };
+        out.status = Some(s);
+    }
+    if let Some(v) = map.get("phase") {
+        let Some(phase) = valid_phase(Some(v)) else {
+            return Err(AiError::invalid_request(format!(
+                "Invalid assistant message phase `{v}`: expected \"commentary\", \"final_answer\", or null"
+            )));
+        };
+        out.phase = Some(phase);
+    }
+    Ok(out)
 }
 
 fn is_common_hosted_tool_item(value: &Value) -> bool {
@@ -824,6 +898,7 @@ fn lower_messages(
                 }));
             }
             Message::User(user) => {
+                let meta = decode_message_metadata(user.native.as_ref(), key)?;
                 let mut content = Vec::with_capacity(user.content.len());
                 for part in &user.content {
                     match part {
@@ -836,14 +911,21 @@ fn lower_messages(
                     }
                 }
                 if !content.is_empty() {
-                    input.push(json!({
-                        "type": "message",
-                        "role": "user",
-                        "content": content,
-                    }));
+                    let mut obj = Map::new();
+                    obj.insert("type".into(), Value::String("message".into()));
+                    obj.insert("role".into(), Value::String("user".into()));
+                    obj.insert("content".into(), Value::Array(content));
+                    if let Some(id) = meta.item_id {
+                        obj.insert("id".into(), Value::String(id.to_owned()));
+                    }
+                    if let Some(status) = meta.status {
+                        obj.insert("status".into(), Value::String(status.to_owned()));
+                    }
+                    input.push(Value::Object(obj));
                 }
             }
             Message::Assistant(assistant) => {
+                let meta = decode_message_metadata(assistant.native.as_ref(), key)?;
                 let mut text_buf: Vec<&TextPart> = Vec::new();
                 let mut reasoning_indices: BTreeMap<String, usize> = BTreeMap::new();
                 let mut hosted_seen: BTreeSet<String> = BTreeSet::new();
@@ -860,12 +942,13 @@ fn lower_messages(
                     }
                     let mut groups: Vec<Group<'_>> = Vec::new();
                     for part in buf.drain(..) {
-                        let id = valid_item_id(part.native.as_ref(), key);
+                        let id = valid_item_id(part.native.as_ref(), key).or(meta.item_id);
                         let declared = part
                             .native
                             .as_ref()
                             .and_then(|m| m.get(key))
-                            .and_then(|m| valid_phase(m.get("phase")));
+                            .and_then(|m| valid_phase(m.get("phase")))
+                            .or(meta.phase);
                         let phase = if called
                             && declared == Some(Some("commentary"))
                             && rejects_pending_commentary
@@ -1332,7 +1415,6 @@ impl ParserState {
                     name: tool.name.clone(),
                     namespace: tool.namespace.clone(),
                     text: delta.into_owned(),
-                    input: None,
                 })]))
             }
             _ => None,
@@ -1538,7 +1620,6 @@ impl ParserState {
                         name: tool.name.clone(),
                         namespace: tool.namespace.clone(),
                         text: escaped,
-                        input: None,
                     }));
                 }
             }
@@ -1712,7 +1793,6 @@ impl ParserState {
                         name: name.clone(),
                         namespace: namespace.clone(),
                         text: opened.clone(),
-                        input: None,
                     }));
                     opened
                 } else {
@@ -1847,7 +1927,6 @@ impl ParserState {
                     name: tool.name.clone(),
                     namespace: tool.namespace.clone(),
                     text: suffix.to_owned(),
-                    input: None,
                 }));
             }
         } else if let Some(delta) = obj.get("delta").and_then(Value::as_str)
@@ -1859,7 +1938,6 @@ impl ParserState {
                 name: tool.name.clone(),
                 namespace: tool.namespace.clone(),
                 text: delta.to_owned(),
-                input: None,
             }));
         }
     }
@@ -1894,7 +1972,6 @@ impl ParserState {
                     name: tool.name.clone(),
                     namespace: tool.namespace.clone(),
                     text: openai_freeform::STREAM_END.to_owned(),
-                    input: None,
                 }));
                 if let Some(raw) = streamed {
                     let (parsed, parsed_header) = openai_freeform::parse(spec, &raw);
@@ -2185,7 +2262,13 @@ impl ParserState {
         events: &mut Vec<StreamEvent>,
     ) -> Result<()> {
         let resp_obj = obj.get("response").and_then(Value::as_object);
-        if ev_type == "response.completed" {
+        let is_completed = ev_type == "response.completed";
+        let incomplete_reason = resp_obj
+            .and_then(|r| r.get("incomplete_details"))
+            .and_then(Value::as_object)
+            .and_then(|d| d.get("reason"))
+            .and_then(Value::as_str);
+        if is_completed && can_finalize_tools(map_finish_reason(true, incomplete_reason, false)) {
             if let Some(outputs) = resp_obj
                 .and_then(|r| r.get("output"))
                 .and_then(Value::as_array)
@@ -2233,44 +2316,26 @@ impl ParserState {
             }));
         }
 
-        let incomplete_reason = resp_obj
-            .and_then(|r| r.get("incomplete_details"))
-            .and_then(Value::as_object)
-            .and_then(|d| d.get("reason"))
-            .and_then(Value::as_str);
-
-        let reason = if self.refused {
-            FinishReason::ContentFilter
-        } else if let Some(r) = incomplete_reason {
-            match r {
-                "max_output_tokens" => FinishReason::Length,
-                "content_filter" => FinishReason::ContentFilter,
-                "reasoning_deadline_exceeded" if self.has_function_call => FinishReason::ToolCalls,
-                "reasoning_deadline_exceeded" => FinishReason::Stop,
-                _ if self.has_function_call => FinishReason::ToolCalls,
-                _ => FinishReason::Unknown,
-            }
-        } else if self.has_function_call {
-            FinishReason::ToolCalls
-        } else if ev_type == "response.incomplete" {
-            FinishReason::Unknown
+        let mapped_reason =
+            map_finish_reason(is_completed, incomplete_reason, self.has_function_call);
+        let detail = (mapped_reason == FinishReason::ContentFilter)
+            .then(|| {
+                resp_obj
+                    .and_then(|r| r.get("content_filters"))
+                    .and_then(extract_content_filter_detail)
+            })
+            .flatten();
+        let (reason, raw_reason) = if self.refused && mapped_reason == FinishReason::Stop {
+            (FinishReason::ContentFilter, Some("refusal"))
         } else {
-            FinishReason::Stop
+            (mapped_reason, incomplete_reason)
         };
 
         let mut finish = FinishDetails::new(reason);
-        if let Some(raw_r) = incomplete_reason {
+        if let Some(raw_r) = raw_reason {
             finish = finish.with_raw(raw_r);
-        } else if self.refused {
-            finish = finish.with_raw("refusal");
         }
-        if reason == FinishReason::ContentFilter
-            && let Some(detail) = resp_obj
-                .and_then(|r| r.get("content_filters"))
-                .and_then(extract_content_filter_detail)
-        {
-            finish.detail = Some(detail);
-        }
+        finish.detail = detail;
 
         let resp_val = obj.get("response");
         let usage = resp_obj
@@ -2467,6 +2532,129 @@ fn map_usage(
     })
 }
 
+/// Map a standalone `/responses/compact` `usage` object (no surrounding SSE/response frames).
+#[cfg(feature = "xai")]
+pub(crate) fn map_compaction_usage(value: Option<&Value>, metadata_key: &str) -> Option<Usage> {
+    map_usage(value?, metadata_key, &Value::Null, None)
+}
+
+/// Decode an Open Responses WebSocket frame stream using `adapter`, committing the channel
+/// checkpoint only after protocol parsing reaches a terminal finish event.
+#[cfg(feature = "xai")]
+pub(crate) fn decode_ws_stream_with_adapter(
+    request: &Request,
+    mut execution: crate::transport::websocket::WebSocketChannelExecution,
+    adapter: Arc<dyn ProviderAdapter>,
+) -> EventStream {
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    enum StreamPhase {
+        Reading,
+        Done,
+    }
+
+    struct WsDecodeState {
+        frames: crate::transport::websocket::FrameStream,
+        parser: ParserState,
+        pending: VecDeque<StreamEvent>,
+        commit: Option<Box<dyn FnOnce() + Send>>,
+        phase: StreamPhase,
+        include_raw: bool,
+    }
+
+    let initial = WsDecodeState {
+        commit: execution.take_commit(),
+        frames: execution.frames,
+        parser: ParserState::new(request, adapter),
+        pending: VecDeque::new(),
+        phase: StreamPhase::Reading,
+        include_raw: request.include_raw,
+    };
+
+    let stream = futures_util::stream::unfold(initial, |mut st| async move {
+        loop {
+            if let Some(ev) = st.pending.pop_front() {
+                return Some((Ok(ev), st));
+            }
+            if st.phase == StreamPhase::Done {
+                return None;
+            }
+            match st.frames.next().await {
+                Some(Ok(frame)) => {
+                    let step_result = if !st.include_raw
+                        && let Some(fast) = st.parser.try_step_hot_delta(&frame)
+                    {
+                        fast
+                    } else {
+                        match serde_json::from_str::<Value>(&frame) {
+                            Ok(raw_json) => {
+                                let raw_for_event = st.include_raw.then(|| raw_json.clone());
+                                let res = st.parser.step(&raw_json, &frame);
+                                if let Some(raw_data) = raw_for_event
+                                    && res.is_ok()
+                                {
+                                    st.pending
+                                        .push_back(StreamEvent::Raw(RawEvent { data: raw_data }));
+                                }
+                                res
+                            }
+                            Err(err) => Err(AiError::invalid_output(
+                                st.parser.adapter.id(),
+                                format!("Invalid JSON in Open Responses WebSocket frame: {err}"),
+                                Some(frame),
+                            )),
+                        }
+                    };
+                    match step_result {
+                        Ok(events) => {
+                            st.pending.extend(events);
+                            if st.parser.finished {
+                                st.phase = StreamPhase::Done;
+                                if let Some(commit) = st.commit.take() {
+                                    commit();
+                                }
+                            }
+                        }
+                        Err(err) => {
+                            st.phase = StreamPhase::Done;
+                            st.commit.take();
+                            return Some((Err(err), st));
+                        }
+                    }
+                }
+                Some(Err(err)) => {
+                    st.phase = StreamPhase::Done;
+                    st.commit.take();
+                    return Some((Err(err), st));
+                }
+                None => {
+                    st.phase = StreamPhase::Done;
+                    if !st.parser.finished {
+                        st.commit.take();
+                        return Some((
+                            Err(AiError::new(
+                                AiErrorReason::Provider {
+                                    problem: ProviderProblem::IncompleteStream,
+                                    retry_after: None,
+                                },
+                                format!(
+                                    "{} stream ended without response.completed",
+                                    st.parser.adapter.name()
+                                ),
+                            )),
+                            st,
+                        ));
+                    }
+                    if let Some(commit) = st.commit.take() {
+                        commit();
+                    }
+                }
+            }
+        }
+    });
+
+    EventStream::new(stream)
+}
+
 pub fn decode_stream_with_adapter(
     request: &Request,
     response: ExecutedResponse,
@@ -2649,6 +2837,40 @@ fn decode_stream_inner(
     EventStream::new(stream)
 }
 
+fn map_finish_reason(
+    is_completed: bool,
+    incomplete_reason: Option<&str>,
+    has_function_call: bool,
+) -> FinishReason {
+    match incomplete_reason {
+        None => {
+            if has_function_call {
+                FinishReason::ToolCalls
+            } else if !is_completed {
+                FinishReason::Unknown
+            } else {
+                FinishReason::Stop
+            }
+        }
+        Some("max_output_tokens") => FinishReason::Length,
+        Some("content_filter") => FinishReason::ContentFilter,
+        Some("reasoning_deadline_exceeded") => {
+            if has_function_call {
+                FinishReason::ToolCalls
+            } else {
+                FinishReason::Stop
+            }
+        }
+        Some(_) => {
+            if has_function_call {
+                FinishReason::ToolCalls
+            } else {
+                FinishReason::Unknown
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2806,5 +3028,248 @@ mod tests {
         let body_allowed =
             encode_request_inner(&req_allowed, &BaseAdapter, &|_| None).expect("body");
         assert!(body_allowed.get("tool_choice").is_none());
+    }
+
+    #[test]
+    fn completed_incomplete_details_gates_tool_finalization_in_lockstep() {
+        let run = |completed_frame: Value| -> Vec<StreamEvent> {
+            let provider = Provider::builder("fixture").api(api()).build().unwrap();
+            let request = Request::prompt(provider.try_model("model").unwrap(), "Hi");
+            let mut parser = ParserState::new(&request, Arc::new(BaseAdapter));
+            #[cfg(feature = "openai-responses")]
+            let mut native =
+                crate::protocols::openai_responses::ResponsesParser::new(&request, true);
+            let frames = [
+                json!({
+                    "type": "response.output_item.added",
+                    "output_index": 0,
+                    "item": { "type": "function_call", "id": "fc_1", "call_id": "call_1", "name": "lookup", "arguments": "" }
+                }),
+                json!({
+                    "type": "response.function_call_arguments.delta",
+                    "item_id": "fc_1",
+                    "delta": r#"{"q":"a"}"#
+                }),
+                completed_frame,
+            ];
+            let mut out = Vec::new();
+            for frame in &frames {
+                let raw = frame.to_string();
+                let emitted = parser.step(frame, &raw).unwrap();
+                #[cfg(feature = "openai-responses")]
+                assert_eq!(native.step_frame(&raw, false).unwrap(), emitted);
+                out.extend(emitted);
+            }
+            out
+        };
+
+        let truncated = run(json!({
+            "type": "response.completed",
+            "response": {
+                "id": "resp_1",
+                "incomplete_details": { "reason": "max_output_tokens" },
+                "output": [{ "type": "function_call", "id": "fc_1", "call_id": "call_1", "name": "lookup", "arguments": r#"{"q":"a"}"# }]
+            }
+        }));
+        assert!(
+            !truncated
+                .iter()
+                .any(|e| matches!(e, StreamEvent::ToolCall(_)))
+        );
+        assert!(matches!(
+            truncated.last(),
+            Some(StreamEvent::Finish(f))
+                if f.finish.reason == FinishReason::Length
+                    && f.finish.raw.as_deref() == Some("max_output_tokens")
+        ));
+
+        let null_reason = run(json!({
+            "type": "response.completed",
+            "response": {
+                "id": "resp_1",
+                "incomplete_details": { "reason": null }
+            }
+        }));
+        assert!(null_reason.iter().any(|e| matches!(
+            e,
+            StreamEvent::ToolCall(tc) if tc.id == "call_1" && tc.name == "lookup" && tc.input == json!({"q": "a"})
+        )));
+        assert!(matches!(
+            null_reason.last(),
+            Some(StreamEvent::Finish(f)) if f.finish.reason == FinishReason::ToolCalls
+        ));
+    }
+
+    #[test]
+    fn refusal_only_rewrites_stop_finish_reason() {
+        let run = |extra: &[Value], terminal: Value| -> FinishDetails {
+            let provider = Provider::builder("fixture").api(api()).build().unwrap();
+            let request = Request::prompt(provider.try_model("model").unwrap(), "Hi");
+            let mut parser = ParserState::new(&request, Arc::new(BaseAdapter));
+            let refusal = json!({
+                "type": "response.output_item.done",
+                "item": {
+                    "type": "message",
+                    "id": "msg_1",
+                    "role": "assistant",
+                    "content": [{ "type": "refusal", "refusal": "Cannot comply." }]
+                }
+            });
+            let mut out = Vec::new();
+            for frame in std::iter::once(&refusal).chain(extra).chain([&terminal]) {
+                let raw = frame.to_string();
+                out.extend(parser.step(frame, &raw).unwrap());
+            }
+            match out.pop() {
+                Some(StreamEvent::Finish(f)) => f.finish,
+                other => panic!("expected Finish event, got {other:?}"),
+            }
+        };
+
+        let content_filters = json!([{
+            "blocked": true,
+            "source_type": "completion",
+            "content_filter_raw": [{"action": "BLOCK", "result": true, "label": "hate"}]
+        }]);
+        let stop = run(
+            &[],
+            json!({
+                "type": "response.completed",
+                "response": {"id": "resp_1", "content_filters": content_filters}
+            }),
+        );
+        assert_eq!(stop.reason, FinishReason::ContentFilter);
+        assert_eq!(stop.raw.as_deref(), Some("refusal"));
+        assert_eq!(stop.detail, None);
+
+        let filtered = run(
+            &[],
+            json!({
+                "type": "response.incomplete",
+                "response": {
+                    "id": "resp_1b",
+                    "incomplete_details": {"reason": "content_filter"},
+                    "content_filters": content_filters
+                }
+            }),
+        );
+        assert_eq!(filtered.reason, FinishReason::ContentFilter);
+        assert_eq!(filtered.detail.as_deref(), Some("hate"));
+
+        let length = run(
+            &[],
+            json!({
+                "type": "response.incomplete",
+                "response": {"id": "resp_2", "incomplete_details": {"reason": "max_output_tokens"}}
+            }),
+        );
+        assert_eq!(length.reason, FinishReason::Length);
+        assert_eq!(length.raw.as_deref(), Some("max_output_tokens"));
+
+        let tool_call = json!({
+            "type": "response.output_item.done",
+            "item": {
+                "type": "function_call",
+                "id": "fc_1",
+                "call_id": "call_1",
+                "name": "lookup",
+                "arguments": "{}"
+            }
+        });
+        let tools = run(
+            &[tool_call],
+            json!({"type": "response.completed", "response": {"id": "resp_3"}}),
+        );
+        assert_eq!(tools.reason, FinishReason::ToolCalls);
+        assert_eq!(tools.raw, None);
+
+        let unknown = run(
+            &[],
+            json!({"type": "response.incomplete", "response": {"id": "resp_4"}}),
+        );
+        assert_eq!(unknown.reason, FinishReason::Unknown);
+        assert_eq!(unknown.raw, None);
+    }
+
+    #[test]
+    fn replays_message_level_native_metadata_and_validates_types() {
+        use crate::schema::messages::{UserContentPart, UserMessage};
+
+        let provider = Provider::builder("fixture").api(api()).build().unwrap();
+        let model = provider.try_model("model").unwrap();
+        let native = |val: Value| -> NativeMetadata {
+            let mut m = NativeMetadata::new();
+            m.insert("fixture".into(), val.as_object().cloned().unwrap());
+            m
+        };
+
+        let user = UserMessage::new(vec![UserContentPart::Text(TextPart::new("hi"))])
+            .native(native(json!({ "itemId": "msg_u1", "status": "completed" })));
+
+        let mut overridden = TextPart::new("second");
+        overridden.native = Some(native(json!({ "itemId": "msg_p2", "phase": null })));
+        let assistant = AssistantMessage::new(vec![
+            AssistantContentPart::Text(TextPart::new("first")),
+            AssistantContentPart::Text(overridden),
+        ])
+        .native(native(json!({ "itemId": "msg_a1", "phase": "commentary" })));
+
+        let req = Request::messages(
+            model.clone(),
+            [Message::User(user), Message::Assistant(assistant)],
+        );
+        let body = encode_request_inner(&req, &BaseAdapter, &|_| None).unwrap();
+        assert_eq!(
+            body["input"],
+            json!([
+                {
+                    "type": "message",
+                    "role": "user",
+                    "content": [{ "type": "input_text", "text": "hi" }],
+                    "id": "msg_u1",
+                    "status": "completed"
+                },
+                {
+                    "type": "message",
+                    "id": "msg_a1",
+                    "role": "assistant",
+                    "status": "completed",
+                    "content": [{ "type": "output_text", "text": "first" }],
+                    "phase": "commentary"
+                },
+                {
+                    "type": "message",
+                    "id": "msg_p2",
+                    "role": "assistant",
+                    "status": "completed",
+                    "content": [{ "type": "output_text", "text": "second" }],
+                    "phase": null
+                }
+            ])
+        );
+
+        let bad_phase = AssistantMessage::new(vec![AssistantContentPart::Text(TextPart::new("x"))])
+            .native(native(json!({ "phase": "bogus" })));
+        let err = encode_request_inner(
+            &Request::messages(model, [Message::Assistant(bad_phase)]),
+            &BaseAdapter,
+            &|_| None,
+        )
+        .unwrap_err();
+        assert!(matches!(err.reason(), AiErrorReason::InvalidRequest { .. }));
+    }
+
+    #[test]
+    fn file_search_call_null_queries_defaults_to_empty_array() {
+        let def = common_hosted_tool("file_search_call").unwrap();
+        let item = json!({
+            "id": "fs_1",
+            "type": "file_search_call",
+            "queries": null
+        });
+        assert_eq!(
+            (def.input)(item.as_object().unwrap()),
+            json!({ "queries": [] })
+        );
     }
 }

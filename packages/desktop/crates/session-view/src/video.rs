@@ -9,11 +9,12 @@ mod transport;
 use std::cell::Cell;
 use std::ops::Range;
 use std::rc::Rc;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use opencode_ui::video_overlay::{self, speed, Effect, Event as OverlayEvent, Overlay};
-use opencode_ui::virtual_key::format_index_key;
+use opencode_ui::virtual_key::{format_index_key, format_u64};
 use rune_markdown::{Event, Tag};
-use rune::{Direction, El, Player, PlayerState, Tx, col, el, icon, text};
+use rune::{Direction, El, Player, PlayerState, Tx, WakeKey, col, el, icon, text};
 
 use crate::media::{
     ClipFace, ClipKey, ClipSlots, PLAY_ICON, ReplyMediaLoad, failed_clip_button, inline_play_pill,
@@ -21,9 +22,25 @@ use crate::media::{
 };
 use crate::{TimelineHost, palette::Pal};
 
-#[derive(Default)]
+/// Per-`Clip` even `WakeKey` allocator (`0x0700_0600_...`, step `+2`) for overlay auto-hide timers.
+static NEXT_VIDEO_OVERLAY_WAKE_KEY: AtomicU64 = AtomicU64::new(0x0700_0600_0000_0000);
+/// Per-`Clips` even `WakeKey` allocator (`0x0700_0680_...`, step `+2`) for 60 Hz visible playback polls.
+static NEXT_VIDEO_POLL_WAKE_KEY: AtomicU64 = AtomicU64::new(0x0700_0680_0000_0000);
+
 pub(crate) struct Clips {
     slots: ClipSlots<Clip>,
+    poll_wake_key: WakeKey,
+    poll_wake_armed: Cell<bool>,
+}
+
+impl Default for Clips {
+    fn default() -> Self {
+        Self {
+            slots: ClipSlots::default(),
+            poll_wake_key: WakeKey::new(NEXT_VIDEO_POLL_WAKE_KEY.fetch_add(2, Ordering::Relaxed)),
+            poll_wake_armed: Cell::new(false),
+        }
+    }
 }
 
 impl Clips {
@@ -57,6 +74,7 @@ struct Presentation {
 struct Clip {
     player: Player,
     overlay: Cell<Overlay>,
+    overlay_wake_key: WakeKey,
     speed: Cell<speed::State>,
     reported: Cell<Option<Presentation>>,
     track: seek::Track,
@@ -68,14 +86,28 @@ impl AsRef<Player> for Clip {
 
 impl Clip {
     fn new(player: Player) -> Self {
-        Self { player, speed: Cell::default(), overlay: Cell::default(), reported: Cell::default(), track: Default::default() }
+        Self {
+            player,
+            overlay: Cell::default(),
+            overlay_wake_key: WakeKey::new(NEXT_VIDEO_OVERLAY_WAKE_KEY.fetch_add(2, Ordering::Relaxed)),
+            speed: Cell::default(),
+            reported: Cell::default(),
+            track: Default::default(),
+        }
     }
 
     fn observe(&self, event: OverlayEvent, tx: &mut Tx) -> bool {
         let mut state = self.overlay.get();
         let was = state.shown();
-        if let Some(Effect::WakeAt(due)) = video_overlay::step(&mut state, event) { tx.wake_at(due); }
+        let was_active = matches!(state, Overlay::Active { .. });
+        let effect = video_overlay::step(&mut state, event);
         self.overlay.set(state);
+        match effect {
+            Some(Effect::WakeAt(due)) if due.is_finite() => tx.wake_at_key(self.overlay_wake_key, due),
+            Some(Effect::WakeAt(_)) => tx.cancel_wake(self.overlay_wake_key),
+            None if was_active && !matches!(state, Overlay::Active { .. }) => tx.cancel_wake(self.overlay_wake_key),
+            None => {}
+        }
         was != state.shown()
     }
 
@@ -113,6 +145,13 @@ impl Clips {
 
     /// Natural width/height ratio of an active gallery clip, if already loaded.
     pub(crate) fn natural_aspect(&self, session: Option<&str>, gallery_key: &str, index: usize) -> Option<f32> {
+        #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
+        { self.natural_aspect_impl(session, gallery_key, index) }
+        #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+        { split_bridge::natural_aspect(self, session, gallery_key, index) }
+    }
+
+    fn natural_aspect_impl(&self, session: Option<&str>, gallery_key: &str, index: usize) -> Option<f32> {
         let key = (session.unwrap_or("").to_owned(), gallery_key.to_owned(), index);
         let (w, h) = self.slots.get_active(&key)?.player.natural_size()?;
         (w > 0 && h > 0).then(|| w as f32 / h as f32)
@@ -120,6 +159,13 @@ impl Clips {
 
     /// Pauses any playing clips owned by galleries whose key starts with `key_prefix`.
     pub(crate) fn pause_prefix(&self, session: Option<&str>, key_prefix: &str) {
+        #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
+        { self.pause_prefix_impl(session, key_prefix); }
+        #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+        { split_bridge::pause_prefix(self, session, key_prefix); }
+    }
+
+    fn pause_prefix_impl(&self, session: Option<&str>, key_prefix: &str) {
         self.slots.pause_prefix(session, key_prefix, |c| &c.player);
     }
 
@@ -151,10 +197,21 @@ impl Clips {
         &self, s: &S, p: &Pal, session: &str, gallery_key: &str, index: usize,
         display_path: &str, path: &str, folder_hint: Option<&str>, lookup: bool, size: (f32, f32),
     ) -> El {
-        self.view_in_gallery_inner(s, p, GalleryVideoArgs { session, gallery_key, index, display_path, path, folder_hint, lookup, size })
+        let args = GalleryVideoArgs { session, gallery_key, index, display_path, path, folder_hint, lookup, size };
+        #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
+        { self.view_in_gallery_inner(s, p, args) }
+        #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+        { split_bridge::view_in_gallery(self, s, p, args) }
     }
 
     pub(crate) fn has_active_work(&self) -> bool {
+        #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
+        { self.has_active_work_impl() }
+        #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+        { split_bridge::has_active_work(self) }
+    }
+
+    fn has_active_work_impl(&self) -> bool {
         self.slots.any_active(|c| {
             c.player.is_playing()
                 || c.track.dragging()
@@ -163,7 +220,16 @@ impl Clips {
     }
 
     pub(crate) fn poll(&self, active: Option<&str>, animate_hide: bool, tx: &mut Tx) -> bool {
-        self.slots.poll_slots(active, |c| &c.player, |is_active, c| {
+        #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
+        { self.poll_impl(active, animate_hide, tx) }
+        #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+        { split_bridge::poll(self, active, animate_hide, tx) }
+    }
+
+    fn poll_impl(&self, active: Option<&str>, animate_hide: bool, tx: &mut Tx) -> bool {
+        let visible = tx.window_visible();
+        let mut next_poll: Option<f64> = None;
+        let changed = self.slots.poll_slots(active, |c| &c.player, |is_active, c| {
             if is_active {
                 let now = tx.clock();
                 let paused = !c.player.is_playing();
@@ -176,16 +242,32 @@ impl Clips {
                     c.observe(OverlayEvent::Tick { now }, tx);
                 }
                 c.track.poll(&c.player);
-                // When tucked away the movie's own frame clock suffices.
-                if !paused && c.shown() { tx.wake_at(now + 1.0 / 60.0); }
+                // When tucked away or occluded/hidden the movie's own frame clock (or uncover poll) suffices.
+                if visible && !paused && c.shown() {
+                    let due = now + 1.0 / 60.0;
+                    if due.is_finite() { next_poll = Some(next_poll.map_or(due, |cur| cur.min(due))); }
+                }
             }
             c.presentation_changed(animate_hide, tx)
-        })
+        });
+        match next_poll {
+            Some(due) => {
+                self.poll_wake_armed.set(true);
+                tx.wake_at_key(self.poll_wake_key, due);
+            }
+            None if self.poll_wake_armed.get() => {
+                self.poll_wake_armed.set(false);
+                tx.cancel_wake(self.poll_wake_key);
+            }
+            None => {}
+        }
+        changed
     }
 
     fn render_clip<S: TimelineHost>(&self, p: &Pal, at: usize, href: &str, name: &str, clip: Rc<Clip>) -> El {
         if ClipFace::of(&clip.player) == ClipFace::Failed {
-            return failed_clip_button::<S>(p, format!("clip-{at}"), href.to_owned(), name, false, move || {
+            let mut buf = [0u8; 20];
+            return failed_clip_button::<S>(p, ["clip-", format_u64(at as u64, &mut buf)].concat(), href.to_owned(), name, false, move || {
                 ClipFace::of(&clip.player) == ClipFace::Failed
             });
         }
@@ -203,9 +285,10 @@ impl Clips {
         let loading = self.slots.is_loading(&key, href);
         let play = opencode_i18n::t!("rune.video.playInline");
         let shown_path = middle_truncate(display_path, 56);
+        let mut key_buf = [0u8; 20];
         let pill = inline_play_pill(
             p,
-            format!("clip-play-{at}"),
+            ["clip-play-", format_u64(*at as u64, &mut key_buf)].concat(),
             None,
             false,
             format!("{play}: {display_path}"),
@@ -351,10 +434,10 @@ fn gallery_play_tile(p: &Pal, index: usize, display_path: &str, name: &str, load
         .role("button")
         .focusable(true)
         .label(format!("{play}: {display_path}"))
-        .help(display_path.to_owned())
+        .help(display_path)
         .child(el().size(36.0, 36.0).radius(18.0).fill(p.layer3).center().child(badge))
         .child(
-            text(name.to_owned())
+            text(name)
                 .font(crate::style::UI)
                 .color(p.text)
                 .max_w((size.0 - 24.0).max(40.0))
@@ -371,8 +454,14 @@ fn gallery_play_tile(p: &Pal, index: usize, display_path: &str, name: &str, load
 }
 
 #[inline(never)]
-fn reply_inner(s: &dyn ops::VideoOps, p: &Pal, session: &str, row_key: &str, src: &str, render: &dyn Fn(Range<usize>, &str) -> El) -> Option<El> {
-    if !src.contains('[') || !opencode_kit::path::mentions_video(src) { return None; }
+fn find_embeds(
+    session: &str,
+    src: &str,
+    reply_video_source: &dyn Fn(&str, &str) -> Option<String>,
+) -> Option<(String, Vec<Embed>)> {
+    if !src.contains('[') || !opencode_kit::path::mentions_video(src) {
+        return None;
+    }
     let parser = markdown_parser(src);
     let ref_defs = format_reference_defs(parser.reference_definitions());
     let mut depth = 0;
@@ -386,12 +475,14 @@ fn reply_inner(s: &dyn ops::VideoOps, p: &Pal, session: &str, row_key: &str, src
                 Event::Start(Tag::Link { dest_url, .. }) => Some(dest_url.as_ref()),
                 _ => None,
             }
-        } else { None };
+        } else {
+            None
+        };
         if let Some(href) = candidate {
             let before = src[..range.start].rsplit('\n').next().unwrap_or("");
             let after = src[range.end..].split('\n').next().unwrap_or("");
             if before.trim().is_empty() && after.trim().is_empty() && !src[range.clone()].contains('\n')
-                && let Some(display_path) = s.reply_video_source(session, href)
+                && let Some(display_path) = reply_video_source(session, href)
             {
                 let raw = &src[range.clone()];
                 let label = raw.strip_prefix('[').and_then(|s| s.split_once(']').map(|(label, _)| label)).unwrap_or(raw);
@@ -403,11 +494,24 @@ fn reply_inner(s: &dyn ops::VideoOps, p: &Pal, session: &str, row_key: &str, src
                 if depth == 0 { paragraph = tag == Tag::Paragraph; }
                 depth += 1;
             }
-            Event::End(_) => { depth -= 1; if depth == 0 { paragraph = false; } }
+            Event::End(_) => {
+                depth -= 1;
+                if depth == 0 { paragraph = false; }
+            }
             _ => {}
         }
     }
-    if clips.is_empty() { return None; }
+    (!clips.is_empty()).then_some((ref_defs, clips))
+}
+
+#[inline(never)]
+fn build_reply(
+    src: &str,
+    ref_defs: &str,
+    clips: Vec<Embed>,
+    render: &dyn Fn(Range<usize>, &str) -> El,
+    build_clip: &mut dyn FnMut(&Embed) -> El,
+) -> El {
     // Keep every clip control inline beside its link even when document-wide reference definitions
     // are present, appending reference definitions invisibly to each Markdown slice.
     let mut out = col().w_full().gap(8.0);
@@ -416,20 +520,263 @@ fn reply_inner(s: &dyn ops::VideoOps, p: &Pal, session: &str, row_key: &str, src
     for embed in clips {
         let end = embed.end;
         let key = format_index_key(b"md-", from, &mut key_buf);
-        out.push_child(render(from..end, &ref_defs).key(key));
-        out.push_child(s.media_store().videos.view(s, p, session, row_key, &embed));
+        out.push_child(render(from..end, ref_defs).key(key));
+        out.push_child(build_clip(&embed));
         from = end;
     }
-    if has_visible_markdown(&src[from..], &ref_defs) {
+    if has_visible_markdown(&src[from..], ref_defs) {
         let key = format_index_key(b"md-", from, &mut key_buf);
-        out.push_child(render(from..src.len(), &ref_defs).key(key));
+        out.push_child(render(from..src.len(), ref_defs).key(key));
     }
-    Some(out)
+    out
+}
+
+#[inline(never)]
+fn reply_inner(s: &dyn ops::VideoOps, p: &Pal, session: &str, row_key: &str, src: &str, render: &dyn Fn(Range<usize>, &str) -> El) -> Option<El> {
+    let (ref_defs, clips) = find_embeds(session, src, &|sid, href| s.reply_video_source(sid, href))?;
+    Some(build_reply(src, &ref_defs, clips, render, &mut |embed| {
+        s.media_store().videos.view(s, p, session, row_key, embed)
+    }))
 }
 
 #[inline]
 pub(crate) fn reply<S: TimelineHost>(s: &S, p: &Pal, session: &str, row_key: &str, src: &str, streaming: bool, render: impl Fn(Range<usize>, &str) -> El) -> Option<El> {
     // During streaming the final paragraph may still acquire more prose.
     if streaming { return None; }
-    reply_inner(s, p, session, row_key, src, &render)
+    #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
+    { reply_inner(s, p, session, row_key, src, &render) }
+    #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+    { split_bridge::reply(s, p, session, row_key, src, &render) }
+}
+
+#[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+mod split_bridge {
+    use std::any::Any;
+    use std::cell::Cell;
+    use std::ops::Range;
+    use std::rc::Rc;
+
+    use opencode_ui::style::activity_ring_sized;
+    use opencode_ui::virtual_key::format_index_key;
+    use rune::{El, Tracked, Tx, col, el, row, text, text_static};
+
+    use super::{Clips, GalleryVideoArgs, build_reply, find_embeds, reply_inner};
+    use crate::TimelineHost;
+    use crate::diagram::{
+        DetailsSplitBridge, LightboxLoadState, lightbox_state, request_lightbox_load,
+        request_lightbox_retry, subscribe_lightbox_ready,
+    };
+    use crate::focus::FocusExt as _;
+    use crate::images::MediaStore;
+    use crate::palette::Pal;
+    use crate::style::{UI, UI_SMALL};
+
+    #[derive(Clone, Copy)]
+    struct VideoHooks {
+        natural_aspect: fn(&Clips, Option<&str>, &str, usize) -> Option<f32>,
+        pause_prefix: fn(&Clips, Option<&str>, &str),
+        has_active_work: fn(&Clips) -> bool,
+        poll: fn(&Clips, Option<&str>, bool, &mut Tx) -> bool,
+        view_in_gallery: fn(&Clips, &dyn Any, &Pal, GalleryVideoArgs<'_>) -> El,
+        #[allow(clippy::type_complexity)]
+        reply: fn(&dyn Any, &Pal, &str, &str, &str, &dyn Fn(Range<usize>, &str) -> El) -> Option<El>,
+    }
+
+    thread_local! {
+        static HOOKS: Cell<Option<VideoHooks>> = const { Cell::new(None) };
+        static READY_GEN: Tracked<()> = Tracked::new(());
+        static MEMO_GEN: Rc<Cell<u64>> = Rc::new(Cell::new(0));
+        static DEFERRED: Cell<bool> = const { Cell::new(false) };
+        static VIDEO_RELOAD: Cell<Option<fn(&mut dyn Any, &str)>> = const { Cell::new(None) };
+    }
+
+    fn view_in_gallery_hook<S: TimelineHost>(clips: &Clips, h: &dyn Any, p: &Pal, a: GalleryVideoArgs<'_>) -> El {
+        h.downcast_ref::<S>().map_or_else(el, |s| clips.view_in_gallery_inner(s, p, a))
+    }
+
+    fn reply_hook<S: TimelineHost>(
+        h: &dyn Any,
+        p: &Pal,
+        session: &str,
+        row_key: &str,
+        src: &str,
+        render: &dyn Fn(Range<usize>, &str) -> El,
+    ) -> Option<El> {
+        h.downcast_ref::<S>().and_then(|s| reply_inner(s, p, session, row_key, src, render))
+    }
+
+    // Hook-registration and readiness bridge anchored on `DetailsSplitBridge` so `video`
+    // stays private without modifying `session-view/src/lib.rs`.
+    impl DetailsSplitBridge {
+        #[doc(hidden)]
+        pub fn install_video_for<S: TimelineHost>() {
+            HOOKS.set(Some(VideoHooks {
+                natural_aspect: Clips::natural_aspect_impl,
+                pause_prefix: Clips::pause_prefix_impl,
+                has_active_work: Clips::has_active_work_impl,
+                poll: Clips::poll_impl,
+                view_in_gallery: view_in_gallery_hook::<S>,
+                reply: reply_hook::<S>,
+            }));
+        }
+
+        #[doc(hidden)]
+        pub fn register_video_reload(reload: fn(&mut dyn Any, &str)) {
+            VIDEO_RELOAD.set(Some(reload));
+        }
+
+        #[doc(hidden)]
+        pub fn on_video_split_state_changed(store: &MediaStore) -> bool {
+            let was_deferred = if lightbox_state() == LightboxLoadState::Ready {
+                DEFERRED.replace(false)
+            } else {
+                DEFERRED.get()
+            };
+            if !was_deferred {
+                return false;
+            }
+            bump_ready(store);
+            true
+        }
+    }
+
+    #[inline]
+    fn subscribe_ready() {
+        subscribe_lightbox_ready();
+        READY_GEN.with(|cell| Tracked::token(cell).record());
+        MEMO_GEN.with(rune::memo::track_generation);
+    }
+
+    fn bump_ready(store: &MediaStore) {
+        MEMO_GEN.with(|cell| cell.set(cell.get().wrapping_add(1)));
+        READY_GEN.with(Tracked::touch);
+        store.videos.slots.invalidate();
+    }
+
+    fn mark_deferred_and_request() {
+        DEFERRED.set(true);
+        if lightbox_state() == LightboxLoadState::Idle {
+            request_lightbox_load();
+        }
+    }
+
+    #[inline]
+    fn state_tag(state: LightboxLoadState) -> u8 {
+        match state {
+            LightboxLoadState::Idle => 0,
+            LightboxLoadState::Loading => 1,
+            LightboxLoadState::Ready => 2,
+            LightboxLoadState::Failed { stale: false, .. } => 3,
+            LightboxLoadState::Failed { stale: true, .. } => 4,
+        }
+    }
+
+    pub(super) fn natural_aspect(clips: &Clips, session: Option<&str>, gallery_key: &str, index: usize) -> Option<f32> {
+        HOOKS.get().and_then(|h| (h.natural_aspect)(clips, session, gallery_key, index))
+    }
+
+    pub(super) fn pause_prefix(clips: &Clips, session: Option<&str>, key_prefix: &str) {
+        if let Some(h) = HOOKS.get() {
+            (h.pause_prefix)(clips, session, key_prefix);
+        }
+    }
+
+    #[inline]
+    pub(super) fn has_active_work(clips: &Clips) -> bool {
+        HOOKS.get().is_some_and(|h| (h.has_active_work)(clips))
+    }
+
+    #[inline]
+    pub(super) fn poll(clips: &Clips, active: Option<&str>, animate_hide: bool, tx: &mut Tx) -> bool {
+        HOOKS.get().is_some_and(|h| (h.poll)(clips, active, animate_hide, tx))
+    }
+
+    pub(super) fn view_in_gallery<S: TimelineHost>(clips: &Clips, s: &S, p: &Pal, a: GalleryVideoArgs<'_>) -> El {
+        if let Some(h) = HOOKS.get() {
+            return (h.view_in_gallery)(clips, s, p, a);
+        }
+        mark_deferred_and_request();
+        unloaded_gallery_clip::<S>(p, a.index, opencode_kit::path::basename(a.path), a.size)
+    }
+
+    pub(super) fn reply<S: TimelineHost>(
+        s: &S,
+        p: &Pal,
+        session: &str,
+        row_key: &str,
+        src: &str,
+        render: &dyn Fn(Range<usize>, &str) -> El,
+    ) -> Option<El> {
+        if let Some(h) = HOOKS.get() {
+            return (h.reply)(s, p, session, row_key, src, render);
+        }
+        let (ref_defs, clips) = find_embeds(session, src, &|sid, href| s.reply_video_source(sid, href))?;
+        mark_deferred_and_request();
+        Some(build_reply(src, &ref_defs, clips, render, &mut |embed| {
+            unloaded_inline_clip::<S>(p, embed.end, &embed.name)
+        }))
+    }
+
+    fn recovery_button<S: TimelineHost>(p: &Pal, stale: bool) -> El {
+        let action = if stale { opencode_i18n::t!("rune.plugins.reload") } else { opencode_i18n::t!("common.retry") };
+        row()
+            .role("button").focusable(true).label_static(action)
+            .h(20.0).px(6.0).center().radius(4.0)
+            .hover(p.hover).press(p.pressed).focus_default(p)
+            .on_press(move |s: &mut S, tx: &mut Tx| {
+                tx.instant();
+                if stale {
+                    if let Some(reload) = VIDEO_RELOAD.get() { reload(s, "video player"); }
+                    return;
+                }
+                request_lightbox_retry();
+                bump_ready(s.media_store_mut());
+            })
+            .child(text(action).font(UI).color(p.text))
+    }
+
+    fn unloaded_inline_clip<S: TimelineHost>(p: &Pal, at: usize, name: &str) -> El {
+        let state = lightbox_state();
+        let inputs = (p.theme, p.generation, p.dark, opencode_i18n::locale().id(), opencode_i18n::direction() as u8, state_tag(state), name);
+        let mut key_buf = [0u8; 32];
+        let key = format_index_key(b"clip-split-", at, &mut key_buf);
+        let key_str: &str = key.as_ref();
+        rune::region_with(key_str, inputs, || {
+            subscribe_ready();
+            let base = row()
+                .self_start().shrink().min_w(0.0).h(32.0).px(10.0).gap(6.0)
+                .radius(8.0).fill(p.layer2).border(1.0, p.border_muted).center_y();
+            match state {
+                LightboxLoadState::Failed { stale, .. } => base
+                    .child(text(name).key("title").font(UI).color(p.muted).shrink().min_w(0.0).truncate_fade())
+                    .child(recovery_button::<S>(p, stale).key("action")),
+                LightboxLoadState::Idle | LightboxLoadState::Loading | LightboxLoadState::Ready => base
+                    .child(activity_ring_sized(p, 14.0))
+                    .child(text(name).key("title").font(UI).color(p.text).shrink().min_w(0.0).truncate_fade())
+                    .child(text_static(opencode_i18n::t!("common.loading")).key("status").font(UI_SMALL).color(p.muted)),
+            }
+        })
+    }
+
+    fn unloaded_gallery_clip<S: TimelineHost>(p: &Pal, index: usize, name: &str, size: (f32, f32)) -> El {
+        let state = lightbox_state();
+        let inputs = (p.theme, p.generation, p.dark, opencode_i18n::locale().id(), opencode_i18n::direction() as u8, state_tag(state), size.0.to_bits(), size.1.to_bits(), name);
+        let mut key_buf = [0u8; 32];
+        let key = format_index_key(b"gallery-clip-split-", index, &mut key_buf);
+        let key_str: &str = key.as_ref();
+        let max_w = (size.0 - 24.0).max(40.0);
+        rune::region_with(key_str, inputs, || {
+            subscribe_ready();
+            let base = col().size(size.0, size.1).center().gap(6.0).px(12.0).fill(p.layer2).border(1.0, p.border_muted);
+            let title_color = if matches!(state, LightboxLoadState::Failed { .. }) { p.muted } else { p.text };
+            let title = text(name).key("title").font(UI).color(title_color).max_w(max_w).truncate_fade();
+            match state {
+                LightboxLoadState::Failed { stale, .. } => base.child(title).child(recovery_button::<S>(p, stale).key("action")),
+                LightboxLoadState::Idle | LightboxLoadState::Loading | LightboxLoadState::Ready => base
+                    .child(el().size(36.0, 36.0).radius(18.0).fill(p.layer3).center().child(activity_ring_sized(p, 16.0)))
+                    .child(title)
+                    .child(text_static(opencode_i18n::t!("common.loading")).key("status").font(UI_SMALL).color(p.muted).max_w(max_w).truncate_fade()),
+            }
+        })
+    }
 }

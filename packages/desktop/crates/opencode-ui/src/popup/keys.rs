@@ -15,6 +15,19 @@ pub fn key<S: PopupHost + 'static>(s: &mut S, ev: &KeyEvent, tx: &mut Tx) -> boo
 
 #[inline(never)]
 fn key_ops(s: &mut dyn PopupOps, ev: &KeyEvent, tx: &mut Tx) -> bool {
+    // While `popup_menus` is still downloading, allow only Escape or Tab to cancel the pending
+    // menu (matching the loaded handler) and swallow other keys without navigating or choosing in
+    // an invisible list (or leaking beneath the loading scrim).
+    #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+    if !super::split::is_ready() {
+        if !s.is_open() {
+            return false;
+        }
+        if matches!(ev.key, Key::Escape | Key::Tab) {
+            s.close(None, focus::Reason::Keys, tx);
+        }
+        return true;
+    }
     // A search field takes the keys while the menu is open; an editing field only while it has focus.
     let (has_search, has_field) = s.shown().map_or((false, false), |m| (m.has_search, m.has_field));
     let nav_step = crate::popover::nav_step_tx(ev, false, tx);
@@ -42,12 +55,14 @@ fn key_ops(s: &mut dyn PopupOps, ev: &KeyEvent, tx: &mut Tx) -> bool {
     let opens_lit = lit.is_some_and(|n| s.menu_at(level).is_some_and(|m| m.sub_at(n).is_some()));
     // Submenus open toward the end of the line: to the left in a right-to-left window, where Left
     // opens one and Right goes back.
+    const LEFT: Key = Key::Left;
+    const RIGHT: Key = Key::Right;
     let key = match (&ev.key, opencode_i18n::direction() == opencode_i18n::Direction::Rtl) {
-        (Key::Left, true) => Key::Right,
-        (Key::Right, true) => Key::Left,
-        (k, _) => k.clone(),
+        (Key::Left, true) => &RIGHT,
+        (Key::Right, true) => &LEFT,
+        (k, _) => k,
     };
-    match &key {
+    match key {
         Key::Escape | Key::Tab => {
             s.close(None, focus::Reason::Keys, tx);
             return true;

@@ -27,6 +27,13 @@ use crate::{App, Route, Source};
 
 pub static VIEWING: Slot<Viewing> = Slot::new();
 
+/// Unique even ASCII `WakeKey` (`b"view_rtp"`, LSB `0`) for viewed-report retry backoff wakes.
+const VIEWED_RETRY_WAKE_KEY: rune::WakeKey = rune::WakeKey::new(0x7669_6577_5f72_7470);
+
+/// Per-window earliest retry deadline (`now_ms` ms) currently armed under
+/// [`VIEWED_RETRY_WAKE_KEY`], populated lazily only while a retry backoff is active.
+static RETRY_WAKE: Slot<Cell<RetryWake>> = Slot::new();
+
 thread_local! {
     /// Per server and root session, shared by every window (they all run on the UI thread), so a
     /// failed report retries whichever window is looking.
@@ -35,7 +42,6 @@ thread_local! {
     /// so quiet ticks skip borrowing the `RefCell`.
     static PENDING_RETRY_COUNT: Cell<usize> = const { Cell::new(0) };
     static VIEWED_BUMPS: RefCell<ViewedBumps> = const { RefCell::new(ViewedBumps::new()) };
-    static RETRY_WAKE: Cell<RetryWake> = const { Cell::new(RetryWake::Idle) };
 }
 
 fn dispatch(s: &mut App, root: &str, event: Event) {
@@ -105,15 +111,15 @@ pub(crate) fn set_viewed_at(s: &mut App, idx: usize, viewed: opencode_kit::model
 pub fn mark(s: &mut App, id: &str) {
     let root = s.root_of(id).to_owned();
     crate::notifications::seen(s, &root);
-    let Some(idle) = s.session(&root).filter(|i| i.unread()).and_then(|i| i.idle.get()) else { return };
-    let cell_id = rune::Tracked::id(&s.sessions);
-    let before = rune::Tracked::version(&s.sessions);
-    for info in s.sessions.iter_mut().filter(|i| i.id == root) {
-        info.viewed = opencode_kit::model::OptTimestamp::some(idle);
-    }
-    let after = rune::Tracked::version(&s.sessions);
-    crate::session_cost::record_non_cost_lineage_bump(s, cell_id, before, after);
-    record_viewed_only_bump(cell_id, before, after);
+    let Some(idx) = s.session_index(&root) else { return };
+    let Some(idle) = rune::Tracked::untracked(&s.sessions)
+        .get(idx)
+        .filter(|i| i.unread())
+        .and_then(|i| i.idle.get())
+    else {
+        return;
+    };
+    set_viewed_at(s, idx, opencode_kit::model::OptTimestamp::some(idle));
     crate::windows::peer::touch(s);
     if matches!(*s.source, Source::Live { .. }) && s.fixture_run.stage.is_none() {
         dispatch(s, &root, Event::View { idle });
@@ -201,31 +207,75 @@ pub(crate) fn parked_readiness(
     }
 }
 
+fn readiness_due(reports: &ReportStore, server: &ServerKey, now: i64) -> Option<i64> {
+    match reports.readiness(server, now, same_peer_key) {
+        RetryReadiness::Idle => None,
+        RetryReadiness::ReadyNow => Some(now),
+        RetryReadiness::DueAt(due) => Some(due),
+    }
+}
+
+/// Earliest pending retry deadline across the checked-out server (`active_due`) and every parked
+/// server in this window, treating `ReadyNow` as immediate (`now`) so a parked server with a
+/// future `DueAt` is never stranded when another parked server is `ReadyNow`.
+fn earliest_window_due(s: &App, active_due: Option<i64>, now: i64) -> Option<i64> {
+    if PENDING_RETRY_COUNT.get() == 0 {
+        return None;
+    }
+    REPORTS.with_borrow(|reports| {
+        let mut earliest = active_due;
+        for key in s.checkout.keys_untracked_ref().skip(1) {
+            if let Some(due) = readiness_due(reports, key, now) {
+                earliest = Some(earliest.map_or(due, |cur| cur.min(due)));
+            }
+        }
+        earliest
+    })
+}
+
+fn sync_retry_wake(s: &mut App, now: i64, earliest: Option<i64>, tx: &mut Tx) {
+    let Some(due) = earliest else {
+        if let Some(armed_wake) = s.kernel.slots.try_untracked(&RETRY_WAKE)
+            && armed_wake.replace(RetryWake::Idle) != RetryWake::Idle
+        {
+            tx.cancel_wake(VIEWED_RETRY_WAKE_KEY);
+        }
+        return;
+    };
+    let armed_wake = s.kernel.slots.get_or_default_untracked(&RETRY_WAKE);
+    if due > now && armed_wake.get() == RetryWake::Armed(due) {
+        return;
+    }
+    armed_wake.set(RetryWake::Armed(due));
+    let delay_ms = u64::try_from(due.saturating_sub(now)).unwrap_or(0);
+    tx.wake_after_key(VIEWED_RETRY_WAKE_KEY, Duration::from_millis(delay_ms));
+}
+
 /// Each frame on a checked-out server: sends the reports whose retry is due.
 pub fn poll_retries(s: &mut App, tx: &mut Tx) {
     if PENDING_RETRY_COUNT.get() == 0 {
-        if RETRY_WAKE.get() != RetryWake::Idle {
-            RETRY_WAKE.set(RetryWake::Idle);
-        }
+        sync_retry_wake(s, 0, None, tx);
         return;
     }
-    let server = crate::servers::runtime::active(s);
     let now = *s.now_ms;
-    let (due_now, earliest) = REPORTS.with_borrow(|reports| reports.collect_due(server, now, same_peer_key));
+    let (due_now, earliest) = REPORTS.with_borrow(|reports| {
+        reports.collect_due(crate::servers::runtime::active(s), now, same_peer_key)
+    });
+    let dispatched = !due_now.is_empty();
     for root in due_now {
         dispatch(s, &root, Event::Due { now });
     }
-    RETRY_WAKE.with(|cell| {
-        let prev = cell.get();
-        let mut wake = prev;
-        let delay = wake.sync(now, earliest);
-        if wake != prev {
-            cell.set(wake);
-        }
-        if let Some(delay_ms) = delay {
-            tx.wake_after(Duration::from_millis(delay_ms));
-        }
-    });
+    if PENDING_RETRY_COUNT.get() == 0 {
+        sync_retry_wake(s, now, None, tx);
+        return;
+    }
+    let active_due = if dispatched {
+        REPORTS.with_borrow(|reports| readiness_due(reports, crate::servers::runtime::active(s), now))
+    } else {
+        earliest
+    };
+    let window_due = earliest_window_due(s, active_due, now);
+    sync_retry_wake(s, now, window_due, tx);
 }
 
 /// Each frame in the window: marks the routed session viewed while the window is focused, and

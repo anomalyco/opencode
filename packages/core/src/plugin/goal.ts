@@ -178,9 +178,13 @@ export const Plugin = define({
         }),
         // The reviewer runs right after the last step, before the next step's automatic compaction, so a long final
         // step can leave more history than the model takes.
+        // Narrow the plugin API's unknown error before using the reason-aware handler.
         Effect.catchIf(
-          (error) => error instanceof AIError && error.reason._tag === "ContextOverflow",
-          () => Effect.succeed("overflow" as const),
+          (error): error is AIError => error instanceof AIError,
+          (error) =>
+            Effect.fail(error).pipe(
+              Effect.catchReason("AI.Error", "ContextOverflow", () => Effect.succeed("overflow" as const)),
+            ),
         ),
       )
       const first = yield* attempt

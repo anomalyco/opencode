@@ -2,15 +2,15 @@
 
 use std::borrow::Cow;
 use std::cell::RefCell;
-use std::collections::VecDeque;
 use std::fmt;
 use std::rc::Rc;
 
 use opencode_kit::json::lenient::{
-    KeyStr, StrictIgnored, StrictLenientStr, lenient_arms, strict_drain_map, strict_drain_seq,
+    KeyStr, StrictIgnored, StrictLenientStr, lenient_arms, map_visitor, strict_drain_map,
+    strict_drain_seq,
 };
 use opencode_kit::model::ToolPayload;
-use serde::de::{self, Deserialize, Deserializer, MapAccess, SeqAccess, Visitor};
+use serde::de::{self, Deserialize, DeserializeSeed, Deserializer, MapAccess, SeqAccess, Visitor};
 use serde_json::{Number, Value, value::RawValue};
 
 use super::{FlatCall, FlatCallsPlan};
@@ -55,84 +55,153 @@ struct RawCall<'a> {
     input: Option<&'a RawValue>,
 }
 
-impl<'de> Deserialize<'de> for RawCall<'de> {
-    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
-        struct V;
-        impl<'de> Visitor<'de> for V {
-            type Value = RawCall<'de>;
-
-            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-                f.write_str("tool call object")
+// Decode each `toolCalls` element directly on the shared stream (no intermediate `Vec<&RawValue>`):
+// non-object elements yield `tool: None` (arrays drain via `IgnoredAny`), while malformed syntax or
+// `serde_json`-rejected tokens (`1e999`, lone surrogates, or recursion-limit overflow) abort the
+// enclosing decode, matching `details::calls`.
+map_visitor!('de, RawCall<'de>, RawCall::default(), |map| {
+    let mut out = RawCall::default();
+    while let Some(KeyStr(key)) = map.next_key::<KeyStr<'de>>()? {
+        match &*key {
+            "tool" => out.tool = map.next_value::<StrictLenientStr<'de>>()?.0,
+            "status" => {
+                out.status = match map.next_value::<StrictLenientStr<'de>>()?.0.as_deref() {
+                    Some("running") => CallStatus::Running,
+                    Some("error") => CallStatus::Error,
+                    Some("interrupted") => CallStatus::Interrupted,
+                    _ => CallStatus::Other,
+                };
             }
-
-            fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
-                let mut out = RawCall::default();
-                while let Some(KeyStr(key)) = map.next_key::<KeyStr<'de>>()? {
-                    match &*key {
-                        "tool" => out.tool = map.next_value::<StrictLenientStr<'de>>()?.0,
-                        "status" => {
-                            out.status = match map.next_value::<StrictLenientStr<'de>>()?.0.as_deref() {
-                                Some("running") => CallStatus::Running,
-                                Some("error") => CallStatus::Error,
-                                Some("interrupted") => CallStatus::Interrupted,
-                                _ => CallStatus::Other,
-                            };
-                        }
-                        "input" => out.input = map.next_value::<Option<&'de RawValue>>()?,
-                        _ => {
-                            map.next_value::<de::IgnoredAny>()?;
-                        }
-                    }
-                }
-                Ok(out)
+            "input" => out.input = map.next_value::<Option<&'de RawValue>>()?,
+            _ => {
+                map.next_value::<de::IgnoredAny>()?;
             }
         }
-        d.deserialize_map(V)
+    }
+    Ok(out)
+});
+
+/// Caps upfront ring capacity so an arbitrarily large `limit` cannot over-allocate before reading.
+const INITIAL_RING_CAP: usize = 64;
+
+#[derive(Default)]
+struct CallRing<'a> {
+    hidden: usize,
+    visible: Vec<RawCall<'a>>,
+}
+
+struct ToolCallsSeed(usize);
+
+impl<'de> DeserializeSeed<'de> for ToolCallsSeed {
+    type Value = CallRing<'de>;
+
+    fn deserialize<D: Deserializer<'de>>(self, d: D) -> Result<Self::Value, D::Error> {
+        d.deserialize_seq(self)
+    }
+}
+
+impl<'de> Visitor<'de> for ToolCallsSeed {
+    type Value = CallRing<'de>;
+
+    fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("a toolCalls array")
+    }
+
+    fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
+        let limit = self.0;
+        let mut visible = Vec::with_capacity(limit.min(INITIAL_RING_CAP));
+        let mut head = 0usize;
+        let mut hidden = 0usize;
+        while let Some(call) = seq.next_element::<RawCall<'de>>()? {
+            if call.tool.is_none() {
+                continue;
+            }
+            if limit == 0 {
+                hidden += 1;
+                continue;
+            }
+            if visible.len() == limit {
+                visible[head] = call;
+                head += 1;
+                if head == limit {
+                    head = 0;
+                }
+                hidden += 1;
+            } else {
+                visible.push(call);
+            }
+        }
+        if head > 0 {
+            visible.rotate_left(head);
+        }
+        Ok(CallRing { hidden, visible })
+    }
+}
+
+struct MetaSeed(usize);
+
+impl<'de> DeserializeSeed<'de> for MetaSeed {
+    type Value = CallRing<'de>;
+
+    fn deserialize<D: Deserializer<'de>>(self, d: D) -> Result<Self::Value, D::Error> {
+        d.deserialize_map(self)
+    }
+}
+
+impl<'de> Visitor<'de> for MetaSeed {
+    type Value = CallRing<'de>;
+
+    fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("execute metadata object")
+    }
+
+    fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
+        let mut calls: Option<CallRing<'de>> = None;
+        while let Some(KeyStr(key)) = map.next_key::<KeyStr<'de>>()? {
+            if &*key == "toolCalls" {
+                if calls.is_some() {
+                    return Err(de::Error::duplicate_field("toolCalls"));
+                }
+                calls = Some(map.next_value_seed(ToolCallsSeed(self.0))?);
+            } else {
+                // Match `serde_derive` / `details::calls::MetaCalls` (`ignore_value`) so unknown
+                // sibling fields (such as large escaped `output`) skip without copying into
+                // `serde_json`'s scratch buffer and match prior `1e999` / lone-surrogate handling.
+                map.next_value::<de::IgnoredAny>()?;
+            }
+        }
+        Ok(calls.unwrap_or_default())
     }
 }
 
 fn build_flat_calls_plan(raw_meta: &str, limit: usize) -> FlatCallsPlan {
-    #[derive(serde::Deserialize)]
-    struct Meta<'a> {
-        #[serde(borrow, default, rename = "toolCalls")]
-        tool_calls: Vec<&'a RawValue>,
-    }
-    let Ok(meta) = serde_json::from_str::<Meta<'_>>(raw_meta) else {
+    let mut de = serde_json::Deserializer::from_str(raw_meta);
+    let Ok(parsed) = MetaSeed(limit).deserialize(&mut de) else {
         return FlatCallsPlan::default();
     };
-    let valid: Vec<_> = meta
-        .tool_calls
-        .into_iter()
-        .filter_map(|rv| {
-            let c = serde_json::from_str::<RawCall<'_>>(rv.get()).ok()?;
-            let tool = c.tool?;
-            Some((tool, c.status, c.input))
-        })
-        .collect();
-    let total = valid.len();
-    let hidden = total.saturating_sub(limit);
-    let visible = valid
-        .into_iter()
-        .skip(hidden)
-        .map(|(tool, status, raw_in)| {
-            let input = raw_in
-                .and_then(|rv| serde_json::from_str::<InputSummary>(rv.get()).ok())
-                .unwrap_or_default();
-            FlatCall {
-                tool: tool.into_owned().into_boxed_str(),
-                args_summary: input.summary.map(String::into_boxed_str),
-                raw_input_range: input
-                    .has_entries
-                    .then(|| raw_in.and_then(|rv| subslice_range(raw_meta, rv.get())))
-                    .flatten(),
-                running: status == CallStatus::Running,
-                failed: status == CallStatus::Error,
-                interrupted: status == CallStatus::Interrupted,
-            }
-        })
-        .collect::<Vec<_>>()
-        .into_boxed_slice();
-    FlatCallsPlan { hidden, visible }
+    if de.end().is_err() {
+        return FlatCallsPlan::default();
+    }
+    let mut visible = Vec::with_capacity(parsed.visible.len());
+    for c in parsed.visible {
+        let Some(tool) = c.tool else { continue };
+        let input = c
+            .input
+            .and_then(|raw| serde_json::from_str::<InputSummary>(raw.get()).ok())
+            .unwrap_or_default();
+        visible.push(FlatCall {
+            tool: tool.into_owned().into_boxed_str(),
+            args_summary: input.summary.map(String::into_boxed_str),
+            raw_input_range: input
+                .has_entries
+                .then(|| c.input.and_then(|raw| subslice_range(raw_meta, raw.get())))
+                .flatten(),
+            running: c.status == CallStatus::Running,
+            failed: c.status == CallStatus::Error,
+            interrupted: c.status == CallStatus::Interrupted,
+        });
+    }
+    FlatCallsPlan { hidden: parsed.hidden, visible: visible.into_boxed_slice() }
 }
 
 const FLAT_CALLS_CAP: usize = 8;
@@ -140,7 +209,7 @@ const FLAT_CALLS_MAX_BYTES: usize = 2 << 20;
 type PlanKey = (Box<str>, u64, usize);
 
 thread_local! {
-    static FLAT_CALLS_CACHE: RefCell<VecDeque<(PlanKey, usize, Rc<FlatCallsPlan>)>> = const { RefCell::new(VecDeque::new()) };
+    static FLAT_CALLS_CACHE: RefCell<Vec<(PlanKey, usize, Rc<FlatCallsPlan>)>> = const { RefCell::new(Vec::new()) };
     static FLAT_CALLS_REST: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 

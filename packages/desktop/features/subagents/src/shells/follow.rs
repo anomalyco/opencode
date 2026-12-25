@@ -6,10 +6,13 @@
 //! cursor, and a shell the server no longer knows is never asked for again. Each showing is a
 //! generation of its own, so a read the previous one started lands nowhere.
 
+use std::collections::HashMap;
+
 use super::tail::{self, Page, Tail, TailEffect, TailEvent, Text};
 
 /// Shells whose read output stays once their console is gone (`remember(outputs, …, 32)`).
 const KEPT: usize = 32;
+const INDEX_THRESHOLD: usize = 16;
 
 /// One shell's follower.
 #[derive(Clone, Debug, PartialEq)]
@@ -122,9 +125,15 @@ impl Followers {
             }
         }
         let mut out = Vec::new();
+        let shown_last: Option<HashMap<&str, usize>> = (shown.len() > INDEX_THRESHOLD)
+            .then(|| shown.iter().enumerate().map(|(i, (s, ..))| (s.as_str(), i)).collect());
         for ((entry_scope, id), entry) in &mut self.entries {
             if let Entry::Shown { tail, rev, .. } = entry
-                && (entry_scope.as_str() != scope || !shown.iter().any(|(s, ..)| s == id))
+                && (entry_scope.as_str() != scope
+                    || match &shown_last {
+                        Some(map) => !map.contains_key(id.as_str()),
+                        None => !shown.iter().any(|(s, ..)| s.as_str() == id.as_str()),
+                    })
             {
                 let rev = *rev;
                 let complete = matches!(tail, Tail::Complete { .. });
@@ -140,40 +149,44 @@ impl Followers {
                 *entry = if missing { Entry::Missing { text, rev } } else { Entry::Kept { text, complete, rev } };
             }
         }
-        for (id, directory, running) in shown {
-            let at = self.entries.iter().position(|((s, k), _)| s.as_str() == scope && k == id);
-            let entry = at.map(|i| self.entries.remove(i).1);
-            let (entry, effects) = match entry {
-                Some(Entry::Shown { generation, directory, tail, rev }) => {
-                    let (tail, effects) = tail::step(tail, TailEvent::Running(*running));
-                    (Entry::Shown { generation, directory, tail, rev }, effects.into_iter().map(|e| (generation, e)).collect())
+        if let Some(last) = shown_last {
+            let mut taken: HashMap<String, Entry> = HashMap::new();
+            self.entries.retain_mut(|((s, k), e)| {
+                if s.as_str() == scope && last.contains_key(k.as_str()) {
+                    let prev = std::mem::replace(e, Entry::Missing { text: Text::default(), rev: 0 });
+                    taken.insert(std::mem::take(k), prev);
+                    return false;
                 }
-                Some(Entry::Missing { text, rev }) => (Entry::Missing { text, rev }, Vec::new()),
-                kept => {
-                    self.issued += 1;
-                    self.version += 1;
-                    let (tail, effects, rev) = match kept {
-                        Some(Entry::Kept { text, complete, rev }) => {
-                            let (tail, effects) = tail::resume(text, complete, *running);
-                            (tail, effects, rev)
-                        }
-                        _ => {
-                            let (tail, effects) = tail::start(*running);
-                            self.next_entry_rev = self.next_entry_rev.wrapping_add(1);
-                            (tail, effects, self.next_entry_rev)
-                        }
-                    };
-                    (Entry::Shown { generation: self.issued, directory: directory.clone(), tail, rev }, effects.into_iter().map(|e| (self.issued, e)).collect())
+                true
+            });
+            for (i, (id, directory, running)) in shown.iter().enumerate() {
+                let entry = self.advance_shown(scope, id, directory, *running, taken.remove(id.as_str()), &mut out);
+                if last.get(id.as_str()).is_some_and(|&at| at > i) {
+                    taken.insert(id.clone(), entry);
+                } else {
+                    self.entries.push(((scope.to_owned(), id.clone()), entry));
                 }
-            };
-            out.extend(effects.into_iter().map(|(generation, effect)| Effect {
-                scope: scope.to_owned(),
-                id: id.clone(),
-                generation,
-                directory: directory.clone(),
-                effect,
-            }));
-            self.entries.push(((scope.to_owned(), id.clone()), entry));
+            }
+        } else if !shown.is_empty() {
+            let mut slots: [Option<Entry>; INDEX_THRESHOLD] = [const { None }; INDEX_THRESHOLD];
+            self.entries.retain_mut(|((s, k), e)| {
+                if s.as_str() == scope
+                    && let Some(slot) = shown.iter().position(|(id, ..)| id.as_str() == k.as_str())
+                {
+                    slots[slot] = Some(std::mem::replace(e, Entry::Missing { text: Text::default(), rev: 0 }));
+                    return false;
+                }
+                true
+            });
+            for (i, (id, directory, running)) in shown.iter().enumerate() {
+                let slot = shown.iter().position(|(s, ..)| s == id).unwrap_or(i);
+                let entry = self.advance_shown(scope, id, directory, *running, slots[slot].take(), &mut out);
+                if shown[i + 1..].iter().any(|(s, ..)| s == id) {
+                    slots[slot] = Some(entry);
+                } else {
+                    self.entries.push(((scope.to_owned(), id.clone()), entry));
+                }
+            }
         }
         // Keep at most 32 off-screen tails (`Entry::Kept` + nonempty `Entry::Missing`), oldest
         // first: drop excess `Kept` entries and clear excess `Missing` output buffers to 0 B while
@@ -214,6 +227,51 @@ impl Followers {
             }
         }
         out
+    }
+
+    fn advance_shown(
+        &mut self,
+        scope: &str,
+        id: &str,
+        directory: &str,
+        running: bool,
+        entry: Option<Entry>,
+        out: &mut Vec<Effect>,
+    ) -> Entry {
+        let (entry, effects) = match entry {
+            Some(Entry::Shown { generation, directory, tail, rev }) => {
+                let (tail, effects) = tail::step(tail, TailEvent::Running(running));
+                (Entry::Shown { generation, directory, tail, rev }, effects.into_iter().map(|e| (generation, e)).collect())
+            }
+            Some(Entry::Missing { text, rev }) => (Entry::Missing { text, rev }, Vec::new()),
+            kept => {
+                self.issued += 1;
+                self.version += 1;
+                let (tail, effects, rev) = match kept {
+                    Some(Entry::Kept { text, complete, rev }) => {
+                        let (tail, effects) = tail::resume(text, complete, running);
+                        (tail, effects, rev)
+                    }
+                    _ => {
+                        let (tail, effects) = tail::start(running);
+                        self.next_entry_rev = self.next_entry_rev.wrapping_add(1);
+                        (tail, effects, self.next_entry_rev)
+                    }
+                };
+                (
+                    Entry::Shown { generation: self.issued, directory: directory.to_owned(), tail, rev },
+                    effects.into_iter().map(|e| (self.issued, e)).collect(),
+                )
+            }
+        };
+        out.extend(effects.into_iter().map(|(generation, effect)| Effect {
+            scope: scope.to_owned(),
+            id: id.to_owned(),
+            generation,
+            directory: directory.to_owned(),
+            effect,
+        }));
+        entry
     }
 
     /// A read of shell `id` in `generation` landed: a page, `Err(true)` for a shell the server

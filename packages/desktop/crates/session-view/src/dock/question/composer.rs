@@ -103,6 +103,7 @@ fn custom_mark_press_ops(s: &mut dyn ops::DockOps, bound: &BoundRequest) {
 #[inline(never)]
 fn footer_press_ops(s: &mut dyn ops::DockOps, bound: &BoundRequest, tx: &mut Tx) {
     let Some(f) = asking_for_ops(s, bound) else { return };
+    ops::question_cancel_confirm(s, tx);
     s.dock().note_interacted(&f.id);
     let (tab, _) = place_dock(s.dock(), &f);
     s.composer_edit_mut().focused = false;
@@ -135,11 +136,11 @@ mod face_ops {
         fn busy(&self, f: &Form) -> bool;
         fn active_option(&self, f: &Form, tab: usize, n: usize, editing_here: bool) -> Option<usize>;
         fn header_tint(&self, form_id: &str, live: bool) -> bool;
-        fn markdown_view(&self, p: &Pal, text: &str) -> El;
+        fn markdown_view(&self, p: &Pal, scope: &str, width: f32, text: &str) -> El;
         fn problem(&self, f: &Form, tab: usize) -> Option<Problem>;
         fn header(&self, p: &Pal, a: HeaderArgs<'_>) -> El;
         fn attach_answers_key(&self, answers: El, bound: &Rc<BoundRequest>) -> El;
-        fn attach_option_row(&self, row_el: El, bound: &Rc<BoundRequest>, i: usize) -> El;
+        fn attach_option_row(&self, row_el: El, bound: &Rc<BoundRequest>, tab: usize, i: usize) -> El;
         fn options_scroll(&self, form_id: &str, tab: usize, outer: El, answers: El) -> El;
         fn wrap_body_card(&self, p: &Pal, a: BodyCardArgs) -> El;
         fn build_custom_input(&self, p: &Pal, a: CustomInputArgs<'_>) -> El;
@@ -162,7 +163,16 @@ mod face_ops {
             active_option_ops(self, f, tab, n, editing_here)
         }
         fn header_tint(&self, form_id: &str, live: bool) -> bool { composer_fold::header_tint(self, form_id, live) }
-        fn markdown_view(&self, p: &Pal, text: &str) -> El { crate::timeline::parts::markdown_view::<S>(p, text, 1.0, false) }
+        fn markdown_view(&self, p: &Pal, scope: &str, width: f32, text: &str) -> El {
+            <S as crate::TimelineHost>::enter_code_blocks(self, <S as crate::TimelineHost>::active_session_id(self), || {
+                crate::style::markdown_styled_wrap_scanned::<S>(
+                    p, text, 1.0, false, true, crate::style::markdown_style(p, p.text, width), &[],
+                    crate::copied::shared(self), || None, || None, &[], None, None,
+                    crate::style::CodeWrap::of(self, scope).with_overflow_frame(Some(Rc::from("q-details-wrap"))),
+                    None, None, 0,
+                )
+            })
+        }
         fn problem(&self, f: &Form, tab: usize) -> Option<Problem> { problem(self, f, tab) }
         fn header(&self, p: &Pal, a: HeaderArgs<'_>) -> El {
             composer_fold::header(self, p, a.f, a.bound, a.tab, a.details, a.minimized, a.live)
@@ -171,14 +181,14 @@ mod face_ops {
             let b = Rc::clone(bound);
             answers.on_key(move |s: &mut S, ev, tx| key_for_ops(s, &b, ev, tx))
         }
-        fn attach_option_row(&self, row_el: El, bound: &Rc<BoundRequest>, i: usize) -> El {
+        fn attach_option_row(&self, row_el: El, bound: &Rc<BoundRequest>, tab: usize, i: usize) -> El {
             let b_hover = Rc::clone(bound);
             let b_press = Rc::clone(bound);
             row_el
                 .on_hover_change(move |s: &mut S, inside: bool, _tx: &mut Tx| {
                     if inside { hover_option(s, &b_hover, i); }
                 })
-                .on_press(move |s: &mut S, tx: &mut Tx| press_option(s, &b_press, i, tx))
+                .on_press(move |s: &mut S, tx: &mut Tx| press_option(s, &b_press, tab, i, tx))
         }
         fn options_scroll(&self, form_id: &str, tab: usize, outer: El, answers: El) -> El {
             options_scroll(self, form_id, tab, outer, answers)
@@ -239,7 +249,10 @@ fn face_inner(s: &dyn face_ops::FaceOps, p: &Pal, f: &Form, bound: std::rc::Rc<B
 
     let text_of = field_prompt(field);
     let markdown_el = prompt_has_markdown(minimized, text_of).then(|| {
-        readable(p, col().key("q-text").w_full().child(s.markdown_view(p, text_of)))
+        let scope = format!("q-{}-md-{tab}", f.id);
+        let width = composer_fold::prompt_width(f.fields.len(), minimized);
+        // `finish_markdown_el` clears `selection_group` for timeline callers; `q-text` sits in the dock outside `timeline/chrome.rs`'s group.
+        readable(p, col().key("q-text").w_full().selection_group(true).child(s.markdown_view(p, &scope, width, text_of)))
     });
     let checked = (!minimized).then(|| s.dock().state.for_form(&f.id).and_then(|a| a.checked)).flatten();
     let prob = (checked == Some(tab)).then(|| s.problem(f, tab)).flatten();
@@ -254,7 +267,7 @@ fn face_inner(s: &dyn face_ops::FaceOps, p: &Pal, f: &Form, bound: std::rc::Rc<B
             p,
             OptionsListParams { tab, text_of, list: &list, picks, multi, reduced, live, active, header_tint },
             &|answers| s.attach_answers_key(answers, &bound),
-            &|row_el, i| s.attach_option_row(row_el, &bound, i),
+            &|row_el, i| s.attach_option_row(row_el, &bound, tab, i),
         );
         let scroll = s.options_scroll(&f.id, tab, col().shrink().min_h(0.0).ml(-10.0).mr(-6.0), answers);
         (first_has_desc, Some(scroll))
@@ -275,20 +288,23 @@ fn face_inner(s: &dyn face_ops::FaceOps, p: &Pal, f: &Form, bound: std::rc::Rc<B
     let has_text = !shown_edit.text.trim().is_empty();
     let (unchosen, custom_chosen, mark_shown) = (!on && has_text, on && has_text, shown_edit.focused || has_text);
     let input = s.build_custom_input(p, CustomInputArgs { f, bound: &bound, tab, live, unchosen });
-    let custom_mark = (n > 0).then(|| {
-        let btn = custom_mark_face(p, multi, custom_chosen, mark_shown, reduced);
+    let show_custom_mark = multi && n > 0;
+    let custom_mark = show_custom_mark.then(|| {
+        let btn = custom_mark_face(p, custom_chosen, mark_shown, reduced);
         if live && mark_shown && has_text {
             s.attach_custom_mark(btn, &bound)
         } else {
             btn.disabled(true).focusable(false)
         }
     });
-    let input_wrap = input_wrap_el(input, n, mark_shown, reduced);
+    let input_wrap = input_wrap_el(input, show_custom_mark, mark_shown, reduced);
     let advance_btn = advance_button_face(p, f.last(tab), live);
     let advance_btn = if live { s.attach_advance(advance_btn, &bound) } else { advance_btn };
     let mut footer = composer_footer_frame(p, s.dock_fade(), allow_custom, custom_mark, input_wrap, advance_btn);
     if live && allow_custom {
-        footer = s.attach_footer_press(footer, &bound);
+        // Keep the clickable padding wrapper a non-focusable group so it does not become an
+        // opaque unnamed button swallowing `q-input` and `q-next` in screen-reader browse mode.
+        footer = s.attach_footer_press(footer, &bound).role("group").focusable(false);
     }
     vec![body, footer]
 }
@@ -306,16 +322,28 @@ fn key_ops(s: &mut dyn ops::DockOps, ev: &KeyEvent, tx: &mut Tx) -> bool {
 }
 
 #[inline(never)]
-fn key_for_ops(s: &mut dyn ops::DockOps, bound: &BoundRequest, ev: &KeyEvent, tx: &mut Tx) -> bool {
+fn key_for_ops(
+    s: &mut dyn ops::DockOps,
+    bound: &std::rc::Rc<BoundRequest>,
+    ev: &KeyEvent,
+    tx: &mut Tx,
+) -> bool {
     let Some(f) = asking_for_ops(s, bound) else { return false };
-    key_with_ops(s, f, ev, tx)
+    key_with_ops(s, bound, f, ev, tx)
 }
 
 #[inline(never)]
-fn key_with_ops(s: &mut dyn ops::DockOps, f: Form, ev: &KeyEvent, tx: &mut Tx) -> bool {
+fn key_with_ops(
+    s: &mut dyn ops::DockOps,
+    bound: &std::rc::Rc<BoundRequest>,
+    f: Form,
+    ev: &KeyEvent,
+    tx: &mut Tx,
+) -> bool {
     let (tab, _) = place_dock(s.dock(), &f);
-    let editing_here = editing_key_dock(s.dock(), &f.id, &f.fields[tab].key) || tx.focused() == Some("q-input");
-    if !editing_here && !focus_in_dock(tx.focused()) {
+    let focused = effective_focus(tx);
+    let editing_here = editing_key_dock(s.dock(), &f.id, &f.fields[tab].key) || focused == Some("q-input");
+    if !editing_here && !focus_in_dock(focused) {
         return false;
     }
     if s.dock_busy(&f.id) {
@@ -333,7 +361,7 @@ fn key_with_ops(s: &mut dyn ops::DockOps, f: Form, ev: &KeyEvent, tx: &mut Tx) -
         }
         return true;
     }
-    if ops::question_step_back_or_advance(s, &f, tab, ev, true, enter_answer_ops, tx) {
+    if ops::question_step_back_or_advance(s, bound, &f, tab, ev, submit_list_answer_ops, tx) {
         return true;
     }
     let nav_step = opencode_ui::popover::nav_step_tx(ev, false, tx);
@@ -346,6 +374,9 @@ fn key_with_ops(s: &mut dyn ops::DockOps, f: Form, ev: &KeyEvent, tx: &mut Tx) -
     {
         return false;
     }
+    if s.dock().confirm.is_for(&f.id) {
+        return true;
+    }
     let field = &f.fields[tab];
     let (n, allow_custom) = (row_count(field), has_custom(field));
     let active = active_option_ops(s, &f, tab, n, false);
@@ -354,7 +385,7 @@ fn key_with_ops(s: &mut dyn ops::DockOps, f: Form, ev: &KeyEvent, tx: &mut Tx) -
         classify_option_key(
             ev,
             nav_step,
-            tx.focused(),
+            effective_focus(tx),
             tx.key_repeat(),
             n,
             allow_custom,
@@ -377,7 +408,7 @@ fn key_with_ops(s: &mut dyn ops::DockOps, f: Form, ev: &KeyEvent, tx: &mut Tx) -
         }
         OptionKeyAction::Submit => {
             if ops::question_begin_submit_key(s, &f, tx) {
-                enter_answer_ops(s, &f, tab, tx);
+                submit_list_answer_ops(s, bound, &f, tab, tx);
             }
             true
         }
@@ -396,6 +427,11 @@ fn key_with_ops(s: &mut dyn ops::DockOps, f: Form, ev: &KeyEvent, tx: &mut Tx) -
             if is_digit && !f.multi(tab) && !s.dock().allow_submit_key(&f.id, s.clock()) {
                 return true;
             }
+            let confirm_value = if is_digit && !f.multi(tab) {
+                option_value_dock(&f, tab, i)
+            } else {
+                None
+            };
             s.dock().note_interacted(&f.id);
             ops::question_select(s, &f, tab, i);
             let d = ensure_dock_mut(s.dock_mut(), &f);
@@ -408,9 +444,11 @@ fn key_with_ops(s: &mut dyn ops::DockOps, f: Form, ev: &KeyEvent, tx: &mut Tx) -
                 },
             );
             if is_digit && !f.multi(tab) {
-                ops::question_next(s, &f, tx)
+                if let Some(value) = confirm_value {
+                    ops::question_confirm_single(s, &f, std::rc::Rc::clone(bound), tab, value, tx);
+                }
             } else {
-                reveal_option(&f.id, tab, i, tx)
+                reveal_option(&f.id, tab, i, tx);
             }
             true
         }
@@ -474,18 +512,30 @@ fn leave_composer_field_ops(s: &mut dyn ops::DockOps, f: &Form, tab: usize, tx: 
 }
 
 #[inline(never)]
-fn enter_answer_ops(s: &mut dyn ops::DockOps, f: &Form, tab: usize, tx: &mut Tx) {
+fn submit_list_answer_ops(
+    s: &mut dyn ops::DockOps,
+    bound: &std::rc::Rc<BoundRequest>,
+    f: &Form,
+    tab: usize,
+    tx: &mut Tx,
+) {
     let has_typed = s.dock().custom_on(&f.key(tab)) && has_typed_text_dock(s.dock(), f, tab, true);
-    let editing_here = editing_key_dock(s.dock(), &f.id, &f.fields[tab].key) || tx.focused() == Some("q-input");
-    let in_list = tx
-        .focused()
+    let focused = effective_focus(tx);
+    let editing_here = editing_key_dock(s.dock(), &f.id, &f.fields[tab].key) || focused == Some("q-input");
+    let in_list = focused
         .is_some_and(|k| k.starts_with("q-options-") || k.starts_with("q-opt-"))
-        || (tx.focused().is_none() && !has_typed);
+        || (focused.is_none() && !has_typed);
     if in_list
         && let Some(i) = active_option_ops(s, f, tab, row_count(&f.fields[tab]), editing_here)
         && !f.multi(tab)
+        && let Some(value) = option_value_dock(f, tab, i)
     {
+        let already_picked = s.dock().picks.get(&f.key(tab)).is_some_and(|p| p.contains(&value));
         ops::question_select(s, f, tab, i);
+        if !already_picked {
+            ops::question_confirm_single(s, f, std::rc::Rc::clone(bound), tab, value, tx);
+            return;
+        }
     }
     ops::question_next(s, f, tx);
 }
@@ -511,19 +561,20 @@ pub(super) fn land_ops(s: &mut dyn ops::DockOps, f: &Form, tab: usize, tx: &mut 
     }
 }
 
-fn advance_next(s: &mut dyn ops::DockOps, f: &Form, _tab: usize, tx: &mut Tx) {
+fn advance_next(s: &mut dyn ops::DockOps, _bound: &std::rc::Rc<BoundRequest>, f: &Form, _tab: usize, tx: &mut Tx) {
     ops::question_next(s, f, tx);
 }
 
 #[inline]
-fn typed_key_with<S: DockHost>(s: &mut S, f: Form, ev: &KeyEvent, tx: &mut Tx) -> bool {
-    typed_key_with_ops(s, f, ev, tx)
+fn typed_key_with<S: DockHost>(s: &mut S, bound: &std::rc::Rc<BoundRequest>, f: Form, ev: &KeyEvent, tx: &mut Tx) -> bool {
+    typed_key_with_ops(s, bound, f, ev, tx)
 }
 
 /// Composer custom-field keys (`session-question-dock-classic.tsx:880-942`).
 #[inline(never)]
-fn typed_key_with_ops(s: &mut dyn ops::DockOps, f: Form, ev: &KeyEvent, tx: &mut Tx) -> bool {
+fn typed_key_with_ops(s: &mut dyn ops::DockOps, bound: &std::rc::Rc<BoundRequest>, f: Form, ev: &KeyEvent, tx: &mut Tx) -> bool {
     let (tab, _) = place_dock(s.dock(), &f);
+    ops::question_cancel_confirm(s, tx);
     if s.dock_busy(&f.id) {
         return is_busy_key(ev, tx);
     }
@@ -531,7 +582,7 @@ fn typed_key_with_ops(s: &mut dyn ops::DockOps, f: Form, ev: &KeyEvent, tx: &mut
         leave_composer_field_ops(s, &f, tab, tx);
         return true;
     }
-    if ops::question_step_back_or_advance(s, &f, tab, ev, true, advance_next, tx) {
+    if ops::question_step_back_or_advance(s, bound, &f, tab, ev, advance_next, tx) {
         return true;
     }
     if opencode_ui::popover::nav_step_tx(ev, false, tx) == Some(-1) {

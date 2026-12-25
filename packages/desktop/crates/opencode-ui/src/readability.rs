@@ -56,9 +56,9 @@ impl TableLook {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 #[repr(u8)]
 pub enum TableWidth {
-    #[default]
     Column = 0,
     BleedRight = 1,
+    #[default]
     BleedSymmetric = 2,
 }
 
@@ -66,9 +66,9 @@ pub enum TableWidth {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 #[repr(u8)]
 pub enum TableFade {
+    #[default]
     Pt16 = 0,
     Pt36 = 1,
-    #[default]
     Pt56 = 2,
 }
 
@@ -115,9 +115,9 @@ thread_local! {
     static DILATED: Cell<bool> = const { Cell::new(false) };
     static DEFAULT_LOOK: Cell<LookSource> = const { Cell::new(LookSource::Knobs(TableLook::ConsoleV2)) };
     static LOOK: Cell<LookSource> = const { Cell::new(LookSource::Knobs(TableLook::ConsoleV2)) };
-    static TABLE_WIDTH: Cell<TableWidth> = const { Cell::new(TableWidth::Column) };
+    static TABLE_WIDTH: Cell<TableWidth> = const { Cell::new(TableWidth::BleedSymmetric) };
     static TABLE_HUG: Cell<bool> = const { Cell::new(true) };
-    static TABLE_FADE: Cell<TableFade> = const { Cell::new(TableFade::Pt56) };
+    static TABLE_FADE: Cell<TableFade> = const { Cell::new(TableFade::Pt16) };
     static TABLE_COLUMNS: Cell<TableColumns> = const { Cell::new(TableColumns::Proportional) };
     static USER_MARKDOWN: Cell<bool> = const { Cell::new(true) };
 }

@@ -10,7 +10,7 @@
 //!   shared-pointer deduplication counts, cold raw logical bytes, and read-only `cold_pack` timing.
 //! - **Off-allocator rows & GPU residency separation:** `native.storage.sqlite` (C `malloc`,
 //!   falling back to SQLite's page-cache ceiling up to `2 MiB` when `alloc-sites` memstatus is
-//!   off) and `app.office.shared_surfaces` (macOS host Mach IOSurface receiver table) live outside
+//!   off), `app.office.shared_surfaces` (macOS IOSurface table), and `native.terminal.wasm_scratch` live outside
 //!   Rust `GlobalAlloc` (`heapLive`) and should be excluded when comparing against `heapLive`
 //!   (they reconcile against OS `rss`/`footprint`). Logical GPU resources (`MemoryDomain::GpuLogical`
 //!   in `memory.residency`) are strictly separate from both `memory.breakdown` / `heapLive` and
@@ -164,6 +164,8 @@ pub(super) fn collect(app: &App, now: Instant, has_rune_rewind: bool) -> Breakdo
     push("app.storage.cache", storage_cache);
     push("native.storage.sqlite", storage_sqlite);
     push("app.terminal", crate::terminal::split::estimated_bytes(app));
+    #[cfg(target_arch = "wasm32")]
+    push("native.terminal.wasm_scratch", crate::terminal::split::guest_scratch_bytes(app));
     push("app.ui.terminal_fonts", opencode_ui::terminal_font::interned_bytes());
     push("app.ui.themes", opencode_ui::themes::estimated_bytes());
     push("app.i18n", opencode_i18n::estimated_bytes());
@@ -528,6 +530,7 @@ fn collect_plugins(app: &App, seen_bytes: &mut HashSet<usize>) -> [(&'static str
         .saturating_add(crate::plugin_host::services::mentions::estimated_bytes(app))
         .saturating_add(crate::plugin_host::native::tree::estimated_bytes(app))
         .saturating_add(crate::plugin_host::native::sidebar::estimated_bytes(app))
+        .saturating_add(crate::plugin_host::native::terminal::estimated_bytes())
         .saturating_add(crate::plugin_host::runtime::boot::watch::estimated_bytes(app))
         .saturating_add(opencode_plugin_runtime::contracts::registries_estimated_bytes(seen_bytes, data_bytes));
     let mut plugin_images = 0usize;
@@ -701,7 +704,7 @@ fn deps_bytes(deps: &Vec<crate::plugin_host::cx::Dep>) -> usize {
             | Dep::DiffMeta(s)
             | Dep::NarrowReview(s)
             | Dep::Files(s)
-            | Dep::FilesTree(s)
+            | Dep::FilesTree(s) | Dep::FilesTreeView(s)
             | Dep::Terminals(s)
             | Dep::TerminalScreen(s)
             | Dep::TimelineTurns(s)

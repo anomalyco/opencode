@@ -124,22 +124,23 @@ fn find_ascii_ci(hay: &[u8], pat: &[u8], mut from: usize, max_start_excl: usize)
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-fn contains_folded(mode: SearchFold, text: &str, needle: &str) -> bool {
+fn contains_folded(mode: SearchFold, text: &str, needle: &str, scratch: &mut String) -> bool {
     if text.is_ascii() {
         needle.is_empty()
             || find_ascii_ci(text.as_bytes(), needle.as_bytes(), 0, text.len()).is_some()
     } else {
-        mode.fold(text).contains(needle)
+        mode.fold_into(text, scratch);
+        scratch.contains(needle)
     }
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-fn score_prepared(hit: &Hit, query: &PreparedQuery, now_ms: i64) -> i32 {
+fn score_prepared(hit: &Hit, query: &PreparedQuery, now_ms: i64, scratch: &mut String) -> i32 {
     let mut score = hit.kind.weight() + recency(now_ms, hit.updated_ms);
     if !query.needle.is_empty() {
-        if contains_folded(query.mode, &hit.title, &query.needle) {
+        if contains_folded(query.mode, &hit.title, &query.needle, scratch) {
             score += 6_000;
-        } else if contains_folded(query.mode, &hit.body, &query.needle) {
+        } else if contains_folded(query.mode, &hit.body, &query.needle, scratch) {
             score += 3_000;
         }
     }
@@ -151,7 +152,8 @@ fn score_prepared(hit: &Hit, query: &PreparedQuery, now_ms: i64) -> i32 {
 
 #[cfg(not(target_arch = "wasm32"))]
 pub fn score(hit: &Hit, query: &str, now_ms: i64) -> i32 {
-    score_prepared(hit, &PreparedQuery::new(query), now_ms)
+    let mut scratch = String::new();
+    score_prepared(hit, &PreparedQuery::new(query), now_ms, &mut scratch)
 }
 
 /// Best first, at most `per_session` rows a session (its best ones); the last row kept for a
@@ -162,10 +164,11 @@ pub fn rank(hits: &[Hit], query: &str, now_ms: i64, per_session: usize) -> Vec<R
         return Vec::new();
     }
     let prepared = PreparedQuery::new(query);
+    let mut scratch = String::new();
     let mut order: Vec<(i32, usize)> = hits
         .iter()
         .enumerate()
-        .map(|(i, h)| (score_prepared(h, &prepared, now_ms), i))
+        .map(|(i, h)| (score_prepared(h, &prepared, now_ms, &mut scratch), i))
         .collect();
     order.sort_unstable_by(|(sa, a), (sb, b)| {
         let (ha, hb) = (&hits[*a], &hits[*b]);

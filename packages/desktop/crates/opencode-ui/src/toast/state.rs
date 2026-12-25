@@ -4,6 +4,7 @@
 mod inner;
 
 use std::borrow::Cow;
+use std::cell::Cell;
 
 use rune::{KeyEvent, LiveRegion, Tx};
 use rune_kit::{ToastEvent, ToastPage, ToastStack, ToastStackState, ToastTimer};
@@ -58,6 +59,10 @@ impl<S: ToastHost> inner::ToastOps for S {
 
     fn pulse_mut(&mut self) -> &mut Pulse {
         &mut ToastHost::toast_mut(self).pulse
+    }
+
+    fn armed_wake(&self) -> &Cell<Option<f64>> {
+        &ToastHost::toast(self).armed_wake
     }
 
     fn stack_state(&self) -> ToastStackState {
@@ -204,6 +209,30 @@ fn removed_by<O>(stack: &ToastStack<O>, event: &ToastEvent<O>) -> Vec<u64> {
     removed_by_in(&mut entries, stack.front().map(|f| f.key.as_str()), kind)
 }
 
+/// Keeps queued toast timers in `ToastTimer::Paused { left }` while `status_toasts` is unloaded:
+/// `ToastStack` skips `retime` and stores `Paused { left }` when `now` is non-finite, while still
+/// applying admission, replacement, dismissal, and `ToastPage` visibility updates synchronously.
+#[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+fn defer_event_timers<O>(event: ToastEvent<O>) -> ToastEvent<O> {
+    if super::split::is_ready() {
+        return event;
+    }
+    match event {
+        ToastEvent::Shown { key, options, secs, .. } => {
+            ToastEvent::Shown { key, options, secs, now: f64::NAN }
+        }
+        ToastEvent::Dismissed { id, .. } => ToastEvent::Dismissed { id, now: f64::NAN },
+        ToastEvent::PointerOver { .. } => ToastEvent::PointerOver { now: f64::NAN },
+        ToastEvent::PointerLeft { .. } => ToastEvent::PointerLeft { now: f64::NAN },
+        ToastEvent::Pressed { .. } => ToastEvent::Pressed { now: f64::NAN },
+        ToastEvent::Released { .. } => ToastEvent::Released { now: f64::NAN },
+        ToastEvent::Hotkey { .. } => ToastEvent::Hotkey { now: f64::NAN },
+        ToastEvent::Escape { .. } => ToastEvent::Escape { now: f64::NAN },
+        ToastEvent::Tick { .. } => ToastEvent::Tick { now: f64::NAN },
+        ToastEvent::Page { page, .. } => ToastEvent::Page { page, now: f64::NAN },
+    }
+}
+
 /// Steps the stack, applies non-close effects, and returns every toast id that left the stack
 /// (via `ToastEffect::Closed`, explicit dismissal, or buried-toast replacement) so callers can
 /// finish binding front state before notifying [`ToastHost::on_closed`].
@@ -216,8 +245,23 @@ fn step_stack<S: ToastHost>(
     let mut closed = removed_by(&s.toast().stack, &event);
     let (reduced, now) = (s.reduced_motion(), s.clock());
     let toast = s.toast_mut();
+    #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+    let event = defer_event_timers(event);
     let effects = toast.stack.step(event);
-    apply_toast_effects(effects, &mut toast.pulse, reduced, now, tx, &mut closed);
+    apply_toast_effects(effects, &mut toast.pulse, reduced, now, &mut closed);
+    if toast.stack.entries().is_empty() {
+        toast.pulse = Pulse::Still;
+    }
+    if let Some(tx) = tx {
+        #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+        let ready = super::split::is_ready();
+        #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
+        let ready = true;
+        let due = ready
+            .then(|| inner::earliest_due(toast.pulse.due(), toast.stack.next_due()))
+            .flatten();
+        inner::sync_wake(&toast.armed_wake, due, tx);
+    }
     closed
 }
 
@@ -267,11 +311,67 @@ fn entry_key<S: ToastHost>(s: &S, entry: &Entry<S::CustomAction>, secs: Option<f
     entry_key_in(&entry.title, parts, secs, action, &mut buttons)
 }
 
+#[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+fn next_deferred_key_seq() -> u64 {
+    thread_local! {
+        static SEQ: Cell<u64> = const { Cell::new(0) };
+    }
+    let next = SEQ.get().wrapping_add(1);
+    SEQ.set(next);
+    next
+}
+
+#[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+fn has_custom_action<C>(entry: &Entry<C>) -> bool {
+    matches!(entry.action, Some(ToastAction::Custom(_))) || !entry.buttons.is_empty()
+}
+
+/// Disambiguates colliding stack keys for host-actionable toasts (`ToastAction::Custom` or
+/// `buttons`) while `status_toasts` is unloaded or failed to load, so `ToastStack::shown` neither
+/// reuses an unseen front toast's id (which commits a prior deferred offer in `Undos::step`) nor
+/// evicts an unseen buried toast (which invokes `ToastHost::on_closed`) before first render.
+/// Plain, `CopyDetails`, and `Reveal` toasts that do not collide with a custom toast keep normal
+/// key deduplication.
+#[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+fn keep_unseen_distinct<S: ToastHost>(
+    s: &S,
+    entry: &Entry<S::CustomAction>,
+    key: String,
+) -> String {
+    if super::split::is_ready() {
+        return key;
+    }
+    let entries = s.toast().stack.entries();
+    let incoming_custom = has_custom_action(entry);
+    let collides_custom = entries.iter().any(|e| {
+        e.key == key
+            && (incoming_custom
+                || matches!(&e.options, Shown::Status(old) if has_custom_action(old)))
+    });
+    if !collides_custom {
+        return key;
+    }
+    disambiguate_unseen_key(key, &|candidate: &str| entries.iter().any(|e| e.key.as_str() == candidate))
+}
+
+#[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+#[inline(never)]
+fn disambiguate_unseen_key(key: String, has_key: &dyn Fn(&str) -> bool) -> String {
+    loop {
+        let candidate = format!("{key}\u{1e}{}", next_deferred_key_seq());
+        if !has_key(&candidate) {
+            return candidate;
+        }
+    }
+}
+
 /// Shows `entry` in front, for `secs` or until dismissed; returns its stack id. A copy still in
 /// front updates in place, and a buried one comes to the front (`showToast`'s key).
 #[inline(never)]
 pub fn show<S: ToastHost>(s: &mut S, entry: Entry<S::CustomAction>, secs: Option<f64>) -> u64 {
     let key = entry_key(s, &entry, secs);
+    #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+    let key = keep_unseen_distinct(s, &entry, key);
     let now = inner::announce_entry(
         s,
         &entry.title,
@@ -297,6 +397,10 @@ pub fn show<S: ToastHost>(s: &mut S, entry: Entry<S::CustomAction>, secs: Option
         e.id = id;
     }
     inner::notify_closed(s, closed);
+    #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+    if !s.toast().stack.entries().is_empty() {
+        super::split::request_load_or_retry();
+    }
     front.unwrap_or(0)
 }
 
@@ -319,8 +423,12 @@ fn prepare_update_in<'a>(
     secs: Option<f64>,
 ) -> (ToastTimer, Option<String>) {
     let now = s.clock();
-    // The stack holds every toast's time while spread out or hidden; a new time waits with them.
-    let held = s.stack_state().expanded() || page() == ToastPage::Hidden;
+    #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+    let unloaded = !super::split::is_ready();
+    #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
+    let unloaded = false;
+    // Hold each toast's full time while spread out, hidden, or awaiting the split chunk.
+    let held = s.stack_state().expanded() || page() == ToastPage::Hidden || unloaded;
     let same_words = old() == Some((title, description));
     prepare_update_meta(title, description, same_words, secs, held, now)
 }
@@ -434,9 +542,66 @@ pub fn dismiss_id<S: ToastHost>(s: &mut S, id: u64) {
     inner::dismiss_id(s, id);
 }
 
+#[inline(never)]
+fn sync_wake_in(s: &dyn inner::ToastOps, tx: &mut Tx) {
+    let due = if s.is_empty() {
+        None
+    } else {
+        inner::earliest_due(s.pulse_due(), s.next_due())
+    };
+    inner::sync_wake(s.armed_wake(), due, tx);
+}
+
+/// Reconciles `TOAST_WAKE_KEY` with the earliest pending pulse or expiry deadline on `s`.
+#[inline]
+pub(super) fn sync_wake<S: ToastHost>(s: &S, tx: &mut Tx) {
+    sync_wake_in(s, tx);
+}
+
+#[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+pub(super) fn cancel_wake_host<S: ToastHost>(s: &S, tx: &mut Tx) {
+    inner::disarm_wake(&s.toast().armed_wake, tx);
+}
+
+/// Anchors queued `Paused { left }` toast timers and pending pulses at `now` once
+/// `status_toasts` finishes loading, leaving timers paused if the stack is hidden or expanded.
+#[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+pub(super) fn resume_deferred<S: ToastHost>(s: &mut S, now: f64) {
+    if s.toast().stack.entries().is_empty() {
+        return;
+    }
+    let anchor = if now.is_finite() { now } else { s.clock() };
+    if !anchor.is_finite() {
+        return;
+    }
+    let toast = s.toast_mut();
+    if let Pulse::Pending { id, .. } = toast.pulse {
+        toast.pulse = Pulse::Pending { id, at: anchor };
+    }
+    let page = toast.stack.page();
+    if page == ToastPage::Shown && !toast.stack.stack().expanded() {
+        let _effects = toast.stack.step(ToastEvent::Page { page, now: anchor });
+    }
+}
+
+#[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+pub(super) fn pulse_start_ready(pulse: &mut Pulse, id: u64, now: f64) {
+    inner::pulse_start_ready(pulse, id, now);
+}
+
 /// Closes toasts whose time ran out, and the upload toast once no upload is left; wakes for the
 /// next timer.
 pub fn poll<S: ToastHost>(s: &mut S, now: f64, tx: &mut Tx) -> bool {
+    #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
+    {
+        inner::poll(s, now, tx)
+    }
+    #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+    super::split::poll(s, now, tx)
+}
+
+#[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+pub(super) fn poll_ready<S: ToastHost>(s: &mut S, now: f64, tx: &mut Tx) -> bool {
     inner::poll(s, now, tx)
 }
 
@@ -449,6 +614,14 @@ pub fn visibility<S: ToastHost>(s: &mut S, shown: bool, tx: &mut Tx) {
 /// Sonner's hotkey, Alt+T wherever focus is, spreads the stack and focuses it (its document
 /// `keydown`, which takes nothing from the field typed in).
 pub fn hotkey<S: ToastHost>(s: &mut S, ev: &KeyEvent, tx: &mut Tx) {
+    #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
+    inner::hotkey(s, ev, tx);
+    #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+    super::split::hotkey(s, ev, tx);
+}
+
+#[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+pub(super) fn hotkey_ready<S: ToastHost>(s: &mut S, ev: &KeyEvent, tx: &mut Tx) {
     inner::hotkey(s, ev, tx);
 }
 
@@ -460,5 +633,15 @@ pub(super) fn stack_key<S: ToastHost>(s: &mut S, ev: &KeyEvent, tx: &mut Tx) -> 
 
 /// Escape dismisses a persistent failure toast in front when no higher overlay owns the key.
 pub fn key<S: ToastHost>(s: &mut S, ev: &KeyEvent, tx: &mut Tx) -> bool {
+    #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
+    {
+        inner::key(s, ev, tx)
+    }
+    #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+    super::split::key(s, ev, tx)
+}
+
+#[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+pub(super) fn key_ready<S: ToastHost>(s: &mut S, ev: &KeyEvent, tx: &mut Tx) -> bool {
     inner::key(s, ev, tx)
 }

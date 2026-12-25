@@ -7,6 +7,7 @@ pub use opencode_feature_workspace_tools::fulltext::*;
 use std::borrow::Cow;
 #[cfg(feature = "perf-monitor")]
 use std::collections::HashSet;
+#[cfg(not(target_arch = "wasm32"))]
 use std::sync::Arc;
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -110,6 +111,7 @@ impl FulltextHost for App {
         match which {
             Surface::Palette
                 if self.kernel.slots.get(&crate::switcher::SWITCHER).is_open()
+                    && !self.kernel.slots.get(&crate::switcher::SWITCHER).is_picking_project(self.settings.unified_search())
                     && match self.kernel.slots.get(&crate::switcher::SWITCHER).mode {
                         crate::switcher::SwitcherMode::Commands => false,
                         // The unified dialog's Projects tab lists projects alone.
@@ -142,6 +144,12 @@ impl FulltextHost for App {
     fn surface_archived(&self, which: Surface) -> ArchivedMode {
         match which {
             Surface::Palette if FulltextHost::palette_archived(self) => ArchivedMode::ArchivedOnly,
+            Surface::Palette
+                if self.settings.unified_search()
+                    && self.kernel.slots.get(&crate::switcher::SWITCHER).mode == crate::switcher::SwitcherMode::Sessions =>
+            {
+                ArchivedMode::IncludeArchived
+            }
             Surface::Home if self.settings.new_navigation.archived => {
                 ArchivedMode::IncludeArchived
             }
@@ -258,9 +266,5 @@ impl App {
 
     pub(crate) fn fulltext_rows(&self, _which: Surface) -> &[Row] {
         &[]
-    }
-
-    pub(crate) fn fulltext_row(&self, _which: Surface, _id: &str) -> Option<(Arc<[Row]>, usize)> {
-        None
     }
 }

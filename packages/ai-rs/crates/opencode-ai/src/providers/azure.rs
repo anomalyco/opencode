@@ -1,20 +1,29 @@
 //! Azure OpenAI & Azure AI Foundry provider.
 //!
-//! Port of `packages/ai/src/providers/azure.ts` and `azure/{chat,responses,messages,images,embeddings}.ts`.
+//! Port of `packages/ai/src/providers/azure.ts` and `azure/{chat,responses,messages,images,decisions,embeddings}.ts`.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
+use serde_json::{Map, Value};
+
+use crate::api::{Api, CompactionProtocol, LanguageProtocol, WebSocketProtocolSupport};
 use crate::error::{AiError, AiErrorReason, Result};
+use crate::protocols::compaction::OpenAiResponsesEndpointCompaction;
+use crate::protocols::openai_responses::{OpenAiResponsesProtocol, WEBSOCKET_ROTATE_AFTER};
 use crate::protocols::shared::{openai_default_options, openai_responses_default_options};
 use crate::protocols::{anthropic_messages, openai_chat, openai_responses};
 use crate::provider::{AuthSource, Provider};
-use crate::schema::options::{HttpOptions, NativeOptions};
+use crate::schema::events::EventStream;
+use crate::schema::options::{HttpOptions, NativeOptions, ToolUpdateKind};
+use crate::schema::request::Request;
+use crate::schema::tools::ToolEntry;
 use crate::secret::Secret;
+use crate::transport::ExecutedResponse;
 
 define_provider_handle! {
     /// Typed Azure OpenAI & Azure AI Foundry provider handle serving Responses (default),
-    /// Chat Completions, Foundry Anthropic Messages, images, and embeddings.
+    /// Chat Completions, Foundry Anthropic Messages, images, decisions, and embeddings.
     pub struct Azure;
 }
 impl_provider_language!(Azure);
@@ -40,6 +49,7 @@ impl_provider_named_api!(
     "Build an Azure Foundry Anthropic Messages model."
 );
 impl_provider_image!(Azure);
+impl_provider_decision!(Azure);
 impl_provider_embedding!(Azure);
 
 impl Azure {
@@ -234,11 +244,12 @@ impl AzureBuilder {
             }
         };
 
-        let responses_api = openai_responses::api().with(|o| {
-            routing.apply(o);
-            o.auth = Some(openai_auth.clone());
-            o.native_defaults_fn = Some(Arc::new(openai_responses_default_options));
-        });
+        let responses_api =
+            Api::language("responses", Arc::new(AzureResponsesProtocol)).with(|o| {
+                routing.apply(o);
+                o.auth = Some(openai_auth.clone());
+                o.native_defaults_fn = Some(Arc::new(openai_responses_default_options));
+            });
 
         let chat_api = openai_chat::api().with(|o| {
             routing.apply(o);
@@ -273,6 +284,14 @@ impl AzureBuilder {
                 o.auth = Some(image_auth);
             });
             pb = pb.api(image_api);
+        }
+
+        #[cfg(feature = "decision")]
+        {
+            pb = pb.api(crate::protocols::openai_decisions::api().with(|o| {
+                routing.apply(o);
+                o.auth = Some(azure_header_auth("api-key", self.api_key.clone()));
+            }));
         }
 
         #[cfg(feature = "embedding")]
@@ -332,4 +351,134 @@ fn azure_header_auth(header: &'static str, configured: AzureKey) -> AuthSource {
 fn missing_azure_key(message: impl Into<String>) -> AiError {
     AiError::new(AiErrorReason::Authentication, message.into())
         .with_code(Some("missing_azure_api_key".into()))
+}
+
+/// Azure OpenAI Responses: reuses [`OpenAiResponsesProtocol`] with Azure's v1-only WebSocket gate
+/// (stripping `api-version` and omitting `openai-beta`) and endpoint-only compaction.
+struct AzureResponsesProtocol;
+
+impl LanguageProtocol for AzureResponsesProtocol {
+    fn id(&self) -> &'static str {
+        OpenAiResponsesProtocol.id()
+    }
+
+    fn path(&self) -> &'static str {
+        OpenAiResponsesProtocol.path()
+    }
+
+    fn supports_effort_updates(&self, request: &Request) -> bool {
+        OpenAiResponsesProtocol.supports_effort_updates(request)
+    }
+
+    fn supports_async_tools(&self) -> bool {
+        OpenAiResponsesProtocol.supports_async_tools()
+    }
+
+    fn tool_update_kinds(&self) -> &'static [ToolUpdateKind] {
+        OpenAiResponsesProtocol.tool_update_kinds()
+    }
+
+    fn tool_update_declarable(&self, entry: &ToolEntry) -> bool {
+        OpenAiResponsesProtocol.tool_update_declarable(entry)
+    }
+
+    fn tool_update_placeable(&self, request: &Request, index: usize) -> bool {
+        OpenAiResponsesProtocol.tool_update_placeable(request, index)
+    }
+
+    fn websocket_support(&self) -> Option<WebSocketProtocolSupport> {
+        let mut support = openai_responses::channel_support(
+            "azure-openai-responses",
+            "Azure OpenAI Responses",
+            Some(WEBSOCKET_ROTATE_AFTER),
+        );
+        support.enabled = Some(Box::new(azure_websocket_enabled));
+        support.url = Some(Box::new(strip_api_version));
+        Some(support)
+    }
+
+    fn compaction(&self) -> Option<Arc<dyn CompactionProtocol>> {
+        Some(Arc::new(OpenAiResponsesEndpointCompaction))
+    }
+
+    fn encode_request(&self, request: &Request) -> Result<Map<String, Value>> {
+        OpenAiResponsesProtocol.encode_request(request)
+    }
+
+    fn decode_stream(&self, request: &Request, response: ExecutedResponse) -> EventStream {
+        OpenAiResponsesProtocol.decode_stream(request, response)
+    }
+}
+
+fn azure_websocket_enabled(value: &str) -> bool {
+    let Ok(url) = url::Url::parse(value) else {
+        return false;
+    };
+    url.scheme() == "https"
+        && url
+            .host_str()
+            .is_some_and(|host| host.ends_with(".openai.azure.com"))
+        && url.path().ends_with("/openai/v1/responses")
+        && url
+            .query_pairs()
+            .find(|(k, _)| k == "api-version")
+            .is_some_and(|(_, v)| v == "v1")
+}
+
+fn strip_api_version(value: &str) -> String {
+    let Ok(mut url) = url::Url::parse(value) else {
+        return value.to_owned();
+    };
+    let kept: Vec<(String, String)> = url
+        .query_pairs()
+        .filter(|(k, _)| k != "api-version")
+        .map(|(k, v)| (k.into_owned(), v.into_owned()))
+        .collect();
+    if kept.is_empty() {
+        url.set_query(None);
+    } else {
+        url.query_pairs_mut().clear().extend_pairs(kept);
+    }
+    url.into()
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Duration;
+
+    use super::*;
+
+    #[test]
+    fn azure_websocket_config_and_url_helpers() {
+        let support = AzureResponsesProtocol.websocket_support().unwrap();
+        assert_eq!(support.rotate_after, Some(Duration::from_secs(55 * 60)));
+        assert!(support.headers.is_none());
+
+        assert!(azure_websocket_enabled(
+            "https://res.openai.azure.com/openai/v1/responses?api-version=v1"
+        ));
+        assert!(azure_websocket_enabled(
+            "https://res.openai.azure.com/openai/v1/responses?api-version=v1&api-version=2025-04-01-preview"
+        ));
+        assert!(!azure_websocket_enabled(
+            "https://res.openai.azure.com/openai/v1/responses?api-version=2025-04-01-preview&api-version=v1"
+        ));
+        assert!(!azure_websocket_enabled(
+            "https://openai.azure.com/openai/v1/responses?api-version=v1"
+        ));
+        assert!(!azure_websocket_enabled("not a url"));
+
+        assert_eq!(
+            strip_api_version(
+                "https://res.openai.azure.com/openai/v1/responses?api-version=v1&api-version=v2"
+            ),
+            "https://res.openai.azure.com/openai/v1/responses"
+        );
+        assert_eq!(
+            strip_api_version(
+                "https://res.openai.azure.com/openai/v1/responses?a=1&api-version=v1&b=2"
+            ),
+            "https://res.openai.azure.com/openai/v1/responses?a=1&b=2"
+        );
+    }
 }

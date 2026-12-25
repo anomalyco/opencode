@@ -62,6 +62,7 @@ impl Opened {
 }
 
 pub(super) enum BootNoticeEvent {
+    #[cfg(not(target_arch = "wasm32"))]
     Held(Notice),
     Adopted { opened: Opened, held_by_another_copy: bool },
     Take,
@@ -70,6 +71,7 @@ pub(super) enum BootNoticeEvent {
 impl BootNoticeEvent {
     fn into_runtime(self) -> machine::BootNoticeEvent {
         match self {
+            #[cfg(not(target_arch = "wasm32"))]
             Self::Held(notice) => machine::BootNoticeEvent::Held(notice),
             Self::Adopted { opened, held_by_another_copy } => {
                 machine::BootNoticeEvent::Adopted { opened: opened.into_runtime(), held_by_another_copy }
@@ -132,6 +134,7 @@ pub fn take_notice() -> Option<Notice> {
 }
 
 /// True when an existing draft journal from the previous run attached and replayed cleanly.
+#[cfg(not(target_arch = "wasm32"))]
 pub fn drafts_replayed() -> bool {
     told().boot.0.drafts_replayed()
 }

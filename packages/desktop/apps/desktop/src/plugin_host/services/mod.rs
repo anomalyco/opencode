@@ -81,6 +81,7 @@ struct ServiceCache(FxHashMap<String, JsObj>);
 /// Lets go of what a half's VMs other than `keep_vm` started or hold: processes, display locks
 /// and prompt endpoints (the half turned off, failed or reloaded).
 pub fn reap(half: &Half, keep_vm: Option<u64>) {
+    half.retain_store_defaults(keep_vm);
     #[cfg(not(target_arch = "wasm32"))]
     process::reap(half, keep_vm);
     #[cfg(all(feature = "office", not(target_arch = "wasm32")))]
@@ -574,7 +575,7 @@ pub fn dep_version(app: &App, dep: &Dep) -> u64 {
         Dep::FilesMissing(session, path) => {
             super::native::files::missing_version(app, session, path).hash(&mut h)
         }
-        Dep::FilesTree(session) => (super::native::files::tree_version(app, session), app.kernel.slots.version(&super::native::tree::PLUGIN_TREE_HANDLES)).hash(&mut h),
+        Dep::FilesTree(session) | Dep::FilesTreeView(session) => (super::native::files::tree_version(app, session), app.kernel.slots.version(&super::native::tree::PLUGIN_TREE_HANDLES)).hash(&mut h),
         Dep::FilesDoc(session, path) => {
             super::native::files::doc_version(app, session, path).hash(&mut h)
         }

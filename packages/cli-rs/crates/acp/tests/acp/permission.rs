@@ -5,8 +5,9 @@ use opencode_acp::paths::resolve_from;
 use serde_json::{Value, json};
 
 use crate::wire::{
-    Reply, Wire, WireOptions, assert_matches, delivered, ephemeral_event, events, file_diff, interrupted, lock,
-    permission_asked, start_session, start_wire, succeeded, tool_called, tool_started, turn,
+    Reply, Wire, WireOptions, assert_matches, child_created, delivered, durable_event, ephemeral_event, events,
+    file_diff, interrupted, lock, make_session, permission_asked, start_session, start_wire, succeeded, text_delta,
+    tool_called, tool_started, tool_succeeded, turn,
 };
 
 fn allow_once() -> Reply {
@@ -424,4 +425,155 @@ async fn leaves_a_scripts_changes_alone_some_have_no_diff_and_a_file_can_change_
     let cwd = dir.path().to_string_lossy();
     opencode_acp::permission::add_completed_diffs(&mut update, Some(&source), &cwd).await;
     assert_eq!(json!(update), before);
+}
+
+fn ask(s: &str, id: &str, tool: &str) -> Value {
+    let src = (!tool.is_empty()).then(|| json!({ "source": { "type": "tool", "messageID": "mt", "id": tool } }));
+    permission_asked(s, id, src.unwrap_or_else(|| json!({})))
+}
+fn replied(s: &str, id: &str) -> Value {
+    ephemeral_event("permission.replied", json!({ "sessionID": s, "requestID": id, "reply": "once" }))
+}
+fn cancels(acp: &Wire) -> usize {
+    lock(&acp.received).iter().filter(|m| m["method"] == "$/cancel_request").count()
+}
+fn hold(_: &Value) -> Reply {
+    Reply::UntilCancelled(json!({ "outcome": { "outcome": "cancelled" } }))
+}
+async fn answer_perm(acp: &Wire, i: usize) {
+    let m = "session/request_permission";
+    let id = lock(&acp.received).iter().filter(|r| r["method"] == m).nth(i).map(|r| r["id"].clone()).unwrap();
+    let res = json!({ "outcome": { "outcome": "selected", "optionId": "once" } });
+    acp.send(json!({ "jsonrpc": "2.0", "id": id, "result": res }));
+    acp.until("reply", || (acp.server.state().replies.len() > i).then_some(())).await;
+}
+async fn send_perm(acp: &Wire, ev: &[Value], n: usize) {
+    acp.server.send(ev);
+    acp.until("perm", || (lock(&acp.permissions).len() == n).then_some(())).await;
+}
+async fn perm_wire(f: fn(&str, &str, &str) -> Vec<Value>, p: fn(&Value) -> Reply) -> Wire {
+    let opts = WireOptions {
+        on_prompt: Some(events(move |c| f(&c.session_id, &c.id, &c.text))),
+        on_interrupt: Some(Arc::new(|s| Box::pin(async move { vec![interrupted(&s)] }))),
+        permission: Some(Arc::new(p)),
+        elicitation: Some(Arc::new(|_| Reply::Result(json!({ "action": "accept", "content": { "q0": "Bun" } })))),
+        ..Default::default()
+    };
+    start_session(opts, json!({ "elicitation": { "form": {} } })).await
+}
+
+#[tokio::test]
+async fn child_and_wake_asks_survive_prompt_cancel_and_withdraw() {
+    let f = |s: &str, id: &str, t: &str| match t {
+        "end" => vec![delivered(s, id), ask(s, "p_fg", ""), succeeded(s), replied(s, "p_fg")],
+        "cancel" => vec![delivered(s, id), text_delta(s, "m", "x", 0)],
+        "next" => vec![text_delta(s, "mw2", "wait", 0)],
+        _ => turn(s, id, vec![child_created("ses_c", s, "1")]),
+    };
+    let acp = perm_wire(f, |r| if r["toolCall"]["toolCallId"] == "ses_c:p_c" { Reply::Pending } else { hold(r) }).await;
+    let s = &acp.session_id;
+    acp.prompt(s, "launch").await.unwrap();
+    send_perm(&acp, &turn(s, "mw", vec![ask("ses_c", "p_c", "cc"), question("ses_c", "f_c")]), 1).await;
+    assert_eq!(acp.prompt(s, "end").await.unwrap()["stopReason"], "end_turn");
+    let cancel = tokio::spawn(acp.begin_prompt("cancel"));
+    acp.wait_for_update("x", |u| u["update"]["content"]["text"] == "x").await;
+    acp.notify("session/cancel", json!({ "sessionId": s }));
+    assert_eq!((cancel.await.unwrap().unwrap()["stopReason"].as_str(), cancels(&acp)), (Some("cancelled"), 0));
+    answer_perm(&acp, 0).await;
+    acp.until("form", || (acp.server.state().replied_forms.len() == 1).then_some(())).await;
+    send_perm(&acp, &[succeeded("ses_c"), delivered(s, "mw2"), ask(s, "p_w", "")], 2).await;
+    let next = tokio::spawn(acp.begin_prompt("next"));
+    acp.wait_for_update("wait", |u| u["update"]["content"]["text"] == "wait").await;
+    assert_eq!(cancels(&acp), 0);
+    let id = acp.server.state().prompts()[3]["id"].as_str().unwrap().to_owned();
+    acp.server.send(&[replied(s, "p_w"), delivered(s, &id), succeeded(s)]);
+    assert_eq!(next.await.unwrap().unwrap()["stopReason"], "end_turn");
+    acp.until("c1", || (cancels(&acp) == 1).then_some(())).await;
+    assert!(acp.server.state().cancelled_forms.is_empty() && decisions(&acp) == vec![json!(["p_c", "once"])]);
+}
+
+#[tokio::test]
+async fn foreground_asks_block_while_backgrounded_job_asks_do_not() {
+    let f = |s: &str, id: &str, t: &str| match t {
+        "fg" => turn(s, id, vec![ask(s, "p_fg", "")]),
+        "bg" => vec![delivered(s, id), tool_started(s, "c1", "execute"), ask(s, "p_mid", "c1")],
+        _ => vec![delivered(s, id), text_delta(s, "m", t, 0)],
+    };
+    let acp = perm_wire(f, |_| Reply::Pending).await;
+    let s = &acp.session_id;
+    let fg = tokio::spawn(acp.begin_prompt("fg"));
+    acp.until("fg", || (lock(&acp.permissions).len() == 1).then_some(())).await;
+    acp.request("session/set_mode", json!({ "sessionId": s, "modeId": "build" })).await.unwrap();
+    assert!(!fg.is_finished());
+    answer_perm(&acp, 0).await;
+    assert_eq!(fg.await.unwrap().unwrap()["stopReason"], "end_turn");
+    let bg = tokio::spawn(acp.begin_prompt("bg"));
+    acp.until("bg", || (lock(&acp.permissions).len() == 2).then_some(())).await;
+    acp.server.send(&[tool_succeeded(s, "c1", json!({ "jobID": "j1" }), "bg"), succeeded(s)]);
+    assert_eq!(bg.await.unwrap().unwrap()["stopReason"], "end_turn");
+    answer_perm(&acp, 1).await;
+    send_perm(&acp, &[ask(s, "p_b", "c1")], 3).await;
+    for (n, id, want) in [(2, "p_b", "cancelled"), (3, "p_d", "cancelled"), (4, "p_e", "end_turn")] {
+        let p = tokio::spawn(acp.begin_prompt(id));
+        acp.wait_for_update(id, |u| u["update"]["content"]["text"] == id).await;
+        if n > 2 {
+            send_perm(&acp, &[ask(s, id, "c1")], n + 1).await;
+        }
+        match want {
+            "cancelled" => acp.notify("session/cancel", json!({ "sessionId": s })),
+            _ => acp.server.send(&[succeeded(s)]),
+        }
+        assert_eq!((p.await.unwrap().unwrap()["stopReason"].as_str(), cancels(&acp)), (Some(want), 0));
+        answer_perm(&acp, n).await;
+    }
+    assert_eq!(decisions(&acp), ["p_fg", "p_mid", "p_b", "p_d", "p_e"].map(|id| json!([id, "once"])));
+}
+
+#[tokio::test]
+async fn interrupted_session_withdraws_only_its_tool_asks() {
+    let f = |s: &str, id: &str, t: &str| {
+        turn(s, id, vec![if t == "launch" { child_created("ses_o", s, "O") } else { ask(s, "p_next", "") }])
+    };
+    let acp = perm_wire(f, |r| if r["toolCall"]["toolCallId"] == "c_w" { hold(r) } else { allow_once() }).await;
+    let s = &acp.session_id;
+    acp.prompt(s, "launch").await.unwrap();
+    acp.server.send(&[delivered(s, "mw"), tool_started(s, "c_w", "shell"), tool_called(s, "c_q", json!({}))]);
+    acp.server.send(&[tool_started("ses_o", "c_o", "read"), ask(s, "p_w", "c_w"), ask(s, "p_q", "c_q")]);
+    send_perm(&acp, &[ask("ses_o", "p_o", "c_o")], 1).await;
+    acp.server.send(&[interrupted(s)]);
+    assert_eq!(acp.prompt(s, "next").await.unwrap()["stopReason"], "end_turn");
+    acp.until("r2", || (acp.server.state().replies.len() == 2).then_some(())).await;
+    assert_eq!((cancels(&acp), decisions(&acp)), (1, vec![json!(["p_o", "once"]), json!(["p_next", "once"])]));
+}
+
+#[tokio::test]
+async fn directly_prompted_child_handles_own_asks_until_detached() {
+    let f = |s: &str, id: &str, _: &str| {
+        if s != "ses_child" {
+            return turn(s, id, vec![child_created("ses_child", s, "C"), succeeded("ses_child")]);
+        }
+        let st = durable_event("session.execution.started", json!({ "sessionID": s }));
+        let mut v = vec![st, ask(s, "p_c", ""), question(s, "f_c"), child_created("ses_n", s, "N")];
+        v.extend([tool_started("ses_n", "cr", "read"), ask("ses_n", "p_n", "cr"), question("ses_n", "f_n")]);
+        turn(s, id, v)
+    };
+    for (c, detach) in [("ses_child", "session/close"), ("ses_child", "session/delete")] {
+        let acp = perm_wire(f, |_| allow_once()).await;
+        acp.prompt(&acp.session_id, "launch").await.unwrap();
+        let mut cs = make_session(c, "/workspace");
+        cs["parentID"] = json!(acp.session_id);
+        acp.server.state().sessions.insert(c.into(), cs);
+        acp.request("session/resume", json!({ "sessionId": c, "cwd": "/workspace", "mcpServers": [] })).await.unwrap();
+        acp.prompt(c, "ask").await.unwrap();
+        assert_eq!(acp.server.state().replied_forms.len(), 2);
+        acp.server.send(&[child_created("ses_l", c, "L"), ask("ses_l", "p_l", "")]);
+        acp.until("r3", || (acp.server.state().replies.len() == 3).then_some(())).await;
+        acp.request(detach, json!({ "sessionId": c })).await.unwrap();
+        acp.server.send(&[durable_event("session.execution.started", json!({ "sessionID": c })), ask(c, "p_p", "")]);
+        acp.until("r4", || (acp.server.state().replies.len() == 4).then_some(())).await;
+        let who: Vec<_> = lock(&acp.permissions).iter().map(|p| p["sessionId"].as_str().unwrap().to_owned()).collect();
+        assert!(who == [c, c, c, &acp.session_id] && lock(&acp.permissions)[1]["toolCall"]["toolCallId"] == "ses_n:cr");
+        assert_eq!(decisions(&acp), ["p_c", "p_n", "p_l", "p_p"].map(|id| json!([id, "once"])));
+        assert_matches(&json!(*lock(&acp.elicitations)), &json!([{ "sessionId": c }, { "sessionId": c }]));
+    }
 }

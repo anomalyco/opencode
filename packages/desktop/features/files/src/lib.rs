@@ -336,7 +336,6 @@ impl SessionFiles {
     pub fn shown_html(&self, path: &str) -> Option<&std::sync::Arc<html::Page>> {
         markdown::shows_rendered(self, path).then(|| self.html.get(path)).flatten()
     }
-
     /// Whether `viewer::code_area_on` renders `path` through `CodeViewer` rather than any built-in
     /// preview or media stage (HTML, table, diagram, image, video, PDF, or rendered Markdown).
     pub fn shows_source(&self, path: &str) -> bool {
@@ -539,9 +538,9 @@ pub struct FilesPane {
     pub(crate) shown_visible: Vec<(String, String)>,
     /// The session on screen last, so one that comes to show reads what changed meanwhile.
     pub(crate) shown_session: Option<String>,
-    /// The session (and live `DirKey`, if any) whose workspace file tree was visible last, so
+    /// The sessions (and live `DirKey`, if any) whose workspace file trees were visible last, so
     /// reopening, switching back, server moves, or `/cd` trigger a reload or throttled refresh.
-    pub(crate) shown_tree: Option<(String, Option<path_index::DirKey>)>,
+    pub(crate) shown_trees: Vec<(String, Option<path_index::DirKey>)>,
     /// Completed directory listings and refresh batches from background workers.
     pub(crate) dir_results: (std::sync::mpsc::Sender<DirBatch>, std::sync::mpsc::Receiver<DirBatch>),
     /// In-flight `spawn_dir_batch` workers not yet drained from `dir_results` (1:1 via `DirBatchGuard`).
@@ -612,7 +611,7 @@ impl Default for FilesPane {
             deferred_trims: std::cell::Cell::new(poll::TrimDeferred::None),
             shown_visible: Vec::new(),
             shown_session: None,
-            shown_tree: None,
+            shown_trees: Vec::new(),
             dir_results: std::sync::mpsc::channel(),
             pending_dir_batches: std::cell::Cell::new(0),
             find_fetches: HashMap::new(),
@@ -681,7 +680,7 @@ impl FilesPane {
     /// Whether [`FilesPane`] last observed an actually visible Files or Code View surface
     /// (a concrete visible file tab, active file tab, or visible workspace file tree).
     pub fn has_shown_surface(&self) -> bool {
-        !self.shown_visible.is_empty() || self.shown.is_some() || self.shown_tree.is_some()
+        !self.shown_visible.is_empty() || self.shown.is_some() || !self.shown_trees.is_empty()
     }
 
     /// Releases per-file buffers, pins, unused image decoder cache, and cached Markdown virtual

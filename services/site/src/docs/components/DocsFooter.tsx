@@ -26,7 +26,12 @@ export function DocsFooter(props: {
 }) {
   const i18n = useI18n()
   // Settings › Footer links "community" (the default): no X, and Discord as "Community".
-  const links = siteLinks(i18n.t, (path) => route(props.locale, path)).secondary.flatMap((item) =>
+  const links = siteLinks(
+    i18n.t,
+    (path) => route(props.locale, path),
+    undefined,
+    props.current?.site ?? props.locale,
+  ).secondary.flatMap((item) =>
     "social" in item
       ? []
       : "community" in item

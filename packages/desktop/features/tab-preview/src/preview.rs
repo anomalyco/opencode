@@ -14,12 +14,16 @@ use std::cell::RefCell;
 use std::rc::Rc;
 use std::sync::Arc;
 
-use opencode_ui::palette::{Elevate as _, Pal};
+use opencode_ui::palette::Pal;
+#[cfg(not(target_arch = "wasm32"))]
+use rune::Direction;
 use rune::machine::Attempt;
-use rune::{Align, Cx, El, Side, Tx, WakeKey};
+use rune::{Cx, El, Tx, WakeKey};
 use rune_knobs::{Group, Knob};
 
-use super::card::{ANCHOR_GAP, W, card_body, resolve_card};
+#[cfg(not(target_arch = "wasm32"))]
+use super::card::{CardContent, CardMeasureCache};
+use super::card::{W, fallback_card, resolve_card};
 use super::floating;
 use super::host::TabPreviewHost;
 use super::scroll::{
@@ -45,7 +49,7 @@ pub const TAB_PREVIEW_KNOBS: Group = Group::new("Tab preview", "window", &[TAB_P
 const OPEN_DELAY: f64 = 0.75;
 /// After a card closes, the next tab's opens at once within this (`TAB_PREVIEW_SKIP_WINDOW_MS`).
 const SKIP_WINDOW: f64 = 0.5;
-const PREVIEW_WAKE_KEY: WakeKey = WakeKey::new(0x7461_6270_7265_7673);
+const PREVIEW_WAKE_KEY: WakeKey = WakeKey::new(0x7461_6270_7265_7630);
 
 /// `TabPreviewState`: `cold` waits the full open delay; `open` and `warm` (just closed) open the
 /// next preview at once. `instant` marks a preview opened during such a streak (Desktop's card
@@ -170,14 +174,33 @@ pub enum Card {
     Asked { tab: String, anchor: String },
 }
 
-/// The card, and the preview it feeds. `card` and `scroll` live behind interior mutability so
-/// transient hover and scroll transitions (`Away`/`Waiting`/`Resting`) never bump `Tracked<Preview>`;
-/// only real `Open`/`Closed` state changes call `TabPreviewHost::preview_mut`.
+/// The card, and the preview it feeds. `card` and `scroll` (plus the native `measure_cache`)
+/// live behind interior mutability so transient hover, scroll, and measure updates
+/// (`Away`/`Waiting`/`Resting`) never bump `Tracked<Preview>`; only real `Open`/`Closed` state
+/// changes call `TabPreviewHost::preview_mut`.
 #[derive(Default)]
 pub struct Preview {
     card: RefCell<Card>,
     scroll: Rc<RefCell<ScrollGate>>,
     state: State,
+    #[cfg(not(target_arch = "wasm32"))]
+    measure_cache: RefCell<Option<Box<CardMeasureCache>>>,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl Preview {
+    pub(super) fn measure_card(&self, content: &CardContent, dir: Direction) -> (f32, f32) {
+        CardMeasureCache::measure(&self.measure_cache, content, dir)
+    }
+
+    pub(super) fn clear_measure_cache(&self) {
+        CardMeasureCache::clear(&self.measure_cache);
+    }
+
+    #[cfg(feature = "perf-monitor")]
+    pub(super) fn measure_cache_bytes(&self) -> usize {
+        CardMeasureCache::estimated_bytes(&self.measure_cache)
+    }
 }
 
 fn resolved_anchor_key(id: &str, raw_anchor: &str, vertical: bool) -> String {
@@ -195,6 +218,11 @@ fn resolved_anchor_key(id: &str, raw_anchor: &str, vertical: bool) -> String {
 /// until scroll settles without mutating `Tracked<Preview>` unless an open card closes.
 pub fn preview_scroll_wheel(host: &mut dyn TabPreviewHost, tx: &mut Tx) {
     host.clear_hover_prefetch(tx);
+    if !host.allows_preview_untracked() {
+        tx.cancel_wake(PREVIEW_WAKE_KEY);
+        tx.live_only();
+        return;
+    }
     let now = tx.clock();
     let (wake_at, was_open) = {
         let p = host.preview_untracked();
@@ -268,6 +296,10 @@ pub fn preview_hover_at(
     inside: bool,
     tx: &mut Tx,
 ) {
+    if inside && !host.allows_preview_untracked() {
+        tx.live_only();
+        return;
+    }
     let now = tx.clock();
     expire_preview(host, now);
     let scroll_until = {
@@ -326,6 +358,8 @@ pub fn preview_hover_at(
 
 /// Dismisses any pending or open tab hover card (e.g. on window blur).
 pub fn clear_preview(host: &mut dyn TabPreviewHost, tx: &mut Tx) {
+    #[cfg(not(target_arch = "wasm32"))]
+    host.preview_untracked().clear_measure_cache();
     let idle = {
         let p = host.preview_untracked();
         {
@@ -348,6 +382,41 @@ pub fn clear_preview(host: &mut dyn TabPreviewHost, tx: &mut Tx) {
     if settle_preview(host, now, tx) {
         tx.instant();
     }
+}
+
+#[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+pub(crate) fn clear_preview_on_blur(host: &mut dyn TabPreviewHost, tx: &mut Tx) {
+    if reset_preview(host, tx.clock(), tx) {
+        tx.instant();
+    }
+}
+
+/// Cancels all delayed opening and returns to a cold, away state without reusing the warm streak.
+fn reset_preview(host: &mut dyn TabPreviewHost, now: f64, tx: &mut Tx) -> bool {
+    #[cfg(not(target_arch = "wasm32"))]
+    host.preview_untracked().clear_measure_cache();
+    tx.cancel_wake(PREVIEW_WAKE_KEY);
+    let (open_tab, was_shown) = match &host.preview_untracked().state {
+        State::Open { tab, .. } => (Some(tab.clone()), preview_open(host, tab)),
+        _ => (None, false),
+    };
+    {
+        let p = host.preview_untracked();
+        let _ = step_scroll_hold(&mut p.scroll.borrow_mut().hold, ScrollHoldEvent::Clear);
+        *p.card.borrow_mut() = Card::Away;
+    }
+    if open_tab.is_some() || matches!(host.preview_untracked().state, State::Warm { .. }) {
+        let p = host.preview_mut();
+        if let Some(tab) = open_tab {
+            step(&mut p.state, Event::Closed(&tab), now);
+        }
+        if let State::Warm { attempt, .. } = &p.state {
+            let attempt = *attempt;
+            step(&mut p.state, Event::WarmExpired { attempt }, now);
+        }
+    }
+    floating::sync_previewed(host, None, tx);
+    was_shown
 }
 
 fn rest_preview_tab(host: &mut dyn TabPreviewHost, tab_id: &str, now: f64, tx: &mut Tx) -> bool {
@@ -414,6 +483,9 @@ fn expire_preview(host: &mut dyn TabPreviewHost, now: f64) {
 /// card is open (`createComputed` over `open() && !previewBlocked()`). Returns `true` when the
 /// visible `(tab, anchor)` changed.
 fn settle_preview(host: &mut dyn TabPreviewHost, now: f64, tx: &mut Tx) -> bool {
+    if !host.allows_preview_untracked() {
+        return reset_preview(host, now, tx);
+    }
     let (scroll_until, scroll_expired) = {
         let p = host.preview_untracked();
         let scroll_open = matches!(p.scroll.borrow().hold, ScrollHold::Open);
@@ -657,16 +729,15 @@ pub fn view<H: TabPreviewHost + 'static>(host: &H, p: &Arc<Pal>, cx: &mut Cx<H>)
     if floating::try_stage_native(host, &id, &anchor, vertical, &content, p, cx) {
         return None;
     }
-    let side = if vertical { Side::Right } else { Side::Bottom };
     let max_w = cx
         .layout_with("zoom", |r| (r[2] - 24.0).max(0.0))
         .unwrap_or(W);
-    Some(
-        card_body(&content, p)
-            .anchored(anchor, side, Align::Start, ANCHOR_GAP)
-            .anchored_round()
-            .w(W)
-            .max_w(max_w)
-            .elevate(p.floating),
-    )
+    Some(fallback_card(
+        &content,
+        p,
+        anchor,
+        vertical,
+        max_w,
+        cx.env().scale,
+    ))
 }

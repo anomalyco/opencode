@@ -74,10 +74,10 @@ pub(crate) fn poll(s: &mut App, tx: &mut rune::Tx) -> bool {
         store.poll_stamp.set(Some(FlagsPollCache { stamp, retry_due }));
     };
     let server = crate::servers::runtime::active(s).clone();
-    // New session needs the server default's no_project flag in every tab layout.
+    // Sidebar multi-select reads the default location's flags.
     apply(s, Event::EnsureDefault(server.clone()), Some(tx));
     if settings_open {
-        // Settings > Secrets is gated on the server's default-location `env_secrets` flag.
+        // Settings reads the server's default-location flags (the MCP Apps toggle).
         apply(s, Event::Ensure { server, raw_dir: None }, Some(tx));
         finish(s, stamp, false);
         return false;
@@ -149,7 +149,7 @@ pub(crate) fn connection_replaced(s: &mut App, server: &ServerKey) {
 }
 
 /// Sets a feature flag directly for stories and headless verification scenes.
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(all(not(target_arch = "wasm32"), feature = "stories"))]
 pub(crate) fn set_fixture(s: &mut App, directory: Option<String>, name: &str, enabled: bool) {
     let server = crate::servers::runtime::active(s).clone();
     s.kernel.slots.get_mut(&FLAGS).set_fixture(&server, directory.as_deref(), name, enabled);
@@ -192,7 +192,7 @@ pub(crate) fn full_codemode(s: &App, session: &str) -> bool {
 }
 
 /// State of boolean flag `name` at `server`'s default location: `None` while loading,
-/// `Some(enabled)` once loaded (matches `createEnvSecretsEnabled` / `flags.list() !== undefined`).
+/// `Some(enabled)` once loaded (`flags.list() !== undefined`).
 pub(crate) fn server_flag_state(s: &App, server: &ServerKey, name: &str) -> Option<bool> {
     Some(s.kernel.slots.get(&FLAGS).flags_for(server, None)?.get(name).copied().unwrap_or(false))
 }
@@ -212,14 +212,4 @@ pub(crate) fn prune_maintenance(s: &mut App, keep_servers: &[ServerKey], live_di
     if s.kernel.slots.try_untracked(&FLAGS).is_some_and(|st| st.has_prunable(keep_servers, live_dirs)) {
         let _ = s.kernel.slots.get_mut(&FLAGS).prune_dead(keep_servers, live_dirs);
     }
-}
-
-/// The server's opt-in `env_secrets` flag at the active composer's workspace directory
-/// (`packages/app/src/secrets/enabled.ts`).
-pub(crate) fn env_secrets_for_composer(s: &App) -> bool {
-    let store = s.kernel.slots.get(&FLAGS);
-    if store.is_empty() { return false; }
-    let dir = s.composer_directory();
-    let raw = (!dir.is_empty()).then_some(dir.as_str());
-    store.flags_for(crate::servers::runtime::active(s), raw).and_then(|m| m.get("env_secrets").copied()).unwrap_or(false)
 }

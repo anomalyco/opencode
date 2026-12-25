@@ -277,19 +277,19 @@ describe("ChatGPTPlugin", () => {
     }),
   )
 
-  it.effect("keeps the Codex browser and headless methods alongside token sharing", () =>
+  it.effect("lists the Codex browser and headless methods ahead of token sharing", () =>
     Effect.gen(function* () {
-      yield* addPlugin()
       yield* addLegacyPlugin()
+      yield* addPlugin()
       const integrations = yield* Integration.Service
       expect(
         (yield* integrations.get(Integration.ID.make("openai")))?.methods.map(
           (method) => method.type === "oauth" && method.id,
         ),
       ).toEqual([
-        Integration.MethodID.make("chatgpt-token-sharing"),
         Integration.MethodID.make("chatgpt-browser"),
         Integration.MethodID.make("chatgpt-headless"),
+        Integration.MethodID.make("chatgpt-token-sharing"),
       ])
     }),
   )
@@ -1024,8 +1024,8 @@ describe("ChatGPTPlugin", () => {
           expires: 1,
         }),
       })
-      yield* addPlugin()
       yield* addLegacyPlugin()
+      yield* addPlugin()
 
       const provider = required(yield* catalog.get(Provider.ID.openai))
       expect(provider.settings?.transport).toBe("http")

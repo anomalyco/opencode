@@ -10,16 +10,21 @@
 //!   replayed an existing draft journal and restored open tabs.
 //! - Once dismissed (`×`, `Escape`, or `Open anyway`), stays `State::Dismissed`.
 
+#[cfg(not(target_arch = "wasm32"))]
 use opencode_i18n::t;
 use opencode_kit::servers::ServerKey;
 use rune::Tx;
 
 use crate::App;
+#[cfg(not(target_arch = "wasm32"))]
 use crate::launch::last_exit::{self, PollPrevious, Previous, Reason};
+#[cfg(not(target_arch = "wasm32"))]
 use crate::status_toast::NativeButton;
 
+#[cfg(not(target_arch = "wasm32"))]
 const MAX_TITLE_CHARS: usize = 72;
 
+#[cfg(not(target_arch = "wasm32"))]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SkippedSession {
     pub server: ServerKey,
@@ -28,6 +33,7 @@ pub struct SkippedSession {
 }
 
 /// Recovery notice lifecycle (`packages/desktop/src/main/windows/recovery-machine.ts`).
+#[cfg(not(target_arch = "wasm32"))]
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub enum State {
     /// Waiting for `storage::is_ready()` and `last_exit::poll_previous()` after Frame 1.
@@ -41,6 +47,16 @@ pub enum State {
     Dismissed,
 }
 
+/// Zero-sized lifecycle placeholder on `wasm32`, where `last_exit::poll_previous()` always returns
+/// `PollPrevious::Taken` and no recovery toast can be shown.
+#[cfg(target_arch = "wasm32")]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum State {
+    #[default]
+    Waiting,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Event {
     SkippedOnRestore(SkippedSession),
@@ -50,12 +66,14 @@ pub enum Event {
     ToastClosed { id: u64 },
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Effect {
     Show { reason: Reason, restored: bool, skipped: Option<SkippedSession> },
     OpenSession { server: ServerKey, id: String, toast_id: u64 },
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 pub fn step(state: &mut State, event: Event) -> Option<Effect> {
     match (state.clone(), event) {
         (State::Waiting, Event::SkippedOnRestore(sk)) => set(state, State::WaitingSkipped(sk), None),
@@ -82,6 +100,7 @@ pub fn step(state: &mut State, event: Event) -> Option<Effect> {
 }
 
 /// Moves `state` to `next` and returns `effect`.
+#[cfg(not(target_arch = "wasm32"))]
 fn set(state: &mut State, next: State, effect: Option<Effect>) -> Option<Effect> {
     *state = next;
     effect
@@ -89,10 +108,12 @@ fn set(state: &mut State, next: State, effect: Option<Effect>) -> Option<Effect>
 
 pub(crate) static CRASH_NOTICE: opencode_kernel::Slot<State> = opencode_kernel::Slot::new();
 
+#[cfg(not(target_arch = "wasm32"))]
 pub fn note_skipped(state: &mut State, server: ServerKey, id: String, title: String) {
     let _ = step(state, Event::SkippedOnRestore(SkippedSession { server, id, title }));
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 pub fn toast_closed(s: &mut App, id: u64) {
     if !matches!(s.kernel.slots.untracked(&CRASH_NOTICE), State::Shown { toast_id, .. } if *toast_id == id) {
         return;
@@ -100,6 +121,7 @@ pub fn toast_closed(s: &mut App, id: u64) {
     let _ = step(s.kernel.slots.get_mut(&CRASH_NOTICE), Event::ToastClosed { id });
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 pub fn open_anyway(s: &mut App, id: u64, tx: &mut Tx) {
     if let Some(Effect::OpenSession { server, id: sid, toast_id }) = step(s.kernel.slots.get_mut(&CRASH_NOTICE), Event::OpenAnyway { id }) {
         crate::status_toast::dismiss_id(s, toast_id);
@@ -108,6 +130,7 @@ pub fn open_anyway(s: &mut App, id: u64, tx: &mut Tx) {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 pub fn poll(s: &mut App) -> bool {
     if !matches!(s.kernel.slots.untracked(&CRASH_NOTICE), State::Waiting | State::WaitingSkipped(_)) || !crate::storage::is_ready() {
         return false;
@@ -150,6 +173,7 @@ pub fn poll(s: &mut App) -> bool {
     true
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn lookup_session_title(s: &App, server: &ServerKey, id: &str) -> Option<String> {
     let find_title = |sessions: &[opencode_kit::model::SessionInfo]| {
         sessions
@@ -177,6 +201,7 @@ fn lookup_session_title(s: &App, server: &ServerKey, id: &str) -> Option<String>
         })
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn display_session_name(s: &App, sk: &SkippedSession) -> String {
     let mut raw = if !sk.title.trim().is_empty() { sk.title.trim().to_owned() } else { lookup_session_title(s, &sk.server, &sk.id).unwrap_or_else(|| t!("rune.session.untitled").to_owned()) };
     if raw.len() <= MAX_TITLE_CHARS {
@@ -188,4 +213,22 @@ fn display_session_name(s: &App, sk: &SkippedSession) -> String {
         raw.push('…');
     }
     raw
+}
+
+#[cfg(target_arch = "wasm32")]
+#[inline]
+pub fn note_skipped(_state: &mut State, _server: ServerKey, _id: String, _title: String) {}
+
+#[cfg(target_arch = "wasm32")]
+#[inline]
+pub fn toast_closed(_s: &mut App, _id: u64) {}
+
+#[cfg(target_arch = "wasm32")]
+#[inline]
+pub fn open_anyway(_s: &mut App, _id: u64, _tx: &mut Tx) {}
+
+#[cfg(target_arch = "wasm32")]
+#[inline]
+pub fn poll(_s: &mut App) -> bool {
+    false
 }

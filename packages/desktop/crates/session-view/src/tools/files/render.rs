@@ -1,9 +1,10 @@
 //! Non-generic file-group and file-row builders outlined from [`super`].
 
+use std::collections::{HashMap, HashSet};
 use std::hash::{Hash, Hasher};
 use std::rc::Rc;
 
-use rune::{El, Tx, col};
+use rune::{El, Tx, col, el, icon};
 use rune_kit::diff::FileDiff;
 use rune_knobs::Knobs;
 
@@ -12,10 +13,11 @@ use super::super::{
     write_file_disclosure_key,
 };
 use super::{
-    Entry, FileGroup, Item, Kind, RADIUS, RowShape, change_badge, diagnostics, file_trigger_face,
-    wrap_file_item,
+    Entry, FileGroup, Item, Kind, RADIUS, RowShape, diagnostics, file_trigger_face,
+    prefetch_lazy_patches, wrap_file_item,
 };
 use crate::disclosure::Disclosures;
+use crate::focus::FocusExt;
 use crate::palette::Pal;
 use crate::{ChangedFile, ScriptFileFallback, TimelineHost};
 
@@ -28,8 +30,37 @@ pub(super) struct GroupSpec<'a, 's> {
     pub(super) group: FileGroup<'s>,
 }
 
+struct ItemRowState<'a> {
+    shown: &'a str,
+    key: String,
+    open: bool,
+    closing: bool,
+}
+
+impl ItemRowState<'_> {
+    fn show_body(&self) -> bool {
+        self.open || self.closing
+    }
+}
+
+fn item_row_state<'a>(
+    s: &dyn FileOps,
+    session: &str,
+    group: &str,
+    path: &'a str,
+    default_open: bool,
+) -> ItemRowState<'a> {
+    let shown = s.session_relative(session, path);
+    let mut key = String::new();
+    write_file_disclosure_key(&mut key, group, shown);
+    // Until pressed, `default_open` decides: Timeline detail's Edits, or shut in Changed files.
+    let open = s.is_open(&key, default_open);
+    let closing = !open && s.is_shutting(&key);
+    ItemRowState { shown, key, open, closing }
+}
+
 struct FileItemArgs<'a> {
-    group: &'a str,
+    state: ItemRowState<'a>,
     row_key: String,
     default_open: bool,
     shape: RowShape,
@@ -62,6 +93,40 @@ pub(super) struct FallbackViewArgs<'a> {
     request_load: bool,
 }
 
+/// Whether `path` is an absolute file outside the session's folder (the rows that do not get
+/// the actions menu).
+pub(super) fn is_external_file<S: TimelineHost>(s: &S, session: &str, path: &str) -> bool {
+    if !opencode_kit::path::is_absolute(path) {
+        return false;
+    }
+    let Some(dir) = s.session_directory(session) else { return true };
+    dir.is_empty() || !opencode_kit::path::contains(dir, path)
+}
+
+/// The direct view-file button on a file row: opens the current file in the host's file viewer,
+/// including files outside the session folder.
+pub(super) fn view_file_button<S: TimelineHost>(p: &Pal, session: &str, path: &str, row_key: &str) -> El {
+    let label = opencode_i18n::t!("rune.file.view");
+    let (session, path) = (session.to_owned(), path.to_owned());
+    el()
+        .key(format!("view-file-{session}-{row_key}"))
+        .role("button")
+        .label(format!("{label}: {path}"))
+        .help(label)
+        .focusable(true)
+        .focus_default(p)
+        .size(24.0, 24.0)
+        .radius(6.0)
+        .center()
+        .hover(p.hover)
+        .press(p.pressed)
+        .child(icon(&rune_theme_opencode::icons::OPEN_FILE, 16.0).color(p.icon_muted))
+        .on_press(move |s: &mut S, tx: &mut rune::Tx| {
+            tx.instant();
+            s.open_script_file(&session, &path, tx);
+        })
+}
+
 pub(super) trait FileOps: 'static {
     fn empty_group_trigger(&self, p: &Pal, cx: Ctx<'_>, first: &Call<'_>, pending: &Call<'_>, title: &'static str) -> El;
     fn knobs(&self) -> &Knobs;
@@ -76,6 +141,8 @@ pub(super) trait FileOps: 'static {
     fn unpin_script_file(&mut self, session: &str, path: &str);
     fn fallback_estimated_lines(&self, session: &str, msg: &str, path: &str, kind: Kind) -> usize;
     fn changed_file_actions(&self, p: &Pal, session: &str, file: ChangedFile, row_key: &str) -> Option<El>;
+    fn can_view_file(&self, session: &str, path: &str) -> bool;
+    fn view_file_button(&self, p: &Pal, session: &str, path: &str, row_key: &str) -> El;
     fn timeline_frame(&self) -> Option<&'static str>;
     fn diff_view(&self, p: &Pal, fd: Rc<FileDiff>, plain_add: bool, gap_prefix: &str, scope_r: (u64, f32)) -> El;
     fn fallback_view(&self, p: &Pal, args: FallbackViewArgs<'_>) -> El;
@@ -123,6 +190,12 @@ impl<S: TimelineHost> FileOps for S {
     fn changed_file_actions(&self, p: &Pal, session: &str, file: ChangedFile, row_key: &str) -> Option<El> {
         <S as TimelineHost>::changed_file_actions(self, p, session, file, row_key)
     }
+    fn can_view_file(&self, session: &str, path: &str) -> bool {
+        <S as TimelineHost>::can_open_script_file(self) && is_external_file(self, session, path)
+    }
+    fn view_file_button(&self, p: &Pal, session: &str, path: &str, row_key: &str) -> El {
+        view_file_button::<S>(p, session, path, row_key)
+    }
     fn timeline_frame(&self) -> Option<&'static str> { <S as TimelineHost>::timeline_frame(self) }
     fn diff_view(&self, p: &Pal, fd: Rc<FileDiff>, plain_add: bool, gap_prefix: &str, (scope, row_r): (u64, f32)) -> El {
         diff::view::<S>(self, p, fd, plain_add, gap_prefix, scope, row_r)
@@ -164,6 +237,8 @@ fn run_file_toggle(s: &mut dyn FileOps, args: &ToggleArgs, tx: &mut Tx) {
     }
 }
 
+const LINEAR_PATH_LIMIT: usize = 16;
+
 #[inline(never)]
 pub(super) fn group_entries_inner<'a>(
     s: &dyn FileOps,
@@ -173,10 +248,28 @@ pub(super) fn group_entries_inner<'a>(
     spec: GroupSpec<'a, '_>,
 ) -> El {
     let mut items: Vec<Item<'a>> = Vec::new();
+    let mut index_by_path: Option<HashMap<&'a str, usize>> = None;
     for e in entries {
-        match items.iter_mut().find(|i| i.path == e.path) {
-            Some(i) => i.entries.push(e),
-            None => items.push(Item { path: e.path, entries: vec![e] }),
+        let existing = match &index_by_path {
+            Some(map) => map.get(e.path).copied(),
+            None => items.iter().position(|i| i.path == e.path),
+        };
+        match existing {
+            Some(idx) => items[idx].entries.push(e),
+            None => {
+                let path = e.path;
+                let idx = items.len();
+                items.push(Item { path, entries: vec![e] });
+                if let Some(map) = index_by_path.as_mut() {
+                    map.entry(path).or_insert(idx);
+                } else if items.len() > LINEAR_PATH_LIMIT {
+                    let mut map = HashMap::with_capacity(items.len());
+                    for (i, it) in items.iter().enumerate() {
+                        map.entry(it.path).or_insert(i);
+                    }
+                    index_by_path = Some(map);
+                }
+            }
         }
     }
     if items.is_empty() {
@@ -200,15 +293,58 @@ pub(super) fn group_entries_inner<'a>(
     let mut visible = growth(col().key("files-shown").w_full());
     let mut tail = col().key("files-tail").w_full();
     let mut has_tail = false;
-    let mut keyed: Vec<&str> = Vec::new();
+    let first_id = spec.first.id;
+    let is_script = matches!(spec.group, FileGroup::Script(_));
+    // In a script patch group, each file opens by the id of its first change so a later
+    // change to the same file keeps the row's disclosure state (`tool-renderer.tsx:1268`).
+    let disc_group = |item: &Item<'a>| if is_script { item.entries[0].call.id } else { first_id };
+    let mut row_states: Vec<ItemRowState<'a>> = Vec::new();
+    if len >= 2 && items.iter().filter(|item| item.needs_group_patch_prefetch()).nth(1).is_some() {
+        row_states.reserve_exact(len);
+        let mut first_prefetch: Option<&Item<'a>> = None;
+        let mut prefetch: Vec<&Item<'a>> = Vec::new();
+        for item in &items {
+            let state = item_row_state(s, cx.session, disc_group(item), item.path, spec.open);
+            if state.show_body() && item.needs_group_patch_prefetch() {
+                if prefetch.is_empty() {
+                    match first_prefetch.take() {
+                        Some(prev) => {
+                            prefetch.push(prev);
+                            prefetch.push(item);
+                        }
+                        None => first_prefetch = Some(item),
+                    }
+                } else {
+                    prefetch.push(item);
+                }
+            }
+            row_states.push(state);
+        }
+        if !prefetch.is_empty() {
+            prefetch_lazy_patches(&prefetch);
+        }
+    }
+    let mut row_states = row_states.into_iter();
+    let mut keyed: Vec<&'a str> = Vec::new();
+    let mut keyed_set: Option<HashSet<&'a str>> = None;
     for (i, item) in items.iter().enumerate() {
         let owner = item.entries[0].call;
+        let seen = if let Some(set) = keyed_set.as_mut() {
+            !set.insert(owner.id)
+        } else if keyed.contains(&owner.id) {
+            true
+        } else {
+            keyed.push(owner.id);
+            if keyed.len() > LINEAR_PATH_LIMIT {
+                keyed_set = Some(keyed.drain(..).collect());
+            }
+            false
+        };
         // The first row a call shows carries its key, so opening the call from the host keeps it in view.
-        let row_key = if keyed.contains(&owner.id) { format!("file-{}-{i}", spec.first.id) } else { format!("tool-{}", owner.id) };
-        keyed.push(owner.id);
-        // In a script patch group, each file opens by the id of its first change so a later
-        // change to the same file keeps the row's disclosure state (`tool-renderer.tsx:1268`).
-        let disc_group = if matches!(spec.group, FileGroup::Script(_)) { owner.id } else { spec.first.id };
+        let row_key = if seen { format!("file-{first_id}-{i}") } else { format!("tool-{}", owner.id) };
+        let state = row_states
+            .next()
+            .unwrap_or_else(|| item_row_state(s, cx.session, disc_group(item), item.path, spec.open));
         let shape = RowShape {
             first: i == 0 && spec.edges.0,
             last: (i + 1 == len && spec.edges.1) || (closing && i + 1 == shown),
@@ -219,7 +355,7 @@ pub(super) fn group_entries_inner<'a>(
             p,
             cx,
             item,
-            FileItemArgs { group: disc_group, row_key, default_open: spec.open, shape, target: spec.group.action_target(item) },
+            FileItemArgs { state, row_key, default_open: spec.open, shape, target: spec.group.action_target(item) },
         );
         if i < shown {
             visible = visible.child(file).children(err_row);
@@ -247,14 +383,9 @@ fn file_item_inner(
     item: &Item<'_>,
     args: FileItemArgs<'_>,
 ) -> (El, Option<El>) {
-    let FileItemArgs { group, row_key, default_open, shape, target } = args;
-    let shown = s.session_relative(cx.session, item.path);
-    let mut k = String::new();
-    write_file_disclosure_key(&mut k, group, shown);
-    // Until pressed, `default_open` decides: Timeline detail's Edits, or shut in Changed files.
-    let open = s.is_open(&k, default_open);
-    let closing = !open && s.is_shutting(&k);
-    let show_body = open || closing;
+    let FileItemArgs { state, row_key, default_open, shape, target } = args;
+    let show_body = state.show_body();
+    let ItemRowState { shown, key: k, open, closing } = state;
     let first_entry = &item.entries[0];
     let owner = first_entry.call;
     let owner_sum = owner.summary();
@@ -290,7 +421,6 @@ fn file_item_inner(
     } else {
         0.0
     };
-    let change = change_badge(p, kind, counts);
     // Matches the contiguous keyed suffix of `trigger` inside `header` so Rune's sticky-header
     // hold (`fold_hidden_above`) and `recall::Marks::is_header_stuck` share one key.
     let sticky_key = format!("head/{row_key}");
@@ -310,9 +440,12 @@ fn file_item_inner(
             path: item.path.to_owned(),
         }),
     };
+    let can_view = target.is_some() && s.can_view_file(cx.session, item.path);
     let actions = target.and_then(|file| s.changed_file_actions(p, cx.session, file, &row_key));
+    let view = can_view.then(|| s.view_file_button(p, cx.session, item.path, &row_key));
+    let slots = usize::from(view.is_some()) + usize::from(actions.is_some());
     let trigger = s.attach_toggle(
-        file_trigger_face(p, shown, row_key, open, top, bottom, change, actions.is_some()),
+        file_trigger_face(p, shown, row_key, open, top, bottom, (kind, counts), slots),
         toggle_args,
     );
     let views = diffs.map(|diffs| {
@@ -351,7 +484,7 @@ fn file_item_inner(
         }
         views
     });
-    let (out, err_row) = wrap_file_item(p, shown, &sticky_key, cx.sticky, show_body, closing, shape, trigger, actions, views, errors, crate::disclosure::fold(s.knobs()));
+    let (out, err_row) = wrap_file_item(p, shown, &sticky_key, cx.sticky, show_body, closing, shape, trigger, view, actions, views, errors, crate::disclosure::fold(s.knobs()));
     let out = if closing { s.attach_growth_settled(out, k, gap_card_prefix) } else { out };
     (out, err_row)
 }

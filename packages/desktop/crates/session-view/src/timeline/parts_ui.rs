@@ -162,8 +162,8 @@ pub(super) fn wrap_bubble_row(
         .items_end()
         .child(bubble);
     // Use the existing space before the reply. The footer must not size the bubble or its row.
-    if let Some(footer) = footer.filter(|_| status.is_none() && !moving_fold) {
-        lane = lane.child(footer);
+    if let Some(footer) = footer.filter(|_| status.is_none()) {
+        lane = lane.child(if moving_fold { footer.ride_bottom(0.0) } else { footer });
     }
     let c = col().w_full().pt(over).child(lane);
     match status {
@@ -567,11 +567,14 @@ pub(super) fn bleed_style_for(
             Some((style, false, avail_w, gutter))
         }
         TableWidth::BleedSymmetric => {
-            let style = markdown_style(p, p.text, avail_w)
+            // Cap breakout width so wide tables stay scannable on ultrawide monitors while never
+            // shrinking below the user's configured reading column.
+            let bleed_w = avail_w.min(col_w.max(1120.0));
+            let style = markdown_style(p, p.text, bleed_w)
                 .prose_width(measure)
                 .prose_center(true)
                 .diagram_max_width(col_w);
-            Some((style, false, avail_w, 0.0))
+            Some((style, false, bleed_w, 0.0))
         }
         TableWidth::Column => None,
     }

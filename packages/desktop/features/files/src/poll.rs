@@ -169,54 +169,57 @@ pub fn poll_files(host: &mut dyn FilesHost, tx: &mut Tx) -> bool {
             should_trim_images = true;
             should_trim_caches = true;
         }
-        // When the Files tree becomes visible again, retry failed loads or run a throttled refresh.
+        // When any Files tree becomes visible (or its live binding changes), retry failed loads or
+        // run a throttled refresh without disturbing already-visible trees' retry backoff.
         let side_open = host.side_open();
         let active_tab = host.active_file_tab();
-        let tree_owned = (!side_open || matches!(&active_tab, Some((_, Some(_)))))
-            .then(|| host.files_tree_shown_session())
-            .flatten();
-        let tree_shown: Option<&str> = match (side_open, &active_tab) {
-            (true, None) => None,
-            (true, Some((sid, None))) => Some(sid.as_str()),
-            _ => tree_owned.as_deref(),
-        };
-        // `shown_tree` holds `None` when hidden, `Some((sid, Some(DirKey)))` when bound to a live
-        // `(server, directory)` or fixture root, and `Some((sid, None))` when visible without a
-        // reachable binding so `vis_quiet` settles until `visibility_stamp` observes a change.
-        let next_tree = match (tree_shown, host.files().shown_tree.as_ref()) {
-            (None, None) => None,
-            (None, Some(_)) => Some(None),
-            (Some(sid), prev) => {
-                let same_sid = prev.is_some_and(|(prev_sid, _)| prev_sid.as_str() == sid);
-                let prev_key = prev.and_then(|(_, key)| key.as_ref());
-                if let Some(srv) = host.live_server() {
-                    match host.session_directory(sid).filter(|d| !d.is_empty()) {
-                        Some(dir)
-                            if same_sid
-                                && prev_key.is_some_and(|k| k.matches_live(&srv.base, dir)) =>
-                        {
-                            None
+        let mut shown_sids = Vec::new();
+        host.files_tree_shown_sessions(&mut shown_sids);
+        // `shown_trees` holds `(sid, Some(DirKey))` when bound to a live `(server, directory)` or
+        // fixture root, and `(sid, None)` when visible without a reachable binding so `vis_quiet`
+        // settles until `visibility_stamp` observes a change.
+        let live_base = host.live_server().map(|s| s.base.as_str()).filter(|b| !b.trim_end_matches('/').is_empty());
+        let has_fixture = live_base.is_none() && host.fixture_root().is_some_and(|v| !v.is_null());
+        let (changed_trees, next_trees, load_sids) = {
+            let prev = &host.files().shown_trees;
+            let mut next = Vec::with_capacity(shown_sids.len());
+            let mut loads = Vec::new();
+            let mut diff = prev.len() != shown_sids.len();
+            for sid in shown_sids {
+                let prev_entry = prev.iter().find(|(s, _)| s == &sid);
+                let prev_key = prev_entry.and_then(|(_, k)| k.as_ref());
+                let (key, entry_changed) = if let Some(base) = live_base {
+                    match host.session_directory(&sid).filter(|d| !d.is_empty()) {
+                        Some(dir) if prev_entry.is_some() && prev_key.is_some_and(|k| k.matches_live(base, dir)) => {
+                            (prev_key.cloned(), false)
                         }
-                        Some(dir) => Some(Some((
-                            sid.to_owned(),
-                            Some(path_index::DirKey::live(&srv.base, dir)),
-                        ))),
-                        None if same_sid && prev_key.is_none() => None,
-                        None => Some(Some((sid.to_owned(), None))),
+                        Some(dir) => (Some(path_index::DirKey::live(base, dir)), true),
+                        None => (None, prev_entry.is_none() || prev_key.is_some()),
                     }
-                } else if host.fixture_root().is_some_and(|v| !v.is_null()) {
-                    let key = fixture_tree_key();
-                    (!same_sid || prev_key != Some(key))
-                        .then(|| Some((sid.to_owned(), Some(key.clone()))))
+                } else if has_fixture {
+                    let fk = fixture_tree_key();
+                    let same = prev_entry.is_some() && prev_key == Some(fk);
+                    (Some(fk.clone()), !same)
                 } else {
-                    (!same_sid || prev_key.is_some()).then(|| Some((sid.to_owned(), None)))
+                    (None, prev_entry.is_none() || prev_key.is_some())
+                };
+                if entry_changed {
+                    diff = true;
+                    if key.is_some() {
+                        loads.push(sid.clone());
+                    }
                 }
+                next.push((sid, key));
             }
+            (diff, next, loads)
         };
-        if let Some(next) = next_tree {
-            let load_sid = next.as_ref().and_then(|(s, key)| key.is_some().then(|| s.clone()));
-            host.files_mut().shown_tree = next;
-            if let Some(sid) = load_sid {
+        if changed_trees {
+            let pane = host.files_mut();
+            pane.shown_trees = next_trees;
+            if pane.shown_trees.capacity() > 8 && pane.shown_trees.len() <= 2 {
+                pane.shown_trees.shrink_to(2);
+            }
+            for sid in load_sids {
                 let before = host.files().sessions.get(&sid)
                     .map(|w| (w.tree_load.is_ready(), w.tree_load.is_failed(), w.tree_rev));
                 ops::on_tree_shown(host, &sid);
@@ -293,7 +296,7 @@ pub fn poll_files(host: &mut dyn FilesHost, tx: &mut Tx) -> bool {
         if should_trim_caches {
             changed |= cache_budget::trim_hidden_caches(host, &visible_files);
         }
-        // `shown_tree` settles even when unreachable; `visibility_stamp` hashes `source`,
+        // `shown_trees` settles even when unreachable; `visibility_stamp` hashes `source`,
         // `sessions`, and `fixture`, so `vis_quiet` wakes once a reachable binding arrives.
         host.files().last_vis_stamp.set(host.visibility_stamp());
     }
@@ -563,9 +566,7 @@ fn fixture_tree_key() -> &'static path_index::DirKey {
 }
 
 fn clear_shown_tree_key(pane: &mut crate::FilesPane, sid: &str) {
-    if let Some((s, key)) = &mut pane.shown_tree
-        && s.as_str() == sid
-    {
+    if let Some((_, key)) = pane.shown_trees.iter_mut().find(|(s, _)| s.as_str() == sid) {
         *key = None;
     }
 }
@@ -581,31 +582,27 @@ fn poll_tree_timers(host: &mut dyn FilesHost, tx: &mut Tx) -> bool {
     if !has_timer {
         return false;
     }
-    let shown_tree = host.files_tree_shown_session();
     let now = Instant::now();
-    let mut due_refresh = None;
-    let mut due_retry = None;
-    let mut park = Vec::new();
+    let (mut due_refreshes, mut due_retries, mut park) = (Vec::new(), Vec::new(), Vec::new());
     for (sid, ws) in host.files_untracked().sessions.iter() {
         let has_sched = matches!(ws.tree_refresh, TreeRefresh::Scheduled { .. });
         let has_retry = matches!(ws.tree_load, TreeLoad::RetryWait { .. });
         if !has_sched && !has_retry {
             continue;
         }
-        let is_shown = shown_tree.as_deref() == Some(sid.as_str());
-        if !is_shown {
+        if !host.files_tree_shown_for(sid) {
             park.push((sid.clone(), has_sched, has_retry));
             continue;
         }
         if let TreeRefresh::Scheduled { due } = ws.tree_refresh
             && wake_or_due(now, due, tx)
         {
-            due_refresh = Some(sid.clone());
+            due_refreshes.push(sid.clone());
         }
         if let TreeLoad::RetryWait { retry_at, .. } = ws.tree_load
             && wake_or_due(now, retry_at, tx)
         {
-            due_retry = Some(sid.clone());
+            due_retries.push(sid.clone());
         }
     }
     if !park.is_empty() {
@@ -622,7 +619,7 @@ fn poll_tree_timers(host: &mut dyn FilesHost, tx: &mut Tx) -> bool {
         }
     }
     let mut changed = false;
-    if let Some(sid) = due_refresh {
+    for sid in due_refreshes {
         if let Some((srv, directory)) = ops::live_server_and_dir(host, &sid) {
             if host.files().sessions.get(&sid).is_some_and(|w| !w.matches_live_dir(&srv.base, &directory)) {
                 ops::ensure_workspace_files(host, &sid);
@@ -641,7 +638,7 @@ fn poll_tree_timers(host: &mut dyn FilesHost, tx: &mut Tx) -> bool {
             clear_shown_tree_key(pane, &sid);
         }
     }
-    if let Some(sid) = due_retry {
+    for sid in due_retries {
         if let Some((srv, directory)) = ops::live_server_and_dir(host, &sid) {
             if !ops::spawn_root_load(host, srv, &sid, directory, TreeLoadEvent::Poll(now))
                 && host.files().sessions.get(&sid).is_some_and(|w| w.tree_load.is_ready())
@@ -753,7 +750,14 @@ pub fn key_files(host: &mut dyn FilesHost, ev: &KeyEvent, tx: &mut Tx) -> bool {
             && !ws.pdfs.contains_key(&path)
             && let Some(doc) = ws.docs.get_mut(&path)
         {
-            return doc.handle_key(&scroll_key, ev, tx, &FilesKeyMatch);
+            #[cfg(target_arch = "wasm32")]
+            let was_find_open = doc.find_open();
+            let handled = doc.handle_key(&scroll_key, ev, tx, &FilesKeyMatch);
+            #[cfg(target_arch = "wasm32")]
+            if was_find_open != doc.find_open() && markdown::is_markdown(&path) {
+                markdown::split_bridge::clear_failed_find_attempt();
+            }
+            return handled;
         }
     }
     false

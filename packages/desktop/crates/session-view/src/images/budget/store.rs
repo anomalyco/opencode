@@ -2,11 +2,13 @@
 
 use std::cell::{Cell, RefCell};
 use std::collections::HashSet;
+#[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
 use std::hash::BuildHasher;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
+#[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
 use opencode_kit::model::Attachment;
 use rustc_hash::FxHashMap;
 
@@ -227,6 +229,7 @@ impl StoreSlot {
     /// Quiet 5-minute maintenance: dehydrates cold decoded pixels down to rest pixel budgets and
     /// evicts off-tab encoded `ref_bytes` down to `REST_REF_BYTES_BUDGET` while pinning every
     /// visible tab's `active_ref_hashes`, open lightbox, composer queue, and offline fixtures.
+    #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
     #[inline]
     pub(in crate::images) fn trim_maintenance<S: BuildHasher>(
         &self, media: &cache::Media, viewing: ViewingPin<'_>, pinned: &[Attachment], active_ref_hashes: &HashSet<String, S>,
@@ -235,7 +238,7 @@ impl StoreSlot {
     }
 
     #[inline(never)]
-    fn trim_maintenance_in(&self, media: &cache::Media, pins: (Pin<'_>, Pin<'_>), md_pin: Option<(Option<&str>, &str)>) {
+    pub(in crate::images) fn trim_maintenance_in(&self, media: &cache::Media, pins: (Pin<'_>, Pin<'_>), md_pin: Option<(Option<&str>, &str)>) {
         let (px_budget, md_budget, ref_budget) = if self.is_parked() {
             (PARKED_PIXEL_BUDGET, MD_PARKED_PIXEL_BUDGET, PARKED_REF_BYTES_BUDGET)
         } else {
@@ -299,7 +302,7 @@ impl StoreSlot {
     /// drops non-active refetchable `ref_bytes`, caps active-session compressed `ref_bytes` at
     /// [`HIDDEN_REF_BYTES_BUDGET`] (`1 MiB`), and drops evicted buffers synchronously before
     /// iOS Safari suspends the page.
-    #[cfg(target_arch = "wasm32")]
+    #[cfg(all(target_arch = "wasm32", not(rune_wasm_split)))]
     #[inline]
     pub(in crate::images) fn rest_hidden<S: BuildHasher>(
         &self,
@@ -315,7 +318,7 @@ impl StoreSlot {
 
     #[cfg(target_arch = "wasm32")]
     #[inline(never)]
-    fn rest_hidden_in(
+    pub(in crate::images) fn rest_hidden_in(
         &self,
         media: &cache::Media,
         hard_pin: Pin<'_>,
@@ -431,7 +434,10 @@ impl StoreSlot {
 impl MediaStore {
     /// Approximate map-table, key, clip-slot, and UI-state overhead owned by this `MediaStore`,
     /// strictly disjoint from `app.media.ref_bytes`, `app.media.md_bytes`, and `rune.image.caches`.
-    pub fn overhead_bytes(&self, seen_bytes: &mut HashSet<usize>) -> usize {
+    #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
+    #[inline]
+    pub fn overhead_bytes(&self, seen_bytes: &mut HashSet<usize>) -> usize { self.overhead_bytes_impl(seen_bytes) }
+    pub(in crate::images) fn overhead_bytes_impl(&self, seen_bytes: &mut HashSet<usize>) -> usize {
         let mut total = self
             .slot
             .markdown
@@ -498,19 +504,26 @@ impl MediaStore {
     }
 
     /// Total retained encoded `media:` ref bytes currently held in this store (`0` if contended).
-    pub fn ref_bytes(&self) -> usize { self.slot.ref_bytes() }
+    #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
+    #[inline]
+    pub fn ref_bytes(&self) -> usize { self.ref_bytes_impl() }
+    pub(in crate::images) fn ref_bytes_impl(&self) -> usize { self.slot.ref_bytes() }
     /// Whether refetchable `ref_bytes` exceed the 30 s active-sweep ceiling (`1.5 MiB` native / `1 MiB` wasm32 or parked).
-    pub fn exceeds_active_ref_ceiling(&self) -> bool { self.slot.can_refetch.get() && self.slot.ref_bytes() > self.slot.active_ref_ceiling() }
+    #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
+    #[inline]
+    pub fn exceeds_active_ref_ceiling(&self) -> bool { self.exceeds_active_ref_ceiling_impl() }
+    pub(in crate::images) fn exceeds_active_ref_ceiling_impl(&self) -> bool { self.slot.can_refetch.get() && self.slot.ref_bytes() > self.slot.active_ref_ceiling() }
     /// Refs-only active-sweep trim: evicts unpinned refetchable off-tab `ref_bytes` down to
     /// `REST_REF_BYTES_BUDGET` (active) / `1 MiB` (parked) without stale frame protection (preserving
     /// mounted active-window tiles, explicit pins, decoded pixels & markdown).
+    #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
     #[inline]
     pub fn trim_active_ref_bytes<S: BuildHasher>(&self, pinned: &[Attachment], active_ref_hashes: &HashSet<String, S>) {
         if !self.slot.can_refetch.get() { return; }
         self.trim_active_ref_bytes_in(self.viewing_pin().with_attachments_and_refs(pinned, active_ref_hashes));
     }
     #[inline(never)]
-    fn trim_active_ref_bytes_in(&self, ref_pin: Pin<'_>) {
+    pub(in crate::images) fn trim_active_ref_bytes_in(&self, ref_pin: Pin<'_>) {
         let mut garbage = MediaGarbage::default();
         self.slot.evict_local_and_global_ref_bytes(self.slot.active_ref_ceiling(), GLOBAL_REST_REF_BYTES_BUDGET, ref_pin, false, true, &mut garbage);
         self.media.prune_orphaned_ready(&self.slot.refs.borrow(), ref_pin, &mut garbage);
@@ -520,13 +533,14 @@ impl MediaStore {
     /// Immediate post-close / post-evict trim: prunes orphaned inline entries and evicts unpinned
     /// refetchable `ref_bytes` down to `0` (preserving `viewing`, composer `pinned`, and
     /// `active_ref_hashes`) rather than waiting for the `24 MiB` active cap.
+    #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
     #[inline]
     pub fn trim_unpinned_ref_bytes<S: BuildHasher>(&self, pinned: &[Attachment], active_ref_hashes: &HashSet<String, S>, protect_frame: bool) {
         let ref_pin = self.slot.can_refetch.get().then(|| self.viewing_pin().with_attachments_and_refs(pinned, active_ref_hashes));
         self.trim_unpinned_ref_bytes_in(ref_pin, protect_frame);
     }
     #[inline(never)]
-    fn trim_unpinned_ref_bytes_in(&self, ref_pin: Option<Pin<'_>>, protect_frame: bool) {
+    pub(in crate::images) fn trim_unpinned_ref_bytes_in(&self, ref_pin: Option<Pin<'_>>, protect_frame: bool) {
         let mut garbage = MediaGarbage::default();
         cache::prune_orphan_inline(&mut self.slot.images.borrow_mut(), &self.slot.refs.borrow(), &self.media.state, &mut garbage);
         if let Some(ref_pin) = ref_pin {

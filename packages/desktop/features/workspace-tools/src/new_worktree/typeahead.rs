@@ -5,9 +5,10 @@
 //! so speculative rows never flash. Only the current query's failure is `Failed`; a request
 //! that doesn't answer in 15 s fails (`TYPEAHEAD_REQUEST_TIMEOUT_MS`).
 
+use std::collections::HashMap;
+
 use opencode_search::case_fold::LowerQuery;
 use rune::machine::Effects;
-use rustc_hash::FxHashMap;
 
 /// `delay={100}` in `new-session/workspace/selector.tsx`.
 pub(crate) const DEBOUNCE: f64 = 0.1;
@@ -28,14 +29,14 @@ pub(crate) enum Phase {
 pub(crate) struct Typeahead {
     pub phase: Phase,
     /// Each query's answer while the picker is open.
-    cache: FxHashMap<String, Vec<String>>,
+    cache: HashMap<String, Vec<String>>,
     pub shown: Vec<String>,
     pub stale: bool,
     /// The field's text, trimmed.
     input: String,
     /// Latest dispatched request generation per query in the active open session; prevents an
     /// older reply arriving after a newer request settled from overwriting fresher cached rows.
-    latest_gen: FxHashMap<String, u64>,
+    latest_gen: HashMap<String, u64>,
     /// Monotonic counter bumped on open, close, and every request dispatch.
     request_gen: u64,
     /// Generation of the active open session; replies with older generations are rejected.
@@ -46,11 +47,11 @@ impl Default for Typeahead {
     fn default() -> Self {
         Typeahead {
             phase: Phase::Ready,
-            cache: FxHashMap::default(),
+            cache: HashMap::new(),
             shown: Vec::new(),
             stale: false,
             input: String::new(),
-            latest_gen: FxHashMap::default(),
+            latest_gen: HashMap::new(),
             request_gen: 0,
             session_gen: 0,
         }
@@ -110,11 +111,11 @@ impl Typeahead {
 
     fn reset_session(&mut self) {
         self.phase = Phase::Ready;
-        self.cache = FxHashMap::default();
+        self.cache = HashMap::new();
         self.shown = Vec::new();
         self.stale = false;
         self.input = String::new();
-        self.latest_gen = FxHashMap::default();
+        self.latest_gen = HashMap::new();
     }
 
     fn record_dispatched(&mut self, query: &str, generation: u64) {

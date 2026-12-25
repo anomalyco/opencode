@@ -31,7 +31,12 @@ use serde_json::{Map, Value, json};
 pub use host::{
     DefaultSelection, FileDialogDone, FolderDialogDone, ListedServer, ProjectsHost, TabSummary, on_server,
 };
-pub use jobs::{ProjectsJob, ProjectsReply, RemoteRequest, apply_reply, execute_import, execute_job, execute_local, execute_remote};
+#[cfg(not(target_arch = "wasm32"))]
+pub use jobs::execute_local;
+pub use jobs::{
+    ProjectsJob, ProjectsReply, RemoteRequest, apply_import_reply, apply_remote_reply, apply_reply,
+    execute_import, execute_job, execute_remote,
+};
 pub use seed::{ProjectSeed, SavedProjects, init_used_projects};
 
 use host::storage_update_host;

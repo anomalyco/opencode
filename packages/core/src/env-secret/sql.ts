@@ -1,15 +1,15 @@
 import { sqliteTable, text, uniqueIndex } from "drizzle-orm/sqlite-core"
-import type { EnvSecret } from "@opencode/schema/env-secret"
 import { Timestamps } from "../database/schema.sql.js"
 import type { ProjectSchema } from "../project/schema.js"
 import { ProjectTable } from "../project/sql.js"
 
+/** @deprecated Unused since the env_secrets experiment was removed; retained for downgrade compatibility. */
 export const EnvSecretTable = sqliteTable(
   "env_secret",
   {
-    id: text().$type<EnvSecret.ID>().primaryKey(),
-    name: text().$type<EnvSecret.Name>().notNull(),
-    scope: text().$type<EnvSecret.Scope>().notNull(),
+    id: text().primaryKey(),
+    name: text().notNull(),
+    scope: text().notNull(),
     scope_key: text().notNull(),
     project_id: text()
       .$type<ProjectSchema.ID>()

@@ -1,9 +1,8 @@
 //! LRU pixel and encoded-byte eviction for [`MdStore`].
 
+use std::collections::HashMap;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
-
-use rustc_hash::FxHashMap;
 
 #[cfg(target_arch = "wasm32")]
 use super::Fetcher;
@@ -29,7 +28,11 @@ pub(super) enum EvictProtection {
 
 impl MdStore {
     /// Drops all decoded CPU pixels, keeping encoded bytes within `MD_REST_BYTES_BUDGET`.
-    pub fn rest(&self) {
+    #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
+    #[inline]
+    pub fn rest(&self) { self.rest_impl(); }
+
+    pub(super) fn rest_impl(&self) {
         let _ = self.land_no_trim();
         let mut demoted = false;
         for slot in self.slots.borrow_mut().values_mut() {
@@ -61,8 +64,14 @@ impl MdStore {
     }
 
     /// `wasm32` tab-hide reclaim: suspends fetches/decodes, demotes pixels to `0 B`, caps bytes.
-    #[cfg(target_arch = "wasm32")]
+    #[cfg(all(target_arch = "wasm32", not(rune_wasm_split)))]
+    #[inline]
     pub(in crate::images) fn rest_hidden(&self, bytes_budget: usize, pin: Option<(Option<&str>, &str)>) {
+        self.rest_hidden_impl(bytes_budget, pin);
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    pub(super) fn rest_hidden_impl(&self, bytes_budget: usize, pin: Option<(Option<&str>, &str)>) {
         let _ = self.step_vis(VisibilityEvent::Hide);
         self.landed.store(false, Ordering::Release);
         let pool = match &*self.fetcher.borrow() {
@@ -98,8 +107,12 @@ impl MdStore {
         shrink_map(&mut self.slots.borrow_mut(), 0);
     }
 
+    #[cfg(all(target_arch = "wasm32", not(rune_wasm_split)))]
+    #[inline]
+    pub(in crate::images) fn resume_visible(&self) -> bool { self.resume_visible_impl() }
+
     #[cfg(target_arch = "wasm32")]
-    pub(in crate::images) fn resume_visible(&self) -> bool {
+    pub(super) fn resume_visible_impl(&self) -> bool {
         if self.step_vis(VisibilityEvent::Show) != VisibilityEffect::Resumed {
             return false;
         }
@@ -110,7 +123,11 @@ impl MdStore {
 
     /// Trims decoded pixels and offscreen encoded bytes down to rest ceilings without stale frame
     /// protection, preserving mounted memoized rows' bytes (`live`) and any open lightbox (`pin`).
-    pub(in crate::images) fn trim_rest(&self, pin: Option<(Option<&str>, &str)>) {
+    #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
+    #[inline]
+    pub(in crate::images) fn trim_rest(&self, pin: Option<(Option<&str>, &str)>) { self.trim_rest_impl(pin); }
+
+    pub(super) fn trim_rest_impl(&self, pin: Option<(Option<&str>, &str)>) {
         let pin_src = pin.and_then(|(d, s)| image_source(d, s));
         self.trim_with_global_protected(
             MD_REST_PIXEL_BUDGET,
@@ -127,7 +144,11 @@ impl MdStore {
     /// Tab-switch cleanup: drains parked peer markdown pixels to `0`, demotes departing-tab
     /// decoded pixels down to `MD_TAB_SWITCH_PIXEL_BUDGET`, and trims unmounted offscreen bytes
     /// while preserving any active lightbox (`pin`) and mounted-row `live` retention tokens.
-    pub(in crate::images) fn trim_tab_switch(&self, pin: Option<(Option<&str>, &str)>) {
+    #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
+    #[inline]
+    pub(in crate::images) fn trim_tab_switch(&self, pin: Option<(Option<&str>, &str)>) { self.trim_tab_switch_impl(pin); }
+
+    pub(super) fn trim_tab_switch_impl(&self, pin: Option<(Option<&str>, &str)>) {
         let _ = budget::trim_peer_markdown(self.id, usize::MAX, 0, PeerScope::ParkedOnly);
         let pin_src = pin.and_then(|(d, s)| image_source(d, s));
         self.trim_with_global_protected(
@@ -142,7 +163,20 @@ impl MdStore {
         );
     }
 
+    #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
+    #[inline]
     pub(in crate::images) fn trim(
+        &self,
+        pixel_budget: usize,
+        bytes_budget: usize,
+        global_pixel_budget: usize,
+        pin: Option<(Option<&str>, &str)>,
+        pixel_scope: PeerScope,
+    ) {
+        self.trim_impl(pixel_budget, bytes_budget, global_pixel_budget, pin, pixel_scope);
+    }
+
+    pub(super) fn trim_impl(
         &self,
         pixel_budget: usize,
         bytes_budget: usize,
@@ -165,7 +199,19 @@ impl MdStore {
 
     /// Five-minute maintenance: on native, apply rest byte ceilings as well as pixel limits
     /// without stale frame protection; mounted rows' bytes (`live`) and the viewer (`pin`) stay pinned.
+    #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
+    #[inline]
     pub(in crate::images) fn trim_pixels(
+        &self,
+        pixel_budget: usize,
+        global_px: usize,
+        pin: Option<(Option<&str>, &str)>,
+        pixel_scope: PeerScope,
+    ) {
+        self.trim_pixels_impl(pixel_budget, global_px, pin, pixel_scope);
+    }
+
+    pub(super) fn trim_pixels_impl(
         &self,
         pixel_budget: usize,
         global_px: usize,
@@ -191,17 +237,31 @@ impl MdStore {
         );
     }
 
-    pub(in crate::images) fn export_bytes(&self) -> (usize, usize) {
+    #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
+    #[inline]
+    pub(in crate::images) fn export_bytes(&self) -> (usize, usize) { self.export_bytes_impl() }
+
+    pub(super) fn export_bytes_impl(&self) -> (usize, usize) {
         self.slots.try_borrow().map_or((0, 0), |slots| slot_totals(&slots, true))
     }
 
-    pub(in crate::images) fn drain_and_measure(&self) -> (usize, usize) {
+    #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
+    #[inline]
+    pub(in crate::images) fn drain_and_measure(&self) -> (usize, usize) { self.drain_and_measure_impl() }
+
+    pub(super) fn drain_and_measure_impl(&self) -> (usize, usize) {
         let _ = self.land_no_trim();
         self.slots.try_borrow().map_or((0, 0), |slots| slot_totals(&slots, false))
     }
 
     /// Evicts up to `px_excess` pixels and (only when `Parked`) `byte_excess` encoded bytes.
+    #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
+    #[inline]
     pub(in crate::images) fn evict_as_peer(&self, px_excess: usize, byte_excess: usize) -> (usize, usize) {
+        self.evict_as_peer_impl(px_excess, byte_excess)
+    }
+
+    pub(super) fn evict_as_peer_impl(&self, px_excess: usize, byte_excess: usize) -> (usize, usize) {
         let Ok(mut slots) = self.slots.try_borrow_mut() else { return (0, 0) };
         let parked = self.clock.is_parked();
         let (before_px, before_bytes) = slot_totals(&slots, false);
@@ -333,7 +393,7 @@ impl MdStore {
     }
 }
 
-fn slot_totals(slots: &FxHashMap<Source, Slot>, export: bool) -> (usize, usize) {
+fn slot_totals(slots: &HashMap<Source, Slot>, export: bool) -> (usize, usize) {
     let (mut pixels, mut bytes_total) = (0usize, 0usize);
     for s in slots.values() {
         match s {
@@ -353,7 +413,7 @@ fn slot_totals(slots: &FxHashMap<Source, Slot>, export: bool) -> (usize, usize) 
 
 #[allow(clippy::too_many_arguments)]
 fn trim_slots(
-    slots: &mut FxHashMap<Source, Slot>,
+    slots: &mut HashMap<Source, Slot>,
     pixel_budget: usize,
     bytes_budget: usize,
     pin: Option<SourceRef<'_>>,
@@ -382,7 +442,7 @@ fn trim_slots(
                 }
                 _ => None,
             })
-            .min_by_key(|(_, used)| *used)
+            .min_by(|(ka, ua), (kb, ub)| ua.cmp(ub).then_with(|| ka.as_key().cmp(&kb.as_key())))
             .map(|(k, _)| k.clone());
         let Some(slot) = victim.and_then(|k| slots.get_mut(&k)) else { break };
         reload = reload.saturating_sub(slot.reload_charge());

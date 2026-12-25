@@ -1,12 +1,12 @@
 //! Non-generic body of [`super::Replies::read`], outlined so callers with distinct `directory`
 //! and `resolver` closures share one compiled worker-dispatch path.
 
+use std::collections::HashSet;
 use std::sync::Arc;
 
 use opencode_kit::async_task::spawn_async;
 use rune::Waker;
 use rune::time::Instant;
-use rustc_hash::FxHashSet;
 
 use super::super::resolve::{MissingParents, ResolveOutcome};
 use super::super::{MISSING_LOCATION_FOR, ReplyMatch};
@@ -113,7 +113,7 @@ impl Replies {
             if !paths.missing_parents.is_empty() {
                 paths.prune_missing_parents(now);
             }
-            let seeded: FxHashSet<String> = paths.missing_parents.keys().cloned().collect();
+            let seeded: HashSet<String> = paths.missing_parents.keys().cloned().collect();
             let (generation, neg_gen, full_neg_gen, file_neg_gen) =
                 (paths.generation, paths.neg_gen, paths.full_neg_gen, paths.file_neg_gen);
             let (out, queued_bytes, wake, resolve, session) = (

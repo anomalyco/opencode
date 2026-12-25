@@ -14,7 +14,7 @@ use rune_theme_opencode::icons as ic;
 use super::super::view_model::{DateSection, HiddenMark, Section, SectionHeading, StatusBucket};
 use super::super::state_mut;
 use crate::App;
-use crate::view::sidebar::project_head::{self, Place};
+use crate::view::sidebar::project_head;
 use crate::view::sidebar::section_head;
 
 fn section_title(heading: &SectionHeading) -> String {
@@ -61,7 +61,6 @@ pub(super) fn render_section_header(s: &App, p: &Pal, sec: &Section, options: bo
         (rune::Tracked::id(&s.appearance_state.icons), rune::Tracked::version(&s.appearance_state.icons))
     });
     let has_marks = !sec.unread.is_empty();
-    let projectless = matches!(heading, SectionHeading::Project { project_id: None, .. }) && crate::start_location::no_project(s);
     // Recent can be cleared out in one go: each session comes back on its next reply.
     let hide_all = matches!(heading, SectionHeading::Status(StatusBucket::Idle)) && !(sec.unread.is_empty() && sec.read.is_empty());
     // A project's group, in either sort, has the project's + and menu (`project_head`).
@@ -87,7 +86,6 @@ pub(super) fn render_section_header(s: &App, p: &Pal, sec: &Section, options: bo
             icons_ver,
             (sec.id.as_str(), sec.collapsible, sec.collapsed, sec.running, sec.hidden_mark.map(|m| m as u8)),
             (sec.hidden_sessions.len(), sec.rows.len()),
-            projectless,
             menu_server.map(ServerKey::as_str),
             s.settings.new_navigation.show_count,
             session_view::style::hover_none(),
@@ -129,9 +127,8 @@ pub(super) fn render_section_header(s: &App, p: &Pal, sec: &Section, options: bo
         let title = section_title(heading);
         let parked = parked_proj.and_then(|(srv, pid)| s.checkout.parked_project(srv, pid));
         let proj = parked.as_ref().or(active_proj);
-        let place = match (heading, proj, menu_server) {
-            (SectionHeading::Project { project_id: Some(_), .. }, Some(pr), Some(srv)) => Some((srv.clone(), Place::Project(pr.clone()))),
-            (SectionHeading::Project { project_id: None, .. }, _, Some(srv)) if projectless => Some((srv.clone(), Place::Scratch)),
+        let owner = match (heading, proj, menu_server) {
+            (SectionHeading::Project { project_id: Some(_), .. }, Some(pr), Some(srv)) => Some((srv.clone(), pr.clone())),
             _ => None,
         };
         let sec_id = sec.id.clone();
@@ -142,7 +139,7 @@ pub(super) fn render_section_header(s: &App, p: &Pal, sec: &Section, options: bo
             SectionHeading::Project { project_id: Some(_), name, .. } => {
                 Some(section_head::project_badge_slot(crate::icons::badge(s, p, proj, name)))
             }
-            SectionHeading::Project { project_id: None, .. } if projectless => {
+            SectionHeading::Project { project_id: None, .. } => {
                 Some(section_head::project_badge_slot(icon(&ic::FOLDER, 16.0).color(p.icon_muted)))
             }
             SectionHeading::Server { .. } => Some(el().key("server-icon").size(16.0, 16.0).center().child(icon(&ic::SERVER, 12.0).color(p.icon_muted))),
@@ -164,8 +161,8 @@ pub(super) fn render_section_header(s: &App, p: &Pal, sec: &Section, options: bo
                 HiddenMark::Working => TabItemStatus::Busy,
             })
         };
-        let end = section_head::tail(match &place {
-            Some((server, place)) => crate::view::sidebar::sections::project_end_slot(p, status, server.clone(), place.clone()),
+        let end = section_head::tail(match &owner {
+            Some((server, project)) => crate::view::sidebar::sections::project_end_slot(p, status, server.clone(), project.clone()),
             None => crate::view::sidebar::sections::head_end_slot(p, status, false),
         });
         let collapsed_count = section_head::folded_count(s, p, sec.collapsible && sec.collapsed, sec.hidden_sessions.len() + sec.rows.len());
@@ -253,7 +250,7 @@ pub(super) fn render_section_header(s: &App, p: &Pal, sec: &Section, options: bo
                     let group = project_head::Group {
                         server: server.clone(),
                         name: name.clone(),
-                        place: place.clone().map(|(_, place)| place),
+                        project: owner.clone().map(|(_, project)| project),
                         unread: unread.to_vec(),
                         clear: project_head::Clear::Hide(unread.iter().chain(read.iter()).cloned().collect()),
                         collapsed: folded,
