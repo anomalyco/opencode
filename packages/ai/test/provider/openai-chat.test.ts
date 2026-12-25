@@ -1661,6 +1661,43 @@ describe("OpenAI Chat route", () => {
     }),
   )
 
+  it.effect("prices the service tier an http.body overlay sends", () =>
+    Effect.gen(function* () {
+      const tiered = languageModel({
+        ...model,
+        cost: {
+          text: { input: { price: 1 }, output: { price: 2 } },
+          multipliers: [
+            { when: { serviceTier: { equals: "priority" } }, factor: { text: 2 } },
+            { when: { serviceTier: { equals: "fast" } }, factor: { text: 3 } },
+          ],
+        },
+      })
+      const cost = (input: typeof request) =>
+        ai.generate(input).pipe(
+          Effect.provide(
+            fixedResponse(
+              sseEvents(
+                deltaChunk({ content: "Hello" }, "stop"),
+                usageChunk({ prompt_tokens: 5, completion_tokens: 2 }),
+              ),
+            ),
+          ),
+          Effect.map((response) => response.usage?.cost?.usd),
+        )
+      const base = { ...request, model: tiered }
+      const modelOverlay = languageModel({
+        ...tiered,
+        options: { ...tiered.options, http: { body: { service_tier: "priority" } } },
+      })
+
+      expect(yield* cost(base)).toBe(9 / 1_000_000)
+      expect(yield* cost({ ...base, http: { body: { service_tier: "priority" } } })).toBe(18 / 1_000_000)
+      expect(yield* cost({ ...base, model: modelOverlay })).toBe(18 / 1_000_000)
+      expect(yield* cost({ ...base, http: { body: { speed: "fast" } } })).toBe(27 / 1_000_000)
+    }),
+  )
+
   it.effect("reads top-level reasoning tokens whether or not completion tokens include them", () =>
     Effect.gen(function* () {
       const generate = (usage: object) =>

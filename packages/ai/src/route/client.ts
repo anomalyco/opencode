@@ -33,6 +33,7 @@ import {
   ToolEntry,
   type LLMRequest,
   mergeGeneration,
+  mergeJsonRecords,
   mergeNativeOptions,
   mergeTransport,
   withContext,
@@ -434,9 +435,15 @@ const streamRequestWith = (runtime: TransportRuntime) => (request: LLMRequest, o
       const cacheTTL = requestTTL(compiled.request)
       return cost === undefined
         ? stream
-        : stream.pipe(Stream.map((event) => priced(event, cost, compiled.body, cacheTTL)))
+        : stream.pipe(Stream.map((event) => priced(event, cost, sentBody(compiled.body, compiled.request), cacheTTL)))
     }),
   )
+
+// Price the body as sent: `http.body` overlays, such as `service_tier` or `speed`, merge over the built body.
+const sentBody = (body: unknown, request: LLMRequest) =>
+  request.http?.body !== undefined && ProviderShared.isRecord(body)
+    ? (mergeJsonRecords(body, request.http.body) ?? body)
+    : body
 
 // A host's reported charge wins; without one, a model with prices gets its estimate when its usage arrives.
 const priced = (event: StreamEvent, cost: Cost, body: unknown, cacheTTL?: string): StreamEvent => {
