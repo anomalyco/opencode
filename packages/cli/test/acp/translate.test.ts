@@ -15,10 +15,12 @@ import {
   ephemeralEvent,
   failed,
   reasoningDelta,
+  reasoningEnded,
   shellNotice,
   stepEnded,
   succeeded,
   textDelta,
+  textEnded,
   toolCalled,
   toolFailed,
   toolProgress,
@@ -104,6 +106,75 @@ const rows: Row[] = [
         { sessionUpdate: "agent_thought_chunk", messageId: "msg_a:reasoning:0", content: { text: "think" } },
         { sessionUpdate: "agent_message_chunk", messageId: "msg_a", content: { text: "answer" } },
         { sessionUpdate: "agent_thought_chunk", messageId: "msg_a:reasoning:1", content: { text: "more" } },
+      ],
+    },
+  },
+  {
+    name: "emits text and reasoning from ended events when no deltas arrived",
+    events: live(
+      reasoningEnded(root, "msg_a", "think"),
+      textEnded(root, "msg_a", "answer"),
+      reasoningEnded(root, "msg_a", "more", 1),
+      textEnded(root, "msg_a", "", 1),
+    ),
+    expected: {
+      updates: [
+        { sessionUpdate: "agent_thought_chunk", messageId: "msg_a:reasoning:0", content: { text: "think" } },
+        { sessionUpdate: "agent_message_chunk", messageId: "msg_a", content: { text: "answer" } },
+        { sessionUpdate: "agent_thought_chunk", messageId: "msg_a:reasoning:1", content: { text: "more" } },
+      ],
+    },
+  },
+  {
+    name: "emits only the missing suffix from ended events without duplicating streamed deltas",
+    events: live(
+      reasoningDelta(root, "msg_a", "Thin"),
+      reasoningEnded(root, "msg_a", "Thinking"),
+      textDelta(root, "msg_a", "Hel"),
+      textDelta(root, "msg_a", "lo"),
+      textEnded(root, "msg_a", "Hello"),
+      textDelta(root, "msg_a", "Par", 1),
+      textEnded(root, "msg_a", "Part 2", 1),
+    ),
+    expected: {
+      updates: [
+        { sessionUpdate: "agent_thought_chunk", messageId: "msg_a:reasoning:0", content: { text: "Thin" } },
+        { sessionUpdate: "agent_thought_chunk", messageId: "msg_a:reasoning:0", content: { text: "king" } },
+        { sessionUpdate: "agent_message_chunk", messageId: "msg_a", content: { text: "Hel" } },
+        { sessionUpdate: "agent_message_chunk", messageId: "msg_a", content: { text: "lo" } },
+        { sessionUpdate: "agent_message_chunk", messageId: "msg_a", content: { text: "Par" } },
+        { sessionUpdate: "agent_message_chunk", messageId: "msg_a", content: { text: "t 2" } },
+      ],
+    },
+  },
+  {
+    name: "does not splice divergent ended text onto already-streamed deltas",
+    events: live(
+      textDelta(root, "msg_a", "draft"),
+      textEnded(root, "msg_a", "rewritten"),
+      reasoningDelta(root, "msg_a", "longer "),
+      reasoningEnded(root, "msg_a", "longer"),
+    ),
+    expected: {
+      updates: [
+        { sessionUpdate: "agent_message_chunk", messageId: "msg_a", content: { text: "draft" } },
+        { sessionUpdate: "agent_thought_chunk", messageId: "msg_a:reasoning:0", content: { text: "longer " } },
+      ],
+    },
+  },
+  {
+    name: "routes ended-only text for a child session through the extension",
+    ctx: { childUpdates: true },
+    events: live(childCreated("ses_child", root, "Explore"), textEnded("ses_child", "msg_child", "done")),
+    expected: {
+      updates: [],
+      children: [
+        { childSessionId: "ses_child", type: "status", status: "created" },
+        {
+          childSessionId: "ses_child",
+          type: "update",
+          update: { sessionUpdate: "agent_message_chunk", messageId: "msg_child", content: { text: "done" } },
+        },
       ],
     },
   },
