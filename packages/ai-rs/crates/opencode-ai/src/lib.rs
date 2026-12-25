@@ -247,6 +247,14 @@ pub mod ai {
         DEFAULT_CLIENT.extract(request)
     }
 
+    /// Experimental: negotiate a realtime voice session (WebRTC SDP answer or WebSocket URL and token).
+    #[cfg(feature = "experimental")]
+    pub fn realtime_connect(
+        input: crate::media::realtime::RealtimeConnectInput,
+    ) -> crate::media::realtime::RealtimeConnectCall<'static> {
+        DEFAULT_CLIENT.realtime_connect(input)
+    }
+
     /// Whether `request`'s model API supports compaction through `mechanism`.
     pub fn can_compact(request: &Request, mechanism: CompactionMechanism) -> bool {
         DEFAULT_CLIENT.can_compact(request, mechanism)
