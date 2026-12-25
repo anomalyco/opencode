@@ -61,6 +61,46 @@ describe("pretty signature rendering", () => {
     )
   })
 
+  test.each(["anyOf", "oneOf"] as const)("preserves descriptions on nullable %s inputs", (keyword) => {
+    const tool = Tool.make({
+      description: "Wait for a result",
+      input: {
+        type: "object",
+        properties: {
+          timeoutMs: { [keyword]: [{ type: "number", description: "Maximum wait in milliseconds" }, { type: "null" }] },
+          named: {
+            description: "Outer description",
+            [keyword]: [{ type: "null" }, { type: "string", description: "Inner description" }],
+          },
+          ambiguous: {
+            [keyword]: [{ type: "number", description: "Numeric only" }, { type: "string" }, { type: "null" }],
+          },
+          quiet: { [keyword]: [{ type: "null" }, { type: "boolean" }] },
+        },
+        required: ["timeoutMs"],
+      },
+      execute: () => Effect.succeed(null),
+    })
+    expect(inputTypeScript(tool, true)).toBe(
+      [
+        "{",
+        "  /** Maximum wait in milliseconds */",
+        "  timeoutMs: number | null,",
+        "  /** Outer description */",
+        "  named?: null | string,",
+        "  ambiguous?: number | string | null,",
+        "  quiet?: null | boolean,",
+        "}",
+      ].join("\n"),
+    )
+    expect(inputProperties(tool)).toEqual([
+      { name: "timeoutMs", description: "Maximum wait in milliseconds", required: true },
+      { name: "named", description: "Outer description", required: false },
+      { name: "ambiguous", description: undefined, required: false },
+      { name: "quiet", description: undefined, required: false },
+    ])
+  })
+
   test("compact mode output is unchanged by the pretty machinery", () => {
     expect(inputTypeScript(listIssues)).toBe(
       '{ owner: string; after?: string; perPage?: number; labels?: Array<string>; state?: "open" | "closed" }',
