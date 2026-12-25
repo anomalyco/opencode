@@ -670,8 +670,7 @@ struct TerminalHandle {
     joins: Mutex<Option<Vec<JoinHandle<()>>>>,
 }
 
-/// How long a PTY child may outlive the SIGHUP of `terminate` before SIGKILL,
-/// like the grace of pipe processes.
+/// How long a PTY child may outlive the SIGHUP of `terminate` before SIGKILL.
 #[cfg(unix)]
 const PTY_KILL_GRACE: Duration = Duration::from_secs(3);
 
@@ -717,14 +716,14 @@ impl PtyChild {
             self.reaped.notify_all();
             return child.wait().map(|status| status.exit_code());
         }
-        let result = child.wait().map(|status| status.exit_code());
         guard.take();
+        let result = child.wait().map(|status| status.exit_code());
         drop(guard);
         self.reaped.notify_all();
         result
     }
 
-    /// Kills the child if it is still unreaped after `grace`.
+    /// Kills the child and its process group if it is still running after `grace`.
     fn escalate(&self, grace: Duration) {
         let guard = self
             .pid
@@ -734,10 +733,18 @@ impl PtyChild {
             .reaped
             .wait_timeout_while(guard, grace, |pid| pid.is_some())
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        if let Some(pid) = *guard {
-            // SAFETY: kill has no memory preconditions; the unreaped child
-            // still owns this PID while the lock is held.
-            unsafe { libc::kill(pid, libc::SIGKILL) };
+        if let Some(pid) = *guard
+            && pid > 0
+            && !pipe::has_exited(pid as u32)
+        {
+            // SAFETY: portable-pty calls setsid in the child before exec, so the
+            // unreaped child keeps both its PID and process group ID reserved
+            // while the lock is held. Signal the child directly too, matching
+            // pipe processes, in case it is no longer in that group.
+            unsafe {
+                libc::killpg(pid, libc::SIGKILL);
+                libc::kill(pid, libc::SIGKILL);
+            }
         }
     }
 }
@@ -974,7 +981,10 @@ impl TerminalHandle {
 
         #[cfg(unix)]
         let pty_child = Arc::new(PtyChild {
-            pid: Mutex::new(pid.map(|pid| pid as libc::pid_t)),
+            pid: Mutex::new(
+                pid.and_then(|pid| libc::pid_t::try_from(pid).ok())
+                    .filter(|&pid| pid > 0),
+            ),
             reaped: std::sync::Condvar::new(),
         });
         #[cfg(unix)]

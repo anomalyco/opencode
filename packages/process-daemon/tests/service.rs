@@ -568,25 +568,64 @@ fn controller_switches_without_disconnecting_observers() {
 #[test]
 fn terminate_kills_a_program_that_ignores_sighup() {
     let service = std::sync::Arc::new(TerminalService::default());
-    let mut request = command("trap '' HUP; echo ready; while :; do sleep 1; done");
+    // Non-interactive sh keeps the backgrounded sleep in its own process group,
+    // and sleep inherits the ignored SIGHUP.
+    let mut request = command("trap '' HUP; sleep 30 & printf 'child:%s\\nready\\n' \"$!\"; wait");
     request
         .env
         .insert("PATH".into(), env::var("PATH").unwrap_or_default());
     let terminal = service.create_pty(request).expect("create terminal");
     let pid = terminal.pid.expect("pid") as i32;
+    let mut child_pid = None;
     wait_for(|| {
-        service
-            .read_rows(terminal.id, None)
-            .is_ok_and(|rows| rows.lines.iter().any(|line| line == "ready"))
+        let Ok(rows) = service.read_rows(terminal.id, None) else {
+            return false;
+        };
+        if !rows.lines.iter().any(|line| line == "ready") {
+            return false;
+        }
+        child_pid = rows
+            .lines
+            .iter()
+            .find_map(|line| line.strip_prefix("child:")?.parse::<i32>().ok());
+        child_pid.is_some()
     });
+    let child_pid = child_pid.expect("child pid");
+    assert!(child_pid > 0);
 
     let (done, terminated) = std::sync::mpsc::channel();
     let terminating = std::sync::Arc::clone(&service);
     thread::spawn(move || done.send(terminating.terminate(terminal.id).is_ok()));
     let answer = terminated.recv_timeout(Duration::from_secs(10));
-    if answer.is_err() {
-        // SAFETY: kill has no memory preconditions; terminate has not reaped the child.
-        unsafe { libc::kill(pid, libc::SIGKILL) };
+    if answer != Ok(true) {
+        // SAFETY: kill has no memory preconditions; clean up this test's processes.
+        unsafe {
+            libc::kill(child_pid, libc::SIGKILL);
+            if answer.is_err() {
+                libc::kill(pid, libc::SIGKILL);
+            }
+        }
     }
     assert_eq!(answer, Ok(true), "terminate did not return");
+    // SAFETY: signal zero only checks whether the PID still exists.
+    assert_eq!(unsafe { libc::kill(pid, 0) }, -1);
+    assert_eq!(
+        std::io::Error::last_os_error().raw_os_error(),
+        Some(libc::ESRCH)
+    );
+    let deadline = Instant::now() + Duration::from_secs(5);
+    // SAFETY: signal zero only checks whether the PID still exists.
+    while unsafe { libc::kill(child_pid, 0) } == 0 && Instant::now() < deadline {
+        thread::sleep(Duration::from_millis(10));
+    }
+    // SAFETY: signal zero only checks whether the PID still exists.
+    let child_alive = unsafe { libc::kill(child_pid, 0) } == 0;
+    if child_alive {
+        // SAFETY: kill has no memory preconditions; clean up the surviving child.
+        unsafe { libc::kill(child_pid, libc::SIGKILL) };
+    }
+    assert!(
+        !child_alive,
+        "same-group child {child_pid} survived terminate"
+    );
 }
