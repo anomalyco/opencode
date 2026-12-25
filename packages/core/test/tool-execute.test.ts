@@ -121,7 +121,7 @@ test("execute rows cap long input strings, and cut them to a preview once a scri
   expect(result.metadata).toEqual({ toolCalls: result.output.toolCalls })
 })
 
-test("with full_codemode, raw-text models set execute's timeout and background on a first line", async () => {
+test("raw-text models set execute's timeout and background on a first line", async () => {
   const base = openai({ apiKey: "test" }).model("gpt-5.4")
   const model = languageModel({
     ...base,
@@ -144,7 +144,7 @@ test("with full_codemode, raw-text models set execute's timeout and background o
   )
   expect(tool.format.definition).toContain('ff_pair: "\\"timeout\\"" " "* ":" " "* /[1-9][0-9]*/')
   expect(tool.format.definition).toContain('| "\\"background\\"" " "* ":" " "* ("true" | "false")')
-  // Without `full_codemode` the code is the only parameter, and goes out as plain text.
+  // Without `full_codemode`, execute still carries optional timeout and background.
   const plain = await Effect.runPromise(
     compileRequest(
       ai.request({
@@ -154,7 +154,11 @@ test("with full_codemode, raw-text models set execute's timeout and background o
       }),
     ),
   )
-  expect(plain.body.tools[0]).toMatchObject({ type: "custom", name: "execute", format: { type: "text" } })
+  expect(plain.body.tools[0]).toMatchObject({
+    type: "custom",
+    name: "execute",
+    format: { type: "grammar", syntax: "lark", definition: tool.format.definition },
+  })
 })
 
 test("with full_codemode, execute names Bun's file APIs instead of ruling out filesystem access", () => {

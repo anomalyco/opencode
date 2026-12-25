@@ -771,7 +771,7 @@ const layer = Layer.effect(
                   codemode.tool.input,
                 )(event.input)
                 if (Option.isNone(call) || !CodeModeTool.prepare(call.value.code).ok) return yield* run(context)
-                return yield* background(context, run, mode.full ? call.value : undefined)
+                return yield* background(context, run, call.value)
               }
               const tool = direct.get(name)
               if (tool) return yield* executeTool(tool, name, event.input, context, reachable)

@@ -140,8 +140,8 @@ describe("Flag-driven tool reloads", () => {
       yield* drain
       const initial = builds.count
       expect((yield* tools.list()).map((tool) => tool.id)).not.toContain(TodoTool.name)
-      expect((yield* tools.list()).map((tool) => tool.id)).not.toContain(CancelTool.name)
       // Not gated on full_codemode.
+      expect((yield* tools.list()).map((tool) => tool.id)).toContain(CancelTool.name)
       expect((yield* tools.list()).map((tool) => tool.id)).toContain("opencode_session_interrupt")
       expect((yield* toolDefinitions(tools)).map((tool) => tool.name)).toContain("websearch")
 

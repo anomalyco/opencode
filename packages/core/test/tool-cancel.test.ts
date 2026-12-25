@@ -3,7 +3,6 @@ import { DateTime, Effect } from "effect"
 import { AppNodeBuilder } from "@opencode/core/effect/app-node-builder"
 import { Bus } from "@opencode/core/bus"
 import { Database } from "@opencode/core/database/database"
-import { Flag } from "@opencode/core/flag"
 import { Job } from "@opencode/core/job"
 import { Session } from "@opencode/core/session"
 import { SessionInbox } from "@opencode/core/session/inbox"
@@ -92,7 +91,6 @@ const runCancel = (
     yield* register(captured).pipe(
       Effect.provideService(Job.Service, jobs),
       Effect.provideService(Session.Service, sessions),
-      Effect.provide(Flag.testLayer([], { overrides: "full_codemode" })),
     )
     if (!captured.tool) return yield* Effect.die("cancel tool was not registered")
     const result = (yield* captured.tool.execute({ ids: [...ids] }, { sessionID: parent })) as { output: string }
