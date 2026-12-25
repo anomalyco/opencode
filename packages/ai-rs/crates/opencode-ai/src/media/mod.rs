@@ -183,10 +183,12 @@ pub mod extraction;
 pub mod image;
 pub(crate) mod io;
 pub mod job;
-#[cfg(any_media_modality)]
+#[cfg(any(any_media_modality, feature = "experimental"))]
 pub(crate) mod multipart;
 #[cfg(any(feature = "image", feature = "video"))]
 pub(crate) mod protocol;
+#[cfg(feature = "experimental")]
+pub mod realtime;
 #[cfg(feature = "speech")]
 pub mod speech;
 #[cfg(feature = "transcription")]

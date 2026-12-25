@@ -218,6 +218,10 @@ mod native {
             self.composer.focused || crate::plugin_host::field_focused(self)
         }
 
+        fn blur_composer_and_plugin_fields(&mut self) {
+            crate::plugin_host::native::blur_composer_and_fields(self);
+        }
+
         fn loading_shimmer(&self, p: &Pal, label: &str, font: TextStyle) -> El {
             session_view::working::shimmer(self, p, label, font)
         }

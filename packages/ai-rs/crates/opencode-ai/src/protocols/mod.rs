@@ -54,7 +54,7 @@ pub mod cloudflare_run_extraction;
 pub mod cloudflare_workers_ai_images;
 #[cfg(feature = "cohere")]
 pub mod cohere_chat;
-#[cfg(feature = "openai-responses")]
+#[cfg(any(feature = "openai-responses", feature = "xai"))]
 pub mod compaction;
 #[cfg(feature = "speech")]
 pub mod deepgram_speech;
@@ -116,6 +116,7 @@ pub(crate) mod mistral_content;
     feature = "amazon-bedrock",
     feature = "cloudflare-ai-gateway",
     feature = "digitalocean",
+    feature = "google-vertex",
     feature = "meta",
     feature = "minimax",
     feature = "moonshot",
@@ -127,6 +128,8 @@ pub(crate) mod mistral_content;
     feature = "zai-coding-plan"
 ))]
 pub mod open_responses;
+#[cfg(any(feature = "openai-responses", feature = "xai"))]
+pub(crate) mod open_responses_channel;
 #[cfg(any(
     feature = "alibaba",
     feature = "amazon-bedrock",
@@ -226,8 +229,6 @@ pub(crate) mod speaker_turns;
 pub(crate) mod speech_common;
 #[cfg(feature = "decision")]
 pub mod system_one;
-#[cfg(test)]
-pub(crate) mod tool_stream;
 #[cfg(feature = "venice")]
 pub mod venice_chat;
 #[cfg(feature = "image")]

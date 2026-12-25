@@ -115,6 +115,14 @@ const latestCompaction = Effect.fnUntraced(function* (
                 : and(
                     sql`json_extract(${SessionMessageTable.data}, '$.model.providerID') = ${boundary.ref.providerID}`,
                     sql`json_extract(${SessionMessageTable.data}, '$.model.id') = ${boundary.ref.id}`,
+                    // Matches `sameCredential`, so a window another credential recorded is skipped here instead of
+                    // being read and rejected by `replayable`, which rereads the history once per such window.
+                    boundary.credentialID === undefined
+                      ? undefined
+                      : or(
+                          sql`json_extract(${SessionMessageTable.data}, '$.credentialID') is null`,
+                          sql`json_extract(${SessionMessageTable.data}, '$.credentialID') = ${boundary.credentialID}`,
+                        ),
                   ),
             ),
       ),

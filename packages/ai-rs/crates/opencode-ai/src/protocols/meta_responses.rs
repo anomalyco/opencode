@@ -271,7 +271,11 @@ fn handle_hosted_done(
 ) -> Result<Option<Vec<StreamEvent>>> {
     match item.get("type").and_then(Value::as_str) {
         Some("web_search_call") => {
-            let input = item.get("action").cloned().unwrap_or_else(|| json!({}));
+            let input = item
+                .get("action")
+                .filter(|v| !v.is_null())
+                .cloned()
+                .unwrap_or_else(|| json!({}));
             Ok(Some(emit_hosted_tool_done(
                 state,
                 item,
@@ -355,25 +359,24 @@ fn attach_annotations(
     if item.get("type").and_then(Value::as_str) != Some("message") {
         return Ok(events);
     }
-    let Some(content) = item.get("content").and_then(Value::as_array) else {
-        return Ok(events);
+    let invalid = || {
+        AiError::invalid_output(
+            ADAPTER,
+            "Meta returned invalid message annotations",
+            serde_json::to_string(event).ok(),
+        )
     };
+    let content = item
+        .get("content")
+        .and_then(Value::as_array)
+        .ok_or_else(invalid)?;
     let mut annotations: Vec<Value> = Vec::new();
-    for part in content.iter().filter_map(Value::as_object) {
+    for part in content {
+        let part = part.as_object().ok_or_else(invalid)?;
         if let Some(ann) = part.get("annotations") {
-            let arr = ann.as_array().ok_or_else(|| {
-                AiError::invalid_output(
-                    ADAPTER,
-                    "Meta returned invalid message annotations",
-                    serde_json::to_string(event).ok(),
-                )
-            })?;
+            let arr = ann.as_array().ok_or_else(invalid)?;
             if arr.iter().any(|a| !a.is_object()) {
-                return Err(AiError::invalid_output(
-                    ADAPTER,
-                    "Meta returned invalid message annotations",
-                    serde_json::to_string(event).ok(),
-                ));
+                return Err(invalid());
             }
             annotations.extend(arr.iter().cloned());
         }
@@ -458,7 +461,10 @@ impl LanguageProtocol for MetaResponsesProtocol {
                             other => other.clone(),
                         })
                         .collect();
-                    Message::Assistant(AssistantMessage::new(content))
+                    Message::Assistant(AssistantMessage {
+                        content,
+                        native: assistant.native.clone(),
+                    })
                 }
                 other => other.clone(),
             })

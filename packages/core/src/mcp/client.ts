@@ -425,7 +425,17 @@ export const connect = Effect.fnUntraced(function* (options: ConnectOptions) {
   const timeout: (typeof ConfigMCP.Server.Type)["timeout"] =
     target.type === "attached" ? { execution: ATTACHED_EXECUTION_TIMEOUT } : target.config.timeout
   const protocol = target.type === "attached" ? (target.protocol ?? "legacy") : (target.config.protocol ?? "auto")
-  const changed = { tools: () => {}, prompts: () => {}, resources: () => {} }
+  // A change announced before its consumer registers (e.g. during the first list) is replayed on registration.
+  const missed = new Set<"tools" | "prompts" | "resources">()
+  const changed: Record<"tools" | "prompts" | "resources", () => void> = {
+    tools: () => missed.add("tools"),
+    prompts: () => missed.add("prompts"),
+    resources: () => missed.add("resources"),
+  }
+  const onChanged = (key: keyof typeof changed, callback: () => void) => {
+    changed[key] = callback
+    if (missed.delete(key)) callback()
+  }
   const listChanged = (key: keyof typeof changed) => ({
     autoRefresh: false,
     debounceMs: 0,
@@ -1165,15 +1175,9 @@ export const connect = Effect.fnUntraced(function* (options: ConnectOptions) {
       onSessionExpired: (callback) => {
         session.expired = callback
       },
-      onToolsChanged: (callback) => {
-        changed.tools = callback
-      },
-      onPromptsChanged: (callback) => {
-        changed.prompts = callback
-      },
-      onResourcesChanged: (callback) => {
-        changed.resources = callback
-      },
+      onToolsChanged: (callback) => onChanged("tools", callback),
+      onPromptsChanged: (callback) => onChanged("prompts", callback),
+      onResourcesChanged: (callback) => onChanged("resources", callback),
     }
     // On a modern connection list changes arrive on the `subscriptions/listen` stream the SDK opened during connect,
     // which it never reopens. Held for the connection's life like the event list listen below: a listen the server
