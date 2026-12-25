@@ -2125,9 +2125,16 @@ fn format_terminal(terminal: &Terminal, format: Format) -> Result<String> {
     if format != Format::Vt {
         return Ok(output);
     }
+    // Ghostty's formatter omits the cursor shape (DECSCUSR); add it when a program set one.
+    // Ghostty keeps the shape per screen, so this is the active screen's shape only: a shape
+    // set on the normal screen is not carried while the alternate screen is active.
+    let shape = match terminal.cursor_shape()? {
+        Some(shape) => format!("\x1b[{shape} q"),
+        None => String::new(),
+    };
     // Ghostty restores tab stops after screen state, moving the cursor in the process.
     Ok(format!(
-        "{output}\x1b[{};{}H",
+        "{output}{shape}\x1b[{};{}H",
         terminal.cursor_y()? + 1,
         terminal.cursor_x()? + 1,
     ))
@@ -3115,6 +3122,33 @@ mod tests {
             format_rows(&terminal, Some(3)).unwrap(),
             ["abcd", "efgh", "ij"]
         );
+    }
+
+    #[test]
+    fn checkpoint_keeps_the_cursor_shape_a_program_set() {
+        let terminal = rows_terminal(10, 3, "hi");
+        assert!(
+            !format_terminal(&terminal, Format::Vt)
+                .unwrap()
+                .contains(" q")
+        );
+        for shape in 1..=6 {
+            let mut terminal = rows_terminal(10, 3, &format!("\x1b[{shape} qhi"));
+            let checkpoint = format_terminal(&terminal, Format::Vt).unwrap();
+            assert!(
+                checkpoint.contains(&format!("\x1b[{shape} q")),
+                "{checkpoint:?}"
+            );
+            let mut restored = rows_terminal(10, 3, "");
+            restored.vt_write(checkpoint.as_bytes());
+            assert_eq!(format_terminal(&restored, Format::Vt).unwrap(), checkpoint);
+            terminal.vt_write(b"\x1b[0 q");
+            assert!(
+                !format_terminal(&terminal, Format::Vt)
+                    .unwrap()
+                    .contains(" q")
+            );
+        }
     }
 
     #[test]
