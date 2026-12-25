@@ -151,9 +151,7 @@ const scan = Effect.fn("ConfigPluginSource.scan")(function* (
           ? fileURLToPath(operation.target)
           : operation.target.startsWith("./") || operation.target.startsWith("../")
             ? path.resolve(directory, operation.target)
-            : operation.target.startsWith("~/")
-              ? path.join(home, operation.target.slice(2))
-              : operation.target
+            : FSUtil.expandHome(operation.target, home)
         return { ...operation, target }
       }),
     )

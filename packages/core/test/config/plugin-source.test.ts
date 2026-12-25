@@ -19,8 +19,20 @@ import { testEffect } from "../lib/effect"
 const it = testEffect(Layer.merge(AppNodeBuilder.build(LayerNode.group([FSUtil.node])), Watcher.testLayer))
 const decode = Schema.decodeUnknownSync(Info)
 
+const load = (directory: string, home: string, plugins: readonly unknown[]) =>
+  Effect.gen(function* () {
+    const source = yield* ConfigPluginSource.Service
+    return yield* source.operations()
+  }).pipe(
+    Effect.scoped,
+    Effect.provide(ConfigPluginSource.layer),
+    Effect.provide(Config.testLayer([new Document({ type: "document", info: decode({ plugins }) })])),
+    Effect.provideService(Global.Service, Global.Service.of({ ...Global.make(), home })),
+    Effect.provideService(Location.Service, Location.Service.of(location({ directory: AbsolutePath.make(directory) }))),
+  )
+
 describe("ConfigPluginSource", () => {
-  it.live("expands ~/ plugin paths to the home directory", () =>
+  it.live("expands ~ and ~/ plugin paths to the home directory", () =>
     Effect.acquireDisposable(Effect.promise(() => tmpdir())).pipe(
       Effect.flatMap((tmp) =>
         Effect.gen(function* () {
@@ -28,24 +40,39 @@ describe("ConfigPluginSource", () => {
           const plugin = path.join(home, "rel/p")
           yield* Effect.promise(async () => {
             await fs.mkdir(plugin, { recursive: true })
+            await Bun.write(path.join(home, "index.js"), "export default { id: 'home-probe', setup() {} }\n")
             await Bun.write(path.join(plugin, "index.js"), "export default { id: 'probe', setup() {} }\n")
           })
-          const operations = yield* Effect.gen(function* () {
-            const source = yield* ConfigPluginSource.Service
-            return yield* source.operations()
-          }).pipe(
-            Effect.scoped,
-            Effect.provide(ConfigPluginSource.layer),
-            Effect.provide(
-              Config.testLayer([new Document({ type: "document", info: decode({ plugins: [{ package: "~/rel/p" }] }) })]),
-            ),
-            Effect.provideService(Global.Service, Global.Service.of({ ...Global.make(), home })),
-            Effect.provideService(
-              Location.Service,
-              Location.Service.of(location({ directory: AbsolutePath.make(tmp.path) })),
-            ),
-          )
-          expect(operations).toEqual([expect.objectContaining({ type: "add", target: plugin })])
+          const operations = yield* load(tmp.path, home, [{ package: "~/rel/p" }, { package: "~" }, { package: "~other/p" }])
+          expect(operations).toEqual([
+            expect.objectContaining({ type: "add", target: plugin }),
+            expect.objectContaining({ type: "add", target: home }),
+            expect.objectContaining({ type: "add", target: "~other/p" }),
+          ])
+        }),
+      ),
+    ),
+  )
+
+  it.live("expands Windows backslash home paths only for Windows homes", () =>
+    Effect.acquireDisposable(Effect.promise(() => tmpdir())).pipe(
+      Effect.flatMap((tmp) =>
+        Effect.gen(function* () {
+          const win = yield* load(tmp.path, "C:\\Users\\opencode-nonexistent", [
+            { package: "~\\rel\\p" },
+            { package: "~/rel/p" },
+            { package: "~" },
+            { package: "~other\\p" },
+          ])
+          expect(win).toEqual([
+            expect.objectContaining({ type: "add", target: "C:\\Users\\opencode-nonexistent\\rel\\p" }),
+            expect.objectContaining({ type: "add", target: "C:\\Users\\opencode-nonexistent\\rel\\p" }),
+            expect.objectContaining({ type: "add", target: "C:\\Users\\opencode-nonexistent" }),
+            expect.objectContaining({ type: "add", target: "~other\\p" }),
+          ])
+
+          const posix = yield* load(tmp.path, "/home/opencode-nonexistent", [{ package: "~\\rel\\p" }])
+          expect(posix).toEqual([expect.objectContaining({ type: "add", target: "~\\rel\\p" })])
         }),
       ),
     ),
