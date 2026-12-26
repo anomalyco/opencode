@@ -84,6 +84,15 @@ const resolve = Effect.fn("PluginSupervisor.resolve")(function* (
       enabled.add(retained.id)
       continue
     }
+    if (PluginInternal.guarded.has(plugin.id)) {
+      failures.set(operation.target, {
+        id: Plugin.ID.make(plugin.id),
+        source: plugin.source ?? PluginModule.source(operation.target),
+        state: { status: "failed", error: `Plugin ID is reserved: ${plugin.id}` },
+        features: plugin.features ?? { server: true },
+      })
+      continue
+    }
     failures.delete(operation.target)
     const previous = packages.get(operation.target)
     if (previous) enabled.delete(previous.id)
