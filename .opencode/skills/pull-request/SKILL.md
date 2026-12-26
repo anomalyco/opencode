@@ -1,6 +1,6 @@
 ---
 name: pull-request
-description: Use when preparing, opening, or editing a GitHub pull request in this repository (before running gh pr create or gh pr edit). Enforces PR title format, linked-issue rules, the PR template sections checked by .github/workflows/triage-pr-standards.yml, PR sizing, and pre-push checks including bun run lint:changed.
+description: Use when preparing, opening, or editing a GitHub pull request in this repository (before running gh pr create or gh pr edit). Enforces PR title format, the PR template sections checked by .github/workflows/triage-pr-standards.yml, PR sizing, and pre-push checks including bun run lint:changed.
 ---
 
 # Opening and Updating Pull Requests
@@ -40,14 +40,14 @@ Inspect `git diff --stat origin/dev...HEAD` before opening:
 
 ## 5. Linked Issue
 
-- `fix`, `chore`, and `test` PRs must reference an existing issue (`Closes #<number>` or `Fixes #<number>`) under `### Issue for this PR`. If none exists, search open issues or ask before opening the PR.
-- `feat`, `docs`, and `refactor` PRs are exempt from the automated linked-issue check.
+- If the PR fixes an existing issue, reference it (`Closes #<number>` or `Fixes #<number>`) under `### Issue for this PR`.
+- Never file an issue or ask for one just to link it. Without one, write `N/A` and open the PR.
 
 ## 6. PR Description
 
 Read `.github/pull_request_template.md` and preserve all required `###` headings verbatim:
 
-- `### Issue for this PR` — `Closes #<number>` (required for `fix`/`chore`/`test`), or `N/A` / `Related to #<number>` for exempt types.
+- `### Issue for this PR` — `Closes #<number>` when one exists, otherwise `N/A` or `Related to #<number>`.
 - `### Type of change` — at least one `- [x]` checkbox selected.
 - `### What does this PR do?` — concise explanation of the problem, change, why it works, and which feature flag guards it (or why none is needed, per `AGENTS.md`). Remove template placeholder text and avoid long AI-generated walls of text.
 - `### How did you verify your code works?` — concrete commands and checks run (must be non-empty).
