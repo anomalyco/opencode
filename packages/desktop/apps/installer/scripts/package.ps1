@@ -36,6 +36,8 @@
 #   OPENCODE_RUNE_WINDOW_TITLE                           default "OpenCode" on stable, "OpenCode Dev" on dev/other
 #   OPENCODE_RUNE_BUNDLE_ID                              default "ai.opencode.desktop" on stable, "ai.opencode.desktop.dev" on dev, "ai.opencode.desktop.local" on other
 #   OPENCODE_RUNE_URL_SCHEME                             default "opencode" on stable/dev, "opencode-local" on other
+#   OPENCODE_OFFLINE_ENGINES_DIR                         optional folder from scripts/offline-engines.mjs fetch; ships
+#                                                        the browser and Office engines for machines without internet
 #
 # -Cargo runs cargo another way, such as a build throttle ("pwsh tools/cargo.ps1 +1.99.1").
 #
@@ -244,6 +246,12 @@ if ($Payload) {
     }
     $toastIcon = if ($channel -eq 'stable') { 'apps/desktop/assets/icon-prod/art-512.png' } else { 'apps/desktop/assets/icon-dev/art-512.png' }
     Copy-Item (Join-Path $root $toastIcon) (Join-Path $stage 'notification-icon.png')
+    # Optional offline package: the browser and Office engines, which the app installs from without internet.
+    if ($env:OPENCODE_OFFLINE_ENGINES_DIR) {
+        $js = if (Get-Command bun -ErrorAction SilentlyContinue) { 'bun' } elseif (Get-Command node -ErrorAction SilentlyContinue) { 'node' } else { throw 'Need bun or node on PATH to ship the offline engines.' }
+        & $js (Join-Path $root 'scripts/offline-engines.mjs') stage --target "windows-$Arch" --from $env:OPENCODE_OFFLINE_ENGINES_DIR --dest (Join-Path $stage 'offline-engines')
+        if ($LASTEXITCODE -ne 0) { throw 'staging the offline engines failed' }
+    }
     Copy-Item (Join-Path $root 'LICENSE') (Join-Path $stage 'LICENSE')
     Copy-Item (Join-Path $root 'THIRD_PARTY_NOTICES.md') (Join-Path $stage 'THIRD_PARTY_NOTICES.md')
 

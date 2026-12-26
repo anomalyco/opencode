@@ -204,6 +204,17 @@ if (( i18n_required && !i18n_staged )); then
   echo "package-linux: missing or empty required i18n directory $i18n_src (set OPENCODE_RUNE_EMBED_I18N=1 if the binary embeds all locales)" >&2
   exit 1
 fi
+# Optional offline package: the browser and Office engines, which the app installs from without
+# internet (`crates/net-trust/src/sidecar/offline.rs`).
+offline_rpm_files=""
+if [[ -n ${OPENCODE_OFFLINE_ENGINES_DIR:-} ]]; then
+  offline_dir="usr/share/$slug/offline-engines"
+  bash "$repo_root/scripts/guardrails/run-js.sh" "$repo_root/scripts/offline-engines.mjs" stage \
+    --target "linux-$arch" --from "$OPENCODE_OFFLINE_ENGINES_DIR" --dest "$root/$offline_dir" --binary "$root/usr/bin/$slug"
+  find "$root/$offline_dir" -type d -exec chmod 0755 {} +
+  find "$root/$offline_dir" -type f -exec chmod 0644 {} +
+  offline_rpm_files="/$offline_dir"
+fi
 icon_rpm_files=""
 for size in 16 22 24 32 48 64 128 256; do
   rel="$icon_dir/${size}x${size}/apps/$slug.png"
@@ -481,6 +492,7 @@ $compat_rpm_files
 /usr/$apparmor_src
 $cli_rpm_files
 $i18n_rpm_files
+$offline_rpm_files
 
 %post
 if command -v apparmor_status >/dev/null 2>&1 && apparmor_status --enabled >/dev/null 2>&1; then
