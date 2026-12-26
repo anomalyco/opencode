@@ -198,6 +198,36 @@ export const { use: useLocal, provider: LocalProvider } = createSimpleContext({
           : { providerID: configured.providerID, modelID: configured.model, variant: configured.variant }
       })
 
+      // When nothing is selected the connected server picks the model a session starts with.
+      // Ask for that default instead of assuming this client's recent list is the right default
+      // for this location too: a remote server recents by its own sessions, not the client's.
+      const [serverDefault, setServerDefault] = createStore<{ model: ModelPreferenceModel | undefined }>({
+        model: undefined,
+      })
+      let serverDefaultAttempt = 0
+      function loadServerDefault() {
+        const ref = location.ref ?? data.location.default()
+        const attempt = ++serverDefaultAttempt
+        client.api.model
+          .default({ location: { directory: ref.directory } })
+          .then((response) => {
+            if (attempt !== serverDefaultAttempt) return
+            const model = response.data
+            setServerDefault("model", model ? { providerID: model.providerID, modelID: model.id } : undefined)
+          })
+          // A server without the endpoint, or one that cannot resolve a default, keeps the client-side chain.
+          .catch(() => {
+            if (attempt !== serverDefaultAttempt) return
+            setServerDefault("model", undefined)
+          })
+      }
+      createEffect(() => {
+        // Load once the location's catalog is there, and reload whenever it republishes:
+        // a location switch, a reconnect re-sync, or a catalog update can change the server's answer.
+        if (models() === undefined) return
+        loadServerDefault()
+      })
+
       const fallbackModel = createMemo(() => {
         if (args.model) {
           const { providerID, modelID } = parse(args.model)
@@ -211,6 +241,9 @@ export const { use: useLocal, provider: LocalProvider } = createSimpleContext({
 
         const configured = configuredModel()
         if (configured && isModelValid(configured)) return configured
+
+        const server = serverDefault.model
+        if (server && isModelValid(server)) return server
 
         for (const item of preferences.recent) {
           if (isModelValid(item)) {
