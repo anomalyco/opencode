@@ -223,8 +223,9 @@ const harness = Effect.fnUntraced(function* (
     })
   const store = Context.get(context, SessionStore.Service)
   const restart = Context.get(context, SessionRestart.Service)
+  const database = Context.get(context, Database.Service)
   const implementation = yield* Ref.get(captured)
-  return { sessions, parent, llm, run, store, restart, implementation, jobs, execution, locations, location }
+  return { sessions, parent, llm, run, store, restart, database, implementation, jobs, execution, locations, location }
 })
 
 const toolNames = (request: LLMRequest) => request.tools.map((tool) => tool.name)
@@ -479,11 +480,11 @@ describe("agent()", () => {
       })
       yield* h.store.claim(durableID)
       yield* h.store.claim(legacyID)
-      expect(yield* h.store.listSuspended()).toEqual(expect.arrayContaining([durableID, legacyID]))
+      expect((yield* h.store.listSuspended()).map((claim) => claim.sessionID)).toEqual(expect.arrayContaining([durableID, legacyID]))
 
       yield* h.restart.resumeSuspendedSessions
-      expect(yield* h.store.listSuspended()).not.toContain(durableID)
-      expect(yield* h.store.listSuspended()).not.toContain(legacyID)
+      expect((yield* h.store.listSuspended()).map((claim) => claim.sessionID)).not.toContain(durableID)
+      expect((yield* h.store.listSuspended()).map((claim) => claim.sessionID)).not.toContain(legacyID)
       for (const id of [durableID, legacyID]) {
         const session = yield* h.sessions.get(id)
         expect(CodeModeAgents.isClosedWorker(id, session.metadata)).toBe(true)
@@ -1047,6 +1048,38 @@ describe("agent.start() worker handles", () => {
       })
       yield* h.sessions.prompt({ sessionID: foreignWorkerID, text: "still allowed", resume: false })
       expect((yield* h.sessions.inbox(foreignWorkerID)).length).toBe(1)
+    }),
+  )
+
+  e2e.live("leaves workers of another live process alone on restart", () =>
+    Effect.gen(function* () {
+      const h = yield* harness()
+      const claimedWorkerID = Session.ID.create()
+      const idleWorkerID = Session.ID.create()
+      for (const id of [claimedWorkerID, idleWorkerID]) {
+        yield* h.sessions.create({
+          id,
+          parentID: h.parent.id,
+          title: "foreign worker",
+          agent: Agent.ID.make("reviewer"),
+          metadata: { [CodeModeAgents.METADATA_KEY]: { childID: id, structured: false } },
+        })
+      }
+      // Another server sharing the database (the test runner's parent stands in for it) is running the
+      // parent's turn and one worker's step; the other worker is idle between steps of that server's script.
+      yield* h.store.claim(h.parent.id)
+      yield* h.store.claim(claimedWorkerID)
+      yield* h.database.db.run(`UPDATE session_v2 SET suspended_pid = ${process.ppid} WHERE time_suspended IS NOT NULL`)
+
+      yield* h.restart.resumeSuspendedSessions
+
+      expect((yield* h.store.listSuspended()).map((claim) => claim.sessionID).toSorted()).toEqual(
+        [h.parent.id, claimedWorkerID].toSorted(),
+      )
+      expect(yield* h.llm.requests()).toHaveLength(0)
+      for (const id of [claimedWorkerID, idleWorkerID]) {
+        expect(CodeModeAgents.isClosedWorker(id, (yield* h.sessions.get(id)).metadata)).toBe(false)
+      }
     }),
   )
 

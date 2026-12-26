@@ -38,7 +38,7 @@ import { SessionInbox } from "../inbox.js"
 import { SessionMessage } from "../message.js"
 import { SessionSchema } from "../schema.js"
 import { SessionStore } from "../store.js"
-import { SessionPartTable } from "../sql.js"
+import { SessionPartTable, SessionTable } from "../sql.js"
 import { ShellResult } from "../../shell/result.js"
 import { Tool } from "../../tool.js"
 import { ToolOutput } from "../../tool-output.js"
@@ -116,15 +116,30 @@ export interface Interface {
  * Recovery is at-least-once: local coordination prevents concurrent drains,
  * not repeated external side effects after a crash.
  *
- * The sweep assumes every orphaned claim's owner is dead. The managed-server
- * protocol guarantees this: a successor is only spawned after the previous
- * process is confirmed dead (client service `kill`/`evict` poll the PID), the
- * registration lock admits one managed server at a time, and unregistered
- * servers sharing the database never sweep. The service is inert until called
- * — the managed server invokes it at boot; embedders may call it from their
- * own start-up.
+ * A claim is orphaned when its owner is dead. The managed-server protocol
+ * guarantees this for the previous managed server: a successor is only spawned
+ * after it is confirmed dead (client service `kill`/`evict` poll the PID) and
+ * the registration lock admits one managed server at a time. Unregistered
+ * servers sharing the database never sweep, but they do hold claims and job
+ * records while running, so both record their owner's PID and the sweep leaves
+ * a live process's records and their subtrees alone. The service is inert until
+ * called — the managed server invokes it at boot; embedders may call it from
+ * their own start-up.
  */
 export class Service extends Context.Service<Service, Interface>()("@opencode/SessionRestart") {}
+
+// Only ESRCH means the owner is gone; EPERM is a live process this user cannot signal. Records
+// without a PID predate this check or come from a runtime without one, and sweep as before;
+// so do PIDs 0 and 1, which `kill(pid, 0)` always answers for (own process group, init).
+// This process's own records are never "elsewhere": its live executions are excluded separately.
+const liveElsewhere = (pid: number | undefined) => {
+  if (pid === undefined || !Number.isSafeInteger(pid) || pid <= 1 || pid === process.pid) return Effect.succeed(false)
+  if (typeof process.kill !== "function") return Effect.succeed(false)
+  return Effect.try({ try: () => process.kill(pid, 0), catch: (cause) => cause }).pipe(
+    Effect.as(true),
+    Effect.catch((cause) => Effect.succeed(!(cause instanceof Error && "code" in cause && cause.code === "ESRCH"))),
+  )
+}
 
 export const layer = (options?: Options) =>
   Layer.effect(
@@ -1054,6 +1069,15 @@ export const layer = (options?: Options) =>
         return "resume" as const
       })
 
+      // Claims and job records written by another process that is still running are not orphans:
+      // an unregistered server sharing the database (for example a standalone `opencode serve`)
+      // may own them, and resuming its Sessions here would drain them twice.
+      const orphaned = <T extends { readonly pid?: number | undefined }>(records: ReadonlyArray<T>) =>
+        Effect.filter(records, (record) => liveElsewhere(record.pid).pipe(Effect.map((live) => !live)))
+      const listOrphanedSessions = store
+        .listSuspended()
+        .pipe(Effect.flatMap(orphaned), Effect.map((claims) => claims.map((claim) => claim.sessionID)))
+
       type ResumableSubagent = {
         readonly background: Job.Background
         readonly recovery: Extract<Job.Recovery, { kind: "subagent" }>
@@ -1063,7 +1087,35 @@ export const layer = (options?: Options) =>
         resumeSuspendedSessions: Effect.gen(function* () {
           yield* transferWakeOnRestart()
           const active = yield* execution.active
-          const allPending = yield* jobs.pendingBackground
+          const everyPending = yield* jobs.pendingBackground
+          const allPending = yield* orphaned(everyPending)
+          // Sessions another live process is running, and the subtrees under them, are not this sweep's to abandon.
+          const claims = yield* store.listSuspended()
+          const orphanedClaims = yield* orphaned(claims)
+          // Sessions another live process is running, with their whole subtrees: that owner's workers and
+          // children may sit idle between its steps, and none of them are this sweep's to resume or abandon.
+          const heldRoots = [
+            ...claims.filter((claim) => !orphanedClaims.includes(claim)).map((claim) => claim.sessionID),
+            ...everyPending
+              .filter((background) => !allPending.includes(background))
+              .flatMap(({ recovery }) =>
+                recovery.kind === "subagent" ? [recovery.parentSessionID, recovery.childSessionID] : [recovery.sessionID],
+              ),
+          ]
+          const heldElsewhere = new Set<SessionSchema.ID>(
+            heldRoots.length === 0
+              ? []
+              : (yield* db
+                  .all<{ id: SessionSchema.ID }>(sql`
+                    WITH RECURSIVE held(id) AS (
+                      SELECT value FROM json_each(${JSON.stringify(heldRoots)})
+                      UNION
+                      SELECT s.id FROM ${SessionTable} AS s JOIN held ON s.parent_id = held.id
+                    )
+                    SELECT id FROM held
+                  `)
+                  .pipe(Effect.orDie)).map((row) => row.id),
+          )
           // Cancelled unsettled subagent children stop for good: their claim and doorbell are abandoned
           // below, so their unsettled calls must not be recovered or settled as live work first. A stale
           // cancelled row is superseded when a newer running row names the same child.
@@ -1106,7 +1158,7 @@ export const layer = (options?: Options) =>
                 dead = cached
                 break
               }
-              if (seen.has(current)) break
+              if (seen.has(current) || heldElsewhere.has(current)) break
               seen.add(current)
               path.push(current)
               const session: SessionSchema.Info | undefined = yield* store.get(current)
@@ -1144,7 +1196,7 @@ export const layer = (options?: Options) =>
           // Suspended sessions a dead worker owns: none of their calls can resume, so Code Mode recovery skips them
           // and the sweep below cleans them.
           const deadSessions = new Map<SessionSchema.ID, SessionSchema.Info>()
-          for (const sessionID of yield* store.listSuspended()) {
+          for (const { sessionID } of orphanedClaims) {
             if (active.has(sessionID) || !(yield* isDeadWorkerTree(sessionID))) continue
             const session = yield* store.get(sessionID)
             if (session) deadSessions.set(sessionID, session)
@@ -1153,6 +1205,7 @@ export const layer = (options?: Options) =>
           // agent() children await Code Mode recovery below, where kept agent() children are known.
           const keep = new Set([
             ...active,
+            ...heldElsewhere,
             ...[...CodeModeAgents.openWorkerIDs()].map((id) => SessionSchema.ID.make(id)),
           ])
           const abandoned = new Set<SessionSchema.ID>(yield* store.abandonSubtrees({ keep }))
@@ -1164,7 +1217,7 @@ export const layer = (options?: Options) =>
             deadPending.push(...removed)
             pending = pending.filter((background) => remaining.has(background.notificationID))
           }
-          let suspendedClaims = new Set(yield* store.listSuspended())
+          let suspendedClaims = new Set(yield* listOrphanedSessions)
           // Claimed Sessions wait for recovery's accounting, including Sessions that exhaust their budget. Dead workers
           // are left out: their calls are cleaned below, never resumed. Running subagent children join after Code Mode
           // adoption and the dead-tree sweep, when their claims and job rows are final.
@@ -1373,7 +1426,7 @@ export const layer = (options?: Options) =>
             pending = pending.filter((background) => remainingAfterAbandon.has(background.notificationID))
             pendingIDs.clear()
             for (const background of pending) pendingIDs.add(background.id)
-            suspendedClaims = new Set(yield* store.listSuspended())
+            suspendedClaims = new Set(yield* listOrphanedSessions)
             // Adoption and the dead-tree sweep have settled which subagent children this boot owns.
             // Job.cancel persists the cancellation before interrupting the execution. A crash
             // in between leaves its claim (and maybe its doorbell) behind. Settlement writes an
@@ -1537,7 +1590,7 @@ export const layer = (options?: Options) =>
             // claimed execution before starting any of them, leaving running jobs to SubagentJob.
             const resumed = yield* execution.active
             const direct = yield* Effect.filter(
-              (yield* store.listSuspended()).filter((sessionID) => !resumed.has(sessionID) && !children.has(sessionID)),
+              (yield* listOrphanedSessions).filter((sessionID) => !resumed.has(sessionID) && !children.has(sessionID)),
               Effect.fnUntraced(function* (sessionID) {
                 // A Code Mode child is never resumed by this loop. An agent.start() worker has nobody awaiting it after
                 // a restart, and a durable agent() child is resumed by the wait of the script whose run this boot took
@@ -1618,7 +1671,7 @@ export const layer = (options?: Options) =>
           yield* SessionDoorbell.listRinging(db).pipe(
             Effect.flatMap((ringing) =>
               Effect.forEach(
-                ringing.filter((sessionID) => !unaccounted.has(sessionID)),
+                ringing.filter((sessionID) => !unaccounted.has(sessionID) && !heldElsewhere.has(sessionID)),
                 (sessionID) =>
                   Effect.suspend(() =>
                     (execution.silenceIdle?.(sessionID) ?? Effect.succeed(false)).pipe(
