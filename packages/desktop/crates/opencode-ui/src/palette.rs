@@ -292,7 +292,7 @@ pub struct Question {
     pub submit_ring: Color,
     pub submit_text: Color,
     pub contrast_text: Color,
-    /// `border-border-focus` (`blue-500`): Classic's picked wash and keyboard ring.
+    /// `border-border-focus` (`blue-600`): Classic's picked wash and keyboard ring.
     pub focus: Color,
     /// `grey-300`: the dot in a picked Classic radio.
     pub dot: Color,
