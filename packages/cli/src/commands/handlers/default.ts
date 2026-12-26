@@ -7,6 +7,7 @@ import { Context, Effect, FileSystem, Option, Queue, Schedule, Semaphore } from 
 import { CliError } from "effect/cli"
 import { ServerConnection } from "../../services/server-connection"
 import { ServiceConfig } from "../../services/service-config"
+import { RetainedImage } from "../../services/retained-image"
 import { Updater } from "../../services/updater"
 import { UpdatePreflight } from "../../services/update-preflight"
 import { Npm } from "@opencode/util/npm"
@@ -35,6 +36,9 @@ export default Runtime.handler(Commands, (input) =>
         })
       process.chdir(requestedDirectory)
     }
+    const global = yield* Global.Service
+    if (process.platform === "win32" && RetainedImage.installed(global.home))
+      yield* RetainedImage.retain(global.cache, "client")
     const preflight = UpdatePreflight.make()
     yield* Effect.addFinalizer(() => Effect.promise(() => preflight.close()))
     const serviceStarts = yield* Queue.unbounded<{
