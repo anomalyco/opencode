@@ -865,6 +865,10 @@ impl Inner {
         let theme = tui.page();
         let catalog = self.catalog.borrow().clone();
         let selection = catalog.as_ref().and_then(|_| crate::dialogs::model::prompt_selection(tui));
+        // While a pinned or configured model is still arriving, the footer would flash a placeholder or a fallback
+        // model: skip those frames. A setup that names no model keeps `model: None`, so the no-provider onboarding
+        // copy still renders.
+        let selection = selection.filter(|_| !tui.local.model_pending());
         let agent_color =
             selection.as_ref().and_then(|selection| catalog.as_ref()?.color(&theme, selection.agent.id.as_str()));
         let mode = self.mode.get();
