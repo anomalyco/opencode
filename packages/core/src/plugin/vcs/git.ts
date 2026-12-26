@@ -6,7 +6,6 @@ import os from "os"
 import path from "path"
 import { define } from "@opencode/plugin/effect/plugin"
 import { Effect } from "effect"
-import { ChildProcess } from "effect/process"
 import { FileDiff } from "@opencode/schema/file-diff"
 import { Base, BranchList, FileStatus, Info, Mode } from "@opencode/schema/vcs"
 import { AppProcess } from "@opencode/util/process"
@@ -14,7 +13,7 @@ import { Environment } from "../../environment/index.js"
 import { Location } from "../../location.js"
 import type { Adapter, BranchOptions, DiffOptions, Untracked } from "../../vcs.js"
 import { DiffError } from "../../vcs.js"
-import { gitExecutable } from "../../util/git-executable.js"
+import { runGit } from "../../util/git-executable.js"
 import {
   chunksByFile,
   emptyPatch,
@@ -46,9 +45,7 @@ export const Plugin = define({
         name: "Git",
         init: (input) =>
           Effect.gen(function* () {
-            const result = yield* processes.run(
-              ChildProcess.make(gitExecutable(), ["init"], { cwd: input.worktree, stdin: "ignore" }),
-            )
+            const result = yield* runGit(processes, ["init"], { cwd: input.worktree, stdin: "ignore" })
             if (result.exitCode !== 0) return yield* Effect.fail(new Error("Git initialization failed"))
           }),
         info: () => adapter.info(),
@@ -208,13 +205,10 @@ const count = (value: string) => {
 function makeGit(proc: AppProcess.Interface, env?: Record<string, string>) {
   const run = Effect.fnUntraced(
     function* (args: string[], opts: { cwd: string; maxOutputBytes?: number }) {
-      const result = yield* proc.run(
-        ChildProcess.make(gitExecutable(), [...cfg, ...args], {
-          cwd: opts.cwd,
-          env,
-          extendEnv: true,
-          stdin: "ignore",
-        }),
+      const result = yield* runGit(
+        proc,
+        [...cfg, ...args],
+        { cwd: opts.cwd, env, stdin: "ignore" },
         { maxOutputBytes: opts.maxOutputBytes },
       )
       return {

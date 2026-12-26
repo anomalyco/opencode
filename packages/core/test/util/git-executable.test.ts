@@ -28,25 +28,28 @@ describe("Git executable", () => {
     expect(resolved).toBe("/Library/Developer/CommandLineTools/usr/bin/git")
   })
 
-  test("falls back to PATH lookup on macOS when no developer tools exist or candidate is invalid", () => {
+  test("does not fall back to the macOS shim when no developer Git is available", () => {
     expect(
       resolveGitExecutable("darwin", "/usr/bin/git", {
         developerDirs: ["/Applications/Xcode.app/Contents/Developer", "/Library/Developer/CommandLineTools"],
         exists: () => false,
       }),
-    ).toBe("git")
+    ).toBeUndefined()
     expect(
       resolveGitExecutable("darwin", "/usr/bin/git", {
         developerDirs: ["relative/dir"],
         exists: () => true,
       }),
-    ).toBe("git")
+    ).toBeUndefined()
     expect(
       resolveGitExecutable("darwin", "/usr/bin/git", {
         developerDirs: ["/"],
         exists: () => true,
       }),
-    ).toBe("git")
+    ).toBeUndefined()
+  })
+
+  test("keeps PATH lookup when git was not resolved to the macOS shim", () => {
     expect(
       resolveGitExecutable("darwin", null, {
         developerDirs: ["/Library/Developer/CommandLineTools"],
