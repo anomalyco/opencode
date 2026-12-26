@@ -487,9 +487,17 @@ const makeCrossSpawnSpawner = Effect.gen(function* () {
   ) => {
     if (globalThis.process.platform === "win32") {
       return Effect.callback<void, PlatformError.PlatformError>((resume) => {
-        NodeChildProcess.exec(`taskkill /pid ${proc.pid} /T /F`, { windowsHide: true }, (err) => {
-          if (err) return resume(Effect.fail(toPlatformError("kill", toError(err), command)))
-          resume(Effect.void)
+        // taskkill can ask for a password on stdin (seen when WMI is denied inside an AppContainer). A pipe that
+        // never closes leaves that read waiting forever, so it gets no stdin, and the timeout bounds any other wait.
+        const taskkill = NodeChildProcess.spawn("taskkill", ["/pid", String(proc.pid), "/T", "/F"], {
+          stdio: "ignore",
+          windowsHide: true,
+          timeout: 10_000,
+        })
+        taskkill.once("error", (err) => resume(Effect.fail(toPlatformError("kill", err, command))))
+        taskkill.once("exit", (code) => {
+          if (code === 0) return resume(Effect.void)
+          resume(Effect.fail(toPlatformError("kill", new Error(`taskkill exited with code ${code}`), command)))
         })
       })
     }
