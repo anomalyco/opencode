@@ -1496,6 +1496,7 @@ declare module "opencode:plugin" {
       browser_stream_tunnel?: boolean
       rich_media?: boolean
       mcp_apps?: boolean
+      vercel_signin?: boolean
       sidebar_multi_select?: boolean
       video_generate?: boolean | {
         model?: ConfigModelShort | {
