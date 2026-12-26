@@ -371,6 +371,48 @@ describe("ConfigSkillPlugin.Plugin", () => {
     ),
   )
 
+  it.live("watches canonical files behind symlinked compatibility skills", () =>
+    Effect.acquireDisposable(Effect.promise(() => tmpdir())).pipe(
+      Effect.flatMap((tmp) =>
+        Effect.gen(function* () {
+          const claude = path.join(tmp.path, ".claude")
+          const agents = path.join(tmp.path, ".agents")
+          const shared = path.join(tmp.path, "shared")
+          yield* Effect.promise(async () => {
+            for (const [root, name] of [
+              [claude, "sis"],
+              [agents, "bro"],
+            ] as const) {
+              await fs.mkdir(path.join(root, "skills"), { recursive: true })
+              await fs.mkdir(path.join(shared, name), { recursive: true })
+              await write(shared, name, "Initial")
+              await fs.symlink(
+                path.join(shared, name),
+                path.join(root, "skills", name),
+                process.platform === "win32" ? "junction" : undefined,
+              )
+            }
+          })
+
+          const skill = yield* startEntries([], tmp.path, tmp.path, emptyDiscovery, {
+            claude: [AbsolutePath.make(claude)],
+            agents: [AbsolutePath.make(agents)],
+          })
+          const watcher = yield* Watcher.Test
+          for (const name of ["sis", "bro"]) {
+            const file = path.join(shared, name, "SKILL.md")
+            expect((yield* skill.list()).find((item) => item.id === name)?.description).toBe("Initial")
+            expect(yield* watcher.subscriptions()).toContainEqual({ path: file, type: "file" })
+
+            yield* Effect.promise(() => write(shared, name, "Updated"))
+            yield* emitAndWait({ type: "update", path: file })
+            expect((yield* skill.list()).find((item) => item.id === name)?.description).toBe("Updated")
+          }
+        }),
+      ),
+    ),
+  )
+
   it.live("reloads symlinked sources when their target changes", () =>
     Effect.acquireDisposable(Effect.promise(() => tmpdir())).pipe(
       Effect.flatMap((tmp) =>
