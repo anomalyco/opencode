@@ -2,7 +2,15 @@ export * as AISDK from "./aisdk.js"
 
 import { makeLocationNode } from "@opencode/util/effect/app-node"
 import { httpFetch } from "@opencode/util/effect/app-node-platform"
-import { APICallError } from "@ai-sdk/provider"
+import {
+  APICallError,
+  InvalidArgumentError,
+  InvalidPromptError,
+  LoadAPIKeyError,
+  LoadSettingError,
+  NoSuchModelError,
+  UnsupportedFunctionalityError,
+} from "@ai-sdk/provider"
 import type {
   JSONSchema7,
   JSONValue,
@@ -351,8 +359,19 @@ export function requestFetch(settings: Provider.Settings): typeof globalThis.fet
 }
 
 // The AI SDK reports a failed response as an `APICallError`; the package classifies the response it describes. A
-// successful response the SDK couldn't process isn't a failed one, so it fails by the SDK's message.
+// successful response the SDK couldn't process isn't a failed one, so it fails by the SDK's message. The SDK's own
+// errors for a request or setup it can't use are raised before anything is sent, so another attempt fails the same way.
 function failure(error: unknown): never {
+  if (LoadAPIKeyError.isInstance(error))
+    throw new AIError({ reason: new AIError.Authentication({ message: error.message, cause: error }) })
+  if (
+    UnsupportedFunctionalityError.isInstance(error) ||
+    InvalidArgumentError.isInstance(error) ||
+    InvalidPromptError.isInstance(error) ||
+    NoSuchModelError.isInstance(error) ||
+    LoadSettingError.isInstance(error)
+  )
+    throw new AIError({ reason: new AIError.InvalidRequest({ message: error.message, cause: error }) })
   if (!APICallError.isInstance(error) || error.statusCode === undefined) throw error
   if (error.statusCode < 400)
     throw new AIError({

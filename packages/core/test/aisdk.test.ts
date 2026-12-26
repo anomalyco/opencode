@@ -1,4 +1,12 @@
-import { APICallError } from "@ai-sdk/provider"
+import {
+  APICallError,
+  InvalidArgumentError,
+  InvalidPromptError,
+  LoadAPIKeyError,
+  LoadSettingError,
+  NoSuchModelError,
+  UnsupportedFunctionalityError,
+} from "@ai-sdk/provider"
 import type { LanguageModelV3, LanguageModelV3CallOptions, LanguageModelV3StreamPart } from "@ai-sdk/provider"
 import { createOpenAICompatible } from "@ai-sdk/openai-compatible"
 import { AISDK } from "@opencode/core/aisdk"
@@ -988,6 +996,38 @@ Object.entries({
       expect(error.reason).toBeInstanceOf(AIError.InvalidRequest)
     }),
   ),
+)
+
+// The SDK raises these before sending anything, so retrying cannot help.
+Object.entries({
+  "unsupported functionality": () => new UnsupportedFunctionalityError({ functionality: "file part media type x" }),
+  "invalid argument": () => new InvalidArgumentError({ argument: "temperature", message: "Bad temperature" }),
+  "invalid prompt": () => new InvalidPromptError({ prompt: "Hello", message: "Bad prompt" }),
+  "no such model": () => new NoSuchModelError({ modelId: "missing", modelType: "languageModel" }),
+  "load setting": () => new LoadSettingError({ message: "Missing setting" }),
+}).forEach(([name, make]) =>
+  [false, true].forEach((streamed) =>
+    it.effect(`fails ${streamed ? "streamed" : "thrown"} AI SDK ${name} errors as non-retryable invalid requests`, () =>
+      Effect.gen(function* () {
+        const cause = make()
+        const error = yield* streamFailure(cause, streamed)
+        expect(error.reason).toBeInstanceOf(AIError.InvalidRequest)
+        expect(error.message).toBe(cause.message)
+        expect(error.reason.cause).toBe(cause)
+        expect(error.isRetryable).toBeFalse()
+      }),
+    ),
+  ),
+)
+
+it.effect("fails AI SDK API key load errors as non-retryable authentication errors", () =>
+  Effect.gen(function* () {
+    const cause = new LoadAPIKeyError({ message: "API key is missing" })
+    const error = yield* streamFailure(cause)
+    expect(error.reason).toBeInstanceOf(AIError.Authentication)
+    expect(error.message).toBe("API key is missing")
+    expect(error.isRetryable).toBeFalse()
+  }),
 )
 
 it.effect("does not copy Error request internals into the provider body", () =>
