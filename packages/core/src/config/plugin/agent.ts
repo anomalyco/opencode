@@ -167,6 +167,8 @@ const decode = Effect.fnUntraced(function* (
   if (!legacy && unsupported.length > 0)
     yield* Effect.logWarning("ignored unsupported agent fields", { path: file.filepath, fields: unsupported })
   const frontmatter = { ...markdown.data }
+  // A file without a body only overrides its frontmatter fields, so the agent keeps the prompt it already has.
+  const prompt = body || undefined
   // A disabled toggle does not make an otherwise-legacy file native; migrate it without dropping V1 fields.
   if (legacy) {
     frontmatter.disable = frontmatter.disabled ?? frontmatter.disable
@@ -175,10 +177,13 @@ const decode = Effect.fnUntraced(function* (
   // Native files join a legacy model + variant without sending request/permissions through migration.
   const decoded = legacy
     ? Result.map(
-        decodeLegacyAgent({ name, ...frontmatter, prompt: body }, { errors: "all" }),
+        decodeLegacyAgent({ name, ...frontmatter, ...(prompt && { prompt }) }, { errors: "all" }),
         ConfigMigrateV1.migrateAgent,
       )
-    : decodeAgent({ ...ConfigMarkdown.joinLegacyVariant(frontmatter), system: body }, { errors: "all" })
+    : decodeAgent(
+        { ...ConfigMarkdown.joinLegacyVariant(frontmatter), ...(prompt && { system: prompt }) },
+        { errors: "all" },
+      )
   if (Result.isFailure(decoded)) {
     yield* Effect.logWarning("agent file skipped", {
       filepath: file.filepath,
