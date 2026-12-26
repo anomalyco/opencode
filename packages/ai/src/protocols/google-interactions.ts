@@ -502,9 +502,8 @@ const fromRequest = Effect.fn("GoogleInteractions.fromRequest")(function* (
 // =============================================================================
 // Stream Parsing
 // =============================================================================
-const metadata = (state: ParserState, step: OutputStep): NativeMetadata => ({
-  [state.metadataKey]: { interactionSignature: step.signature },
-})
+const metadata = (state: ParserState, step: OutputStep): NativeMetadata | undefined =>
+  step.signature ? { [state.metadataKey]: { interactionSignature: step.signature } } : undefined
 const mapUsage = (usage: RawUsage | undefined, key: string, continued: ParserState["continuedUsage"]) => {
   if (!usage && continued.every((hop) => !hop)) return undefined
   const first = continued.length ? continued[0] : usage
