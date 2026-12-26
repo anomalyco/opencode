@@ -28,7 +28,7 @@ use self::eq::message_eq;
 use self::order::{all_unique_non_empty, merge_open_assistant_parts, restamp_message};
 use super::{
     Assistant, CompactionStatus, Message, OptTimestamp, Part, Retry, StepError, Tokens, ToolStatus,
-    compaction, intern_agent, model_of, notice, s, set_user_created, strings, tool,
+    compaction, intern_agent, model_of, notice, s, set_user_agent, set_user_created, strings, tool,
 };
 
 /// In a dropped stream's gapped steps (`Transcript::apply_caught_from`): a step not known yet when
@@ -429,6 +429,9 @@ impl Transcript {
                     && let Some(payload) = super::inbox::inbox_payload(id)
                 {
                     super::attachment::record_user_files(id, &payload["files"]);
+                }
+                if let Some(agent) = d["metadata"]["agent"].as_str().filter(|a| !a.is_empty()) {
+                    set_user_agent(id, agent);
                 }
                 super::inbox::forget_inbox_payload(id);
                 let at = self.messages.len();

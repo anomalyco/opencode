@@ -402,6 +402,7 @@ impl App {
             agent,
             model,
         };
+        let prompt_agent = prompt.agent.clone();
         // The person's prompt goes out from this window, so its session's browser is this
         // window's (`packages/gui-plugins/src/browser/model.ts` `ready`).
         #[cfg(not(target_arch = "wasm32"))]
@@ -610,6 +611,9 @@ impl App {
         self.kernel.slots.get_mut(&crate::quote::QUOTE).take();
         // Like the TUI, sent comments go with the prompt (`submit.ts:413-417`).
         self.clear_line_comments(&id);
+        if let Some(agent) = prompt_agent.as_deref().filter(|a| !a.is_empty()) {
+            opencode_kit::model::set_user_agent(&local, agent);
+        }
         {
             let t = self.transcripts.entry(id.clone()).or_insert_with(|| Transcript::new(id.clone(), vec![]));
             // As the server's copy will read, so a session mention's badge stays put when it lands.

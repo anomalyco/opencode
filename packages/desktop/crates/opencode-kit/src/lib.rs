@@ -59,6 +59,7 @@ pub fn stores_estimated_bytes() -> usize {
         .saturating_add(project::estimated_bytes())
         .saturating_add(quote::estimated_bytes())
         .saturating_add(user_created)
+        .saturating_add(model::user_agent_store_bytes())
         .saturating_add(model::inbox::store_bytes())
         .saturating_add(model::cold_chunks::store_bytes())
         .saturating_add(model::transcript::streaming_store_bytes())

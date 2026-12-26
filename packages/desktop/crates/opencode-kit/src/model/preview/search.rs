@@ -88,7 +88,7 @@ fn visit_message(
         0 => {
             let id = r.str_slice()?;
             let text = r.str_slice()?;
-            skip_extras(r)?;
+            skip_extras(r, version)?;
             if !text.is_empty() {
                 on_body(id, true, text);
             }

@@ -5,8 +5,8 @@
 //! messages before any server answers, with no `serde_json::Value` trees built on boot.
 //!
 //! The layout is private to this module and versioned ([`MIN_VERSION`]..=[`VERSION`]): older
-//! compatible versions decode cleanly while writes emit [`VERSION`] (`[7, count, codec, payload]`,
-//! `codec`: `0` raw, `1` `zstd --fast=1` native, `2` raw deflate `wasm32`); unknown versions decode as
+//! compatible versions decode cleanly while writes emit [`VERSION`] (`[8, count, codec, payload]`,
+//! `codec`: `0` raw, `1` `zstd -1` native, `2` raw deflate `wasm32`); unknown versions decode as
 //! none, and the session waits for the server as it would without a preview.
 
 use std::sync::Arc;
@@ -24,7 +24,7 @@ pub const MIN_VERSION: u8 = 2;
 /// First layout version that writes the 1-byte compression codec tag after `count`.
 const FIRST_CODEC_VERSION: u8 = 7;
 /// Current layout version written by [`encode`].
-pub const VERSION: u8 = 7;
+pub const VERSION: u8 = 8;
 const HEADER_FIXED: usize = 2; // version byte + codec byte (excludes count varint)
 const CODEC_RAW: u8 = 0;
 #[cfg(not(target_arch = "wasm32"))]
@@ -610,7 +610,7 @@ fn read_message(r: &mut R<'_>, version: u8, extras: Extras) -> Option<Message> {
                 Extras::Restore => ProseText::settled(raw),
                 Extras::Skip => ProseText::live(raw.to_owned()),
             };
-            match extras { Extras::Restore => read_user_extras(r, &id)?, Extras::Skip => skip_extras(r)? }
+            match extras { Extras::Restore => read_user_extras(r, &id, version)?, Extras::Skip => skip_extras(r, version)? }
             Message::User { id, text }
         }
         1 => Message::Assistant(read_assistant_core(r, Some(version), matches!(extras, Extras::Restore))?),
@@ -648,26 +648,24 @@ fn user_extras(w: &mut W, id: &str) {
         });
     }
     w.oi(super::user_created(id));
+    w.s(super::user_agent(id).as_deref().unwrap_or(""));
 }
 
-fn skip_extras(r: &mut R<'_>) -> Option<()> {
+fn skip_extras(r: &mut R<'_>, version: u8) -> Option<()> {
     for _ in 0..r.n()? { r.raw()?; r.raw()?; r.raw()?; if r.b()? { r.raw()?; } }
     for _ in 0..r.n()? { r.raw()?; r.raw()?; r.raw()?; }
     r.raw()?;
     for _ in 0..r.n()? { r.n()?; r.n()?; r.u8()?; }
     r.oi()?;
+    if version >= 8 { r.raw()?; }
     Some(())
 }
 
-fn read_user_extras(r: &mut R<'_>, id: &str) -> Option<()> {
+fn read_user_extras(r: &mut R<'_>, id: &str, version: u8) -> Option<()> {
     let files = read_files(r)?;
-    if !files.is_empty() {
-        super::attachment::restore_user_files(id, files);
-    }
+    if !files.is_empty() { super::attachment::restore_user_files(id, files); }
     let paths = (0..r.n()?).map(|_| Some(PathAttachment { name: r.s()?, mime: r.s()?, path: r.s()?, mentions: Vec::new() })).collect::<Option<Vec<_>>>()?;
-    if !paths.is_empty() {
-        crate::mention::restore_user_path_attachments(id, paths);
-    }
+    if !paths.is_empty() { crate::mention::restore_user_path_attachments(id, paths); }
     // Comments are few and rare: their own small JSON.
     let comments = r.s()?;
     if !comments.is_empty() {
@@ -688,11 +686,13 @@ fn read_user_extras(r: &mut R<'_>, id: &str) -> Option<()> {
             Some(UserMention { range, kind })
         })
         .collect::<Option<Vec<_>>>()?;
-    if !mentions.is_empty() {
-        crate::mention::restore_user_mentions(id, mentions);
-    }
+    if !mentions.is_empty() { crate::mention::restore_user_mentions(id, mentions); }
     if let Some(at) = r.oi()? {
         super::restore_user_created(id, at);
+    }
+    if version >= 8 {
+        let agent = r.s()?;
+        if !agent.is_empty() { super::set_user_agent(id, &agent); }
     }
     Some(())
 }

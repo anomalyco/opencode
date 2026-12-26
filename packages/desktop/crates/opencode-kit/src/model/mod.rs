@@ -4,7 +4,7 @@
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex, OnceLock, PoisonError};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError, RwLock};
 
 use rustc_hash::FxHashMap;
 use serde_json::Value;
@@ -326,13 +326,76 @@ fn user_created_changed() { USER_CREATED_GEN.fetch_add(1, Ordering::AcqRel); }
 /// User messages' creation times, by message id, as [`user_files`] keeps their files.
 fn user_created_store() -> &'static Mutex<FxHashMap<String, UserCreated>> { USER_CREATED_STORE.get_or_init(Default::default) }
 
+static USER_AGENT_STORE: OnceLock<RwLock<FxHashMap<String, InternedStr>>> = OnceLock::new();
+static USER_AGENT_COUNT: AtomicUsize = AtomicUsize::new(0);
+
+/// User messages' selected agents, by message id, from `metadata.agent` or a local send echo.
+fn user_agent_store() -> &'static RwLock<FxHashMap<String, InternedStr>> {
+    USER_AGENT_STORE.get_or_init(Default::default)
+}
+
+/// The agent a user message's `metadata.agent` names, when known.
+pub fn user_agent(id: &str) -> Option<InternedStr> {
+    if USER_AGENT_COUNT.load(Ordering::Acquire) == 0 {
+        return None;
+    }
+    user_agent_store()
+        .read()
+        .unwrap_or_else(PoisonError::into_inner)
+        .get(id)
+        .cloned()
+}
+
+/// Records the agent a user message was sent with (`metadata.agent`).
+pub fn set_user_agent(id: &str, agent: &str) {
+    if agent.is_empty() {
+        return;
+    }
+    let agent = intern_agent(agent);
+    let mut store = user_agent_store().write().unwrap_or_else(PoisonError::into_inner);
+    if store.get(id).is_some_and(|old| *old == agent) {
+        return;
+    }
+    store.insert(id.to_owned(), agent);
+    USER_AGENT_COUNT.store(store.len(), Ordering::Release);
+    drop(store);
+    extras_changed();
+}
+
+fn retain_user_agents(keep: &dyn Fn(&str) -> bool) -> bool {
+    if USER_AGENT_COUNT.load(Ordering::Acquire) == 0 {
+        return false;
+    }
+    let mut store = user_agent_store().write().unwrap_or_else(PoisonError::into_inner);
+    let before = store.len();
+    store.retain(|id, _| keep(id));
+    USER_AGENT_COUNT.store(store.len(), Ordering::Release);
+    if store.capacity() > store.len().saturating_mul(2).saturating_add(64) {
+        store.shrink_to_fit();
+    }
+    drop(store);
+    before != USER_AGENT_COUNT.load(Ordering::Acquire)
+}
+
+pub(crate) fn user_agent_store_bytes() -> usize {
+    let Some(lock) = USER_AGENT_STORE.get() else {
+        return 0;
+    };
+    let store = lock.read().unwrap_or_else(PoisonError::into_inner);
+    store
+        .capacity()
+        .saturating_mul(size_of::<String>() + size_of::<InternedStr>() + 1)
+        .saturating_add(store.keys().fold(0usize, |acc, k| acc.saturating_add(k.capacity())))
+}
+
 /// Whether any process-global user-message metadata store (`USER_FILES`, `USER_CREATED_STORE`,
-/// mentions/paths, comments, or inbox payloads) currently holds entries. Callers may
-/// short-circuit collecting live user message IDs when `false` and call [`prune_interners`]
-/// directly.
+/// `USER_AGENT_STORE`, mentions/paths, comments, or inbox payloads) currently holds entries.
+/// Callers may short-circuit collecting live user message IDs when `false` and call
+/// [`prune_interners`] directly.
 pub fn has_user_message_entries() -> bool {
     attachment::has_user_files()
         || USER_CREATED_COUNT.load(Ordering::Acquire) > 0
+        || USER_AGENT_COUNT.load(Ordering::Acquire) > 0
         || crate::mention::has_entries()
         || crate::quote::has_entries()
         || inbox::has_payloads()
@@ -358,6 +421,7 @@ pub fn retain_user_messages_detached(keep: &dyn Fn(&str) -> bool) -> Vec<Arc<[At
         if created.capacity() > created.len().saturating_mul(2).saturating_add(64) { created.shrink_to_fit(); }
         dropped |= dropped_model;
     }
+    dropped |= retain_user_agents(&keep_live);
     crate::mention::retain_user_messages(&keep_live);
     crate::quote::retain_user_comments(&keep_live);
     dropped |= inbox::retain_inbox_payloads(&keep_live);
