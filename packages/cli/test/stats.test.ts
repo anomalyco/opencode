@@ -134,6 +134,60 @@ describe("stats rendering", () => {
     )
     expect(output).toContain("activity · last 16 weeks")
   })
+
+  test("aligns detail rows by terminal cell width and preserves joined emojis on truncation", () => {
+    const tokenUsage = { input: 42, output: 0, reasoning: 0, cache: { read: 0, write: 0 } }
+    const cat = "猫".repeat(30)
+    const output = renderStats(
+      {
+        ...stats,
+        models: [
+          { model: { providerID: "custom", id: "model" }, steps: 1, tokens: tokenUsage, cost: 0 },
+          { model: { providerID: "custom", id: "模型" }, steps: 1, tokens: tokenUsage, cost: 0 },
+          { model: { providerID: "custom", id: "e\u0301" }, steps: 1, tokens: tokenUsage, cost: 0 },
+          { model: { providerID: "custom", id: cat }, steps: 1, tokens: tokenUsage, cost: 0 },
+          { model: { providerID: "custom", id: "xxxxxxxxxx👩‍💻suffix" }, steps: 1, tokens: tokenUsage, cost: 0 },
+        ],
+        tools: {
+          mode: "detail",
+          totals: { calls: 2, succeeded: 2, failed: 0, unfinished: 0 },
+          usage: [
+            { name: "bash", calls: 1, succeeded: 1, failed: 0, unfinished: 0, durationP50: 10 },
+            { name: "工具e\u0301", calls: 1, succeeded: 1, failed: 0, unfinished: 0, durationP50: 10 },
+          ],
+        },
+      },
+      options({ models: true, tools: true, width: 80 }),
+    )
+    const lines = output.split(/\r?\n/)
+    const modelColumns = lines
+      .filter((line) => line.startsWith("custom/"))
+      .map((line) => {
+        const match = line.match(/^(.*?\s+)(42\s+)/)
+        return match ? Bun.stringWidth(match[1]) : -1
+      })
+    expect(modelColumns).toEqual([42, 42, 42, 42, 42])
+
+    const toolColumns = lines
+      .filter((line) => line.startsWith("bash ") || line.startsWith("工具"))
+      .map((line) => {
+        const match = line.match(/^(.*?\s+)(1\s+)/)
+        return match ? Bun.stringWidth(match[1]) : -1
+      })
+    expect(toolColumns).toEqual([43, 43])
+
+    const compact = renderStats(
+      {
+        ...stats,
+        models: [
+          { model: { providerID: "custom", id: "xxxxxxxxxx👩‍💻suffix" }, steps: 1, tokens: tokenUsage, cost: 0 },
+        ],
+      },
+      options({ models: true, width: 20 }),
+    )
+    expect(compact).toContain("custom/xxxxxxxxxx👩‍💻…")
+    expect(compact).not.toContain("custom/xxxxxxxxxx👩…")
+  })
 })
 
 describe("stats requests", () => {
