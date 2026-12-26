@@ -94,7 +94,11 @@ export const start = Effect.fnUntraced(function* <A>(input: {
     options: Options,
   ) => Effect.Effect<{ readonly connection: Connection; readonly value: A; readonly poll?: boolean }>
   readonly reload: Effect.Effect<void>
-}): Effect.fn.Return<{ readonly current: A; readonly refresh: Effect.Effect<void> }, never, Bus.Service | Scope.Scope> {
+}): Effect.fn.Return<
+  { readonly current: A; readonly refresh: Effect.Effect<void>; readonly settled: Effect.Effect<void> },
+  never,
+  Bus.Service | Scope.Scope
+> {
   const interval = input.interval ?? SharedCache.interval
   const lock = Semaphore.makeUnsafe(1)
   const loading = yield* FiberHandle.make<void, never>()
@@ -135,5 +139,6 @@ export const start = Effect.fnUntraced(function* <A>(input: {
       return state.current
     },
     refresh: FiberHandle.run(loading, refresh).pipe(Effect.asVoid),
+    settled: FiberHandle.awaitEmpty(loading),
   }
 })

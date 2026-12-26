@@ -179,8 +179,21 @@ export function autoModel(baseURL: string, remote: Snapshot, tiers: readonly str
     .filter(isChat)
     .filter((model) => model.auto === true || model.billing?.auto_discount !== undefined)
   if (pool.length === 0) return
-  const route = routeFor(auto, "chat", baseURL)
   const limits = pool.map((model) => model.capabilities.limits)
+  return {
+    ...pendingAuto(baseURL, tiers),
+    // Any pool model may serve a Session, so show the smallest window.
+    limit: {
+      context: Math.min(...limits.map((limit) => limit.max_context_window_tokens ?? limit.max_prompt_tokens)),
+      input: Math.min(...limits.map((limit) => limit.max_prompt_tokens)),
+      output: Math.min(...limits.map((limit) => limit.max_output_tokens)),
+    },
+  }
+}
+
+/** Auto before the account's model list is known. */
+export function pendingAuto(baseURL: string, tiers: readonly string[] = standardTiers) {
+  const route = routeFor(auto, "chat", baseURL)
   return Model.Info.make({
     ...Model.Info.default(Provider.ID.githubCopilot, auto),
     name: "Auto",
@@ -188,12 +201,6 @@ export function autoModel(baseURL: string, remote: Snapshot, tiers: readonly str
     settings: { baseURL: route.baseURL },
     variants: tiers.map((tier) => ({ id: Model.VariantID.make(tier) })),
     capabilities: { tools: true, input: ["text", "image"], output: ["text"] },
-    // Any pool model may serve a Session, so show the smallest window.
-    limit: {
-      context: Math.min(...limits.map((limit) => limit.max_context_window_tokens ?? limit.max_prompt_tokens)),
-      input: Math.min(...limits.map((limit) => limit.max_prompt_tokens)),
-      output: Math.min(...limits.map((limit) => limit.max_output_tokens)),
-    },
   })
 }
 

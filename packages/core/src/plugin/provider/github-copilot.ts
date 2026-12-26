@@ -15,6 +15,7 @@ import { Provider } from "../../provider.js"
 import { SessionAffinity } from "../../session/affinity.js"
 import type { Session } from "@opencode/schema/session"
 import { SharedCache } from "../../shared-cache.js"
+import { KeyedMutex } from "../../effect/keyed-mutex.js"
 import { activeCredential, credentialSettings } from "./credential-settings.js"
 import { ProviderRefresh } from "./refresh.js"
 import type { PluginInternal } from "../internal.js"
@@ -181,9 +182,19 @@ export const GithubCopilotPlugin = define({
     const login = yield* credentialSettings(ctx, "github-copilot", (value) =>
       value.type === "oauth" ? { baseURL: copilotBaseURL(value.metadata) } : {},
     )
+    yield* ctx.integration.transform((editor) => {
+      editor.method.remove("github-copilot", { type: "key" })
+      // models.dev lists GITHUB_TOKEN, which git and Actions usually set without Copilot access. GitHub's Copilot CLI
+      // reads a dedicated token from COPILOT_GITHUB_TOKEN first.
+      editor.method.update({
+        integrationID: Provider.ID.githubCopilot,
+        method: { type: "env", names: ["COPILOT_GITHUB_TOKEN"] },
+      })
+      editor.method.update(oauth(ctx.app))
+    })
     const discovered = yield* ProviderRefresh.start({
       integrationID: "github-copilot",
-      initial: {} as {
+      initial: { connection: yield* ctx.integration.connection.active("github-copilot") } as {
         readonly baseURL?: string
         readonly token?: string
         readonly models?: CopilotModels.Snapshot
@@ -293,16 +304,6 @@ export const GithubCopilotPlugin = define({
       }),
     })
 
-    yield* ctx.integration.transform((editor) => {
-      editor.method.remove("github-copilot", { type: "key" })
-      // models.dev lists GITHUB_TOKEN, which git and Actions usually set without Copilot access. GitHub's Copilot CLI
-      // reads a dedicated token from COPILOT_GITHUB_TOKEN first.
-      editor.method.update({
-        integrationID: Provider.ID.githubCopilot,
-        method: { type: "env", names: ["COPILOT_GITHUB_TOKEN"] },
-      })
-      editor.method.update(oauth(ctx.app))
-    })
     yield* ctx.provider.transform((evt) => {
       const item = evt.get(Provider.ID.githubCopilot)
       if (!item) return
@@ -354,6 +355,11 @@ export const GithubCopilotPlugin = define({
             model.capabilities.input = model.capabilities.input.filter((item) => item !== "pdf")
         })
       }
+      // Most accounts have Auto, so offer it until the live list confirms it.
+      if (loaded.connection)
+        evt.models.update(item.provider.id, CopilotModels.auto, (model) =>
+          Object.assign(model, CopilotModels.pendingAuto(url)),
+        )
     })
     yield* ctx.model.transform((models) => {
       if (models.get(Provider.ID.githubCopilot, Model.ID.make("gpt-5-chat-latest"))) {
@@ -386,7 +392,10 @@ export const GithubCopilotPlugin = define({
       previous: SessionRoute | undefined,
     ) {
       const loaded = discovered.current
-      if (!loaded.baseURL || !loaded.token || !loaded.models) return
+      if (!loaded.baseURL || !loaded.token || !loaded.models)
+        return yield* Effect.die(new Error("Copilot Auto is unavailable: could not load the account's model list"))
+      if (!CopilotModels.autoModel(loaded.baseURL, loaded.models))
+        return yield* Effect.die(new Error("Copilot Auto is not available for this account"))
       const user = yield* ctx.session.context({ sessionID }).pipe(
         Effect.map((messages) => messages.findLast((message) => message.type === "user")),
         Effect.orElseSucceed(() => undefined),
@@ -443,12 +452,14 @@ export const GithubCopilotPlugin = define({
       // Retry routing soon when the router fails or picks a model this client cannot serve.
       return { model: fallback.id, account: loaded.token, until: now + 5 * 60_000 }
     })
+    // A Session's title and first reply resolve together and share one pick.
+    const routing = KeyedMutex.makeUnsafe<Session.ID>()
     yield* ctx.session.hook(
       "experimental.model.resolve",
       (evt) =>
         Effect.gen(function* () {
-          // Titles use Copilot's utility model, so they never route.
-          if (evt.model.id !== CopilotModels.auto || evt.kind === "title") return
+          if (evt.model.id !== CopilotModels.auto) return
+          if (!discovered.current.models) yield* discovered.settled.pipe(Effect.timeoutOption("10 seconds"))
           const tier = evt.model.variant === "default" ? undefined : evt.model.variant
           // An unknown tier list leaves the tier to Copilot's router, which routes tiers it doesn't know untiered.
           if (tier && discovered.current.tiers && !discovered.current.tiers.includes(tier))
@@ -460,11 +471,10 @@ export const GithubCopilotPlugin = define({
               ? cached
               : undefined
           const current = usable && !usable.reroute ? usable : yield* route(evt.sessionID, tier, usable)
-          if (!current) return
           for (const [id, route] of routes) if (route.until <= now) routes.delete(id)
           routes.set(evt.sessionID, current)
           evt.model = Model.Ref.make({ providerID: Provider.ID.githubCopilot, id: Model.ID.make(current.model) })
-        }),
+        }).pipe(routing.withLock(evt.sessionID)),
       { providerID: Provider.ID.githubCopilot },
     )
     // Compaction rewrites the prompt, so the request after it routes again, like Copilot's own clients. The compaction
