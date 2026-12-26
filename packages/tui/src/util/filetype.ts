@@ -129,7 +129,11 @@ export const LANGUAGE_EXTENSIONS: Record<string, string> = {
 
 export function filetype(input?: string) {
   if (!input) return "none"
-  const language = LANGUAGE_EXTENSIONS[path.extname(input)]
+  // Bare names such as `Makefile` have no extension, and extensions are matched case-insensitively (`.R`).
+  const name = path.basename(input).toLowerCase()
+  // Own keys only, so names like `constructor` or `__proto__` do not resolve to Object.prototype members.
+  // Extensions start with a dot (or are empty), so they cannot hit prototype members.
+  const language = LANGUAGE_EXTENSIONS[Object.hasOwn(LANGUAGE_EXTENSIONS, name) ? name : path.extname(name)]
   if (["typescriptreact", "javascriptreact", "javascript"].includes(language)) return "typescript"
   return language
 }
