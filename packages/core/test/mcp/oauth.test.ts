@@ -475,9 +475,12 @@ const signIns: ReadonlyArray<{
     server: { metadata: { authorization_endpoint: "https://accounts.google.com/o/oauth2/v2/auth" } },
     run: (server) =>
       Effect.gen(function* () {
-        expect((yield* signIn(server.url, { client_id: "client" })).sent.searchParams.get("access_type")).toBe(
-          "offline",
-        )
+        const { sent } = yield* signIn(server.url, { client_id: "client" })
+        // Google needs offline access for a refresh token and explicit consent to (re)issue it; its
+        // authorization endpoint rejects the RFC 8707 resource parameter OpenCode includes for MCP.
+        expect(sent.searchParams.get("access_type")).toBe("offline")
+        expect(sent.searchParams.get("prompt")).toBe("consent")
+        expect(sent.searchParams.has("resource")).toBe(false)
       }),
   },
   {
