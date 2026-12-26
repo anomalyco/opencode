@@ -77,6 +77,7 @@ export interface Interface extends State.Transformable<Editor> {
     context: Effect.Effect<SessionContext.Loaded, E>,
     estimate?: Estimate,
   ) => Effect.Effect<void, E>
+  readonly cancelPrecompute: (sessionID: SessionContext.Loaded["session"]["id"]) => Effect.Effect<void>
 }
 
 export class Service extends Context.Service<Service, Interface>()("@opencode/SessionCompaction") {}
@@ -267,6 +268,11 @@ export const layer = Layer.effect(
 
     const scope = yield* Scope.Scope
     const precomputed = new Map<SessionContext.Loaded["session"]["id"], Precomputed>()
+    const cancelPrecompute = Effect.fnUntraced(function* (sessionID: SessionContext.Loaded["session"]["id"]) {
+      const held = precomputed.get(sessionID)
+      precomputed.delete(sessionID)
+      if (held) yield* Fiber.interrupt(held.fiber)
+    })
 
     const state = State.create<Settings, Editor>({
       name: "session-compaction",
@@ -313,8 +319,6 @@ export const layer = Layer.effect(
         !due(context, calculateCeiling(context.model.limit, settings.buffer), trigger.estimate)
       )
         return { status: "skipped" }
-      const held = precomputed.get(context.session.id)
-      precomputed.delete(context.session.id)
       const native = context.model.compaction?.type === "native"
       const model = yield* selectModel(context, settings.buffer, native)
       // The provider just rejected this context, so the estimate ran low; the first attempt already aims below it.
@@ -328,7 +332,9 @@ export const layer = Layer.effect(
       // opens here, before any wait, so a background summary still being written shows as a running compaction.
       if (trigger.reason !== "manual")
         yield* bus.publish(SessionEvent.Compaction.Started, { sessionID: context.session.id, reason: "auto" })
+      const held = precomputed.get(context.session.id)
       const swapped = held ? yield* usePrecomputed(selected, held, budget, native) : undefined
+      precomputed.delete(context.session.id)
       const compaction = swapped
         ? Effect.succeed(swapped)
         : native
@@ -393,8 +399,7 @@ export const layer = Layer.effect(
           keepID: existing.keepID,
           reason: index < 0 ? "history changed" : failed ? "failed" : "fell behind",
         })
-        yield* Fiber.interrupt(existing.fiber)
-        precomputed.delete(sessionID)
+        yield* cancelPrecompute(sessionID)
       }
       // After a model switch nothing is cached for the new model yet; wait until its first response has written it.
       if (
@@ -410,7 +415,7 @@ export const layer = Layer.effect(
 
       const model = yield* selectModel(context, settings.buffer, false)
       const usage: SessionUsage.Recorded[] = []
-      const fiber = yield* summarize({ reason: "auto", context: model.context }, model.cap, settings.keep, {
+      yield* summarize({ reason: "auto", context: model.context }, model.cap, settings.keep, {
         messages: context.messages.slice(0, anchorIndex),
         usage: (recorded) => usage.push(recorded),
       }).pipe(
@@ -422,16 +427,21 @@ export const layer = Layer.effect(
         Effect.withSpan("SessionCompaction.background", {
           attributes: { "session.id": sessionID, "compaction.keep_id": anchor.id },
         }),
+        Effect.interruptible,
         Effect.forkIn(scope),
+        Effect.map((fiber) =>
+          precomputed.set(sessionID, {
+            firstID: context.messages[0]?.id,
+            keepID: anchor.id,
+            tailLimit: tailLimit(model.cap),
+            failures,
+            usage,
+            fiber,
+          }),
+        ),
+        // A stop must not leave a forked summary that the interruption cleanup cannot find.
+        Effect.uninterruptible,
       )
-      precomputed.set(sessionID, {
-        firstID: context.messages[0]?.id,
-        keepID: anchor.id,
-        tailLimit: tailLimit(model.cap),
-        failures,
-        usage,
-        fiber,
-      })
     })
 
     /**
@@ -1005,6 +1015,7 @@ export const layer = Layer.effect(
           Effect.ensuring(Effect.sync(() => spent.delete(trigger.context.session.id))),
         ),
       precompute,
+      cancelPrecompute,
     })
   }),
 )
