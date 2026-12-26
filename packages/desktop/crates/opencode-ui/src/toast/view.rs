@@ -378,6 +378,9 @@ fn close_button_face(p: &Pal) -> El {
         .hover(p.hover)
         .press(p.pressed)
         .focus_inset(p)
+        // A click leaves focus where it was (the composer): the button leaves with its toast,
+        // and focus taken by it, or by the stack around it, would fall to an unrelated control.
+        .preserve_focus_on_press(true)
         .hover_group()
         // `icon-muted` at rest, `icon-base` under the pointer.
         .child(icon(&CLOSE, 16.0).color(p.icon_muted))
