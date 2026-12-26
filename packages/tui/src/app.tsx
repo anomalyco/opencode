@@ -1468,12 +1468,29 @@ function App() {
     if (reconnectTimer) clearTimeout(reconnectTimer)
   })
 
+  const vscode = process.env.TERM_PROGRAM === "vscode"
+  let presses = 0
   return (
     <box
       width={dimensions().width}
       height={dimensions().height}
       flexDirection="column"
       backgroundColor={theme.background.base}
+      onMouse={(event) => {
+        if (!vscode) return
+        if (event.type === "down") presses++
+        if (event.type === "up" || event.type === "drag") presses = 0
+        if (event.type !== "move" || !presses) return
+
+        // A click can unmount its target before the release bubbles up. OpenTUI still finishes the selection.
+        if (renderer.getSelection()?.isDragging === false) presses = 0
+        // xtermjs/xterm.js#6315 drops drag and release after two unmatched presses.
+        // Re-enable tracking only on button-free motion so we never interrupt a drag.
+        if (presses < 2 || !renderer.useMouse) return
+        presses = 0
+        renderer.useMouse = false
+        renderer.useMouse = true
+      }}
       onMouseDown={(evt) => {
         if (copyOnSelectEnabled()) return
         if (evt.button !== MouseButton.RIGHT) return
