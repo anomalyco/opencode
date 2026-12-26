@@ -1,6 +1,6 @@
 import { describe, expect } from "bun:test"
 import path from "node:path"
-import { Effect, Fiber, SubscriptionRef } from "effect"
+import { Effect, Exit, Fiber, Scope, SubscriptionRef } from "effect"
 import { TestClock } from "effect/testing"
 import { ClaudeSessions } from "@opencode/core/plugin/provider/claude-agent/claude/sessions"
 import { ClaudeAgentLanguageModel } from "@opencode/core/plugin/provider/claude-agent/language-model/claude-agent-language-model"
@@ -277,6 +277,33 @@ describe("Claude sessions", () => {
       yield* Fiber.join(timeout)
       expect(TestSessions.text(yield* Fiber.join(next))).toBe("COPPER-OTTER")
       yield* Effect.promise(() => claude.runs[0]!.closed)
+      expect(claude.runs).toHaveLength(2)
+      expect(claude.runs[1]!.args).toContain(`--resume=${id}`)
+      yield* test.registry.close()
+      claude.check()
+    }),
+  )
+
+  it.effect("an unloaded location releases its sessions, and the next turn resumes them", () =>
+    Effect.gen(function* () {
+      const claude = FakeClaude.make([
+        FakeClaude.expectStartup(),
+        FakeClaude.expectTurn(),
+        FakeClaude.expectInterrupt(),
+        FakeClaude.expectStartup(),
+        FakeClaude.expectTurn({ recording: "text-resume" }),
+        FakeClaude.expectInterrupt(),
+      ])
+      const test = yield* TestSessions.start(claude)
+      const location = yield* Scope.make()
+      const sessions = yield* test.registry.attach(test.input).pipe(Scope.provide(location))
+      yield* TestSessions.reply(yield* TestSessions.model(sessions), first)
+      const id = claude.runs[0]!.args.find((arg) => arg.startsWith("--session-id="))!.split("=")[1]
+      yield* Scope.close(location, Exit.void)
+      // Another location is still loaded, so only the unloaded one's sessions are released, well before IDLE_MS.
+      yield* TestClock.adjust(ClaudeSessions.HANDOVER_MS)
+      yield* Effect.promise(() => claude.runs[0]!.closed)
+      expect(TestSessions.text(yield* TestSessions.reply(test.model, TestSessions.followup()))).toBe("COPPER-OTTER")
       expect(claude.runs).toHaveLength(2)
       expect(claude.runs[1]!.args).toContain(`--resume=${id}`)
       yield* test.registry.close()

@@ -62,6 +62,8 @@ interface Entry {
   configDir?: string
   idle?: Fiber.Fiber<void, never>
   active?: Fiber.Fiber<unknown, unknown>
+  // The attach (location) that last ran the session. Its entries are released when it closes.
+  owner?: object
 }
 
 export interface Interface {
@@ -149,11 +151,27 @@ export function registry() {
   }) {
     const scope = yield* Effect.scope
     const records = SessionRecord.make(input.storage)
+    const owner = {}
     owners++
     yield* cancelHandover()
     yield* Effect.addFinalizer(() =>
       Effect.gen(function* () {
         owners--
+        // The registry outlives locations, so release this location's sessions unless a location loaded in the
+        // meantime ran them. Their records are saved, so the next turn resumes them. A turn still running or waiting
+        // for tool results belonged to the closed location, whose runner and tools are gone, so it is stopped too.
+        yield* Effect.sleep(HANDOVER_MS).pipe(
+          Effect.andThen(
+            Effect.gen(function* () {
+              for (const [sessionID, entry] of [...entries]) {
+                if (entry.owner !== owner) continue
+                entries.delete(sessionID)
+                yield* closeEntry(entry)
+              }
+            }),
+          ),
+          Effect.forkDetach,
+        )
         if (owners !== 0) return
         if (entries.size === 0 && temporary.size === 0) return
         handover = yield* Effect.sleep(HANDOVER_MS).pipe(Effect.andThen(closeEntries()), Effect.forkDetach)
@@ -500,6 +518,7 @@ export function registry() {
             entry.idle = undefined
           }
           entry.active = yield* Effect.withFiber(Effect.succeed)
+          entry.owner = owner
           const prepared = yield* prepare(entry, request)
           yield* turn(entry, request, prepared.start, prepared.continuation)
         }).pipe(Effect.ensuring(release(entry, request))),
