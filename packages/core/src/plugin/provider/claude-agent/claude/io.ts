@@ -16,6 +16,7 @@ export interface Interface {
   readonly which: () => string | undefined
   // Before our isolation settings
   readonly env: () => Record<string, string | undefined>
+  readonly directoryExists: (directory: string) => Promise<boolean>
   readonly sessionExists: (sessionID: string, configDir?: string) => Promise<boolean>
   readonly fork: (sessionID: string, messageID: string, configDir?: string) => Promise<ClaudeFork.Result | undefined>
   readonly remove: (sessionID: string, configDir?: string) => Promise<void>
@@ -26,6 +27,15 @@ export interface Interface {
 export const real: Interface = {
   which: () => process.env.OPENCODE_CLAUDE_PATH || which("claude") || undefined,
   env: () => process.env,
+  directoryExists: (directory) =>
+    stat(directory).then(
+      (info) => info.isDirectory(),
+      (error: unknown) => {
+        const code = error !== null && typeof error === "object" && "code" in error ? error.code : undefined
+        if (code === "ENOENT" || code === "ENOTDIR") return false
+        throw error
+      },
+    ),
   sessionExists: async (sessionID, configDir) => {
     if (configDir) {
       // Look for the transcript the way the SDK does. Loading the SDK in a worker for this would slow every resume.
