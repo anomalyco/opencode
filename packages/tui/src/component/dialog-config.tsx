@@ -166,6 +166,16 @@ export const settings: Setting[] = [
     keywords: ["approve", "accept", "permission requests"],
   },
   {
+    title: "Interrupt behavior",
+    category: "Session",
+    path: ["session", "interrupt_behavior"],
+    description: "Whether interrupting an unanswered run restores its prompt",
+    default: "undo",
+    values: ["undo", "stop"],
+    labels: ["restore prompt", "stop only"],
+    keywords: ["escape", "stop", "interrupt", "undo"],
+  },
+  {
     title: "Mode",
     category: "Tabs",
     path: ["tabs", "mode"],
