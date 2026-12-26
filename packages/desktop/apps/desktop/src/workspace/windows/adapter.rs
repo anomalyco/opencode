@@ -524,6 +524,11 @@ impl App {
     /// ⌘W / Ctrl+W and File › Close Tab.
     pub(crate) fn close_tab_key(&mut self, tx: &mut Tx) {
         ensure_env();
+        // Side-panel tabs still close first; after them, a split view loses its focused pane.
+        if crate::view::splits::shown(self) {
+            if !self.try_close_side_tab(tx) { crate::view::splits::close_focused(self, tx); }
+            return;
+        }
         close::close_tab_key(self, tx);
     }
 

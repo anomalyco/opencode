@@ -551,6 +551,7 @@ pub fn trim_restore(
 /// Maintenance / FullRest trim for inactive drafts, disk-confirmed parked blobs, empty-undo
 /// parked editors, and collection slack. Only bumps `RESTORE` when work is actually present.
 fn trim_drafts_and_edits(host: &mut dyn RestoreHost) {
+    let visible = if host.restore().parked.is_empty() { Vec::new() } else { host.visible_parked_drafts() };
     let (has_work, orphan_owners) = {
         let r = host.restore();
         let shown = r.shown.as_deref();
@@ -577,7 +578,7 @@ fn trim_drafts_and_edits(host: &mut dyn RestoreHost) {
             .collect();
         let work = !orphans.is_empty()
             || r.drafts.iter().any(|(k, d)| shown != Some(k.as_str()) && d.can_trim())
-            || r.parked.iter().any(|(k, p)| shown != Some(k.as_str()) && p.has_dehydratable())
+            || r.parked.iter().any(|(k, p)| shown != Some(k.as_str()) && p.has_dehydratable() && !visible.contains(k))
             || r.edits.iter().any(|(k, e)| shown != Some(k.as_str()) && e.history_len() == (0, 0))
             || r.has_collection_slack();
         (work, orphans)
@@ -596,7 +597,7 @@ fn trim_drafts_and_edits(host: &mut dyn RestoreHost) {
             }
         }
         for (k, p) in parked.iter_mut() {
-            if shown != Some(k.as_str()) {
+            if shown != Some(k.as_str()) && !visible.contains(k) {
                 p.dehydrate_confirmed();
             }
             p.shrink_slack();

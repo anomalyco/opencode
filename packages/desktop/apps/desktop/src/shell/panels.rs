@@ -722,6 +722,8 @@ impl Feature<App> for PanelsFeature {
     fn register(&self, builder: &mut KernelBuilder<App>) {
         builder
             .register_slot(&SIDE)
+            .register_slot(&crate::view::splits::SPLITS)
+            .register_slot(&crate::view::splits::drop::DROP)
             .register_slot(&PANEL_ROOT_CACHE)
             .register_slot(&fast_keys::PANEL_TABS_STAMP)
             .register_slot(&fast_keys::PANELS_POLL_CLEAN)
@@ -757,6 +759,9 @@ impl Feature<App> for PanelsFeature {
             .when(|s| s.in_root_session() && !s.narrow()),
         );
         focus::register(builder);
+        builder.schedule(crate::tick::stage::REACT_SHELL, "panels.chats", |s, _, tx| {
+            crate::view::splits::sync(s, tx)
+        }).after("restore.show_draft");
         builder.schedule(
             crate::tick::stage::REACT_PANELS,
             "panels.poll",

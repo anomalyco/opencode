@@ -268,10 +268,11 @@ pub(super) fn header_with_context(
         ),
     );
     let target = info.map_or("none", |i| i.id.as_str());
+    let scope = if super::splits::parked_session(s, target).is_some() { target } else { "" };
     with_prefixed_key("session-header-", target, |region_key| {
-        rune::region_with(region_key, inputs, || {
+        rune::region_with(region_key, (scope, inputs), || {
             let context = HeaderContext { toggle_in_strip, launch, plugins: ctx_snap, info_hash };
-            col().w_full().child(header_in_with_toggle(s, p, info, t, "", context))
+            col().w_full().child(header_in_with_toggle(s, p, info, t, scope, context))
         })
     })
 }
@@ -312,7 +313,7 @@ fn header_in_with_toggle(
     let reserve_side = !toggle_in_strip && s.fixture_run.stage.is_none();
     let inset_end = if s.tab_layout().has_sidebar() { 10.0 } else { 12.0 };
     let status_el = crate::session_state::status(s, p);
-    let find_el = crate::find::bar(s, p);
+    let find_el = scope.is_empty().then(|| crate::find::bar(s, p)).flatten();
     let dir = info.map(|i| s.queue.starts.directory(&i.id).unwrap_or(&i.directory));
     let project = info.and_then(|i| s.project_for_session_in(i, dir.unwrap_or(&i.directory)));
     let proj = dir.filter(|d| !opencode_kit::path::is_scratch(d)).map(|d| super::project_or_dir(project, d));
@@ -334,7 +335,7 @@ fn header_in_with_toggle(
         if let Some(info) = info {
             let slash_beat = if proj.is_none() { 0 } else { 2 + usize::from(worktree.is_some()) };
             let trigger = super::location::trigger(s, p, project, proj.as_deref(), worktree.as_deref(), fit.collapse(), launch);
-            location = location.child(trigger);
+            location = location.child(if scope.is_empty() { trigger } else { trigger.key(scoped(scope, "location-trigger")) });
             if proj.is_some() {
                 location = location.child(crumb(separator(p, !trail.is_empty()).key("session-slash"), launch, slash_beat));
             }
@@ -387,7 +388,7 @@ fn header_in_with_toggle(
                         .child(activity_ring_sized(p, 16.0).a11y_hidden()),
                 );
             }
-            title_box = title_box.children(header_title(s, p, info, launch, slash_beat + 1));
+            title_box = title_box.children(header_title(s, p, info, launch, slash_beat + 1, scope));
         }
         row().key("crumbs").gap(0.0).center_y().grow(1.0).min_w(0.0).child(location).child(title_box)
     };
@@ -555,7 +556,7 @@ fn with_session_scoped<R>(
     key: &str,
     f: impl FnOnce(&str) -> R,
 ) -> R {
-    if !scope.is_empty() {
+    if !scope.is_empty() && info.is_none_or(|i| i.id.as_str() != scope) {
         f(&scoped(scope, key))
     } else if let Some(i) = info {
         with_prefixed_key(prefix, &i.id, f)
@@ -578,7 +579,7 @@ fn fit(
     let is_subagent = info.parent.is_some();
     // Preserve the tracked `subtree_running` read even when cached widths hit.
     let subagent_running = is_subagent && s.subtree_running(&info.id);
-    let slot = scope.is_empty().then(|| s.kernel.slots.try_untracked(&HEADER_FIT)).flatten();
+    let slot = (scope.is_empty() || scope == info.id.as_str()).then(|| s.kernel.slots.try_untracked(&HEADER_FIT)).flatten();
     let session_key = FitLru::key_of(s.checkout.active_untracked().as_str(), &info.id);
     let widths_key = {
         use std::hash::{Hash, Hasher};
@@ -704,7 +705,7 @@ fn header_key(scope: &str) -> String {
 /// The header's session title (`h1`: 13/530, 4 by 6 padding), truncating last. A root
 /// session's has Desktop's menu (a right-click, or the ⋯ button beside it) and renames when
 /// clicked; a subagent's is plain and takes at most 45% of the header.
-fn header_title(s: &App, p: &Pal, info: &SessionInfo, launch: bool, beat: usize) -> Vec<El> {
+fn header_title(s: &App, p: &Pal, info: &SessionInfo, launch: bool, beat: usize, scope: &str) -> Vec<El> {
     if info.parent.is_some() {
         // The page's one level-1 heading, as official's `<h1>`.
         return vec![text(title_of(info)).key("title").role("heading").level(1).focusable(true).tab_index(-1).no_focus_ring().landmark_entry().font(CRUMB).color(p.text).truncate_fade().px(4.0).py(6.0).shrink().min_w(0.0).dir(rune::Direction::Auto)];
@@ -720,7 +721,7 @@ fn header_title(s: &App, p: &Pal, info: &SessionInfo, launch: bool, beat: usize)
             // The title in its own direction (`session-identity-header.tsx:263`): the `h1` holds a
             // button that renames, a Tab stop with the shared ring (`message-timeline.tsx`,
             // `.session-title-rename > button`).
-            let b = row().key("title-button").role("button").dir(rune::Direction::Auto).label(title_of(info)).h(28.0).px(4.0).center_y().min_w(0.0).shrink().radius(6.0).focus_default(p);
+            let b = row().key(scoped(scope, "title-button")).role("button").dir(rune::Direction::Auto).label(title_of(info)).h(28.0).px(4.0).center_y().min_w(0.0).shrink().radius(6.0).focus_default(p);
             let b = b.hover(p.hover).press(p.pressed).on_press(move |s: &mut App, tx: &mut Tx| {
                 tx.instant();
                 s.begin_rename(&action);
@@ -748,7 +749,7 @@ fn header_title(s: &App, p: &Pal, info: &SessionInfo, launch: bool, beat: usize)
     };
     // While its menu is open the `…` keeps its pressed wash and base ink (`[data-expanded]`,
     // `icon-button.css`), dropping hover; the title takes none.
-    let dots = el().key("header-more").role("button").label_static(t!("common.moreOptions")).expanded(marked).size(28.0, 28.0).radius(6.0).center().focus_default(p)
+    let dots = el().key(scoped(scope, "header-more")).role("button").label_static(t!("common.moreOptions")).expanded(marked).size(28.0, 28.0).radius(6.0).center().focus_default(p)
         .menu_button("header-more", move |s: &mut App, tx: &mut Tx| crate::session_menu::open(s, dots_target.clone(), "header-more", tx))
         .child(crumb(icon(&ic::OUTLINE_DOTS, 16.0).color(if marked { p.icon } else { p.icon_muted }), launch, beat));
     let dots = if marked { dots.fill(p.pressed) } else { dots.hover(p.hover).press(p.pressed) };

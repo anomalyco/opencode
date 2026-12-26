@@ -211,10 +211,10 @@ impl ColdPackHost for App {
     }
 
     fn other_windows_shown(&self) -> Vec<String> {
-        crate::windows::other_windows_shown(
-            &Tracked::untracked(&self.window).id,
-            self.checkout.active_untracked(),
-        )
+        let server = self.checkout.active_untracked();
+        let mut shown = crate::windows::other_windows_shown(&Tracked::untracked(&self.window).id, server);
+        shown.extend(crate::view::splits::previews(self, server).map(str::to_owned));
+        shown
     }
 
     fn any_running_work(&self, id: &str, visit: &mut dyn FnMut(RunningWork<'_>) -> bool) -> bool {

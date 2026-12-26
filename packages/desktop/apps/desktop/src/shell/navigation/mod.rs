@@ -462,7 +462,7 @@ impl Feature<App> for NewNavigationFeature {
                     changed = true;
                 }
             }
-            changed |= pin_drag::poll(s) | list::group_drag::poll(s);
+            changed |= pin_drag::poll(s) | list::group_drag::poll(s) | crate::view::splits::drop::poll(s);
             changed | archive::poll(s, now, tx)
         });
     }

@@ -603,13 +603,14 @@ impl App {
         crate::shell::memory_reclaim::prune_empty_inbox(self, sid);
     }
 
-    /// Whether `sid`'s transcript is on screen: the open session's family (its page, agent
-    /// rows and subagent panels) is the only place transcripts draw.
+    /// A visible session also draws agent rows from its family.
     fn shows_transcript(&self, sid: &str) -> bool {
         matches!(&*self.route, Route::Session { id: open, .. } if open.as_str() == sid || self.root_of(open) == self.root_of(sid))
+            || crate::view::splits::previews(self, self.checkout.active_untracked()).any(|id| self.root_of(id) == self.root_of(sid))
     }
     fn showing_transcript_directly(&self, sid: &str) -> bool {
         matches!(&*self.route, Route::Session { id: open, .. } if open.as_str() == sid || self.displayed_session(open) == Some(sid))
+            || crate::view::splits::previews(self, self.checkout.active_untracked()).any(|id| id == sid)
     }
 
     /// Whether `sid`'s server-reported cost (`session.usage.updated`) is visible in this window:

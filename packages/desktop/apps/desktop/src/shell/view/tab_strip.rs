@@ -495,7 +495,9 @@ fn strip(
                 if vertical && super::sidebar::selection::handle_press(s, &format!("tab:{id}"), tx) {
                     return;
                 }
+                let before = (*s.route).clone();
                 s.select_tab_from_tablist(id, tx);
+                super::splits::drop::remember(s, id, before);
             })
             .on_close(|s: &mut App, id, tx| s.close_tab_animated(id, tx))
             .on_double_click(|s: &mut App, id, tx| {
@@ -530,12 +532,25 @@ fn strip(
         // A tab pulled off the strip opens in a window of its own (`windows::tear`): 36 across a
         // horizontal strip, 48 out of a vertical one. The only tab goes too while another window can
         // take it.
-        if s.can_tear() && !sel_mod {
+        if (s.can_tear() || super::splits::available(s)) && !sel_mod {
             let detach_distance = if vertical { 48.0 } else { 36.0 };
             strip = strip
                 .tear_out(Some(TearOutSpec { detach_distance, lone: true, ..TearOutSpec::default() }))
-                .on_tear_move(|s: &mut App, m, tx| s.tear_move(m, tx))
-                .on_tear_out(|s: &mut App, t, tx| s.tear_release(t, tx));
+                // Over the chat the tab splits it; anywhere else it tears into a window.
+                .on_tear_move(|s: &mut App, m, tx| {
+                    if super::splits::drop::tab_move(s, &m.id, m.torn, m.window_point, tx) {
+                        s.tear_back();
+                    } else if s.can_tear() {
+                        s.tear_move(m, tx);
+                    }
+                })
+                .on_tear_out(|s: &mut App, t, tx| {
+                    if super::splits::drop::tab_release(s, &t.id, t.window_point, tx) {
+                        s.tear_back();
+                    } else if s.can_tear() {
+                        s.tear_release(t, tx);
+                    }
+                });
         }
         if let Some(t) = trailing {
             strip = strip.trailing_action(t);

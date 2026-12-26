@@ -20,6 +20,7 @@ use super::picker_trigger;
 /// `SharedModels::find_key`, and `narrow::text_w` shaping run once instead of twice.
 struct ToolbarModelMeta {
     selected: crate::pickers::Selection,
+    shell: bool,
     presets: bool,
     show_agent: bool,
     has_effort: bool,
@@ -53,9 +54,11 @@ thread_local! {
 
 impl ToolbarModelMeta {
     fn resolve(s: &App) -> Self {
-        let selected = s.selection();
+        Self::for_selection(s, s.selection(), s.picker_show_agent(), s.composer_shell_mode())
+    }
+
+    fn for_selection(s: &App, selected: crate::pickers::Selection, show_agent: bool, shell: bool) -> Self {
         let presets = s.picker_model_presets();
-        let show_agent = s.picker_show_agent();
         let (has_effort, badge_stamp) = if presets {
             (false, None)
         } else {
@@ -84,6 +87,7 @@ impl ToolbarModelMeta {
         };
         Self {
             selected,
+            shell,
             presets,
             show_agent,
             has_effort,
@@ -116,7 +120,7 @@ impl ToolbarModelMeta {
                 opencode_pickers::presets::view::composer_provider(&s.composer_ext.pickers, model).map(str::to_owned)
             };
             let model_w = if self.presets {
-                opencode_pickers::presets::view::trigger_label_w(s, |w| narrow::text_w(w, UI))
+                opencode_pickers::presets::view::trigger_label_w_for(&s.composer_ext.pickers, model, |w| narrow::text_w(w, UI))
             } else {
                 opencode_pickers::view::model_label_w(
                     &s.diag.knobs,
@@ -164,6 +168,10 @@ pub(super) fn items(s: &App, p: &Pal, scope: &str, queues: bool) -> Vec<El> {
             rune::Tracked::untracked(&s.route),
             Route::Session { id, .. } if crate::queue::has_rows(s, id)
         );
+    leading_row(s, p, scope, queues, editing_ready, has_queue, &meta)
+}
+
+fn leading_row(s: &App, p: &Pal, scope: &str, queues: bool, editing_ready: bool, has_queue: bool, meta: &ToolbarModelMeta) -> Vec<El> {
     let toolbar_slots_ver = crate::plugin_host::ui::slots::slot_surfaces_version(
         s,
         opencode_plugin_spec::SlotName::ComposerToolbar,
@@ -183,6 +191,7 @@ pub(super) fn items(s: &App, p: &Pal, scope: &str, queues: bool) -> Vec<El> {
             editing_ready,
             has_queue,
             meta.has_effort,
+            meta.shell,
             toolbar_slots_ver,
             (toolbar_slots_ver != 0).then(|| crate::plugin_host::composer_surfaces_version(s)),
         ),
@@ -203,7 +212,7 @@ pub(super) fn items(s: &App, p: &Pal, scope: &str, queues: bool) -> Vec<El> {
             .h(28.0)
             .gap(2.0)
             .center_y()
-            .children(items_inner(s, p, scope, queues, editing_ready, has_queue, &meta))
+            .children(items_inner(s, p, scope, queues, editing_ready, has_queue, meta))
     })]
 }
 
@@ -220,6 +229,10 @@ pub(super) fn trailing(s: &App, p: &Pal, scope: &str) -> Vec<El> {
             meta: Rc::clone(&meta),
         });
     });
+    trailing_row(s, p, scope, &meta)
+}
+
+fn trailing_row(s: &App, p: &Pal, scope: &str, meta: &ToolbarModelMeta) -> Vec<El> {
     let key = super::super::header::scoped(scope, "composer-toolbar-trailing");
     let inputs = (
         (p.theme, p.generation, p.dark, p.forced, p.readable, opencode_ui::readability::stamp()),
@@ -236,6 +249,7 @@ pub(super) fn trailing(s: &App, p: &Pal, scope: &str) -> Vec<El> {
             meta.show_agent,
             meta.has_effort,
             meta.presets,
+            meta.shell,
             meta.badge_stamp,
         ),
     );
@@ -245,8 +259,16 @@ pub(super) fn trailing(s: &App, p: &Pal, scope: &str) -> Vec<El> {
             .h(28.0)
             .center_y()
             .shrink()
-            .children(trailing_inner(s, p, scope, &meta))
+            .children(trailing_inner(s, p, scope, meta))
     })]
+}
+
+pub(super) fn preview(s: &App, p: &Pal, scope: &str, id: &str, session: bool, shell: bool, queues: bool) -> (Vec<El>, Vec<El>) {
+    let (pick, show_agent) = s.parked_selection(id, session);
+    let meta = ToolbarModelMeta::for_selection(s, pick, show_agent, shell);
+    let has_queue = queues && !crate::queue::rows(s, id).is_empty();
+    let trailing = trailing_row(s, p, scope, &meta);
+    (leading_row(s, p, scope, queues, false, has_queue, &meta), trailing)
 }
 
 fn resolve_badge(
@@ -278,7 +300,7 @@ fn items_inner(
     let model = &meta.selected.model;
     let has_mic = crate::dictation::toolbar(s, p).is_some();
     let dictating = crate::dictation::is_active(s) || crate::dictation::has_error(s);
-    let shell_w = shell_exit_w(s);
+    let shell_w = shell_exit_w(s, meta.shell);
     let fold_with = |effort_w: Option<f32>| {
         folds(scope, shell_w, m.agent_w, m.model_w, m.badge_w, effort_w, has_mic, dictating)
     };
@@ -290,11 +312,16 @@ fn items_inner(
         Agent::Icon => Some(agent_icon(s, p, name)),
         Agent::Gone => None,
     });
-    let hidden = |el: El| crate::add_menu::shell_hidden(s, el);
-    let mut out = vec![crate::add_menu::trigger(s, p)];
+    let hidden = |el: El| {
+        if scope.is_empty() { crate::add_menu::shell_hidden(s, el) }
+        else if meta.shell { el.opacity(0.0) } else { el }
+    };
+    let mut out = vec![if scope.is_empty() { crate::add_menu::trigger(s, p) }
+        else { hidden(crate::add_menu::trigger_face(p, false)) }];
     out.extend(agent.map(hidden));
     if meta.presets {
-        out.push(hidden(opencode_pickers::presets::view::trigger(s, p, fold.chevrons).shrink().min_w(0.0)));
+        let open = scope.is_empty() && s.composer_ext.pickers.open() == Some(Kind::Model);
+        out.push(hidden(opencode_pickers::presets::view::trigger_for(s, p, fold.chevrons, model, open).shrink().min_w(0.0)));
     } else {
         out.push(hidden(
             opencode_pickers::view::model_trigger(
@@ -312,25 +339,38 @@ fn items_inner(
         if effort_shows {
             out.push(hidden(opencode_pickers::view::effort_trigger(s, p, &model.variant, fold.chevrons)));
         }
-        if let Some(sp) = opencode_pickers::view::speed_trigger(s, p, fold.chevrons) {
-            out.push(hidden(sp));
+        let key = model.key();
+        if !s.composer_ext.pickers.speeds_for(&key).is_empty()
+            && let Some(speed) = s.composer_ext.pickers.speed_of(&key)
+        {
+            out.push(hidden(picker_trigger(s, p, Kind::Speed, speed, p.muted, fold.chevrons)));
         }
     }
-    let actions = (!s.kernel.slots.get(&crate::add_menu::ADD_MENU).shell())
+    let room = super::super::header::scoped(scope, "room");
+    let actions = (!meta.shell)
         .then(|| {
             // An open queued prompt's other delivery steers it, whether or not a turn runs
             // (`editor.tsx:1430-1440`).
             let editing = editing_ready;
             let steer = editing || s.settings.follow_up == crate::settings::FollowUp::Queue;
             (queues || editing)
-                .then(|| crate::queue::alternate_hint_for_room::<App>(p, "room", s.layout.narrow.sm(), steer, has_queue))
+                .then(|| crate::queue::alternate_hint_for_room::<App>(p, &room, s.layout.narrow.sm(), steer, has_queue))
                 .flatten()
         })
         .flatten();
-    if !s.kernel.slots.get(&crate::add_menu::ADD_MENU).shell() {
+    if !meta.shell {
         out.extend(crate::plugin_host::composer_toolbar_slots(s, p, s.layout.narrow.sm()));
     }
-    out.push(spacer().key("room").h(28.0).min_w(0.0).justify_end().center_y().children(actions));
+    // Rune positions a popup by looking up the trigger's key across the window.
+    // Only the interactive toolbar may own the unqualified keys.
+    if !scope.is_empty() {
+        for button in &mut out {
+            if let Some(key) = button.key.as_deref() {
+                button.key.set_text(super::super::header::scoped(scope, key));
+            }
+        }
+    }
+    out.push(spacer().key(room).h(28.0).min_w(0.0).justify_end().center_y().children(actions));
     out
 }
 
@@ -338,7 +378,7 @@ fn items_inner(
 const MIC_GAP: f32 = 6.0;
 
 fn trailing_inner(s: &App, p: &Pal, scope: &str, meta: &ToolbarModelMeta) -> Vec<El> {
-    let shell = s.kernel.slots.get(&crate::add_menu::ADD_MENU).shell();
+    let shell = meta.shell;
     let mic = crate::dictation::toolbar(s, p);
     let dictating = crate::dictation::is_active(s) || crate::dictation::has_error(s);
     let mut out = Vec::new();
@@ -358,13 +398,13 @@ fn trailing_inner(s: &App, p: &Pal, scope: &str, meta: &ToolbarModelMeta) -> Vec
 
 fn fold_for_mic(s: &App, scope: &str, dictating: bool, meta: &ToolbarModelMeta) -> narrow::Toolbar {
     let m = meta.measured(s);
-    let shell_w = shell_exit_w(s);
+    let shell_w = shell_exit_w(s, meta.shell);
     let eff = m.effort_w.filter(|_| !m.default_effort);
     folds(scope, shell_w, m.agent_w, m.model_w, m.badge_w, eff, true, dictating)
 }
 
-fn shell_exit_w(s: &App) -> Option<f32> {
-    s.kernel.slots.get(&crate::add_menu::ADD_MENU).shell().then(|| {
+fn shell_exit_w(s: &App, shell: bool) -> Option<f32> {
+    shell.then(|| {
         // Exit and its keys (from 640 wide), 6 in and 6 apart, and 10 before Send.
         let keys = if s.layout.narrow.sm() { 6.0 + narrow::text_w(t!("common.key.esc"), UI_SMALL) + 8.0 } else { 0.0 };
         narrow::text_w(t!("ui.promptInput.exitShell"), UI_MED) + keys + 12.0 + 10.0

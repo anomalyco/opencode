@@ -66,9 +66,13 @@ fn split_handle<H: PanelsHost + 'static>(col_h: f32, split_h: f32, anchor_h: f32
 /// right after the strip's `+` (`opencode#65213`, `UP-131`) and `side-toggle` draws its focus ring.
 pub fn side_toggle<H: PanelsHost + 'static>(host: &H, p: &Pal) -> Option<El> {
     Some(
-        side_toggle_shell(host, p)?
+        side_toggle_shell(host, p, host.active_session_id()?)?
             .on_press(|s: &mut H, tx: &mut Tx| press_side_toggle(s, tx)),
     )
+}
+
+pub fn side_toggle_preview(host: &dyn PanelsHost, p: &Pal, id: &str) -> Option<El> {
+    Some(side_toggle_shell(host, p, id)?.key(format!("side-toggle-{id}")).inert())
 }
 
 /// Whether the floating top-end `side-toggle` chrome button is shown: active session header in a
@@ -95,9 +99,9 @@ pub fn toggle_in_strip(host: &dyn PanelsHost) -> bool {
     side_open(host) && toggle_in_strip_when_open(host)
 }
 
-fn side_toggle_shell(host: &dyn PanelsHost, p: &Pal) -> Option<El> {
+fn side_toggle_shell(host: &dyn PanelsHost, p: &Pal, id: &str) -> Option<El> {
     // A narrow window has none (`screen.tsx:456`).
-    if !side_toggle_shown(host) {
+    if host.settings_open() || host.narrow() || host.stage_active() || !host.session_has_header(id) {
         return None;
     }
     let open = side_open(host);

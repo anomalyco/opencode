@@ -294,14 +294,22 @@ pub(crate) fn poll(s: &mut App) -> bool {
 }
 
 /// Wires vertical drag-to-reorder onto a pinned row in `pinned_area`, matching `row.rs`.
-pub(crate) fn attach_area(row_el: El, uid: String, offset: f32, lifted: bool) -> El {
+pub(crate) fn attach_area(row_el: El, pin: &PinRef, title: &str, offset: f32, lifted: bool) -> El {
+    let (uid, server, id) = (pin.uid(), pin.server.clone(), pin.session_id.clone());
+    let title = crate::tabs::tab_title(title).to_string();
     let rect_uid = uid.clone();
     let row_el = row_el
         .on_layout_tx(move |s: &mut App, rect: [f32; 4], tx: &mut Tx| {
             tx.live_only();
             note_rect(s, &rect_uid, rect);
         })
-        .on_drag(move |s: &mut App, d: &mut Drag, tx: &mut Tx| on_drag_in_area(s, &uid, d, tx))
+        .on_drag(move |s: &mut App, d: &mut Drag, tx: &mut Tx| {
+            // Dropping on the chat splits it, so the reorder is called off.
+            if crate::view::splits::drop::on_drag(s, &server, &id, &title, &uid, d, tx) && d.phase == Phase::Up {
+                d.cancelled = true;
+            }
+            on_drag_in_area(s, &uid, d, tx)
+        })
         .offset(0.0, offset);
     if lifted {
         row_el.raise().offset_motion(rune::Anim::INSTANT)

@@ -158,9 +158,11 @@ fn trigger_label<'a>(pk: &'a Pickers, sel: &'a ModelRef) -> TriggerLabel<'a> {
 /// Composer trigger for the model preset menu (`ModelPresetControl`).
 #[inline]
 pub fn trigger<S: PickerHost>(s: &S, p: &Pal, chevron: bool) -> El {
-    let sel = s.selection();
-    let label = trigger_label(s.pickers(), &sel.model);
-    let open = s.pickers().open() == Some(Kind::Model);
+    trigger_for(s, p, chevron, &s.selection().model, s.pickers().open() == Some(Kind::Model))
+}
+
+pub fn trigger_for<S: PickerHost>(s: &S, p: &Pal, chevron: bool, sel: &ModelRef, open: bool) -> El {
+    let label = trigger_label(s.pickers(), sel);
     let button = trigger_inner(p, label, chevron, open, s.picker_uses_drawer(Kind::Model));
     button.on_press(|s: &mut S, tx: &mut Tx| {
         let pointer = !tx.by_keys() && !tx.focus_visible() && tx.focused() == Some(Kind::Model.key());
@@ -226,8 +228,11 @@ fn trigger_inner(p: &Pal, label: TriggerLabel<'_>, chevron: bool, open: bool, dr
 
 /// Measured `[no_chevron, chevron]` width of the preset trigger for narrow toolbar folding.
 pub fn trigger_label_w<S: PickerHost>(s: &S, measure: impl Fn(&str) -> f32) -> [f32; 2] {
-    let sel = s.selection();
-    trigger_width(trigger_label(s.pickers(), &sel.model), &measure)
+    trigger_label_w_for(s.pickers(), &s.selection().model, measure)
+}
+
+pub fn trigger_label_w_for(pk: &Pickers, sel: &ModelRef, measure: impl Fn(&str) -> f32) -> [f32; 2] {
+    trigger_width(trigger_label(pk, sel), &measure)
 }
 
 fn trigger_width(label: TriggerLabel<'_>, measure: &dyn Fn(&str) -> f32) -> [f32; 2] {
