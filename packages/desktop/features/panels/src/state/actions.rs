@@ -20,6 +20,30 @@ pub use close::{close_side_tab, close_side_tab_for_session, reopen_closed_side_t
 pub(crate) use close::shut_side_region_left_empty;
 pub use place::{open_side_tab, open_side_tab_for_session, show_side_tab};
 
+pub(crate) fn promote_empty_split_panes(side: &mut SideState, sid: &str) {
+    let has_split = side.sessions.get(sid).is_some_and(|st| {
+        st.tab_state
+            .tabs
+            .all
+            .iter()
+            .any(|k| session_tab_pane(&st.tab_state.tabs, k) == SessionPane::Split)
+    });
+    if has_split {
+        return;
+    }
+    for n in &mut side.adding {
+        if n.session_id == sid && n.pane == SessionPane::Split {
+            n.pane = SessionPane::Side;
+        }
+    }
+    if let Some(chosen) = side.chosen_new_tab.remove(&SessionPane::Split) {
+        side.chosen_new_tab.entry(SessionPane::Side).or_insert(chosen);
+    }
+    if side.active_pane_focus == SessionPane::Split {
+        side.active_pane_focus = SessionPane::Side;
+    }
+}
+
 /// Begins a background open (`BackgroundOpen::Active`) and snapshots current keyboard focus.
 pub fn begin_keeping_keyboard(host: &mut dyn PanelsHost) {
     let composer_focused = host.composer_focused();
@@ -571,16 +595,19 @@ pub fn move_side_tab(host: &mut dyn PanelsHost, key: &str, pane: SessionPane, be
     {
         let side = host.side_mut();
         side.close_guard.step(CloseTabGuardEvent::RegionOpened);
-        with_session_mut(side, &sid, |st| {
+        let actual_pane = with_session_mut(side, &sid, |st| {
             st.tab_state.tabs = move_session_tab(&st.tab_state.tabs, key, pane, before);
-            if pane == SessionPane::Bottom {
+            let actual = session_tab_pane(&st.tab_state.tabs, key);
+            if actual == SessionPane::Bottom {
                 st.bottom_open = true;
             }
+            actual
         });
-        if pane != SessionPane::Bottom {
+        promote_empty_split_panes(side, &sid);
+        if actual_pane != SessionPane::Bottom {
             set_side_open(side, shared, &sid, true);
         }
-        side.active_pane_focus = pane;
+        side.active_pane_focus = actual_pane;
     }
     if !was_open {
         host.wake_pane_plugins(&sid, pane == SessionPane::Bottom);
