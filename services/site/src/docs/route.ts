@@ -26,11 +26,13 @@ export function docsRoute(url: URL, accept: string, slugs: Record<DocsSet["id"],
   if (locale === "en") return redirect(`${pathname}${url.search}`, 301)
   const pageLocale: Locale = locale ?? "en"
 
+  // A nested page's twin is also tried as its index: /docs/plugins/index.md is /docs/plugins.md.
+  const alias = pathname.replace(/\/index\.md$/, ".md")
   // Agents try a page's URL plus .md first, which for the intro is /docs.md.
   const path =
-    pathname === `${set.base.slice(0, -1)}.md`
+    alias === `${set.base.slice(0, -1)}.md`
       ? `${set.base}index.md`.slice(set.base.length - 1)
-      : pathname.slice(set.base.length - 1)
+      : alias.slice(set.base.length - 1)
   if (set.files.includes(path.split("/")[1] ?? "")) return { type: "file" as const, set, path }
 
   const file = path.endsWith(".md")
