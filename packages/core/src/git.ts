@@ -3,7 +3,6 @@ export * as Git from "./git.js"
 import os from "os"
 import path from "path"
 import { Cause, Context, Deferred, Effect, Exit, Layer, Option, PlatformError, Schedule, Schema } from "effect"
-import { ChildProcess } from "effect/process"
 import { AbsolutePath, RelativePath } from "./schema.js"
 import { FSUtil } from "@opencode/util/fs-util"
 import { AppProcess } from "@opencode/util/process"
@@ -11,7 +10,7 @@ import { makeGlobalNode } from "@opencode/util/effect/app-node"
 import { FileDiff } from "@opencode/schema/file-diff"
 import { KeyedMutex } from "./effect/keyed-mutex.js"
 import { VcsPatch } from "./vcs/patch.js"
-import { gitExecutable } from "./util/git-executable.js"
+import { runGit } from "./util/git-executable.js"
 
 export class Repository extends Schema.Class<Repository>("Git.Repository")({
   worktree: AbsolutePath,
@@ -399,14 +398,15 @@ const layer = Layer.effect(
       args: string[],
       options?: RepositoryOptions,
     ) =>
-      proc
-        .run(
-          spawnGit(repository.worktree, repositoryArgs(repository, args), {
-            env: options?.index ? { ...options.env, GIT_INDEX_FILE: options.index } : options?.env,
-          }),
-          { stdin: options?.stdin, maxOutputBytes: options?.maxOutputBytes },
-        )
-        .pipe(Effect.mapError(spawnFailure(operationName, repository.worktree)))
+      runGit(
+        proc,
+        repositoryArgs(repository, args),
+        {
+          cwd: repository.worktree,
+          env: options?.index ? { ...options.env, GIT_INDEX_FILE: options.index } : options?.env,
+        },
+        { stdin: options?.stdin, maxOutputBytes: options?.maxOutputBytes },
+      ).pipe(Effect.mapError(spawnFailure(operationName, repository.worktree)))
 
     const repositoryOperation = Effect.fnUntraced(function* (
       operationName: OperationError["operation"],
@@ -1381,13 +1381,11 @@ const layer = Layer.effect(
       worktreeDirectory?: AbsolutePath,
       cwd = repository.worktree,
     ) {
-      const result = yield* proc
-        .run(spawnGit(cwd, args, { stdin: "ignore" }))
-        .pipe(
-          Effect.mapError(
-            (cause) => new WorktreeError({ operation, directory: worktreeDirectory, message: cause.message, cause }),
-          ),
-        )
+      const result = yield* runGit(proc, args, { cwd, stdin: "ignore" }).pipe(
+        Effect.mapError(
+          (cause) => new WorktreeError({ operation, directory: worktreeDirectory, message: cause.message, cause }),
+        ),
+      )
       if (result.exitCode === 0) return result.stdout.toString("utf8")
       const message = result.stderr.toString("utf8").trim() || result.stdout.toString("utf8").trim() || "Git failed"
       return yield* new WorktreeError({
@@ -1494,32 +1492,17 @@ function run(cwd: string, proc: AppProcess.Interface, args: string[]) {
   return execute(cwd, proc, args).pipe(Effect.orElseSucceed(() => ({ exitCode: 1, text: "", stderr: "" })))
 }
 
-function spawnGit(
-  cwd: string,
-  args: string[],
-  options?: { readonly env?: Record<string, string>; readonly stdin?: "ignore" },
-) {
-  return ChildProcess.make(gitExecutable(), args, {
-    cwd,
-    ...(options?.env === undefined ? {} : { env: options.env }),
-    extendEnv: true,
-    ...(options?.stdin === undefined ? {} : { stdin: options.stdin }),
-  })
-}
-
 function execute(cwd: string, proc: AppProcess.Interface, args: string[]) {
-  return proc
-    .run(spawnGit(cwd, args, { stdin: "ignore" }))
-    .pipe(
-      Effect.map(
-        (result) =>
-          ({
-            exitCode: result.exitCode,
-            text: result.stdout.toString("utf8"),
-            stderr: result.stderr.toString("utf8"),
-          }) satisfies Result,
-      ),
-    )
+  return runGit(proc, args, { cwd, stdin: "ignore" }).pipe(
+    Effect.map(
+      (result) =>
+        ({
+          exitCode: result.exitCode,
+          text: result.stdout.toString("utf8"),
+          stderr: result.stderr.toString("utf8"),
+        }) satisfies Result,
+    ),
+  )
 }
 
 function isNotDirectory(error: PlatformError.PlatformError) {
