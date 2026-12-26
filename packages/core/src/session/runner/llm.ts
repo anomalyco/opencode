@@ -620,6 +620,7 @@ const layer = Layer.effect(
     return Service.of({
       drain: (input) =>
         drain(input).pipe(
+          Effect.onInterrupt(() => compaction.cancelPrecompute(input.sessionID)),
           Effect.ensuring(SessionHistory.evict(db, input.sessionID)),
           Effect.annotateSpans("session.id", input.sessionID),
         ),
