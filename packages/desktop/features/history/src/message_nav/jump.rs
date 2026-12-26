@@ -740,7 +740,7 @@ pub fn view<H: MessageNavHost + 'static>(s: &H, p: &Pal, cx: &Cx<H>) -> [El; 2] 
     let typed = !host.jump().search.text.is_empty();
     let now_ms = host.now_ms();
 
-    let search_input = dlg::compact_search_field(&host.jump().search, p, "jump-input", opencode_i18n::t!("common.search.placeholder"))
+    let search_input = dlg::combobox_field(dlg::compact_search_field(&host.jump().search, p, "jump-input", opencode_i18n::t!("common.search.placeholder")), active.map(|id| format!("jump-row-{id}")))
         .label_static(opencode_i18n::t!("dialog.jump.title"))
         .spellcheck(host.spellcheck())
         .on_edit(|s: &mut H| &mut s.jump_mut().search)
@@ -768,7 +768,7 @@ pub fn view<H: MessageNavHost + 'static>(s: &H, p: &Pal, cx: &Cx<H>) -> [El; 2] 
             }
             flush_compact_gap(&mut children, &mut skipped, "jump-gap");
             let (pick, hover_id) = (r.prompt.id.clone(), r.prompt.id.clone());
-            let item = row_shell(p, r, &fold, &query, is_active, now_ms)
+            let item = row_shell(p, r, &fold, &query, is_active, now_ms).position_in_set(idx + 1, list_rows.len())
                 .on_hover_change(move |s: &mut H, inside, tx: &mut Tx| on_row_hover(s, &hover_id, inside, tx))
                 .on_press(move |s: &mut H, tx: &mut Tx| choose(s, &pick, tx));
             children.push(item);

@@ -7,7 +7,7 @@
 // then opened once (`updateFrecency`). Prints the frequencies by absolute path, after the updates.
 
 import { resolve } from "node:path"
-import { countWrites, mount, until } from "../lib/provider"
+import { countWrites, mount, until, writtenLines } from "../lib/provider"
 
 const [root, state, cwd] = process.argv.slice(2)
 if (!root || !state || !cwd) throw new Error("usage: E.3-frecency.ts <ts-root> <state> <cwd>")
@@ -23,23 +23,26 @@ const { app, value: frecency } = await mount<{
 }>(root, "./prompt/frecency", "FrecencyProvider", "useFrecency", { cwd, home: state, state, worktree: cwd })
 // The provider reads the file on mount; wait until an existing file's entries are in.
 const file = Bun.file(`${state}/frecency.jsonl`)
-if ((await file.exists()) && (await file.text()).trim()) {
-  await until("the load", () => Object.keys(frecency.data()).length > 0)
-  // A file with entries is rewritten on load: wait until that write has ended.
-  await until("the load's rewrite", () => writes.started > 0 && writes.pending === 0)
+let frequencies: Record<string, number>
+// Leaving the renderer alive on a thrown error lets Bun exit 0 instead of reporting failure.
+try {
+  if ((await file.exists()) && (await file.text()).trim()) {
+    await until("the load", () => Object.keys(frecency.data()).length > 0)
+    // A file with entries is rewritten on load: wait until that write has ended.
+    await until("the load's rewrite", () => writes.started > 0 && writes.pending === 0)
+  }
+  const loaded = Object.keys(frecency.data()).length
+  for (const path of paths) frecency.updateFrecency(path)
+  // Appends write asynchronously, in any order: wait until the load's one line per path is followed by one line
+  // per update.
+  const updated = JSON.stringify(paths.map((path) => resolve(cwd, path)).sort())
+  await until("the appends", async () => {
+    const lines = await writtenLines(file.name!)
+    const appended = lines.slice(loaded).map((line) => JSON.parse(line).path)
+    return lines.length === loaded + paths.length && JSON.stringify(appended.sort()) === updated
+  })
+  frequencies = Object.fromEntries(Object.entries(frecency.data()).map(([path, entry]) => [path, entry.frequency]))
+} finally {
+  app.renderer.destroy()
 }
-const loaded = Object.keys(frecency.data()).length
-for (const path of paths) frecency.updateFrecency(path)
-// Appends write asynchronously, in any order: wait until the load's one line per path is followed by one line
-// per update.
-const updated = JSON.stringify(paths.map((path) => resolve(cwd, path)).sort())
-await until("the appends", async () => {
-  // A fresh handle: a `BunFile` can keep the size it first saw.
-  const lines = (await Bun.file(file.name!).text()).split("\n").filter(Boolean)
-  const appended = lines.slice(loaded).map((line) => JSON.parse(line).path)
-  return lines.length === loaded + paths.length && JSON.stringify(appended.sort()) === updated
-})
-app.renderer.destroy()
-console.log(
-  JSON.stringify(Object.fromEntries(Object.entries(frecency.data()).map(([path, entry]) => [path, entry.frequency]))),
-)
+console.log(JSON.stringify(frequencies))

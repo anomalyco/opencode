@@ -44,7 +44,7 @@ mod native {
     use std::time::Duration;
     use rune::time::Instant;
 
-    use rune::Tx;
+    use rune::{Tx, WakeKey};
     use rune::marks::mark;
 
     use crate::{App, Route};
@@ -147,21 +147,35 @@ mod native {
     const HANDOVER_WAIT: Duration = Duration::from_secs(5);
     /// How often a traced quit looks for content live before it's there.
     const LIVE_LOOK: Duration = Duration::from_millis(250);
-    /// The wakes this module has asked for and not yet had: [`arm`].
-    static QUIT_WAKE: std::sync::Mutex<Option<Instant>> = std::sync::Mutex::new(None);
-    static SETTLE_WAKE: std::sync::Mutex<Option<Instant>> = std::sync::Mutex::new(None);
-
-    /// Asks for one wake at `at` unless one is already due no later. `poll` runs on every turn, and
-    /// every `wake_after` adds a deadline that stays until it's reached: asking on each turn made
-    /// each wake add another, so the timers alone woke the app 27–93 times a second.
-    fn arm(slot: &std::sync::Mutex<Option<Instant>>, at: Instant, tx: &mut Tx) {
-        let now = Instant::now();
-        let mut armed = slot.lock().unwrap_or_else(|e| e.into_inner());
-        if armed.is_some_and(|t| t > now && t <= at) {
-            return;
-        }
-        *armed = Some(at);
-        tx.wake_after(at.saturating_duration_since(now));
+    /// Unique even ASCII `WakeKey` (`b"lnc_trc0"`, LSB `0`) for `pixels.stable` and traced quit wakes.
+    const LAUNCH_TRACE_WAKE_KEY: WakeKey = WakeKey::new(0x6c6e_635f_7472_6330);
+    struct TraceWake { settle: Option<Instant>, quit: Option<Instant>, armed: Vec<(Option<Box<str>>, Instant)> }
+    static TRACE_WAKE: std::sync::Mutex<TraceWake> = std::sync::Mutex::new(TraceWake { settle: None, quit: None, armed: Vec::new() });
+    fn clamp_slot(slot: &mut Option<Instant>, next: Option<Instant>, now: Instant) -> Option<Instant> {
+        let Some(at) = next else { *slot = None; return None; };
+        if let Some(prev) = *slot && prev > now && prev <= at { return Some(prev); }
+        *slot = Some(at);
+        Some(at)
+    }
+    /// Arms or cancels [`LAUNCH_TRACE_WAKE_KEY`] per window at the earliest active settle/quit deadline.
+    fn sync_wake(settle: Option<Instant>, quit: Option<Instant>, now: Instant, tx: &mut Tx) {
+        let op = {
+            let key = tx.window_key();
+            let mut w = TRACE_WAKE.lock().unwrap_or_else(|e| e.into_inner());
+            let settle_at = clamp_slot(&mut w.settle, settle, now);
+            let quit_at = clamp_slot(&mut w.quit, quit, now);
+            let target = settle_at.into_iter().chain(quit_at).min();
+            let pos = w.armed.iter().position(|(k, _)| k.as_deref() == key);
+            match target {
+                Some(at) if pos.is_some_and(|i| w.armed[i].1 > now && w.armed[i].1 == at) => None,
+                Some(at) => {
+                    if let Some(i) = pos { w.armed[i].1 = at; } else { w.armed.push((key.map(Box::<str>::from), at)); }
+                    Some(Some(at.saturating_duration_since(now)))
+                }
+                None => pos.map(|i| { w.armed.swap_remove(i); None }),
+            }
+        };
+        match op { Some(Some(d)) => tx.wake_after_key(LAUNCH_TRACE_WAKE_KEY, d), Some(None) => tx.cancel_wake(LAUNCH_TRACE_WAKE_KEY), None => {} }
     }
 
     /// First thing in `main`.
@@ -396,69 +410,51 @@ mod native {
     }
 
     /// `pixels.stable`, once the window has drawn nothing for [`STILL`] after content went live;
-    /// asks to be polled again until then.
-    fn settle(tx: &mut Tx) {
-        if STABLE.get().is_some() {
-            return;
-        }
-        let Some(drawn) = *LAST_DRAWN.lock().unwrap_or_else(|e| e.into_inner()) else { return };
+    /// returns the next settle deadline while still waiting.
+    fn settle(now: Instant) -> Option<Instant> {
+        if STABLE.get().is_some() { return None; }
+        let drawn = (*LAST_DRAWN.lock().unwrap_or_else(|e| e.into_inner()))?;
         // The GPU's first frame replaces the CPU's: a re-render that can change pixels the element
         // tree doesn't see. Until it has come (at most HANDOVER_WAIT after content went live), the
         // window isn't stable; once it has, it counts as a change.
         let marks = rune::marks::marks();
         let at = |name: &str| marks.iter().find(|(n, _)| *n == name).map(|(_, t)| *t);
         let handed = at("gpu.window.handed");
-        let waited = at("content.live").is_some_and(|live| Instant::now().checked_duration_since(live).unwrap_or_default() >= HANDOVER_WAIT);
-        if handed.is_none() && !waited {
-            arm(&SETTLE_WAKE, Instant::now() + STILL, tx);
-            return;
-        }
+        let waited = at("content.live").is_some_and(|live| now.checked_duration_since(live).unwrap_or_default() >= HANDOVER_WAIT);
+        if handed.is_none() && !waited { return Some(now + STILL); }
         let last = handed.map_or(drawn, |h| h.max(drawn));
-        let quiet = Instant::now().checked_duration_since(last).unwrap_or_default();
-        if quiet >= STILL {
-            STABLE.set(last).ok();
-            return;
-        }
-        arm(&SETTLE_WAKE, last + STILL, tx);
+        if now.checked_duration_since(last).unwrap_or_default() >= STILL { STABLE.set(last).ok(); return None; }
+        Some(last + STILL)
     }
 
-    /// `poll`: a traced quit, once, when it's due.
-    pub fn poll(tx: &mut Tx) {
-        if on() {
-            settle(tx);
-        }
-        echo();
-        let Some(after) = quit_after() else { return };
-        if QUIT_SENT.load(Ordering::Relaxed) {
-            return;
-        }
+    fn quit_due(now: Instant, tx: &mut Tx) -> Option<Instant> {
+        let after = quit_after()?;
+        if QUIT_SENT.load(Ordering::Relaxed) { return None; }
         let marks = rune::marks::marks();
         let at = |name: &str| marks.iter().find(|(n, _)| *n == name).map(|(_, t)| *t);
-        let Some(first) = at("frame.first.presented") else {
-            arm(&QUIT_WAKE, Instant::now() + Duration::from_millis(50), tx);
-            return;
-        };
+        let Some(first) = at("frame.first.presented") else { return Some(now + Duration::from_millis(50)); };
         let live = at("content.live");
         let due = live.unwrap_or(first + CONTENT_WAIT) + after;
-        let now = Instant::now();
         if now < due {
-            // Live: one timer, for when the quit is due, so a traced run idles as an untraced one
-            // does. Not live yet: look again a few times a second, since content may land before the
-            // fallback and its frame may be the last turn for a while.
-            arm(&QUIT_WAKE, if live.is_some() { due } else { due.min(now + LIVE_LOOK) }, tx);
-            return;
+            // Live: one timer for when quit is due. Not live yet: poll periodically until content lands.
+            return Some(if live.is_some() { due } else { due.min(now + LIVE_LOOK) });
         }
         if !QUIT_SENT.swap(true, Ordering::Relaxed) {
             mark("quit.requested");
-            // `--launch-trace-relaunch`: the quit is a Restart (an update's relaunch), once: the copy it
-            // starts (`RUNE_RELAUNCH_AFTER` or an updater handoff) quits as a traced run does, appending
-            // its own line.
-            if crate::flag("--launch-trace-relaunch") && !relaunched() {
-                crate::background_notice::relaunch(tx);
-            } else {
-                tx.quit();
-            }
+            // `--launch-trace-relaunch`: the quit is a Restart (an update's relaunch), once.
+            if crate::flag("--launch-trace-relaunch") && !relaunched() { crate::background_notice::relaunch(tx); } else { tx.quit(); }
         }
+        None
+    }
+
+    /// `poll`: advances `pixels.stable`, echoes milestones, triggers a traced quit when due, and syncs its wake.
+    pub fn poll(tx: &mut Tx) {
+        if !on() { return; }
+        let now = Instant::now();
+        let settle_at = settle(now);
+        echo();
+        let quit_at = quit_due(now, tx);
+        sync_wake(settle_at, quit_at, now, tx);
     }
 
     /// `--launch-trace-hold <ms>`: how much longer the sleeping plugins wait, counted from the first

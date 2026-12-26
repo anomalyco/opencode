@@ -34,13 +34,51 @@ const _: () = {
 const SETTLED_MERMAID: u8 = 1 << 0;
 const SETTLED_BARE_CR: u8 = 1 << 1;
 
-const TABLE_LINE_PIPE: u8 = 1 << 0;
-const TABLE_LINE_DASH: u8 = 1 << 1;
-const TABLE_LINE_BOTH: u8 = TABLE_LINE_PIPE | TABLE_LINE_DASH;
-const TABLE_FOUND: u8 = 1 << 2;
+/// Strictly forward `O(delta)` line state matching `group_hash::may_have_table`.
+///
+/// Starts at [`Self::Other`] at byte 0 so line 0 is skipped (a GFM delimiter row needs a header
+/// line above it). Only completed lines latch into [`Self::Found`]; an unfinished trailing
+/// [`Self::Both`] retracts to [`Self::Other`] if a non-delimiter byte arrives later.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum TableState {
+    Prefix,
+    Colon,
+    Pipe,
+    Dash,
+    Both,
+    Other,
+    Found,
+}
+
+const _: () = assert!(size_of::<TableState>() == 1);
+
+impl TableState {
+    #[inline]
+    fn has_table(self) -> bool {
+        matches!(self, Self::Found | Self::Both)
+    }
+}
 
 /// Longest monotonic ASCII needle (`"session-raw:"`, 12 bytes) minus 1.
 const MAX_OVERLAP: usize = 11;
+// The overlap window must keep at least the prior trailing byte so split `\r\n` resolves.
+const _: () = assert!(MAX_OVERLAP >= 1);
+
+/// Byte lookup table marking every leading byte of a monotonic ASCII pattern in
+/// [`scan_mono_bytes`] plus `b'\r'` for fused bare-CR detection.
+static MONO_TRIGGER_LUT: [u8; 256] = {
+    let mut t = [0u8; 256];
+    let mut b = 0usize;
+    while b < 256 {
+        t[b] = match b as u8 {
+            b'|' | b'$' | b'`' | b'~' | b'\\' | b'!' | b':' | b'w' | b'&' | b's' | b'.' | b'l'
+            | b'L' | b'm' | b'M' | b'\r' => 1,
+            _ => 0,
+        };
+        b += 1;
+    }
+    t
+};
 
 /// Matches `str::hash` (`write(bytes)` followed by `0xff` terminator) without mutating the
 /// streaming `DefaultHasher` state used for future appends.
@@ -82,29 +120,6 @@ fn finalize_flags(
     flags
 }
 
-/// Latches `SETTLED_BARE_CR` once any `\r` is followed by a byte other than `\n`.
-/// Starts one byte before `prev_len` so a chunk split between `\r` and `\n` resolves without
-/// false positives on CRLF (`\r\n`) or a trailing `\r` at EOF.
-#[inline]
-fn advance_bare_cr(bytes: &[u8], prev_len: usize, settled_flags: &mut u8) {
-    if *settled_flags & SETTLED_BARE_CR != 0 || bytes.len() < 2 {
-        return;
-    }
-    let mut i = prev_len.saturating_sub(1);
-    let last = bytes.len() - 1;
-    while i < last {
-        let Some(rel) = memchr::memchr(b'\r', &bytes[i..last]) else {
-            return;
-        };
-        let pos = i + rel;
-        if bytes[pos + 1] != b'\n' {
-            *settled_flags |= SETTLED_BARE_CR;
-            return;
-        }
-        i = pos + 2;
-    }
-}
-
 #[inline]
 fn matches_video_ext(tail: &[u8]) -> bool {
     if tail.len() < 3 {
@@ -123,14 +138,23 @@ fn matches_video_ext(tail: &[u8]) -> bool {
     }
 }
 
-/// Single-pass byte scan for all monotonic ASCII patterns. Safe on arbitrary byte slices because
+/// Single-pass byte scan for all monotonic ASCII patterns plus bare CR (`\r` not followed by
+/// `\n`; CRLF and a trailing `\r` at EOF do not latch). Safe on arbitrary byte slices because
 /// every pattern consists strictly of 7-bit ASCII bytes (`< 0x80`), which never occur inside UTF-8
-/// multi-byte sequences.
-fn scan_mono_bytes(bytes: &[u8]) -> u16 {
+/// multi-byte sequences. Scans the full slice without returning early so the bare-CR flag covers
+/// every byte.
+fn scan_mono_bytes(bytes: &[u8]) -> (u16, bool) {
     let mut flags = 0u16;
+    let mut has_bare_cr = false;
     let len = bytes.len();
     let mut i = 0usize;
     while i < len {
+        while i < len && MONO_TRIGGER_LUT[bytes[i] as usize] == 0 {
+            i += 1;
+        }
+        if i >= len {
+            break;
+        }
         match bytes[i] {
             b'|' => flags |= FLAG_PIPE,
             b'$' => {
@@ -223,11 +247,16 @@ fn scan_mono_bytes(bytes: &[u8]) -> u16 {
                     flags |= MONO_MERMAID_WORD;
                 }
             }
+            b'\r' => {
+                if i + 1 < len && bytes[i + 1] != b'\n' {
+                    has_bare_cr = true;
+                }
+            }
             _ => {}
         }
         i += 1;
     }
-    flags
+    (flags, has_bare_cr)
 }
 
 fn strip_container_prefix(mut line: &str) -> &str {
@@ -576,55 +605,64 @@ fn scan_fence_lines(
     (new_last_nl, trailing_mermaid)
 }
 
-/// Strictly forward `O(delta)` line tracker matching `group_hash::may_have_table`'s
-/// `lines().any(|l| l.contains('|') && l.contains('-'))` without re-scanning unfinished lines.
-/// Callers combine `*state & TABLE_FOUND != 0` with `has_nl` (`last_nl > 0`).
+/// Strictly forward `O(delta)` GFM delimiter-line tracker matching `group_hash::may_have_table`
+/// without re-scanning unfinished lines.
 #[inline]
-fn advance_table_state(delta: &[u8], state: &mut u8) {
-    if *state & TABLE_FOUND != 0 {
+fn advance_table_state(delta: &[u8], state: &mut TableState) {
+    let mut s = *state;
+    if s == TableState::Found {
         return;
     }
-    let mut s = *state;
     let mut i = 0usize;
-    while let Some(rel) = memchr::memchr3(b'|', b'-', b'\n', &delta[i..]) {
-        match delta[i + rel] {
-            b'|' => {
-                s |= TABLE_LINE_PIPE;
-                if s == TABLE_LINE_BOTH {
-                    *state = TABLE_FOUND;
-                    return;
-                }
-            }
-            b'-' => {
-                s |= TABLE_LINE_DASH;
-                if s == TABLE_LINE_BOTH {
-                    *state = TABLE_FOUND;
-                    return;
-                }
-            }
-            _ => s = 0,
+    while i < delta.len() {
+        if s == TableState::Other {
+            let Some(rel) = memchr::memchr2(b'\n', b'\r', &delta[i..]) else {
+                break;
+            };
+            i += rel + 1;
+            s = TableState::Prefix;
+            continue;
         }
-        i += rel + 1;
+        let b = delta[i];
+        i += 1;
+        s = match (s, b) {
+            (TableState::Both, b'\n' | b'\r') => {
+                *state = TableState::Found;
+                return;
+            }
+            (_, b'\n' | b'\r') => TableState::Prefix,
+            (_, b' ' | b'\t') => s,
+            (TableState::Prefix, b'>') => TableState::Prefix,
+            (TableState::Prefix, b':') => TableState::Colon,
+            (_, b':') => s,
+            (TableState::Prefix | TableState::Colon | TableState::Pipe, b'|') => TableState::Pipe,
+            (TableState::Dash | TableState::Both, b'|') => TableState::Both,
+            (TableState::Prefix | TableState::Colon | TableState::Dash, b'-') => TableState::Dash,
+            (TableState::Pipe | TableState::Both, b'-') => TableState::Both,
+            _ => TableState::Other,
+        };
     }
     *state = s;
 }
 
 pub(super) fn compute_full_parts(
     body: &str,
-) -> (TextScan, DefaultHasher, u16, u8, LineState, u8, usize) {
-    let mut mono_flags = scan_mono_bytes(body.as_bytes());
+) -> (TextScan, DefaultHasher, u16, u8, LineState, TableState, usize) {
+    let (mut mono_flags, has_bare_cr) = scan_mono_bytes(body.as_bytes());
     let mut settled_mermaid = false;
     let mut line_state = LineState::Prefix;
     let (last_nl, trailing_mermaid) =
         scan_fence_lines(body, 0, 0, &mut mono_flags, &mut settled_mermaid);
-    let mut settled_flags = if settled_mermaid { SETTLED_MERMAID } else { 0 };
-    advance_bare_cr(body.as_bytes(), 0, &mut settled_flags);
-    let mut table_state = 0u8;
-    if mono_flags & FLAG_PIPE != 0 {
-        advance_table_state(body.as_bytes(), &mut table_state);
-    } else if memchr::memchr(b'-', &body.as_bytes()[last_nl..]).is_some() {
-        table_state = TABLE_LINE_DASH;
-    }
+    let settled_flags = if settled_mermaid { SETTLED_MERMAID } else { 0 }
+        | if has_bare_cr { SETTLED_BARE_CR } else { 0 };
+    let has_pipe = mono_flags & FLAG_PIPE != 0;
+    let mut table_state = if has_pipe || last_nl == 0 {
+        TableState::Other
+    } else {
+        TableState::Prefix
+    };
+    let table_slice = if has_pipe { body.as_bytes() } else { &body.as_bytes()[last_nl..] };
+    advance_table_state(table_slice, &mut table_state);
     let (trailing_dollar, trailing_math_fence) =
         advance_display_line(body, last_nl > 0, &mut mono_flags, &mut line_state);
     let mut hasher = DefaultHasher::new();
@@ -635,7 +673,7 @@ pub(super) fn compute_full_parts(
             settled_mermaid || trailing_mermaid,
             trailing_dollar,
             trailing_math_fence,
-            table_state & TABLE_FOUND != 0 && last_nl > 0,
+            table_state.has_table(),
             settled_flags & SETTLED_BARE_CR != 0,
         ),
         hash: finish_str_hash(&hasher),
@@ -657,16 +695,19 @@ pub(super) fn advance_incremental(
     mono_flags: &mut u16,
     settled_flags: &mut u8,
     line_state: &mut LineState,
-    table_state: &mut u8,
+    table_state: &mut TableState,
     last_nl: &mut usize,
 ) -> TextScan {
     let delta = &body[prev_len..];
     if !delta.is_empty() {
         hasher.write(delta.as_bytes());
         let win_start = prev_len.saturating_sub(MAX_OVERLAP);
-        *mono_flags |= scan_mono_bytes(&body.as_bytes()[win_start..]);
+        let (delta_mono, delta_bare_cr) = scan_mono_bytes(&body.as_bytes()[win_start..]);
+        *mono_flags |= delta_mono;
+        if delta_bare_cr {
+            *settled_flags |= SETTLED_BARE_CR;
+        }
         advance_table_state(delta.as_bytes(), table_state);
-        advance_bare_cr(body.as_bytes(), prev_len, settled_flags);
     }
     let mut settled_mermaid = *settled_flags & SETTLED_MERMAID != 0;
     let (new_last_nl, trailing_mermaid) =
@@ -683,7 +724,7 @@ pub(super) fn advance_incremental(
             settled_mermaid || trailing_mermaid,
             trailing_dollar,
             trailing_math_fence,
-            *table_state & TABLE_FOUND != 0 && new_last_nl > 0,
+            table_state.has_table(),
             *settled_flags & SETTLED_BARE_CR != 0,
         ),
         hash: finish_str_hash(hasher),

@@ -29,6 +29,7 @@ pub(super) struct RowCtxInputs<'a> {
     pub(super) wrap_code: bool,
     pub(super) fold_user: bool,
     pub(super) assistive: bool,
+    pub(super) screen_reader: bool,
     pub(super) springing: bool,
     pub(super) transcript_media: bool,
     pub(super) sources_enabled: bool,
@@ -129,6 +130,7 @@ pub(super) fn build_row_ctx(
         [
             inp.fold_user,
             inp.assistive,
+            inp.screen_reader,
             sources_enabled,
             sources_icons,
             narrow,
@@ -158,6 +160,7 @@ pub(super) fn build_row_ctx(
         reduced_motion: inp.reduced_motion,
         software_decorative_reduced,
         assistive: inp.assistive,
+        screen_reader: inp.screen_reader,
         wrap_code: inp.wrap_code,
         springing: inp.springing,
         sources_enabled,
@@ -704,7 +707,7 @@ const _: Option<&dyn SigHashOps> = None;
 #[inline(never)]
 pub(super) fn user_mentions_hash(s: &dyn SigHashOps, id: &str, text: &ProseText) -> u64 {
     let mentions = opencode_kit::mention::user_mentions(id);
-    let has_ses = text.may_have_session_id();
+    let has_ses = text.len() <= crate::user_markdown::MAX_USER_MARKDOWN_BYTES && text.may_have_session_id();
     if mentions.is_empty() && !has_ses {
         return 0;
     }

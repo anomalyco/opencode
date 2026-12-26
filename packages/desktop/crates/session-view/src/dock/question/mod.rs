@@ -14,9 +14,12 @@ use serde_json::Value;
 use super::{BoundRequest, DockHost, DockKind, RenderedDock, ops};
 
 mod bytes;
+pub(super) mod confirm;
 mod shared;
 mod composer;
 mod composer_fold;
+
+pub use confirm::CONFIRM_BEAT_SECS;
 
 use shared::{
     answered_in, editing_key, ensure_dock, has_typed_text_in, initial_focus_for, option_value,
@@ -28,8 +31,9 @@ pub use composer_fold::{
 };
 
 /// Newly arrived questions ignore submit keys (`Enter`, `⌘↵` / `Ctrl+↵`, and single-choice `1–9`
-/// auto-submit) for 800 ms unless the user first navigates or clicks inside the
-/// dock (`TYPING_PAUSE_MS`, `packages/app/src/session/requests/session-question-dock-classic.tsx:30,395-425`).
+/// picks that advance after the [`CONFIRM_BEAT_SECS`] confirmation beat) for 800 ms unless the
+/// user first navigates or clicks inside the dock (`TYPING_PAUSE_MS`,
+/// `packages/app/src/session/requests/session-question-dock-classic.tsx:30,395-425`).
 pub const ARRIVAL_ENTER_GUARD_SECS: f64 = 0.8;
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -116,6 +120,7 @@ pub struct Dock {
     custom: HashSet<String>,
     pub permission: super::permission::QueueState,
     pub(super) permission_sync: RefCell<Option<super::permission::SettledSync>>,
+    pub(super) confirm: confirm::ConfirmState,
     arrival_guard: RefCell<ArrivalGuard>,
     rendered: RefCell<Option<RenderedDock>>,
     rendered_region: Cell<Option<u64>>,
@@ -127,8 +132,24 @@ impl Dock {
         self.custom.contains(key)
     }
 
+    /// Whether `form/field` is marked as the active custom answer without allocating a key.
+    #[inline]
+    pub(super) fn custom_on_field(&self, form: &str, field: &str) -> bool {
+        !self.custom.is_empty()
+            && self
+                .custom
+                .iter()
+                .any(|k| k.strip_prefix(form).and_then(|rest| rest.strip_prefix('/')) == Some(field))
+    }
+
     pub fn is_minimized(&self, form: &str) -> bool {
         self.state.for_form(form).is_some_and(|a| a.fold == FoldPhase::Minimized)
+    }
+
+    /// Whether a single-select confirmation beat timer is currently armed.
+    #[inline]
+    pub fn confirm_armed(&self) -> bool {
+        self.confirm.is_armed()
     }
 
     pub(crate) fn set_rendered(&self, next: Option<RenderedDock>) {
@@ -186,6 +207,7 @@ impl Dock {
         self.typed.retain(|k, _| !k.starts_with(&prefix));
         self.custom.retain(|k| !k.starts_with(&prefix));
         step(&mut self.state, Event::Forget(form));
+        confirm::step(&mut self.confirm, confirm::ConfirmEvent::Forget(form));
         self.arrival_guard.get_mut().step(ArrivalEvent::Forget(form));
         if self.rendered.get_mut().as_ref().is_some_and(|r| r.bound.id == form) {
             *self.rendered.get_mut() = None;
@@ -239,6 +261,21 @@ impl Dock {
             }
         }
         Some(Value::Object(answer))
+    }
+}
+
+/// Treats an unselected `"timeline"` without a system screen reader as unfocused background so
+/// question-dock keyboard handling and morph focus handoff match an empty-space click.
+pub(in crate::dock) fn effective_focus(tx: &Tx) -> Option<&str> {
+    match tx.focused() {
+        Some("timeline")
+            if !tx.system_screen_reader()
+                && tx.text_selection().is_none()
+                && tx.virtual_document_selection().is_none() =>
+        {
+            None
+        }
+        other => other,
     }
 }
 
@@ -337,7 +374,7 @@ impl Form {
 }
 
 #[inline(never)]
-fn with_asking_ops(s: &dyn ops::DockOps, f: &mut dyn FnMut(&str, &str, &[Field])) {
+pub(super) fn with_asking_ops(s: &dyn ops::DockOps, f: &mut dyn FnMut(&str, &str, &[Field])) {
     let Some(active) = s.active_session_id() else { return };
     let (mut is_child, mut called) = (None, false);
     s.visit_dock_pending(active, &mut |p| {
@@ -440,6 +477,8 @@ pub(super) fn editing<S: DockHost>(s: &S, f: &Form, tab: usize) -> bool { editin
 pub(super) fn ensure_dock_mut<'a>(d: &'a mut Dock, f: &Form) -> &'a mut Dock { ensure_dock(d, f) }
 #[inline]
 pub(super) fn place_dock(d: &Dock, f: &Form) -> (usize, usize) { place_in(d, f) }
+#[inline]
+pub(super) fn place_for_dock(d: &Dock, form_id: &str, fields: &[Field]) -> (usize, usize) { place_for(d, form_id, fields) }
 #[inline]
 pub(super) fn editing_key_dock(d: &Dock, form_id: &str, field_key: &str) -> bool { editing_key(d, form_id, field_key) }
 #[inline]
@@ -657,6 +696,12 @@ pub(super) fn dismiss<S: DockHost>(s: &mut S, f: &Form, tx: &mut Tx) { ops::ques
 
 #[inline]
 pub fn key<S: DockHost>(s: &mut S, ev: &KeyEvent, tx: &mut Tx) -> bool { composer::key(s, ev, tx) }
+
+/// Advances or submits a single-select pick once its confirmation beat elapses. Embedders that
+/// draw [`face`] and route keys through [`key`] should call this each tick so a pending beat can
+/// advance.
+#[inline]
+pub fn poll<S: DockHost>(s: &mut S, now: f64, tx: &mut Tx) -> bool { ops::question_poll_confirm(s, now, tx) }
 
 #[inline(never)]
 pub(super) fn insert_typed_newline_in(d: &mut Dock, f: &Form, tab: usize) {

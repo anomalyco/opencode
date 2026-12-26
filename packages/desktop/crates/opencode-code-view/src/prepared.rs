@@ -165,6 +165,46 @@ pub(crate) struct PreparedFind {
     pub(crate) matches: Vec<FileMatch>,
 }
 
+pub(crate) struct PreparedPrewarm<'a> {
+    pub(crate) doc_id: u64,
+    pub(crate) content_id: u64,
+    pub(crate) lang: &'static str,
+    pub(crate) prior: &'a Prior,
+    pub(crate) source: &'a SourceLines,
+    pub(crate) prefix_content: u32,
+    pub(crate) same_content_len: bool,
+}
+
+pub(crate) type PrewarmChunks = (Vec<(u32, Arc<HighlightChunk>)>, Option<SessionLease>);
+
+pub(crate) fn prewarm_prepared_impl(req: &PreparedPrewarm<'_>) -> PrewarmChunks {
+    let new_content = req.source.len();
+    let lo = req.prior.mounted.0.clamp(1, new_content);
+    let hi = req.prior.mounted.1.max(lo).clamp(1, new_content);
+    let c0 = (lo - 1) / CHUNK_LINES;
+    let c1 = ((hi - 1) / CHUNK_LINES).min(c0 + 5);
+    let need: Vec<u32> = (c0..=c1)
+        .filter(|&c| !chunk_kept(c, new_content, req.prefix_content, req.same_content_len))
+        .collect();
+    prewarm_file_chunks(FilePrewarm {
+        doc_id: req.doc_id,
+        prior_content_id: req.prior.doc_id.map(|_| req.prior.content_id),
+        new_content_id: req.content_id,
+        lang: req.lang,
+        old_src: req.prior.source.text(),
+        new_src: req.source.text(),
+        chunk_indices: &need,
+        total_lines: new_content,
+    })
+}
+
+pub(crate) fn prepare_find_impl(source: &SourceLines, query: String) -> PreparedFind {
+    let slab = Slab::build(source);
+    let mut matches = Vec::new();
+    collect_file_matches(&slab, &query, &mut matches);
+    PreparedFind { query, slab, matches }
+}
+
 /// A file's text made ready on the worker that read it.
 pub struct Prepared {
     pub(crate) source: SourceLines,
@@ -212,37 +252,31 @@ impl Prepared {
         let (mut chunks, session_guard) = if let Some(lang) = prior.lang
             && new_content > 0
         {
-            let lo = prior.mounted.0.clamp(1, new_content);
-            let hi = prior.mounted.1.max(lo).clamp(1, new_content);
-            let c0 = (lo - 1) / CHUNK_LINES;
-            let c1 = ((hi - 1) / CHUNK_LINES).min(c0 + 5);
-            let need: Vec<u32> = (c0..=c1)
-                .filter(|&c| !chunk_kept(c, new_content, prefix_content, same_content_len))
-                .collect();
-            prewarm_file_chunks(FilePrewarm {
+            let req = PreparedPrewarm {
                 doc_id,
-                prior_content_id: prior.doc_id.map(|_| prior.content_id),
-                new_content_id: content_id,
+                content_id,
                 lang,
-                old_src: prior.source.text(),
-                new_src: source.text(),
-                chunk_indices: &need,
-                total_lines: new_content,
-            })
+                prior: &prior,
+                source: &source,
+                prefix_content,
+                same_content_len,
+            };
+            #[cfg(target_arch = "wasm32")]
+            {
+                crate::file::split_bridge::prewarm_prepared(&req)
+            }
+            #[cfg(not(target_arch = "wasm32"))]
+            {
+                prewarm_prepared_impl(&req)
+            }
         } else {
             (Vec::new(), None)
         };
 
-        let find = find.map(|query| {
-            let slab = Slab::build(&source);
-            let mut matches = Vec::new();
-            collect_file_matches(&slab, &query, &mut matches);
-            PreparedFind {
-                query,
-                slab,
-                matches,
-            }
-        });
+        #[cfg(target_arch = "wasm32")]
+        let find = find.and_then(|query| crate::file::split_bridge::prepare_find(&source, query));
+        #[cfg(not(target_arch = "wasm32"))]
+        let find = find.map(|query| prepare_find_impl(&source, query));
         crate::shrink_vec_slack(&mut chunks, 4);
 
         Self {

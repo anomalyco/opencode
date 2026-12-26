@@ -32,6 +32,27 @@ export const RecoveredChild = Context.Reference<
 })
 
 export const sessionKey = (id: SessionSchema.ID) => `session:${id}`
+const workerPrefix = "worker:"
+export const workerKey = (id: SessionSchema.ID) => `${workerPrefix}${id}`
+export const liveWorkerTree = (db: Database.Interface["db"]) =>
+  db
+    .all<{ id: SessionSchema.ID }>(
+      sql`
+      WITH RECURSIVE live_worker(id) AS (
+        SELECT s.id FROM ${ExecutionLeaseTable} AS lease
+        JOIN ${SessionTable} AS s ON s.id = substr(lease.key, ${workerPrefix.length + 1})
+        WHERE lease.key GLOB ${workerPrefix + "*"} AND lease.expires_at > ${now}
+        UNION
+        SELECT child.id FROM ${SessionTable} AS child JOIN live_worker ON child.parent_id = live_worker.id
+      )
+      SELECT id FROM live_worker
+    `,
+    )
+    .pipe(
+      Effect.orDie,
+      Effect.map((rows) => new Set(rows.map((row) => row.id))),
+    )
+
 export const jobKey = (id: string) => `job:${id}`
 
 export const check = (client: SqlClient, leases: ReadonlyMap<string, Token>) =>

@@ -11,6 +11,7 @@ use serde_json::{Map, Value};
 use crate::client::{Client, RunOptions};
 use crate::error::{AiError, AiErrorReason, ProviderProblem, Result};
 use crate::protocols::prepare::{fold_tools, tools_update};
+use crate::protocols::shared::can_finalize_tools;
 use crate::response::ResponseFold;
 use crate::schema::events::{
     AudioMeter, EventStream, ExperimentalUsage, FinishEvent, ImageMeter, StepFinishEvent,
@@ -102,14 +103,14 @@ pub struct Collected {
 
 /// Client tool calls to answer after a step.
 ///
-/// - Returns empty when the step hit `FinishReason::Length` (tool calls may be truncated).
+/// - Returns empty unless the finish reason confirms tool calls (`Stop` or `ToolCalls`).
 /// - Skips provider-executed calls (`provider_executed == Some(true)`).
 /// - Malformed JSON inputs (`ToolInputError`) get an error result and empty-object replayed call.
 pub(crate) fn pending_calls(
     response: &TextResponse,
     invalid: &[ToolInputErrorEvent],
 ) -> Vec<PendingCall> {
-    if response.finish.reason == FinishReason::Length {
+    if !can_finalize_tools(response.finish.reason) {
         return Vec::new();
     }
     let valid_calls = response

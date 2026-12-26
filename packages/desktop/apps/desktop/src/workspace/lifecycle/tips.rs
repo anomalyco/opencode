@@ -1,13 +1,20 @@
 //! Desktop host adapter for `opencode-feature-tips` (`features/tips`).
 
-// `deny` instead of `forbid`: `table_split` and `media_split` expand `#[rune::split]` with
-// `#[allow(unsafe_code)]` under `all(target_arch = "wasm32", rune_wasm_split)`.
+// `deny` instead of `forbid`: `disclosure_split`, `html_split`, `media_split`, `table_split`, and
+// `tool_details_split` expand `#[rune::split]` with `#[allow(unsafe_code)]` under
+// `all(target_arch = "wasm32", rune_wasm_split)`.
 #![deny(unsafe_code)]
 
+#[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+mod disclosure_split;
+#[cfg(target_arch = "wasm32")]
+mod html_split;
 #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
 mod media_split;
 #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
 mod table_split;
+#[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+mod tool_details_split;
 
 pub use opencode_feature_tips::*;
 
@@ -93,11 +100,20 @@ impl Feature<App> for TipsFeature {
 
     fn register(&self, builder: &mut KernelBuilder<App>) {
         builder.register_slot(&TIPS);
+        #[cfg(all(target_arch = "wasm32", not(rune_wasm_split)))]
+        builder.add_setup("workspace_html.eager", |_, _| html_split::install_eager());
         #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
         {
             table_split::register(builder);
             builder.add_setup("attachment_media.waker", media_split::setup_waker);
+            builder.add_close("attachment_media.close", media_split::on_close);
+            builder.add_setup("disclosure_motion.waker", disclosure_split::setup_waker);
+            builder.add_close("disclosure_motion.close", disclosure_split::on_close);
             builder.add_setup("popup_menus.waker", crate::popup::split::setup_waker);
+            builder.add_setup("tool_details.waker", tool_details_split::setup_waker);
+            builder.add_close("tool_details.close", tool_details_split::on_close);
+            builder.add_setup("workspace_html.waker", html_split::setup_waker);
+            builder.add_close("workspace_html.close", html_split::on_close);
         }
         // Known: reads `reconnect::down` via `is_connected()`.
         builder

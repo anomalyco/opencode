@@ -93,7 +93,8 @@ pub const ZIG_COMMUNITY_MIRRORS: &[&str] = &[
     "https://pkg.alexrp.com/zig",
 ];
 
-/// The official URL first, then every community mirror in a random order (so builds spread their load).
+/// Every community mirror in a random order (matching the Zig Software Foundation CI mirror policy
+/// and `setup-linux-zig-cc.sh`), with the official URL as the final fallback.
 pub fn zig_sources(dist: &ZigDist) -> Vec<String> {
     use std::hash::{BuildHasher, Hasher};
     let name = dist.url.rsplit('/').next().unwrap_or_default();
@@ -108,10 +109,13 @@ pub fn zig_sources(dist: &ZigDist) -> Vec<String> {
         state ^= state << 17;
         mirrors.swap(i, (state % (i as u64 + 1)) as usize);
     }
-    let mut sources = vec![dist.url.to_owned()];
-    sources.extend(mirrors);
-    sources
+    mirrors.push(dist.url.to_owned());
+    mirrors
 }
+
+/// Wall-clock budget reserved for the final fallback source (`ziglang.org`) during multi-source
+/// rotation (`2 * per_attempt_timeout`), so stalled community mirrors cannot starve it.
+const OFFICIAL_RESERVE: Duration = Duration::from_secs(300);
 
 pub struct FetchPolicy {
     pub max_attempts: usize,
@@ -139,10 +143,12 @@ impl FetchPolicy {
     }
 
     /// The Zig toolchain (about 50 MB for macOS and Linux, 100 MB for Windows): each attempt moves to the next
-    /// source and resumes the same partial file, so a slow official server costs one attempt, not the build.
+    /// source and resumes the same partial file, so a slow mirror costs one attempt, every community mirror can
+    /// be tried before reaching the official `ziglang.org` fallback, and the official source keeps 2 attempts
+    /// (so a clean byte-0 retry still runs after discarding any mirror partial file).
     pub fn for_zig(max_bytes: u64) -> Self {
         Self {
-            max_attempts: 10,
+            max_attempts: ZIG_COMMUNITY_MIRRORS.len() + 2,
             total_budget: Duration::from_secs(900),
             ..Self::for_archive(max_bytes)
         }
@@ -157,6 +163,19 @@ fn is_retryable_status(code: u16) -> bool {
 enum IpFamily {
     Any,
     Ipv4Only,
+}
+
+#[derive(Clone, Copy)]
+enum SourceKind {
+    Single,
+    Mirror,
+    OfficialFallback,
+}
+
+struct AttemptContext {
+    remaining: Duration,
+    ip_family: IpFamily,
+    source: SourceKind,
 }
 
 enum AttemptOutcome {
@@ -185,8 +204,7 @@ fn run_single_attempt(
     part_path: &Path,
     expected_sha256: Option<&str>,
     policy: &FetchPolicy,
-    remaining: Duration,
-    ip_family: IpFamily,
+    ctx: AttemptContext,
 ) -> AttemptOutcome {
     if !url.starts_with("https://") {
         return AttemptOutcome::Fail(format!("refused non-HTTPS URL ({url})"));
@@ -197,9 +215,17 @@ fn run_single_attempt(
         have = 0;
     }
 
-    let attempt_timeout = policy.per_attempt_timeout.min(remaining);
+    let attempt_timeout = policy.per_attempt_timeout.min(ctx.remaining);
     let connect_secs = policy.connect_timeout.min(attempt_timeout).as_secs().max(1);
-    let speed_secs = policy.per_read_timeout.min(attempt_timeout).as_secs().max(1);
+    // Match `setup-linux-zig-cc.sh`: apply aggressive failover (256 KiB/s for 10s) only on non-final
+    // community mirrors when alternatives remain; keep a wider window (64 KiB/s for 15s) on the final
+    // official fallback and preserve the relaxed threshold on single-source archives.
+    let (speed_limit, read_timeout) = match ctx.source {
+        SourceKind::Mirror => ("262144", Duration::from_secs(10)),
+        SourceKind::OfficialFallback => ("65536", Duration::from_secs(15)),
+        SourceKind::Single => ("1", policy.per_read_timeout),
+    };
+    let speed_secs = read_timeout.min(attempt_timeout).as_secs().max(1);
     let max_secs = attempt_timeout.as_secs().max(1);
 
     let mut cmd = Command::new(curl_program());
@@ -214,11 +240,11 @@ fn run_single_attempt(
         "-fLsS",
     ])
     .args(["--connect-timeout", &connect_secs.to_string()])
-    .args(["--speed-limit", "1", "--speed-time", &speed_secs.to_string()])
+    .args(["--speed-limit", speed_limit, "--speed-time", &speed_secs.to_string()])
     .args(["--max-time", &max_secs.to_string()])
     .args(["--max-filesize", &policy.max_bytes.to_string()])
     .args(["-w", "%{http_code}"]);
-    if matches!(ip_family, IpFamily::Ipv4Only) {
+    if matches!(ctx.ip_family, IpFamily::Ipv4Only) {
         cmd.arg("-4");
     }
     cmd.args(["-C", "-"])
@@ -374,8 +400,15 @@ fn fetch_archive_inner(
     let mut failures: Vec<String> = Vec::new();
     let mut budget_exhausted = false;
     let max_attempts = policy.max_attempts.max(1);
+    let official = if urls.len() > 1 {
+        urls.last().map(String::as_str)
+    } else {
+        None
+    };
+    let reserve = OFFICIAL_RESERVE.min(policy.total_budget / 2);
     let mut live: Vec<&str> = urls.iter().map(String::as_str).collect();
     let mut next = 0usize;
+    let mut entered_official = false;
 
     for attempt in 1..=max_attempts {
         if live.is_empty() {
@@ -386,13 +419,48 @@ fn fetch_archive_inner(
             budget_exhausted = true;
             break;
         }
-        let index = next % live.len();
+        // Jump straight to the final official source once only the reserved budget or final 2
+        // attempts remain, so stalled community mirrors cannot starve it or its clean retry.
+        if !entered_official
+            && let Some(last) = official
+            && live.len() > 1
+            && live.last().copied() == Some(last)
+            && (remaining <= reserve || attempt.saturating_add(1) >= max_attempts)
+        {
+            live.retain(|&u| u == last);
+            next = 0;
+        }
+        let mut index = next % live.len();
         let url = live[index];
+        if !entered_official && official == Some(url) {
+            entered_official = true;
+            if attempt > 1 {
+                // Discard any partial bytes written by an earlier mirror so the official fallback
+                // starts cleanly from byte 0 rather than inheriting a mismatched resume.
+                fs::remove_file(&part_path).ok();
+            }
+            if live.len() > 1 {
+                live.retain(|&u| u == url);
+                index = 0;
+            }
+        }
         next = index + 1;
         let ip_family = if attempt == 1 {
             IpFamily::Any
         } else {
             IpFamily::Ipv4Only
+        };
+        let source = if entered_official {
+            SourceKind::OfficialFallback
+        } else if official.is_some() {
+            SourceKind::Mirror
+        } else {
+            SourceKind::Single
+        };
+        let attempt_remaining = if matches!(source, SourceKind::Mirror) {
+            remaining.saturating_sub(reserve)
+        } else {
+            remaining
         };
         match run_single_attempt(
             label,
@@ -400,8 +468,11 @@ fn fetch_archive_inner(
             &part_path,
             expected_sha256,
             policy,
-            remaining,
-            ip_family,
+            AttemptContext {
+                remaining: attempt_remaining,
+                ip_family,
+                source,
+            },
         ) {
             AttemptOutcome::Done => {
                 if dest_path.exists() {
@@ -433,7 +504,15 @@ fn fetch_archive_inner(
                         budget_exhausted = true;
                         break;
                     }
-                    std::thread::sleep(backoff.min(rem));
+                    let sleep_budget = if matches!(source, SourceKind::Mirror) {
+                        rem.saturating_sub(reserve)
+                    } else {
+                        rem
+                    };
+                    let sleep_for = backoff.min(sleep_budget);
+                    if !sleep_for.is_zero() {
+                        std::thread::sleep(sleep_for);
+                    }
                 }
             }
         }

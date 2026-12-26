@@ -20,7 +20,7 @@ import {
 } from "effect"
 import { makeGlobalNode } from "@opencode/util/effect/app-node"
 import { Event } from "@opencode/schema/job"
-import type { Info as JobInfo, Progress as JobProgress } from "@opencode/schema/job"
+import type { Info as JobInfo, Progress } from "@opencode/schema/job"
 import { Bus } from "./bus.js"
 import { Database } from "./database/database.js"
 import { JobList } from "./job/list.js"
@@ -78,7 +78,7 @@ export type Info = {
   completed_at?: number
   output?: string
   error?: string
-  progress?: JobProgress
+  progress?: Progress
   metadata?: Record<string, unknown>
   notificationID?: SessionMessage.ID
   /** Cancelled with `quiet`: the caller reported the cancel itself, so no completion notice follows. */
@@ -105,11 +105,6 @@ type Active = {
   settling: boolean
   consumed: boolean
   reported: boolean
-  /** A wait already took this job's result, so its own notice is skipped. */
-  delivered: boolean
-  /** Waits holding this job back from delivering, so a notice does not race a result returned inline. */
-  collectors: number
-  released?: Deferred.Deferred<void>
   cancelledByCaller: boolean
   recovery?: Recovery
   cancel?: Effect.Effect<void>
@@ -137,11 +132,6 @@ type FinishResult = {
 type BackgroundResult = {
   info?: Info
   backgrounded?: Deferred.Deferred<Info>
-}
-
-type CollectResult = {
-  claimed: Array<Info>
-  released: Deferred.Deferred<void>[]
 }
 
 type RehydrateResult = { info: Info } | { info: Info; job: Active }
@@ -214,7 +204,7 @@ export interface Interface {
   readonly withOwnership: <A, E, R>(id: string, effect: Effect.Effect<A, E, R>) => Effect.Effect<A, E, R>
   readonly get: (id: string) => Effect.Effect<Info | undefined>
   /** Record generic live progress for a running job and publish its updated listing when changed. */
-  readonly progress: (id: string, progress: JobProgress) => Effect.Effect<Info | undefined>
+  readonly progress: (id: string, progress: Progress) => Effect.Effect<Info | undefined>
   readonly start: (input: StartInput) => Effect.Effect<Info>
   readonly wait: (input: WaitInput) => Effect.Effect<WaitResult>
   readonly block: (input: BlockInput) => Effect.Effect<BlockResult | undefined>
@@ -247,16 +237,6 @@ export interface Interface {
   /** Registers a listener for quiet or teardown cancellations; returns an unsubscribe effect. */
   readonly onSettled: (listener: (info: Info) => Effect.Effect<void>) => Effect.Effect<Effect.Effect<void>>
   readonly completeBackground: (notificationID: SessionMessage.ID) => Effect.Effect<void>
-  /**
-   * Holds back the notifications of `ids` while `until` runs, then claims the results of those that finished, so
-   * their notifications are skipped. An interrupted `until` claims nothing.
-   */
-  readonly collect: (ids: ReadonlyArray<string>, until: Effect.Effect<void>) => Effect.Effect<ReadonlyArray<Info>>
-  /**
-   * Claims a finished job's notification after any `collect` holding it lets go: false when `collect` already took
-   * its result.
-   */
-  readonly deliver: (id: string) => Effect.Effect<boolean>
   /** Whether an explicit caller cancellation stopped this job (not shutdown teardown). */
   readonly isCancelled: (id: string) => Effect.Effect<boolean>
   readonly currentGeneration: (
@@ -269,14 +249,14 @@ export interface Interface {
 
 export class Service extends Context.Service<Service, Interface>()("@opencode/Job") {}
 
-function cloneProgress(progress: JobProgress): JobProgress {
+function cloneProgress(progress: Progress): Progress {
   return {
     ...progress,
     ...(progress.previews ? { previews: [...progress.previews] } : {}),
   }
 }
 
-function progressEqual(a: JobProgress | undefined, b: JobProgress | undefined): boolean {
+function progressEqual(a: Progress | undefined, b: Progress | undefined): boolean {
   if (a === b) return true
   if (!a || !b) return false
   if (
@@ -617,8 +597,6 @@ export const make = Effect.gen(function* () {
           settling: false,
           consumed: false,
           reported: false,
-          delivered: false,
-          collectors: 0,
           cancelledByCaller: false,
           recovery: input.recovery,
           cancel: input.cancel,
@@ -1067,75 +1045,6 @@ export const make = Effect.gen(function* () {
     ).pipe(Effect.flatMap((owner) => (owner ? Scope.close(owner.scope, Exit.void) : Effect.void))),
   )
 
-  const collect: Interface["collect"] = Effect.fn("Job.collect")(function* (ids, until) {
-    return yield* Effect.uninterruptibleMask((restore) =>
-      Effect.gen(function* () {
-        const held = yield* SynchronizedRef.modifyEffect(
-          state.jobs,
-          Effect.fnUntraced(function* (jobs): Effect.fn.Return<
-            readonly [Map<string, Deferred.Deferred<void>>, Map<string, Active>]
-          > {
-            const held = new Map<string, Deferred.Deferred<void>>()
-            const next = new Map(jobs)
-            for (const id of new Set(ids)) {
-              const job = jobs.get(id)
-              if (!job) continue
-              const released = job.collectors > 0 && job.released ? job.released : yield* Deferred.make<void>()
-              held.set(id, released)
-              next.set(id, { ...job, collectors: job.collectors + 1, released })
-            }
-            return [held, next]
-          }),
-        )
-        const exit = yield* Effect.exit(restore(until))
-        const result = yield* SynchronizedRef.modify(
-          state.jobs,
-          (jobs): readonly [CollectResult, Map<string, Active>] => {
-            const next = new Map(jobs)
-            const released: Deferred.Deferred<void>[] = []
-            const claimed: Array<Info> = []
-            for (const [id, deferred] of held) {
-              const job = next.get(id)
-              if (!job || job.released !== deferred) {
-                released.push(deferred)
-                continue
-              }
-              if (job.collectors === 1) released.push(deferred)
-              const take = Exit.isSuccess(exit) && job.info.status !== "running" && !job.delivered
-              if (take) claimed.push(snapshot(job))
-              next.set(id, {
-                ...job,
-                collectors: job.collectors - 1,
-                delivered: job.delivered || take,
-              })
-            }
-            return [{ claimed, released }, next]
-          },
-        )
-        yield* Effect.forEach(result.released, (released) => Deferred.succeed(released, undefined), { discard: true })
-        if (Exit.isFailure(exit)) return yield* Effect.failCause(exit.cause)
-        return result.claimed
-      }),
-    )
-  })
-
-  const deliver: Interface["deliver"] = Effect.fn("Job.deliver")(function* (id) {
-    while (true) {
-      const claim = yield* SynchronizedRef.modify(
-        state.jobs,
-        (jobs): readonly [boolean | Deferred.Deferred<void>, Map<string, Active>] => {
-          const job = jobs.get(id)
-          if (!job) return [true, jobs]
-          if (job.collectors > 0 && job.released) return [job.released, jobs]
-          if (job.delivered) return [false, jobs]
-          return [true, new Map(jobs).set(id, { ...job, delivered: true })]
-        },
-      )
-      if (typeof claim === "boolean") return claim
-      yield* Deferred.await(claim)
-    }
-  })
-
   const currentGeneration: Interface["currentGeneration"] = Effect.fn("Job.currentGeneration")(function* (id) {
     const job = (yield* SynchronizedRef.get(state.jobs)).get(id)
     if (!job) return undefined
@@ -1236,8 +1145,6 @@ export const make = Effect.gen(function* () {
     rehydrate,
     onSettled,
     completeBackground,
-    collect,
-    deliver,
     isCancelled,
     currentGeneration,
     prepareSubagentReport,

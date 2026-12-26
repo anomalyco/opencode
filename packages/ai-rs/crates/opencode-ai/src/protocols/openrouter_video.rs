@@ -225,7 +225,7 @@ impl VideoRouteProtocol for OpenRouterVideoProtocol {
             let status = if STATUS_TABLE.iter().any(|(k, _)| *k == raw_status) {
                 output.map_status(STATUS_TABLE, raw_status, || map_failed(&output, None))?
             } else {
-                GenerationStatus::Running { progress: None }
+                GenerationStatus::running()
             };
             Ok(StartedToken {
                 token: decoded.id,

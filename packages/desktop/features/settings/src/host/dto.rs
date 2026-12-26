@@ -29,6 +29,8 @@ pub struct CommandItem {
     pub has_keys: bool,
     /// The command whose keybind it shares (a plugin's `follows`).
     pub follows: Option<&'static str>,
+    /// Statically hidden, requires `/slash` arguments, and has no default binding.
+    pub slash_only: bool,
 }
 
 /// One plugin-contributed search row indexed by Settings search.

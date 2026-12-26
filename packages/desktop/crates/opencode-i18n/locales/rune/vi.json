@@ -13,7 +13,7 @@
   "rune.a11y.terminal.leave": "F6 chuyển sang ngăn tiếp theo. Ctrl+F6 gửi F6 đến terminal.",
   "rune.a11y.terminal.output": "{{count}} dòng. Dòng cuối: {{last}}",
   "rune.a11y.turn": "Lời nhắc {{turn}} / {{turns}}: {{text}}",
-  "rune.a11y.turnFromEnd": "Lời nhắc thứ {{back}} từ cuối: {{text}}",
+  "rune.a11y.turnFromEnd": "Lời nhắc {{turn}} / {{turns}} đã tải: {{text}}",
   "rune.a11y.working": "Đang làm việc",
   "rune.attach.failed": "Không thể đính kèm tệp",
   "rune.attach.folder": "{{name}} là một thư mục. Chỉ có thể đính kèm tệp.",
@@ -143,6 +143,7 @@
   "rune.image.openPreview": "Mở trong Xem trước",
   "rune.image.save": "Lưu hình ảnh thành…",
   "rune.jobs.readOnly": "Cửa sổ này chỉ đọc. Hãy khởi chạy lại không có --read-only để thao tác.",
+  "rune.location.home": "Thư mục chính",
   "rune.menu.edit.find": "Tìm…",
   "rune.menu.edit.findNext": "Tìm tiếp theo",
   "rune.menu.edit.findPrevious": "Tìm trước đó",
@@ -181,6 +182,8 @@
   "rune.session.reconnecting": "Đang kết nối lại…",
   "rune.session.slowCopy": "Máy chủ này phản hồi chậm · đang hiển thị nội dung đã lưu",
   "rune.session.untitled": "Phiên không có tiêu đề",
+  "rune.settings.experimental.row.homeFolder.description": "Ghim thư mục chính của bạn trong bộ chọn dự án, đồng thời bắt đầu phiên mới tại đó khi chưa chọn dự án nào.",
+  "rune.settings.experimental.row.homeFolder.title": "Thư mục chính",
   "rune.settings.experimental.row.smoothTimeline.description": "Đưa các tin nhắn đang chờ và trong hàng đợi vào vị trí một cách mượt mà khi chúng đến.",
   "rune.settings.experimental.row.smoothTimeline.title": "Dòng thời gian mượt",
   "rune.settings.general.row.terminalMarks.description": "Khởi động {{shell}} với một tập lệnh đánh dấu mỗi lệnh, cách nó kết thúc và thư mục của nó, để bạn nhảy giữa các lệnh. Hồ sơ của bạn không bị thay đổi.",
@@ -398,5 +401,7 @@
   "rune.navigation.view.row": "Hiển thị",
   "rune.rename.auto": "Tự động",
   "rune.sections.addTo": "Thêm vào phần",
-  "rune.sidebar.unsentDraft": "Bản nháp chưa gửi"
+  "rune.sidebar.unsentDraft": "Bản nháp chưa gửi",
+  "rune.settings.appearance.row.screenReader.title": "Trình đọc màn hình",
+  "rune.settings.appearance.row.screenReader.description": "Thông báo trạng thái trò chuyện và bật hỗ trợ trình đọc màn hình, hoặc tự động phát hiện"
 }

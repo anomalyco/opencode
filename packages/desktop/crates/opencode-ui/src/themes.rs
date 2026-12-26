@@ -8,6 +8,8 @@
 
 #[cfg(bundle_themes)]
 mod bundle;
+#[cfg(all(not(target_arch = "wasm32"), not(bundle_themes)))]
+mod packed;
 #[cfg(target_arch = "wasm32")]
 mod web;
 #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
@@ -18,9 +20,6 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock, RwLock};
 
 use serde_json::{Map, Value};
-
-#[cfg(all(not(target_arch = "wasm32"), not(bundle_themes)))]
-static THEMES: &str = include_str!(concat!(env!("OUT_DIR"), "/themes.min.json"));
 
 /// Desktop's id for its default theme.
 pub const DEFAULT: &str = "oc-2";
@@ -56,15 +55,14 @@ pub struct Info {
 type TokenMaps = [Map<String, Value>; 2];
 
 #[cfg(all(not(target_arch = "wasm32"), not(bundle_themes)))]
-type AssetJson = &'static str;
+type AssetJson = usize;
 #[cfg(bundle_themes)]
 enum AssetJson { Static(&'static str), Bundled { offset: u32, len: u32 } }
 #[cfg(target_arch = "wasm32")]
 enum AssetJson { Static(&'static str), Fetched { raw: Arc<str>, range: std::ops::Range<usize> } }
 
+#[cfg(any(target_arch = "wasm32", bundle_themes))]
 fn asset_json_str(json: &AssetJson) -> Option<&str> {
-    #[cfg(all(not(target_arch = "wasm32"), not(bundle_themes)))]
-    { Some(*json) }
     #[cfg(bundle_themes)]
     match json { AssetJson::Static(s) => Some(*s), AssetJson::Bundled { offset, len } => bundle::slice(*offset, *len) }
     #[cfg(target_arch = "wasm32")]
@@ -73,7 +71,7 @@ fn asset_json_str(json: &AssetJson) -> Option<&str> {
 
 /// A theme's tokens for light and dark, laid over `assets/theme.json`'s.
 enum Tokens {
-    /// One of Desktop's: its object in `themes.json`, parsed lazily when painted or compared and
+    /// One of Desktop's: its packed table index (native) or object in `themes.json`, parsed lazily when painted or compared and
     /// releasable via [`prune_except`] so previewing themes never pins ~48 KiB maps permanently.
     Asset { json: AssetJson, read: RwLock<Option<Arc<TokenMaps>>> },
     /// Bundled non-default theme on `wasm32` before `themes.json` finishes loading.
@@ -83,6 +81,7 @@ enum Tokens {
     Given(TokenMaps),
 }
 
+#[cfg(any(target_arch = "wasm32", bundle_themes))]
 fn scan_plain_json_str(s: &str) -> Option<(&str, &str)> {
     let after_open = s.strip_prefix('"')?;
     for (i, &b) in after_open.as_bytes().iter().enumerate() {
@@ -92,6 +91,7 @@ fn scan_plain_json_str(s: &str) -> Option<(&str, &str)> {
     None
 }
 
+#[cfg(any(target_arch = "wasm32", bundle_themes))]
 fn asset_token_str<'a>(json: &'a str, dark: bool, key: &str) -> Option<&'a str> {
     let mode = if dark { "\"dark\"" } else { "\"light\"" };
     let mut search = json;
@@ -132,6 +132,9 @@ impl Info {
     fn token_impl(&self, dark: bool, key: &str) -> Option<&str> {
         match &self.tokens {
             Tokens::Given(tokens) => tokens[usize::from(dark)].get(key).and_then(Value::as_str),
+            #[cfg(all(not(target_arch = "wasm32"), not(bundle_themes)))]
+            Tokens::Asset { json, .. } => packed::token(*json, dark, key),
+            #[cfg(any(target_arch = "wasm32", bundle_themes))]
             Tokens::Asset { json, .. } => asset_json_str(json).and_then(|raw| asset_token_str(raw, dark, key)),
             #[cfg(target_arch = "wasm32")]
             Tokens::Pending => { web::ensure_loaded(); None }
@@ -147,12 +150,14 @@ impl Info {
                 ensure_rest_hook();
                 let cached = read.read().unwrap_or_else(|e| e.into_inner()).as_ref().map(Arc::clone);
                 if let Some(tokens) = cached { return Some(f(&tokens)); }
-                let raw = asset_json_str(json)?;
                 #[cfg(all(not(target_arch = "wasm32"), not(bundle_themes)))]
-                let t: Value = serde_json::from_str(raw).unwrap_or_else(|e| panic!("themes.json: {}: {e}", self.id));
+                let parsed = Arc::new(packed::maps(*json));
                 #[cfg(any(target_arch = "wasm32", bundle_themes))]
-                let t: Value = serde_json::from_str(raw).ok()?;
-                let parsed = Arc::new(["light", "dark"].map(|m| t[m].as_object().cloned().unwrap_or_default()));
+                let parsed = {
+                    let raw = asset_json_str(json)?;
+                    let t: Value = serde_json::from_str(raw).ok()?;
+                    Arc::new(["light", "dark"].map(|m| t[m].as_object().cloned().unwrap_or_default()))
+                };
                 let (tokens, loser) = {
                     let mut guard = read.write().unwrap_or_else(|e| e.into_inner());
                     match guard.as_ref() {
@@ -168,38 +173,14 @@ impl Info {
 }
 
 /// A theme's id and name in `themes.json`; its modes are skipped, not built.
-#[cfg(not(bundle_themes))]
+#[cfg(target_arch = "wasm32")]
 #[derive(serde::Deserialize)]
 struct Head { id: String, name: String }
 
 static DESKTOP: OnceLock<Vec<Arc<Info>>> = OnceLock::new();
 
 #[cfg(all(not(target_arch = "wasm32"), not(bundle_themes)))]
-fn desktop() -> &'static [Arc<Info>] {
-    DESKTOP.get_or_init(|| {
-        // Each element's own text, so one theme can be read alone later.
-        let mut rest = THEMES.trim_start().strip_prefix('[').unwrap_or_else(|| panic!("themes.json: not a list"));
-        let mut list: Vec<(Head, &'static str)> = Vec::new();
-        loop {
-            rest = rest.trim_start().trim_start_matches(',').trim_start();
-            if rest.is_empty() || rest.starts_with(']') { break; }
-            let mut one = serde_json::Deserializer::from_str(rest).into_iter::<Head>();
-            let head = match one.next() {
-                Some(Ok(head)) => head,
-                Some(Err(e)) => panic!("themes.json: {e}"),
-                None => break,
-            };
-            let (json, after) = rest.split_at(one.byte_offset());
-            list.push((head, json));
-            rest = after;
-        }
-        let asset = |json| Tokens::Asset { json, read: RwLock::new(None) };
-        let default = list.iter().find(|(h, _)| h.id == DEFAULT).map_or_else(|| Tokens::Given(Default::default()), |(_, json)| asset(*json));
-        std::iter::once(Arc::new(Info { id: DEFAULT.into(), name: "OpenCode".into(), source: ThemeSource::Bundled, tokens: default }))
-            .chain(list.into_iter().filter(|(h, _)| h.id != DEFAULT).map(|(h, json)| Arc::new(Info { id: h.id, name: h.name, source: ThemeSource::Bundled, tokens: asset(json) })))
-            .collect()
-    })
-}
+fn desktop() -> &'static [Arc<Info>] { DESKTOP.get_or_init(packed::initial_desktop) }
 
 #[cfg(bundle_themes)]
 fn desktop() -> &'static [Arc<Info>] { DESKTOP.get_or_init(bundle::initial_desktop) }
@@ -363,6 +344,12 @@ pub fn load() {
     #[cfg(target_arch = "wasm32")]
     web::ensure_loaded();
 }
+
+/// Requests the lazy `theme_catalog` WebAssembly chunk without queuing a `themes.json` fetch
+/// (no-op once its hooks are installed), e.g. when plugin themes need the deferred resolver.
+#[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+#[doc(hidden)]
+pub fn request_chunk() { web::split_bridge::request_chunk(); }
 
 /// Ensures Desktop's bundled theme catalog (`themes.json`) is loaded, retrying once if a prior
 /// `wasm32` fetch failed (called on explicit user navigation or non-default theme selection).
@@ -647,6 +634,8 @@ fn estimated_bytes_impl() -> usize {
     let mut total = BASE_THEME.get().and_then(Option::as_ref).map_or(0, opencode_kit::json::value_heap_bytes);
     #[cfg(bundle_themes)]
     { total = total.saturating_add(bundle::raw_bytes()); }
+    #[cfg(all(not(target_arch = "wasm32"), not(bundle_themes)))]
+    { total = total.saturating_add(packed::raw_bytes()); }
     #[cfg(target_arch = "wasm32")]
     { total = total.saturating_add(web::raw_bytes()); }
     if let Some(all) = DESKTOP.get() {

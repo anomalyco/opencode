@@ -39,8 +39,7 @@ pub(crate) struct WorkspaceToolsModule {
     pub(crate) choose_new_worktree: fn(&mut App, &str, String),
     pub(crate) draft_location_key: fn(&mut App, &KeyEvent, &mut Tx) -> bool,
     pub(crate) note_existing_worktree: fn(&mut App, &str, String),
-    pub(crate) note_destination: fn(&mut App, &str, &str),
-    pub(crate) apply_default_destination: fn(&mut App),
+    pub(crate) mark_new_worktree: fn(&mut App),
     pub(crate) forget_new_worktree: fn(&mut App),
     pub(crate) start_write: fn(&App, String, Prompt) -> Write,
     pub(crate) project_worktrees: fn(&App, &str, &str) -> Vec<String>,
@@ -69,7 +68,7 @@ pub(crate) struct WorkspaceToolsModule {
     pub(crate) open_home_result: fn(&mut App, &str, &mut Tx),
     pub(crate) home_search_open: fn(&App) -> bool,
     pub(crate) home_search_loading: fn(&App) -> bool,
-    pub(crate) home_search_active: fn(&App, &[String]) -> Option<String>,
+    pub(crate) home_search_active: fn(&App, &[&SessionInfo]) -> Option<usize>,
     pub(crate) home_search_key: fn(&mut App, &KeyEvent, &mut Tx) -> bool,
     pub(crate) poll_home_search: fn(&mut App, &mut Tx) -> bool,
     #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
@@ -107,6 +106,10 @@ fn home_search_results_impl<'a>(s: &'a App, selected: Option<&Project>) -> Vec<&
 
 fn home_roots_impl<'a>(s: &'a App, selected: Option<&Project>) -> Vec<&'a SessionInfo> {
     home_search::home_roots(s, selected).collect()
+}
+
+fn home_search_active_impl(s: &App, results: &[&SessionInfo]) -> Option<usize> {
+    home_search::home_search_active(s, results)
 }
 
 #[cfg(feature = "perf-monitor")]
@@ -160,8 +163,7 @@ pub(super) fn build_module() -> WorkspaceToolsModule {
         choose_new_worktree: |s, project, directory| new_worktree::choose_new_worktree(s, project, directory),
         draft_location_key: |s, ev, tx| new_worktree::draft_location_key(s, ev, tx),
         note_existing_worktree: |s, project, dir| new_worktree::note_existing_worktree(s, project, dir),
-        note_destination: |s, dir, place| new_worktree::note_destination(s, dir, place),
-        apply_default_destination: |s| new_worktree::apply_default_destination(s),
+        mark_new_worktree: |s| new_worktree::mark_new_worktree(s),
         forget_new_worktree: |s| new_worktree::forget_new_worktree(s),
         start_write: |s, session, prompt| new_worktree::start_write(s, session, prompt),
         project_worktrees: |s, project, root| new_worktree::project_worktrees(s, project, root),
@@ -190,7 +192,7 @@ pub(super) fn build_module() -> WorkspaceToolsModule {
         open_home_result: |s, id, tx| home_search::open_home_result(s, id, tx),
         home_search_open: |s| home_search::home_search_open(s),
         home_search_loading: |s| home_search::home_search_loading(s),
-        home_search_active: |s, ids| home_search::home_search_active(s, ids),
+        home_search_active: home_search_active_impl,
         home_search_key: |s, ev, tx| home_search::home_search_key(s, ev, tx),
         poll_home_search: |s, tx| home_search::poll_home_search(s, tx),
         #[cfg(all(target_arch = "wasm32", rune_wasm_split))]

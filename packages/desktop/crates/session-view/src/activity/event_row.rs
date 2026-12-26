@@ -45,7 +45,7 @@ fn has_bidi(s: &str) -> bool {
 
 fn counted_detail(odo_key: &str, phrase: &str, count: usize, color: Color, animate: bool) -> El {
     let plain = || {
-        text(phrase.to_owned())
+        text(phrase)
             .key("detail")
             .font(UI)
             .color(color)
@@ -230,20 +230,32 @@ fn build_grouped_words<'a>(
 type BucketPhrases = (Vec<(&'static str, String)>, Option<(String, bool)>, String);
 
 fn bucket_phrases(buckets: &[events::Bucket], failed: usize, total: usize) -> BucketPhrases {
+    const SEP: &str = " · ";
     let mut parts = Vec::with_capacity(buckets.len());
-    let mut label = Vec::with_capacity(buckets.len() + usize::from(failed > 0));
+    let mut cap = 0;
     for b in buckets {
         let (verb, detail) = (events::verb_word(b.verb), opencode_i18n::plural!("ui.timeline.event.shells", b.count));
-        label.push(format!("{verb} {detail}"));
+        cap += verb.len() + 1 + detail.len();
         parts.push((verb, detail));
     }
     let fail = (failed > 0).then(|| {
         let all = failed == total;
         let words = if all { opencode_i18n::t!("ui.timeline.event.allFailed").to_owned() } else { opencode_i18n::t!("ui.timeline.event.failed", count = failed) };
-        label.push(words.clone());
         (words, all)
     });
-    (parts, fail, label.join(" · "))
+    let fail_len = fail.as_ref().map_or(0, |(w, _)| w.len());
+    let mut label = String::with_capacity(cap + fail_len + (parts.len() + usize::from(fail.is_some())).saturating_sub(1) * SEP.len());
+    for (k, (verb, detail)) in parts.iter().enumerate() {
+        if k > 0 { label.push_str(SEP); }
+        label.push_str(verb);
+        label.push(' ');
+        label.push_str(detail);
+    }
+    if let Some((words, _)) = &fail {
+        if !parts.is_empty() { label.push_str(SEP); }
+        label.push_str(words);
+    }
+    (parts, fail, label)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -325,7 +337,7 @@ fn mark_with(p: &Pal, m: Mark, word: &str, animate: bool) -> El {
 /// and `p.faint` otherwise, so a notice never changes icon or loses its failure state in a group.
 pub fn notice_mark(p: &Pal, glyph: &'static Icon, failed: bool, word: &str) -> El {
     let ink = if failed { p.danger } else { p.faint };
-    mark_frame(word).child(icon(glyph, GLYPH).key(glyph.name).absolute(0.0, 0.0).color(ink).transition(Transition::none()))
+    mark_frame(word).child(icon(glyph, GLYPH).key(glyph.name).absolute(0.0, 0.0).color(ink).transition(Transition::none()).a11y_hidden())
 }
 
 /// A bare mark's `14 pt` slot: no box, its `word` the tooltip and the name a screen reader hears.
@@ -335,8 +347,8 @@ fn mark_frame(word: &str) -> El {
         .size(GLYPH, GLYPH)
         .transition(Transition::none())
         .role("img")
-        .label(word.to_owned())
-        .help(word.to_owned())
+        .label(word)
+        .help(word)
 }
 
 /// An interactive event row's hover: a quiet fill that comes and goes at once, 6 past its words
@@ -692,12 +704,20 @@ fn subagent_tile<S: TimelineHost>(
 }
 
 fn subagent_said(status: &str, name: &str, title: &str, error: Option<&str>) -> String {
-    let base = [status, name, title].into_iter().filter(|w| !w.is_empty()).collect::<Vec<_>>().join(" ");
-    match error.filter(|e| !e.is_empty()) {
-        Some(err) if base.is_empty() => err.to_owned(),
-        Some(err) => format!("{base}, {err}"),
-        None => base,
+    let words = [status, name, title];
+    let err = error.filter(|e| !e.is_empty());
+    let count = words.into_iter().filter(|w| !w.is_empty()).count();
+    let base_len = status.len() + name.len() + title.len() + count.saturating_sub(1);
+    let mut out = String::with_capacity(base_len + err.map_or(0, |e| e.len() + 2 * usize::from(count > 0)));
+    for w in words.into_iter().filter(|w| !w.is_empty()) {
+        if !out.is_empty() { out.push(' '); }
+        out.push_str(w);
     }
+    if let Some(e) = err {
+        if !out.is_empty() { out.push_str(", "); }
+        out.push_str(e);
+    }
+    out
 }
 
 fn subagent_title_el(shown: String, color: Color) -> El {

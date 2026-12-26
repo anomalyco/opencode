@@ -15,7 +15,7 @@ use opencode_kit::model::Model;
 use opencode_ui::palette::Pal;
 use opencode_ui::popover::{self as pop, LIST};
 use opencode_ui::style::UI;
-use rune::{El, Key, KeyEvent, Span, Transition, Tx, col, el, rich, row, text};
+use rune::{ColorSpan, El, Key, KeyEvent, PointerEvent, Transition, Tx, col, el, row, text};
 
 use super::connection_groups_ref;
 use crate::catalog::ProviderInfo;
@@ -39,8 +39,18 @@ fn clear_active(host: &mut dyn ConnectHost, tx: &mut Tx) {
     }
 }
 
-fn set_active_on_hover(host: &mut dyn ConnectHost, key: &str, inside: bool, tx: &mut Tx) {
-    if !inside || host.connect().dialog().is_none_or(|o| o.active.as_deref() == Some(key)) {
+// Only a pointer moving to a new window point takes the row (matching `SearchList` / project
+// switcher `row_pointer_move`), so rows scrolling past a stationary cursor never clobber selection
+// or bump `Tracked<Connect>`.
+fn set_active_on_hover(host: &mut dyn ConnectHost, key: &str, ev: PointerEvent, tx: &mut Tx) {
+    let at = [ev.window_x, ev.window_y];
+    let take = ev.window_x.is_finite()
+        && ev.window_y.is_finite()
+        && host.connect().dialog().is_some_and(|o| {
+            o.pointer.replace(Some(at)) != Some(at) && o.active.as_deref() != Some(key)
+        });
+    if !take {
+        tx.live_only();
         return;
     }
     if let Some(o) = host.connect_mut().dialog_mut() {
@@ -198,9 +208,14 @@ pub fn models_key(host: &mut dyn ConnectHost, ev: &KeyEvent, tx: &mut Tx) -> boo
 }
 
 fn build_model_row<H: ConnectHost + 'static>(p: &Pal, model: &Model, lit: bool, span: Option<Range<usize>>) -> El {
-    let name_el = match span {
-        Some(span) => rich(model.name.to_string(), vec![Span::new(span.start, span.end).color(p.accent)]),
-        None => text(model.name.to_string()),
+    let name_el = text(model.name.as_ref());
+    let name_el = if let Some(span) = span
+        && span.start < span.end
+        && let (Ok(start), Ok(end)) = (u32::try_from(span.start), u32::try_from(span.end))
+    {
+        name_el.color_spans_shared(Rc::from([ColorSpan::new(start, end, p.accent)]))
+    } else {
+        name_el
     };
     let pick_key: Rc<str> = Rc::from(model.key.as_ref());
     let hover_key = pick_key.clone();
@@ -216,7 +231,7 @@ fn build_model_row<H: ConnectHost + 'static>(p: &Pal, model: &Model, lit: bool, 
         .center_y()
         .radius(LIST.row_radius)
         .fill(if lit { p.hover } else { rune::Color::TRANSPARENT })
-        .on_hover_change(move |s: &mut H, inside, tx: &mut Tx| set_active_on_hover(s, &hover_key, inside, tx))
+        .on_pointer_move_local(move |s: &mut H, ev: PointerEvent, tx: &mut Tx| set_active_on_hover(s, &hover_key, ev, tx))
         .on_press(move |s: &mut H, tx: &mut Tx| confirm_model(s, &pick_key, tx))
         .child(name_el.key("label").font(UI).color(p.text).shrink().min_w(0.0).truncate())
 }

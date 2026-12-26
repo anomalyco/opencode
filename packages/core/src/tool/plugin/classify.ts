@@ -1,6 +1,5 @@
 export * as ClassifyTool from "./classify.js"
 
-import { ToolFailure } from "@opencode/ai/effect"
 import type { Context } from "@opencode/plugin/effect/plugin"
 import {
   ChoiceAnswer,
@@ -16,9 +15,10 @@ import {
   ScoreQuestion,
 } from "@opencode/schema/generate"
 import { Model } from "@opencode/schema/model"
-import { Effect, Schema, SchemaGetter, Stream, Struct } from "effect"
+import { Effect, Schema, SchemaGetter, Struct } from "effect"
 import { toolFailure, withoutDescriptions } from "../runtime.js"
 import { SessionSchema } from "../../session/schema.js"
+import { MediaModel } from "./media-model.js"
 
 export const name = "classify"
 
@@ -106,22 +106,10 @@ export const Plugin = {
       sessionID: SessionSchema.ID,
     ) {
       const models = yield* available
-      if (!input) {
-        const providerID = (yield* ctx.session.get({ sessionID })).model?.providerID
-        const model = models.find((model) => model.providerID === providerID) ?? models[0]
-        if (!model) return yield* new ToolFailure({ message: "No decision model is available." })
-        return model
-      }
-      const ref = yield* Effect.try({
-        try: () => Model.Ref.parse(input),
-        catch: () => new ToolFailure({ message: `Invalid model "${input}". Use "providerID/modelID".` }),
+      return yield* MediaModel.resolveModel(input, models, {
+        kind: "decision",
+        providerID: ctx.session.get({ sessionID }).pipe(Effect.map((session) => session.model?.providerID)),
       })
-      const model = models.find((model) => model.providerID === ref.providerID && model.id === ref.id)
-      if (model === undefined)
-        return yield* new ToolFailure({
-          message: `Model "${ref.providerID}/${ref.id}" is not an available decision model. Use the models tool with type: "decision" to see what is available.`,
-        })
-      return model
     })
 
     // Registered only while a decision model is available, re-evaluated whenever the catalog changes.
@@ -130,23 +118,11 @@ export const Plugin = {
       Effect.map((models) => models.length > 0),
       Effect.orDie,
     )
-    let enabled = false
-    const refresh = wanted.pipe(
-      Effect.flatMap((next) => {
-        if (next === enabled) return Effect.void
-        enabled = next
-        return ctx.tool.reload()
-      }),
-    )
-    yield* ctx.event.subscribe({ types: ["model.updated"] }).pipe(
-      Stream.runForEach(() => refresh),
-      Effect.forkScoped({ startImmediately: true }),
-    )
-    enabled = yield* wanted
+    const enabled = yield* MediaModel.observeAvailability(ctx, wanted)
 
     yield* ctx.tool
       .transform((editor) => {
-        if (!enabled) return
+        if (!enabled()) return
         editor.add({
           name,
           options: { codemode: true },
@@ -155,7 +131,8 @@ export const Plugin = {
           output: Output,
           execute: (input, context) =>
             Effect.gen(function* () {
-              const model = yield* resolveModel(input.model, context.sessionID)
+              const resolved = yield* resolveModel(input.model, context.sessionID)
+              const model = resolved.model
               const ref = `${model.providerID}/${model.id}`
               const result = yield* ctx.experimental.generate.decisions({
                 model: Model.Ref.make({ providerID: model.providerID, id: model.id }),

@@ -2,19 +2,21 @@
 //! more), the UI, Code and Terminal fonts as 220 pt fields in their own faces, Zoom, Reduce
 //! motion, Smooth timeline, Text rendering, and Renderer.
 
+use std::rc::Rc;
+
 use opencode_i18n::{key, t};
 use opencode_ui::palette::Pal;
 use opencode_ui::popup::PopupHost;
 use opencode_ui::terminal_font::{
     ResolveMode, TERMINAL_FALLBACK, is_live_resolvable, resolve_custom,
 };
-use rune::{El, Family, Link, LinkPaint, Span, TextEdit, TextStyle, Tx, col, el, text};
+use rune::{ColorSpan, El, Family, Link, LinkPaint, TextEdit, TextStyle, Tx, col, el, text};
 
 use super::{BODY, header, page, select, select_some, text_field, text_field_with_commit};
 use crate::host::SettingsHost;
 use crate::preferences::{self, ChoiceCurrent, ChoiceWrite, PreferenceKey, PreferencePage, PreferenceRow, RowDescription, map_options};
 use crate::types::{
-    CODE_FONTS, Font, ReduceMotion, Renderer, RendererOverride, Scheme, TERMINAL_FONTS, TextRenderer, UI_FONTS, ZOOM_LEVELS, custom_name, font_index, matches_font_name,
+    CODE_FONTS, Font, ReduceMotion, Renderer, RendererOverride, Scheme, ScreenReaderMode, TERMINAL_FONTS, TextRenderer, UI_FONTS, ZOOM_LEVELS, custom_name, font_index, matches_font_name,
 };
 use crate::{Settings, list, setting, setting_with};
 
@@ -217,6 +219,17 @@ const REDUCE_MOTION: PreferenceRow = PreferenceRow::select(
 .keywords("animation accessibility")
 .omit_search_description();
 
+const SCREEN_READER: PreferenceRow = PreferenceRow::select(
+    PreferencePage::Appearance,
+    PreferenceKey::new("settings-screen-reader", "settings-screen-reader-select"),
+    key!("rune.settings.appearance.row.screenReader.title"),
+    RowDescription::Static(key!("rune.settings.appearance.row.screenReader.description")),
+    |_| map_options(&ScreenReaderMode::ALL, ScreenReaderMode::name, ScreenReaderMode::label),
+    ChoiceCurrent::Static(|s| s.screen_reader.name()),
+    ChoiceWrite::Setting(|s, id| s.screen_reader = ScreenReaderMode::parse(Some(id))),
+)
+.keywords("accessibility assistive nvda jaws voiceover narrator orca talkback speech");
+
 const SMOOTH_TIMELINE: PreferenceRow = PreferenceRow::switch(
     PreferencePage::Appearance,
     PreferenceKey::new("settings-smooth-timeline", "smooth-timeline-switch"),
@@ -228,7 +241,7 @@ const SMOOTH_TIMELINE: PreferenceRow = PreferenceRow::switch(
 .read_host(|host| host.settings().effective_smooth_timeline(host.is_settled_software()))
 .keywords("motion animation pending working queue steer tray delivery");
 
-pub(crate) const PREFERENCES: &[PreferenceRow] = &[COLOR_SCHEME, REDUCE_MOTION, SMOOTH_TIMELINE];
+pub(crate) const PREFERENCES: &[PreferenceRow] = &[COLOR_SCHEME, REDUCE_MOTION, SCREEN_READER, SMOOTH_TIMELINE];
 
 fn pick_text_renderer(s: &mut dyn SettingsHost, id: &str, _tx: &mut Tx) {
     s.set_text_renderer(TextRenderer::parse(Some(id)));
@@ -318,14 +331,15 @@ fn view_inner(s: &dyn SettingsHost, ops: &dyn AppearanceOps, p: &Pal) -> El {
     let more = t!("common.learnMore");
     let theme_text = format!("{desc} {more}");
     let more_start = desc.len() + 1;
+    let more_end = more_start + more.len();
+    let theme_about = text(theme_text).key("settings-theme-docs").font(BODY).color(p.muted).wrap();
+    let theme_about = if let (Ok(start), Ok(end)) = (u32::try_from(more_start), u32::try_from(more_end)) {
+        theme_about.color_spans_shared(Rc::from([ColorSpan::new(start, end, p.accent)]))
+    } else {
+        theme_about
+    };
     let theme_about = ops.wire_theme_link(
-        text(theme_text)
-            .key("settings-theme-docs")
-            .font(BODY)
-            .color(p.muted)
-            .wrap()
-            .spans(vec![Span::new(more_start, more_start + more.len()).color(p.accent)])
-            .link(Link::new(more_start..more_start + more.len(), "https://opencode.ai/docs/themes").role("link").label(more).hover(LinkPaint::new().color(p.accent_hover))),
+        theme_about.link(Link::new(more_start..more_end, "https://opencode.ai/docs/themes").role("link").label(more).hover(LinkPaint::new().color(p.accent_hover))),
     );
     let current_zoom = s.zoom_level();
     let zoom_pct = st.zoom_percent(current_zoom);
@@ -334,7 +348,10 @@ fn view_inner(s: &dyn SettingsHost, ops: &dyn AppearanceOps, p: &Pal) -> El {
         .map(|l| (format!("{}", (l * 100.0).round() as i32), opencode_i18n::percent(f64::from(*l))))
         .collect();
     if !levels.iter().any(|(id, _)| *id == zoom_pct) {
-        levels.push((zoom_pct.clone(), opencode_i18n::percent(f64::from(current_zoom))));
+        // Round in f32 like `zoom_percent` and `save_zoom` so halfway values (e.g. 1.1 * 1.05)
+        // never pair a "116" option id with a "115%" label.
+        let rounded = f64::from((current_zoom * 100.0).round()) / 100.0;
+        levels.push((zoom_pct.clone(), opencode_i18n::percent(rounded)));
         levels.sort_by_key(|(id, _)| id.parse::<i32>().unwrap_or(0));
     }
     let (current_theme, current_theme_name) = themes
@@ -432,6 +449,7 @@ fn view_inner(s: &dyn SettingsHost, ops: &dyn AppearanceOps, p: &Pal) -> El {
             ),
         ),
         ops.pref_row(p, &REDUCE_MOTION),
+        ops.pref_row(p, &SCREEN_READER),
         ops.pref_row(p, &SMOOTH_TIMELINE),
         (
             "settings-text-renderer",

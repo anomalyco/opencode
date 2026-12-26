@@ -6,7 +6,6 @@
 use std::cell::{Cell, RefCell};
 use std::collections::HashSet;
 use std::hash::{Hash, Hasher};
-use std::io::Write;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 
@@ -49,6 +48,40 @@ pub fn bump() {
     CONTRIB_EPOCH.set(CONTRIB_EPOCH.get().wrapping_add(1));
 }
 
+/// Re-runs [`sync`] once after `theme_catalog` installs the variant resolver hook when any listed
+/// plugin currently contributes themes.
+#[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+pub(crate) fn flush_deferred_themes(app: &App) {
+    let plugins = rune::Tracked::untracked(&app.plugins);
+    if plugins.boot.is_started()
+        && plugins.listed().any(|(_, p)| !p.half.contribs.borrow().themes.is_empty())
+    {
+        sync(app);
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn ensure_theme_resolver(_theme_n: usize) -> bool {
+    true
+}
+
+#[cfg(all(target_arch = "wasm32", not(rune_wasm_split)))]
+fn ensure_theme_resolver(theme_n: usize) -> bool {
+    if theme_n > 0 {
+        opencode_plugin_runtime::theme::install_resolve_hook();
+    }
+    true
+}
+
+#[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+fn ensure_theme_resolver(theme_n: usize) -> bool {
+    if theme_n > 0 && !opencode_plugin_runtime::theme::is_resolve_ready() {
+        opencode_ui::themes::request_chunk();
+        return false;
+    }
+    true
+}
+
 /// Clears the cached theme fingerprint when plugin themes are unregistered outside [`sync`]
 /// (e.g. while stopping or sleeping a plugin) so the next `sync` re-registers any surviving
 /// dormant/listed themes even when their specs are unchanged.
@@ -72,35 +105,10 @@ fn empty_mcp_tools() -> Arc<[McpTool]> {
 /// Bumped each time the plugins' MCP tools change.
 static MCP_TOOLS_GENERATION: AtomicU64 = AtomicU64::new(0);
 
-/// Streaming `std::io::Write` sink over [`FxHasher`] so `serde_json::to_writer` fingerprints
-/// `#[non_exhaustive]` contract specs with zero intermediate buffer allocation while staying
-/// automatically complete as `contract.json` adds fields.
-struct HashWriter<'a>(&'a mut FxHasher);
-
-impl Write for HashWriter<'_> {
-    #[inline]
-    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
-        Hasher::write(self.0, buf);
-        Ok(buf.len())
-    }
-
-    #[inline]
-    fn flush(&mut self) -> std::io::Result<()> {
-        Ok(())
-    }
-}
-
-fn hash_serialized<T: serde::Serialize>(val: &T, h: &mut FxHasher) {
-    let ok = serde_json::to_writer(HashWriter(h), val).is_ok();
-    ok.hash(h);
-    0xffu8.hash(h);
-}
-
 fn hash_mcp_tools(pid: &str, tools: &[Contrib<McpToolSpec>], h: &mut FxHasher, count: &mut usize) {
     for c in tools {
         *count += 1;
-        (pid, c.key).hash(h);
-        hash_serialized(&c.spec, h);
+        (pid, c.key, c.fp).hash(h);
     }
 }
 
@@ -120,13 +128,11 @@ pub fn sync(app: &App) {
         let pid = p.manifest.id.as_str();
         for c in &contribs.code_block_actions {
             code_n += 1;
-            (pid, c.key).hash(&mut code_h);
-            hash_serialized(&c.spec, &mut code_h);
+            (pid, c.key, c.fp).hash(&mut code_h);
         }
         for c in &contribs.themes {
             theme_n += 1;
-            (pid, c.key).hash(&mut theme_h);
-            hash_serialized(&c.spec, &mut theme_h);
+            (pid, c.key, c.fp).hash(&mut theme_h);
         }
         hash_mcp_tools(pid, &contribs.mcp_tools, &mut mcp_h, &mut mcp_n);
     }
@@ -162,7 +168,7 @@ pub fn sync(app: &App) {
         CODE_ACTIONS.with(|a| *a.borrow_mut() = all);
         LAST_CODE_ACTIONS_FP.set(Some(code_fp));
     }
-    if LAST_THEMES_FP.get() != Some(theme_fp) {
+    if LAST_THEMES_FP.get() != Some(theme_fp) && ensure_theme_resolver(theme_n) {
         let mut plugin_themes = Vec::with_capacity(theme_n);
         for (_, p) in plugins.listed() {
             for c in &p.half.contribs.borrow().themes {
@@ -176,12 +182,9 @@ pub fn sync(app: &App) {
         LAST_THEMES_FP.set(Some(theme_fp));
     }
     if LAST_MCP_TOOLS_FP.get() != Some(mcp_fp) {
-        let tools: Vec<McpTool> = {
+        let tools = {
             let _paused = rune::tracked::Paused::new();
-            super::commands::mcp_tools(app)
-                .into_iter()
-                .map(|(name, description, schema)| McpTool::new(name, description, schema))
-                .collect()
+            super::commands::mcp_tools(app, mcp_n)
         };
         let old = {
             let Ok(mut t) = MCP_TOOLS.lock() else { return };
@@ -273,6 +276,7 @@ pub fn server_menu_items(app: &App, menu: &str) -> Vec<(&'static str, String)> {
 }
 
 /// One plugin-contributed app menu item sorted by `order` with optional `after` placement hint.
+#[cfg(not(target_arch = "wasm32"))]
 #[derive(Clone, Debug)]
 pub struct MenubarEntry {
     pub menu: &'static str,
@@ -285,6 +289,7 @@ pub struct MenubarEntry {
 
 /// The app menu's plugin items, sorted by ascending `order`, wrapping dynamic `enabled`
 /// predicates in `cx::enter(app, ...)` when `app` is available.
+#[cfg(not(target_arch = "wasm32"))]
 pub fn menubar_items_in(app: Option<&App>) -> Vec<MenubarEntry> {
     let mut items: Vec<_> = super::commands::menubar_items_in(app)
         .into_iter()
@@ -294,6 +299,7 @@ pub fn menubar_items_in(app: Option<&App>) -> Vec<MenubarEntry> {
     items.into_iter().map(|(_, entry)| entry).collect()
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn menu_name(target: &str) -> &'static str {
     match target {
         "file" => "file",
@@ -308,8 +314,27 @@ fn menu_name(target: &str) -> &'static str {
 }
 
 /// Runs app menu item `key`; false when no plugin has it.
+#[cfg(not(target_arch = "wasm32"))]
 pub fn run_menubar(app: &mut App, key: &str, tx: &mut Tx) -> bool {
     super::commands::run_menubar(app, key, tx)
+}
+
+#[cfg(target_arch = "wasm32")]
+#[allow(dead_code)]
+pub struct MenubarEntry;
+
+#[cfg(target_arch = "wasm32")]
+#[allow(dead_code)]
+#[inline]
+pub fn menubar_items_in(_app: Option<&App>) -> Vec<MenubarEntry> {
+    Vec::new()
+}
+
+#[cfg(target_arch = "wasm32")]
+#[allow(dead_code)]
+#[inline]
+pub fn run_menubar(_app: &mut App, _key: &str, _tx: &mut Tx) -> bool {
+    false
 }
 
 /// One row settings search can find.

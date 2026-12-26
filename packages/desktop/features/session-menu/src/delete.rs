@@ -317,6 +317,7 @@ pub fn ask_delete_on(host: &mut dyn SessionMenuHost, server: &ServerKey, id: &st
 /// Cancel, Escape or a press outside Delete's confirmation.
 pub fn cancel_delete(host: &mut dyn SessionMenuHost, tx: &mut Tx) {
     dispatch(host, Event::Cancel, tx);
+    if tx.system_screen_reader() { tx.return_focus("header-more", false); }
 }
 
 /// Delete: the session the confirmation asks about and its subagents leave its server's

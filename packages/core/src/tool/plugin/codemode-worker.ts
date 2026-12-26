@@ -2,6 +2,7 @@ export * as CodeModeWorker from "./codemode-worker.js"
 
 import { Cause, Deferred, Effect, Exit, Queue, Result, Scope } from "effect"
 import { CodeModeAgents } from "../../codemode/agents.js"
+import { ExecutionLease } from "../../session/execution/lease.js"
 import type { SessionSchema } from "../../session/schema.js"
 
 type AskCommand = {
@@ -26,6 +27,7 @@ type Command = AskCommand | StopCommand | CloseCommand
 export interface Options {
   readonly id: SessionSchema.ID
   readonly scope: Scope.Closeable
+  readonly lease?: ExecutionLease.Lease
   readonly gate: CodeModeAgents.TurnGate
   readonly runAsk: (
     input: CodeModeAgents.AskInput,
@@ -42,6 +44,7 @@ export interface Options {
  * Enqueueing happens synchronously in each method so calls register in JS invocation order.
  */
 export const make = Effect.fn("CodeModeWorker.make")(function* (options: Options) {
+  const leases = new Map(options.lease ? [[options.lease.key, options.lease]] : [])
   const queue = yield* Queue.unbounded<Command>()
   const exited = Deferred.makeUnsafe<void>()
   const deferredStops: Array<Deferred.Deferred<void, CodeModeAgents.CallError>> = []
@@ -109,7 +112,7 @@ export const make = Effect.fn("CodeModeWorker.make")(function* (options: Options
     }
   })
 
-  yield* Effect.interruptible(loop).pipe(
+  yield* ExecutionLease.run(leases, Effect.interruptible(loop)).pipe(
     Effect.onExit((exit) =>
       Effect.gen(function* () {
         if (Exit.isFailure(exit)) {
@@ -177,11 +180,11 @@ export const make = Effect.fn("CodeModeWorker.make")(function* (options: Options
       Effect.gen(function* () {
         yield* Effect.raceFirst(Deferred.await(handled), Deferred.await(exited))
         if (!Deferred.isDoneUnsafe(handled)) {
-          yield* finishClose()
+          yield* ExecutionLease.under(leases, finishClose())
           Deferred.doneUnsafe(handled, Exit.void)
         }
-        yield* Scope.close(options.scope, Exit.void)
       }).pipe(
+        Effect.ensuring(Scope.close(options.scope, Exit.void)),
         Effect.ensuring(
           Effect.sync(() => {
             CodeModeAgents.unmarkStopping(options.id)

@@ -38,6 +38,7 @@ struct FoldViewArgs<'a> {
     quotes: bool,
     surface: Color,
     bottom_pad: f32,
+    force_overflow: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -148,7 +149,7 @@ fn fold_bracket_cached_hook(
 fn view_hook<S: TimelineHost>(h: &dyn Any, p: &Pal, a: FoldViewArgs<'_>) -> (El, bool) {
     match h.downcast_ref::<S>() {
         Some(s) => super::view_impl(
-            s, p, a.session, a.id, a.shown, a.words, a.fold, a.quotes, a.surface, a.bottom_pad,
+            s, p, a.session, a.id, a.shown, a.words, a.fold, a.quotes, a.surface, a.bottom_pad, a.force_overflow,
         ),
         None => (a.words, false),
     }
@@ -464,12 +465,13 @@ pub(super) fn view<S: TimelineHost>(
     quotes: bool,
     surface: Color,
     bottom_pad: f32,
+    force_overflow: bool,
 ) -> (El, bool) {
     if let Some(h) = HOOKS.get() {
-        let args = FoldViewArgs { session, id, shown, words, fold, quotes, surface, bottom_pad };
+        let args = FoldViewArgs { session, id, shown, words, fold, quotes, surface, bottom_pad, force_overflow };
         return (h.view)(s, p, args);
     }
-    if !s.fold_user_messages() || !may_fold_unloaded(shown, fold.viewport, quotes) {
+    if !s.fold_user_messages() || (!force_overflow && !may_fold_unloaded(shown, fold.viewport, quotes)) {
         return (words, false);
     }
     defer_load();

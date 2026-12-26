@@ -3158,24 +3158,18 @@ export type ConfigEntry =
           model_promotions?: boolean
           model_speeds?: boolean
           full_codemode?: boolean
-          codemode_wait?: boolean
-          subagent_join?: boolean
           codemode_repl?: boolean
-          codemode_shell_timeout?: boolean
           codemode_agents?: boolean
           machines?: boolean
           home_memory?: boolean
           project_overlay?: boolean
           opencode_api?: boolean
-          compaction_jobs?: boolean
           sqlite_fts?: boolean
-          litellm_gateways?: boolean
           portkey?: boolean
           bifrost?: boolean
           browser_stream_tunnel?: boolean
           rich_media?: boolean
           mcp_apps?: boolean
-          no_project?: boolean
           sidebar_multi_select?: boolean
           video_generate?:
             | boolean
@@ -5743,8 +5737,6 @@ export type ExperimentalSpaceUnsubscribeInput = { readonly stream: string; reado
 export type ExperimentalSpaceUnsubscribeOutput = void
 
 export type ExperimentalSpaceResetOutput = void
-
-export type ExperimentalLocationScratchOutput = LocationPublicRef
 
 export type ShellListInput = { readonly location?: { readonly directory?: string | undefined } | undefined }
 

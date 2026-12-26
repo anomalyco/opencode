@@ -8,24 +8,25 @@
 mod lock;
 
 use std::cell::RefCell;
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::rc::Rc;
 use std::sync::Arc;
 
-use serde::Deserialize;
+use serde::Serialize;
 use wasm_bindgen::JsValue;
 use web_sys::{IdbRequest, IdbTransaction, IdbTransactionMode};
 
 pub(super) use self::lock::{acquire_lease, release_lease};
 pub(crate) use self::lock::{attach_web, release_all_leases};
-use self::lock::{note_claim_finished, note_claim_started};
+use self::lock::{StrictVal, note_claim_finished, note_claim_started};
 use super::{OutboxEntry, OutboxOp, OutboxPut, Written};
 use crate::cache::OutboxCache;
+use crate::machine::draft_gc::{KeyStr, StrictSkip, strict_map};
 use crate::web::idb::{
     TxErrTrack, blob_meta_key, bytes, classify_js_error, store, transaction, wire_req, wire_tx,
 };
 use crate::web::{Web, lock_cache, now_ms};
-use crate::{Done, Loaded, OutboxRow, StorageError};
+use crate::{Done, Loaded, OutboxAttachment, OutboxRow, StorageError};
 
 fn finish_load_outbox(
     cache: &Arc<std::sync::Mutex<crate::cache::Cache>>,
@@ -83,44 +84,120 @@ pub(crate) fn load_outbox(web: &Rc<RefCell<Web>>, done: Option<Loaded>) {
     );
 }
 
-fn outbox_json(row: &OutboxRow) -> String {
-    serde_json::json!({
-        "server": row.server, "id": row.id, "seq": row.seq, "session": row.session, "state": row.state,
-        "operation_json": row.operation_json, "draft_json": row.draft_json, "prompt_json": row.prompt_json,
-        "attachments": row.attachments, "paths_json": row.paths_json, "inbox": row.inbox, "why": row.why,
-        "after_check": row.after_check, "restored": row.restored, "durable": row.durable, "legacy_json": row.legacy_json,
-    })
-    .to_string()
+macro_rules! strict_seq {
+    ($lt:lifetime, $ty:ty, $default:expr, |$seq:ident| $body:block) => {
+        impl<$lt> ::serde::de::Deserialize<$lt> for $ty {
+            fn deserialize<D: ::serde::de::Deserializer<$lt>>(d: D) -> ::std::result::Result<Self, D::Error> {
+                struct V;
+                impl<$lt> ::serde::de::Visitor<$lt> for V {
+                    crate::machine::draft_gc::strict_scalars!($lt, $ty, $default);
+                    fn visit_str<E: ::serde::de::Error>(self, _: &str) -> ::std::result::Result<$ty, E> { ::std::result::Result::Ok($default) }
+                    fn visit_map<A: ::serde::de::MapAccess<$lt>>(self, mut map: A) -> ::std::result::Result<$ty, A::Error> { while map.next_entry::<crate::machine::draft_gc::StrictSkip, crate::machine::draft_gc::StrictSkip>()?.is_some() {} ::std::result::Result::Ok($default) }
+                    fn visit_seq<A: ::serde::de::SeqAccess<$lt>>(self, mut $seq: A) -> ::std::result::Result<$ty, A::Error> $body
+                }
+                d.deserialize_any(V)
+            }
+        }
+    };
 }
 
+#[derive(Serialize)]
+struct OutboxRowRef<'a> {
+    server: &'a str, id: &'a str, seq: i64, session: &'a str, state: &'a str,
+    operation_json: &'a str, draft_json: &'a str, prompt_json: Option<&'a str>,
+    attachments: &'a [OutboxAttachment], paths_json: &'a str, inbox: bool, why: &'a str,
+    after_check: Option<&'a str>, restored: bool, durable: bool, legacy_json: Option<&'a str>,
+}
+
+fn outbox_json(row: &OutboxRow) -> String {
+    serde_json::to_string(&OutboxRowRef {
+        server: &row.server, id: &row.id, seq: row.seq, session: &row.session, state: &row.state,
+        operation_json: &row.operation_json, draft_json: &row.draft_json, prompt_json: row.prompt_json.as_deref(),
+        attachments: &row.attachments, paths_json: &row.paths_json, inbox: row.inbox, why: &row.why,
+        after_check: row.after_check.as_deref(), restored: row.restored, durable: row.durable, legacy_json: row.legacy_json.as_deref(),
+    }).unwrap_or_else(|_| "{}".into())
+}
+
+/// Streams a stored outbox row without a `serde_json::Value` DOM, keeping lenient defaults,
+/// last-write-wins duplicate keys, and strict validation (`1e999` / `\uD800`) on skipped fields.
 fn outbox_from(text: &str) -> Option<OutboxRow> {
-    let v: serde_json::Value = serde_json::from_str(text).ok()?;
-    let server = v.get("server")?.as_str()?;
-    let id = v.get("id")?.as_str()?;
-    if server.is_empty() || id.is_empty() {
-        return None;
+    struct AttachmentItem(Option<OutboxAttachment>);
+    impl<'de> serde::de::Deserialize<'de> for AttachmentItem {
+        fn deserialize<D: serde::de::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+            fn build(name: Option<String>, mime: Option<String>, blob: Option<Option<String>>, media: Option<Option<String>>) -> AttachmentItem {
+                AttachmentItem(match (name, mime, blob, media) {
+                    (Some(name), Some(mime), Some(blob), Some(media)) => Some(OutboxAttachment { name, mime, blob, media }),
+                    _ => None,
+                })
+            }
+            struct V;
+            impl<'de> serde::de::Visitor<'de> for V {
+                crate::machine::draft_gc::strict_scalars!('de, AttachmentItem, AttachmentItem(None));
+                fn visit_str<E: serde::de::Error>(self, _: &str) -> Result<AttachmentItem, E> { Ok(AttachmentItem(None)) }
+                fn visit_seq<A: serde::de::SeqAccess<'de>>(self, mut seq: A) -> Result<AttachmentItem, A::Error> {
+                    let Some(name) = seq.next_element::<StrictVal<'de>>()? else { return Ok(AttachmentItem(None)); };
+                    let Some(mime) = seq.next_element::<StrictVal<'de>>()? else { return Ok(AttachmentItem(None)); };
+                    let Some(blob) = seq.next_element::<StrictVal<'de>>()? else { return Ok(AttachmentItem(None)); };
+                    let Some(media) = seq.next_element::<StrictVal<'de>>()? else { return Ok(AttachmentItem(None)); };
+                    let mut extra = false;
+                    while seq.next_element::<StrictSkip>()?.is_some() { extra = true; }
+                    Ok(if extra { AttachmentItem(None) } else { build(name.into_string(), mime.into_string(), blob.into_opt_string(), media.into_opt_string()) })
+                }
+                fn visit_map<A: serde::de::MapAccess<'de>>(self, mut map: A) -> Result<AttachmentItem, A::Error> {
+                    let (mut name, mut mime, mut blob, mut media) = (None, None, Some(None), Some(None));
+                    while let Some(KeyStr(k)) = map.next_key::<KeyStr<'de>>()? {
+                        match &*k {
+                            "name" => name = map.next_value::<StrictVal<'de>>()?.into_string(),
+                            "mime" => mime = map.next_value::<StrictVal<'de>>()?.into_string(),
+                            "blob" => blob = map.next_value::<StrictVal<'de>>()?.into_opt_string(),
+                            "media" => media = map.next_value::<StrictVal<'de>>()?.into_opt_string(),
+                            _ => { map.next_value::<StrictSkip>()?; }
+                        }
+                    }
+                    Ok(build(name, mime, blob, media))
+                }
+            }
+            d.deserialize_any(V)
+        }
     }
-    let s = |k: &str| v[k].as_str().unwrap_or_default().to_owned();
-    let opt = |k: &str| v[k].as_str().map(str::to_owned);
-    let flag = |k: &str, default: bool| v[k].as_bool().unwrap_or(default);
-    Some(OutboxRow {
-        server: server.to_owned(),
-        id: id.to_owned(),
-        seq: v["seq"].as_i64().unwrap_or(0),
-        session: s("session"),
-        state: s("state"),
-        operation_json: s("operation_json"),
-        draft_json: s("draft_json"),
-        prompt_json: opt("prompt_json"),
-        attachments: Deserialize::deserialize(&v["attachments"]).unwrap_or_default(),
-        paths_json: s("paths_json"),
-        inbox: flag("inbox", false),
-        why: s("why"),
-        after_check: opt("after_check"),
-        restored: flag("restored", false),
-        durable: flag("durable", true),
-        legacy_json: opt("legacy_json"),
-    })
+    struct LenientAttachments(Vec<OutboxAttachment>);
+    strict_seq!('de, LenientAttachments, LenientAttachments(Vec::new()), |seq| {
+        let mut list = Vec::new();
+        while let Some(AttachmentItem(item)) = seq.next_element::<AttachmentItem>()? {
+            if let Some(a) = item { list.push(a); continue; }
+            list.clear();
+            while seq.next_element::<StrictSkip>()?.is_some() {}
+            break;
+        }
+        Ok(LenientAttachments(list))
+    });
+    struct OutboxRowWire(Option<OutboxRow>);
+    strict_map!('de, OutboxRowWire, OutboxRowWire(None), |map| {
+        let mut row = OutboxRow { durable: true, ..OutboxRow::default() };
+        while let Some(KeyStr(k)) = map.next_key::<KeyStr<'de>>()? {
+            match &*k {
+                "server" => row.server = map.next_value::<StrictVal<'de>>()?.into_string().unwrap_or_default(),
+                "id" => row.id = map.next_value::<StrictVal<'de>>()?.into_string().unwrap_or_default(),
+                "seq" => row.seq = map.next_value::<StrictVal<'de>>()?.as_i64().unwrap_or(0),
+                "session" => row.session = map.next_value::<StrictVal<'de>>()?.into_string().unwrap_or_default(),
+                "state" => row.state = map.next_value::<StrictVal<'de>>()?.into_string().unwrap_or_default(),
+                "operation_json" => row.operation_json = map.next_value::<StrictVal<'de>>()?.into_string().unwrap_or_default(),
+                "draft_json" => row.draft_json = map.next_value::<StrictVal<'de>>()?.into_string().unwrap_or_default(),
+                "prompt_json" => row.prompt_json = map.next_value::<StrictVal<'de>>()?.into_string(),
+                "attachments" => row.attachments = map.next_value::<LenientAttachments>()?.0,
+                "paths_json" => row.paths_json = map.next_value::<StrictVal<'de>>()?.into_string().unwrap_or_default(),
+                "inbox" => row.inbox = map.next_value::<StrictVal<'de>>()?.as_bool().unwrap_or(false),
+                "why" => row.why = map.next_value::<StrictVal<'de>>()?.into_string().unwrap_or_default(),
+                "after_check" => row.after_check = map.next_value::<StrictVal<'de>>()?.into_string(),
+                "restored" => row.restored = map.next_value::<StrictVal<'de>>()?.as_bool().unwrap_or(false),
+                "durable" => row.durable = map.next_value::<StrictVal<'de>>()?.as_bool().unwrap_or(true),
+                "legacy_json" => row.legacy_json = map.next_value::<StrictVal<'de>>()?.into_string(),
+                _ => { map.next_value::<StrictSkip>()?; }
+            }
+        }
+        Ok(OutboxRowWire((!row.server.is_empty() && !row.id.is_empty()).then_some(row)))
+    });
+    serde_json::from_str::<OutboxRowWire>(text).ok()?.0
 }
 
 fn key(server: &str, id: &str) -> JsValue {
@@ -474,50 +551,58 @@ fn read(web: &Rc<RefCell<Web>>, server: String, adopt: Vec<String>, done: super:
     });
 }
 
-fn build_outbox_entries(rows: Vec<OutboxRow>, loaded: &[(String, Arc<[u8]>)]) -> Vec<OutboxEntry> {
-    rows.into_iter()
-        .map(|row| {
-            let blobs = loaded
-                .iter()
-                .filter(|(id, _)| {
-                    row.attachments
-                        .iter()
-                        .any(|a| a.blob.as_deref() == Some(id))
-                        || row
-                            .prompt_json
-                            .as_deref()
-                            .is_some_and(|p| p.contains(&format!("blob:{id}")))
-                })
-                .cloned()
-                .collect();
-            OutboxEntry { row, blobs }
-        })
-        .collect()
+fn prompt_blob_ids(prompt: &str) -> Vec<String> {
+    if !prompt.contains("blob:") && !prompt.contains("\\u") { return Vec::new(); }
+    struct FileUriBlob(Option<String>);
+    strict_map!('de, FileUriBlob, FileUriBlob(None), |map| {
+        let mut uri = None;
+        while let Some(KeyStr(k)) = map.next_key::<KeyStr<'de>>()? {
+            if k.as_ref() == "uri" {
+                uri = map.next_value::<StrictVal<'de>>()?.as_str().and_then(|s| s.strip_prefix("blob:")).map(str::to_owned);
+            } else { map.next_value::<StrictSkip>()?; }
+        }
+        Ok(FileUriBlob(uri))
+    });
+    struct PromptFiles(Vec<String>);
+    strict_seq!('de, PromptFiles, PromptFiles(Vec::new()), |seq| {
+        let mut ids = Vec::new();
+        while let Some(FileUriBlob(id)) = seq.next_element::<FileUriBlob>()? { if let Some(id) = id { ids.push(id); } }
+        Ok(PromptFiles(ids))
+    });
+    struct PromptBlobs(Vec<String>);
+    strict_map!('de, PromptBlobs, PromptBlobs(Vec::new()), |map| {
+        let mut ids = Vec::new();
+        while let Some(KeyStr(k)) = map.next_key::<KeyStr<'de>>()? {
+            if k.as_ref() == "files" { ids = map.next_value::<PromptFiles>()?.0; } else { map.next_value::<StrictSkip>()?; }
+        }
+        Ok(PromptBlobs(ids))
+    });
+    serde_json::from_str::<PromptBlobs>(prompt).map_or_else(|_| Vec::new(), |p| p.0)
+}
+
+fn build_outbox_entries(rows: Vec<(OutboxRow, BTreeSet<String>)>, loaded: &HashMap<String, Arc<[u8]>>) -> Vec<OutboxEntry> {
+    rows.into_iter().map(|(row, wanted)| {
+        let blobs = if loaded.is_empty() {
+            Vec::new()
+        } else {
+            wanted.into_iter().filter_map(|id| loaded.get(&id).map(|data| (id, Arc::clone(data)))).collect()
+        };
+        OutboxEntry { row, blobs }
+    }).collect()
 }
 
 fn with_blobs(web: &Rc<RefCell<Web>>, rows: Vec<OutboxRow>, done: super::OutboxRead) {
     let mut ids: Vec<String> = Vec::new();
-    for row in &rows {
-        ids.extend(row.attachments.iter().filter_map(|a| a.blob.clone()));
-        if let Some(p) = row
-            .prompt_json
-            .as_deref()
-            .and_then(|t| serde_json::from_str::<serde_json::Value>(t).ok())
-        {
-            ids.extend(
-                p["files"]
-                    .as_array()
-                    .into_iter()
-                    .flatten()
-                    .filter_map(|f| f["uri"].as_str()?.strip_prefix("blob:").map(str::to_owned)),
-            );
-        }
+    let mut indexed: Vec<(OutboxRow, BTreeSet<String>)> = Vec::with_capacity(rows.len());
+    for row in rows {
+        let mut wanted: BTreeSet<String> = row.attachments.iter().filter_map(|a| a.blob.clone()).collect();
+        if let Some(prompt) = row.prompt_json.as_deref() { wanted.extend(prompt_blob_ids(prompt)); }
+        ids.extend(wanted.iter().cloned());
+        indexed.push((row, wanted));
     }
     ids.sort_unstable();
     ids.dedup();
-    if ids.is_empty() {
-        return done(Ok(build_outbox_entries(rows, &[])));
-    }
+    if ids.is_empty() { return done(Ok(build_outbox_entries(indexed, &HashMap::new()))); }
     let Some(tx) = transaction(web, &["blobs"], IdbTransactionMode::Readonly) else {
         return done(Err(StorageError("IndexedDB is unavailable".into())));
     };
@@ -527,7 +612,7 @@ fn with_blobs(web: &Rc<RefCell<Web>>, rows: Vec<OutboxRow>, done: super::OutboxR
             "IndexedDB blobs store unavailable".into(),
         )));
     };
-    let loaded: Rc<RefCell<Vec<(String, Arc<[u8]>)>>> = Rc::default();
+    let loaded: Rc<RefCell<HashMap<String, Arc<[u8]>>>> = Rc::default();
     let track = TxErrTrack::new();
     for id in ids {
         let req = match store.get(&JsValue::from_str(&id)) {
@@ -544,7 +629,7 @@ fn with_blobs(web: &Rc<RefCell<Web>>, rows: Vec<OutboxRow>, done: super::OutboxR
             &req,
             move |v| {
                 if let Some(b) = bytes(&v) {
-                    into.borrow_mut().push((id, Arc::from(b)));
+                    into.borrow_mut().insert(id, Arc::from(b));
                 }
             },
             move |err| err_read.set_if_empty(err),
@@ -558,7 +643,7 @@ fn with_blobs(web: &Rc<RefCell<Web>>, rows: Vec<OutboxRow>, done: super::OutboxR
             if let Err((msg, _)) = res {
                 return done(Err(StorageError(msg)));
             }
-            let entries = build_outbox_entries(rows, &loaded.borrow());
+            let entries = build_outbox_entries(indexed, &loaded.borrow());
             done(Ok(entries));
         },
     );

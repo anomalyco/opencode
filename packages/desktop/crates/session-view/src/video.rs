@@ -12,7 +12,7 @@ use std::rc::Rc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use opencode_ui::video_overlay::{self, speed, Effect, Event as OverlayEvent, Overlay};
-use opencode_ui::virtual_key::format_index_key;
+use opencode_ui::virtual_key::{format_index_key, format_u64};
 use rune_markdown::{Event, Tag};
 use rune::{Direction, El, Player, PlayerState, Tx, WakeKey, col, el, icon, text};
 
@@ -266,7 +266,8 @@ impl Clips {
 
     fn render_clip<S: TimelineHost>(&self, p: &Pal, at: usize, href: &str, name: &str, clip: Rc<Clip>) -> El {
         if ClipFace::of(&clip.player) == ClipFace::Failed {
-            return failed_clip_button::<S>(p, format!("clip-{at}"), href.to_owned(), name, false, move || {
+            let mut buf = [0u8; 20];
+            return failed_clip_button::<S>(p, ["clip-", format_u64(at as u64, &mut buf)].concat(), href.to_owned(), name, false, move || {
                 ClipFace::of(&clip.player) == ClipFace::Failed
             });
         }
@@ -284,9 +285,10 @@ impl Clips {
         let loading = self.slots.is_loading(&key, href);
         let play = opencode_i18n::t!("rune.video.playInline");
         let shown_path = middle_truncate(display_path, 56);
+        let mut key_buf = [0u8; 20];
         let pill = inline_play_pill(
             p,
-            format!("clip-play-{at}"),
+            ["clip-play-", format_u64(*at as u64, &mut key_buf)].concat(),
             None,
             false,
             format!("{play}: {display_path}"),
@@ -432,10 +434,10 @@ fn gallery_play_tile(p: &Pal, index: usize, display_path: &str, name: &str, load
         .role("button")
         .focusable(true)
         .label(format!("{play}: {display_path}"))
-        .help(display_path.to_owned())
+        .help(display_path)
         .child(el().size(36.0, 36.0).radius(18.0).fill(p.layer3).center().child(badge))
         .child(
-            text(name.to_owned())
+            text(name)
                 .font(crate::style::UI)
                 .color(p.text)
                 .max_w((size.0 - 24.0).max(40.0))
@@ -556,7 +558,7 @@ mod split_bridge {
 
     use opencode_ui::style::activity_ring_sized;
     use opencode_ui::virtual_key::format_index_key;
-    use rune::{El, Tracked, Tx, col, el, row, text};
+    use rune::{El, Tracked, Tx, col, el, row, text, text_static};
 
     use super::{Clips, GalleryVideoArgs, build_reply, find_embeds, reply_inner};
     use crate::TimelineHost;
@@ -746,12 +748,12 @@ mod split_bridge {
                 .radius(8.0).fill(p.layer2).border(1.0, p.border_muted).center_y();
             match state {
                 LightboxLoadState::Failed { stale, .. } => base
-                    .child(text(name.to_owned()).key("title").font(UI).color(p.muted).shrink().min_w(0.0).truncate_fade())
+                    .child(text(name).key("title").font(UI).color(p.muted).shrink().min_w(0.0).truncate_fade())
                     .child(recovery_button::<S>(p, stale).key("action")),
                 LightboxLoadState::Idle | LightboxLoadState::Loading | LightboxLoadState::Ready => base
                     .child(activity_ring_sized(p, 14.0))
-                    .child(text(name.to_owned()).key("title").font(UI).color(p.text).shrink().min_w(0.0).truncate_fade())
-                    .child(text(opencode_i18n::t!("common.loading")).key("status").font(UI_SMALL).color(p.muted)),
+                    .child(text(name).key("title").font(UI).color(p.text).shrink().min_w(0.0).truncate_fade())
+                    .child(text_static(opencode_i18n::t!("common.loading")).key("status").font(UI_SMALL).color(p.muted)),
             }
         })
     }
@@ -767,13 +769,13 @@ mod split_bridge {
             subscribe_ready();
             let base = col().size(size.0, size.1).center().gap(6.0).px(12.0).fill(p.layer2).border(1.0, p.border_muted);
             let title_color = if matches!(state, LightboxLoadState::Failed { .. }) { p.muted } else { p.text };
-            let title = text(name.to_owned()).key("title").font(UI).color(title_color).max_w(max_w).truncate_fade();
+            let title = text(name).key("title").font(UI).color(title_color).max_w(max_w).truncate_fade();
             match state {
                 LightboxLoadState::Failed { stale, .. } => base.child(title).child(recovery_button::<S>(p, stale).key("action")),
                 LightboxLoadState::Idle | LightboxLoadState::Loading | LightboxLoadState::Ready => base
                     .child(el().size(36.0, 36.0).radius(18.0).fill(p.layer3).center().child(activity_ring_sized(p, 16.0)))
                     .child(title)
-                    .child(text(opencode_i18n::t!("common.loading")).key("status").font(UI_SMALL).color(p.muted).max_w(max_w).truncate_fade()),
+                    .child(text_static(opencode_i18n::t!("common.loading")).key("status").font(UI_SMALL).color(p.muted).max_w(max_w).truncate_fade()),
             }
         })
     }

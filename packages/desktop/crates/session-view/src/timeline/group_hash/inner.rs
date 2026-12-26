@@ -1,6 +1,7 @@
 //! Non-generic cache lookup, incremental range hashing, width selection, and auxiliary stamp
 //! helpers outlined from [`super`].
 
+use std::collections::HashSet;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::ops::Range;
 
@@ -532,6 +533,9 @@ pub(super) fn events_tile_stamp(
     if let Some(steps) = steps_from_locs(locs, messages, script_diffs) {
         let is_solo =
             s.timeline_tiles() && crate::timeline::steps_render_solo(&steps, row_key.contains(":events:"));
+        let sub_prefix = if is_solo { ":solo:" } else { ":item-" };
+        let mut open_shells: Option<HashSet<&str>> = None;
+        let mut shell_probes = 0usize;
         for st in &steps {
             if let Some(e) = crate::activity::label::step_event(st)
                 && e.kind == crate::activity::events::Kind::Shell
@@ -541,14 +545,20 @@ pub(super) fn events_tile_stamp(
                     let fin = s.finished_shell_stamp(session, id);
                     let running = fin.is_none() && s.shell_running(id);
                     let job_running = fin.is_none() && s.shell_job_running(id);
-                    let item_open = fin.is_none()
-                        && any_sub
-                        && expanded.iter().any(|k| {
-                            k.strip_prefix(row_key).is_some_and(|r| {
-                                if is_solo { r.starts_with(":solo:") } else { r.starts_with(":item-") }
-                            }) && k.strip_suffix(id).is_some_and(|head| head.ends_with(":sh:"))
+                    let item_open = if fin.is_some() || !any_sub || expanded.is_empty() {
+                        false
+                    } else if let Some(set) = &open_shells {
+                        set.contains(id)
+                    } else if shell_probes >= 2 || (shell_probes >= 1 && expanded.len() > 8) {
+                        open_shells.insert(collect_open_shell_ids(expanded, row_key, sub_prefix)).contains(id)
+                    } else {
+                        shell_probes += 1;
+                        expanded.iter().any(|k| {
+                            k.strip_prefix(row_key).is_some_and(|r| r.starts_with(sub_prefix))
+                                && k.strip_suffix(id).is_some_and(|head| head.ends_with(":sh:"))
                                 && crate::tools::shell_event_key_visible(expanded, k)
-                        });
+                        })
+                    };
                     let live = if !item_open {
                         None
                     } else if running || job_running {
@@ -566,6 +576,27 @@ pub(super) fn events_tile_stamp(
         }
     }
     Some(h.finish())
+}
+
+fn collect_open_shell_ids<'a>(expanded: &'a Disclosures, row_key: &str, sub_prefix: &str) -> HashSet<&'a str> {
+    let mut out = HashSet::new();
+    for k in expanded.iter() {
+        let k = k.as_str();
+        if k.strip_prefix(row_key).is_some_and(|r| r.starts_with(sub_prefix))
+            && let Some(first) = k.find(":sh:")
+            && crate::tools::shell_event_key_visible(expanded, k)
+        {
+            let mut start = first;
+            loop {
+                out.insert(&k[start + 4..]);
+                // Step past `:sh` so overlapping `:sh:sh:` segments share their middle `:`.
+                let next = start + 3;
+                let Some(pos) = k[next..].find(":sh:") else { break };
+                start = next + pos;
+            }
+        }
+    }
+    out
 }
 
 fn subagent_detail(error: Option<&str>, model: Option<&ModelRef>, live_id: u64) -> u64 {

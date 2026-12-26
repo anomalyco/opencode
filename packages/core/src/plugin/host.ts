@@ -1,6 +1,7 @@
 export * as PluginHost from "./host.js"
 
 import { Plugin } from "@opencode/plugin/effect"
+import type { AISDKHooks } from "@opencode/plugin/effect/aisdk"
 import type { IntegrationMethodRegistration } from "@opencode/plugin/effect/integration"
 import { EventManifest } from "@opencode/schema/event-manifest"
 import type { Event } from "@opencode/schema/event"
@@ -125,12 +126,13 @@ export const makeFactory = Effect.fn("PluginHost.makeFactory")(function* (plugin
       )
 
   // Forms live in the Location that owns their Session, like the HTTP routes resolve them.
-  const sessionForms = <A, E, R>(sessionID: string, use: (forms: Form.Interface) => Effect.Effect<A, E, R>) =>
+  const sessionForms = <A, E>(sessionID: string, use: (forms: Form.Interface) => Effect.Effect<A, E>) =>
     Schema.decodeUnknownEffect(Session.ID)(sessionID).pipe(
       Effect.flatMap(sessions.get),
       Effect.flatMap((session) =>
         isCurrentLocation(session.location)
-          ? use(forms)
+          ? // Plugin callbacks may run outside this Location; its form events must still carry it.
+            use(forms).pipe(Effect.provideService(Location.Service, location))
           : Effect.flatMap(Form.Service, use).pipe(Effect.provide(locations.get(session.location))),
       ),
     )
@@ -207,8 +209,7 @@ export const makeFactory = Effect.fn("PluginHost.makeFactory")(function* (plugin
               options: event.options,
               sdk: event.sdk,
             }
-            // oxlint-disable-next-line no-restricted-globals -- The generic hook callback remains a union after narrowing by hook name.
-            return Reflect.apply(callback, undefined, [output]).pipe(
+            return (callback as (input: AISDKHooks["sdk"]) => Effect.Effect<void>)(output).pipe(
               Effect.tap(() => Effect.sync(() => (event.sdk = output.sdk))),
             )
           })
@@ -221,8 +222,7 @@ export const makeFactory = Effect.fn("PluginHost.makeFactory")(function* (plugin
             sdk: event.sdk,
             language: event.language,
           }
-          // oxlint-disable-next-line no-restricted-globals -- The generic hook callback remains a union after narrowing by hook name.
-          return Reflect.apply(callback, undefined, [output]).pipe(
+          return (callback as (input: AISDKHooks["language"]) => Effect.Effect<void>)(output).pipe(
             Effect.tap(() => Effect.sync(() => (event.language = output.language))),
           )
         })
@@ -498,8 +498,9 @@ export const makeFactory = Effect.fn("PluginHost.makeFactory")(function* (plugin
           ),
         ),
       // Plain rejections stay defects, as for built-in tools, so they end the step.
+      // Plugins only see `ctx.location.directory`, never a session's `CurrentWorkingDirectory`.
       assert: (input) =>
-        permission.assert(input).pipe(
+        permission.assert(input, { directory: location.directory }).pipe(
           Effect.catchTags({
             "Permission.BlockedError": (error) => Effect.fail(new Tool.Error({ message: error.message, error })),
             "Permission.CorrectedError": (error) => Effect.fail(new Tool.Error({ message: error.feedback, error })),
@@ -795,10 +796,11 @@ export function storage(kv: KV.Interface, pluginID: string): Plugin.Context["sto
 }
 
 function methodImplementation(input: IntegrationMethodRegistration): Integration.Implementation {
+  const integrationID = Integration.ID.make(input.integrationID)
   if ("authorize" in input) {
     const refresh = input.refresh
     return {
-      integrationID: Integration.ID.make(input.integrationID),
+      integrationID,
       method: { ...input.method, id: Integration.MethodID.make(input.method.id) },
       authorize: (answer) =>
         input.authorize(answer).pipe(
@@ -820,28 +822,13 @@ function methodImplementation(input: IntegrationMethodRegistration): Integration
       ...(input.label ? { label: input.label } : {}),
     }
   }
-  if (input.method.type === "env") {
+  if (input.method.type === "command" || input.method.type === "external") {
     return {
-      integrationID: Integration.ID.make(input.integrationID),
-      method: input.method,
-    }
-  }
-  if (input.method.type === "command") {
-    return {
-      integrationID: Integration.ID.make(input.integrationID),
+      integrationID,
       method: { ...input.method, id: Integration.MethodID.make(input.method.id) },
-    }
+    } as Integration.CommandImplementation | Integration.ExternalImplementation
   }
-  if (input.method.type === "external") {
-    return {
-      integrationID: Integration.ID.make(input.integrationID),
-      method: { ...input.method, id: Integration.MethodID.make(input.method.id) },
-    }
-  }
-  return {
-    integrationID: Integration.ID.make(input.integrationID),
-    method: input.method,
-  }
+  return { integrationID, method: input.method } as Integration.EnvImplementation | Integration.KeyImplementation
 }
 
 function connectionInfo(

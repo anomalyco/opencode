@@ -15,6 +15,8 @@ use crate::App;
 thread_local! {
     static REGISTRY: RefCell<Registry> = RefCell::default();
     static CACHED_VERSION: Cell<Option<u64>> = const { Cell::new(None) };
+    /// Whether `Registry::ensure_known` has already loaded persisted inventories into `REGISTRY`.
+    static KNOWN_LOADED: Cell<bool> = const { Cell::new(false) };
 }
 
 fn with_registry_mut<R>(f: impl FnOnce(&mut Registry) -> R) -> R {
@@ -71,7 +73,25 @@ pub fn set_entries(plugin: &str, source: &str, entries: Vec<ServerEntry>, ready:
 /// Every listed server as `(plugin, source order, record)`: a plugin with a complete list lists
 /// its sources' servers; one without lists what it has so far, else its last launch's, stopped.
 pub fn all() -> Vec<(String, i64, ServerRec)> {
-    with_registry_mut(|r| r.all(load_stored))
+    // `Registry::all` only mutates on the first call when loading persisted inventories; once
+    // loaded, keep `CACHED_VERSION` intact.
+    if KNOWN_LOADED.get() {
+        return REGISTRY.with_borrow_mut(|r| r.all(load_stored));
+    }
+    let out = with_registry_mut(|r| r.all(load_stored));
+    KNOWN_LOADED.set(true);
+    out
+}
+
+/// Returns the first non-`Ready` server record whose `<plugin>:<id>` key equals `server_key` at
+/// the lowest source `order` (matching a stable sort by `order`), borrowing `REGISTRY` directly
+/// without allocating on a miss or clearing `CACHED_VERSION` once persisted inventories are loaded.
+pub(super) fn find_non_ready(server_key: &str) -> Option<ServerRec> {
+    if !KNOWN_LOADED.get() {
+        with_registry_mut(|r| r.ensure_loaded(load_stored));
+        KNOWN_LOADED.set(true);
+    }
+    REGISTRY.with_borrow(|r| r.find_non_ready(server_key))
 }
 
 /// Keys (`<plugin>:<id>`) of servers whose source may still list them: those of sources whose

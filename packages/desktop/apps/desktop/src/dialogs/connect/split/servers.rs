@@ -1,4 +1,4 @@
-//! Lazy `#[rune::split("connect")]` coordination for server management modals (`dialog`, `remove`)
+//! Lazy `#[rune::split("connect_servers")]` coordination for server management modals (`dialog`, `remove`)
 //! and the full-window `connect_screen`.
 //!
 //! Compiled strictly under `all(target_arch = "wasm32", rune_wasm_split)`. Native desktop and
@@ -10,14 +10,14 @@ use opencode_kernel::AppOverlays;
 use opencode_kit::servers::ServerKey;
 use rune::{Cx, El, Tracked, Tx};
 
-use super::{CONNECT_SPLIT, ConnectDialogsModule};
+use super::{CONNECT_SPLIT, ConnectSplit, servers_loader};
 use crate::palette::Pal;
 use crate::servers::runtime::{same_peer_key, signed_out, with_server_no_snap};
 use crate::servers::{connect_screen, dialog, remove};
 use crate::{App, Route, Source};
 
 /// `Copy` vtable slice for server dialogs and `connect_screen`, populated inside
-/// `load_connect_dialogs_module` (`#[rune::split("connect")]`).
+/// `servers_loader` (`#[rune::split("connect_servers")]`).
 #[derive(Clone, Copy)]
 pub(crate) struct ServerSplitVtable {
     pub(crate) dialog_open: fn(&mut App, Option<&str>, &mut Tx),
@@ -275,7 +275,7 @@ impl PendingRemove {
     }
 }
 
-/// Independent pending slots for server surfaces awaiting the `connect` Wasm chunk.
+/// Independent pending slots for server surfaces awaiting the `connect_servers` Wasm chunk.
 /// Each slot is popped individually on replay so higher-priority items never drop lower ones.
 #[derive(Default)]
 pub(super) struct PendingServers {
@@ -318,7 +318,7 @@ fn settings_open_untracked(s: &App) -> bool {
         .is_some_and(|st| st.is_open())
 }
 
-fn has_pending_work(s: &App) -> bool {
+pub(super) fn has_pending_work(s: &App) -> bool {
     s.kernel
         .slots
         .try_untracked(&CONNECT_SPLIT)
@@ -374,6 +374,12 @@ fn schedule_more_if_pending(s: &App, tx: &mut Tx) {
     }
 }
 
+fn reset_after_cancel(st: &mut ConnectSplit, direct_open: bool) -> bool {
+    let has_pending = st.servers.needs_poll();
+    let _reset = st.servers_split.maybe_reset_requested(has_pending, direct_open);
+    !has_pending && !direct_open && st.servers_split.is_active()
+}
+
 fn finish_cancelled(s: &mut App, closed_dialog: bool, closed_remove: bool) -> bool {
     if !closed_dialog && !closed_remove {
         return false;
@@ -424,7 +430,7 @@ pub(super) fn prune_invalid(s: &mut App, direct_open: bool) -> bool {
         let closed_dialog = inv.dialog && st.servers.dialog.take().is_some();
         let closed_remove = inv.remove && st.servers.remove.take().is_some();
         if closed_dialog || closed_remove {
-            let _reset = st.maybe_reset_requested(direct_open);
+            let _reset = st.servers_split.maybe_reset_requested(st.servers.needs_poll(), direct_open);
         }
         (closed_dialog, closed_remove)
     };
@@ -432,8 +438,8 @@ pub(super) fn prune_invalid(s: &mut App, direct_open: bool) -> bool {
 }
 
 pub(super) fn cancel_for_server(s: &mut App, server: &ServerKey) {
-    let direct_open = super::any_direct_open_untracked(s);
-    let (closed_dialog, closed_remove) = {
+    let direct_open = any_direct_open_untracked(s);
+    let (closed_dialog, closed_remove, wake_reset) = {
         let Some(st) = s.kernel.slots.try_get_mut_untracked(&CONNECT_SPLIT) else {
             return;
         };
@@ -441,23 +447,24 @@ pub(super) fn cancel_for_server(s: &mut App, server: &ServerKey) {
         let drop_remove = st.servers.remove.as_ref().is_some_and(|p| p.targets_server(server));
         let closed_dialog = drop_dialog && st.servers.dialog.take().is_some();
         let closed_remove = drop_remove && st.servers.remove.take().is_some();
-        if closed_dialog || closed_remove {
-            let _reset = st.maybe_reset_requested(direct_open);
-        }
-        (closed_dialog, closed_remove)
+        let wake_reset = (closed_dialog || closed_remove) && reset_after_cancel(st, direct_open);
+        (closed_dialog, closed_remove, wake_reset)
     };
     let _cancelled = finish_cancelled(s, closed_dialog, closed_remove);
+    if wake_reset {
+        servers_loader::schedule_poll(s);
+    }
 }
 
 /// Replays the highest-priority eligible pending server surface without discarding lower-priority
 /// entries or entries temporarily gated by an open popup/overlay.
-pub(super) fn drain_ready(s: &mut App, m: ConnectDialogsModule, tx: &mut Tx) -> bool {
-    let pruned = prune_invalid(s, super::any_direct_open_untracked(s));
+pub(super) fn drain_ready(s: &mut App, m: ServerSplitVtable, tx: &mut Tx) -> bool {
+    let pruned = prune_invalid(s, any_direct_open_untracked(s));
     if take_if(s, |srv| std::mem::take(&mut srv.connect_screen).then_some(())).is_some() {
         if !connect_screen::is_open_direct_untracked(s)
             && let Some(url) = connect_screen::needs_screen_now(s)
         {
-            (m.servers.connect_screen_open)(s, url, tx);
+            (m.connect_screen_open)(s, url, tx);
         }
         schedule_more_if_pending(s, tx);
         return true;
@@ -468,7 +475,7 @@ pub(super) fn drain_ready(s: &mut App, m: ConnectDialogsModule, tx: &mut Tx) -> 
         && let Some(pending) = take_if(s, |srv| srv.remove.take())
     {
         tx.instant();
-        (m.servers.remove_dispatch)(
+        (m.remove_dispatch)(
             s,
             remove::Event::Asked { url: pending.origin.url, label: pending.origin.label },
             tx,
@@ -481,8 +488,8 @@ pub(super) fn drain_ready(s: &mut App, m: ConnectDialogsModule, tx: &mut Tx) -> 
         && let Some(pending) = take_if(s, |srv| srv.dialog.take())
     {
         match pending.kind {
-            ServerDialogKind::Open { edit, .. } => (m.servers.dialog_open)(s, edit.as_deref(), tx),
-            ServerDialogKind::PageServer => (m.servers.dialog_open_page_server)(s, tx),
+            ServerDialogKind::Open { edit, .. } => (m.dialog_open)(s, edit.as_deref(), tx),
+            ServerDialogKind::PageServer => (m.dialog_open_page_server)(s, tx),
         }
         keep_remove_above_dialog(s);
         schedule_more_if_pending(s, tx);
@@ -492,12 +499,12 @@ pub(super) fn drain_ready(s: &mut App, m: ConnectDialogsModule, tx: &mut Tx) -> 
 }
 
 pub(crate) fn ready_or_loaded(s: &App) -> Option<ServerSplitVtable> {
-    super::ready_or_loaded(s).map(|m| m.servers)
+    servers_loader::ready_or_loaded(s)
 }
 
 pub(crate) fn stop_camera_scanner_if_loaded() {
-    if let Some(m) = super::loaded_module() {
-        (m.servers.stop_camera_scanner)();
+    if let Some(m) = servers_loader::loaded_module() {
+        (m.stop_camera_scanner)();
     }
 }
 
@@ -516,14 +523,14 @@ fn enqueue_dialog(s: &mut App, kind: ServerDialogKind, tx: &mut Tx) {
     s.kernel.slots.touch(&CONNECT_SPLIT);
     AppOverlays::on_overlay_opened(s, dialog::OVERLAY_ID, return_focus);
     keep_remove_above_dialog(s);
-    super::start_or_enqueue(s, None, Some(tx));
+    servers_loader::request_load(s, tx);
 }
 
 pub(crate) fn open_dialog(s: &mut App, edit: Option<&str>, edit_key: Option<ServerKey>, tx: &mut Tx) {
-    if let Some(m) = super::ready_module(s)
+    if let Some(m) = servers_loader::ready_module(s)
         && !has_pending_work(s)
     {
-        (m.servers.dialog_open)(s, edit, tx);
+        (m.dialog_open)(s, edit, tx);
         keep_remove_above_dialog(s);
         return;
     }
@@ -531,10 +538,10 @@ pub(crate) fn open_dialog(s: &mut App, edit: Option<&str>, edit_key: Option<Serv
 }
 
 pub(crate) fn open_page_server(s: &mut App, tx: &mut Tx) {
-    if let Some(m) = super::ready_module(s)
+    if let Some(m) = servers_loader::ready_module(s)
         && !has_pending_work(s)
     {
-        (m.servers.dialog_open_page_server)(s, tx);
+        (m.dialog_open_page_server)(s, tx);
         keep_remove_above_dialog(s);
         return;
     }
@@ -542,38 +549,39 @@ pub(crate) fn open_page_server(s: &mut App, tx: &mut Tx) {
 }
 
 pub(crate) fn cancel_dialog(s: &mut App) -> bool {
-    let direct_open = super::any_direct_open_untracked(s);
-    let cleared = {
+    let direct_open = any_direct_open_untracked(s);
+    let (cleared, wake_reset) = {
         let Some(st) = s.kernel.slots.try_get_mut_untracked(&CONNECT_SPLIT) else {
             return false;
         };
         let removed = st.servers.dialog.take().is_some();
-        if removed {
-            let _reset = st.maybe_reset_requested(direct_open);
-        }
-        removed
+        let wake_reset = removed && reset_after_cancel(st, direct_open);
+        (removed, wake_reset)
     };
     if cleared {
         s.kernel.slots.touch(&CONNECT_SPLIT);
+    }
+    if wake_reset {
+        servers_loader::schedule_poll(s);
     }
     cleared
 }
 
 pub(crate) fn poll_dialog(s: &mut App, tx: &mut Tx) -> bool {
-    super::ready_or_loaded(s).is_some_and(|m| (m.servers.dialog_poll)(s, tx))
+    servers_loader::ready_or_loaded(s).is_some_and(|m| (m.dialog_poll)(s, tx))
 }
 
 pub(crate) fn sync_dialog(s: &mut App, tx: &mut Tx) {
-    if let Some(m) = super::ready_or_loaded(s) {
-        (m.servers.dialog_sync)(s, tx);
+    if let Some(m) = servers_loader::ready_or_loaded(s) {
+        (m.dialog_sync)(s, tx);
     }
 }
 
 pub(crate) fn ask_remove(s: &mut App, url: String, label: String, key: ServerKey, tx: &mut Tx) {
-    if let Some(m) = super::ready_module(s)
+    if let Some(m) = servers_loader::ready_module(s)
         && !has_pending_work(s)
     {
-        (m.servers.remove_dispatch)(s, remove::Event::Asked { url, label }, tx);
+        (m.remove_dispatch)(s, remove::Event::Asked { url, label }, tx);
         return;
     }
     let Some(origin) = ServerOrigin::capture(s, url, label, &key)
@@ -591,30 +599,31 @@ pub(crate) fn ask_remove(s: &mut App, url: String, label: String, key: ServerKey
     }
     s.kernel.slots.touch(&CONNECT_SPLIT);
     AppOverlays::on_overlay_opened(s, remove::OVERLAY_ID, return_focus);
-    super::start_or_enqueue(s, None, Some(tx));
+    servers_loader::request_load(s, tx);
 }
 
 pub(crate) fn cancel_remove(s: &mut App) -> bool {
-    let direct_open = super::any_direct_open_untracked(s);
-    let cleared = {
+    let direct_open = any_direct_open_untracked(s);
+    let (cleared, wake_reset) = {
         let Some(st) = s.kernel.slots.try_get_mut_untracked(&CONNECT_SPLIT) else {
             return false;
         };
         let removed = st.servers.remove.take().is_some();
-        if removed {
-            let _reset = st.maybe_reset_requested(direct_open);
-        }
-        removed
+        let wake_reset = removed && reset_after_cancel(st, direct_open);
+        (removed, wake_reset)
     };
     if cleared {
         s.kernel.slots.touch(&CONNECT_SPLIT);
+    }
+    if wake_reset {
+        servers_loader::schedule_poll(s);
     }
     cleared
 }
 
 pub(crate) fn confirm_remove(s: &mut App, tx: &mut Tx) {
-    if let Some(m) = super::ready_or_loaded(s) {
-        (m.servers.remove_dispatch)(s, remove::Event::Confirmed, tx);
+    if let Some(m) = servers_loader::ready_or_loaded(s) {
+        (m.remove_dispatch)(s, remove::Event::Confirmed, tx);
     }
 }
 
@@ -630,10 +639,10 @@ pub(crate) fn is_connect_screen_pending_untracked(s: &App) -> bool {
 }
 
 pub(crate) fn request_connect_screen(s: &mut App, url: Option<String>, tx: &mut Tx) {
-    if let Some(m) = super::ready_module(s)
+    if let Some(m) = servers_loader::ready_module(s)
         && !has_pending_work(s)
     {
-        (m.servers.connect_screen_open)(s, url, tx);
+        (m.connect_screen_open)(s, url, tx);
         return;
     }
     let changed = {
@@ -646,12 +655,12 @@ pub(crate) fn request_connect_screen(s: &mut App, url: Option<String>, tx: &mut 
         s.kernel.slots.touch(&CONNECT_SPLIT);
     }
     tx.instant();
-    super::start_or_enqueue(s, None, Some(tx));
+    servers_loader::request_load(s, tx);
 }
 
 pub(crate) fn cancel_connect_screen(s: &mut App) {
-    let direct_open = super::any_direct_open_untracked(s);
-    let cleared = {
+    let direct_open = any_direct_open_untracked(s);
+    let wake_reset = {
         let Some(st) = s.kernel.slots.try_get_mut_untracked(&CONNECT_SPLIT) else {
             return;
         };
@@ -659,11 +668,11 @@ pub(crate) fn cancel_connect_screen(s: &mut App) {
             return;
         }
         st.servers.connect_screen = false;
-        let _reset = st.maybe_reset_requested(direct_open);
-        true
+        reset_after_cancel(st, direct_open)
     };
-    if cleared {
-        s.kernel.slots.touch(&CONNECT_SPLIT);
+    s.kernel.slots.touch(&CONNECT_SPLIT);
+    if wake_reset {
+        servers_loader::schedule_poll(s);
     }
 }
 

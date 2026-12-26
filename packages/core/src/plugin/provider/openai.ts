@@ -62,7 +62,7 @@ const browser = (app: App.Info) =>
     method: {
       id: browserMethodID,
       type: "oauth",
-      label: "Codex browser (legacy)",
+      label: "Codex browser",
     },
     authorize: () =>
       Effect.gen(function* () {
@@ -77,7 +77,7 @@ const browser = (app: App.Info) =>
             response.writeHead(404).end("Not found")
             return
           }
-          const error = url.searchParams.get("error_description") ?? url.searchParams.get("error")
+          const error = url.searchParams.get("error_description") || url.searchParams.get("error")
           const value = url.searchParams.get("code")
           if (error) {
             Deferred.doneUnsafe(code, Exit.fail(new Error(error)))
@@ -136,7 +136,7 @@ function listen(server: Server) {
               Effect.catchIf(addressInUse, () =>
                 Effect.fail(
                   new Error(
-                    `OpenAI browser login needs local port ${callbackPort} or ${callbackFallbackPort}, but both are already in use. Stop the processes using those ports or choose Codex device code (legacy), then try again.`,
+                    `OpenAI browser login needs local port ${callbackPort} or ${callbackFallbackPort}, but both are already in use. Stop the processes using those ports or choose Codex device code, then try again.`,
                   ),
                 ),
               ),
@@ -188,7 +188,7 @@ const headless = (app: App.Info) =>
     method: {
       id: headlessMethodID,
       type: "oauth",
-      label: "Codex device code (legacy)",
+      label: "Codex device code",
     },
     authorize: () =>
       Effect.gen(function* () {
@@ -349,7 +349,7 @@ export const OpenAIPlugin = define({
       Effect.sync(() => {
         delete evt.options.maxTokens
       })
-    for (const name of ["context", "compaction"] as const)
+    for (const name of ["context", "compaction", "generate"] as const)
       yield* ctx.session.hook(name, omitOutputLimit, { providerID: Provider.ID.openai })
     yield* ProviderRefresh.onSwitch(
       "openai",

@@ -71,6 +71,10 @@ impl ColdPackHost for App {
         }
     }
 
+    fn parent_of(&self, id: &str) -> Option<&str> {
+        self.session_untracked(id).and_then(|s| s.parent.as_deref())
+    }
+
     fn active_server(&self) -> &ServerKey {
         crate::servers::runtime::active(self)
     }

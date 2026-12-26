@@ -6,10 +6,11 @@ mod inner;
 
 use crate::palette::Pal;
 use crate::popover::{self, MENU, Opt};
+use crate::virtual_key::with_prefixed_key;
 use rune::{Align, El, Side, Tx};
 
 use super::keys::key;
-use super::menu::{Entry, Look, Menu, row_key};
+use super::menu::{Entry, Look, Menu};
 use super::search::search_field;
 use super::state::{choose_at, close, hover_row, left, moved, open_sub_at};
 use super::{PopupHost, SURFACE, SubOpen, focus, standard, submenu};
@@ -110,7 +111,7 @@ mod ops {
     }
 }
 
-type MakeSurfaceFn = fn(&Pal, &str, String, bool, bool) -> El;
+type MakeSurfaceFn = fn(&Pal, &str, &str, bool, bool) -> El;
 type RowFn = fn(&Pal, popover::Look, Opt, usize, usize) -> El;
 type StandardRootFn = fn(&Pal, &Menu, Option<usize>, Option<SubOpen>, f32) -> El;
 type StandardSubFn = fn(&Pal, &Menu, Option<usize>, f32) -> El;
@@ -178,20 +179,16 @@ fn view_ops(s: &dyn ops::ViewOps, p: &Pal, h: &ViewHandlers) -> Vec<El> {
         layer.push(popover::place(
             s.knobs(),
             (h.standard_root)(p, shown.menu, shown.active, first, hair),
-            &placed.anchor,
+            placed.anchor,
             placed.side,
             placed.align,
             placed.gap,
         ));
         if let Some((o, sub)) = inner::first_standard_sub(shown.menu, shown.subs) {
-            layer.push(popover::place(
-                s.knobs(),
-                (h.standard_sub)(p, &sub.menu, o.active, hair),
-                &row_key(&sub.id),
-                Side::Right,
-                Align::Start,
-                0.0,
-            ));
+            let surface = (h.standard_sub)(p, &sub.menu, o.active, hair);
+            layer.push(with_prefixed_key("popup-item-", &sub.id, |anchor| {
+                popover::place(s.knobs(), surface, anchor, Side::Right, Align::Start, 0.0)
+            }));
         }
         return (h.wrap_modal)(over_modal, layer);
     }
@@ -222,7 +219,7 @@ fn view_ops(s: &dyn ops::ViewOps, p: &Pal, h: &ViewHandlers) -> Vec<El> {
     layer.push(popover::place(
         s.knobs(),
         menu,
-        &placed.anchor,
+        placed.anchor,
         placed.side,
         placed.align,
         placed.gap,
@@ -235,26 +232,22 @@ fn view_ops(s: &dyn ops::ViewOps, p: &Pal, h: &ViewHandlers) -> Vec<El> {
         };
         let open = shown.subs.get(k + 1).map(|o| o.at);
         let gap = sub.menu.gap.unwrap_or(4.0);
-        layer.push(popover::place(
-            s.knobs(),
-            build_ops(
-                Some(s),
-                p,
-                &sub.menu,
-                BuildSpec {
-                    active: o.active,
-                    open,
-                    level: k + 1,
-                    search_placeholder: None,
-                    at_point: false,
-                },
-                &h.surface,
-            ),
-            &row_key(&sub.id),
-            Side::Right,
-            Align::Start,
-            gap,
-        ));
+        let surface = build_ops(
+            Some(s),
+            p,
+            &sub.menu,
+            BuildSpec {
+                active: o.active,
+                open,
+                level: k + 1,
+                search_placeholder: None,
+                at_point: false,
+            },
+            &h.surface,
+        );
+        layer.push(with_prefixed_key("popup-item-", &sub.id, |anchor| {
+            popover::place(s.knobs(), surface, anchor, Side::Right, Align::Start, gap)
+        }));
         parent = &sub.menu;
     }
     (h.wrap_modal)(over_modal, layer)
@@ -326,7 +319,7 @@ pub(super) fn surface_impl<S: PopupHost + 'static>(p: &Pal, menu: &Menu, active:
 fn make_surface<S: PopupHost + 'static>(
     p: &Pal,
     name: &str,
-    label: String,
+    label: &str,
     takes_keys: bool,
     watch_leave: bool,
 ) -> El {
@@ -407,7 +400,7 @@ fn build_ops(
     let surface = (h.make_surface)(
         p,
         &inner::menu_name(spec.level, SURFACE, "popup-submenu"),
-        menu.label.clone(),
+        menu.label.as_str(),
         takes_keys,
         watch_leave,
     );

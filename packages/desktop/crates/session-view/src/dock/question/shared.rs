@@ -89,7 +89,7 @@ pub(super) fn hover_option<S: DockHost>(s: &mut S, bound: &BoundRequest, option:
         }
         let d = s.dock();
         let (tab, focus) = place_for(d, id, fields);
-        if editing_key(d, id, &fields[tab].key) {
+        if d.confirm.is_for(id) || editing_key(d, id, &fields[tab].key) {
             return None;
         }
         Some((d.state.for_form(id).is_none(), focus))
@@ -223,24 +223,35 @@ pub(super) fn initial_focus_for(d: &Dock, form_id: &str, fields: &[Field]) -> St
     let (tab, _) = place_for(d, form_id, fields);
     let field = &fields[tab];
     let n = row_count(field);
-    if n == 0 || (!d.custom.is_empty() && d.custom_on(&format!("{form_id}/{}", field.key)) && has_typed_text_for(d, form_id, &field.key, false)) {
+    if n == 0 && !has_custom(field) {
+        "q-dismiss".to_owned()
+    } else if has_custom(field)
+        && (n == 0 || (!d.custom.is_empty() && d.custom_on(&format!("{form_id}/{}", field.key)) && has_typed_text_for(d, form_id, &field.key, false)))
+    {
         "q-input".to_owned()
     } else {
         format!("q-options-{tab}")
     }
 }
 
-pub(super) fn press_option<S: DockHost>(s: &mut S, bound: &BoundRequest, i: usize, tx: &mut Tx) {
+pub(super) fn press_option<S: DockHost>(s: &mut S, bound: &std::rc::Rc<BoundRequest>, expected_tab: usize, i: usize, tx: &mut Tx) {
     let Some(f) = asking_for(s, bound) else { return };
-    s.dock().note_interacted(&f.id);
+    if busy(s, &f) || s.dock().confirm.is_for(&f.id) {
+        return;
+    }
     let (tab, _) = place(s, &f);
+    if tab != expected_tab {
+        return;
+    }
+    let Some(value) = option_value(&f, tab, i) else { return };
+    s.dock().note_interacted(&f.id);
     select(s, &f, tab, i);
     let d = dock(s, &f);
     d.focus = i;
     let modality = InputModality::from_visible(tx.focus_visible());
     step(&mut d.state, Event::Highlight { option: i, modality });
     if !f.multi(tab) {
-        next(s, &f, tx);
+        ops::question_confirm_single(s, &f, std::rc::Rc::clone(bound), tab, value, tx);
     }
 }
 
@@ -268,7 +279,7 @@ pub(super) fn attach_option_content(base: El, p: &Pal, opt: OptionContent<'_>) -
     let base = if opt.desc.is_empty() { base } else { base.description(opt.desc.to_owned()) };
     base
         .no_focus_ring()
-        .child(mark(p, opt.multi, opt.picked, opt.instant, opt.unpicked))
+        .children(opt.multi.then(|| mark(p, opt.picked, opt.instant, opt.unpicked)))
         .child(main)
         .children((opt.idx < 9).then(|| shortcut(p, opt.idx + 1, opt.picked, opt.instant)))
 }
@@ -285,7 +296,7 @@ pub(super) struct CustomInputSpec<S> {
     pub placeholder_ink: Color,
     pub on_focus: fn(&mut S, &Form, usize),
     pub on_change: fn(&mut S, &Form, usize),
-    pub on_key: fn(&mut S, Form, &KeyEvent, &mut Tx) -> bool,
+    pub on_key: fn(&mut S, &std::rc::Rc<BoundRequest>, Form, &KeyEvent, &mut Tx) -> bool,
 }
 
 #[inline(never)]
@@ -327,20 +338,22 @@ pub(super) fn build_custom_input<S: DockHost>(s: &S, p: &Pal, f: &Form, bound: &
                 }
                 Some(s.dock_mut().typed_mut(&id, &field_key))
             })
-            .on_focus_change(move |s: &mut S, focused: bool, _tx: &mut Tx| {
+            .on_focus_change(move |s: &mut S, focused: bool, tx: &mut Tx| {
                 if focused && let Some(f) = asking_for(s, &b_focus) {
                     s.composer_edit_mut().focused = false;
+                    ops::question_cancel_confirm(s, tx);
                     on_focus(s, &f, place(s, &f).0);
                 }
             })
-            .on_input_change(move |s: &mut S, _| {
+            .on_input_change(move |s: &mut S, tx: &mut Tx| {
                 if let Some(f) = asking_for(s, &b_change) {
+                    ops::question_cancel_confirm(s, tx);
                     on_change(s, &f, place(s, &f).0);
                 }
             })
             .on_input_key(move |s: &mut S, ev, tx| {
                 let Some(f) = asking_for(s, &b_key) else { return false };
-                s.dock_dictation_key(ev, tx) || on_key(s, f, ev, tx)
+                s.dock_dictation_key(ev, tx) || on_key(s, &b_key, f, ev, tx)
             });
     } else {
         input = input.disabled(true).focusable(false);
@@ -471,9 +484,9 @@ pub(super) fn progress<S: DockHost>(s: &S, p: &Pal, f: &Form, bound: &std::rc::R
     }))
 }
 
-/// `question-option-check` (`question-prompt.css:255-317`, `question-answer-composer.css:145-147`).
-pub(super) fn mark(p: &Pal, multi: bool, picked: bool, keyboard: bool, unpicked: Option<Color>) -> El {
-    let b = el().key("box").size(16.0, 16.0).center().radius(if multi { 4.0 } else { 8.0 }).motion(Spring::NONE);
+/// Multi-select checkbox mark (`question-option-check`, `question-prompt.css:255-317`).
+pub(super) fn mark(p: &Pal, picked: bool, keyboard: bool, unpicked: Option<Color>) -> El {
+    let b = el().key("box").size(16.0, 16.0).center().radius(4.0).motion(Spring::NONE);
     let b = if picked {
         b.fill(p.bg_accent).gradient(Color::WHITE.alpha(0.2), Color::WHITE.alpha(0.0))
     } else if let Some(fill) = unpicked {
@@ -481,12 +494,8 @@ pub(super) fn mark(p: &Pal, multi: bool, picked: bool, keyboard: bool, unpicked:
     } else {
         b.fill(p.bg_base).gradient(Color::WHITE.alpha(0.06), Color::WHITE.alpha(0.0))
     };
-    let b = if picked && !multi { b } else { b.box_shadow(Shadow { spread: 0.5, color: p.q.border_strong, inset: true, ..Shadow::default() }) };
-    let inner = if multi {
-        icon(&ic::CHECK, 16.0).key("check").color(p.icon_contrast)
-    } else {
-        el().key("dot").size(6.0, 6.0).radius(3.0).fill(p.q.dot).box_shadow(Shadow { y: 0.5, blur: 0.5, color: Color::BLACK.alpha(0.4), ..Shadow::default() })
-    };
+    let b = b.box_shadow(Shadow { spread: 0.5, color: p.q.border_strong, inset: true, ..Shadow::default() });
+    let inner = icon(&ic::CHECK, 16.0).key("check").color(p.icon_contrast);
     el().key("mark").size(16.0, 20.0).center().child(b.child(inner.opacity(if picked { 1.0 } else { 0.0 }).opacity_motion(feedback(keyboard))))
 }
 

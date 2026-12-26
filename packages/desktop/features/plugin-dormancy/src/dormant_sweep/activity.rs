@@ -106,6 +106,7 @@ pub(super) fn reclaim_orphaned_app_halves(host: &mut dyn PluginDormancyHost) -> 
     for id in candidates {
         if !app_half_busy(host, &id) {
             host.run(DormancyAction::StopAppHalf(&id));
+            #[cfg(not(target_arch = "wasm32"))]
             eprintln!("plugins: {id} app half stops (orphaned)");
             stopped = true;
         }

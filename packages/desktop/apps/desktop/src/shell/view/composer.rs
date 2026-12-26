@@ -8,6 +8,7 @@ use opencode_i18n::t;
 
 mod dock;
 mod keys;
+mod scroll;
 mod toolbar;
 pub(super) mod touch;
 
@@ -16,6 +17,10 @@ pub(super) use dock::composer_dock;
 #[cfg(all(not(target_arch = "wasm32"), feature = "stories"))]
 pub(crate) use dock::composer_in;
 pub(crate) use dock::{COMPOSER_EDITOR_REGION, note_draft_title_rendered};
+pub(crate) use scroll::{
+    EDITOR_SCROLL, forget_editor_scroll, forget_editor_scroll_for, note_editor_scroll_commit,
+    note_editor_scroll_narrow_flip, sync_editor_scroll,
+};
 pub(super) use dock::{
     composer, composer_chrome_stamp_hash, composer_dock_hash, composer_dock_with, composer_retained,
     composer_draft_body_hash, composer_launch_token, draft_title_hash, selected_model_badge,
@@ -87,6 +92,7 @@ pub(super) fn note_submit_rendered(s: &App) {
 }
 
 pub(super) fn record_session_chrome_stamp(s: &App, stamp: Option<u64>) {
+    note_editor_scroll_commit(s);
     let Some(slot) = s.kernel.slots.try_untracked(&dock::COMPOSER_EDITOR_REGION) else { return };
     slot.last_chrome_stamp.set(stamp);
     if stamp.is_none() {
@@ -383,6 +389,12 @@ impl ComposerHost for App {
         bytes: &[u8],
     ) -> Option<session_view::composer::attachments::PasteOutcome> {
         Some(self.stage_pasted_image(mime, ext, bytes))
+    }
+    fn composer_stage_pasted_text(
+        &mut self,
+        text: &str,
+    ) -> Option<session_view::composer::attachments::PasteOutcome> {
+        Some(self.stage_pasted_text(text))
     }
     fn composer_paste_rejected(&mut self, title: &str, description: &str) {
         crate::status_toast::fail(self, title, description);

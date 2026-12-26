@@ -190,11 +190,7 @@ impl App {
         if opened && was_open {
             tx.instant();
             self.close_settings();
-            if self.has_composer() && crate::auto_focus_composer(tx) {
-                self.composer.focused = true;
-            } else {
-                tx.blur();
-            }
+            crate::settings::focus_session_heading_or_composer(self, true, tx);
         }
         opened
     }
@@ -329,7 +325,14 @@ impl Feature<App> for SettingsFeature {
                 .with_dismiss(|s, tx| split::dismiss_overlay(s, tx, SettingsOverlay::ProviderRemoval)),
         );
         use crate::tick::stage;
-        builder.schedule(stage::INGEST_LOCAL, "settings.split", |s, _, tx| split::poll(s, tx));
+        builder.schedule(stage::INGEST_LOCAL, "settings.split", |s, _, tx| {
+            #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+            crate::workspace::search::unicode_split::request_when_chunk_loaded("settings");
+            let changed = split::poll(s, tx);
+            #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+            crate::workspace::search::unicode_split::request_when_chunk_loaded("settings");
+            changed
+        });
         builder.schedule(stage::INGEST_LOCAL, "settings.search", |s, _, tx| {
             split::poll_with(s, |m, s| (m.poll_search_and_models)(s, tx))
         }).after("settings.split");
@@ -357,8 +360,20 @@ impl Feature<App> for SettingsFeature {
         }).after("settings.project");
         #[cfg(target_arch = "wasm32")]
         {
+            #[cfg(not(rune_wasm_split))]
+            {
+                builder.add_setup("settings_pages.eager", |_, _| split::install_page_bridges());
+                builder.add_setup("search_unicode.eager", |_, _| {
+                    crate::workspace::search::unicode_split::install_eager();
+                });
+            }
             #[cfg(rune_wasm_split)]
-            builder.add_setup("theme_catalog.waker", theme_split::setup_waker);
+            {
+                builder.add_close("settings.close", split::on_close);
+                builder.add_setup("theme_catalog.waker", theme_split::setup_waker);
+                builder.add_setup("search_unicode.waker", crate::workspace::search::unicode_split::setup_waker);
+                builder.add_close("search_unicode.close", crate::workspace::search::unicode_split::on_close);
+            }
             builder.add_setup("settings.themes_waker", |_, w| {
                 opencode_ui::themes::register_waker(w);
             });

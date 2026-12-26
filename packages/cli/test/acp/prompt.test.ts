@@ -277,6 +277,21 @@ describe("acp prompt turns over the wire", () => {
     })
   })
 
+  test("keeps a slash command's multiline arguments verbatim (#69010)", async () => {
+    await using acp = await startWire()
+    acp.server.catalog.commands = [reviewCommand]
+    await acp.initialize()
+    const session = await acp.newSession()
+
+    await acp.prompt(session.sessionId, '/review def greet():\n    return "hello  world"')
+    await acp.prompt(session.sessionId, "/review\n  indented first line")
+
+    expect(acp.server.submissions).toEqual([
+      expect.objectContaining({ kind: "command", name: "review", text: 'def greet():\n    return "hello  world"' }),
+      expect.objectContaining({ kind: "command", name: "review", text: "  indented first line" }),
+    ])
+  })
+
   test("reports a slash command's own failure message (#65715)", async () => {
     await using acp = await startSession({
       fetch: (request) =>
@@ -639,6 +654,18 @@ describe("acp prompt turns over the wire", () => {
       { sessionUpdate: "compaction_summary_chunk", compactionId, content: { type: "text", text: "partial" } },
       { sessionUpdate: "compaction_update", compactionId, status: "cancelled", summary: null },
     ])
+  })
+
+  test("streams a later wake after cancelling a prompt without a tracked child or shell", async () => {
+    await using acp = await startSession(held)
+    const sessionID = acp.sessionId
+    const prompt = acp.prompt(sessionID, "hold")
+    await admitted(acp, sessionID)
+    await acp.notify("session/cancel", { sessionId: sessionID })
+    expect(await prompt).toMatchObject({ stopReason: "cancelled" })
+
+    acp.server.send(...turn(sessionID, "msg_notice", textDelta(sessionID, "msg_wake", "after cancel")))
+    await acp.waitForUpdate(({ update }) => update.sessionUpdate === "agent_message_chunk" && update.content.type === "text" && update.content.text === "after cancel")
   })
 
   test("$/cancel_request on the prompt request cancels the turn like session/cancel", async () => {

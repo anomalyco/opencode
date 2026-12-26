@@ -15,6 +15,7 @@ import { httpClient } from "@opencode/util/effect/app-node-platform"
 import { Model } from "./model.js"
 import { AISDKNative } from "./aisdk-native.js"
 import { Provider } from "./provider.js"
+import { ProviderPackages } from "./provider-packages.js"
 import { Variant } from "./variant.js"
 import { KV } from "./kv.js"
 import { bundled } from "./models-dev/bundled.js"
@@ -294,13 +295,28 @@ const normalize = Effect.fnUntraced(function* (catalog: Record<string, unknown>,
       return model && target ? [{ model, route: target }] : []
     })
     if (sources.length === 0) return []
-    // v2 lists APIs per model, so the provider defaults are what most of its models use. A model that
-    // builds its own URL would inherit a provider baseURL, so then every model carries its own instead.
-    const packaged = sources.filter((source) => source.route.package !== undefined)
-    const packageName = mostCommon(packaged.map((source) => source.route.package))
+    // v2 lists APIs per model, so the provider defaults come from its chat models when it has any
+    // (falling back to all packaged models otherwise), and its baseURL is paired with that package.
+    // A model that builds its own URL would inherit a provider baseURL, so then every model carries its own instead.
+    const packaged = sources.filter(
+      (source): source is typeof source & { readonly route: { readonly package: string } } =>
+        source.route.package !== undefined,
+    )
+    const allHaveURL = packaged.every((source) => source.route.baseURL !== undefined)
+    const chat = packaged.filter((source) => source.model.type === "chat")
+    const candidates = chat.length > 0 ? chat : packaged
+    const packageName = ProviderPackages.mostCommon(
+      candidates.map((source) => source.route.package),
+      (a, b) => ProviderPackages.comparePackage(providerID, a, b, allHaveURL ? undefined : BUILDS_OWN_URL),
+    )
     if (!packageName) return []
-    const urls = packaged.map((source) => source.route.baseURL)
-    const baseURL = urls.every((url) => url !== undefined) ? mostCommon(urls) : undefined
+    const baseURL = allHaveURL
+      ? ProviderPackages.mostCommon(
+          candidates.flatMap((source) =>
+            source.route.package === packageName && source.route.baseURL !== undefined ? [source.route.baseURL] : [],
+          ),
+        )
+      : undefined
     const info = {
       id: providerID,
       name: item.name,
@@ -309,6 +325,7 @@ const normalize = Effect.fnUntraced(function* (catalog: Record<string, unknown>,
       ...(baseURL ? { settings: { baseURL } } : {}),
     } satisfies Provider.Info
     const ids = new Set(sources.map((source) => source.model.id))
+    let needsSpeeds = false
     const build = (speeds: boolean) =>
       sources.flatMap((source) => {
         const baseCost = cost(source.model.cost)
@@ -322,10 +339,10 @@ const normalize = Effect.fnUntraced(function* (catalog: Record<string, unknown>,
         const modes = entries(source.model.experimental?.modes, decodeMode)
         // Each service tier is a model of its own ("gpt-5.5-fast"), marked as a speed of this one. Only the request
         // code of an @opencode/ai package knows where a tier goes in the request.
-        const tiers =
-          speeds && !Provider.isAISDK(source.route.package)
-            ? [...(source.model.capabilities.service_tier ?? [])].sort((a, b) => tierRank(a) - tierRank(b))
-            : []
+        const supported = Provider.isAISDK(source.route.package) ? undefined : source.model.capabilities.service_tier
+        // Even non-tier modes can contribute dated prices on the second pass.
+        if (modes.length || supported?.length) needsSpeeds = true
+        const tiers = speeds && supported ? [...supported].sort((a, b) => tierRank(a) - tierRank(b)) : []
         const speed = (name: string, tier: string) => ({
           name: `${source.model.name} ${name.charAt(0).toUpperCase()}${name.slice(1)}`,
           variants,
@@ -365,13 +382,13 @@ const normalize = Effect.fnUntraced(function* (catalog: Record<string, unknown>,
         ]
       })
     const models = build(false)
-    const speeds = build(true)
+    const speeds = needsSpeeds ? build(true) : undefined
     return [
       {
         info,
         models,
         // Only providers with a model served at other speeds carry the second list.
-        ...(speeds.some((model) => model.experimental?.speed) ? { speeds } : {}),
+        ...(speeds?.some((model) => model.experimental?.speed) ? { speeds } : {}),
         ...(voices.length > 0 ? { voices } : {}),
         environment: [...item.env],
         ...(providerID === Provider.ID.openai && Object.keys(subscriptions).length > 0 ? { subscriptions } : {}),
@@ -507,15 +524,6 @@ function loadable(opencodeai: string | undefined, unknown: Set<string>) {
   if (!name?.startsWith("@opencode/ai/") || Provider.builtinPackages.has(name)) return opencodeai
   unknown.add(name)
   return undefined
-}
-
-function mostCommon<T>(values: readonly T[]) {
-  const counts = new Map<T, number>()
-  for (const value of values) counts.set(value, (counts.get(value) ?? 0) + 1)
-  return [...counts].reduce<[T, number] | undefined>(
-    (best, entry) => (!best || entry[1] > best[1] ? entry : best),
-    undefined,
-  )?.[0]
 }
 
 function released(date: string) {
@@ -974,6 +982,7 @@ async function gunzipJson(input: string): Promise<unknown> {
 function isSnapshotArray(value: unknown): value is readonly Snapshot[] {
   return (
     Array.isArray(value) &&
+    value.length > 0 &&
     value.every((item) => {
       if (typeof item !== "object" || item === null || !("info" in item) || !("models" in item)) return false
       return (
@@ -1070,7 +1079,8 @@ export const layer = (options?: Options) =>
       const bus = yield* Bus.Service
       const app = yield* App.Service
       const kv = yield* KV.Service
-      const http = (yield* HttpClient.HttpClient).pipe(
+      const client = yield* HttpClient.HttpClient
+      const http = client.pipe(
         HttpClient.retryTransient({
           retryOn: "errors-and-responses",
           times: 2,
@@ -1222,9 +1232,9 @@ export const layer = (options?: Options) =>
             const response = yield* fetchApi()
             if (!response) return []
             const catalog = yield* decodeCatalog(response.text)
-            if (Object.keys(catalog).length === 0) return []
             const dateCosts: DateCost[] = []
             const snapshots = yield* normalize(catalog, dateCosts)
+            if (snapshots.length === 0) return []
             yield* writeCache(snapshots, dateCosts, response.etag, bodyDigest(response.text))
             return applyDateCosts(snapshots, dateCosts, utcDay())
           }),
@@ -1268,12 +1278,13 @@ export const layer = (options?: Options) =>
               }
               if (!response || !digest) return
               const catalog = yield* decodeCatalog(response.text)
-              if (Object.keys(catalog).length === 0) {
+              const dateCosts: DateCost[] = []
+              const snapshots = yield* normalize(catalog, dateCosts)
+              // A nonempty response (e.g. an error object) can still have no usable providers.
+              if (snapshots.length === 0) {
                 yield* Effect.logWarning("Ignored empty models.dev catalog")
                 return
               }
-              const dateCosts: DateCost[] = []
-              const snapshots = yield* normalize(catalog, dateCosts)
               yield* writeCache(snapshots, dateCosts, response.etag, digest)
               memory.pending = { snapshots, dateCosts }
               yield* invalidate

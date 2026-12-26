@@ -1,10 +1,12 @@
 //! Serial write-lane execution: dispatches `Write` requests onto `Server`, hands off long-running
-//! `/shell` and `/command` POSTs so subsequent writes are not starved, and boxes the rare dead-lane
-//! disconnect fallback so the router task stays compact.
+//! `/shell` and `/command` POSTs so subsequent writes are not starved, and boxes `handle_write`
+//! so both the session write lane and disconnect fallback share one poll state machine.
 
 #![forbid(unsafe_code)]
 
 use std::ops::ControlFlow;
+#[cfg(target_arch = "wasm32")]
+use std::sync::OnceLock;
 #[cfg(not(target_arch = "wasm32"))]
 use std::sync::mpsc::channel;
 use std::sync::mpsc::{Receiver, Sender};
@@ -27,7 +29,9 @@ const SEQUENCE_HANDOFF_MS: u64 = 250;
 /// allocates or holds a `serde_json::Value` / `Map` (or clones `session` / `title` up front)
 /// across its suspension points.
 enum SessionWriteTag {
+    #[cfg(not(target_arch = "wasm32"))]
     Rename { session: String, title: String },
+    #[cfg(not(target_arch = "wasm32"))]
     Delete(String),
     Archive(String),
     Unarchive(String),
@@ -36,9 +40,11 @@ enum SessionWriteTag {
 impl SessionWriteTag {
     fn into_json(self, ok: bool) -> serde_json::Value {
         match self {
+            #[cfg(not(target_arch = "wasm32"))]
             Self::Rename { session, title } => {
                 serde_json::json!({ "kind": "rename", "sessionID": session, "title": title, "ok": ok })
             }
+            #[cfg(not(target_arch = "wasm32"))]
             Self::Delete(session) => serde_json::json!({ "kind": "delete", "sessionID": session, "ok": ok }),
             Self::Archive(session) => serde_json::json!({ "kind": "archive", "sessionID": session, "ok": ok }),
             Self::Unarchive(session) => serde_json::json!({ "kind": "unarchive", "sessionID": session, "ok": ok }),
@@ -105,6 +111,113 @@ fn finish_session_write(
     }
     let data = tag.into_json(result.is_ok());
     finish_msg(inbox_tx, wake, Incoming::SessionWrite { data, error: result.err() })
+}
+
+#[cfg(target_arch = "wasm32")]
+enum SessionMenuWrite {
+    Rename { session: String, title: String },
+    Delete(String),
+}
+
+#[cfg(target_arch = "wasm32")]
+type SessionMenuWriteHook =
+    fn(SessionMenuWrite, Option<Ticket>, Server, Sender<Incoming>, Waker) -> BoxFuture<'static, ControlFlow<()>>;
+
+#[cfg(target_arch = "wasm32")]
+static SESSION_MENU_WRITE_HOOK: OnceLock<SessionMenuWriteHook> = OnceLock::new();
+
+#[cfg(target_arch = "wasm32")]
+#[cold]
+#[inline(never)]
+fn run_session_menu_write(
+    write: SessionMenuWrite,
+    ticket: Option<Ticket>,
+    server: Server,
+    inbox_tx: Sender<Incoming>,
+    wake: Waker,
+) -> BoxFuture<'static, ControlFlow<()>> {
+    Box::pin(async move {
+        let (result, kind, session, title) = match write {
+            SessionMenuWrite::Rename { session, title } => {
+                let res = server.rename_session(&session, &title).await;
+                (res, "rename", session, Some(title))
+            }
+            SessionMenuWrite::Delete(session) => {
+                let res = server.delete_session(&session).await;
+                (res, "delete", session, None)
+            }
+        };
+        if let Some(ticket) = ticket {
+            return finish_msg(&inbox_tx, &wake, Incoming::Settled { ticket, result: result.map(|()| None) });
+        }
+        let ok = result.is_ok();
+        let data = match title {
+            Some(title) => serde_json::json!({ "kind": kind, "sessionID": session, "title": title, "ok": ok }),
+            None => serde_json::json!({ "kind": kind, "sessionID": session, "ok": ok }),
+        };
+        finish_msg(&inbox_tx, &wake, Incoming::SessionWrite { data, error: result.err() })
+    })
+}
+
+/// Installs the `wasm32` write-lane handler for `Write::Rename` and `Write::Delete` (idempotent).
+///
+/// Gated strictly on `target_arch = "wasm32"` because `opencode-kit` has no `build.rs` check-cfg
+/// for split web builds. `opencode-desktop` calls this inside the lazy `session_menu` chunk on
+/// split builds, and eagerly during setup before Frame 0 on unsplit `wasm32` builds.
+#[cfg(target_arch = "wasm32")]
+#[doc(hidden)]
+#[inline(never)]
+pub fn install_session_menu_write_hook() {
+    if SESSION_MENU_WRITE_HOOK.get().is_none() {
+        SESSION_MENU_WRITE_HOOK.set(run_session_menu_write).ok();
+    }
+}
+
+#[cfg(target_arch = "wasm32")]
+enum RewindWrite {
+    Stage { session: String, message: String, settle: bool },
+    Clear(String),
+}
+
+#[cfg(target_arch = "wasm32")]
+type RewindWriteHook = fn(RewindWrite, Server) -> BoxFuture<'static, Result<(), WireError>>;
+
+#[cfg(target_arch = "wasm32")]
+static REWIND_WRITE_HOOK: OnceLock<RewindWriteHook> = OnceLock::new();
+
+#[cfg(target_arch = "wasm32")]
+#[cold]
+#[inline(never)]
+fn run_rewind_write(write: RewindWrite, server: Server) -> BoxFuture<'static, Result<(), WireError>> {
+    Box::pin(async move {
+        match write {
+            RewindWrite::Stage { session, message, settle } => {
+                if settle {
+                    server.revert_to(&session, &message).await
+                } else {
+                    server.revert_stage(&session, &message).await
+                }
+                .map(|_| ())
+            }
+            RewindWrite::Clear(session) => server.revert_clear(&session).await,
+        }
+    })
+}
+
+/// Installs the `wasm32` write-lane handler for `Write::RevertStage` and `Write::RevertClear`
+/// (idempotent).
+///
+/// Gated strictly on `target_arch = "wasm32"` because `opencode-kit` has no `build.rs` check-cfg
+/// for split web builds. `opencode-desktop` calls this inside the lazy `history` chunk's
+/// `RewindHost::send_write` on split builds, and eagerly during setup before Frame 0 on unsplit
+/// `wasm32` builds.
+#[cfg(target_arch = "wasm32")]
+#[doc(hidden)]
+#[inline(never)]
+pub fn install_rewind_write_hook() {
+    if REWIND_WRITE_HOOK.get().is_none() {
+        REWIND_WRITE_HOOK.set(run_rewind_write).ok();
+    }
 }
 
 /// Delivers the settlement of a handed-off `/shell` or `/command` execution POST to the inbox.
@@ -203,11 +316,10 @@ async fn handoff_exec(
     None
 }
 
-/// Cold disconnect-fallback wrapper boxing [`handle_write`] as a `Pin<Box<dyn Future>>` (via
-/// [`BoxFuture`], `+ Send + 'static` on native and `!Send`-compatible `+ 'static` on `wasm32`) so
-/// the `"opencode-write"` router task neither embeds `handle_write`'s future frame nor duplicates
-/// its direct `.await` expansion when a lane disconnects.
-#[cold]
+/// Boxes [`handle_write`] as a `Pin<Box<dyn Future>>` (via [`BoxFuture`], `+ Send + 'static` on
+/// native and `!Send`-compatible `+ 'static` on `wasm32`) so both the `"opencode-write-session"`
+/// lane and the `"opencode-write"` disconnect fallback share the single boxed `handle_write` poll
+/// state machine without embedding its future frame.
 #[inline(never)]
 pub(super) fn handle_write_boxed(
     w: Write,
@@ -218,7 +330,7 @@ pub(super) fn handle_write_boxed(
     Box::pin(handle_write(w, server, inbox_tx, wake))
 }
 
-pub(super) async fn handle_write(w: Write, server: Server, inbox_tx: Sender<Incoming>, wake: Waker) -> ControlFlow<()> {
+async fn handle_write(w: Write, server: Server, inbox_tx: Sender<Incoming>, wake: Waker) -> ControlFlow<()> {
     #[cfg(not(target_arch = "wasm32"))]
     let (mut gate, w) = match w {
         Write::Gated { gate, write } => (Some(gate), *write),
@@ -334,14 +446,26 @@ pub(super) async fn handle_write(w: Write, server: Server, inbox_tx: Sender<Inco
             }
         }
         Write::Shell { session, id, command } => server.shell(&session, id.as_deref(), &command).await,
+        #[cfg(not(target_arch = "wasm32"))]
         Write::Rename { session, title } => {
             let res = server.rename_session(&session, &title).await;
             return finish_session_write(SessionWriteTag::Rename { session, title }, ticket, res, &inbox_tx, &wake);
         }
+        #[cfg(not(target_arch = "wasm32"))]
         Write::Delete(session) => {
             let res = server.delete_session(&session).await;
             return finish_session_write(SessionWriteTag::Delete(session), ticket, res, &inbox_tx, &wake);
         }
+        #[cfg(target_arch = "wasm32")]
+        Write::Rename { session, title } => match SESSION_MENU_WRITE_HOOK.get().copied() {
+            Some(run) => return run(SessionMenuWrite::Rename { session, title }, ticket, server, inbox_tx, wake).await,
+            None => Err("session_menu write handler is not loaded".into()),
+        },
+        #[cfg(target_arch = "wasm32")]
+        Write::Delete(session) => match SESSION_MENU_WRITE_HOOK.get().copied() {
+            Some(run) => return run(SessionMenuWrite::Delete(session), ticket, server, inbox_tx, wake).await,
+            None => Err("session_menu write handler is not loaded".into()),
+        },
         Write::Archive(session) => {
             let res = server.archive(&session).await;
             return finish_session_write(SessionWriteTag::Archive(session), ticket, res, &inbox_tx, &wake);
@@ -369,10 +493,22 @@ pub(super) async fn handle_write(w: Write, server: Server, inbox_tx: Sender<Inco
             }
             Ok(())
         }
+        #[cfg(not(target_arch = "wasm32"))]
         Write::RevertStage { session, message, settle } => {
             if settle { server.revert_to(&session, &message).await } else { server.revert_stage(&session, &message).await }.map(|_| ())
         }
+        #[cfg(not(target_arch = "wasm32"))]
         Write::RevertClear(session) => server.revert_clear(&session).await,
+        #[cfg(target_arch = "wasm32")]
+        Write::RevertStage { session, message, settle } => match REWIND_WRITE_HOOK.get().copied() {
+            Some(run) => run(RewindWrite::Stage { session, message, settle }, server).await,
+            None => Err("rewind write handler is not loaded".into()),
+        },
+        #[cfg(target_arch = "wasm32")]
+        Write::RevertClear(session) => match REWIND_WRITE_HOOK.get().copied() {
+            Some(run) => run(RewindWrite::Clear(session), server).await,
+            None => Err("rewind write handler is not loaded".into()),
+        },
         Write::RevertCommit(session) => server.revert_commit(&session).await,
         Write::SendFromRevert { session, prompt } if prompt.command.is_some() && ticket.is_none() => match server.prepare_from_revert(&session, &prompt).await {
             Err(e) => Err(e),

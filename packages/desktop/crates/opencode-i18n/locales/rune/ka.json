@@ -13,7 +13,7 @@
   "rune.a11y.terminal.leave": "F6 გადადის შემდეგ პანელზე. Ctrl+F6 ტერმინალს F6-ს უგზავნის.",
   "rune.a11y.terminal.output": "{{count}} ხაზი. ბოლო: {{last}}",
   "rune.a11y.turn": "მოთხოვნა {{turn}} / {{turns}}: {{text}}",
-  "rune.a11y.turnFromEnd": "მოთხოვნა ბოლოდან {{back}}: {{text}}",
+  "rune.a11y.turnFromEnd": "მოთხოვნა {{turn}} / {{turns}} ჩატვირთული: {{text}}",
   "rune.a11y.working": "მუშაობს",
   "rune.attach.failed": "ფაილის მიმაგრება ვერ მოხერხდა",
   "rune.attach.folder": "{{name}} საქაღალდეა. მიმაგრება მხოლოდ ფაილების შეიძლება.",
@@ -143,6 +143,7 @@
   "rune.image.openPreview": "გადახედვაში გახსნა",
   "rune.image.save": "სურათის შენახვა როგორც…",
   "rune.jobs.readOnly": "ეს ფანჯარა მხოლოდ წასაკითხადაა. მოქმედებისთვის ხელახლა გაუშვით --read-only-ის გარეშე.",
+  "rune.location.home": "საწყისი საქაღალდე",
   "rune.menu.edit.find": "ძიება…",
   "rune.menu.edit.findNext": "შემდეგის პოვნა",
   "rune.menu.edit.findPrevious": "წინას პოვნა",
@@ -181,6 +182,8 @@
   "rune.session.reconnecting": "ხელახლა დაკავშირება…",
   "rune.session.slowCopy": "ეს სერვერი ნელა პასუხობს · ნაჩვენებია შენახული",
   "rune.session.untitled": "უსათაურო სესია",
+  "rune.settings.experimental.row.homeFolder.description": "მიამაგრეთ საწყისი საქაღალდე პროექტის ამრჩეველში და დაიწყეთ ახალი სესიები იქ, როცა პროექტი არჩეული არ არის.",
+  "rune.settings.experimental.row.homeFolder.title": "საწყისი საქაღალდე",
   "rune.settings.experimental.row.smoothTimeline.description": "მოლოდინში და რიგში მყოფი შეტყობინებების რბილად ჩასმა მიღებისთანავე.",
   "rune.settings.experimental.row.smoothTimeline.title": "გლუვი ქრონოლოგია",
   "rune.settings.general.row.terminalMarks.description": "უშვებს {{shell}}-ს სკრიპტით, რომელიც მონიშნავს ყოველ ბრძანებას, როგორ დასრულდა და მის საქაღალდეს, რომ მათ შორის გადახტეთ. თქვენი პროფილი არ იცვლება.",
@@ -398,5 +401,7 @@
   "rune.navigation.view.row": "ჩვენება",
   "rune.rename.auto": "ავტომატური",
   "rune.sections.addTo": "სექციაში დამატება",
-  "rune.sidebar.unsentDraft": "გაუგზავნელი მონახაზი"
+  "rune.sidebar.unsentDraft": "გაუგზავნელი მონახაზი",
+  "rune.settings.appearance.row.screenReader.title": "ეკრანის წამკითხველი",
+  "rune.settings.appearance.row.screenReader.description": "ჩატის სტატუსის გამოცხადება და ეკრანის წამკითხველის მხარდაჭერის ჩართვა, ან ავტომატური ამოცნობა"
 }

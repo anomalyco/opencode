@@ -15,15 +15,23 @@ const CONNECT_DEADLINE: Duration = Duration::from_secs(30);
 /// responding. Any message at all is an answer.
 const ANSWER_DEADLINE: Duration = Duration::from_secs(5);
 
+/// Whether a `CdpCall` may wait on a guest JavaScript promise past `ANSWER_DEADLINE`.
+fn awaits_guest_promise(method: &str, params: &serde_json::Value) -> bool {
+    matches!(method, "Runtime.evaluate" | "Runtime.callFunctionOn")
+        && params.get("awaitPromise").and_then(serde_json::Value::as_bool) == Some(true)
+}
+
 /// Whether the engine answers `msg` with a message of its own soon.
 pub(super) fn expects_answer(msg: &HostMsg) -> bool {
+    if let HostMsg::CdpCall { method, params, .. } = msg {
+        return !awaits_guest_promise(method, params);
+    }
     matches!(
         msg,
         HostMsg::Hello { .. }
             | HostMsg::OpenTab { .. }
             | HostMsg::Navigate { .. }
             | HostMsg::Reload { .. }
-            | HostMsg::CdpCall { .. }
             | HostMsg::SiteCookies { .. }
             | HostMsg::ClearSite { .. }
             | HostMsg::ListExtensions { .. }

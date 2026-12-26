@@ -1,15 +1,33 @@
 import { AI, StreamEvent } from "@opencode/ai/effect"
 import { ChatCompletions } from "@opencode/ai/apis"
 import { TestLLM } from "@opencode/ai/testing"
+import { Agent } from "@opencode/core/agent"
+import { CodeModeAgents } from "@opencode/core/codemode/agents"
+import { CodeModeRepl } from "@opencode/core/codemode/repl"
+import { Config } from "@opencode/core/config"
+import { Flag } from "@opencode/core/flag"
+import { Permission } from "@opencode/core/permission"
+import { Skill } from "@opencode/core/skill"
+import { Tool } from "@opencode/core/tool"
+import { PluginSupervisor } from "@opencode/core/plugin/supervisor"
+import { PluginHooks } from "@opencode/core/plugin/hooks"
+import { CodeModeAgentsPlugin } from "@opencode/core/tool/plugin/codemode-agents"
+import { makeLocationNode } from "@opencode/util/effect/app-node"
+import { Plugin } from "@opencode/core/plugin"
+import { SessionDoorbell } from "@opencode/core/session/doorbell"
+import { SessionMessage } from "@opencode/core/session/message"
+import { CallID } from "@opencode/schema/tool"
 import { Bus } from "@opencode/core/bus"
 import { WriteFence } from "@opencode/core/database/write-fence"
 import { ExecutionLease } from "@opencode/core/session/execution/lease"
+import { SessionContext } from "@opencode/core/session/context"
 import { SessionEvent } from "@opencode/core/session/event"
 import { AppNodeBuilder } from "@opencode/core/effect/app-node-builder"
 import { LayerNodePlatform } from "@opencode/core/effect/app-node-platform"
 import { Database } from "@opencode/core/database/database"
 import { Job } from "@opencode/core/job"
 import { Location } from "@opencode/core/location"
+import { LocationServiceMap } from "@opencode/core/location-service-map"
 import { Model } from "@opencode/core/model"
 import { Provider } from "@opencode/core/provider"
 import { AbsolutePath } from "@opencode/core/schema"
@@ -20,9 +38,10 @@ import { SessionRunnerModel } from "@opencode/core/session/runner/model"
 import { SessionStore } from "@opencode/core/session/store"
 import { LayerNode } from "@opencode/util/effect/layer-node"
 import { Global } from "@opencode/util/global"
-import { Context, Effect, Exit, Layer } from "effect"
+import { Context, Effect, Exit, Layer, Ref } from "effect"
 import { FetchHttpClient } from "effect/http"
 import { languageModel } from "../../../ai/test/lib/model"
+import { noToolCalls, registerToolPlugin } from "../lib/tool"
 import { refuseNetwork } from "../lib/effect"
 import { tempGlobalLayer } from "./global"
 import { offlineModels } from "./models"
@@ -65,12 +84,46 @@ await Effect.runPromise(
       Effect.forkScoped,
     )
 
+    const captured = yield* Ref.make<CodeModeAgents.Implementation | undefined>(undefined)
+    const workerPlugins = makeLocationNode({
+      name: "test/recovery-worker-plugins",
+      layer: Layer.effectDiscard(
+        Effect.gen(function* () {
+          const hooks = yield* PluginHooks.Service
+          const registry = yield* CodeModeAgents.Service
+          yield* registerToolPlugin(CodeModeAgentsPlugin.Plugin, {
+            session: { hook: (name, callback, options) => hooks.register("session", name, callback, options) },
+          })
+          yield* Ref.set(captured, yield* registry.current)
+        }),
+      ),
+      deps: [
+        Agent.node,
+        Bus.node,
+        CodeModeAgents.node,
+        CodeModeRepl.node,
+        Config.node,
+        Database.node,
+        Flag.node,
+        Job.node,
+        LayerNodePlatform.aiClient,
+        Model.node,
+        Permission.node,
+        PluginHooks.node,
+        Session.node,
+        SessionContext.node,
+        SessionStore.node,
+        Skill.node,
+        Tool.node,
+      ],
+    })
     const context = yield* Layer.build(
       AppNodeBuilder.build(
         LayerNode.group([
           Session.node,
           SessionExecution.node,
           SessionRestart.node,
+          LocationServiceMap.node,
           SessionStore.node,
           Database.node,
           Bus.node,
@@ -80,6 +133,9 @@ await Effect.runPromise(
           Database.node.replace(Database.configured({ path: database })),
           Global.node.replace(Layer.succeedContext(global)),
           offlineModels,
+          ...((yield* Effect.promise(() => Bun.file(`${directory}/opencode.json`).exists()))
+            ? [PluginSupervisor.node.replace(workerPlugins)]
+            : []),
           LayerNodePlatform.aiClient.replace(
             Layer.succeedContext(Context.make(AI.Service, Context.get(ai, AI.Service))),
           ),
@@ -94,6 +150,7 @@ await Effect.runPromise(
     const execution = Context.get(context, SessionExecution.Service)
     const store = Context.get(context, SessionStore.Service)
     const restart = Context.get(context, SessionRestart.Service)
+    const locations = Context.get(context, LocationServiceMap.Service)
     const run = Effect.runForkWith(yield* Effect.context())
     process.on("message", (input: { type: string; sessionID: string; generation?: string }) => {
       run(
@@ -130,6 +187,56 @@ await Effect.runPromise(
               run: Effect.never,
             })
             send({ type: "started", sessionID: session.id, notificationID: job.notificationID })
+          }
+          if (input.type === "start-worker") {
+            yield* gate.release
+            const parent = yield* sessions.create({
+              location: Location.Ref.make({ directory: AbsolutePath.make(directory) }),
+              model,
+              permissions: [{ action: "*", resource: "*", effect: "allow" }],
+            })
+            const worker = yield* Effect.gen(function* () {
+              const plugins = yield* Plugin.Service
+              yield* plugins.awaitActivation
+              const agents = yield* Agent.Service
+              yield* agents.transform((editor) => {
+                editor.update(Agent.ID.make("fixture-worker"), (agent) => {
+                  agent.mode = "subagent"
+                })
+              })
+              const implementation = yield* Ref.get(captured)
+              if (!implementation) throw new Error("Code Mode agents plugin did not load")
+              return yield* implementation.start(
+                { agent: "fixture-worker", gate: (work) => work },
+                {
+                  sessionID: parent.id,
+                  agent: Agent.ID.make("build"),
+                  messageID: SessionMessage.ID.make("msg_worker_fixture"),
+                  id: CallID.make("call_worker_fixture"),
+                  progress: () => Effect.void,
+                  tool: noToolCalls,
+                  signal: new AbortController().signal,
+                },
+              )
+            }).pipe(Effect.provide(locations.get(parent.location)))
+            yield* worker.ask({ message: "First request" })
+            yield* execution.awaitIdle(worker.id)
+            const child = yield* sessions.create({ parentID: worker.id })
+            yield* store.claim(child.id)
+            yield* SessionDoorbell.ring(db, worker.id)
+            const job = yield* jobs.start({
+              id: "worker-background",
+              type: "generate_image",
+              background: true,
+              recovery: { kind: "image", sessionID: child.id, path: "fixture.png", model: "fixture" },
+              run: Effect.never,
+            })
+            send({
+              type: "worker-started",
+              sessionID: worker.id,
+              childID: child.id,
+              notificationID: job.notificationID,
+            })
           }
           if (input.type === "wake") {
             yield* execution.wake(sessionID)

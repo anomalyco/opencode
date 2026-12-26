@@ -16,7 +16,7 @@ use opencode_i18n::t;
 use opencode_ui::focus::FocusExt;
 use opencode_ui::palette::{Elevate as _, Pal};
 use opencode_ui::style::{HOVER_FADE, UI, UI_MED, UI_SMALL};
-use rune::{Direction, El, Icon, ScrollSpec, Span, TextStyle, Tx, col, el, icon, rich, row, text};
+use rune::{ColorSpan, Direction, El, Icon, ScrollSpec, TextStyle, Tx, col, el, icon, row, text};
 use rune_kit::ScrollBar;
 use rune_kit::diff::{FileDiff, FileStatus};
 use rune_theme_opencode::icons as ic;
@@ -533,8 +533,8 @@ fn counts(p: &Pal, adds: u32, dels: u32) -> El {
         .gap(8.0)
         .center_y()
         // `--text-diff-add-base` and `-delete-base`, which Desktop's theme points at `state-fg-*`.
-        .child(rune::el::text_fmt(format_args!("+{adds}")).dir(Direction::Ltr).font(COUNT).color(p.success))
-        .child(rune::el::text_fmt(format_args!("-{dels}")).dir(Direction::Ltr).font(COUNT).color(p.danger))
+        .child({ let s = format!("+{adds}"); let n = s.len(); text(s).dir(Direction::Ltr).font(COUNT).color(p.success).a11y_replace(0..n, format!("{adds} {}", t!("ui.sessionReview.change.added"))) })
+        .child({ let s = format!("-{dels}"); let n = s.len(); text(s).dir(Direction::Ltr).font(COUNT).color(p.danger).a11y_replace(0..n, format!("{dels} {}", t!("ui.sessionReview.change.removed"))) })
 }
 
 fn empty_state(p: &Pal, sr: &SessionReview) -> El {
@@ -562,13 +562,18 @@ pub(super) fn list_container(p: &Pal, scroll_key: String, items: El) -> El {
 fn trigger_shell(p: &Pal, m: &ReviewFileMeta, open: bool, last: bool, prev_open: bool, touch: bool) -> El {
     let trimmed = opencode_kit::path::trim(&m.path);
     let (dir, name) = opencode_kit::path::split(&m.path);
-    let shown = opencode_ui::one_line::one_line(trimmed).into_owned();
+    let shown = opencode_ui::one_line::one_line(trimmed);
     let path_label = if !dir.is_empty() && !name.is_empty() {
         let dir_len = opencode_ui::one_line::one_line(dir).len();
-        rich(shown.clone(), vec![Span::new(dir_len, shown.len()).color(p.standard.text)])
-            .font(ROW)
-            .color(p.v1_text_base)
-            .truncate_head()
+        let shown_len = shown.len();
+        let base = text(shown).font(ROW).color(p.v1_text_base).truncate_head();
+        if dir_len < shown_len
+            && let (Ok(start), Ok(end)) = (u32::try_from(dir_len), u32::try_from(shown_len))
+        {
+            base.color_spans_shared(Rc::from([ColorSpan::new(start, end, p.standard.text)]))
+        } else {
+            base
+        }
     } else {
         text(shown)
             .font(ROW)

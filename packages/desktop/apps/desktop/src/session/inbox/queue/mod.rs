@@ -11,6 +11,8 @@
 #![deny(unsafe_code)]
 
 mod drafts;
+#[cfg(target_arch = "wasm32")]
+mod rewrite_split;
 // Keep `queue*` scenes registered without `stories` for `pgo-train-macos.sh` (`--scene queue`).
 #[cfg(not(target_arch = "wasm32"))]
 mod scenes;
@@ -29,9 +31,10 @@ pub use opencode_feature_inbox::queue::{
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 
+#[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
+use opencode_feature_inbox::queue::{execute_restore, execute_rewrite};
 use opencode_feature_inbox::queue::{
-    EditWire, Offered, QueueJob, QueueReply, Removed, RowReveals, apply_reply, drag,
-    execute_restore, execute_rewrite, run,
+    EditWire, Offered, QueueJob, QueueReply, Removed, RowReveals, apply_reply, drag, run,
 };
 use opencode_feature_inbox::send_failed::SendFailedHost;
 use opencode_kernel::{EscapeLayer, Feature, KernelBuilder, Slot};
@@ -69,6 +72,19 @@ pub mod transfer {
 }
 
 pub fn rows(host: &App, session: &str) -> Vec<machine::Row> { split::rows(host, session) }
+
+/// Whether [`rows`] would return at least one visible row, without allocating or reading labels.
+pub fn has_rows(host: &App, session: &str) -> bool {
+    #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+    if split::ready_module(host).is_none() {
+        return !crate::send_failed::split::rows(host, session).is_empty();
+    }
+    let inbox = host.inboxes.get(session);
+    match host.kernel.slots.get(&QUEUE_OPS).for_server(host.checkout.active_untracked()).get(session) {
+        Some(q) => q.has_rows(inbox),
+        None => inbox.is_some_and(|i| i.queued().next().is_some()),
+    }
+}
 pub fn panel(host: &App, p: &Pal, session: &str, busy: bool) -> El { split::panel(host, p, session, busy) }
 
 pub fn alternate_hint_for_room<H: QueueHost + 'static>(p: &Pal, room_key: &str, sm: bool, steer: bool, has_queue: bool) -> Option<El> {
@@ -82,12 +98,19 @@ pub fn dismiss_row(host: &App, session: &str, tx: Option<&mut Tx>) { split::dism
 pub fn flush_descents(host: &mut App, tx: &mut Tx) -> bool { split::flush_descents(host, tx) }
 pub fn first_steerable(host: &App, session: &str) -> Option<machine::Row> { split::first_steerable(host, session) }
 pub fn launch_row_steer(host: &App, session: &str, from: &str, id: &str, target: &str, tx: &mut Tx) { split::launch_row_steer(host, session, from, id, target, tx); }
-pub fn prompt_delivered(host: &mut App, sid: &str, id: &str) -> Option<InboxItem> { split::prompt_delivered(host, sid, id) }
+pub fn prompt_delivered(host: &mut App, sid: &str, id: &str) -> Option<InboxItem> {
+    let item = split::prompt_delivered(host, sid, id);
+    #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+    rewrite_split::prune_first_for_session(host, sid);
+    item
+}
 pub fn prompt_delivered_landed(host: &mut App, sid: &str, id: &str, had_inbox: bool) { split::prompt_delivered_landed(host, sid, id, had_inbox); }
 pub(super) fn park_edit(host: &mut App, session: &str) { split::park_edit(host, session); }
 pub(super) fn resume_edit(host: &mut App, session: &str) { split::resume_edit(host, session); }
 pub(super) fn leave_edit(host: &mut App, session: &str) { split::leave_edit(host, session); }
 pub(super) fn leave_edits(host: &mut App) { split::leave_edits(host); }
+#[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+pub(crate) fn flush_pending_rewrite_undo(s: &mut App) { rewrite_split::flush_for_hide(s); }
 
 pub(super) fn composer_draft(host: &App) -> machine::Draft {
     let composer = QueueHost::composer(host);
@@ -353,12 +376,18 @@ impl QueueHost for App {
             QueueJob::DeferFailed { session, attempt, now } => self.later(Box::new(move |app: &mut App, tx| {
                 crate::servers::runtime::with_server(app, &key, |app| apply_reply(app, QueueReply::DeferredFailed { session, attempt, now }, tx));
             })),
+            #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+            QueueJob::Restore(task) => rewrite_split::spawn_restore(self, key, task, |app, reply, tx| apply_reply(app, reply, tx)),
+            #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+            QueueJob::Rewrite(task) => rewrite_split::spawn_rewrite(self, key, task, |app, reply, tx| apply_reply(app, reply, tx)),
+            #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
             QueueJob::Restore(task) => self.job_async(move |srv| async move {
                 let reply = execute_restore(&srv, task).await;
                 Box::new(move |app: &mut App, tx: &mut Tx| {
                     crate::servers::runtime::with_server(app, &key, |app| apply_reply(app, reply, tx));
                 }) as crate::jobs::Apply
             }),
+            #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
             QueueJob::Rewrite(task) => {
                 let deliver = self.deliverer();
                 self.job_async(move |srv| async move {
@@ -380,6 +409,8 @@ impl QueueHost for App {
     fn submit_alternate(&mut self, tx: &mut Tx) { self.submit(true, tx); }
     fn send_failed(&self) -> Option<&dyn SendFailedHost> { Some(self) }
     fn send_failed_mut(&mut self) -> Option<&mut dyn SendFailedHost> { Some(self) }
+    #[cfg(target_arch = "wasm32")]
+    fn host_any_mut(&mut self) -> Option<&mut dyn std::any::Any> { Some(self) }
 }
 
 impl App {
@@ -445,6 +476,8 @@ impl App {
     pub(crate) fn forget_server_queues(&mut self, server: &ServerKey) {
         use crate::servers::runtime::same_peer_key;
         split::cancel_for_server(self, server);
+        #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+        rewrite_split::cancel_for_server(self, server);
         crate::undo::prune_unqueued_for_server(self, server);
         if same_peer_key(server, self.checkout.active_untracked()) && crate::windows::peer::is_unjoined(self) {
             self.clear_inbox_list_reads();
@@ -491,6 +524,8 @@ impl App {
         if ids.is_empty() { return; }
         let server = self.checkout.active_untracked().clone();
         split::cancel_for_sessions(self, &server, ids);
+        #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+        rewrite_split::cancel_for_sessions(self, &server, ids);
         for id in ids {
             if self.kernel.slots.try_untracked(&QUEUE_OPS).is_some_and(|ops| ops.for_server(&server).get(id.as_str()).and_then(machine::Queue::editing).is_some()) { leave_edit(self, id); }
             let run_key = self.kernel.slots.try_untracked(&QUEUE_RUNS)
@@ -511,10 +546,23 @@ impl App {
         }
     }
 
-    pub fn apply_inbox(&mut self, ty: &str, data: &serde_json::Value, sid: &str) -> bool { split::apply_inbox(self, ty, data, sid) }
+    pub fn apply_inbox(&mut self, ty: &str, data: &serde_json::Value, sid: &str) -> bool {
+        let changed = split::apply_inbox(self, ty, data, sid);
+        #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+        rewrite_split::on_inbox_event(self, sid, ty, data);
+        changed
+    }
     pub fn inbox_landed(&mut self, ty: &str, data: &serde_json::Value, sid: &str) -> bool { split::inbox_landed(self, ty, data, sid) }
-    pub fn inbox_listed(&mut self, sid: &str, rows: &[serde_json::Value], since: u64) { split::inbox_listed(self, sid, rows, since); }
-    pub fn settle_inbox(&mut self, session: &str, fetched: &[String]) { split::settle_inbox(self, session, fetched); }
+    pub fn inbox_listed(&mut self, sid: &str, rows: &[serde_json::Value], since: u64) {
+        split::inbox_listed(self, sid, rows, since);
+        #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+        rewrite_split::prune_first_for_session(self, sid);
+    }
+    pub fn settle_inbox(&mut self, session: &str, fetched: &[String]) {
+        split::settle_inbox(self, session, fetched);
+        #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+        rewrite_split::prune_first_for_session(self, session);
+    }
 
     pub fn queue_editing(&self) -> Option<&str> {
         let Route::Session { id, .. } = &*self.route else { return None };
@@ -548,6 +596,17 @@ impl Feature<App> for InboxFeature {
             )
             .after("escape.opening"),
         );
+        #[cfg(target_arch = "wasm32")]
+        {
+            #[cfg(not(rune_wasm_split))]
+            builder.add_setup("inbox_rewrite.eager", |_, _| rewrite_split::install_eager());
+            #[cfg(rune_wasm_split)]
+            {
+                builder.add_setup("inbox_rewrite.waker", rewrite_split::setup_waker);
+                builder.add_close("inbox_rewrite.close", rewrite_split::on_close);
+                builder.add_close("inbox_ui.close", split::on_close);
+            }
+        }
         builder.add_setup("inbox.waker", |s, w| {
             rune::split::set_stale_build_waker(w.clone());
             split::set_waker(s, w);
@@ -556,7 +615,12 @@ impl Feature<App> for InboxFeature {
         // `inbox.sends` is already in `FAST_EXIT_KNOWN_UNFLAGGED` and drives the split loader on
         // the active server before draining outbox mail (wakeups also route through `deliverer()`).
         builder
-            .schedule(crate::tick::stage::INGEST_PAGES, "inbox.sends", |s, _, tx| split::poll_sends_tick(s, tx))
+            .schedule(crate::tick::stage::INGEST_PAGES, "inbox.sends", |s, _, tx| {
+                let changed = split::poll_sends_tick(s, tx);
+                #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+                let changed = changed | rewrite_split::poll_if_pending(s, tx);
+                changed
+            })
             .after("app.output_errors")
             .per_server(|s, _, _| { s.poll_sends(); false });
         // Known: `inbox.sends` (`take_mail`/receipts) unblocks `pump_outbox`.

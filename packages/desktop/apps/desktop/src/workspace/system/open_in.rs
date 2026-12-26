@@ -1,8 +1,8 @@
 //! Desktop host adapter for `opencode-feature-open-in` (`features/open-in`).
 //!
 //! Opening files or folders in local editors/terminals is native-only (`can_open` is always
-//! `false` on `wasm32`); on `wasm32` the feature crate is omitted while `open_external` and
-//! `App::open_in_path` (used by Copy path in the file viewer) remain active.
+//! `false` on `wasm32`); on `wasm32` the feature crate is omitted while `open_external`,
+//! Copy path (`context` and `pick`), and `App::open_in_path` remain active.
 
 #[cfg(not(target_arch = "wasm32"))]
 pub use opencode_feature_open_in::*;
@@ -10,11 +10,10 @@ pub use opencode_feature_open_in::*;
 #[cfg(not(target_arch = "wasm32"))]
 use opencode_kernel::{Feature, KernelBuilder, Slot};
 #[cfg(not(target_arch = "wasm32"))]
-use rune::{Align, PointerPress, el, icon, row};
-use rune::{El, Tx};
+use rune::{Align, el, icon, row};
+use rune::{El, PointerPress, Tx};
 #[cfg(not(target_arch = "wasm32"))]
 use rune_kit::Loader;
-#[cfg(not(target_arch = "wasm32"))]
 use rune_theme_opencode::icons as ic;
 #[cfg(not(target_arch = "wasm32"))]
 use serde_json::Value;
@@ -24,7 +23,8 @@ use crate::palette::Pal;
 #[cfg(not(target_arch = "wasm32"))]
 use crate::palette::kit;
 #[cfg(not(target_arch = "wasm32"))]
-use crate::popup::{self, Item, Menu, MenuButton as _};
+use crate::popup::MenuButton as _;
+use crate::popup::{self, Item, Menu};
 
 #[cfg(target_arch = "wasm32")]
 pub const FINDER: &str = "finder";
@@ -49,7 +49,21 @@ pub fn drag_item(_: &App, _: &str) -> Option<rune::DragItem> {
 }
 
 #[cfg(target_arch = "wasm32")]
-pub fn pick(_: &mut App, _: &str, _: &str, _: bool, _: &mut Tx) {}
+pub fn pick(s: &mut App, rel: &str, id: &str, _: bool, tx: &mut Tx) {
+    if id != "copy" {
+        return;
+    }
+    let Some(p) = s
+        .active_session_id()
+        .and_then(|sid| s.session_untracked(sid))
+        .map(|info| opencode_kit::path::join(info.directory.as_str(), rel))
+        .filter(|p| !p.is_empty())
+    else {
+        return;
+    };
+    tx.copy(p.clone());
+    crate::status_toast::succeed(s, opencode_i18n::t!("common.copied"), p);
+}
 
 #[cfg(target_arch = "wasm32")]
 pub fn open_current(_: &mut App, _: &str, _: bool, _: bool) {}
@@ -380,48 +394,49 @@ impl App {
 }
 
 /// Desktop's `OpenInAppMenuItemsV2`: "Open in" over each app with its mark (the current one
-/// checked, from the toolbar), then Copy path.
-#[cfg(not(target_arch = "wasm32"))]
+/// checked, from the toolbar), then Copy path. When local opening is unavailable (remote servers
+/// or `wasm32`), only Copy path is shown so no local app scan or empty group appears.
 fn menu(s: &App, with_current: bool) -> Menu {
-    let apps = menu_options(s, with_current)
-        .into_iter()
-        .map(|opt| Item::new(opt.item_id, opt.label).app_icon(opt.icon).checked(opt.checked));
+    let copy = Item::new("copy", opencode_i18n::t!("plugin.file.open.copyPath")).weak_icon(&ic::COPY);
     // menu-v2 content is at least 160 pt wide (`menu.css`).
-    Menu::new(opencode_i18n::t!("plugin.file.open.in"))
-        .min_width(160.0)
-        .group(opencode_i18n::t!("plugin.file.open.in"))
-        .items(apps)
-        .separator()
-        .item(Item::new("copy", opencode_i18n::t!("plugin.file.open.copyPath")).weak_icon(&ic::COPY))
-}
-
-/// Right-click on a tree row: the apps (the file manager revealing the row), and Copy path. A
-/// file of this computer's drags out of the row too, to Explorer, a browser or a chat app, or
-/// back into the composer (`rune::DragItem::within_app`).
-pub fn context(row: El, rel: String) -> El {
     #[cfg(not(target_arch = "wasm32"))]
-    {
-        let dragged = rel.clone();
-        row.drag_out(move |s: &App| drag_item(s, &dragged))
-            .on_secondary_press(move |s: &mut App, press: PointerPress, tx: &mut Tx| {
-                if !s.can_open_in() {
-                    return;
-                }
-                let rel = rel.clone();
-                tx.instant();
-                popup::open(s, menu(s, false), press, tx, move |s: &mut App, picked, tx| {
-                    tx.instant();
-                    if let Some(id) = picked {
-                        pick(s, &rel, id, true, tx);
-                    }
-                });
-            })
+    if s.can_open_in() {
+        let apps = menu_options(s, with_current)
+            .into_iter()
+            .map(|opt| Item::new(opt.item_id, opt.label).app_icon(opt.icon).checked(opt.checked));
+        return Menu::new(opencode_i18n::t!("plugin.file.open.in"))
+            .min_width(160.0)
+            .group(opencode_i18n::t!("plugin.file.open.in"))
+            .items(apps)
+            .separator()
+            .item(copy);
     }
     #[cfg(target_arch = "wasm32")]
-    {
-        let _ = rel;
-        row
-    }
+    let _ = (s, with_current);
+    Menu::new(opencode_i18n::t!("plugin.file.view.actions"))
+        .min_width(160.0)
+        .item(copy)
+}
+
+/// Right-click on a tree row: the apps (the file manager revealing the row) when opening locally
+/// is available, and Copy path. A file of this computer's drags out of the row too, to Explorer, a
+/// browser or a chat app, or back into the composer (`rune::DragItem::within_app`).
+pub fn context(row: El, rel: String) -> El {
+    #[cfg(not(target_arch = "wasm32"))]
+    let row = {
+        let dragged = rel.clone();
+        row.drag_out(move |s: &App| drag_item(s, &dragged))
+    };
+    row.on_secondary_press(move |s: &mut App, press: PointerPress, tx: &mut Tx| {
+        let rel = rel.clone();
+        tx.instant();
+        popup::open(s, menu(s, false), press, tx, move |s: &mut App, picked, tx| {
+            tx.instant();
+            if let Some(id) = picked {
+                pick(s, &rel, id, true, tx);
+            }
+        });
+    })
 }
 
 /// The toolbar's split button for `rel` (`split-button-v2`): 28 pt tall with 6 pt corners and a

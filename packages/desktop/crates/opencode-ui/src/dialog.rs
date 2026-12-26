@@ -13,8 +13,9 @@
 //! put it, so only its bottom edge moves as the content changes.
 
 use std::cell::Cell;
+use std::rc::Rc;
 
-use rune::{Color, El, Icon, Span, Spring, TextEdit, TextStyle, Transition, col, el, icon, row, text};
+use rune::{Color, ColorSpan, El, Icon, Span, Spring, TextEdit, TextStyle, Transition, col, el, icon, row, text};
 use rune_kit::search::Fold;
 use rune_theme_opencode::icons as ic;
 
@@ -136,8 +137,7 @@ fn cached_fold(tag: &'static str) -> Fold {
     fold
 }
 
-/// First case-insensitive match of `q` in `s`, as an accent-coloured [`Span`].
-pub fn first_match_span(s: &str, q: &str, accent: Color) -> Option<Span> {
+fn first_match_range(s: &str, q: &str) -> Option<(usize, usize)> {
     let trimmed = q.trim();
     if trimmed.is_empty() || s.is_empty() {
         return None;
@@ -151,7 +151,7 @@ pub fn first_match_span(s: &str, q: &str, accent: Color) -> Option<Span> {
         let at = hay
             .windows(needle.len())
             .position(|w| w[0].eq_ignore_ascii_case(&first) && w.eq_ignore_ascii_case(needle))?;
-        return Some(Span::new(at, at + needle.len()).color(accent));
+        return Some((at, at + needle.len()));
     }
     let (lower, needle) = (s.to_lowercase(), trimmed.to_lowercase());
     if needle.is_empty() || lower.len() != s.len() {
@@ -163,24 +163,42 @@ pub fn first_match_span(s: &str, q: &str, accent: Color) -> Option<Span> {
     if !s.is_char_boundary(at) || !s.is_char_boundary(end) {
         return None;
     }
-    Some(Span::new(at, end).color(accent))
+    Some((at, end))
+}
+
+/// First case-insensitive match of `q` in `s`, as an accent-coloured [`Span`].
+pub fn first_match_span(s: &str, q: &str, accent: Color) -> Option<Span> {
+    first_match_range(s, q).map(|(start, end)| Span::new(start, end).color(accent))
+}
+
+fn with_color_span(t: El, start: usize, end: usize, accent: Color) -> El {
+    if let (Ok(start), Ok(end)) = (u32::try_from(start), u32::try_from(end)) {
+        return t.color_spans_shared(Rc::from([ColorSpan::new(start, end, accent)]));
+    }
+    t
 }
 
 /// Renders `s` with fade truncation and the first case-insensitive match of `q` in `accent` (`SearchHighlight`).
 pub fn highlight_match(s: &str, q: &str, style: TextStyle, color: Color, accent: Color) -> El {
-    let t = text(s.to_owned()).font(style).color(color).truncate_fade();
-    match first_match_span(s, q, accent) { Some(span) => t.spans(vec![span]), None => t }
+    let t = text(s).font(style).color(color).truncate_fade();
+    match first_match_range(s, q) {
+        Some((start, end)) => with_color_span(t, start, end, accent),
+        None => t,
+    }
 }
 
 /// Renders `s` truncated with ellipsis and the first locale-folded match of `q` in `accent`.
 pub fn highlight_folded(s: &str, q: &str, style: TextStyle, color: Color, accent: Color) -> El {
-    let t = text(s.to_owned()).font(style).color(color).truncate();
+    let t = text(s).font(style).color(color).truncate();
     let trimmed = q.trim();
     if trimmed.is_empty() || s.is_empty() {
         return t;
     }
     let fold = cached_fold(opencode_i18n::locale().tag());
-    match fold.find(s, trimmed).first() { Some(r) => t.spans(vec![Span::new(r.start, r.end).color(accent)]), None => t }
+    match fold.find(s, trimmed).first() {
+        Some(r) => with_color_span(t, r.start, r.end, accent),
+        None => t,
+    }
 }
 
 /// Muted 16 pt magnifying-glass glyph for compact search headers.
@@ -191,6 +209,12 @@ pub fn compact_search_field_colored(edit: &TextEdit, p: &Pal, key: &'static str,
     field(edit, UI)
         .key(key).single_line().grow(1.0).shrink().min_w(0.0).color(p.text)
         .placeholder(placeholder, placeholder_ink).caret(p.text, p.selection).selection_style(p.field_selection)
+}
+
+/// Marks a search field as a list-filtering combobox pointing at the highlighted row.
+pub fn combobox_field(input: El, active: Option<String>) -> El {
+    let input = input.role("combobox").has_popup(rune::HasPopup::Listbox).auto_complete(rune::AutoComplete::List);
+    match active { Some(id) => input.active_descendant(id), None => input }
 }
 
 /// Single-line transparent search input using `.command-palette-compact`'s half-strength base ink.

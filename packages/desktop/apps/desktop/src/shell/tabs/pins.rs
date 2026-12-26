@@ -240,7 +240,11 @@ pub fn visible_uids(s: &App) -> Vec<String> {
 
 pub fn open_pin(s: &mut App, r: &PinRef, tx: &mut Tx) {
     crate::servers::runtime::switch(s, &r.server);
-    s.open(&r.session_id, tx);
+    if tx.by_keys() && tx.focus_within("sidebar-sections") {
+        s.open_from_tablist(&r.session_id, tx);
+    } else {
+        s.open(&r.session_id, tx);
+    }
 }
 
 /// A middle click on a pinned session (`pinned-area.tsx`'s `close`, opencode#66265): unpins it
@@ -252,15 +256,6 @@ pub fn close(s: &mut App, r: &PinRef, tx: &mut Tx) {
     if let Some(uid) = open {
         s.close_tab(&uid, tx);
     }
-}
-
-pub fn new_group(s: &mut App, r: PinRef) {
-    let id = crate::windows::store::new_id();
-    update(s, |d| {
-        let name = d.next_name();
-        let color = d.next_color();
-        d.create_group(r, id, name, color)
-    });
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -353,49 +348,13 @@ pub fn menu_lines(s: &App, server: &ServerKey, session_id: &str) -> Vec<Line> {
     ))]
 }
 
-fn reveal_pin(s: &App, r: &PinRef, tx: &mut Tx) {
-    if crate::servers::registry::is_hidden(s, &r.server) {
-        return;
-    }
-    if !crate::tabs::sections::on(s) {
-        return;
-    }
-    let scope = crate::tabs::sections::SCROLL_KEY;
-    if let Some(g) = state(s).doc.group_of(r) {
-        tx.scroll_into_view_in(scope, format!("pin-group-row-{}", g.id));
-    }
-    tx.scroll_into_view_in(scope, format!("pin-{}", r.key()));
-}
-
-pub fn run_menu(s: &mut App, server: &ServerKey, session_id: &str, id: &str, tx: &mut Tx) -> bool {
+pub fn run_menu(s: &mut App, server: &ServerKey, session_id: &str, id: &str, _tx: &mut Tx) -> bool {
     let Some(rest) = id.strip_prefix("pin:") else { return false };
     let r = PinRef::new(server.clone(), session_id);
     match rest {
         "pin" => update(s, |d| d.pin(r)),
         "unpin" => update(s, |d| d.unpin(&r)),
-        "group-new" => {
-            new_group(s, r.clone());
-            reveal_pin(s, &r, tx);
-        }
-        "group-out" => update(s, |d| d.remove_from_group(&r)),
-        _ => match rest.strip_prefix("group-in:") {
-            Some(gid) => {
-                let already = state(s).doc.group_of(&r).is_some_and(|g| g.id == gid);
-                if already {
-                    update(s, |d| d.remove_from_group(&r));
-                } else {
-                    let mut moved = false;
-                    update(s, |d| {
-                        moved = d.move_to_group(r.clone(), gid);
-                        moved
-                    });
-                    if moved {
-                        reveal_pin(s, &r, tx);
-                    }
-                }
-            }
-            None => return false,
-        },
+        _ => return false,
     }
     true
 }

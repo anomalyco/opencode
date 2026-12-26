@@ -15,14 +15,13 @@
 //!   `sync.run` keeps a finished read until then, `data.ts:228-234`).
 
 use std::cell::Cell;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::time::Duration;
 
 pub use opencode_kit::model::MessageStub as Stub;
 use opencode_kit::model::{MessageStubKind as Kind, SharedStr};
 use opencode_kit::servers::ServerKey;
 use rune::time::Instant;
-use rustc_hash::FxHashMap;
 
 /// Oldest server message position `(time.created, id)` in `stubs`, matching server pagination
 /// order (`opencode_kit::model::parse_messages`).
@@ -45,7 +44,7 @@ pub struct Window {
     older: u32,
     /// The server's messages Rune has read, oldest first, and each one's place.
     stubs: Vec<Stub>,
-    places: FxHashMap<SharedStr, usize>,
+    places: HashMap<SharedStr, usize>,
     start: Start,
     /// Rune has read back to the session's first message.
     first_read: bool,
@@ -162,7 +161,7 @@ fn first_read(stubs: &[Stub], before: &[usize], first: usize) -> usize {
 /// Each session's window, by `server -> session`, and where the reader stood at the last poll.
 #[derive(Default)]
 pub struct Windows {
-    map: FxHashMap<String, FxHashMap<String, Window>>,
+    map: HashMap<String, HashMap<String, Window>>,
     reader: Reader,
     /// Last verified `(near_top_cell_id, near_top_ver, route_ver, checkout_ver)` while `reader` is
     /// `Away` or `Near`, so steady `poll_context_window` ticks skip `pages.near_top()` (`RefCell::borrow`).
@@ -245,7 +244,7 @@ impl Windows {
             .entry(server)
             .or_default()
             .entry(id)
-            .or_insert_with(|| Window { opened, first, older: 0, stubs: vec![], places: FxHashMap::default(), start: Start::Unknown, first_read: false, sync: Sync::Current });
+            .or_insert_with(|| Window { opened, first, older: 0, stubs: vec![], places: HashMap::new(), start: Start::Unknown, first_read: false, sync: Sync::Current });
         if w.sync == Sync::Forgotten {
             (w.opened, w.first, w.older, w.sync) = (opened, first, 0, Sync::Current);
         }
@@ -368,7 +367,7 @@ impl Windows {
         let mut total = self
             .map
             .capacity()
-            .saturating_mul(std::mem::size_of::<String>() + std::mem::size_of::<FxHashMap<String, Window>>() + 1);
+            .saturating_mul(std::mem::size_of::<String>() + std::mem::size_of::<HashMap<String, Window>>() + 1);
         for (srv, by_id) in &self.map {
             total = total
                 .saturating_add(srv.capacity())

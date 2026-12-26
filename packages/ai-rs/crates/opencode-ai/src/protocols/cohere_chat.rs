@@ -346,12 +346,13 @@ impl LanguageProtocol for CohereChatProtocol {
                             } else {
                                 match serde_json::from_str::<Value>(&frame.data) {
                                     Ok(raw_json) => {
-                                        if include_raw {
+                                        let res = state.step(&raw_json, &frame.data);
+                                        if include_raw && res.is_ok() {
                                             pending.push_back(StreamEvent::Raw(RawEvent {
-                                                data: raw_json.clone(),
+                                                data: raw_json,
                                             }));
                                         }
-                                        state.step(&raw_json, &frame.data)
+                                        res
                                     }
                                     Err(err) => Err(AiError::invalid_output(
                                         ADAPTER,
@@ -659,7 +660,6 @@ impl CohereStreamState {
                             name: existing.name.clone(),
                             namespace: None,
                             text: args.to_owned(),
-                            input: None,
                         }));
                     }
                 } else {
@@ -700,7 +700,6 @@ impl CohereStreamState {
                             name: name.clone(),
                             namespace: None,
                             text: args.to_owned(),
-                            input: None,
                         }));
                     }
                     self.tools.insert(
@@ -777,22 +776,7 @@ impl CohereStreamState {
                         native: None,
                     }));
                 }
-                for (_, tool) in std::mem::take(&mut self.tools) {
-                    events.push(StreamEvent::ToolInputEnd(ToolInputEndEvent {
-                        id: tool.id.clone(),
-                        name: tool.name.clone(),
-                        namespace: None,
-                        native: None,
-                    }));
-                    events.push(tool_call_from_json_text(
-                        tool.id,
-                        tool.name,
-                        None,
-                        tool.arguments,
-                        None,
-                        None,
-                    ));
-                }
+                self.tools.clear();
                 let usage = delta.get("usage").and_then(map_usage);
                 events.push(StreamEvent::Finish(FinishEvent {
                     finish,
@@ -909,5 +893,42 @@ mod tests {
                 AiErrorReason::Provider { problem, .. } if *problem == expected_problem
             ));
         }
+    }
+
+    #[test]
+    fn discards_unclosed_tool_calls_at_message_end() {
+        let mut state = CohereStreamState::default();
+        let frames = [
+            json!({ "type": "message-start" }),
+            json!({
+                "type": "tool-call-start",
+                "index": 0,
+                "delta": { "message": { "tool_calls": { "id": "call_1", "function": { "name": "lookup", "arguments": "" } } } }
+            }),
+            json!({
+                "type": "tool-call-delta",
+                "index": 0,
+                "delta": { "message": { "tool_calls": { "function": { "arguments": r#"{"query":"wea"# } } } }
+            }),
+            json!({ "type": "message-end", "delta": { "finish_reason": "MAX_TOKENS" } }),
+        ];
+        let mut events = Vec::new();
+        for parsed in frames {
+            let raw = parsed.to_string();
+            events.extend(state.step(&parsed, &raw).expect("step"));
+        }
+        assert!(state.tools.is_empty());
+        assert!(!events.iter().any(|ev| matches!(
+            ev,
+            StreamEvent::ToolInputEnd(_)
+                | StreamEvent::ToolCall(_)
+                | StreamEvent::ToolInputError(_)
+        )));
+        assert!(events.iter().any(|ev| matches!(
+            ev,
+            StreamEvent::Finish(f)
+                if f.finish.reason == FinishReason::Length
+                    && f.finish.raw.as_deref() == Some("MAX_TOKENS")
+        )));
     }
 }

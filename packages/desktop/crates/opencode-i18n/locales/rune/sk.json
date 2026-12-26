@@ -13,7 +13,7 @@
   "rune.a11y.terminal.leave": "F6 prejde na ďalšiu tablu. Ctrl+F6 pošle F6 do terminálu.",
   "rune.a11y.terminal.output": "{{count}} riadkov. Posledný: {{last}}",
   "rune.a11y.turn": "Výzva {{turn}} z {{turns}}: {{text}}",
-  "rune.a11y.turnFromEnd": "Výzva {{back}} od konca: {{text}}",
+  "rune.a11y.turnFromEnd": "Výzva {{turn}} z {{turns}} načítaných: {{text}}",
   "rune.a11y.working": "Pracuje",
   "rune.attach.failed": "Súbor sa nepodarilo priložiť",
   "rune.attach.folder": "{{name}} je priečinok. Priložiť možno len súbory.",
@@ -143,6 +143,7 @@
   "rune.image.openPreview": "Otvoriť v Ukážke",
   "rune.image.save": "Uložiť obrázok ako…",
   "rune.jobs.readOnly": "Toto okno je len na čítanie. Spustite znova bez --read-only, aby ste mohli konať.",
+  "rune.location.home": "Domovský priečinok",
   "rune.menu.edit.find": "Nájsť…",
   "rune.menu.edit.findNext": "Nájsť ďalšie",
   "rune.menu.edit.findPrevious": "Nájsť predchádzajúce",
@@ -181,6 +182,8 @@
   "rune.session.reconnecting": "Opätovné pripájanie…",
   "rune.session.slowCopy": "Tento server odpovedá pomaly · zobrazuje sa, čo sa uložilo",
   "rune.session.untitled": "Relácia bez názvu",
+  "rune.settings.experimental.row.homeFolder.description": "Pripnite si domovský priečinok vo výbere projektov a spúšťajte v ňom nové relácie, keď nie je vybraný žiadny projekt.",
+  "rune.settings.experimental.row.homeFolder.title": "Domovský priečinok",
   "rune.settings.experimental.row.smoothTimeline.description": "Plynulo usádzať čakajúce a zaradené správy na miesto pri ich príchode.",
   "rune.settings.experimental.row.smoothTimeline.title": "Plynulá časová os",
   "rune.settings.general.row.terminalMarks.description": "Spustí {{shell}} so skriptom, ktorý označí každý príkaz, ako skončil a jeho priečinok, aby ste medzi nimi mohli preskakovať. Váš profil sa nemení.",
@@ -398,5 +401,7 @@
   "rune.navigation.view.row": "Zobraziť",
   "rune.rename.auto": "Automaticky",
   "rune.sections.addTo": "Pridať do sekcie",
-  "rune.sidebar.unsentDraft": "Neodoslaný koncept"
+  "rune.sidebar.unsentDraft": "Neodoslaný koncept",
+  "rune.settings.appearance.row.screenReader.title": "Čítačka obrazovky",
+  "rune.settings.appearance.row.screenReader.description": "Oznamovať stav četu a zapnúť podporu čítačky obrazovky, alebo rozpoznať automaticky"
 }

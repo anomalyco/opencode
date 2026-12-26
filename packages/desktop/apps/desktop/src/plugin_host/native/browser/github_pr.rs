@@ -3,12 +3,12 @@
 //! 5-minute TTL cache with in-flight deduplication and negative caching for private repos, using
 //! `net_trust::agent_config()` off the UI thread.
 
+use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, OnceLock};
 use std::time::Duration;
 
 use rune::time::Instant;
-use rustc_hash::FxHashMap;
 use serde_json::Value;
 use url::Url;
 
@@ -90,7 +90,7 @@ enum PrEntry {
 
 #[derive(Default)]
 struct PrCache {
-    entries: FxHashMap<String, PrEntry>,
+    entries: HashMap<String, PrEntry>,
     tick: u64,
 }
 

@@ -507,7 +507,7 @@ fn view_impl(s: &App, p: &Pal, cx: &rune::Cx<App>) -> Vec<El> {
         again = again.label_with(spinning(t!("plugin.details.retry"), None));
     }
     let actions = row().key("move-recovery-actions").w_full().gap(8.0).justify_end()
-        .child(button(t!("plugin.details.move.recovery.keep"), ButtonVariant::Ghost).on_press(keep).build(&kit(p)).key("move-recovery-keep"))
+        .child(button(t!("plugin.details.move.recovery.keep"), ButtonVariant::Ghost).on_press(keep).build(&kit(p)).key("move-recovery-keep").autofocus())
         .child(delete.build(&kit(p)).key("move-recovery-delete"))
         .child(again.build(&kit(p)).key("move-recovery-retry"));
     let body = match error {

@@ -14,7 +14,15 @@ use opencode_ui::popup::Menu;
 use rune::Waker;
 use rune::{Direction, El, KeyEvent, Tracked, Tx};
 #[cfg(feature = "knobs")]
-use rune_knobs::{Group, Knob};
+use rune_knobs::Group;
+#[cfg(all(
+    feature = "knobs",
+    any(
+        all(not(target_arch = "wasm32"), feature = "stories"),
+        all(target_arch = "wasm32", feature = "web-preview"),
+    )
+))]
+use rune_knobs::Knob;
 use rune_knobs::Knobs;
 use serde_json::Value;
 
@@ -23,7 +31,7 @@ use super::background::Background;
 #[cfg(not(target_arch = "wasm32"))]
 use super::custom_themes::{CUSTOM_THEMES, ObservedDir};
 use super::fonts::CommitMonoSource;
-use super::host::{AppearanceHost, LaunchEnv};
+use super::host::{AppearanceHost, BackgroundFocusOrigin, LaunchEnv};
 #[cfg(feature = "knobs")]
 use super::knobs::{SAVED_KNOBS, SavedKnobs};
 use super::language::Applied;
@@ -62,6 +70,10 @@ pub(super) fn launch_env() -> LaunchEnv {
         storage_flush_close_confirmed: || {
             crate::storage::flush_confirmed(opencode_storage::FlushReason::Close)
         },
+        #[cfg(not(target_arch = "wasm32"))]
+        eager_fonts: crate::fonts,
+        #[cfg(not(target_arch = "wasm32"))]
+        lazy_pua_fonts: crate::lazy_pua_fonts,
         #[cfg(target_os = "linux")]
         saved_appearance_dark: || crate::windows::store::load_appearance().and_then(|a| a.dark),
     }
@@ -188,17 +200,6 @@ impl AppearanceHost for App {
                 .flat_map(|g| g.knobs.iter().map(move |k| (g, k)))
                 .find(|(_, k)| matches_name(k))
         })?
-    }
-
-    #[cfg(all(
-        feature = "knobs",
-        not(any(
-            all(not(target_arch = "wasm32"), feature = "stories"),
-            all(target_arch = "wasm32", feature = "web-preview"),
-        ))
-    ))]
-    fn story_knob(&self, _name: &str) -> Option<(&'static Group, &'static Knob)> {
-        None
     }
 
     fn dev_storage_json(&self, key: &str) -> Option<Value> {
@@ -397,12 +398,58 @@ impl AppearanceHost for App {
     fn dispatch_background_live(&mut self, session: String, quiet: bool) -> bool {
         App::write(self, Write::Background { session, quiet })
     }
+
+    fn dispatching_restore_focus(&self) -> Option<String> {
+        let sw = self.kernel.slots.try_untracked(&crate::switcher::SWITCHER)?;
+        match &sw.phase {
+            crate::switcher::SwitcherPhase::Dispatching {
+                restore_composer: false,
+                restore_focus,
+            } => restore_focus.clone(),
+            _ => None,
+        }
+    }
+
+    fn handoff_background_focus(&mut self, session: &str, origin: BackgroundFocusOrigin, tx: &mut Tx) {
+        if self.active_session_id() != Some(session)
+            || !self.on_active_peer()
+            || self.settings_open()
+        {
+            return;
+        }
+        let (prior, ring) = match origin {
+            BackgroundFocusOrigin::Hint { prior } => (prior, tx.by_keys() || tx.focus_visible()),
+            BackgroundFocusOrigin::Timeline { prior, ring } => (prior, ring),
+        };
+        if let Some(key) = prior {
+            if self.fixture_run.stage.is_some() { return; }
+            let is_prompt = key == "prompt" && self.has_composer() && !crate::location_missing::replaces_composer(self);
+            if Tracked::untracked(&self.composer).focused != is_prompt { self.composer.focused = is_prompt; }
+            tx.return_focus(key, ring);
+            return;
+        }
+        let assistive = <App as session_view::TimelineHost>::assistive(self);
+        let can_compose = !crate::location_missing::replaces_composer(self);
+        if self.focus_session_entry(can_compose, ring, tx)
+            == crate::question::SessionEntryFocus::Skipped
+        {
+            if Tracked::untracked(&self.composer).focused {
+                self.composer.focused = false;
+            }
+            if assistive {
+                tx.focus("timeline", ring);
+            } else {
+                tx.focus(format!("scroll-{session}"), ring);
+            }
+        }
+    }
 }
 
 impl App {
     /// Applies saved appearance settings that live outside `Settings`: the theme, the language,
     /// Reduce motion and the terminal font knob.
     pub fn apply_appearance(&mut self) {
+        let _ = crate::keymap::update_ignored_overrides(self);
         super::apply_appearance_host(self);
     }
 
@@ -501,6 +548,10 @@ pub fn apply_args(app: &mut App) {
 
 pub fn poll(s: &mut App, tx: &mut Tx) -> bool {
     super::poll_host(s, tx)
+}
+
+pub fn background_cancel_row_handoff(s: &mut App, tx: &mut Tx) -> bool {
+    super::background::cancel_row_handoff_host(s, tx)
 }
 
 pub fn background_has_due_timer(s: &App, now_ms: i64) -> bool {

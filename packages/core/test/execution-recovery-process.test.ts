@@ -6,20 +6,20 @@ import { tmpdir } from "./fixture/tmpdir"
 interface Message {
   readonly type: string
   readonly sessionID?: string
+  readonly childID?: string
   readonly notificationID?: string
   readonly restarts?: number
   readonly requests?: number
   readonly error?: string
 }
 
-test("restart recovery leaves a live turn alone and claims a dead owner only once", async () => {
-  await using root = await tmpdir()
-  const databasePath = join(root.path, "shared.db")
+function processes(root: string) {
+  const databasePath = join(root, "shared.db")
   const workers: ReturnType<typeof boot>[] = []
   function boot() {
     const events: Message[] = []
     const child = Bun.spawn(
-      [process.execPath, join(import.meta.dir, "fixture/execution-recovery-worker.ts"), databasePath, root.path],
+      [process.execPath, join(import.meta.dir, "fixture/execution-recovery-worker.ts"), databasePath, root],
       {
         stdout: "ignore",
         stderr: "inherit",
@@ -49,6 +49,16 @@ test("restart recovery leaves a live turn alone and claims a dead owner only onc
     return worker
   }
 
+  const close = async () => {
+    for (const worker of workers) worker.child.kill("SIGKILL")
+    await Promise.all(workers.map((worker) => worker.child.exited))
+  }
+  return { databasePath, start, close }
+}
+
+test("restart recovery leaves a live turn alone and claims a dead owner only once", async () => {
+  await using root = await tmpdir()
+  const { databasePath, start, close } = processes(root.path)
   try {
     const owner = await start()
     owner.child.send({ type: "start" })
@@ -132,8 +142,54 @@ test("restart recovery leaves a live turn alone and claims a dead owner only onc
       outcome: "succeeded",
     })
   } finally {
-    for (const worker of workers) worker.child.kill("SIGKILL")
-    await Promise.all(workers.map((worker) => worker.child.exited))
+    await close()
   }
   // Each process loads the real Core graph. Keep the per-test budget above the cold startup on Windows.
+}, 60_000)
+
+test("restart recovery keeps an open Code Mode worker between turns and abandons it after owner death", async () => {
+  await using root = await tmpdir()
+  await Bun.write(join(root.path, "opencode.json"), JSON.stringify({ experimental: { codemode_agents: true } }))
+  const { databasePath, start, close } = processes(root.path)
+  try {
+    const owner = await start()
+    owner.child.send({ type: "start-worker" })
+    const { sessionID, childID, notificationID } = await owner.next("worker-started")
+    if (!sessionID || !childID || !notificationID) throw new Error("The worker did not start")
+    const peer = await start()
+    using db = new Database(databasePath)
+    const state = (id: string) => db.query("SELECT doorbell, time_suspended FROM session_v2 WHERE id = ?").get(id)
+    const job = () => db.query("SELECT status FROM job WHERE notification_id = ?").get(notificationID)
+    const worker = state(sessionID)
+    const child = state(childID)
+    expect(worker).toEqual({ doorbell: 1, time_suspended: null })
+    expect(child).toMatchObject({ time_suspended: expect.any(Number) })
+    expect(job()).toEqual({ status: "running" })
+
+    // A pending job whose own lease has expired is still protected by the open worker.
+    db.run("UPDATE execution_lease SET expires_at = 0 WHERE key = ?", [`job:${notificationID}`])
+    peer.child.send({ type: "recover" })
+    await peer.next("recovered")
+    expect(state(sessionID)).toEqual(worker)
+    expect(state(childID)).toEqual(child)
+    expect(job()).toEqual({ status: "running" })
+
+    owner.child.kill("SIGKILL")
+    await owner.child.exited
+    db.run("UPDATE execution_lease SET expires_at = 0")
+    peer.child.send({ type: "recover" })
+    await peer.next("recovered")
+    expect(state(sessionID)).toEqual({ doorbell: 0, time_suspended: null })
+    expect(state(childID)).toEqual({ doorbell: 0, time_suspended: null })
+    expect(job()).toBeNull()
+    expect(
+      db
+        .query("SELECT json_extract(metadata, '$.codemodeAgent.closed') AS closed FROM session_v2 WHERE id = ?")
+        .get(sessionID),
+    ).toEqual({ closed: 1 })
+    peer.child.send({ type: "read", sessionID })
+    expect(await peer.next("history")).toMatchObject({ requests: 0 })
+  } finally {
+    await close()
+  }
 }, 60_000)

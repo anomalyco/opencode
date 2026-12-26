@@ -8,7 +8,7 @@
 use std::hash::{DefaultHasher, Hash, Hasher};
 
 use opencode_ui::palette::{Elevate as _, Pal};
-use opencode_ui::virtual_key::with_u64_key;
+use opencode_ui::virtual_key::{format_u64, with_u64_key};
 use rune::{El, ScrollPos, TextStyle, Tx, col, el, row, text};
 
 use super::registry;
@@ -153,7 +153,8 @@ fn page_row(p: &Pal, env: RowEnv, i: usize, page: &office_protocol::PageInfo, is
     with_u64_key("office-row-", i as u64, |k| {
         rune::memo(k, key, || {
             let (w, h) = (page.width as f32 * scale, page.height as f32 * scale);
-            let label = labels.page.replace("{{number}}", &(i + 1).to_string());
+            let mut num_buf = [0u8; 20];
+            let label = labels.page.replace("{{number}}", format_u64((i + 1) as u64, &mut num_buf));
             let mut inner = el()
                 .w_full()
                 .h_full()
@@ -169,7 +170,7 @@ fn page_row(p: &Pal, env: RowEnv, i: usize, page: &office_protocol::PageInfo, is
                         .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
                         .padding(16.0)
                         .center()
-                        .child(text(labels.failed.clone()).font(NOTE).color(p.muted).role("status").fill(p.bg_base).radius(6.0).px(12.0).py(6.0).elevate(p.raised)),
+                        .child(text(labels.failed.as_str()).font(NOTE).color(p.muted).role("status").fill(p.bg_base).radius(6.0).px(12.0).py(6.0).elevate(p.raised)),
                 );
             }
             // `p.raised` already draws the 0.5 pt outer ring around the clipped sheet; omit
@@ -187,10 +188,10 @@ fn page_row(p: &Pal, env: RowEnv, i: usize, page: &office_protocol::PageInfo, is
             if page.hidden || has_notes {
                 let mut foot = col().w(w).gap(6.0).items_start();
                 if page.hidden {
-                    foot = foot.child(text(labels.hidden.clone()).font(BADGE).color(p.muted).radius(4.0).border(1.0, p.border).px(6.0));
+                    foot = foot.child(text(labels.hidden.as_str()).font(BADGE).color(p.muted).radius(4.0).border(1.0, p.border).px(6.0));
                 }
                 if has_notes {
-                    foot = foot.child(text(page.notes.clone()).font(NOTE).color(p.muted).wrap().wrap_anywhere().selectable(true).role("note").label(labels.notes.clone()).w_full());
+                    foot = foot.child(text(page.notes.as_str()).font(NOTE).color(p.muted).wrap().wrap_anywhere().selectable(true).role("note").label(labels.notes.clone()).w_full());
                 }
                 entry = entry.child(foot);
             }

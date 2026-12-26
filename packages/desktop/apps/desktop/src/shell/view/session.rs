@@ -92,7 +92,7 @@ pub(super) fn session_body(s: &App, p: &Pal, id: &str, page_key: &'static str, w
         &["slot:session.message.footer:", "code:"],
     );
     let composer_surfaces_ver = crate::plugin_host::composer_surfaces_version(s);
-    let speech_listening = crate::speech::listening(s);
+    let speech_listening = (crate::speech::listening(s), crate::speech::screen_reader(s));
     let perf_spans = crate::shell::perf::active_span_handle(s);
     let (
         session_chrome_id,
@@ -244,8 +244,10 @@ pub(super) fn session_body(s: &App, p: &Pal, id: &str, page_key: &'static str, w
                                 rune::region_with(fade_key, (shown, fade_inputs), || {
                                     let t = rune::Tracked::untracked(&s.transcripts).get(shown).filter(|_| !loading);
                                     let scroll = session_view::timeline::timeline_with_top(s, p, shown, t, lane, top)
-                                        .on_focus_change(|s: &mut App, focused, _| {
-                                            if focused { crate::panels::blur_side_focus(s); }
+                                        .on_focus_within_change(|s: &mut App, focused, tx| {
+                                            if !focused || !crate::panels::blur_side_focus(s) {
+                                                tx.live_only();
+                                            }
                                         });
                                     session_view::jump::timeline_scroll_with_top(s, p, shown, scroll, top)
                                 })

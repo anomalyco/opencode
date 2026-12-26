@@ -17262,78 +17262,6 @@
         "summary": "Reset revisions"
       }
     },
-    "/api/experimental/location/scratch": {
-      "post": {
-        "tags": ["experimental"],
-        "operationId": "experimental.location.scratch",
-        "parameters": [],
-        "security": [],
-        "responses": {
-          "200": {
-            "description": "Location.PublicRef",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Location.PublicRef"
-                }
-              }
-            }
-          },
-          "400": {
-            "description": "InvalidRequestError",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/InvalidRequestErrorEncoded"
-                }
-              }
-            }
-          },
-          "401": {
-            "description": "UnauthorizedError",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/UnauthorizedErrorEncoded"
-                }
-              }
-            }
-          },
-          "403": {
-            "description": "ForbiddenError",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ForbiddenErrorEncoded"
-                }
-              }
-            }
-          },
-          "404": {
-            "description": "LocationNotFoundError",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/LocationNotFoundErrorEncoded"
-                }
-              }
-            }
-          },
-          "503": {
-            "description": "ServiceUnavailableError",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ServiceUnavailableErrorEncoded"
-                }
-              }
-            }
-          }
-        },
-        "description": "Experimental: may change without compatibility guarantees. Create a persistent working directory for a session without a project.",
-        "summary": "Create a scratch location"
-      }
-    },
     "/api/shell": {
       "get": {
         "tags": ["shell"],
@@ -20404,7 +20332,7 @@
             "$ref": "#/components/schemas/Automation.Trigger.Event"
           }
         ],
-        "description": "When it runs: { type: \"at\", at: \"in 20 minutes\" | \"2026-10-27T09:00\" }, { type: \"every\", every: \"1 hour\" } or { type: \"cron\", cron: \"0 9 * * 1-5\" }, each with an optional tz. Or { type: \"event\", server, event, args? } for a connected MCP server advertising push delivery."
+        "description": "When it runs: { type: \"at\", at: \"in 20 minutes\" | \"2026-10-27T09:00\" }, { type: \"every\", every: \"1 hour\" } or { type: \"cron\", cron: \"0 9 * * 1-5\" }, each with an optional tz. Or { type: \"event\", server, event, args? } for an event from a connected MCP server."
       },
       "Automation.Trigger.At": {
         "type": "object",
@@ -21705,16 +21633,7 @@
               "full_codemode": {
                 "type": "boolean"
               },
-              "codemode_wait": {
-                "type": "boolean"
-              },
-              "subagent_join": {
-                "type": "boolean"
-              },
               "codemode_repl": {
-                "type": "boolean"
-              },
-              "codemode_shell_timeout": {
                 "type": "boolean"
               },
               "codemode_agents": {
@@ -21732,13 +21651,7 @@
               "opencode_api": {
                 "type": "boolean"
               },
-              "compaction_jobs": {
-                "type": "boolean"
-              },
               "sqlite_fts": {
-                "type": "boolean"
-              },
-              "litellm_gateways": {
                 "type": "boolean"
               },
               "portkey": {
@@ -21754,9 +21667,6 @@
                 "type": "boolean"
               },
               "mcp_apps": {
-                "type": "boolean"
-              },
-              "no_project": {
                 "type": "boolean"
               },
               "sidebar_multi_select": {
@@ -32870,15 +32780,8 @@
             "type": "string"
           },
           "expiresAt": {
-            "anyOf": [
-              {
-                "type": "number"
-              },
-              {
-                "type": "string",
-                "enum": ["Infinity", "-Infinity", "NaN"]
-              }
-            ]
+            "type": "number",
+            "description": "When the token expires, in Unix seconds."
           }
         },
         "required": ["type", "url", "token", "expiresAt"],

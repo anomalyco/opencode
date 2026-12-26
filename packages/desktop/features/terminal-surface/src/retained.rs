@@ -30,7 +30,7 @@ use crate::{HoverLink, TerminalTab};
 pub(crate) const IME_SETTLE_SECS: f64 = 0.15;
 
 /// Keyed wake slot for the resting `terminal-ime` alignment timer.
-pub(crate) const IME_SYNC_WAKE_KEY: WakeKey = WakeKey::new(0x5445_524D_494D_4553);
+pub(crate) const IME_SYNC_WAKE_KEY: WakeKey = WakeKey::new(0x5445_524D_494D_4530);
 
 /// Explicit 3-state machine synchronizing out-of-region `terminal-ime` cursor coordinates after
 /// high-frequency `RetainedRegion` splices pause.

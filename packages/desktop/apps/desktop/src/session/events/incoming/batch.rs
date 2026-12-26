@@ -274,6 +274,8 @@ fn poll_with_mode(s: &mut App, tx: &mut Tx, background: bool) -> bool {
         };
         if !reload_idle {
             s.poll_recent_reload(tx);
+        } else {
+            s.prune_recent_reload_wake(tx);
         }
         return s.settle_picks();
     }

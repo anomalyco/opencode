@@ -13,7 +13,7 @@
   "rune.a11y.terminal.leave": "F6 ले अर्को प्यानमा लैजान्छ। Ctrl+F6 ले टर्मिनलमा F6 पठाउँछ।",
   "rune.a11y.terminal.output": "{{count}} हरफहरू। अन्तिम: {{last}}",
   "rune.a11y.turn": "प्रम्प्ट {{turn}} / {{turns}}: {{text}}",
-  "rune.a11y.turnFromEnd": "अन्त्यबाट {{back}} प्रम्प्ट: {{text}}",
+  "rune.a11y.turnFromEnd": "प्रम्प्ट {{turn}} / {{turns}} लोड गरिएका: {{text}}",
   "rune.a11y.working": "काम हुँदै छ",
   "rune.attach.failed": "फाइल संलग्न गर्न सकिएन",
   "rune.attach.folder": "{{name}} फोल्डर हो। फाइल मात्र संलग्न गर्न सकिन्छ।",
@@ -143,6 +143,7 @@
   "rune.image.openPreview": "Preview मा खोल्नुहोस्",
   "rune.image.save": "छवि यसरी सुरक्षित गर्नुहोस्…",
   "rune.jobs.readOnly": "यो विन्डो पढ्न मात्र हो। काम गर्न --read-only बिना फेरि सुरु गर्नुहोस्।",
+  "rune.location.home": "गृह फोल्डर",
   "rune.menu.edit.find": "खोज्नुहोस्…",
   "rune.menu.edit.findNext": "अर्को खोज्नुहोस्",
   "rune.menu.edit.findPrevious": "अघिल्लो खोज्नुहोस्",
@@ -181,6 +182,8 @@
   "rune.session.reconnecting": "फेरि जडान हुँदैछ…",
   "rune.session.slowCopy": "यो सर्भर जवाफ दिन ढिलो छ · सुरक्षित गरिएको देखाइँदैछ",
   "rune.session.untitled": "शीर्षकविहीन सत्र",
+  "rune.settings.experimental.row.homeFolder.description": "परियोजना चयनकर्तामा आफ्नो गृह फोल्डर पिन गर्नुहोस्, र कुनै परियोजना चयन नगरिएको बेला नयाँ सत्रहरू त्यहीँ सुरु गर्नुहोस्।",
+  "rune.settings.experimental.row.homeFolder.title": "गृह फोल्डर",
   "rune.settings.experimental.row.smoothTimeline.description": "पर्खाइमा र लाममा रहेका सन्देशहरू आइपुग्दा सहज रूपमा ठाउँमा राख्नुहोस्।",
   "rune.settings.experimental.row.smoothTimeline.title": "सहज टाइमलाइन",
   "rune.settings.general.row.terminalMarks.description": "{{shell}} लाई हरेक आदेश, त्यो कसरी सकियो र त्यसको फोल्डर चिन्ह लगाउने स्क्रिप्टसहित सुरु गर्छ, ताकि तपाईं तिनका बीच जान सक्नुहुन्छ। तपाईंको प्रोफाइल परिवर्तन हुँदैन।",
@@ -398,5 +401,7 @@
   "rune.navigation.view.row": "देखाउनुहोस्",
   "rune.rename.auto": "स्वतः",
   "rune.sections.addTo": "खण्डमा थप्नुहोस्",
-  "rune.sidebar.unsentDraft": "नपठाइएको मस्यौदा"
+  "rune.sidebar.unsentDraft": "नपठाइएको मस्यौदा",
+  "rune.settings.appearance.row.screenReader.title": "स्क्रिन रिडर",
+  "rune.settings.appearance.row.screenReader.description": "च्याट स्थिति घोषणा गर्नुहोस् र स्क्रिन रिडर समर्थन सक्षम पार्नुहोस्, वा स्वतः पत्ता लगाउनुहोस्"
 }

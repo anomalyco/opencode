@@ -118,8 +118,10 @@ fn picker_current_ops(s: &dyn ops::HostOps, kind: Kind) -> String {
     }
 }
 
-/// Whether a model item is currently shown inside the narrow/mobile model picker drawer
-/// (which omits Favorites/Recent and hides models under collapsed providers while not searching).
+/// Whether a model item is currently shown inside the narrow/mobile model picker drawer.
+/// Drawer mode keeps favorites and recent models inside their provider/`FREE` groups rather than
+/// emitting Favorites/Recent sections, so this guards against those sections and hides models
+/// under collapsed providers while not searching.
 pub(super) fn drawer_item_visible(pk: &Pickers, item: &Item) -> bool {
     if item.group == crate::FAVORITES || item.group == crate::RECENT {
         return false;
@@ -377,11 +379,15 @@ pub trait PickerHost: Sized + 'static {
         let selection = self.selection();
         let pk = self.pickers();
         match kind {
-            Kind::Model => pk.cached_model_items(
-                &selection.model.provider,
-                &selection.model.id,
-                || models::model_items(pk, &selection.model.key()),
-            ),
+            Kind::Model => {
+                let in_drawer = self.picker_uses_drawer(Kind::Model);
+                pk.cached_model_items(
+                    &selection.model.provider,
+                    &selection.model.id,
+                    in_drawer,
+                    || models::model_items(pk, &selection.model.key(), in_drawer),
+                )
+            }
             Kind::Agent => PickerItems::from_vec(
                 pk.catalog.agents.iter().map(|a| Item::new(a.clone(), capitalize(a))).collect(),
             ),
@@ -578,7 +584,11 @@ pub trait PickerHost: Sized + 'static {
             st.provider_filter = None;
             st.collapsed_providers.clear();
             st.collapsed_providers.shrink_to(0);
-            let eff = menu::step(&mut st.menu, menu::Event::Close(reason));
+            let was_model = matches!(st.menu, menu::State::Model);
+            let mut eff = menu::step(&mut st.menu, menu::Event::Close(reason));
+            if was_model && matches!(eff, menu::Effect::FocusComposer) && matches!(reason, menu::CloseReason::Escape | menu::CloseReason::Picked) && tx.system_screen_reader() {
+                eff = menu::Effect::ReturnTrigger { key: Kind::Model.key(), ring: tx.focus_visible() };
+            }
             st.hover = hover::Hover::fresh();
             st.header_menu.close();
             eff

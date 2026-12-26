@@ -11,7 +11,36 @@ use rune_core::time::Instant;
 use wasm_bindgen::closure::Closure;
 use wasm_bindgen::{JsCast, JsValue};
 
-use crate::limits::{default_body_limit, field, is_message_url, js_limit_arg};
+use crate::limits::{default_body_limit, is_message_url, js_limit_arg};
+
+#[wasm_bindgen::prelude::wasm_bindgen]
+extern "C" {
+    /// Prefetch entry (`{ promise, done }`, plus `{ auth, controller }` on `boot.js` entries).
+    pub(crate) type StartedEntry;
+
+    #[wasm_bindgen(structural, method, getter)]
+    pub(crate) fn done(this: &StartedEntry) -> JsValue;
+
+    #[wasm_bindgen(structural, method, getter)]
+    pub(crate) fn promise(this: &StartedEntry) -> js_sys::Promise;
+
+    #[wasm_bindgen(structural, method, getter)]
+    fn auth(this: &StartedEntry) -> Option<String>;
+
+    #[wasm_bindgen(structural, method, getter)]
+    fn controller(this: &StartedEntry) -> JsValue;
+}
+
+#[wasm_bindgen::prelude::wasm_bindgen]
+extern "C" {
+    type StartedWindow;
+
+    #[wasm_bindgen(structural, method, getter, js_name = "opencodeStarted")]
+    fn opencode_started(this: &StartedWindow) -> JsValue;
+
+    #[wasm_bindgen(structural, method, setter, js_name = "opencodeStarted")]
+    fn set_opencode_started(this: &StartedWindow, value: &JsValue);
+}
 
 /// A GET [`start_get`] began, for the next GET of `url` with `auth` from task work to take up.
 /// `entry` is `{ promise, done }`: the promise resolves to `{ status, headers, body, exceeded,
@@ -24,13 +53,13 @@ pub(crate) struct Started {
     auth: String,
     at: Instant,
     limit: u64,
-    pub(crate) entry: JsValue,
+    pub(crate) entry: StartedEntry,
     pub(crate) abort: Option<web_sys::AbortController>,
 }
 
 impl Started {
     fn is_done(&self) -> bool {
-        field(&self.entry, "done").is_object()
+        self.entry.done().is_object()
     }
 }
 
@@ -102,13 +131,13 @@ pub fn start_get(url: &str, headers: &[(&str, &str)]) {
         if !started.iter().any(|s| s.url == url && s.auth == auth) {
             let abort = web_sys::AbortController::new().ok();
             let signal = abort.as_ref().map(web_sys::AbortController::signal);
-            if let Ok(request) = super::build("GET", url, headers, None, signal.as_ref(), true, false) {
+            if let Ok(entry) = super::start_fetch_entry(url, headers, signal.as_ref(), js_limit_arg(limit)) {
                 started.push(Started {
                     url: url.to_owned(),
                     auth,
                     at: Instant::now(),
                     limit,
-                    entry: super::read_ahead(&window.fetch_with_request(&request), url, js_limit_arg(limit)),
+                    entry,
                     abort,
                 });
             }
@@ -123,14 +152,18 @@ pub fn start_get(url: &str, headers: &[(&str, &str)]) {
 /// What the page started before the module loaded, taken out of the page with a fresh retention
 /// clock (`at = Instant::now()`) and each entry's per-request `AbortController`.
 fn page_started(window: &web_sys::Window) -> Vec<Started> {
-    let name = JsValue::from_str("opencodeStarted");
-    let Some(map) = js_sys::Reflect::get(window, &name).ok().and_then(|m| m.dyn_into::<js_sys::Map>().ok()) else { return Vec::new() };
-    js_sys::Reflect::delete_property(window, &name).ok();
+    let started_window = window.unchecked_ref::<StartedWindow>();
+    let Ok(map) = started_window.opencode_started().dyn_into::<js_sys::Map>() else { return Vec::new() };
+    started_window.set_opencode_started(&JsValue::UNDEFINED);
     let now = Instant::now();
     let mut out = Vec::new();
-    map.for_each(&mut |entry, url| {
-        let (Some(url), Some(auth)) = (url.as_string(), field(&entry, "auth").as_string()) else { return };
-        let abort = field(&entry, "controller").dyn_into::<web_sys::AbortController>().ok();
+    map.for_each(&mut |raw_entry, url| {
+        if !raw_entry.is_object() {
+            return;
+        }
+        let entry: StartedEntry = raw_entry.unchecked_into();
+        let (Some(url), Some(auth)) = (url.as_string(), entry.auth()) else { return };
+        let abort = entry.controller().dyn_into::<web_sys::AbortController>().ok();
         let limit = default_body_limit(&url);
         out.push(Started { url, auth, at: now, limit, entry, abort });
     });

@@ -44,6 +44,8 @@ pub enum DockPendingStamp {
 }
 
 /// A host that shows the dock: its open requests and where their replies go.
+/// Hosts that render [`question::face`] and route keys through [`question::key`] should also call
+/// [`question::poll`] each tick so a single-select confirmation beat advances.
 pub trait DockHost: ComposerHost {
     fn dock(&self) -> &Dock;
     fn dock_mut(&mut self) -> &mut Dock;
@@ -214,6 +216,13 @@ pub fn shown<S: DockHost>(s: &S) -> Option<String> {
 #[inline]
 pub fn morph<S: DockHost>(s: &mut S, tx: &mut Tx) {
     ops::morph(s, tx);
+}
+
+/// Hands keyboard focus to the currently active dock face (question, else permission), or blurs
+/// when landing on a busy question.
+#[inline]
+pub fn focus<S: DockHost>(s: &mut S, tx: &mut Tx) {
+    ops::focus(s, tx);
 }
 
 /// How the composer's face and the dock's swap inside the one surface: the face that leaves
