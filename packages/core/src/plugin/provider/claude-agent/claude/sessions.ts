@@ -187,6 +187,13 @@ export function registry() {
               yield* input.status.report({ type: "missing" })
               return yield* Effect.fail(new Error("Install Claude Code and run `claude auth login` first"))
             }
+            // The SDK turns a spawn ENOENT/ENOTDIR from a missing cwd into a libc mismatch on the binary.
+            const exists = yield* attempt(() => input.io.directoryExists(input.directory))
+            if (!exists) {
+              return yield* Effect.fail(
+                new Error(`Session directory "${input.directory}" no longer exists. Use /cd to move the session.`),
+              )
+            }
             const pending = PendingTools.make()
             const session = yield* attempt(async () =>
               ClaudeSession.start(
