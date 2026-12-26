@@ -27,7 +27,7 @@ export const openaiCompatible = (
     auth: Provider.apiKey([]),
     apis: {
       language: [
-        OpenAIChat.api.with<OpenAINativeOptionsInput>({}),
+        OpenAIChat.compatibleApi.with<OpenAINativeOptionsInput>({}),
         OpenResponses.api.with<OpenResponsesNativeOptionsInput>({ options: statelessResponses }),
       ],
       image: OpenAIImages.api,
