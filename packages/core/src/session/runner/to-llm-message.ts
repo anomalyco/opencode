@@ -216,6 +216,20 @@ const toolCall = (tool: SessionMessage.AssistantTool, native: NativeMetadata | u
     native,
   })
 
+// A provider that refuses an empty tool message answers 400, and the same stored history is replayed on
+// every later request, so one silent command would leave the session permanently unusable. Say there was
+// no output instead, as the shell tool already does for an empty capture.
+const NO_OUTPUT = "(no output)"
+
+const toolOutput = (
+  content: SessionMessage.ToolStateCompleted["content"],
+): SessionMessage.ToolStateCompleted["content"] => {
+  if (content.some((part) => part.type === "text" && part.text.trim() !== "")) return content
+  // Chat-completions sends only the text parts of a result, so blank text is an empty tool message there
+  // whether or not the result also carries a file. Keep the files and state the absence once.
+  return [{ type: "text" as const, text: NO_OUTPUT }, ...content.filter((part) => part.type !== "text")]
+}
+
 const completedResult = (content: SessionMessage.ToolStateCompleted["content"], jsonResult: boolean) => {
   const single = content.length === 1 ? content[0] : undefined
   if (single?.type !== "text") return { type: "content" as const, value: content }
@@ -232,7 +246,7 @@ const toolResult = (tool: SessionMessage.AssistantTool, native: NativeMetadata |
     return ToolResultPart.make({
       id: tool.id,
       name: tool.name,
-      result: completedResult(tool.state.content, jsonResult),
+      result: completedResult(toolOutput(tool.state.content), jsonResult),
       providerExecuted: tool.executed,
       native,
     })
