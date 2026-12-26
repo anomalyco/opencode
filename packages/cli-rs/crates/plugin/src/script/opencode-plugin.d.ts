@@ -1204,7 +1204,7 @@ declare module "opencode:plugin" {
     model?: string
   }
 
-  /** When it runs: { type: "at", at: "in 20 minutes" | "2026-10-27T09:00" }, { type: "every", every: "1 hour" } or { type: "cron", cron: "0 9 * * 1-5" }, each with an optional tz. Or { type: "event", server, event, args? } for a connected MCP server advertising push delivery. */
+  /** When it runs: { type: "at", at: "in 20 minutes" | "2026-10-27T09:00" }, { type: "every", every: "1 hour" } or { type: "cron", cron: "0 9 * * 1-5" }, each with an optional tz. Or { type: "event", server, event, args? } for an event from a connected MCP server. */
   export type AutomationTrigger = AutomationTriggerAt | AutomationTriggerEvery | AutomationTriggerCron | AutomationTriggerEvent
 
   export type AutomationTrigger1 = AutomationTriggerAt | AutomationTriggerEvery | AutomationTriggerCron | AutomationTriggerEvent
@@ -1496,7 +1496,6 @@ declare module "opencode:plugin" {
       browser_stream_tunnel?: boolean
       rich_media?: boolean
       mcp_apps?: boolean
-      no_project?: boolean
       sidebar_multi_select?: boolean
       video_generate?: boolean | {
         model?: ConfigModelShort | {
@@ -4589,7 +4588,7 @@ declare module "opencode:plugin" {
     type: "websocket"
     url: string
     token: string
-    expiresAt: number | "Infinity" | "-Infinity" | "NaN"
+    expiresAt: number
   }
 
   export type VoiceWebSocketTransportInput = {
@@ -5212,9 +5211,6 @@ declare module "opencode:plugin" {
           status?: "running" | "completed" | "error" | "cancelled"
           descendants?: boolean
         }) => Promise<JobInfo[]>
-      }
-      location: {
-        scratch: (input?: {}) => Promise<LocationPublicRef>
       }
       machine: {
         add: (input: {

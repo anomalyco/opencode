@@ -123,7 +123,9 @@ export const make = (deps: Deps) => {
       .pipe(Effect.result)
     if (Result.isFailure(assistants)) return { status: "error", body: assistants.failure.message }
     if (assistants.success.length > 0) {
-      return { status: "completed", body: SubagentCompletion.texts(assistants.success) }
+      // Without a start boundary (e.g. a cursorless row restored on restart), avoid replaying the whole session.
+      const selected = startedSeq === undefined ? assistants.success.slice(-1) : assistants.success
+      return { status: "completed", body: SubagentCompletion.texts(selected) }
     }
     // An empty wake or control-only period has no result to report unless a Job promised one.
     if (mode === "background") return { status: "completed", body: SubagentCompletion.NO_TEXT }

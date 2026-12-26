@@ -59,6 +59,7 @@ const run = Effect.fnUntraced(function* (
   const archived = yield* Ref.make<DateTime.Utc | undefined>(undefined)
   const events = yield* Queue.unbounded<
     | SessionEvent.Execution.Succeeded
+    | SessionEvent.Execution.Failed
     | SessionEvent.Compaction.Failed
     | SessionEvent.Archived
     | SessionEvent.Deleted
@@ -123,6 +124,16 @@ const run = Effect.fnUntraced(function* (
       data: { sessionID },
     }),
   )
+  /** The turn failing. */
+  const fail = emit(
+    Queue.offer(events, {
+      id: Event.ID.create(),
+      created: 0,
+      durable,
+      type: "session.execution.failed",
+      data: { sessionID, error: { type: "provider.error", message: "boom" } },
+    }),
+  )
   /** The compaction ending without a summary. */
   const compactionFailed = emit(
     Queue.offer(events, {
@@ -169,7 +180,7 @@ const run = Effect.fnUntraced(function* (
   /** One whole turn whose response ends right away. */
   const turn = send.pipe(Effect.andThen(end))
   const at = (minutes: number) => TestClock.setTime(minutes * 60_000).pipe(Effect.andThen(Effect.yieldNow))
-  return { warms, send, end, compact, compactionFailed, generate, archive, unarchive, remove, move, turn, at }
+  return { warms, send, end, fail, compact, compactionFailed, generate, archive, unarchive, remove, move, turn, at }
 })
 
 describe("WarmingPlugin interval", () => {
@@ -340,6 +351,37 @@ describe("WarmingPlugin lifecycle", () => {
       yield* warming.compactionFailed
       for (const minutes of [9, 9.25]) yield* warming.at(minutes)
       expect(warming.warms).toEqual([4.75, 9.25])
+    }),
+  )
+
+  it.effect("stops warming when execution fails, and resumes on the next request", () =>
+    Effect.gen(function* () {
+      const warming = yield* run(true)
+      yield* warming.turn
+      yield* warming.at(4)
+      yield* warming.send
+      yield* warming.fail
+      for (const minutes of [8, 12]) yield* warming.at(minutes)
+      expect(warming.warms).toEqual([4])
+      yield* warming.turn
+      for (const minutes of [16, 20]) yield* warming.at(minutes)
+      expect(warming.warms).toEqual([4, 16, 20])
+    }),
+  )
+
+  it.effect("does not ping when a request fails after the interval is due", () =>
+    Effect.gen(function* () {
+      const warming = yield* run(true, { ttl: "5m" })
+      yield* warming.send
+      yield* warming.at(4.5)
+      expect(warming.warms).toEqual([])
+      yield* warming.at(4.75)
+      yield* warming.fail
+      yield* warming.at(9)
+      expect(warming.warms).toEqual([])
+      yield* warming.generate
+      yield* warming.at(13.5)
+      expect(warming.warms).toEqual([13.5])
     }),
   )
 

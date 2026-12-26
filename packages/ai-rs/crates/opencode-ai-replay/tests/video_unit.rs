@@ -319,6 +319,223 @@ async fn xai_video_start_modes_validation_and_no_submit_retry() {
 }
 
 #[tokio::test]
+async fn xai_video_parses_rich_progress_telemetry_and_streams_progress_event() {
+    let model = xai::Xai::from_env()
+        .api_key("test")
+        .base_url("https://xai.test/v1")
+        .video("grok-imagine-video-1.5");
+
+    let t_status = ScriptedTransport::new(|_, nth| match nth {
+        1 => json_resp(
+            200,
+            json!({
+                "status": "pending",
+                "progress": 43.5,
+                "window": 2,
+                "total_windows": 5,
+                "rendered_s": 13,
+                "eta_s": 82,
+                "phase": "refining",
+                "refine_step": 2,
+                "refine_total": 4,
+                "preview_urls": [
+                    "https://video.test/window-1.mp4",
+                    "https://video.test/window-2.mp4"
+                ]
+            }),
+        ),
+        2 => json_resp(
+            200,
+            json!({
+                "status": "queued",
+                "queue_position": 4,
+                "queue_wait_s": 12.5,
+                "step": 3,
+                "total_steps": 10
+            }),
+        ),
+        3 => json_resp(
+            200,
+            json!({
+                "status": "pending",
+                "progress": null,
+                "queue_position": null,
+                "queue_wait_s": null,
+                "step": null,
+                "total_steps": null,
+                "window": null,
+                "total_windows": null,
+                "rendered_s": null,
+                "eta_s": null,
+                "phase": null,
+                "refine_step": null,
+                "refine_total": null,
+                "preview_urls": null
+            }),
+        ),
+        4 => json_resp(
+            200,
+            json!({
+                "status": "running",
+                "queue_position": 4.0,
+                "step": -1,
+                "total_steps": 2.5,
+                "window": 1.0,
+                "total_windows": 1e30,
+                "refine_step": 0.0,
+                "refine_total": -3.5
+            }),
+        ),
+        5 => json_resp(
+            200,
+            json!({
+                "status": "running",
+                "step": "bad"
+            }),
+        ),
+        _ => json_resp(
+            200,
+            json!({
+                "status": "completed",
+                "video": { "url": "https://vidgen.x.ai/out.mp4", "duration": 10, "respect_moderation": true }
+            }),
+        ),
+    });
+    let c_status = Client::builder()
+        .transport(Arc::new(t_status))
+        .build()
+        .unwrap();
+
+    let running = c_status.video().status(&model, "req_1").await.unwrap();
+    assert_eq!(
+        running.as_running(),
+        Some(&opencode_ai::JobProgress {
+            progress: Some(0.435),
+            window: Some(2),
+            total_windows: Some(5),
+            rendered_seconds: Some(13.0),
+            eta_seconds: Some(82.0),
+            phase: Some("refining".into()),
+            refine_step: Some(2),
+            refine_total: Some(4),
+            preview_urls: Some(vec![
+                "https://video.test/window-1.mp4".into(),
+                "https://video.test/window-2.mp4".into(),
+            ]),
+            ..opencode_ai::JobProgress::default()
+        })
+    );
+
+    let queued = c_status.video().status(&model, "req_1").await.unwrap();
+    assert_eq!(
+        queued.as_running(),
+        Some(&opencode_ai::JobProgress {
+            queue_position: Some(4),
+            queue_wait_seconds: Some(12.5),
+            step: Some(3),
+            total_steps: Some(10),
+            ..opencode_ai::JobProgress::default()
+        })
+    );
+
+    let nulls = c_status.video().status(&model, "req_1").await.unwrap();
+    assert_eq!(
+        nulls.as_running(),
+        Some(&opencode_ai::JobProgress::default())
+    );
+
+    let lenient = c_status.video().status(&model, "req_1").await.unwrap();
+    assert_eq!(
+        lenient.as_running(),
+        Some(&opencode_ai::JobProgress {
+            queue_position: Some(4),
+            window: Some(1),
+            refine_step: Some(0),
+            ..opencode_ai::JobProgress::default()
+        })
+    );
+
+    assert!(c_status.video().status(&model, "req_1").await.is_err());
+
+    let completed = c_status.video().status(&model, "req_1").await.unwrap();
+    assert!(completed.is_completed());
+
+    // Stream forwards the ProgressEvent telemetry subset with camelCase serde keys.
+    let clock = ManualClock::new();
+    let t_stream = ScriptedTransport::new(|req, nth| {
+        if req.method == "POST" {
+            json_resp(200, json!({ "request_id": "req_1" }))
+        } else if nth == 2 {
+            json_resp(
+                200,
+                json!({
+                    "status": "pending",
+                    "progress": 43.5,
+                    "queue_position": 4,
+                    "queue_wait_s": 12.5,
+                    "step": 3,
+                    "total_steps": 10,
+                    "window": 2,
+                    "total_windows": 5,
+                    "rendered_s": 13.5,
+                    "eta_s": 82.0,
+                    "phase": "refining",
+                    "refine_step": 2,
+                    "refine_total": 4,
+                    "preview_urls": ["https://video.test/window-1.mp4"]
+                }),
+            )
+        } else {
+            json_resp(
+                200,
+                json!({
+                    "status": "completed",
+                    "video": { "url": "https://vidgen.x.ai/out.mp4", "duration": 10 }
+                }),
+            )
+        }
+    });
+    let c_stream = Client::builder()
+        .transport(Arc::new(t_stream))
+        .clock(Arc::new(clock.clone()))
+        .build()
+        .unwrap();
+    let mut stream = c_stream
+        .video()
+        .stream(VideoRequest::new(model, "x"))
+        .poll(PollConfig::new().interval(Duration::from_secs(1)))
+        .await
+        .unwrap();
+    let handle = tokio::spawn(async move {
+        let mut evs = Vec::new();
+        while let Some(item) = stream.next().await {
+            evs.push(item.unwrap());
+        }
+        evs
+    });
+    let evs = clock
+        .drive(handle, Duration::from_secs(1), 4)
+        .await
+        .unwrap();
+    assert_eq!(
+        serde_json::to_value(&evs[0]).unwrap(),
+        json!({
+            "type": "generation-progress",
+            "id": "req_1",
+            "progress": 0.435,
+            "window": 2,
+            "totalWindows": 5,
+            "renderedSeconds": 13.5,
+            "etaSeconds": 82.0,
+            "phase": "refining",
+            "refineStep": 2,
+            "refineTotal": 4,
+            "previewUrls": ["https://video.test/window-1.mp4"]
+        })
+    );
+}
+
+#[tokio::test]
 async fn xai_video_status_result_cancel_terminals_poll_stream_and_retries() {
     let model = xai::Xai::from_env()
         .api_key("test")
@@ -471,16 +688,79 @@ async fn xai_video_status_result_cancel_terminals_poll_stream_and_retries() {
         AiErrorReason::ContentFilter
     ));
 
-    // Cancel fails Unsupported without sending
-    let no_net = ScriptedTransport::new(|_, _| panic!("cancel must not send"));
-    let c_no = Client::builder()
-        .transport(Arc::new(no_net))
+    // Cancel sends DELETE /videos/:id (URL-encoded)
+    let t_cancel = ScriptedTransport::new(|_, _| {
+        json_resp(
+            200,
+            json!({ "request_id": "req_1", "status": "expired", "phase": "cancelled" }),
+        )
+    });
+    let c_cancel = Client::builder()
+        .transport(Arc::new(t_cancel.clone()))
+        .build()
+        .unwrap();
+    c_cancel.video().cancel(&model, "req/1").await.unwrap();
+    assert_eq!(t_cancel.calls().len(), 1);
+    assert_eq!(t_cancel.calls()[0].method, "DELETE");
+    assert_eq!(
+        t_cancel.calls()[0].url,
+        "https://xai.test/v1/videos/req%2F1"
+    );
+
+    // Additional job statuses, expired+cancelled phase, and video width/height
+    for raw in ["queued", "running", "processing", "in_progress"] {
+        let body = json!({ "status": raw });
+        let tt = ScriptedTransport::new(move |_, _| json_resp(200, body.clone()));
+        let cc = Client::builder().transport(Arc::new(tt)).build().unwrap();
+        let st = cc.video().status(&model, "req_1").await.unwrap();
+        assert!(
+            matches!(st, opencode_ai::JobStatus::Running(_)),
+            "expected Running for {raw}, got {st:?}"
+        );
+    }
+    for body in [
+        json!({ "status": "cancelled" }),
+        json!({ "status": "canceled" }),
+        json!({ "status": "expired", "phase": "cancelled" }),
+        json!({ "status": "expired", "phase": "CANCELED" }),
+    ] {
+        let b = body.clone();
+        let tt = ScriptedTransport::new(move |_, _| json_resp(200, b.clone()));
+        let cc = Client::builder().transport(Arc::new(tt)).build().unwrap();
+        let st = cc.video().status(&model, "req_1").await.unwrap();
+        assert!(
+            matches!(st, opencode_ai::JobStatus::Cancelled),
+            "expected Cancelled for {body}, got {st:?}"
+        );
+    }
+    let t_exp = ScriptedTransport::new(|_, _| json_resp(200, json!({ "status": "expired" })));
+    let c_exp = Client::builder()
+        .transport(Arc::new(t_exp))
         .build()
         .unwrap();
     assert!(matches!(
-        c_no.video().cancel(&model, "req_1").await.unwrap_err().reason(),
-        AiErrorReason::Unsupported { operation, .. } if operation == "video.cancel"
+        c_exp.video().status(&model, "req_1").await.unwrap(),
+        opencode_ai::JobStatus::Expired
     ));
+
+    let t_dim = ScriptedTransport::new(|_, _| {
+        json_resp(
+            200,
+            json!({
+                "status": "completed",
+                "video": { "url": "https://vidgen.x.ai/out.mp4", "width": 1280, "height": 720 }
+            }),
+        )
+    });
+    let c_dim = Client::builder()
+        .transport(Arc::new(t_dim))
+        .build()
+        .unwrap();
+    let dim_res = c_dim.video().result(&model, "req_1").await.unwrap();
+    let info = dim_res.videos[0].info.as_ref().unwrap();
+    assert_eq!(info.width, Some(1280));
+    assert_eq!(info.height, Some(720));
+    assert_eq!(info.duration_seconds, None);
 
     // 4. generate + stream + timeout with ManualClock
     let clock_gen = ManualClock::new();
@@ -650,6 +930,12 @@ async fn xai_video_status_result_cancel_terminals_poll_stream_and_retries() {
         Some("k")
     );
 
+    let c_no = Client::builder()
+        .transport(Arc::new(ScriptedTransport::new(|_, _| {
+            panic!("inline chunks must not send")
+        })))
+        .build()
+        .unwrap();
     let mut ch_inline = c_no
         .media()
         .chunks(&MediaAsset::from_bytes(vec![4, 5], "video/mp4"))

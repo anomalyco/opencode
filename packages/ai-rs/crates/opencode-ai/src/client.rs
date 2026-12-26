@@ -3,12 +3,14 @@
 use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::SystemTime;
 
 use bytes::Bytes;
 use futures_util::StreamExt;
 
 use crate::api::{ApiImpl, CompiledRequest, LanguageProtocol};
 use crate::async_tools::apply_async_tools;
+use crate::cost::{body_service_tier, cost_facts_for_tier, estimate_cost};
 use crate::error::{AiError, AiErrorReason, Result};
 use crate::loop_runner::{
     Collected, LoopOptions, drive_loop, incomplete_answer_error, single_step_stream,
@@ -17,29 +19,30 @@ use crate::media::job::Clock;
 #[cfg(any_queued_media)]
 use crate::media::job::SystemClock;
 use crate::protocols::prepare::{
-    apply_cache_policy, apply_effort_updates, normalize_tool_history, plan_tool_updates,
-    tools_update,
+    apply_cache_policy, apply_effort_updates, dedupe_request_tools, normalize_tool_history,
+    plan_tool_updates, tools_update,
 };
 use crate::protocols::shared::{join_url, project_tool_schemas};
 use crate::schema::events::{
     CompactionCheckpointResponse, CompactionMechanism, CompactionResponse, EventStream,
-    TextResponse,
+    StreamEvent, TextResponse, UsageCost, UsageCostSource,
 };
 use crate::schema::media::{MediaAsset, MediaSource};
 use crate::schema::messages::{AssistantContentPart, Message, UserContentPart};
-use crate::schema::options::{HttpOptions, deep_merge_json};
+use crate::schema::options::{
+    CachePolicy, HttpOptions, ToolSchemaSanitizer, deep_merge_json, format_cache_ttl,
+};
 use crate::schema::request::Request;
 use crate::schema::tools::{ToolChoice, ToolEntry, ToolResultContentPart, ToolResultValue};
 use crate::transport::TimedBodyStream;
 use crate::transport::sse::{SseOptions, SseStream};
 use crate::transport::websocket::{
     FrameStream, WebSocketChannelExchange, WebSocketPool, WebSocketPoolSettings, WebSocketSource,
-    to_websocket_url,
 };
 
 use crate::transport::{
     Continuation, HttpMiddleware, HttpRequest, RequestExecutor, Transport, WebSocketConnector,
-    WebSocketHandshake, WebSocketOptions,
+    WebSocketOptions,
 };
 
 /// Per-call execution options (`middlewares`, `websocket`).
@@ -249,7 +252,33 @@ impl Client {
         match request.model.api().implementation.clone() {
             ApiImpl::CustomLanguage(custom) => {
                 validate_request(request)?;
-                custom(request.clone())
+                let mut resolved = prepare_request(request, None);
+                let mut merged_http = resolved.model.http().merge(&resolved.http);
+                for (k, v) in resolved.model.headers() {
+                    if !merged_http
+                        .headers
+                        .keys()
+                        .any(|hk| hk.eq_ignore_ascii_case(k))
+                    {
+                        merged_http.headers.insert(k.clone(), v.clone());
+                    }
+                }
+                for (k, v) in resolved.model.query() {
+                    merged_http
+                        .query
+                        .entry(k.clone())
+                        .or_insert_with(|| v.clone());
+                }
+                resolved.http = merged_http;
+                validate_request(&resolved)?;
+                let pricing = PricingContext::from_request(&resolved, None);
+                let route = format!(
+                    "{}/{}",
+                    resolved.model.provider(),
+                    resolved.model.api().name()
+                );
+                let stream = require_terminal_event(custom(resolved)?, route);
+                Ok(price_stream(stream, pricing))
             }
             ApiImpl::Language(protocol) => {
                 let (resolved, mut compiled) =
@@ -257,6 +286,7 @@ impl Client {
                 let merged_http = resolved.model.http().merge(&resolved.http);
                 apply_request_auth(&resolved, &merged_http, &mut compiled.http_request).await?;
                 let timeouts = merged_http.timeout.unwrap_or_default();
+                let pricing = PricingContext::from_request(&resolved, Some(&compiled.body));
 
                 if let Some(ws_options) = options.websocket.as_ref() {
                     let Some(ws_source) = websocket.as_ref() else {
@@ -264,23 +294,17 @@ impl Client {
                             "webSocket: { session } needs a WebSocket pool: Client::builder().websocket_pool() or .websocket_pool_with(...)",
                         ));
                     };
-                    if let Some(ws_support) = protocol.websocket_support() {
-                        let ws_url = to_websocket_url(&compiled.http_request.url)?;
-                        let mut handshake = WebSocketHandshake::new(ws_url);
-                        for (k, v) in &compiled.http_request.headers {
-                            if k != "content-length" {
-                                handshake.set_header(k.clone(), v.clone());
-                            }
-                        }
-                        for (k, v) in &ws_support.default_headers {
-                            handshake
-                                .headers
-                                .entry(k.to_ascii_lowercase())
-                                .or_insert_with(|| v.clone());
-                        }
-                        let driver = (ws_support.make_driver)(&compiled.body)?;
+                    if let Some(ws_support) = protocol.websocket_support()
+                        && let Some(handshake) = ws_support.prepare_handshake(
+                            &compiled.http_request.url,
+                            &compiled.http_request.headers,
+                            resolved.model.headers(),
+                            &merged_http.headers,
+                        )?
+                    {
+                        let driver = (ws_support.make_driver)(compiled.body)?;
                         let executor = executor.clone();
-                        let http_request = compiled.http_request.clone();
+                        let http_request = compiled.http_request;
                         let middlewares = options.middlewares.clone();
                         let fallback = Box::new(move || {
                             Box::pin(async move {
@@ -305,13 +329,15 @@ impl Client {
                             request: Some(resolved.clone()),
                         };
                         let execution = ws_source.execute(ws_options, exchange).await?;
-                        return Ok((ws_support.decode_ws_stream)(&resolved, execution));
+                        let stream = (ws_support.decode_ws_stream)(&resolved, execution);
+                        return Ok(price_stream(stream, pricing));
                     }
                 }
 
-                protocol
+                let stream = protocol
                     .execute_stream(&resolved, compiled, executor, timeouts, &options)
-                    .await
+                    .await?;
+                Ok(price_stream(stream, pricing))
             }
             #[cfg(any(
                 feature = "embedding",
@@ -334,7 +360,7 @@ impl Client {
         }
     }
 
-    /// Stream provider-neutral [`StreamEvent`](crate::StreamEvent)s for a single model call.
+    /// Stream provider-neutral [`StreamEvent`]s for a single model call.
     ///
     /// Await directly (`client.stream(req).await?`) or chain `.middleware(...)` /
     /// `.websocket(...)` before awaiting.
@@ -480,7 +506,7 @@ impl Client {
         if let Some(opts) = &request.provider_options {
             opts.validate_for(protocol.id(), request.model.provider().as_str())?;
         }
-        let prepared = prepare_request(&request, protocol.as_ref());
+        let prepared = prepare_request(&request, Some(protocol.as_ref()));
         compaction
             .compact_endpoint(&prepared, executor, &options.middlewares)
             .await
@@ -546,7 +572,7 @@ impl Client {
         if let Some(opts) = &request.provider_options {
             opts.validate_for(protocol.id(), request.model.provider().as_str())?;
         }
-        let prepared = prepare_request(&request, protocol.as_ref());
+        let prepared = prepare_request(&request, Some(protocol.as_ref()));
         compaction
             .compact_trigger(&prepared, executor, &options.middlewares, ws)
             .await
@@ -1273,14 +1299,29 @@ fn inject_reasoning_effort(
     }
 }
 
-fn prepare_request(request: &Request, protocol: &dyn LanguageProtocol) -> Request {
-    let mut resolved = apply_async_tools(request, protocol.supports_async_tools());
-    if resolved.top_p.is_none() {
-        resolved.top_p = request.model.default_top_p();
+fn prepare_request(request: &Request, protocol: Option<&dyn LanguageProtocol>) -> Request {
+    let mut resolved = apply_async_tools(
+        request,
+        protocol.is_some_and(LanguageProtocol::supports_async_tools),
+    );
+    let defaults = request.model.generation();
+    resolved.max_tokens = resolved.max_tokens.or(defaults.max_tokens);
+    resolved.temperature = resolved.temperature.or(defaults.temperature);
+    resolved.top_p = resolved.top_p.or(defaults.top_p);
+    resolved.top_k = resolved.top_k.or(defaults.top_k);
+    resolved.frequency_penalty = resolved.frequency_penalty.or(defaults.frequency_penalty);
+    resolved.presence_penalty = resolved.presence_penalty.or(defaults.presence_penalty);
+    resolved.seed = resolved.seed.or(defaults.seed);
+    if resolved.stop.is_none() {
+        resolved.stop = defaults.stop.clone();
     }
     let mut effective_native = request.model.native_defaults().clone();
     if let Some(effort) = &request.reasoning_effort {
-        inject_reasoning_effort(&mut effective_native, effort, protocol.id());
+        inject_reasoning_effort(
+            &mut effective_native,
+            effort,
+            protocol.map_or("", LanguageProtocol::id),
+        );
     }
     if let Some(opts) = &request.provider_options {
         deep_merge_json(&mut effective_native, opts.to_wire_map());
@@ -1300,7 +1341,14 @@ fn prepare_request(request: &Request, protocol: &dyn LanguageProtocol) -> Reques
     }
     resolved.messages = normalize_tool_history(resolved.messages);
     resolved = plan_tool_updates(resolved, protocol);
-    project_tool_schemas(&mut resolved, protocol.sanitizer());
+    dedupe_request_tools(&mut resolved);
+    // Custom language APIs convert tool schemas themselves unless the model sets an explicit
+    // sanitizer; `Some(None)` skips the model-name fallback while still applying `object_root`.
+    let sanitizer = match protocol {
+        Some(protocol) => protocol.sanitizer(),
+        None => Some(ToolSchemaSanitizer::None),
+    };
+    project_tool_schemas(&mut resolved, sanitizer);
     resolved = apply_effort_updates(resolved, protocol);
     apply_cache_policy(resolved)
 }
@@ -1333,7 +1381,7 @@ fn compile_language_request(
     if let Some(opts) = &request.provider_options {
         opts.validate_for(protocol.id(), request.model.provider().as_str())?;
     }
-    let resolved = prepare_request(request, protocol);
+    let resolved = prepare_request(request, Some(protocol));
 
     validate_request(&resolved)?;
 
@@ -1405,4 +1453,1212 @@ fn compile_language_request(
         body,
     };
     Ok((resolved, compiled))
+}
+
+enum TerminalGuardPhase {
+    Streaming(EventStream),
+    AfterFinish(EventStream),
+    Done,
+}
+
+// Mirror `@opencode/ai`'s `requireTerminalEvent`: fail with `IncompleteStream` if a stream ends
+// before `Finish`, and reject any non-`Raw` event emitted after `Finish`.
+fn require_terminal_event(stream: EventStream, route: String) -> EventStream {
+    let initial = (TerminalGuardPhase::Streaming(stream), route);
+    EventStream::new(futures_util::stream::unfold(
+        initial,
+        |(phase, route)| async move {
+            match phase {
+                TerminalGuardPhase::Done => None,
+                TerminalGuardPhase::Streaming(mut inner) => match inner.next().await {
+                    Some(Ok(event @ StreamEvent::Finish(_))) => {
+                        Some((Ok(event), (TerminalGuardPhase::AfterFinish(inner), route)))
+                    }
+                    Some(Ok(event)) => {
+                        Some((Ok(event), (TerminalGuardPhase::Streaming(inner), route)))
+                    }
+                    Some(Err(err)) => Some((Err(err), (TerminalGuardPhase::Done, route))),
+                    None => Some((
+                        Err(AiError::incomplete_stream(
+                            "The provider response ended unexpectedly.",
+                        )),
+                        (TerminalGuardPhase::Done, route),
+                    )),
+                },
+                TerminalGuardPhase::AfterFinish(mut inner) => match inner.next().await {
+                    Some(Ok(event @ StreamEvent::Raw(_))) => {
+                        Some((Ok(event), (TerminalGuardPhase::AfterFinish(inner), route)))
+                    }
+                    Some(Ok(_)) => Some((
+                        Err(AiError::invalid_output(
+                            route.clone(),
+                            "Provider emitted event after the terminal finish event",
+                            None,
+                        )),
+                        (TerminalGuardPhase::Done, route),
+                    )),
+                    Some(Err(err)) => Some((Err(err), (TerminalGuardPhase::Done, route))),
+                    None => None,
+                },
+            }
+        },
+    ))
+}
+
+struct PricingContext {
+    model: crate::provider::Model,
+    service_tier: Option<String>,
+    cache_ttl: Option<String>,
+}
+
+impl PricingContext {
+    fn from_request(
+        request: &Request,
+        body: Option<&serde_json::Map<String, serde_json::Value>>,
+    ) -> Option<Self> {
+        request.model.cost()?;
+        Some(Self {
+            model: request.model.clone(),
+            service_tier: body.and_then(body_service_tier).map(str::to_owned),
+            cache_ttl: request
+                .cache
+                .as_ref()
+                .and_then(CachePolicy::ttl)
+                .map(format_cache_ttl),
+        })
+    }
+}
+
+// A host's reported charge wins (including 0); without one, a model with prices gets its estimate
+// when its usage arrives.
+fn price_stream(stream: EventStream, pricing: Option<PricingContext>) -> EventStream {
+    let Some(pricing) = pricing else {
+        return stream;
+    };
+    EventStream::new(stream.map(move |item| {
+        item.map(|mut event| {
+            let usage = match &mut event {
+                StreamEvent::StepFinish(step) => step.usage.as_mut(),
+                StreamEvent::Finish(finish) => finish.usage.as_mut(),
+                _ => None,
+            };
+            if let Some(usage) = usage
+                && usage.cost.is_none()
+                && let Some(cost) = pricing.model.cost()
+            {
+                let facts = cost_facts_for_tier(
+                    usage,
+                    pricing.service_tier.as_deref(),
+                    SystemTime::now(),
+                    pricing.cache_ttl.as_deref(),
+                );
+                usage.cost = Some(UsageCost {
+                    usd: estimate_cost(cost, usage, &facts),
+                    source: UsageCostSource::Estimate,
+                });
+            }
+            event
+        })
+    }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::api::Api;
+    use crate::provider::Provider;
+    use crate::schema::events::{
+        FinishEvent, RawEvent, StreamEvent, TextDeltaEvent, TextStartEvent,
+    };
+    use crate::schema::finish::{FinishDetails, FinishReason};
+
+    fn custom_model(events: Vec<StreamEvent>) -> crate::provider::Model {
+        let api = Api::custom_language("stub", move |_| {
+            Ok(EventStream::new(futures_util::stream::iter(
+                events.clone().into_iter().map(Ok),
+            )))
+        });
+        Provider::builder("stub")
+            .api(api)
+            .build()
+            .unwrap()
+            .try_model("m")
+            .unwrap()
+    }
+
+    fn finish_event() -> StreamEvent {
+        StreamEvent::Finish(FinishEvent {
+            finish: FinishDetails::new(FinishReason::Stop),
+            usage: None,
+            message: None,
+            native: None,
+        })
+    }
+
+    #[tokio::test]
+    async fn generate_rejects_non_raw_event_after_finish_and_allows_raw() {
+        let client = Client::default();
+
+        let bad_model = custom_model(vec![
+            StreamEvent::TextStart(TextStartEvent {
+                id: "t1".into(),
+                native: None,
+            }),
+            StreamEvent::TextDelta(TextDeltaEvent {
+                id: "t1".into(),
+                text: "hi".into(),
+                native: None,
+            }),
+            finish_event(),
+            StreamEvent::TextDelta(TextDeltaEvent {
+                id: "t1".into(),
+                text: "late".into(),
+                native: None,
+            }),
+        ]);
+        let err = client
+            .generate(Request::prompt(bad_model, "hello"))
+            .await
+            .expect_err("expected post-finish event to fail");
+        assert!(matches!(err.reason(), AiErrorReason::InvalidOutput { .. }));
+
+        let raw_model = custom_model(vec![
+            StreamEvent::TextStart(TextStartEvent {
+                id: "t1".into(),
+                native: None,
+            }),
+            StreamEvent::TextDelta(TextDeltaEvent {
+                id: "t1".into(),
+                text: "hi".into(),
+                native: None,
+            }),
+            finish_event(),
+            StreamEvent::Raw(RawEvent {
+                data: serde_json::json!("[DONE]"),
+            }),
+        ]);
+        let resp = client
+            .generate(Request::prompt(raw_model, "hello"))
+            .await
+            .expect("trailing raw event should succeed");
+        assert_eq!(resp.message.text(), "hi");
+        assert_eq!(resp.finish.reason, FinishReason::Stop);
+    }
+
+    #[test]
+    fn prepare_request_dedupes_sibling_tools_last_wins() {
+        use crate::provider::ModelDefinition;
+        use crate::schema::messages::SystemMessage;
+        use crate::schema::options::{Capabilities, ToolUpdateKind};
+        use crate::schema::tools::{ToolChanges, ToolDefinition, ToolEntry, ToolNamespace};
+
+        struct StubProto(&'static [ToolUpdateKind]);
+        impl LanguageProtocol for StubProto {
+            fn id(&self) -> &'static str {
+                "stub"
+            }
+            fn path(&self) -> &'static str {
+                "/stub"
+            }
+            fn tool_update_kinds(&self) -> &'static [ToolUpdateKind] {
+                self.0
+            }
+            fn encode_request(
+                &self,
+                _: &Request,
+            ) -> Result<serde_json::Map<String, serde_json::Value>> {
+                Ok(serde_json::Map::new())
+            }
+            fn decode_stream(
+                &self,
+                _: &Request,
+                _: crate::transport::ExecutedResponse,
+            ) -> EventStream {
+                unreachable!()
+            }
+        }
+
+        let tool = |name: &str, desc: &str| -> ToolEntry {
+            ToolDefinition::new(name, desc, serde_json::json!({"type": "object"})).into()
+        };
+        fn desc(entry: &ToolEntry) -> &str {
+            match entry {
+                ToolEntry::Tool(d) => d.description.as_str(),
+                ToolEntry::Namespace(n) => n.description.as_deref().unwrap_or(""),
+            }
+        }
+
+        let api = Api::language("stub", Arc::new(StubProto(&[ToolUpdateKind::Add])));
+        let provider = Provider::builder("stub")
+            .base_url("https://example.invalid")
+            .api(api)
+            .build()
+            .unwrap();
+        let model = provider
+            .try_model_with(
+                "m",
+                ModelDefinition::default().capabilities(Capabilities {
+                    tool_updates: Some(vec![ToolUpdateKind::Add]),
+                    ..Capabilities::default()
+                }),
+            )
+            .unwrap();
+
+        let ns_v1 = ToolEntry::Namespace(
+            ToolNamespace::new("a", [tool("old", "old")]).description("ns-v1"),
+        );
+        let ns_v2 = ToolEntry::Namespace(
+            ToolNamespace::new("a", [tool("x", "x1"), tool("y", "y1"), tool("x", "x2")])
+                .description("ns-v2"),
+        );
+        let mut req = Request::messages(
+            model,
+            vec![
+                Message::user("hi"),
+                Message::System(SystemMessage {
+                    content: Vec::new(),
+                    effort: None,
+                    tools: Some(ToolChanges {
+                        add: vec![tool("u", "u1"), tool("v", "v1"), tool("u", "u2")],
+                        remove: Vec::new(),
+                    }),
+                }),
+            ],
+        );
+        req.tools = vec![
+            tool("a", "a1"),
+            tool("b", "b1"),
+            ns_v1,
+            tool("a", "a2"),
+            ns_v2,
+        ];
+
+        let prepared = prepare_request(&req, Some(&StubProto(&[ToolUpdateKind::Add])));
+        let summary: Vec<(&str, &str, &str)> = prepared
+            .tools
+            .iter()
+            .map(|e| (e.kind_tag(), e.name(), desc(e)))
+            .collect();
+        assert_eq!(
+            summary,
+            vec![
+                ("tool", "a", "a2"),
+                ("tool", "b", "b1"),
+                ("namespace", "a", "ns-v2"),
+            ]
+        );
+        let ToolEntry::Namespace(ns) = &prepared.tools[2] else {
+            panic!("expected namespace");
+        };
+        let nested: Vec<(&str, &str)> = ns.tools.iter().map(|e| (e.name(), desc(e))).collect();
+        assert_eq!(nested, vec![("x", "x2"), ("y", "y1")]);
+
+        let add = prepared
+            .messages
+            .iter()
+            .find_map(|m| match m {
+                Message::System(s) => s.tools.as_ref().map(|t| &t.add),
+                _ => None,
+            })
+            .expect("system tool update kept");
+        let add_summary: Vec<(&str, &str)> = add.iter().map(|e| (e.name(), desc(e))).collect();
+        assert_eq!(add_summary, vec![("u", "u2"), ("v", "v1")]);
+    }
+
+    #[cfg(feature = "all-providers")]
+    #[tokio::test]
+    async fn include_raw_does_not_yield_raw_after_step_error() {
+        use crate::protocols::{
+            anthropic_messages::AnthropicMessagesProtocol,
+            bedrock_converse::BedrockConverseProtocol, cohere_chat::CohereChatProtocol,
+            gemini::GeminiProtocol, google_interactions::GoogleInteractionsProtocol,
+            mistral_chat::MistralChatProtocol, venice_chat::VeniceChatProtocol,
+        };
+        use crate::transport::ExecutedResponse;
+        use crate::transport::aws_eventstream::encode_frame;
+        use bytes::Bytes;
+
+        let make_resp = |payload: Vec<u8>| ExecutedResponse {
+            url: "https://example.invalid/v1/stream".to_owned(),
+            status: 200,
+            headers: std::collections::BTreeMap::new(),
+            body: Box::pin(futures_util::stream::iter(vec![Ok(Bytes::from(payload))])),
+        };
+
+        let bedrock_err = encode_frame(
+            &[
+                (":message-type", "exception"),
+                (":exception-type", "validationException"),
+                (":content-type", "application/json"),
+            ],
+            br#"{"message":"boom"}"#,
+        );
+
+        let cases: Vec<(&str, Box<dyn LanguageProtocol>, Vec<u8>)> = vec![
+            (
+                "anthropic",
+                Box::new(AnthropicMessagesProtocol),
+                b"data: []\n\n".to_vec(),
+            ),
+            ("bedrock", Box::new(BedrockConverseProtocol), bedrock_err),
+            (
+                "cohere",
+                Box::new(CohereChatProtocol),
+                b"data: []\n\n".to_vec(),
+            ),
+            ("gemini", Box::new(GeminiProtocol), b"data: []\n\n".to_vec()),
+            (
+                "google_interactions",
+                Box::new(GoogleInteractionsProtocol),
+                b"data: []\n\n".to_vec(),
+            ),
+            (
+                "mistral",
+                Box::new(MistralChatProtocol),
+                b"data: []\n\n".to_vec(),
+            ),
+            (
+                "venice",
+                Box::new(VeniceChatProtocol),
+                b"data: {\"error\":\"boom\"}\n\n".to_vec(),
+            ),
+        ];
+
+        for (name, proto, payload) in cases {
+            let model = custom_model(Vec::new());
+            let mut req = Request::prompt(model, "hi");
+            req.include_raw = true;
+            let mut stream = proto.decode_stream(&req, make_resp(payload));
+            let first = stream.next().await;
+            assert!(
+                matches!(first, Some(Err(_))),
+                "{name}: expected first item to be Err, got {first:?}"
+            );
+            let second = stream.next().await;
+            assert!(
+                second.is_none(),
+                "{name}: expected stream to end after Err, got {second:?}"
+            );
+        }
+    }
+
+    #[cfg(feature = "openai")]
+    #[tokio::test]
+    async fn websocket_handshake_omits_default_content_type() {
+        use crate::transport::ws_trait::{
+            WebSocketChannel, WebSocketConnector, WebSocketHandshake, WebSocketOptions, WsBoxFuture,
+        };
+        use std::sync::Mutex;
+
+        struct CaptureConnector(Mutex<Vec<WebSocketHandshake>>);
+        impl WebSocketConnector for CaptureConnector {
+            fn connect(
+                &self,
+                _session: &str,
+                handshake: WebSocketHandshake,
+            ) -> WsBoxFuture<'_, Result<Box<dyn WebSocketChannel>>> {
+                self.0.lock().unwrap().push(handshake);
+                Box::pin(async { Err(AiError::invalid_request("stop")) })
+            }
+        }
+
+        let connector = Arc::new(CaptureConnector(Mutex::new(Vec::new())));
+        let client = Client::builder()
+            .websocket_source(WebSocketSource::Connector(connector.clone()))
+            .build()
+            .unwrap();
+        let model = crate::providers::openai::OpenAi::from_env()
+            .api_key("test")
+            .base_url("http://127.0.0.1:1/v1")
+            .model("gpt-5.4");
+
+        let _ = client
+            .stream(Request::prompt(model.clone(), "hi"))
+            .websocket(WebSocketOptions::session("s1"))
+            .await;
+
+        let mut explicit = Request::prompt(model.clone(), "hi");
+        explicit
+            .http
+            .headers
+            .insert("Content-Type".into(), "application/custom+json".into());
+        let _ = client
+            .stream(explicit.clone())
+            .websocket(WebSocketOptions::session("s2"))
+            .await;
+
+        let _ = client
+            .compact_checkpoint(Request::prompt(model, "hi"))
+            .websocket(WebSocketOptions::session("s3"))
+            .await;
+        let _ = client
+            .compact_checkpoint(explicit)
+            .websocket(WebSocketOptions::session("s4"))
+            .await;
+
+        let captured = connector.0.lock().unwrap();
+        assert_eq!(captured.len(), 4);
+        assert!(
+            !captured[0].headers.contains_key("content-type"),
+            "unexpected content-type on WS handshake: {:?}",
+            captured[0].headers
+        );
+        assert_eq!(
+            captured[1].headers.get("content-type").map(String::as_str),
+            Some("application/custom+json")
+        );
+        assert_eq!(captured[2], captured[0]);
+        assert_eq!(captured[3], captured[1]);
+    }
+
+    #[cfg(feature = "openai")]
+    #[tokio::test]
+    async fn websocket_protocol_support_hooks_gate_url_and_headers() {
+        use std::collections::BTreeMap;
+        use std::sync::Mutex;
+
+        use serde_json::Value;
+
+        use crate::api::{Api, CompactionProtocol, LanguageProtocol, WebSocketProtocolSupport};
+        use crate::protocols::openai_responses::{
+            OpenAiResponsesProtocol, WEBSOCKET_PROTOCOL_HEADER,
+        };
+        use crate::provider::Provider;
+        use crate::transport::ws_trait::{
+            WebSocketChannel, WebSocketConnector, WebSocketHandshake, WebSocketOptions, WsBoxFuture,
+        };
+        use crate::transport::{BoxFuture, ExecutedResponse, HttpResponse, TransportError};
+
+        struct HookedProtocol {
+            allow_ws: bool,
+        }
+        impl LanguageProtocol for HookedProtocol {
+            fn id(&self) -> &'static str {
+                OpenAiResponsesProtocol.id()
+            }
+            fn path(&self) -> &'static str {
+                OpenAiResponsesProtocol.path()
+            }
+            fn websocket_support(&self) -> Option<WebSocketProtocolSupport> {
+                let allow_ws = self.allow_ws;
+                let mut support = OpenAiResponsesProtocol.websocket_support()?;
+                support.enabled =
+                    Some(Box::new(move |url| allow_ws && url.starts_with("https://")));
+                support.url = Some(Box::new(|url| format!("{url}?ws=1")));
+                support.headers = Some(Box::new(|headers| {
+                    headers.remove("x-drop");
+                    headers.insert("x-keep".into(), "overridden".into());
+                    headers.insert("X-Added".into(), "yes".into());
+                    headers.insert("Content-Length".into(), "999".into());
+                }));
+                Some(support)
+            }
+            fn compaction(&self) -> Option<Arc<dyn CompactionProtocol>> {
+                OpenAiResponsesProtocol.compaction()
+            }
+            fn encode_request(&self, request: &Request) -> Result<serde_json::Map<String, Value>> {
+                OpenAiResponsesProtocol.encode_request(request)
+            }
+            fn decode_stream(&self, request: &Request, response: ExecutedResponse) -> EventStream {
+                OpenAiResponsesProtocol.decode_stream(request, response)
+            }
+        }
+
+        #[derive(Default)]
+        struct CaptureWs(Mutex<Vec<WebSocketHandshake>>);
+        impl WebSocketConnector for CaptureWs {
+            fn connect(
+                &self,
+                _session: &str,
+                handshake: WebSocketHandshake,
+            ) -> WsBoxFuture<'_, Result<Box<dyn WebSocketChannel>>> {
+                self.0.lock().unwrap().push(handshake);
+                Box::pin(async { Err(AiError::invalid_request("stop")) })
+            }
+        }
+
+        #[derive(Default)]
+        struct CaptureHttp(Mutex<Vec<String>>);
+        impl Transport for CaptureHttp {
+            fn send(
+                &self,
+                req: HttpRequest,
+            ) -> BoxFuture<'_, std::result::Result<HttpResponse, TransportError>> {
+                self.0.lock().unwrap().push(req.url);
+                Box::pin(async {
+                    Ok(HttpResponse {
+                        status: 200,
+                        headers: BTreeMap::new(),
+                        body: Box::pin(futures_util::stream::empty()),
+                    })
+                })
+            }
+        }
+
+        let make_model = |allow_ws: bool| {
+            let api = Api::language("responses", Arc::new(HookedProtocol { allow_ws })).with(|o| {
+                o.base_url = Some("https://example.test/v1".into());
+            });
+            Provider::builder("hooked")
+                .api(api)
+                .header("x-drop", "gone")
+                .header("x-keep", "orig")
+                .build()
+                .unwrap()
+                .try_model("gpt-5.4")
+                .unwrap()
+        };
+
+        let ws = Arc::new(CaptureWs::default());
+        let http = Arc::new(CaptureHttp::default());
+        let client = Client::builder()
+            .transport(http.clone())
+            .websocket_connector(ws.clone())
+            .build()
+            .unwrap();
+
+        let enabled_model = make_model(true);
+        let _ = client
+            .stream(Request::prompt(enabled_model.clone(), "hi"))
+            .websocket(WebSocketOptions::session("s1"))
+            .await;
+        let _ = client
+            .compact_checkpoint(Request::prompt(enabled_model, "hi"))
+            .websocket(WebSocketOptions::session("s2"))
+            .await;
+
+        let disabled_model = make_model(false);
+        let _ = client
+            .stream(Request::prompt(disabled_model.clone(), "hi"))
+            .websocket(WebSocketOptions::session("s3"))
+            .await;
+        let _ = client
+            .compact_checkpoint(Request::prompt(disabled_model, "hi"))
+            .websocket(WebSocketOptions::session("s4"))
+            .await;
+
+        let handshakes = ws.0.lock().unwrap();
+        assert_eq!(handshakes.len(), 2);
+        for hs in handshakes.iter() {
+            assert_eq!(hs.url, "wss://example.test/v1/responses?ws=1");
+            assert!(!hs.headers.contains_key("x-drop"));
+            assert!(!hs.headers.contains_key("content-length"));
+            assert!(!hs.headers.contains_key("content-type"));
+            assert_eq!(
+                hs.headers.get("x-keep").map(String::as_str),
+                Some("overridden")
+            );
+            assert_eq!(hs.headers.get("x-added").map(String::as_str), Some("yes"));
+        }
+        assert_eq!(
+            *http.0.lock().unwrap(),
+            vec![
+                "https://example.test/v1/responses".to_owned(),
+                "https://example.test/v1/responses".to_owned(),
+            ]
+        );
+
+        // OpenAI Responses sets `openai-beta` by default and preserves a caller-supplied value.
+        let oai = OpenAiResponsesProtocol.websocket_support().unwrap();
+        let empty = BTreeMap::new();
+        let default_hs = oai
+            .prepare_handshake(
+                "https://api.openai.com/v1/responses",
+                &empty,
+                &empty,
+                &empty,
+            )
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            default_hs.headers.get("openai-beta").map(String::as_str),
+            Some(WEBSOCKET_PROTOCOL_HEADER)
+        );
+        let mut custom = BTreeMap::new();
+        custom.insert("OpenAI-Beta".into(), "custom=2".into());
+        let custom_hs = oai
+            .prepare_handshake(
+                "https://api.openai.com/v1/responses",
+                &custom,
+                &empty,
+                &empty,
+            )
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            custom_hs.headers.get("openai-beta").map(String::as_str),
+            Some("custom=2")
+        );
+    }
+
+    fn sample_model_cost() -> crate::schema::options::ModelCost {
+        serde_json::from_value(serde_json::json!({
+            "text": {
+                "input": { "price": 3, "cache": { "read": 0.3, "write": { "5m": 3.75, "1h": 6 } } },
+                "output": { "price": 15 }
+            },
+            "multipliers": [
+                { "when": { "serviceTier": { "equals": "priority" } }, "factor": { "text": 2 } }
+            ]
+        }))
+        .unwrap()
+    }
+
+    fn custom_model_with_cost(
+        events: Vec<StreamEvent>,
+        cost: Option<crate::schema::options::ModelCost>,
+    ) -> crate::provider::Model {
+        let api = Api::custom_language("stub", move |_| {
+            Ok(EventStream::new(futures_util::stream::iter(
+                events.clone().into_iter().map(Ok),
+            )))
+        });
+        Provider::builder("stub")
+            .api(api)
+            .build()
+            .unwrap()
+            .try_model_with(
+                "m",
+                crate::provider::ModelDefinition {
+                    cost,
+                    ..crate::provider::ModelDefinition::default()
+                },
+            )
+            .unwrap()
+    }
+
+    #[tokio::test]
+    async fn estimates_usage_cost_on_step_finish_and_finish_with_cache_ttl() {
+        use std::time::Duration;
+
+        use crate::schema::events::{StepFinishEvent, Usage};
+        use crate::schema::options::CachePolicyObject;
+
+        let usage = Usage {
+            input_tokens: Some(1_000_000),
+            cache_write_input_tokens: Some(1_000_000),
+            ..Usage::default()
+        };
+        let model = custom_model_with_cost(
+            vec![
+                StreamEvent::StepFinish(StepFinishEvent {
+                    index: 0,
+                    finish: FinishDetails::new(FinishReason::Stop),
+                    usage: Some(usage.clone()),
+                    native: None,
+                }),
+                StreamEvent::Finish(FinishEvent {
+                    finish: FinishDetails::new(FinishReason::Stop),
+                    usage: Some(usage),
+                    message: None,
+                    native: None,
+                }),
+            ],
+            Some(sample_model_cost()),
+        );
+        let req = Request::prompt(model, "hi").cache(CachePolicy::Custom(CachePolicyObject {
+            ttl: Some(Duration::from_secs(3600)),
+            ..CachePolicyObject::default()
+        }));
+        let mut stream = Client::default().stream(req).await.unwrap();
+        let mut seen = Vec::new();
+        while let Some(event) = stream.next().await {
+            match event.unwrap() {
+                StreamEvent::StepFinish(step) => seen.push(step.usage.unwrap().cost.unwrap()),
+                StreamEvent::Finish(finish) => seen.push(finish.usage.unwrap().cost.unwrap()),
+                _ => {}
+            }
+        }
+        assert_eq!(seen.len(), 2);
+        for cost in seen {
+            assert_eq!(cost.source, UsageCostSource::Estimate);
+            assert!((cost.usd - 6.0).abs() < 1e-9, "got {}", cost.usd);
+        }
+    }
+
+    #[tokio::test]
+    async fn preserves_provider_reported_zero_cost_and_skips_when_model_has_no_cost() {
+        use crate::schema::events::Usage;
+
+        let client = Client::default();
+
+        let zero_model = custom_model_with_cost(
+            vec![StreamEvent::Finish(FinishEvent {
+                finish: FinishDetails::new(FinishReason::Stop),
+                usage: Some(Usage {
+                    input_tokens: Some(1_000_000),
+                    cost: Some(UsageCost {
+                        usd: 0.0,
+                        source: UsageCostSource::Provider,
+                    }),
+                    ..Usage::default()
+                }),
+                message: None,
+                native: None,
+            })],
+            Some(sample_model_cost()),
+        );
+        let zero_resp = client
+            .generate(Request::prompt(zero_model, "hi"))
+            .await
+            .unwrap();
+        assert_eq!(
+            zero_resp.usage.unwrap().cost,
+            Some(UsageCost {
+                usd: 0.0,
+                source: UsageCostSource::Provider,
+            })
+        );
+
+        let unpriced_model = custom_model_with_cost(
+            vec![StreamEvent::Finish(FinishEvent {
+                finish: FinishDetails::new(FinishReason::Stop),
+                usage: Some(Usage {
+                    input_tokens: Some(1_000_000),
+                    ..Usage::default()
+                }),
+                message: None,
+                native: None,
+            })],
+            None,
+        );
+        let unpriced_resp = client
+            .generate(Request::prompt(unpriced_model, "hi"))
+            .await
+            .unwrap();
+        assert_eq!(unpriced_resp.usage.unwrap().cost, None);
+    }
+
+    #[tokio::test]
+    async fn estimates_usage_cost_using_compiled_body_service_tier() {
+        use std::collections::BTreeMap;
+
+        use futures_util::future::BoxFuture;
+
+        use crate::schema::events::Usage;
+        use crate::transport::{HttpResponse, TransportError};
+
+        struct PriorityProto;
+        impl LanguageProtocol for PriorityProto {
+            fn id(&self) -> &'static str {
+                "priority-stub"
+            }
+            fn path(&self) -> &'static str {
+                "/stub"
+            }
+            fn encode_request(
+                &self,
+                _: &Request,
+            ) -> Result<serde_json::Map<String, serde_json::Value>> {
+                let mut body = serde_json::Map::new();
+                body.insert("service_tier".into(), "priority".into());
+                Ok(body)
+            }
+            fn decode_stream(
+                &self,
+                _: &Request,
+                _: crate::transport::ExecutedResponse,
+            ) -> EventStream {
+                EventStream::new(futures_util::stream::iter([Ok(StreamEvent::Finish(
+                    FinishEvent {
+                        finish: FinishDetails::new(FinishReason::Stop),
+                        usage: Some(Usage {
+                            input_tokens: Some(1_000_000),
+                            ..Usage::default()
+                        }),
+                        message: None,
+                        native: None,
+                    },
+                ))]))
+            }
+        }
+
+        struct OkTransport;
+        impl Transport for OkTransport {
+            fn send(
+                &self,
+                _: HttpRequest,
+            ) -> BoxFuture<'_, std::result::Result<HttpResponse, TransportError>> {
+                Box::pin(async {
+                    Ok(HttpResponse {
+                        status: 200,
+                        headers: BTreeMap::new(),
+                        body: Box::pin(futures_util::stream::empty()),
+                    })
+                })
+            }
+        }
+
+        let model = Provider::builder("stub")
+            .base_url("https://example.invalid")
+            .api(Api::language("priority-stub", Arc::new(PriorityProto)))
+            .build()
+            .unwrap()
+            .try_model_with(
+                "m",
+                crate::provider::ModelDefinition {
+                    cost: Some(sample_model_cost()),
+                    ..crate::provider::ModelDefinition::default()
+                },
+            )
+            .unwrap();
+        let client = Client::builder()
+            .transport(Arc::new(OkTransport))
+            .build()
+            .unwrap();
+        let resp = client.generate(Request::prompt(model, "hi")).await.unwrap();
+        let cost = resp.usage.unwrap().cost.unwrap();
+        assert_eq!(cost.source, UsageCostSource::Estimate);
+        assert!((cost.usd - 6.0).abs() < 1e-9, "got {}", cost.usd);
+    }
+
+    #[test]
+    fn prepare_request_merges_model_generation_defaults_with_precedence() {
+        use crate::provider::ModelDefinition;
+        use crate::schema::options::{Capabilities, GenerationOptions};
+
+        struct NoopProto;
+        impl LanguageProtocol for NoopProto {
+            fn id(&self) -> &'static str {
+                "noop"
+            }
+            fn path(&self) -> &'static str {
+                "/v1/chat"
+            }
+            fn encode_request(
+                &self,
+                _request: &Request,
+            ) -> Result<serde_json::Map<String, serde_json::Value>> {
+                Ok(serde_json::Map::new())
+            }
+            fn decode_stream(
+                &self,
+                _request: &Request,
+                _response: crate::transport::ExecutedResponse,
+            ) -> EventStream {
+                unreachable!()
+            }
+        }
+
+        let api = Api::language("noop", Arc::new(NoopProto)).with(|o| {
+            o.default_top_p = Some(0.95);
+        });
+        let provider = Provider::builder("stub")
+            .base_url("https://example.invalid")
+            .api(api)
+            .catalog_model(
+                "noop",
+                "m",
+                ModelDefinition::default().generation(
+                    GenerationOptions::new()
+                        .max_tokens(100)
+                        .temperature(0.8)
+                        .top_k(40)
+                        .frequency_penalty(0.1)
+                        .presence_penalty(0.2)
+                        .seed(7)
+                        .stop(["catalog"]),
+                ),
+            )
+            .build()
+            .unwrap();
+
+        // API default_top_p < catalog_model < explicit ModelDefinition.
+        let model = provider
+            .try_model_with(
+                "m",
+                ModelDefinition::default().generation(
+                    GenerationOptions::new()
+                        .max_tokens(200)
+                        .temperature(0.5)
+                        .stop(["model"]),
+                ),
+            )
+            .unwrap();
+        assert_eq!(model.default_top_p(), Some(0.95));
+
+        let from_defaults =
+            prepare_request(&Request::prompt(model.clone(), "hi"), Some(&NoopProto));
+        assert_eq!(from_defaults.max_tokens, Some(200));
+        assert_eq!(from_defaults.temperature, Some(0.5));
+        assert_eq!(from_defaults.top_p, Some(0.95));
+        assert_eq!(from_defaults.top_k, Some(40));
+        assert_eq!(from_defaults.frequency_penalty, Some(0.1));
+        assert_eq!(from_defaults.presence_penalty, Some(0.2));
+        assert_eq!(from_defaults.seed, Some(7));
+        assert_eq!(from_defaults.stop, Some(vec!["model".to_owned()]));
+
+        // ModelDefinition top_p overrides API default_top_p, and request wins per field (including empty stop).
+        let model_top_p = provider
+            .try_model_with(
+                "m",
+                ModelDefinition::default().generation(GenerationOptions::new().top_p(0.7)),
+            )
+            .unwrap();
+        assert_eq!(model_top_p.default_top_p(), Some(0.7));
+
+        let req = Request::prompt(model_top_p, "hi")
+            .max_tokens(300)
+            .temperature(0.2)
+            .top_p(0.6)
+            .top_k(10)
+            .frequency_penalty(0.3)
+            .presence_penalty(0.4)
+            .seed(42)
+            .stop(Vec::<String>::new());
+        let overridden = prepare_request(&req, Some(&NoopProto));
+        assert_eq!(overridden.max_tokens, Some(300));
+        assert_eq!(overridden.temperature, Some(0.2));
+        assert_eq!(overridden.top_p, Some(0.6));
+        assert_eq!(overridden.top_k, Some(10));
+        assert_eq!(overridden.frequency_penalty, Some(0.3));
+        assert_eq!(overridden.presence_penalty, Some(0.4));
+        assert_eq!(overridden.seed, Some(42));
+        assert_eq!(overridden.stop, Some(Vec::new()));
+
+        // Unsupported sampling capabilities strip merged model defaults while keeping other defaults.
+        let restricted = provider
+            .try_model_with(
+                "m",
+                ModelDefinition::default()
+                    .capabilities(Capabilities {
+                        temperature: Some(false),
+                        top_p: Some(false),
+                        top_k: Some(false),
+                        ..Capabilities::default()
+                    })
+                    .generation(
+                        GenerationOptions::new()
+                            .max_tokens(50)
+                            .temperature(0.5)
+                            .top_p(0.8)
+                            .top_k(20),
+                    ),
+            )
+            .unwrap();
+        let stripped = prepare_request(&Request::prompt(restricted, "hi"), Some(&NoopProto));
+        assert_eq!(stripped.temperature, None);
+        assert_eq!(stripped.top_p, None);
+        assert_eq!(stripped.top_k, None);
+        assert_eq!(stripped.max_tokens, Some(50));
+        assert_eq!(stripped.seed, Some(7));
+    }
+
+    #[test]
+    fn join_url_replaces_existing_query_param_without_duplicates() {
+        let mut query = std::collections::BTreeMap::new();
+        query.insert("deployment".to_owned(), "private".to_owned());
+        let url = join_url(
+            "https://gateway.example/v1",
+            "/chat/completions?deployment=old&keep=1",
+            &query,
+        )
+        .unwrap();
+        assert_eq!(
+            url,
+            "https://gateway.example/v1/chat/completions?keep=1&deployment=private"
+        );
+    }
+
+    #[tokio::test]
+    async fn custom_language_runs_prepare_request() {
+        use std::sync::Mutex;
+
+        use crate::provider::ModelDefinition;
+        use crate::schema::options::{Capabilities, GenerationOptions};
+        use crate::schema::tools::ToolDefinition;
+
+        let seen: Arc<Mutex<Option<Request>>> = Arc::new(Mutex::new(None));
+        let seen_clone = seen.clone();
+        let api = Api::custom_language("capture", move |req| {
+            *seen_clone.lock().unwrap() = Some(req);
+            Ok(EventStream::new(futures_util::stream::iter([Ok(
+                finish_event(),
+            )])))
+        });
+        let provider = Provider::builder("custom")
+            .header("x-provider", "p")
+            .header("x-model", "provider")
+            .header("x-case", "provider")
+            .query_param("p", "1")
+            .query_param("q", "provider")
+            .api(api)
+            .build()
+            .unwrap();
+
+        let mut model_http = HttpOptions::default();
+        model_http.headers.insert("x-model".into(), "1".into());
+        model_http.headers.insert("X-Case".into(), "model".into());
+        model_http.headers.insert("x-shared".into(), "model".into());
+        model_http.query.insert("q".into(), "model".into());
+
+        // Name contains "kimi" to verify custom APIs skip the model-name schema sanitizer fallback
+        // while still applying `object_root`.
+        let model = provider
+            .try_model_with(
+                "kimi-custom",
+                ModelDefinition::default()
+                    .generation(GenerationOptions::new().max_tokens(128).temperature(0.7))
+                    .capabilities(Capabilities {
+                        temperature: Some(false),
+                        ..Capabilities::default()
+                    })
+                    .http(model_http),
+            )
+            .unwrap();
+
+        let raw_enum_schema = serde_json::json!({
+            "type": "object",
+            "properties": { "mode": { "enum": ["a", "b"] } },
+        });
+        let mut req_http = HttpOptions::default();
+        req_http.headers.insert("x-req".into(), "2".into());
+        req_http.headers.insert("x-shared".into(), "req".into());
+        req_http.query.insert("r".into(), "2".into());
+
+        let req = Request::prompt(model, "hi")
+            .tools([
+                ToolDefinition::new("plain", "empty root", serde_json::json!({})),
+                ToolDefinition::new("rich", "unsanitized", raw_enum_schema.clone()),
+            ])
+            .temperature(0.3)
+            .http(req_http);
+
+        Client::default().generate(req).await.unwrap();
+
+        let prepared = seen.lock().unwrap().take().expect("custom API called");
+        assert_eq!(prepared.max_tokens, Some(128));
+        assert_eq!(prepared.temperature, None);
+
+        // Provider/API headers and query merge under model HTTP options, then request HTTP options.
+        let hdr = |k: &str| prepared.http.headers.get(k).map(String::as_str);
+        assert_eq!(hdr("x-provider"), Some("p"));
+        assert_eq!(hdr("x-model"), Some("1"));
+        assert_eq!(hdr("X-Case"), Some("model"));
+        assert_eq!(hdr("x-case"), None);
+        assert_eq!(hdr("x-req"), Some("2"));
+        assert_eq!(hdr("x-shared"), Some("req"));
+        let qp = |k: &str| prepared.http.query.get(k).map(String::as_str);
+        assert_eq!(
+            (qp("p"), qp("q"), qp("r")),
+            (Some("1"), Some("model"), Some("2"))
+        );
+
+        // `object_root` runs, while the `kimi` model-name sanitizer fallback is skipped.
+        let ToolEntry::Tool(plain) = &prepared.tools[0] else {
+            panic!("expected plain tool");
+        };
+        assert_eq!(plain.input_schema, serde_json::json!({"type": "object"}));
+        let ToolEntry::Tool(rich) = &prepared.tools[1] else {
+            panic!("expected rich tool");
+        };
+        assert_eq!(rich.input_schema, raw_enum_schema);
+    }
+
+    #[tokio::test]
+    async fn custom_language_enforces_terminal_event() {
+        use crate::error::ProviderProblem;
+
+        let client = Client::default();
+
+        // Missing Finish fails directly on `raw_stream_with` (not only in `single_step_stream`).
+        let unfinished = custom_model(vec![StreamEvent::TextDelta(TextDeltaEvent {
+            id: "t1".into(),
+            text: "hi".into(),
+            native: None,
+        })]);
+        let mut raw = client
+            .raw_stream_with(
+                &Request::prompt(unfinished.clone(), "hello"),
+                RunOptions::default(),
+            )
+            .await
+            .unwrap();
+        assert!(matches!(
+            raw.next().await,
+            Some(Ok(StreamEvent::TextDelta(_)))
+        ));
+        let err = raw
+            .next()
+            .await
+            .expect("expected terminal error")
+            .expect_err("expected IncompleteStream");
+        assert!(matches!(
+            err.reason(),
+            AiErrorReason::Provider {
+                problem: ProviderProblem::IncompleteStream,
+                ..
+            }
+        ));
+        assert!(raw.next().await.is_none());
+
+        // `client.stream` also surfaces `IncompleteStream`.
+        let mut stream = client
+            .stream(Request::prompt(unfinished, "hello"))
+            .await
+            .unwrap();
+        assert!(matches!(
+            stream.next().await,
+            Some(Ok(StreamEvent::TextDelta(_)))
+        ));
+        let err = stream
+            .next()
+            .await
+            .expect("expected terminal error")
+            .expect_err("expected IncompleteStream");
+        assert!(matches!(
+            err.reason(),
+            AiErrorReason::Provider {
+                problem: ProviderProblem::IncompleteStream,
+                ..
+            }
+        ));
+
+        // Non-raw event after Finish fails even in `agent_loop` (which consumes `raw_stream_with`).
+        let trailing = custom_model(vec![
+            StreamEvent::TextDelta(TextDeltaEvent {
+                id: "t1".into(),
+                text: "hi".into(),
+                native: None,
+            }),
+            finish_event(),
+            StreamEvent::TextDelta(TextDeltaEvent {
+                id: "t1".into(),
+                text: "late".into(),
+                native: None,
+            }),
+        ]);
+        let err = client
+            .agent_loop(Request::prompt(trailing, "hello"))
+            .collect()
+            .await
+            .expect_err("expected post-finish event to fail in agent_loop");
+        assert!(matches!(err.reason(), AiErrorReason::InvalidOutput { .. }));
+
+        // Trailing Raw events after Finish remain allowed.
+        let trailing_raw = custom_model(vec![
+            StreamEvent::TextDelta(TextDeltaEvent {
+                id: "t1".into(),
+                text: "hi".into(),
+                native: None,
+            }),
+            finish_event(),
+            StreamEvent::Raw(RawEvent {
+                data: serde_json::json!("[DONE]"),
+            }),
+        ]);
+        let mut raw = client
+            .raw_stream_with(
+                &Request::prompt(trailing_raw, "hello"),
+                RunOptions::default(),
+            )
+            .await
+            .unwrap();
+        let mut count = 0;
+        while let Some(item) = raw.next().await {
+            item.expect("trailing raw event should succeed");
+            count += 1;
+        }
+        assert_eq!(count, 3);
+    }
 }

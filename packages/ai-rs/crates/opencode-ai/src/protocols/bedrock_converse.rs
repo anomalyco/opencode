@@ -344,11 +344,9 @@ impl LanguageProtocol for BedrockConverseProtocol {
                     }
                     match frames.next().await {
                         Some(Ok(frame)) => {
-                            if include_raw {
+                            let raw_data = if include_raw {
                                 match frame.to_wrapped_json() {
-                                    Ok(data) => {
-                                        pending.push_back(StreamEvent::Raw(RawEvent { data }));
-                                    }
+                                    Ok(data) => Some(data),
                                     Err(err) => {
                                         phase = DecodePhase::Done;
                                         return Some((
@@ -357,9 +355,16 @@ impl LanguageProtocol for BedrockConverseProtocol {
                                         ));
                                     }
                                 }
-                            }
+                            } else {
+                                None
+                            };
                             match state.step_frame(&frame) {
-                                Ok(events) => pending.extend(events),
+                                Ok(events) => {
+                                    if let Some(data) = raw_data {
+                                        pending.push_back(StreamEvent::Raw(RawEvent { data }));
+                                    }
+                                    pending.extend(events);
+                                }
                                 Err(err) => {
                                     phase = DecodePhase::Done;
                                     return Some((
@@ -1712,7 +1717,6 @@ impl ParserState {
                     name: tool.name.clone(),
                     namespace: None,
                     text: tool_delta.input,
-                    input: None,
                 }));
             }
             return Ok(events);

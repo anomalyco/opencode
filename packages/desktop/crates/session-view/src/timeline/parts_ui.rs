@@ -546,6 +546,25 @@ pub(super) fn build_reply_meta(
     items
 }
 
+/// Matches `opencode_ui::style::markdown_style`'s High-readability prose measure cap.
+const READABLE_PROSE_W: f32 = 560.0;
+
+/// Whether top-level reply tables may break out of `col_w` under `tw` without shifting prose.
+///
+/// On the pinned Rune revision, `MarkdownStyle::prose_center(true)` centers `prose_width` itself
+/// (and caps top-level code blocks, diffs, and diagrams to it). When High-readability caps prose
+/// below `col_w`, symmetric bleed shifts the reply right by `(col_w - measure) / 2`, so keep it in
+/// `col_w` until Rune is bumped past `anomalyco/rune#11932` (`MarkdownStyle::prose_text_width`).
+#[inline]
+pub(super) fn can_bleed(p: &Pal, tw: opencode_ui::readability::TableWidth, col_w: f32) -> bool {
+    use opencode_ui::readability::TableWidth;
+    match tw {
+        TableWidth::Column => false,
+        TableWidth::BleedRight => true,
+        TableWidth::BleedSymmetric => !p.readable || col_w <= READABLE_PROSE_W,
+    }
+}
+
 #[inline(never)]
 pub(super) fn bleed_style_for(
     p: &Pal,
@@ -554,10 +573,10 @@ pub(super) fn bleed_style_for(
     avail_w: f32,
 ) -> Option<(rune_kit::MarkdownStyle, bool, f32, f32)> {
     use opencode_ui::readability::TableWidth;
-    if avail_w <= col_w {
+    if avail_w <= col_w || !can_bleed(p, tw, col_w) {
         return None;
     }
-    let measure = if p.readable { col_w.min(560.0) } else { col_w };
+    let measure = if p.readable { col_w.min(READABLE_PROSE_W) } else { col_w };
     match tw {
         TableWidth::BleedRight => {
             let gutter = (avail_w - col_w) * 0.5;

@@ -2,7 +2,7 @@ export * as CodeModeFetch from "./fetch.js"
 
 import { Extension, Host } from "@opencode/codemode"
 import { isRecord } from "@opencode/util/record"
-import { Effect, Option } from "effect"
+import { Effect, Option, Schema } from "effect"
 import { Location } from "../location.js"
 import { Permission } from "../permission.js"
 import { CodeModeApi } from "./api.js"
@@ -19,36 +19,48 @@ type Init = {
   readonly signal?: AbortSignal | null
 }
 
-const fetch = (input: string | URL, given: Init = {}) =>
+// A BunFile reaches here as a plain copy, which `globalThis.fetch` would send as "[object Object]", as it would any
+// other object, such as a response or its stream.
+const resolveBody = (value: Init["body"]) =>
   Effect.gen(function* () {
-    // A BunFile reaches here as a plain copy, which `globalThis.fetch` would send as "[object Object]", as it would any
-    // other object, such as a response or its stream.
-    const init: Init = { ...given, body: yield* CodeModeBun.body(given.body) }
+    const body = yield* CodeModeBun.body(value)
     if (
-      typeof init.body === "object" &&
-      init.body !== null &&
-      !(init.body instanceof Uint8Array) &&
-      !(init.body instanceof ArrayBuffer) &&
-      !(init.body instanceof URLSearchParams) &&
-      !(init.body instanceof Blob)
+      typeof body === "object" &&
+      body !== null &&
+      !(body instanceof Uint8Array) &&
+      !(body instanceof ArrayBuffer) &&
+      !(body instanceof URLSearchParams) &&
+      !(body instanceof Blob)
     )
       return yield* Effect.fail(
         new TypeError(
           "A fetch body must be a string, a Uint8Array, an ArrayBuffer, URLSearchParams, or a file from Bun.file().",
         ),
       )
-    if (init.signal !== undefined && init.signal !== null && !(init.signal instanceof AbortSignal))
-      return yield* Effect.fail(new TypeError("fetch signal must be an AbortSignal."))
+    return body
+  })
+
+const fetch = (input: string | URL, given: Init = {}) =>
+  Effect.gen(function* () {
     // Rules match the URL as written. The fragment is never sent, and would keep a rule for the exact URL from
     // matching.
     const url = String(input).split("#")[0]
     const parsed = URL.parse(url)
+    if (parsed?.protocol === "opencode:" || /^opencode:/i.test(url.replace(/[\t\n\r]/g, "").trim())) {
+      if (given.signal !== undefined && given.signal !== null && !(given.signal instanceof AbortSignal))
+        return yield* Effect.fail(new TypeError("fetch signal must be an AbortSignal."))
+      if (parsed?.username || parsed?.password)
+        return yield* Effect.fail(new TypeError("fetch cannot be used with credentials in the URL."))
+      return yield* fetchOpencode(url, given)
+    }
+    const init: Init = { ...given, body: yield* resolveBody(given.body) }
+    if (init.signal !== undefined && init.signal !== null && !(init.signal instanceof AbortSignal))
+      return yield* Effect.fail(new TypeError("fetch signal must be an AbortSignal."))
     if (parsed?.protocol === "file:")
       return yield* Effect.fail(new Error("fetch cannot be used for filesystem access."))
     // Rules match the URL, so `https://user@evil.com` would slip past a rule for `https://evil.com/*`.
     if (parsed?.username || parsed?.password)
       return yield* Effect.fail(new TypeError("fetch cannot be used with credentials in the URL."))
-    if (parsed?.protocol === "opencode:") return yield* fetchOpencode(url, init)
     const execution = yield* CodeModeExecution.Service
     const permission = yield* Permission.Service
     yield* ask(permission, url, {
@@ -107,6 +119,40 @@ const ask = (permission: Permission.Interface, url: string, request: Parameters<
 
 const MAX_REDIRECTS = 20
 const redirectStatuses = new Set([301, 302, 303, 307, 308])
+const apiMethods = new Set(["DELETE", "GET", "HEAD", "OPTIONS", "PATCH", "POST", "PUT"])
+
+const strippedApiHeaders = ["authorization", "cookie", "host", "origin"]
+const parseJson = Schema.decodeUnknownOption(Schema.fromJsonString(Schema.Unknown))
+
+const isSessionWrite = (method: string, pathname: string) =>
+  (method === "POST" && pathname === "/api/session") || (method === "PATCH" && /^\/api\/session\/[^/]+$/.test(pathname))
+
+const rejectSessionPermissions = (body: NonNullable<Init["body"]>) =>
+  Effect.gen(function* () {
+    if (
+      typeof body !== "string" &&
+      !(body instanceof Blob) &&
+      !(body instanceof Uint8Array) &&
+      !(body instanceof ArrayBuffer)
+    )
+      return
+    // Request.json() and HttpApiBuilder strip a single leading UTF-8 BOM, while JSON.parse rejects it.
+    // Blob.text() and TextDecoder.decode() already strip a leading BOM by default.
+    const text =
+      typeof body === "string"
+        ? body.startsWith("\uFEFF")
+          ? body.slice(1)
+          : body
+        : body instanceof Blob
+          ? yield* Effect.tryPromise({
+              try: () => body.text(),
+              catch: (error) => (error instanceof Error ? error : new Error(String(error))),
+            })
+          : new TextDecoder().decode(body)
+    const parsed = parseJson(text)
+    if (Option.isSome(parsed) && isRecord(parsed.value) && Object.hasOwn(parsed.value, "permissions"))
+      return yield* Effect.fail(new Error("opencode:// cannot set session permissions."))
+  })
 
 // No timeout: the request runs in this process and ends with the execute call.
 const fetchOpencode = (url: string, init: Init) =>
@@ -114,30 +160,67 @@ const fetchOpencode = (url: string, init: Init) =>
     const execution = yield* CodeModeExecution.Service
     const permission = yield* Permission.Service
     const path = yield* CodeModeApi.path(url)
+    const target = new URL(`${CodeModeApi.origin}${path}`)
+    // The server lets `?auth_token=` override the injected `authorization` header.
+    if (target.searchParams.has("auth_token"))
+      return yield* Effect.fail(new TypeError("opencode:// URLs cannot include the auth_token query parameter."))
+    const method = typeof init.method === "string" ? init.method.toUpperCase() : init.method === undefined ? "GET" : ""
+    // Match `opencode api`'s methods: wildcards would widen the saved rule, and Bun's Request turns unknown methods into GET.
+    if (!apiMethods.has(method))
+      return yield* Effect.fail(new TypeError(`Unsupported HTTP method "${String(init.method)}" for opencode:// URLs.`))
     const api = Option.getOrElse(yield* Effect.serviceOption(CodeModeApi.Service), () => CodeModeApi.unavailable)
-    const method = (init.method ?? "GET").toUpperCase()
+    if (api === CodeModeApi.unavailable || api === CodeModeApi.disabled)
+      return streamingResponse(yield* api.fetch(new Request(target.href)), false)
+    const signal = init.signal ? AbortSignal.any([execution.signal, init.signal]) : execution.signal
+    if (signal.aborted)
+      return yield* Effect.fail(
+        signal.reason instanceof Error ? signal.reason : new DOMException("The operation was aborted.", "AbortError"),
+      )
+    if (!CodeModeApi.allows(method, target.pathname))
+      return yield* Effect.fail(new Error(CodeModeApi.disallowed(method, target.pathname)))
+    const headers = yield* Effect.try({
+      try: () => new Headers(init.headers),
+      catch: (error) => (error instanceof TypeError ? error : new TypeError(String(error))),
+    })
+    strippedApiHeaders.forEach((name) => headers.delete(name))
+    const body = method === "GET" || method === "HEAD" ? undefined : yield* resolveBody(init.body)
+    if (body !== undefined && body !== null && isSessionWrite(method, target.pathname))
+      yield* rejectSessionPermissions(body)
     // The call is checked as the `opencode api` command that would make it, so shell rules for that command cover it
     // too, and saving approval saves what the shell tool saves for it.
     yield* ask(permission, url, {
       action: "shell",
       resources: [`opencode api ${method.toLowerCase()} ${path}`],
-      save: ["opencode *"],
+      save: [`opencode api ${method.toLowerCase()} *`],
       metadata: display([url, init]),
       ...Permission.invocation(execution),
     })
-    const headers = new Headers(init.headers)
+    if (method !== "GET" && method !== "HEAD" && typeof body === "string" && !headers.has("content-type"))
+      headers.set("content-type", "application/json")
     // Without a directory the server would answer for its own default Location, not the session's.
     const location = yield* Effect.serviceOption(Location.Service)
-    if (Option.isSome(location) && !headers.has("x-opencode-directory") && !path.includes("location[directory]="))
+    if (
+      Option.isSome(location) &&
+      !headers.get("x-opencode-directory") &&
+      !target.searchParams.get("location[directory]")
+    )
       headers.set("x-opencode-directory", encodeURIComponent(location.value.directory))
     const response = yield* api.fetch(
-      new Request(new URL(path, "http://opencode.local").href, {
+      new Request(target.href, {
         method,
         headers,
-        body: method === "GET" || method === "HEAD" ? undefined : init.body,
-        signal: init.signal ? AbortSignal.any([execution.signal, init.signal]) : execution.signal,
+        body,
+        signal,
       }),
     )
+    if (
+      redirectStatuses.has(response.status) &&
+      response.headers.get("location") !== null &&
+      init.redirect === "error"
+    ) {
+      yield* Effect.tryPromise({ try: async () => response.body?.cancel(), catch: (error) => error })
+      return yield* Effect.fail(new TypeError(`fetch got a redirect from ${url} with redirect: "error".`))
+    }
     return streamingResponse(response, false)
   })
 
