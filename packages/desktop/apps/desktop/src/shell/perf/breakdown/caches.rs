@@ -420,6 +420,7 @@ fn desktop_toast_action_bytes(
     use crate::status_toast::DesktopToastAction;
     match action {
         DesktopToastAction::UndoRewind(u) => u.session.capacity(),
+        DesktopToastAction::OpenPluginSettings(id) => id.capacity(),
         #[cfg(not(target_arch = "wasm32"))]
         DesktopToastAction::CopyFile(path) => path.as_os_str().len(),
         DesktopToastAction::Plugin(btn) => {
