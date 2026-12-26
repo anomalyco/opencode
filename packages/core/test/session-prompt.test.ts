@@ -393,6 +393,41 @@ describe("Session.prompt", () => {
     }),
   )
 
+  it.effect("steers queued input after committing a staged revert", () =>
+    Effect.gen(function* () {
+      yield* setup
+      const session = yield* Session.Service
+      const bus = yield* Bus.Service
+      const { db } = yield* Database.Service
+
+      const queued = yield* session.prompt({
+        sessionID,
+        text: "queued",
+        delivery: "queue",
+        resume: false,
+      })
+      const boundary = yield* session.prompt({
+        sessionID,
+        text: "boundary",
+        resume: false,
+      })
+      yield* SessionInbox.promote(db, bus, sessionID, "steer")
+      yield* bus.publish(SessionEvent.RevertEvent.Staged, {
+        sessionID,
+        revert: { messageID: boundary.id, files: [] },
+      })
+      expect((yield* session.get(sessionID)).revert?.messageID).toBe(boundary.id)
+      wakeCalls.length = 0
+
+      yield* session.steerInbox({ sessionID, inboxID: queued.id })
+
+      expect((yield* session.get(sessionID)).revert).toBeUndefined()
+      expect(yield* admitted(queued.id)).toMatchObject({ id: queued.id, delivery: "steer" })
+      expect(yield* admittedCount).toBe(1)
+      expect(wakeCalls).toEqual([sessionID])
+    }),
+  )
+
   it.effect("holds synthetic input behind a staged revert and discards it when committed", () =>
     Effect.gen(function* () {
       yield* setup
