@@ -277,7 +277,7 @@ impl session_view::dock::DockHost for App {
             .busy(id)
     }
     fn dock_refocus(&self) -> bool {
-        self.subagent_page().is_none()
+        self.has_composer()
     }
     fn dock_dictation_key(&mut self, ev: &KeyEvent, tx: &mut Tx) -> bool {
         // A pending sequence owns its next stroke even if that stroke is plain text.

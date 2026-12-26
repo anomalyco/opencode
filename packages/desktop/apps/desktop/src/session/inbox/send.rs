@@ -83,7 +83,9 @@ impl App {
         // resumes here with the original delivery mode and optional preview.
         if matches!(origin, PromptOrigin::Editor | PromptOrigin::Deferred)
             && crate::dictation::submit_mode(self, mode, tx) { return; }
-        if crate::location_missing::replaces_composer(self) {
+        if crate::location_missing::replaces_composer(self)
+            || matches!(&*self.route, Route::Session { id, .. } if self.session_untracked(id).is_some_and(|i| i.closed))
+        {
             return;
         }
         let alternate = mode == SubmitMode::Alternate;

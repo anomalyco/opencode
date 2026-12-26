@@ -142,8 +142,8 @@ pub trait SubagentsHost: opencode_kernel::AppEnv + opencode_kernel::AppFeedback 
     fn software_decorative_reduced(&self) -> bool {
         false
     }
-    /// Whether the window is at least 640 pt wide (`sm:` breakpoint), showing the `ESC` keycap
-    /// on the subagent status bar.
+    /// Whether to show the `ESC` keycap beside `Main session` on the subagent status bar
+    /// (at least 640 pt wide, and hidden when `Escape` stops a run or dismisses a dock instead).
     fn shows_esc_keycap(&self) -> bool {
         true
     }

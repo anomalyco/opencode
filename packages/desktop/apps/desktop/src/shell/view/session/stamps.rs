@@ -143,7 +143,7 @@ pub(crate) fn session_chrome_stamp(s: &App, id: &str) -> u64 {
                 subagent_needs_t = model.is_none_or(|m| m.id.is_empty());
                 (s.subtree_running(&i.id), i.outcome_str(), i.busy, i.idle, i.created, i.updated, subagent_needs_t.then(|| s.own_transcript_version(&i.id)))
             });
-            (&*i.title, i.parent.as_deref(), i.fork_source(), i.project.as_str(), proj_id, i.revert(), i.archived(), i.agent.as_str(), model.map(|m| (m.provider.as_str(), m.id.as_str(), m.variant.as_str())), subagent_dock).hash(&mut h);
+            (&*i.title, i.parent.as_deref(), i.closed, i.fork_source(), i.project.as_str(), proj_id, i.revert(), i.archived(), i.agent.as_str(), model.map(|m| (m.provider.as_str(), m.id.as_str(), m.variant.as_str())), subagent_dock).hash(&mut h);
             super::super::header::hash_ancestors(s, i, &mut h);
         }
         (h.finish(), subagent_needs_t)

@@ -112,15 +112,18 @@ pub struct SessionInfo {
     /// Rarely populated fields (`archived` plus boxed `rare` revert/custom outcome),
     /// boxed out of inline layout.
     pub cold: Option<Box<SessionCold>>,
-    /// 1-byte-aligned trailing pack (`3 * 6 B + 1 B + 1 B = 20 B`): when the session last went
-    /// idle (`time.idle`), when someone last viewed it (`time.viewed`), when its latest run
-    /// started (`time.busy`), how its last run ended (`outcome`), and browser ownership.
+    /// 1-byte-aligned trailing pack (`3 * 6 B + 1 B + 1 B + 1 B = 21 B`): when the session last
+    /// went idle (`time.idle`), when someone last viewed it (`time.viewed`), when its latest run
+    /// started (`time.busy`), how its last run ended (`outcome`), browser ownership, and whether
+    /// it is a closed, read-only Code Mode worker (`metadata.codemodeAgent.closed`).
     pub idle: OptTimestamp,
     pub viewed: OptTimestamp,
     pub busy: OptTimestamp,
     pub outcome: SessionOutcome,
     /// Whether a desktop holds the session's browser.
     pub browser: BrowserGrant,
+    /// Whether the session is durably closed and read-only (`CodeModeAgents.isClosedWorker`).
+    pub closed: bool,
 }
 
 impl Clone for SessionInfo {
@@ -142,12 +145,13 @@ impl Clone for SessionInfo {
             outcome: self.outcome,
             cold: self.cold.clone(),
             browser: self.browser,
+            closed: self.closed,
         }
     }
 }
 
 // 64-bit inline layout: 120 B align-8 fields (32 B inline-SSO `id` + 16 B `title` + 9 * 8 B)
-// + 20 B align-1 pack (`3 * 6 B` OptTimestamp + `outcome` + `browser`) = 140 B -> 144 B inline
+// + 21 B align-1 pack (`3 * 6 B` OptTimestamp + `outcome` + `browser` + `closed`) = 141 B -> 144 B inline
 // with 0 B heap for `<= 30 B` session IDs (vs 136 B inline + 48–64 B heap `Arc<str>` previously;
 // 6 B `OptTimestamp` avoids growing inline size to 152 B).
 // `SessionRare` is heap-allocated only on sessions with `revert`, `custom_outcome`, `workspace_id`, or `fork_source`
@@ -200,6 +204,21 @@ impl BrowserGrant {
 }
 
 impl SessionInfo {
+    /// Matches `CodeModeAgents.isClosedWorker` (`packages/core/src/codemode/agents.ts`):
+    /// `true` when `metadata.codemodeAgent` names `id` itself (ignoring inherited parent markers),
+    /// carries a boolean `structured` field, and sets `closed: true`.
+    pub fn closed_from_metadata(id: &str, metadata: &Value) -> bool {
+        if id.is_empty() {
+            return false;
+        }
+        let Some(entry) = metadata.get("codemodeAgent").and_then(Value::as_object) else {
+            return false;
+        };
+        entry.get("childID").and_then(Value::as_str) == Some(id)
+            && entry.get("structured").is_some_and(Value::is_boolean)
+            && entry.get("closed").and_then(Value::as_bool) == Some(true)
+    }
+
     /// An optimistic session has only its draft directory until the server confirms the ID.
     pub fn is_projectless(&self) -> bool {
         self.project.starts_with("scratch-") || (self.project.is_empty() && crate::path::is_scratch(&self.directory))

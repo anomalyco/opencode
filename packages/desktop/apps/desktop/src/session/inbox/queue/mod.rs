@@ -300,7 +300,7 @@ impl QueueHost for App {
         ) && crate::view::session_timeline_visible(self)
             && (self.fixture_run.stage.is_some()
                 || crate::session_state::view(self, session) == crate::session_state::View::Session)
-            && !self.session_untracked(session).is_some_and(|i| i.parent.is_some())
+            && !self.session_untracked(session).is_some_and(|i| i.closed)
             && !crate::location_missing::replaces_composer(self)
             && !self.dock_shown()
             && session_view::TimelineHost::smooth_timeline(self)

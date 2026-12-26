@@ -404,7 +404,7 @@ fn claim_tray(s: &mut App, server: &ServerKey, session_id: &str, assistant_id: &
 }
 
 pub(crate) fn show_failure_ready(s: &mut App, input: GoFailureInput) -> bool {
-    if s.session(&input.session_id).is_some_and(|i| i.parent.is_some()) {
+    if s.session(&input.session_id).is_some_and(|i| i.closed) {
         return false;
     }
     if !input.assistant_id.is_empty()
@@ -442,7 +442,7 @@ pub(crate) fn show_failure_ready(s: &mut App, input: GoFailureInput) -> bool {
 }
 
 fn show_failure(s: &mut App, server: ServerKey, session_id: &str, f: FailureRef<'_>) -> bool {
-    if s.session(session_id).is_some_and(|i| i.parent.is_some()) {
+    if s.session(session_id).is_some_and(|i| i.closed) {
         return false;
     }
     if f.ty != "provider.go-limit"

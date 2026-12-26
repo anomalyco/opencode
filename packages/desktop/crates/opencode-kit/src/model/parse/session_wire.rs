@@ -2,7 +2,7 @@
 //! reads, and single-session `/api/session/:id` responses.
 //!
 //! Avoids building intermediate `serde_json::Value` (`IndexMap`) DOMs for 500-session lists and
-//! single-session lookups: unread fields (including `"metadata"`) drain via `IgnoredAny` with zero
+//! single-session lookups: unread fields (and unread `"metadata"` keys) drain via `IgnoredAny` with zero
 //! heap allocations, and scalar fields decode directly into interned/packed `SessionInfo` slots.
 
 use std::borrow::Cow;
@@ -182,6 +182,44 @@ seq_visitor!('de, WirePermissions, WirePermissions(BrowserGrant::Free), |seq| {
     Ok(WirePermissions(if held { BrowserGrant::Held } else { BrowserGrant::Free }))
 });
 
+/// Matches `CodeModeAgents.isClosedWorker` (`packages/core/src/codemode/agents.ts`): captures
+/// `childID` only when `structured` is a boolean and `closed` is `true`, so `SessionFields::finish`
+/// can compare it against the session's own `id` regardless of JSON key order.
+#[derive(Default)]
+struct WireCodeModeAgent(Option<SharedStr>);
+
+map_visitor!('de, WireCodeModeAgent, WireCodeModeAgent(None), |map| {
+    let mut child_id = None;
+    let mut has_structured = false;
+    let mut closed = false;
+    while let Some(k) = map.next_key::<KeyStr<'de>>()? {
+        match &*k {
+            "childID" => child_id = map.next_value::<Atom<'de>>()?.as_str().filter(|s| !s.is_empty()).map(SharedStr::new),
+            "structured" => has_structured = map.next_value::<Atom<'de>>()?.as_bool().is_some(),
+            "closed" => closed = map.next_value::<Atom<'de>>()?.as_bool() == Some(true),
+            _ => {
+                map.next_value::<IgnoredAny>()?;
+            }
+        }
+    }
+    Ok(WireCodeModeAgent(if closed && has_structured { child_id } else { None }))
+});
+
+#[derive(Default)]
+struct WireMetadata(Option<SharedStr>);
+
+map_visitor!('de, WireMetadata, WireMetadata(None), |map| {
+    let mut closed_child = None;
+    while let Some(k) = map.next_key::<KeyStr<'de>>()? {
+        if &*k == "codemodeAgent" {
+            closed_child = map.next_value::<WireCodeModeAgent>()?.0;
+        } else {
+            map.next_value::<IgnoredAny>()?;
+        }
+    }
+    Ok(WireMetadata(closed_child))
+});
+
 #[derive(Default)]
 struct WireCursor(Option<String>);
 
@@ -212,6 +250,7 @@ struct SessionFields {
     revert: Option<Box<str>>,
     fork_source: OptParentId,
     browser: BrowserGrant,
+    closed_child: Option<SharedStr>,
 }
 
 impl Default for SessionFields {
@@ -231,6 +270,7 @@ impl Default for SessionFields {
             revert: None,
             fork_source: OptParentId::NONE,
             browser: BrowserGrant::Free,
+            closed_child: None,
         }
     }
 }
@@ -286,7 +326,7 @@ impl SessionFields {
                 self.fork_source = map.next_value::<WireFork>()?.0;
             }
             "metadata" => {
-                map.next_value::<IgnoredAny>()?;
+                self.closed_child = map.next_value::<WireMetadata>()?.0;
             }
             "permissions" => {
                 self.browser = map.next_value::<WirePermissions>()?.0;
@@ -299,6 +339,7 @@ impl SessionFields {
     }
 
     fn finish(self) -> SessionInfo {
+        let closed = !self.id.is_empty() && self.closed_child.as_ref().is_some_and(|c| c.as_str() == self.id.as_str());
         let mut info = SessionInfo {
             id: self.id,
             parent: self.parent,
@@ -316,6 +357,7 @@ impl SessionFields {
             outcome: self.outcome,
             cold: SessionCold::pack(self.revert, self.custom_outcome, self.time.archived, self.fork_source),
             browser: self.browser,
+            closed,
         };
         info.set_workspace_id(self.location.1);
         info

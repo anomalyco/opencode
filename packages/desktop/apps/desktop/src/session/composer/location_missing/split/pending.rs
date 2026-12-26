@@ -219,7 +219,7 @@ impl PendingGoFailure {
             route,
             Route::Session { server, id } if self.matches_session(server, id)
         );
-        if !on_session || s.session_untracked(&self.input.session_id).is_some_and(|i| i.parent.is_some()) {
+        if !on_session || s.session_untracked(&self.input.session_id).is_some_and(|i| i.closed) {
             return false;
         }
         !matches!(Tracked::untracked(&s.source), Source::Live { .. })
@@ -258,7 +258,7 @@ impl StaleGoTray {
         }
         let route = if tracked { &*s.route } else { Tracked::untracked(&s.route) };
         matches!(route, Route::Session { server, id } if self.matches_session(server, id))
-            && !s.session_untracked(&self.session_id).is_some_and(|i| i.parent.is_some())
+            && !s.session_untracked(&self.session_id).is_some_and(|i| i.closed)
     }
 
     pub(super) fn belongs_to_server(&self, key: &ServerKey) -> bool {

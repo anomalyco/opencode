@@ -223,14 +223,14 @@ impl AddMenu {
 }
 
 impl App {
-    /// The open page has a composer: a draft, or a session that isn't a subagent's.
+    /// The open page has a composer: a draft, or an open (non-closed) session, including subagents.
     pub fn has_composer(&self) -> bool {
         match &*self.route {
             Route::Draft(_) => true,
             Route::Session { server, id } => {
                 (!self.live()
                     || crate::servers::runtime::same_peer_key(server, crate::servers::runtime::active(self)))
-                    && self.session(id).is_none_or(|i| i.parent.is_none())
+                    && self.session(id).is_none_or(|i| !i.closed)
             }
             Route::Home | Route::Automations => false,
         }

@@ -96,7 +96,7 @@ mod imp {
         let nav = if tracked { s.nav.index() } else { Tracked::untracked(&s.nav).index() };
         let settings = if tracked { s.settings_open() } else { s.kernel.slots.try_untracked(&crate::settings::SETTINGS_SCREEN).is_some_and(|st| st.is_open()) };
         if !bg_on || !ctx.origin.matches_server(s) || !same_route || nav != ctx.nav_index || settings != ctx.settings_open { return false; }
-        if let Some(sid) = ctx.origin.session.as_deref() && (!ctx.origin.matches_target_session(s, sid) || s.session_untracked(sid).is_some_and(|i| i.parent.is_some())) { return false; }
+        if let Some(sid) = ctx.origin.session.as_deref() && (!ctx.origin.matches_target_session(s, sid) || s.session_untracked(sid).is_some_and(|i| i.closed)) { return false; }
         let loc_ok = if tracked { !crate::location_missing::replaces_composer(s) } else { let _p = Paused::new(); !crate::location_missing::replaces_composer(s) };
         loc_ok && (!tracked || (matches!(&*s.source, Source::Live { .. }) == ctx.origin.server.is_some()
             && ctx.origin.server.as_ref().is_none_or(|k| same_peer_key(k, crate::servers::runtime::active(s)))))

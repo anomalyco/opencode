@@ -1,8 +1,8 @@
-//! Subagent session bottom status bar (`packages/app/src/session/composer/subagent-bar.tsx`).
+//! Subagent session status bar (`packages/app/src/session/composer/subagent-bar.tsx`).
 //!
-//! A subagent session takes no prompts, so its composer slot is one quiet status line on the
-//! timeline's own surface: the run's state and duration, the agent, provider / model and variant,
-//! and the way back (`Main session` / `Esc`).
+//! A subagent session's composer sits under one quiet status line on the timeline's own surface
+//! (shown alone on closed, read-only Code Mode workers): the run's state and duration, the agent,
+//! provider / model and variant, and the way back (`Main session` / `Esc`).
 
 use opencode_kit::client::{Prompt, Write};
 use opencode_kit::model::{self, SessionInfo};
@@ -113,18 +113,20 @@ fn model_view(p: &Pal, m: SubagentModel) -> (El, f32) {
     if let Some(prov) = m.provider.filter(|s| !s.trim().is_empty()) {
         min_w += bar_w(&prov) + 3.25 + bar_w("/") + 3.16;
         span = span
-            .child(text(prov).key("provider").font(BAR).color(p.faint).single_line())
+            .child(text(prov).key("subagent-provider").font(BAR).color(p.faint).single_line())
             // `Slash gap={4}` (`subagent-bar.tsx:89`): 4 px each side less glyph side bearings.
-            .child(text("/").key("slash").font(BAR).color(p.icon_faint).ml(3.25).mr(3.16));
+            .child(text("/").key("subagent-slash").font(BAR).color(p.icon_faint).ml(3.25).mr(3.16));
     }
     let model_min = bar_w(&m.name).min(MODEL_MIN_W);
     min_w += model_min;
-    span = span.child(text(m.name).key("model").font(BAR).color(p.faint).truncate().shrink().min_w(model_min));
+    // Distinct from `Kind::Model.key()` ("model") so the composer's model picker anchors and
+    // returns focus to its own toolbar button rather than this label above it.
+    span = span.child(text(m.name).key("subagent-model-name").font(BAR).color(p.faint).truncate().shrink().min_w(model_min));
     // Like message metadata: variant follows the name, dimmer, with no separator (`subagent-bar.tsx:96-101`).
     if let Some(var) = m.variant.filter(|v| !v.trim().is_empty() && v != "default") {
         let label = model::effort_label(&var);
         min_w += 4.0 + bar_w(&label);
-        span = span.child(text(label).key("variant").font(BAR).color(p.faint).opacity(0.66).ml(4.0).single_line());
+        span = span.child(text(label).key("subagent-variant").font(BAR).color(p.faint).opacity(0.66).ml(4.0).single_line());
     }
     (span, min_w)
 }
@@ -170,7 +172,9 @@ fn build_status_line(host: &dyn SubagentsHost, p: &Pal, id: &str, back: El) -> O
     }
     if let Some(name) = session_view::activity::events::agent_name(Some(&info.agent)) {
         min_w += bar_w(&name);
-        summary = sep(summary, &mut count, &mut min_w).child(words(name).key("agent"));
+        // Distinct from `Kind::Agent.key()` ("agent") so the composer's agent picker anchors and
+        // returns focus to its own toolbar button rather than this label above it.
+        summary = sep(summary, &mut count, &mut min_w).child(words(name).key("subagent-agent"));
     }
     if let Some(m) = host.subagent_model(id) {
         let (model_el, model_min) = model_view(p, m);
