@@ -198,6 +198,69 @@ provider or model with `settings.compaction`:
 A model setting overrides the provider setting. `native` uses the provider's
 compaction; `summary` uses OpenCode's own.
 
+**Automatic compaction thresholds**
+
+Set `settings.compactionThreshold` on a provider or model to trigger automatic compaction at a fixed input size instead of a share of the window:
+
+```jsonc title="opencode.jsonc"
+{
+  "$schema": "https://opencode.ai/config.json",
+  "providers": {
+    "example": {
+      "settings": { "compactionThreshold": 250000 },
+      "models": {
+        "small": { "settings": { "compactionThreshold": 170000 } }
+      }
+    }
+  }
+}
+```
+
+- A model value replaces the provider value. Without an absolute value, OpenCode checks the percentage setting and then the window classes.
+- Automatic compaction starts at the smaller of this value and the buffer ceiling, so it can start earlier but never later.
+- It applies only while the model has a known window. Without one, OpenCode still compacts only after the provider rejects a request as too long.
+- It accepts a positive integer of input tokens. It changes neither the request limits nor the summary's own budget, and it is never sent to the provider.
+
+Set `settings.compactionThresholdPercent` to trigger at a share of the window instead:
+
+```jsonc title="opencode.jsonc"
+{
+  "$schema": "https://opencode.ai/config.json",
+  "providers": {
+    "example": {
+      "models": {
+        "large": { "settings": { "compactionThresholdPercent": "50%" } }
+      }
+    }
+  }
+}
+```
+
+- It accepts a share from `"1%"` to `"99%"`.
+- The absolute `compactionThreshold` wins over it.
+
+Group several models by window size with `compaction.thresholds`:
+
+```jsonc title="opencode.jsonc"
+{
+  "$schema": "https://opencode.ai/config.json",
+  "compaction": {
+    "thresholds": [
+      { "context": 300000, "percent": "80%" },
+      { "context": 600000, "percent": "50%" },
+      { "context": 1300000, "percent": "30%" },
+      { "context": 5000000, "percent": "12%" }
+    ]
+  }
+}
+```
+
+- The smallest class whose `context` covers the model's window applies; above the last class, the last one applies.
+- A model's `compactionThresholdPercent` wins over the classes, and its `compactionThreshold` wins over both.
+- Without configuration, four classes group windows up to 300k, 600k, 1.3M and 5M at 80%, 50%, 30% and 12%.
+- Set `compaction.thresholds` to `[]` to disable classes. Without explicit model or provider thresholds, only the buffer ceiling then applies.
+- Keep the trigger above the system prompt and retained conversation. Otherwise compaction may repeat immediately.
+
 With native compaction, OpenCode sends the conversation to the provider's
 compaction endpoint. The provider returns an opaque, encrypted item that stands
 in for the older conversation. Your recent messages and attachments, up to

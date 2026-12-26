@@ -372,6 +372,9 @@ test("compaction prompts prohibit task execution", () => {
 it.effect("auto compaction estimates current content against the buffered prompt ceiling", () =>
   Effect.gen(function* () {
     const compaction = yield* SessionCompaction.Service
+    // WHY (pQp): this case pins the buffer ceiling itself, not the context-size classes; the
+    // classes would shorten the trigger and change every expectation below.
+    yield* compaction.transform((editor) => editor.configure({ thresholds: [] }))
     const session = yield* insertSession(Session.ID.make("ses_input_limit"))
     const input = (tokens: number, limit: { context: number; input?: number; output: number }) => ({
       session,
@@ -1697,6 +1700,9 @@ it.effect("a background summary starts a fixed lead before the threshold, not at
   Effect.gen(function* () {
     requests = []
     const compaction = yield* SessionCompaction.Service
+    // WHY (pQp): the fixed lead is measured from the buffer ceiling; the default classes would
+    // shorten it.
+    yield* compaction.transform((editor) => editor.configure({ thresholds: [] }))
     const session = yield* insertSession(Session.ID.make("ses_precompute_lead"))
     // A 1M window compacts at 850k, so a background summary starts 60k before that, at 790k.
     const large = (messages: readonly SessionMessage.Info[]) => ({

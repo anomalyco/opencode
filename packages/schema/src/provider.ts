@@ -1,9 +1,10 @@
 export * as Provider from "./provider.js"
 
 import { Effect, Schema } from "effect"
+import { Percent } from "./config/compaction.js"
 import { Integration } from "./integration.js"
 import { ProviderCompatibility } from "./model-compatibility.js"
-import { optional, statics } from "./schema.js"
+import { optional, PositiveInt, statics } from "./schema.js"
 import { ephemeral, inventory } from "./event.js"
 
 export const ID = Schema.String.pipe(
@@ -94,6 +95,24 @@ export const Settings = Schema.StructWithRest(
     headerTimeout: Timeout,
     chunkTimeout: Timeout,
     compaction: Compaction.pipe(optional),
+    // WHY (pQp): optional trigger threshold in input tokens for automatic compaction. PositiveInt
+    // admits only a positive safe integer, so 0, negatives, fractions, numeric strings, percentages,
+    // booleans, null and unsafe integers fail with the field path instead of silently becoming a
+    // provider option through the rest record. nativeSettings strips every key named here before a
+    // request reaches the provider, so the value stays local control information and is never sent
+    // to the inference API.
+    compactionThreshold: PositiveInt.pipe(optional).annotate({
+      description:
+        "Input tokens at which automatic compaction triggers; the model value replaces the provider value. Never sent to the provider.",
+    }),
+    // WHY (pQp): besides the absolute token trigger, a model can name its own share of the window,
+    // so one model can compact earlier than the context-size classes suggest. Percent is the same
+    // 1%..99% pattern as compaction.buffer, so "0%", "100%" or a bare number fail with the field
+    // path. nativeSettings strips it like every key OpenCode reads itself.
+    compactionThresholdPercent: Percent.pipe(optional).annotate({
+      description:
+        'Share of the model window at which automatic compaction triggers, such as "80%"; the absolute compactionThreshold wins over it, and it wins over the context-size classes. Never sent to the provider.',
+    }),
     cache: Cache.pipe(optional),
     transport: Transport.pipe(optional),
     encoding: Encoding.pipe(optional),
