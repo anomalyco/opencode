@@ -1083,6 +1083,14 @@ const layer = Layer.effect(
 
     const removePath = (repository: Repository, file: RelativePath) =>
       fs.remove(path.join(repository.worktree, file), { recursive: true, force: true }).pipe(
+        // A parent restored as a file already removed everything under it.
+        Effect.catchIf(
+          (error) =>
+            error.reason.cause instanceof globalThis.Error &&
+            "code" in error.reason.cause &&
+            error.reason.cause.code === "ENOTDIR",
+          () => Effect.void,
+        ),
         Effect.mapError(
           (cause) =>
             new OperationError({
