@@ -60,8 +60,12 @@ export const definition = (tool: Tool.Info<any, any>, codemode = false): ToolDef
 }
 
 /** The input a tool call receives, checked against its direct or Code Mode input schema. */
-export const decode = (tool: Tool.Info<any, any>, input: unknown, codemode = false) =>
-  decodeInput(tool, codemodeOverrides(tool, codemode)?.input ?? tool.input, input, codemode)
+export const decode = (tool: Tool.Info<any, any>, input: unknown, codemode = false) => {
+  const override = codemodeOverrides(tool, codemode)?.input
+  // A Code Mode input schema narrows what programs may pass, so it drops fields it does not declare.
+  if (override !== undefined) return decodeInput(tool, override, input, codemode)
+  return decodeInput(tool, tool.input, input, codemode).pipe(Effect.map((decoded) => withUndeclared(input, decoded)))
+}
 
 /** A tool's result checked against its direct or Code Mode output schema, with its content normalized. */
 export const settle = (tool: Tool.Info<any, any>, result: Tool.Result, codemode = false) =>
@@ -143,6 +147,18 @@ const decodeInput = (
         : formatInputIssues(effectiveName(tool), result.issues, value),
     })
   })
+
+// Decoding drops fields the schema does not declare. The tool gets them back, e.g. an MCP server that accepts a field
+// its registered schema predates, while decoded values, defaults and transforms win.
+const withUndeclared = (input: unknown, decoded: unknown): unknown => {
+  if (Array.isArray(input) && Array.isArray(decoded) && input.length === decoded.length)
+    return decoded.map((item, index) => withUndeclared(input[index], item))
+  if (!isRecord(input) || !isRecord(decoded) || Object.getPrototypeOf(decoded) !== Object.prototype) return decoded
+  return Object.fromEntries([
+    ...Object.entries(input),
+    ...Object.entries(decoded).map(([key, item]) => [key, withUndeclared(input[key], item)]),
+  ])
+}
 
 // A program sees only the error, so it also names the input the program should have sent.
 const formatCodeModeIssues = (

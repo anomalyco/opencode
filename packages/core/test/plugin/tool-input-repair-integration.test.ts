@@ -50,7 +50,7 @@ it.effect("repairs tool input before validating its original schema", () =>
         input: '{"count":"2","enabled":"true","extra":true}',
       },
     })
-    expect(executed).toEqual([{ count: 2, enabled: true }])
+    expect(executed).toEqual([{ count: 2, enabled: true, extra: true }])
 
     yield* registry.transform((draft) => {
       draft.update("repairable", (tool) => {
@@ -68,7 +68,7 @@ it.effect("repairs tool input before validating its original schema", () =>
       },
     })
     expect(executed).toEqual([
-      { count: 2, enabled: true },
+      { count: 2, enabled: true, extra: true },
       { count: false, enabled: true },
     ])
 
@@ -297,7 +297,11 @@ it.effect("repairs nested Code Mode calls against the Code Mode input schema", (
         input: { count: "4", detail: true },
       },
     })
-    expect(executed).toEqual([{ count: 3, detail: true }, { count: 4 }])
+    // The Code Mode schema drops fields it does not declare; the direct schema keeps them.
+    expect(executed).toEqual([
+      { count: 3, detail: true },
+      { count: 4, detail: true },
+    ])
   }),
 )
 
@@ -418,6 +422,6 @@ it.effect("keeps undeclared keys when a required key is missing so the error sho
         input: { path: "a.ts", oldString: "a", newString: "b", extra: true },
       },
     })
-    expect(executed).toEqual([{ path: "a.ts", oldString: "a", newString: "b" }])
+    expect(executed).toEqual([{ path: "a.ts", oldString: "a", newString: "b", extra: true }])
   }),
 )

@@ -425,9 +425,12 @@ test("raw JSON schemas validate and decode tool input", async () => {
     description: "Raw tool",
     inputSchema: input,
   })
-  expect(await Effect.runPromise(execute(tool, { value: "ok", extra: true }, context))).toEqual({
+  // Fields the schema does not declare reach the tool, nested ones too.
+  expect(
+    await Effect.runPromise(execute(tool, { value: "ok", extra: true, nested: { count: 1, extra: 2 } }, context)),
+  ).toEqual({
     output: undefined,
-    content: [{ type: "text", text: '{"value":"ok"}' }],
+    content: [{ type: "text", text: '{"value":"ok","extra":true,"nested":{"count":1,"extra":2}}' }],
   })
   expect(await Effect.runPromise(Effect.flip(execute(tool, { value: 1 }, context)))).toEqual(
     new Tool.Error({
@@ -455,6 +458,33 @@ test("raw JSON schemas validate and decode tool input", async () => {
   )
 })
 
+test("decoded tool input keeps undeclared fields alongside defaults and transforms", async () => {
+  const tool: Info = {
+    name: "decoded",
+    description: "Decoded tool",
+    input: Schema.Struct({
+      format: Schema.String.pipe(Schema.withDecodingDefaultKey(Effect.succeed("markdown"))),
+      choices: Schema.Array(
+        Schema.Struct({
+          label: Schema.Finite.pipe(
+            Schema.decodeTo(Schema.String, {
+              decode: SchemaGetter.transform(String),
+              encode: SchemaGetter.transform(Number),
+            }),
+          ),
+        }),
+      ),
+    }),
+    execute: (input) => Effect.succeed({ content: JSON.stringify(input) }),
+  }
+
+  expect(await Effect.runPromise(decode(tool, { choices: [{ label: 1, note: "x" }], extra: true }))).toEqual({
+    format: "markdown",
+    choices: [{ label: "1", note: "x" }],
+    extra: true,
+  })
+})
+
 test("Code Mode input errors name the expected input", async () => {
   const tool: Info = {
     name: "closed",
@@ -467,8 +497,11 @@ test("Code Mode input errors name the expected input", async () => {
   expect((await failure(true)).message).toContain("\n\nExpected input: { command: string; workdir?: string }\n\n")
   // A direct call's tool definition already shows the model the schema.
   expect((await failure(false)).message).not.toContain("Expected input:")
-  // Unknown keys are still ignored, as in plain JavaScript.
-  expect(await Effect.runPromise(decode(tool, { command: "ls", timeout: 5 }, true))).toEqual({ command: "ls" })
+  // Unknown keys reach the tool, as in plain JavaScript.
+  expect(await Effect.runPromise(decode(tool, { command: "ls", timeout: 5 }, true))).toEqual({
+    command: "ls",
+    timeout: 5,
+  })
 })
 
 test("raw JSON schemas resolve draft-07 definitions", async () => {
