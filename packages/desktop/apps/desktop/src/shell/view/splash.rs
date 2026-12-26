@@ -30,6 +30,8 @@ use crate::palette::Pal;
 use crate::App;
 #[cfg(not(target_arch = "wasm32"))]
 use crate::Route;
+#[cfg(not(target_arch = "wasm32"))]
+use super::TitlebarDrag as _;
 
 // Browser (`wasm32`) targets skip native first-launch onboarding, so keep `Splash` as an
 // always-revealed zero-sized slot and stub entrypoints inline (`onboarding_settled` stays
@@ -663,7 +665,7 @@ pub(super) fn view(s: &App, p: &Pal, cx: &Cx<App>, safe: [f32; 4], reduced_motio
             el().key("first-launch-splash-drag")
                 .pin(Some(0.0), Some(0.0), Some(c.caption_w), None)
                 .h(top_pad)
-                .window_drag_thresholded()
+                .titlebar_drag()
                 .unmirrored()
         }))
         .children(mark);

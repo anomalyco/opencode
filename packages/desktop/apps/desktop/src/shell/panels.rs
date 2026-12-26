@@ -178,8 +178,8 @@ impl PanelsHost for App {
         }
     }
 
-    fn panel_header_window_drag(&self) -> bool {
-        crate::view::chrome().sidebar_header()
+    fn panel_header_window_drag(&self) -> Option<fn(El) -> El> {
+        crate::view::chrome().sidebar_drag()
     }
 
     fn composer_focused_untracked(&self) -> bool {
