@@ -47,6 +47,18 @@ export default Runtime.handler(
       }),
     )
     if (response.status === 409) {
+      const bodyText = yield* Effect.promise(() => response.text())
+      let message: string | undefined
+      try {
+        message = JSON.parse(bodyText).message
+      } catch {
+        // not a JSON conflict body; treat as a plain session conflict
+      }
+      // The server distinguishes a message-ID collision from a session conflict
+      // (#68074). Only the latter is a no-op; a message conflict must fail.
+      if (message?.includes("messages already exist")) {
+        yield* Effect.fail(new Error(`Failed to import session: ${message}`))
+      }
       process.stderr.write(`Session already exists${EOL}`)
       return
     }
