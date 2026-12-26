@@ -219,6 +219,11 @@ export function reasoningMessageID(messageID: string, ordinal: number) {
   return `${messageID}:reasoning:${ordinal}`
 }
 
+// The first text part keeps the assistant message ID; later parts get their own so clients do not join them.
+export function textMessageID(messageID: string, ordinal: number) {
+  return ordinal === 0 ? messageID : `${messageID}:text:${ordinal}`
+}
+
 type PartEvent = Extract<
   OpenCodeEvent,
   { type: "session.text.delta" | "session.text.ended" | "session.reasoning.delta" | "session.reasoning.ended" }
@@ -233,7 +238,7 @@ function partChunk(event: PartEvent, text: string): SessionUpdate {
   return event.type.startsWith("session.text.")
     ? {
         sessionUpdate: "agent_message_chunk",
-        messageId: event.data.assistantMessageID,
+        messageId: textMessageID(event.data.assistantMessageID, event.data.ordinal),
         content: { type: "text", text },
       }
     : {

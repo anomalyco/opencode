@@ -78,7 +78,8 @@ pub struct Chunk<'a> {
 /// A chunk's message ID.
 #[derive(Debug, Clone)]
 pub enum Id<'a> {
-    Message(&'a str),
+    /// A text part's chunks: the message ID for the first part, `{message}:text:{ordinal}` for later ones.
+    Text(&'a str, i64),
     /// A reasoning part's chunks: `{message}:reasoning:{ordinal}`.
     Reasoning(&'a str, i64),
 }
@@ -86,7 +87,8 @@ pub enum Id<'a> {
 impl Serialize for Id<'_> {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         match self {
-            Self::Message(id) => serializer.serialize_str(id),
+            Self::Text(id, 0) => serializer.serialize_str(id),
+            Self::Text(message, ordinal) => serializer.collect_str(&format_args!("{message}:text:{ordinal}")),
             Self::Reasoning(message, ordinal) => serializer.collect_str(&format_args!("{message}:reasoning:{ordinal}")),
         }
     }

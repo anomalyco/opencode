@@ -113,12 +113,17 @@ fn user_updates(message: &Value, id: &Value) -> Vec<Value> {
 fn assistant_updates<'a>(message: &'a Value, id: &Value, cwd: &'a str) -> Vec<(Update<'a>, Option<DiffSource>)> {
     let message_id = id.as_str().unwrap_or_default();
     let content = message.get("content").and_then(Value::as_array).map_or(&[][..], Vec::as_slice);
-    // Live reasoning ordinals count only reasoning parts, not the mixed content array.
+    // Live text and reasoning ordinals count only parts of their own type, not the mixed content array.
+    let mut texts = 0;
     let mut reasoning = 0;
     content
         .iter()
         .flat_map(|part| match part.get("type").and_then(Value::as_str) {
-            Some("text") => vec![chunk("agent_message_chunk", id.clone(), part)],
+            Some("text") => {
+                let ordinal = texts;
+                texts += 1;
+                vec![chunk("agent_message_chunk", json!(Id::Text(message_id, ordinal)), part)]
+            }
             Some("reasoning") => {
                 let ordinal = reasoning;
                 reasoning += 1;
