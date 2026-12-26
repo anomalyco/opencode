@@ -62,7 +62,12 @@ const INTEGRATION_PRIORITY: Record<string, number> = {
 
 // Claude Agent is its own integration and provider. Anthropic's row offers its sign-in and lists its account, since
 // that is where people look for a Claude subscription.
-const LISTED_UNDER: Record<string, string> = { "claude-agent": "anthropic" }
+const CLAUDE_AGENT = "claude-agent"
+const CLAUDE_SETUP_URL = "https://code.claude.com/docs/en/setup"
+const CLAUDE_LOGIN_COMMAND = "claude auth login"
+// `claude` gets 30 s to start and 30 more to read each model's context size.
+const CLAUDE_CHECK_TIMEOUT_MS = 65_000
+const LISTED_UNDER: Record<string, string> = { [CLAUDE_AGENT]: "anthropic" }
 // Extra search terms for integrations people look up by a related product name, without changing the displayed label.
 const SEARCH_TERMS: Record<string, string[]> = { "google-ai-plan": ["antigravity", "agy", "gemini"] }
 
@@ -290,6 +295,10 @@ function manageConnections(
                 bg: confirming ? theme.background.action.destructive.focused : undefined,
                 fg: confirming ? theme.text.action.destructive.focused : undefined,
                 onSelect: () => {
+                  if (connection.status && member.id === CLAUDE_AGENT) {
+                    const method = choices.find((choice) => choice.integration.id === member.id)?.method
+                    if (method?.type === "external") return openMethod(member, method, location, dialog, onConnected)
+                  }
                   if (connection.status?.url) return void openUrl(connection.status.url).catch(toast.error)
                   if (connection.status)
                     return selectMethod(
@@ -403,10 +412,262 @@ function openMethod(
     return
   }
   if (method.type === "external") {
+    if (integration.id === CLAUDE_AGENT) {
+      dialog.replace(() => (
+        <ClaudeAgentSetup integration={integration} method={method} location={location} onConnected={onConnected} />
+      ))
+      return
+    }
     void beginExternal(integration, method, location, dialog, onConnected)
     return
   }
   void beginOAuth(integration, method, location, dialog, onConnected)
+}
+
+function ClaudeAgentSetup(props: {
+  integration: IntegrationInfo
+  method: Extract<ConnectMethod, { type: "external" }>
+  location: LocationRef
+  onConnected?: OnIntegrationConnected
+}) {
+  const data = useData()
+  const dialog = useDialog()
+  const client = useClient()
+  const toast = useToast()
+  const clipboard = useClipboard()
+  const theme = useTheme().surface("dialog")
+  const overlayTheme = useTheme()
+
+  const [checking, setChecking] = createSignal(false)
+  const [timedOut, setTimedOut] = createSignal(false)
+  const [submitError, setSubmitError] = createSignal<string>()
+  const [waiting, setWaiting] = createSignal<{ run: number; replacing: ReadonlySet<string> }>()
+
+  let attempt = 0
+  let confirming = 0
+  let disposed = false
+  let pollTimer: ReturnType<typeof setTimeout> | undefined
+  let timeoutTimer: ReturnType<typeof setTimeout> | undefined
+
+  const current = createMemo(
+    () =>
+      data.location.integration.list(props.location)?.find((item) => item.id === props.integration.id) ??
+      props.integration,
+  )
+  const accounts = createMemo(() => credentialConnections(current()))
+  const problem = createMemo(() => accounts()[0]?.status)
+  const hasModels = createMemo(() =>
+    (data.location.model.list(props.location) ?? []).some((model) => model.providerID === props.integration.id),
+  )
+  const url = createMemo(() => problem()?.url ?? CLAUDE_SETUP_URL)
+  const error = createMemo(
+    () =>
+      submitError() ??
+      problem()?.message ??
+      (timedOut()
+        ? "Couldn't confirm that Claude Code is ready. Make sure it's installed and signed in, then check again."
+        : undefined),
+  )
+
+  const clearTimers = () => {
+    if (pollTimer) clearTimeout(pollTimer)
+    if (timeoutTimer) clearTimeout(timeoutTimer)
+    pollTimer = undefined
+    timeoutTimer = undefined
+  }
+
+  const syncAll = async () => {
+    data.location.integration.invalidate(props.location)
+    data.location.model.invalidate(props.location)
+    data.location.provider.invalidate(props.location)
+    await Promise.all([
+      data.location.integration.sync(props.location),
+      data.location.model.sync(props.location),
+      data.location.provider.sync(props.location),
+    ])
+  }
+
+  const settleProblem = () => {
+    clearTimers()
+    setWaiting(undefined)
+    setChecking(false)
+  }
+
+  const confirm = (run: number, replacing: ReadonlySet<string>) => {
+    if (confirming === run) return
+    confirming = run
+    // Re-read after models appear so a concurrent needs_auth status (e.g. outdated Claude Code) is not missed.
+    void syncAll()
+      .then(() => {
+        if (disposed || attempt !== run) return
+        const active = accounts().find((connection) => !replacing.has(connection.id))
+        if (active?.status) return settleProblem()
+        if (!active || !hasModels()) {
+          confirming = 0
+          return
+        }
+        clearTimers()
+        setWaiting(undefined)
+        setChecking(false)
+        void connected(props.integration, props.location, data, dialog, toast, props.onConnected)
+      })
+      .catch(() => {
+        if (attempt === run) confirming = 0
+      })
+  }
+
+  createEffect(() => {
+    const state = waiting()
+    if (!state) return
+    const active = accounts().find((connection) => !state.replacing.has(connection.id))
+    const ready = hasModels()
+    if (active?.status) return settleProblem()
+    if (active && ready) confirm(state.run, state.replacing)
+  })
+
+  const schedulePoll = (run: number) => {
+    if (pollTimer) clearTimeout(pollTimer)
+    pollTimer = setTimeout(() => {
+      if (disposed || attempt !== run || !checking()) return
+      void syncAll()
+        .catch(() => undefined)
+        .finally(() => {
+          if (!disposed && attempt === run && checking()) schedulePoll(run)
+        })
+    }, 500)
+  }
+
+  const check = () => {
+    if (checking()) return
+    const run = ++attempt
+    confirming = 0
+    clearTimers()
+    setChecking(true)
+    setTimedOut(false)
+    setSubmitError(undefined)
+    setWaiting(undefined)
+    const replacing = new Set(accounts().map((connection) => connection.id))
+    const label = accounts()[0]?.label
+
+    void client.api.integration.connect
+      .external({
+        integrationID: props.integration.id,
+        location: locationQuery(props.location),
+        methodID: props.method.id,
+        ...(label ? { label } : {}),
+      })
+      .then(async () => {
+        // Each connect saves a new credential, so remove the ones this check replaces.
+        if (replacing.size > 0) {
+          await Promise.allSettled([...replacing].map((credentialID) => client.api.credential.remove({ credentialID })))
+        }
+        if (disposed || attempt !== run) return
+        await syncAll()
+        if (disposed || attempt !== run) return
+        setWaiting({ run, replacing })
+        const active = accounts().find((connection) => !replacing.has(connection.id))
+        if (active?.status) return settleProblem()
+        timeoutTimer = setTimeout(() => {
+          if (disposed || attempt !== run) return
+          if (pollTimer) clearTimeout(pollTimer)
+          pollTimer = undefined
+          setChecking(false)
+          setTimedOut(true)
+        }, CLAUDE_CHECK_TIMEOUT_MS)
+        schedulePoll(run)
+        if (active && hasModels()) confirm(run, replacing)
+      })
+      .catch((cause) => {
+        if (disposed || attempt !== run) return
+        clearTimers()
+        setChecking(false)
+        setSubmitError(errorMessage(cause))
+      })
+  }
+
+  const copy = () => {
+    clipboard
+      .write(CLAUDE_LOGIN_COMMAND)
+      .then(() => toast.show({ message: "Copied to clipboard", variant: "info" }))
+      .catch(toast.error)
+  }
+
+  const open = () => {
+    openUrl(url()).catch(() =>
+      toast.show({
+        message: "Could not open the browser. Open the URL manually.",
+        variant: "error",
+      }),
+    )
+  }
+
+  const actionTitle = () => (accounts().length > 0 || timedOut() ? "check again" : "connect")
+
+  Keymap.createLayer(() => ({
+    mode: "modal",
+    commands: [
+      { bind: "return", title: "Connect Claude Agent", group: "Dialog", run: check },
+      { bind: "c", title: "Copy sign-in command", group: "Dialog", run: copy },
+      { bind: "o", title: "Open install guide", group: "Dialog", run: open },
+    ],
+  }))
+
+  onMount(() => dialog.setFit(true))
+  onCleanup(() => {
+    disposed = true
+    clearTimers()
+  })
+
+  return (
+    <DialogLayout
+      header={<DialogHeader title={props.method.label} />}
+      footer={{
+        actions: {
+          secondary: [
+            { title: "copy command", key: "c", onTrigger: copy },
+            { title: "install guide", key: "o", onTrigger: open },
+          ],
+          primary: checking() ? [] : [{ title: actionTitle(), key: "enter", onTrigger: check }],
+        },
+      }}
+      legacyFooter={
+        <DialogFooter
+          actions={{
+            secondary: [
+              { title: "copy", key: "c", onTrigger: copy },
+              { title: "install", key: "o", onTrigger: open },
+            ],
+            primary: checking() ? [] : [{ title: actionTitle(), key: "enter", onTrigger: check }],
+          }}
+        />
+      }
+    >
+      <box gap={1}>
+        <text fg={theme.text.muted}>
+          Use your Claude plan or another Claude Code login. Install Claude Code and sign in first.
+        </text>
+        <Show when={!checking() && error()}>
+          {(value) => <text fg={theme.text.feedback.error.base}>{value()}</text>}
+        </Show>
+        <box>
+          <text fg={theme.text.muted}>Sign-in command</text>
+          <DialogBleed>
+            <box
+              backgroundColor={overlayTheme.background.raised.high}
+              paddingLeft={DIALOG_INSET}
+              paddingRight={DIALOG_INSET}
+            >
+              <text fg={overlayTheme.text.base}>{CLAUDE_LOGIN_COMMAND}</text>
+            </box>
+          </DialogBleed>
+        </box>
+        <LinkRows url={url()} />
+        <Show when={checking()}>
+          <text fg={theme.text.muted}>Checking Claude Code…</text>
+        </Show>
+      </box>
+    </DialogLayout>
+  )
 }
 
 async function beginExternal(

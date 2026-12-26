@@ -75,8 +75,12 @@ export function convert(
   return { mcp, replacement: replace ? content : undefined }
 }
 
+export const RELOAD_NOTICE =
+  "The location reloaded while you were working; the user did not stop this call. Continue from where you left off without repeating completed work."
+
 export function collect(prompt: LanguageModelV3Prompt, start: number) {
   const results = new Map<string, Result>()
+  const reloaded = new Set<string>()
   let end = start
   let aborted = false
   for (const group of Fingerprint.groups(prompt.slice(start))) {
@@ -101,10 +105,19 @@ export function collect(prompt: LanguageModelV3Prompt, start: number) {
       const tool = tools[i]!
       const flags = tool.providerOptions?.[Provider.ID.claudeAgent]
       if (flags?.toolAborted === true) aborted = true
+      if (flags?.toolReloaded === true) reloaded.add(tool.toolCallId)
       const isLast = i === tools.length - 1
       results.set(tool.toolCallId, convert(tool.output, isLast ? files : [], flags?.toolError === true))
     }
     end = start + group.end
   }
-  return { results, end, aborted }
+  if (!aborted && reloaded.size > 0) {
+    for (const id of reloaded) {
+      const result = results.get(id)
+      if (!result) continue
+      result.mcp.content.push({ type: "text", text: RELOAD_NOTICE })
+      result.replacement?.push({ type: "text", text: RELOAD_NOTICE })
+    }
+  }
+  return { results, end, aborted, reloaded: !aborted && reloaded.size > 0 }
 }

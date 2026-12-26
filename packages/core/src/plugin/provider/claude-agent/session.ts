@@ -3,23 +3,30 @@ export * as ClaudeSessionHooks from "./session.js"
 import { AssistantMessage, ToolMessage } from "@opencode/ai/effect"
 import type { Context } from "@opencode/plugin/effect/plugin"
 import type { SessionRequest, SessionRequestMessage } from "@opencode/plugin/effect/session"
-import { Effect, Schema } from "effect"
+import { Effect, Option, Schema } from "effect"
 import { Config } from "../../../config.js"
 import { RequestKind } from "./language-model/request-kind.js"
 import { ClaudeProvider } from "./provider.js"
 
-// OpenCode records stopped tools (including a plain permission rejection) with this structured error.
-const isAborted = Schema.is(Schema.Struct({ error: Schema.Struct({ type: Schema.Literal("aborted") }) }))
+// OpenCode records stopped tools (including a plain permission rejection and a location reload) with this error.
+const decodeAborted = Schema.decodeUnknownOption(
+  Schema.Struct({ error: Schema.Struct({ type: Schema.Literal("aborted"), message: Schema.optional(Schema.String) }) }),
+)
 
 // Hooks see provider metadata as `providerMetadata`.
 type ToolResultPart = Extract<SessionRequestMessage["content"][number], { readonly type: "tool-result" }>
 
 const flagToolError = (part: ToolResultPart): ToolResultPart => {
   if (part.result.type !== "error") return part
+  const aborted = decodeAborted(part.result.value)
+  // A location reload continues the turn; interrupting Claude Code would record it as a user rejection.
+  const reloaded =
+    Option.isSome(aborted) && (aborted.value.error.message?.includes("because the location shut down") ?? false)
   const flags = {
     ...part.providerMetadata?.[ClaudeProvider.ID],
     toolError: true,
-    toolAborted: isAborted(part.result.value),
+    toolAborted: Option.isSome(aborted) && !reloaded,
+    ...(reloaded && { toolReloaded: true }),
   }
   return { ...part, providerMetadata: { ...part.providerMetadata, [ClaudeProvider.ID]: flags } }
 }

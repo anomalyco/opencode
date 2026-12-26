@@ -3,11 +3,32 @@ export * as ClaudeIO from "./io.js"
 import type { Options } from "@anthropic-ai/claude-agent-sdk"
 import type { Transport } from "@modelcontextprotocol/client"
 import type { StdioServerParameters } from "@modelcontextprotocol/client/stdio"
-import { readdir, stat } from "node:fs/promises"
+import { CrossSpawnSpawner } from "@opencode/util/cross-spawn-spawner"
+import { readdir, realpath, stat } from "node:fs/promises"
 import path from "node:path"
 import { which } from "../../../../util/which.js"
 import { ClaudeFork } from "./fork.js"
 import { ClaudeSDK } from "./sdk.js"
+
+export const isBatch = (executable: string) => /\.(?:cmd|bat)$/i.test(executable)
+
+// Node and Bun reject spawning .cmd/.bat shims (such as npm's claude.CMD) without a shell with EINVAL.
+// Native binaries and other platforms stay on the SDK's own spawn so it keeps stderr capture and debug files.
+export function batchSpawn(executable: string): Options["spawnClaudeCodeProcess"] {
+  if (process.platform !== "win32" || !isBatch(executable)) return undefined
+  return (options) => {
+    const child = CrossSpawnSpawner.spawn(options.command, options.args, {
+      cwd: options.cwd,
+      env: options.env,
+      signal: options.signal,
+      stdio: ["pipe", "pipe", "pipe"],
+      windowsHide: true,
+    })
+    // Drain stderr so a noisy launcher cannot fill the pipe and stall stdout.
+    child.stderr.resume()
+    return child
+  }
+}
 
 // Everything that reaches outside opencode. Tests swap it for a fake `claude`.
 export interface Interface {
@@ -16,6 +37,8 @@ export interface Interface {
   readonly which: () => string | undefined
   // Before our isolation settings
   readonly env: () => Record<string, string | undefined>
+  readonly directoryExists: (directory: string) => Promise<boolean>
+  readonly executableStamp: (executable: string) => Promise<string | undefined>
   readonly sessionExists: (sessionID: string, configDir?: string) => Promise<boolean>
   readonly fork: (sessionID: string, messageID: string, configDir?: string) => Promise<ClaudeFork.Result | undefined>
   readonly remove: (sessionID: string, configDir?: string) => Promise<void>
@@ -26,6 +49,24 @@ export interface Interface {
 export const real: Interface = {
   which: () => process.env.OPENCODE_CLAUDE_PATH || which("claude") || undefined,
   env: () => process.env,
+  directoryExists: (directory) =>
+    stat(directory).then(
+      (info) => info.isDirectory(),
+      (error: NodeJS.ErrnoException) => error.code !== "ENOENT" && error.code !== "ENOTDIR",
+    ),
+  executableStamp: async (executable) => {
+    const real = await realpath(executable).catch(() => undefined)
+    if (!real) return undefined
+    const info = await stat(real).catch(() => undefined)
+    if (!info) return undefined
+    const base = `${real}:${info.size}:${Math.trunc(info.mtimeMs)}`
+    if (!isBatch(real)) return base
+    // An npm upgrade can replace the package without rewriting its .cmd shim.
+    const pkg = await stat(
+      path.join(path.dirname(real), "node_modules", "@anthropic-ai", "claude-code", "package.json"),
+    ).catch(() => undefined)
+    return pkg ? `${base}:${pkg.size}:${Math.trunc(pkg.mtimeMs)}` : base
+  },
   sessionExists: async (sessionID, configDir) => {
     if (configDir) {
       // Look for the transcript the way the SDK does. Loading the SDK in a worker for this would slow every resume.

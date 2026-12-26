@@ -17,6 +17,7 @@ import { SessionRecord } from "../sync/record.js"
 import { Checkpoints } from "../sync/checkpoints.js"
 import { SyncDecision } from "../sync/decide.js"
 import { CatchUp } from "../sync/catch-up.js"
+import { ConvertClaudeStream } from "../language-model/convert-claude-stream.js"
 import { ConvertToClaudeMessage } from "../language-model/convert-to-claude-message.js"
 import { PendingTools } from "../tools/pending.js"
 import { ToolNames } from "../tools/names.js"
@@ -187,6 +188,12 @@ export function registry() {
               yield* input.status.report({ type: "missing" })
               return yield* Effect.fail(new Error("Install Claude Code and run `claude auth login` first"))
             }
+            // The SDK reports ENOENT from a missing cwd as a libc mismatch on the claude binary.
+            if (!(yield* attempt(() => input.io.directoryExists(input.directory)))) {
+              return yield* Effect.fail(
+                new Error(`Session directory "${input.directory}" no longer exists. Use /cd to move the session.`),
+              )
+            }
             const pending = PendingTools.make()
             const session = yield* attempt(async () =>
               ClaudeSession.start(
@@ -269,8 +276,12 @@ export function registry() {
     ) {
       // Validate before opening a process: a rejected rebuild must not pair an empty process with the old record.
       const content = yield* attemptSync(() => {
-        if (request.sessionID || entry.record) return CatchUp.content(request.prompt, continuation?.end ?? start)
-        return ConvertToClaudeMessage.content(request.prompt)
+        if (!request.sessionID && !entry.record) return ConvertToClaudeMessage.content(request.prompt)
+        const blocks = CatchUp.content(request.prompt, continuation?.end ?? start)
+        if (!continuation && request.sessionID && ToolResult.collect(request.prompt, start).reloaded) {
+          blocks.push({ type: "text", text: ToolResult.RELOAD_NOTICE })
+        }
+        return blocks
       })
       const live = yield* open(entry, request)
       const session = live.session
@@ -295,6 +306,7 @@ export function registry() {
           message.type === "assistant" &&
           message.parent_tool_use_id === null &&
           !message.error &&
+          !ConvertClaudeStream.isSynthetic(message) &&
           !seen.has(message.uuid)
         ) {
           seen.add(message.uuid)

@@ -35,8 +35,13 @@ interface Failures extends Record<keyof Domains, unknown> {
 
 const MESSAGE_HOOKS = new Set<PropertyKey>(["context", "compaction", "generate", "title"])
 
+export type RegisterOptions = ModelHookOptions & {
+  /** Internal: runs after every regular hook, so a provider can read the final event state. */
+  readonly last?: boolean
+}
+
 type Callback<Event, Error> = (event: Event) => Effect.Effect<void, Error>
-type Entry = { readonly callback: Function; readonly options?: ModelHookOptions }
+type Entry = { readonly callback: Function; readonly options?: RegisterOptions }
 
 const eventProviderID = (event: unknown) => {
   if (typeof event !== "object" || event === null || !("model" in event)) return undefined
@@ -55,7 +60,7 @@ export interface Interface {
     domain: Domain,
     name: Name,
     callback: Callback<Domains[Domain][Name], Failures[Domain][Name]>,
-    options?: ModelHookOptions,
+    options?: RegisterOptions,
   ) => Effect.Effect<State.Registration, never, Scope.Scope>
   readonly trigger: <Domain extends keyof Domains, Name extends keyof Domains[Domain] & keyof Failures[Domain]>(
     domain: Domain,
@@ -92,7 +97,11 @@ const layer = Layer.effect(
     )
 
     const trigger: Interface["trigger"] = Effect.fnUntraced(function* (domain, name, event) {
-      for (const entry of callbacks.get(key(domain, name)) ?? []) {
+      const list = callbacks.get(key(domain, name)) ?? []
+      const ordered = list.some((entry) => entry.options?.last)
+        ? [...list.filter((entry) => !entry.options?.last), ...list.filter((entry) => entry.options?.last)]
+        : list
+      for (const entry of ordered) {
         if (entry.options?.providerID !== undefined && entry.options.providerID !== eventProviderID(event)) continue
         const result: Effect.Effect<void, Failures[typeof domain][typeof name]> = entry.callback(event)
         yield* result

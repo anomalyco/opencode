@@ -6,7 +6,14 @@ import type { SessionRecord } from "./record.js"
 
 export function decide(prompt: LanguageModelV3Prompt, record?: SessionRecord.Record) {
   const saved = record?.history ?? []
-  const groups = Fingerprint.groups(prompt, record?.interrupted ? saved : undefined)
+  // Keep the last submitted user input as a boundary after an empty reply (such as a synthetic-only one) so the
+  // follow-up continues instead of merging into it; earlier entries stay unsplit so undo still resets cleanly.
+  const prefix = record?.interrupted
+    ? saved
+    : saved.length > 0
+      ? saved.map((item, index) => (index === saved.length - 1 ? item : { hash: "" }))
+      : undefined
+  const groups = Fingerprint.groups(prompt, prefix)
   if (saved.length === 0) return { kind: "fresh", start: 0 } as const
 
   let matched = 0

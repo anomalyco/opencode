@@ -14,6 +14,7 @@ import { ThemeProvider } from "../../../src/context/theme"
 import { DialogProvider, useDialog } from "../../../src/ui/dialog"
 import { Toast, ToastProvider } from "../../../src/ui/toast"
 import { emptyThemeSource } from "../../fixture/fixture"
+import { model } from "../../fixture/local"
 import { createApi, createEventStream, createFetch, json } from "../../fixture/tui-client"
 import { TestTuiContexts } from "../../fixture/tui-environment"
 import { createTuiResolvedConfig } from "../../fixture/tui-runtime"
@@ -980,5 +981,186 @@ test("caps the long Google authorize link at two rows while the prompt stays who
       expect(frame).toContain("Redirect URL")
       expect(frame).toMatch(/submit/i)
     }
+  }
+})
+
+test("claude-agent connect shows setup step, reports errors, and only connects once ready", async () => {
+  const state: {
+    connections: Array<{
+      type: "credential"
+      id: string
+      label: string
+      method: "external"
+      status?: { status: "needs_auth"; message: string; url?: string }
+    }>
+    models: Array<ReturnType<typeof model>>
+    nextID: number
+    ready: boolean
+    removed: string[]
+    connected: Array<string | undefined>
+  } = {
+    connections: [],
+    models: [],
+    nextID: 0,
+    ready: false,
+    removed: [],
+    connected: [],
+  }
+
+  const calls = createFetch(async (url, request) => {
+    const directory = decodeURIComponent(request.headers.get("x-opencode-directory") ?? process.cwd())
+    const location = { directory, project: { id: "proj_test", directory, canonical: directory } }
+    if (url.pathname === "/api/integration") {
+      return json({
+        location,
+        data: [
+          { id: "anthropic", name: "Anthropic", methods: [{ type: "key", label: "API key" }], connections: [] },
+          {
+            id: "claude-agent",
+            name: "Claude Agent",
+            methods: [{ type: "external", id: "claude-login", label: "Claude Agent" }],
+            connections: state.connections,
+          },
+        ],
+      })
+    }
+    if (url.pathname === "/api/model") {
+      return json({ location, data: state.models })
+    }
+    if (url.pathname === "/api/integration/claude-agent/connect/external" && request.method === "POST") {
+      const id = `cred_claude_${++state.nextID}`
+      state.connections = [
+        {
+          type: "credential",
+          id,
+          label: "Claude Agent",
+          method: "external",
+          ...(state.ready
+            ? {}
+            : {
+                status: {
+                  status: "needs_auth",
+                  message: "Claude Code is not installed. Install it, then run `claude auth login`.",
+                  url: "https://code.claude.com/docs/en/setup",
+                },
+              }),
+        },
+        ...state.connections,
+      ]
+      if (state.ready) state.models = [{ ...model("sonnet"), providerID: "claude-agent", name: "Claude Sonnet" }]
+      return new Response(null, { status: 204 })
+    }
+    if (url.pathname.startsWith("/api/credential/") && request.method === "DELETE") {
+      const id = url.pathname.slice("/api/credential/".length)
+      state.removed.push(id)
+      state.connections = state.connections.filter((connection) => connection.id !== id)
+      return new Response(null, { status: 204 })
+    }
+    return undefined
+  })
+
+  const waitFor = async (app: Awaited<ReturnType<typeof testRender>>, match: (frame: string) => boolean) => {
+    const deadline = Date.now() + 5_000
+    while (Date.now() < deadline) {
+      const frame = app.captureCharFrame()
+      if (match(frame)) return frame
+      await Bun.sleep(10)
+    }
+    throw new Error(`Timed out waiting for frame:\n${app.captureCharFrame()}`)
+  }
+
+  let reopen: (() => void) | undefined
+  function Probe() {
+    const data = useData()
+    const dialog = useDialog()
+    reopen = () => dialog.replace(() => <DialogIntegration onConnected={(id) => state.connected.push(id)} />)
+    onMount(() => {
+      void data.location.integration.sync().then(() => reopen?.())
+    })
+    return null
+  }
+
+  const app = await testRender(
+    () => (
+      <TestTuiContexts>
+        <ConfigProvider config={createTuiResolvedConfig()}>
+          <Keymap.Provider>
+            <ToastProvider>
+              <ClientProvider api={createApi(calls.fetch)}>
+                <DataProvider directory={process.cwd()}>
+                  <LocationProvider>
+                    <ThemeProvider mode="dark" source={emptyThemeSource}>
+                      <DialogProvider>
+                        <Probe />
+                      </DialogProvider>
+                      <Toast />
+                    </ThemeProvider>
+                  </LocationProvider>
+                </DataProvider>
+              </ClientProvider>
+            </ToastProvider>
+          </Keymap.Provider>
+        </ConfigProvider>
+      </TestTuiContexts>
+    ),
+    { width: 100, height: 30, kittyKeyboard: true, targetFps: 60 },
+  )
+  app.renderer.start()
+
+  try {
+    // Open Anthropic -> Claude Agent (listed first, before API key).
+    await waitFor(
+      app,
+      (frame) => frame.includes("Anthropic") && app.renderer.currentFocusedRenderable instanceof InputRenderable,
+    )
+    app.mockInput.pressEnter()
+    await waitFor(app, (frame) => frame.includes("Connect Anthropic") && frame.includes("Claude Agent"))
+    app.mockInput.pressEnter()
+
+    // Setup step renders before any credential is created.
+    const setup = await waitFor(
+      app,
+      (frame) => frame.includes("claude auth login") && frame.includes("code.claude.com/docs/en/setup"),
+    )
+    expect(setup).toContain("Install Claude Code and sign in first.")
+    expect(setup).toMatch(/connect/i)
+    expect(state.connections).toHaveLength(0)
+
+    // First check fails: shows the server's error, does not report connected, offers check again.
+    app.mockInput.pressEnter()
+    const failed = await waitFor(app, (frame) => frame.includes("Claude Code is not installed"))
+    expect(failed).toMatch(/check again/i)
+    expect(failed).not.toContain("Connected Claude Agent")
+    expect(state.connected).toEqual([])
+
+    // Reopening /connect -> Anthropic -> selecting the "Sign in required →" row opens the setup step with the error.
+    reopen?.()
+    await waitFor(
+      app,
+      (frame) =>
+        frame.includes("Connect an integration") &&
+        frame.includes("Sign in required →") &&
+        app.renderer.currentFocusedRenderable instanceof InputRenderable,
+    )
+    app.mockInput.pressEnter()
+    await waitFor(
+      app,
+      (frame) =>
+        frame.includes("Connected accounts") &&
+        frame.includes("Sign in required →") &&
+        app.renderer.currentFocusedRenderable instanceof InputRenderable,
+    )
+    app.mockInput.pressArrow("down")
+    app.mockInput.pressEnter()
+    await waitFor(app, (frame) => frame.includes("Claude Code is not installed") && frame.includes("Sign-in command"))
+
+    // Once Claude Code is ready, checking again replaces the old credential and completes.
+    state.ready = true
+    app.mockInput.pressEnter()
+    await waitFor(app, () => state.connected.length === 1)
+    expect(state.connected).toEqual(["claude-agent"])
+    expect(state.removed).toEqual(["cred_claude_1"])
+  } finally {
+    app.renderer.destroy()
   }
 })

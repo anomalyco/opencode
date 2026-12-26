@@ -62,8 +62,8 @@ export const run = Effect.fn("ClaudeProbe.run")(function* (options: Options) {
             orElse: () => Effect.fail(new ProbeError({ cause: new Error("claude did not start within 30 seconds") })),
           }),
         )
-        // No prompt is sent here, so an old Claude Code can still list its models.
-        // The version is checked when a chat starts, and that chat's error tells the user to update.
+        // No prompt is sent here, so an old Claude Code can still list its models while
+        // integration status and chat startup tell the user to update.
         const version = init.claude_code_version
         const models: Model[] = init.models.map((model) => ({ ...model }))
         if (supportsContext(version)) yield* discoverContext(session, models)

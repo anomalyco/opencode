@@ -3,6 +3,7 @@ export * as ClaudeAccounts from "./accounts.js"
 import type { SDKMessage } from "@anthropic-ai/claude-agent-sdk"
 import { Effect, Option, Schema } from "effect"
 import { ClaudeAgentError } from "../language-model/claude-agent-error.js"
+import { ConvertClaudeStream } from "../language-model/convert-claude-stream.js"
 import type { ClaudeSessions } from "./sessions.js"
 
 export interface Storage {
@@ -89,7 +90,9 @@ function watch(emit: (message: SDKMessage) => void) {
         emit(message)
         return
       }
-      const visible = message.type === "stream_event" || (message.type === "assistant" && !message.error)
+      const visible =
+        message.type === "stream_event" ||
+        (message.type === "assistant" && !message.error && !ConvertClaudeStream.isSynthetic(message))
       if (!visible) {
         held.push(message)
         return

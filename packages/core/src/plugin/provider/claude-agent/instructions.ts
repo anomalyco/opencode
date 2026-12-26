@@ -3,6 +3,7 @@ export * as ClaudeInstructions from "./instructions.js"
 import type { SystemPart } from "@opencode/ai/effect"
 import type { Context } from "@opencode/plugin/effect/plugin"
 import { Effect, Option, Schema } from "effect"
+import { PluginHooks } from "../../hooks.js"
 import { ClaudeSystemPrompt } from "./language-model/system-prompt.js"
 import { ClaudeProvider } from "./provider.js"
 
@@ -18,10 +19,13 @@ const InstructionsMetadata = Schema.Struct({
 const SUPPLIED_BY_CLAUDE = new Set(["core/date", "core/environment"])
 
 export const register = Effect.fn("ClaudeInstructions.register")(function* (ctx: Context) {
+  const hooks = yield* PluginHooks.Service
   yield* Effect.forEach(
     KINDS,
     (kind) =>
-      ctx.session.hook(
+      // Run after regular plugin hooks so system parts they add or edit reach Claude.
+      hooks.register(
+        "session",
         kind,
         (event) =>
           Effect.gen(function* () {
@@ -30,7 +34,7 @@ export const register = Effect.fn("ClaudeInstructions.register")(function* (ctx:
             event.options[ClaudeSystemPrompt.AGENT_OPTION] = agent.data.system ?? ""
             event.options[ClaudeSystemPrompt.INSTRUCTIONS_OPTION] = instructions(event.system)
           }),
-        { providerID: ClaudeProvider.ID },
+        { providerID: ClaudeProvider.ID, last: true },
       ),
     { discard: true },
   )

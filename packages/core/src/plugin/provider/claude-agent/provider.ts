@@ -6,7 +6,7 @@ import { Effect, Option, Schema, Stream } from "effect"
 import { Model } from "../../../model.js"
 import { Provider } from "../../../provider.js"
 import type { ClaudeIO } from "./claude/io.js"
-import type { ClaudeProbe } from "./claude/probe.js"
+import { ClaudeProbe } from "./claude/probe.js"
 import { ClaudeQueryOptions } from "./claude/query-options.js"
 import type { ClaudeStatus } from "./claude/status.js"
 
@@ -25,6 +25,7 @@ const CatalogModel = Schema.Struct({
 type CatalogModel = typeof CatalogModel.Type
 const Catalog = Schema.Struct({
   priceSource: Schema.optionalKey(Provider.ID),
+  binary: Schema.optionalKey(Schema.String),
   models: Schema.Array(CatalogModel),
 })
 type Catalog = typeof Catalog.Type
@@ -73,11 +74,21 @@ export const register = Effect.fn("ClaudeProvider.register")(function* (
         const stored = Schema.decodeUnknownOption(Catalog)(yield* ctx.storage.get(CATALOG_KEY))
         const previous = Option.getOrElse(stored, () => current.catalog)
         // A live switch only measures one window. Its process's startup list may already be stale.
-        const next = { priceSource: previous.priceSource, models: previous.models }
-        if (state.type === "ready") {
+        const next: { priceSource?: Provider.ID; binary?: string; models: readonly CatalogModel[] } = {
+          ...(previous.priceSource !== undefined && { priceSource: previous.priceSource }),
+          ...(previous.binary !== undefined && { binary: previous.binary }),
+          models: previous.models,
+        }
+        // A logged-out Claude Code still lists default models; wait until signed in so connect flows do not treat them as ready.
+        const loggedIn = state.type === "ready" && ClaudeProbe.isLoggedIn(state.probe.account)
+        if (loggedIn) {
           const baseURL = (yield* connection(ctx)).ANTHROPIC_BASE_URL ?? io.env().ANTHROPIC_BASE_URL
-          next.priceSource = priceSource(state.probe.account, baseURL)
+          const source = priceSource(state.probe.account, baseURL)
+          delete next.priceSource
+          if (source !== undefined) next.priceSource = source
           next.models = fromClaude(state.probe.models, previous.models)
+          const binary = yield* stamp(io)
+          if (binary !== undefined) next.binary = binary
         }
         const context = state.context
         if (context) {
@@ -92,24 +103,36 @@ export const register = Effect.fn("ClaudeProvider.register")(function* (
         const unknown = next.models.filter(
           (model) => !model.hidden && model.contextWindow === undefined && !checked.has(model.id),
         )
-        if (state.type === "ready" && state.fromChat && unknown.length > 0) {
+        if (loggedIn && state.fromChat && unknown.length > 0) {
           for (const model of unknown) checked.add(model.id)
           yield* status.refresh().pipe(Effect.forkScoped)
         }
-        if (JSON.stringify(next) === JSON.stringify(current.catalog)) return
+        const changed =
+          next.priceSource !== current.catalog.priceSource ||
+          JSON.stringify(next.models) !== JSON.stringify(current.catalog.models)
+        if (!changed && next.binary === current.catalog.binary) return
         current.catalog = next
         yield* ctx.storage.set(CATALOG_KEY, current.catalog)
-        yield* ctx.provider.reload()
+        if (changed) yield* ctx.provider.reload()
       }),
     ),
     Effect.forkScoped,
   )
 
-  // Without a saved list there is no model to pick, so the first message that would fill it can never be sent.
-  if (current.catalog.models.length === 0 && (yield* ctx.integration.connection.active(ID))) {
-    yield* status.refresh().pipe(Effect.forkScoped)
+  // Without a saved list there is no model to pick, and an upgraded Claude Code can move aliases or add models.
+  if (yield* ctx.integration.connection.active(ID)) {
+    const binary = current.catalog.models.length > 0 ? yield* stamp(io) : undefined
+    if (current.catalog.models.length === 0 || (binary !== undefined && current.catalog.binary !== binary)) {
+      yield* status.refresh().pipe(Effect.forkScoped)
+    }
   }
 })
+
+function stamp(io: ClaudeIO.Interface) {
+  const executable = io.which()
+  if (!executable) return Effect.succeed(undefined)
+  return Effect.promise(() => io.executableStamp(executable))
+}
 
 export const connection = Effect.fn("ClaudeProvider.connection")(function* (ctx: Context) {
   const provider = yield* ctx.provider.get({ providerID: ID }).pipe(Effect.option)

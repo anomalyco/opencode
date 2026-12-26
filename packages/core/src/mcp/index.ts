@@ -170,8 +170,16 @@ type AttachedEntry = {
   tools: ReadonlyArray<Tool>
 }
 
+type RetainedAttached = {
+  readonly tools: ReadonlyArray<Tool>
+  readonly instructions: string | undefined
+}
+
 // How long a model call may wait for a server that is still connecting, counted from when it began.
 const STARTUP_GRACE_MS = 2_000
+
+// Keeps a dropped attached client's catalog visible across a brief reconnect (connectClientMcp retries after 500 ms).
+const DETACH_GRACE = Duration.millis(1_500)
 
 // Bounds re-listing the tools of an attached connection that takes over the top of its stack.
 const FALLBACK_LIST_TIMEOUT = "5 seconds"
@@ -354,6 +362,7 @@ export const Options = Schema.Struct({
     }),
   ),
   reopen: Schema.optional(Schema.DurationFromString),
+  detachGrace: Schema.optional(Schema.DurationFromString),
 })
 export type Options = typeof Options.Type
 
@@ -470,6 +479,9 @@ export const layer = (options?: Options) =>
 
       const entries = new Map<ServerName, ServerEntry>()
       const attached = new Map<ServerName, AttachedEntry[]>()
+      const detaching = new Map<ServerName, RetainedAttached>()
+      const detachTimers = yield* FiberMap.make<ServerName>()
+      const detachGrace = options?.detachGrace ?? DETACH_GRACE
       // Serializes lifecycle operations per server. Anything taking this lock from a connection
       // callback must stay forked: lifecycle operations close scopes while holding it, firing onClose.
       const locks = KeyedMutex.makeUnsafe<ServerName>()
@@ -1164,7 +1176,24 @@ export const layer = (options?: Options) =>
         if (!next) {
           attached.delete(name)
           yield* Scope.close(entry.scope, Exit.void)
-          return yield* bus.publish(McpEvent.ToolsChanged, { server: name })
+          if (Duration.isZero(detachGrace)) return yield* bus.publish(McpEvent.ToolsChanged, { server: name })
+          // Hold only the catalog so a brief reconnect does not churn notices; callTool still fails immediately.
+          const retained: RetainedAttached = { tools: entry.tools, instructions: entry.client.instructions }
+          detaching.set(name, retained)
+          yield* FiberMap.run(
+            detachTimers,
+            name,
+            Effect.sleep(detachGrace).pipe(
+              Effect.andThen(
+                Effect.suspend(() => {
+                  if (detaching.get(name) !== retained) return Effect.void
+                  detaching.delete(name)
+                  return bus.publish(McpEvent.ToolsChanged, { server: name })
+                }).pipe(attachedLocks.withLock(name)),
+              ),
+            ),
+          )
+          return
         }
         // Unlocked reads must never pick a closing connection, so update the stack before closing it.
         attached.set(name, remaining)
@@ -1224,6 +1253,11 @@ export const layer = (options?: Options) =>
             yield* Scope.close(scope, Exit.void)
             return yield* new McpClient.ConnectError({ server: name, message: "Connection closed" })
           }
+          const retained = detaching.get(name)
+          if (retained) {
+            detaching.delete(name)
+            yield* FiberMap.remove(detachTimers, name)
+          }
           const entry: AttachedEntry = { scope, client: result.connection, tools: toAttachedTools(name, result.tools) }
           attached.set(name, [...(attached.get(name) ?? []), entry])
           const locked = <E>(effect: Effect.Effect<void, E>) =>
@@ -1241,7 +1275,8 @@ export const layer = (options?: Options) =>
             locked(Effect.suspend(() => (attached.get(name)?.at(-1) === entry ? refresh : Effect.void))),
           )
           yield* Effect.logInfo("mcp client attached", { server: name, tools: entry.tools.length })
-          yield* bus.publish(McpEvent.ToolsChanged, { server: name })
+          if (!retained || !isDeepStrictEqual(retained.tools, entry.tools))
+            yield* bus.publish(McpEvent.ToolsChanged, { server: name })
           return entry
         })
         yield* Effect.acquireRelease(register.pipe(attachedLocks.withLock(name)), (entry) =>
@@ -1405,8 +1440,11 @@ export const layer = (options?: Options) =>
         tools: Effect.fn("MCP.tools")(function* () {
           const compare = (a: Tool, b: Tool) => a.server.localeCompare(b.server) || a.name.localeCompare(b.name)
           const configured = Array.from(entries).flatMap(([name, entry]) => serverTools(name, entry))
-          if (attached.size === 0) return configured.sort(compare)
-          const clients = Array.from(attached.values()).flatMap((stack) => stack.at(-1)?.tools ?? [])
+          if (attached.size === 0 && detaching.size === 0) return configured.sort(compare)
+          const clients = [
+            ...Array.from(attached.values()).flatMap((stack) => stack.at(-1)?.tools ?? []),
+            ...Array.from(detaching).flatMap(([name, retained]) => (attached.has(name) ? [] : retained.tools)),
+          ]
           if (clients.length === 0) return configured.sort(compare)
           // Match callTool: an attached client's tool shadows a configured server's tool of the same name.
           const shadowed = new Set(clients.map((tool) => `${tool.server}\0${tool.name}`))
@@ -1480,10 +1518,15 @@ export const layer = (options?: Options) =>
         }),
         instructions: Effect.fn("MCP.instructions")(function* () {
           // An attached client's instructions speak for its name, as its tools do; the newest live one serves.
-          const clients = Array.from(attached).flatMap(([server, stack]) => {
-            const instructions = stack.at(-1)?.client.instructions
-            return instructions ? [{ server, instructions }] : []
-          })
+          const clients = [
+            ...Array.from(attached).flatMap(([server, stack]) => {
+              const instructions = stack.at(-1)?.client.instructions
+              return instructions ? [{ server, instructions }] : []
+            }),
+            ...Array.from(detaching).flatMap(([server, retained]) =>
+              !attached.has(server) && retained.instructions ? [{ server, instructions: retained.instructions }] : [],
+            ),
+          ]
           const replaced = new Set(clients.map((client) => client.server))
           return Array.from(entries)
             .flatMap(([server, entry]) => {

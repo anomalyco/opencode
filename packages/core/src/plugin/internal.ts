@@ -117,6 +117,7 @@ import { CommandPlugin } from "./command.js"
 import { IdentityPlugin } from "./identity.js"
 import { ForkNoticePlugin } from "./fork-notice.js"
 import { HomeMemoryPlugin } from "./home-memory.js"
+import { PluginHooks } from "./hooks.js"
 import { PlanPlugin } from "./plan.js"
 import { GoalPlugin } from "./goal.js"
 import { ModelsDevPlugin } from "./models-dev.js"
@@ -184,6 +185,7 @@ const nodes = [
   Mcp.node,
   Npm.node,
   Permission.node,
+  PluginHooks.node,
   Form.node,
   ProviderRefresh.node,
   Reference.node,

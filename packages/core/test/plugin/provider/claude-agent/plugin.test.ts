@@ -553,7 +553,7 @@ describe("ClaudeAgentPlugin connection", () => {
     }),
   )
 
-  it.live("connecting with an old claude still lists its models", () =>
+  it.live("connecting with an old claude still lists its models and asks to update", () =>
     Effect.gen(function* () {
       const onConnect = FakeClaude.expectStartup()
       onConnect.reply.claude_code_version = "2.1.247"
@@ -561,7 +561,8 @@ describe("ClaudeAgentPlugin connection", () => {
       yield* addPlugin(FakeIO.make({ claude }))
       yield* connect
       yield* eventually(claudeModels, (models) => models.length > 0)
-      expect(yield* connectionStatus).toBeUndefined()
+      const status = yield* eventually(connectionStatus, (status) => status !== undefined)
+      expect(status).toMatchObject({ status: "needs_auth", message: expect.stringContaining("is too old") })
       claude.check()
     }),
   )

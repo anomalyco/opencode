@@ -69,6 +69,10 @@ interface Input {
 }
 
 const TOOLS_INTERRUPTED = { type: "aborted", message: "Tool execution interrupted" } as const
+const TOOLS_RELOADED = {
+  type: "aborted",
+  message: "Tool execution interrupted because the location shut down",
+} as const
 const STEP_INTERRUPTED = { type: "aborted", message: "Step interrupted" } as const
 const RESULT_MISSING = { type: "tool.result-missing", message: "Provider did not return a tool result" } as const
 
@@ -354,14 +358,20 @@ export const make = Effect.gen(function* () {
             type: "aborted",
             message: interaction.message,
           })
+        const reloaded =
+          tools.interactions.length > 0 &&
+          !tools.interactions.some((interaction) => interaction.user) &&
+          input.isLocationClosed()
         const interrupted = tools.interactions.length > 0 || streamInterrupted || tools.interrupted
-        const toolFailure = interrupted
-          ? TOOLS_INTERRUPTED
-          : tools.failure !== undefined
-            ? toSessionError(Cause.squash(tools.failure))
-            : recorded.providerFailed
-              ? TOOLS_INTERRUPTED
-              : undefined
+        const toolFailure = reloaded
+          ? TOOLS_RELOADED
+          : interrupted
+            ? TOOLS_INTERRUPTED
+            : tools.failure !== undefined
+              ? toSessionError(Cause.squash(tools.failure))
+              : recorded.providerFailed
+                ? TOOLS_INTERRUPTED
+                : undefined
         if (toolFailure) yield* publisher.failUnsettledTools(toolFailure)
         if (interrupted) yield* publisher.failAssistant(STEP_INTERRUPTED)
 
