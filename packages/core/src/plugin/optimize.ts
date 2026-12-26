@@ -17,7 +17,12 @@ import PROMPT_ANTHROPIC from "./system-prompt/anthropic.txt"
 
 const GPT_6_2 = ["gpt-6.2", "gpt-6-2", "gpt-62", "gpt-latest", "gpt-sol-latest", "gpt-terra-latest"]
 
-type ModelMatch = { readonly id: string; readonly name?: string; readonly family?: string }
+type ModelMatch = {
+  readonly id: string
+  readonly modelID?: string
+  readonly name?: string
+  readonly family?: string
+}
 type Mode = "override" | "append" | "after-first-line"
 type Rule = {
   readonly optimize: (model: ModelMatch) => string | undefined
@@ -95,7 +100,14 @@ function applyRules(base: string, model: ModelMatch, toolNames: readonly string[
 
 /** Pure single-source-of-truth prompt transform matching the registered `make()` plugins above. */
 export function apply(base: string, model: ModelMatch, toolNames: readonly string[]): string {
-  return applyRules(base, model, toolNames, rules)
+  return applyRules(base, matchModel(model), toolNames, rules)
+}
+
+function matchModel(model: ModelMatch): ModelMatch {
+  // Select one ID across all plugins so an existing catalog match takes precedence.
+  if (model.modelID === undefined || model.modelID === model.id || rules.some((rule) => rule.optimize(model)))
+    return model
+  return { ...model, id: model.modelID }
 }
 
 const models = new WeakMap<SessionHooks["context"], Model.Info>()
@@ -120,7 +132,7 @@ function make(id: string, input: readonly Rule[] | Rule["optimize"], mode: Mode 
     effect: Effect.fn(`OptimizePlugin.${id}`)(function* (ctx) {
       const hook = (event: SessionHooks["context"]) =>
         Effect.gen(function* () {
-          const model = yield* resolveModel(ctx, event)
+          const model = matchModel(yield* resolveModel(ctx, event))
           if (!pluginRules.some((rule) => rule.optimize(model))) return
           if ((yield* ctx.agent.get({ agentID: event.agent })).data.system) return
           const system = event.system[0]
