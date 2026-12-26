@@ -668,6 +668,7 @@ impl MediaAsset {
         fuzzing,
         proto_openai_chat,
         proto_open_responses,
+        feature = "openai-responses",
         feature = "mistral"
     ))]
     pub(crate) fn from_tool_file(
@@ -683,7 +684,7 @@ impl MediaAsset {
             asset.media_type = mime.to_owned();
             return Some(asset);
         }
-        if uri.starts_with("http://") || uri.starts_with("https://") {
+        if uri.contains("://") {
             return Some(Self::from_url(uri).media_type(mime));
         }
         Some(Self::from_base64(uri, mime))

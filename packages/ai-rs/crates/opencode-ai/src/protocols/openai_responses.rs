@@ -4393,5 +4393,20 @@ mod audio_unit_tests {
                 "detail": "auto"
             })
         );
+
+        let upper_url = super::tool_file_to_media_part(
+            Some("HTTPS://example.com/a.png"),
+            None,
+            "image/png",
+            None,
+        );
+        assert_eq!(
+            super::lower_media(&upper_url, "openai", "OpenAI Responses", None).unwrap(),
+            json!({
+                "type": "input_image",
+                "image_url": "HTTPS://example.com/a.png",
+                "detail": "auto"
+            })
+        );
     }
 }
