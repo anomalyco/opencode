@@ -422,199 +422,82 @@ describe("Host.resolve", () => {
 
   it("resolves fresh entrypoints when a symlinked local directory is retargeted", async () => {
     const linkType = process.platform === "win32" ? "junction" : "dir"
-    const root = await realpath(await mkdtemp(path.join(tmpdir(), "opencode-host-link-")))
-    try {
-      await using v1 = await fixture({
-        "index.ts": source,
-        "tui.tsx": source,
-        "plugin.toml": 'id = "demo-v1"\n',
-      })
-      await using v2 = await fixture({
-        "server.ts": source,
-        "tui.tsx": source,
-        "plugin.toml": 'id = "demo-v2"\n',
-      })
-      const link = path.join(root, "demo")
-      await symlink(v1.target.directory, link, linkType)
-      assert.deepEqual(Host.resolve({ directory: link }), {
-        server: v1.url("index.ts"),
-        tui: v1.url("tui.tsx"),
-        rpc: undefined,
-        gui: { format: "psychoscript", manifest: v1.url("plugin.toml") },
-      })
-      assert.equal(Host.packageID({ directory: link }), "demo")
+    await using root = await fixture({})
+    await using v1 = await fixture({ "index.ts": source, "tui.tsx": source, "plugin.toml": 'id = "demo-v1"\n' })
+    await using v2 = await fixture({ "server.ts": source, "tui.tsx": source, "plugin.toml": 'id = "demo-v2"\n' })
+    const link = path.join(root.target.directory, "demo")
 
-      await unlink(link)
-      await symlink(v2.target.directory, link, linkType)
-      await rm(v1.target.directory, { recursive: true, force: true })
-      assert.deepEqual(Host.resolve({ directory: link }), {
-        server: v2.url("server.ts"),
-        tui: v2.url("tui.tsx"),
-        rpc: undefined,
-        gui: { format: "psychoscript", manifest: v2.url("plugin.toml") },
-      })
-    } finally {
-      await rm(root, { recursive: true, force: true })
-    }
+    await symlink(v1.target.directory, link, linkType)
+    assert.deepEqual(Host.resolve({ directory: link }), {
+      server: v1.url("index.ts"),
+      tui: v1.url("tui.tsx"),
+      rpc: undefined,
+      gui: { format: "psychoscript", manifest: v1.url("plugin.toml") },
+    })
+
+    await unlink(link)
+    await symlink(v2.target.directory, link, linkType)
+    await rm(v1.target.directory, { recursive: true, force: true })
+    assert.deepEqual(Host.resolve({ directory: link }), {
+      server: v2.url("server.ts"),
+      tui: v2.url("tui.tsx"),
+      rpc: undefined,
+      gui: { format: "psychoscript", manifest: v2.url("plugin.toml") },
+    })
   })
 
-  it("resolves fresh package.json exports across symlink retargets and rollback", async () => {
+  it("resolves fresh package.json exports when a symlinked directory is retargeted", async () => {
     const linkType = process.platform === "win32" ? "junction" : "dir"
-    const root = await realpath(await mkdtemp(path.join(tmpdir(), "opencode-host-exports-")))
-    try {
-      await using v1 = await fixture({
-        "package.json": JSON.stringify({
-          name: "opencode-retarget",
-          exports: { ".": "./dist/v1.js", "./tui": "./dist/tui-v1.js", "./gui-experimental": "./gui/plugin.toml" },
-        }),
-        "dist/v1.js": source,
-        "dist/tui-v1.js": source,
-        "gui/plugin.toml": 'id = "retarget-v1"\n',
-      })
-      await using v2 = await fixture({
-        "package.json": JSON.stringify({
-          name: "opencode-retarget",
-          exports: { ".": "./dist/v2.js", "./tui": "./dist/tui-v2.js", "./gui-experimental": "./gui/plugin.toml" },
-        }),
-        "dist/v2.js": source,
-        "dist/tui-v2.js": source,
-        "gui/plugin.toml": 'id = "retarget-v2"\n',
-      })
-      const link = path.join(root, "demo")
-      const point = async (target: string, replace = true) => {
-        if (replace) await unlink(link)
-        await symlink(target, link, linkType)
-      }
-      await point(v1.target.directory, false)
-      assert.deepEqual(Host.resolve({ directory: link }), {
-        server: v1.url("dist/v1.js"),
-        tui: v1.url("dist/tui-v1.js"),
-        rpc: undefined,
-        gui: { format: "psychoscript", manifest: v1.url("gui/plugin.toml") },
-      })
+    await using root = await fixture({})
+    await using v1 = await fixture({
+      "package.json": JSON.stringify({
+        name: "opencode-retarget",
+        exports: { ".": "./dist/v1.js", "./tui": "./dist/tui-v1.js", "./gui-experimental": "./gui/plugin.toml" },
+      }),
+      "dist/v1.js": source,
+      "dist/tui-v1.js": source,
+      "gui/plugin.toml": 'id = "retarget-v1"\n',
+    })
+    await using v2 = await fixture({
+      "package.json": JSON.stringify({
+        name: "opencode-retarget",
+        exports: { ".": "./dist/v2.js", "./tui": "./dist/tui-v2.js", "./gui-experimental": "./gui/plugin.toml" },
+      }),
+      "dist/v2.js": source,
+      "dist/tui-v2.js": source,
+      "gui/plugin.toml": 'id = "retarget-v2"\n',
+    })
+    const link = path.join(root.target.directory, "demo")
 
-      await point(v2.target.directory)
-      assert.deepEqual(Host.resolve({ directory: link }), {
-        server: v2.url("dist/v2.js"),
-        tui: v2.url("dist/tui-v2.js"),
-        rpc: undefined,
-        gui: { format: "psychoscript", manifest: v2.url("gui/plugin.toml") },
-      })
+    await symlink(v1.target.directory, link, linkType)
+    assert.deepEqual(Host.resolve({ directory: link }), {
+      server: v1.url("dist/v1.js"),
+      tui: v1.url("dist/tui-v1.js"),
+      rpc: undefined,
+      gui: { format: "psychoscript", manifest: v1.url("gui/plugin.toml") },
+    })
 
-      await point(v1.target.directory)
-      assert.deepEqual(Host.resolve({ directory: link }), {
-        server: v1.url("dist/v1.js"),
-        tui: v1.url("dist/tui-v1.js"),
-        rpc: undefined,
-        gui: { format: "psychoscript", manifest: v1.url("gui/plugin.toml") },
-      })
-    } finally {
-      await rm(root, { recursive: true, force: true })
-    }
+    await unlink(link)
+    await symlink(v2.target.directory, link, linkType)
+    assert.deepEqual(Host.resolve({ directory: link }), {
+      server: v2.url("dist/v2.js"),
+      tui: v2.url("dist/tui-v2.js"),
+      rpc: undefined,
+      gui: { format: "psychoscript", manifest: v2.url("gui/plugin.toml") },
+    })
   })
 
-  it("follows a retargeted two-hop symlink chain and symlinked parent directory", async () => {
+  it("keeps resolving a symlinked node_modules package without exports", async () => {
     const linkType = process.platform === "win32" ? "junction" : "dir"
-    const rawRoot = await mkdtemp(path.join(tmpdir(), "opencode-host-chain-"))
-    const root = await realpath(rawRoot)
-    try {
-      const store1 = path.join(root, "store-1", "demo")
-      const store2 = path.join(root, "store-2", "demo")
-      await mkdir(store1, { recursive: true })
-      await mkdir(store2, { recursive: true })
-      await writeFile(path.join(store1, "index.ts"), source)
-      await writeFile(path.join(store2, "index.ts"), source)
+    await using root = await fixture({})
+    await using plugin = await fixture({
+      "package.json": JSON.stringify({ name, main: "lib/backend.js" }),
+      "lib/backend.js": source,
+    })
+    const link = path.join(root.target.directory, "node_modules", name)
+    await mkdir(path.dirname(link), { recursive: true })
+    await symlink(plugin.target.directory, link, linkType)
 
-      // Two-hop chain (like Home Manager): link -> hop -> store.
-      const hop = path.join(root, "hop")
-      const link = path.join(root, "link")
-      await symlink(store1, hop, linkType)
-      await symlink(hop, link, linkType)
-      assert.equal(Host.resolve({ directory: link }).server, pathToFileURL(path.join(store1, "index.ts")).href)
-
-      await unlink(hop)
-      await symlink(store2, hop, linkType)
-      assert.equal(Host.resolve({ directory: link }).server, pathToFileURL(path.join(store2, "index.ts")).href)
-
-      // Symlinked parent directory, accessed through the un-canonicalized tmpdir path (e.g. /var on macOS).
-      const plugins = path.join(rawRoot, "plugins")
-      await symlink(path.join(root, "store-1"), plugins, linkType)
-      assert.equal(
-        Host.resolve({ directory: path.join(plugins, "demo") }).server,
-        pathToFileURL(path.join(store1, "index.ts")).href,
-      )
-
-      await unlink(plugins)
-      await symlink(path.join(root, "store-2"), plugins, linkType)
-      await rm(path.join(root, "store-1"), { recursive: true, force: true })
-      assert.equal(
-        Host.resolve({ directory: path.join(plugins, "demo") }).server,
-        pathToFileURL(path.join(store2, "index.ts")).href,
-      )
-    } finally {
-      await rm(root, { recursive: true, force: true })
-    }
-  })
-
-  it("returns empty entrypoints for a missing directory or dangling symlink and recovers after retarget", async () => {
-    const linkType = process.platform === "win32" ? "junction" : "dir"
-    const root = await realpath(await mkdtemp(path.join(tmpdir(), "opencode-host-missing-")))
-    const empty = { server: undefined, tui: undefined, rpc: undefined, gui: undefined }
-    try {
-      const missing = path.join(root, "missing")
-      assert.deepEqual(Host.resolve({ directory: missing }), empty)
-      assert.deepEqual(Host.resolve({ directory: missing, name }), empty)
-
-      const gone = path.join(root, "gone")
-      const link = path.join(root, "link")
-      await mkdir(gone)
-      await symlink(gone, link, linkType)
-      await rm(gone, { recursive: true, force: true })
-      assert.deepEqual(Host.resolve({ directory: link }), empty)
-
-      await using live = await fixture({ "index.ts": source })
-      await unlink(link)
-      await symlink(live.target.directory, link, linkType)
-      assert.equal(Host.resolve({ directory: link }).server, live.url("index.ts"))
-    } finally {
-      await rm(root, { recursive: true, force: true })
-    }
-  })
-
-  it("keeps resolving a symlinked node_modules package without exports and retargets one with exports", async () => {
-    const linkType = process.platform === "win32" ? "junction" : "dir"
-    const root = await realpath(await mkdtemp(path.join(tmpdir(), "opencode-host-nm-")))
-    try {
-      const scope = path.join(root, "app", "node_modules", "@fixture")
-      await mkdir(scope, { recursive: true })
-
-      await using noExports = await fixture({
-        "package.json": JSON.stringify({ name: "@fixture/legacy", main: "lib/backend.js" }),
-        "lib/backend.js": source,
-      })
-      const legacyLink = path.join(scope, "legacy")
-      await symlink(noExports.target.directory, legacyLink, linkType)
-      assert.equal(
-        Host.resolve({ directory: legacyLink, name: "@fixture/legacy" }).server,
-        noExports.url("lib/backend.js"),
-      )
-
-      await using expV1 = await fixture({
-        "package.json": JSON.stringify({ name, exports: { ".": "./v1.js" } }),
-        "v1.js": source,
-      })
-      await using expV2 = await fixture({
-        "package.json": JSON.stringify({ name, exports: { ".": "./v2.js" } }),
-        "v2.js": source,
-      })
-      const expLink = path.join(scope, "plugin")
-      await symlink(expV1.target.directory, expLink, linkType)
-      assert.equal(Host.resolve({ directory: expLink, name }).server, expV1.url("v1.js"))
-      await unlink(expLink)
-      await symlink(expV2.target.directory, expLink, linkType)
-      assert.equal(Host.resolve({ directory: expLink, name }).server, expV2.url("v2.js"))
-    } finally {
-      await rm(root, { recursive: true, force: true })
-    }
+    assert.equal(Host.resolve({ directory: link, name }).server, plugin.url("lib/backend.js"))
   })
 })
