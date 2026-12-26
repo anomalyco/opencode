@@ -2162,6 +2162,21 @@ describe("SessionRestart background recovery", () => {
     }),
   )
 
+  it.effect("records a synthetic notice for an archived session without waking it", () =>
+    Effect.gen(function* () {
+      const database = yield* Database.Service
+      const sessions = yield* Session.Service
+      const sessionID = Session.ID.make("ses_synthetic_archived")
+      yield* seedSessions(database, [sessionID])
+      yield* sessions.archive(sessionID)
+
+      yield* sessions.synthetic({ sessionID, text: "<background-result>done</background-result>" })
+
+      expect(yield* doorbell(database, sessionID)).toBe(false)
+      expect(yield* SessionInbox.list(database.db, sessionID)).toMatchObject([{ type: "synthetic" }])
+    }),
+  )
+
   it.effect("reconciles an outbox row whose notification was already delivered", () =>
     Effect.gen(function* () {
       const database = yield* Database.Service
