@@ -117,6 +117,7 @@ import { PanelProvider, usePanel } from "./context/panel"
 import { MediaHost, MediaProvider, useMedia } from "./context/media"
 import { SessionFrame } from "./component/session-frame"
 import { createTuiClipboard } from "./clipboard"
+import { installGlyphFallback } from "./ui/glyphs"
 
 // Stopped while the media viewer is open: it shows one session's media, over that session.
 const appGlobalBindingCommands = ["session.list", "session.new", "open.menu"] as const
@@ -298,6 +299,7 @@ export const run = Effect.fn("Tui.run")(function* (input: TuiInput) {
             }),
         )
       })
+      installGlyphFallback(renderer)
       renderer.setMaxListeners(15)
       const clipboard = yield* Effect.acquireRelease(
         Effect.sync(() => createTuiClipboard(renderer)),

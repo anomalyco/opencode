@@ -17,6 +17,7 @@ import { useTuiTerminalEnvironment } from "../../context/runtime"
 import { useTheme } from "../../context/theme"
 import { useDialog } from "../../ui/dialog"
 import { usePathActions } from "../../ui/working-directory-actions"
+import { shortcutLabel } from "../../ui/glyphs"
 import { Locale } from "../../util/locale"
 import path from "node:path"
 import { isPlayableVideo, mediaName, mediaPath, type MediaItem } from "./model"
@@ -643,21 +644,28 @@ export function MediaViewer(props: { request: MediaViewerRequest }) {
               columnGap={4}
             >
               <For each={KEYS}>
-                {(group) => (
-                  <box flexDirection="column" paddingBottom={1}>
-                    <text fg={theme.text.base} attributes={TextAttributes.BOLD} wrapMode="none" selectable={false}>
-                      {group.title}
-                    </text>
-                    <For each={group.keys}>
-                      {(key) => (
-                        <text wrapMode="none" selectable={false}>
-                          <span style={{ fg: theme.text.base }}>{key[0]!.padEnd(7)}</span>
-                          <span style={{ fg: theme.text.muted }}>{key[1]}</span>
-                        </text>
-                      )}
-                    </For>
-                  </box>
-                )}
+                {(group) => {
+                  const rows = group.keys.map((key) => ({
+                    keys: shortcutLabel(key[0]!),
+                    description: key[1],
+                  }))
+                  const width = Math.max(7, ...rows.map((row) => row.keys.length + 2))
+                  return (
+                    <box flexDirection="column" paddingBottom={1}>
+                      <text fg={theme.text.base} attributes={TextAttributes.BOLD} wrapMode="none" selectable={false}>
+                        {group.title}
+                      </text>
+                      <For each={rows}>
+                        {(row) => (
+                          <text wrapMode="none" selectable={false}>
+                            <span style={{ fg: theme.text.base }}>{row.keys.padEnd(width)}</span>
+                            <span style={{ fg: theme.text.muted }}>{row.description}</span>
+                          </text>
+                        )}
+                      </For>
+                    </box>
+                  )
+                }}
               </For>
             </box>
           </box>
