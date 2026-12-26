@@ -127,4 +127,31 @@ describe("acp catalog and config options over the wire", () => {
     )
     expect(currentValue(selected, "model")).toBe("test/second-model")
   })
+
+  test("reports the default agent's pinned variant as the effort a new session runs (#71008)", async () => {
+    await using acp = await startWire()
+    acp.server.catalog.agents[0].model = { providerID: "test", id: "test-model", variant: "high" }
+    await acp.initialize()
+    const session = await acp.newSession()
+    expect(currentValue(session, "model")).toBe("test/test-model")
+    expect(currentValue(session, "effort")).toBe("high")
+  })
+
+  test("reports the model the default agent pins when it differs from the server default (#71008)", async () => {
+    await using acp = await startWire()
+    acp.server.catalog.agents[0].model = { providerID: "test", id: "second-model", variant: "low" }
+    await acp.initialize()
+    const session = await acp.newSession()
+    expect(currentValue(session, "model")).toBe("test/second-model")
+    expect(currentValue(session, "effort")).toBe("low")
+  })
+
+  test("keeps the server default when the default agent's pinned model is not enabled (#71008)", async () => {
+    await using acp = await startWire()
+    acp.server.catalog.agents[0].model = { providerID: "test", id: "missing-model", variant: "high" }
+    await acp.initialize()
+    const session = await acp.newSession()
+    expect(currentValue(session, "model")).toBe("test/test-model")
+    expect(currentValue(session, "effort")).toBe("default")
+  })
 })
