@@ -33,6 +33,7 @@ import { Keymap } from "../context/keymap"
 import { useRoute } from "../context/route"
 import { useTuiApp, useTuiPaths } from "../context/runtime"
 import { useLocation } from "../context/location"
+import { usePromptRef } from "../context/prompt"
 import { useThemes } from "../context/theme"
 import { DialogAlert } from "../ui/dialog-alert"
 import { DialogConfirm } from "../ui/dialog-confirm"
@@ -103,6 +104,7 @@ export function usePluginHost() {
     sessionTabs: useSessionTabs(),
     panel: useOptionalPanel(),
     local: useLocal(),
+    prompt: usePromptRef(),
   }
 }
 
@@ -323,6 +325,19 @@ export function createPluginContext(input: {
             host.local.model.variant.set(variant)
             return true
           },
+        },
+      },
+      prompt: {
+        text: () => host.prompt.current?.current.text,
+        insert(text) {
+          if (!input.registry.active()) return false
+          return host.prompt.current?.insert(text) ?? false
+        },
+        focus() {
+          const current = host.prompt.current
+          if (!current || !input.registry.active()) return false
+          current.focus()
+          return current.focused
         },
       },
       slot(value: SlotClaim) {
