@@ -3157,6 +3157,97 @@ there"));
     }
 
     #[test]
+    fn drops_a_buffered_tool_call_that_never_receives_a_function_name() {
+        let mut state = test_state();
+        let mut out = VecDeque::new();
+        state
+            .step_str_into(
+                r#"{"choices":[{"delta":{"tool_calls":[{"index":0,"id":"call_1","function":{"arguments":"{}"}}]}}]}"#,
+                &mut out,
+            )
+            .unwrap();
+        state
+            .step_str_into(
+                r#"{"choices":[{"delta":{},"finish_reason":"tool_calls"}]}"#,
+                &mut out,
+            )
+            .unwrap();
+        out.extend(state.finalize().unwrap());
+        assert!(
+            !out.iter().any(|e| matches!(e, StreamEvent::ToolCall(_))),
+            "a nameless buffered call must not be dispatched"
+        );
+        assert!(matches!(
+            out.back(),
+            Some(StreamEvent::Finish(f))
+                if f.finish.reason == FinishReason::ToolCalls
+                    && f.finish.raw.as_deref() == Some("tool_calls")
+        ));
+    }
+
+    #[test]
+    fn drops_a_nameless_tool_call_merged_into_one_frame_without_failing_the_turn() {
+        let mut state = test_state();
+        let mut out = VecDeque::new();
+        state
+            .step_str_into(
+                r#"{"choices":[{"delta":{"tool_calls":[{"index":0,"id":"call_1","function":{"name":"lookup","arguments":"{\"query\":\"weather\"}"}}]}}]}"#,
+                &mut out,
+            )
+            .unwrap();
+        state
+            .step_str_into(
+                r#"{"choices":[{"delta":{"tool_calls":[{"type":"function","index":1,"function":{"arguments":"{\"command\":\"git diff --stat\"}"}}]}}]}"#,
+                &mut out,
+            )
+            .unwrap();
+        state
+            .step_str_into(
+                r#"{"choices":[{"delta":{},"finish_reason":"tool_calls"}]}"#,
+                &mut out,
+            )
+            .unwrap();
+        out.extend(state.finalize().unwrap());
+        let calls: Vec<_> = out
+            .iter()
+            .filter_map(|event| match event {
+                StreamEvent::ToolCall(call) => Some((call.id.clone(), call.name.clone())),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(calls, [("call_1".to_owned(), "lookup".to_owned())]);
+    }
+
+    #[test]
+    fn finalizes_a_buffered_tool_call_that_never_receives_an_id() {
+        let mut state = test_state();
+        let mut out = VecDeque::new();
+        state
+            .step_str_into(
+                r#"{"choices":[{"delta":{"tool_calls":[{"index":0,"function":{"name":"lookup","arguments":"{\"query\":\"weather\"}"}}]}}]}"#,
+                &mut out,
+            )
+            .unwrap();
+        state
+            .step_str_into(
+                r#"{"choices":[{"delta":{},"finish_reason":"tool_calls"}]}"#,
+                &mut out,
+            )
+            .unwrap();
+        out.extend(state.finalize().unwrap());
+        let call = out
+            .iter()
+            .find_map(|event| match event {
+                StreamEvent::ToolCall(call) => Some(call),
+                _ => None,
+            })
+            .expect("a named buffered call must be dispatched");
+        assert!(call.id.starts_with("call_"), "generated id: {}", call.id);
+        assert_eq!(call.name, "lookup");
+        assert_eq!(call.input, serde_json::json!({ "query": "weather" }));
+    }
+
+    #[test]
     fn content_filter_populates_detail_from_annotations_and_results() {
         let run = |frame: &str| {
             let mut state = test_state();

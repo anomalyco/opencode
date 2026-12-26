@@ -2642,7 +2642,7 @@ describe("OpenAI Chat route", () => {
     }),
   )
 
-  it.effect("fails when a buffered tool call never receives a function name", () =>
+  it.effect("drops a buffered tool call that never receives a function name", () =>
     Effect.gen(function* () {
       const body = sseEvents(
         deltaChunk({
@@ -2650,19 +2650,55 @@ describe("OpenAI Chat route", () => {
         }),
         deltaChunk({}, "tool_calls"),
       )
-      const error = yield* ai
-        .generate({
-          ...request,
-          tools: [ToolDefinition.make({ name: "lookup", description: "Lookup data", inputSchema: { type: "object" } })],
-        })
-        .pipe(Effect.provide(fixedResponse(body)), Effect.flip)
+      const response = yield* generateResponse({
+        ...request,
+        tools: [ToolDefinition.make({ name: "lookup", description: "Lookup data", inputSchema: { type: "object" } })],
+      }).pipe(Effect.provide(fixedResponse(body)))
 
-      expect(error.message).toContain("OpenAI Chat tool call delta is missing id or name")
-      expect(error.reason._tag).toBe("InvalidOutput")
-      if (error.reason._tag !== "InvalidOutput") return
-      expect(decodeJson(error.reason.body ?? "")).toMatchObject({
-        choices: [{ finish_reason: "tool_calls" }],
-      })
+      expect(response.finish).toEqual({ reason: "tool-calls", raw: "tool_calls" })
+      expect(response.toolCalls).toEqual([])
+    }),
+  )
+
+  it.effect("drops a nameless tool call a gateway merged into one frame without failing the turn", () =>
+    Effect.gen(function* () {
+      // A middleware-merged frame carries the arguments but lost `id` and `function.name`; nothing later supplies them.
+      const body = sseEvents(
+        deltaChunk({
+          tool_calls: [{ index: 0, id: "call_1", function: { name: "lookup", arguments: '{"query":"weather"}' } }],
+        }),
+        deltaChunk({
+          tool_calls: [
+            { type: "function", index: 1, function: { arguments: '{"command":"git diff --stat"}' } },
+          ],
+        }),
+        deltaChunk({}, "tool_calls"),
+      )
+      const response = yield* generateResponse({
+        ...request,
+        tools: [ToolDefinition.make({ name: "lookup", description: "Lookup data", inputSchema: { type: "object" } })],
+      }).pipe(Effect.provide(fixedResponse(body)))
+
+      expect(response.finish).toEqual({ reason: "tool-calls", raw: "tool_calls" })
+      expect(response.toolCalls).toMatchObject([{ id: "call_1", name: "lookup" }])
+    }),
+  )
+
+  it.effect("finalizes a buffered tool call that never receives an id", () =>
+    Effect.gen(function* () {
+      const body = sseEvents(
+        deltaChunk({
+          tool_calls: [{ index: 0, function: { name: "lookup", arguments: '{"query":"weather"}' } }],
+        }),
+        deltaChunk({}, "tool_calls"),
+      )
+      const response = yield* generateResponse({
+        ...request,
+        tools: [ToolDefinition.make({ name: "lookup", description: "Lookup data", inputSchema: { type: "object" } })],
+      }).pipe(Effect.provide(fixedResponse(body)))
+
+      expect(response.toolCalls).toMatchObject([{ name: "lookup", input: { query: "weather" } }])
+      expect(response.toolCalls[0]?.id).toMatch(/^call_/)
     }),
   )
 

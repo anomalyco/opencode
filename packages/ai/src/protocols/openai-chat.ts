@@ -1397,12 +1397,38 @@ const step = (state: ParserState, event: OpenAIChatEvent) =>
     }
 
     const finalizeTools = ProviderShared.canFinalizeTools(finish?.reason)
-    if (finalizeTools && state.finish === undefined && Object.keys(pendingTools).length)
-      return yield* ProviderShared.eventError(
-        ADAPTER,
-        "OpenAI Chat tool call delta is missing id or name",
-        ProviderShared.encodeJson(event),
-      )
+    // A gateway that merges frames, or a model that drops identity fields, can leave a call buffered without ever
+    // sending its `id` or `function.name`. A named call still finishes — a stream may omit ids entirely — while an
+    // unnamed one never becomes dispatchable, so it is dropped instead of failing the turn: nothing was emitted for
+    // it while it was buffered, and core already treats a tool-calls finish with no calls as an empty response.
+    if (finalizeTools && state.finish === undefined && Object.keys(pendingTools).length) {
+      for (const key in pendingTools) {
+        const pending = pendingTools[key]
+        if (pending?.name === undefined) continue
+        const result = ToolStream.appendOrStart(
+          ADAPTER,
+          tools,
+          Number(key),
+          {
+            id: pending.id ?? `call_${crypto.randomUUID().replaceAll("-", "")}`,
+            name: pending.name,
+            text: pending.input,
+            native: pending.extraContent && { [state.metadataKey]: { extraContent: pending.extraContent } },
+          },
+          "OpenAI Chat tool call delta is missing id or name",
+        )
+        if (ToolStream.isError(result))
+          return yield* new AIError({
+            reason: withContext(result.reason, {
+              body: ProviderShared.encodeJson(event),
+            }),
+          })
+        tools = result.tools
+        if (result.events.length) lifecycle = Lifecycle.start(lifecycle)
+        events.push(...result.events)
+      }
+      pendingTools = {}
+    }
 
     // Only normal stop / tool-calls finishes confirm pending tool calls.
     const finished =
