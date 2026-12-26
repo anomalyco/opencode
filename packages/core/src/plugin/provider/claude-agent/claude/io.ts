@@ -3,7 +3,8 @@ export * as ClaudeIO from "./io.js"
 import type { Options } from "@anthropic-ai/claude-agent-sdk"
 import type { Transport } from "@modelcontextprotocol/client"
 import type { StdioServerParameters } from "@modelcontextprotocol/client/stdio"
-import { readdir, stat } from "node:fs/promises"
+import { createHash } from "node:crypto"
+import { readdir, readFile, realpath, stat } from "node:fs/promises"
 import path from "node:path"
 import { which } from "../../../../util/which.js"
 import { ClaudeFork } from "./fork.js"
@@ -14,6 +15,8 @@ export interface Interface {
   // Undefined uses the SDK's own spawn
   readonly spawn?: Options["spawnClaudeCodeProcess"]
   readonly which: () => string | undefined
+  // Identifies the installed binary without running it, so upgrades refresh the saved model list
+  readonly stamp: (executable: string) => Promise<string | undefined>
   // Before our isolation settings
   readonly env: () => Record<string, string | undefined>
   readonly sessionExists: (sessionID: string, configDir?: string) => Promise<boolean>
@@ -25,6 +28,23 @@ export interface Interface {
 
 export const real: Interface = {
   which: () => process.env.OPENCODE_CLAUDE_PATH || which("claude") || undefined,
+  stamp: async (executable) => {
+    const target = await realpath(executable).catch(() => undefined)
+    if (!target) return undefined
+    const info = await stat(target).catch(() => undefined)
+    if (!info) return undefined
+    const base = `${target}:${info.size}:${info.mtimeMs}:${info.ino}`
+    // npm can upgrade the package behind a Windows shim without rewriting the shim itself.
+    if (!/\.(cmd|bat)$/i.test(target)) return base
+    const dir = path.dirname(target)
+    const manifest =
+      (await readFile(path.join(dir, "node_modules", "@anthropic-ai", "claude-code", "package.json")).catch(
+        () => undefined,
+      )) ??
+      (await readFile(path.join(dir, "..", "@anthropic-ai", "claude-code", "package.json")).catch(() => undefined))
+    if (!manifest) return base
+    return `${base}:${createHash("sha256").update(manifest).digest("hex")}`
+  },
   env: () => process.env,
   sessionExists: async (sessionID, configDir) => {
     if (configDir) {
