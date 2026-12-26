@@ -5,6 +5,7 @@ import { testRender } from "@opentui/solid"
 import type { Context } from "@opencode/plugin/tui/context"
 import { createSignal } from "solid-js"
 import { PromptFooter } from "../../src/feature-plugins/prompt/footer"
+import { context as SessionContext } from "../../src/routes/session/render-context"
 
 test("prompt footer separates simultaneous subagent, shell, and usage status", async () => {
   const color = RGBA.fromInts(200, 200, 200)
@@ -447,6 +448,58 @@ test("prompt footer shows warm cache hit % and subagent cost breakdown", async (
     expect(frame).toContain("99.5% cache")
     expect(frame).toContain("$0.45 sub")
     expect(frame).not.toContain("+$0.45 sub")
+  } finally {
+    app.renderer.destroy()
+  }
+})
+
+test("prompt footer sheds usage extras to fit the session pane, not the terminal", async () => {
+  const color = RGBA.fromInts(200, 200, 200)
+  const context = {
+    location: { directory: "/workspace" },
+    theme: { text: { base: color, muted: color } },
+    keymap: { shortcuts: (id: string) => (id === "command.palette.show" ? ["ctrl+p"] : []), dispatch: () => {} },
+    client: { rpc: () => ({ get: () => Promise.resolve(null), events: { on: () => () => {} } }) },
+    data: {
+      on: () => () => {},
+      session: {
+        family: () => ["session"],
+        status: () => "idle",
+        get: () => ({ id: "session", location: { directory: "/workspace" }, cost: 1.0 }),
+        cost: () => 1.45,
+        message: {
+          list: () => [
+            {
+              id: "m1",
+              type: "assistant",
+              model: { providerID: "opencode", id: "deepseek-v4.1-flash" },
+              tokens: { input: 500, output: 100, reasoning: 0, cache: { read: 99_500, write: 0 } },
+            },
+          ],
+        },
+      },
+      job: { list: () => [] },
+      shell: { list: () => [] },
+      location: { model: { list: () => [] } },
+    },
+  } as unknown as Context
+  // A 120-column terminal with the sidebar open leaves the session about 80 columns, 76 of content.
+  const session = { width: 76 } as NonNullable<Parameters<typeof SessionContext.Provider>[0]["value"]>
+
+  const app = await testRender(
+    () => (
+      <SessionContext.Provider value={session}>
+        <PromptFooter context={context} sessionID="session" mode="normal" showDetails={true} />
+      </SessionContext.Provider>
+    ),
+    { width: 120, height: 2 },
+  )
+  try {
+    await app.renderOnce()
+    const frame = app.captureCharFrame()
+    expect(frame).toContain("$1.45")
+    expect(frame).toContain("ctrl+p commands")
+    expect(frame).not.toContain("$0.45 sub")
   } finally {
     app.renderer.destroy()
   }
