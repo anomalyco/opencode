@@ -160,6 +160,37 @@ describe("run runtime queue", () => {
     expect(order).toEqual(["run:first", "compact", "run:later"])
   })
 
+  test("keeps queued prompts behind a shell command submitted during a turn", async () => {
+    const ui = createFooterApiFixture()
+    const active = Promise.withResolvers<void>()
+    const order: string[] = []
+
+    const task = runPromptQueue({
+      footer: ui.api,
+      admit: async (prompt, delivery) => {
+        order.push(`admit:${prompt.text}:${delivery}`)
+      },
+      run: async (prompt, _signal, admitted) => {
+        order.push(`run:${prompt.mode ?? "normal"}:${prompt.text}`)
+        admitted()
+        if (prompt.text === "first") await active.promise
+        if (prompt.text === "later") ui.api.close()
+      },
+    })
+
+    ui.submit("first")
+    await Promise.resolve()
+    ui.submit("npm test", "shell")
+    ui.submit("later", undefined, "queue")
+    ui.submit("now", undefined, "steer")
+    await Bun.sleep(0)
+    expect(order).toEqual(["run:normal:first", "admit:now:steer"])
+
+    active.resolve()
+    await task
+    expect(order).toEqual(["run:normal:first", "admit:now:steer", "run:shell:npm test", "run:normal:later"])
+  })
+
   test("shell mode submits /exit as a shell command", async () => {
     const ui = createFooterApiFixture()
     const seen: RunPrompt[] = []
