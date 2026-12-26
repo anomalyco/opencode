@@ -476,13 +476,13 @@ pub fn register_shell_commands(b: &mut KernelBuilder<App>) {
     );
     #[cfg(feature = "perf-monitor")]
     b.add_command(
-        CommandEntry::<App>::new(
+        CommandEntry::<App>::from_key(
             "perf.toggle",
-            "Toggle Performance",
+            opencode_i18n::key!("rune.command.perf.toggle"),
             order::PERF_TOGGLE,
             crate::shell::perf::toggle,
         )
-        .describe("Show or hide the live Performance monitor")
+        .describe(opencode_i18n::key!("rune.command.perf.toggle.description"))
         .section("general")
         .keybind("mod+shift+f3"),
     );

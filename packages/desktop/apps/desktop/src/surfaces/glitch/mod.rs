@@ -266,11 +266,8 @@ pub fn key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
         let _ = poll(s, tx);
         crate::status_toast::say(
             s,
-            "Rewind enabled",
-            format!(
-                "Recording the last minute of frames. Press {} again to freeze.",
-                crate::keymap::Bind::Rewind.label()
-            ),
+            opencode_i18n::t!("rune.rewind.enabled.title"),
+            opencode_i18n::t!("rune.rewind.enabled.description", keybind = crate::keymap::Bind::Rewind.label()),
         );
         return true;
     }
@@ -357,10 +354,20 @@ pub(super) fn close(s: &mut App, session: &str) {
 /// Settings › Developer.
 pub fn settings_section(s: &App, p: &Pal) -> El {
     let on = s.settings.record_glitches;
-    crate::settings::section(p, "Developer", crate::settings::settings_card(p, "developer-list", [(
-        "record-glitches",
-        "Rewind",
-        &format!("Keep the last minute of the window. {} freezes it so you can step back to what you didn't like and send it to the session.", crate::keymap::Bind::Rewind.label()),
-        crate::settings::switch(p, "record-glitches-switch", on).on_press(|s: &mut App| s.change_settings(|st| st.record_glitches = !st.record_glitches)),
-    )]))
+    let keybind = crate::keymap::Bind::Rewind.label();
+    crate::settings::section(
+        p,
+        opencode_i18n::t!("rune.settings.developer.title"),
+        crate::settings::settings_card(
+            p,
+            "developer-list",
+            [(
+                "record-glitches",
+                opencode_i18n::t!("rune.settings.developer.rewind.title"),
+                opencode_i18n::t!("rune.settings.developer.rewind.description", keybind = keybind),
+                crate::settings::switch(p, "record-glitches-switch", on)
+                    .on_press(|s: &mut App| s.change_settings(|st| st.record_glitches = !st.record_glitches)),
+            )],
+        ),
+    )
 }
