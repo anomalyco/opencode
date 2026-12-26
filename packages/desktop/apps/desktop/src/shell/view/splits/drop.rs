@@ -249,7 +249,7 @@ pub(crate) fn on_drag(s: &mut App, server: &ServerKey, id: &str, title: &str, ui
     let moved = d.dx.hypot(d.dy) >= SLOP;
     let target = if moved { target_at(s, d.window_point(), &session_route(server, id)) } else { None };
     if d.phase == Phase::Move {
-        if moved {
+        if moved && enabled(s) {
             let gesture = s.kernel.slots.get_mut(&DROP);
             gesture.held = Some((title.to_owned(), d.window_point()));
             gesture.target = target;
@@ -314,8 +314,9 @@ pub(crate) fn tab_move(s: &mut App, id: &str, torn: bool, point: [f32; 2], tx: &
     };
     show_replaced_chat(s, id, tx);
     let target = target_at(s, point, &session_route(&server, id));
+    let held = enabled(s).then_some((title, point));
     let gesture = s.kernel.slots.get_mut(&DROP);
-    gesture.held = Some((title, point));
+    gesture.held = held;
     gesture.target = target;
     tx.instant();
     target.is_some()
