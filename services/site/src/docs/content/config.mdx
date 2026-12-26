@@ -147,14 +147,23 @@ Set the shell used by the terminal and shell tools.
 
 ### Model
 
-Set the default model in `provider/model` format. The root default currently
-does not retain a `#variant`; agent and command model references can select one.
+Set the default model in `provider/model` format. A `#variant` suffix on the
+string form is ignored. To set a default variant, use the expanded object form
+with a `variant` field:
 
 ```jsonc
 {
-  "model": "anthropic/claude-sonnet-5-5",
+  "model": {
+    "providerID": "anthropic",
+    "model": "claude-sonnet-5-5",
+    "variant": "high",
+  },
 }
 ```
+
+A variant you pick in the UI is saved per model and takes precedence over the
+configured variant in later sessions. Agent and command model references can
+also select a variant with `provider/model#variant`.
 
 See the [models guide](/models) for model selection and local models.
 

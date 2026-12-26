@@ -586,8 +586,9 @@ Keep these rules in mind when configuring models:
 ```
 
 - A selector object uses `model`; a provider catalog entry uses `modelID` for the ID sent to the provider.
-- Although the root selection shape accepts a variant, the V2 catalog default does not retain it. Select variants for a
-  session, run, agent, or command instead.
+- The string form `provider/model#variant` is accepted at the root but its variant is dropped. Use the expanded object
+  form (`{ providerID, model, variant }`) to set a default variant. A variant picked in the UI is saved per model and
+  takes precedence over the configured variant. Agents and commands also accept `provider/model#variant`.
 - Model options are provider-specific. Another provider package may ignore or reject them.
 - Catalog data, credentials, and configuration are location-scoped. A model available in one project may be unavailable
   in another.
