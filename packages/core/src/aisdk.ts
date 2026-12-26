@@ -40,6 +40,8 @@ import type { ID, RuntimeInfo } from "./model.js"
 import { AISDKNative } from "./aisdk-native.js"
 import { AISDKProvider } from "./aisdk-provider.js"
 import { foreignConnectionKeys } from "./model/inherit.js"
+import { ClaudeInstructions } from "./plugin/provider/claude-agent/instructions.js"
+import { ClaudeSystemPrompt } from "./plugin/provider/claude-agent/language-model/system-prompt.js"
 import { Provider } from "./provider.js"
 import { State } from "./state.js"
 import { stringify } from "./tool/runtime.js"
@@ -456,7 +458,7 @@ function callOptions(
     tools: request.tools.flatMap((entry) => (entry.type === "tool" ? [tool(entry)] : [])),
     toolChoice: toolChoice(request.toolChoice),
     headers: request.http?.headers,
-    providerOptions: requestProviderOptions(request.native, packageName, modelID, optionKey),
+    providerOptions: requestProviderOptions(request, packageName, modelID, optionKey),
   }
 }
 
@@ -638,13 +640,22 @@ function toolChoice(input: LLMRequest["toolChoice"]): LanguageModelV3ToolChoice 
 }
 
 function requestProviderOptions(
-  input: LLMRequest["native"],
+  request: LLMRequest,
   packageName: string | undefined,
   modelID: ID,
   optionKey: string,
 ): SharedV3ProviderOptions | undefined {
-  if (!input) return undefined
-  const options = jsonObject(input)
+  const options = request.native ? jsonObject(request.native) : undefined
+  if (packageName === "@opencode/claude-agent") {
+    // Capture after all session hooks run, before prompt() flattens request.system and drops part metadata.
+    return {
+      [optionKey]: {
+        ...options,
+        [ClaudeSystemPrompt.INSTRUCTIONS_OPTION]: ClaudeInstructions.fromSystem(request.system),
+      },
+    }
+  }
+  if (!options) return undefined
   if (packageName === "@ai-sdk/gateway") return gatewayProviderOptions(modelID, options)
   if (packageName === "@ai-sdk/azure") return { openai: options, azure: options }
   return { [optionKey]: options }
