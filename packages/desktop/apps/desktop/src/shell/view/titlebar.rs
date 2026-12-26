@@ -158,6 +158,7 @@ pub(super) fn titlebar(s: &App, p: &Pal, cx: &mut Cx<App>) -> Option<El> {
         home_open,
         auto_open,
         s.search_label(),
+        settings_open,
     );
     let nav = rune::memo("titlebar-nav", nav_ver, || {
         row()
@@ -168,6 +169,7 @@ pub(super) fn titlebar(s: &App, p: &Pal, cx: &mut Cx<App>) -> Option<El> {
             .child(home_button(p, home_open))
             .child(search_button(p, s.search_label()))
             .child(automations_button(p, auto_open))
+            .child(settings_button(p, settings_open))
     });
     let pinned_bar = super::sidebar::pinned_area::horizontal(s, p);
     let (visible_indices, sections) = crate::shell::navigation::tabs::horizontal_strip_indices(s);
@@ -235,6 +237,12 @@ fn automations_button(p: &Pal, open: bool) -> El {
         .help(t!("automations.title"))
         .matched(NAV_AUTOMATIONS).matched_crop().motion(GLIDE)
         .on_press(|s: &mut App, tx: &mut Tx| crate::automations::toggle(s, tx))
+}
+
+fn settings_button(p: &Pal, open: bool) -> El {
+    nav_button(p, "nav-settings", t!("sidebar.settings"), &ic::SETTINGS_GEAR, open)
+        .help(t!("sidebar.settings")).help_keys(crate::keymap::Bind::Settings.keycaps())
+        .on_press(|s: &mut App, tx: &mut Tx| s.toggle_settings(tx))
 }
 
 fn home_button(p: &Pal, open: bool) -> El {
