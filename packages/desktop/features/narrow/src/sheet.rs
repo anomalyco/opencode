@@ -105,7 +105,7 @@ pub fn layer<H: NarrowHost + 'static>(s: &H, p: &Pal, cx: &Cx<H>) -> Vec<El> {
             _ => None,
         };
         let mut handle = opencode_ui::sheet::handle(p);
-        if cx.touch_controls() {
+        if opencode_ui::style::touch_controls() {
             handle = handle.on_drag(move |s: &mut H, d: &mut Drag, tx: &mut Tx| {
                 drag_sheet(s, key, d, travel, dismiss_dyn, tx);
             });
