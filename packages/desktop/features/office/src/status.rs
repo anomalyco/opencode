@@ -53,7 +53,7 @@ fn view_inner(p: &Pal, status: &EngineStatus, can_update: bool, ops: &dyn status
 
     match status {
         EngineStatus::Idle | EngineStatus::Starting => {
-            body = body.child(text(opencode_i18n::t!("rune.office.engine.starting").to_owned()).font(TITLE).color(p.text));
+            body = body.child(text(opencode_i18n::t!("rune.office.engine.starting")).font(TITLE).color(p.text));
         }
         EngineStatus::Downloading { downloaded_bytes, total_bytes } => {
             let label = match total_bytes {
@@ -79,12 +79,12 @@ fn view_inner(p: &Pal, status: &EngineStatus, can_update: bool, ops: &dyn status
             body = body
                 .child(text(label).font(TITLE).color(p.text))
                 .child(bar)
-                .child(text(opencode_i18n::t!("rune.office.engine.downloadedOnce").to_owned()).font(SUBTITLE).color(p.muted));
+                .child(text(opencode_i18n::t!("rune.office.engine.downloadedOnce")).font(SUBTITLE).color(p.muted));
         }
         EngineStatus::Verifying => {
             body = body
-                .child(text(opencode_i18n::t!("rune.office.engine.verifying").to_owned()).font(TITLE).color(p.text))
-                .child(text(opencode_i18n::t!("rune.office.engine.verifyingDetail").to_owned()).font(SUBTITLE).color(p.muted));
+                .child(text(opencode_i18n::t!("rune.office.engine.verifying")).font(TITLE).color(p.text))
+                .child(text(opencode_i18n::t!("rune.office.engine.verifyingDetail")).font(SUBTITLE).color(p.muted));
         }
         EngineStatus::Failed(fault) => {
             let detail = match fault {
@@ -94,7 +94,7 @@ fn view_inner(p: &Pal, status: &EngineStatus, can_update: bool, ops: &dyn status
                 _ => fault.to_string(),
             };
             body = body
-                .child(text(opencode_i18n::t!("rune.office.engine.unavailable").to_owned()).font(TITLE).color(p.text))
+                .child(text(opencode_i18n::t!("rune.office.engine.unavailable")).font(TITLE).color(p.text))
                 .child(text(detail).font(SUBTITLE).color(p.muted).wrap().wrap_anywhere().max_w(460.0));
             let update_btn = (can_update && matches!(fault, Fault::Incompatible { .. })).then(|| {
                 let label = opencode_i18n::t!("error.page.action.checkUpdates").to_owned();
@@ -135,7 +135,7 @@ fn view_inner(p: &Pal, status: &EngineStatus, can_update: bool, ops: &dyn status
             }
         }
         EngineStatus::Ready => {
-            body = body.child(text(opencode_i18n::t!("rune.office.engine.opening").to_owned()).font(TITLE).color(p.muted));
+            body = body.child(text(opencode_i18n::t!("rune.office.engine.opening")).font(TITLE).color(p.muted));
         }
     }
 

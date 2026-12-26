@@ -62,7 +62,7 @@ pub struct Settings {
     /// The composer's agent picker (`general.showCustomAgents`); the agent still applies when it's hidden.
     pub show_agent: bool,
     pub scheme: Scheme,
-    /// Fold prompts past 12 lines behind Read more (`fold.rs`); Experimental, off unless turned on.
+    /// Fold prompts past 12 lines behind Read more (`fold.rs`); on by default unless turned off.
     pub fold_user: bool,
     /// The pane a new terminal opens in: `"side"` (default) or `"bottom"`.
     pub terminal_placement: DockPlacement,
@@ -123,6 +123,9 @@ pub struct Settings {
     /// Experimental › Unified search (`unifiedSearch`, on by default in dev builds): one Search
     /// dialog with type tabs, a typed project filter and project drill-in.
     pub unified_search: Option<bool>,
+    /// Experimental › Home folder (`homeFolder`, on by default in dev builds): the home folder
+    /// pinned in the project picker, and new sessions start there when no project is selected.
+    pub home_folder: Option<bool>,
     /// macOS: Option in the terminal is Meta (Esc and the key, for a shell's word motions) instead
     /// of typing the layout's character. Off by default.
     pub terminal_option_meta: bool,
@@ -196,7 +199,7 @@ impl Default for Settings {
             // `showCustomAgents: true`).
             show_agent: true,
             scheme: Scheme::default(),
-            fold_user: false,
+            fold_user: true,
             terminal_placement: DockPlacement::Side,
             notify: NotifyKinds::default(),
             auto_accept: false,
@@ -226,6 +229,7 @@ impl Default for Settings {
             sources: None,
             find_previews: None,
             unified_search: None,
+            home_folder: None,
             terminal_option_meta: false,
             terminal_marks: Vec::new(),
             terminal_leader_key: None,
@@ -279,6 +283,7 @@ impl Settings {
             if let Some(on) = self.sources { m.insert("sources".into(), json!(on)); }
             if let Some(on) = self.find_previews { m.insert("findPreviews".into(), json!(on)); }
             if let Some(on) = self.unified_search { m.insert("unifiedSearch".into(), json!(on)); }
+            if let Some(on) = self.home_folder { m.insert("homeFolder".into(), json!(on)); }
         }
         v
     }
@@ -382,6 +387,7 @@ impl Settings {
             sources: v["sources"].as_bool(),
             find_previews: v["findPreviews"].as_bool(),
             unified_search: v["unifiedSearch"].as_bool(),
+            home_folder: v["homeFolder"].as_bool(),
             terminal_option_meta: v["terminal"]["optionAsMeta"].as_bool().unwrap_or(false),
             terminal_marks: strings(&v["terminal"]["marks"]),
             terminal_leader_key: parse_leader_key(v["terminal"]["leaderKey"].as_str()),

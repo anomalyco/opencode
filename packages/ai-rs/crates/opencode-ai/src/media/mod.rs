@@ -183,10 +183,12 @@ pub mod extraction;
 pub mod image;
 pub(crate) mod io;
 pub mod job;
-#[cfg(any_media_modality)]
+#[cfg(any(any_media_modality, feature = "experimental"))]
 pub(crate) mod multipart;
 #[cfg(any(feature = "image", feature = "video"))]
 pub(crate) mod protocol;
+#[cfg(feature = "experimental")]
+pub mod realtime;
 #[cfg(feature = "speech")]
 pub mod speech;
 #[cfg(feature = "transcription")]
@@ -229,7 +231,7 @@ use serde_json::{Map, Value};
 #[cfg(any_media_http)]
 use crate::client::RunOptions;
 #[cfg(any_media_http)]
-use crate::error::{AiError, AiErrorReason, Result};
+use crate::error::{AiError, Result};
 #[cfg(any_media_http)]
 use crate::media::multipart::MultipartForm;
 #[cfg(any_media_http)]
@@ -241,8 +243,26 @@ use crate::secret::Secret;
 #[cfg(any_media_http)]
 use crate::transport::{ExecutedResponse, HttpRequest, RequestExecutor, TimedBodyStream};
 
+#[cfg(any(
+    any_media_modality,
+    feature = "embedding",
+    feature = "decision",
+    feature = "experimental"
+))]
+pub(crate) fn merge_native_defaults(
+    model: &crate::provider::Model,
+    native: &crate::schema::options::NativeOptions,
+) -> crate::schema::options::NativeOptions {
+    if model.native_defaults().is_empty() {
+        return native.clone();
+    }
+    let mut merged = model.native_defaults().clone();
+    crate::schema::options::deep_merge_json(&mut merged, native.clone());
+    merged
+}
+
 /// Whether a streaming media protocol was invoked via `generate` or `stream`.
-#[cfg(any_media_http)]
+#[cfg(any_media_modality)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum MediaMode {
     Generate,
@@ -471,18 +491,7 @@ pub(crate) async fn execute_media_http(
     api_key: Option<&Secret>,
     run: &RunOptions,
 ) -> Result<ExecutedResponse> {
-    let base_url = model.base_url().ok_or_else(|| {
-        AiError::new(
-            AiErrorReason::ProviderConfiguration {
-                provider: model.provider().to_owned(),
-            },
-            format!(
-                "Provider `{}` needs a base_url for API `{}`",
-                model.provider(),
-                model.api().name()
-            ),
-        )
-    })?;
+    let base_url = model.require_base_url()?;
 
     let merged_http = model.http().merge(request_http);
     let url = build_media_url(

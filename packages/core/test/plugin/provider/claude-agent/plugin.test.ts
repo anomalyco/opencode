@@ -1,4 +1,4 @@
-import { Message, SystemPart } from "@opencode/ai/effect"
+import { AI, ai, Message, SystemPart } from "@opencode/ai/effect"
 import type { LanguageModelV3, LanguageModelV3Prompt } from "@ai-sdk/provider"
 import type { AccountInfo } from "@anthropic-ai/claude-agent-sdk"
 import { AISDK } from "@opencode/core/aisdk"
@@ -28,7 +28,7 @@ import { Provider } from "@opencode/core/provider"
 import { Session } from "@opencode/core/session"
 import { SessionInbox } from "@opencode/core/session/inbox"
 import { describe, expect } from "bun:test"
-import { Effect, Option } from "effect"
+import { Effect, Option, Stream } from "effect"
 import os from "node:os"
 import path from "node:path"
 import { FakeClaude } from "./lib/fake-claude"
@@ -203,6 +203,7 @@ describe("ClaudeAgentPlugin models", () => {
       const store = yield* storage
       const opus = "us.anthropic.claude-opus-4-6-v1[1m]"
       yield* store.set("models", {
+        stamp: FakeIO.STAMP,
         priceSource: "amazon-bedrock",
         models: [{ id: opus, name: "Opus", efforts: ["high"], contextWindow: 1_000_000, resolvedModel: opus }],
       })
@@ -218,11 +219,38 @@ describe("ClaudeAgentPlugin models", () => {
     }),
   )
 
+  it.live("refreshes a saved list when the claude binary stamp is missing or changed", () =>
+    Effect.gen(function* () {
+      const store = yield* storage
+      yield* connect
+      for (const stamp of [undefined, `${FakeIO.EXECUTABLE}:0`]) {
+        yield* store.set("models", {
+          ...(stamp ? { stamp } : {}),
+          models: [
+            { id: "sonnet", name: "Sonnet 5", efforts: [], contextWindow: 200_000, resolvedModel: "claude-sonnet-5" },
+          ],
+        })
+        const atStart = FakeClaude.expectStartup()
+        const claude = FakeClaude.make([atStart])
+        yield* Effect.scoped(
+          Effect.gen(function* () {
+            yield* addPlugin(FakeIO.make({ claude }))
+            yield* Effect.promise(() => claude.reached(atStart))
+            yield* eventually(claudeModels, (models) => find(models, "sonnet").name === "Claude Sonnet 5.5")
+          }),
+        )
+        expect(yield* store.get("models")).toMatchObject({ stamp: FakeIO.STAMP })
+        claude.check()
+      }
+    }),
+  )
+
   it.live("names a model the way other providers do, and leaves raw IDs and custom names alone", () =>
     Effect.gen(function* () {
       const store = yield* storage
       const bedrock = "us.anthropic.claude-opus-4-6-v1"
       yield* store.set("models", {
+        stamp: FakeIO.STAMP,
         models: [
           { id: "opus", name: "Opus 5.5", efforts: [] },
           { id: "fable", name: "Fable", efforts: [] },
@@ -257,6 +285,7 @@ describe("ClaudeAgentPlugin models", () => {
       })
       const large = { efforts: [], contextWindow: 1_000_000 }
       yield* store.set("models", {
+        stamp: FakeIO.STAMP,
         models: [
           { ...large, id: "opus", name: "Opus" },
           { ...large, id: "sonnet[1m]", name: "Sonnet 4.6" },
@@ -277,9 +306,9 @@ describe("ClaudeAgentPlugin models", () => {
       expect(find(models, "us.anthropic.claude-3-5-haiku-20241022").family).toBe(Model.Family.make("claude-haiku"))
       expect(find(models, "preview").family).toBe(Model.Family.make("claude-next"))
       expect(find(models, "preview").cost).toEqual([])
-      expect(find(models, "preview").limit.context).toBe(432_000)
-      expect(find(models, "work").limit.context).toBe(432_000)
-      expect(find(models, "haiku").limit.context).toBe(432_000)
+      expect(find(models, "preview").limit).toEqual({ context: 432_000, input: 432_000, output: 0 })
+      expect(find(models, "work").limit).toEqual({ context: 432_000, input: 432_000, output: 0 })
+      expect(find(models, "haiku").limit).toEqual({ context: 432_000, input: 432_000, output: 0 })
       expect(find(models, "custom").limit.context).toBe(1_000_000)
     }),
   )
@@ -332,7 +361,7 @@ describe("ClaudeAgentPlugin models", () => {
       const fable = { name: "Fable", efforts: [], resolvedModel: "claude-fable-5-1", contextWindow: 200_000 }
       const sonnet = { id: "sonnet", name: "Sonnet", efforts: [], contextWindow: 200_000 }
       const models = [{ ...fable, id: fable.resolvedModel }, { ...fable, id: "fable", hidden: true }, sonnet]
-      yield* store.set("models", { models })
+      yield* store.set("models", { stamp: FakeIO.STAMP, models })
       yield* connect
       const startup = FakeClaude.expectStartup()
       startup.reply.models = startup.reply.models.filter((model) => model.value === "fable" || model.value === "sonnet")
@@ -371,7 +400,9 @@ describe("ClaudeAgentPlugin models", () => {
       const started = yield* eventually(claudeModels, (all) => find(all, "fable").limit.context === 1_000_000)
 
       // Another project refreshed the saved list while this process was running.
+      const nextStamp = `${FakeIO.EXECUTABLE}:2`
       yield* store.set("models", {
+        stamp: nextStamp,
         models: models.map((model) =>
           model.id === "sonnet" ? { ...model, name: "Sonnet updated" } : { ...model, contextWindow: 1_000_000 },
         ),
@@ -382,6 +413,7 @@ describe("ClaudeAgentPlugin models", () => {
       expect(find(started, fable.resolvedModel).limit.context).toBe(1_000_000)
       yield* eventually(claudeModels, (all) => find(all, "sonnet").limit.context === 1_000_000)
       expect(yield* store.get("models")).toMatchObject({
+        stamp: nextStamp,
         models: [
           { contextWindow: 1_000_000 },
           { contextWindow: 1_000_000 },
@@ -396,7 +428,10 @@ describe("ClaudeAgentPlugin models", () => {
   it.live("binds chats to plugin storage, and checks context sizes for models a chat reports without one", () =>
     Effect.gen(function* () {
       const store = yield* storage
-      yield* store.set("models", { models: [{ id: "haiku", name: "Haiku", efforts: [], contextWindow: 123_456 }] })
+      yield* store.set("models", {
+        stamp: FakeIO.STAMP,
+        models: [{ id: "haiku", name: "Haiku", efforts: [], contextWindow: 123_456 }],
+      })
       yield* connect
       const claude = FakeClaude.make(
         [FakeClaude.expectStartup(), FakeClaude.expectTurn(), FakeClaude.expectInterrupt()],
@@ -687,10 +722,31 @@ describe("ClaudeAgentPlugin session hooks", () => {
 
   it.live("passes opencode's instructions to Claude, except the date and environment Claude Code writes itself", () =>
     Effect.gen(function* () {
-      yield* addPlugin(FakeIO.make({ claude: FakeClaude.make([]) }))
+      const claude = FakeClaude.make([
+        FakeClaude.expectStartup(),
+        FakeClaude.expectTurn(),
+        FakeClaude.expectInterrupt(),
+      ])
+      const registry = yield* addPlugin(FakeIO.make({ claude }))
       yield* addAgents
       const hooks = yield* PluginHooks.Service
-      const event = hookEvent((yield* newSession).id)
+      // User plugins load after the built-in provider, including hooks scoped to claude-agent.
+      yield* hooks.register("session", "context", (event) =>
+        Effect.sync(() => {
+          event.system.push(SystemPart.make("PLUGIN-PART"))
+        }),
+      )
+      yield* hooks.register(
+        "session",
+        "context",
+        (event) =>
+          Effect.sync(() => {
+            event.system.push(SystemPart.make("SCOPED-PART"))
+          }),
+        { providerID: ClaudeProvider.ID },
+      )
+      const session = yield* newSession
+      const event = hookEvent(session.id)
       event.system = [
         SystemPart.make("OPENCODE-PROMPT"),
         {
@@ -707,10 +763,30 @@ describe("ClaudeAgentPlugin session hooks", () => {
             },
           },
         },
-        SystemPart.make("PLUGIN-PART"),
       ]
       const context = yield* hooks.trigger("session", "context", event)
-      expect(context.options[ClaudeSystemPrompt.INSTRUCTIONS_OPTION]).toBe("SKILLS\n\nTEMPORARY\n\nENTRY\n\nPLUGIN-PART")
+      const aisdk = yield* AISDK.Service
+      const model = yield* aisdk.model({
+        ...Model.Info.default(ClaudeProvider.ID, haiku.id),
+        package: Provider.aisdk(ClaudeProvider.PACKAGE),
+      })
+      yield* ai
+        .stream(
+          ai.request({
+            model,
+            system: context.system,
+            prompt: "Remember the marker COPPER-OTTER. Reply only with that marker.",
+            native: context.options,
+            http: { headers: { [RequestKind.SESSION_HEADER]: session.id, [RequestKind.HEADER]: "primary" } },
+          }),
+        )
+        .pipe(Stream.runDrain, Effect.provide(AI.layer))
+      yield* registry.close()
+      claude.check()
+      const init = claude.runs[0]!.received.find((message) => message.request?.subtype === "initialize").request
+      expect(init.appendSystemPrompt).toBe(
+        ClaudeSystemPrompt.make("", "SKILLS\n\nTEMPORARY\n\nENTRY\n\nPLUGIN-PART\n\nSCOPED-PART").append,
+      )
     }),
   )
 

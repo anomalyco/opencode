@@ -39,6 +39,9 @@ import { AsyncLocalStorage } from "node:async_hooks"
 import type { ID, RuntimeInfo } from "./model.js"
 import { AISDKNative } from "./aisdk-native.js"
 import { AISDKProvider } from "./aisdk-provider.js"
+import { foreignConnectionKeys } from "./model/inherit.js"
+import { ClaudeInstructions } from "./plugin/provider/claude-agent/instructions.js"
+import { ClaudeSystemPrompt } from "./plugin/provider/claude-agent/language-model/system-prompt.js"
 import { Provider } from "./provider.js"
 import { State } from "./state.js"
 import { stringify } from "./tool/runtime.js"
@@ -85,14 +88,26 @@ function identityBearer(input: Parameters<typeof fetch>[0], init: RequestInit, a
   }
 }
 
+type LanguageEntry = {
+  readonly language: LanguageModelV3
+  readonly packageName: string
+  readonly projected: ReturnType<typeof mapBodyToProviderOptions>
+  readonly tls: ReturnType<typeof Provider.tls>
+}
+
 // The SDK keeps this `fetch`; each request goes out through the current call's, which applies its timeouts, TLS and
 // middleware. `outbound` sends what the SDK requests outside a call.
-function prepareOptions(model: RuntimeInfo, pkg: string, outbound: Api.Fetch, bearer?: () => string | undefined) {
-  const projected = mapBodyToProviderOptions(model, pkg)
+function prepareOptions(
+  model: RuntimeInfo,
+  packageName: string,
+  projected: LanguageEntry["projected"],
+  outbound: Api.Fetch,
+  bearer?: () => string | undefined,
+) {
   const settings = model.settings ?? {}
   const options: Record<string, unknown> = {
     name: model.canonical ?? model.providerID,
-    ...Provider.nativeSettings(settings),
+    ...Struct.omit(Provider.nativeSettings(settings), foreignConnectionKeys(model, Provider.aisdk(packageName))),
     headers: model.headers,
     body: projected.body,
   }
@@ -149,7 +164,7 @@ export const locationLayer = Layer.effect(
     const outbound = yield* FetchHttpClient.Fetch
     let sdkHooks: ((event: SDKEvent) => Effect.Effect<void> | void)[] = []
     let languageHooks: ((event: LanguageEvent) => Effect.Effect<void> | void)[] = []
-    const languages = new Map<string, LanguageModelV3>()
+    const languages = new Map<string, LanguageEntry>()
     // The current identity bearer token of each cached model that sends one.
     const bearers = new Map<string, string>()
     const sdks = new Map<string, SDK>()
@@ -193,7 +208,74 @@ export const locationLayer = Layer.effect(
       return event
     })
 
-    const service = Service.of({
+    const runSDK = (event: SDKEvent) => run(sdkHooks, event)
+    const runLanguage = (event: LanguageEvent) => run(languageHooks, event)
+
+    const resolveLanguage = Effect.fn("AISDK.language")(function* (requested: RuntimeInfo) {
+      // An identity's token renews often. One model serves all of them, and its transport sends the latest.
+      const authorization =
+        requested.settings?.apiKey === IDENTITY_KEY
+          ? Object.entries(requested.headers ?? {}).find(([name]) => name.toLowerCase() === "authorization")
+          : undefined
+      const model = authorization
+        ? {
+            ...requested,
+            headers: Object.fromEntries(
+              Object.entries(requested.headers ?? {}).filter((entry) => entry !== authorization),
+            ),
+          }
+        : requested
+      const key = cacheKey({
+        providerID: model.providerID,
+        canonical: model.canonical,
+        id: model.id,
+        modelID: model.modelID,
+        package: model.package,
+        settings: model.settings,
+        headers: model.headers,
+        body: model.body,
+        limit: model.limit,
+      })
+      if (authorization) bearers.set(key, authorization[1])
+      const existing = languages.get(key)
+      if (existing) return existing
+      if (!Provider.isAISDK(model.package))
+        return yield* new InitError({
+          providerID: model.providerID,
+          cause: new Error(`Unsupported package ${model.package}`),
+        })
+
+      const packageName = Provider.packageName(model.package)
+      const projected = mapBodyToProviderOptions(model, packageName)
+      const tls = Provider.tls(model.settings ?? {})
+      const options = prepareOptions(model, packageName, projected, outbound, () => bearers.get(key))
+      const sdkKey = cacheKey({
+        providerID: model.providerID,
+        canonical: model.canonical,
+        package: packageName,
+        settings: model.settings,
+        headers: model.headers,
+        body: model.body,
+      })
+      const sdk =
+        sdks.get(sdkKey) ??
+        (yield* runSDK({ model, package: packageName, options }).pipe(initError(model.providerID))).sdk
+      if (!sdk)
+        return yield* new InitError({
+          providerID: model.providerID,
+          cause: new Error("No AISDK provider plugin returned an SDK"),
+        })
+      sdks.set(sdkKey, sdk)
+      const result = yield* runLanguage({ model, sdk, options }).pipe(initError(model.providerID))
+      const language = yield* Effect.sync(() => result.language ?? sdk.languageModel(model.modelID ?? model.id)).pipe(
+        initError(model.providerID),
+      )
+      const entry: LanguageEntry = { language, packageName, projected, tls }
+      languages.set(key, entry)
+      return entry
+    })
+
+    return Service.of({
       hook: {
         sdk: register(
           () => sdkHooks,
@@ -204,93 +286,31 @@ export const locationLayer = Layer.effect(
           (next) => (languageHooks = next),
         ),
       },
-      runSDK: (event) => run(sdkHooks, event),
-      runLanguage: (event) => run(languageHooks, event),
-      language: Effect.fn("AISDK.language")(function* (requested) {
-        // An identity's token renews often. One model serves all of them, and its transport sends the latest.
-        const authorization =
-          requested.settings?.apiKey === IDENTITY_KEY
-            ? Object.entries(requested.headers ?? {}).find(([name]) => name.toLowerCase() === "authorization")
-            : undefined
-        const model = authorization
-          ? {
-              ...requested,
-              headers: Object.fromEntries(
-                Object.entries(requested.headers ?? {}).filter((entry) => entry !== authorization),
-              ),
-            }
-          : requested
-        const key = cacheKey({
-          providerID: model.providerID,
-          canonical: model.canonical,
-          id: model.id,
-          modelID: model.modelID,
-          package: model.package,
-          settings: model.settings,
-          headers: model.headers,
-          body: model.body,
-          limit: model.limit,
-        })
-        if (authorization) bearers.set(key, authorization[1])
-        const existing = languages.get(key)
-        if (existing) return existing
-        if (!Provider.isAISDK(model.package))
-          return yield* new InitError({
-            providerID: model.providerID,
-            cause: new Error(`Unsupported package ${model.package}`),
-          })
-
-        const packageName = Provider.packageName(model.package)
-        const options = prepareOptions(model, packageName, outbound, () => bearers.get(key))
-        const sdkKey = cacheKey({
-          providerID: model.providerID,
-          canonical: model.canonical,
-          package: packageName,
-          settings: model.settings,
-          headers: model.headers,
-          body: model.body,
-        })
-        const sdk =
-          sdks.get(sdkKey) ??
-          (yield* service.runSDK({ model, package: packageName, options }).pipe(initError(model.providerID))).sdk
-        if (!sdk)
-          return yield* new InitError({
-            providerID: model.providerID,
-            cause: new Error("No AISDK provider plugin returned an SDK"),
-          })
-        sdks.set(sdkKey, sdk)
-        const result = yield* service.runLanguage({ model, sdk, options }).pipe(initError(model.providerID))
-        const language = yield* Effect.sync(() => result.language ?? sdk.languageModel(model.modelID ?? model.id)).pipe(
-          initError(model.providerID),
-        )
-        languages.set(key, language)
-        return language
-      }),
+      runSDK,
+      runLanguage,
+      language: (requested) => resolveLanguage(requested).pipe(Effect.map((entry) => entry.language)),
       model: Effect.fn("AISDK.model")(function* (model) {
-        return modelFromLanguage(model, yield* service.language(model))
+        return modelFromLanguage(model, yield* resolveLanguage(model))
       }),
     })
-    return service
   }),
 )
 
-function modelFromLanguage(info: RuntimeInfo, language: LanguageModelV3) {
-  const packageName = Provider.packageName(info.package!)
-  const projected = mapBodyToProviderOptions(info, packageName)
+function modelFromLanguage(info: RuntimeInfo, entry: LanguageEntry) {
   const providerID = info.canonical ?? info.providerID
-  const optionKey = providerOptionKey(packageName, providerID)
+  const optionKey = providerOptionKey(entry.packageName, providerID)
   const modelID = info.modelID ?? info.id
-  const settings = info.settings ?? {}
-  const timeouts = Provider.timeouts(settings, info.family)
-  const tls = Provider.tls(settings)
+  const timeouts = Provider.timeouts(info.settings ?? {}, info.family)
   const api = Api.make({
     name: "ai-sdk",
     kind: "language",
     async *stream(request, context) {
-      const options = await Promise.try(() => callOptions(request, packageName, modelID, optionKey)).catch(invalid)
-      const result = await Promise.try(() => callFetch.run(context.fetch, () => language.doStream(options))).catch(
-        failure,
+      const options = await Promise.try(() => callOptions(request, entry.packageName, modelID, optionKey)).catch(
+        invalid,
       )
+      const result = await Promise.try(() =>
+        callFetch.run(context.fetch, () => entry.language.doStream(options)),
+      ).catch(failure)
       const state: StreamState = { toolNames: {}, open: {} }
       for await (const part of result.stream) yield* streamPartEvents(state, part)
     },
@@ -300,11 +320,11 @@ function modelFromLanguage(info: RuntimeInfo, language: LanguageModelV3) {
     options: {
       http: {
         headers: info.headers,
-        body: projected.body === undefined ? undefined : { ...projected.body },
+        body: entry.projected.body === undefined ? undefined : { ...entry.projected.body },
         timeout: { total: timeouts.timeout, headers: timeouts.headerTimeout, chunk: timeouts.chunkTimeout },
-        tls,
+        tls: entry.tls,
       },
-      native: projected.settings,
+      native: entry.projected.settings,
     },
   })
   return AISDKProvider.make(providerID, api).model(modelID, {
@@ -390,21 +410,21 @@ function providerOptionKey(packageName: string | undefined, providerID: Provider
   return providerID
 }
 
-function requestSettings(settings: Provider.Settings | undefined) {
-  if (settings === undefined) return undefined
+function requestSettings(model: RuntimeInfo, packageName: string) {
+  if (model.settings === undefined) return undefined
   // These configure the SDK provider when it is created, not each request.
-  const result = Struct.omit(Provider.nativeSettings(settings), [
-    "accessToken",
-    "apiKey",
-    "authToken",
+  const result = Struct.omit(Provider.nativeSettings(model.settings), [
+    ...Provider.CREDENTIAL_KEYS,
     "baseURL",
     "fetch",
+    "queryParams",
+    ...foreignConnectionKeys(model, Provider.aisdk(packageName)),
   ])
   return Object.keys(result).length === 0 ? undefined : result
 }
 
 function mapBodyToProviderOptions(model: RuntimeInfo, packageName: string) {
-  const settings = requestSettings(model.settings)
+  const settings = requestSettings(model, packageName)
   const pro = Schema.is(Schema.Struct({ mode: Schema.Literal("pro") }))(model.body?.reasoning)
   const forceReasoning =
     ["@ai-sdk/openai", "@ai-sdk/azure", "@ai-sdk/amazon-bedrock/mantle"].includes(packageName) &&
@@ -438,7 +458,7 @@ function callOptions(
     tools: request.tools.flatMap((entry) => (entry.type === "tool" ? [tool(entry)] : [])),
     toolChoice: toolChoice(request.toolChoice),
     headers: request.http?.headers,
-    providerOptions: requestProviderOptions(request.native, packageName, modelID, optionKey),
+    providerOptions: requestProviderOptions(request, packageName, modelID, optionKey),
   }
 }
 
@@ -620,13 +640,22 @@ function toolChoice(input: LLMRequest["toolChoice"]): LanguageModelV3ToolChoice 
 }
 
 function requestProviderOptions(
-  input: LLMRequest["native"],
+  request: LLMRequest,
   packageName: string | undefined,
   modelID: ID,
   optionKey: string,
 ): SharedV3ProviderOptions | undefined {
-  if (!input) return undefined
-  const options = jsonObject(input)
+  const options = request.native ? jsonObject(request.native) : undefined
+  if (packageName === "@opencode/claude-agent") {
+    // Capture after all session hooks run, before prompt() flattens request.system and drops part metadata.
+    return {
+      [optionKey]: {
+        ...options,
+        [ClaudeSystemPrompt.INSTRUCTIONS_OPTION]: ClaudeInstructions.fromSystem(request.system),
+      },
+    }
+  }
+  if (!options) return undefined
   if (packageName === "@ai-sdk/gateway") return gatewayProviderOptions(modelID, options)
   if (packageName === "@ai-sdk/azure") return { openai: options, azure: options }
   return { [optionKey]: options }
@@ -725,7 +754,10 @@ function streamPartEvents(state: StreamState, event: LanguageModelV3StreamPart):
         StreamEvent.toolResult({
           id: event.toolCallId,
           name: event.toolName,
-          result: ToolResultValue.make(event.result, event.isError ? "error" : "json"),
+          result: ToolResultValue.make(
+            event.result,
+            event.isError ? "error" : typeof event.result === "string" ? "text" : "json",
+          ),
           providerExecuted: true,
           native: nativeMetadata(event.providerMetadata),
         }),

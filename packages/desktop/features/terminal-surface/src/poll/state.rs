@@ -695,7 +695,7 @@ pub(super) fn compute_poll_stamp(
         ctrl_tag,
         ctrl_bar_live,
         pane.lru_order.len(),
-        pane.lru_order.back().map(String::as_str),
+        pane.lru_order.last().map(String::as_str),
         pane.workspaces.len(),
     )
         .hash(&mut h);

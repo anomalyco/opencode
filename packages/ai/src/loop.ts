@@ -1,3 +1,4 @@
+import { canFinalizeTools } from "./protocols/shared.js"
 import { incompleteStreamError } from "./route/executor-service.js"
 import { Effect, Stream } from "effect"
 import {
@@ -18,13 +19,13 @@ import type { DispatchResult, PendingCall } from "./tool-runtime.js"
 
 /**
  * Client calls to answer after a step. A call whose input was not valid JSON carries the error the model gets back,
- * so it can retry. None are left when the step hits the output token limit, which may have cut its calls off.
+ * so it can retry. Only normal stop / tool-calls finishes confirm calls for dispatch.
  */
 export const pendingCalls = (
   response: TextResponse,
   invalid: ReadonlyArray<ToolInputError>,
 ): ReadonlyArray<PendingCall> => {
-  if (response.finish.reason === "length") return []
+  if (!canFinalizeTools(response.finish.reason)) return []
   const calls = Message.toolCalls(response.message).filter((call) => call.providerExecuted !== true)
   return [
     ...calls.map((call) => ({ call })),

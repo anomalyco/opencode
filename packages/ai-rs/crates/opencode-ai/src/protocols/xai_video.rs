@@ -4,12 +4,12 @@
 
 use std::sync::Arc;
 
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::{Map, Value, json};
 
 use crate::api::Api;
 use crate::error::Result;
-use crate::generation::GenerationStatus;
+use crate::generation::{GenerationStatus, JobProgress};
 use crate::media::protocol::{
     DecodeContext, FailureKind, MediaBody, MediaIdentity, MediaProtocolKind, MediaReference,
     PollContext, StartedToken, StatusState, TextOutput, VideoRouteProtocol, encode_uri_component,
@@ -18,7 +18,7 @@ use crate::media::protocol::{
 use crate::media::video::{VideoRequest, VideoResponse};
 use crate::protocols::shared::json_number_f64;
 use crate::schema::media::{MediaAsset, MediaInfo, MediaKind};
-use crate::schema::options::{NativeMetadata, NativeOptions, deep_merge_json};
+use crate::schema::options::{NativeMetadata, NativeOptions, Resolution, deep_merge_json};
 use crate::transport::{BoxFuture, ExecutedResponse};
 
 pub const PATH: &str = "/videos/generations";
@@ -30,7 +30,14 @@ const ROUTE: MediaIdentity = MediaIdentity::new("xai-video", "xAI Video", "xai")
 
 const STATUS_TABLE: &[(&str, StatusState)] = &[
     ("pending", StatusState::Running),
+    ("queued", StatusState::Running),
+    ("running", StatusState::Running),
+    ("processing", StatusState::Running),
+    ("in_progress", StatusState::Running),
     ("done", StatusState::Completed),
+    ("completed", StatusState::Completed),
+    ("cancelled", StatusState::Cancelled),
+    ("canceled", StatusState::Cancelled),
     ("failed", StatusState::Failed),
     ("expired", StatusState::Expired),
 ];
@@ -79,6 +86,13 @@ fn media_input_json(asset: &MediaAsset) -> Result<Value> {
 }
 
 fn map_job_status(output: &TextOutput, doc: &XaiVideoStatusDoc) -> Result<GenerationStatus> {
+    if doc.status == "expired"
+        && doc.phase.as_deref().is_some_and(|p| {
+            p.eq_ignore_ascii_case("cancelled") || p.eq_ignore_ascii_case("canceled")
+        })
+    {
+        return Ok(GenerationStatus::Cancelled);
+    }
     output.map_status(STATUS_TABLE, &doc.status, || {
         let code = doc.error.as_ref().and_then(|e| e.code.as_deref());
         let detail = doc.error.as_ref().and_then(|e| e.message.as_deref());
@@ -168,7 +182,11 @@ impl VideoRouteProtocol for XaiVideoProtocol {
             );
         }
         if let Some(res) = &request.resolution {
-            body.insert("resolution".into(), Value::String(res.as_str().to_owned()));
+            let value = match res {
+                Resolution::K4 => "4k",
+                _ => res.as_str(),
+            };
+            body.insert("resolution".into(), Value::String(value.to_owned()));
         }
         if let Some(sound) = request.sound {
             body.insert("generate_audio".into(), Value::Bool(sound));
@@ -184,9 +202,7 @@ impl VideoRouteProtocol for XaiVideoProtocol {
             }
         }
         deep_merge_json(&mut body, native_out);
-        if let Some(overlay) = request.http.body_object()? {
-            deep_merge_json(&mut body, overlay.clone());
-        }
+        request.http.merge_body_into(&mut body)?;
         Ok(MediaBody::json(body))
     }
 
@@ -199,7 +215,7 @@ impl VideoRouteProtocol for XaiVideoProtocol {
             let (_output, decoded): (_, XaiStartDoc) = ROUTE.decode_json(response).await?;
             Ok(StartedToken {
                 token: decoded.request_id,
-                status: GenerationStatus::Running { progress: None },
+                status: GenerationStatus::running(),
             })
         })
     }
@@ -217,9 +233,21 @@ impl VideoRouteProtocol for XaiVideoProtocol {
             let (output, decoded): (_, XaiVideoStatusDoc) = ROUTE.decode_json(response).await?;
             let status = map_job_status(&output, &decoded)?;
             match status {
-                GenerationStatus::Running { .. } => Ok(GenerationStatus::Running {
+                GenerationStatus::Running(_) => Ok(GenerationStatus::from(JobProgress {
                     progress: progress_fraction(decoded.progress),
-                }),
+                    window: decoded.window,
+                    total_windows: decoded.total_windows,
+                    rendered_seconds: decoded.rendered_s,
+                    eta_seconds: decoded.eta_s,
+                    queue_position: decoded.queue_position,
+                    queue_wait_seconds: decoded.queue_wait_s,
+                    phase: decoded.phase,
+                    step: decoded.step,
+                    total_steps: decoded.total_steps,
+                    refine_step: decoded.refine_step,
+                    refine_total: decoded.refine_total,
+                    preview_urls: decoded.preview_urls,
+                })),
                 other => Ok(other),
             }
         })
@@ -258,9 +286,14 @@ impl VideoRouteProtocol for XaiVideoProtocol {
             };
 
             let mut asset = MediaAsset::from_url(url).media_type("video/mp4");
-            if let Some(dur) = decoded.video.as_ref().and_then(|v| v.duration) {
+            let duration = decoded.video.as_ref().and_then(|v| v.duration);
+            let width = decoded.video.as_ref().and_then(|v| v.width);
+            let height = decoded.video.as_ref().and_then(|v| v.height);
+            if duration.is_some() || width.is_some() || height.is_some() {
                 asset = asset.with_info(MediaInfo {
-                    duration_seconds: Some(dur),
+                    duration_seconds: duration,
+                    width,
+                    height,
                     ..MediaInfo::default()
                 });
             }
@@ -289,6 +322,13 @@ impl VideoRouteProtocol for XaiVideoProtocol {
             })
         })
     }
+
+    fn cancel_request(&self, token: &str) -> Option<(&'static str, String)> {
+        Some((
+            "DELETE",
+            format!("{STATUS_PATH}/{}", encode_uri_component(token)),
+        ))
+    }
 }
 
 #[derive(Debug, Deserialize)]
@@ -296,10 +336,49 @@ struct XaiStartDoc {
     request_id: String,
 }
 
+// Matches TS `Schema.Number` for optional telemetry counts: non-numbers still fail, whole
+// non-negative floats like `4.0` convert to `u64`, and negative/fractional/out-of-range numbers
+// become `None` so best-effort telemetry cannot fail a status poll or result decode.
+fn deserialize_optional_count<'de, D>(deserializer: D) -> std::result::Result<Option<u64>, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    let Some(n) = Option::<serde_json::Number>::deserialize(deserializer)? else {
+        return Ok(None);
+    };
+    if let Some(v) = n.as_u64() {
+        return Ok(Some(v));
+    }
+    Ok(n.as_f64()
+        .filter(|v| {
+            v.is_finite() && *v >= 0.0 && v.fract() == 0.0 && *v < 18_446_744_073_709_551_616.0
+        })
+        .map(|v| v as u64))
+}
+
 #[derive(Debug, Deserialize)]
 struct XaiVideoStatusDoc {
     status: String,
     progress: Option<f64>,
+    #[serde(default, deserialize_with = "deserialize_optional_count")]
+    queue_position: Option<u64>,
+    queue_wait_s: Option<f64>,
+    #[serde(default, deserialize_with = "deserialize_optional_count")]
+    step: Option<u64>,
+    #[serde(default, deserialize_with = "deserialize_optional_count")]
+    total_steps: Option<u64>,
+    #[serde(default, deserialize_with = "deserialize_optional_count")]
+    window: Option<u64>,
+    #[serde(default, deserialize_with = "deserialize_optional_count")]
+    total_windows: Option<u64>,
+    rendered_s: Option<f64>,
+    eta_s: Option<f64>,
+    phase: Option<String>,
+    #[serde(default, deserialize_with = "deserialize_optional_count")]
+    refine_step: Option<u64>,
+    #[serde(default, deserialize_with = "deserialize_optional_count")]
+    refine_total: Option<u64>,
+    preview_urls: Option<Vec<String>>,
     video: Option<XaiVideoResult>,
     error: Option<XaiVideoError>,
     model: Option<String>,
@@ -310,6 +389,8 @@ struct XaiVideoStatusDoc {
 struct XaiVideoResult {
     url: Option<String>,
     duration: Option<f64>,
+    width: Option<u32>,
+    height: Option<u32>,
     respect_moderation: Option<bool>,
 }
 

@@ -118,8 +118,10 @@ fn picker_current_ops(s: &dyn ops::HostOps, kind: Kind) -> String {
     }
 }
 
-/// Whether a model item is currently shown inside the narrow/mobile model picker drawer
-/// (which omits Favorites/Recent and hides models under collapsed providers while not searching).
+/// Whether a model item is currently shown inside the narrow/mobile model picker drawer.
+/// Drawer mode keeps favorites and recent models inside their provider/`FREE` groups rather than
+/// emitting Favorites/Recent sections, so this guards against those sections and hides models
+/// under collapsed providers while not searching.
 pub(super) fn drawer_item_visible(pk: &Pickers, item: &Item) -> bool {
     if item.group == crate::FAVORITES || item.group == crate::RECENT {
         return false;
@@ -377,11 +379,15 @@ pub trait PickerHost: Sized + 'static {
         let selection = self.selection();
         let pk = self.pickers();
         match kind {
-            Kind::Model => pk.cached_model_items(
-                &selection.model.provider,
-                &selection.model.id,
-                || models::model_items(pk, &selection.model.key()),
-            ),
+            Kind::Model => {
+                let in_drawer = self.picker_uses_drawer(Kind::Model);
+                pk.cached_model_items(
+                    &selection.model.provider,
+                    &selection.model.id,
+                    in_drawer,
+                    || models::model_items(pk, &selection.model.key(), in_drawer),
+                )
+            }
             Kind::Agent => PickerItems::from_vec(
                 pk.catalog.agents.iter().map(|a| Item::new(a.clone(), capitalize(a))).collect(),
             ),

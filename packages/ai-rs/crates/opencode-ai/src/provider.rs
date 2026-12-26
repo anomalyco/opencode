@@ -13,8 +13,8 @@ use crate::error::{AiError, AiErrorReason, Result};
 use crate::schema::events::CompactionMechanism;
 use crate::schema::ids::{ModelId, ProviderId};
 use crate::schema::options::{
-    Capabilities, Compatibility, HttpOptions, ModelCost, ModelLimits, ModelModalities,
-    NativeOptions, deep_merge_json,
+    Capabilities, Compatibility, GenerationOptions, HttpOptions, ModelCost, ModelLimits,
+    ModelModalities, NativeOptions, deep_merge_json,
 };
 use crate::secret::Secret;
 use crate::transport::{BoxFuture, HttpRequest};
@@ -305,6 +305,8 @@ pub struct ModelDefinition {
     /// HTTP transport overrides (headers, query parameters, timeouts, TLS, raw body overlay).
     /// Default HTTP overrides applied to requests for this model.
     pub http: HttpOptions,
+    /// Default portable generation options applied under each language request for this model.
+    pub generation: GenerationOptions,
     pub(crate) native_defaults: NativeOptions,
     /// Optional token and context limits from the bundled catalog.
     pub limits: Option<ModelLimits>,
@@ -342,6 +344,12 @@ impl ModelDefinition {
         self
     }
 
+    /// Merge default portable generation options into this model definition.
+    pub fn generation(mut self, generation: GenerationOptions) -> Self {
+        self.generation = self.generation.merge(&generation);
+        self
+    }
+
     /// Set default typed per-provider options applied to every language request on this model.
     pub fn provider_options(
         mut self,
@@ -372,7 +380,7 @@ struct ModelInner {
     capabilities: Capabilities,
     compatibility: Compatibility,
     native_defaults: NativeOptions,
-    default_top_p: Option<f64>,
+    generation: GenerationOptions,
     limits: Option<ModelLimits>,
     cost: Option<ModelCost>,
     modalities: Option<ModelModalities>,
@@ -396,7 +404,7 @@ impl fmt::Debug for ModelInner {
             .field("capabilities", &self.capabilities)
             .field("compatibility", &self.compatibility)
             .field("native_defaults", &self.native_defaults)
-            .field("default_top_p", &self.default_top_p)
+            .field("generation", &self.generation)
             .field("limits", &self.limits)
             .field("cost", &self.cost)
             .field("modalities", &self.modalities)
@@ -434,6 +442,23 @@ impl Model {
     /// Return base URL.
     pub fn base_url(&self) -> Option<&str> {
         self.0.base_url.as_deref().or_else(|| self.0.api.base_url())
+    }
+
+    pub(crate) fn missing_base_url(&self) -> AiError {
+        AiError::new(
+            AiErrorReason::ProviderConfiguration {
+                provider: self.provider().to_owned(),
+            },
+            format!(
+                "Provider `{}` needs a base_url for API `{}`",
+                self.provider(),
+                self.api().name()
+            ),
+        )
+    }
+
+    pub(crate) fn require_base_url(&self) -> Result<&str> {
+        self.base_url().ok_or_else(|| self.missing_base_url())
     }
 
     /// Return auth.
@@ -475,9 +500,14 @@ impl Model {
         &self.0.native_defaults
     }
 
+    /// Return default portable generation options applied under each language request.
+    pub fn generation(&self) -> &GenerationOptions {
+        &self.0.generation
+    }
+
     /// Return default top p.
     pub fn default_top_p(&self) -> Option<f64> {
-        self.0.default_top_p
+        self.0.generation.top_p
     }
 
     /// Return limits.
@@ -540,6 +570,7 @@ pub struct Provider {
     base_url_override: Option<String>,
     base_url_transform: Option<BaseUrlTransform>,
     auth: AuthSource,
+    auth_disabled: bool,
     metadata_key: Option<String>,
     apis: BTreeMap<ApiKind, Vec<Api>>,
     catalog: BTreeMap<String, BTreeMap<String, ModelDefinition>>,
@@ -564,7 +595,14 @@ impl fmt::Debug for Provider {
                 "base_url_override",
                 &crate::secret::RedactedOptUrl(self.base_url_override.as_deref()),
             )
-            .field("auth", &self.auth)
+            .field(
+                "auth",
+                if self.auth_disabled {
+                    &AuthSource::None
+                } else {
+                    &self.auth
+                },
+            )
             .field("metadata_key", &self.metadata_key)
             .field("apis", &self.apis)
             .field("headers", &crate::secret::RedactedHeaders(&self.headers))
@@ -581,6 +619,7 @@ impl Provider {
             base_url: None,
             base_url_transform: None,
             auth: AuthSource::None,
+            auth_disabled: false,
             metadata_key: None,
             apis: BTreeMap::new(),
             catalog: BTreeMap::new(),
@@ -613,27 +652,91 @@ impl Provider {
         if secret.expose().is_empty() {
             return self;
         }
+        self.auth_disabled = false;
         self.auth = replace_secret(self.auth, secret.clone());
+        let provider_is_static = matches!(self.auth, AuthSource::Static { .. });
         for apis in self.apis.values_mut() {
             for api in apis {
                 if let Some(auth) = api.overrides.auth.take() {
-                    api.overrides.auth = Some(replace_secret(auth, secret.clone()));
+                    // `model_for_kind` already applies a `Static` provider key over per-API `Env`,
+                    // `Static`, and `Custom` auth while keeping their header format; leaving them
+                    // unmutated ensures a later `.auth(AuthSource::Env { .. })` does not keep a
+                    // stale `Static` secret on those APIs.
+                    let next = if provider_is_static
+                        && matches!(
+                            auth,
+                            AuthSource::Env { .. }
+                                | AuthSource::Static { .. }
+                                | AuthSource::Custom(_)
+                        ) {
+                        auth
+                    } else {
+                        replace_secret(auth, secret.clone())
+                    };
+                    api.overrides.auth = Some(next);
                 }
             }
         }
         self
     }
 
-    /// Return a modified copy that sends no authentication header.
-    pub fn no_auth(mut self) -> Self {
-        self.auth = AuthSource::None;
-        self
+    /// Return a modified copy that sends no authentication header unless a request supplies its
+    /// own `api_key` (preserving each API's header format for that key or a later `.api_key(...)`).
+    pub fn no_auth(self) -> Self {
+        self.auth(AuthSource::None)
     }
 
     /// Return a modified copy replacing the authentication source.
     pub fn auth(mut self, auth: AuthSource) -> Self {
+        if matches!(auth, AuthSource::None) {
+            // Keep `self.auth` and per-API overrides intact so a later `.api_key(...)` or
+            // per-request `Request::api_key(...)` still formats the key with the API's header.
+            self.auth_disabled = true;
+            return self;
+        }
+        self.auth_disabled = false;
         self.auth = auth;
         self
+    }
+
+    #[cfg(any(
+        feature = "azure",
+        feature = "cloudflare-ai-gateway",
+        all(
+            feature = "cloudflare-workers-ai",
+            any(feature = "image", feature = "decision")
+        )
+    ))]
+    pub(crate) fn update_api_overrides(
+        &mut self,
+        kind: ApiKind,
+        name: &str,
+        f: impl FnOnce(&mut crate::api::ApiOverrides),
+    ) {
+        if let Some(api) = self
+            .apis
+            .get_mut(&kind)
+            .and_then(|list| list.iter_mut().find(|a| a.name() == name))
+        {
+            f(&mut api.overrides);
+        }
+    }
+
+    #[cfg(all(feature = "openai", feature = "image"))]
+    pub(crate) fn replace_api(&mut self, api: Api) {
+        if let Some(slot) = self
+            .apis
+            .get_mut(&api.kind())
+            .and_then(|list| list.iter_mut().find(|a| a.name() == api.name()))
+        {
+            *slot = api;
+        }
+    }
+
+    #[cfg(any(feature = "cloudflare-ai-gateway", feature = "cloudflare-workers-ai"))]
+    pub(crate) fn set_default_base_url(&mut self, base_url: Option<String>) {
+        self.default_base_url = base_url;
+        self.base_url_override = None;
     }
 
     /// Return a modified copy overriding `base_url` across every API served by this provider.
@@ -651,6 +754,12 @@ impl Provider {
     pub fn header(mut self, name: impl Into<String>, value: impl Into<String>) -> Self {
         self.headers
             .insert(name.into().to_ascii_lowercase(), value.into());
+        self
+    }
+
+    /// Return a modified copy with an additional default URL query parameter.
+    pub fn query_param(mut self, name: impl Into<String>, value: impl Into<String>) -> Self {
+        self.query.insert(name.into(), value.into());
         self
     }
 
@@ -868,6 +977,7 @@ impl Provider {
                             &definition.compatibility,
                         ),
                         http: cat_def.http.merge(&definition.http),
+                        generation: cat_def.generation.merge(&definition.generation),
                         native_defaults,
                         limits: definition.limits.or(cat_def.limits),
                         cost: definition.cost.or(cat_def.cost),
@@ -880,23 +990,25 @@ impl Provider {
             }
         };
 
-        let mut headers = self.headers.clone();
-        headers.extend(
-            api.overrides
-                .headers
-                .iter()
-                .map(|(k, v)| (k.clone(), v.clone())),
-        );
+        let mut headers: BTreeMap<String, String> = api
+            .overrides
+            .headers
+            .iter()
+            .map(|(k, v)| (k.to_ascii_lowercase(), v.clone()))
+            .collect();
+        headers.extend(self.headers.iter().map(|(k, v)| (k.clone(), v.clone())));
 
-        let mut query = self.query.clone();
-        query.extend(
-            api.overrides
-                .query
-                .iter()
-                .map(|(k, v)| (k.clone(), v.clone())),
-        );
+        let mut query = api.overrides.query.clone();
+        query.extend(self.query.iter().map(|(k, v)| (k.clone(), v.clone())));
 
-        let http = self.http.merge(&api.overrides.http).merge(&definition.http);
+        // `model.http()` is applied after `model.headers()`/`model.query()` when sending, so drop
+        // API-default `http.{headers,query}` keys that the caller explicitly set on the provider.
+        let mut api_http = api.overrides.http.clone();
+        api_http
+            .headers
+            .retain(|k, _| !self.headers.contains_key(&k.to_ascii_lowercase()));
+        api_http.query.retain(|k, _| !self.query.contains_key(k));
+        let http = api_http.merge(&self.http).merge(&definition.http);
 
         let api_capabilities = match &api.overrides.model_capabilities {
             Some(resolve) => merge_capabilities(&api.overrides.capabilities, &resolve(&id)),
@@ -946,34 +1058,45 @@ impl Provider {
             .clone()
             .or_else(|| self.metadata_key.clone())
             .unwrap_or_else(|| self.id.as_str().to_owned());
-        let default_top_p = api.overrides.default_top_p;
+        let generation = GenerationOptions {
+            top_p: api.overrides.default_top_p,
+            ..GenerationOptions::default()
+        }
+        .merge(&definition.generation);
 
-        let auth = match (&api.overrides.auth, &self.auth) {
-            (Some(AuthSource::Custom(custom)), AuthSource::Static { secret, .. }) => {
-                let custom = custom.clone();
-                let fallback = secret.clone();
-                AuthSource::custom(move |req, override_key| {
-                    (custom.0)(req, override_key.or(Some(&fallback)))
-                })
-            }
-            (Some(api_auth @ AuthSource::Custom(_)), _) => api_auth.clone(),
-            (Some(api_auth), AuthSource::Static { secret, .. }) => match api_auth {
-                AuthSource::Env { header, prefix, .. }
-                | AuthSource::Static { header, prefix, .. } => AuthSource::Static {
-                    secret: secret.clone(),
-                    header: header.clone(),
-                    prefix: prefix.clone(),
+        let auth = if self.auth_disabled {
+            override_only_auth(
+                self.id.as_str(),
+                api.overrides.auth.as_ref().unwrap_or(&self.auth),
+            )
+        } else {
+            match (&api.overrides.auth, &self.auth) {
+                (Some(AuthSource::Custom(custom)), AuthSource::Static { secret, .. }) => {
+                    let custom = custom.clone();
+                    let fallback = secret.clone();
+                    AuthSource::custom(move |req, override_key| {
+                        (custom.0)(req, override_key.or(Some(&fallback)))
+                    })
+                }
+                (Some(api_auth @ AuthSource::Custom(_)), _) => api_auth.clone(),
+                (Some(api_auth), AuthSource::Static { secret, .. }) => match api_auth {
+                    AuthSource::Env { header, prefix, .. }
+                    | AuthSource::Static { header, prefix, .. } => AuthSource::Static {
+                        secret: secret.clone(),
+                        header: header.clone(),
+                        prefix: prefix.clone(),
+                    },
+                    AuthSource::Custom(_) | AuthSource::Async(_) => api_auth.clone(),
+                    AuthSource::None => AuthSource::None,
                 },
-                AuthSource::Custom(_) | AuthSource::Async(_) => api_auth.clone(),
-                AuthSource::None => AuthSource::None,
-            },
-            (Some(AuthSource::Env { .. }), AuthSource::None) => AuthSource::None,
-            (Some(api_auth), AuthSource::Env { env_vars, .. }) => match api_auth {
-                AuthSource::Env {
-                    env_vars: api_env,
-                    header,
-                    prefix,
-                } => AuthSource::Env {
+                (
+                    Some(AuthSource::Env {
+                        env_vars: api_env,
+                        header,
+                        prefix,
+                    }),
+                    AuthSource::Env { env_vars, .. },
+                ) => AuthSource::Env {
                     env_vars: if env_vars.is_empty() {
                         api_env.clone()
                     } else {
@@ -982,16 +1105,9 @@ impl Provider {
                     header: header.clone(),
                     prefix: prefix.clone(),
                 },
-                AuthSource::Static { header, prefix, .. } => AuthSource::Env {
-                    env_vars: env_vars.clone(),
-                    header: header.clone(),
-                    prefix: prefix.clone(),
-                },
-                AuthSource::Custom(_) | AuthSource::Async(_) => api_auth.clone(),
-                AuthSource::None => AuthSource::None,
-            },
-            (Some(api_auth), _) => api_auth.clone(),
-            (None, _) => self.auth.clone(),
+                (Some(api_auth), _) => api_auth.clone(),
+                (None, _) => self.auth.clone(),
+            }
         };
 
         Ok(Model(Arc::new(ModelInner {
@@ -1007,7 +1123,7 @@ impl Provider {
             capabilities,
             compatibility,
             native_defaults,
-            default_top_p,
+            generation,
             limits: definition.limits,
             cost: definition.cost,
             modalities: definition.modalities,
@@ -1021,6 +1137,7 @@ pub struct ProviderBuilder {
     base_url: Option<String>,
     base_url_transform: Option<BaseUrlTransform>,
     auth: AuthSource,
+    auth_disabled: bool,
     metadata_key: Option<String>,
     apis: BTreeMap<ApiKind, Vec<Api>>,
     catalog: BTreeMap<String, BTreeMap<String, ModelDefinition>>,
@@ -1051,6 +1168,11 @@ impl ProviderBuilder {
 
     /// Set auth.
     pub fn auth(mut self, auth: AuthSource) -> Self {
+        if matches!(auth, AuthSource::None) {
+            self.auth_disabled = true;
+            return self;
+        }
+        self.auth_disabled = false;
         self.auth = auth;
         self
     }
@@ -1118,11 +1240,7 @@ impl ProviderBuilder {
         self
     }
 
-    #[cfg(any(
-        feature = "azure",
-        feature = "amazon-bedrock",
-        feature = "google-vertex"
-    ))]
+    #[cfg(any(feature = "amazon-bedrock", feature = "google-vertex"))]
     pub(crate) fn native_defaults(mut self, defaults: NativeOptions) -> Self {
         deep_merge_json(&mut self.native_defaults, defaults);
         self
@@ -1153,6 +1271,7 @@ impl ProviderBuilder {
             base_url_override: None,
             base_url_transform: self.base_url_transform,
             auth: self.auth,
+            auth_disabled: self.auth_disabled,
             metadata_key: self.metadata_key,
             apis: self.apis,
             catalog: self.catalog,
@@ -1199,6 +1318,41 @@ fn merge_capabilities(base: &Capabilities, overlay: &Capabilities) -> Capabiliti
         (Some(b), None) => Some(b.clone()),
         (None, None) => None,
     };
+    let reasoning = match (&base.reasoning, &overlay.reasoning) {
+        (Some(b), Some(o)) => Some(crate::schema::options::ReasoningCapabilities {
+            supported: o.supported.or(b.supported),
+            toggle: o.toggle.or(b.toggle),
+            effort: o.effort.clone().or_else(|| b.effort.clone()),
+            updates: o.updates.or(b.updates),
+            block_binding: o.block_binding.or(b.block_binding),
+            budget: o.budget.clone().or_else(|| b.budget.clone()),
+            default: o.default.clone().or_else(|| b.default.clone()),
+        }),
+        (None, Some(o)) => Some(o.clone()),
+        (Some(b), None) => Some(b.clone()),
+        (None, None) => None,
+    };
+    let cache = match (&base.cache, &overlay.cache) {
+        (
+            Some(crate::schema::options::CacheCapabilities::Detailed {
+                implicit: b_implicit,
+                explicit: b_explicit,
+                affinity: b_affinity,
+            }),
+            Some(crate::schema::options::CacheCapabilities::Detailed {
+                implicit: o_implicit,
+                explicit: o_explicit,
+                affinity: o_affinity,
+            }),
+        ) => Some(crate::schema::options::CacheCapabilities::Detailed {
+            implicit: o_implicit.clone().or_else(|| b_implicit.clone()),
+            explicit: o_explicit.clone().or_else(|| b_explicit.clone()),
+            affinity: o_affinity.or(*b_affinity),
+        }),
+        (_, Some(o)) => Some(o.clone()),
+        (Some(b), None) => Some(b.clone()),
+        (None, None) => None,
+    };
     Capabilities {
         store: overlay.store.or(base.store),
         stream_usage: overlay.stream_usage.or(base.stream_usage),
@@ -1227,8 +1381,8 @@ fn merge_capabilities(base: &Capabilities, overlay: &Capabilities) -> Capabiliti
             .clone()
             .or_else(|| base.freeform_tools.clone()),
         tools,
-        reasoning: overlay.reasoning.clone().or_else(|| base.reasoning.clone()),
-        cache: overlay.cache.clone().or_else(|| base.cache.clone()),
+        reasoning,
+        cache,
         service_tier: overlay
             .service_tier
             .clone()
@@ -1258,6 +1412,70 @@ fn merge_compatibility(base: &Compatibility, overlay: &Compatibility) -> Compati
     }
 }
 
+/// Resolves credentials only when a request provides an explicit `override_key`, preserving the
+/// underlying API's header format while sending nothing (and reading no env/ADC) otherwise.
+struct OverrideOnlyResolver(AuthSource);
+
+impl AuthResolver for OverrideOnlyResolver {
+    fn resolve<'a>(
+        &'a self,
+        provider: &'a str,
+        override_key: Option<&'a Secret>,
+    ) -> BoxFuture<'a, Result<Vec<(String, String)>>> {
+        let Some(key) = override_key else {
+            return Box::pin(async { Ok(Vec::new()) });
+        };
+        if let Err(err) = validate_explicit_key(provider, key) {
+            return Box::pin(async move { Err(err) });
+        }
+        self.0.resolve_async(provider, Some(key))
+    }
+
+    fn resolve_sync(
+        &self,
+        provider: &str,
+        override_key: Option<&Secret>,
+    ) -> Result<Vec<(String, String)>> {
+        let Some(key) = override_key else {
+            return Ok(Vec::new());
+        };
+        validate_explicit_key(provider, key)?;
+        Ok(self.0.resolve(provider, Some(key))?.into_iter().collect())
+    }
+}
+
+fn override_only_auth(provider: &str, auth: &AuthSource) -> AuthSource {
+    match auth {
+        AuthSource::None => AuthSource::None,
+        AuthSource::Env { header, prefix, .. } | AuthSource::Static { header, prefix, .. }
+            if header == "authorization" && prefix.as_deref() == Some("Bearer ") =>
+        {
+            AuthSource::None
+        }
+        AuthSource::Env { header, prefix, .. } | AuthSource::Static { header, prefix, .. } => {
+            AuthSource::async_resolver(Arc::new(OverrideOnlyResolver(AuthSource::Env {
+                env_vars: Vec::new(),
+                header: header.clone(),
+                prefix: prefix.clone(),
+            })))
+        }
+        AuthSource::Async(resolver) => AuthSource::async_resolver(Arc::new(OverrideOnlyResolver(
+            AuthSource::Async(resolver.clone()),
+        ))),
+        AuthSource::Custom(custom) => {
+            let custom = custom.clone();
+            let provider = provider.to_owned();
+            AuthSource::custom(move |req, override_key| {
+                let Some(key) = override_key else {
+                    return Ok(());
+                };
+                validate_explicit_key(&provider, key)?;
+                (custom.0)(req, Some(key))
+            })
+        }
+    }
+}
+
 fn replace_secret(auth: AuthSource, secret: Secret) -> AuthSource {
     match auth {
         AuthSource::Env { header, prefix, .. } | AuthSource::Static { header, prefix, .. } => {
@@ -1271,5 +1489,425 @@ fn replace_secret(auth: AuthSource, secret: Secret) -> AuthSource {
             (custom.0)(req, override_key.or(Some(&secret)))
         }),
         AuthSource::None | AuthSource::Async(_) => AuthSource::bearer(secret),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::schema::options::{
+        CacheCapabilities, CacheTierConfig, ReasoningBudget, ReasoningCapabilities, ReasoningEffort,
+    };
+
+    fn dummy_api(name: &str) -> Api {
+        Api::custom_language(name, |_| Err(AiError::invalid_request("unused")))
+    }
+
+    #[test]
+    fn merge_capabilities_shallow_merges_reasoning_and_cache() {
+        let base = Capabilities {
+            reasoning: Some(ReasoningCapabilities {
+                supported: Some(true),
+                toggle: Some(false),
+                effort: Some(vec![ReasoningEffort::Low, ReasoningEffort::High]),
+                updates: Some(true),
+                block_binding: Some(true),
+                budget: Some(ReasoningBudget {
+                    min: Some(1024),
+                    max: Some(8192),
+                }),
+                default: None,
+            }),
+            cache: Some(CacheCapabilities::Detailed {
+                implicit: Some(CacheTierConfig::Enabled(true)),
+                explicit: Some(CacheTierConfig::Enabled(true)),
+                affinity: Some(true),
+            }),
+            ..Capabilities::default()
+        };
+        let overlay = Capabilities {
+            reasoning: Some(ReasoningCapabilities {
+                toggle: Some(true),
+                updates: Some(false),
+                ..ReasoningCapabilities::default()
+            }),
+            cache: Some(CacheCapabilities::Detailed {
+                implicit: None,
+                explicit: Some(CacheTierConfig::Enabled(false)),
+                affinity: None,
+            }),
+            ..Capabilities::default()
+        };
+
+        let merged = merge_capabilities(&base, &overlay);
+        let reasoning = merged.reasoning.expect("merged reasoning");
+        assert_eq!(reasoning.supported, Some(true));
+        assert_eq!(reasoning.toggle, Some(true));
+        assert_eq!(
+            reasoning.effort,
+            Some(vec![ReasoningEffort::Low, ReasoningEffort::High])
+        );
+        assert_eq!(reasoning.updates, Some(false));
+        assert_eq!(reasoning.block_binding, Some(true));
+        assert_eq!(
+            reasoning.budget,
+            Some(ReasoningBudget {
+                min: Some(1024),
+                max: Some(8192),
+            })
+        );
+        assert_eq!(
+            merged.cache,
+            Some(CacheCapabilities::Detailed {
+                implicit: Some(CacheTierConfig::Enabled(true)),
+                explicit: Some(CacheTierConfig::Enabled(false)),
+                affinity: Some(true),
+            })
+        );
+
+        // `Enabled(false)` replaces `Detailed`, and `Detailed` replaces `Enabled(false)`.
+        let disabled = merge_capabilities(
+            &base,
+            &Capabilities {
+                cache: Some(CacheCapabilities::Enabled(false)),
+                ..Capabilities::default()
+            },
+        );
+        assert_eq!(disabled.cache, Some(CacheCapabilities::Enabled(false)));
+        let reenabled = merge_capabilities(&disabled, &overlay);
+        assert_eq!(reenabled.cache, overlay.cache);
+
+        // Overlay `block_binding: Some(false)` wins over base `Some(true)`.
+        let overridden_binding = merge_capabilities(
+            &base,
+            &Capabilities {
+                reasoning: Some(ReasoningCapabilities {
+                    block_binding: Some(false),
+                    ..ReasoningCapabilities::default()
+                }),
+                ..Capabilities::default()
+            },
+        );
+        assert_eq!(
+            overridden_binding.reasoning.unwrap().block_binding,
+            Some(false)
+        );
+    }
+
+    #[test]
+    fn provider_headers_query_and_http_override_api_defaults() {
+        let api = dummy_api("custom").with(|o| {
+            o.headers.insert("x-api".into(), "api-default".into());
+            o.headers.insert("x-keep".into(), "keep".into());
+            o.query.insert("v".into(), "api-v".into());
+            o.query.insert("keep".into(), "1".into());
+            o.http.headers.insert("x-http".into(), "api-http".into());
+            o.http
+                .headers
+                .insert("x-http-only".into(), "api-http-only".into());
+            o.http.query.insert("hq".into(), "api-hq".into());
+            o.http.body = Some(serde_json::json!({ "a": 1, "b": 1 }));
+        });
+        let provider = Provider::builder("test")
+            .api(api)
+            .header("x-api", "caller")
+            .header("x-http", "caller-via-header")
+            .query_param("v", "caller-v")
+            .query_param("hq", "caller-hq")
+            .http(
+                HttpOptions::default()
+                    .header("x-http-only", "caller-http")
+                    .body(serde_json::json!({ "b": 2 })),
+            )
+            .build()
+            .unwrap();
+        let model = provider
+            .try_model_with(
+                "m",
+                ModelDefinition::default()
+                    .http(HttpOptions::default().body(serde_json::json!({ "c": 3 }))),
+            )
+            .unwrap();
+
+        assert_eq!(
+            model.headers().get("x-api").map(String::as_str),
+            Some("caller")
+        );
+        assert_eq!(
+            model.headers().get("x-keep").map(String::as_str),
+            Some("keep")
+        );
+        assert_eq!(
+            model.headers().get("x-http").map(String::as_str),
+            Some("caller-via-header")
+        );
+        assert!(!model.http().headers.contains_key("x-http"));
+        assert_eq!(
+            model.http().headers.get("x-http-only").map(String::as_str),
+            Some("caller-http")
+        );
+        assert_eq!(model.query().get("v").map(String::as_str), Some("caller-v"));
+        assert_eq!(model.query().get("keep").map(String::as_str), Some("1"));
+        assert_eq!(
+            model.query().get("hq").map(String::as_str),
+            Some("caller-hq")
+        );
+        assert!(!model.http().query.contains_key("hq"));
+        assert_eq!(
+            model.http().body,
+            Some(serde_json::json!({ "a": 1, "b": 2, "c": 3 }))
+        );
+    }
+
+    #[cfg(all(
+        feature = "vercel-ai-gateway",
+        feature = "cloudflare-ai-gateway",
+        feature = "typesafe-ai",
+        feature = "azure",
+        feature = "decision",
+    ))]
+    #[test]
+    fn builtin_provider_api_defaults_yield_to_caller_overrides() {
+        use crate::providers::{
+            azure::Azure, cloudflare_ai_gateway::CloudflareAiGateway, typesafe_ai::TypeSafeAi,
+            vercel_ai_gateway::VercelAiGateway,
+        };
+        use crate::{Client, Request};
+
+        let client = Client::default();
+
+        // Vercel AI Gateway: `anthropic-version` default vs caller `.header(...)`.
+        let vg_default = client
+            .compile_request(&Request::prompt(
+                VercelAiGateway::from_env()
+                    .api_key("k")
+                    .messages("anthropic/claude-sonnet-4-6"),
+                "hi",
+            ))
+            .unwrap();
+        assert_eq!(
+            vg_default
+                .http_request
+                .headers
+                .get("anthropic-version")
+                .map(String::as_str),
+            Some("2023-06-01")
+        );
+        let vg_custom = client
+            .compile_request(&Request::prompt(
+                VercelAiGateway::from_env()
+                    .api_key("k")
+                    .header("anthropic-version", "2024-01-01")
+                    .messages("anthropic/claude-sonnet-4-6"),
+                "hi",
+            ))
+            .unwrap();
+        assert_eq!(
+            vg_custom
+                .http_request
+                .headers
+                .get("anthropic-version")
+                .map(String::as_str),
+            Some("2024-01-01")
+        );
+
+        // Cloudflare AI Gateway: `cf-aig-gateway-id` default vs caller `.header(...)`.
+        let cf_default = client
+            .compile_request(&Request::prompt(
+                CloudflareAiGateway::account("acct")
+                    .gateway_id("gw")
+                    .build()
+                    .api_key("k")
+                    .model("workers-ai/llama"),
+                "hi",
+            ))
+            .unwrap();
+        assert_eq!(
+            cf_default
+                .http_request
+                .headers
+                .get("cf-aig-gateway-id")
+                .map(String::as_str),
+            Some("gw")
+        );
+        let cf_custom = client
+            .compile_request(&Request::prompt(
+                CloudflareAiGateway::account("acct")
+                    .gateway_id("gw")
+                    .build()
+                    .api_key("k")
+                    .header("cf-aig-gateway-id", "override-gw")
+                    .model("workers-ai/llama"),
+                "hi",
+            ))
+            .unwrap();
+        assert_eq!(
+            cf_custom
+                .http_request
+                .headers
+                .get("cf-aig-gateway-id")
+                .map(String::as_str),
+            Some("override-gw")
+        );
+
+        // TypeSafeAI: `typesafe-danger-zone-images` default vs caller `.header(...)`.
+        assert_eq!(
+            TypeSafeAi::from_env()
+                .decision("system-one")
+                .headers()
+                .get("typesafe-danger-zone-images")
+                .map(String::as_str),
+            Some("true")
+        );
+        assert_eq!(
+            TypeSafeAi::from_env()
+                .header("typesafe-danger-zone-images", "false")
+                .decision("system-one")
+                .headers()
+                .get("typesafe-danger-zone-images")
+                .map(String::as_str),
+            Some("false")
+        );
+
+        // Azure: `api-version` default vs caller `Provider::query_param(...)`.
+        let az = Azure::resource("res").api_key("k").build().unwrap();
+        assert_eq!(
+            az.responses("gpt-5.4")
+                .query()
+                .get("api-version")
+                .map(String::as_str),
+            Some("v1")
+        );
+        let az_override = az
+            .into_provider()
+            .query_param("api-version", "2025-04-01-preview")
+            .try_model("gpt-5.4")
+            .unwrap();
+        assert_eq!(
+            az_override.query().get("api-version").map(String::as_str),
+            Some("2025-04-01-preview")
+        );
+    }
+
+    #[test]
+    fn model_for_kind_preserves_per_api_auth_env_and_static() {
+        // Provider with default `AuthSource::None` preserves per-API `Env`.
+        let p_none = Provider::builder("test")
+            .api(dummy_api("env-api").with(|o| {
+                o.auth = Some(AuthSource::header_env("x-api-key", ["API_ONLY_KEY"]));
+            }))
+            .build()
+            .unwrap();
+        match p_none.try_model("m").unwrap().auth() {
+            AuthSource::Env {
+                env_vars, header, ..
+            } => {
+                assert_eq!(header, "x-api-key");
+                assert_eq!(env_vars, &vec!["API_ONLY_KEY".to_owned()]);
+            }
+            other => panic!("expected per-API Env auth, got {other:?}"),
+        }
+        // Explicit `.no_auth()` still suppresses it while keeping header format for overrides.
+        let disabled = p_none.no_auth().try_model("m").unwrap();
+        assert_eq!(disabled.auth().resolve("test", None).unwrap(), None);
+        assert_eq!(
+            disabled
+                .auth()
+                .resolve("test", Some(&Secret::new("req-k")))
+                .unwrap(),
+            Some(("x-api-key".to_owned(), "req-k".to_owned()))
+        );
+
+        // Provider-default `Env` does not overwrite a per-API `Static` secret.
+        let p_env = Provider::builder("test")
+            .auth(AuthSource::bearer_env(["PROVIDER_KEY"]))
+            .api(dummy_api("own-static").with(|o| {
+                o.auth = Some(AuthSource::header("x-api-key", "static-secret"));
+            }))
+            .build()
+            .unwrap();
+        assert_eq!(
+            p_env
+                .try_model_with("m", ModelDefinition::api("own-static"))
+                .unwrap()
+                .auth()
+                .resolve("test", None)
+                .unwrap(),
+            Some(("x-api-key".to_owned(), "static-secret".to_owned()))
+        );
+
+        // Explicit `ProviderBuilder::auth(AuthSource::None)` suppresses per-API `Env` auth
+        // (matching `Provider::auth(AuthSource::None)`), while keeping header format for overrides.
+        let p_explicit_none = Provider::builder("test")
+            .auth(AuthSource::None)
+            .api(dummy_api("env-api").with(|o| {
+                o.auth = Some(AuthSource::header_env("x-api-key", ["API_ONLY_KEY"]));
+            }))
+            .build()
+            .unwrap();
+        let explicit_none_model = p_explicit_none.try_model("m").unwrap();
+        assert_eq!(
+            explicit_none_model.auth().resolve("test", None).unwrap(),
+            None
+        );
+        assert_eq!(
+            explicit_none_model
+                .auth()
+                .resolve("test", Some(&Secret::new("req-k")))
+                .unwrap(),
+            Some(("x-api-key".to_owned(), "req-k".to_owned()))
+        );
+    }
+
+    #[cfg(all(feature = "opencode", feature = "cloudflare-ai-gateway"))]
+    #[test]
+    fn auth_env_after_api_key_replaces_stale_secret_on_per_api_env() {
+        use crate::providers::{cloudflare_ai_gateway::CloudflareAiGateway, opencode::OpenCode};
+
+        let new_env = "OPENCODE_TEST_REPLACED_ENV_KEY";
+        for oc in [
+            OpenCode::from_env()
+                .api_key("old")
+                .auth(AuthSource::bearer_env([new_env])),
+            OpenCode::from_env()
+                .api_key("old")
+                .no_auth()
+                .auth(AuthSource::bearer_env([new_env])),
+        ] {
+            assert!(matches!(
+                oc.chat("deepseek-v4.1-flash").auth(),
+                AuthSource::Env { env_vars, header, prefix }
+                    if env_vars == &[new_env]
+                        && header == "authorization"
+                        && prefix.as_deref() == Some("Bearer ")
+            ));
+            assert!(matches!(
+                oc.messages("claude-sonnet-4-6").auth(),
+                AuthSource::Env { env_vars, header, prefix: None }
+                    if env_vars == &[new_env] && header == "x-api-key"
+            ));
+        }
+
+        for cf in [
+            CloudflareAiGateway::account("acct")
+                .gateway_id("gw")
+                .build()
+                .api_key("old")
+                .auth(AuthSource::bearer_env([new_env])),
+            CloudflareAiGateway::account("acct")
+                .gateway_id("gw")
+                .build()
+                .api_key("old")
+                .no_auth()
+                .auth(AuthSource::bearer_env([new_env])),
+        ] {
+            assert!(matches!(
+                cf.responses("gpt-5.4").auth(),
+                AuthSource::Env { env_vars, header, prefix }
+                    if env_vars == &[new_env]
+                        && header == "cf-aig-authorization"
+                        && prefix.as_deref() == Some("Bearer ")
+            ));
+        }
     }
 }

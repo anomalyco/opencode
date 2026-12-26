@@ -540,11 +540,11 @@ fn server(ctx: &mut HostCtx<'_>, vmx: &Rc<Vmx>, obj: Val) -> JsResult<()> {
             // server's answer, never this one's. Strip any `local:` prefix when an explicit server
             // is named, matching `Server.RequestAsync`.
             let (target, path) = match explicit_server.as_deref() {
-                Some(srv) => (
-                    resolve_server_key(srv),
-                    path.strip_prefix("local:").map_or_else(|| path.clone(), str::to_owned),
-                ),
-                None => (crate::servers::runtime::active(app).clone(), path.clone()),
+                Some(srv) => (resolve_server_key(srv), path.strip_prefix("local:").map_or_else(|| path.clone(), str::to_owned)),
+                None => match path.strip_prefix("local:") {
+                    Some(local) => (opencode_kit::servers::ServerKey::sidecar(), local.to_owned()),
+                    None => (crate::servers::runtime::active(app).clone(), path.clone()),
+                },
             };
             let key = resource_key(&target, &path);
             cx::read(Dep::Resource(plugin.clone(), key.clone()));
@@ -563,11 +563,14 @@ fn server(ctx: &mut HostCtx<'_>, vmx: &Rc<Vmx>, obj: Val) -> JsResult<()> {
                 half.resource_attempt.set(attempt);
             }
             for TicketEffect::Fetch(asked) in effects {
+                let resolve_local = target.is_sidecar();
+                let origin = crate::plugin_host::plugin::ResourceOrigin::capture(&half, target.as_str());
                 let (plugin, path, key) = (plugin.to_string(), path.clone(), key.clone());
                 let finish = move |answer: Result<Fetched, String>| -> crate::jobs::Apply {
-                    Box::new(move |s: &mut App, tx: &mut Tx| land(s, &plugin, &key, asked, answer, tx))
+                    Box::new(move |s: &mut App, tx: &mut Tx| land(s, &plugin, origin, &key, asked, answer, tx))
                 };
                 let fetch_from = move |srv: opencode_kit::client::Server| async move {
+                    let srv = if resolve_local { super::fs_net_adapter::resolve_local_sidecar_blocking(Some(srv))? } else { srv };
                     // A server still loading its plugins answers `/api/skill` with 503 for a while.
                     srv.get_text_ready(&path)
                         .await
@@ -580,13 +583,17 @@ fn server(ctx: &mut HostCtx<'_>, vmx: &Rc<Vmx>, obj: Val) -> JsResult<()> {
                         })
                         .map_err(|e| e.to_string())
                 };
-                if let Some(target_label) = explicit_server.clone() {
+                let missing = explicit_server
+                    .as_deref()
+                    .map(|label| format!("Server {label:?} is not connected"))
+                    .or_else(|| (resolve_local && !crate::servers::runtime::active(app).is_sidecar()).then(|| "This app has no local server".to_owned()));
+                if let Some(missing) = missing {
                     match live_server(app, &target) {
                         Some(srv) => {
                             let deliver = app.deliverer();
                             crate::plugin_host::tasks::run_async(async move { deliver(finish(fetch_from(srv).await)) });
                         }
-                        None => app.later(finish(Err(format!("Server {target_label:?} is not connected")))),
+                        None => app.later(finish(Err(missing))),
                     }
                 } else {
                     app.job_async(move |srv| async move { finish(fetch_from(srv).await) });
@@ -758,13 +765,18 @@ fn evict_half_resources(
 fn land(
     app: &mut App,
     plugin: &str,
+    origin: crate::plugin_host::plugin::ResourceOrigin,
     key: &str,
     attempt: u64,
     answer: Result<Fetched, String>,
     tx: &mut Tx,
 ) {
-    let Some(half) = app.plugins.half(plugin) else { return };
+    let Some(half) = crate::plugin_host::plugin::resource_half(app, plugin, origin) else { return };
     let mut map = half.resources.borrow_mut();
+    if answer.is_err() && crate::plugin_host::plugin::drop_stale_failed_resource(app, &half, &mut map, key, attempt, origin.started_gen) {
+        tx.instant();
+        return;
+    }
     let Some(r) = map.get_mut(key) else { return };
     let landed_bytes = answer.as_ref().ok().map(approx_fetched_bytes);
     let prev_payload_gen = r.ticket.body().map(|b| b.payload_generation);

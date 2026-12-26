@@ -25,7 +25,6 @@
 #[cfg(target_arch = "wasm32")]
 mod imp {
     use std::cell::RefCell;
-    use std::collections::BTreeMap;
     use std::path::{Path, PathBuf};
 
     use opencode_plugin_runtime::sources::Tier;
@@ -35,9 +34,9 @@ mod imp {
 
     type DeferKey = (String, Tier, Option<PathBuf>);
     thread_local! {
-        static DEFERRED: RefCell<BTreeMap<DeferKey, Option<String>>> = const { RefCell::new(BTreeMap::new()) };
+        static DEFERRED: RefCell<Vec<(DeferKey, Option<String>)>> = const { RefCell::new(Vec::new()) };
     }
-    fn clear_deferred(id: &str) { DEFERRED.with_borrow_mut(|m| m.retain(|(k, ..), _| k != id)); }
+    fn clear_deferred(id: &str) { DEFERRED.with_borrow_mut(|m| m.retain(|((k, ..), _)| k != id)); }
 
     #[inline] pub(in crate::plugin_host::runtime) fn poll_window(_host: &mut dyn PluginLifecycleHost, _tx: &mut Tx) -> bool { false }
     #[inline] pub(in crate::plugin_host::runtime) fn has_pending_teardown(_id: &str) -> bool { false }
@@ -54,7 +53,13 @@ mod imp {
     #[inline] pub(in crate::plugin_host::runtime) fn broadcast_enable(_sender: &dyn PluginLifecycleHost, id: &str) -> bool { clear_deferred(id); true }
     #[inline] pub(in crate::plugin_host::runtime) fn broadcast_trust_granted(_sender: &dyn PluginLifecycleHost, id: &str, _hash: String, _durable: bool, _files: Option<DirFiles>) -> bool { clear_deferred(id); true }
     #[inline] pub(in crate::plugin_host::runtime) fn broadcast_trust_deferred(_sender: &dyn PluginLifecycleHost, id: &str, hash: Option<String>, tier: Tier, dir: Option<PathBuf>) {
-        DEFERRED.with_borrow_mut(|m| { m.insert((id.to_owned(), tier, dir), hash); });
+        DEFERRED.with_borrow_mut(|m| {
+            if let Some((_, slot)) = m.iter_mut().find(|((k, t, d), _)| k == id && *t == tier && d.as_deref() == dir.as_deref()) {
+                *slot = hash;
+            } else {
+                m.push(((id.to_owned(), tier, dir), hash));
+            }
+        });
     }
     #[inline] pub(in crate::plugin_host::runtime) fn is_trust_deferred(id: &str, tier: Tier, dir: Option<&Path>, hash: &str) -> bool {
         DEFERRED.with_borrow(|m| {

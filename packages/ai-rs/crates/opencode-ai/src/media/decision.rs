@@ -12,11 +12,11 @@ use serde_json::Value;
 use crate::api::{ApiImpl, ApiKind};
 use crate::client::RunOptions;
 use crate::error::{AiError, AiErrorReason, Result};
-use crate::media::read_executed_body;
+use crate::media::{merge_native_defaults, read_executed_body};
 use crate::protocols::shared::join_url;
 use crate::provider::Model;
 use crate::schema::events::Usage;
-use crate::schema::media::{MediaAsset, MediaSource, detect_media_type};
+use crate::schema::media::{MediaAsset, MediaSource};
 use crate::schema::options::{HttpOptions, NativeMetadata, NativeOptions, deep_merge_json};
 use crate::schema::provider_options::DecisionProviderOptions;
 use crate::secret::Secret;
@@ -508,18 +508,7 @@ pub(crate) async fn execute_decision(
         resolved.input = materialized;
     }
 
-    let base_url = resolved.model.base_url().ok_or_else(|| {
-        AiError::new(
-            AiErrorReason::ProviderConfiguration {
-                provider: resolved.model.provider().to_owned(),
-            },
-            format!(
-                "Provider `{}` needs a base_url for API `{}`",
-                resolved.model.provider(),
-                resolved.model.api().name()
-            ),
-        )
-    })?;
+    let base_url = resolved.model.require_base_url()?;
 
     let default_path = protocol.path(resolved.model.id());
     let path = resolved.model.resolve_path(&default_path);
@@ -532,11 +521,7 @@ pub(crate) async fn execute_decision(
     );
     let url = join_url(base_url, &path, &query)?;
 
-    if !resolved.model.native_defaults().is_empty() {
-        let mut effective = resolved.model.native_defaults().clone();
-        deep_merge_json(&mut effective, resolved.native.clone());
-        resolved.native = effective;
-    }
+    resolved.native = merge_native_defaults(&resolved.model, &resolved.native);
     resolved.http = merged_http.clone();
 
     let body = protocol.encode_request(&resolved)?;
@@ -619,29 +604,11 @@ async fn materialize_part(
     let DecisionPart::Media { media, filename } = part else {
         return Ok(part);
     };
-    let MediaSource::Url { url } = &media.source else {
+    if !matches!(media.source, MediaSource::Url { .. }) {
         return Ok(DecisionPart::Media { media, filename });
-    };
-    let req = HttpRequest::new("GET", url.clone());
-    // Do not run per-call provider middlewares on third-party media downloads (matches TS MediaIO.download).
-    let executed = executor.execute(req, timeouts, &[]).await?;
-    let content_type = executed
-        .headers
-        .get("content-type")
-        .map(|s| s.split(';').next().unwrap_or(s).trim().to_owned());
-    let data = read_executed_body(executed.body).await?;
-    let media_type =
-        if !media.media_type.is_empty() && media.media_type != "application/octet-stream" {
-            media.media_type
-        } else if let Some(sniffed) = detect_media_type(&data) {
-            sniffed.to_owned()
-        } else {
-            content_type.unwrap_or_else(|| "application/octet-stream".to_owned())
-        };
-    Ok(DecisionPart::Media {
-        media: MediaAsset::from_bytes(data, media_type),
-        filename,
-    })
+    }
+    let media = crate::media::io::materialize_with_executor(executor, &media, timeouts).await?;
+    Ok(DecisionPart::Media { media, filename })
 }
 
 fn is_prob(v: f64) -> bool {

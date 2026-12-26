@@ -57,11 +57,20 @@ export async function mount<T>(
   return { app, value: value as T }
 }
 
+// A provider may still be creating or appending the file. Only newline-terminated records are ready to parse.
+export async function writtenLines(path: string) {
+  const text = await fs.readFile(path, "utf8").catch((error: NodeJS.ErrnoException) => {
+    if (error.code === "ENOENT") return ""
+    throw error
+  })
+  return text.split("\n").slice(0, -1).filter(Boolean)
+}
+
 // Waits for a condition, up to 30 s: a loaded machine can take seconds to read or write the file.
 export async function until(what: string, done: () => Promise<boolean> | boolean) {
   const deadline = Date.now() + 30_000
   while (!(await done())) {
-    if (Date.now() >= deadline) return console.error(`timed out waiting for ${what}`)
+    if (Date.now() >= deadline) throw new Error(`timed out waiting for ${what}`)
     await Bun.sleep(5)
   }
 }

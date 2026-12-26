@@ -48,6 +48,7 @@ fn cap_message(message: &str) -> std::borrow::Cow<'_, str> {
 /// Adds a line from plugin `plugin`; a repeat of the last line counts up.
 pub fn push(plugin: &str, level: LogLevel, message: &str) {
     let message = cap_message(message);
+    #[cfg(not(target_arch = "wasm32"))]
     if level != LogLevel::Info {
         crate::tasks::log(format!("plugin {plugin}: {message}"));
     }
@@ -77,6 +78,7 @@ pub fn push(plugin: &str, level: LogLevel, message: &str) {
 
 pub fn reloaded(plugin: &str, r: Reload) {
     let ms = |d: std::time::Duration| d.as_secs_f64() * 1e3;
+    #[cfg(not(target_arch = "wasm32"))]
     crate::tasks::log(format!(
         "plugin {plugin}: reloaded: compile {:.3} ms off the UI thread, swap {:.3} ms on it",
         ms(r.compile),
@@ -292,7 +294,7 @@ pub fn compile(ctx: &mut HostCtx<'_>, source: &str) -> Result<JsFn, String> {
 
 /// Borrows a [`Data`] tree and implements [`serde::Serialize`] directly with the exact same JSON
 /// projection as [`Data::to_json`], avoiding an intermediate `serde_json::Value` DOM allocation.
-struct DataJson<'a>(&'a Data);
+pub struct DataJson<'a>(pub &'a Data);
 
 impl serde::Serialize for DataJson<'_> {
     fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {

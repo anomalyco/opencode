@@ -5,9 +5,10 @@
 //! Pure, `#![forbid(unsafe_code)]`, and `wasm32`-safe so `opencode-browser-engine`,
 //! `crates/browser-pane`, and `apps/desktop` enforce the exact same rules.
 
+#[cfg(not(target_arch = "wasm32"))]
+use crate::is_safe_workspace_root;
 use crate::{
-    contains_escaped_sep_or_nul, is_safe_workspace_root, is_windows_device_name, percent_decode,
-    valid_windows_segment,
+    contains_escaped_sep_or_nul, is_windows_device_name, percent_decode, valid_windows_segment,
 };
 
 /// Isolated custom scheme for local workspace, remote workspace, and artifact previews.
@@ -18,18 +19,23 @@ pub const WORKSPACE_SCHEME: &str = "workspace";
 pub const ARTIFACT_SCHEME: &str = "artifact";
 /// Hard cap on local and remote workspace preview responses (512 MiB; streamed via `Seek`/`Read`
 /// or bounded byte-credit proxy queues so payloads are never buffered whole in memory).
+#[cfg(not(target_arch = "wasm32"))]
 pub const MAX_PREVIEW_FILE_BYTES: u64 = 512 * 1024 * 1024;
 /// Hard cap on artifact preview responses (512 MiB; streamed through bounded byte-credit queues).
+#[cfg(not(target_arch = "wasm32"))]
 pub const MAX_ARTIFACT_BYTES: u64 = 512 * 1024 * 1024;
 
 /// Strict CSP applied to artifact previews (`profile/serve.ts:38-39`).
+#[cfg(not(target_arch = "wasm32"))]
 pub const ARTIFACT_CSP: &str = "sandbox allow-scripts allow-same-origin; default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; media-src 'self' data: blob:; connect-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'self'";
 
 /// Strict CSP applied to local and remote workspace previews (stricter than upstream `#63002`:
 /// confines network/subresources/WebSockets/pop-ups/downloads/top-nav to the preview origin).
+#[cfg(not(target_arch = "wasm32"))]
 pub const WORKSPACE_PREVIEW_CSP: &str = "sandbox allow-scripts allow-same-origin; default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; media-src 'self' data: blob:; connect-src 'self' data: blob:; worker-src 'self' blob:; child-src 'self' blob:; object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'self'";
 
 /// Chromium's `Connection-Allowlist` header blocking speculative network/WebRTC outside own origin.
+#[cfg(not(target_arch = "wasm32"))]
 pub const CONNECTION_ALLOWLIST: &str = "(response-origin);webrtc=block";
 
 const ARTIFACT_ROUTE: &str = "/api/experimental/artifacts/";
@@ -41,6 +47,7 @@ pub fn is_preview_scheme(input: &str) -> bool {
 
 /// Whether `url` uses a banned raw scheme (`file:` or `oc-preview:`), including nested prefixes
 /// such as `view-source:file:`, `filesystem:file:`, `blob:file:`, or `blob:oc-preview:`.
+#[cfg(not(target_arch = "wasm32"))]
 pub fn has_banned_scheme(url: &str) -> bool {
     let mut cur = url.trim();
     loop {
@@ -68,6 +75,7 @@ pub fn is_artifact_scheme(input: &str) -> bool {
     t.len() >= 9 && t.as_bytes()[..9].eq_ignore_ascii_case(b"artifact:")
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 pub fn is_html_path(path: &str) -> bool {
     let base = path.rsplit(['/', '\\']).next().unwrap_or(path);
     let lower = base.to_ascii_lowercase();
@@ -113,6 +121,7 @@ fn push_encoded_rel_path(out: &mut String, path: &str) {
 }
 
 /// Stable, session-scoped display prefix for remote workspace files (`preview-path.ts:12-14`).
+#[cfg(not(target_arch = "wasm32"))]
 pub fn workspace_prefix(session_id: &str) -> String {
     let mut out = String::with_capacity(WORKSPACE_SCHEME.len() + 4 + session_id.len());
     out.push_str(WORKSPACE_SCHEME);
@@ -131,6 +140,7 @@ pub fn encode_rel_path(path: &str) -> String {
     out
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 pub fn encode_path_segment(seg: &str) -> String {
     let mut out = String::with_capacity(seg.len());
     push_encoded_segment(&mut out, seg);
@@ -138,6 +148,7 @@ pub fn encode_path_segment(seg: &str) -> String {
 }
 
 /// Builds a `file:///` display URL from a local workspace root and workspace-relative path.
+#[cfg(not(target_arch = "wasm32"))]
 pub fn local_display_url(root: &str, rel_path: &str, suffix: &str) -> String {
     let clean = root.trim_end_matches(['/', '\\']);
     let leading_slash = clean.starts_with(['/', '\\']);
@@ -166,6 +177,7 @@ pub fn local_display_url(root: &str, rel_path: &str, suffix: &str) -> String {
 }
 
 /// Builds the isolated internal preview URL `oc-preview://<grant_host>/<encoded_rel>`.
+#[cfg(not(target_arch = "wasm32"))]
 pub fn preview_url(grant_host: &str, rel_path: &str, suffix: &str) -> String {
     let mut out = String::with_capacity(
         PREVIEW_SCHEME.len() + 4 + grant_host.len() + rel_path.len() + suffix.len(),
@@ -183,6 +195,7 @@ pub fn preview_url(grant_host: &str, rel_path: &str, suffix: &str) -> String {
 
 /// Computes a portable workspace-relative path from an already-normalized absolute `target` and
 /// workspace `root`, returning `None` if `target` is outside `root` or fails preview path rules.
+#[cfg(not(target_arch = "wasm32"))]
 pub fn relative_to_root(target: &str, root: &str) -> Option<String> {
     let t = target.replace('\\', "/");
     let r = root.replace('\\', "/");
@@ -206,6 +219,7 @@ pub fn relative_to_root(target: &str, root: &str) -> Option<String> {
 /// Computes a sanitized response MIME type (plus UTF-8 charset when applicable).
 /// When `prefer_server` is `false` (remote workspace previews), derives MIME strictly from the
 /// file extension (`mime_for_path`) and NEVER trusts `server_ct` (`serve.ts:78`, `review-rd281.md`).
+#[cfg(not(target_arch = "wasm32"))]
 pub fn sanitize_response_mime(server_ct: &str, path: &str, prefer_server: bool) -> String {
     let (ext_mime, ext_charset) = mime_for_path(path);
     if !prefer_server {
@@ -285,6 +299,7 @@ pub fn parse_prefixed_path(address: &str, prefix: &str, windows_rules: bool) -> 
 
 /// Splits an `oc-preview://<grant_host>/<rel>[?q][#h]` URL into `(decoded_rel, query_and_hash_suffix)`,
 /// strictly requiring exact `grant_host` with no userinfo, port, double-slash, or traversal.
+#[cfg(not(target_arch = "wasm32"))]
 pub fn parse_preview_url(url: &str, grant_host: &str, windows_rules: bool) -> Option<(String, String)> {
     let prefix = format!("{PREVIEW_SCHEME}://{grant_host}/");
     let rel = parse_prefixed_path(url, &prefix, windows_rules)?;
@@ -300,6 +315,7 @@ pub fn parse_preview_url(url: &str, grant_host: &str, windows_rules: bool) -> Op
 /// - Subresources and linked pages must remain inside `document`'s folder or subfolders, under a
 ///   safe workspace directory (never `/`, drive root, UNC root, `$HOME`, `Desktop`/`Documents`/
 ///   `Downloads`/`AppData`/`Library`), with zero dot-segments or secret filenames.
+#[cfg(not(target_arch = "wasm32"))]
 pub fn preview_allowed(root: &str, document: &str, path: &str, entry: bool, home: Option<&str>) -> bool {
     let win_rules = root_is_windows(root);
     let doc_norm = document.replace('\\', "/");
@@ -437,6 +453,7 @@ pub fn artifact_link(href: &str, server_url: &str) -> Option<String> {
 
 /// Translates `oc-preview://<host>/<path>[?q][#h]` for an artifact grant into `(display_url, server_route)`,
 /// stripping query & fragment so page scripts cannot inject server query parameters (`artifact-link.ts:50-57`).
+#[cfg(not(target_arch = "wasm32"))]
 pub fn artifact_resource(url: &str, host: &str, id: &str) -> Option<(String, String)> {
     let prefix = format!("{PREVIEW_SCHEME}://{host}/");
     if url.len() < prefix.len() || !url.as_bytes()[..prefix.len()].eq_ignore_ascii_case(prefix.as_bytes()) {
@@ -452,6 +469,7 @@ pub fn artifact_resource(url: &str, host: &str, id: &str) -> Option<(String, Str
 /// Strict subresource/network allowlist for ANY request inside a preview `CefRequestContext`
 /// (including Web Workers, `sendBeacon`, WebSockets, and prefetch). Allows ONLY the preview's
 /// own `oc-preview://<grant_host>/...` origin plus inline `data:`, same-origin `blob:`, and `about:blank`/`about:srcdoc`.
+#[cfg(not(target_arch = "wasm32"))]
 pub fn preview_subresource_allowed(url: &str, grant_host: &str) -> bool {
     let t = url.trim();
     if t.eq_ignore_ascii_case("about:blank") || t.eq_ignore_ascii_case("about:srcdoc") {
@@ -479,6 +497,7 @@ pub fn preview_subresource_allowed(url: &str, grant_host: &str) -> bool {
 /// Whether `initiator` (Chromium's `request_initiator`) matches `oc-preview://<grant_host>`.
 /// Returns `false` for missing/empty/`"null"` initiators; browser-initiated top-level navigations
 /// are handled separately by `preview/context.rs`.
+#[cfg(not(target_arch = "wasm32"))]
 pub fn preview_initiator_allowed(initiator: Option<&str>, grant_host: &str) -> bool {
     let Some(raw) = initiator.map(str::trim).filter(|s| !s.is_empty()) else {
         return false;
@@ -488,6 +507,7 @@ pub fn preview_initiator_allowed(initiator: Option<&str>, grant_host: &str) -> b
         .is_some_and(|rest| rest.eq_ignore_ascii_case(grant_host))
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn parse_ascii_u64(s: &str) -> Option<u64> {
     if s.is_empty() || !s.bytes().all(|b| b.is_ascii_digit()) {
         return None;
@@ -498,6 +518,7 @@ fn parse_ascii_u64(s: &str) -> Option<u64> {
 /// Validates and canonicalizes a single HTTP `Range` request header (`bytes=<start>-<end>`,
 /// `bytes=<start>-`, or `bytes=-<suffix>`) before forwarding to a remote preview host.
 /// Rejects multi-ranges, signs, whitespace, CRLF, or malformed syntax.
+#[cfg(not(target_arch = "wasm32"))]
 pub fn normalize_range_header(raw: Option<&str>) -> Option<String> {
     let trimmed = raw?.trim();
     if trimmed.chars().any(char::is_control) {
@@ -527,6 +548,7 @@ pub fn normalize_range_header(raw: Option<&str>) -> Option<String> {
 }
 
 /// Strictly parses a `206 Partial Content` `Content-Range: bytes <start>-<end>/<total>` header.
+#[cfg(not(target_arch = "wasm32"))]
 pub fn parse_content_range(header: Option<&str>) -> Option<(u64, u64, u64)> {
     let trimmed = header?.trim();
     let rest = strip_ascii_prefix(trimmed, "bytes ")?;
@@ -541,6 +563,7 @@ pub fn parse_content_range(header: Option<&str>) -> Option<(u64, u64, u64)> {
     Some((start, end, total))
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn strip_ascii_prefix<'a>(s: &'a str, prefix: &str) -> Option<&'a str> {
     if s.len() >= prefix.len() && s.as_bytes()[..prefix.len()].eq_ignore_ascii_case(prefix.as_bytes()) {
         Some(&s[prefix.len()..])
@@ -550,6 +573,7 @@ fn strip_ascii_prefix<'a>(s: &'a str, prefix: &str) -> Option<&'a str> {
 }
 
 /// Parsed HTTP single-byte-range response plan (`profile/range.ts:2-14`).
+#[cfg(not(target_arch = "wasm32"))]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum RangeSpec {
     Full { length: u64 },
@@ -557,6 +581,7 @@ pub enum RangeSpec {
     Unsatisfiable { content_range: String },
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 pub fn parse_range(header: Option<&str>, size: u64) -> RangeSpec {
     let Some(raw) = header else {
         return RangeSpec::Full { length: size };
@@ -612,6 +637,7 @@ pub fn parse_range(header: Option<&str>, size: u64) -> RangeSpec {
 }
 
 /// Returns `(mime_type, optional_charset)` for a workspace file path (always paired with `nosniff`).
+#[cfg(not(target_arch = "wasm32"))]
 pub fn mime_for_path(path: &str) -> (&'static str, Option<&'static str>) {
     let base = path.rsplit(['/', '\\']).next().unwrap_or(path);
     let ext = base.rsplit_once('.').map(|(_, e)| e.to_ascii_lowercase());
@@ -650,6 +676,7 @@ pub fn mime_for_path(path: &str) -> (&'static str, Option<&'static str>) {
 
 /// Sanitizes an upstream artifact `Content-Type` header (`profile/serve.ts:37`),
 /// returning `(mime_type, optional_charset)`.
+#[cfg(not(target_arch = "wasm32"))]
 pub fn sanitize_content_type(raw: &str) -> (String, Option<String>) {
     let trimmed = raw.trim();
     let (essence, charset) = match trimmed.split_once(';') {

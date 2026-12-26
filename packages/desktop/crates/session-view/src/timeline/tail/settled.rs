@@ -1,7 +1,7 @@
 //! Settled turn footers (`settled_tail`) and shared footer widgets for `TurnTail` / `TurnFooter`.
 
 use opencode_kit::model::{Message, Part, Transcript};
-use opencode_ui::virtual_key::with_prefixed_key;
+use opencode_ui::virtual_key::{with_prefixed_key, with_u64_key};
 use rune::{El, Tx, row, text};
 
 use super::super::parts::{META, reply_meta, settled_hover, sources_of};
@@ -101,9 +101,10 @@ pub(super) fn copy_button<S: TimelineHost>(s: &S, p: &Pal, session: &str, id: &s
     let button = row().key("copy").role("button").label_static(opencode_i18n::t!("ui.message.copyResponse"))
         .size(COPY, COPY).center().radius(4.0);
     if enabled {
-        let copy_key = format!("copy-{id}");
-        let button = button.child(crate::copied::glyph(s, &copy_key, COPY_GLYPH, p.icon_muted));
-        copy_press(s, p, button, session, id, copy_key, turn)
+        let (glyph, done) = with_prefixed_key("copy-", id, |key| {
+            (crate::copied::glyph(s, key, COPY_GLYPH, p.icon_muted), crate::copied::is_copied(s, key))
+        });
+        copy_press::<S>(p, button.child(glyph), session, id, done, turn)
     } else {
         let glyph = with_prefixed_key("copy-", id, |key| crate::copied::glyph(s, key, COPY_GLYPH, p.icon_muted));
         button.child(glyph).inert().a11y_hidden()
@@ -115,9 +116,9 @@ pub(super) fn meta_row(p: &Pal, items: Vec<(String, bool, Option<String>)>) -> E
     let mut r = row().key("meta").h(COPY).gap(4.0).center_y().a11y_hidden();
     for (k, (label, variant, tooltip)) in items.into_iter().enumerate() {
         if k > 0 && !variant {
-            r = r.child(text("\u{00b7}").key(format!("sep{k}")).font(META).color(p.faint));
+            r = r.child(with_u64_key("sep", k as u64, |key| text("\u{00b7}").key(key)).font(META).color(p.faint));
         }
-        let item = text(label).key(format!("item{k}")).font(META).color(p.faint);
+        let item = with_u64_key("item", k as u64, |key| text(label).key(key)).font(META).color(p.faint);
         let item = match tooltip {
             Some(tip) => item.help(tip).help_above(),
             None => item,
@@ -129,8 +130,7 @@ pub(super) fn meta_row(p: &Pal, items: Vec<(String, bool, Option<String>)>) -> E
 
 /// Match packages/session-ui/src/timeline-next/row.tsx: only copy landed reply text.
 /// Input can be dispatched against the previous frame as a late delta arrives.
-fn copy_press<S: TimelineHost>(s: &S, p: &Pal, button: El, session: &str, id: &str, copy_key: String, turn: Option<usize>) -> El {
-    let done = crate::copied::is_copied(s, &copy_key);
+fn copy_press<S: TimelineHost>(p: &Pal, button: El, session: &str, id: &str, done: bool, turn: Option<usize>) -> El {
     let label = if done { opencode_i18n::t!("ui.message.copied") } else { opencode_i18n::t!("ui.message.copyResponse") };
     let (session, id) = (session.to_owned(), id.to_owned());
     let button = match turn {
@@ -173,7 +173,7 @@ fn copy_press<S: TimelineHost>(s: &S, p: &Pal, button: El, session: &str, id: &s
                 .flatten();
             if let Some(body) = copied {
                 tx.copy(body);
-                crate::copied::mark_copied(s, copy_key.clone(), tx);
+                crate::copied::mark_copied(s, format!("copy-{id}"), tx);
             }
         })
 }

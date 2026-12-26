@@ -154,7 +154,7 @@ fn skip_ws(s: &str, pos: usize) -> Option<usize> {
 fn parse_fetched(raw: Arc<str>) -> Option<Vec<Arc<Info>>> {
     let s: &str = raw.as_ref();
     let mut pos = s.len() - s.trim_start().strip_prefix('[')?.len();
-    let mut list: Vec<(Head, Range<usize>)> = Vec::new();
+    let mut list: Vec<(Head, Range<usize>)> = Vec::with_capacity(BUNDLED_HEADERS.len() + 1);
     loop {
         pos = skip_ws(s, pos)?;
         let rest = s.get(pos..)?;

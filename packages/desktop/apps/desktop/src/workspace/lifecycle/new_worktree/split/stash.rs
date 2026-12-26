@@ -40,7 +40,6 @@ impl NewWorktreeHost for SlotMutHost<'_> {
     fn set_draft_dir(&mut self, _directory: String) {}
     fn update_draft_dir(&mut self, _directory: String) {}
     fn draft_project(&self) -> Option<&Project> { None }
-    fn projects(&self) -> &[Project] { &[] }
     fn project(&self, _id: &str) -> Option<&Project> { None }
     fn touch_project(&mut self, _id: &str) {}
     fn set_composer_focused(&mut self, _focused: bool) {}

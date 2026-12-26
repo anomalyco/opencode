@@ -385,6 +385,34 @@ async fn normalizes_completed_interaction_with_function_call_to_tool_calls() {
 }
 
 #[tokio::test]
+async fn discards_unclosed_tool_calls_at_interaction_completed() {
+    let body = sse_events(&[
+        json!({ "event_type": "step.start", "index": 0, "step": { "type": "function_call", "id": "call_1", "name": "lookup", "arguments": {} } }),
+        json!({ "event_type": "step.delta", "index": 0, "delta": { "type": "arguments_delta", "arguments": "{\"query\":\"wea" } }),
+        completed(json!({ "id": "int_1", "status": "incomplete" })),
+    ]);
+    let client = client_with(ScriptedTransport::fixed_sse(body));
+    let mut stream = client
+        .stream(Request::prompt(interactions_model(), "Hi"))
+        .await
+        .unwrap();
+    let mut events = Vec::new();
+    while let Some(ev) = stream.next().await {
+        events.push(ev.unwrap());
+    }
+    assert!(!events.iter().any(|e| matches!(
+        e,
+        StreamEvent::ToolInputEnd(_) | StreamEvent::ToolCall(_) | StreamEvent::ToolInputError(_)
+    )));
+    assert!(events.iter().any(|e| matches!(
+        e,
+        StreamEvent::Finish(f)
+            if f.finish.reason == FinishReason::Length
+                && f.finish.raw.as_deref() == Some("incomplete")
+    )));
+}
+
+#[tokio::test]
 async fn marks_malformed_and_unexpected_tool_failures_as_retryable_incomplete_streams() {
     for code in [
         "malformed_function_call",

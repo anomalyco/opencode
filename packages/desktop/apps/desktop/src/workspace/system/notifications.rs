@@ -28,7 +28,6 @@ pub use opencode_feature_notifications::{
 };
 
 use opencode_kernel::{Feature, KernelBuilder, Slot};
-use opencode_kit::client::Server;
 use opencode_kit::servers::ServerKey;
 use rune::Tx;
 
@@ -128,13 +127,6 @@ impl NotificationsHost for App {
 
     fn notification_prefs(&self) -> Kinds {
         self.settings.notify
-    }
-
-    fn live_server(&self) -> Option<&Server> {
-        match &*self.source {
-            crate::Source::Live { server, .. } => Some(server),
-            crate::Source::Fixture => None,
-        }
     }
 
     fn is_window_focused(&self) -> bool {

@@ -4,9 +4,11 @@
 //! yes. In a previewed Markdown file the path resolves against the file's folder and is checked
 //! by listing that folder (`artifact-view.tsx`'s `links.exists`). In a finished reply it is
 //! checked as Desktop's file plugin checks a link with no base (`resolve-link.ts`
-//! `checkFileLinkExists`): an absolute path by listing its folder, any other by the server's file
-//! search, where the path itself or a unique or several files ending with it count; a click
-//! searches again and opens the file, or the Open file picker on the path when several match.
+//! `checkFileLinkExists`): an absolute path by listing its folder, any other by listing its
+//! parent folder via `/api/fs/list` first and, only outside a home or filesystem-root workspace,
+//! falling back to the server's file search (`/api/fs/find`), where the path itself or a unique or
+//! several files ending with it count; a click resolves again and opens the file, or the Open file
+//! picker on the path when several match.
 
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
@@ -310,8 +312,9 @@ pub fn reply_code_links(host: &dyn FilesHost, session: &str, body: &str, live: b
 
 /// A click on reply code naming a file (`code`): a plugin's link handler takes it first, as
 /// any link; else the file opens at its lines, or the Open file picker on the path when several
-/// files end with it; a path the search doesn't find still opens as written, which covers
-/// files the search skips (an ignored `.env`).
+/// files end with it. The path is resolved by exact `/api/fs/list` first (directories and
+/// gitignored files included); only outside home/root directories does it fall back to
+/// `/api/fs/find`. A path neither finds still opens as written.
 pub fn open_code_path(host: &mut dyn FilesHost, code: &str, tx: &mut Tx) {
     if browser_policy::is_raw_unc_href(code) {
         host.toast_say(opencode_i18n::t!("rune.files.link.outside").to_owned(), code.trim().to_owned());
@@ -336,10 +339,12 @@ pub fn open_code_path(host: &mut dyn FilesHost, code: &str, tx: &mut Tx) {
         return;
     };
     let dir = link_directory(host, &sid);
+    let home = host.home_directory().into_owned();
     host.spawn_job(FilesJob::ResolveCodeLink {
         session_id: sid,
         server_base,
         directory: dir,
+        home,
         path,
         code: code.to_owned(),
         lines,

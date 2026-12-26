@@ -4,7 +4,7 @@
 //! overrides for `Bind::keybind` / `keymap::base` / [`command`], and publishes multi-stroke chords
 //! in an authoritative `Arc<rune::Keymap>` reclaimed on replacement.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::rc::Rc;
 use std::sync::atomic::{AtomicU8, AtomicU64, Ordering};
@@ -350,17 +350,31 @@ pub(super) fn with_command<R>(id: &str, f: impl FnOnce(Option<&Keybind>) -> R) -
     f(None)
 }
 
+rune::tls::thread_local! {
+    static DEFAULT_KEYBIND_CACHE: RefCell<HashMap<&'static str, Rc<Keybind>>> =
+        RefCell::new(HashMap::new());
+    static DEFAULT_KEYBIND_REST_HOOK: Cell<bool> = const { Cell::new(false) };
+}
+
+fn clear_default_keybind_cache_on_rest() {
+    let dropped = DEFAULT_KEYBIND_CACHE
+        .try_with(|cell| {
+            let mut map = cell.try_borrow_mut().ok()?;
+            (map.capacity() > 0).then(|| std::mem::take(&mut *map))
+        })
+        .ok()
+        .flatten();
+    drop(dropped);
+}
+
 fn cached_default_keybind(spec: &'static str) -> Option<Rc<Keybind>> {
     const CAP: usize = 512;
-    thread_local! {
-        static CACHE: RefCell<HashMap<&'static str, Rc<Keybind>>> = RefCell::new(HashMap::new());
-    }
-    CACHE
+    let (kb, inserted) = DEFAULT_KEYBIND_CACHE
         .try_with(|cell| {
             {
                 let map = cell.borrow();
                 if let Some(kb) = map.get(spec) {
-                    return Some(Rc::clone(kb));
+                    return Some((Rc::clone(kb), false));
                 }
                 if map.len() >= CAP {
                     return None;
@@ -368,14 +382,24 @@ fn cached_default_keybind(spec: &'static str) -> Option<Rc<Keybind>> {
             }
             let kb = Rc::new(Keybind::new(spec));
             cell.borrow_mut().insert(spec, Rc::clone(&kb));
-            Some(kb)
+            Some((kb, true))
         })
         .ok()
-        .flatten()
+        .flatten()?;
+    if inserted {
+        DEFAULT_KEYBIND_REST_HOOK
+            .try_with(|registered| {
+                if !registered.replace(true) {
+                    rune::register_thread_rest_hook(clear_default_keybind_cache_on_rest);
+                }
+            })
+            .ok();
+    }
+    Some(kb)
 }
 
 /// Runs `f` with the parsed default [`Keybind`] for `spec`, reusing a bounded per-thread
-/// SipHash cache (512 entries) without holding the `RefCell` borrow across `f`.
+/// SipHash cache (512 entries, cleared on thread rest) without holding the `RefCell` borrow across `f`.
 /// Specs beyond the cap fall back to uncached [`Keybind::new`].
 pub(super) fn with_default_keybind<R>(spec: &'static str, f: impl FnOnce(&Keybind) -> R) -> R {
     match cached_default_keybind(spec) {

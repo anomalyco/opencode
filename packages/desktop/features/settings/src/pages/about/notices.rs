@@ -7,7 +7,6 @@ mod view;
 
 #[cfg(target_arch = "wasm32")]
 use std::any::Any;
-use std::collections::BTreeSet;
 use std::ops::Range;
 #[cfg(not(target_arch = "wasm32"))]
 use std::sync::OnceLock;
@@ -52,7 +51,8 @@ opencode_kit::pack_raw_deflate!(packed, (if super::BUNDLE_NOTICES { "" } else { 
 #[derive(Default)]
 pub struct NoticesState {
     pub open: bool,
-    pub expanded: BTreeSet<usize>,
+    /// Sorted, deduplicated IDs of expanded license disclosures.
+    expanded: Vec<usize>,
     #[cfg(target_arch = "wasm32")]
     rev: u64,
 }
@@ -101,9 +101,12 @@ fn close_tx(host: &mut dyn SettingsHost, tx: &mut Tx) {
 
 fn toggle_disclosure(host: &mut dyn SettingsHost, id: usize, tx: &mut Tx) {
     tx.instant();
-    let set = &mut host.settings_pages_mut().about_notices.expanded;
-    if !set.remove(&id) {
-        set.insert(id);
+    let expanded = &mut host.settings_pages_mut().about_notices.expanded;
+    match expanded.binary_search(&id) {
+        Ok(pos) => {
+            expanded.remove(pos);
+        }
+        Err(pos) => expanded.insert(pos, id),
     }
 }
 
@@ -219,7 +222,7 @@ fn versioned_link_text(p: &Pal, name: &str, ver: &str, href: &str) -> El {
 }
 
 fn name_link_text(p: &Pal, key: &str, name: &str) -> El {
-    text(name.to_owned())
+    text(name)
         .key(key)
         .role("link")
         .label(name.to_owned())

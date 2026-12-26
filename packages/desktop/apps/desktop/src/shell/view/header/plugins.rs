@@ -30,6 +30,7 @@ pub(crate) use context::{ContextSnapshot, context_snapshot};
 const CONTEXT_ORDER: i64 = 10;
 /// Slot order of the bundled `details` button trigger in `session.header`.
 const DETAILS_ORDER: i64 = 20;
+const _: () = assert!(CONTEXT_ORDER < DETAILS_ORDER);
 /// Default shortcut bound by bundled `plugins/details/init.js` (`AddCommand("toggle")`).
 const DETAILS_DEFAULT_BIND: &str = "mod+shift+y";
 
@@ -235,8 +236,29 @@ pub(super) fn header_actions(
 
     let plugin_els =
         crate::plugin_host::slot_with_orders(s, p, "session.header", &info.id, true, compact);
-    // Stable sort: with no plugin slots this keeps `context` (10) before `details` (20).
-    let mut ordered: Vec<(i64, El)> = Vec::with_capacity(plugin_els.len() + 2);
+    let native_len = usize::from(ctx_el.is_some()) + usize::from(det_el.is_some());
+    if plugin_els.len() <= 1 {
+        let mut out = Vec::with_capacity(native_len + plugin_els.len());
+        let mut pending = plugin_els.into_iter().next();
+        if let Some(el) = ctx_el {
+            if let Some((_, p_el)) = pending.take_if(|(order, _)| *order < CONTEXT_ORDER) {
+                out.push(p_el);
+            }
+            out.push(el);
+        }
+        if let Some(el) = det_el {
+            if let Some((_, p_el)) = pending.take_if(|(order, _)| *order < DETAILS_ORDER) {
+                out.push(p_el);
+            }
+            out.push(el);
+        }
+        if let Some((_, p_el)) = pending {
+            out.push(p_el);
+        }
+        return out;
+    }
+    // Stable sort: keeps `context` (10) before `details` (20) and breaks ties by insertion order.
+    let mut ordered: Vec<(i64, El)> = Vec::with_capacity(native_len + plugin_els.len());
     ordered.extend(ctx_el.map(|el| (CONTEXT_ORDER, el)));
     ordered.extend(det_el.map(|el| (DETAILS_ORDER, el)));
     ordered.extend(plugin_els);
@@ -298,10 +320,12 @@ fn details_button(s: &App, p: &Pal, info: &SessionInfo, scope: &str) -> Option<E
         let tooltip = plugin_message(s, "details", lang, "tooltip", "Session details");
         let keys = details_keycaps(s);
 
-        let mut btn = row()
-            .role("button")
-            .label(title.as_ref())
-            .has_popup(rune::HasPopup::Dialog)
+        let base = row().role("button");
+        let mut btn = match title {
+            Cow::Borrowed(t) => base.label_static(t),
+            Cow::Owned(t) => base.label(t),
+        }
+        .has_popup(rune::HasPopup::Dialog)
             .expanded(open)
             .help(tooltip.into_owned())
             .size(28.0, 28.0)
