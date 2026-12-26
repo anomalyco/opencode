@@ -175,6 +175,30 @@ describe("Ripgrep", () => {
     ),
   )
 
+  it.live("keeps ignored files out of search results without a git repository", () =>
+    withTempDir((tmp) =>
+      Effect.gen(function* () {
+        yield* Effect.promise(() => fs.mkdir(path.join(tmp.path, "node_modules", "pkg"), { recursive: true }))
+        yield* Effect.promise(() => fs.mkdir(path.join(tmp.path, "src")))
+        yield* Effect.promise(() => fs.writeFile(path.join(tmp.path, ".gitignore"), "node_modules/\n"))
+        yield* Effect.promise(() => fs.writeFile(path.join(tmp.path, "node_modules", "pkg", "index.js"), "needle\n"))
+        yield* Effect.promise(() => fs.writeFile(path.join(tmp.path, "src", "index.js"), "needle\n"))
+
+        const environment = yield* Environment.Service
+        const ripgrep = yield* Ripgrep.Service
+        const files = yield* ripgrep.find({ environment, cwd: tmp.path, pattern: "*", limit: 10 })
+        expect(files.map((item) => item.path)).toContain(RelativePath.make("src/index.js"))
+        expect(files.map((item) => item.path)).not.toContain(RelativePath.make("node_modules/pkg/index.js"))
+
+        const globbed = yield* ripgrep.glob({ environment, cwd: tmp.path, pattern: "**/*.js", limit: 10 })
+        expect(globbed.map((item) => item.path)).toEqual([RelativePath.make("src/index.js")])
+
+        const matches = yield* ripgrep.grep({ environment, cwd: tmp.path, pattern: "needle", limit: 10 })
+        expect(matches.map((match) => match.entry.path)).toEqual([RelativePath.make("src/index.js")])
+      }),
+    ),
+  )
+
   it.live("never includes git metadata", () =>
     withTempDir((tmp) =>
       Effect.gen(function* () {
