@@ -88,8 +88,8 @@
       white-space: nowrap;
     }
 
-    /* The dot ends the link before it, so a wrapped line starts with a link, not a dot. */
-    a:not(:last-child)::after {
+    /* The dot ends the link before it, so a wrapped line starts with a link, not a dot. (Each link is followed by a <wbr>.) */
+    a:not(:last-of-type)::after {
       content: "·" / "";
       margin-inline: 0.375em;
       color: var(--text-weaker);
