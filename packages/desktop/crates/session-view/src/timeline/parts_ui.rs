@@ -349,6 +349,14 @@ pub(super) fn sent_label(id: &str, now: i64) -> Option<String> {
     )
 }
 
+fn format_message_time(style: opencode_i18n::date::Style, at: opencode_i18n::date::Moment) -> String {
+    #[cfg(windows)]
+    if rune::system_hour_cycle().is_24_hour() {
+        return opencode_i18n::date::format_24_hour(style, at);
+    }
+    opencode_i18n::date::format(style, at)
+}
+
 fn format_sent(ms: i64, now: i64) -> String {
     use opencode_i18n::date::{self, Style};
     let (sent, today) = (
@@ -366,10 +374,10 @@ fn format_sent(ms: i64, now: i64) -> String {
         return format!(
             "{first}{}, {}",
             word.as_str(),
-            date::format(Style::Time, sent)
+            format_message_time(Style::Time, sent)
         );
     }
-    date::format(
+    format_message_time(
         if sent.year == today.year {
             Style::MonthDayTime
         } else {
@@ -402,7 +410,7 @@ fn sent_time_tooltip(at_ms: i64, now_ms: i64) -> String {
             }
         }
         let abs = map.entry(at_min).or_insert_with(|| {
-            opencode_i18n::date::format(
+            format_message_time(
                 opencode_i18n::date::Style::MonthDayYearTime,
                 crate::turn_errors::moment(rune::LocalTime::at(at_ms)),
             )
