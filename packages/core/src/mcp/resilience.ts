@@ -2,7 +2,7 @@ export * as McpResilience from "./resilience.js"
 
 import type { Mcp } from "@opencode/schema/mcp"
 import { Hash } from "@opencode/util/hash"
-import { and, gte, lt, lte, or, sql } from "drizzle-orm"
+import { and, asc, gt, gte, inArray, lt, lte, or, sql } from "drizzle-orm"
 import { Clock, Effect, Schema } from "effect"
 import { Database } from "../database/database.js"
 import { KV } from "../kv.js"
@@ -125,17 +125,43 @@ export const prune = Effect.fnUntraced(function* (database: Database.Interface) 
   const scannedAt = yield* Clock.currentTimeMillis
   const before = scannedAt - SAVED_TTL_MS
   const end = KV.prefixEnd(SAVED_PREFIX)
-  yield* database.db
-    .delete(KVTable)
-    .where(
-      and(
-        gte(KVTable.key, SAVED_PREFIX),
-        end === undefined ? undefined : lt(KVTable.key, end),
-        // A save that lands after this scan updates time_updated and cannot be removed by it.
-        lte(KVTable.time_updated, scannedAt),
-        or(lt(KVTable.time_updated, before), sql`json_extract(${KVTable.value}, '$.updated') is null`),
-      ),
-    )
-    .run()
-    .pipe(Effect.orDie)
+  // Bound each synchronous SQLite scan, including catalogs with large JSON values.
+  // Keep malformed-entry cleanup and the credential-sensitive cache key unchanged.
+  const batchSize = 32
+  let after: string | undefined
+  while (true) {
+    const page = yield* database.db
+      .select({ key: KVTable.key })
+      .from(KVTable)
+      .where(
+        and(
+          gte(KVTable.key, SAVED_PREFIX),
+          end === undefined ? undefined : lt(KVTable.key, end),
+          after === undefined ? undefined : gt(KVTable.key, after),
+        ),
+      )
+      .orderBy(asc(KVTable.key))
+      .limit(batchSize)
+      .all()
+      .pipe(Effect.orDie)
+    if (page.length === 0) return
+    yield* database.db
+      .delete(KVTable)
+      .where(
+        and(
+          inArray(
+            KVTable.key,
+            page.map((row) => row.key),
+          ),
+          // A save that lands after this scan updates time_updated and cannot be removed by it.
+          lte(KVTable.time_updated, scannedAt),
+          or(lt(KVTable.time_updated, before), sql`json_extract(${KVTable.value}, '$.updated') is null`),
+        ),
+      )
+      .run()
+      .pipe(Effect.orDie)
+    if (page.length < batchSize) return
+    after = page[page.length - 1].key
+    yield* Effect.yieldNow
+  }
 })

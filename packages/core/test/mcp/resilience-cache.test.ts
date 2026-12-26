@@ -164,6 +164,67 @@ describe("saved MCP tools", () => {
     }),
   )
 
+  it.live("lets other work run while pruning a large saved catalog", () =>
+    Effect.gen(function* () {
+      const context = yield* Layer.build(
+        AppNodeBuilder.build(LayerNode.group([Database.node]), [TestDatabase.replacement]),
+      )
+      const database = Context.get(context, Database.Service)
+      const now = Date.now()
+      const expired = now - McpResilience.SAVED_TTL_MS - 1
+      const value = McpResilience.encodeSaved({
+        updated: expired,
+        tools: [],
+        skills: [],
+        instructions: "x".repeat(16_384),
+      })
+      const rows = Array.from({ length: 128 }, (_, index) => ({
+        key: `mcp/tools/${String(index).padStart(4, "0")}`,
+        value,
+        time_created: expired,
+        time_updated: expired,
+      }))
+      const kept = ["mcp/tools/0005-fresh", "mcp/tools/0065-future", "other/expired"]
+      yield* database.db
+        .insert(KVTable)
+        .values([
+          ...rows,
+          {
+            key: kept[0],
+            value: McpResilience.encodeSaved({ updated: now, tools: [], skills: [] }),
+            time_created: now,
+            time_updated: now,
+          },
+          { key: kept[1], value: { nope: true }, time_created: now + 60_000, time_updated: now + 60_000 },
+          { key: kept[2], value, time_created: expired, time_updated: expired },
+          ...["mcp/tools/0006-malformed", "mcp/tools/0066-malformed", "mcp/tools/0127-malformed"].map((key) => ({
+            key,
+            value: { nope: true },
+            time_created: now,
+            time_updated: now,
+          })),
+        ])
+        .run()
+        .pipe(Effect.orDie)
+      const expiredKeys = new Set(rows.map((row) => row.key))
+      const keys = database.db
+        .select({ key: KVTable.key })
+        .from(KVTable)
+        .all()
+        .pipe(
+          Effect.map((rows) => rows.map((row) => row.key)),
+          Effect.orDie,
+        )
+      const pruning = yield* McpResilience.prune(database).pipe(Effect.forkChild({ startImmediately: true }))
+      yield* Effect.promise(() => new Promise<void>((resolve) => setImmediate(resolve)))
+      const remaining = (yield* keys).filter((key) => expiredKeys.has(key))
+      expect(remaining.length).toBeGreaterThan(0)
+      expect(remaining.length).toBeLessThan(rows.length)
+      yield* Fiber.join(pruning)
+      expect(new Set(yield* keys)).toEqual(new Set(kept))
+    }),
+  )
+
   it.live("does not delete a fresh save that landed between a prune scan and delete", () =>
     Effect.gen(function* () {
       const context = yield* Layer.build(
