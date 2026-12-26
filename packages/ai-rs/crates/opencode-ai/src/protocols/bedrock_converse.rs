@@ -1255,8 +1255,7 @@ fn lower_messages(
                             }
                         }
                         _ => {
-                            return Err(AiError::unsupported(
-                                "assistant_content",
+                            return Err(AiError::invalid_request(
                                 "Bedrock Converse assistant messages support only text, reasoning, and tool-call parts",
                             ));
                         }
@@ -2060,5 +2059,35 @@ mod tests {
             )
             .unwrap();
         assert!(BedrockBreakpoints::for_request(&Request::prompt(claude_disabled, "hi")).supported);
+    }
+
+    #[test]
+    fn unsupported_assistant_content_returns_invalid_request() {
+        use crate::provider::Provider;
+        use crate::schema::messages::AssistantMessage;
+
+        let model = Provider::builder("amazon-bedrock")
+            .base_url("https://bedrock-runtime.us-east-1.amazonaws.com")
+            .api(api())
+            .build_builtin()
+            .try_model("us.anthropic.claude-sonnet-4-6")
+            .unwrap();
+        let req = Request::messages(
+            model,
+            [Message::Assistant(AssistantMessage::new(vec![
+                AssistantContentPart::Media(MediaPart::new(MediaAsset::from_base64(
+                    "AQID",
+                    "image/png",
+                ))),
+            ]))],
+        );
+        let err = BedrockConverseProtocol
+            .encode_request(&req)
+            .expect_err("expected error for unsupported assistant media part");
+        assert!(
+            matches!(err.reason(), AiErrorReason::InvalidRequest { .. }),
+            "expected InvalidRequest, got {:?}",
+            err.reason()
+        );
     }
 }

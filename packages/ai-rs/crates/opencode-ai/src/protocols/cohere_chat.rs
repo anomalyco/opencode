@@ -431,7 +431,7 @@ fn parse_thinking_option(value: Option<&Value>, max_tokens: Option<u64>) -> Resu
                     "Cohere Chat `thinking.tokenBudget` must be a positive integer",
                 ));
             };
-            Some(fit_thinking_budget(n as i64, max_tokens, 1) as u64)
+            Some(fit_thinking_budget(i64::try_from(n).unwrap_or(i64::MAX), max_tokens, 1) as u64)
         }
     };
     let mut out = Map::new();
@@ -930,5 +930,21 @@ mod tests {
                 if f.finish.reason == FinishReason::Length
                     && f.finish.raw.as_deref() == Some("MAX_TOKENS")
         )));
+    }
+
+    #[test]
+    fn thinking_token_budget_does_not_wrap_above_i64_max() {
+        let capped = parse_thinking_option(Some(&json!({ "tokenBudget": u64::MAX })), Some(1000))
+            .unwrap()
+            .unwrap();
+        assert_eq!(capped, json!({ "type": "enabled", "token_budget": 500 }));
+
+        let uncapped = parse_thinking_option(Some(&json!({ "tokenBudget": u64::MAX })), None)
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            uncapped,
+            json!({ "type": "enabled", "token_budget": i64::MAX as u64 })
+        );
     }
 }
