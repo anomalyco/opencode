@@ -658,8 +658,8 @@ struct TerminalHandle {
     actor_done: Receiver<()>,
     shutdown_tx: Mutex<Option<Sender<()>>>,
     killer: Mutex<Box<dyn ChildKiller + Send + Sync>>,
-    /// Dropped at shutdown, before the joins, to cancel a pipe reader that a
-    /// surviving descendant would otherwise keep blocked.
+    /// Dropped at shutdown, before the joins, to cancel a pipe or Unix PTY
+    /// reader that a surviving descendant would otherwise keep blocked.
     cancel: Mutex<Option<Box<dyn Send>>>,
     /// Pipe only: the child, for `signal`.
     process: Option<Arc<pipe::Process>>,
@@ -745,6 +745,33 @@ impl PtyChild {
                 libc::killpg(pid, libc::SIGKILL);
                 libc::kill(pid, libc::SIGKILL);
             }
+        }
+    }
+}
+
+/// Waits until the PTY master can be read, or returns `false` once `cancel`
+/// is closed or readable.
+#[cfg(unix)]
+fn wait_readable(master: &std::os::fd::OwnedFd, cancel: &io::PipeReader) -> io::Result<bool> {
+    use nix::poll::{PollFd, PollFlags, PollTimeout, poll};
+    use std::os::fd::AsFd;
+
+    loop {
+        let mut fds = [
+            PollFd::new(master.as_fd(), PollFlags::POLLIN),
+            PollFd::new(cancel.as_fd(), PollFlags::POLLIN),
+        ];
+        match poll(&mut fds, PollTimeout::NONE) {
+            Err(nix::errno::Errno::EINTR) | Ok(0) => continue,
+            Err(error) => return Err(error.into()),
+            Ok(_) => {}
+        }
+        if fds[1].revents().is_none_or(|events| !events.is_empty()) {
+            return Ok(false);
+        }
+        // Readable, hung up or failed: `read` reports which.
+        if fds[0].revents().is_none_or(|events| !events.is_empty()) {
+            return Ok(true);
         }
     }
 }
@@ -886,6 +913,22 @@ impl TerminalHandle {
             .take_writer()
             .context("failed to take PTY writer")?;
         drop(pair.slave);
+        // A descendant that keeps the slave open withholds EOF from the
+        // master, so the reader also polls a cancel pipe that shutdown drops.
+        #[cfg(unix)]
+        let (reader_ready, reader_cancel, cancel_writer) = {
+            let master_fd = pair
+                .master
+                .as_raw_fd()
+                .context("PTY master has no file descriptor")?;
+            // SAFETY: `pair.master` owns this descriptor and is alive here;
+            // the borrow only lives long enough to duplicate it.
+            let ready = unsafe { std::os::fd::BorrowedFd::borrow_raw(master_fd) }
+                .try_clone_to_owned()
+                .context("failed to duplicate PTY master")?;
+            let (cancel, cancel_writer) = io::pipe().context("failed to create cancel pipe")?;
+            (ready, cancel, cancel_writer)
+        };
 
         let info = Arc::new(RwLock::new(ProcessInfo {
             pty: Some(PtyInfo {
@@ -945,6 +988,16 @@ impl TerminalHandle {
                 let mut buffer = [0_u8; 8192];
                 let mut forwarding = true;
                 loop {
+                    #[cfg(unix)]
+                    match wait_readable(&reader_ready, &reader_cancel) {
+                        Ok(true) => {}
+                        Ok(false) => break,
+                        Err(error) => {
+                            let _ =
+                                reader_actor_tx.send(ActorMessage::ReaderFailed(error.to_string()));
+                            break;
+                        }
+                    }
                     match reader.read(&mut buffer) {
                         Ok(0) => {
                             let _ = reader_actor_tx.send(ActorMessage::ReaderEof);
@@ -1014,6 +1067,9 @@ impl TerminalHandle {
             actor_done: actor.actor_done,
             shutdown_tx: Mutex::new(Some(actor.shutdown_tx)),
             killer: Mutex::new(killer),
+            #[cfg(unix)]
+            cancel: Mutex::new(Some(Box::new(cancel_writer))),
+            #[cfg(not(unix))]
             cancel: Mutex::new(None),
             process: None,
             #[cfg(unix)]

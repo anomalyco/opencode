@@ -620,3 +620,40 @@ fn terminate_kills_a_program_that_ignores_sighup() {
     assert_eq!(answer, Ok(true), "terminate did not return");
     wait_for(|| !is_running(child_pid));
 }
+
+#[test]
+fn terminate_does_not_wait_for_a_descendant_holding_a_raw_terminal() {
+    let pid_file = env::temp_dir().join(format!(
+        "opencode-pty-raw-survivor-{:032x}",
+        rand::random::<u128>()
+    ));
+    let service = std::sync::Arc::new(TerminalService::default());
+    let info = service
+        .create_pty(command(&format!(
+            "stty raw -echo; (trap '' HUP; exec sleep 30) & echo $! > '{}'; exec sleep 30",
+            pid_file.display()
+        )))
+        .unwrap();
+    wait_for(|| {
+        std::fs::read_to_string(&pid_file).is_ok_and(|text| text.trim().parse::<i32>().is_ok())
+    });
+    let survivor: i32 = std::fs::read_to_string(&pid_file)
+        .unwrap()
+        .trim()
+        .parse()
+        .unwrap();
+    let _ = std::fs::remove_file(&pid_file);
+
+    let (done_tx, done_rx) = std::sync::mpsc::channel();
+    let terminating = std::sync::Arc::clone(&service);
+    thread::spawn(move || {
+        let _ = done_tx.send(terminating.terminate(info.id));
+    });
+    let result = done_rx.recv_timeout(Duration::from_secs(5));
+    // SAFETY: the PID belongs to this test's own descendant.
+    unsafe { libc::kill(survivor, libc::SIGKILL) };
+    result
+        .expect("terminate waited for a descendant holding the terminal")
+        .unwrap();
+    assert!(service.list(ProcessMode::Pty).unwrap().is_empty());
+}
