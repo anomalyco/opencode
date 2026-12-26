@@ -96,11 +96,74 @@ fn apply_service_overrides(env: &mut BTreeMap<String, String>, isolated: bool) {
     env.insert("OPENCODE_EXPERIMENTAL_FILEWATCHER".into(), "true".into());
     env.insert("OPENCODE_CLIENT".into(), "desktop".into());
 
+    // Windows: the Settings > Preferences background-shell-window rows decide the pty daemon's
+    // show-window policy; the daemon inherits this environment, so its value must be in the map
+    // the service spawns with. Unset means the daemon's automatic filter (console children
+    // hidden, GUI children shown), so clear any inherited value to keep Settings the only truth.
+    #[cfg(windows)]
+    {
+        match shell_window_policy() {
+            Some(value) => {
+                env.insert("OPENCODE_PTY_SHOW_WINDOWS".into(), value);
+            }
+            None => {
+                env.retain(|k, _| !k.eq_ignore_ascii_case("OPENCODE_PTY_SHOW_WINDOWS"));
+            }
+        }
+        // An install may ship its own `opencode-pty.exe` beside the app to replace the CLI's
+        // embedded daemon (the show-window filter lives there); `OPENCODE_PTY_BIN` is the
+        // documented knob for that, so point it at the co-located file when one exists.
+        if let Some(dir) = std::env::current_exe().ok().and_then(|exe| exe.parent().map(|d| d.to_path_buf())) {
+            let daemon = dir.join("opencode-pty.exe");
+            if daemon.is_file() {
+                env.insert("OPENCODE_PTY_BIN".into(), daemon.to_string_lossy().into_owned());
+            }
+        }
+    }
+
     if isolated && let Some(data) = super::host::data_dir() {
         env.insert("XDG_STATE_HOME".into(), data.to_string_lossy().into_owned());
     }
 
     apply_loopback_no_proxy(env);
+}
+
+/// Windows: the two Settings > Preferences rows as the value the pty daemon parses for
+/// `OPENCODE_PTY_SHOW_WINDOWS` (`packages/process-daemon/src/service/pipe/windows.rs`). Kept
+/// here, not in the process environment: the service env is rebuilt from inherited variables on
+/// every spawn, and the daemon inherits it. `None` = the daemon's automatic filter (hide
+/// consoles, show GUI programs).
+#[cfg(windows)]
+static SHELL_WINDOW_POLICY: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+
+#[cfg(windows)]
+fn shell_window_policy() -> Option<String> {
+    SHELL_WINDOW_POLICY
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .clone()
+}
+
+/// Writes the policy; `true` when it actually changed (the caller decides whether a running
+/// service deserves a restart for it).
+#[cfg(windows)]
+pub(super) fn set_shell_window_policy(value: Option<String>) -> bool {
+    let mut current = SHELL_WINDOW_POLICY
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if *current == value {
+        false
+    } else {
+        *current = value;
+        true
+    }
+}
+
+/// The value for the daemon from the two Settings rows; the grammar and its tests live with the
+/// rows themselves (`windows_shell_window_daemon_value` in `opencode-feature-settings`).
+#[cfg(windows)]
+pub(super) fn shell_window_policy_value(hide: bool, list: &str) -> Option<String> {
+    opencode_feature_settings::windows_shell_window_daemon_value(hide, list)
 }
 
 /// Full user environment merged with the cached Unix login-shell environment, for plugin child

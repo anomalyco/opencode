@@ -136,6 +136,17 @@ pub struct Settings {
     /// pass straight to the terminal and pressing the leader key first dispatches OpenCode
     /// shortcuts; pressing it twice sends the leader keystroke to the terminal.
     pub terminal_leader_key: Option<String>,
+    /// Windows: master switch for keeping the background shell daemon's child windows off the
+    /// desktop. On (the default): console children never paint, and every program named in
+    /// [`Settings::windows_shell_window_hide_list`] is hidden too, GUI programs included. Off:
+    /// children start with their windows shown normally, the list ignored. Backs
+    /// `OPENCODE_PTY_SHOW_WINDOWS` in the daemon's environment ("all" when off, rules/auto on).
+    pub windows_hide_shell_windows: bool,
+    /// Windows: comma-separated program names (`cmd`, `powershell`, `terminal`; extensions and
+    /// case don't matter) to force-hide beyond the automatic console rule, or `all` to hide every
+    /// child window the daemon starts. Only read while [`Settings::windows_hide_shell_windows`]
+    /// is on. `+name` entries force a program shown instead.
+    pub windows_shell_window_hide_list: String,
     /// The display language Settings picked (Desktop's `language` store), an `opencode_i18n`
     /// locale id; `None` follows the system's languages.
     pub language: Option<String>,
@@ -233,6 +244,8 @@ impl Default for Settings {
             terminal_option_meta: false,
             terminal_marks: Vec::new(),
             terminal_leader_key: None,
+            windows_hide_shell_windows: true,
+            windows_shell_window_hide_list: String::new(),
             language: None,
             start_in: StartIn::default(),
             worktree: Worktree::default(),
@@ -320,6 +333,10 @@ impl Settings {
         m.insert("developer".into(), json!({ "rewind": self.record_glitches }));
         m.insert("sharedSidePanel".into(), json!(self.shared_side_panel));
         m.insert("terminal".into(), json!({ "optionAsMeta": self.terminal_option_meta, "marks": self.terminal_marks, "leaderKey": self.terminal_leader_key }));
+        m.insert(
+            "windowsShellWindows".into(),
+            json!({ "hide": self.windows_hide_shell_windows, "list": self.windows_shell_window_hide_list }),
+        );
         m.insert("language".into(), json!(self.language));
         m.insert("workspaces".into(), json!({ "startIn": self.start_in.name(), "worktree": self.worktree.name(), "lastUsed": self.last_used }));
         m.insert("followUpBehavior".into(), json!(self.follow_up.name()));
@@ -391,6 +408,13 @@ impl Settings {
             terminal_option_meta: v["terminal"]["optionAsMeta"].as_bool().unwrap_or(false),
             terminal_marks: strings(&v["terminal"]["marks"]),
             terminal_leader_key: parse_leader_key(v["terminal"]["leaderKey"].as_str()),
+            windows_hide_shell_windows: v["windowsShellWindows"]["hide"]
+                .as_bool()
+                .unwrap_or(d.windows_hide_shell_windows),
+            windows_shell_window_hide_list: v["windowsShellWindows"]["list"]
+                .as_str()
+                .map(|s| s.trim().to_owned())
+                .unwrap_or(d.windows_shell_window_hide_list),
             language: v["language"].as_str().filter(|l| opencode_i18n::locales().iter().any(|locale| locale.id() == *l)).map(str::to_owned),
             start_in: StartIn::parse(v["workspaces"]["startIn"].as_str()),
             worktree: match v["workspaces"]["worktree"].as_str() {
@@ -672,9 +696,52 @@ pub fn close_settings(host: &mut dyn SettingsHost) {
     if was_open { host.on_overlay_closed(OVERLAY_ID); }
 }
 
+/// The value for the pty daemon's `OPENCODE_PTY_SHOW_WINDOWS` from the two Windows shell-window
+/// rows, validated against the grammar the daemon parses (`window_policy_from` in
+/// `packages/process-daemon/src/service/pipe/windows.rs`), so the Settings rows never lie about
+/// what is in effect. Hide off → `all`: nothing is ever force-hidden (the daemon's debug keyword;
+/// the list is inert). Hide on → the list becomes force-hide rules (`cmd` and `-cmd` both hide
+/// `cmd`, `+cmd` shows it), `all`/`-all`/`*` collapses to the daemon's `none` (hide every child),
+/// and an empty list sends nothing, leaving the daemon's automatic rule (console children hidden,
+/// GUI children shown).
+pub fn windows_shell_window_daemon_value(hide: bool, list: &str) -> Option<String> {
+    if !hide {
+        return Some("all".into());
+    }
+    normalize_shell_window_hide_list(list)
+}
+
+/// `cmd, powershell, +explorer` becomes `-cmd,-powershell,+explorer`; `all` anywhere collapses to
+/// `none`. Entries the daemon could not read as rules (a lone sign, stray whole-value keywords)
+/// are dropped, and nothing left means automatic.
+fn normalize_shell_window_hide_list(list: &str) -> Option<String> {
+    let mut rules: Vec<String> = Vec::new();
+    for entry in list.split(',').map(|entry| entry.trim().to_ascii_lowercase()) {
+        if entry.is_empty() {
+            continue;
+        }
+        if entry == "all" || entry == "-all" || entry == "*" {
+            return Some("none".into());
+        }
+        // Whole-value keywords in the list are user error (they would not reach the daemon's
+        // rule parser as intended); dropping them keeps the automatic rule honest.
+        if matches!(entry.as_str(), "auto" | "1" | "true" | "yes" | "0" | "false" | "no" | "none") {
+            continue;
+        }
+        let (sign, name) = match entry.strip_prefix(['+', '-']) {
+            Some(name) => (entry.chars().next().unwrap(), name.trim()),
+            None => ('-', entry.as_str()),
+        };
+        if name.is_empty() {
+            continue;
+        }
+        rules.push(format!("{sign}{name}"));
+    }
+    (!rules.is_empty()).then(|| rules.join(","))
+}
+
 /// Changes preferences, persists only touched keys, and notifies sibling windows.
-pub fn change_settings(host: &mut dyn SettingsHost, f: impl FnOnce(&mut Settings)) {
-    let before = host.settings().to_json();
+pub fn change_settings(host: &mut dyn SettingsHost, f: impl FnOnce(&mut Settings)) {    let before = host.settings().to_json();
     f(host.settings_mut());
     persist_settings_diff(host.persists(), &before, host.settings());
     host.on_settings_changed();
@@ -779,5 +846,43 @@ pub fn poll(host: &mut dyn SettingsHost, now: f64, tx: &mut Tx) -> bool {
     changed |= pages::about::poll(host, now, tx);
     changed |= pages::projects::poll(host);
     changed
+}
+
+/// The two Windows shell-window rows' promise, pinned: off shows everything, an empty list is
+/// the daemon's automatic rule, names force-hide, `all` hides everything, and junk degrades to a
+/// smaller honest change instead of a wrong daemon value.
+#[cfg(test)]
+mod shell_window_tests {
+    use super::windows_shell_window_daemon_value as value;
+
+    #[test]
+    fn off_shows_everything_and_the_list_is_inert() {
+        assert_eq!(value(false, "").as_deref(), Some("all"));
+        assert_eq!(value(false, "cmd, powershell").as_deref(), Some("all"));
+    }
+
+    #[test]
+    fn on_with_no_list_is_the_automatic_rule() {
+        assert_eq!(value(true, ""), None);
+        assert_eq!(value(true, "  ,, "), None);
+        // Junk only: the automatic rule stays, no bogus value is sent.
+        assert_eq!(value(true, "auto, none, +"), None);
+    }
+
+    #[test]
+    fn names_become_force_hide_rules_and_signs_are_respected() {
+        assert_eq!(
+            value(true, " cmd , Powershell.exe, +explorer").as_deref(),
+            Some("-cmd,-powershell.exe,+explorer")
+        );
+        assert_eq!(value(true, "-cmd").as_deref(), Some("-cmd"));
+    }
+
+    #[test]
+    fn all_hides_everything() {
+        assert_eq!(value(true, "All").as_deref(), Some("none"));
+        assert_eq!(value(true, "cmd, all").as_deref(), Some("none"));
+        assert_eq!(value(true, "*").as_deref(), Some("none"));
+    }
 }
 

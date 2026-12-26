@@ -68,6 +68,8 @@ pub struct State {
     pub find: crate::search::Find,
     /// Appearance's three font fields, as typed.
     pub fonts: appearance::Fields,
+    /// The Windows shell-windows filter field on Preferences, as typed.
+    pub windows_shell_windows: general::ShellWindows,
     /// Appearance's theme picker popover with swatches and live preview (`opencode#67752`).
     pub theme_picker: theme_picker::State,
     /// About's wordmark, which scrambles each time the page shows.
@@ -162,6 +164,12 @@ pub fn show_page(host: &mut dyn SettingsHost, page: Page) {
         }
         Page::Extensions => {
             extensions::load(host);
+        }
+        Page::General => {
+            // Seed the shell-windows filter field from the saved value, like Appearance's fonts
+            // (the rows are gated by a runtime `cfg!(windows)`, so seed on every platform).
+            let filter = host.settings().windows_shell_window_hide_list.clone();
+            host.settings_pages_mut().windows_shell_windows.filter = TextEdit::new(&filter);
         }
         Page::Appearance => {
             let fields = appearance::Fields::from(host.settings());
