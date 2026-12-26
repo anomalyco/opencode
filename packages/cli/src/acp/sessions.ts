@@ -184,13 +184,28 @@ export const make = Effect.fnUntraced(function* (input: {
       )
     })
 
+  // Servers are registered per directory, so keep one while another attached session there still registers it.
+  const unregisterMcp = (cwd: string, mcp: McpState) =>
+    Effect.forEach(
+      [...mcp.registered.keys()].filter(
+        (name) =>
+          ![...sessions.values()].some(
+            (other) => other.attached.cwd === cwd && mcpBySession.get(other.attached.id)?.registered.has(name),
+          ),
+      ),
+      (server) => input.client.experimental.mcp.remove({ server, location: { directory: cwd } }).pipe(Effect.ignore),
+      { concurrency: "unbounded", discard: true },
+    )
+
   const remove = (sessionID: string, entry: Entry) =>
     Effect.suspend(() => {
-      if (sessions.get(sessionID) === entry) {
-        sessions.delete(sessionID)
-        mcpBySession.delete(sessionID)
-      }
-      return Scope.close(entry.scope, Exit.void)
+      if (sessions.get(sessionID) !== entry) return Scope.close(entry.scope, Exit.void)
+      sessions.delete(sessionID)
+      const mcp = mcpBySession.get(sessionID)
+      mcpBySession.delete(sessionID)
+      return Scope.close(entry.scope, Exit.void).pipe(
+        Effect.andThen(mcp ? unregisterMcp(entry.attached.cwd, mcp) : Effect.void),
+      )
     })
 
   return {
