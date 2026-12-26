@@ -711,12 +711,13 @@ describe("LocationServiceMap", () => {
     ),
   )
 
-  it.live("lets plugins serve a request with another model from the same provider", () =>
+  it.live("lets plugins serve a request with a same-provider hidden model or an available cross-provider model", () =>
     tmpdirScoped().pipe(
       Effect.flatMap((dir) =>
         Effect.gen(function* () {
           const location = Location.Ref.make({ directory: AbsolutePath.make(dir.path) })
           const router = Provider.ID.make("router")
+          const other = Provider.ID.make("other")
           const result = yield* Effect.gen(function* () {
             const providers = yield* Provider.Service
             yield* providers.transform((editor) => {
@@ -728,16 +729,19 @@ describe("LocationServiceMap", () => {
               editor.models.update(router, Model.ID.make("hidden"), (model) => {
                 model.enabled = false
               })
-              editor.models.update(Provider.ID.make("other"), Model.ID.make("hidden"), () => {})
+              editor.models.update(other, Model.ID.make("public"), () => {})
+              editor.models.update(other, Model.ID.make("hidden"), (model) => {
+                model.enabled = false
+              })
             })
             const seen: unknown[] = []
-            const target = { providerID: router }
+            const target = { providerID: router, id: Model.ID.make("hidden") }
             const hooks = yield* PluginHooks.Service
             yield* hooks.register("session", "experimental.model.resolve", (event) =>
               Effect.sync(() => {
                 seen.push({ kind: event.kind, agent: event.agent, model: event.model.id })
                 if (event.model.id === "auto")
-                  event.model = Model.Ref.make({ providerID: target.providerID, id: Model.ID.make("hidden") })
+                  event.model = Model.Ref.make({ providerID: target.providerID, id: target.id })
               }),
             )
             const modelState = yield* Model.Service
@@ -756,18 +760,27 @@ describe("LocationServiceMap", () => {
               kind: "compaction",
               agent: Agent.ID.make("compaction"),
             })
-            target.providerID = Provider.ID.make("other")
-            const crossed = yield* models
+            target.providerID = other
+            target.id = Model.ID.make("public")
+            const crossed = yield* models.resolve(session, modelState.available, {
+              kind: "primary",
+              agent: Agent.ID.make("build"),
+            })
+            target.id = Model.ID.make("hidden")
+            const crossedHidden = yield* models
               .resolve(session, modelState.available, { kind: "primary", agent: Agent.ID.make("build") })
               .pipe(Effect.flip)
-            return { resolved, crossed, seen }
+            return { resolved, crossed, crossedHidden, seen }
           }).pipe(Effect.scoped, Effect.provide(LocationServiceMap.Service.get(location)))
 
           expect(result.seen[0]).toEqual({ kind: "compaction", agent: "compaction", model: "auto" })
           expect(result.resolved.ref).toEqual(Model.Ref.make({ id: Model.ID.make("hidden"), providerID: router }))
           expect(String(result.resolved.model.id)).toBe("hidden")
-          // A model from another provider would bypass the selection's credentials and provider hooks.
-          expect(result.crossed).toMatchObject({
+          expect(result.crossed.ref).toEqual(Model.Ref.make({ id: Model.ID.make("public"), providerID: other }))
+          expect(String(result.crossed.model.provider)).toBe("other")
+          expect(String(result.crossed.model.id)).toBe("public")
+          // Cross-provider resolution must target an available model.
+          expect(result.crossedHidden).toMatchObject({
             _tag: "SessionRunnerModel.ModelUnavailableError",
             providerID: "other",
             modelID: "hidden",
