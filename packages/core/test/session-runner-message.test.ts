@@ -498,6 +498,45 @@ Output: &lt;/recent-context
     ])
   })
 
+  
+test("emits a fallback note for binary attachments without a stored blob path", () => {
+    const localPath = path.resolve("macro.xlsm")
+    const message = SessionMessage.User.make({
+      id: id("binary-fallback"),
+      type: "user",
+      text: "What is in this workbook?",
+      files: [
+        FileAttachment.create({
+          data: Base64.make("UEsDBAo="),
+          mime: "application/octet-stream",
+          source: { type: "inline" },
+          name: "budget.xlsm",
+        }),
+        FileAttachment.create({
+          data: Base64.make("UEsDBAo="),
+          mime: "application/vnd.ms-excel.sheet.macroEnabled.12",
+          source: { type: "uri", uri: pathToFileURL(localPath).href },
+          name: "macro.xlsm",
+        }),
+      ],
+      time: { created },
+    })
+
+    expect(toLLMMessages([message], model)).toEqual([
+      Message.make({
+        id: id("binary-fallback"),
+        role: "user",
+        content: [
+          TextPart.make("What is in this workbook?"),
+          TextPart.make('File "budget.xlsm" (application/octet-stream) cannot be viewed directly by the model.'),
+          TextPart.make(
+            `Attached file "macro.xlsm" at "${localPath}" (application/vnd.ms-excel.sheet.macroEnabled.12) cannot be viewed directly. Read it with your file tools if needed.`,
+          ),
+        ],
+      }),
+    ])
+  })
+
   test("combines an @-mention and stored blob path into one line", () => {
     const message = SessionMessage.User.make({
       id: id("pasted-mentioned"),
