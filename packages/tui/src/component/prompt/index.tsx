@@ -95,7 +95,7 @@ import {
 } from "../../prompt/attachment"
 import { DialogImagePreview } from "../dialog-image-preview"
 import { useDirectoryRecents } from "../../prompt/directory-recents"
-import { directoryRecentValue } from "../../prompt/directory-completion"
+import { directoryRecentValue, resolveDirectory } from "../../prompt/directory-completion"
 import { useWorkingDirectoryActions } from "../../ui/working-directory-actions"
 import { truncateFilePath } from "../../ui/file-path"
 import { PromptMetadataRow } from "./metadata"
@@ -309,12 +309,10 @@ export function Prompt(props: PromptProps) {
           const sessionID = props.sessionID
           const session = sessionID ? data.session.get(sessionID) : undefined
           const sourceProjectID = session?.projectID ?? data.location.info()?.project.id
-          const value = input.trim()
-          const expanded =
-            value === "~" ? paths.home : value.startsWith("~/") ? path.join(paths.home, value.slice(2)) : value
-          const directory = path.resolve(
+          const directory = resolveDirectory(
+            input.trim(),
             session?.location.directory ?? currentLocation.current?.directory ?? data.location.default().directory,
-            expanded,
+            paths.home,
           )
           if (!sessionID) {
             setPendingDirectory(directory)

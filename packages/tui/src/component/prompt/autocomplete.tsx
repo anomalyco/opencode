@@ -42,7 +42,11 @@ import { Skill } from "@opencode/schema/skill"
 import { stringWidth } from "../../util/string-width"
 import { parseFileLineRange, stripFileLineRange } from "../../prompt/parse"
 import { moveSelection, reconcileSelectionWindow, revealSelectionOffset } from "../../ui/select-controller"
-import { directoryAutocomplete, slashArgumentAutocomplete } from "../../prompt/directory-completion"
+import {
+  directoryAutocomplete,
+  directoryAutocompleteCompleteValue,
+  slashArgumentAutocomplete,
+} from "../../prompt/directory-completion"
 import {
   joinServerPath,
   listReferenceEntries,
@@ -806,7 +810,7 @@ export function Autocomplete(props: {
     const selectedPath = displayText.startsWith("@") ? displayText.slice(1) : displayText
 
     if (store.visible === "directory") {
-      insertDirectory(selectedPath.endsWith(path.sep) ? selectedPath : selectedPath + path.sep)
+      insertDirectory(directoryAutocompleteCompleteValue(selectedPath))
       setStore("selected", 0)
       return
     }
