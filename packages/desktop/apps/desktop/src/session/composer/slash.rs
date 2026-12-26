@@ -247,6 +247,8 @@ impl SlashHost for App {
             self.kernel.slots.version(&crate::session_menu::MENUS),
             self.kernel.slots.version(&crate::rewind::REWIND),
             has_undoable_inbox_item,
+            // `/fork` (`can_fork_session`) also counts older pages not read yet.
+            session_id.is_some_and(|id| session_view::TimelineHost::more_above(self, id)),
             rune::Tracked::id(&self.plugins),
             rune::Tracked::version(&self.plugins),
         )
