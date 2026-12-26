@@ -122,16 +122,34 @@ export const makeFactory = Effect.fn("PluginHost.makeFactory")(function* (plugin
     }).pipe(Effect.provide(locations.get(ref)))
   }
 
-  const sessionPermission = (input: Parameters<Plugin.Context["permission"]["get"]>[0]) =>
+  // Pending permissions live in the Location that owns their Session, like the HTTP routes resolve them.
+  // `idle` answers for a Location that isn't loaded instead of booting it, as the HTTP list route does.
+  const sessionPermissions = <A, E>(
+    sessionID: string,
+    use: (permission: Permission.Interface) => Effect.Effect<A, E>,
+    idle?: () => A,
+  ) =>
+    Schema.decodeUnknownEffect(Session.ID)(sessionID).pipe(
+      Effect.flatMap(sessions.get),
+      Effect.flatMap((session) => {
+        if (isCurrentLocation(session.location)) return use(permission)
+        const owner = Effect.flatMap(Permission.Service, use).pipe(Effect.provide(locations.get(session.location)))
+        if (!idle) return owner
+        return Effect.flatMap(locations.has(session.location), (live) => (live ? owner : Effect.sync(idle)))
+      }),
+    )
+  const ownedPermission = (permission: Permission.Interface, sessionID: string, requestID: string) =>
     permission
-      .get(input.requestID)
+      .get(Permission.ID.make(requestID))
       .pipe(
         Effect.flatMap((request) =>
-          request?.sessionID === input.sessionID
+          request?.sessionID === sessionID
             ? Effect.succeed(request)
-            : Effect.fail(new Error(`Permission request not found: ${input.requestID}`)),
+            : Effect.fail(new Error(`Permission request not found: ${requestID}`)),
         ),
       )
+  const sessionPermission = (input: Parameters<Plugin.Context["permission"]["get"]>[0]) =>
+    sessionPermissions(input.sessionID, (permission) => ownedPermission(permission, input.sessionID, input.requestID))
 
   // Forms live in the Location that owns their Session, like the HTTP routes resolve them.
   const sessionForms = <A, E>(sessionID: string, use: (forms: Form.Interface) => Effect.Effect<A, E>) =>
@@ -490,12 +508,20 @@ export const makeFactory = Effect.fn("PluginHost.makeFactory")(function* (plugin
     },
     permission: {
       hook: (name, callback) => hooks.register("permission", name, callback),
-      list: (input) => permission.forSession(input.sessionID),
+      // Pending permissions live in memory, so a Location that isn't loaded has none.
+      list: (input) =>
+        sessionPermissions(
+          input.sessionID,
+          (permission) => permission.forSession(input.sessionID),
+          () => [],
+        ),
       get: sessionPermission,
       reply: (input) =>
-        sessionPermission(input).pipe(
-          Effect.andThen(() =>
-            permission.reply({ requestID: input.requestID, reply: input.decision, message: input.message }),
+        sessionPermissions(input.sessionID, (permission) =>
+          ownedPermission(permission, input.sessionID, input.requestID).pipe(
+            Effect.andThen(() =>
+              permission.reply({ requestID: input.requestID, reply: input.decision, message: input.message }),
+            ),
           ),
         ),
       // Plain rejections stay defects, as for built-in tools, so they end the step.
