@@ -9435,6 +9435,8 @@ pub struct JobProgress {
     pub eta_seconds: Option<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub previews: Option<Vec<String>>,
+    #[serde(rename = "toolCalls", default, skip_serializing_if = "Option::is_none")]
+    pub tool_calls: Option<Vec<serde_json::Value>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

@@ -1,6 +1,7 @@
 export * as CodeModeJob from "./job.js"
 
 import { Identifier } from "@opencode/schema/identifier"
+import type { Job as JobSchema } from "@opencode/schema/job"
 import { Cause, Context, Deferred, Duration, Effect, Exit, Option, type Scope, Semaphore } from "effect"
 import { extension } from "mime-types"
 import { Flag } from "../flag.js"
@@ -54,6 +55,9 @@ type Run = (context: Tool.Context, execute: Execute, options?: Options) => Retur
 export const Current = Context.Reference<Run | undefined>("@opencode/CodeModeJob", { defaultValue: () => undefined })
 
 const RunID = CodeModeJobRun.RunID
+
+export const reportProgress = (jobs: Job.Interface, id: string, update: Tool.Metadata) =>
+  Array.isArray(update.toolCalls) ? jobs.progress(id, { toolCalls: update.toolCalls }).pipe(Effect.asVoid) : Effect.void
 
 // A result's files cannot reach the model as text, so each is saved and named in the output, where its notice
 // passes the paths on.
@@ -255,6 +259,7 @@ export const make = Effect.fnUntraced(function* (
     const result = yield* Deferred.make<Tool.NormalizedResult, Tool.Error>()
     const detached = yield* Deferred.make<void>()
     const progress = Semaphore.makeUnsafe(1)
+    let toolCalls: JobSchema.Progress["toolCalls"]
     return yield* Effect.uninterruptibleMask((restore) =>
       Effect.gen(function* () {
         yield* context.progress({ background: true })
@@ -269,10 +274,12 @@ export const make = Effect.fnUntraced(function* (
               ...context,
               progress: (update) =>
                 progress.withPermit(
-                  Deferred.isDone(detached).pipe(
+                  Effect.gen(function* () {
+                    if (Array.isArray(update.toolCalls)) toolCalls = update.toolCalls
+                    if (yield* Deferred.isDone(detached)) return yield* reportProgress(jobs, id, update)
                     // The background flag tells clients this script can move to the background.
-                    Effect.flatMap((done) => (done ? Effect.void : context.progress({ ...update, background: true }))),
-                  ),
+                    yield* context.progress({ ...update, background: true })
+                  }),
                 ),
             }),
             output,
@@ -302,7 +309,9 @@ export const make = Effect.fnUntraced(function* (
         if (!job?.notificationID) return yield* Effect.interrupt
         if (repl !== undefined && (yield* flags.enabled("codemode_repl"))) repl.markBackground(sessionID, id)
         // Drain the last progress publication before the tool row becomes terminal.
-        yield* progress.withPermit(Deferred.succeed(detached, undefined))
+        yield* progress.withPermit(
+          Deferred.succeed(detached, undefined).pipe(Effect.andThen(() => reportProgress(jobs, id, { toolCalls }))),
+        )
         yield* deliver({
           id,
           jobs,

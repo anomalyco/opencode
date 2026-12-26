@@ -181,6 +181,7 @@ export interface Snapshot {
     readonly messageID: SessionMessage.ID
     readonly callID: Tool.CallID
     readonly runID: string
+    readonly progress?: Tool.Context["progress"]
     /** The execute call's input, which its after hook reports when the resumed run settles. */
     readonly input?: unknown
   }) => Effect.Effect<Option.Option<Effect.Effect<NormalizedResult, Tool.Error>>>
@@ -790,7 +791,7 @@ const layer = Layer.effect(
                         agent: input.agent,
                         messageID: input.messageID,
                         id: input.callID,
-                        progress: () => Effect.void,
+                        progress: input.progress ?? (() => Effect.void),
                       }
                       const context: Tool.Context = { ...call, tool: calls(reachable, call) }
                       // Read and validate once, before this call's job starts; a missing snapshot is reported now.

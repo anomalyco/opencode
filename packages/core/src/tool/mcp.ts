@@ -115,6 +115,14 @@ export const layer = Layer.effect(
                         name: tool.name,
                         args: (input ?? {}) as Record<string, unknown>,
                         sessionID: context.sessionID,
+                        progress: (update) =>
+                          context.progress({
+                            mcpProgress: {
+                              progress: update.progress,
+                              ...(update.total === undefined ? {} : { total: update.total }),
+                              ...(update.message === undefined ? {} : { message: update.message }),
+                            },
+                          }),
                       })
                       .pipe(
                         Effect.catchTags({

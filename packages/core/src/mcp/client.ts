@@ -272,6 +272,8 @@ export interface CallToolResult {
   readonly meta?: Record<string, unknown>
 }
 
+export type ToolProgress = Parameters<NonNullable<CallToolRequestOptions["onprogress"]>>[0]
+
 export type ElicitationFormParams = ElicitRequestFormParams
 export type ElicitationParams = ElicitRequestParams
 export type ElicitationResult = ElicitResult
@@ -330,6 +332,7 @@ export interface Connection {
       readonly name: string
       readonly args?: Record<string, unknown>
       readonly sessionID?: Session.ID
+      readonly progress?: (update: ToolProgress) => Effect.Effect<void>
     } & PerRequest,
   ) => Effect.Effect<CallToolResult, Error>
   /** MCP Events, when the connection declared them and negotiated 2026-07-28 with a server that offers them. Experimental; see `Events`. */
@@ -1134,33 +1137,52 @@ export const connect = Effect.fnUntraced(function* (options: ConnectOptions) {
           ),
         ),
       callTool: (input) => {
-        const call = Effect.tryPromise({
-          try: (signal) =>
-            client.callTool(
-              {
-                name: input.name,
-                arguments: input.args ?? {},
-                ...(input.sessionID === undefined ? {} : { _meta: { "ai.opencode/sessionID": input.sessionID } }),
-              },
-              {
-                signal: claim(signal, input),
-                timeout: execution,
-                // Only asks for a progress token: progress on the response stream can keep proxies from closing it.
-                // The SDK timeout does not reset on progress; execution is the hard wall.
-                onprogress: () => {},
-                // Always passed, even for a tool we haven't listed, so the SDK never falls back to listing
-                // and caching the raw tools itself. Its types are narrower than what it reads (JSON values,
-                // a string `$schema`); ours keep the server's values. Leaving out `outputSchema` skips the
-                // SDK's output check: servers return results that miss or break their own schema (Zoom
-                // answers a 204 with nothing), and failing the call would report a completed action as failed.
-                toolDefinition: {
-                  ...(listed.get(input.name) ?? { name: input.name, inputSchema: { type: "object" } }),
-                  outputSchema: undefined,
-                } as CallToolRequestOptions["toolDefinition"],
-              },
-            ),
-          catch: (error) => error,
-        })
+        const request = (onprogress: NonNullable<CallToolRequestOptions["onprogress"]>) =>
+          Effect.tryPromise({
+            try: (signal) =>
+              client.callTool(
+                {
+                  name: input.name,
+                  arguments: input.args ?? {},
+                  ...(input.sessionID === undefined ? {} : { _meta: { "ai.opencode/sessionID": input.sessionID } }),
+                },
+                {
+                  signal: claim(signal, input),
+                  timeout: execution,
+                  // Request a progress token even when there's no consumer, to keep the response stream active.
+                  // The SDK timeout does not reset on progress; execution is the hard wall.
+                  onprogress,
+                  // Always passed, even for a tool we haven't listed, so the SDK never falls back to listing
+                  // and caching the raw tools itself. Its types are narrower than what it reads (JSON values,
+                  // a string `$schema`); ours keep the server's values. Leaving out `outputSchema` skips the
+                  // SDK's output check: servers return results that miss or break their own schema (Zoom
+                  // answers a 204 with nothing), and failing the call would report a completed action as failed.
+                  toolDefinition: {
+                    ...(listed.get(input.name) ?? { name: input.name, inputSchema: { type: "object" } }),
+                    outputSchema: undefined,
+                  } as CallToolRequestOptions["toolDefinition"],
+                },
+              ),
+            catch: (error) => error,
+          })
+        const progress = input.progress
+        const call = progress
+          ? Effect.gen(function* () {
+              const updates = yield* Queue.unbounded<ToolProgress, Cause.Done>()
+              // Drain this request's updates in order before returning its result or error.
+              const [result] = yield* Effect.all(
+                [
+                  request((update) => void Queue.offerUnsafe(updates, update)).pipe(
+                    Effect.ensuring(Queue.end(updates)),
+                    Effect.exit,
+                  ),
+                  Stream.runForEach(Stream.fromQueue(updates), progress),
+                ],
+                { concurrency: 2 },
+              )
+              return yield* result
+            })
+          : request(() => {})
         // A modern server rejects headers mirrored from a stale definition before running the tool,
         // so relist and retry once with the fresh definition.
         return call.pipe(
