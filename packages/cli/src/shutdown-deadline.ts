@@ -1,10 +1,11 @@
+import { shutdownDeadline, shutdownLogFlush } from "@opencode/client/effect/service"
 import { Teardown } from "@opencode/util/teardown"
 import { Duration, Effect } from "effect"
 
 /** After SIGTERM or SIGINT, teardown gets this long before the process reports what it is stuck on and exits. */
-export const DEADLINE = Duration.seconds(10)
+export const DEADLINE = Duration.millis(shutdownDeadline)
 // The file logger batches writes for up to a second.
-const LOG_FLUSH = Duration.millis(1_500)
+const LOG_FLUSH = Duration.millis(shutdownLogFlush)
 
 /**
  * Bounds signal-initiated teardown. NodeRuntime.runMain interrupts the main fiber on SIGTERM or SIGINT and then waits

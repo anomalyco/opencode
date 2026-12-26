@@ -6,7 +6,7 @@ import { OpenAIResponses } from "../protocols/openai-responses.js"
 import { OpenAISpeech } from "../protocols/openai-speech.js"
 import { OpenAITranscription } from "../protocols/openai-transcription.js"
 import { Provider } from "../provider.js"
-import { mergeRequestOptions, ToolDefinition, type OpenString } from "../schema/index.js"
+import { mergeRequestOptions, ToolDefinition, type Capabilities, type OpenString } from "../schema/index.js"
 import catalog from "./catalog/openai.json" with { type: "json" }
 import { statelessResponses } from "./open-responses-options.js"
 import { openAIDefaultOptions, type OpenAINativeOptionsInput } from "./openai-options.js"
@@ -51,7 +51,27 @@ export const imageGeneration = (options: ImageGenerationOptions = {}) =>
     },
   })
 
-const options = (modelID: string) => ({ native: openAIDefaultOptions(modelID) })
+/**
+ * OpenAI's hosted `video_read` tool. OpenAI reads the metadata, frames and audio of videos referenced in user
+ * messages: a video `Media.ref("openai", fileID, "video/mp4")` whose `fileID` is a Files API upload with
+ * `purpose: "user_data"`. Responses only.
+ */
+export const videoRead = () =>
+  ToolDefinition.make({
+    name: "video_read",
+    description: "Read metadata, frames and audio from referenced videos using OpenAI's hosted video_read tool.",
+    inputSchema: { type: "object", properties: {}, additionalProperties: false },
+    native: { openai: { type: "video_read", execution: "server" } },
+  })
+
+type CatalogEntry = { readonly capabilities?: Capabilities }
+const catalogCapabilities = (modelID: string) =>
+  (
+    (catalog.responses as Record<string, CatalogEntry>)[modelID] ??
+    (catalog["chat-completions"] as Record<string, CatalogEntry>)[modelID]
+  )?.capabilities
+
+const options = (modelID: string) => ({ native: openAIDefaultOptions(modelID, catalogCapabilities(modelID)) })
 
 /** `organization` and `project` become OpenAI's headers; `queryParams` goes on every request. */
 export const openai = ({

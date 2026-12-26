@@ -1,0 +1,256 @@
+---
+title: "Responses WebSocket"
+description: "Prowadź tury OpenAI Responses przez jedno połączenie WebSocket na OpenCode Models lub Go, kontynuuj przez previous_response_id i przerywaj działającą odpowiedź."
+---
+
+Responses WebSocket utrzymuje jedno otwarte połączenie dla rozmowy zamiast wysyłać nowe żądanie HTTP przy każdej turze.
+Każda tura to zwykłe żądanie Responses, więc routing modeli, tłumaczenie protokołu, rozliczenia i użycie działają tak jak
+na endpoincie [OpenAI Responses](/console/api/inference#openai-responses). Kontekst rozmowy nie jest przechowywany po
+zamknięciu połączenia.
+
+Używaj go z płatnym modelem z [OpenCode Models](/console/models) lub subskrypcją [Go](/console/go) z własnego klienta.
+Darmowe modele czatu są dostępne tylko w OpenCode.
+
+## Endpointy
+
+| Modele          | URL                                                  |
+| --------------- | ---------------------------------------------------- |
+| OpenCode Models | `wss://opencode.ai/inference/openai/v1/responses`    |
+| Go              | `wss://opencode.ai/inference/go/openai/v1/responses` |
+
+Oba endpointy przyjmują te same ramki i nagłówki. Modelu Go używaj pod adresem URL Go. Identyfikatory modeli Go znajdziesz
+w sekcji [Endpointy Go](/console/go#endpoints).
+
+Ramka pełna pomija `previous_response_id` lub ustawia go na `null` i rozpoczyna nowy kontekst. Pierwsza ramka na połączeniu
+musi być ramką pełną, a ramka pełna wymaga pola `model`. Ramka delta zawiera `previous_response_id` i kontynuuje ostatnią
+ukończoną odpowiedź na połączeniu. Obie są ramkami `response.create`.
+
+## Uwierzytelnianie
+
+Wyślij [osobisty klucz API](/console/api#personal-api-keys) lub [klucz konta usługowego](/console/api#service-accounts)
+jako token bearer oraz stały identyfikator sesji dla rozmowy.
+
+```text
+Authorization: Bearer oc_sk_...
+x-opencode-session: conversation-1
+```
+
+Bramka używa identyfikatora sesji, aby routing i przypisanie do pamięci podręcznej promptów pozostawały stabilne dla
+rozmowy. Nie jest to kontekst rozmowy. Nowe połączenie zaczyna się bez punktu kontrolnego, nawet gdy użyjesz ponownie
+identyfikatora sesji. Aby zachować rozmowę, połącz się ponownie i wyślij ramkę pełną zawierającą wcześniejsze dane
+wejściowe.
+
+Uzgadnianie połączenia sprawdza, czy oba nagłówki są obecne. Brak klucza zwraca HTTP `401`, brak sesji zwraca `400`,
+a brak pojemności zwraca `503`. Klucz obecny, ale nieprawidłowy przechodzi uzgadnianie, a jego pierwsza tura zwraca
+zdarzenie `error` ze statusem `401` i zamyka połączenie.
+
+## Połączenie i wysłanie tury
+
+Zainstaluj `ws`, zapisz przykład jako `example.mjs` i uruchom go ze swoim kluczem API. To przykład jednorazowy, który
+wysyła jedną turę i zamyka socket po jej zakończeniu.
+
+```bash
+npm install ws
+```
+
+```js
+import WebSocket from "ws"
+
+const apiKey = process.env.OPENCODE_API_KEY
+if (!apiKey) throw new Error("Set OPENCODE_API_KEY before running this example.")
+
+const socket = new WebSocket("wss://opencode.ai/inference/openai/v1/responses", {
+  headers: {
+    Authorization: `Bearer ${apiKey}`,
+    "x-opencode-session": "conversation-1",
+  },
+})
+
+socket.on("open", () => {
+  socket.send(
+    JSON.stringify({
+      type: "response.create",
+      model: "gpt-6.1-sol",
+      instructions: "Answer in one sentence.",
+      input: "Say hi",
+    }),
+  )
+})
+
+socket.on("message", (data) => {
+  const event = JSON.parse(data.toString())
+
+  if (event.type === "keepalive") return
+  if (event.type === "response.output_text.delta") process.stdout.write(event.delta)
+  if (event.type === "response.completed") {
+    console.log()
+    console.log(event.response.id)
+    socket.close()
+  }
+  if (event.type === "response.incomplete") {
+    console.error(event.response.incomplete_details?.reason)
+    socket.close()
+  }
+  if (event.type === "error" || event.type === "response.failed") {
+    console.error(event)
+    socket.close()
+  }
+})
+
+socket.on("error", (error) => console.error(error))
+```
+
+```bash
+OPENCODE_API_KEY=oc_sk_... node example.mjs
+```
+
+Aby kontynuować na tym samym połączeniu, skorzystaj z następnej sekcji.
+
+<Callout>
+  `WebSocket` w przeglądarce nie może ustawić `Authorization` ani `x-opencode-session`. Użyj Node z `ws`, Bun lub innego
+  klienta, który potrafi ustawić nagłówki uzgadniania połączenia.
+</Callout>
+
+Tura modelu to ramka `response.create`. Obok `type` umieść pola żądania Responses, takie jak `model`, `input`,
+`instructions` i `tools`. `response.interrupt` to jedyny inny typ ramki.
+
+Każda wiadomość Responses to jedno zdarzenie JSON ze strumienia. `response.created` niesie identyfikator odpowiedzi,
+`response.output_text.delta` niesie tekst, a `response.completed` niesie końcową odpowiedź z użyciem i kosztem. Tura
+kończy się zdarzeniem końcowym, a `[DONE]` nie jest wysyłane.
+
+Socket zawsze strumieniuje i nie przechowuje rozmowy, więc `stream`, `store`, `background` i `stream_options` nie zmieniają
+jego zachowania.
+
+Pole `usage` w `response.completed` ma te same pola kosztów co odpowiedź HTTP. Zobacz
+[Koszt](/console/api/inference#cost).
+
+## Kontynuowanie rozmowy
+
+Wyślij ramkę delta po ukończeniu poprzedniej odpowiedzi. Jej dane wejściowe są dopisywane do punktu kontrolnego połączenia,
+który zawiera wcześniejsze dane wejściowe i wynik ukończonej odpowiedzi. W obsłudze `response.completed` w powyższym
+przykładzie usuń `socket.close()` i wyślij następną turę z identyfikatorem, który właśnie otrzymałeś.
+
+```js
+const responseID = event.response.id
+
+socket.send(
+  JSON.stringify({
+    type: "response.create",
+    previous_response_id: responseID,
+    input: "And in one word?",
+  }),
+)
+```
+
+`previous_response_id` musi wskazywać ostatnią odpowiedź ukończoną na tym połączeniu. Identyfikator to `response.id`
+z `response.created` lub `response.completed`, np. `resp_ws_...`.
+
+- Ramka pełna bez `previous_response_id` rozpoczyna nowy kontekst. Poprzedni punkt kontrolny pozostaje dostępny, jeśli
+  pełna tura się nie powiedzie.
+- Ramka delta nie może zmienić modelu. Zwraca `previous_response_not_found` z `param` ustawionym na `model` i pozostawia
+  połączenie otwarte.
+- Pozostałe pola dziedziczą wartości z punktu kontrolnego. `client_metadata` dotyczy pojedynczej tury i nigdy nie jest
+  dziedziczone. Wysyłaj tylko to, co się zmienia. Zagnieżdżone obiekty, takie jak `text` lub `reasoning`, zastępują cały
+  obiekt, więc wysyłaj kompletny obiekt. Aby wyczyścić narzędzia, wyślij `"tools": []`.
+- Nieaktualny identyfikator, identyfikator z innego połączenia lub z innej odpowiedzi zwraca
+  `previous_response_not_found` i pozostawia połączenie otwarte. Wyślij ramkę pełną, aby zacząć od nowa.
+- Nowy socket nigdy nie przyjmuje `previous_response_id`. Rozpocznij go ramką pełną.
+- Tylko ukończona odpowiedź staje się następnym punktem kontrolnym. Nieudane i przerwane tury pozostawiają poprzedni
+  punkt kontrolny.
+
+## Przerwanie odpowiedzi
+
+Wyślij ramkę `response.interrupt`, gdy odpowiedź trwa. Użyj `response.id` z `response.created`.
+
+```json
+{
+  "type": "response.interrupt",
+  "response_id": "resp_ws_..."
+}
+```
+
+Pierwsze przerwanie odpowiedzi, która wyemitowała `response.created` i nie osiągnęła zdarzenia końcowego, otrzymuje
+`response.interrupt.accepted`, a następnie `response.incomplete` z `incomplete_details.reason` ustawionym na
+`interrupted`. Powtórzone przerwania i przerwania po zdarzeniu końcowym otrzymują tylko `response.interrupt.accepted`.
+Przed `response.created` zdarzenie akceptacji może nieść `"response_id": null`.
+
+Przerwanie zatrzymuje dostarczanie i rozlicza turę, ale nie gwarantuje natychmiastowego anulowania po stronie dostawcy.
+
+Jeśli `response_id` zostanie pominięty, ramka dotyczy odpowiedzi w toku. Gdy tura jest w toku, inny `response_id` zwraca
+`previous_response_not_found` i utrzymuje połączenie otwarte. Gdy żadna tura nie trwa, ramka jest akceptowana bez
+rozpoczynania nowej.
+
+## Utrzymanie połączenia
+
+Serwer wysyła `{"type":"keepalive"}` po 25 sekundach bez innego zdarzenia w trakcie tury. Zignoruj je. Nie ma
+`sequence_number` i nie zmienia odpowiedzi ani jej użycia.
+
+Przed wysłaniem następnej tury poczekaj na `response.completed`, `response.failed` lub `response.incomplete`. Przed tym
+zdarzeniem końcowym ramka otrzymuje zdarzenie `error` z kodem `response_in_progress` i nie jest kolejkowana.
+
+| Limit                                  | Wartość   |
+| -------------------------------------- | --------- |
+| Pierwsza ramka                         | 30 sekund |
+| Bezczynne połączenie                   | 3 minuty  |
+| Keepalive                              | 25 sekund |
+| Kontekst na połączenie                 | 32 MiB    |
+| Wynik na turę                          | 8 MiB     |
+| Największa ramka przychodząca          | 32 MiB    |
+| Ramka oczekująca po zdarzeniu końcowym | 256 KiB   |
+
+Po zdarzeniu końcowym bramka może jeszcze kończyć tę turę. Następna ramka czeka w jednym slocie i może mieć najwyżej
+256 KiB. Ramka większa niż 256 KiB i nie większa niż 32 MiB otrzymuje `websocket_connection_limit_reached` i nie jest
+kolejkowana. Odczekaj chwilę i wyślij ją ponownie albo połącz się ponownie ramką pełną. Ramka większa niż 32 MiB zamyka
+połączenie kodem `1009`. Limit 32 MiB dla ruchu przychodzącego nadal obowiązuje, gdy żadna tura się nie kończy.
+
+Bezczynne połączenie zamyka się kodem `1000`. Zamknięcie socketu porzuca jego kontekst. Nie ma trasy
+`GET /responses/{id}` ani zapisanej rozmowy do wznowienia.
+
+## Błędy
+
+Błędy na poziomie połączenia to zdarzenie `error` z polami `code`, `message`, `param`, `status` oraz zagnieżdżonym
+obiektem `error` zawierającym te same `code`, `message` i `param`. Na przykład ramka wysłana, gdy odpowiedź trwa, zwraca
+to zdarzenie.
+
+```json
+{
+  "type": "error",
+  "sequence_number": 0,
+  "code": "response_in_progress",
+  "message": "A response is already in progress on this connection.",
+  "param": null,
+  "status": 400,
+  "error": {
+    "type": "invalid_request_error",
+    "code": "response_in_progress",
+    "message": "A response is already in progress on this connection.",
+    "param": null
+  }
+}
+```
+
+Awaria dostawcy po rozpoczęciu strumienia to `response.failed`.
+
+| Co się stało                                  | Co otrzymasz                                                                      |
+| --------------------------------------------- | --------------------------------------------------------------------------------- |
+| Brak klucza przy połączeniu                   | HTTP `401`                                                                        |
+| Brak sesji przy połączeniu                    | HTTP `400`                                                                        |
+| Brak pojemności przy połączeniu               | HTTP `503`                                                                        |
+| Nieprawidłowy klucz                           | zdarzenie `error` ze statusem `401`, następnie zamknięcie                         |
+| Dostawca zwraca `401` lub `403`               | zdarzenie `error` z tym statusem, następnie zamknięcie                            |
+| Ramka przed zdarzeniem końcowym               | `error` z kodem `response_in_progress`                                            |
+| Nieaktualny lub błędny `previous_response_id` | `error` z kodem `previous_response_not_found`                                     |
+| Zmiana modelu w ramce delta                   | `previous_response_not_found` z `param` ustawionym na `model`                     |
+| Nieprawidłowy JSON lub typ ramki              | `error`, następnie zamknięcie `1008`                                              |
+| Brak pierwszej ramki w ciągu 30 sekund        | `error` z kodem `websocket_connection_limit_reached`, następnie zamknięcie `1008` |
+| Ramka większa niż 32 MiB                      | zamknięcie `1009`                                                                 |
+| Kontekst lub wynik ponad budżet               | zamknięcie `1009`                                                                 |
+| Wyczerpana wspólna pojemność                  | zamknięcie `1009`                                                                 |
+| Bezczynność przez 3 minuty                    | zamknięcie `1000`                                                                 |
+| Awaria dostawcy w trakcie strumienia          | `response.failed`                                                                 |
+
+Połączenia dzielą pojemność bramki inferencji. `503` przy połączeniu lub `1009` w trakcie tury może pochodzić z tej
+wspólnej pojemności, nawet gdy to połączenie mieści się w swoich limitach.
+
+Inne odmowy przed rozpoczęciem strumienia zachowują połączenie i jego poprzedni punkt kontrolny. Nieudana lub przerwana
+tura nie zatwierdza wyniku.

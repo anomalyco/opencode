@@ -127,7 +127,7 @@ describe("Decision", () => {
                 department: {
                   type: "choice",
                   instructions: "Which team should handle this?",
-                  criteria: { billing: "Payments and refunds", technical: null },
+                  criteria: { billing: "Payments and refunds", technical: "" },
                 },
                 urgency: {
                   type: "score",
@@ -199,7 +199,7 @@ describe("Decision", () => {
                 greeting: {
                   type: "choice",
                   instructions: "Is this a greeting?",
-                  criteria: { true: null, false: null },
+                  criteria: { true: "", false: "" },
                 },
               },
             })
@@ -455,7 +455,10 @@ describe("Decision", () => {
                   name: "department",
                   type: "choice",
                   instructions: "Which team should handle this?",
-                  choices: [{ value: "billing", description: "Payments and refunds" }, { value: "technical" }],
+                  choices: [
+                    { value: "billing", description: "Payments and refunds" },
+                    { value: "technical", description: "" },
+                  ],
                 },
                 {
                   name: "urgency",
@@ -553,7 +556,7 @@ describe("Decision", () => {
           questions: [{ name: "speech", type: "predicate", instructions: "Is someone speaking?" }],
         })
         .pipe(Effect.flip)
-      expect(error.reason._tag).toBe("UnsupportedOperation")
+      expect(error.reason._tag).toBe("Unsupported")
       expect(error.message).toContain("audio")
     }).pipe(Effect.provide(offline)),
   )
@@ -618,7 +621,7 @@ describe("Decision", () => {
                 department: {
                   type: "choice",
                   instructions: "Which team should handle this?",
-                  criteria: { billing: "Payments and refunds", technical: null },
+                  criteria: { billing: "Payments and refunds", technical: "" },
                 },
                 urgency: {
                   type: "score",
@@ -681,7 +684,7 @@ describe("Decision", () => {
           questions: [{ name: "safe", type: "predicate", instructions: "Is this safe?" }],
         })
         .pipe(Effect.flip)
-      expect(error.reason._tag).toBe("ContentPolicy")
+      expect(error.reason._tag).toBe("ContentFilter")
     }).pipe(
       Effect.provide(
         client((input) =>
@@ -710,7 +713,7 @@ describe("Decision", () => {
       const csv = yield* ai.decision
         .generate({ model, input: [{ type: "media", media: Media.base64("YSxi", "text/csv") }], questions: question })
         .pipe(Effect.flip)
-      expect(csv.reason._tag).toBe("UnsupportedOperation")
+      expect(csv.reason._tag).toBe("Unsupported")
       const files = yield* ai.decision
         .generate({
           model,
@@ -933,7 +936,7 @@ describe("Decision", () => {
       })
       .pipe(
         Effect.flip,
-        Effect.tap((error) => Effect.sync(() => expect(error.reason._tag).toBe("InvalidProviderOutput"))),
+        Effect.tap((error) => Effect.sync(() => expect(error.reason._tag).toBe("InvalidOutput"))),
         Effect.provide(
           client((input) =>
             Effect.succeed(
@@ -967,7 +970,7 @@ describe("Decision", () => {
       })
       .pipe(
         Effect.flip,
-        Effect.tap((error) => Effect.sync(() => expect(error.reason._tag).toBe("InvalidProviderOutput"))),
+        Effect.tap((error) => Effect.sync(() => expect(error.reason._tag).toBe("InvalidOutput"))),
         Effect.provide(
           client((input) =>
             Effect.succeed(json(input, { model: "jev-1.14.0", answers: { refund: { type: "noul", noul: 0.9 } } })),

@@ -148,7 +148,7 @@ describe("Alibaba Images", () => {
 
       expect(ref.reason._tag).toBe("InvalidRequest")
       expect(tooLarge.reason).toMatchObject({
-        _tag: "UnsupportedOperation",
+        _tag: "Unsupported",
         operation: "media.resolution",
         message:
           "Alibaba Images can't render 1:1 at 4K; the closest size it takes is 2048x2048 (1:1). Change aspect or resolution, or set the size in native",
@@ -172,7 +172,7 @@ describe("Alibaba Images", () => {
         ai.image.generate({ model, prompt: "test" }).pipe(
           Effect.provide(AI.layer.pipe(Layer.provide(fixedResponse(JSON.stringify(payload), json)))),
           Effect.flip,
-          Effect.tap((error) => Effect.sync(() => expect(error.reason._tag).toBe("InvalidProviderOutput"))),
+          Effect.tap((error) => Effect.sync(() => expect(error.reason._tag).toBe("InvalidOutput"))),
         ),
       )
     }),

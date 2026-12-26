@@ -1,11 +1,10 @@
 import { describe, expect } from "bun:test"
 import { Effect } from "effect"
 import { ai, StreamEvent, Message } from "../../src/effect.js"
-import { type LLMResponse } from "../../src/schema/index.js"
 import { Alibaba } from "../../src/providers/alibaba.js"
 import { compileRequest } from "../../src/route/client.js"
 import { recordedTests } from "../recorded-test.js"
-import { expectUsage, generateResponse } from "../lib/response.js"
+import { expectUsage, generateResponse, type TestResponse } from "../lib/response.js"
 import { parisWeatherTool } from "../recorded-scenarios.js"
 
 const alibaba = Alibaba.alibaba({ region: "ap-southeast-1", apiKey: process.env.ALIBABA_API_KEY ?? "fixture" })
@@ -115,7 +114,7 @@ for (const api of ["chat", "messages", "responses"] as const) {
 function expectReasoning(
   api: "chat" | "messages" | "responses",
   body: Readonly<Record<string, unknown>>,
-  response: LLMResponse,
+  response: TestResponse,
 ) {
   if (api === "chat") {
     expect(body.messages).toEqual(

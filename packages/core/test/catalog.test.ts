@@ -1,7 +1,6 @@
 import { describe, expect } from "bun:test"
-import { LanguageModel } from "@opencode/ai/effect"
-import { OpenAIChat } from "@opencode/ai/internal/protocols"
-import { Effect, Fiber, Layer, Ref, Stream } from "effect"
+import { ChatCompletions } from "@opencode/ai/apis"
+import { Cause, Effect, Exit, Fiber, Layer, Ref, Stream } from "effect"
 import { Integration } from "@opencode/core/integration"
 import { Credential } from "@opencode/core/credential"
 import { Database } from "@opencode/core/database/database"
@@ -14,6 +13,7 @@ import { ModelResolver } from "@opencode/core/model-resolver"
 import { Provider } from "@opencode/core/provider"
 import { ProjectTable } from "@opencode/core/project/sql"
 import { AbsolutePath } from "@opencode/core/schema"
+import { State } from "@opencode/core/state"
 import { SessionTable } from "@opencode/core/session/sql"
 import { Project } from "@opencode/schema/project"
 import { Session } from "@opencode/schema/session"
@@ -21,6 +21,7 @@ import { Money } from "@opencode/schema/money"
 import { withEnv } from "./fixture/env"
 import { location } from "./fixture/location"
 import { testEffect } from "./lib/effect"
+import { languageModel } from "../../ai/test/lib/model"
 
 function required<T>(value: T | undefined): T {
   if (value === undefined) throw new Error("Expected value")
@@ -67,10 +68,10 @@ describe("Provider and Model", () => {
             {
               loadAISDK: () =>
                 Effect.succeed(
-                  LanguageModel.make({
+                  languageModel({
                     id: modelID,
                     provider: providerID,
-                    api: OpenAIChat.api.with({ baseURL: "https://api.openai.com/v1", metadataKey: "openai" }),
+                    api: ChatCompletions.with({ baseURL: "https://api.openai.com/v1", metadataKey: "openai" }),
                   }),
                 ),
             },
@@ -104,6 +105,39 @@ describe("Provider and Model", () => {
       yield* providers.transform((editor) => editor.update(Provider.ID.make("test"), () => {}))
 
       expect((yield* Fiber.join(updated)).length).toBe(1)
+    }),
+  )
+
+  it.effect("names a provider without a name of its own after the integration sharing its ID", () =>
+    Effect.gen(function* () {
+      const providers = yield* Provider.Service
+      const integrations = yield* Integration.Service
+      yield* integrations.transform((editor) => {
+        editor.update(Integration.ID.make("gateway"), (integration) => {
+          integration.name = "Gateway"
+        })
+        editor.update(Integration.ID.make("named"), (integration) => {
+          integration.name = "Integration name"
+        })
+      })
+      yield* providers.transform((editor) => {
+        for (const id of ["gateway", "named", "grouped"])
+          editor.update(Provider.ID.make(id), (provider) => {
+            provider.activation = "enabled"
+          })
+        editor.update(Provider.ID.make("named"), (provider) => {
+          provider.name = "Own name"
+        })
+        // Connecting through another integration doesn't make that integration's name its own.
+        editor.update(Provider.ID.make("grouped"), (provider) => {
+          provider.integrationID = Integration.ID.make("gateway")
+        })
+      })
+
+      expect(
+        Object.fromEntries((yield* providers.available()).map((provider) => [provider.id, provider.name])),
+      ).toEqual({ gateway: "Gateway", named: "Own name", grouped: "grouped" })
+      expect((yield* providers.get(Provider.ID.make("gateway")))?.name).toBe("gateway")
     }),
   )
 
@@ -370,7 +404,71 @@ describe("Provider and Model", () => {
     }).pipe(Effect.scoped, Effect.provide(localProviderLayer))
   })
 
-  it.effect("projects environment connections without a catalog plugin", () =>
+  it.effect("validates disconnected integrations when a provider read precedes notification", () =>
+    Effect.gen(function* () {
+      const integrations = yield* Integration.Service
+      const providers = yield* Provider.Service
+      yield* State.batch(
+        Effect.gen(function* () {
+          yield* integrations.transform((editor) =>
+            editor.method.update({
+              integrationID: Integration.ID.make("disconnected"),
+              // @ts-expect-error a JavaScript plugin can supply an invalid label
+              method: { type: "key", label: 42 },
+            }),
+          )
+          const exit = yield* Effect.exit(providers.snapshot())
+          expect(Exit.isFailure(exit) && Cause.squash(exit.cause)).toMatchObject({
+            message: "Schema validation failed",
+          })
+        }).pipe(Effect.scoped),
+      )
+      expect(yield* integrations.list()).toEqual([])
+    }),
+  )
+
+  it.effect("rejects malformed env names even when an identity hides the login method", () =>
+    Effect.gen(function* () {
+      const integrations = yield* Integration.Service
+      const integrationID = Integration.ID.make("gateway")
+      const exit = yield* integrations
+        .transform((editor) => {
+          editor.identity(integrationID)
+          editor.method.update({
+            integrationID,
+            // @ts-expect-error a JavaScript plugin can pass a string instead of an array
+            method: { type: "env", names: "CATALOG_TEST_API_KEY" },
+          })
+        })
+        .pipe(Effect.scoped, Effect.exit)
+      expect(Exit.isFailure(exit) && Cause.squash(exit.cause)).toBeInstanceOf(TypeError)
+    }),
+  )
+
+  it.effect("validates live status on inactive connections during provider reads", () =>
+    withEnv({ CATALOG_FIRST: "first", CATALOG_SECOND: "second" }, () =>
+      Effect.gen(function* () {
+        const integrations = yield* Integration.Service
+        const providers = yield* Provider.Service
+        const integrationID = Integration.ID.make("gateway")
+        yield* integrations.transform((editor) =>
+          editor.method.update({ integrationID, method: { type: "env", names: ["CATALOG_FIRST", "CATALOG_SECOND"] } }),
+        )
+        const connection = required((yield* integrations.list())[0].connections[1])
+        yield* integrations.connection.status({
+          integrationID,
+          connection,
+          // @ts-expect-error a JavaScript plugin can omit the status message
+          status: { status: "needs_auth" },
+        })
+        const exit = yield* Effect.exit(providers.snapshot())
+        expect(Exit.isFailure(exit) && Cause.squash(exit.cause)).toMatchObject({ message: "Schema validation failed" })
+        yield* integrations.connection.status({ integrationID, connection, status: undefined })
+      }),
+    ),
+  )
+
+  it.effect("reads environment connections again without a catalog reload", () =>
     withEnv({ CATALOG_TEST_API_KEY: "secret" }, () =>
       Effect.gen(function* () {
         const providers = yield* Provider.Service
@@ -384,6 +482,16 @@ describe("Provider and Model", () => {
         )
         yield* providers.transform((editor) => editor.update(providerID, () => {}))
 
+        expect((yield* providers.available()).map((provider) => provider.id)).toContain(providerID)
+        delete process.env.CATALOG_TEST_API_KEY
+        expect(yield* providers.available()).toEqual([])
+        expect(yield* integrations.list()).toMatchObject([
+          {
+            methods: [{ type: "env", names: ["CATALOG_TEST_API_KEY"] }],
+            connections: [],
+          },
+        ])
+        process.env.CATALOG_TEST_API_KEY = "restored"
         expect((yield* providers.available()).map((provider) => provider.id)).toContain(providerID)
       }),
     ),

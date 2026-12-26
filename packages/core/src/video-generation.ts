@@ -2,6 +2,7 @@ export * as VideoGeneration from "./video-generation.js"
 
 import { randomUUID } from "node:crypto"
 import path from "node:path"
+import type { VideoStatus } from "@opencode/ai/effect"
 import { and, eq, sql } from "drizzle-orm"
 import {
   type VideoCompleted,
@@ -11,6 +12,7 @@ import {
   type VideoJob,
   type VideoRunning,
 } from "@opencode/schema/generate"
+import type { Progress } from "@opencode/schema/job"
 import { Model } from "@opencode/schema/model"
 import { makeGlobalNode, Node } from "@opencode/util/effect/app-node"
 import { LayerNode } from "@opencode/util/effect/layer-node"
@@ -19,6 +21,7 @@ import { Clock, Context, Duration, Effect, Fiber, FiberMap, Layer, Option, Queue
 import { BlobStore } from "./blob-store.js"
 import { Database } from "./database/database.js"
 import { Generate } from "./generate.js"
+import { Job } from "./job.js"
 import { KV } from "./kv.js"
 import { LeaderLease } from "./kv/lease.js"
 import { KVTable } from "./kv/sql.js"
@@ -47,6 +50,8 @@ const PREFIX = "video:"
  */
 const LEADER = "video-leader"
 const TTL = Duration.minutes(1)
+/** Download failures worth another try; a refused or invalid request fails the same way again. */
+const RETRYABLE = new Set<Generate.ProviderRequestError["reason"]>(["provider", "overloaded", "rate_limit"])
 
 const WINDOWS_DRIVE_OR_UNC = /^(?:[A-Za-z]:[\\/]|\\\\|\/\/)/
 
@@ -84,7 +89,7 @@ export class Service extends Context.Service<Service, Interface>()("@opencode/Vi
 
 // `remote` is the provider's ID for the job; it never leaves this service.
 const fields = { model: Model.Ref, location: Location.Ref, created: Schema.Finite }
-const Job = Schema.Union([
+const JobRecord = Schema.Union([
   Schema.Struct({
     status: Schema.Literal("running"),
     remote: Schema.String,
@@ -106,15 +111,70 @@ const Job = Schema.Union([
     ...fields,
   }),
 ])
-type Job = typeof Job.Type
-type Running = Extract<Job, { status: "running" }>
+type JobRecord = typeof JobRecord.Type
+type Running = Extract<JobRecord, { status: "running" }>
 type Outcome =
   | { readonly status: "completed"; readonly blobs: readonly BlobStore.ID[] }
   | { readonly status: "error"; readonly reason: VideoErrorReason; readonly error: string }
 
-const decode = Schema.decodeUnknownOption(Job)
-const encode = Schema.encodeSync(Job)
+const decode = Schema.decodeUnknownOption(JobRecord)
+const encode = Schema.encodeSync(JobRecord)
 const decodeID = Schema.decodeUnknownOption(VideoID)
+
+function formatVideoMessage(status: Extract<VideoStatus, { status: "running" }>): string | undefined {
+  if (status.queuePosition !== undefined && status.queuePosition > 0) {
+    const parts = [`Queued (#${Math.round(status.queuePosition)})`]
+    if (status.queueWaitSeconds !== undefined && status.queueWaitSeconds > 0)
+      parts.push(`~${Math.round(status.queueWaitSeconds)}s wait`)
+    return parts.join(" · ")
+  }
+  const refining = status.phase?.toLowerCase() === "refining"
+  if (refining) {
+    if (status.refineStep !== undefined && status.refineTotal !== undefined)
+      return `Refining ${Math.round(status.refineStep)} of ${Math.round(status.refineTotal)}`
+    return "Refining"
+  }
+  const parts: string[] = []
+  if (status.renderedSeconds !== undefined) parts.push(`${Math.round(status.renderedSeconds)}s rendered`)
+  if (status.window !== undefined && status.totalWindows !== undefined)
+    parts.push(`Window ${Math.round(status.window)}/${Math.round(status.totalWindows)}`)
+  if (status.step !== undefined && status.totalSteps !== undefined && status.totalSteps > 0)
+    parts.push(`Step ${Math.round(status.step)}/${Math.round(status.totalSteps)}`)
+  if (parts.length > 0) return parts.join(" · ")
+  if (status.phase) return status.phase.charAt(0).toUpperCase() + status.phase.slice(1)
+  return undefined
+}
+
+export function toJobProgress(status: Extract<VideoStatus, { status: "running" }>): Progress | undefined {
+  const queued = status.queuePosition !== undefined && status.queuePosition > 0
+  const refining = status.phase?.toLowerCase() === "refining"
+  let progress = status.progress
+  let total: number | undefined
+  if (progress === undefined) {
+    if (refining && status.refineStep !== undefined && status.refineTotal !== undefined && status.refineTotal > 0) {
+      progress = status.refineStep
+      total = status.refineTotal
+    } else if (status.window !== undefined && status.totalWindows !== undefined && status.totalWindows > 0) {
+      progress = status.window
+      total = status.totalWindows
+    } else if (status.step !== undefined && status.totalSteps !== undefined && status.totalSteps > 0) {
+      progress = status.step
+      total = status.totalSteps
+    }
+  }
+  const message = formatVideoMessage(status)
+  const phase = status.phase ?? (queued ? "queued" : undefined)
+  const previews = status.previewUrls && status.previewUrls.length > 0 ? status.previewUrls : undefined
+  const out: Progress = {
+    ...(progress === undefined ? {} : { progress }),
+    ...(total === undefined ? {} : { total }),
+    ...(message === undefined ? {} : { message }),
+    ...(phase === undefined ? {} : { phase }),
+    ...(status.etaSeconds === undefined ? {} : { etaSeconds: status.etaSeconds }),
+    ...(previews === undefined ? {} : { previews }),
+  }
+  return Object.keys(out).length === 0 ? undefined : out
+}
 
 /**
  * Each job is a record in kv under `video:<id>`, written once the provider accepted it, so a restart resumes polling.
@@ -128,7 +188,9 @@ const layer = Layer.effect(
     const locations = yield* LocationServiceMap.Service
     const blobs = yield* BlobStore.Service
     const kv = yield* KV.Service
-    const db = (yield* Database.Service).db
+    const jobs = Option.getOrUndefined(yield* Effect.serviceOption(Job.Service))
+    const database = yield* Database.Service
+    const db = database.db
     const scope = yield* Effect.scope
     const owner = randomUUID()
     // The same base-config Location the generate routes use.
@@ -214,7 +276,10 @@ const layer = Layer.effect(
     })
 
     // A status read that fails is tried again at the next check: the provider may be briefly unavailable.
-    const check = Effect.fnUntraced(function* (id: VideoID, job: Running, now: number) {
+    const check = Effect.fnUntraced(function* (id: VideoID, now: number) {
+      // Read again rather than trust the tick's scan, which can predate a check of this job that finished since.
+      const job = yield* load(id)
+      if (job?.status !== "running") return
       if (now >= job.created + Duration.toMillis(DEADLINE))
         return yield* finish(id, job, {
           status: "error",
@@ -228,13 +293,25 @@ const layer = Layer.effect(
           ),
         ),
       )
-      if (status.status === "running") return
-      if (status.status === "error") {
-        const reason = status.reason ?? "failed"
-        return yield* finish(id, job, { status: "error", reason, error: `The provider reported the job as ${reason}` })
+      if (status.status === "running") {
+        const next = toJobProgress(status)
+        if (next && jobs) yield* jobs.progress(id, next)
+        return
       }
+      if (status.status === "failed")
+        return yield* finish(id, job, { status: "error", reason: "failed", error: status.error.message })
+      if (status.status !== "completed")
+        return yield* finish(id, job, {
+          status: "error",
+          reason: status.status,
+          error: `The provider reported the job as ${status.status}`,
+        })
       const outcome = yield* download(job).pipe(
-        Effect.retry({ times: 2, schedule: Schedule.exponential("1 second") }),
+        Effect.retry({
+          times: 2,
+          schedule: Schedule.exponential("1 second"),
+          while: (error) => error._tag === "Generate.ProviderRequestError" && RETRYABLE.has(error.reason),
+        }),
         Effect.map((written): Outcome => ({ status: "completed", blobs: written })),
         Effect.catch((error) => Effect.succeed<Outcome>({ status: "error", reason: "failed", error: error.message })),
       )
@@ -293,8 +370,9 @@ const layer = Layer.effect(
       const job = yield* load(id)
       if (!job) return yield* new NotFoundError({ id, message: `Video not found: ${id}` })
       if (job.status !== "running") return
-      yield* FiberMap.remove(checks, id)
+      // Recorded before the running check stops, so a tick can't start another check in between.
       yield* finish(id, job, { status: "error", reason: "cancelled", error: "The video generation was cancelled" })
+      yield* FiberMap.remove(checks, id)
       // Best effort: some providers can't cancel, and the paid job then runs to completion on their side. Forked, so a
       // slow provider doesn't hold up the cancel, which is already recorded.
       yield* generate(job.location, (service) => service.video.cancel(job.model, job.remote)).pipe(
@@ -311,7 +389,7 @@ const layer = Layer.effect(
         const id = Option.getOrUndefined(decodeID(row.key.slice(PREFIX.length)))
         const job = Option.getOrUndefined(decode(row.value))
         if (!job || expired(job, now)) return kv.remove(row.key).pipe(Effect.as([]))
-        return Effect.succeed(id && job.status === "running" ? [{ id, job }] : [])
+        return Effect.succeed(id && job.status === "running" ? [id] : [])
       })).flat()
       const leading =
         running.length > 0 &&
@@ -323,8 +401,7 @@ const layer = Layer.effect(
       if (!leading) return yield* FiberMap.clear(checks)
       yield* Effect.forEach(
         running,
-        (entry) =>
-          FiberMap.run(checks, entry.id, check(entry.id, entry.job, now).pipe(Effect.ignore), { onlyIfMissing: true }),
+        (id) => FiberMap.run(checks, id, check(id, now).pipe(Effect.ignore), { onlyIfMissing: true }),
         { discard: true },
       )
     })
@@ -340,7 +417,7 @@ const layer = Layer.effect(
 )
 
 // A job that never recorded finishing is treated as finished at its deadline.
-function expired(job: Job, now: number) {
+function expired(job: JobRecord, now: number) {
   const finished = job.status === "running" ? job.created + Duration.toMillis(DEADLINE) : job.finished
   return finished + Duration.toMillis(RETENTION) <= now
 }
@@ -361,5 +438,5 @@ export const unsupportedLayer = Layer.succeed(
 export const node: LayerNode.Provider<Service, never, typeof Node.tags.values.global> = makeGlobalNode({
   service: Service,
   layer,
-  deps: [BlobStore.node, Database.node, Global.node, KV.node, LocationServiceMap.node],
+  deps: [BlobStore.node, Database.node, Global.node, Job.node, KV.node, LocationServiceMap.node],
 })

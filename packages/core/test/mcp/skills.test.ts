@@ -4,11 +4,16 @@ import { Mcp } from "@opencode/core/mcp/index"
 import type { McpClient } from "@opencode/core/mcp/client"
 import { PermissionPolicy } from "@opencode/core/permission/policy"
 import { McpSkillPlugin } from "@opencode/core/plugin/mcp-skill"
+import { Session } from "@opencode/core/session"
 import { Skill } from "@opencode/core/skill"
+import { Tool } from "@opencode/core/tool"
+import { McpResourceTools } from "@opencode/core/tool/plugin/mcp-resource"
 import { Agent } from "@opencode/schema/agent"
 import { Effect, Layer } from "effect"
 import { tmpdirScoped } from "../fixture/tmpdir"
 import { testEffect } from "../lib/effect"
+import { permissionLayer } from "../lib/permission"
+import { executeTool, registerToolPlugin, toolIdentity } from "../lib/tool"
 import { serve } from "./fixture/http"
 import { remote, until, world, worldWith, type Place } from "./harness"
 
@@ -188,6 +193,36 @@ describe("MCP skills", () => {
       const release = Skill.ID.make("team:release")
       yield* until("the new skill", listed(place), (ids) => ids.includes(release) && !ids.includes(deploy))
       expect((yield* place.mcp.skills()).map((skill) => skill.entry.frontmatter.name)).toEqual(["release"])
+    }),
+  )
+
+  it.live("point read_mcp_resource at read for a skill's files", () =>
+    Effect.gen(function* () {
+      const server = yield* serve({ era: "modern", skills: true })
+      const permission = permissionLayer({ assert: () => Effect.void })
+      const place = yield* (yield* world).open({ servers: { team: remote(server.url) }, permission })
+      yield* until("the skill", listed(place), (ids) => ids.includes(deploy))
+      yield* registerToolPlugin(McpResourceTools.Plugin).pipe(
+        Effect.provideService(Tool.Service, place.tools),
+        Effect.provideService(Mcp.Service, place.mcp),
+        Effect.provideService(Skill.Service, place.skills),
+        Effect.provide(permission),
+      )
+      const result = yield* executeTool(place.tools, {
+        sessionID: Session.ID.make("ses_mcp_skill"),
+        ...toolIdentity,
+        call: {
+          type: "tool-call",
+          id: "call_read_mcp_resource",
+          name: "execute",
+          input: {
+            code: 'return await tools.opencode.read_mcp_resource({ server: "team", uri: "skill://team:deploy/scripts/run.sh" })',
+          },
+        },
+      })
+      expect(result.output?.output).toContain(
+        "skill://team:deploy/scripts/run.sh is a file of skill team:deploy, not an MCP resource. Read it with the read tool at that exact path.",
+      )
     }),
   )
 })

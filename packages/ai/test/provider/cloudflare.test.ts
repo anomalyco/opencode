@@ -1,7 +1,7 @@
 import { describe, expect } from "bun:test"
 import { ConfigProvider, Effect, Schema } from "effect"
 import { HttpClientRequest } from "effect/http"
-import { ai, StreamEvent, Message } from "../../src/effect.js"
+import { ai, StreamEvent, Message, ToolCallPart, ToolResultPart } from "../../src/effect.js"
 import { CloudflareAIGateway } from "../../src/providers/cloudflare-ai-gateway.js"
 import { CloudflareWorkersAI } from "../../src/providers/cloudflare-workers-ai.js"
 import { compileRequest } from "../../src/route/client.js"
@@ -141,6 +141,36 @@ describe("Cloudflare", () => {
     }),
   )
 
+  it.effect("sends per-request apiKey in cf-aig-authorization on native gateway endpoints", () =>
+    Effect.gen(function* () {
+      const provider = CloudflareAIGateway.cloudflareAIGateway({
+        accountId: "test-account",
+        gatewayApiKey: "k1",
+      })
+      const requests: Array<Request> = []
+      const capture = dynamicResponse((input) =>
+        Effect.gen(function* () {
+          requests.push(yield* HttpClientRequest.toWeb(input.request).pipe(Effect.orDie))
+          return input.respond("", { status: 400 })
+        }),
+      )
+      yield* ai
+        .generate(ai.request({ model: provider.model("gpt-5", { api: "responses" }), prompt: "Hi", apiKey: "k2" }))
+        .pipe(Effect.provide(capture), Effect.ignore)
+      yield* ai
+        .generate(
+          ai.request({ model: provider.model("claude-sonnet-4-6", { api: "messages" }), prompt: "Hi", apiKey: "k2" }),
+        )
+        .pipe(Effect.provide(capture), Effect.ignore)
+
+      expect(requests).toHaveLength(2)
+      requests.forEach((request) => {
+        expect(request.headers.get("cf-aig-authorization")).toBe("Bearer k2")
+        expect(request.headers.get("authorization")).toBeNull()
+      })
+    }),
+  )
+
   it.effect("sends the default gateway ID to the REST API", () =>
     Effect.gen(function* () {
       const prepared = yield* compileRequest(
@@ -249,6 +279,38 @@ describe("Cloudflare", () => {
         messages: [{ role: "user", content: "Say hello." }],
         stream: true,
       })
+    }),
+  )
+
+  it.effect("replays tool-call-only assistant messages with empty content", () =>
+    Effect.gen(function* () {
+      const workers = CloudflareWorkersAI.cloudflareWorkersAI({ accountId: "test-account", apiKey: "test-token" })
+      const gateway = CloudflareAIGateway.cloudflareAIGateway({
+        accountId: "test-account",
+        gatewayId: "test-gateway",
+        apiKey: "test-token",
+      })
+      const content = (model: ReturnType<typeof workers.model>) =>
+        compileRequest(
+          ai.request({
+            model,
+            messages: [
+              Message.user("Weather?"),
+              Message.assistant([ToolCallPart.make({ id: "call_1", name: "weather", input: {} })]),
+              Message.tool(ToolResultPart.make({ id: "call_1", name: "weather", result: "sunny" })),
+            ],
+          }),
+        ).pipe(Effect.map((prepared) => (prepared.body.messages as Array<{ content: unknown }>)[1]?.content))
+
+      const packaged = CloudflareAIGateway.model("workers-ai/@cf/openai/gpt-oss-120b", {
+        accountId: "test-account",
+        apiKey: "test-token",
+      })
+      expect(packaged.compatibility?.requireAssistantContent).toBe(true)
+      expect(yield* content(packaged)).toBe("")
+      expect(yield* content(workers.model("@cf/qwen/qwen3.8-27b"))).toBe("")
+      expect(yield* content(gateway.model("workers-ai/@cf/openai/gpt-oss-120b"))).toBe("")
+      expect(yield* content(gateway.model("xai/grok-4.6"))).toBeNull()
     }),
   )
 

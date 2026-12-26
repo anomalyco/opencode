@@ -2,7 +2,7 @@
   "root": {
     "data-spacer": "line",
     "data-hero-install": "off",
-    "data-home-announcement": "off",
+    "data-home-announcement": "on",
     "data-logo": "icon",
     "data-selection": null,
     "data-blue": null,
@@ -32,7 +32,7 @@
     ["[data-component=\"nav\"]", "data-variant", "index"],
     ["[data-component=\"hero\"][data-design~=\"hero\"]", "data-variant", "three-up"],
     ["[data-section=\"openSource\"]", "data-oss-variant", "current"],
-    ["[data-component=\"announcement\"]", "data-style", "text"],
+    ["[data-component=\"announcement\"]", "data-style", "chip"],
     ["[data-component=\"announcement-banner\"]", "data-label", "badge"],
     ["[data-component=\"provider-logos\"]", "data-variant", "none"],
     ["[data-section=\"getStarted\"]", "data-style", "steps"],

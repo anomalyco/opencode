@@ -5,7 +5,7 @@
 
 cd "$(posix "$1")"
 manifest=$(mktemp)
-find . -type f ! -name SHA256SUMS | sed 's|^\./||' | LC_ALL=C sort | while IFS= read -r file; do sha256 "$file"; done > "$manifest"
+find . -type f ! -path ./SHA256SUMS | sed 's|^\./||' | LC_ALL=C sort | while IFS= read -r file; do sha256 "$file"; done > "$manifest"
 mv "$manifest" SHA256SUMS
 cat SHA256SUMS >&2
 sha256 SHA256SUMS | cut -c1-64

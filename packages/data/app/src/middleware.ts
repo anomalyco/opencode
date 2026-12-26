@@ -13,7 +13,8 @@ import { fromPathname, LOCALE_HEADER, pageUrl, parseLocale, prefersMarkdown, rou
 import { parsePath, type Target, type TextFormat } from "./lib/data-path"
 import { noindexOutsideProduction } from "./lib/noindex"
 import { loadComparePage, loadHomePage, loadLabPage, loadModelPage } from "./lib/page-data"
-import { labOgCard, modelOgCard } from "./og/card-data"
+import { modelNameOverride } from "./lib/model-name"
+import { compareOgCard, labOgCard, modelOgCard } from "./og/card-data"
 import { ogResponse } from "./og/response"
 import { canonicalModelEntry, catalogModelPath, findModelCatalogLab, loadModelCatalog } from "./routes/model-catalog"
 import { statsPageCacheControl } from "./routes/stats-cache"
@@ -66,7 +67,7 @@ const pageMiddleware = createMiddleware({
         path,
         version: url.searchParams.get("v"),
         head: request.method === "HEAD",
-        card: () => loadOgCard(parsed.target),
+        card: () => loadOgCard(parsed.target, path.slice(0, -parsed.extension.length)),
       })
     return formatResponse(await render(parsed.target, format), format, { negotiated, head: request.method === "HEAD" })
   },
@@ -86,9 +87,11 @@ async function canonicalPath(target: Target) {
   return entry && catalogModelPath(entry)
 }
 
-async function loadOgCard(target: Target) {
+// `path` is the page's, which a comparison card's version names; lab and model cards take theirs from the catalog.
+async function loadOgCard(target: Target, path: string) {
   if (target.kind === "lab") return labOgCard(await loadLabPage(target.lab))
   if (target.kind === "model") return modelOgCard(await loadModelPage(target.lab, target.model))
+  if (target.kind === "compare") return compareOgCard({ path, ...(await loadComparePage(target.params)) })
   return undefined
 }
 
@@ -112,7 +115,11 @@ async function render(target: Target, format: TextFormat): Promise<Rendered> {
   }
   if (target.kind === "model") {
     const data = await loadModelPage(target.lab, target.model)
-    const name = data.catalog.entry?.name ?? data.stats?.model ?? target.model
+    const name =
+      modelNameOverride(data.stats?.model ?? target.model) ??
+      data.catalog.entry?.name ??
+      data.stats?.model ??
+      target.model
     return {
       body: format === "json" ? modelJson(data, name) : modelMarkdown(data, name),
       path: data.path,

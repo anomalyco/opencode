@@ -138,7 +138,7 @@ export const dict = {
   "home.noRetentionTitle": "Sem dados de retenção",
   "home.noRetentionDescription": "A retenção aparece quando há uma semana completa de retorno disponível.",
   "home.comparisonsTitle": "Comparações de modelos",
-  "home.comparisonsDescription": "Pares de modelos populares da classificação.",
+  "home.comparisonsDescription": "Com base no uso em todos os produtos OpenCode.",
   "table.rank": "Posição",
   "newModels.releasedBy": "{{author}}, lançado em {{date}}",
   "newModels.released": "Lançado em {{date}}",
@@ -153,7 +153,7 @@ export const dict = {
   "retention.aria": "{{model}}, {{rate}} de retenção semanal, {{users}} semanas de usuário elegíveis",
   "compare.detail.topTwo": "Dois primeiros por uso recente",
   "compare.detail.leaderChallenger": "Líder vs. desafiante",
-  "compare.detail.adjacent": "Par adjacente na classificação",
+  "compare.detail.adjacent": "Segundo vs. terceiro",
   "compare.detail.topAlternative": "Alternativa ao modelo principal",
   "lab.title": "Uso e ranking de modelos de IA da {{lab}} | OpenCode Data",
   "lab.description":

@@ -1,7 +1,6 @@
 import { Effect, Schema } from "effect"
 import { Api } from "../api.js"
 import { EmbeddingResponse, type EmbeddingRequest } from "../embedding.js"
-import { EmbeddingRoute } from "../route/embedding.js"
 import { MediaProtocol } from "../route/media-protocol.js"
 import { mergeJsonRecords } from "../schema/index.js"
 import type { OptionsInput } from "./google-embed-content.js"
@@ -23,24 +22,23 @@ const Response = Schema.Struct({
   truncated: Schema.optional(Schema.Boolean),
 })
 
-const decodeDocument = MediaProtocol.identity({ id: ID, name: NAME, provider: "google-vertex" }).decodeJson(Response)
+const route = MediaProtocol.identity({ id: ID, name: NAME, provider: "google-vertex" })
+const decodeDocument = route.decodeJson(Response)
 
 /** Vertex `embedContent`: one content per request, with options under `embedContentConfig`. */
-export const protocol = EmbeddingRoute.protocol({
-  id: ID,
-  name: NAME,
+export const protocol: Api.Embedding["protocol"] = MediaProtocol.inline(route, {
   body: {
     from: Effect.fn("GoogleVertexEmbedContent.fromRequest")(function* (request: EmbeddingRequest) {
       const contents = yield* Effect.forEach(request.values, (value) => GeminiEmbedContent.content(NAME, value))
       const fields = GeminiEmbedContent.config(request)
-      return (
+      return MediaProtocol.json(
         mergeJsonRecords(
           {
             content: contents[0],
             ...(Object.keys(fields).length === 0 ? {} : { embedContentConfig: fields }),
           },
           request.http?.body,
-        ) ?? {}
+        ) ?? {},
       )
     }),
   },
@@ -51,7 +49,7 @@ export const protocol = EmbeddingRoute.protocol({
         embeddings: [output.value.embedding.values],
         usage: GeminiEmbedContent.usage(output.value.usageMetadata),
         native: {
-          [context.metadataKey]: {
+          [MediaProtocol.metadataKey(context.request.model)]: {
             ...(output.value.usageMetadata === undefined ? {} : { usageMetadata: output.value.usageMetadata }),
             ...(output.value.truncated === undefined ? {} : { truncated: output.value.truncated }),
           },

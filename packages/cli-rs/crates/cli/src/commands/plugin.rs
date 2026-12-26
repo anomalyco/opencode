@@ -78,8 +78,7 @@ fn types(dir: Option<&str>) -> error::Result<()> {
     crate::output::print(&format!("wrote {}\nwrote {}\n", stub.display(), globals.display()))
 }
 
-/// Validates a script plugin directory's manifest and sources, type-checks its JavaScript entry with `tsc`, and
-/// compiles it.
+/// Validates a script plugin directory's manifest and sources, compiles it, and type-checks its entry with `tsc`.
 #[cfg(script)]
 fn check(dir: &Path) -> error::Result<()> {
     if !dir.is_dir() {
@@ -91,11 +90,13 @@ fn check(dir: &Path) -> error::Result<()> {
     let sources = opencode_plugin::script::read(dir).map_err(error::Error::msg)?;
     let manifest = opencode_plugin::script::parse_manifest(&sources).map_err(error::Error::msg)?;
     sources.text(&manifest.entry).map_err(error::Error::msg)?;
-    // The build first: its refusals (a .ts import) are the loader's, worded the same, where tsc would report them its
-    // own way.
+    // The build first: its refusals (an `enum`) are the loader's, worded the same, where tsc would report them its own
+    // way.
     opencode_plugin::script::Built::new(&sources).map_err(error::Error::msg)?;
 
-    let root = std::fs::canonicalize(dir)?;
+    // Without Windows' verbatim prefix (`\\?\`): TypeScript 7 refuses such a path, and 5 prints it in its errors.
+    let root = opencode_util::path::realpath(dir)
+        .ok_or_else(|| error::Error::msg(format!("{}: cannot be resolved", dir.display())))?;
     typecheck(&root, &root.join(&manifest.entry))?;
 
     let count = sources.files().filter(|(path, _)| *path != opencode_plugin::source::MANIFEST).count();
@@ -107,7 +108,7 @@ fn typecheck(root: &Path, entry: &Path) -> error::Result<()> {
     use std::io::{ErrorKind, Write};
 
     let temp = opencode_util::temp::tempdir()?;
-    let temp_root = std::fs::canonicalize(temp.path()).unwrap_or_else(|_| temp.path().to_path_buf());
+    let temp_root = opencode_util::path::realpath(temp.path()).unwrap_or_else(|| temp.path().to_path_buf());
     let globals = temp_root.join(GLOBALS_FILE);
     let stub = temp_root.join(STUB_FILE);
     std::fs::write(&globals, opencode_plugin::SCRIPT_GLOBALS)?;
@@ -120,6 +121,8 @@ fn typecheck(root: &Path, entry: &Path) -> error::Result<()> {
             "noLib": true,
             "allowJs": true,
             "checkJs": true,
+            "allowImportingTsExtensions": true,
+            "erasableSyntaxOnly": true,
             "target": "es2023",
             "types": [],
             "module": "preserve",
@@ -131,7 +134,9 @@ fn typecheck(root: &Path, entry: &Path) -> error::Result<()> {
 
     let tsc = std::env::var_os("OPENCODE_TSC")
         .filter(|value| !value.is_empty())
-        .map_or_else(|| PathBuf::from(if cfg!(windows) { "tsc.cmd" } else { "tsc" }), PathBuf::from);
+        .map(PathBuf::from)
+        .or_else(tsc_on_path)
+        .unwrap_or_else(|| PathBuf::from("tsc"));
     let result =
         std::process::Command::new(&tsc).current_dir(root).arg("-p").arg(&config).output().map_err(|error| {
             if error.kind() == ErrorKind::NotFound {
@@ -149,6 +154,22 @@ fn typecheck(root: &Path, entry: &Path) -> error::Result<()> {
         return Err(Exit(1).into());
     }
     Ok(())
+}
+
+/// Where Windows finds `tsc`: npm and pnpm install a `tsc.cmd`, Bun a `tsc.exe`, and `Command` alone finds only the
+/// `.exe`. Elsewhere `Command` looks it up.
+#[cfg(script)]
+fn tsc_on_path() -> Option<PathBuf> {
+    if !cfg!(windows) {
+        return None;
+    }
+    opencode_service::ts_command::search(
+        &std::env::var_os("PATH")?,
+        std::env::var_os("PATHEXT").as_deref(),
+        "tsc",
+        |path| path.is_file(),
+        |path| std::fs::read_to_string(path).ok(),
+    )
 }
 
 /// Rewrites `tsc` diagnostic file paths so plugin files print relative to `root` and temporary stub paths drop the
@@ -206,7 +227,7 @@ fn normalize_path(path: &Path) -> PathBuf {
 fn add() -> error::Result<()> {
     let config = CliConfig::new(&Paths::from_env()?);
     let before = targets(&config);
-    let child = delegate::spawn(&TsCommand::from_env(), std::env::args_os().skip(1))?;
+    let child = delegate::spawn(&TsCommand::from_env()?, std::env::args_os().skip(1))?;
     let code = delegate::exit_code(crate::signals::wait_child("plugin add", child, false)?);
     if code != 0 {
         return Err(Exit(u8::try_from(code).unwrap_or(1)).into());

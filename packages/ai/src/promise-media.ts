@@ -3,27 +3,24 @@ export * as Media from "./promise-media.js"
 import { type FetchMiddleware, fromFetch } from "./fetch-middleware.js"
 import { Media } from "./media.js"
 
-// `Media` for the Promise API: the Effect constructors with download `middleware` typed like `RunOptions.middleware`.
-// `Media.file` and `Media.write` stay Effect-only; Promise callers use `ai.file`, `ai.write`, `ai.bytes` and friends.
+// `Media` for the Promise API: the Effect constructors with download `middleware` typed like `RunOptions.middleware`,
+// and Effect Schema objects exported as types only where callers need the type.
 
-export {
-  AspectRatio,
-  Asset,
-  AssetEncoded,
-  AssetSchema,
-  detectMediaType,
-  ImageAssetSchema,
-  image,
-  Info,
-  Kind,
-  kindOf,
-  make,
-  Source,
-} from "./media.js"
-export type { Data, ImageAsset, Inline, Input } from "./media.js"
+export { detectMediaType, fromToolFile, image, kindOf, make } from "./media.js"
+export type { AspectRatio, Data, ImageAsset, Info, Inline, Input, Kind, Source } from "./media.js"
+
+/**
+ * `Media.Asset`, constructed without download `middleware`: pass fetch-typed `middleware` to `from`, `url` and the
+ * other constructors.
+ */
+export const Asset: new (input: Asset.Input) => Asset = Media.Asset
+export type Asset = Media.Asset
+export declare namespace Asset {
+  export type Input = Omit<Media.Asset.Input, "middleware">
+}
 
 export type AssetOptions = Omit<Media.AssetOptions, "middleware"> & {
-  /** Middleware for downloading a `url` source, with fetch types; see `Media.Asset.Input.middleware`. */
+  /** Middleware for downloading a `url` source, with fetch types. */
   readonly middleware?: FetchMiddleware
 }
 

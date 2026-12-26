@@ -113,6 +113,7 @@ async function withSession(run: (setup: Setup) => Promise<void>, history = messa
   }, createEventStream())
   const server = Bun.serve({ port: 0, idleTimeout: 0, fetch: (request) => calls.fetch(request) })
   const { run: runApp } = await import("../src/app")
+  const ready = Promise.withResolvers<void>()
   const task = Effect.runPromise(
     runApp({
       app: { name: "test", version: "test", channel: "test" },
@@ -123,11 +124,12 @@ async function withSession(run: (setup: Setup) => Promise<void>, history = messa
       },
       packages: { prepare: async () => ({ directory: "" }) },
       args: { sessionID: session.id },
-      terminalHandoff: async () => ({ renderer: setup.renderer, mode: "dark", complete: () => {} }),
+      terminalHandoff: async () => ({ renderer: setup.renderer, mode: "dark", complete: ready.resolve }),
       log: () => {},
     }).pipe(Effect.provide(Global.layerWith({ state: state.path })), Effect.provide(FileSystem.layerNoop({}))),
   )
   try {
+    await Promise.race([ready.promise, task])
     await setup.waitForFrame((frame) =>
       frame.includes(history === messages ? "Turn 5 answer" : history === tall ? "Tall answer" : "1 command"),
     )

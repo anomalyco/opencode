@@ -41,7 +41,7 @@ describe("Google Interactions Video recorded", () => {
         const response = yield* ai.video.result(model, job.id)
         expect(response.videos).toHaveLength(1)
         expect(response.videos[0].mediaType).toBe("video/mp4")
-        expect((yield* response.videos[0].bytes()).length).toBeGreaterThan(0)
+        expect((yield* ai.bytes(response.videos[0])).length).toBeGreaterThan(0)
       }),
     { timeout: 15 * 60 * 1000 },
   )

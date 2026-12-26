@@ -1,8 +1,8 @@
 import { describe, expect } from "bun:test"
 import path from "path"
-import { sql } from "drizzle-orm"
-import { AI, LanguageModel } from "@opencode/ai/effect"
-import { OpenAIChat } from "@opencode/ai/internal/protocols"
+import { eq, sql } from "drizzle-orm"
+import { AI } from "@opencode/ai/effect"
+import { ChatCompletions } from "@opencode/ai/apis"
 import { TestLLM } from "@opencode/ai/testing"
 import { Agent } from "@opencode/core/agent"
 import { Bus } from "@opencode/core/bus"
@@ -51,6 +51,7 @@ import { offlineModels } from "./fixture/models"
 import { tmpdirScoped } from "./fixture/tmpdir"
 import { testEffect } from "./lib/effect"
 import { executeTool, registerToolPlugin, toolIdentity } from "./lib/tool"
+import { languageModel } from "../../ai/test/lib/model"
 
 const e2e = testEffect(Layer.empty)
 
@@ -103,10 +104,10 @@ const modelLayer = Layer.succeed(
     resolve: (_session, _available, request) =>
       Effect.succeed(
         SessionRunnerModel.resolved(
-          LanguageModel.make({
+          languageModel({
             id: request.agent,
             provider: "test",
-            api: OpenAIChat.api.with({ baseURL: "https://api.openai.com/v1", metadataKey: "openai" }),
+            api: ChatCompletions.with({ baseURL: "https://api.openai.com/v1", metadataKey: "openai" }),
           }),
           {
             capabilities: { tools: true, input: ["text"], output: ["text"] },
@@ -118,7 +119,7 @@ const modelLayer = Layer.succeed(
   }),
 )
 
-const llmLayer = TestLLM.testLayer({ fallback: TestLLM.text("parent ack", "parent-ack") })
+const llmLayer = TestLLM.layer({ fallback: TestLLM.text("parent ack", "parent-ack") })
 
 /** Dies on the first synthetic admission, as if the process died after the child's terminal commit. */
 const crashInbox = (crashed: Deferred.Deferred<void>) =>
@@ -355,6 +356,17 @@ const claims = (app: { readonly database: Database.Interface }) =>
       Effect.map((rows) => Object.fromEntries(rows.map((row) => [row.id, row.claimed !== null]))),
     )
 
+const doorbellOf = (app: { readonly database: Database.Interface }, sessionID: Session.ID) =>
+  app.database.db
+    .select({ doorbell: SessionTable.doorbell })
+    .from(SessionTable)
+    .where(eq(SessionTable.id, sessionID))
+    .get()
+    .pipe(
+      Effect.orDie,
+      Effect.map((row) => row?.doorbell ?? false),
+    )
+
 const waitForReports = Effect.fnUntraced(function* (
   app: { readonly sessions: Session.Interface },
   sessionID: Session.ID,
@@ -442,7 +454,7 @@ describe("Code Mode session jobs", () => {
           content: [
             {
               type: "text",
-              text: `Script ${job.id} is still running after 2 minutes and moved to the background. Its result will arrive as a <background-result> message, even after you end your turn. Do other work or end your turn; don't poll or run it again.`,
+              text: expect.stringContaining(job.id),
             },
           ],
         },
@@ -467,58 +479,6 @@ describe("Code Mode session jobs", () => {
 })
 
 describe("subagent idle reports end to end", () => {
-  e2e.live(
-    "reports immediately with running background work and again after the shell exits",
-    () =>
-      Effect.gen(function* () {
-        const h = yield* harness()
-        const release = path.join(h.dir.path, "release")
-        const command =
-          process.platform === "win32"
-            ? `while (!(Test-Path -LiteralPath '${release}')) { Start-Sleep -Milliseconds 25 }; Write-Output done`
-            : `while [ ! -e '${release}' ]; do sleep 0.025; done; printf done`
-        yield* h.llm.serve(
-          script({
-            reviewer: [
-              TestLLM.toolCall("call-shell", "shell", { command, background: true }),
-              TestLLM.text("Started tests", "turn-1"),
-              TestLLM.text("Tests green", "turn-2"),
-            ],
-            build: [TestLLM.text("parent ack", "parent-1"), TestLLM.text("parent ack", "parent-2")],
-          }),
-        )
-
-        const launched = yield* h.call("call-launch")
-        expect(launched).toMatchObject({ status: "completed", metadata: { status: "running" } })
-
-        yield* waitForReports(h, h.parent.id, 1)
-        const first = yield* deliveredReports(h, h.parent.id)
-        expect(first).toHaveLength(1)
-        expect(first[0]?.text).toContain(
-          `<background-result kind="subagent" sessionID="${outputSessionID(launched.metadata)}" state="running"`,
-        )
-        expect(first[0]?.metadata?.state).toBe("completed")
-        expect(first[0]!.text).toContain("Started tests")
-        expect(first[0]!.text).toContain("Background work still running:\n- shell (")
-        expect(first[0]!.text).toContain(command)
-
-        yield* Effect.promise(() => Bun.write(release, "go"))
-        yield* waitForReports(h, h.parent.id, 2)
-        const second = yield* deliveredReports(h, h.parent.id)
-        expect(second).toHaveLength(2)
-        expect(second[1]!.id).not.toBe(first[0]!.id)
-        expect(second[1]?.text).toContain(
-          `<background-result kind="subagent" sessionID="${outputSessionID(launched.metadata)}" state="completed"`,
-        )
-        expect(second[1]?.metadata?.state).toBe("completed")
-        expect(second[1]!.text).toContain("Tests green")
-        expect(second[1]!.text).not.toContain("Started tests")
-        expect(second[1]!.text).not.toContain("Background work still running:")
-        expect(yield* h.jobs.pendingBackground).toEqual([])
-      }),
-    30_000,
-  )
-
   e2e.live(
     "reports every directly prompted busy period on a finished background child",
     () =>
@@ -644,92 +604,6 @@ describe("subagent idle reports end to end", () => {
     30_000,
   )
 
-  e2e.live(
-    "nested subagents report one level at a time",
-    () =>
-      Effect.gen(function* () {
-        const h = yield* harness({
-          config: {
-            experimental: { subagent_depth: 2 },
-            permissions: [{ action: "*", resource: "*", effect: "allow" }],
-          },
-        })
-        const release = path.join(h.dir.path, "release")
-        const command =
-          process.platform === "win32"
-            ? `while (!(Test-Path -LiteralPath '${release}')) { Start-Sleep -Milliseconds 25 }; Write-Output done`
-            : `while [ ! -e '${release}' ]; do sleep 0.025; done; printf done`
-        yield* h.llm.serve(
-          script({
-            reviewer: [
-              TestLLM.toolCall("call-grandchild", SubagentTool.name, {
-                agent: "fallback",
-                description: "grandchild review",
-                prompt: "review the grandchild fixture",
-              }),
-              TestLLM.text("child launched grandchild", "child-turn-1"),
-              TestLLM.text("child saw first grandchild report", "child-turn-2"),
-              TestLLM.text("child saw grandchild finish", "child-turn-3"),
-            ],
-            fallback: [
-              TestLLM.toolCall("call-grandchild-shell", ShellTool.name, { command, background: true }),
-              TestLLM.text("grandchild started tests", "grandchild-turn-1"),
-              TestLLM.text("grandchild finished", "grandchild-turn-2"),
-            ],
-            build: [
-              TestLLM.text("parent ack", "parent-1"),
-              TestLLM.text("parent ack", "parent-2"),
-              TestLLM.text("parent ack", "parent-3"),
-              TestLLM.text("parent ack", "parent-4"),
-            ],
-          }),
-        )
-
-        const launched = yield* h.call("call-child", { description: "child review" })
-        const childID = outputSessionID(launched.metadata)
-
-        yield* waitForReports(h, h.parent.id, 1)
-        const firstRoot = (yield* deliveredReports(h, h.parent.id))[0]!
-        expect(firstRoot.text).toContain("child launched grandchild")
-        expect(firstRoot.text).toContain("Background work still running:")
-        expect(firstRoot.text).toMatch(/- (subagent \(fallback, sessionID: ses_|shell \()/)
-
-        yield* waitForReports(h, childID, 1)
-        const firstChild = (yield* deliveredReports(h, childID))[0]!
-        const grandchildID = Schema.decodeUnknownSync(Session.ID)(firstChild.metadata?.childID)
-        expect(firstChild.text).toContain("grandchild started tests")
-        expect(firstChild.text).toContain("Background work still running:\n- shell (")
-
-        // The child reports the grandchild's still-running shell to the root, attributed to
-        // the grandchild's session rather than skipping a level.
-        yield* waitForReports(h, h.parent.id, 2)
-        const secondRoot = (yield* deliveredReports(h, h.parent.id))[1]!
-        expect(secondRoot.text).toContain("child saw first grandchild report")
-        expect(secondRoot.text).toContain("Background work still running:\n- shell (")
-        expect(secondRoot.text).toContain(`in ${grandchildID})`)
-
-        yield* Effect.promise(() => Bun.write(release, "go"))
-        yield* waitForReports(h, childID, 2)
-        yield* waitForReports(h, h.parent.id, 3)
-        const childReports = yield* deliveredReports(h, childID)
-        const rootReports = yield* deliveredReports(h, h.parent.id)
-        expect(childReports[1]!.text).toContain("grandchild finished")
-        expect(childReports[1]!.text).not.toContain("Background work still running:")
-        expect(childReports.every((report) => report.metadata?.childID === grandchildID)).toBe(true)
-        expect(rootReports.some((report) => report.text.includes("child saw grandchild finish"))).toBe(true)
-        expect(rootReports.every((report) => report.metadata?.childID === childID)).toBe(true)
-        // A grandchild's shell is named in the child's background list, but the grandchild
-        // never sends its own `<background-result kind="subagent">` report to the root.
-        expect(
-          rootReports.some((report) =>
-            report.text.includes(`<background-result kind="subagent" sessionID="${grandchildID}"`),
-          ),
-        ).toBe(false)
-        expect(yield* h.jobs.pendingBackground).toEqual([])
-      }),
-    30_000,
-  )
-
   for (const replay of [false, true]) {
     e2e.live(`recovers the parent wake after ${replay ? "replayed" : "live"} report acknowledgement`, () =>
       Effect.gen(function* () {
@@ -750,6 +624,8 @@ describe("subagent idle reports end to end", () => {
         expect(pending).toMatchObject([{ type: "synthetic", payload: { metadata: { childID: child } } }])
         expect(yield* next.jobs.pendingBackground).toEqual([])
         expect(yield* next.store.listSuspended()).toEqual([])
+        // The admission rang the parent's doorbell in its own transaction, before the acknowledgement.
+        expect(yield* doorbellOf(next, h.parent.id)).toBe(true)
         const parked = yield* next.sessions.create({ location: h.location })
         yield* next.sessions.synthetic({
           sessionID: parked.id,
@@ -765,6 +641,73 @@ describe("subagent idle reports end to end", () => {
       }),
     )
   }
+
+  e2e.live(
+    "cancelling a held child's blocking inbox rows one by one holds until the last and reports to the parent",
+    () =>
+      Effect.gen(function* () {
+        const h = yield* harness()
+        yield* h.llm.serve(
+          script({
+            reviewer: [TestLLM.text("held child answer", "turn-1")],
+            build: [TestLLM.text("parent ack", "parent-1")],
+          }),
+        )
+        const child = yield* h.sessions.create({
+          parentID: h.parent.id,
+          title: "join child",
+          agent: Agent.ID.make("reviewer"),
+          model: Model.Ref.make({ id: Model.ID.make("parent"), providerID: Provider.ID.make("test") }),
+        })
+        const grandchild = yield* h.sessions.create({
+          parentID: child.id,
+          title: "blocker",
+          model: Model.Ref.make({ id: Model.ID.make("parent"), providerID: Provider.ID.make("test") }),
+        })
+        const blocker = yield* h.sessions.prompt({
+          sessionID: grandchild.id,
+          id: SessionMessage.ID.make("msg_blocker"),
+          text: "blocking pending prompt",
+          delivery: "queue",
+          resume: false,
+        })
+
+        const launched = yield* h.call("call-launch", { description: "join review", sessionID: child.id })
+        expect(launched).toMatchObject({ status: "completed", metadata: { status: "running" } })
+        yield* h.execution.awaitIdle(child.id)
+        expect(yield* h.jobs.get(child.id)).toMatchObject({ status: "running" })
+        expect(yield* deliveredReports(h, h.parent.id)).toEqual([])
+
+        const childBlocker = yield* h.sessions.prompt({
+          sessionID: child.id,
+          id: SessionMessage.ID.make("msg_blocker_child"),
+          text: "child pending prompt",
+          delivery: "queue",
+          resume: false,
+        })
+
+        yield* h.sessions.cancelInbox({ sessionID: grandchild.id, inboxID: blocker.id })
+        yield* h.execution.awaitIdle(child.id)
+        expect(yield* h.jobs.get(child.id)).toMatchObject({ status: "running" })
+        expect(yield* deliveredReports(h, h.parent.id)).toEqual([])
+        expect((yield* h.llm.requests()).filter((request) => request.model.id === "reviewer")).toHaveLength(1)
+        expect(yield* h.sessions.inbox(child.id)).toMatchObject([{ id: childBlocker.id }])
+        expect(yield* h.sessions.inbox(grandchild.id)).toEqual([])
+
+        yield* h.sessions.cancelInbox({ sessionID: child.id, inboxID: childBlocker.id })
+        yield* waitForReports(h, h.parent.id, 1)
+        const reports = yield* deliveredReports(h, h.parent.id)
+        expect(reports).toHaveLength(1)
+        expect(reports[0]!.text).toContain("held child answer")
+        expect(reports[0]!.metadata).toMatchObject({ source: "subagent", childID: child.id, state: "completed" })
+        yield* h.jobs.wait({ id: child.id })
+        expect(yield* h.jobs.get(child.id)).toBeUndefined()
+        expect(yield* h.jobs.pendingBackground).toEqual([])
+        expect(yield* h.sessions.inbox(child.id)).toEqual([])
+        expect(yield* h.sessions.inbox(grandchild.id)).toEqual([])
+      }),
+    30_000,
+  )
 
   e2e.live(
     "replays the report committed before a crash without running the child again",

@@ -17,9 +17,10 @@ use crate::core::Delta;
 use crate::messages::StreamPart;
 use crate::state::State;
 
-/// An event as the store's connection hands it over: decoded, or the JSON of a delta that the connection checked.
+/// An event as the store's connection hands it over: decoded, or the JSON of a delta that the connection checked; and
+/// the bytes of JSON it was read from, none for an event made in process.
 #[derive(Debug)]
-pub struct Payload(pub(crate) Kind);
+pub struct Payload(pub(crate) Kind, pub(crate) usize);
 
 // The event unboxed, as the connection's batches held events before: a box would cost an allocation per event.
 #[allow(clippy::large_enum_variant)]
@@ -31,7 +32,7 @@ pub(crate) enum Kind {
 
 impl From<V2Event> for Payload {
     fn from(event: V2Event) -> Self {
-        Self(Kind::Event(event))
+        Self(Kind::Event(event), 0)
     }
 }
 
@@ -75,9 +76,10 @@ impl Payload {
             && !wanted.deltas()
             && hot.borrows(&text)
         {
-            return Ok(Self(Kind::Hot(hot, text)));
+            let bytes = text.len();
+            return Ok(Self(Kind::Hot(hot, text), bytes));
         }
-        decode(&text, hot).map(Self::from)
+        decode(&text, hot).map(|event| Self(Kind::Event(event), text.len()))
     }
 
     /// The event, decoded in place if it is JSON; `None` for JSON that does not decode, which [`Payload::read`] did

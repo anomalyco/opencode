@@ -74,6 +74,16 @@ export const key = (target: { readonly absolute: string; readonly environment: {
 /** The rule "always" saves for a file action: every file on the target's machine. */
 export const always = (target: Target) => (target.machine ? EnvironmentPath.format(target.machine, "*") : "*")
 
+/** Lexical absolute-path aliases for local targets whose permission resource is relative. */
+export const aliases = (targets: readonly Target[]): Permission.Aliases =>
+  Object.fromEntries(
+    targets.flatMap((target): [string, readonly string[]][] => {
+      if (target.machine !== undefined) return []
+      const formatted = formatPath(target.absolute, target.environment.path)
+      return formatted === target.resource ? [] : [[target.resource, [formatted]]]
+    }),
+  )
+
 /** The parent directory of a resolved target, as a `Place` for resolving sibling paths in the same environment. */
 export const parent = (target: {
   readonly absolute: string
@@ -117,17 +127,8 @@ export interface Interface {
 export class Service extends Context.Service<Service, Interface>()("@opencode/FileAccess") {}
 
 /** Expand a leading ~ and normalize Windows shell paths before lexical resolution. */
-export const resolvePath = (directory: string, input: string, home = Global.Path.home) => {
-  const normalized = FSUtil.windowsPath(input)
-  return path.resolve(
-    directory,
-    normalized === "~"
-      ? home
-      : normalized.startsWith("~/") || (process.platform === "win32" && normalized.startsWith("~\\"))
-        ? path.join(home, normalized.slice(2))
-        : normalized,
-  )
-}
+export const resolvePath = (directory: string, input: string, home = Global.Path.home) =>
+  path.resolve(directory, FSUtil.expandHome(FSUtil.windowsPath(input), home))
 
 interface Placed {
   readonly place: Environment.Place
@@ -136,6 +137,7 @@ interface Placed {
 }
 
 const slash = (value: string) => value.replaceAll("\\", "/")
+const formatPath = (value: string, rules: path.PlatformPath) => (rules === path.win32 ? slash(value) : value)
 
 const layer = Layer.effect(
   Service,
@@ -220,28 +222,19 @@ const layer = Layer.effect(
           : undefined
       const ready = !sameEnvironment && target ? yield* reachable(id, text) : undefined
       const rules = target ? target.path : path.posix
-      const windows = rules === path.win32
-      const home =
-        (sameEnvironment || crossEnvironment) && isHome && target?.home && (windows || !written.startsWith("~\\"))
-          ? yield* target.home.pipe(Effect.mapError((cause) => new Environment.Failed({ path: text, cause })))
-          : undefined
-      const rooted = home !== undefined ? rules.join(home, written.slice(1)) : written
-      // A prefixed path must be absolute by its machine's own rules, or it would resolve against this server's working
-      // directory (`gpu:C:/x` on a POSIX machine, `ghost:C:/x` on an unknown one) or the worker's current drive
-      // (`win:/x`). On Windows only a drive with its root (`C:\`) or a whole UNC share is: a bare drive (`C:sub`)
-      // is relative to that drive's own directory, wherever it is written.
-      const winRoot = windows ? rules.parse(rooted).root.length : 0
-      const absolute = windows ? winRoot > 2 : rules.isAbsolute(rooted)
-      if (rooted.startsWith("~") || (parsed && !absolute) || winRoot === 2)
-        return yield* new Environment.Failed({
-          path: text,
-          cause: new EnvironmentPath.NotAbsolute({ machine: id, ...(windows ? { windows } : {}) }),
-        })
       // A relative text is relative to the directory it was written in, which is the base when there is one and
       // otherwise the working directory itself: a session cwd in another environment is still a directory there.
+      const resolved = yield* EnvironmentPath.resolvePrefixed({
+        machine: id,
+        written,
+        rules,
+        home: sameEnvironment || crossEnvironment ? target?.home : undefined,
+        origin,
+        requireAbsolute: parsed !== undefined,
+      }).pipe(Effect.mapError((cause) => new Environment.Failed({ path: text, cause })))
       return {
         place: {
-          absolute: AbsolutePath.make(rules.resolve(origin, rooted)),
+          absolute: AbsolutePath.make(resolved),
           environment: { id },
         },
         target,
@@ -266,7 +259,7 @@ const layer = Layer.effect(
         return yield* machineTarget(located, input.kind, inside)
       }
       const rules = environment.path
-      const format = (value: string) => (rules === path.win32 ? slash(value) : value)
+      const format = (value: string) => formatPath(value, rules)
       const absolute = located.place.absolute
       const worktree = rules.resolve(location.project.directory)
       // A path that is textually under a cwd on another machine is still this server's own.
@@ -317,7 +310,7 @@ const layer = Layer.effect(
       const machine = input.machine
       const format = machine
         ? (value: string) => EnvironmentPath.resource(machine, value, rules)
-        : (value: string) => (rules === path.win32 ? slash(value) : value)
+        : (value: string) => formatPath(value, rules)
       const type =
         input.kind ??
         (input.ready
@@ -447,12 +440,15 @@ const layer = Layer.effect(
 
       // Filename recovery shares the directory approval, but checks the recovered file's own read rules.
       if (!sibling) yield* authorizeExternal([target], context)
-      yield* permission.assert({
-        action: "read",
-        resources: [target.resource],
-        save: [always(target)],
-        ...Permission.invocation(context),
-      })
+      yield* permission.assert(
+        {
+          action: "read",
+          resources: [target.resource],
+          save: [always(target)],
+          ...Permission.invocation(context),
+        },
+        { aliases: aliases([target]) },
+      )
       return target
     })
 

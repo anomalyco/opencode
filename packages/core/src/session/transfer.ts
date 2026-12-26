@@ -94,8 +94,11 @@ const layer = Layer.effect(
           if (taken) return yield* new MessageConflictError({ sessionID })
         }
         if (input.data.info.parentID) yield* sessions.get(input.data.info.parentID)
-        const project = yield* projects.resolve(input.location.directory)
-        yield* upsertProject(db, project).pipe(Effect.orDie)
+        const project = yield* projects.resolve(input.location.directory, {
+          local: input.location.workspaceID === undefined,
+          workspaceID: input.location.workspaceID,
+        })
+        yield* upsertProject(db, project, input.location.workspaceID === undefined).pipe(Effect.orDie)
         const importedAt = yield* Clock.currentTimeMillis
         const subpath = RelativePath.make(
           path.relative(project.directory, input.location.directory).replaceAll("\\", "/"),
@@ -123,6 +126,8 @@ const layer = Layer.effect(
             location: input.location,
             subpath,
           }))
+        // Staged before the transaction, so its write lock isn't held while every file is written.
+        if (media) yield* Effect.forEach(split, (row) => SessionBlob.save(row.blobs), { discard: true })
         yield* bus
           .publish(
             SessionEvent.Created,
@@ -145,7 +150,7 @@ const layer = Layer.effect(
               commit: (seq) =>
                 Effect.gen(function* () {
                   if (messages.length > 0) {
-                    if (media) yield* Effect.forEach(split, (row) => SessionBlob.save(db, row.blobs), { discard: true })
+                    if (media) yield* Effect.forEach(split, (row) => SessionBlob.save(row.blobs), { discard: true })
                     const stored = media
                       ? messages.map((message, i) => ({ ...message, data: split[i]!.data }))
                       : messages
@@ -155,9 +160,10 @@ const layer = Layer.effect(
                       yield* Effect.forEach(
                         stored,
                         (message, i) =>
-                          SessionBlob.recordHashes(
+                          SessionBlob.recordRefs(
                             db,
                             { sessionID, messageID: message.id, seq: message.seq },
+                            message.data,
                             new Set(split[i]!.blobs.map((blob) => blob.hash)),
                           ),
                         { discard: true },
@@ -167,6 +173,8 @@ const layer = Layer.effect(
                   yield* db
                     .update(SessionTable)
                     .set({
+                      fork_session_id: input.data.info.fork?.sessionID ?? null,
+                      fork_boundary: input.data.info.fork?.boundary ?? null,
                       cost: input.data.info.cost,
                       tokens_input: input.data.info.tokens.input,
                       tokens_output: input.data.info.tokens.output,

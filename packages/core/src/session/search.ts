@@ -1,6 +1,6 @@
 export * as SessionSearch from "./search.js"
 
-import { and, asc, desc, eq, gt, inArray, isNull, lt, sql, type SQL } from "drizzle-orm"
+import { and, asc, desc, eq, gt, gte, inArray, isNull, lt, lte, sql, type SQL } from "drizzle-orm"
 import { Context, DateTime, Effect, Layer, Schema } from "effect"
 import { makeGlobalNode } from "@opencode/util/effect/app-node"
 import { optional } from "@opencode/schema/schema"
@@ -24,7 +24,7 @@ const MAX_MATCHES_PER_SESSION = 3
 const VISIBLE_TYPES = ["user", "assistant", "compaction", "shell", "synthetic", "skill"] as const
 const VISIBLE_WITH_SYSTEM = [...VISIBLE_TYPES, "system"] as const
 
-export class IndexUnavailableError extends Schema.TaggedError<IndexUnavailableError>()(
+class IndexUnavailableError extends Schema.TaggedError<IndexUnavailableError>()(
   "SessionSearch.IndexUnavailableError",
   {
     reason: Schema.String,
@@ -35,7 +35,15 @@ export class IndexUnavailableError extends Schema.TaggedError<IndexUnavailableEr
   }
 }
 
-export class SessionNotFoundError extends Schema.TaggedError<SessionNotFoundError>()(
+class InvalidDateError extends Schema.TaggedError<InvalidDateError>()("SessionSearch.InvalidDateError", {
+  reason: Schema.String,
+}) {
+  override get message() {
+    return this.reason
+  }
+}
+
+class SessionNotFoundError extends Schema.TaggedError<SessionNotFoundError>()(
   "SessionSearch.SessionNotFoundError",
   {
     sessionID: Session.ID,
@@ -46,7 +54,7 @@ export class SessionNotFoundError extends Schema.TaggedError<SessionNotFoundErro
   }
 }
 
-export class MessageNotFoundError extends Schema.TaggedError<MessageNotFoundError>()(
+class MessageNotFoundError extends Schema.TaggedError<MessageNotFoundError>()(
   "SessionSearch.MessageNotFoundError",
   {
     sessionID: Session.ID,
@@ -58,9 +66,7 @@ export class MessageNotFoundError extends Schema.TaggedError<MessageNotFoundErro
   }
 }
 
-export type Error = IndexUnavailableError | SessionNotFoundError | MessageNotFoundError
-
-export const SessionSummary = Schema.Struct({
+const SessionSummary = Schema.Struct({
   sessionID: Session.ID,
   title: Schema.String,
   directory: Schema.String,
@@ -68,51 +74,49 @@ export const SessionSummary = Schema.Struct({
   updated: Schema.String,
   parentID: Session.ID.pipe(optional),
 })
-export type SessionSummary = typeof SessionSummary.Type
+type SessionSummary = typeof SessionSummary.Type
 
-export const Match = Schema.Struct({
+const Match = Schema.Struct({
   messageID: SessionMessage.ID.pipe(optional),
   type: Schema.String,
   time: Schema.String,
   snippet: Schema.String,
 })
-export type Match = typeof Match.Type
+type Match = typeof Match.Type
 
-export const SearchResult = Schema.Struct({
-  sessionID: Session.ID,
-  title: Schema.String,
-  directory: Schema.String,
-  created: Schema.String,
-  updated: Schema.String,
-  parentID: Session.ID.pipe(optional),
-  matches: Schema.Array(Match),
+const SearchItem = Schema.Struct({
+  ...SessionSummary.fields,
+  matches: Schema.Array(Match).pipe(optional),
 })
-export type SearchResult = typeof SearchResult.Type
+type SearchItem = typeof SearchItem.Type
 
+// Status and cursor come before items, so they survive when a long response is cut at the tool output limit.
 export const SearchOutput = Schema.Struct({
+  partial: Schema.Boolean.annotate({
+    description: "True while the search index is still building or incomplete; results may be missing.",
+  }).pipe(optional),
   next: Schema.NullOr(Schema.Number).pipe(optional),
-  results: Schema.Array(SearchResult).pipe(optional),
-  sessions: Schema.Array(SessionSummary).pipe(optional),
+  items: Schema.Array(SearchItem),
 })
 export type SearchOutput = typeof SearchOutput.Type
 
-export const CallDetail = Schema.Struct({
+const CallDetail = Schema.Struct({
   name: Schema.String,
   status: Schema.String,
   error: Schema.String.pipe(optional),
   input: Schema.String.pipe(optional),
   output: Schema.String.pipe(optional),
 })
-export type CallDetail = typeof CallDetail.Type
+type CallDetail = typeof CallDetail.Type
 
-export const ReadMessage = Schema.Struct({
+const ReadMessage = Schema.Struct({
   messageID: SessionMessage.ID,
   type: Schema.String,
   time: Schema.String,
   text: Schema.String.pipe(optional),
   calls: Schema.Array(Schema.Union([Schema.String, CallDetail])).pipe(optional),
 })
-export type ReadMessage = typeof ReadMessage.Type
+type ReadMessage = typeof ReadMessage.Type
 
 // The cursors come before messages, so they survive when a long page is cut at the tool output limit.
 export const ReadOutput = Schema.Struct({
@@ -123,18 +127,21 @@ export const ReadOutput = Schema.Struct({
 })
 export type ReadOutput = typeof ReadOutput.Type
 
-export interface SearchInput {
+interface SearchInput {
   readonly query?: string
-  /** Only sessions in this project. Ignored when `sessionID` is set. */
+  /** Only sessions in this project. Ignored when `sessionID` or `directory` is set. */
   readonly projectID?: Project.ID
   readonly sessionID?: Session.ID
   readonly directory?: string
   readonly subagents?: boolean
+  readonly sort?: "relevance" | "recent"
+  readonly since?: string
+  readonly until?: string
   readonly limit?: number
   readonly offset?: number
 }
 
-export interface ReadInput {
+interface ReadInput {
   readonly sessionID: Session.ID
   readonly messageID?: SessionMessage.ID
   readonly direction?: "around" | "before" | "after"
@@ -142,8 +149,8 @@ export interface ReadInput {
   readonly full?: boolean
 }
 
-export interface Interface {
-  readonly search: (input?: SearchInput) => Effect.Effect<SearchOutput, IndexUnavailableError>
+interface Interface {
+  readonly search: (input?: SearchInput) => Effect.Effect<SearchOutput, IndexUnavailableError | InvalidDateError>
   readonly read: (input: ReadInput) => Effect.Effect<ReadOutput, SessionNotFoundError | MessageNotFoundError>
 }
 
@@ -155,9 +162,11 @@ export const layer = Layer.effect(
     const db = (yield* Database.Service).db
 
     const search = Effect.fn("SessionSearch.search")(function* (input: SearchInput = {}) {
+      const range = parseDateRange(input.since, input.until)
+      if (range instanceof InvalidDateError) return yield* range
       const query = input.query?.trim()
-      if (!query) return yield* listSessions(db, input)
-      return yield* searchSessions(db, { ...input, query })
+      if (!query) return yield* listSessions(db, input, range)
+      return yield* searchSessions(db, { ...input, query }, range)
     })
 
     const read = Effect.fn("SessionSearch.read")(function* (input: ReadInput) {
@@ -177,15 +186,18 @@ export const node = makeGlobalNode({
 const listSessions = Effect.fnUntraced(function* (
   db: DatabaseService,
   input: SearchInput,
+  range: DateRange,
 ): Effect.fn.Return<SearchOutput> {
   const limit = clamp(input.limit ?? 20, 1, 100)
   const offset = Math.max(0, input.offset ?? 0)
   const conditions = sessionConditions({
     sessionID: input.sessionID,
-    projectID: input.sessionID ? undefined : input.projectID,
+    projectID: input.sessionID || input.directory ? undefined : input.projectID,
     directory: input.directory,
     subagents: input.sessionID ? true : (input.subagents ?? false),
   })
+  if (range.since !== undefined) conditions.push(gte(SessionTable.time_updated, range.since))
+  if (range.until !== undefined) conditions.push(lte(SessionTable.time_updated, range.until))
   const rows = yield* db
     .select()
     .from(SessionTable)
@@ -196,51 +208,69 @@ const listSessions = Effect.fnUntraced(function* (
     .all()
     .pipe(Effect.orDie)
   return {
-    sessions: rows.slice(0, limit).map(toSummary),
     next: rows.length > limit ? offset + limit : null,
+    items: rows.slice(0, limit).map(toSummary),
   }
 })
 
 const searchSessions = Effect.fnUntraced(function* (
   db: DatabaseService,
   input: SearchInput & { readonly query: string },
+  range: DateRange,
 ): Effect.fn.Return<SearchOutput, IndexUnavailableError> {
-  const folded = SessionSearchIndex.foldText(input.query)
-  const fallback = plainOrQuery(folded)
-  if (!fallback) return { results: [] }
+  // SQLite's FTS5 MATCH parser truncates at NUL mid-quote, leaving quoted terms unterminated.
+  const query = input.query.replaceAll("\0", " ")
+  const expression = matchQuery(SessionSearchIndex.foldText(query))
+  if (!expression) return { items: [] }
 
   const limit = clamp(input.limit ?? 5, 1, 20)
   const hitLimit = Math.min(400, Math.max(100, limit * 20))
   const filters = sessionConditions({
     sessionID: input.sessionID,
-    projectID: input.sessionID ? undefined : input.projectID,
+    projectID: input.sessionID || input.directory ? undefined : input.projectID,
     directory: input.directory,
     subagents: input.sessionID ? true : (input.subagents ?? true),
   })
-  const runMatch = (expression: string) =>
-    db.all<{ source_id: string; session_id: string; score: number }>(sql`
-      SELECT d.source_id AS source_id, d.session_id AS session_id,
-        bm25(session_search, 3.0, 2.0, 1.5, 1.0) AS score
-      FROM session_search
-      JOIN session_search_document AS d ON d.id = session_search.rowid
-      JOIN session_v2 ON session_v2.id = d.session_id
-      WHERE session_search MATCH ${expression}${filters.length > 0 ? sql` AND ${and(...filters)}` : sql``}
-      ORDER BY score
-      LIMIT ${hitLimit}
-    `)
-
-  const raw = hasFtsSyntax(folded) ? folded : fallback
-  const hits = yield* runMatch(raw).pipe(
+  const recent = input.sort === "recent"
+  const needsTime = recent || range.since !== undefined || range.until !== undefined
+  if (range.since !== undefined) filters.push(sql`coalesce(m.time_created, session_v2.time_created) >= ${range.since}`)
+  if (range.until !== undefined) filters.push(sql`coalesce(m.time_created, session_v2.time_created) <= ${range.until}`)
+  const where = filters.length > 0 ? sql` AND ${and(...filters)}` : sql``
+  // Read index state before querying so a build finishing mid-query does not hide partial results.
+  const indexState = yield* SessionSearchIndex.state(db)
+  const partial =
+    indexState !== undefined &&
+    indexState.version === SessionSearchIndex.Version &&
+    "status" in indexState &&
+    indexState.status !== "done"
+  // Keep the default relevance query free of the session_message join.
+  // Title hits (source_id = session_id) fall back to session_v2.time_created rather than time_updated.
+  const statement = needsTime
+    ? sql`
+        SELECT d.source_id AS source_id, d.session_id AS session_id,
+          bm25(session_search, 3.0, 2.0, 1.5, 1.0) AS score,
+          coalesce(m.time_created, session_v2.time_created) AS match_time
+        FROM session_search
+        JOIN session_search_document AS d ON d.id = session_search.rowid
+        JOIN session_v2 ON session_v2.id = d.session_id
+        LEFT JOIN session_message AS m ON m.id = d.source_id
+        WHERE session_search MATCH ${expression}${where}
+        ORDER BY ${recent ? sql`match_time DESC, score ASC` : sql`score`}
+        LIMIT ${hitLimit}
+      `
+    : sql`
+        SELECT d.source_id AS source_id, d.session_id AS session_id,
+          bm25(session_search, 3.0, 2.0, 1.5, 1.0) AS score
+        FROM session_search
+        JOIN session_search_document AS d ON d.id = session_search.rowid
+        JOIN session_v2 ON session_v2.id = d.session_id
+        WHERE session_search MATCH ${expression}${where}
+        ORDER BY score
+        LIMIT ${hitLimit}
+      `
+  const hits = yield* db.all<{ source_id: string; session_id: string; score: number }>(statement).pipe(
     Effect.catch((error) => {
       if (!SessionSearchIndex.isQueryError(error)) return Effect.die(error)
-      if (raw !== fallback) {
-        return runMatch(fallback).pipe(
-          Effect.catch((retryError) => {
-            if (!SessionSearchIndex.isQueryError(retryError)) return Effect.die(retryError)
-            return Effect.fail(new IndexUnavailableError({ reason: "Session search index is unavailable." }))
-          }),
-        )
-      }
       return Effect.fail(new IndexUnavailableError({ reason: "Session search index is unavailable." }))
     }),
   )
@@ -256,7 +286,7 @@ const searchSessions = Effect.fnUntraced(function* (
     if (grouped.size >= limit) continue
     grouped.set(sessionID, [hit.source_id])
   }
-  if (grouped.size === 0) return { results: [] }
+  if (grouped.size === 0) return partial ? { partial: true, items: [] } : { items: [] }
 
   const sessionIDs = Array.from(grouped.keys())
   const sessionMap = new Map(
@@ -268,15 +298,21 @@ const searchSessions = Effect.fnUntraced(function* (
   const messageIDs = Array.from(grouped.entries()).flatMap(([sessionID, sources]) =>
     sources.flatMap((source) => (source === sessionID ? [] : [SessionMessage.ID.make(source)])),
   )
-  const messageRows = yield* db
-    .select()
-    .from(SessionMessageTable)
-    .where(inArray(SessionMessageTable.id, messageIDs))
-    .all()
-    .pipe(Effect.orDie)
-  const messageMap = new Map((yield* decodeWindowRows(db, messageRows)).map((decoded) => [decoded.row.id, decoded] as const))
+  const messageRows =
+    messageIDs.length === 0
+      ? []
+      : yield* db
+          .select()
+          .from(SessionMessageTable)
+          .where(inArray(SessionMessageTable.id, messageIDs))
+          .all()
+          .pipe(Effect.orDie)
+  const messageMap = new Map(
+    (yield* decodeWindowRows(db, messageRows)).map((decoded) => [decoded.row.id, decoded] as const),
+  )
+  const terms = parseSnippetTerms(query)
 
-  const results: SearchResult[] = []
+  const items: SearchItem[] = []
   for (const [sessionID, sources] of grouped) {
     const session = sessionMap.get(sessionID)
     if (!session) continue
@@ -287,7 +323,7 @@ const searchSessions = Effect.fnUntraced(function* (
         matches.push({
           type: "title",
           time: formatTime(session.time_created),
-          snippet: makeSnippet(session.title, input.query),
+          snippet: makeSnippet(session.title, terms),
         })
         continue
       }
@@ -299,15 +335,15 @@ const searchSessions = Effect.fnUntraced(function* (
         messageID: decoded.row.id,
         type: decoded.row.type,
         time: formatTime(decoded.row.time_created),
-        snippet: makeSnippet(text, input.query),
+        snippet: makeSnippet(text, terms),
       })
     }
     if (matches.length === 0) continue
     const summary = toSummary(session)
-    results.push({ ...summary, matches })
+    items.push({ ...summary, matches })
   }
 
-  return { results }
+  return partial ? { partial: true, items } : { items }
 })
 
 /**
@@ -332,21 +368,16 @@ const readSession = Effect.fnUntraced(function* (
   const filter = and(eq(SessionMessageTable.session_id, input.sessionID), inArray(SessionMessageTable.type, visible))
   const limit = clamp(input.limit ?? 7, 1, 50)
   const direction = input.direction ?? "around"
-  const older = (seq: number | undefined, count: number) =>
+  const pageRows = (dir: "older" | "newer", seq: number | undefined, count: number) =>
     db
       .select()
       .from(SessionMessageTable)
-      .where(seq === undefined ? filter : and(filter, lt(SessionMessageTable.seq, seq)))
-      .orderBy(desc(SessionMessageTable.seq))
-      .limit(count + 1)
-      .all()
-      .pipe(Effect.orDie)
-  const newer = (seq: number | undefined, count: number) =>
-    db
-      .select()
-      .from(SessionMessageTable)
-      .where(seq === undefined ? filter : and(filter, gt(SessionMessageTable.seq, seq)))
-      .orderBy(asc(SessionMessageTable.seq))
+      .where(
+        seq === undefined
+          ? filter
+          : and(filter, dir === "older" ? lt(SessionMessageTable.seq, seq) : gt(SessionMessageTable.seq, seq)),
+      )
+      .orderBy(dir === "older" ? desc(SessionMessageTable.seq) : asc(SessionMessageTable.seq))
       .limit(count + 1)
       .all()
       .pipe(Effect.orDie)
@@ -365,8 +396,8 @@ const readSession = Effect.fnUntraced(function* (
   if (anchor && direction === "around") {
     const beforeCount = Math.floor((limit - 1) / 2)
     const afterCount = limit - 1 - beforeCount
-    const before = yield* older(anchor.seq, beforeCount)
-    const after = yield* newer(anchor.seq, afterCount)
+    const before = yield* pageRows("older", anchor.seq, beforeCount)
+    const after = yield* pageRows("newer", anchor.seq, afterCount)
     const rows = [...before.slice(0, beforeCount).toReversed(), anchor, ...after.slice(0, afterCount)]
     return formatReadOutput(
       session,
@@ -378,7 +409,7 @@ const readSession = Effect.fnUntraced(function* (
   }
 
   if (direction === "after") {
-    const rows = yield* newer(anchor?.seq, limit)
+    const rows = yield* pageRows("newer", anchor?.seq, limit)
     const page = rows.slice(0, limit)
     return formatReadOutput(
       session,
@@ -389,7 +420,7 @@ const readSession = Effect.fnUntraced(function* (
     )
   }
 
-  const rows = yield* older(anchor?.seq, limit)
+  const rows = yield* pageRows("older", anchor?.seq, limit)
   const page = rows.slice(0, limit).toReversed()
   return formatReadOutput(
     session,
@@ -406,13 +437,30 @@ type DecodedRow = {
 }
 
 /** Decodes rows without hydrating media blobs. A row that no longer decodes is skipped instead of failing the page. */
-const decodeWindowRows = (db: DatabaseService, rows: ReadonlyArray<typeof SessionMessageTable.$inferSelect>) =>
-  Effect.forEach(rows, (row) =>
-    SessionHistory.decodeMessageRowsWithRefs(db, [row]).pipe(
-      Effect.map(([message]) => (message ? [{ row, message }] : [])),
-      Effect.orElseSucceed(() => []),
+const decodeWindowRows = (
+  db: DatabaseService,
+  rows: ReadonlyArray<typeof SessionMessageTable.$inferSelect>,
+): Effect.Effect<DecodedRow[]> => {
+  if (rows.length === 0) return Effect.succeed([])
+  return SessionHistory.decodeMessageRowsWithRefs(db, rows).pipe(
+    Effect.map((messages) =>
+      rows.flatMap((row, index) => {
+        const message = messages[index]
+        return message ? [{ row, message }] : []
+      }),
     ),
-  ).pipe(Effect.map((decoded): DecodedRow[] => decoded.flat()))
+    Effect.catch(() =>
+      rows.length === 1
+        ? Effect.succeed([])
+        : Effect.forEach(rows, (row) =>
+            SessionHistory.decodeMessageRowsWithRefs(db, [row]).pipe(
+              Effect.map(([message]) => (message ? [{ row, message }] : [])),
+              Effect.orElseSucceed(() => []),
+            ),
+          ).pipe(Effect.map((decoded) => decoded.flat())),
+    ),
+  )
+}
 
 function formatReadOutput(
   session: typeof SessionTable.$inferSelect,
@@ -446,7 +494,12 @@ function formatMessage(
     time: formatTime(row.time_created),
   }
 
-  if (message.type === "user" || message.type === "synthetic" || message.type === "system" || message.type === "skill") {
+  if (
+    message.type === "user" ||
+    message.type === "synthetic" ||
+    message.type === "system" ||
+    message.type === "skill"
+  ) {
     const text = nonEmpty(message.text)
     if (text !== undefined) base.text = text
     return base
@@ -475,9 +528,7 @@ function formatMessage(
       .join("\n\n")
     const text = nonEmpty(joined)
     if (text !== undefined) base.text = text
-    const calls = message.content.flatMap((part) =>
-      part.type === "tool" ? [formatCall(part, full)] : [],
-    )
+    const calls = message.content.flatMap((part) => (part.type === "tool" ? [formatCall(part, full)] : []))
     if (calls.length > 0) base.calls = calls
     return base
   }
@@ -516,9 +567,7 @@ function formatCall(part: SessionMessage.AssistantTool, full: boolean): string |
 }
 
 function toolContentText(content: ReadonlyArray<Tool.Content>) {
-  return content
-    .map((item) => (item.type === "text" ? item.text : `[file: ${item.name ?? item.mime}]`))
-    .join("\n")
+  return content.map((item) => (item.type === "text" ? item.text : `[file: ${item.name ?? item.mime}]`)).join("\n")
 }
 
 function extractIndexedText(message: SessionMessage.MediaInfo) {
@@ -527,7 +576,9 @@ function extractIndexedText(message: SessionMessage.MediaInfo) {
     return message.summary.slice(0, SessionSearchIndex.MaxText)
   if (message.type === "assistant")
     return message.content
-      .flatMap((part) => (part.type === "text" && part.text.trim() ? [part.text.slice(0, SessionSearchIndex.MaxText)] : []))
+      .flatMap((part) =>
+        part.type === "text" && part.text.trim() ? [part.text.slice(0, SessionSearchIndex.MaxText)] : [],
+      )
       .join("\n\n")
       .slice(0, SessionSearchIndex.MaxText)
   return ""
@@ -556,6 +607,63 @@ function formatTime(ms: number) {
   return DateTime.formatIso(DateTime.makeUnsafe(ms)).slice(0, 16).replace("T", " ")
 }
 
+type DateRange = {
+  readonly since: number | undefined
+  readonly until: number | undefined
+}
+
+const ISO_DATE = /^(\d{4})-(\d{2})-(\d{2})(?:T(\d{2}):(\d{2})(?::(\d{2})(?:\.(\d{1,3}))?)?(Z|[+-]\d{2}:\d{2})?)?$/
+
+function parseDateRange(sinceInput: string | undefined, untilInput: string | undefined): DateRange | InvalidDateError {
+  const since = sinceInput === undefined ? undefined : parseIsoDate(sinceInput, "start")
+  if (sinceInput !== undefined && since === undefined) {
+    return new InvalidDateError({
+      reason: `Invalid since date ${JSON.stringify(sinceInput)}. Use UTC ISO 8601 (e.g. 2026-11-01 or 2026-11-01T12:00:00Z).`,
+    })
+  }
+  const until = untilInput === undefined ? undefined : parseIsoDate(untilInput, "end")
+  if (untilInput !== undefined && until === undefined) {
+    return new InvalidDateError({
+      reason: `Invalid until date ${JSON.stringify(untilInput)}. Use UTC ISO 8601 (e.g. 2026-11-01 or 2026-11-01T12:00:00Z).`,
+    })
+  }
+  if (since !== undefined && until !== undefined && since > until) {
+    return new InvalidDateError({
+      reason: `Invalid date range: since (${JSON.stringify(sinceInput)}) is after until (${JSON.stringify(untilInput)}).`,
+    })
+  }
+  return { since, until }
+}
+
+function parseIsoDate(value: string, bound: "start" | "end") {
+  const match = ISO_DATE.exec(value)
+  if (!match) return undefined
+  const year = Number(match[1])
+  const month = Number(match[2])
+  const day = Number(match[3])
+  const hasTime = match[4] !== undefined
+  const endOfDay = !hasTime && bound === "end"
+  const hour = hasTime ? Number(match[4]) : endOfDay ? 23 : 0
+  const minute = hasTime ? Number(match[5]) : endOfDay ? 59 : 0
+  const second = match[6] !== undefined ? Number(match[6]) : endOfDay ? 59 : 0
+  const ms = match[7] !== undefined ? Number(match[7].padEnd(3, "0")) : endOfDay ? 999 : 0
+  if (month < 1 || month > 12 || day < 1 || day > 31 || hour > 23 || minute > 59 || second > 59) return undefined
+
+  // setUTCFullYear avoids Date.UTC mapping years 00-99 into 1900-1999.
+  const date = new Date(0)
+  date.setUTCFullYear(year, month - 1, day)
+  date.setUTCHours(hour, minute, second, ms)
+  if (date.getUTCFullYear() !== year || date.getUTCMonth() !== month - 1 || date.getUTCDate() !== day) return undefined
+
+  const tz = match[8]
+  if (!tz || tz === "Z") return date.getTime()
+  const tzHour = Number(tz.slice(1, 3))
+  const tzMinute = Number(tz.slice(4, 6))
+  if (tzHour > 23 || tzMinute > 59) return undefined
+  const sign = tz[0] === "+" ? 1 : -1
+  return date.getTime() - sign * (tzHour * 60 + tzMinute) * 60_000
+}
+
 function sessionConditions(input: {
   readonly sessionID?: Session.ID
   readonly projectID?: Project.ID
@@ -567,8 +675,14 @@ function sessionConditions(input: {
   if (input.projectID) conditions.push(eq(SessionTable.project_id, input.projectID))
   if (input.directory) {
     const dir = normalizeDir(input.directory)
-    const prefix = dir === "/" ? "/%" : `${escapeLike(dir)}/%`
-    conditions.push(sql`(${SessionTable.directory} = ${dir} OR ${SessionTable.directory} LIKE ${prefix} ESCAPE '\\')`)
+    const base = dir === "/" ? "" : dir
+    // '0' (0x30) immediately follows '/' (0x2F) in SQLite's default BINARY collation, matching the
+    // exact `${base}/` prefix without LIKE's wildcard escaping, ASCII case folding, or 50-byte limit
+    // on Durable Objects (and keeping the predicate usable by an index on directory). Use raw sql
+    // bindings so directoryColumn.toDriver does not reject synthetic bounds like "0" or "C:0".
+    conditions.push(
+      sql`(${SessionTable.directory} = ${dir} OR (${SessionTable.directory} >= ${`${base}/`} AND ${SessionTable.directory} < ${`${base}0`}))`,
+    )
   }
   if (!input.subagents) conditions.push(isNull(SessionTable.parent_id))
   return conditions
@@ -579,46 +693,50 @@ function normalizeDir(directory: string) {
   return slashed || "/"
 }
 
-function escapeLike(value: string) {
-  return value.replaceAll("\\", "\\\\").replaceAll("%", "\\%").replaceAll("_", "\\_")
-}
-
-function hasFtsSyntax(query: string) {
-  return /["*]|\b(?:AND|OR|NOT)\b/.test(query)
-}
-
-function plainOrQuery(folded: string) {
-  const terms = folded
-    .split(/\s+/)
-    .flatMap((raw) => {
-      const cleaned = raw.replaceAll('"', "")
-      if (!/[\p{L}\p{N}]/u.test(cleaned)) return []
-      return [`"${cleaned}"`]
+/**
+ * Builds an FTS5 MATCH expression from plain words, `"quoted phrases"` (including unclosed quotes), and trailing
+ * `prefix*` terms joined with `AND`. Every term is double-quoted so punctuation and uppercase `AND`/`OR`/`NOT`/`NEAR`
+ * are matched as ordinary text instead of FTS5 operators.
+ */
+function matchQuery(folded: string) {
+  return Array.from(folded.matchAll(/"([^"]*)"?(\**)|([^\s"]+)/g))
+    .flatMap((match) => {
+      const quoted = match[1]
+      if (quoted !== undefined) {
+        const inner = quoted.trim()
+        if (!/[\p{L}\p{N}]/u.test(inner)) return []
+        const prefix = Boolean(match[2]) && /[\p{L}\p{N}]$/u.test(inner)
+        return [prefix ? `"${inner}"*` : `"${inner}"`]
+      }
+      const raw = match[3] ?? ""
+      const base = raw.replace(/\*+$/g, "").replaceAll("*", " ").trim()
+      if (!/[\p{L}\p{N}]/u.test(base)) return []
+      // Only attach `*` after a letter or digit so terms like `foo-*` do not end on an empty prefix token.
+      const prefix = raw.endsWith("*") && /[\p{L}\p{N}]$/u.test(base)
+      return [prefix ? `"${base}"*` : `"${base}"`]
     })
-  return terms.length > 0 ? terms.join(" OR ") : undefined
+    .join(" AND ")
 }
 
 /**
  * Normalizes `text` the same way FTS5 + `Folds` index it while keeping a map back to original character offsets,
  * so the returned excerpt centers on accented or stemmed matches while preserving the original spelling.
  */
-function makeSnippet(text: string, query: string) {
-  const { normalized, offsets } = normalizeWithOffsets(text)
-  const terms = Array.from(
+function parseSnippetTerms(query: string) {
+  return Array.from(
     new Set(
       normalizeText(query)
         .split(/[^\p{L}\p{N}]+/u)
         .filter((term) => term.length > 0 && term !== "and" && term !== "or" && term !== "not"),
     ),
   ).toSorted((a, b) => b.length - a.length)
+}
 
+function makeSnippet(text: string, terms: ReadonlyArray<string>) {
+  const { normalized, offsets } = normalizeWithOffsets(text)
   const exact = terms.map((term) => normalized.indexOf(term)).find((at) => at >= 0)
   const stemmed =
-    exact !== undefined
-      ? exact
-      : terms
-          .map((term) => normalized.indexOf(stemPrefix(term)))
-          .find((at) => at >= 0)
+    exact !== undefined ? exact : terms.map((term) => normalized.indexOf(stemPrefix(term))).find((at) => at >= 0)
   const origin = stemmed !== undefined ? (offsets[stemmed] ?? 0) : 0
   const start = Math.max(0, origin - SNIPPET_CONTEXT)
   const end = Math.min(text.length, origin + SNIPPET_CONTEXT)
@@ -646,14 +764,41 @@ function normalizeWithOffsets(value: string) {
   let normalized = ""
   const offsets: number[] = []
   let offset = 0
-  for (const char of value) {
-    const piece = normalizeText(char)
-    for (let j = 0; j < piece.length; j++) {
-      normalized += piece[j]
-      offsets.push(offset)
-    }
-    offset += char.length
+  let runStart = 0
+
+  const flushAscii = (end: number) => {
+    if (end > runStart) normalized += value.slice(runStart, end).toLowerCase()
   }
+
+  while (offset < value.length) {
+    const code = value.charCodeAt(offset)
+    if (code < 128) {
+      // Unicode \p{Diacritic} strips ASCII '^' (94) and '`' (96).
+      if (code === 94 || code === 96) {
+        flushAscii(offset)
+        offset += 1
+        runStart = offset
+        continue
+      }
+      offsets.push(offset)
+      offset += 1
+      continue
+    }
+    flushAscii(offset)
+    const isSurrogatePair =
+      code >= 0xd800 &&
+      code <= 0xdbff &&
+      offset + 1 < value.length &&
+      value.charCodeAt(offset + 1) >= 0xdc00 &&
+      value.charCodeAt(offset + 1) <= 0xdfff
+    const step = isSurrogatePair ? 2 : 1
+    const piece = normalizeText(value.slice(offset, offset + step))
+    normalized += piece
+    for (let j = 0; j < piece.length; j++) offsets.push(offset)
+    offset += step
+    runStart = offset
+  }
+  flushAscii(offset)
   return { normalized, offsets }
 }
 

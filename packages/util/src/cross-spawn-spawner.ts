@@ -13,6 +13,7 @@ import {
   PlatformError,
   Predicate,
   Redacted,
+  Result,
   Sink,
   Stream,
 } from "effect"
@@ -171,6 +172,11 @@ const makeCrossSpawnSpawner = Effect.gen(function* () {
   const env = (opts: ChildProcess.CommandOptions) => {
     if (opts.env === undefined) return opts.extendEnv ? globalThis.process.env : undefined
     const result: Record<string, string | undefined> = opts.extendEnv ? { ...globalThis.process.env } : {}
+    // Windows ignores case in variable names. A child given two spellings keeps only one, which could be the host's.
+    if (globalThis.process.platform === "win32") {
+      const names = new Set(Object.keys(opts.env).map((name) => name.toUpperCase()))
+      for (const name of Object.keys(result)) if (names.has(name.toUpperCase())) delete result[name]
+    }
     for (const [key, value] of Object.entries(opts.env)) {
       if (value === undefined) delete result[key]
       else result[key] = unwrap(value)
@@ -388,7 +394,14 @@ const makeCrossSpawnSpawner = Effect.gen(function* () {
     Effect.callback<Spawned, PlatformError.PlatformError>((resume) => {
       const closed = Deferred.makeUnsafe<readonly [code: number | null, signal: NodeJS.Signals | null]>()
       const exited = Deferred.makeUnsafe<readonly [code: number | null, signal: NodeJS.Signals | null]>()
-      const proc = launch(file, command.args.map(unwrap), opts)
+      // cross-spawn throws instead of spawning when a line break would reach cmd.exe (for a .cmd or .bat on Windows),
+      // which can't pass it on.
+      const launched = Result.try(() => launch(file, command.args.map(unwrap), opts))
+      if (Result.isFailure(launched)) {
+        resume(Effect.fail(toPlatformError("spawn", launched.failure as NodeJS.ErrnoException, command)))
+        return
+      }
+      const proc = launched.success
       let settle = () => {}
       let end = false
       let exit: readonly [code: number | null, signal: NodeJS.Signals | null] | undefined
