@@ -281,6 +281,13 @@ pub(crate) fn build_linux_config(
             .iter()
             .map(|rel| format!("{pkg}/{rel}")),
     );
+    if let Some(cfg) = crate::registered_config() {
+        linux.extra_share_files.extend(
+            cfg.extra_share_files
+                .iter()
+                .map(|rel| format!("{pkg}/{rel}")),
+        );
+    }
     linux
 }
 

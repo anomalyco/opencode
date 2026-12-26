@@ -213,22 +213,116 @@ fn read_dir_builtin(root: &Path, id: &str) -> Option<Found> {
     opencode_plugin_runtime::sources::read(Tier::Bundled, &root.join(id)).filter(|f| f.manifest.id == id)
 }
 
-#[cfg(all(not(disk_builtins), bundle_assets))]
+#[cfg(all(not(disk_builtins), bundle_plugin_catalogs, not(bundle_assets)))]
+fn find_catalog_dir() -> Option<PathBuf> {
+    let exe = std::env::current_exe().ok()?;
+    let exe_dir = exe.parent()?;
+    // Matches `opencode-i18n`: build profile dir, Windows install dir, and flat Linux dirs.
+    let beside = exe_dir.join("plugin-catalogs");
+    if beside.is_dir() {
+        return Some(beside);
+    }
+    // Packaged Linux installs (`.deb`, `.rpm`, `.tar.zst`, AppImage): `<prefix>/share/<slug>/plugin-catalogs`.
+    #[cfg(target_os = "linux")]
+    if let Some(exe_name) = exe.file_name()
+        && let Some(share) = exe_dir.parent().map(|p| p.join("share").join(exe_name).join("plugin-catalogs"))
+        && share.is_dir()
+    {
+        return Some(share);
+    }
+    if exe_dir.file_name().is_some_and(|n| n == "examples" || n == "deps")
+        && let Some(parent) = exe_dir.parent().map(|p| p.join("plugin-catalogs"))
+        && parent.is_dir()
+    {
+        return Some(parent);
+    }
+    None
+}
+
+#[cfg(all(not(disk_builtins), bundle_plugin_catalogs, not(bundle_assets)))]
+fn catalog_dir() -> Option<&'static PathBuf> {
+    static DIR: std::sync::OnceLock<Option<PathBuf>> = std::sync::OnceLock::new();
+    DIR.get_or_init(|| {
+        let found = find_catalog_dir();
+        if found.is_none() {
+            opencode_kernel::diag_eprintln!("plugin-catalogs: directory missing; falling back to embedded English catalogs");
+        }
+        found
+    })
+    .as_ref()
+}
+
+/// Bounded read of `<dir>/<id>.bin` verified against `expected_len` and its 128-bit FNV-1a digest.
+/// Closes the file handle immediately (no persistent file-mapping locks during Windows updates).
+#[cfg(all(not(disk_builtins), bundle_plugin_catalogs, not(bundle_assets)))]
+fn read_catalog(dir: &std::path::Path, id: &str, expected_len: usize, h1: u64, h2: u64) -> Result<&'static [u8], String> {
+    use std::io::Read as _;
+    let path = dir.join(format!("{id}.bin"));
+    let file = std::fs::File::open(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+    let expected_u64 = u64::try_from(expected_len).map_err(|_| "expected length overflow".to_owned())?;
+    let meta_len = file.metadata().map_err(|e| e.to_string())?.len();
+    if meta_len != expected_u64 {
+        return Err(format!("size mismatch ({meta_len} bytes, expected {expected_len})"));
+    }
+    let mut buf = Vec::with_capacity(expected_len);
+    file.take(expected_u64.saturating_add(1)).read_to_end(&mut buf).map_err(|e| e.to_string())?;
+    if buf.len() != expected_len {
+        return Err(format!("read {} bytes, expected {expected_len}", buf.len()));
+    }
+    let mut hash: u128 = 0x6c62_272e_07bb_0142_62b8_2175_6295_c58d;
+    for &byte in &buf {
+        hash = (hash ^ u128::from(byte)).wrapping_mul(0x0000_0000_0100_0000_0000_0000_0000_013b);
+    }
+    if ((hash >> 64) as u64, hash as u64) != (h1, h2) {
+        return Err("digest mismatch (stale or corrupt catalog)".to_owned());
+    }
+    Ok(Box::leak(buf.into_boxed_slice()))
+}
+
+#[cfg(all(not(disk_builtins), bundle_plugin_catalogs))]
 fn mapped_catalog(id: &str, fallback: &'static [u8]) -> &'static [u8] {
     use std::sync::OnceLock;
     static SLOTS: OnceLock<Box<[OnceLock<&'static [u8]>]>> = OnceLock::new();
-    let Some(idx) = embedded::CATALOG_SIZES.iter().position(|(name, _)| *name == id) else {
+    let Some(idx) = embedded::CATALOG_SIZES.iter().position(|&(name, _, _, _)| name == id) else {
         return fallback;
     };
-    let expected_len = embedded::CATALOG_SIZES[idx].1;
-    let slots = SLOTS.get_or_init(|| {
-        (0..embedded::CATALOG_SIZES.len()).map(|_| OnceLock::new()).collect()
-    });
+    let slots = SLOTS.get_or_init(|| (0..embedded::CATALOG_SIZES.len()).map(|_| OnceLock::new()).collect());
     slots[idx].get_or_init(|| {
-        crate::bundle::map(&format!("plugin-catalogs/{id}.bin"))
-            .filter(|bytes| bytes.len() == expected_len)
-            .unwrap_or(fallback)
+        #[cfg(bundle_assets)]
+        {
+            let expected_len = embedded::CATALOG_SIZES[idx].1;
+            crate::bundle::map(&format!("plugin-catalogs/{id}.bin"))
+                .filter(|bytes| bytes.len() == expected_len)
+                .unwrap_or_else(|| {
+                    opencode_kernel::diag_eprintln!(
+                        "plugin-catalogs/{id}.bin: missing or size mismatch in app bundle; falling back to English"
+                    );
+                    fallback
+                })
+        }
+        #[cfg(not(bundle_assets))]
+        {
+            let (_, expected_len, h1, h2) = embedded::CATALOG_SIZES[idx];
+            let Some(dir) = catalog_dir() else { return fallback };
+            match read_catalog(dir, id, expected_len, h1, h2) {
+                Ok(bytes) => bytes,
+                Err(err) => {
+                    opencode_kernel::diag_eprintln!("plugin-catalogs/{id}.bin: {err}; falling back to English");
+                    fallback
+                }
+            }
+        }
     })
+}
+
+/// Relative paths (`plugin-catalogs/<id>.bin`) of externalized built-in plugin catalogs for Linux
+/// updater staging (`LinuxUpdateConfig::extra_share_files`), or empty when embedded.
+#[cfg(target_os = "linux")]
+pub fn bundled_catalog_share_files() -> &'static [&'static str] {
+    #[cfg(all(not(disk_builtins), bundle_plugin_catalogs))]
+    { embedded::CATALOG_SHARE_FILES }
+    #[cfg(any(disk_builtins, not(bundle_plugin_catalogs)))]
+    { &[] }
 }
 
 #[cfg(all(not(disk_builtins), bundle_assets))]
@@ -378,7 +472,7 @@ struct EmbeddedBuiltin {
     files: &'static [(&'static str, &'static str)],
     psbc: &'static [(&'static str, &'static [u8])],
     catalogs: &'static [u8],
-    #[cfg(bundle_assets)]
+    #[cfg(bundle_plugin_catalogs)]
     lazy_catalog: Option<opencode_plugin_runtime::catalogs::LazyCatalog>,
     error: Option<String>,
 }
@@ -392,9 +486,9 @@ impl EmbeddedBuiltin {
                 files: self.files,
                 psbc: self.psbc,
                 catalogs: self.catalogs,
-                #[cfg(bundle_assets)]
+                #[cfg(bundle_plugin_catalogs)]
                 lazy_catalog: self.lazy_catalog.as_ref(),
-                #[cfg(not(bundle_assets))]
+                #[cfg(not(bundle_plugin_catalogs))]
                 lazy_catalog: None,
             },
             tier: Tier::Bundled,
@@ -413,24 +507,24 @@ fn embedded_builtins() -> &'static [EmbeddedBuiltin] {
     CACHE.get_or_init(|| {
         embedded::BUILTINS
             .iter()
-            .filter_map(|&(id, files, psbc, catalogs)| {
-                #[cfg(not(bundle_assets))]
-                let _ = id;
+            .filter_map(|entry| {
+                let &(_, files, psbc, catalogs) = entry;
                 let found = opencode_plugin_runtime::sources::read_embedded(files, psbc, catalogs)?;
-                #[cfg(bundle_assets)]
-                let lazy_catalog = embedded::CATALOG_SIZES.iter().any(|(name, _)| *name == id).then_some(
-                    opencode_plugin_runtime::catalogs::LazyCatalog {
-                        id,
+                #[cfg(bundle_plugin_catalogs)]
+                let lazy_catalog = embedded::CATALOG_SIZES
+                    .iter()
+                    .any(|&(name, _, _, _)| name == entry.0)
+                    .then_some(opencode_plugin_runtime::catalogs::LazyCatalog {
+                        id: entry.0,
                         english: catalogs,
                         load: mapped_catalog,
-                    },
-                );
+                    });
                 Some(EmbeddedBuiltin {
                     manifest: found.manifest,
                     files,
                     psbc,
                     catalogs,
-                    #[cfg(bundle_assets)]
+                    #[cfg(bundle_plugin_catalogs)]
                     lazy_catalog,
                     error: found.error,
                 })
@@ -706,11 +800,11 @@ pub fn builtin_message(plugin_id: &str, lang: &str, key: &str) -> Option<&'stati
     {
         disk::message(plugin_id, lang, key)
     }
-    #[cfg(all(not(disk_builtins), not(bundle_assets)))]
+    #[cfg(all(not(disk_builtins), not(bundle_plugin_catalogs)))]
     {
         opencode_plugin_runtime::sources::builtin_message(embedded::BUILTINS, plugin_id, lang, key)
     }
-    #[cfg(all(not(disk_builtins), bundle_assets))]
+    #[cfg(all(not(disk_builtins), bundle_plugin_catalogs))]
     {
         if lang == "en" {
             return opencode_plugin_runtime::sources::builtin_message(embedded::BUILTINS, plugin_id, lang, key);

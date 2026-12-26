@@ -204,6 +204,64 @@ if (( i18n_required && !i18n_staged )); then
   echo "package-linux: missing or empty required i18n directory $i18n_src (set OPENCODE_RUNE_EMBED_I18N=1 if the binary embeds all locales)" >&2
   exit 1
 fi
+catalogs_src="$(dirname "$bin")/plugin-catalogs"
+catalogs_rpm_files=""
+catalogs_staged=0
+catalogs_sample=""
+# Match `apps/desktop/build.rs` so externalized builds never silently ship without plugin catalogs.
+catalogs_required=0
+if [[ ${OPENCODE_RUNE_EMBED_I18N:-0} != 1 ]] && {
+  [[ ${OPENCODE_RUNE_PACKAGED:-0} == 1 ]] \
+    || [[ -n ${OPENCODE_RUNE_BUILD_CHANNEL:-} && ${OPENCODE_RUNE_BUILD_CHANNEL:-} != local ]] \
+    || [[ ${OPENCODE_RUNE_BUNDLE_ASSETS:-0} == 1 ]]
+}; then
+  catalogs_required=1
+fi
+if (( catalogs_required )) && [[ -d $catalogs_src ]]; then
+  shopt -s nullglob
+  catalog_files=("$catalogs_src"/*.bin)
+  shopt -u nullglob
+  actual_catalogs=()
+  if (( ${#catalog_files[@]} > 0 )); then
+    for f in "${catalog_files[@]}"; do
+      [[ -f $f ]] || continue
+      [[ -s $f ]] || { echo "package-linux: zero-byte plugin catalog $f" >&2; exit 1; }
+      base=$(basename "$f")
+      install -Dm644 "$f" "$root/usr/share/$slug/plugin-catalogs/$base"
+      catalogs_sample=${catalogs_sample:-$base}
+      actual_catalogs+=("$base")
+    done
+  fi
+  if (( ${#actual_catalogs[@]} > 0 )); then
+    expected_catalogs=()
+    shopt -s nullglob
+    for pdir in "$repo_root/plugins"/*; do
+      [[ -f "$pdir/plugin.toml" ]] || continue
+      has_non_en=0
+      for lf in "$pdir/locales"/*.json "$pdir/locales/fill"/*.json; do
+        [[ -f $lf ]] || continue
+        if [[ $lf != "$pdir/locales/en.json" && $lf != "$pdir/locales/fill/en.json" ]]; then
+          has_non_en=1
+          break
+        fi
+      done
+      if (( has_non_en )); then expected_catalogs+=("$(basename "$pdir").bin"); fi
+    done
+    shopt -u nullglob
+    expected_sorted=$(printf '%s\n' "${expected_catalogs[@]}" | LC_ALL=C sort)
+    actual_sorted=$(printf '%s\n' "${actual_catalogs[@]}" | LC_ALL=C sort)
+    if [[ $expected_sorted != "$actual_sorted" ]]; then
+      echo "package-linux: plugin catalogs in $catalogs_src do not match plugins/*/locales" >&2
+      exit 1
+    fi
+    catalogs_rpm_files="/usr/share/$slug/plugin-catalogs"
+    catalogs_staged=1
+  fi
+fi
+if (( catalogs_required && !catalogs_staged )); then
+  echo "package-linux: missing or empty required plugin-catalogs directory $catalogs_src (set OPENCODE_RUNE_EMBED_I18N=1 if the binary embeds all catalogs)" >&2
+  exit 1
+fi
 icon_rpm_files=""
 for size in 16 22 24 32 48 64 128 256; do
   rel="$icon_dir/${size}x${size}/apps/$slug.png"
@@ -387,6 +445,9 @@ ln -s "usr/$desktop" "$work/AppDir/$wm_class.desktop"
   if (( i18n_staged )); then
     printf 'usr/share/%s/i18n -20000\n' "$slug"
   fi
+  if (( catalogs_staged )); then
+    printf 'usr/share/%s/plugin-catalogs -20000\n' "$slug"
+  fi
   if [[ -e "$work/AppDir/usr/share/$slug/opencode-cli.version" ]]; then
     printf 'usr/share/%s/opencode-cli.version -31000\n' "$slug"
   fi
@@ -438,6 +499,9 @@ if command -v zstd >/dev/null 2>&1; then
     grep -Eq "^-rw-r--r-- 0/0 .* share/$slug/i18n/[^/]+\.txt\$" <<< "$tar_listing"
     grep -Eq "^-rw-r--r-- 0/0 .* share/$slug/i18n/[^/]+\.spans\$" <<< "$tar_listing"
   fi
+  if (( catalogs_staged )); then
+    grep -Eq "^-rw-r--r-- 0/0 .* share/$slug/plugin-catalogs/[^/]+\.bin\$" <<< "$tar_listing"
+  fi
 elif [ "${OPENCODE_LINUX_REQUIRE_ZST:-0}" = "1" ]; then
   echo "package-linux: zstd not found; required because OPENCODE_LINUX_REQUIRE_ZST=1" >&2
   exit 1
@@ -481,6 +545,7 @@ $compat_rpm_files
 /usr/$apparmor_src
 $cli_rpm_files
 $i18n_rpm_files
+$catalogs_rpm_files
 
 %post
 if command -v apparmor_status >/dev/null 2>&1 && apparmor_status --enabled >/dev/null 2>&1; then
@@ -552,10 +617,15 @@ if [[ -n $compat_relaunch_link ]]; then
   rpm_verbose=$(rpm -qplv "$stem.rpm")
   grep -Fq "/$compat_relaunch_link -> ../../usr/bin/$slug" <<< "$rpm_verbose"
 fi
-if (( i18n_staged )); then
+if (( i18n_staged || catalogs_staged )); then
   rpm_listing=$(rpm -qp --list "$stem.rpm")
-  grep -Fxq "/usr/share/$slug/i18n/$i18n_sample_txt" <<< "$rpm_listing"
-  grep -Fxq "/usr/share/$slug/i18n/$i18n_sample_spans" <<< "$rpm_listing"
+  if (( i18n_staged )); then
+    grep -Fxq "/usr/share/$slug/i18n/$i18n_sample_txt" <<< "$rpm_listing"
+    grep -Fxq "/usr/share/$slug/i18n/$i18n_sample_spans" <<< "$rpm_listing"
+  fi
+  if (( catalogs_staged )); then
+    grep -Fxq "/usr/share/$slug/plugin-catalogs/$catalogs_sample" <<< "$rpm_listing"
+  fi
 fi
 mkdir "$root/DEBIAN"
 cat > "$root/DEBIAN/control" <<EOF
@@ -664,4 +734,7 @@ fi
 if (( i18n_staged )); then
   [[ -f "$work/installed/usr/share/$slug/i18n/$i18n_sample_txt" ]]
   [[ -f "$work/installed/usr/share/$slug/i18n/$i18n_sample_spans" ]]
+fi
+if (( catalogs_staged )); then
+  [[ -f "$work/installed/usr/share/$slug/plugin-catalogs/$catalogs_sample" ]]
 fi

@@ -97,6 +97,10 @@ pub struct UpdaterConfig {
     /// Requests application quit consent (`QuitReason::Update`) via `AppHandle::request_quit_then`.
     /// Returns `false` when no live window handle exists (caller approves immediately).
     pub request_quit: fn(Box<dyn FnOnce(bool) + Send>) -> bool,
+    /// Relative paths under `share/<pkg>/` staged beside the Linux binary (for example
+    /// `plugin-catalogs/<id>.bin`) so `--install-linux` copies them too.
+    #[cfg(target_os = "linux")]
+    pub extra_share_files: &'static [&'static str],
     /// Windows install product identity used for `install.json` / Apps & features coordination.
     #[cfg(windows)]
     pub product: fn() -> win_install::Product,
