@@ -49,6 +49,16 @@ pub const PATH: &str = "/responses";
 const DEFAULT_EFFORT: &str = "medium";
 
 /// Default native options for stateless Responses hosts (`store: false`, `include: ["reasoning.encrypted_content"]`).
+#[cfg(any(
+    feature = "cloudflare-ai-gateway",
+    feature = "digitalocean",
+    feature = "google-vertex",
+    feature = "openai-compatible",
+    feature = "openrouter",
+    feature = "venice",
+    feature = "vercel-ai-gateway",
+    feature = "xai",
+))]
 pub fn stateless_responses() -> NativeOptions {
     let mut map = NativeOptions::new();
     map.insert("store".into(), Value::Bool(false));
