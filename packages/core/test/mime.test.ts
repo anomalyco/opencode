@@ -18,6 +18,14 @@ describe("Mime.detect", () => {
     for (const text of ["BM", "BMW service schedule\n"]) expect(Mime.detect(Buffer.from(text))).toBe("text/plain")
   })
 
+  test("keeps plain source starting with `let ftype` as text", () => {
+    // `let ` is four ASCII bytes, so `ftyp` in `let ftype` lands where an ISO-BMFF box type would.
+    for (const text of ["let ftype = 1\n", 'let ftype = "text/plain"\n', 'let ftype = "text/plain"']) {
+      expect(Mime.detectMedia(Buffer.from(text))).toBeUndefined()
+      expect(Mime.detect(Buffer.from(text))).toBe("text/plain")
+    }
+  })
+
   test("detects Windows and OS/2 bitmaps from a prefix", () => {
     // 1x1, 24-bit bitmaps with a four-byte padded pixel row.
     const windows = "424d3a000000000000003600000028000000010000000100000001001800" + "00".repeat(28)
