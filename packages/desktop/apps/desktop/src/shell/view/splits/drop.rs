@@ -94,6 +94,14 @@ fn plan(rows: &[usize], from: Option<Position>, at: Position, edge: Edge) -> Opt
         Edge::Top | Edge::Bottom if left[i] == 1 => Spot::Row(i, j + usize::from(edge == Edge::Bottom)),
         _ => return None,
     };
+    // Lifted out and put straight back: the beside-a-neighbour drop that changes nothing.
+    if let Some(Position(x, y)) = from {
+        let back = match spot {
+            Spot::Column(c) => rows[x] == 1 && c == x,
+            Spot::Row(c, r) => rows[x] == 2 && c == x && r == y,
+        };
+        if back { return None; }
+    }
     Some(spot)
 }
 
