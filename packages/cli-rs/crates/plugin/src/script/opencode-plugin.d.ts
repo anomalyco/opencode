@@ -3575,6 +3575,7 @@ declare module "opencode:plugin" {
   export type SessionInboxDelivered = _Event2<"session.inbox.delivered", {
     sessionID: SessionID
     inboxID: SessionMessageID
+    bootTimeNs?: string
   }>
 
   /** steer delivers before the agent's next model call, even mid-work. queue waits until the agent finishes its current work, then delivers one queued item at a time. Sending defaults to steer. */

@@ -35236,6 +35236,11 @@
               },
               "inboxID": {
                 "$ref": "#/components/schemas/Session.Message.ID"
+              },
+              "bootTimeNs": {
+                "type": "string",
+                "pattern": "^\\d+$",
+                "description": "Monotonic host boot time at delivery, in decimal nanoseconds, including time suspended. Only compare ticks from the same host boot and clock. May be omitted on older events or when the clock is unavailable."
               }
             },
             "required": ["sessionID", "inboxID"],
