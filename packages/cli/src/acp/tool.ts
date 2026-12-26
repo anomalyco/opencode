@@ -1,5 +1,13 @@
 import { isAbsolute, resolve } from "node:path"
-import type { ToolCall, ToolCallContent, ToolCallLocation, ToolCallUpdate, ToolKind } from "@agentclientprotocol/sdk"
+import type {
+  PlanEntryStatus,
+  SessionUpdate,
+  ToolCall,
+  ToolCallContent,
+  ToolCallLocation,
+  ToolCallUpdate,
+  ToolKind,
+} from "@agentclientprotocol/sdk"
 import type { Tool } from "@opencode/schema/tool"
 import { readDisplayText } from "@opencode/tui/mini/tool"
 import { Patch } from "@opencode/util/patch"
@@ -145,6 +153,29 @@ export function errorToolUpdate(input: {
       ...(input.metadata === undefined ? {} : { metadata: input.metadata }),
       error: input.error,
     },
+  }
+}
+
+// ACP plans have no cancelled status: a cancelled todo is no longer open work.
+const PlanStatus = new Map<unknown, PlanEntryStatus>([
+  ["pending", "pending"],
+  ["in_progress", "in_progress"],
+  ["completed", "completed"],
+  ["cancelled", "completed"],
+])
+
+/** A completed `todowrite` call replaces the client's plan with the call's todo list. */
+export function planUpdate(toolName: string, input: ToolInput): SessionUpdate | undefined {
+  if (canonicalName(toolName) !== "todowrite" || !Array.isArray(input.todos)) return undefined
+  return {
+    sessionUpdate: "plan",
+    entries: input.todos.flatMap((todo: unknown) => {
+      if (typeof todo !== "object" || todo === null || !("content" in todo) || typeof todo.content !== "string")
+        return []
+      const status = "status" in todo ? PlanStatus.get(todo.status) : undefined
+      // Todos have no priority.
+      return [{ content: todo.content, status: status ?? "pending", priority: "medium" as const }]
+    }),
   }
 }
 
