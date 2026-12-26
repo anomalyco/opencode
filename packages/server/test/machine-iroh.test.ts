@@ -304,7 +304,7 @@ it.live("reports the path of a worker that dials again while its old Iroh connec
 it.live("refuses an Iroh connection while machines are off", () =>
   Effect.gen(function* () {
     const server = yield* home(true)
-    const endpoint = yield* Iroh.listen(Effect.succeed(false)).pipe(
+    const endpoint = yield* Iroh.listen(Effect.succeed(false), { relay: false }).pipe(
       Effect.provide(server.context),
       Effect.provideService(Iroh.Testing, { offline: true, load: loadBinding, watch: () => {} }),
     )
@@ -423,11 +423,11 @@ const recordingBinding = (calls: string[]): Binding => {
 it.live("configures Iroh.listen relay modes in the required preset order", () =>
   Effect.gen(function* () {
     const server = yield* home(true)
-    const run = (relays?: ReadonlyArray<string> | false) =>
+    const run = (relays?: ReadonlyArray<string> | false, relay = false) =>
       Effect.gen(function* () {
         const calls: string[] = []
         yield* Effect.scoped(
-          Iroh.listen(Effect.succeed(true), relays === undefined ? undefined : { relays }).pipe(
+          Iroh.listen(Effect.succeed(true), { ...(relays === undefined ? {} : { relays }), relay }).pipe(
             Effect.provide(server.context),
             Effect.provideService(Iroh.Testing, {
               offline: false,
@@ -439,9 +439,11 @@ it.live("configures Iroh.listen relay modes in the required preset order", () =>
         return calls
       })
 
-    expect(yield* run(undefined)).toEqual(["applyN0", "secretKey", "alpns", "bind"])
-    expect(yield* run(false)).toEqual(["applyN0DisableRelay", "secretKey", "alpns", "bind"])
-    expect(yield* run([])).toEqual(["applyN0DisableRelay", "secretKey", "alpns", "bind"])
+    // Relays are opt-in: without configured URLs or the relay flag, the endpoint is direct only.
+    expect(yield* run(undefined)).toEqual(["applyN0DisableRelay", "secretKey", "alpns", "bind"])
+    expect(yield* run(undefined, true)).toEqual(["applyN0", "secretKey", "alpns", "bind"])
+    expect(yield* run(false, true)).toEqual(["applyN0DisableRelay", "secretKey", "alpns", "bind"])
+    expect(yield* run([], true)).toEqual(["applyN0DisableRelay", "secretKey", "alpns", "bind"])
     expect(yield* run(["https://relay-a.example", "http://127.0.0.1:3340"])).toEqual([
       "applyN0",
       "customFromUrls:https://relay-a.example,http://127.0.0.1:3340",

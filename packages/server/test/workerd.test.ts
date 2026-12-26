@@ -34,6 +34,7 @@ import { location } from "../../core/test/fixture/location"
 import { trackSleeps } from "../../core/test/lib/clock"
 import { it } from "../../core/test/lib/effect"
 import { ServerFetch } from "../src/fetch"
+import { MachinesFlag } from "../src/handlers/machine"
 import { ServerWorkerd } from "../src/workerd"
 import type { WorkerdMachineLink } from "../src/workerd-machine-link"
 
@@ -521,14 +522,16 @@ it.effect(
           storage,
           state: onState,
           app: { version: "workerd-test" },
-          config: { content: JSON.stringify({ experimental: { machines: true } }) },
+          config: { content: JSON.stringify({ experimental: { machines: true, machines_relay: true } }) },
         }
         const context = yield* ServerFetch.build(ServerWorkerd.routes(options))
         yield* ServerWorkerd.serve(context, options)
         yield* Effect.yieldNow
 
         const machines = Context.get(context, Machines.Service)
+        const flags = Context.get(context, MachinesFlag.Service)
         const locations = Context.get(context, LocationServiceMap.Service)
+        expect(yield* flags.relay).toBe(true)
         expect(yield* machines.list()).toEqual([
           { id, status: expect.objectContaining({ type: "online", os: "linux" }) },
         ])

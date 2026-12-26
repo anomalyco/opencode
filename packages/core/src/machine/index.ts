@@ -9,6 +9,7 @@ export {
   NotSent,
   Offline,
   PeerFailed,
+  PeerTimeout,
   type PeerRequest,
   ProcessLost,
   Refusal,
