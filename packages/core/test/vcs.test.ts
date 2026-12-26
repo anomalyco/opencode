@@ -862,6 +862,30 @@ describe.concurrent("Vcs", () => {
     ),
   )
 
+  it.live("keeps default patch path prefixes when Git config changes them", () =>
+    withGit((directory) =>
+      Effect.gen(function* () {
+        yield* Effect.promise(async () => {
+          await fs.writeFile(path.join(directory, "keep.txt"), "one\ntwo\n")
+          await commitAll(directory, "initial")
+          await fs.appendFile(path.join(directory, ".git", "config"), "[diff]\n\tmnemonicPrefix = true\n")
+          await fs.writeFile(path.join(directory, "keep.txt"), "one\nthree\n")
+          await fs.writeFile(path.join(directory, "new.txt"), "hello\n")
+        })
+        const vcs = yield* Vcs.Service
+        const diff = yield* vcs.diff("working")
+        expect(diff.map((item) => item.file)).toEqual(["keep.txt", "new.txt"])
+        expect(diff[0].patch).toContain("--- a/keep.txt\n+++ b/keep.txt\n")
+        expect(diff[1].patch).toContain("+++ b/new.txt\n")
+        yield* Effect.promise(() =>
+          fs.appendFile(path.join(directory, ".git", "config"), "[diff]\n\tmnemonicPrefix = false\n\tnoprefix = true\n"),
+        )
+        const plain = yield* vcs.diff("working")
+        expect(plain[0].patch).toContain("--- a/keep.txt\n+++ b/keep.txt\n")
+      }),
+    ),
+  )
+
   it.live("respects the repository's line-ending conversion", () =>
     withGit((directory) =>
       Effect.gen(function* () {
