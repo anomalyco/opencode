@@ -307,7 +307,7 @@ const layer = Layer.effect(
         if (disableFree)
           for (const providerID of [Provider.ID.opencode, Provider.ID.make("opencode-go")])
             byProvider.get(providerID)?.forEach((model, id, models) => {
-              if (!model.cost.some((cost) => cost.input > 0)) models.delete(id)
+              if (isFree(model)) models.delete(id)
             })
         // A model's speeds ("gpt-5.5-fast") are offered only while the model is: whatever disabled or removed the
         // model, such as a workspace's settings, did not name its speeds.
@@ -434,12 +434,17 @@ export const node = makeLocationNode({
 const PREFERRED_FREE = ["big-pickle", "deepseek-v4.1-flash-free", "muse-spark-1.3-contributor-free"]
 
 function preferFree(models: Info[]) {
-  const freeOnly = models.every(
-    (model) => model.providerID === Provider.ID.opencode && !model.cost.some((cost) => cost.input > 0),
-  )
+  const freeOnly = models.every((model) => model.providerID === Provider.ID.opencode && isFree(model))
   if (!freeOnly) return models
   const picks = PREFERRED_FREE.flatMap((id) => models.find((model) => model.id === id) ?? [])
   return [...picks, ...models.filter((model) => !picks.includes(model))]
+}
+
+/** Free models are chat or decision models with no positive token input cost; non-token types bill per asset/time. */
+export function isFree(model: Pick<Info, "type" | "cost">) {
+  const kind = model.type ?? "chat"
+  if (kind !== "chat" && kind !== "decision") return false
+  return !model.cost.some((cost) => cost.input > 0)
 }
 
 export function supportsText(model: Pick<Info, "capabilities">) {
