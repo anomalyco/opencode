@@ -3,7 +3,7 @@ import { PtyProtocol } from "@opencode/core/pty/protocol"
 import { PtyTicket } from "@opencode/core/pty/ticket"
 import { Location } from "@opencode/core/location"
 import { LocationServiceMap } from "@opencode/core/location-service-map"
-import { Effect, Queue } from "effect"
+import { Effect, Exit, Queue } from "effect"
 import { HttpServerRequest, HttpServerResponse } from "effect/http"
 import { HttpApiBuilder, HttpApiSchema } from "effect/http-api"
 import { Socket } from "effect/socket"
@@ -20,7 +20,61 @@ import {
 import { locationErrors, requestRef, response } from "../location"
 import { holdLocation, type Outbound, runPtySocket } from "./pty-socket"
 
+const MAX_OUTBOX_BYTES = 16 * 1024 * 1024
+const MAX_OUTBOX_ITEMS = 65_536
+
 const notFound = (ptyID: Pty.ID) => new PtyNotFoundError({ ptyID, message: `PTY session not found: ${ptyID}` })
+
+const outboundBytes = (item: Outbound) =>
+  typeof item === "string" ? item.length * 2 : item instanceof Uint8Array ? item.byteLength : 0
+
+const makeBoundedOutbox = (socket: Socket.Socket, onOverflow: () => void) =>
+  Effect.gen(function* () {
+    // Reserve extra slots so terminal close frames (1000, 1012, 1013, 4404) enqueue without blocking.
+    const queue = yield* Queue.bounded<Outbound>(MAX_OUTBOX_ITEMS + 4)
+    let queuedBytes = 0
+    let overflowed = false
+
+    const offer = (item: Outbound) => {
+      if (overflowed) return
+      if (item instanceof Socket.CloseEvent) {
+        Queue.offerUnsafe(queue, item)
+        return
+      }
+      const bytes = outboundBytes(item)
+      if (queuedBytes + bytes > MAX_OUTBOX_BYTES || Queue.sizeUnsafe(queue) >= MAX_OUTBOX_ITEMS) {
+        overflowed = true
+        let close: Socket.CloseEvent | undefined
+        while (Queue.sizeUnsafe(queue) > 0) {
+          const taken = Queue.takeUnsafe(queue)
+          if (!taken || !Exit.isSuccess(taken)) break
+          if (taken.value instanceof Socket.CloseEvent && !close) close = taken.value
+        }
+        queuedBytes = 0
+        // 1013 (Try Again Later) lets stalled clients reconnect and replay from their cursor.
+        Queue.offerUnsafe(queue, close ?? new Socket.CloseEvent(1013, "slow consumer"))
+        onOverflow()
+        return
+      }
+      if (Queue.offerUnsafe(queue, item)) queuedBytes += bytes
+    }
+
+    const trackedSocket = Socket.make({
+      reader: socket.reader,
+      writer: Effect.map(socket.writer, (writer) => ({
+        write: (chunk) => {
+          queuedBytes = Math.max(0, queuedBytes - outboundBytes(chunk))
+          return writer.write(chunk)
+        },
+        writeAll: (chunks) => {
+          for (const chunk of chunks) queuedBytes = Math.max(0, queuedBytes - outboundBytes(chunk))
+          return writer.writeAll(chunks)
+        },
+      })),
+    })
+
+    return { queue, offer, socket: trackedSocket }
+  })
 
 export const PtyHandler = HttpApiBuilder.group(Api, "server.pty", (handlers) =>
   Effect.gen(function* () {
@@ -145,35 +199,38 @@ export const PtyHandler = HttpApiBuilder.group(Api, "server.pty", (handlers) =>
 
             const socket = yield* Effect.orDie(ctx.request.upgrade)
             // TODO: Integrate graceful-shutdown socket tracking before clients migrate to this route.
-            const outbox = yield* Queue.unbounded<Outbound>()
-            yield* holdLocation(outbox)
-            const attachment = yield* pty
+            let attachment: Pty.Attachment | undefined
+            const outbox = yield* makeBoundedOutbox(socket, () => attachment?.detach())
+            yield* holdLocation(outbox.queue)
+            attachment = yield* pty
               .attach(ctx.params.ptyID, {
                 cursor,
-                onData: (chunk) => Queue.offerUnsafe(outbox, chunk),
-                onEnd: () => Queue.offerUnsafe(outbox, new Socket.CloseEvent(1000)),
+                onData: (chunk) => outbox.offer(chunk),
+                onEnd: () => outbox.offer(new Socket.CloseEvent(1000)),
               })
               .pipe(
                 Effect.catchTags({
                   "Pty.NotFoundError": () =>
                     Effect.sync(() => {
-                      Queue.offerUnsafe(outbox, new Socket.CloseEvent(4404, "session not found"))
+                      outbox.offer(new Socket.CloseEvent(4404, "session not found"))
+                      return undefined
                     }),
                   "Pty.ExitedError": () =>
                     Effect.sync(() => {
-                      Queue.offerUnsafe(outbox, new Socket.CloseEvent(4404, "session exited"))
+                      outbox.offer(new Socket.CloseEvent(4404, "session exited"))
+                      return undefined
                     }),
                 }),
               )
             if (attachment) {
-              for (const chunk of PtyProtocol.chunks(attachment.replay)) Queue.offerUnsafe(outbox, chunk)
-              Queue.offerUnsafe(outbox, PtyProtocol.metaFrame(attachment.cursor))
+              for (const chunk of PtyProtocol.chunks(attachment.replay)) outbox.offer(chunk)
+              outbox.offer(PtyProtocol.metaFrame(attachment.cursor))
               attachment.activate()
             }
 
             yield* runPtySocket({
-              socket,
-              outbox,
+              socket: outbox.socket,
+              outbox: outbox.queue,
               onMessage: (message) =>
                 Effect.sync(() => {
                   if (!attachment) return
