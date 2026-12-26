@@ -81,6 +81,47 @@ module.exports = plugin.defineWindow((ctx) => {
 - Each `ctx.Add*` call adds a [contribution](api.md#contributions). The host withdraws it when the half goes away.
 - The halves share values through [`Contracts`](api.md#contracts): `Contracts.Provide("my-plugin", api)` in one, `Contracts.Use("my-plugin")` in the other.
 
+### Porting an Electron GUI plugin
+
+The Electron client loaded a plugin's `./gui-experimental` export as a CommonJS bundle. Desktop loads a Psychoscript folder from that same export. Point it at the folder's `plugin.toml` (the resolved file has to have that name) and put `init.js` beside it:
+
+```json
+{
+  "exports": {
+    "./gui-experimental": "./gui/plugin.toml"
+  }
+}
+```
+
+When that package is an active plugin on the local server, the native desktop app loads the folder. A server entry in the same package stays the server plugin. The server skips a `.js` or `.cjs` file at that export, which is the old Electron bundle. To run the folder by itself, pass it to `opencode-desktop --plugin-dir`, or install it under `<data>/plugins/<id>/`. See [Run and install it](#8-run-and-install-it).
+
+For example, put this in `init.js` next to the `plugin.toml` from step 1. In a session, choosing `/plugin-check` or clicking the Check plugin pill shows the same toast.
+
+```js
+const plugin = require("@opencode/plugin");
+
+module.exports = plugin.defineWindow((ctx) => {
+    const Toast = ctx.GetService("Toast");
+    function check() {
+        Toast.Info("The plugin is running");
+    }
+
+    ctx.AddCommand({
+        id: "check",
+        title: "Check plugin",
+        slash: { name: "plugin-check" },
+        run: check,
+    });
+    ctx.AddComposerPill({
+        id: "check",
+        show: () => ({ label: "Check plugin" }),
+        run: check,
+    });
+});
+```
+
+To read or replace the open draft, use [`Composer`](api.md#composer). `Text()` reads it, `SetText(text)` replaces it, `InsertText(text)` inserts at the caret, and `Focus()` moves the keyboard into the composer. Those four are in the contract since 1.14, so the `contract = "1.15"` manifest from step 1 can call them. To open another draft with text already typed in, call [`Layout.NewDraft(directory, prompt)`](api.md#layout). [`Composer.Directory()`](api.md#composer) is the active session's or draft's workspace folder.
+
 ## 3. Build UI with `ui.*`
 
 ```js
