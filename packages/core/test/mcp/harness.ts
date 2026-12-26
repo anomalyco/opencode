@@ -179,6 +179,7 @@ export interface Open extends Configuration {
   /** The client identity the Mcp service announces to servers, as the app's version sets it. */
   readonly clientInfo?: Mcp.Options["clientInfo"]
   readonly reopen?: Duration.Duration
+  readonly detachGrace?: Duration.Duration
 }
 
 /**
@@ -239,7 +240,9 @@ const makeWorld = (options?: { readonly database?: string }) =>
           ]),
           [
             database,
-            Mcp.node.replace(Mcp.configured({ clientInfo: input.clientInfo, reopen: input.reopen })),
+            Mcp.node.replace(
+              Mcp.configured({ clientInfo: input.clientInfo, reopen: input.reopen, detachGrace: input.detachGrace }),
+            ),
             KV.node.replace(Layer.succeed(KV.Service, input.kv ? input.kv(kv) : kv)),
             Permission.node.replace(input.permission ?? permissionLayer()),
             Image.node.replace(imagePassthrough),

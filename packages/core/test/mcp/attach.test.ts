@@ -3,7 +3,7 @@ import { InMemoryTransport, type JSONRPCMessage, type Transport } from "@modelco
 import { McpEvent } from "@opencode/schema/mcp-event"
 import { ConfigMCP } from "@opencode/schema/config/mcp"
 import { Mcp } from "@opencode/core/mcp/index"
-import { Effect, Exit, Layer, Scope } from "effect"
+import { Duration, Effect, Exit, Layer, Scope } from "effect"
 import { testEffect } from "../lib/effect"
 import { INSTRUCTIONS, make } from "./fixture/server"
 import { serve } from "./fixture/http"
@@ -33,7 +33,7 @@ const changes = (place: Place) =>
 describe("MCP attached clients", () => {
   it.live("stack under one name: the newest serves, and the one below takes over when it goes", () =>
     Effect.gen(function* () {
-      const place = yield* (yield* world).open({})
+      const place = yield* (yield* world).open({ detachGrace: Duration.millis(10) })
       const first = yield* attach(place, ["first"])
       const second = yield* attach(place, ["second"])
       expect(yield* names(place)).toContain("second")
@@ -66,7 +66,7 @@ describe("MCP attached clients", () => {
 
   it.live("give their instructions for the model while attached", () =>
     Effect.gen(function* () {
-      const place = yield* (yield* world).open({})
+      const place = yield* (yield* world).open({ detachGrace: Duration.millis(10) })
       const client = yield* attach(place, ["first"])
       expect(yield* place.mcp.instructions()).toEqual([
         { server: Mcp.ServerName.make("client"), instructions: INSTRUCTIONS },

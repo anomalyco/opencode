@@ -162,16 +162,27 @@ const status = (entry: ServerEntry): Status =>
   entry.phase._tag === "Idle" && entry.connection.client ? { status: "connected" } : McpLifecycle.offline(entry.phase)
 
 // A client-hosted MCP server attached over a connection the client opened. Internal: never listed,
-// never reconciled against config, and removed entirely once its scope or connection closes.
-// Connections attached under one name stack; the most recent live one serves the name's tools.
+// never reconciled against config, and removed once its last connection stays closed past the grace
+// window. Connections attached under one name stack; the most recent live one serves the name's tools.
 type AttachedEntry = {
   readonly scope: Scope.Closeable
   readonly client: McpClient.Connection
   tools: ReadonlyArray<Tool>
 }
 
+// Last catalog of a detached client-hosted server, kept across a brief reconnect so tools and
+// instructions do not churn while calls still fail right away.
+type DetachedEntry = {
+  readonly tools: ReadonlyArray<Tool>
+  readonly instructions: string | undefined
+}
+
 // How long a model call may wait for a server that is still connecting, counted from when it began.
 const STARTUP_GRACE_MS = 2_000
+
+// How long a detached client-hosted server stays in the catalog while it reconnects. Covers the
+// 500 ms initial reconnect backoff (and a 1 s retry) plus the MCP handshake.
+const DETACH_GRACE = Duration.seconds(2)
 
 // Bounds re-listing the tools of an attached connection that takes over the top of its stack.
 const FALLBACK_LIST_TIMEOUT = "5 seconds"
@@ -218,7 +229,8 @@ export interface Interface extends State.Transformable<Editor> {
   /**
    * Attaches a client-hosted MCP server for the lifetime of the calling scope. Its tools are named after
    * `name` like any server's. Attaching a name again stacks the new connection on top: it serves the
-   * name until it closes, then the most recent remaining connection takes over.
+   * name until it closes, then the most recent remaining connection takes over. When the last connection
+   * closes, its tools and instructions stay visible briefly for a reconnect while calls fail right away.
    */
   readonly attach: (name: string, transport: Transport) => Effect.Effect<void, McpClient.ConnectError, Scope.Scope>
   readonly tools: () => Effect.Effect<Tool[]>
@@ -354,6 +366,7 @@ export const Options = Schema.Struct({
     }),
   ),
   reopen: Schema.optional(Schema.DurationFromString),
+  detachGrace: Schema.optional(Schema.DurationFromString),
 })
 export type Options = typeof Options.Type
 
@@ -446,6 +459,7 @@ export const layer = (options?: Options) =>
         options?.reopen === undefined
           ? undefined
           : Schedule.min([Schedule.exponential(options.reopen), Schedule.spaced("30 seconds")]).pipe(Schedule.jittered)
+      const detachGrace = options?.detachGrace ?? DETACH_GRACE
       const environment = yield* Environment.Service
       const apps = yield* Flag.enabled("mcp_apps")
       const bus = yield* Bus.Service
@@ -470,6 +484,10 @@ export const layer = (options?: Options) =>
 
       const entries = new Map<ServerName, ServerEntry>()
       const attached = new Map<ServerName, AttachedEntry[]>()
+      // Disjoint from `attached`: holds a name's last catalog only while no live connection remains.
+      const detached = new Map<ServerName, DetachedEntry>()
+      const detachTimers = yield* FiberMap.make<ServerName, void, never>()
+      const runDetachTimer = yield* FiberMap.runtime(detachTimers)<never>()
       // Serializes lifecycle operations per server. Anything taking this lock from a connection
       // callback must stay forked: lifecycle operations close scopes while holding it, firing onClose.
       const locks = KeyedMutex.makeUnsafe<ServerName>()
@@ -1163,8 +1181,30 @@ export const layer = (options?: Options) =>
         const next = remaining.at(-1)
         if (!next) {
           attached.delete(name)
+          if (Duration.isZero(detachGrace)) {
+            yield* Scope.close(entry.scope, Exit.void)
+            return yield* bus.publish(McpEvent.ToolsChanged, { server: name })
+          }
+          // Record before closing so unlocked readers never observe a gap while the scope closes.
+          const kept: DetachedEntry = { tools: entry.tools, instructions: entry.client.instructions }
+          detached.set(name, kept)
           yield* Scope.close(entry.scope, Exit.void)
-          return yield* bus.publish(McpEvent.ToolsChanged, { server: name })
+          // Runs without attachedLocks so FiberMap.remove inside attach cannot deadlock with it;
+          // checking identity and deleting happen synchronously in one tick.
+          runDetachTimer(
+            name,
+            Effect.sleep(detachGrace).pipe(
+              Effect.andThen(
+                Effect.suspend(() => {
+                  if (detached.get(name) !== kept) return Effect.void
+                  detached.delete(name)
+                  return bus.publish(McpEvent.ToolsChanged, { server: name })
+                }),
+              ),
+              Effect.ignore,
+            ),
+          )
+          return
         }
         // Unlocked reads must never pick a closing connection, so update the stack before closing it.
         attached.set(name, remaining)
@@ -1224,7 +1264,12 @@ export const layer = (options?: Options) =>
             yield* Scope.close(scope, Exit.void)
             return yield* new McpClient.ConnectError({ server: name, message: "Connection closed" })
           }
-          const entry: AttachedEntry = { scope, client: result.connection, tools: toAttachedTools(name, result.tools) }
+          const kept = detached.get(name)
+          detached.delete(name)
+          const listed = toAttachedTools(name, result.tools)
+          const unchanged = kept !== undefined && isDeepStrictEqual(kept.tools, listed)
+          // Reuse retained tool objects when identical so McpTool.flush skips a redundant reload.
+          const entry: AttachedEntry = { scope, client: result.connection, tools: unchanged ? kept.tools : listed }
           attached.set(name, [...(attached.get(name) ?? []), entry])
           const locked = <E>(effect: Effect.Effect<void, E>) =>
             fork(effect.pipe(attachedLocks.withLock(name), Effect.ignore))
@@ -1240,8 +1285,9 @@ export const layer = (options?: Options) =>
           result.connection.onToolsChanged(() =>
             locked(Effect.suspend(() => (attached.get(name)?.at(-1) === entry ? refresh : Effect.void))),
           )
+          if (kept) yield* FiberMap.remove(detachTimers, name)
           yield* Effect.logInfo("mcp client attached", { server: name, tools: entry.tools.length })
-          yield* bus.publish(McpEvent.ToolsChanged, { server: name })
+          if (!unchanged) yield* bus.publish(McpEvent.ToolsChanged, { server: name })
           return entry
         })
         yield* Effect.acquireRelease(register.pipe(attachedLocks.withLock(name)), (entry) =>
@@ -1405,8 +1451,11 @@ export const layer = (options?: Options) =>
         tools: Effect.fn("MCP.tools")(function* () {
           const compare = (a: Tool, b: Tool) => a.server.localeCompare(b.server) || a.name.localeCompare(b.name)
           const configured = Array.from(entries).flatMap(([name, entry]) => serverTools(name, entry))
-          if (attached.size === 0) return configured.sort(compare)
-          const clients = Array.from(attached.values()).flatMap((stack) => stack.at(-1)?.tools ?? [])
+          if (attached.size === 0 && detached.size === 0) return configured.sort(compare)
+          const clients = [
+            ...Array.from(attached.values()).flatMap((stack) => stack.at(-1)?.tools ?? []),
+            ...Array.from(detached.values()).flatMap((entry) => entry.tools),
+          ]
           if (clients.length === 0) return configured.sort(compare)
           // Match callTool: an attached client's tool shadows a configured server's tool of the same name.
           const shadowed = new Set(clients.map((tool) => `${tool.server}\0${tool.name}`))
@@ -1456,6 +1505,9 @@ export const layer = (options?: Options) =>
           const client = attached.get(server)?.at(-1)
           if (client && (client.tools.some((tool) => tool.name === input.name) || !entries.has(server)))
             return yield* call(client.client).pipe(failed("client"))
+          // Fail immediately during the reconnect grace window instead of routing a shadowed tool to a configured server.
+          if (detached.get(server)?.tools.some((tool) => tool.name === input.name))
+            return yield* new NotFoundError({ server })
           const target = yield* connected(server)
           if (!target.client)
             return yield* new ToolCallError({
@@ -1480,10 +1532,15 @@ export const layer = (options?: Options) =>
         }),
         instructions: Effect.fn("MCP.instructions")(function* () {
           // An attached client's instructions speak for its name, as its tools do; the newest live one serves.
-          const clients = Array.from(attached).flatMap(([server, stack]) => {
-            const instructions = stack.at(-1)?.client.instructions
-            return instructions ? [{ server, instructions }] : []
-          })
+          const clients = [
+            ...Array.from(attached).flatMap(([server, stack]) => {
+              const instructions = stack.at(-1)?.client.instructions
+              return instructions ? [{ server, instructions }] : []
+            }),
+            ...Array.from(detached).flatMap(([server, entry]) =>
+              entry.instructions ? [{ server, instructions: entry.instructions }] : [],
+            ),
+          ]
           const replaced = new Set(clients.map((client) => client.server))
           return Array.from(entries)
             .flatMap(([server, entry]) => {
