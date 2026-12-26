@@ -21,6 +21,7 @@ import { SessionRunnerRetry } from "./retry.js"
 
 export type Outcome = Data.TaggedEnum<{
   Completed: { readonly needsContinuation: boolean }
+  Reloaded: {}
   Retry: {
     readonly error: SessionError.Error
     readonly decision: SessionRunnerRetry.Decision
@@ -69,6 +70,10 @@ interface Input {
 }
 
 const TOOLS_INTERRUPTED = { type: "aborted", message: "Tool execution interrupted" } as const
+const TOOLS_SHUTDOWN = {
+  type: "tool.interrupted",
+  message: "Tool execution interrupted because the location shut down",
+} as const
 const STEP_INTERRUPTED = { type: "aborted", message: "Step interrupted" } as const
 const RESULT_MISSING = { type: "tool.result-missing", message: "Provider did not return a tool result" } as const
 
@@ -349,19 +354,31 @@ export const make = Effect.gen(function* () {
         }
         if (llmError) yield* publisher.failAssistant(llmError)
 
+        // A reload cancels pending interactions (and their running siblings) without ending the turn;
+        // record them as tool.interrupted so providers can distinguish them from user stops.
+        const stopped = Exit.hasInterrupts(joined) || input.interruption?.() !== undefined
+        const locationShutdown =
+          Exit.isSuccess(stream) &&
+          !recorded.providerFailed &&
+          !stopped &&
+          input.isLocationClosed() &&
+          tools.interactions.length > 0 &&
+          !tools.interactions.some((interaction) => interaction.user)
         for (const interaction of tools.interactions)
           yield* publisher.failTool(interaction.call.id, {
-            type: "aborted",
+            type: locationShutdown ? "tool.interrupted" : "aborted",
             message: interaction.message,
           })
         const interrupted = tools.interactions.length > 0 || streamInterrupted || tools.interrupted
-        const toolFailure = interrupted
-          ? TOOLS_INTERRUPTED
-          : tools.failure !== undefined
-            ? toSessionError(Cause.squash(tools.failure))
-            : recorded.providerFailed
-              ? TOOLS_INTERRUPTED
-              : undefined
+        const toolFailure = locationShutdown
+          ? TOOLS_SHUTDOWN
+          : interrupted
+            ? TOOLS_INTERRUPTED
+            : tools.failure !== undefined
+              ? toSessionError(Cause.squash(tools.failure))
+              : recorded.providerFailed
+                ? TOOLS_INTERRUPTED
+                : undefined
         if (toolFailure) yield* publisher.failUnsettledTools(toolFailure)
         if (interrupted) yield* publisher.failAssistant(STEP_INTERRUPTED)
 
@@ -412,7 +429,8 @@ export const make = Effect.gen(function* () {
             return yield* Effect.interrupt
           }
           // Only a closed Location hands off to a new one. Otherwise keep the claim for restart.
-          if (input.isLocationClosed()) return Outcome.Completed({ needsContinuation: true })
+          if (locationShutdown) return Outcome.Reloaded()
+          if (input.isLocationClosed() && !stopped) return Outcome.Completed({ needsContinuation: true })
           return yield* Effect.interrupt
         }
         if (tools.interrupted && tools.failure) return yield* Effect.failCause(tools.failure)

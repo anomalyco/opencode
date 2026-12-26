@@ -14,7 +14,7 @@ use crate::media::protocol::{
     DecodeContext, ImageRouteProtocol, MediaBody, MediaIdentity, MediaMode, MediaProtocolKind,
     decoded_asset, inline_required, modality_usage, ref_id, total_tokens,
 };
-use crate::protocols::shared::subtract_tokens;
+use crate::protocols::shared::{is_http_url, subtract_tokens};
 use crate::schema::events::Usage;
 use crate::schema::media::{MediaAsset, MediaKind, MediaSource};
 use crate::schema::options::{NativeMetadata, NativeOptions, deep_merge_json};
@@ -71,7 +71,7 @@ pub fn api() -> Api {
 fn gemini_media_part(asset: &MediaAsset) -> Result<Value> {
     let file_uri = if asset.kind() == MediaKind::Video
         && let MediaSource::Url { url } = &asset.source
-        && (url.starts_with("http://") || url.starts_with("https://"))
+        && is_http_url(url)
     {
         Some(url.as_str())
     } else {

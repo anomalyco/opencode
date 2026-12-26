@@ -950,6 +950,13 @@ pub struct ReasoningCapabilities {
     /// Updates.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub updates: Option<bool>,
+    /// Accepts Anthropic's thinking-prefix mismatch controls (`block_binding`).
+    #[serde(
+        rename = "blockBinding",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub block_binding: Option<bool>,
     /// Budget.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub budget: Option<ReasoningBudget>,
@@ -1467,10 +1474,52 @@ impl Capabilities {
             .unwrap_or(&[])
     }
 
+    /// Effective inline cache-breakpoint capability, combining `cache` (`cache: false` or
+    /// `cache.explicit`) with `explicit_cache`.
+    pub fn explicit_cache(&self) -> Option<ExplicitCacheCapability> {
+        match &self.cache {
+            Some(CacheCapabilities::Enabled(false)) => return None,
+            Some(CacheCapabilities::Detailed {
+                explicit: Some(CacheTierConfig::Enabled(false)),
+                ..
+            }) => return None,
+            _ => {}
+        }
+        if let Some(explicit @ ExplicitCacheCapability::Configured { .. }) = &self.explicit_cache {
+            return Some(explicit.clone());
+        }
+        if let Some(CacheCapabilities::Detailed {
+            explicit: Some(explicit),
+            ..
+        }) = &self.cache
+        {
+            return match explicit {
+                CacheTierConfig::Enabled(false) => None,
+                CacheTierConfig::Enabled(true) => Some(ExplicitCacheCapability::All),
+                CacheTierConfig::Detailed {
+                    max_breakpoints,
+                    targets,
+                    ..
+                } => Some(ExplicitCacheCapability::Configured {
+                    max_breakpoints: max_breakpoints
+                        .map(|n| usize::try_from(n).unwrap_or(usize::MAX)),
+                    targets: targets.clone(),
+                }),
+            };
+        }
+        self.explicit_cache.clone()
+    }
+
     /// Explicit override for mid-conversation reasoning effort updates (`configuration_update`).
     pub fn reasoning_updates(&self) -> Option<bool> {
         self.reasoning_updates
             .or_else(|| self.reasoning.as_ref().and_then(|r| r.updates))
+    }
+
+    /// Explicit override for Anthropic thinking-prefix mismatch controls (`block_binding`).
+    pub fn reasoning_block_binding(&self) -> Option<bool> {
+        self.reasoning_block_binding
+            .or_else(|| self.reasoning.as_ref().and_then(|r| r.block_binding))
     }
 
     /// Whether `strict` tools are supported (`strict_tools` or `tools.strict`).
@@ -1557,4 +1606,54 @@ pub struct Compatibility {
     /// Sanitizer.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub sanitizer: Option<ToolSchemaSanitizer>,
+}
+
+#[cfg(test)]
+mod parity_tests {
+    use super::*;
+
+    #[test]
+    fn capabilities_reasoning_block_binding_and_explicit_cache() {
+        let caps: Capabilities = serde_json::from_value(serde_json::json!({
+            "reasoning": { "updates": true, "blockBinding": true },
+            "cache": { "explicit": { "maxBreakpoints": 2, "targets": ["system", "messages"] } }
+        }))
+        .unwrap();
+        assert_eq!(caps.reasoning_updates(), Some(true));
+        assert_eq!(caps.reasoning_block_binding(), Some(true));
+        assert_eq!(
+            caps.explicit_cache(),
+            Some(ExplicitCacheCapability::Configured {
+                max_breakpoints: Some(2),
+                targets: Some(vec![CacheTarget::System, CacheTarget::Messages]),
+            })
+        );
+
+        // cache: { explicit: { ... } } narrows an API-default explicit_cache: Some(All).
+        let narrowed = Capabilities {
+            explicit_cache: Some(ExplicitCacheCapability::All),
+            ..caps.clone()
+        };
+        assert_eq!(narrowed.explicit_cache(), caps.explicit_cache());
+
+        // cache: false overrides explicit_cache: Some(All).
+        let disabled = Capabilities {
+            explicit_cache: Some(ExplicitCacheCapability::All),
+            cache: Some(CacheCapabilities::Enabled(false)),
+            ..Capabilities::default()
+        };
+        assert_eq!(disabled.explicit_cache(), None);
+
+        // cache: { explicit: false } overrides explicit_cache: Some(All).
+        let explicit_false = Capabilities {
+            explicit_cache: Some(ExplicitCacheCapability::All),
+            cache: Some(CacheCapabilities::Detailed {
+                implicit: None,
+                explicit: Some(CacheTierConfig::Enabled(false)),
+                affinity: None,
+            }),
+            ..Capabilities::default()
+        };
+        assert_eq!(explicit_false.explicit_cache(), None);
+    }
 }
