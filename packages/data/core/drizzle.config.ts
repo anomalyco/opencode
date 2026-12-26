@@ -14,7 +14,7 @@ export default defineConfig({
     password: Resource.DataDatabase.password,
     port: Resource.DataDatabase.port,
     ssl: {
-      rejectUnauthorized: false,
+      rejectUnauthorized: true,
     },
   },
 })
