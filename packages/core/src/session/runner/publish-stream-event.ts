@@ -261,7 +261,7 @@ export const createStreamEventPublisher = (bus: Pick<Bus.Interface, "publish">, 
   }
 
   const contentFragments = (
-    name: string,
+    name: "text" | "reasoning",
     events: typeof SessionEvent.Text | typeof SessionEvent.Reasoning,
     published?: (value: string) => void,
   ) =>
@@ -269,6 +269,8 @@ export const createStreamEventPublisher = (bus: Pick<Bus.Interface, "publish">, 
       name,
       (_id, value, ordinal, native) =>
         Effect.gen(function* () {
+          // The final text can replace streamed deltas, even with an empty string.
+          if (name === "text" && value.trim() !== "") hasText = true
           yield* bus.publish(events.Ended, {
             sessionID: input.sessionID,
             assistantMessageID: yield* currentAssistantMessageID(),
@@ -474,11 +476,9 @@ export const createStreamEventPublisher = (bus: Pick<Bus.Interface, "publish">, 
         LiveText.set(assistantMessageID, "")
         return
       case "text-delta":
-        if (event.text.trim() !== "") hasText = true
         yield* text.append(event.id, event.text, native(event.native))
         return
       case "text-end":
-        if (event.text !== undefined && event.text.trim() !== "") hasText = true
         yield* text.end(event.id, native(event.native), event.text)
         LiveText.clear(assistantMessageID)
         return

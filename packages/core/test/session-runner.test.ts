@@ -7654,6 +7654,45 @@ describe("SessionRunnerLLM", () => {
     })
   }
 
+  scenario("continues when the final text clears a streamed draft after a tool result", function* (s) {
+    yield* s.llm.push(
+      TestLLM.toolCall("call-echo", "echo", { text: "hello" }),
+      TestLLM.complete(
+        { reason: "stop", usage: { outputTokens: 24, reasoningTokens: 24 } },
+        StreamEvent.textStart({ id: "draft" }),
+        StreamEvent.textDelta({ id: "draft", text: "Draft" }),
+        StreamEvent.textEnd({ id: "draft", text: "" }),
+      ),
+      TestLLM.text("hello", "answer"),
+    )
+
+    yield* s.runPrompt("Echo hello")
+    expect(s.requests).toHaveLength(3)
+    const messages = yield* s.context
+    expect(messages.at(-3)).toMatchObject({ finish: "stop", content: [Expected.text("")] })
+    expect(messages.at(-2)).toMatchObject({ type: "synthetic" })
+    expect(messages.at(-1)).toMatchObject({ finish: "stop", content: [Expected.text("hello")] })
+  })
+
+  scenario("keeps an earlier answer when a later draft is replaced with whitespace", function* (s) {
+    yield* s.llm.push(
+      TestLLM.stop(
+        StreamEvent.textStart({ id: "answer" }),
+        StreamEvent.textEnd({ id: "answer", text: "4" }),
+        StreamEvent.textStart({ id: "draft" }),
+        StreamEvent.textDelta({ id: "draft", text: "Draft" }),
+        StreamEvent.textEnd({ id: "draft", text: " " }),
+      ),
+    )
+
+    yield* s.runPrompt("2 + 2?")
+    expect(s.requests).toHaveLength(1)
+    expect(requireAssistant(yield* s.context)).toMatchObject({
+      finish: "stop",
+      content: [Expected.text("4"), Expected.text(" ")],
+    })
+  })
+
   scenario("caps empty stop continuations and resets for new input", function* (s) {
     const empty = () =>
       TestLLM.stop(
