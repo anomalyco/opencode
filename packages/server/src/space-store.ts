@@ -15,6 +15,9 @@ export const BatchSize = 500
 /** Tombstone-creating deletes in a space between two checks of its tombstones against `SpaceRows.TombstoneLimit`. */
 export const PurgeInterval = 64
 
+/** Approximate catch-up payload bytes sent before yielding so an active SSE consumer can drain. */
+const CatchUpYieldBytes = 1024 * 1024
+
 export type Change = typeof Space.Event.Updated.Type | typeof Space.Event.Deleted.Type
 export type Listener = (change: Change) => Effect.Effect<void>
 type Send = (event: typeof Space.Event.Resync.Type | Change) => Effect.Effect<void>
@@ -42,7 +45,11 @@ export interface Interface {
     spaces: ReadonlyArray<{ readonly space: Space.Name; readonly cursor?: string }>,
   ) => Effect.Effect<ReadonlyArray<Space.Page>>
   /** Lets `subscribe` address an event stream by its ID while `send` reaches it, until the scope closes. */
-  readonly attach: (stream: string, send: Send) => Effect.Effect<void, never, Scope.Scope>
+  readonly attach: (
+    stream: string,
+    send: Send,
+    channel?: EventFeed.ExtensionChannel,
+  ) => Effect.Effect<void, never, Scope.Scope>
   /**
    * Sends each space's changes since its cursor to the stream as single updated and deleted events, then its live
    * changes, none missed or repeated. The spaces' catch-ups read `BatchSize` rows in total, in order: a space whose
@@ -94,19 +101,67 @@ const layer = Layer.effect(
         )
       })
 
-    // Each attached stream with its subscribed spaces. A subscription holds the changes that arrive while its catch-up
-    // is read, then forwards only those after the revision the catch-up covers.
+    // Each attached stream with its subscribed spaces, plus a reverse index so writes only visit streams subscribed to
+    // the changed space. A subscription holds changes arriving during catch-up, then forwards those after `covered`.
     const streams = new Map<string, Attached>()
-    const deliver = (stream: Attached, change: Change) =>
-      Effect.suspend(() => {
-        const subscription = stream.spaces.get(change.data.space)
-        if (!subscription) return Effect.void
+    const bySpace = new Map<Space.Name, Set<Attached>>()
+
+    const index = (space: Space.Name, stream: Attached) => {
+      const subscribed = bySpace.get(space)
+      if (subscribed) {
+        subscribed.add(stream)
+        return
+      }
+      bySpace.set(space, new Set([stream]))
+    }
+
+    const unindex = (space: Space.Name, stream: Attached) => {
+      const subscribed = bySpace.get(space)
+      if (!subscribed) return
+      subscribed.delete(stream)
+      if (subscribed.size === 0) bySpace.delete(space)
+    }
+
+    const deliverSpace = (subscribed: ReadonlySet<Attached>, committed: Change): Effect.Effect<void> | undefined => {
+      let cachedEncode: EventFeed.ExtensionChannel["encode"] | undefined
+      let cachedFrame: EventFeed.EncodedFrame | undefined
+      let pendingEffects: Array<Effect.Effect<void>> | undefined
+
+      for (const stream of subscribed) {
+        const subscription = stream.spaces.get(committed.data.space)
+        if (!subscription) continue
         if (subscription.pending) {
-          subscription.pending.push(change)
-          return Effect.void
+          subscription.pending.push(committed)
+          continue
         }
-        return change.data.revision > subscription.covered ? stream.send(change) : Effect.void
-      })
+        if (committed.data.revision <= subscription.covered) continue
+        const channel = stream.channel
+        if (!channel) {
+          pendingEffects ??= []
+          pendingEffects.push(stream.send(committed))
+          continue
+        }
+        if (cachedEncode === channel.encode) {
+          if (cachedFrame !== undefined) channel.offer(cachedFrame)
+          continue
+        }
+        const encoded = channel.encode(committed)
+        if (isEncodedFrame(encoded)) {
+          if (cachedEncode === undefined) {
+            cachedEncode = channel.encode
+            cachedFrame = encoded
+          }
+          channel.offer(encoded)
+          continue
+        }
+        if (cachedEncode === undefined) cachedEncode = channel.encode
+        pendingEffects ??= []
+        pendingEffects.push(encoded)
+      }
+      if (!pendingEffects) return undefined
+      if (pendingEffects.length === 1) return pendingEffects[0]
+      return Effect.forEach(pendingEffects, (effect) => effect, { discard: true })
+    }
 
     // One page of at most `limit` rows. A snapshot reads live rows only, up to the head it started from, and its last
     // page reports that head; a key written meanwhile moves above it, and `next` continues with a delta from there.
@@ -189,16 +244,28 @@ const layer = Layer.effect(
           Effect.uninterruptible(
             Effect.gen(function* () {
               const result = yield* SpaceRows.write(db, changes)
-              const tombstones = Map.groupBy(
-                result.written.filter((row) => row.value === null),
-                (row) => row.space,
-              )
-              yield* Effect.forEach(tombstones, ([space, rows]) => tombstoned(space, rows.length), { discard: true })
-              const created = yield* Clock.currentTimeMillis
+              let tombstones: Map<Space.Name, number> | undefined
               for (const row of result.written) {
-                const committed = change(row.space, row, created)
-                yield* Effect.forEach(listeners, (listener) => listener(committed), { discard: true })
-                yield* Effect.forEach(streams.values(), (stream) => deliver(stream, committed), { discard: true })
+                if (row.value !== null) continue
+                tombstones ??= new Map()
+                tombstones.set(row.space, (tombstones.get(row.space) ?? 0) + 1)
+              }
+              if (tombstones) {
+                for (const [space, count] of tombstones) yield* tombstoned(space, count)
+              }
+              if (result.written.length > 0 && (listeners.length > 0 || bySpace.size > 0)) {
+                const created = yield* Clock.currentTimeMillis
+                for (const row of result.written) {
+                  const committed = change(row.space, row, created)
+                  if (listeners.length > 0) {
+                    for (const listener of listeners) yield* listener(committed)
+                  }
+                  const subscribed = bySpace.get(row.space)
+                  if (subscribed && subscribed.size > 0) {
+                    const effect = deliverSpace(subscribed, committed)
+                    if (effect) yield* effect
+                  }
+                }
               }
               return result.heads.map((head) => ({ ...head, cursor: `${epoch}.${head.revision}` }))
             }),
@@ -222,10 +289,19 @@ const layer = Layer.effect(
         }
         return pages
       }),
-      attach: (id, send) =>
+      attach: (id, send, channel) =>
         Effect.acquireRelease(
-          Effect.sync(() => streams.set(id, { send, spaces: new Map() })),
-          () => Effect.sync(() => streams.delete(id)),
+          Effect.sync(() => {
+            const attached: Attached = { send, channel, spaces: new Map() }
+            streams.set(id, attached)
+            return attached
+          }),
+          (attached) =>
+            Effect.sync(() => {
+              streams.delete(id)
+              for (const space of attached.spaces.keys()) unindex(space, attached)
+              attached.spaces.clear()
+            }),
         ).pipe(Effect.asVoid),
       subscribe: Effect.fn("SpaceStore.subscribe")(function* (id, requests) {
         const stream = streams.get(id)
@@ -233,9 +309,17 @@ const layer = Layer.effect(
         const subscriptions = requests.map((request) => {
           const subscription: Subscription = { covered: 0, pending: [] }
           stream.spaces.set(request.space, subscription)
+          index(request.space, stream)
           return { request, subscription }
         })
         let budget = BatchSize
+        let sentBytes = 0
+        const sendEvent = (event: typeof Space.Event.Resync.Type | Change) => {
+          sentBytes += eventBytes(event)
+          if (sentBytes < CatchUpYieldBytes) return stream.send(event)
+          sentBytes = 0
+          return stream.send(event).pipe(Effect.andThen(Effect.yieldNow))
+        }
         yield* Effect.forEach(
           subscriptions,
           ({ request, subscription }) =>
@@ -245,16 +329,16 @@ const layer = Layer.effect(
               const current = () => stream.spaces.get(request.space) === subscription
               const first = yield* catchUp(request.space, request.cursor, budget)
               budget = Math.max(0, budget - first.read)
-              if (!subscription.pending) return
+              const pending = subscription.pending
+              if (!pending) return
               subscription.covered = first.covered
-              for (const event of first.events) if (current()) yield* stream.send(event)
+              for (const event of first.events) if (current()) yield* sendEvent(event)
               // Changes arriving while these go out join the end, so the space stays in revision order.
-              for (
-                let change = subscription.pending.shift();
-                change && current();
-                change = subscription.pending.shift()
-              )
-                if (change.data.revision > subscription.covered) yield* stream.send(change)
+              for (let head = 0; head < pending.length && current(); head += 1) {
+                const queued = pending[head]
+                if (queued && queued.data.revision > subscription.covered) yield* sendEvent(queued)
+              }
+              pending.length = 0
               subscription.pending = undefined
             }),
           { discard: true },
@@ -262,9 +346,12 @@ const layer = Layer.effect(
           // A subscribe that fails or is dropped before its catch-up goes out leaves nothing holding changes.
           Effect.ensuring(
             Effect.sync(() => {
-              for (const { request, subscription } of subscriptions)
-                if (subscription.pending && stream.spaces.get(request.space) === subscription)
-                  stream.spaces.delete(request.space)
+              for (const entry of subscriptions) {
+                if (entry.subscription.pending && stream.spaces.get(entry.request.space) === entry.subscription) {
+                  stream.spaces.delete(entry.request.space)
+                  unindex(entry.request.space, stream)
+                }
+              }
             }),
           ),
         )
@@ -273,8 +360,11 @@ const layer = Layer.effect(
       unsubscribe: (id, spaces) =>
         Effect.sync(() => {
           const stream = streams.get(id)
-          for (const space of spaces) stream?.spaces.delete(space)
-          return stream !== undefined
+          if (!stream) return false
+          for (const space of spaces) {
+            if (stream.spaces.delete(space)) unindex(space, stream)
+          }
+          return true
         }),
       listen: (listener) =>
         Effect.sync(() => {
@@ -293,7 +383,7 @@ export const node = makeGlobalNode({ service: Service, layer, deps: [Database.no
 /** Attaches every event stream to the store, so `subscribe` can send space changes to it. */
 export const extension = Effect.gen(function* () {
   const store = yield* Service
-  return { open: (stream, send) => store.attach(stream, send) } satisfies EventFeed.Extension
+  return { open: (stream, send, channel) => store.attach(stream, send, channel) } satisfies EventFeed.Extension
 })
 
 interface Subscription {
@@ -303,7 +393,20 @@ interface Subscription {
 
 interface Attached {
   readonly send: Send
+  readonly channel: EventFeed.ExtensionChannel | undefined
   readonly spaces: Map<Space.Name, Subscription>
+}
+
+function isEncodedFrame(value: EventFeed.EncodedFrame | Effect.Effect<void>): value is EventFeed.EncodedFrame {
+  return "text" in value
+}
+
+function eventBytes(event: typeof Space.Event.Resync.Type | Change) {
+  if (event.type === Space.Event.Updated.type) {
+    return Buffer.byteLength(event.data.key, "utf8") + Buffer.byteLength(event.data.value, "utf8") + 128
+  }
+  if (event.type === Space.Event.Deleted.type) return Buffer.byteLength(event.data.key, "utf8") + 128
+  return 128
 }
 
 function change(

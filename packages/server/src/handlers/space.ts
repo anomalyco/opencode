@@ -15,9 +15,8 @@ export const makeSpace = Effect.gen(function* () {
 
   return {
     write: Effect.fn("SpaceHandler.write")(function* (changes: ReadonlyArray<Space.Change>) {
-      const encoder = new TextEncoder()
       const bytes = changes.reduce(
-        (total, change) => total + (change.value === null ? 0 : encoder.encode(change.value).length),
+        (total, change) => total + (change.value === null ? 0 : Buffer.byteLength(change.value, "utf8")),
         0,
       )
       if (bytes > Space.MaxValueBytes)
