@@ -1462,7 +1462,7 @@ jobs:
           path: ${{ runner.temp }}/out
 
   publish-github-release:
-    needs: [plan, build-cli, sign-macos, sign-windows, build-desktop-linux, sign-desktop-macos, sign-desktop-windows, publish-desktop]
+    needs: [plan, build-cli, sign-macos, sign-windows, build-desktop-linux, sign-desktop-macos, sign-desktop-windows-app, sign-desktop-windows, publish-desktop]
     if: ${{ !cancelled() && !failure() && needs.plan.outputs.release == 'true' && needs.publish-desktop.result == 'success' }}
     runs-on: ubuntu-24.04
     environment: ${{ needs.plan.outputs.dry_run != 'true' && 'release' || '' }}
@@ -1473,7 +1473,7 @@ jobs:
       - *checkout-release
       - uses: ./.github/release/download
         with:
-          pattern: "{build-archives,sign-macos,sign-windows,sign-desktop-macos-*,sign-desktop-windows,build-desktop-linux-*}"
+          pattern: "{build-archives,sign-macos,sign-windows,sign-desktop-macos-*,sign-desktop-windows,sign-desktop-windows-zip,build-desktop-linux-*}"
           digests: >-
             build-archives=${{ needs.build-cli.outputs.archives_digest }}
             sign-macos=${{ needs.sign-macos.outputs.digest }}
@@ -1481,6 +1481,7 @@ jobs:
             sign-desktop-macos-arm64=${{ needs.sign-desktop-macos.outputs.digest_arm64 }}
             sign-desktop-macos-x64=${{ needs.sign-desktop-macos.outputs.digest_x64 }}
             sign-desktop-windows=${{ needs.sign-desktop-windows.outputs.digest }}
+            sign-desktop-windows-zip=${{ needs.sign-desktop-windows-app.outputs.digest_zip }}
             build-desktop-linux-x64=${{ needs.build-desktop-linux.outputs.digest_x64 }}
             build-desktop-linux-arm64=${{ needs.build-desktop-linux.outputs.digest_arm64 }}
           require-digests: "true"
