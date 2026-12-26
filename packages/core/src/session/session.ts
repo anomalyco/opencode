@@ -290,18 +290,20 @@ export const make = Effect.fn("Session.make")(function* () {
   ) {
     const session = yield* get(sessionID)
     yield* requireOpen(session)
-    if (session.revert) yield* SessionRevert.commit(bus, session)
     const inputID = input.id ?? SessionMessage.ID.create()
     const admitted = yield* admission
       .admitCompaction({
         id: inputID,
         sessionID,
         delivery: input.delivery ?? "steer",
+        commitRevert: session.revert
+          ? get(sessionID).pipe(Effect.flatMap((current) => SessionRevert.commit(bus, current)))
+          : undefined,
       })
       .pipe(
         Effect.catchTag("SessionInbox.LifecycleConflict", () => new CompactionConflictError({ sessionID, inputID })),
       )
-    yield* execution.poke(sessionID)
+    if (!session.revert || !(yield* get(sessionID)).revert) yield* execution.poke(sessionID)
     return admitted
   })
   const wait = Effect.fn("Session.wait")(function* (sessionID: SessionSchema.ID) {

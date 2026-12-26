@@ -225,12 +225,13 @@ export const make = Effect.fn("SessionInbox.make")(function* () {
     return admitted
   })
 
-  /** Admits a compaction request, coalescing with a pending one. Every accepted request rings the doorbell. */
+  /** Admits a compaction request, coalescing with a pending one. An exact retry must not commit a staged revert or wake its runner. */
   const admitCompaction = Effect.fn("SessionInbox.admitCompaction")(function* (input: {
     readonly id: SessionMessage.ID
     readonly sessionID: SessionSchema.ID
     readonly delivery: Delivery
     readonly wake?: boolean
+    readonly commitRevert?: Effect.Effect<void, NotFoundError>
   }) {
     const wake = input.wake ?? true
     const coalesced = <A>(item: A) =>
@@ -240,11 +241,16 @@ export const make = Effect.fn("SessionInbox.make")(function* () {
       Effect.gen(function* () {
         const exact = yield* find(db, input.id)
         if (exact) {
-          if (exact.type === "compaction" && exact.sessionID === input.sessionID) return yield* coalesced(exact)
-          return yield* new LifecycleConflict({ id: input.id })
+          if (exact.type !== "compaction" || exact.sessionID !== input.sessionID)
+            return yield* new LifecycleConflict({ id: input.id })
+          if (input.commitRevert) return exact
+          return yield* coalesced(exact)
         }
         if (yield* promotedFromMessage(db, input.sessionID, input.id, input.delivery))
           return yield* new LifecycleConflict({ id: input.id })
+        // Committing can erase both a conflicting message and a queued compaction.
+        // Check the ID against the original history, then coalesce against the kept history.
+        if (input.commitRevert) yield* input.commitRevert
         const pending = yield* db
           .select()
           .from(SessionInboxTable)
