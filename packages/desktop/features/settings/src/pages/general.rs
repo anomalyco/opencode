@@ -1,6 +1,6 @@
 //! Settings › Preferences (`settings/general/general.tsx`): Interface layout, Language, Default
-//! environment, Auto-accept permissions, Show agent, Follow-up behavior, Pinch to zoom and
-//! Spellcheck, this app's own rows (Terminal placement, macOS Option-as-Meta, Windows shell
+//! environment, Auto-accept permissions, Show agent, Follow-up behavior, Pinch to zoom, Spellcheck
+//! and Mention pasted images, this app's own rows (Terminal placement, macOS Option-as-Meta, Windows shell
 //! prompt marks), and the sections plugins put on the page (`PluginSettingsSections page="general"`).
 
 use std::borrow::Cow;
@@ -164,6 +164,8 @@ pub(crate) const MAIN_PREFERENCES: &[PreferenceRow] = &[
     gen_switch("settings-spellcheck", "spellcheck-switch", key!("settings.general.row.spellcheck.title"), key!("settings.general.row.spellcheck.description"), |s| s.spellcheck, |x, on| x.spellcheck = on)
         .keywords("spelling spell check dictionary")
         .omit_search_description(),
+    gen_switch("settings-mention-pasted-images", "mention-pasted-images-switch", key!("rune.settings.general.row.mentionPastedImages.title"), key!("rune.settings.general.row.mentionPastedImages.description"), |s| s.mention_pasted_images, |x, on| x.mention_pasted_images = on)
+        .keywords("paste image screenshot mention attachment composer"),
     // Official Settings > General (`settings/general/general.tsx:354-361`, opencode#66499).
     #[cfg(not(target_arch = "wasm32"))]
     gen_switch_host("settings-keep-service-running", "keep-service-running-switch", key!("settings.general.row.keepServiceRunning.title"), key!("settings.general.row.keepServiceRunning.description"), |s| s.keep_service_running, |s, on| s.set_keep_service_running(on))

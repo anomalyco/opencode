@@ -404,7 +404,7 @@ impl ComposerHost for App {
             return false;
         }
         let is_image = a.mime.starts_with("image/");
-        let should_mention = is_image && !self.composer_shell_mode();
+        let should_mention = is_image && !self.composer_shell_mode() && self.settings.mention_pasted_images;
         let existing_key = self
             .composer_ext
             .attach
@@ -435,7 +435,7 @@ impl ComposerHost for App {
         if !crate::dropzone::accepts_attachments(self) {
             return false;
         }
-        let normal = !self.composer_shell_mode();
+        let normal = !self.composer_shell_mode() && self.settings.mention_pasted_images;
         for path in files {
             let before_inline = self.composer_ext.attach.files.len();
             let before_paths = self.composer_ext.attach.paths.len();

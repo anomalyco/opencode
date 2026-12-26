@@ -152,6 +152,8 @@ pub struct Settings {
     pub pinch_zoom: bool,
     /// Underline misspelt words while typing (Desktop's `spellcheck`); on by default.
     pub spellcheck: bool,
+    /// Pasting an image also inserts its `@` mention at the cursor (`opencode#68157`); on by default.
+    pub mention_pasted_images: bool,
     /// Keep background service running after quit (`keep-running.ts`, opencode#66499); default true.
     pub keep_service_running: bool,
     /// On Windows, hide the last window in the system tray on close.
@@ -240,6 +242,7 @@ impl Default for Settings {
             follow_up: FollowUp::default(),
             pinch_zoom: false,
             spellcheck: true,
+            mention_pasted_images: true,
             keep_service_running: true,
             close_to_tray: false,
             background_notice_shown: false,
@@ -325,6 +328,7 @@ impl Settings {
         m.insert("followUpBehavior".into(), json!(self.follow_up.name()));
         m.insert("pinchZoom".into(), json!(self.pinch_zoom));
         m.insert("spellcheck".into(), json!(self.spellcheck));
+        m.insert("mentionPastedImages".into(), json!(self.mention_pasted_images));
         m.insert("spellcheckLanguages".into(), json!(self.spellcheck_languages));
         m.insert("mobileDiffWrap".into(), json!(self.mobile_diff_wrap));
         m.insert("mobileTitlebarPosition".into(), json!(self.mobile_titlebar.name()));
@@ -415,6 +419,7 @@ impl Settings {
             pinch_zoom: v["pinchZoom"].as_bool().unwrap_or(d.pinch_zoom),
             spellcheck: v["spellcheck"].as_bool().unwrap_or(d.spellcheck),
             close_to_tray: v["closeToTray"].as_bool().unwrap_or(d.close_to_tray),
+            mention_pasted_images: v["mentionPastedImages"].as_bool().unwrap_or(d.mention_pasted_images),
             keep_service_running: v["keepServiceRunning"].as_bool().unwrap_or(d.keep_service_running),
             background_notice_shown: v["backgroundNoticeShown"].as_bool().unwrap_or(d.background_notice_shown),
             disable_local_server: v["disableLocalServer"].as_bool().unwrap_or(d.disable_local_server),
