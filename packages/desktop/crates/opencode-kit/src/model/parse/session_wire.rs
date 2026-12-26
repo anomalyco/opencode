@@ -56,19 +56,37 @@ map_visitor!('de, WireLocation, WireLocation::default(), |map| {
     Ok(location)
 });
 
-#[derive(Default)]
-struct WireRevert(Option<Box<str>>);
+struct WireNonEmptySeq(bool);
 
-map_visitor!('de, WireRevert, WireRevert(None), |map| {
+seq_visitor!('de, WireNonEmptySeq, WireNonEmptySeq(false), |seq| {
+    if seq.next_element::<IgnoredAny>()?.is_some() {
+        drain_seq(seq)?;
+        return Ok(WireNonEmptySeq(true));
+    }
+    Ok(WireNonEmptySeq(false))
+});
+
+#[derive(Default)]
+struct WireRevert {
+    message_id: Option<Box<str>>,
+    has_files: bool,
+}
+
+map_visitor!('de, WireRevert, WireRevert::default(), |map| {
     let mut message_id = None;
+    let mut has_snapshot = false;
+    let mut has_files = false;
     while let Some(k) = map.next_key::<KeyStr<'de>>()? {
-        if &*k == "messageID" {
-            message_id = map.next_value::<Atom<'de>>()?.into_boxed_str();
-        } else {
-            map.next_value::<IgnoredAny>()?;
+        match &*k {
+            "messageID" => message_id = map.next_value::<Atom<'de>>()?.into_boxed_str(),
+            "snapshot" => has_snapshot = map.next_value::<Atom<'de>>()?.as_str().is_some_and(|s| !s.is_empty()),
+            "files" => has_files = map.next_value::<WireNonEmptySeq>()?.0,
+            _ => {
+                map.next_value::<IgnoredAny>()?;
+            }
         }
     }
-    Ok(WireRevert(message_id))
+    Ok(WireRevert { message_id, has_files: has_snapshot && has_files })
 });
 
 #[derive(Default)]
@@ -210,6 +228,7 @@ struct SessionFields {
     outcome: SessionOutcome,
     custom_outcome: Option<Box<str>>,
     revert: Option<Box<str>>,
+    revert_files: bool,
     fork_source: OptParentId,
     browser: BrowserGrant,
 }
@@ -229,6 +248,7 @@ impl Default for SessionFields {
             outcome: SessionOutcome::None,
             custom_outcome: None,
             revert: None,
+            revert_files: false,
             fork_source: OptParentId::NONE,
             browser: BrowserGrant::Free,
         }
@@ -280,7 +300,9 @@ impl SessionFields {
                 self.custom_outcome = custom;
             }
             "revert" => {
-                self.revert = map.next_value::<WireRevert>()?.0;
+                let revert = map.next_value::<WireRevert>()?;
+                self.revert = revert.message_id;
+                self.revert_files = revert.has_files;
             }
             "fork" => {
                 self.fork_source = map.next_value::<WireFork>()?.0;
@@ -317,6 +339,7 @@ impl SessionFields {
             cold: SessionCold::pack(self.revert, self.custom_outcome, self.time.archived, self.fork_source),
             browser: self.browser,
         };
+        info.set_revert_files(self.revert_files);
         info.set_workspace_id(self.location.1);
         info
     }

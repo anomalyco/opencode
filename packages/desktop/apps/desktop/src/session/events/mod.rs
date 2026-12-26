@@ -576,11 +576,18 @@ impl App {
     /// `(changed, reread_inbox)` (`opencode#68219`).
     fn apply_revert(&mut self, ty: &str, data: &Value, sid: &str) -> (bool, bool) {
         let Some(next) = crate::rewind::reported(ty, data) else { return (false, false) };
+        let has_files = ty == "session.revert.staged" && opencode_kit::model::revert_has_files(&data["revert"]);
         let (mut changed, mut reread_inbox) = (false, false);
         let boundary = next.clone();
-        if let Some(idx) = self.session_index(sid) && rune::Tracked::untracked(&self.sessions)[idx].revert() != next.as_deref() {
-            self.write_session_meta_at(idx, |info| info.set_revert(next));
-            changed = true;
+        if let Some(idx) = self.session_index(sid) {
+            let current = &rune::Tracked::untracked(&self.sessions)[idx];
+            if current.revert() != next.as_deref() || current.revert_has_files() != has_files {
+                self.write_session_meta_at(idx, |info| {
+                    info.set_revert(next);
+                    info.set_revert_files(has_files);
+                });
+                changed = true;
+            }
         }
         if let Some(b) = boundary.as_deref() { self.unpack_cold_for_revert(sid, b); }
         if ty == "session.revert.committed" {
