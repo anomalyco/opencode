@@ -1515,11 +1515,13 @@ fn a_global_plugin_whose_directory_link_is_retargeted_loads_the_new_target() {
     let swap = pipe.root.path().join("config").join("plugins").join(".linked.swap");
     std::os::unix::fs::symlink(&second, &swap).unwrap();
     std::fs::rename(&swap, &link).unwrap();
+    opencode_tui::plugins::host::reconcile(&pipe.harness.tui);
     pipe.harness.wait("the second target ran or the plugin failed", || {
         pipe.settle();
-        ran().lines().any(|line| line == "second") || matches!(listed(&pipe, &link, ""), Some(Status::Failed(_)))
+        ran().lines().any(|line| line == "second")
+            || matches!(listed(&pipe, &link, "example.linked"), Some(Status::Failed(_)))
     });
-    assert!(ran().lines().any(|line| line == "second"), "{:?}", listed(&pipe, &link, ""));
+    assert!(ran().lines().any(|line| line == "second"), "{:?}", listed(&pipe, &link, "example.linked"));
 }
 
 #[test]
