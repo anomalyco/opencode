@@ -1096,7 +1096,7 @@ pub(crate) fn tool_file_media(uri: Option<&str>, data: Option<&str>, mime: &str)
     if let Some(parsed) = MediaAsset::parse_data_url(uri) {
         return MediaAsset::from_base64(parsed.inline_base64().unwrap_or_default(), mime);
     }
-    if uri.starts_with("http://") || uri.starts_with("https://") || uri.starts_with("gs://") {
+    if uri.contains("://") {
         return MediaAsset::from_url(uri).media_type(mime);
     }
     MediaAsset::from_base64(uri, mime)
@@ -1271,7 +1271,7 @@ pub(crate) fn places_markers(request: &crate::schema::request::Request) -> bool 
     use crate::schema::options::{
         CacheMessagesPolicy, CachePolicy, CacheTarget, ExplicitCacheCapability,
     };
-    let Some(explicit) = request.model.capabilities().explicit_cache.as_ref() else {
+    let Some(explicit) = request.model.capabilities().explicit_cache() else {
         return false;
     };
     let (mut tools, mut system, mut messages) = match &request.cache {
@@ -1373,24 +1373,7 @@ pub fn resolve_effort_updates(
 
 #[cfg(any(test, feature = "openai-responses", feature = "xai"))]
 pub fn fold_tools(tools: &[ToolEntry], add: &[ToolEntry], remove: &[String]) -> Vec<ToolEntry> {
-    let added_map: HashMap<&str, &ToolEntry> = add.iter().map(|t| (t.name(), t)).collect();
-    let mut kept: Vec<ToolEntry> = tools
-        .iter()
-        .filter(|t| !remove.iter().any(|r| r == t.name()))
-        .map(|t| {
-            added_map
-                .get(t.name())
-                .map(|&a| a.clone())
-                .unwrap_or_else(|| t.clone())
-        })
-        .collect();
-    let kept_names: HashSet<String> = kept.iter().map(|t| t.name().to_owned()).collect();
-    for t in add {
-        if !kept_names.contains(t.name()) {
-            kept.push(t.clone());
-        }
-    }
-    kept
+    crate::protocols::prepare::fold_tools(tools, add, remove)
 }
 
 #[cfg(any(test, feature = "openai-responses", feature = "xai"))]
@@ -1733,5 +1716,40 @@ mod flatten_tools_tests {
             err_with_provider.message(),
             "Decision input accepts inline bytes, data URLs, http(s) URLs, and google references"
         );
+    }
+
+    #[cfg(feature = "google")]
+    #[test]
+    fn tool_file_media_treats_any_scheme_uri_as_url() {
+        use crate::schema::media::MediaSource;
+
+        for uri in [
+            "HTTPS://example.com/a.png",
+            "s3://bucket/key.png",
+            "gs://bucket/key.png",
+        ] {
+            let asset = super::tool_file_media(Some(uri), None, "image/png");
+            assert!(
+                matches!(asset.source, MediaSource::Url { .. }),
+                "expected URL source for {uri}, got {:?}",
+                asset.source
+            );
+        }
+    }
+
+    #[test]
+    fn shared_fold_tools_dedupes_add_last_wins_first_seen_position() {
+        let mk = |name: &str, desc: &str| -> ToolEntry {
+            ToolDefinition::new(name, desc, serde_json::json!({"type": "object"})).into()
+        };
+        let folded = super::fold_tools(&[], &[mk("a", "v1"), mk("b", "v1"), mk("a", "v2")], &[]);
+        assert_eq!(folded.len(), 2);
+        assert_eq!(folded[0].name(), "a");
+        assert_eq!(folded[1].name(), "b");
+        if let ToolEntry::Tool(d) = &folded[0] {
+            assert_eq!(d.description, "v2");
+        } else {
+            panic!("expected tool");
+        }
     }
 }

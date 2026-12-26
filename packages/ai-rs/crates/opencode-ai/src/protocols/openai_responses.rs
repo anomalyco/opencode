@@ -1326,17 +1326,8 @@ fn tool_file_to_media_part(
     mime: &str,
     filename: Option<&str>,
 ) -> MediaPart {
-    let asset = if let Some(u) = uri {
-        if let Some(parsed) = MediaAsset::parse_data_url(u) {
-            parsed
-        } else {
-            MediaAsset::from_url(u).media_type(mime)
-        }
-    } else if let Some(d) = data {
-        MediaAsset::from_base64(d, mime)
-    } else {
-        MediaAsset::from_base64("", mime)
-    };
+    let asset = MediaAsset::from_tool_file(uri, data, mime)
+        .unwrap_or_else(|| MediaAsset::from_base64("", mime));
     let mut part = MediaPart::new(asset);
     if let Some(f) = filename {
         part.filename = Some(f.to_owned());
@@ -3180,6 +3171,7 @@ impl ResponsesParser {
         if is_completed {
             let finalize_tools =
                 can_finalize_tools(map_finish_reason(true, incomplete_reason, false));
+            let had_started = self.started;
             if let Some(Value::Array(output_items)) = response_obj.and_then(|r| r.get("output")) {
                 for (index, raw_item) in output_items.iter().enumerate() {
                     let Some(item_obj) = raw_item.as_object() else {
@@ -3188,7 +3180,7 @@ impl ResponsesParser {
                     let item_id = self.resolve_item_id(item_obj, Some(index as u64))?;
                     let ty = item_obj.get("type").and_then(Value::as_str).unwrap_or("");
                     if ty == "compaction"
-                        && self.started
+                        && had_started
                         && !self.completed_compactions.contains(&item_id)
                     {
                         return Err(self.event_err(
@@ -4331,5 +4323,90 @@ mod audio_unit_tests {
             .unwrap();
         assert_eq!(call.name, "file_search");
         assert_eq!(call.input, json!({ "queries": [] }));
+    }
+
+    #[test]
+    fn terminal_compaction_recovery_recovers_multiple_unstreamed_items() {
+        use crate::schema::messages::CompactionPart;
+
+        let model = crate::providers::openai::OpenAi::from_env()
+            .api_key("test")
+            .model("gpt-5.4");
+        let req = crate::Request::prompt(model, "hi");
+        let mut parser = super::ResponsesParser::new(&req, true);
+        let completed = json!({
+            "type": "response.completed",
+            "response": {
+                "id": "resp_1",
+                "output": [
+                    { "type": "compaction", "id": "cmp_1", "encrypted_content": "enc_1" },
+                    { "type": "compaction", "id": "cmp_2", "encrypted_content": "enc_2" }
+                ]
+            }
+        });
+        let recovered: Vec<_> = parser
+            .step_frame(&completed.to_string(), false)
+            .unwrap()
+            .into_iter()
+            .filter_map(|ev| match ev {
+                crate::StreamEvent::Compaction(c) => Some(c),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            recovered,
+            vec![
+                CompactionPart::encrypted("openai", Some("cmp_1".into()), "enc_1"),
+                CompactionPart::encrypted("openai", Some("cmp_2".into()), "enc_2"),
+            ]
+        );
+    }
+
+    #[test]
+    fn tool_file_to_media_part_handles_raw_base64_and_mime_override() {
+        let raw_b64 = super::tool_file_to_media_part(
+            Some("JVBERi0="),
+            None,
+            "application/pdf",
+            Some("doc.pdf"),
+        );
+        assert_eq!(
+            super::lower_media(&raw_b64, "openai", "OpenAI Responses", None).unwrap(),
+            json!({
+                "type": "input_file",
+                "filename": "doc.pdf",
+                "file_data": "data:application/pdf;base64,JVBERi0="
+            })
+        );
+
+        let data_url = super::tool_file_to_media_part(
+            Some("data:application/octet-stream;base64,iVBORw0="),
+            None,
+            "image/png",
+            None,
+        );
+        assert_eq!(
+            super::lower_media(&data_url, "openai", "OpenAI Responses", None).unwrap(),
+            json!({
+                "type": "input_image",
+                "image_url": "data:image/png;base64,iVBORw0=",
+                "detail": "auto"
+            })
+        );
+
+        let upper_url = super::tool_file_to_media_part(
+            Some("HTTPS://example.com/a.png"),
+            None,
+            "image/png",
+            None,
+        );
+        assert_eq!(
+            super::lower_media(&upper_url, "openai", "OpenAI Responses", None).unwrap(),
+            json!({
+                "type": "input_image",
+                "image_url": "HTTPS://example.com/a.png",
+                "detail": "auto"
+            })
+        );
     }
 }

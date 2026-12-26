@@ -115,8 +115,19 @@ const docLines = (schema: JsonSchema, width: number): Array<string> => {
     : [...lines, ...(summary ? summary.split("\n") : [])]
 }
 
+// Generators such as Effect and Pydantic describe a nullable field on its one non-null `anyOf`/`oneOf` member, not on
+// the field itself. Document that member's metadata, letting the field's own annotations take precedence.
+const documented = (schema: JsonSchema): JsonSchema => {
+  const members = (schema.anyOf ?? schema.oneOf ?? []).filter(
+    (item) => item.type !== "null" && !effectNumberSentinel(item),
+  )
+  if (members.length !== 1) return schema
+  return { ...members[0], ...schema, anyOf: undefined, oneOf: undefined }
+}
+
 // Neutralize `*\/` so model-provided schema text cannot terminate generated documentation.
-const jsdoc = (schema: JsonSchema, pad: string): string => {
+const jsdoc = (field: JsonSchema, pad: string): string => {
+  const schema = documented(field)
   const content = docLines(schema, pad.length)
   const types = typeof schema.type === "string" ? [schema.type] : (schema.type ?? [])
 
@@ -260,11 +271,14 @@ export const inputProperties = <R>(tool: Tool<R>): Array<InputProperty> => {
   try {
     const schema = inputDocument(tool)?.schema
     const required = new Set(schema?.required ?? [])
-    return Object.entries(schema?.properties ?? {}).map(([name, value]) => ({
-      name,
-      description: typeof value.description === "string" ? value.description : undefined,
-      required: required.has(name),
-    }))
+    return Object.entries(schema?.properties ?? {}).map(([name, value]) => {
+      const description = documented(value).description
+      return {
+        name,
+        description: typeof description === "string" ? description : undefined,
+        required: required.has(name),
+      }
+    })
   } catch {
     return []
   }

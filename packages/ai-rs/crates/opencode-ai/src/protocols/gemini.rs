@@ -582,6 +582,10 @@ pub(crate) fn execute_gemini_stream(
                     next_http.body = Some(Bytes::from(bytes));
                     let merged_http = drv.request.model.http().merge(&drv.request.http);
                     apply_request_auth(&drv.request, &merged_http, &mut next_http).await?;
+                    drv.request
+                        .model
+                        .auth()
+                        .apply_custom(&mut next_http, drv.request.api_key.as_ref())?;
                     let next_url = next_http.url.clone();
                     let next_resp = drv
                         .executor
@@ -1310,7 +1314,7 @@ fn decode_response_part<'a>(value: &'a Value) -> std::result::Result<DecodedPart
         _ => return Err(()),
     };
 
-    if let Some(text_val) = obj.get("text") {
+    if let Some(text_val) = obj.get("text").filter(|v| !v.is_null()) {
         let text = text_val.as_str().ok_or(())?;
         let thought = match obj.get("thought") {
             None | Some(Value::Null) => false,
@@ -1324,7 +1328,7 @@ fn decode_response_part<'a>(value: &'a Value) -> std::result::Result<DecodedPart
         });
     }
 
-    if let Some(inline_val) = obj.get("inlineData") {
+    if let Some(inline_val) = obj.get("inlineData").filter(|v| !v.is_null()) {
         let inline = inline_val.as_object().ok_or(())?;
         let mime_type = inline.get("mimeType").and_then(Value::as_str).ok_or(())?;
         let data = inline.get("data").and_then(Value::as_str).ok_or(())?;
@@ -1335,7 +1339,7 @@ fn decode_response_part<'a>(value: &'a Value) -> std::result::Result<DecodedPart
         });
     }
 
-    if let Some(fc_val) = obj.get("functionCall") {
+    if let Some(fc_val) = obj.get("functionCall").filter(|v| !v.is_null()) {
         let fc = fc_val.as_object().ok_or(())?;
         let name = fc.get("name").and_then(Value::as_str).ok_or(())?;
         let id = match fc.get("id") {
@@ -1356,7 +1360,7 @@ fn decode_response_part<'a>(value: &'a Value) -> std::result::Result<DecodedPart
     }
 
     // Recognized `functionResponse` in model output is validated for shape and ignored as output.
-    if let Some(fr_val) = obj.get("functionResponse") {
+    if let Some(fr_val) = obj.get("functionResponse").filter(|v| !v.is_null()) {
         let fr = fr_val.as_object().ok_or(())?;
         let _name = fr.get("name").and_then(Value::as_str).ok_or(())?;
         return Ok(DecodedPart::Ignored);
@@ -1734,5 +1738,114 @@ impl ParserState {
             native,
         }));
         events
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::{BTreeMap, VecDeque};
+    use std::sync::{Arc, Mutex};
+
+    use bytes::Bytes;
+
+    use super::*;
+    use crate::Client;
+    use crate::provider::{AuthSource, Provider};
+    use crate::transport::{BoxFuture, HttpRequest, HttpResponse, Transport, TransportError};
+
+    struct SequenceSseTransport {
+        responses: Mutex<VecDeque<&'static str>>,
+        requests: Mutex<Vec<HttpRequest>>,
+    }
+
+    impl Transport for SequenceSseTransport {
+        fn send(
+            &self,
+            request: HttpRequest,
+        ) -> BoxFuture<'_, std::result::Result<HttpResponse, TransportError>> {
+            self.requests.lock().unwrap().push(request);
+            let sse = self
+                .responses
+                .lock()
+                .unwrap()
+                .pop_front()
+                .expect("unexpected extra request");
+            let body = Bytes::from_static(sse.as_bytes());
+            Box::pin(async move {
+                let mut headers = BTreeMap::new();
+                headers.insert("content-type".to_owned(), "text/event-stream".to_owned());
+                Ok(HttpResponse {
+                    status: 200,
+                    headers,
+                    body: Box::pin(futures_util::stream::iter(vec![Ok(body)])),
+                })
+            })
+        }
+    }
+
+    #[test]
+    fn decode_response_part_ignores_null_sibling_keys() {
+        let with_null_text = serde_json::json!({
+            "text": null,
+            "functionCall": { "name": "f", "args": {} }
+        });
+        assert!(matches!(
+            decode_response_part(&with_null_text),
+            Ok(DecodedPart::FunctionCall { name: "f", .. })
+        ));
+
+        let with_null_inline = serde_json::json!({
+            "inlineData": null,
+            "functionCall": { "name": "g", "args": { "x": 1 } }
+        });
+        assert!(matches!(
+            decode_response_part(&with_null_inline),
+            Ok(DecodedPart::FunctionCall { name: "g", .. })
+        ));
+
+        // Only null or wrong-type known keys with no matching variant still fail.
+        assert!(decode_response_part(&serde_json::json!({ "text": null })).is_err());
+        assert!(decode_response_part(&serde_json::json!({ "text": 123 })).is_err());
+        assert!(decode_response_part(&serde_json::json!({ "inlineData": "bad" })).is_err());
+        assert!(decode_response_part(&serde_json::json!({ "functionCall": 42 })).is_err());
+    }
+
+    #[tokio::test]
+    async fn continuation_hop_reapplies_custom_auth_after_body_change() {
+        let hop1 = "data: {\"candidates\":[{\"finishReason\":\"CONTINUATION\",\"continuationToken\":\"tok_1\"}]}\n\n";
+        let hop2 = "data: {\"candidates\":[{\"content\":{\"role\":\"model\",\"parts\":[{\"text\":\"ok\"}]},\"finishReason\":\"STOP\"}]}\n\n";
+        let transport = Arc::new(SequenceSseTransport {
+            responses: Mutex::new(VecDeque::from([hop1, hop2])),
+            requests: Mutex::new(Vec::new()),
+        });
+        let client = Client::builder()
+            .transport(transport.clone())
+            .build()
+            .unwrap();
+        let provider = Provider::builder("google")
+            .base_url("https://example.test/v1beta")
+            .auth(AuthSource::custom(|req, _| {
+                let len = req.body.as_ref().map_or(0, Bytes::len);
+                req.set_header("x-body-len", len.to_string());
+                Ok(())
+            }))
+            .api(api())
+            .build()
+            .unwrap();
+        let model = provider.try_model("gemini-2.5-flash").unwrap();
+        let mut stream = client.stream(Request::prompt(model, "hi")).await.unwrap();
+        while let Some(item) = stream.next().await {
+            item.unwrap();
+        }
+        let reqs = transport.requests.lock().unwrap();
+        assert_eq!(reqs.len(), 2);
+        for (i, req) in reqs.iter().enumerate() {
+            let expected = req.body.as_ref().unwrap().len().to_string();
+            assert_eq!(
+                req.headers.get("x-body-len").map(String::as_str),
+                Some(expected.as_str()),
+                "hop {i} signature mismatch"
+            );
+        }
     }
 }

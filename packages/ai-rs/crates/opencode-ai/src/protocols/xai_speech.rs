@@ -305,14 +305,13 @@ impl SpeechProtocol for XaiSpeechProtocol {
                             };
                             match decoded {
                                 Ok((audio, events)) => {
-                                    let finish = finish_audio(
-                                        &route_id,
-                                        vec![audio],
-                                        desc,
-                                        None,
-                                        None,
-                                        None,
-                                    );
+                                    let chunks = if audio.is_empty() {
+                                        Vec::new()
+                                    } else {
+                                        vec![audio]
+                                    };
+                                    let finish =
+                                        finish_audio(&route_id, chunks, desc, None, None, None);
                                     let mut pending: VecDeque<SpeechEvent> = events.into();
                                     match pending.pop_front() {
                                         Some(first) => {

@@ -15,16 +15,234 @@ use crate::protocols::shared::{openai_default_options, openai_responses_default_
 use crate::protocols::{anthropic_messages, openai_chat, openai_responses};
 use crate::provider::{AuthSource, Provider};
 use crate::schema::events::EventStream;
-use crate::schema::options::{HttpOptions, NativeOptions, ToolUpdateKind};
+use crate::schema::options::{HttpOptions, ToolUpdateKind};
 use crate::schema::request::Request;
 use crate::schema::tools::ToolEntry;
 use crate::secret::Secret;
 use crate::transport::ExecutedResponse;
 
-define_provider_handle! {
-    /// Typed Azure OpenAI & Azure AI Foundry provider handle serving Responses (default),
-    /// Chat Completions, Foundry Anthropic Messages, images, decisions, and embeddings.
-    pub struct Azure;
+/// Typed Azure OpenAI & Azure AI Foundry provider handle serving Responses (default),
+/// Chat Completions, Foundry Anthropic Messages, images, decisions, and embeddings.
+#[derive(Clone)]
+pub struct Azure {
+    inner: Provider,
+    routing: AzureRoutingConfig,
+}
+
+impl std::fmt::Debug for Azure {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Azure").field("inner", &self.inner).finish()
+    }
+}
+
+impl Azure {
+    /// Return ID.
+    pub fn id(&self) -> &crate::schema::ids::ProviderId {
+        self.inner.id()
+    }
+
+    /// All model IDs bundled in this provider's models.dev catalog (empty if none).
+    pub fn models(&self) -> Vec<&str> {
+        self.inner.models()
+    }
+
+    /// Return a modified copy with an explicit API key (keeping auth header/prefix).
+    pub fn api_key(mut self, key: impl Into<Secret>) -> Self {
+        self.inner = self.inner.api_key(key);
+        self
+    }
+
+    /// Return a modified copy that sends no authentication header.
+    pub fn no_auth(mut self) -> Self {
+        self.inner = self.inner.no_auth();
+        self
+    }
+
+    /// Return a modified copy replacing the authentication source.
+    pub fn auth(mut self, auth: AuthSource) -> Self {
+        self.inner = self.inner.auth(auth);
+        self
+    }
+
+    /// Return a modified copy overriding `base_url`, re-deriving proxy, `/v1`, or deployment
+    /// routing and `api-version` while preserving auth and default headers.
+    pub fn base_url(mut self, base_url: impl Into<String>) -> Self {
+        let raw = base_url.into();
+        let trimmed = raw.trim();
+        let effective = if !trimmed.is_empty() {
+            Some(trimmed)
+        } else if self.routing.resource_name.is_some() {
+            None
+        } else {
+            Some("")
+        };
+        if let Ok((routing, messages_base_url)) = self.routing.resolve(effective) {
+            for name in ["responses", "chat-completions"] {
+                self.inner
+                    .update_api_overrides(crate::api::ApiKind::Language, name, |o| {
+                        routing.apply(o);
+                    });
+            }
+            let messages_query = self.routing.query_params.clone();
+            self.inner
+                .update_api_overrides(crate::api::ApiKind::Language, "messages", |o| {
+                    o.base_url_fn = None;
+                    o.base_url = Some(messages_base_url);
+                    o.query = messages_query;
+                });
+            #[cfg(feature = "image")]
+            self.inner
+                .update_api_overrides(crate::api::ApiKind::Image, "openai-images", |o| {
+                    routing.apply(o);
+                });
+            #[cfg(feature = "decision")]
+            self.inner.update_api_overrides(
+                crate::api::ApiKind::Decision,
+                "openai-decisions",
+                |o| {
+                    routing.apply(o);
+                },
+            );
+            #[cfg(feature = "embedding")]
+            self.inner.update_api_overrides(
+                crate::api::ApiKind::Embedding,
+                "openai-embeddings",
+                |o| {
+                    routing.apply(o);
+                },
+            );
+        }
+        self
+    }
+
+    /// Return a modified copy with an additional default request header.
+    pub fn header(mut self, name: impl Into<String>, value: impl Into<String>) -> Self {
+        self.inner = self.inner.header(name, value);
+        self
+    }
+
+    /// Borrow the underlying dynamic [`Provider`].
+    pub fn as_provider(&self) -> &Provider {
+        &self.inner
+    }
+
+    /// Convert into the underlying dynamic [`Provider`].
+    pub fn into_provider(self) -> Provider {
+        self.inner
+    }
+}
+
+impl AsRef<Provider> for Azure {
+    fn as_ref(&self) -> &Provider {
+        &self.inner
+    }
+}
+
+impl From<Azure> for Provider {
+    fn from(provider: Azure) -> Self {
+        provider.inner
+    }
+}
+
+#[derive(Clone)]
+struct AzureRoutingConfig {
+    resource_name: Option<String>,
+    api_version: String,
+    query_params: BTreeMap<String, String>,
+    use_deployment_based_urls: bool,
+}
+
+impl AzureRoutingConfig {
+    fn resolve(&self, base_url: Option<&str>) -> Result<(AzureRouting, String)> {
+        let resource_name = self.resource_name.as_deref();
+        let (root, messages_base_url) = match (base_url, resource_name) {
+            (Some(u), _) => {
+                let trimmed = u.trim_end_matches('/').to_owned();
+                (trimmed.clone(), trimmed)
+            }
+            (None, Some(r)) => (
+                format!("https://{r}.openai.azure.com/openai"),
+                format!("https://{r}.services.ai.azure.com/anthropic/v1"),
+            ),
+            (None, None) => {
+                return Err(AiError::new(
+                    AiErrorReason::ProviderConfiguration {
+                        provider: "azure".into(),
+                    },
+                    "Azure requires resourceName or baseURL",
+                ));
+            }
+        };
+
+        let is_proxy = base_url.is_some_and(|u| {
+            !url::Url::parse(u)
+                .ok()
+                .and_then(|parsed| parsed.host_str().map(|h| h.ends_with(".openai.azure.com")))
+                .unwrap_or(false)
+        });
+
+        let mut openai_query = BTreeMap::new();
+        openai_query.insert("api-version".into(), self.api_version.clone());
+        openai_query.extend(self.query_params.clone());
+
+        let routing = if self.use_deployment_based_urls {
+            AzureRouting::Deployments {
+                root,
+                query: openai_query,
+            }
+        } else if is_proxy {
+            AzureRouting::Proxy {
+                root,
+                query: self.query_params.clone(),
+            }
+        } else {
+            AzureRouting::StandardV1 {
+                root,
+                query: openai_query,
+            }
+        };
+        Ok((routing, messages_base_url))
+    }
+}
+
+enum AzureRouting {
+    Deployments {
+        root: String,
+        query: BTreeMap<String, String>,
+    },
+    Proxy {
+        root: String,
+        query: BTreeMap<String, String>,
+    },
+    StandardV1 {
+        root: String,
+        query: BTreeMap<String, String>,
+    },
+}
+
+impl AzureRouting {
+    fn apply(&self, overrides: &mut crate::api::ApiOverrides) {
+        match self {
+            Self::Deployments { root, query } => {
+                let root_clone = root.clone();
+                overrides.base_url = None;
+                overrides.base_url_fn = Some(Arc::new(move |model_id| {
+                    Ok(format!("{root_clone}/deployments/{model_id}"))
+                }));
+                overrides.query = query.clone();
+            }
+            Self::Proxy { root, query } => {
+                overrides.base_url_fn = None;
+                overrides.base_url = Some(root.clone());
+                overrides.query = query.clone();
+            }
+            Self::StandardV1 { root, query } => {
+                overrides.base_url_fn = None;
+                overrides.base_url = Some(format!("{root}/v1"));
+                overrides.query = query.clone();
+            }
+        }
+    }
 }
 impl_provider_language!(Azure);
 impl_provider_named_api!(
@@ -82,7 +300,6 @@ pub struct AzureBuilder {
     use_deployment_based_urls: bool,
     headers: BTreeMap<String, String>,
     http: HttpOptions,
-    native_defaults: NativeOptions,
 }
 
 impl AzureBuilder {
@@ -160,89 +377,16 @@ impl AzureBuilder {
             .map(str::trim)
             .filter(|s| !s.is_empty());
 
-        let root = match (base_url, resource_name) {
-            (Some(u), _) => u.trim_end_matches('/').to_owned(),
-            (None, Some(r)) => format!("https://{r}.openai.azure.com/openai"),
-            (None, None) => {
-                return Err(AiError::new(
-                    AiErrorReason::ProviderConfiguration {
-                        provider: "azure".into(),
-                    },
-                    "Azure requires resourceName or baseURL",
-                ));
-            }
+        let routing_config = AzureRoutingConfig {
+            resource_name: resource_name.map(str::to_owned),
+            api_version: self.api_version.unwrap_or_else(|| "v1".into()),
+            query_params: self.query_params,
+            use_deployment_based_urls: self.use_deployment_based_urls,
         };
-
-        let is_proxy = base_url.is_some_and(|u| {
-            !url::Url::parse(u)
-                .ok()
-                .and_then(|parsed| parsed.host_str().map(|h| h.ends_with(".openai.azure.com")))
-                .unwrap_or(false)
-        });
-
-        let mut openai_query = BTreeMap::new();
-        openai_query.insert(
-            "api-version".into(),
-            self.api_version.unwrap_or_else(|| "v1".into()),
-        );
-        openai_query.extend(self.query_params.clone());
+        let (routing, messages_base_url) = routing_config.resolve(base_url)?;
 
         let openai_auth = azure_header_auth("api-key", self.api_key.clone());
         let messages_auth = azure_header_auth("x-api-key", self.api_key.clone());
-
-        enum AzureRouting {
-            Deployments {
-                root: String,
-                query: BTreeMap<String, String>,
-            },
-            Proxy {
-                root: String,
-                query: BTreeMap<String, String>,
-            },
-            StandardV1 {
-                root: String,
-                query: BTreeMap<String, String>,
-            },
-        }
-
-        impl AzureRouting {
-            fn apply(&self, overrides: &mut crate::api::ApiOverrides) {
-                match self {
-                    Self::Deployments { root, query } => {
-                        let root_clone = root.clone();
-                        overrides.base_url_fn = Some(Arc::new(move |model_id| {
-                            Ok(format!("{root_clone}/deployments/{model_id}"))
-                        }));
-                        overrides.query = query.clone();
-                    }
-                    Self::Proxy { root, query } => {
-                        overrides.base_url = Some(root.clone());
-                        overrides.query = query.clone();
-                    }
-                    Self::StandardV1 { root, query } => {
-                        overrides.base_url = Some(format!("{root}/v1"));
-                        overrides.query = query.clone();
-                    }
-                }
-            }
-        }
-
-        let routing = if self.use_deployment_based_urls {
-            AzureRouting::Deployments {
-                root: root.clone(),
-                query: openai_query,
-            }
-        } else if is_proxy {
-            AzureRouting::Proxy {
-                root: root.clone(),
-                query: self.query_params.clone(),
-            }
-        } else {
-            AzureRouting::StandardV1 {
-                root: root.clone(),
-                query: openai_query,
-            }
-        };
 
         let responses_api =
             Api::language("responses", Arc::new(AzureResponsesProtocol)).with(|o| {
@@ -258,20 +402,14 @@ impl AzureBuilder {
             o.capabilities.affinity = Some(true);
         });
 
-        let messages_base_url = match (base_url, resource_name) {
-            (Some(u), _) => u.trim_end_matches('/').to_owned(),
-            (None, Some(r)) => format!("https://{r}.services.ai.azure.com/anthropic/v1"),
-            (None, None) => unreachable!("validated above"),
-        };
         let messages_api = anthropic_messages::api().with(|o| {
             o.base_url = Some(messages_base_url);
-            o.query = self.query_params.clone();
+            o.query = routing_config.query_params.clone();
             o.auth = Some(messages_auth);
         });
 
         let mut pb = Provider::builder("azure")
             .http(self.http)
-            .native_defaults(self.native_defaults)
             .api(responses_api)
             .api(chat_api)
             .api(messages_api);
@@ -308,7 +446,10 @@ impl AzureBuilder {
             pb = pb.header(k, v);
         }
 
-        pb.build().map(Azure::from_provider)
+        pb.build().map(|inner| Azure {
+            inner,
+            routing: routing_config,
+        })
     }
 }
 
@@ -480,5 +621,92 @@ mod tests {
             ),
             "https://res.openai.azure.com/openai/v1/responses?a=1&b=2"
         );
+    }
+
+    #[test]
+    fn post_build_base_url_rederives_routing_and_preserves_auth_and_headers() {
+        let client = crate::Client::default();
+
+        // Resource -> proxy drops `/v1` and `api-version`, preserving `.api_key()` and `.header()`.
+        let proxied = Azure::resource("my-res")
+            .api_version("2025-04-01-preview")
+            .query_param("extra", "1")
+            .build()
+            .unwrap()
+            .api_key("az-secret")
+            .header("x-trace", "abc")
+            .base_url("https://my-res.services.ai.azure.com/models/");
+        let resp_req = client
+            .compile_request(&Request::prompt(proxied.responses("gpt-5.4"), "hi"))
+            .unwrap();
+        assert_eq!(
+            resp_req.http_request.url,
+            "https://my-res.services.ai.azure.com/models/responses?extra=1"
+        );
+        assert_eq!(
+            resp_req
+                .http_request
+                .headers
+                .get("api-key")
+                .map(String::as_str),
+            Some("az-secret")
+        );
+        assert_eq!(
+            resp_req
+                .http_request
+                .headers
+                .get("x-trace")
+                .map(String::as_str),
+            Some("abc")
+        );
+        assert_eq!(
+            proxied.messages("claude-sonnet-4-6").base_url(),
+            Some("https://my-res.services.ai.azure.com/models")
+        );
+
+        // Proxy -> `.openai.azure.com` restores `/v1` and `api-version`, preserving `.no_auth()`.
+        let restored = Azure::from_base_url("https://proxy.test/models")
+            .api_key("az-secret")
+            .api_version("2025-04-01-preview")
+            .build()
+            .unwrap()
+            .no_auth()
+            .header("authorization", "Bearer entra")
+            .base_url("https://other.openai.azure.com/openai/");
+        let restored_req = client
+            .compile_request(&Request::prompt(restored.chat("gpt-5.4"), "hi"))
+            .unwrap();
+        assert_eq!(
+            restored_req.http_request.url,
+            "https://other.openai.azure.com/openai/v1/chat/completions?api-version=2025-04-01-preview"
+        );
+        assert!(!restored_req.http_request.headers.contains_key("api-key"));
+        assert_eq!(
+            restored_req
+                .http_request
+                .headers
+                .get("authorization")
+                .map(String::as_str),
+            Some("Bearer entra")
+        );
+
+        // Deployment-based URLs re-derive `/deployments/<model>` and keep `api-version`.
+        let deployed = Azure::resource("my-res")
+            .use_deployment_based_urls(true)
+            .api_key("az-secret")
+            .build()
+            .unwrap()
+            .base_url("https://other.openai.azure.com/openai");
+        let dep_req = client
+            .compile_request(&Request::prompt(deployed.chat("my-dep"), "hi"))
+            .unwrap();
+        assert_eq!(
+            dep_req.http_request.url,
+            "https://other.openai.azure.com/openai/deployments/my-dep/chat/completions?api-version=v1"
+        );
+
+        // `Debug` does not leak configured query parameters or API keys.
+        let dbg = format!("{proxied:?}");
+        assert!(!dbg.contains("az-secret"));
     }
 }

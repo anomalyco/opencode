@@ -2,7 +2,7 @@ export * as Git from "./git.js"
 
 import os from "os"
 import path from "path"
-import { Cause, Context, Deferred, Effect, Exit, Layer, Option, Schedule, Schema } from "effect"
+import { Cause, Context, Deferred, Effect, Exit, Layer, Option, PlatformError, Schedule, Schema } from "effect"
 import { AbsolutePath, RelativePath } from "./schema.js"
 import { FSUtil } from "@opencode/util/fs-util"
 import { AppProcess } from "@opencode/util/process"
@@ -1083,6 +1083,9 @@ const layer = Layer.effect(
 
     const removePath = (repository: Repository, file: RelativePath) =>
       fs.remove(path.join(repository.worktree, file), { recursive: true, force: true }).pipe(
+        // `force` only ignores ENOENT. ENOTDIR means an ancestor is now a file (a restored file that had become a
+        // directory), so the path is already gone.
+        Effect.catchIf(isNotDirectory, () => Effect.void),
         Effect.mapError(
           (cause) =>
             new OperationError({
@@ -1500,6 +1503,11 @@ function execute(cwd: string, proc: AppProcess.Interface, args: string[]) {
         }) satisfies Result,
     ),
   )
+}
+
+function isNotDirectory(error: PlatformError.PlatformError) {
+  const cause = error.reason.cause
+  return cause !== null && typeof cause === "object" && "code" in cause && cause.code === "ENOTDIR"
 }
 
 /** Split NUL-terminated git output into its records. */
