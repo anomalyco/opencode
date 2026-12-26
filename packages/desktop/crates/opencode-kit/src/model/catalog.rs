@@ -500,6 +500,15 @@ impl Model {
             .or_else(|| self.starting_effort())
     }
 
+    /// Resolves an effort when `self` has no saved or configured effort: uses the catalog's
+    /// declared `default_variant` when present, otherwise carries `carried` if `self` supports it,
+    /// otherwise falls back to [`Self::starting_effort`].
+    pub fn fallback_effort(&self, carried: &str) -> Option<&str> {
+        self.default_variant()
+            .or_else(|| (!super::is_default_effort(carried)).then(|| self.effort_levels().find(|v| *v == carried)).flatten())
+            .or_else(|| self.starting_effort())
+    }
+
     /// Clamps `selected` onto an effort level this model actually offers (`""` when it offers none,
     /// or when `allow_default` is true and `selected` is unset or `"default"`).
     pub fn clamp_effort(&self, selected: Option<&str>, allow_default: bool) -> &str {

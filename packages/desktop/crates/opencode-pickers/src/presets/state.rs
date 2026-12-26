@@ -476,11 +476,11 @@ fn model_row_with_prefix<'a>(
             .and_then(|sp| pk.speed_model_key(&model.key, Some(sp)))
             .and_then(|k| pk.catalog.models.find_key(&k))
             .unwrap_or(model);
-        let variant = if !carried.is_empty() && target.supports_effort(carried) {
-            Some(carried.to_owned())
+        let eff = pk.inherited_effort(agent, &model.key);
+        let variant = if !eff.is_empty() && target.supports_effort(&eff) {
+            Some(eff)
         } else {
-            let eff = pk.inherited_effort(agent, &model.key);
-            target.resolve_effort(Some(&eff)).map(str::to_owned)
+            target.fallback_effort(carried).map(str::to_owned)
         };
         Preset {
             provider_id: model.provider().to_owned(),
