@@ -1190,7 +1190,7 @@ fn freeform_explicit_field_selection_and_serde() {
 }
 
 #[test]
-fn tool_result_file_part_serializes_name_and_accepts_filename_alias() {
+fn tool_result_file_part_uses_name_and_ignores_extra_filename() {
     let part = ToolResultContentPart::File {
         uri: Some("file:///tmp/report.pdf".into()),
         data: None,
@@ -1211,14 +1211,23 @@ fn tool_result_file_part_serializes_name_and_accepts_filename_alias() {
     let from_name: ToolResultContentPart = serde_json::from_value(encoded).unwrap();
     assert_eq!(from_name, part);
 
-    let from_alias: ToolResultContentPart = serde_json::from_value(json!({
+    let with_extra_filename: ToolResultContentPart = serde_json::from_value(json!({
         "type": "file",
-        "uri": "file:///tmp/report.pdf",
+        "uri": "file:///tmp/a.pdf",
         "mime": "application/pdf",
-        "filename": "report.pdf"
+        "name": "a.pdf",
+        "filename": "b.pdf"
     }))
     .unwrap();
-    assert_eq!(from_alias, part);
+    assert_eq!(
+        with_extra_filename,
+        ToolResultContentPart::File {
+            uri: Some("file:///tmp/a.pdf".into()),
+            data: None,
+            mime: "application/pdf".into(),
+            filename: Some("a.pdf".into()),
+        }
+    );
 
     let unnamed = ToolResultContentPart::File {
         uri: Some("file:///tmp/report.pdf".into()),

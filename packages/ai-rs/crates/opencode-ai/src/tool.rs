@@ -374,7 +374,9 @@ impl Tool {
     /// values.
     ///
     /// Applies to raw, typed, and [`Tool::from_handler`] tools, replacing any previously attached
-    /// projection (including one set via [`TypedToolExecutor::to_model_output`]).
+    /// projection (including one set via [`TypedToolExecutor::to_model_output`]). `input` is the
+    /// raw JSON [`Value`] from the tool call; use [`TypedToolExecutor::to_model_output`] when you
+    /// need the decoded `I` with serde defaults applied.
     pub fn to_model_output(
         mut self,
         project: impl Fn(&str, &Value, &Value) -> Vec<ToolResultContentPart> + Send + Sync + 'static,

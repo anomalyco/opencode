@@ -104,13 +104,8 @@ pub enum ToolResultContentPart {
         data: Option<String>,
         /// MIME.
         mime: String,
-        /// Filename (serialized as `"name"` to match `Tool.FileContent`; also accepts `"filename"`).
-        #[serde(
-            rename = "name",
-            alias = "filename",
-            default,
-            skip_serializing_if = "Option::is_none"
-        )]
+        /// Filename (serialized and deserialized as `"name"` to match `Tool.FileContent`).
+        #[serde(rename = "name", default, skip_serializing_if = "Option::is_none")]
         filename: Option<String>,
     },
 }
