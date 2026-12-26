@@ -440,6 +440,36 @@ test("spells Chat Completions variants for hosting providers", () => {
   ])
 
   expect(
+    resolve(model("@opencode/ai/providers/openai-compatible", "z-ai/glm-5.3-flash", undefined, "nvidia"), [
+      { type: "effort", values: ["low", "high", "max"] },
+    ]),
+  ).toEqual([
+    { id: "low", settings: { reasoningEffort: "low" } },
+    { id: "high", settings: { reasoningEffort: "high" } },
+    { id: "max", settings: { reasoningEffort: "max" } },
+  ])
+
+  expect(
+    resolve(model("@opencode/ai/providers/openai-compatible", "z-ai/glm-5.3-flash", undefined, "nvidia"), [
+      { type: "effort", values: ["none", "low", "high", "max"] },
+    ]),
+  ).toEqual([
+    { id: "none", body: { chat_template_kwargs: { enable_thinking: false } } },
+    { id: "low", settings: { reasoningEffort: "low" } },
+    { id: "high", settings: { reasoningEffort: "high" } },
+    { id: "max", settings: { reasoningEffort: "max" } },
+  ])
+
+  expect(
+    resolve(model("@opencode/ai/providers/openai-compatible", "z-ai/glm-5.2", undefined, "nvidia"), [
+      { type: "toggle" },
+    ]),
+  ).toEqual([
+    { id: "none", body: { chat_template_kwargs: { enable_thinking: false } } },
+    { id: "thinking", body: { chat_template_kwargs: { enable_thinking: true, clear_thinking: false } } },
+  ])
+
+  expect(
     resolve(model("@opencode/ai/providers/baseten", "zai-org/GLM-5.2"), [
       { type: "effort", values: ["none", "high", "max"] },
     ]),
