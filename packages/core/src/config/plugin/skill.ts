@@ -6,7 +6,7 @@ import { FSUtil } from "@opencode/util/fs-util"
 import { Global } from "@opencode/util/global"
 import path from "path"
 import { isDeepStrictEqual } from "node:util"
-import { Effect, FiberMap, PubSub, Semaphore, Stream } from "effect"
+import { Effect, FiberMap, PubSub, SchemaIssue, Semaphore, Stream } from "effect"
 import { Config } from "../../config.js"
 import { Watcher } from "../../filesystem/watcher.js"
 import { Location } from "../../location.js"
@@ -105,6 +105,8 @@ const sourceWatches = Effect.fnUntraced(function* () {
   }
 })
 
+const formatIssue = SchemaIssue.makeFormatterDefault()
+
 export const Plugin = define({
   id: "opencode.config.skill",
   effect: Effect.fn(function* (ctx) {
@@ -202,10 +204,10 @@ export const Plugin = define({
           if (!content) continue
           const parsed = SkillFile.parse(directory, filepath, content)
           if (parsed._tag === "Skipped") {
-            yield* Effect.logDebug("skill file skipped", {
+            yield* Effect.logWarning("skill file skipped", {
               filepath,
               reason: parsed.reason,
-              ...(parsed.reason === "frontmatter" ? { issue: parsed.issue } : {}),
+              ...(parsed.reason === "frontmatter" ? { issue: formatIssue(parsed.issue) } : {}),
             })
             continue
           }
@@ -295,7 +297,15 @@ export const CompatibilityPlugin = define({
                 const content = yield* fs.readFileStringSafe(filepath).pipe(Effect.orElseSucceed(() => undefined))
                 if (!content) continue
                 const parsed = SkillFile.parse(resolved, filepath, content)
-                if (parsed._tag === "Parsed") loaded.set(parsed.skill.id, parsed.skill)
+                if (parsed._tag === "Skipped") {
+                  yield* Effect.logWarning("skill file skipped", {
+                    filepath,
+                    reason: parsed.reason,
+                    ...(parsed.reason === "frontmatter" ? { issue: formatIssue(parsed.issue) } : {}),
+                  })
+                  continue
+                }
+                loaded.set(parsed.skill.id, parsed.skill)
               }
             }
           }),
