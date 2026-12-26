@@ -1251,20 +1251,20 @@ mod tests {
     }
 
     /// Breaks the wake invariant on purpose and expects the detector to catch it.
-    fn expect_missed_wake(break_invariant: impl Fn(&Control, u64) -> bool) {
+    fn expect_missed_wake(owned: bool, break_invariant: impl Fn(&Control, u64) -> bool) {
         let daemon = TestDaemon::start(
             Duration::from_secs(60),
             TEST_HANDOFF,
             Duration::from_millis(300),
         );
         // Kept open until `serve` returns so the real disconnect path cannot run first.
-        let owner = daemon.claim();
+        let owner = owned.then(|| daemon.claim());
         let generation = 1;
-        assert!(daemon.control.is_owner(generation).unwrap());
+        assert_eq!(daemon.control.is_owner(generation).unwrap(), owned);
         // Each helper acts only when no wake is pending, which proves the loop has
-        // already ticked past the claim.
+        // already ticked past the claim; a finished wait proves it has ticked at all.
         let guard = Instant::now() + Duration::from_secs(5);
-        while !break_invariant(&daemon.control, generation) {
+        while daemon.iterations() == 0 || !break_invariant(&daemon.control, generation) {
             assert!(Instant::now() < guard, "loop never went idle");
             thread::sleep(Duration::from_millis(10));
         }
@@ -1282,12 +1282,14 @@ mod tests {
 
     #[test]
     fn missed_wake_is_detected() {
-        expect_missed_wake(|control, _| control.set_stop_without_wake());
+        // No owner: an owner's handler that sees the stop leaves, and its disconnect
+        // wakes the loop before the safety net can find the stop.
+        expect_missed_wake(false, |control, _| control.set_stop_without_wake());
     }
 
     #[test]
     fn missed_disconnect_is_detected() {
-        expect_missed_wake(|control, generation| {
+        expect_missed_wake(true, |control, generation| {
             control.update_ownership_without_wake(|ownership| {
                 ownership.disconnect(generation, Instant::now())
             })
