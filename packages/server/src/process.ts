@@ -24,7 +24,7 @@ import { isAllowedCorsOrigin } from "./cors"
 import { machinesEnabled } from "./handlers/machine"
 import { authorizedRequest, unauthorizedResponse } from "./middleware/authorization"
 import { etagMiddleware } from "./middleware/etag"
-import { REDACTED_URL_PARAMS, withoutParentSpan } from "./request-tracing"
+import { hasPairingCode, REDACTED_URL_PARAMS, redactPairingCode, withoutParentSpan } from "./request-tracing"
 import { RemoteAccess } from "./remote-access"
 import { RequestSite } from "./request-site"
 import { createRoutes } from "./routes"
@@ -47,13 +47,19 @@ type App = Effect.Effect<
 
 export type Transform = (app: App) => App
 
-const errorResponseLogger = HttpMiddleware.make((app) =>
-  HttpMiddleware.logger(
-    Effect.tap(app, (response) =>
-      response.status < 400 ? HttpMiddleware.withLoggerDisabled(Effect.void) : Effect.void,
-    ),
-  ),
-)
+const errorResponseLogger = HttpMiddleware.make((app) => {
+  const errorsOnly = Effect.tap(app, (response) =>
+    response.status < 400 ? HttpMiddleware.withLoggerDisabled(Effect.void) : Effect.void,
+  )
+  return HttpServerRequest.HttpServerRequest.use((request) => {
+    const url = redactPairingCode(request.url)
+    if (url === request.url) return HttpMiddleware.logger(errorsOnly)
+    // The logger records the URL of the request in context: give it the redacted one, and the app the original.
+    return HttpMiddleware.logger(Effect.provideService(errorsOnly, HttpServerRequest.HttpServerRequest, request)).pipe(
+      Effect.provideService(HttpServerRequest.HttpServerRequest, request.modify({ url })),
+    )
+  })
+})
 
 const acceptEncodingMember = /^([a-z0-9!#$%&'*+.^_`|~-]+)(?:;q=(0(?:\.[0-9]{0,3})?|1(?:\.0{0,3})?))?$/
 
@@ -166,6 +172,7 @@ export const start = Effect.fn("ServerProcess.start")(function* <E, R>(
     .pipe(
       Effect.provide(NodeHttpServer.layerHttpServices),
       Effect.provideService(UrlParams.CurrentRedactedNames, REDACTED_URL_PARAMS),
+      Effect.provideService(HttpMiddleware.TracerDisabledWhen, (request) => hasPairingCode(request.url)),
       withoutParentSpan,
     )
   if (lifecycle)
