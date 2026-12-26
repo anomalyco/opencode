@@ -31,6 +31,11 @@ const WRITER_QUEUE_CAPACITY: usize = 128;
 const SUBSCRIBER_QUEUE_CAPACITY: usize = 1024;
 const OUTPUT_BATCH_BYTES: usize = 8 * 1024;
 const OUTPUT_BATCH_DELAY: Duration = Duration::from_millis(1);
+/// How long a Unix PTY's exit waits for the reader's EOF. A descendant that
+/// keeps the slave open (`cmd &` ignoring SIGHUP) would otherwise keep the
+/// terminal `Running` until it exits too.
+#[cfg(not(windows))]
+const PTY_DRAIN_AFTER_EXIT: Duration = Duration::from_secs(1);
 const MAX_INPUT_BYTES: usize = 1024 * 1024;
 const MAX_ROWS_BYTES: usize = 1024 * 1024;
 
@@ -1372,6 +1377,10 @@ fn run_actor(config: ActorConfig) -> Result<()> {
     let mut controller_generation = 0_u64;
     let mut child_exit = None::<std::result::Result<(Option<u32>, Option<String>), String>>;
     let mut reader_eof = false;
+    // Set once the child has exited; past it the exit is published without
+    // waiting for an EOF that a descendant holding the PTY may never send.
+    #[cfg_attr(windows, allow(unused_mut))]
+    let mut drain_deadline = None::<Instant>;
     let mut final_exit = None::<ProcessExit>;
     let mut waiters = Vec::<Sender<ProcessExit>>::new();
     let mut output_lines = 0_u64;
@@ -1379,7 +1388,8 @@ fn run_actor(config: ActorConfig) -> Result<()> {
     let _ = init_tx.send(Ok(()));
 
     let result = loop {
-        match receive_actor_message(&messages, &mut pending_message, &shutdown) {
+        let deadline = drain_deadline.filter(|_| final_exit.is_none());
+        match receive_actor_message(&messages, &mut pending_message, &shutdown, deadline) {
             #[cfg(not(windows))]
             Ok(ActorMessage::RefreshForegroundProcess { reply }) => {
                 if let Ok(master) = master.get() {
@@ -1765,9 +1775,14 @@ fn run_actor(config: ActorConfig) -> Result<()> {
             Err(crossbeam_channel::RecvTimeoutError::Disconnected) => {
                 break Ok(());
             }
-            Err(crossbeam_channel::RecvTimeoutError::Timeout) => continue,
+            Err(crossbeam_channel::RecvTimeoutError::Timeout) => {}
         }
-        if reader_eof
+        #[cfg(not(windows))]
+        if mode == ProcessMode::Pty && child_exit.is_some() && drain_deadline.is_none() {
+            drain_deadline = Some(Instant::now() + PTY_DRAIN_AFTER_EXIT);
+        }
+        let drained = drain_deadline.is_some_and(|deadline| Instant::now() >= deadline);
+        if (reader_eof || drained)
             && final_exit.is_none()
             && let Some(result) = child_exit.take()
         {
@@ -1832,6 +1847,7 @@ fn receive_actor_message(
     messages: &Receiver<ActorMessage>,
     pending: &mut Option<ActorMessage>,
     shutdown: &Receiver<()>,
+    deadline: Option<Instant>,
 ) -> std::result::Result<ActorMessage, crossbeam_channel::RecvTimeoutError> {
     if matches!(
         shutdown.try_recv(),
@@ -1841,9 +1857,18 @@ fn receive_actor_message(
     }
     let message = match pending.take() {
         Some(message) => message,
-        None => crossbeam_channel::select_biased! {
-            recv(shutdown) -> _ => return Err(crossbeam_channel::RecvTimeoutError::Disconnected),
-            recv(messages) -> message => message.map_err(|_| crossbeam_channel::RecvTimeoutError::Disconnected)?,
+        None => match deadline {
+            Some(deadline) => crossbeam_channel::select_biased! {
+                recv(shutdown) -> _ => return Err(crossbeam_channel::RecvTimeoutError::Disconnected),
+                recv(messages) -> message => message.map_err(|_| crossbeam_channel::RecvTimeoutError::Disconnected)?,
+                default(deadline.saturating_duration_since(Instant::now())) => {
+                    return Err(crossbeam_channel::RecvTimeoutError::Timeout)
+                }
+            },
+            None => crossbeam_channel::select_biased! {
+                recv(shutdown) -> _ => return Err(crossbeam_channel::RecvTimeoutError::Disconnected),
+                recv(messages) -> message => message.map_err(|_| crossbeam_channel::RecvTimeoutError::Disconnected)?,
+            },
         },
     };
     let ActorMessage::Output {
@@ -2542,6 +2567,47 @@ mod tests {
             actor.shutdown().unwrap();
             actor.shutdown().unwrap();
         }
+    }
+
+    /// A descendant that ignores SIGHUP keeps the slave open after the child
+    /// exits, so no EOF comes; the exit must still be published.
+    #[cfg(not(windows))]
+    #[test]
+    fn a_pty_exit_is_published_without_eof_after_the_drain() {
+        let (actor, _writer) = test_actor();
+        let wait = {
+            let (reply, exit) = bounded(1);
+            actor.actor_tx.send(ActorMessage::Wait { reply }).unwrap();
+            exit
+        };
+        actor
+            .actor_tx
+            .send(ActorMessage::ChildExited(Ok(Some(7))))
+            .unwrap();
+        let exit = wait
+            .recv_timeout(PTY_DRAIN_AFTER_EXIT + Duration::from_secs(5))
+            .unwrap();
+        assert_eq!(exit.exit_code, Some(7));
+        let snapshot = actor
+            .request(|reply| ActorMessage::Snapshot { reply })
+            .unwrap();
+        assert_eq!(
+            snapshot.info.lifecycle,
+            TerminalLifecycle::Exited {
+                exit_code: Some(7),
+                signal: None,
+            }
+        );
+        // Output still arriving from the descendant is kept.
+        actor
+            .actor_tx
+            .send(ActorMessage::output(b"late".to_vec()))
+            .unwrap();
+        let snapshot = actor
+            .request(|reply| ActorMessage::Snapshot { reply })
+            .unwrap();
+        assert_eq!(snapshot.text, "late");
+        actor.shutdown().unwrap();
     }
 
     #[test]
@@ -3439,11 +3505,11 @@ mod tests {
         let mut pending = None;
 
         assert!(matches!(
-            receive_actor_message(&messages, &mut pending, &shutdown).unwrap(),
+            receive_actor_message(&messages, &mut pending, &shutdown, None).unwrap(),
             ActorMessage::Output { bytes, newlines: 3 } if bytes == b"a\nc\n\nf"
         ));
         assert!(matches!(
-            receive_actor_message(&messages, &mut pending, &shutdown).unwrap(),
+            receive_actor_message(&messages, &mut pending, &shutdown, None).unwrap(),
             ActorMessage::ReaderEof
         ));
     }
