@@ -1,6 +1,10 @@
 import { expect } from "bun:test"
+import { Service } from "@opencode/core/session"
+import { Location } from "@opencode/schema/location"
+import { AbsolutePath } from "@opencode/schema/schema"
 import { Session } from "@opencode/schema/session"
-import { Effect, Schema } from "effect"
+import { Workspace } from "@opencode/schema/workspace"
+import { Context, Effect, Schema } from "effect"
 import { it } from "../../core/test/lib/effect"
 import { ServerFetch } from "../src/fetch"
 
@@ -27,6 +31,36 @@ const makeRequest = Effect.fn(function* () {
       return response.status === 204 ? undefined : response.json()
     })
 })
+
+it.live("omits the workspace ID from HTTP session responses", () =>
+  Effect.gen(function* () {
+    const { handler, context } = yield* ServerFetch.makeWithContext({
+      app: { version: "test" },
+      database: { path: ":memory:" },
+      fs: { filewatcher: false },
+      models: { fetch: false },
+    })
+    const sessions = Context.get(context, Service)
+    const directory = AbsolutePath.make(process.cwd())
+    const created = yield* sessions.create({
+      location: Location.Ref.make({ directory, workspaceID: Workspace.ID.make("wrk_private") }),
+    })
+    const response = yield* Effect.promise(() =>
+      handler(new Request(`http://opencode.local/api/session/${created.id}`)),
+    )
+    expect(response.status).toBe(200)
+    const responseText = yield* Effect.promise(() => response.text())
+    expect(JSON.parse(responseText)).toMatchObject({ data: { id: created.id, location: { directory } } })
+    // Check the raw responses, rather than a decoder that could discard extra fields.
+    expect(responseText).not.toContain("workspaceID")
+    expect(responseText).not.toContain("wrk_private")
+    const listed = yield* Effect.promise(() => handler(new Request("http://opencode.local/api/session")))
+    const body = yield* Effect.promise(() => listed.text())
+    expect(body).toContain(created.id)
+    expect(body).not.toContain("workspaceID")
+    expect(body).not.toContain("wrk_private")
+  }).pipe(Effect.scoped),
+)
 
 it.live("updates session metadata through PATCH", () =>
   Effect.gen(function* () {

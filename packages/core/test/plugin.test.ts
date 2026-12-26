@@ -2,7 +2,10 @@ import { expect } from "bun:test"
 import { mkdir, mkdtemp, realpath, rm, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import path from "path"
-import { Clock, Deferred, Effect, Fiber, Logger, Stream } from "effect"
+import { Clock, Deferred, Effect, Fiber, Logger, Schema, Stream } from "effect"
+import { Location } from "@opencode/core/location"
+import { Workspace } from "@opencode/core/workspace"
+import { PublicRef } from "@opencode/schema/location"
 import { TestClock } from "effect/testing"
 import { Command } from "@opencode/core/command"
 import { Bus } from "@opencode/core/bus"
@@ -17,6 +20,9 @@ import { Session } from "@opencode/core/session"
 import { SessionSchema } from "@opencode/core/session/schema"
 import { Watcher } from "@opencode/core/filesystem/watcher"
 import { fromPromise } from "@opencode/plugin/promise/adapter"
+import type { Context } from "@opencode/plugin/effect/plugin"
+import type { SessionDomain } from "@opencode/plugin/promise/session"
+import { AbsolutePath } from "@opencode/schema/schema"
 import { testEffect } from "./lib/effect"
 import { PluginTestLayer } from "./plugin/fixture"
 
@@ -635,6 +641,163 @@ it.effect("normalizes Promise plugin API inputs through JSON", () =>
     yield* plugins.awaitActivation
 
     expect(created).toEqual([true])
+  }),
+)
+
+it.live("exposes the trusted session location lookup to Effect and Promise plugins", () =>
+  Effect.gen(function* () {
+    const plugins = yield* Plugin.Service
+    const sessions = yield* Session.Service
+    const location = yield* Location.Service
+    const normal = yield* sessions.create({ location: Location.Ref.make({ directory: location.directory }) })
+    const workspaceID = Workspace.ID.make("wrk_test")
+    const workspace = yield* sessions.create({
+      location: Location.Ref.make({ directory: location.directory, workspaceID }),
+    })
+    const expected = [{ directory: location.directory }, { directory: location.directory, workspaceID }]
+    const effectLocations: Location.Ref[] = []
+    const promiseLocations: Array<{ directory: string; workspaceID?: string }> = []
+    const effectLookup = yield* Deferred.make<Context["session"]["location"]>()
+    let promiseLookup: SessionDomain["location"] | undefined
+    let missingRejected = false
+    let invalidRejected = false
+    let publicLocation: unknown
+    yield* plugins.activate([
+      {
+        id: "effect-location",
+        revision: "1",
+        effect: (ctx) =>
+          Effect.gen(function* () {
+            for (const session of [normal, workspace]) {
+              effectLocations.push(yield* ctx.session.location({ sessionID: session.id }).pipe(Effect.orDie))
+            }
+            yield* Deferred.succeed(effectLookup, ctx.session.location)
+          }),
+      },
+      {
+        ...fromPromise({
+          id: "promise-location",
+          async setup(ctx) {
+            for (const session of [normal, workspace]) {
+              promiseLocations.push(await ctx.session.location({ sessionID: session.id }))
+            }
+            promiseLookup = ctx.session.location
+            publicLocation = (await ctx.session.get({ sessionID: workspace.id })).location
+            try {
+              await ctx.session.location({ sessionID: SessionSchema.ID.create() })
+            } catch {
+              missingRejected = true
+            }
+            try {
+              await ctx.session.location({ sessionID: "invalid" })
+            } catch {
+              invalidRejected = true
+            }
+          },
+        }),
+        revision: "1",
+      },
+    ])
+    yield* plugins.awaitActivation
+    expect(effectLocations).toEqual(expected)
+    expect(promiseLocations).toEqual(expected)
+    expect(missingRejected).toBe(true)
+    expect(invalidRejected).toBe(true)
+    expect(publicLocation).toEqual({ directory: location.directory })
+    expect(Schema.encodeSync(PublicRef)(workspace.location)).toEqual({ directory: location.directory })
+
+    const lookup = yield* Deferred.await(effectLookup)
+    expect(yield* lookup({ sessionID: SessionSchema.ID.create() }).pipe(Effect.flip)).toMatchObject({
+      _tag: "Session.NotFoundError",
+    })
+    const promise = promiseLookup
+    if (!promise) return yield* Effect.die("Promise plugin did not start")
+    const destination = AbsolutePath.make(path.join(location.directory, "moved"))
+    yield* Effect.promise(() => mkdir(destination))
+    yield* sessions.move({ sessionID: normal.id, directory: destination })
+    expect(yield* lookup({ sessionID: normal.id }).pipe(Effect.orDie)).toEqual({ directory: destination })
+    expect(yield* Effect.promise(() => promise({ sessionID: normal.id }))).toEqual({ directory: destination })
+  }),
+)
+
+const loadPromiseSession = Effect.gen(function* () {
+  const plugins = yield* Plugin.Service
+  let session: SessionDomain | undefined
+  yield* plugins.activate([
+    {
+      ...fromPromise({
+        id: "promise-location-errors",
+        setup(ctx) {
+          session = ctx.session
+        },
+      }),
+      revision: "1",
+    },
+  ])
+  yield* plugins.awaitActivation
+  if (!session) return yield* Effect.die("Promise plugin did not start")
+  return session
+})
+
+it.live("maps missing session location errors like session.get", () =>
+  Effect.gen(function* () {
+    const session = yield* loadPromiseSession
+    const sessionID = SessionSchema.ID.create()
+    const getError = yield* Effect.promise(() =>
+      session.get({ sessionID }).then(
+        () => undefined,
+        (error) => error,
+      ),
+    )
+    const locationError = yield* Effect.promise(() =>
+      session.location({ sessionID }).then(
+        () => undefined,
+        (error) => error,
+      ),
+    )
+    expect(getError).toMatchObject({
+      _tag: "SessionNotFoundError",
+      sessionID,
+      message: `Session not found: ${sessionID}`,
+    })
+    expect(locationError).toMatchObject({
+      _tag: "SessionNotFoundError",
+      sessionID,
+      message: `Session not found: ${sessionID}`,
+    })
+    expect(Object.getPrototypeOf(locationError)).toBe(Object.getPrototypeOf(getError))
+  }),
+)
+
+it.live("rejects invalid session location inputs asynchronously", () =>
+  Effect.gen(function* () {
+    const session = yield* loadPromiseSession
+    const calls = [
+      () => {
+        // @ts-expect-error Test a JavaScript caller passing null.
+        return session.location(null)
+      },
+      () => {
+        // @ts-expect-error Test a JavaScript caller omitting the input.
+        return session.location(undefined)
+      },
+      () => {
+        // @ts-expect-error Test a JavaScript caller omitting sessionID.
+        return session.location({})
+      },
+      () => session.location({ sessionID: "invalid" }),
+    ]
+    for (const call of calls) {
+      const promise = yield* Effect.sync(call)
+      expect(promise).toBeInstanceOf(Promise)
+      const rejected = yield* Effect.promise(() =>
+        promise.then(
+          () => false,
+          () => true,
+        ),
+      )
+      expect(rejected).toBe(true)
+    }
   }),
 )
 

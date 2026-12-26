@@ -1,3 +1,4 @@
+import { Location } from "@opencode/schema/location"
 import { Session } from "@opencode/schema/session"
 import { Tool } from "@opencode/schema/tool"
 import type { Rpc } from "@opencode/schema/rpc"
@@ -307,6 +308,7 @@ export function fromPromise(plugin: Plugin) {
         const adaptApiMethod = <PromiseMethod>(
           endpoint: HttpApiEndpoint.Top,
           method: (input: never) => Effect.Effect<unknown, unknown>,
+          encode?: CompiledEndpoint["encode"],
         ) => {
           const compiled = compileEndpoint(endpoint)
           return ((input?: unknown, options?: { readonly signal?: AbortSignal }) => {
@@ -330,7 +332,7 @@ export function fromPromise(plugin: Plugin) {
                   ),
                 )
                 if (compiled.noContent) return undefined
-                return yield* compiled.encode(result)
+                return yield* (encode ?? compiled.encode)(result)
               }),
               { signal: options?.signal },
             )
@@ -725,6 +727,12 @@ export function fromPromise(plugin: Plugin) {
             list: adaptApiMethod(SessionEndpoints["session.list"], host.session.list),
             create: adaptApiMethod(SessionEndpoints["session.create"], host.session.create),
             get: adaptApiMethod(SessionEndpoints["session.get"], host.session.get),
+            // Share get's input and error handling without stripping the server-plugin workspace ID.
+            location: adaptApiMethod(
+              SessionEndpoints["session.get"],
+              host.session.location,
+              Schema.encodeUnknownEffect(Location.Ref),
+            ),
             remove: adaptApiMethod(SessionEndpoints["session.remove"], host.session.remove),
             switchAgent: adaptApiMethod(SessionEndpoints["session.switchAgent"], host.session.switchAgent),
             switchModel: adaptApiMethod(SessionEndpoints["session.switchModel"], host.session.switchModel),

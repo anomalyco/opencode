@@ -632,6 +632,7 @@ export const makeFactory = Effect.fn("PluginHost.makeFactory")(function* (plugin
             : { parentID: input.parentID }),
         }),
       get: (input) => sessions.get(input.sessionID),
+      location: (input) => sessions.get(input.sessionID).pipe(Effect.map((session) => session.location)),
       remove: (input) => sessions.remove(input.sessionID),
       switchAgent: sessions.switchAgent,
       switchModel: sessions.switchModel,
