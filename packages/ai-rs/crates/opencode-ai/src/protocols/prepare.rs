@@ -2,7 +2,7 @@
 //! mid-conversation tool & effort updates, automatic cache-breakpoint placement,
 //! canonical JSON, and billing extraction.
 
-#[cfg(any(test, proto_anthropic_messages))]
+#[cfg(any(test, proto_anthropic_messages, proto_open_responses))]
 use std::borrow::Cow;
 #[cfg(any(test, proto_anthropic_messages))]
 use std::collections::BTreeMap;
@@ -425,7 +425,7 @@ pub fn apply_effort_updates(request: Request, protocol: Option<&dyn LanguageProt
 }
 
 /// Reverted or forked history can leave the last effort marker disagreeing with the requested effort.
-#[cfg(any(test, proto_anthropic_messages))]
+#[cfg(any(test, proto_anthropic_messages, proto_open_responses))]
 pub fn resolve_effort_updates<'a>(
     request: &'a Request,
     current: Option<&str>,

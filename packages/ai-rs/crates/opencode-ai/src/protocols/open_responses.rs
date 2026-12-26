@@ -4,7 +4,6 @@
 //! `packages/ai/src/protocols/utils/open-responses-options.ts`, and
 //! `packages/ai/src/protocols/utils/responses-hosted-tools.ts`.
 
-use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -16,7 +15,7 @@ use crate::api::{Api, LanguageProtocol};
 use crate::classify::{ProviderFailureInput, classify_provider_failure, reported_code};
 use crate::error::{AiError, AiErrorReason, ProviderProblem, Result};
 use crate::protocols::openai_freeform::{self, CustomToolSpec};
-use crate::protocols::prepare::{effort_update, strip_effort_updates};
+use crate::protocols::prepare::{effort_update, resolve_effort_updates};
 use crate::protocols::responses_reasoning::{Channel, ReasoningText};
 use crate::protocols::shared::{
     can_finalize_tools, flatten_tools, join_text, json_number_f64, prompt_cache_key,
@@ -406,7 +405,7 @@ pub(crate) fn lower_conversation_with_adapter(
     adapter: &dyn ProviderAdapter,
 ) -> Result<Vec<Value>> {
     let custom = openai_freeform::tools(request);
-    lower_conversation_inner(request, adapter, &custom)
+    lower_conversation_inner(request, &request.messages, adapter, &custom)
 }
 
 /// Flatten and lower a request's tools using the Open Responses baseline and `adapter`.
@@ -425,6 +424,7 @@ pub(crate) fn lower_tools_with_adapter(
 
 fn lower_conversation_inner(
     request: &Request,
+    messages: &[Message],
     adapter: &dyn ProviderAdapter,
     custom: &BTreeMap<String, CustomToolSpec>,
 ) -> Result<Vec<Value>> {
@@ -437,33 +437,11 @@ fn lower_conversation_inner(
             "content": system_text,
         }));
     }
-    lower_messages(request, adapter, custom, &mut input)?;
+    lower_messages(request, messages, adapter, custom, &mut input)?;
     if crate::protocols::shared::served_by_meta(request) {
         input = crate::protocols::shared::attach_tool_media(input);
     }
     Ok(input)
-}
-
-fn resolve_effort_updates(
-    request: &Request,
-    current: Option<String>,
-) -> (Cow<'_, Request>, Option<String>) {
-    let updates: Vec<_> = request.messages.iter().filter_map(effort_update).collect();
-    if updates.is_empty() {
-        return (Cow::Borrowed(request), current);
-    }
-    let last_effort = updates
-        .last()
-        .and_then(|u| u.effort.as_ref())
-        .map(ReasoningEffort::as_str);
-    if last_effort != current.as_deref() {
-        return (Cow::Owned(strip_effort_updates(request.clone())), current);
-    }
-    let initial = updates
-        .first()
-        .and_then(|u| u.previous.as_ref())
-        .map(|e| e.as_str().to_owned());
-    (Cow::Borrowed(request), initial)
 }
 
 fn encode_request_inner(
@@ -474,10 +452,10 @@ fn encode_request_inner(
     let definitions = flatten_tools(&request.tools);
     let mut options = resolve_options(&request.native);
     let custom = openai_freeform::tools(request);
-    let (updated_req, resolved_effort) =
-        resolve_effort_updates(request, options.reasoning_effort.take());
+    let (messages, resolved_effort) =
+        resolve_effort_updates(request, options.reasoning_effort.as_deref());
     options.reasoning_effort = resolved_effort;
-    let input = lower_conversation_inner(&updated_req, adapter, &custom)?;
+    let input = lower_conversation_inner(request, &messages, adapter, &custom)?;
 
     let mut body = Map::new();
     body.insert(
@@ -909,6 +887,7 @@ fn lower_tool_call_item(part: &ToolCallPart, key: &str, custom: Option<&CustomTo
 
 fn lower_messages(
     request: &Request,
+    messages: &[Message],
     adapter: &dyn ProviderAdapter,
     custom: &BTreeMap<String, CustomToolSpec>,
     input: &mut Vec<Value>,
@@ -916,7 +895,7 @@ fn lower_messages(
     let key = request.model.metadata_key();
     let rejects_pending_commentary = crate::protocols::shared::served_by_meta(request);
 
-    for message in &request.messages {
+    for message in messages {
         match message {
             Message::System(sys) => {
                 if let Some(eff) = effort_update(message) {
