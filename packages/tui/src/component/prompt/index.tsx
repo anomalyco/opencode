@@ -200,16 +200,19 @@ function formatEditorContext(selection: EditorSelection) {
   return `<system-update>${ranges.join("\n")} This may or may not be relevant to the current task.</system-update>\n`
 }
 
-function argumentSlash(input: string, commands: readonly KeymapCommand[]) {
+function builtinSlash(input: string, commands: readonly KeymapCommand[]) {
   const head = parseSlashHead(input, /\s/)
   if (!head) return
+  // Commands without arguments run only on an exact `/name`, as when picked from the autocomplete.
+  const exact = head.arguments.trim() === ""
   const command = commands.find(
     (command) =>
-      command.slash?.arguments &&
+      command.slash &&
+      (command.slash.arguments || exact) &&
       (command.slash.name === head.name || command.slash.aliases?.includes(head.name) === true),
   )
   if (!command) return
-  return { command, input: head.arguments }
+  return { command, input: command.slash?.arguments ? head.arguments : undefined }
 }
 
 export function Prompt(props: PromptProps) {
@@ -1307,7 +1310,7 @@ export function Prompt(props: PromptProps) {
       }),
       renderer.widthMethod,
     )
-    const slash = argumentSlash(inputText, keymapCommands())
+    const slash = builtinSlash(inputText, keymapCommands())
     if (delivery === "queue" && (store.mode === "shell" || exitWord || slash)) {
       toast.show({ message: "This prompt cannot be queued", variant: "warning" })
       return false
