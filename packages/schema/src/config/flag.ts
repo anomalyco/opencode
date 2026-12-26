@@ -27,6 +27,8 @@ export const registry = {
   machines: "Let a tool path name a machine, as in gpu:/work/train.py, and act on that machine's files and processes.",
   home_memory:
     "Give sessions a shared global memory/, docs/ and scripts/ workspace the agent can use freely, tidied by a daily maintenance session that reads recent conversations across projects.",
+  skill_mining:
+    "Mine each project's recent sessions daily for multi-step workflows the agent repeats and no skill describes yet, and keep them as skill candidates.",
   project_overlay:
     "Load a personal config dir for each project from ~/.config/opencode/project/<project-id>/, read like an extra .opencode dir that ranks above the repo's own.",
   opencode_api:
