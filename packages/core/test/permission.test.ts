@@ -168,6 +168,49 @@ test("leaves artifact_publish out of the rules a blanket allow scopes", () => {
   expect(Permission.Policy.scopedRules(policy, "read")).toHaveLength(1)
 })
 
+// #55678: an interrupted tool that was waiting for permission must be announced as rejected, or clients
+// that keep the asked request until `permission.replied` (desktop dock, external dashboards) show it forever.
+describe("Permission interrupted requests", () => {
+  it.effect("announces a reject when the waiting tool is interrupted", () =>
+    Effect.gen(function* () {
+      yield* setup()
+      const bus = yield* Bus.Service
+      const replied: Array<{ requestID: string; reply: string }> = []
+      const unsubscribe = yield* bus.listen((event) => {
+        if (event.type === Permission.Event.Replied.type)
+          replied.push(event.data as { requestID: string; reply: string })
+        return Effect.void
+      })
+      yield* Effect.addFinalizer(() => unsubscribe)
+      const { service, fiber, request } = yield* waitForRequest()
+
+      yield* Fiber.interrupt(fiber)
+
+      expect(yield* service.list()).toEqual([])
+      expect(replied).toEqual([expect.objectContaining({ requestID: request.id, reply: "reject" })])
+    }),
+  )
+
+  it.effect("announces an answered request only once", () =>
+    Effect.gen(function* () {
+      yield* setup()
+      const bus = yield* Bus.Service
+      const replied: string[] = []
+      const unsubscribe = yield* bus.listen((event) => {
+        if (event.type === Permission.Event.Replied.type) replied.push((event.data as { reply: string }).reply)
+        return Effect.void
+      })
+      yield* Effect.addFinalizer(() => unsubscribe)
+      const { service, fiber, request } = yield* waitForRequest()
+
+      yield* service.reply({ requestID: request.id, reply: "once" })
+      yield* Fiber.join(fiber)
+
+      expect(replied).toEqual(["once"])
+    }),
+  )
+})
+
 describe("Permission.isActionDenied", () => {
   const rule = (action: string, resource: string, effect: Permission.Rule["effect"]): Permission.Rule => ({
     action,
