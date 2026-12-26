@@ -9,7 +9,8 @@
     "opencode2": "./bin/opencode2.cjs"
   },
   "files": [
-    "bin"
+    "bin",
+    "script/platform.cjs"
   ],
   "exports": {
     "./vite-host": "./dev/host.js",

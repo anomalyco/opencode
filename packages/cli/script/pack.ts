@@ -88,6 +88,7 @@ async function packDistribution(input: {
 
   await mkdir(path.join(input.root, input.name, "bin"), { recursive: true })
   await Bun.write(path.join(input.root, input.name, "postinstall.mjs"), Bun.file("./script/postinstall.mjs"))
+  await Bun.write(path.join(input.root, input.name, "platform.cjs"), Bun.file("./script/platform.cjs"))
   await Bun.file(`${input.root}/${input.name}/bin/${input.command}.exe`).write(
     [
       `echo "Error: ${input.name}'s postinstall script was not run." >&2`,
