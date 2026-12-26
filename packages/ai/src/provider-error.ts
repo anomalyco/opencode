@@ -198,9 +198,20 @@ const messageAt = <Fields extends Schema.Struct.Fields>(
 
 // Common error body layouts that carry a human-readable message, in priority order.
 // Provider-specific layouts belong in their protocol.
-const decodeMessage = Schema.decodeUnknownOption(
+const decodeMessage: (body: string) => Option.Option<string> = Schema.decodeUnknownOption(
   Schema.fromJsonString(
     Schema.Union([
+      // Gateways such as OpenRouter keep the upstream failure inside a JSON-encoded
+      // `error.metadata.raw` while the outer message only says "Provider returned error".
+      messageAt(
+        {
+          error: Schema.Struct({
+            message: Message,
+            metadata: Schema.Struct({ raw: Schema.String }),
+          }),
+        },
+        (body) => Option.getOrElse(decodeMessage(body.error.metadata.raw), () => body.error.message),
+      ),
       messageFrom(ErrorEnvelope, (body) => body.error.message),
       // Google/Vertex streaming endpoints (e.g. `:streamRawPredict`) wrap `{ error }` in a one-element array.
       messageFrom(Schema.Tuple([ErrorEnvelope]), ([body]) => body.error.message),

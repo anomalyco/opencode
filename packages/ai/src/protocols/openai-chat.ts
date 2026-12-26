@@ -738,10 +738,16 @@ const lowerMessages = Effect.fnUntraced(function* (
   const pendingAttachments: OpenAIChatUserContent[] = []
   const pendingToolCalls = new Set<string>()
   const pendingSystemUpdates: OpenAIChatMessage[] = []
+  const anchorGeminiToolMedia = request.model.provider === "openrouter" && modelID.startsWith("google/gemini-")
   const flushAttachments = () => {
     if (pendingAttachments.length === 0) return
     bridgeTools()
-    messages.push({ role: "user", content: pendingAttachments.splice(0) })
+    const content = pendingAttachments.splice(0)
+    // OpenRouter's Gemini translation rejects synthetic tool-media continuations with no
+    // text part when replayed after encrypted reasoning.
+    if (anchorGeminiToolMedia && !content.some((part) => part.type === "text"))
+      content.unshift({ type: "text", text: "Attached media from tool result:" })
+    messages.push({ role: "user", content })
   }
   const flushSystemUpdates = () => {
     if (pendingSystemUpdates.length === 0) return
