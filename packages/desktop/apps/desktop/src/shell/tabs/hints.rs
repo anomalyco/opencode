@@ -5,6 +5,7 @@ use std::cell::Cell;
 use std::time::Duration;
 
 use opencode_kernel::Slot;
+use rune::time::Instant;
 use rune::{Key, KeyEvent, Mods, PhysicalKeyCode, Tx};
 
 use crate::App;
@@ -20,7 +21,7 @@ const TAB_HINTS_WAKE_KEY: rune::WakeKey = rune::WakeKey::new(0x7461_625f_686e_74
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Phase {
     Idle { attempt: u64 },
-    Pending { attempt: u64, due: f64 },
+    Pending { attempt: u64, due: Instant },
     Shown { attempt: u64 },
     Picked { attempt: u64 },
     /// The open model menu owns Mod+1..9 immediately, before the tab delay.
@@ -55,7 +56,7 @@ pub enum KeyKind {
 pub enum Event {
     KeyDown { key: KeyKind, mod_held: bool, extra: bool },
     Modifiers { mod_held: bool, extra: bool },
-    Tick { now: f64 },
+    Tick { now: Instant },
     WindowLeft,
     Picker,
     /// A Mod-click toggled a side tab in the selection.
@@ -70,7 +71,7 @@ pub enum Effect {
 }
 
 /// Explicit state machine matching `transitionTabHints` (`tab-hints-machine.ts:40-65`).
-pub fn step(phase: &mut Phase, event: Event, now: f64) -> Effect {
+pub fn step(phase: &mut Phase, event: Event, now: Instant) -> Effect {
     match event {
         Event::Picker => match *phase {
             Phase::Picker { .. } => Effect::None,
@@ -85,7 +86,7 @@ pub fn step(phase: &mut Phase, event: Event, now: f64) -> Effect {
                 *phase = Phase::Shown { attempt };
                 Effect::Redraw
             }
-            Phase::Pending { due, .. } => Effect::WakeAfter(Duration::from_secs_f64((due - now).max(0.001))),
+            Phase::Pending { due, .. } => Effect::WakeAfter(pending_remaining(due, now)),
             Phase::Idle { .. } | Phase::Shown { .. } | Phase::Picked { .. } | Phase::Picker { .. } => Effect::None,
         },
         Event::WindowLeft => reset(phase),
@@ -113,8 +114,9 @@ pub fn step(phase: &mut Phase, event: Event, now: f64) -> Effect {
             match key {
                 KeyKind::Mod => match *phase {
                     Phase::Idle { attempt } => {
-                        *phase = Phase::Pending { attempt: attempt + 1, due: now + DELAY_SECS };
-                        Effect::WakeAfter(Duration::from_secs_f64(DELAY_SECS))
+                        let delay = Duration::from_secs_f64(DELAY_SECS);
+                        *phase = Phase::Pending { attempt: attempt + 1, due: now + delay };
+                        Effect::WakeAfter(delay)
                     }
                     Phase::Pending { .. } | Phase::Shown { .. } | Phase::Picked { .. } | Phase::Picker { .. } => Effect::None,
                 },
@@ -149,8 +151,8 @@ fn reset(phase: &mut Phase) -> Effect {
 pub struct TabHints {
     phase: Cell<Phase>,
     last_mod: Cell<bool>,
-    /// Currently armed keyed wake `(target_due, due_clock)` (`NaN` when armed via relative fallback).
-    armed_due: Cell<Option<(f64, f64)>>,
+    /// Currently armed keyed wake `(target_due, due_clock)` (`due_clock` on `tx.clock()`).
+    armed_due: Cell<Option<(Instant, f64)>>,
 }
 
 pub(crate) static TAB_HINTS: Slot<TabHints> = Slot::new();
@@ -189,27 +191,23 @@ fn classify_key(ev: &KeyEvent, tx: &Tx) -> KeyKind {
     if digit_phys || digit_key { KeyKind::Digit } else { KeyKind::Other }
 }
 
-fn pending_remaining(due: f64, now: f64) -> Duration {
-    Duration::try_from_secs_f64((due - now).max(0.001))
-        .unwrap_or_else(|_| Duration::from_secs_f64(DELAY_SECS))
+fn pending_remaining(due: Instant, now: Instant) -> Duration {
+    due.saturating_duration_since(now).max(Duration::from_millis(1))
 }
 
-fn sync_wake(hints: &TabHints, target: Option<(f64, Duration)>, tx: &mut Tx) {
-    if let Some((due, remaining)) = target.filter(|(due, _)| due.is_finite()) {
+fn sync_wake(hints: &TabHints, target: Option<(Instant, Duration)>, tx: &mut Tx) {
+    if let Some((due, remaining)) = target {
         let clock = tx.clock();
-        let due_clock = clock + remaining.as_secs_f64();
-        if clock.is_finite() && due_clock.is_finite() {
-            if hints.armed_due.get().is_some_and(|(armed_target, armed_clock)| {
-                armed_target.to_bits() == due.to_bits() && armed_clock > clock
-            }) {
-                return;
-            }
-            hints.armed_due.set(Some((due, due_clock)));
-            tx.wake_at_key(TAB_HINTS_WAKE_KEY, due_clock);
-        } else {
-            hints.armed_due.set(Some((due, f64::NAN)));
-            tx.wake_after_key(TAB_HINTS_WAKE_KEY, remaining);
+        if hints.armed_due.get().is_some_and(|(armed_target, armed_clock)| {
+            armed_target == due && clock.is_finite() && clock + 0.005 < armed_clock
+        }) {
+            return;
         }
+        let due_clock = clock + remaining.as_secs_f64();
+        hints.armed_due.set(Some((due, due_clock)));
+        // `wake_after_key` anchors from `now_clock()` even inside `physical_observation`, where
+        // `tx.clock()` still holds the last polled frame's clock across idle pauses.
+        tx.wake_after_key(TAB_HINTS_WAKE_KEY, remaining);
         return;
     }
     if hints.armed_due.take().is_some() {
@@ -224,7 +222,7 @@ fn apply_effect(
     hints: &TabHints,
     phase: Phase,
     effect: Effect,
-    now: f64,
+    now: Instant,
     tx: &mut Tx,
     redraw: impl FnOnce(&mut Tx),
 ) -> bool {
@@ -264,7 +262,7 @@ pub(crate) fn shown(s: &App) -> bool {
 pub(crate) fn picked(s: &mut App, tx: &mut Tx) {
     let slot = s.kernel.slots.untracked(&TAB_HINTS);
     let mut phase = slot.phase.get();
-    let now = *s.clock;
+    let now = Instant::now();
     let effect = step(&mut phase, Event::Picked, now);
     slot.phase.set(phase);
     if effect == Effect::Redraw {
@@ -295,7 +293,7 @@ pub(crate) fn modifiers(s: &mut App, mods: Mods, tx: &mut Tx) -> bool {
         Event::Modifiers { mod_held, extra }
     };
     let mut phase = slot.phase.get();
-    let now = *s.clock;
+    let now = Instant::now();
     let effect = step(&mut phase, event, now);
     slot.phase.set(phase);
     if effect == Effect::Redraw {
@@ -313,7 +311,7 @@ pub(crate) fn key_down(s: &mut App, ev: &KeyEvent, tx: &mut Tx) {
     }
     let (mod_held, extra) = held(ev.mods);
     let event = Event::KeyDown { key: classify_key(ev, tx), mod_held, extra };
-    let now = *s.clock;
+    let now = Instant::now();
     let effect = step(&mut phase, event, now);
     slot.phase.set(phase);
     if effect == Effect::Redraw {
@@ -329,7 +327,7 @@ pub(crate) fn cancel(s: &mut App, tx: &mut Tx) {
     if phase.is_idle() {
         return;
     }
-    let now = *s.clock;
+    let now = Instant::now();
     let effect = step(&mut phase, Event::WindowLeft, now);
     slot.phase.set(phase);
     if effect == Effect::Redraw {
@@ -346,7 +344,7 @@ pub(crate) fn window_left(s: &mut App, tx: &mut Tx) {
     if phase.is_idle() {
         return;
     }
-    let now = *s.clock;
+    let now = Instant::now();
     let effect = step(&mut phase, Event::WindowLeft, now);
     slot.phase.set(phase);
     if effect == Effect::Redraw {
@@ -356,13 +354,14 @@ pub(crate) fn window_left(s: &mut App, tx: &mut Tx) {
 }
 
 /// Per-frame poll (`stage::REACT_SHELL`). Zero cost unless `Pending`.
-pub(crate) fn poll(s: &mut App, now: f64, tx: &mut Tx) -> bool {
+pub(crate) fn poll(s: &mut App, _now: f64, tx: &mut Tx) -> bool {
     let slot = s.kernel.slots.untracked(&TAB_HINTS);
     let mut phase = slot.phase.get();
     let Phase::Pending { due, .. } = phase else {
         sync_wake(slot, None, tx);
         return false;
     };
+    let now = Instant::now();
     if now < due {
         sync_wake(slot, Some((due, pending_remaining(due, now))), tx);
         return false;
