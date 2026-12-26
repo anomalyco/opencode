@@ -245,7 +245,9 @@ fn fire_signal_on(app: &App, half: &plugin::Half, script: &Script, signal: JsVal
     let Some(vm_id) = script.vm_id() else { return false };
     let Some(fire) = half.fire.borrow().get(&vm_id).cloned() else { return false };
     poll_state::mark_dirty(app);
-    cx::enter(app, || script.spawn_fn_with(&fire, move |ctx| { let mut vals = vec![signal.val(ctx)]; push(ctx, &mut vals); vals }, None).is_ok())
+    cx::enter(app, || {
+        cx::enter_ui_callback(|| script.spawn_fn_with(&fire, move |ctx| { let mut vals = vec![signal.val(ctx)]; push(ctx, &mut vals); vals }, None).is_ok())
+    })
 }
 
 fn fire_disposing_script(app: &App, half: &plugin::Half, script: &Script, reason: DisposeReason) {

@@ -626,7 +626,7 @@ pub fn focused(app: &mut App, plugin: &str, session: &str, tab: &str, restored: 
         m.insert("restored".into(), Data::Bool(restored || app.kernel.slots.get(&crate::panels::SIDE).background_open.is_active()));
     }
     if let (Some(e), Some(script)) = (crate::plugin_host::runtime::engine::ready(app), app.plugins.list[i].adopted_script()) {
-        cx::enter(app, || (e.spawn_fn)(script, &f, &[data], None));
+        cx::enter(app, || cx::enter_ui_callback(|| (e.spawn_fn)(script, &f, &[data], None)));
     }
     app.plugins.asked.set(true);
 }

@@ -198,7 +198,7 @@ fn fire_reload_disposing(old_vm: u64, half: &Rc<Half>) {
 /// asked for in the same transaction.
 fn around(state: &mut dyn Any, mut tx: Option<&mut Tx>, run: &mut dyn FnMut(Option<&mut Tx>), half: &Rc<Half>) {
     let Some(app) = state.downcast_mut::<App>() else { return run(tx) };
-    cx::enter(app, || run(tx.as_deref_mut()));
+    cx::enter(app, || cx::enter_ui_callback(|| run(tx.as_deref_mut())));
     if crate::plugin_host::aux_windows::is_aux(app) {
         crate::plugin_host::aux_windows::forward_requests(app);
         return;
@@ -214,7 +214,7 @@ fn around(state: &mut dyn Any, mut tx: Option<&mut Tx>, run: &mut dyn FnMut(Opti
 
 fn around_read(state: &dyn Any, run: &mut dyn FnMut()) {
     match state.downcast_ref::<App>() {
-        Some(app) => cx::enter(app, run),
+        Some(app) => cx::enter(app, || cx::enter_ui_callback(run)),
         None => run(),
     }
 }

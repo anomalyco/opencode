@@ -114,16 +114,11 @@ impl binding::Service for BrowserServiceHost {
         cx::read(Dep::Browser);
         let scope = scope::TabScope::capture(ctx);
         let ids: Vec<u64> = with_app("Browser.Tabs", |app| {
-            let scoped = if scope.tool_sid.is_some() || !scope.is_builtin_browser {
+            let scoped = if scope.tool_sid.is_some() || !scope.is_builtin_browser || sid.is_some() {
                 let Some(target) = scope.target_session(app, sid.as_deref()) else {
                     return Ok(Vec::new());
                 };
                 Some(target)
-            } else if let Some(req) = sid.as_deref() {
-                let Some(target) = scope.resolve_in_flight(req) else {
-                    return Ok(Vec::new());
-                };
-                Some(target.to_owned())
             } else {
                 None
             };

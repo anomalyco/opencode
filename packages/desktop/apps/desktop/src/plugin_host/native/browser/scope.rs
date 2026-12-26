@@ -23,6 +23,7 @@ use crate::App;
 #[derive(Clone, Debug)]
 pub(super) struct TabScope {
     pub is_builtin_browser: bool,
+    pub builtin_ui: bool,
     pub plugin_id: Option<Box<str>>,
     pub tool_sid: Option<Option<String>>,
     pub in_flight: Vec<ToolScope>,
@@ -38,8 +39,15 @@ impl TabScope {
             })
             .unwrap_or_default();
         let snap = current_tool_scope_snapshot(ctx);
+        let builtin_ui = builtin_ui_allowed(
+            is_builtin_browser,
+            snap.target.is_some(),
+            snap.in_flight.is_empty(),
+            super::devtools::in_builtin_ui_context,
+        );
         Self {
             is_builtin_browser,
+            builtin_ui,
             plugin_id,
             tool_sid: snap.target,
             in_flight: snap.in_flight,
@@ -88,10 +96,19 @@ impl TabScope {
         )
     }
 
+    /// Whether this caller is the bundled `browser` plugin's own UI (a render it owns or
+    /// host-invoked UI work) outside any MCP tool coroutine, captured when the scope was taken.
+    /// Deferred work started from UI keeps this status; an MCP tool call in flight does not turn a
+    /// concurrent UI callback into part of that tool.
+    pub(super) fn is_builtin_ui(&self) -> bool {
+        self.builtin_ui
+    }
+
     /// Whether this caller is an active or in-flight built-in `browser` MCP tool call (including
-    /// after its first `await`, when `tool_sid` clears while `in_flight` stays populated).
+    /// after its first `await`, when `tool_sid` clears while `in_flight` stays populated), rather
+    /// than the plugin's own UI callback.
     pub(super) fn is_builtin_mcp(&self) -> bool {
-        self.is_builtin_browser && (self.tool_sid.is_some() || !self.in_flight.is_empty())
+        self.is_builtin_browser && !self.builtin_ui
     }
 
     /// Central enforcement for plugin access to `Browser.*` / `BrowserTab.*`:
@@ -102,7 +119,7 @@ impl TabScope {
     ///   `Contracts`, or outside MCP — AND every built-in MCP tool call is unconditionally gated
     ///   on remote-server refusal and `experimental.browser` suppression.
     pub(super) fn check_local_mcp_allowed(&self, app: &App) -> Result<(), String> {
-        if self.is_builtin_browser && !self.is_builtin_mcp() {
+        if self.is_builtin_ui() {
             return Ok(());
         }
         let server_key = crate::servers::runtime::active(app);
@@ -160,7 +177,7 @@ impl TabScope {
         if super::super::embeds::is_embed_tab(app, id) {
             return Err(tab_refusal(id, "is not accessible via the Browser service."));
         }
-        if !mutate && self.is_builtin_browser && self.tool_sid.is_none() && self.in_flight.is_empty() {
+        if !mutate && self.is_builtin_ui() {
             return Ok(());
         }
         self.check_local_mcp_allowed(app)?;
@@ -173,7 +190,7 @@ impl TabScope {
             return Err("Third-party plugins cannot control or attach DevTools to preview tabs.".into());
         }
         let Some((owner_srv, owner)) = app.browser_tab_owner(id) else {
-            if self.tool_sid.is_none() && self.is_builtin_browser && self.in_flight.is_empty() {
+            if self.is_builtin_ui() {
                 return Ok(());
             }
             return Err(tab_refusal(id, "does not belong to an open session."));
@@ -236,6 +253,7 @@ impl TabScope {
             }
             Some(None) => None,
             None if self.is_builtin_browser => match requested {
+                Some(req) if self.is_builtin_ui() => Some(req.to_owned()),
                 Some(req) => self.resolve_in_flight(req).map(str::to_owned),
                 None => app.active_session_id().map(str::to_owned),
             },
@@ -255,6 +273,17 @@ impl TabScope {
             }
         }
     }
+}
+
+/// Pure rule for `Browser`'s chrome-only APIs: only the bundled `browser` plugin, never inside an
+/// active MCP tool call, and only while no MCP tool is in flight or while running its own UI.
+pub(super) fn builtin_ui_allowed(
+    is_builtin_browser: bool,
+    tool_sid_active: bool,
+    in_flight_empty: bool,
+    ui_context: impl FnOnce() -> bool,
+) -> bool {
+    is_builtin_browser && !tool_sid_active && (in_flight_empty || ui_context())
 }
 
 /// `Browser tab {id} {why}`: the refusal text, formatted only off the allowed hot path.
