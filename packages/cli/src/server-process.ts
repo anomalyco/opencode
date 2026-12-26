@@ -79,8 +79,8 @@ const processEffect = Effect.fnUntraced(function* (options: Options) {
       // Older Desktop builds launch the service without its saved environment. This covers variables read at runtime;
       // startup-only ones such as NODE_EXTRA_CA_CERTS must already be in the spawn environment.
       Object.assign(process.env, ServiceConfig.processEnv(config.env))
-      // Keep a package-manager or curl install replaceable while the service runs; Desktop updates its own copy.
-      if (options.mode === "service" && process.platform === "win32" && RetainedImage.installed(global.home))
+      // Keep a package-manager or curl install replaceable while the server runs; Desktop updates its own copy.
+      if (process.platform === "win32" && RetainedImage.installed(global.home))
         yield* RetainedImage.retain(global.cache, "service")
       const { start } = yield* Effect.promise(() => import("@opencode/server/process"))
       const environmentPassword = yield* Env.password

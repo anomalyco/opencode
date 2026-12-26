@@ -2,12 +2,14 @@ import { MessageTooLargeError, ndJsonStream } from "@agentclientprotocol/sdk"
 import { OpenCode } from "@opencode/client/effect"
 import { Service } from "@opencode/client/effect/service"
 import { CrossSpawnSpawner } from "@opencode/util/cross-spawn-spawner"
-import { Effect, Option } from "effect"
+import { Global } from "@opencode/util/global"
+import { Effect, Exit, Option, Scope } from "effect"
 import { FetchHttpClient, HttpClient, HttpClientRequest } from "effect/http"
 import { Writable } from "node:stream"
 import { ACP } from "../../acp/agent"
 import { Commands } from "../commands"
 import { Runtime } from "../../framework/runtime"
+import { RetainedImage } from "../../services/retained-image"
 import { Standalone } from "../../services/standalone"
 
 export default Runtime.handler(
@@ -22,6 +24,13 @@ export default Runtime.handler(
       })
     }
     process.env.OPENCODE_CLIENT = "acp"
+    const global = yield* Global.Service
+    const retained =
+      process.platform === "win32" && RetainedImage.installed(global.home) ? yield* Scope.make() : undefined
+    if (retained) {
+      yield* Effect.addFinalizer(() => Scope.close(retained, Exit.void))
+      yield* RetainedImage.retain(global.cache, "client").pipe(Scope.provide(retained))
+    }
     const endpoint = yield* Standalone.start()
     const client = yield* OpenCode.make({ baseUrl: endpoint.url }).pipe(
       Effect.provideServiceEffect(
@@ -50,6 +59,7 @@ export default Runtime.handler(
         Effect.map((reason) => `server exited unexpectedly (${reason})`),
       ),
     )
+    if (retained) yield* Scope.close(retained, Exit.void)
     // Exit directly: closing the scope would wait on the server's graceful shutdown, and its lease pipe ends it anyway.
     yield* Effect.sync(() => {
       if (failure) process.stderr.write(`opencode acp: ${failure}\n`)
