@@ -1,13 +1,14 @@
 import { Prompt, type PromptRef } from "../component/prompt"
-import { createEffect, createMemo, createSignal, onMount, Show, untrack } from "solid-js"
+import { createEffect, createMemo, createResource, createSignal, onCleanup, onMount, Show, untrack } from "solid-js"
 import { Logo } from "../component/logo"
 import { useArgs } from "../context/args"
 import { useRouteData } from "../context/route"
 import { usePromptRef } from "../context/prompt"
 import { useLocal } from "../context/local"
 import { useEditorContext } from "../context/editor"
-import { useData } from "../context/data"
+import { locationKey, useData } from "../context/data"
 import { useLocation } from "../context/location"
+import { useClient } from "../context/client"
 import { FormPrompt } from "./session/form"
 import { Slot } from "../plugin/render"
 import { useTerminalDimensions } from "../util/terminal-dimensions"
@@ -32,11 +33,32 @@ export function Home() {
   const data = useData()
   const location = useLocation()
   const dimensions = useTerminalDimensions()
+  const client = useClient()
+  const theme = useTheme()
   const [logoWidth, setLogoWidth] = createSignal(0)
   // Global MCP elicitations can arrive without a session route, so keep them reachable from Home.
   const currentLocation = () => route.location ?? data.location.default()
   const forms = createMemo(() => data.session.form.list("global", currentLocation()) ?? [])
   let sent = false
+  // Until plugins load, the server lists only the built-in agents, so the first agent is not yet the default one.
+  // Wait for the plugin inventory, then reload agents in case the agent.updated refetch read the old list.
+  const [plugins, { refetch }] = createResource(
+    () => !!startup() && client.connection.status() === "connected" && currentLocation(),
+    async (target) => {
+      const response = await client.api.plugin.list({ location: target })
+      if (response.data.length === 0) return false
+      data.location.agent.invalidate(target)
+      await data.location.agent.sync(target)
+      return true
+    },
+  )
+  const pluginsReady = () => plugins.state === "ready" && plugins()
+  onCleanup(
+    data.on("plugin.updated", (event) => {
+      if (sent || (event.location && locationKey(event.location) !== locationKey(currentLocation()))) return
+      void refetch()
+    }),
+  )
 
   // Track only the route location and (when absent) the default location; location.set
   // reads other signals internally and tracking them would re-assert the route location
@@ -76,6 +98,7 @@ export function Home() {
     if (!r || !text) return
     if (!local.model.ready || !local.model.catalogReady) return
     if (!local.agent.current() || !local.model.current()) return
+    if (!pluginsReady()) return
     if (r.current.text !== text) return
     sent = true
     r.submit()
@@ -103,6 +126,21 @@ export function Home() {
         <UpdateNotification width={logoWidth()} />
         <box width="100%" maxWidth={75} zIndex={1000} paddingTop={1} flexShrink={0} position="relative">
           <Prompt ref={bind} placeholders={placeholder} disabled={forms().length > 0} />
+          <Show
+            when={
+              startup() &&
+              ref()?.current.text === startup() &&
+              local.model.ready &&
+              local.model.catalogReady &&
+              local.agent.current() &&
+              local.model.current() &&
+              !pluginsReady()
+            }
+          >
+            <text fg={theme.text.muted} paddingLeft={2}>
+              {`${plugins.error ? "Could not load plugins." : "Waiting for plugins before sending."} Press Enter to send manually.`}
+            </text>
+          </Show>
         </box>
         <box flexGrow={1} minHeight={0} />
       </box>

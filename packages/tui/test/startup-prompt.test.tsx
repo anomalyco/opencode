@@ -31,6 +31,13 @@ async function launch(args: TuiInput["args"]) {
     args,
     config: { animations: false, keybinds: { "session.new": "f6" } },
     fetch: async (url, request) => {
+      if (url.pathname === "/api/plugin")
+        return json({
+          location,
+          data: [
+            { id: "config", source: { type: "builtin" }, features: { server: true }, state: { status: "active" } },
+          ],
+        })
       if (url.pathname === "/api/agent")
         return json({ location, data: [{ id: "build", mode: "primary", hidden: false, permissions: [] }] })
       if (url.pathname === "/api/provider") return json({ location, data: [{ id: "demo", name: "Demo" }] })

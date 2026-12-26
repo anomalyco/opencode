@@ -1049,6 +1049,13 @@ test("home startup prompt is submitted exactly once", async () => {
     fetch: async (url, request) => {
       if (url.pathname === "/api/location") return json(location)
       if (url.pathname === "/api/fs/list") return json({ location, data: [] })
+      if (url.pathname === "/api/plugin")
+        return json({
+          location,
+          data: [
+            { id: "config", source: { type: "builtin" }, features: { server: true }, state: { status: "active" } },
+          ],
+        })
       if (url.pathname === "/api/agent")
         return json({ location, data: [{ id: "build", mode: "primary", hidden: false, permissions: [] }] })
       if (url.pathname === "/api/model")
@@ -1089,6 +1096,108 @@ test("home startup prompt is submitted exactly once", async () => {
   expect(bodies).toHaveLength(1)
   expect(bodies[0]).toMatchObject({ text: "HOME_READY" })
 })
+
+test.each([false, true])(
+  "home startup prompt uses the default agent once plugins load (slow plugin: %s)",
+  async (slow) => {
+    await using state = await tmpdir()
+    const cwd = process.cwd()
+    const location = { directory: cwd, project: { id: "project", directory: cwd, canonical: cwd } }
+    const bodies: unknown[] = []
+    const submitted = Promise.withResolvers<void>()
+    const listed = Promise.withResolvers<void>()
+    const refreshing = Promise.withResolvers<void>()
+    const refreshed = Promise.withResolvers<void>()
+    // Until plugins finish loading, the server lists only the built-in agents and no plugins.
+    let loaded = !slow
+    let session: unknown
+    await using setup = await createAppFixture({
+      state: state.path,
+      args: { prompt: "HOME_READY" },
+      config: { animations: false, tabs: { mode: "off" } },
+      fetch: async (url, request) => {
+        if (url.pathname === "/api/location") return json(location)
+        if (url.pathname === "/api/fs/list") return json({ location, data: [] })
+        if (url.pathname === "/api/plugin") {
+          if (loaded) listed.resolve()
+          return json({
+            location,
+            data: loaded
+              ? [{ id: "config", source: { type: "builtin" }, features: { server: true }, state: { status: "active" } }]
+              : [],
+          })
+        }
+        if (url.pathname === "/api/agent") {
+          if (slow && loaded) {
+            refreshing.resolve()
+            await refreshed.promise
+          }
+          return json({
+            location,
+            data: (loaded ? ["reviewer", "build", "plan"] : ["build", "plan"]).map((id) => ({
+              id,
+              mode: "primary",
+              hidden: false,
+              permissions: [],
+            })),
+          })
+        }
+        if (url.pathname === "/api/model")
+          return json({ location, data: [{ id: "model", providerID: "provider", name: "Model", variants: [] }] })
+        if (url.pathname === "/api/provider") return json({ location, data: [{ id: "provider", name: "Provider" }] })
+        if (url.pathname === "/api/session" && request.method === "POST") {
+          const input: unknown = await request.json()
+          if (typeof input !== "object" || input === null) throw new Error("Expected a session input")
+          session = {
+            ...input,
+            projectID: "project",
+            cost: 0,
+            tokens: { input: 0, output: 0, reasoning: 0, cache: { read: 0, write: 0 } },
+            time: { created: 0, updated: 0 },
+          }
+          return json({ data: session })
+        }
+        if (/^\/api\/session\/[^/]+\/prompt$/.test(url.pathname)) {
+          bodies.push(await request.json())
+          submitted.resolve()
+          return json({ data: {} })
+        }
+        if (/^\/api\/session\/[^/]+\/(message|inbox|permission)$/.test(url.pathname))
+          return json({ data: [], cursor: {} })
+        if (session && /^\/api\/session\/[^/]+$/.test(url.pathname)) return json({ data: session })
+        return undefined
+      },
+    })
+
+    await setup.ready
+    if (slow) {
+      await Promise.race([
+        submitted.promise,
+        setup.waitForFrame((frame) =>
+          frame.includes("Waiting for plugins before sending. Press Enter to send manually."),
+        ),
+      ])
+      loaded = true
+      // The server publishes both when activation ends. Hold the agent refetch until the plugin list is back.
+      setup.events.emit({ id: "evt_agents", type: "agent.updated", created: 1, location, data: {} })
+      setup.events.emit({ id: "evt_plugins", type: "plugin.updated", created: 1, location, data: {} })
+      await Promise.all([refreshing.promise, listed.promise])
+      await Bun.sleep(20)
+      refreshed.resolve()
+    }
+    await Promise.race([
+      submitted.promise,
+      Bun.sleep(2000).then(() => {
+        throw new Error("startup prompt was not submitted")
+      }),
+    ])
+    expect(session).toMatchObject({ agent: "reviewer" })
+    setup.events.emit({ id: "evt_plugins_again", type: "plugin.updated", created: 2, location, data: {} })
+    await Bun.sleep(20)
+    expect(bodies).toHaveLength(1)
+    expect(bodies[0]).toMatchObject({ text: "HOME_READY" })
+  },
+)
 
 test.each([false, true])("uses the resolved launch directory for new prompts (fallback: %s)", async (fallback) => {
   await using state = await tmpdir()
