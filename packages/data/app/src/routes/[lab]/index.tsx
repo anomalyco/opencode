@@ -209,7 +209,7 @@ export default function StatsLab() {
           themePreference={themePreference()}
           onThemePreferenceChange={updateThemePreference}
           links={labFooterLinks()}
-          bridge={{ href: "#model-comparison", label: "MODEL COMPARISONS" }}
+          bridge={{ href: "#model-comparison", label: i18n.t("model.comparisonsBridge") }}
         />
       </div>
     </main>
@@ -248,11 +248,12 @@ function LabHero(props: { lab: ModelCatalogLab; labs: RelatedCatalogLab[] }) {
 }
 
 function LabHeroBreadcrumb(props: { label: string; labs?: RelatedCatalogLab[] }) {
+  const i18n = useI18n()
   const language = useLanguage()
   const labs = () => props.labs ?? []
   const current = () => labs().find((lab) => lab.name === props.label)
   return (
-    <nav data-component="lab-hero-breadcrumb" aria-label="Data breadcrumb">
+    <nav data-component="lab-hero-breadcrumb" aria-label={i18n.t("model.breadcrumbAria")}>
       <a data-slot="lab-hero-crumb" href={language.route(import.meta.env.BASE_URL)}>
         Data
       </a>
@@ -269,7 +270,7 @@ function LabHeroBreadcrumb(props: { label: string; labs?: RelatedCatalogLab[] })
         }
       >
         <BreadcrumbSelect
-          ariaLabel="Choose a lab"
+          ariaLabel={i18n.t("model.chooseLabAria")}
           current
           label={props.label}
           options={labs().map((lab) => ({
