@@ -207,18 +207,30 @@ pub fn bedrock_auth(
 /// `ProvideCredentials`) should refresh credentials in a background task into shared state (e.g.
 /// `Arc<RwLock<AwsCredentials>>`) and return a cloned snapshot from the callback.
 pub fn resolve_default_chain(region: &str, profile: Option<&str>) -> Result<AwsCredentials> {
-    // When no explicit profile is requested, check standard AWS environment variables first.
-    if profile.is_none()
-        && let (Ok(access_key_id), Ok(secret_access_key)) = (
-            std::env::var("AWS_ACCESS_KEY_ID"),
-            std::env::var("AWS_SECRET_ACCESS_KEY"),
-        )
+    resolve_default_chain_with_env(region, profile, &|name| std::env::var(name).ok())
+}
+
+fn resolve_default_chain_with_env(
+    region: &str,
+    profile: Option<&str>,
+    env: &dyn Fn(&str) -> Option<String>,
+) -> Result<AwsCredentials> {
+    // Match `@aws-sdk/credential-provider-node` `defaultProvider`: when an explicit profile or
+    // non-empty `AWS_PROFILE` is set, skip static env credentials and resolve that profile.
+    let requested_profile = profile
+        .filter(|v| !v.trim().is_empty())
+        .map(str::to_owned)
+        .or_else(|| env("AWS_PROFILE").filter(|v| !v.trim().is_empty()));
+
+    if requested_profile.is_none()
+        && let (Some(access_key_id), Some(secret_access_key)) =
+            (env("AWS_ACCESS_KEY_ID"), env("AWS_SECRET_ACCESS_KEY"))
         && !access_key_id.trim().is_empty()
         && !secret_access_key.trim().is_empty()
     {
-        let session_token = std::env::var("AWS_SESSION_TOKEN")
-            .ok()
-            .filter(|v| !v.trim().is_empty())
+        let session_token = env("AWS_SESSION_TOKEN")
+            .map(|v| v.trim().to_owned())
+            .filter(|v| !v.is_empty())
             .map(Secret::new);
         return Ok(AwsCredentials {
             region: region.to_owned(),
@@ -228,21 +240,11 @@ pub fn resolve_default_chain(region: &str, profile: Option<&str>) -> Result<AwsC
         });
     }
 
-    let profile_name = profile
-        .map(str::to_owned)
-        .or_else(|| {
-            std::env::var("AWS_PROFILE")
-                .ok()
-                .filter(|v| !v.trim().is_empty())
-        })
-        .or_else(|| {
-            std::env::var("AWS_DEFAULT_PROFILE")
-                .ok()
-                .filter(|v| !v.trim().is_empty())
-        })
+    let profile_name = requested_profile
+        .or_else(|| env("AWS_DEFAULT_PROFILE").filter(|v| !v.trim().is_empty()))
         .unwrap_or_else(|| "default".to_owned());
 
-    for (path, is_config) in shared_aws_files() {
+    for (path, is_config) in shared_aws_files(env) {
         if let Ok(contents) = std::fs::read_to_string(&path)
             && let Some(creds) = parse_ini_profile(&contents, &profile_name, is_config, region)
         {
@@ -259,28 +261,24 @@ pub fn resolve_default_chain(region: &str, profile: Option<&str>) -> Result<AwsC
     .with_code(Some("aws_credentials_not_found".into())))
 }
 
-fn shared_aws_files() -> Vec<(PathBuf, bool)> {
+fn shared_aws_files(env: &dyn Fn(&str) -> Option<String>) -> Vec<(PathBuf, bool)> {
     let mut files = Vec::new();
-    if let Ok(p) = std::env::var("AWS_SHARED_CREDENTIALS_FILE")
-        && !p.trim().is_empty()
-    {
+    if let Some(p) = env("AWS_SHARED_CREDENTIALS_FILE").filter(|p| !p.trim().is_empty()) {
         files.push((PathBuf::from(p), false));
-    } else if let Some(home) = home_dir() {
+    } else if let Some(home) = home_dir(env) {
         files.push((home.join(".aws").join("credentials"), false));
     }
-    if let Ok(p) = std::env::var("AWS_CONFIG_FILE")
-        && !p.trim().is_empty()
-    {
+    if let Some(p) = env("AWS_CONFIG_FILE").filter(|p| !p.trim().is_empty()) {
         files.push((PathBuf::from(p), true));
-    } else if let Some(home) = home_dir() {
+    } else if let Some(home) = home_dir(env) {
         files.push((home.join(".aws").join("config"), true));
     }
     files
 }
 
-fn home_dir() -> Option<PathBuf> {
-    std::env::var_os("HOME")
-        .or_else(|| std::env::var_os("USERPROFILE"))
+fn home_dir(env: &dyn Fn(&str) -> Option<String>) -> Option<PathBuf> {
+    env("HOME")
+        .or_else(|| env("USERPROFILE"))
         .map(PathBuf::from)
 }
 
@@ -372,19 +370,35 @@ pub fn sign_request(
     }
     request.headers.remove("authorization");
     request.set_header("x-amz-date", amz_date.clone());
-    if let Some(token) = &credentials.session_token {
+    if let Some(token) = credentials
+        .session_token
+        .as_ref()
+        .filter(|t| !t.expose().is_empty())
+    {
         request.set_header("x-amz-security-token", token.expose().to_owned());
     }
 
     let canonical_uri = encode_canonical_uri(parsed_url.path());
     let canonical_query = encode_canonical_query(&parsed_url);
 
-    // Match `aws4fetch` signable headers: `host` + all `x-amz-*` headers (excluding trace id).
+    // Match `aws4fetch` `UNSIGNABLE_HEADERS`: sign URL `host` plus all other request headers
+    // except the unsignable set.
+    const UNSIGNABLE_HEADERS: &[&str] = &[
+        "authorization",
+        "content-type",
+        "content-length",
+        "user-agent",
+        "presigned-expires",
+        "expect",
+        "x-amzn-trace-id",
+        "range",
+        "connection",
+    ];
     let mut signed_map: BTreeMap<String, String> = BTreeMap::new();
     signed_map.insert("host".into(), host);
     for (name, value) in &request.headers {
         let lower = name.to_ascii_lowercase();
-        if lower.starts_with("x-amz-") && lower != "x-amz-trace-id" {
+        if lower != "host" && !UNSIGNABLE_HEADERS.contains(&lower.as_str()) {
             signed_map.insert(lower, normalize_header_value(value));
         }
     }
@@ -652,5 +666,95 @@ aws_secret_access_key = staging-secret
         assert_eq!(format_unix_utc(0), "19700101T000000Z");
         // 2026-12-11T12:00:00Z
         assert_eq!(format_unix_utc(1_796_990_400), "20261211T120000Z");
+    }
+
+    #[test]
+    fn signs_all_headers_except_aws4fetch_unsignable_and_skips_empty_session_token() {
+        let mut req = HttpRequest::new(
+            "POST",
+            "https://bedrock-runtime.us-east-1.amazonaws.com/model/us.amazon.nova-micro-v1%3A0/converse-stream",
+        );
+        for (k, v) in [
+            ("content-type", "application/json"),
+            ("content-length", "55"),
+            ("user-agent", "opencode/1.0"),
+            ("authorization", "Bearer stale"),
+            ("presigned-expires", "60"),
+            ("expect", "100-continue"),
+            ("x-amzn-trace-id", "Root=1-abc"),
+            ("range", "bytes=0-10"),
+            ("connection", "keep-alive"),
+            ("accept", "application/vnd.amazon.eventstream"),
+            ("x-custom-header", "  hello   world  "),
+            ("x-amz-target", "AmazonBedrock.ConverseStream"),
+            ("x-amz-trace-id", "not-unsignable"),
+            ("host", "ignored.example.com"),
+        ] {
+            req.set_header(k, v);
+        }
+        req.body = Some(Bytes::from_static(
+            br#"{"modelId":"us.amazon.nova-micro-v1:0","messages":[]}"#,
+        ));
+
+        let creds = AwsCredentials::new(
+            "us-east-1",
+            "AKIAIOSFODNN7EXAMPLE",
+            "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY",
+        )
+        .session_token("");
+        sign_request(&mut req, &creds, "bedrock", Some("20261211T120000Z")).unwrap();
+
+        assert!(!req.headers.contains_key("x-amz-security-token"));
+        assert_eq!(
+            req.headers.get("authorization").map(String::as_str),
+            Some(
+                "AWS4-HMAC-SHA256 Credential=AKIAIOSFODNN7EXAMPLE/20261211/us-east-1/bedrock/aws4_request, SignedHeaders=accept;host;x-amz-date;x-amz-target;x-amz-trace-id;x-custom-header, Signature=80e0ee8841addaf011687735dd32fff3b808a394eb1b40de73495c463ae44a76"
+            )
+        );
+    }
+
+    #[test]
+    fn default_chain_prefers_aws_profile_over_env_credentials_and_trims_session_token() {
+        let dir = std::env::temp_dir().join(format!("aws-sigv4-profile-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let creds_path = dir.join("credentials");
+        std::fs::write(
+            &creds_path,
+            "[work]\naws_access_key_id = AKIAWORK\naws_secret_access_key = work-secret\n",
+        )
+        .unwrap();
+        let missing_cfg = dir.join("config");
+
+        let mut vars = BTreeMap::new();
+        vars.insert("AWS_ACCESS_KEY_ID".to_owned(), "AKIAENV".to_owned());
+        vars.insert("AWS_SECRET_ACCESS_KEY".to_owned(), "env-secret".to_owned());
+        vars.insert("AWS_SESSION_TOKEN".to_owned(), "  tok-123 \n".to_owned());
+        vars.insert("AWS_PROFILE".to_owned(), "work".to_owned());
+        vars.insert(
+            "AWS_SHARED_CREDENTIALS_FILE".to_owned(),
+            creds_path.to_string_lossy().into_owned(),
+        );
+        vars.insert(
+            "AWS_CONFIG_FILE".to_owned(),
+            missing_cfg.to_string_lossy().into_owned(),
+        );
+
+        let from_profile =
+            resolve_default_chain_with_env("us-east-1", None, &|k| vars.get(k).cloned()).unwrap();
+        assert_eq!(from_profile.access_key_id, "AKIAWORK");
+
+        vars.insert("AWS_PROFILE".to_owned(), "missing".to_owned());
+        assert!(
+            resolve_default_chain_with_env("us-east-1", None, &|k| vars.get(k).cloned()).is_err()
+        );
+
+        vars.insert("AWS_PROFILE".to_owned(), String::new());
+        let from_env =
+            resolve_default_chain_with_env("us-east-1", None, &|k| vars.get(k).cloned()).unwrap();
+        assert_eq!(from_env.access_key_id, "AKIAENV");
+        assert_eq!(from_env.session_token.unwrap().expose(), "tok-123");
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
