@@ -10,6 +10,7 @@ import { Tool } from "../../tool.js"
 import { ToolOutput } from "../../tool-output.js"
 import { StepFailedError } from "../error.js"
 import { SessionEvent } from "../event.js"
+import { MediaLimit } from "../media-limit.js"
 import { SessionMessage } from "../message.js"
 import { SessionModelRequest } from "../model-request.js"
 import { SessionSchema } from "../schema.js"
@@ -248,7 +249,9 @@ export const make = Effect.gen(function* () {
         if (
           !recorded.outputStarted &&
           streamFailure instanceof AIError &&
-          (streamFailure.reason._tag === "MediaLimit" || streamFailure.reason._tag === "PayloadTooLarge") &&
+          (streamFailure.reason._tag === "MediaLimit" ||
+            streamFailure.reason._tag === "PayloadTooLarge" ||
+            MediaLimit.isPdfRejection(streamFailure)) &&
           input.recoverMedia !== undefined &&
           (yield* restore(input.recoverMedia(streamFailure, input.prepared.request)))
         ) {
