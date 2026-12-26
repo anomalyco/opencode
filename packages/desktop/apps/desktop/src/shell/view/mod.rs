@@ -363,6 +363,9 @@ pub fn app(s: &App, cx: &mut Cx<App>) -> El {
             let flipped = s.observe_app_link_window_rect(rect, tx);
             if !crate::narrow::settle(s, tx) && !flipped && !closed_popup { tx.live_only(); }
         });
+    // Browser paste arrives at the root when no editable field took it.
+    #[cfg(target_arch = "wasm32")]
+    let root = root.on_paste(crate::terminal::split::paste_terminal);
     // Only attach root magnify when pinch-to-zoom is enabled so Ctrl + scroll (e.g. a Ctrl+Opt
     // push-to-talk hotkey) is not routed into pinch_wheel and swallowed before scrolling.
     let root = if s.settings.pinch_zoom { root.on_magnify(|s: &mut App, ev, tx| s.pinch(ev, tx)) } else { root };
