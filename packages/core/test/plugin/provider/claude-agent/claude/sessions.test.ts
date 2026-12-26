@@ -284,28 +284,77 @@ describe("Claude sessions", () => {
     }),
   )
 
-  it.effect("an unloaded location releases its sessions, and the next turn resumes them", () =>
+  it.effect("an idle session is forgotten, and a turn that arrives while its process stops keeps one process", () =>
     Effect.gen(function* () {
+      const release = Promise.withResolvers<void>()
+      const stop = FakeClaude.expectInterrupt({ hold: release.promise })
       const claude = FakeClaude.make([
         FakeClaude.expectStartup(),
         FakeClaude.expectTurn(),
         FakeClaude.expectInterrupt(),
         FakeClaude.expectStartup(),
-        FakeClaude.expectTurn({ recording: "text-resume" }),
+        FakeClaude.expectTurn({ index: 1 }),
+        stop,
+        FakeClaude.expectStartup(),
+        FakeClaude.expectTurn({ index: 1 }),
+        FakeClaude.expectTurn({ index: 1 }),
         FakeClaude.expectInterrupt(),
       ])
-      const test = yield* TestSessions.start(claude)
-      const location = yield* Scope.make()
-      const sessions = yield* test.registry.attach(test.input).pipe(Scope.provide(location))
-      yield* TestSessions.reply(yield* TestSessions.model(sessions), first)
-      const id = claude.runs[0]!.args.find((arg) => arg.startsWith("--session-id="))!.split("=")[1]
-      yield* Scope.close(location, Exit.void)
-      // Another location is still loaded, so only the unloaded one's sessions are released, well before IDLE_MS.
-      yield* TestClock.adjust(ClaudeSessions.HANDOVER_MS)
+      const saved = TestSessions.storage()
+      const reads: string[] = []
+      const test = yield* TestSessions.start(claude, {
+        ...saved,
+        get: (key: string) => Effect.sync(() => reads.push(key)).pipe(Effect.andThen(saved.get(key))),
+      })
+      yield* TestSessions.reply(test.model, first)
+      yield* TestClock.adjust(ClaudeSessions.IDLE_MS)
       yield* Effect.promise(() => claude.runs[0]!.closed)
-      expect(TestSessions.text(yield* TestSessions.reply(test.model, TestSessions.followup()))).toBe("COPPER-OTTER")
-      expect(claude.runs).toHaveLength(2)
-      expect(claude.runs[1]!.args).toContain(`--resume=${id}`)
+      reads.length = 0
+      const prompt = TestSessions.followup()
+      const answered = () =>
+        prompt.push(
+          { role: "assistant", content: [{ type: "text", text: "COPPER-OTTER" }] },
+          { role: "user", content: [{ type: "text", text: "What was the marker? Reply only with it." }] },
+        )
+      yield* TestSessions.reply(test.model, prompt)
+      // Only a session no longer in memory is read back from storage.
+      expect(reads).toEqual(["sessions/session-a"])
+
+      const timeout = yield* TestClock.adjust(ClaudeSessions.IDLE_MS).pipe(
+        Effect.forkScoped({ startImmediately: true }),
+      )
+      yield* Effect.promise(() => claude.started(stop))
+      answered()
+      const queued = yield* TestSessions.reply(test.model, prompt).pipe(Effect.forkScoped({ startImmediately: true }))
+      release.resolve()
+      yield* Fiber.join(timeout)
+      yield* Fiber.join(queued)
+      answered()
+      yield* TestSessions.reply(test.model, prompt)
+      expect(claude.runs).toHaveLength(3)
+      yield* test.registry.close()
+      claude.check()
+    }),
+  )
+
+  it.effect("a reply keeps running when the plugin is replaced while its location stays loaded", () =>
+    Effect.gen(function* () {
+      const release = Promise.withResolvers<void>()
+      const held = FakeClaude.expectTurn({ hold: release.promise })
+      const claude = FakeClaude.make([FakeClaude.expectStartup(), held, FakeClaude.expectInterrupt()])
+      const test = yield* TestSessions.start(claude)
+      const plugin = yield* Scope.make()
+      const old = yield* test.registry.attach(test.input).pipe(Scope.provide(plugin))
+      const reply = yield* TestSessions.reply(yield* TestSessions.model(old), first).pipe(
+        Effect.forkScoped({ startImmediately: true }),
+      )
+      yield* Effect.promise(() => claude.started(held))
+      yield* Scope.close(plugin, Exit.void)
+      yield* test.registry.attach(test.input)
+      yield* TestClock.adjust(ClaudeSessions.HANDOVER_MS)
+      release.resolve()
+      expect(TestSessions.text(yield* Fiber.join(reply))).toBe("COPPER-OTTER")
+      expect(claude.runs).toHaveLength(1)
       yield* test.registry.close()
       claude.check()
     }),
