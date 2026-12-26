@@ -22,6 +22,7 @@ import { generateThinkingSyntax } from "./thinking-syntax"
 import { canonicalToolName } from "../../util/tool-display"
 import { useSessionLinks } from "../../ui/session-link"
 import { useInlineMath } from "../../ui/inline-math"
+import { useWikiLinks, type WikiLinkRef } from "../../ui/wiki-link"
 import { useFindHighlight } from "./find-view"
 
 export const INLINE_TOOL_ICON_WIDTH = 2
@@ -64,6 +65,8 @@ export function ReasoningPart(props: {
     () => props.part.time?.completed !== undefined || props.message.time.completed !== undefined,
   )
   const inMinimal = createMemo(() => ctx.thinkingMode() === "hide")
+  // Obsidian wikilinks resolve like the answer's, so a reasoning block is no different to read.
+  const vault = useWikiLinks()
   const duration = createMemo(() => {
     const end = props.part.time?.completed ?? props.message.time.completed
     const start = props.part.time?.created ?? props.message.time.created
@@ -102,7 +105,7 @@ export function ReasoningPart(props: {
               borderColor={theme.decrease(theme.background.base)}
               paddingLeft={inMinimal() ? 3 : 1}
             >
-              <ReasoningBody content={content()} streaming={!isDone()} sourceStreaming={true} />
+              <ReasoningBody content={content()} streaming={!isDone()} sourceStreaming={true} vault={vault} />
             </box>
           </box>
         </Show>
@@ -115,7 +118,13 @@ export function ReasoningPart(props: {
  * Reasoning in the reasoning colors. Rendered mode draws it with OpenTUI's native Markdown, as answers are drawn, so
  * none of it goes to the highlighter; source mode keeps the highlighted Markdown source.
  */
-export function ReasoningBody(props: { content: string; streaming: boolean; sourceStreaming: boolean }) {
+export function ReasoningBody(props: {
+  content: string
+  streaming: boolean
+  sourceStreaming: boolean
+  /** The wikilink ref of the part that draws this body; without one, links stay text. */
+  vault?: WikiLinkRef
+}) {
   const ctx = use()
   const theme = useTheme()
   const { currentSyntax: syntax } = useThemes()
@@ -139,6 +148,7 @@ export function ReasoningBody(props: { content: string; streaming: boolean; sour
       }
     >
       <markdown
+        ref={props.vault}
         streaming={props.streaming}
         syntaxStyle={thinkingSyntax()}
         content={props.content}
@@ -216,6 +226,7 @@ export function TextPart(props: {
   const plugins = usePlugin()
   const links = useSessionLinks()
   const math = useInlineMath()
+  const vault = useWikiLinks()
   const find = useFindHighlight(() => ({
     messageID: props.message.id,
     partID: props.partID,
@@ -229,6 +240,7 @@ export function TextPart(props: {
           ref={(renderable) => {
             links(renderable)
             math(renderable)
+            vault(renderable)
             find(renderable)
           }}
           syntaxStyle={syntax()}
