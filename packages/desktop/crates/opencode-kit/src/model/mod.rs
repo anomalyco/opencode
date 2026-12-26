@@ -224,6 +224,9 @@ pub fn capitalize(s: &str) -> String {
     c.next().map_or(String::new(), |f| f.to_uppercase().collect::<String>() + c.as_str())
 }
 
+/// Canonical effort order from lowest to highest. Unknown variant names sort after these.
+pub const EFFORT_ORDER: [&str; 9] = ["off", "none", "thinking", "minimal", "low", "medium", "high", "xhigh", "max"];
+
 /// Whether a model effort/variant ID represents the default (unset) effort.
 pub fn is_default_effort(s: &str) -> bool { s.is_empty() || s == "default" }
 

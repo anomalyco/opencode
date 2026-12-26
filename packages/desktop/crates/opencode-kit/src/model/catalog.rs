@@ -486,15 +486,48 @@ impl Model {
         self.variants.iter().map(String::as_str).filter(|v| !super::is_default_effort(v))
     }
 
-    /// Resolve a saved choice against the levels the provider still offers.
+    /// Whether `level` is a non-default effort level offered by this model.
+    #[inline]
+    pub fn supports_effort(&self, level: &str) -> bool {
+        !super::is_default_effort(level) && self.effort_levels().any(|v| v == level)
+    }
+
+    /// Resolve a candidate effort against the levels the provider offers, falling back to
+    /// [`Self::starting_effort`] when the candidate is absent or unsupported.
     pub fn resolve_effort(&self, selected: Option<&str>) -> Option<&str> {
-        selected.and_then(|id| self.effort_levels().find(|v| *v == id))
+        selected
+            .and_then(|id| self.effort_levels().find(|v| *v == id))
             .or_else(|| self.starting_effort())
     }
 
-    /// Never invent a level for a model with no known default and no Medium.
+    /// Clamps `selected` onto an effort level this model actually offers (`""` when it offers none,
+    /// or when `allow_default` is true and `selected` is unset or `"default"`).
+    pub fn clamp_effort(&self, selected: Option<&str>, allow_default: bool) -> &str {
+        match selected {
+            Some(id) if !super::is_default_effort(id) => self.resolve_effort(Some(id)).unwrap_or(""),
+            _ if allow_default => "",
+            _ => self.starting_effort().unwrap_or(""),
+        }
+    }
+
+    /// The effort level a model starts on when none was chosen: the catalog's declared default
+    /// when present, otherwise the middle of its offered effort levels (ordered lowest to highest).
     pub fn starting_effort(&self) -> Option<&str> {
-        self.default_variant().or_else(|| self.variants.iter().any(|v| v == "medium").then_some("medium"))
+        if let Some(default) = self.default_variant() {
+            return Some(default);
+        }
+        let mut iter = self.effort_levels();
+        let first = iter.next()?;
+        let Some(second) = iter.next() else {
+            return Some(first);
+        };
+        let mut levels = Vec::with_capacity(self.variants.len());
+        levels.push(first);
+        levels.push(second);
+        levels.extend(iter);
+        levels.sort_unstable_by(|a, b| (effort_rank(a), *a).cmp(&(effort_rank(b), *b)));
+        levels.dedup();
+        levels.get(levels.len() / 2).copied()
     }
 
     #[inline]
@@ -546,6 +579,11 @@ impl Model {
         pool.push(packed.clone());
         packed
     }
+}
+
+#[inline]
+fn effort_rank(level: &str) -> usize {
+    super::EFFORT_ORDER.iter().position(|name| *name == level).unwrap_or(usize::MAX)
 }
 
 #[inline]
