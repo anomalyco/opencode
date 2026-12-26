@@ -99,6 +99,37 @@ fn hidden_overlaps_scope(bind: Bind, target: KeyScope) -> bool {
             && matches!(target, KeyScope::Picker | KeyScope::Pane | KeyScope::Browser))
 }
 
+/// Bindings of an unlisted built-in that participate in shortcut conflict detection.
+///
+/// Find-step defaults belong to the visible browser commands. Their unlisted session aliases only
+/// claim keys when the user explicitly overrides those aliases.
+fn hidden_bindings(bind: Bind, overridden: Option<KeyBindings>) -> Option<KeyBindings> {
+    match bind {
+        Bind::FindNext | Bind::FindPrev => overridden,
+        _ => Some(overridden.unwrap_or_else(|| keybind_bindings(bind.default_keybind()))),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn find_step_defaults_do_not_claim_browser_shortcuts() {
+        assert!(hidden_bindings(Bind::FindNext, None).is_none());
+        assert!(hidden_bindings(Bind::FindPrev, None).is_none());
+
+        let explicit = KeyBindings::parse_alternatives("ctrl+shift+g").unwrap();
+        assert_eq!(hidden_bindings(Bind::FindPrev, Some(explicit.clone())), Some(explicit));
+    }
+
+    #[test]
+    fn other_unlisted_bindings_keep_their_defaults() {
+        let bindings = hidden_bindings(Bind::HomeFolder, None).unwrap();
+        assert!(!bindings.sequences().is_empty());
+    }
+}
+
 /// Checks `candidate` for command `id` against overlapping non-listed built-in rows, the 4 fixed
 /// macOS menu bar items (on `KeyPlatform::Mac` when overlapping `Global`), and listed `entries`.
 pub(super) fn check(entries: &[Entry], id: &str, candidate: &KeySequence) -> ConflictCheck {
@@ -110,8 +141,9 @@ pub(super) fn check(entries: &[Entry], id: &str, candidate: &KeySequence) -> Con
 
     for b in all().iter().filter(|b| !b.listed && b.id != id) {
         let same_scope = hidden_overlaps_scope(b.bind, target_scope);
-        let kb = overrides::bindings(b.id)
-            .unwrap_or_else(|| keybind_bindings(b.bind.default_keybind()));
+        let Some(kb) = hidden_bindings(b.bind, overrides::bindings(b.id)) else {
+            continue;
+        };
         if kb.sequences().iter().any(|seq| {
             sequences_conflict(candidate, candidate_is_prompt, seq, b.bind.is_prompt(), same_scope, platform)
         }) {
