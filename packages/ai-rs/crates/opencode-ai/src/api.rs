@@ -275,9 +275,49 @@ pub(crate) trait LanguageProtocol: Send + Sync + 'static {
             let response = executor
                 .execute(compiled.http_request, timeouts, &options.middlewares)
                 .await?;
-            Ok(self.decode_stream(request, response))
+            let http_ctx = response_http_context(&response);
+            Ok(guard_http_stream(
+                request,
+                self.decode_stream(request, response),
+                http_ctx,
+            ))
         })
     }
+}
+
+/// Build an [`HttpContext`](crate::error::HttpContext) from an [`ExecutedResponse`] regardless of
+/// which optional modality features are enabled.
+pub(crate) fn response_http_context(response: &ExecutedResponse) -> crate::error::HttpContext {
+    crate::error::HttpContext {
+        url: response.url.clone(),
+        status: response.status,
+        headers: response.headers.clone(),
+    }
+}
+
+/// Enforce the terminal-event guard on a decoded HTTP language stream and attach `http_ctx` to any
+/// stream error that does not already carry one (matching `@opencode/ai`'s `route/client.ts`).
+pub(crate) fn guard_http_stream(
+    request: &Request,
+    stream: EventStream,
+    http_ctx: crate::error::HttpContext,
+) -> EventStream {
+    use futures_util::StreamExt;
+    let route = format!(
+        "{}/{}",
+        request.model.provider(),
+        request.model.api().name()
+    );
+    let guarded = crate::client::require_terminal_event(stream, route);
+    EventStream::new(guarded.map(move |item| {
+        item.map_err(|err| {
+            if err.http().is_none() {
+                err.with_http_context(http_ctx.clone())
+            } else {
+                err
+            }
+        })
+    }))
 }
 
 /// Pure wire protocol implemented by every built-in embedding API.

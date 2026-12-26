@@ -14,9 +14,9 @@ const it = testEffect(Layer.empty)
 const SESSION = Session.ID.make("ses_mcp_app")
 
 // A Location connected to a fixture that offers an MCP App, with MCP Apps on unless `flags` says otherwise.
-const setup = (flags = "mcp_apps", codemode = false) =>
+const setup = (flags = "mcp_apps", codemode = false, resources?: false) =>
   Effect.gen(function* () {
-    const server = yield* serve({ era: "legacy", apps: true })
+    const server = yield* serve({ era: "legacy", apps: true, resources })
     const initialized: unknown[] = []
     server.intercept((_, body) => {
       if (body?.method === "initialize") initialized.push(body.params)
@@ -73,6 +73,18 @@ describe("MCP Apps", () => {
       const imaged = yield* call("charts_chart", { image: true })
       expect(imaged).toMatchObject({ content: [{ type: "text" }, { type: "file", mime: "image/png" }] })
       expect(imaged).toMatchObject({ metadata: { mcpApp: { content: [{ type: "text", text: "chart: 3 points" }] } } })
+    }),
+  )
+
+  it.live("show no view for a server that offers no resources, as a gateway passing its tools through", () =>
+    Effect.gen(function* () {
+      const { place, call } = yield* setup("mcp_apps", false, false)
+      const names = (yield* place.tools.snapshot()).definitions.map((tool) => tool.name)
+      expect(names).toContain("charts_chart")
+      expect(names).not.toContain("charts_refresh")
+      const result = yield* call("charts_chart")
+      expect(result).toMatchObject({ status: "completed", content: [{ type: "text", text: "chart: 3 points" }] })
+      expect(result.metadata?.mcpApp).toBeUndefined()
     }),
   )
 

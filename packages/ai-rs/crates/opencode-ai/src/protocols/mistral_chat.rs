@@ -818,7 +818,14 @@ impl MistralParserState {
             ));
         };
 
-        if let Some(err_obj) = obj.get("error").and_then(Value::as_object) {
+        if let Some(err_val) = obj.get("error").filter(|v| !v.is_null()) {
+            let Some(err_obj) = err_val.as_object() else {
+                return Err(AiError::invalid_output(
+                    ADAPTER,
+                    "Mistral Chat error field is not a JSON object",
+                    Some(raw_str.to_owned()),
+                ));
+            };
             let msg = err_obj
                 .get("message")
                 .and_then(Value::as_str)
@@ -1136,5 +1143,30 @@ mod tests {
                 if f.finish.reason == FinishReason::ToolCalls
                     && f.finish.raw.as_deref() == Some("tool_calls")
         ));
+    }
+
+    #[test]
+    fn non_object_error_frame_returns_invalid_output_while_null_is_ignored() {
+        let mut state = MistralParserState::default();
+        let bad = serde_json::json!({ "error": "upstream failure" });
+        let err = state.step(&bad, &bad.to_string()).unwrap_err();
+        assert!(
+            matches!(
+                err.reason(),
+                crate::error::AiErrorReason::InvalidOutput { .. }
+            ),
+            "expected InvalidOutput, got {err:?}"
+        );
+
+        let null_err = serde_json::json!({
+            "error": null,
+            "choices": [{ "index": 0, "delta": { "content": "ok" }, "finish_reason": "stop" }]
+        });
+        let events = state.step(&null_err, &null_err.to_string()).unwrap();
+        assert!(
+            events
+                .iter()
+                .any(|e| matches!(e, StreamEvent::TextDelta(d) if d.text == "ok"))
+        );
     }
 }

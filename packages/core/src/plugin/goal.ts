@@ -5,7 +5,8 @@ import { define } from "@opencode/plugin/effect/plugin"
 import type { SessionIdleBackground } from "@opencode/plugin/effect/session"
 import { Goal } from "@opencode/schema/goal"
 import { isExactRootFallback } from "@opencode/util/session-title-fallback"
-import { Cause, Clock, DateTime, Duration, Effect, FiberMap, Option, Schema, Stream } from "effect"
+import { makeGlobalNode } from "@opencode/util/effect/app-node"
+import { Cause, Clock, Context, DateTime, Duration, Effect, FiberMap, Layer, Option, Schema, Stream } from "effect"
 import { Database } from "../database/database.js"
 import { KeyedMutex } from "../effect/keyed-mutex.js"
 import { KV } from "../kv.js"
@@ -29,8 +30,16 @@ export const WAIT_LIMIT = Duration.minutes(30)
 let processBoot: string | undefined
 const boot = () => (processBoot ??= crypto.randomUUID())
 
-// A Session keeps its goal across Locations, each with its own plugin instance.
-const locks = KeyedMutex.makeUnsafe<Session.ID>()
+// A Session keeps its goal across Locations, each with its own plugin instance, so the lock is shared per host. It is
+// not module-level: hosts that share a JavaScript isolate, such as Durable Objects, must not wait on each other's locks.
+export class Locks extends Context.Service<Locks, KeyedMutex.KeyedMutex<Session.ID>>()("@opencode/GoalPlugin.Locks") {}
+
+export const locksNode = makeGlobalNode({
+  service: Locks,
+  layer: Layer.effect(Locks, KeyedMutex.make<Session.ID>()),
+  deps: [],
+})
+
 type State = Goal.State
 const decodeState = Schema.decodeUnknownOption(Goal.State)
 // Storage key prefix of a Session's goal. Plugin storage is the plugin's own, so children and forks start without one.
@@ -52,6 +61,7 @@ export const Plugin = define({
     const sessions = yield* Session.Service
     const database = yield* Database.Service
     const context = yield* SessionContext.Service
+    const locks = yield* Locks
 
     const read = Effect.fn("GoalPlugin.read")(function* (sessionID: string) {
       return Option.getOrUndefined(decodeState(yield* ctx.storage.get(PREFIX + sessionID)))

@@ -1,4 +1,4 @@
-import { readFileSync, readdirSync } from "node:fs"
+import { readFileSync, readdirSync, realpathSync } from "node:fs"
 import { fileURLToPath, pathToFileURL } from "node:url"
 import path from "node:path"
 import { Hash } from "@opencode/util/hash"
@@ -24,6 +24,10 @@ export function createPluginSources(watch: (file: string) => Promise<void>) {
         watching.add(pending)
         // Watch setup can be interrupted while module evaluation is still pending.
         void pending.catch(() => {})
+        // Edits or atomic replacements of a symlink target emit no events in the
+        // link's directory, so watch the resolved target alongside the link.
+        const resolved = realSourcePath(file)
+        if (resolved !== file) track(resolved, directory)
       }
       track(fileURLToPath(entrypoint))
       const { prepareSource } = await import("#plugin-source")
@@ -52,10 +56,32 @@ type Source = {
 
 function digest(file: string, directory: boolean) {
   try {
-    return Hash.sha256(directory ? JSON.stringify(readdirSync(file).sort()) : readFileSync(file))
+    // Include the resolved path so retargeting a symlink to identical bytes
+    // (for example, an entry shim with different relative helpers) still reloads.
+    const target = realpathSync.native(file)
+    const content = Hash.sha256(directory ? JSON.stringify(readdirSync(target).sort()) : readFileSync(target))
+    return `${target}\0${content}`
   } catch {
     return "missing"
   }
+}
+
+export function realSourcePath(file: string) {
+  try {
+    return realpathSync.native(file)
+  } catch {
+    return file
+  }
+}
+
+export function realSourceURL(url: URL) {
+  const file = fileURLToPath(url)
+  const resolved = realSourcePath(file)
+  if (resolved === file) return url
+  const next = pathToFileURL(resolved)
+  next.search = url.search
+  next.hash = url.hash
+  return next
 }
 
 export function localSource(spec: string, directory: string) {

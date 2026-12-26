@@ -181,7 +181,14 @@ const scan = Effect.fn("ConfigPluginSource.scan")(function* (
       if (directory && entrypoints.server) {
         const root = yield* fs.resolve(operation.target)
         const resolved = yield* fs.resolve(fileURLToPath(entrypoints.server))
-        if (!FSUtil.contains(root, resolved)) return []
+        if (!FSUtil.contains(root, resolved)) {
+          yield* Effect.logWarning("ignoring plugin whose server entrypoint resolves outside its directory", {
+            target: operation.target,
+            root,
+            entrypoint: resolved,
+          })
+          return []
+        }
       }
       // The `./gui-experimental` manifest is left out: its content keys the GUI's own revision, so editing it reloads
       // the GUI without restarting this and every later server plugin.

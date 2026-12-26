@@ -521,7 +521,7 @@ fn parse_claude_version_at(rest: &str) -> Option<ClaudeVersion> {
 }
 
 pub fn supports_thinking_block_binding(request: &Request) -> bool {
-    if let Some(override_val) = request.model.capabilities().reasoning_block_binding {
+    if let Some(override_val) = request.model.capabilities().reasoning_block_binding() {
         return override_val;
     }
     claude_version(request.model.id())
@@ -702,7 +702,7 @@ impl LanguageProtocol for AnthropicMessagesProtocol {
         if is_thinking_off_value(request.native.get("thinking")) {
             return false;
         }
-        if let Some(override_val) = request.model.capabilities().reasoning_updates {
+        if let Some(override_val) = request.model.capabilities().reasoning_updates() {
             return override_val;
         }
         let Some(v) = claude_version(request.model.id()) else {
@@ -755,7 +755,12 @@ impl LanguageProtocol for AnthropicMessagesProtocol {
         Box::pin(async move {
             let (response, observer) =
                 anthropic_threads::execute(request, compiled, executor, timeouts, options).await?;
-            Ok(decode_anthropic_stream(request, response, observer))
+            let http_ctx = crate::api::response_http_context(&response);
+            Ok(crate::api::guard_http_stream(
+                request,
+                decode_anthropic_stream(request, response, observer),
+                http_ctx,
+            ))
         })
     }
 }
@@ -1545,6 +1550,7 @@ fn lower_server_tool_result(part: &ToolResultPart, metadata_key: &str) -> Result
         .as_ref()
         .and_then(|m| m.get(metadata_key))
         .and_then(|m| m.get("result"))
+        .filter(|v| !v.is_null())
         .cloned()
         .unwrap_or_else(|| match &part.result {
             ToolResultValue::Json { value } => value.clone(),
@@ -1601,19 +1607,9 @@ fn lower_tool_result_content(part: &ToolResultPart, request: &Request) -> Result
 }
 
 fn tool_file_to_media(uri: Option<&str>, data: Option<&str>, mime: &str) -> Result<MediaAsset> {
-    if let Some(u) = uri {
-        if let Some(mut parsed) = MediaAsset::parse_data_url(u) {
-            parsed.media_type = mime.to_owned();
-            return Ok(parsed);
-        }
-        return Ok(MediaAsset::from_url(u).media_type(mime));
-    }
-    if let Some(b64) = data {
-        return Ok(MediaAsset::from_base64(b64, mime));
-    }
-    Err(AiError::invalid_request(
-        "Tool result file item must specify either `uri` or `data`",
-    ))
+    MediaAsset::from_tool_file(uri, data, mime).ok_or_else(|| {
+        AiError::invalid_request("Tool result file item must specify either `uri` or `data`")
+    })
 }
 
 fn is_http_url(value: &str) -> bool {
@@ -1746,7 +1742,11 @@ fn lower_media(
         if let Some(cc) = &cache_ctrl {
             obj.insert("cache_control".into(), cc.clone());
         }
-        if let Some(title) = options.title.as_deref().or(part.filename.as_deref()) {
+        if let Some(title) = options
+            .title
+            .as_deref()
+            .or_else(|| part.filename.as_deref().filter(|s| !s.is_empty()))
+        {
             obj.insert("title".into(), Value::String(title.to_owned()));
         }
         if let Some(ctx) = &options.context {
@@ -1758,7 +1758,7 @@ fn lower_media(
         Value::Object(obj)
     };
 
-    if let Some(file_id) = &options.file_id {
+    if let Some(file_id) = options.file_id.as_deref().filter(|s| !s.is_empty()) {
         let source = json!({ "type": "file", "file_id": file_id });
         return Ok(if mime.starts_with("image/") {
             build_image(source)
@@ -1815,7 +1815,7 @@ fn lower_media(
 
     Ok(build_image(json!({
         "type": "base64",
-        "media_type": part.media.media_type,
+        "media_type": mime,
         "data": b64,
     })))
 }
@@ -3713,5 +3713,96 @@ mod tests {
             })
         );
         assert_eq!(claude_version("gpt-5"), None);
+    }
+
+    fn test_request() -> Request {
+        let model = crate::provider::Provider::builder("anthropic")
+            .base_url("https://api.anthropic.com/v1")
+            .api(api())
+            .build_builtin()
+            .try_model("claude-sonnet-4-6")
+            .unwrap();
+        Request::prompt(model, "hi")
+    }
+
+    #[test]
+    fn tool_file_to_media_treats_bare_base64_uri_as_inline() {
+        let req = test_request();
+        let img = tool_file_to_media(Some("AQID"), None, "image/png").unwrap();
+        let img_block = lower_media(&MediaPart::new(img), &req, None).unwrap();
+        assert_eq!(
+            img_block["source"],
+            json!({ "type": "base64", "media_type": "image/png", "data": "AQID" })
+        );
+
+        let vid = tool_file_to_media(Some("AQID"), None, "video/mp4").unwrap();
+        let vid_block = lower_media(&MediaPart::new(vid), &req, None).unwrap();
+        assert_eq!(
+            vid_block["source"],
+            json!({ "type": "base64", "media_type": "video/mp4", "data": "AQID" })
+        );
+
+        let url = tool_file_to_media(Some("https://example.com/a.png"), None, "image/png").unwrap();
+        assert!(matches!(url.source, MediaSource::Url { .. }));
+    }
+
+    #[test]
+    fn lower_media_lowercases_inline_image_media_type() {
+        let req = test_request();
+        let part = MediaPart::new(MediaAsset::from_base64("AQID", "image/PNG"));
+        let block = lower_media(&part, &req, None).unwrap();
+        assert_eq!(
+            block["source"],
+            json!({ "type": "base64", "media_type": "image/png", "data": "AQID" })
+        );
+    }
+
+    #[test]
+    fn lower_server_tool_result_falls_back_when_native_result_is_null() {
+        let mut inner = Map::new();
+        inner.insert("result".into(), Value::Null);
+        let mut native = NativeMetadata::new();
+        native.insert("anthropic".into(), inner);
+        let part = ToolResultPart::new(
+            "srvtoolu_1",
+            "web_search",
+            ToolResultValue::Json {
+                value: json!([{ "type": "web_search_result", "url": "https://example.com" }]),
+            },
+        )
+        .provider_executed(true)
+        .native(native);
+        let block = lower_server_tool_result(&part, "anthropic").unwrap();
+        assert_eq!(
+            block["content"],
+            json!([{ "type": "web_search_result", "url": "https://example.com" }])
+        );
+    }
+
+    #[test]
+    fn lower_media_ignores_empty_filename_and_file_id() {
+        let req = test_request();
+        let mut inner = Map::new();
+        inner.insert("file_id".into(), Value::String(String::new()));
+        let mut native = NativeMetadata::new();
+        native.insert("anthropic".into(), inner);
+
+        let mut part = MediaPart::new(MediaAsset::from_base64("JVBERi0=", "application/pdf"));
+        part.filename = Some(String::new());
+        part.native = Some(native);
+        let block = lower_media(&part, &req, None).unwrap();
+        assert_eq!(block.get("title"), None);
+        assert_eq!(
+            block["source"],
+            json!({ "type": "base64", "media_type": "application/pdf", "data": "JVBERi0=" })
+        );
+
+        let mut titled = Map::new();
+        titled.insert("title".into(), Value::String(String::new()));
+        let mut titled_native = NativeMetadata::new();
+        titled_native.insert("anthropic".into(), titled);
+        part.native = Some(titled_native);
+        let block = lower_media(&part, &req, None).unwrap();
+        assert_eq!(block.get("title"), Some(&json!("")));
     }
 }

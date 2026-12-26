@@ -16,7 +16,7 @@ use crate::media::read_executed_body;
 use crate::protocols::shared::join_url;
 use crate::provider::Model;
 use crate::schema::events::Usage;
-use crate::schema::media::{MediaAsset, MediaSource, detect_media_type};
+use crate::schema::media::{MediaAsset, MediaSource};
 use crate::schema::options::{HttpOptions, NativeMetadata, NativeOptions, deep_merge_json};
 use crate::schema::provider_options::DecisionProviderOptions;
 use crate::secret::Secret;
@@ -619,29 +619,11 @@ async fn materialize_part(
     let DecisionPart::Media { media, filename } = part else {
         return Ok(part);
     };
-    let MediaSource::Url { url } = &media.source else {
+    if !matches!(media.source, MediaSource::Url { .. }) {
         return Ok(DecisionPart::Media { media, filename });
-    };
-    let req = HttpRequest::new("GET", url.clone());
-    // Do not run per-call provider middlewares on third-party media downloads (matches TS MediaIO.download).
-    let executed = executor.execute(req, timeouts, &[]).await?;
-    let content_type = executed
-        .headers
-        .get("content-type")
-        .map(|s| s.split(';').next().unwrap_or(s).trim().to_owned());
-    let data = read_executed_body(executed.body).await?;
-    let media_type =
-        if !media.media_type.is_empty() && media.media_type != "application/octet-stream" {
-            media.media_type
-        } else if let Some(sniffed) = detect_media_type(&data) {
-            sniffed.to_owned()
-        } else {
-            content_type.unwrap_or_else(|| "application/octet-stream".to_owned())
-        };
-    Ok(DecisionPart::Media {
-        media: MediaAsset::from_bytes(data, media_type),
-        filename,
-    })
+    }
+    let media = crate::media::io::materialize_with_executor(executor, &media, timeouts).await?;
+    Ok(DecisionPart::Media { media, filename })
 }
 
 fn is_prob(v: f64) -> bool {
