@@ -78,6 +78,23 @@ describe("cross-session tools", () => {
     }),
   )
 
+  it.effect("create rejects unsupported fields without creating a session", () =>
+    Effect.gen(function* () {
+      const { root, run } = yield* setup
+      const sessions = yield* Session.Service
+      const caller = yield* root()
+      const result = yield* run(
+        caller.id,
+        `tools.opencode.session.create({ title: "Review", worktree: "review", startRef: "origin/main", ownWork: true })`,
+      )
+      expect(result).toContain('Invalid arguments for tool "opencode_session_create"')
+      expect(result).toContain("- worktree:")
+      expect(result).toContain("- startRef:")
+      expect(result).toContain("- ownWork:")
+      expect((yield* sessions.list()).data.map((session) => session.id)).toEqual([caller.id])
+    }),
+  )
+
   it.effect("create refuses an agent that can't run a session", () =>
     Effect.gen(function* () {
       const { root, run } = yield* setup
