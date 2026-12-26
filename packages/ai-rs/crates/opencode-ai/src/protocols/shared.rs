@@ -3,9 +3,6 @@
 #[cfg(any(test, feature = "openai-responses"))]
 use std::borrow::Cow;
 #[cfg(any(
-    test,
-    feature = "openai-responses",
-    feature = "xai",
     feature = "mistral",
     feature = "google-vertex",
     feature = "amazon-bedrock"
@@ -27,8 +24,6 @@ use crate::schema::events::{StreamEvent, ToolCallEvent, ToolInputErrorEvent};
 use crate::schema::finish::FinishReason;
 #[cfg(feature = "google")]
 use crate::schema::media::MediaAsset;
-#[cfg(any(test, feature = "openai-responses", feature = "xai"))]
-use crate::schema::messages::EffortPart;
 use crate::schema::messages::Message;
 #[cfg(any(test, any_language_protocol))]
 use crate::schema::messages::{SystemPart, ToolResultPart};
@@ -44,8 +39,6 @@ use crate::schema::options::NativeOptions;
 #[cfg(any(test, feature = "openai-responses"))]
 use crate::schema::options::ReasoningEffort;
 use crate::schema::options::ToolSchemaSanitizer;
-#[cfg(any(test, feature = "openai-responses", feature = "xai"))]
-use crate::schema::options::ToolUpdateKind;
 #[cfg(any(
     feature = "decision",
     feature = "embedding",
@@ -57,8 +50,6 @@ use crate::schema::options::ToolUpdateKind;
 ))]
 use crate::schema::options::deep_merge_json;
 use crate::schema::request::Request;
-#[cfg(any(test, feature = "openai-responses", feature = "xai"))]
-use crate::schema::tools::ToolChanges;
 #[cfg(any(test, any_language_protocol))]
 use crate::schema::tools::ToolResultValue;
 use crate::schema::tools::{ToolDefinition, ToolEntry};
@@ -1066,7 +1057,12 @@ pub(crate) fn wrapped_system_update(
 }
 
 /// Cap an explicit thinking budget at half the output limit while preserving smaller/sentinel values.
-#[cfg(any(feature = "cohere", feature = "google", feature = "openrouter"))]
+#[cfg(any(
+    proto_anthropic_messages,
+    feature = "cohere",
+    feature = "google",
+    feature = "openrouter",
+))]
 pub(crate) fn fit_thinking_budget(budget: i64, max_tokens: Option<u64>, minimum: i64) -> i64 {
     let Some(max) = max_tokens else {
         return budget;
@@ -1218,6 +1214,7 @@ pub fn openai_responses_default_options(model_id: &str) -> NativeOptions {
 /// Extract provider-reported USD billing from `usage.cost` or `frame.copilot_usage.total_nano_aiu`.
 #[cfg(any(
     test,
+    proto_anthropic_messages,
     proto_open_responses,
     feature = "openai-responses",
     feature = "decision",
@@ -1371,41 +1368,13 @@ pub(crate) fn apply_openai_request_ttl(ttl: Option<&str>, body: &mut Map<String,
 // Request preparation: async tools, tool history, tool updates, effort updates
 // =============================================================================
 
-/// Whether a system message is a pure reasoning-effort update marker.
-#[cfg(any(test, feature = "openai-responses", feature = "xai"))]
-pub fn effort_update(message: &Message) -> Option<&EffortPart> {
-    match message {
-        Message::System(sys) if sys.content.is_empty() && sys.tools.is_none() => {
-            sys.effort.as_ref()
-        }
-        _ => None,
-    }
-}
-
-/// Whether a system message carries mid-conversation tool changes.
-#[cfg(any(test, feature = "openai-responses"))]
-pub fn tools_update(message: &Message) -> Option<&ToolChanges> {
-    match message {
-        Message::System(sys) => sys.tools.as_ref(),
-        _ => None,
-    }
-}
-
-/// Whether any message marker adds a tool.
-#[cfg(any(test, feature = "openai-responses"))]
-pub fn adds_tools(request: &Request) -> bool {
-    request
-        .messages
-        .iter()
-        .any(|m| tools_update(m).is_some_and(|c| !c.add.is_empty()))
-}
+#[cfg(feature = "openai-responses")]
+pub(crate) use super::prepare::{adds_tools, effort_update, tools_update};
 
 /// Remove all reasoning-effort markers from `request.messages`.
 #[cfg(any(test, feature = "openai-responses", feature = "xai"))]
 pub fn strip_effort_updates(request: &Request) -> Request {
-    let mut next = request.clone();
-    next.messages.retain(|m| effort_update(m).is_none());
-    next
+    super::prepare::strip_effort_updates(request.clone())
 }
 
 /// Resolve effort updates against the requested top-level `current` effort.
@@ -1414,152 +1383,24 @@ pub fn resolve_effort_updates(
     request: &Request,
     current: Option<ReasoningEffort>,
 ) -> (Cow<'_, Request>, Option<ReasoningEffort>) {
-    let updates: Vec<&EffortPart> = request.messages.iter().filter_map(effort_update).collect();
-    if updates.is_empty() {
-        return (Cow::Borrowed(request), current);
-    }
-    if updates.last().and_then(|u| u.effort.as_ref()) != current.as_ref() {
-        return (Cow::Owned(strip_effort_updates(request)), current);
-    }
-    let initial_effort = updates.first().and_then(|u| u.previous.clone());
-    (Cow::Borrowed(request), initial_effort)
-}
-
-#[cfg(any(test, feature = "openai-responses", feature = "xai"))]
-pub fn fold_tools(tools: &[ToolEntry], add: &[ToolEntry], remove: &[String]) -> Vec<ToolEntry> {
-    crate::protocols::prepare::fold_tools(tools, add, remove)
-}
-
-#[cfg(any(test, feature = "openai-responses", feature = "xai"))]
-fn withdrawn_tools(before: &[ToolEntry], after: &[ToolEntry]) -> Vec<String> {
-    let kept: HashSet<String> = flatten_tools(after).into_iter().map(|t| t.name).collect();
-    flatten_tools(before)
-        .into_iter()
-        .map(|t| t.name)
-        .filter(|name| !kept.contains(name))
-        .collect()
+    let (messages, effort) = super::prepare::resolve_effort_updates(
+        request,
+        current.as_ref().map(ReasoningEffort::as_str),
+    );
+    let resolved = match messages {
+        Cow::Borrowed(_) => Cow::Borrowed(request),
+        Cow::Owned(messages) => Cow::Owned(Request {
+            messages,
+            ..request.clone()
+        }),
+    };
+    (resolved, effort.map(ReasoningEffort::from))
 }
 
 /// Fold every `Message::tools(...)` marker into the request's top-level `tools`.
 #[cfg(any(test, feature = "openai-responses", feature = "xai"))]
 pub fn fold_tool_updates(request: Request) -> Request {
-    plan_tool_updates_with(request, &[], |_| true, |_, _| true)
-}
-
-#[cfg(any(test, feature = "openai-responses", feature = "xai"))]
-fn plan_tool_updates_with(
-    request: Request,
-    supported: &[ToolUpdateKind],
-    declarable: impl Fn(&ToolEntry) -> bool,
-    placeable: impl Fn(&Request, usize) -> bool,
-) -> Request {
-    let changes: Vec<(usize, ToolChanges)> = request
-        .messages
-        .iter()
-        .enumerate()
-        .filter_map(|(i, m)| match m {
-            Message::System(sys) => sys.tools.clone().map(|c| (i, c)),
-            _ => None,
-        })
-        .collect();
-    if changes.is_empty() {
-        return request;
-    }
-    let first_turn = request
-        .messages
-        .iter()
-        .position(|m| !matches!(m, Message::System(_)));
-
-    struct Step {
-        index: usize,
-        native: bool,
-        tools: Vec<ToolEntry>,
-        changes: ToolChanges,
-    }
-
-    let mut cur_tools = request.tools.clone();
-    let mut declared: HashSet<String> = cur_tools.iter().map(|t| t.name().to_owned()).collect();
-    let mut steps: Vec<Step> = Vec::with_capacity(changes.len());
-
-    for (index, change) in changes {
-        let added_names: Vec<String> = change.add.iter().map(|t| t.name().to_owned()).collect();
-        let removed_entries: Vec<ToolEntry> = cur_tools
-            .iter()
-            .filter(|t| {
-                change.remove.iter().any(|r| r == t.name())
-                    && !added_names.iter().any(|a| a == t.name())
-            })
-            .cloned()
-            .collect();
-        let next_tools = fold_tools(&cur_tools, &change.add, &change.remove);
-        let mut kinds = Vec::new();
-        if !removed_entries.is_empty() || !withdrawn_tools(&cur_tools, &next_tools).is_empty() {
-            kinds.push(ToolUpdateKind::Remove);
-        }
-        for name in &added_names {
-            if declared.contains(name) {
-                kinds.push(ToolUpdateKind::Replace);
-            } else {
-                kinds.push(ToolUpdateKind::Add);
-            }
-        }
-        let native = first_turn.is_some_and(|ft| index > ft)
-            && kinds.iter().all(|k| supported.contains(k))
-            && change.add.iter().all(&declarable)
-            && removed_entries.iter().all(&declarable)
-            && placeable(&request, index);
-        for name in added_names {
-            declared.insert(name);
-        }
-        let effective_remove = removed_entries
-            .into_iter()
-            .map(|t| t.name().to_owned())
-            .collect();
-        steps.push(Step {
-            index,
-            native,
-            tools: next_tools.clone(),
-            changes: ToolChanges {
-                add: change.add,
-                remove: effective_remove,
-            },
-        });
-        cur_tools = next_tools;
-    }
-
-    let cut = steps.iter().rposition(|s| !s.native);
-    let final_tools = cut
-        .map(|i| steps[i].tools.clone())
-        .unwrap_or_else(|| request.tools.clone());
-    let start_kept = cut.map(|i| i + 1).unwrap_or(0);
-    let kept: HashMap<usize, ToolChanges> = steps[start_kept..]
-        .iter()
-        .map(|s| (s.index, s.changes.clone()))
-        .collect();
-
-    let mut next_messages = Vec::with_capacity(request.messages.len());
-    for (idx, msg) in request.messages.into_iter().enumerate() {
-        match msg {
-            Message::System(mut sys) if sys.tools.is_some() => {
-                if let Some(ch) = kept.get(&idx)
-                    && (!ch.add.is_empty() || !ch.remove.is_empty())
-                {
-                    sys.tools = Some(ch.clone());
-                    next_messages.push(Message::System(sys));
-                } else if !sys.content.is_empty() || sys.effort.is_some() {
-                    sys.tools = None;
-                    next_messages.push(Message::System(sys));
-                }
-            }
-            other => next_messages.push(other),
-        }
-    }
-
-    Request {
-        tools: final_tools,
-        messages: next_messages,
-        ..request
-    }
+    super::prepare::plan_tool_updates(request, None)
 }
 
 /// Meta's Muse models share Meta's Responses quirks directly or through a gateway (OpenCode Zen, OpenRouter). The
@@ -1791,22 +1632,6 @@ mod flatten_tools_tests {
                 "expected URL source for {uri}, got {:?}",
                 asset.source
             );
-        }
-    }
-
-    #[test]
-    fn shared_fold_tools_dedupes_add_last_wins_first_seen_position() {
-        let mk = |name: &str, desc: &str| -> ToolEntry {
-            ToolDefinition::new(name, desc, serde_json::json!({"type": "object"})).into()
-        };
-        let folded = super::fold_tools(&[], &[mk("a", "v1"), mk("b", "v1"), mk("a", "v2")], &[]);
-        assert_eq!(folded.len(), 2);
-        assert_eq!(folded[0].name(), "a");
-        assert_eq!(folded[1].name(), "b");
-        if let ToolEntry::Tool(d) = &folded[0] {
-            assert_eq!(d.description, "v2");
-        } else {
-            panic!("expected tool");
         }
     }
 }

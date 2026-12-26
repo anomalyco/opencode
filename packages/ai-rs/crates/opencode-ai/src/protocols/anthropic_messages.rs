@@ -20,11 +20,11 @@ use crate::client::RunOptions;
 use crate::error::{AiError, AiErrorReason, HttpContext, ProviderProblem, Result};
 use crate::protocols::anthropic_threads::{self, ThreadObserver};
 use crate::protocols::prepare::{
-    adds_tools, effort_update, fit_thinking_budget, reported_billing, resolve_effort_updates,
-    tools_update, wrap_system_update,
+    adds_tools, effort_update, resolve_effort_updates, tools_update, wrap_system_update,
 };
 use crate::protocols::shared::{
-    can_finalize_tools, flatten_tools, is_http_url, json_number_f64, sum_tokens,
+    can_finalize_tools, fit_thinking_budget, flatten_tools, is_http_url, json_number_f64,
+    reported_billing, sum_tokens,
 };
 use crate::schema::events::{
     EventStream, FinishEvent, RawEvent, ReasoningDeltaEvent, ReasoningEndEvent,
@@ -53,7 +53,7 @@ pub const ADAPTER: &str = "anthropic-messages";
 pub const DEFAULT_BASE_URL: &str = "https://api.anthropic.com/v1";
 pub const PATH: &str = "/messages";
 pub const DEFAULT_MAX_TOKENS: u64 = 32_000;
-const MIN_THINKING_BUDGET: u64 = 1_024;
+const MIN_THINKING_BUDGET: i64 = 1_024;
 const DEFAULT_EFFORT: &str = "high";
 const ANTHROPIC_BREAKPOINT_CAP: usize = 4;
 pub const THINKING_BINDING_BETA: &str = "thinking-binding-controls-2026-08-01";
@@ -1284,8 +1284,13 @@ fn encode_anthropic_request(request: &Request) -> Result<Map<String, Value>> {
             display,
             block_binding,
         } => AnthropicThinking::Enabled {
-            budget_tokens: budget_tokens
-                .map(|b| fit_thinking_budget(b, Some(max_tokens), MIN_THINKING_BUDGET)),
+            budget_tokens: budget_tokens.map(|b| {
+                fit_thinking_budget(
+                    i64::try_from(b).unwrap_or(i64::MAX),
+                    Some(max_tokens),
+                    MIN_THINKING_BUDGET,
+                ) as u64
+            }),
             display,
             block_binding,
         },
@@ -3592,7 +3597,10 @@ fn map_usage(value: &Value, metadata_key: &str, frame: Option<&Value>) -> Option
         });
 
     let total_tokens = sum_tokens(input_tokens, output_tokens);
-    let cost = reported_billing(value, frame);
+    let cost = match frame {
+        Some(frame) => reported_billing(obj, &[value, frame]),
+        None => reported_billing(obj, &[value]),
+    };
     let web_searches = sum_opt_slice(items.iter().map(|it| {
         it.get("server_tool_use")
             .and_then(Value::as_object)

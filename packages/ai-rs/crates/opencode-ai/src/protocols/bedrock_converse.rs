@@ -18,10 +18,10 @@ use crate::error::{AiError, AiErrorReason, HttpContext, ProviderProblem, Result}
 use crate::protocols::anthropic_messages::{
     THINKING_BINDING_BETA, THINKING_TITLES_BETA, claude_version, supports_thinking_block_binding,
 };
-use crate::protocols::prepare::{fit_thinking_budget, wrap_system_update};
+use crate::protocols::prepare::wrap_system_update;
 use crate::protocols::shared::{
-    can_finalize_tools, encode_uri_component, flatten_tools, json_number_f64, sanitize_tool_name,
-    sum_tokens, tool_call_from_json_text, total_tokens,
+    can_finalize_tools, encode_uri_component, fit_thinking_budget, flatten_tools, json_number_f64,
+    sanitize_tool_name, sum_tokens, tool_call_from_json_text, total_tokens,
 };
 use crate::schema::events::{
     EventStream, FinishEvent, RawEvent, ReasoningDeltaEvent, ReasoningEndEvent,
@@ -45,7 +45,7 @@ use crate::transport::aws_eventstream::{
 };
 
 const ADAPTER: &str = "bedrock-converse";
-const MIN_THINKING_BUDGET: u64 = 1_024;
+const MIN_THINKING_BUDGET: i64 = 1_024;
 const BEDROCK_BREAKPOINT_CAP: usize = 4;
 
 const NATIVE_KEYS: &[&str] = &[
@@ -744,12 +744,14 @@ fn encode_converse_request(request: &Request) -> Result<Map<String, Value>> {
         Some(BedrockThinking::Enabled { budget_tokens }) => {
             let mut m = Map::new();
             m.insert("type".into(), Value::String("enabled".into()));
-            m.insert(
-                "budget_tokens".into(),
-                Value::Number(
-                    fit_thinking_budget(*budget_tokens, max_tokens, MIN_THINKING_BUDGET).into(),
-                ),
-            );
+            let fitted = max_tokens.map_or(*budget_tokens, |max| {
+                fit_thinking_budget(
+                    i64::try_from(*budget_tokens).unwrap_or(i64::MAX),
+                    Some(max),
+                    MIN_THINKING_BUDGET,
+                ) as u64
+            });
+            m.insert("budget_tokens".into(), Value::Number(fitted.into()));
             Some(m)
         }
         Some(BedrockThinking::Adaptive { display }) => {
