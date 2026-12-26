@@ -10,7 +10,7 @@ import type { Context } from "@opencode/plugin/effect/plugin"
 import { ToolFailure } from "@opencode/ai/effect"
 import { Effect, Schema } from "effect"
 import { Flag } from "../../flag.js"
-import { toolFailure } from "../runtime.js"
+import { fileToolFailure } from "../runtime.js"
 import { FileAccess } from "../../file-access.js"
 import { FileMutation } from "../../file-mutation.js"
 import { FileWrite } from "../../file-write.js"
@@ -393,7 +393,10 @@ export const Plugin = {
                 output: `Edited ${result.resource} (${replacements} replacement${replacements === 1 ? "" : "s"})`,
                 metadata: { files: [diff] },
               }
-            }).pipe(fileMutation.withLock([input.path]), Effect.mapError(toolFailure(`Unable to edit ${input.path}`)))
+            }).pipe(
+              fileMutation.withLock([input.path]),
+              Effect.mapError(fileToolFailure(`Unable to edit ${input.path}`)),
+            )
           },
         }),
       )

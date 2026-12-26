@@ -4,6 +4,7 @@ import { Tool } from "@opencode/schema/tool"
 import type { StandardJSONSchemaV1, StandardSchemaV1 } from "@standard-schema/spec"
 import { Effect, JsonPointer, JsonSchema, Result, Schema, SchemaAST, SchemaIssue, SchemaRepresentation } from "effect"
 import { $ZodType, toJSONSchema } from "zod/v4/core"
+import { Failed } from "@opencode/schema/environment"
 import { Permission } from "../permission.js"
 
 const formatEffectIssues = SchemaIssue.makeFormatterStandardSchemaV1()
@@ -416,3 +417,15 @@ export const defaultCodeMode = (tool: Pick<Tool.Info, "options">) => tool.option
 /** For `Effect.mapError`: keep a `ToolFailure` as is, wrap anything else with `message`. */
 export const toolFailure = (message: string) => (error: unknown) =>
   error instanceof ToolFailure ? error : new ToolFailure({ message, error })
+
+/** Like `toolFailure`, but names the filesystem cause (e.g. `ENOSPC: no space left on device`) of an environment failure. */
+export const fileToolFailure = (message: string) => (error: unknown) => {
+  const detail = error instanceof Failed ? failedCauseMessage(error.cause) : ""
+  return toolFailure(detail ? `${message}: ${detail}` : message)(error)
+}
+
+function failedCauseMessage(cause: unknown): string {
+  if (cause instanceof Failed) return failedCauseMessage(cause.cause)
+  if (cause instanceof Error) return cause.message
+  return cause === undefined || cause === null ? "" : String(cause)
+}
