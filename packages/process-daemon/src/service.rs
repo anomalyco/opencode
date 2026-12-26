@@ -393,15 +393,18 @@ impl TerminalService {
             .cloned()
             .collect::<Vec<_>>();
         handles.sort_by_key(|terminal| terminal.order);
+        // Every terminal names its foreground process from one read of the
+        // machine's processes, not one read each.
+        let processes = Processes::default();
         Ok(handles
             .into_iter()
-            .map(|terminal| terminal.refreshed_info())
+            .map(|terminal| terminal.refreshed_info(&processes))
             .collect())
     }
 
     /// One process of either mode.
     pub fn get(&self, id: TerminalId) -> Result<ProcessInfo> {
-        Ok(self.handle(id)?.refreshed_info())
+        Ok(self.handle(id)?.refreshed_info(&Processes::default()))
     }
 
     /// Registers a waiter for a pipe process's exit. If it has already exited,
@@ -1035,16 +1038,21 @@ impl TerminalHandle {
             .unwrap_or_else(|poisoned| poisoned.into_inner().clone())
     }
 
-    /// The info, with a PTY's foreground process refreshed first.
-    fn refreshed_info(&self) -> ProcessInfo {
+    /// The info, with a PTY's foreground process refreshed first, from
+    /// `processes`, which reads the machine's processes on its first use.
+    fn refreshed_info(&self, processes: &Processes) -> ProcessInfo {
         // Windows has no foreground query; do not wait behind actor
         // backpressure just to read its already-cached metadata.
         // The refresh fails only once the actor has stopped, as when `terminate`
         // runs after `list` or `get` took this handle; the cached info is then final.
         #[cfg(not(windows))]
         if self.mode.is_pty() {
-            let _ = self.request(|reply| ActorMessage::RefreshForegroundProcess { reply });
+            let processes = processes.get();
+            let _ =
+                self.request(|reply| ActorMessage::RefreshForegroundProcess { processes, reply });
         }
+        #[cfg(windows)]
+        let _ = processes;
         self.info()
     }
 
@@ -1186,6 +1194,7 @@ enum ActorMessage {
     OutputFileFailed(String),
     #[cfg(not(windows))]
     RefreshForegroundProcess {
+        processes: Arc<ProcessTable>,
         reply: Reply<Result<()>>,
     },
     Write {
@@ -1381,11 +1390,12 @@ fn run_actor(config: ActorConfig) -> Result<()> {
     let result = loop {
         match receive_actor_message(&messages, &mut pending_message, &shutdown) {
             #[cfg(not(windows))]
-            Ok(ActorMessage::RefreshForegroundProcess { reply }) => {
+            Ok(ActorMessage::RefreshForegroundProcess { processes, reply }) => {
                 if let Ok(master) = master.get() {
                     publish_foreground_process(
                         &shutdown,
                         master,
+                        &processes,
                         &info,
                         &mut subscribers,
                         &mut controller,
@@ -1878,12 +1888,13 @@ fn receive_actor_message(
 fn publish_foreground_process(
     shutdown: &Receiver<()>,
     master: &dyn MasterPty,
+    processes: &ProcessTable,
     info: &Arc<RwLock<ProcessInfo>>,
     subscribers: &mut HashMap<String, Subscriber>,
     controller: &mut Option<String>,
     controller_generation: &mut u64,
 ) {
-    let process = foreground_process(master);
+    let process = foreground_process(master, processes);
     let changed = if let Ok(mut value) = info.write()
         && let Some(value) = value.pty.as_mut()
     {
@@ -1907,20 +1918,65 @@ fn publish_foreground_process(
     }
 }
 
+/// The machine's processes, read at most once however many terminals ask.
+#[cfg(not(windows))]
+#[derive(Default)]
+struct Processes(std::sync::OnceLock<Arc<ProcessTable>>);
+
+/// Windows has no foreground query, so it never reads them.
+#[cfg(windows)]
+#[derive(Default)]
+struct Processes;
+
+impl Processes {
+    #[cfg(not(windows))]
+    fn get(&self) -> Arc<ProcessTable> {
+        self.0
+            .get_or_init(|| Arc::new(ProcessTable::read()))
+            .clone()
+    }
+}
+
+/// One read of the machine's processes, with each one's parent.
 #[cfg(target_os = "linux")]
-fn foreground_process(master: &dyn MasterPty) -> Option<String> {
+struct ProcessTable {
+    processes: Vec<ProcStat>,
+    parents: HashMap<i32, i32>,
+}
+
+#[cfg(target_os = "linux")]
+impl ProcessTable {
+    fn read() -> Self {
+        let processes = std::fs::read_dir("/proc")
+            .into_iter()
+            .flatten()
+            .filter_map(|entry| entry.ok())
+            .filter_map(|entry| entry.file_name().to_str()?.parse::<i32>().ok())
+            .filter_map(read_process)
+            .collect::<Vec<_>>();
+        let parents = processes
+            .iter()
+            .map(|process| (process.pid, process.ppid))
+            .collect();
+        Self { processes, parents }
+    }
+}
+
+#[cfg(not(any(windows, target_os = "linux")))]
+struct ProcessTable;
+
+#[cfg(not(any(windows, target_os = "linux")))]
+impl ProcessTable {
+    fn read() -> Self {
+        Self
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn foreground_process(master: &dyn MasterPty, table: &ProcessTable) -> Option<String> {
     let foreground_group = master.process_group_leader()?;
     let tty = master.tty_name();
-    let processes = std::fs::read_dir("/proc")
-        .ok()?
-        .filter_map(|entry| entry.ok())
-        .filter_map(|entry| entry.file_name().to_str()?.parse::<i32>().ok())
-        .filter_map(read_process)
-        .collect::<Vec<_>>();
-    let parents = processes
-        .iter()
-        .map(|process| (process.pid, process.ppid))
-        .collect::<HashMap<_, _>>();
+    let ProcessTable { processes, parents } = table;
     let mut group = processes
         .iter()
         .filter(|process| process.pgrp == foreground_group)
@@ -1937,12 +1993,12 @@ fn foreground_process(master: &dyn MasterPty) -> Option<String> {
     }
     group
         .into_iter()
-        .max_by_key(|process| (process_depth(process.pid, &parents), process.pid))
+        .max_by_key(|process| (process_depth(process.pid, parents), process.pid))
         .map(|process| process.name.clone())
 }
 
 #[cfg(not(any(windows, target_os = "linux")))]
-fn foreground_process(_master: &dyn MasterPty) -> Option<String> {
+fn foreground_process(_master: &dyn MasterPty, _table: &ProcessTable) -> Option<String> {
     None
 }
 

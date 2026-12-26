@@ -399,6 +399,36 @@ fn foreground_process_tracks_deepest_tty_attached_job() {
 }
 
 #[test]
+#[cfg(target_os = "linux")]
+fn one_list_names_each_terminals_own_foreground_process() {
+    // A list reads the machine's processes once and shares them among its
+    // terminals; each must still get its own foreground process.
+    let service = TerminalService::new(64 * 1024);
+    let sleeping = service
+        .create_pty(command("exec sleep 1000"))
+        .expect("terminal created");
+    let tailing = service
+        .create_pty(command("exec tail -f /dev/null"))
+        .expect("terminal created");
+
+    wait_for(|| {
+        service.list(ProcessMode::Pty).is_ok_and(|items| {
+            let named = |id| {
+                items
+                    .iter()
+                    .find(|item| item.id == id)
+                    .and_then(|item| item.pty.as_ref()?.foreground_process.clone())
+            };
+            named(sleeping.id).as_deref() == Some("sleep")
+                && named(tailing.id).as_deref() == Some("tail")
+        })
+    });
+
+    service.terminate(sleeping.id).expect("terminal removed");
+    service.terminate(tailing.id).expect("terminal removed");
+}
+
+#[test]
 fn bursty_output_does_not_disconnect_a_healthy_observer() {
     let service = TerminalService::new(2 * 1024 * 1024);
     let terminal = service
