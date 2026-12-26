@@ -75,6 +75,7 @@ const instances = Layer.effect(
             update: unexpected,
             reject: () => Effect.succeed(false),
             which: () => Effect.undefined,
+            prune: () => Effect.void,
             follows: () => Effect.succeed(false),
           }),
         ),

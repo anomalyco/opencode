@@ -27,6 +27,7 @@ function npmPackage(directory = "") {
     follows: () => Effect.succeed(false),
     reject: () => Effect.succeed(false),
     which: () => Effect.undefined,
+    prune: () => Effect.void,
   })
 }
 
