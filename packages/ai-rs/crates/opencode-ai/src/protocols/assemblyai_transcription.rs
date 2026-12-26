@@ -248,9 +248,7 @@ impl TranscriptionProtocol for AssemblyAiTranscriptionProtocol {
         if !request.native.is_empty() {
             deep_merge_json(&mut body, request.native.clone());
         }
-        if let Some(overlay) = request.http.body_object()? {
-            deep_merge_json(&mut body, overlay.clone());
-        }
+        request.http.merge_body_into(&mut body)?;
 
         Ok(MediaBody::json(body))
     }
