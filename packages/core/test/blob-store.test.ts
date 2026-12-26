@@ -2,6 +2,7 @@ import { createHash } from "node:crypto"
 import fs from "node:fs/promises"
 import path from "node:path"
 import { describe, expect } from "bun:test"
+import { sql } from "drizzle-orm"
 import { Effect, Exit, Stream } from "effect"
 import { BlobStore } from "@opencode/core/blob-store"
 import { AppNodeBuilder } from "@opencode/core/effect/app-node-builder"
@@ -260,5 +261,42 @@ it.effect("removes a released file only once no row names its bytes", () =>
     }).pipe(Effect.provide(app(dir)))
     // The store reclaims what it was handed when it shuts down, if not before.
     expect(yield* files()).toEqual([sha256(png)])
+  }),
+)
+
+it.effect("keeps blob bytes readable when remove fails to commit, and unlinks once it commits", () =>
+  Effect.gen(function* () {
+    const dir = (yield* tmpdirScoped("opencode-blob-store-")).path
+    const files = () => Effect.promise(() => fs.readdir(path.join(dir, "data", BlobStore.DIRECTORY)))
+    yield* Effect.gen(function* () {
+      const blobs = yield* BlobStore.Service
+      const db = (yield* Database.Service).db
+      const first = yield* blobs.write(Stream.make(png))
+      // A deferred foreign key fails at COMMIT, after remove's DELETE and hash check have already run.
+      yield* db.run(
+        sql`CREATE TABLE _commit_fail_probe (blob_id TEXT NOT NULL REFERENCES blob_v2(id) DEFERRABLE INITIALLY DEFERRED)`,
+      )
+      yield* db.run(sql`INSERT INTO _commit_fail_probe (blob_id) VALUES (${first.id})`)
+
+      expect(Exit.isFailure(yield* Effect.exit(blobs.remove(first.id)))).toBe(true)
+      expect(yield* blobs.get(first.id)).toMatchObject({ id: first.id })
+      expect((yield* text(yield* blobs.content(first.id))).equals(Buffer.from(png))).toBe(true)
+
+      yield* db.run(sql`DELETE FROM _commit_fail_probe WHERE blob_id = ${first.id}`)
+      const second = yield* blobs.write(Stream.make(png))
+      yield* blobs.remove(first.id)
+      expect(Exit.isFailure(yield* Effect.exit(blobs.get(first.id)))).toBe(true)
+      expect((yield* text(yield* blobs.content(second.id))).equals(Buffer.from(png))).toBe(true)
+      expect(yield* files()).toEqual([sha256(png)])
+
+      yield* db.run(sql`INSERT INTO _commit_fail_probe (blob_id) VALUES (${second.id})`)
+      expect(Exit.isFailure(yield* Effect.exit(blobs.remove(second.id)))).toBe(true)
+      expect((yield* text(yield* blobs.content(second.id))).equals(Buffer.from(png))).toBe(true)
+
+      yield* db.run(sql`DELETE FROM _commit_fail_probe WHERE blob_id = ${second.id}`)
+      yield* blobs.remove(second.id)
+      expect(Exit.isFailure(yield* Effect.exit(blobs.get(second.id)))).toBe(true)
+      expect(yield* files()).toEqual([])
+    }).pipe(Effect.provide(app(dir)))
   }),
 )
