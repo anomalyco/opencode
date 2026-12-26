@@ -1,19 +1,21 @@
 //! Stage layout and Chromium-style playback controls for a video open in the Files panel.
 
+use opencode_ui::focus::FocusExt;
 use opencode_ui::palette::{Pal, kit};
+use opencode_ui::style::{UI_MED, UI_SMALL};
 use opencode_ui::video_overlay::speed;
 use opencode_ui::widgets::button as ui_button;
 use rune::{
-    Anim, Color, Curve, Cx, Easing, El, Family, Icon, Key, Shadow, SurfaceFit, TextStyle, Tx, el,
-    icon, row, text,
+    Anim, Color, Curve, Cx, Easing, El, Family, Icon, Key, Shadow, SurfaceFit, TextStyle, Tx, col,
+    el, icon, row, text,
 };
 use rune_kit::ButtonVariant;
 use rune_theme_opencode::icons as ic;
 
 use super::{
     FileVideo, Scrub, TRACK_INSET, active_fullscreen, enter_fullscreen, exit_fullscreen,
-    is_fullscreen_video, on_button_press, on_stage_hover_change, on_stage_pointer_move,
-    on_stage_press, on_timeline_drag, toggle_play,
+    is_fullscreen_video, on_audio_timeline_drag, on_button_press, on_stage_hover_change,
+    on_stage_pointer_move, on_stage_press, on_timeline_drag, toggle_play,
 };
 use crate::FilesHost;
 
@@ -32,7 +34,7 @@ const TIME: TextStyle = TextStyle::new(14.0, 400.0)
 
 /// Fallback stage when the native player cannot decode `path` (for example WebM/Ogg on macOS
 /// AVFoundation, missing HEVC codec on Windows, or platforms without a native video backend).
-fn failed_stage<H: FilesHost + 'static>(s: &H, p: &Pal, session_id: &str, path: &str) -> El {
+fn failed_stage<H: FilesHost + 'static>(s: &H, p: &Pal, session_id: &str, path: &str, audio: bool) -> El {
     let can_browser = !crate::data::is_outside(path)
         && super::is_open_web_video(path)
         && s.can_preview_in_browser(session_id);
@@ -46,17 +48,87 @@ fn failed_stage<H: FilesHost + 'static>(s: &H, p: &Pal, session_id: &str, path: 
                 h.open_workspace_preview(&sid, &at, tx);
             })
     });
+    let title = if audio { opencode_i18n::t!("rune.files.audio.unsupported") } else { opencode_i18n::t!("rune.files.video.unsupported") };
     crate::pdf::unavailable_media_stage(
         s,
         p,
         path,
         "artifact-stage",
-        "artifact-video-unsupported",
+        if audio { "artifact-audio-unsupported" } else { "artifact-video-unsupported" },
         "artifact-video-reveal",
-        opencode_i18n::t!("rune.files.video.unsupported"),
+        title,
         opencode_i18n::t!("rune.files.video.unsupportedHint"),
         primary,
     )
+}
+
+/// The stage for an audio file: a centered compact player with play/pause, a drag-to-seek
+/// timeline, and elapsed/total time. Audio never enters full screen.
+fn audio_stage<H: FilesHost + 'static>(p: &Pal, session_id: &str, path: &str, v: &FileVideo) -> El {
+    let player = &v.player;
+    let duration = player.duration().unwrap_or(0.0);
+    let time = match v.scrub() {
+        Scrub::Dragging { preview, .. } => preview.at(),
+        Scrub::Idle => player.time(),
+    };
+    let playing = player.is_playing();
+    let frac = if duration > 0.0 { (time / duration).clamp(0.0, 1.0) as f32 } else { 0.0 };
+    let name = opencode_kit::path::basename(path).to_owned();
+    let label = if playing { opencode_i18n::t!("lab.pause") } else { opencode_i18n::t!("lab.play") };
+    let (press_sid, press_path) = (session_id.to_owned(), path.to_owned());
+    let play_btn = el()
+        .key("audio-play")
+        .size(40.0, 40.0)
+        .radius(20.0)
+        .center()
+        .fill(p.text)
+        .role("button")
+        .focusable(true)
+        .focus_default(p)
+        .label(format!("{label}: {name}"))
+        .child(icon(if playing { &PAUSE } else { &PLAY }, 18.0).color(p.bg_base))
+        .on_press(move |h: &mut H, tx: &mut Tx| {
+            toggle_play(h, &press_sid, &press_path, tx);
+        });
+    let (drag_sid, drag_path) = (session_id.to_owned(), path.to_owned());
+    let timeline = el()
+        .key("audio-timeline")
+        .grow(1.0)
+        .min_w(48.0)
+        .h(20.0)
+        .center_y()
+        .role("slider")
+        .label("Audio time scrubber")
+        .focusable(true)
+        .on_drag(move |h: &mut H, d, tx: &mut Tx| on_audio_timeline_drag(h, &drag_sid, &drag_path, d, tx))
+        .child(
+            el().key("audio-timeline-track")
+                .w_full()
+                .h(4.0)
+                .radius(2.0)
+                .fill(p.border_muted)
+                .child(el().key("audio-timeline-fill").h(4.0).w_frac(frac).radius(2.0).fill(p.text)),
+        );
+    let card = row()
+        .key("artifact-audio")
+        .w_full()
+        .max_w(520.0) // dialog-size: ok
+        .gap(12.0)
+        .padding(16.0)
+        .radius(12.0)
+        .fill(p.layer2)
+        .box_shadow(Pal::ring_out(p.border))
+        .center_y()
+        .child(play_btn)
+        .child(
+            col().grow(1.0).min_w(0.0).gap(8.0)
+                .child(text(name).font(UI_MED).color(p.text).shrink().min_w(0.0).truncate_fade())
+                .child(
+                    row().gap(10.0).center_y().child(timeline)
+                        .child(text(format!("{} / {}", clock(time), clock(duration))).font(UI_SMALL).color(p.muted)),
+                ),
+        );
+    el().key("artifact-stage").grow(1.0).min_h(0.0).w_full().fill(p.layer1).padding(24.0).center().child(card)
 }
 
 #[inline(never)]
@@ -104,7 +176,10 @@ fn stage_shell(p: &Pal, box_w: f32, box_h: f32, picture: El, expand: El, loading
 /// The stage for `v`, filling the panel under the toolbar.
 pub fn stage<H: FilesHost + 'static>(s: &H, p: &Pal, session_id: &str, path: &str, v: &FileVideo) -> El {
     if v.failed() {
-        return failed_stage(s, p, session_id, path);
+        return failed_stage(s, p, session_id, path, v.player.is_audio());
+    }
+    if v.player.is_audio() {
+        return audio_stage::<H>(p, session_id, path, v);
     }
     let (box_w, box_h) = stage_box_size(s, v);
     if is_fullscreen_video(s, session_id, path) {

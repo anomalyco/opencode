@@ -625,7 +625,7 @@ pub fn reload(host: &mut dyn FilesHost, sid: &str, path: &str) {
         return;
     }
     super::trace::changed(sid, path);
-    if super::video::is_video(path) {
+    if super::video::is_video(path) || super::video::is_audio(path) {
         let pane = host.files_mut();
         pane.reads.clear(sid, path);
         pane.forget_video_auth(sid, path);

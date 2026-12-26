@@ -354,11 +354,12 @@ pub fn ensure_file_loaded(host: &mut dyn FilesHost, session_id: &str, path: &str
     };
     bind_live_session_dir(host, session_id, &server.base, &directory);
 
-    // A video streams into its player where it lies: nothing is read first. One that
-    // can't play is read as any other file, and shows as the binary file it is. When a stale
+    // A video or audio file streams into its player where it lies: nothing is read first. One
+    // that can't play is read as any other file, and shows as the binary file it is. When a stale
     // reload arrives (e.g. a file changed while its session was off-screen), discard any prior
-    // failed player or auth failure so a repaired/completed video retries cleanly.
-    if video::is_video(path) {
+    // failed player or auth failure so a repaired/completed clip retries cleanly.
+    let audio = video::is_audio(path);
+    if video::is_video(path) || audio {
         let ticket_expired = host.files().sessions.get(session_id)
             .and_then(|w| w.videos.get(path))
             .is_some_and(video::FileVideo::ticket_expired);
@@ -388,7 +389,7 @@ pub fn ensure_file_loaded(host: &mut dyn FilesHost, session_id: &str, path: &str
             };
             if let Some(source) = video::source(Some(&server), &video_dir, path) {
                 host.files_mut().clear_read_and_set_doc(session_id, path, |d| d.set_binary(0), |ws, waker| {
-                    ws.videos.insert(path.to_owned(), video::FileVideo::new(&source, waker));
+                    ws.videos.insert(path.to_owned(), video::FileVideo::new(&source, audio, waker));
                 });
                 return;
             }
@@ -573,7 +574,7 @@ pub fn open_workspace_file_viewer(
 /// after opening the tab (never `true` for videos or placeholder `Loading` docs with no read
 /// running yet).
 pub fn prepare_preview_reload(host: &mut dyn FilesHost, sid: &str, path: &str) -> bool {
-    if video::is_video(path) {
+    if video::is_video(path) || video::is_audio(path) {
         let pane = host.files_mut();
         pane.reads.clear(sid, path);
         pane.forget_video_auth(sid, path);
