@@ -6,6 +6,7 @@ import { ChatCompletions } from "@opencode/ai/apis"
 import { TestLLM } from "@opencode/ai/testing"
 import { Agent } from "@opencode/core/agent"
 import { Bus } from "@opencode/core/bus"
+import { WriteFence } from "@opencode/core/database/write-fence"
 import { Database } from "@opencode/core/database/database"
 import { AppNodeBuilder } from "@opencode/core/effect/app-node-builder"
 import { LayerNodePlatform } from "@opencode/core/effect/app-node-platform"
@@ -188,18 +189,27 @@ type InboxNode = ReturnType<typeof crashInbox>
 const snapshotOnAck = (file: string) =>
   makeGlobalNode({
     service: Job.Service,
-    deps: [Database.node],
+    deps: [Database.node, Global.node],
     layer: Layer.effect(
       Job.Service,
       Effect.gen(function* () {
         const jobs = yield* Job.make
         const database = yield* Database.Service
+        const global = yield* Global.Service
+        const checkpoint = Effect.gen(function* () {
+          yield* database.db.run(sql`VACUUM INTO ${file}`)
+          // The checkpoint is a separate database. Its copied leases have no live owners.
+          const copy = yield* Layer.build(Database.layer({ path: file }))
+          yield* Context.get(copy, Database.Service).db.run("DELETE FROM execution_lease")
+        }).pipe(
+          Effect.scoped,
+          Effect.provideService(Global.Service, global),
+          Effect.provideService(WriteFence, undefined),
+          Effect.orDie,
+        )
         return Job.Service.of({
           ...jobs,
-          completeBackground: (...args) =>
-            jobs
-              .completeBackground(...args)
-              .pipe(Effect.andThen(database.db.run(sql`VACUUM INTO ${file}`).pipe(Effect.orDie)), Effect.asVoid),
+          completeBackground: (...args) => jobs.completeBackground(...args).pipe(Effect.andThen(checkpoint)),
         })
       }),
     ),

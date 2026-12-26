@@ -5,6 +5,13 @@ const schema: Omit<DatabaseMigration.Imperative, "id"> = {
   up(tx) {
     return Effect.gen(function* () {
       yield* tx.run(`
+        CREATE TABLE \`execution_lease\` (
+          \`key\` text PRIMARY KEY,
+          \`generation\` text NOT NULL,
+          \`expires_at\` integer NOT NULL
+        );
+      `)
+      yield* tx.run(`
         CREATE TABLE \`account_state\` (
           \`id\` integer PRIMARY KEY,
           \`active_account_id\` text,

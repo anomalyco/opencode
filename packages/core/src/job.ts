@@ -1,5 +1,7 @@
 export * as Job from "./job.js"
 
+import { ExecutionLease } from "./session/execution/lease.js"
+import { OwnershipLost } from "./database/write-fence.js"
 import { asc, eq, or } from "drizzle-orm"
 import {
   Array,
@@ -93,6 +95,11 @@ type Active = {
   held?: Deferred.Deferred<void>
   scope: Scope.Closeable
   generation: number
+  owner?: {
+    readonly lease: ExecutionLease.Lease
+    readonly scope: Scope.Closeable
+    readonly notificationID: SessionMessage.ID
+  }
   blockingSessions: Map<SessionSchema.ID, number>
   isBackgrounded: boolean
   settling: boolean
@@ -119,6 +126,7 @@ type FinishResult = {
   generation?: Scope.Closeable
   listed?: JobInfo
   cancelled?: boolean
+  owner?: Active["owner"]
 }
 
 type BackgroundResult = {
@@ -193,6 +201,7 @@ export type BackgroundAllInput = {
 }
 
 export interface Interface {
+  readonly withOwnership: <A, E, R>(id: string, effect: Effect.Effect<A, E, R>) => Effect.Effect<A, E, R>
   readonly get: (id: string) => Effect.Effect<Info | undefined>
   /** Record generic live progress for a running job and publish its updated listing when changed. */
   readonly progress: (id: string, progress: Progress) => Effect.Effect<Info | undefined>
@@ -205,6 +214,9 @@ export interface Interface {
   readonly cancel: (id: string, options?: { readonly quiet?: boolean }) => Effect.Effect<Info | undefined>
   /** With `quiet`, like a quiet `cancel` for each job: none of them sends a notice. */
   readonly cancelSession: (sessionID: SessionSchema.ID, options?: { readonly quiet?: boolean }) => Effect.Effect<Info[]>
+  readonly reserveBackground: (
+    notificationID: SessionMessage.ID,
+  ) => Effect.Effect<ExecutionLease.Lease | undefined, never, Scope.Scope>
   readonly pendingBackground: Effect.Effect<readonly Background[]>
   readonly runningBackground: Effect.Effect<readonly Recovery[]>
   /** Backgrounded jobs whose completion notification has not been acknowledged yet. */
@@ -363,23 +375,78 @@ export const make = Effect.gen(function* () {
       .run()
       .pipe(Effect.orDie)
 
+  const owners = new Map<SessionMessage.ID, NonNullable<Active["owner"]>>()
+
+  const withLease = <A, E, R>(lease: ExecutionLease.Lease | undefined, effect: Effect.Effect<A, E, R>) =>
+    Effect.gen(function* () {
+      const current = yield* ExecutionLease.Current
+      if (!lease || current.has(lease.key)) return yield* effect
+      return yield* ExecutionLease.under(new Map(current).set(lease.key, lease), effect)
+    })
+
+  const claimJob = Effect.fnUntraced(function* (notificationID: SessionMessage.ID) {
+    const key = ExecutionLease.jobKey(notificationID)
+    const existing = (yield* ExecutionLease.Current).get(key)
+    const scope = yield* Scope.fork(state.scope, "parallel")
+    const lease = existing ?? (yield* ExecutionLease.reserve(db, key).pipe(Effect.provideService(Scope.Scope, scope)))
+    if (!lease) {
+      yield* Scope.close(scope, Exit.void)
+      return yield* Effect.die(new OwnershipLost())
+    }
+    if (existing) yield* ExecutionLease.retain(existing, scope)
+    const owner = { lease, scope, notificationID }
+    owners.set(notificationID, owner)
+    yield* Scope.addFinalizer(
+      scope,
+      Effect.sync(() => {
+        if (owners.get(notificationID) === owner) owners.delete(notificationID)
+      }),
+    )
+    return owner
+  })
+
+  const reserveBackground: Interface["reserveBackground"] = Effect.fnUntraced(function* (notificationID) {
+    const owner = owners.get(notificationID)
+    if (owner) {
+      if (yield* ExecutionLease.isCurrent(db, owner.lease)) {
+        yield* ExecutionLease.retain(owner.lease, yield* Effect.scope)
+        return owner.lease
+      }
+      yield* Scope.close(owner.scope, Exit.void)
+    }
+    return yield* ExecutionLease.reserve(db, ExecutionLease.jobKey(notificationID))
+  })
+
+  const withOwnership: Interface["withOwnership"] = (id, effect) =>
+    Effect.gen(function* () {
+      const job = (yield* SynchronizedRef.get(state.jobs)).get(id)
+      if (!job?.owner) return yield* effect
+      return yield* ExecutionLease.under(
+        new Map([[job.owner.lease.key, (yield* ExecutionLease.Current).get(job.owner.lease.key) ?? job.owner.lease]]),
+        ExecutionLease.checkCurrent(db).pipe(Effect.andThen(effect)),
+      )
+    })
+
   const persistBackground = Effect.fnUntraced(function* (job: Active) {
     if (!job.recovery || !job.info.notificationID) return
     const now = yield* Clock.currentTimeMillis
-    yield* upsertBackground({
-      notification_id: job.info.notificationID,
-      id: job.info.id,
-      session_id: ownerSessionID(job.recovery),
-      child_session_id: job.recovery.kind === "subagent" ? job.recovery.childSessionID : null,
-      kind: job.recovery.kind,
-      title: recoveryTitle(job, job.recovery),
-      status: job.info.status,
-      output: job.info.output ?? null,
-      error: job.info.error ?? null,
-      recovery: job.recovery,
-      time_created: job.info.started_at,
-      time_updated: now,
-    })
+    yield* withLease(
+      job.owner?.lease,
+      upsertBackground({
+        notification_id: job.info.notificationID,
+        id: job.info.id,
+        session_id: ownerSessionID(job.recovery),
+        child_session_id: job.recovery.kind === "subagent" ? job.recovery.childSessionID : null,
+        kind: job.recovery.kind,
+        title: recoveryTitle(job, job.recovery),
+        status: job.info.status,
+        output: job.info.output ?? null,
+        error: job.info.error ?? null,
+        recovery: job.recovery,
+        time_created: job.info.started_at,
+        time_updated: now,
+      }),
+    )
   })
 
   const settle = Effect.fnUntraced(function* (id: string, active: Active, exit: Exit.Exit<string, unknown>) {
@@ -442,6 +509,8 @@ export const make = Effect.gen(function* () {
     )
     if (result.info && result.done) yield* Deferred.succeed(result.done, result.info)
     if (result.done && result.info) yield* updated(listed(result.info, active.recovery))
+    if (active.owner && !active.isBackgrounded && !(yield* SynchronizedRef.get(state.jobs)).get(id)?.isBackgrounded)
+      yield* Scope.close(active.owner.scope, Exit.void)
     if (result.scope) {
       yield* Scope.close(result.scope, Exit.void).pipe(Effect.forkIn(state.scope, { startImmediately: true }))
     }
@@ -460,7 +529,10 @@ export const make = Effect.gen(function* () {
       state.jobs,
       (
         jobs,
-      ): readonly [{ readonly info: Info; readonly recovery?: Recovery; readonly changed: boolean } | undefined, Map<string, Active>] => {
+      ): readonly [
+        { readonly info: Info; readonly recovery?: Recovery; readonly changed: boolean } | undefined,
+        Map<string, Active>,
+      ] => {
         const job = jobs.get(id)
         if (!job || job.info.status !== "running") return [undefined, jobs]
         if (progressEqual(job.info.progress, clean)) return [{ info: snapshot(job), changed: false }, jobs]
@@ -501,6 +573,7 @@ export const make = Effect.gen(function* () {
         yield* Scope.addFinalizer(scope, Deferred.interrupt(done))
         const notificationID =
           input.notificationID ?? (input.background && input.recovery ? SessionMessage.ID.create() : undefined)
+        const owner = input.recovery ? yield* claimJob(notificationID ?? SessionMessage.ID.create()) : undefined
         const held = input.held ? yield* Deferred.make<void>() : undefined
         const job: Active = {
           info: {
@@ -517,6 +590,7 @@ export const make = Effect.gen(function* () {
           acknowledged: yield* Deferred.make<void>(),
           ...(held ? { held } : {}),
           scope,
+          owner,
           generation: yield* Ref.updateAndGet(state.generations, (generation) => generation + 1),
           blockingSessions: new Map<SessionSchema.ID, number>(),
           isBackgrounded: input.background === true,
@@ -534,13 +608,57 @@ export const make = Effect.gen(function* () {
       }),
     )
     if ("job" in result && result.job.isBackgrounded) yield* updated(listed(result.info, result.job.recovery))
-    if ("job" in result)
-      yield* input.run.pipe(
+    if ("job" in result) {
+      const job = result.job
+      const run = input.run.pipe(
         Effect.exit,
-        Effect.flatMap((exit) => settle(input.id, result.job, exit)),
+        Effect.flatMap((exit) => settle(input.id, job, exit)),
         Effect.asVoid,
-        Effect.forkIn(result.job.scope, { startImmediately: true }),
       )
+      const owner = job.owner
+      const current = yield* ExecutionLease.Current
+      const child =
+        input.recovery?.kind === "subagent" && !input.held
+          ? current.get(ExecutionLease.sessionKey(input.recovery.childSessionID))
+          : undefined
+      // Recovery reserves the child's Session before repairing it. Only the resumed drain
+      // adopts that reservation. The job itself can remain held after the Session settles.
+      const handoff = child ? yield* Scope.fork(job.scope) : undefined
+      if (child && handoff) yield* ExecutionLease.retain(child, handoff)
+      const adopted = child && handoff ? { lease: child, release: Scope.close(handoff, Exit.void) } : undefined
+      const abandon = (owner: NonNullable<Active["owner"]>) =>
+        SynchronizedRef.update(state.jobs, (jobs) => {
+          if (jobs.get(input.id)?.scope !== job.scope) return jobs
+          const next = new Map(jobs)
+          next.delete(input.id)
+          return next
+        }).pipe(
+          Effect.andThen(Deferred.interrupt(job.done)),
+          Effect.andThen(Scope.close(owner.scope, Exit.void)),
+          Effect.asVoid,
+        )
+      // Check ownership before forking, not inside the run: the forked run must start
+      // synchronously so a subagent resume registers its execution before start returns.
+      // An async check first would leave awaitIdle observing idle while this job runs,
+      // and work admitted in that window would drain with the launch instead of holding it.
+      const owned =
+        owner &&
+        (yield* ExecutionLease.under(new Map([[owner.lease.key, owner.lease]]), ExecutionLease.checkCurrent(db)).pipe(
+          Effect.as(true),
+          Effect.catchDefect((defect) =>
+            defect instanceof OwnershipLost ? abandon(owner).pipe(Effect.as(false)) : Effect.die(defect),
+          ),
+        ))
+      if (!owner || owned) {
+        const effect = owner
+          ? ExecutionLease.run(new Map([[owner.lease.key, owner.lease]]), run).pipe(
+              Effect.provideService(ExecutionLease.RecoveredChild, adopted),
+              Effect.catchDefect((defect) => (defect instanceof OwnershipLost ? abandon(owner) : Effect.die(defect))),
+            )
+          : run
+        yield* effect.pipe(Effect.forkIn(job.scope, { startImmediately: true }))
+      }
+    }
     return result.info
   })
 
@@ -618,13 +736,17 @@ export const make = Effect.gen(function* () {
   })
 
   const markBackground = Effect.fnUntraced(function* (job: Active) {
+    const notificationID = job.info.notificationID ?? job.owner?.notificationID
+    const owner =
+      notificationID && job.owner?.scope.state._tag === "Closed" ? yield* claimJob(notificationID) : job.owner
     const next = {
       ...job,
+      owner,
       isBackgrounded: true,
       blockingSessions: new Map<SessionSchema.ID, number>(),
       info: {
         ...job.info,
-        ...(job.recovery ? { notificationID: job.info.notificationID ?? SessionMessage.ID.create() } : {}),
+        ...(job.recovery ? { notificationID: notificationID ?? SessionMessage.ID.create() } : {}),
       },
     }
     yield* persistBackground(next)
@@ -703,7 +825,8 @@ export const make = Effect.gen(function* () {
           },
         }
         // Settling work owns its outbox row: the settlement commit writes or deletes it.
-        if (quiet && job.info.notificationID) yield* deleteBackgroundRow(job.info.notificationID)
+        if (quiet && job.info.notificationID)
+          yield* withLease(job.owner?.lease, deleteBackgroundRow(job.info.notificationID))
         else if (mode === "caller" && !job.settling) yield* persistBackground(next)
         return [
           {
@@ -711,11 +834,14 @@ export const make = Effect.gen(function* () {
             done: job.done,
             scope: job.scope,
             generation: job.scope,
-            cancel: job.cancel,
+            cancel:
+              job.cancel &&
+              withLease(job.owner?.lease, ExecutionLease.checkCurrent(db).pipe(Effect.andThen(job.cancel))),
             acknowledged: job.acknowledged,
             held: job.held,
             listed: listed(next.info, job.recovery),
             cancelled: true,
+            owner: job.owner,
           },
           new Map(jobs).set(id, next),
         ]
@@ -732,6 +858,7 @@ export const make = Effect.gen(function* () {
     if (result.held) yield* Deferred.succeed(result.held, undefined)
     // Nothing acknowledges a quiet cancel, so its entry goes now. Notifiers already waiting got its info above.
     if (result.info?.quiet && result.scope) {
+      if (result.owner) yield* Scope.close(result.owner.scope, Exit.void)
       const scope = result.scope
       yield* SynchronizedRef.update(state.jobs, (jobs) => {
         if (jobs.get(id)?.scope !== scope) return jobs
@@ -816,9 +943,7 @@ export const make = Effect.gen(function* () {
   const unacknowledgedBackground: Interface["unacknowledgedBackground"] = SynchronizedRef.get(state.jobs).pipe(
     Effect.map((jobs) =>
       [...jobs.values()].flatMap((job) =>
-        job.isBackgrounded && !job.consumed && job.recovery
-          ? [{ id: job.info.id, recovery: job.recovery }]
-          : [],
+        job.isBackgrounded && !job.consumed && job.recovery ? [{ id: job.info.id, recovery: job.recovery }] : [],
       ),
     ),
     Effect.withSpan("Job.unacknowledgedBackground"),
@@ -899,21 +1024,25 @@ export const make = Effect.gen(function* () {
   })
 
   const completeBackground: Interface["completeBackground"] = Effect.fn("Job.completeBackground")((notificationID) =>
-    SynchronizedRef.updateEffect(state.jobs, (jobs) =>
+    SynchronizedRef.modifyEffect(state.jobs, (jobs) =>
       Effect.gen(function* () {
-        yield* db.delete(JobTable).where(eq(JobTable.notification_id, notificationID)).run().pipe(Effect.orDie)
         const entry = [...jobs].find(([, job]) => job.info.notificationID === notificationID)
-        if (!entry) return jobs
+        const owner = owners.get(notificationID)
+        yield* withLease(
+          owner?.lease,
+          db.delete(JobTable).where(eq(JobTable.notification_id, notificationID)).run().pipe(Effect.orDie),
+        )
+        if (!entry) return [owner, jobs] as const
         yield* Deferred.succeed(entry[1].acknowledged, undefined)
         // Cancellation releases held work after its scope closes; a running report acknowledgment releases it now.
         if (entry[1].held && entry[1].info.status === "running") yield* Deferred.succeed(entry[1].held, undefined)
-        // Still-running work keeps its entry, but must not persist its row again when it settles.
-        if (entry[1].info.status === "running") return new Map(jobs).set(entry[0], { ...entry[1], consumed: true })
         const next = new Map(jobs)
-        next.delete(entry[0])
-        return next
+        // Still-running work keeps its entry, but must not persist its row again when it settles.
+        if (entry[1].info.status === "running") next.set(entry[0], { ...entry[1], consumed: true })
+        else next.delete(entry[0])
+        return [owner, next] as const
       }),
-    ),
+    ).pipe(Effect.flatMap((owner) => (owner ? Scope.close(owner.scope, Exit.void) : Effect.void))),
   )
 
   const currentGeneration: Interface["currentGeneration"] = Effect.fn("Job.currentGeneration")(function* (id) {
@@ -963,29 +1092,38 @@ export const make = Effect.gen(function* () {
   const recordSubagentReport: Interface["recordSubagentReport"] = Effect.fn("Job.recordSubagentReport")(
     function* (report) {
       const now = yield* Clock.currentTimeMillis
-      yield* upsertBackground({
-        notification_id: report.notificationID,
-        id: report.recovery.childSessionID,
-        session_id: report.recovery.parentSessionID,
-        child_session_id: report.recovery.childSessionID,
-        kind: "subagent",
-        title: report.recovery.description,
-        status: report.status,
-        output: report.output ?? null,
-        error: report.error ?? null,
-        recovery: report.recovery,
-        time_created: report.startedAt ?? now,
-        time_updated: now,
-      })
+      yield* withLease(
+        owners.get(report.notificationID)?.lease,
+        upsertBackground({
+          notification_id: report.notificationID,
+          id: report.recovery.childSessionID,
+          session_id: report.recovery.parentSessionID,
+          child_session_id: report.recovery.childSessionID,
+          kind: "subagent",
+          title: report.recovery.description,
+          status: report.status,
+          output: report.output ?? null,
+          error: report.error ?? null,
+          recovery: report.recovery,
+          time_created: report.startedAt ?? now,
+          time_updated: now,
+        }),
+      )
     },
   )
 
   const deleteBackgroundRow: Interface["deleteBackgroundRow"] = Effect.fn("Job.deleteBackgroundRow")((notificationID) =>
-    db.delete(JobTable).where(eq(JobTable.notification_id, notificationID)).run().pipe(Effect.orDie, Effect.asVoid),
+    Effect.suspend(() =>
+      withLease(
+        owners.get(notificationID)?.lease,
+        db.delete(JobTable).where(eq(JobTable.notification_id, notificationID)).run().pipe(Effect.orDie, Effect.asVoid),
+      ),
+    ),
   )
 
   return Service.of({
     get,
+    withOwnership,
     progress,
     start,
     wait,
@@ -995,6 +1133,7 @@ export const make = Effect.gen(function* () {
     cancel,
     cancelSession,
     pendingBackground,
+    reserveBackground,
     runningBackground,
     unacknowledgedBackground,
     backgroundJobs: JobList.read(db, state.jobs),

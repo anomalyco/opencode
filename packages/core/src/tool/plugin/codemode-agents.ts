@@ -23,6 +23,7 @@ import { AbsolutePath } from "../../schema.js"
 import { Session } from "../../session.js"
 import { SessionBackground } from "../../session/background.js"
 import { SessionContext } from "../../session/context.js"
+import { ExecutionLease } from "../../session/execution/lease.js"
 import { SessionEvent } from "../../session/event.js"
 import type { SessionMessage } from "../../session/message.js"
 import { SessionSchema } from "../../session/schema.js"
@@ -585,7 +586,13 @@ export const Plugin = {
       // and caller scope cleanup happen with no interruption boundary in between.
       return yield* Effect.uninterruptible(
         Effect.gen(function* () {
-          const child = yield* sessions.create({
+          const workerScope = yield* Scope.fork(pluginScope)
+          // The lease must exist before the marker becomes visible to another server's restart sweep.
+          const lease = database
+            ? yield* ExecutionLease.reserve(database.db, ExecutionLease.workerKey(id)).pipe(Scope.provide(workerScope))
+            : undefined
+          if (database && !lease) return yield* fail(`Could not claim worker ${id}.`)
+          const create = sessions.create({
             id,
             parentID: parent.id,
             title: input.label ?? info.id,
@@ -597,7 +604,9 @@ export const Plugin = {
             // structured answers on any ask() turn.
             permissions: [...(parent.permissions ?? []), { action: OUTPUT_TOOL, resource: "*", effect: "allow" }],
           })
-          const workerScope = yield* Scope.fork(pluginScope)
+          const child = yield* (
+            lease ? ExecutionLease.under(new Map(yield* ExecutionLease.Current).set(lease.key, lease), create) : create
+          ).pipe(Effect.onError(() => Scope.close(workerScope, Exit.void)))
           CodeModeAgents.openWorker(child.id)
           yield* Scope.addFinalizer(
             workerScope,
@@ -725,6 +734,7 @@ export const Plugin = {
           const worker = yield* CodeModeWorker.make({
             id: child.id,
             scope: workerScope,
+            lease,
             gate: input.gate,
             runAsk,
             listJobs,

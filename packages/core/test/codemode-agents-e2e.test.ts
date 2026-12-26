@@ -18,6 +18,7 @@ import { Environment } from "@opencode/core/environment/index"
 import { FileAccess } from "@opencode/core/file-access"
 import { Flag } from "@opencode/core/flag"
 import { Job } from "@opencode/core/job"
+import { JobTable } from "@opencode/core/job/sql"
 import { KV } from "@opencode/core/kv"
 import { Location } from "@opencode/core/location"
 import { LocationServiceMap } from "@opencode/core/location-service-map"
@@ -224,7 +225,20 @@ const harness = Effect.fnUntraced(function* (
   const store = Context.get(context, SessionStore.Service)
   const restart = Context.get(context, SessionRestart.Service)
   const implementation = yield* Ref.get(captured)
-  return { sessions, parent, llm, run, store, restart, implementation, jobs, execution, locations, location }
+  return {
+    sessions,
+    parent,
+    llm,
+    run,
+    store,
+    restart,
+    implementation,
+    jobs,
+    execution,
+    locations,
+    location,
+    db: Context.get(context, Database.Service).db,
+  }
 })
 
 const toolNames = (request: LLMRequest) => request.tools.map((tool) => tool.name)
@@ -1070,33 +1084,35 @@ describe("agent.start() worker handles", () => {
       })
       yield* h.store.claim(deadWorkerID)
       yield* h.store.claim(grandchildID)
-      yield* h.jobs.start({
-        id: "sh_orphan",
-        type: "shell",
-        recovery: { kind: "shell", sessionID: deadWorkerID, shellID: "sh_orphan", command: "sleep 60" },
-        background: true,
-        run: Effect.never,
-      })
-      yield* h.jobs.start({
-        id: "cm_orphan",
-        type: "codemode",
-        recovery: { kind: "codemode", sessionID: deadWorkerID, jobID: "cm_orphan" },
-        background: true,
-        run: Effect.never,
-      })
-      yield* h.jobs.start({
-        id: grandchildID,
-        type: "subagent",
-        recovery: {
+      const recovery = [
+        { kind: "shell", sessionID: deadWorkerID, shellID: "sh_orphan", command: "sleep 60" },
+        { kind: "codemode", sessionID: deadWorkerID, jobID: "cm_orphan" },
+        {
           kind: "subagent",
           parentSessionID: deadWorkerID,
           childSessionID: grandchildID,
           agent: "reviewer",
           description: "orphan grandchild",
         },
-        background: true,
-        run: Effect.never,
-      })
+      ] as const satisfies readonly Job.Recovery[]
+      // Seed the durable rows left by the dead owner, with no live Job fibers.
+      yield* h.db
+        .insert(JobTable)
+        .values(
+          recovery.map((item, index) => ({
+            notification_id: SessionMessage.ID.make(`msg_orphan_${index}`),
+            id: item.kind === "subagent" ? grandchildID : item.kind === "shell" ? item.shellID : item.jobID,
+            session_id: deadWorkerID,
+            child_session_id: item.kind === "subagent" ? grandchildID : null,
+            kind: item.kind,
+            status: "running" as const,
+            recovery: item,
+            time_created: index,
+            time_updated: index,
+          })),
+        )
+        .run()
+        .pipe(Effect.orDie)
 
       yield* h.restart.resumeSuspendedSessions
 

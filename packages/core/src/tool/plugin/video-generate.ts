@@ -200,7 +200,7 @@ export const track = Effect.fnUntraced(function* (input: {
     run,
     cancel: input.videos.cancel(input.videoID).pipe(Effect.ignore),
   })
-  yield* Effect.gen(function* () {
+  const delivery = Effect.gen(function* () {
     const info = (yield* input.jobs.wait({ id: input.videoID })).info
     if (!info || info.status === "running") return
     yield* input.sessions.synthetic({
@@ -220,7 +220,8 @@ export const track = Effect.fnUntraced(function* (input: {
       metadata: { source: name, jobID: input.videoID, state: info.status, path: input.path },
     })
     yield* input.jobs.completeBackground(input.notificationID)
-  }).pipe(Effect.forkIn(input.scope, { startImmediately: true }))
+  })
+  yield* input.jobs.withOwnership(input.videoID, delivery).pipe(Effect.forkIn(input.scope, { startImmediately: true }))
 })
 
 export const Plugin = {

@@ -1,3 +1,4 @@
+import { ExecutionLease } from "./session/execution/lease.js"
 import {
   Context,
   Deferred,
@@ -98,7 +99,8 @@ export function buildLocationServiceMap(
         )
         // Fork into globalScope so one cancelled Location boot cannot interrupt the shared Stage-1 build,
         // while closing the host cleanly interrupts it.
-        return build.pipe(
+        return ExecutionLease.under(new Map(), build).pipe(
+          Effect.provideService(ExecutionLease.RecoveredChild, undefined),
           withoutParentSpan,
           Effect.forkIn(globalScope, { startImmediately: true }),
           Effect.andThen(Deferred.await(pending)),
@@ -138,7 +140,11 @@ export function buildLocationServiceMap(
                 )
               }
               const layer = yield* boot(key, yield* host)
-              return yield* Layer.buildWithMemoMap(layer, memoMap, scope).pipe(withoutParentSpan)
+              // A cached Location outlives the turn or restart sweep that first loads it.
+              return yield* ExecutionLease.under(new Map(), Layer.buildWithMemoMap(layer, memoMap, scope)).pipe(
+                Effect.provideService(ExecutionLease.RecoveredChild, undefined),
+                withoutParentSpan,
+              )
             }).pipe(
               Effect.onExit((exit) => {
                 const finish = Effect.suspend(() => {

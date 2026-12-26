@@ -29,6 +29,7 @@ import { PluginHooks } from "@opencode/core/plugin/hooks"
 import { Provider } from "@opencode/core/provider"
 import { AbsolutePath } from "@opencode/core/schema"
 import { Session } from "@opencode/core/session"
+import { ExecutionLease } from "@opencode/core/session/execution/lease"
 import { SessionRestart } from "@opencode/core/session/execution/restart"
 import { SessionMessage } from "@opencode/core/session/message"
 import { SessionRunnerModel } from "@opencode/core/session/runner/model"
@@ -42,7 +43,7 @@ import { LayerNode } from "@opencode/util/effect/layer-node"
 import { Global } from "@opencode/util/global"
 import { eq } from "drizzle-orm"
 import { JobTable } from "@opencode/core/job/sql"
-import { SessionInboxTable, SessionPartTable, SessionTable } from "@opencode/core/session/sql"
+import { SessionPartTable, SessionTable } from "@opencode/core/session/sql"
 import { fakeDaemon } from "./fixture/persistent-pty-daemon"
 import { recordingEnvironmentLayer } from "./fixture/environment"
 import { tempGlobalLayer } from "./fixture/global"
@@ -1333,17 +1334,13 @@ describe("Code Mode scripts across a graceful restart", () => {
     }),
   )
 
-  // A worker is never revived by a recovery notice: its owner may still be waiting for it, and its result belongs to
-  // that owner's turn.
-  it.live("does not wake a worker session for a codemode job that cannot resume", () =>
+  it.live("leaves an unresumable codemode job alone while its worker is still open", () =>
     Effect.gen(function* () {
       const built = yield* world
       const gate = yield* Deferred.make<void>()
       const { tool, session, calls, store } = yield* bootScript(built, gate, undefined, undefined, true)
       const runID = calls[0]!.runID
-      // A live handle keeps recovery from classifying the worker as a dead tree, so its job is recovered normally.
-      CodeModeAgents.openWorker(session.id)
-      yield* Effect.addFinalizer(() => Effect.sync(() => CodeModeAgents.releaseWorker(session.id)))
+      expect(yield* ExecutionLease.reserve(built.db, ExecutionLease.workerKey(session.id))).toBeDefined()
       yield* store.remove(runID)
       yield* built.db
         .update(SessionTable)
@@ -1354,18 +1351,12 @@ describe("Code Mode scripts across a graceful restart", () => {
       yield* insertRecoveryRow(built.db, session.id, runID)
       const { app, sessions } = yield* bootNext(built, session, tool)
       yield* Context.get(app, SessionRestart.Service).resumeSuspendedSessions
-      // Joins a drain if the notice started one; a worker keeps its notice until its own turn takes it.
       yield* sessions.wait(session.id)
 
-      expect(yield* codeModeNotices(sessions, session.id)).toHaveLength(0)
-      // The notice is still admitted for the worker's own turn to pick up.
-      const admitted = yield* built.db
-        .select({ id: SessionInboxTable.id })
-        .from(SessionInboxTable)
-        .where(eq(SessionInboxTable.session_id, session.id))
-        .all()
-        .pipe(Effect.orDie)
-      expect(admitted).toHaveLength(1)
+      expect(yield* codeModeNotices(sessions, session.id)).toEqual([])
+      expect(yield* sessions.inbox(session.id)).toEqual([])
+      const job = yield* built.db.select().from(JobTable).where(eq(JobTable.id, runID)).get().pipe(Effect.orDie)
+      expect(job?.status).toBe("running")
     }),
   )
 
