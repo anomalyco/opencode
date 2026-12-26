@@ -67,12 +67,14 @@ struct FileItemArgs<'a> {
     target: Option<ChangedFile>,
 }
 
+#[derive(Clone)]
 struct LazyFile {
     session: String,
     msg: String,
     path: String,
 }
 
+#[derive(Clone)]
 pub(super) struct ToggleArgs {
     key: String,
     default_open: bool,
@@ -148,6 +150,7 @@ pub(super) trait FileOps: 'static {
     fn fallback_view(&self, p: &Pal, args: FallbackViewArgs<'_>) -> El;
     fn attach_toggle(&self, trigger: El, args: ToggleArgs) -> El;
     fn attach_growth_settled(&self, out: El, key: String, gap_card_prefix: String) -> El;
+    fn assistive(&self) -> bool;
 }
 
 const _: Option<&dyn FileOps> = None;
@@ -206,6 +209,7 @@ impl<S: TimelineHost> FileOps for S {
     fn attach_toggle(&self, trigger: El, args: ToggleArgs) -> El {
         trigger.on_press(move |s: &mut S, tx: &mut Tx| run_file_toggle(s, &args, tx))
     }
+    fn assistive(&self) -> bool { <S as TimelineHost>::assistive(self) }
     fn attach_growth_settled(&self, out: El, key: String, gap_card_prefix: String) -> El {
         out.on_growth_settled_tx(move |s: &mut S, tx: &mut Tx| {
             if crate::disclosure::settle_shut::<S>(s, tx, &key) {
@@ -235,6 +239,19 @@ fn run_file_toggle(s: &mut dyn FileOps, args: &ToggleArgs, tx: &mut Tx) {
             s.unpin_script_file(&lazy.session, &lazy.path);
         }
     }
+}
+
+/// Label of a changed-file row in assistive mode: path, then "Created"/"Deleted"/`+N -M`.
+pub(super) fn change_label(shown: &str, change: (Kind, (u64, u64))) -> String {
+    let mut label = shown.to_owned();
+    super::append_change_summary(&mut label, change.0, change.1);
+    label
+}
+
+/// A changed-file row's level-3 heading (under the turn's level-2 heading), out of layout.
+pub(super) fn file_heading(label: String, interactive: bool) -> El {
+    let node = crate::timeline::assistive_heading_el("file-heading", 3, interactive, std::borrow::Cow::Owned(label));
+    if interactive { node.press_on_return() } else { node }
 }
 
 const LINEAR_PATH_LIMIT: usize = 16;
@@ -444,6 +461,10 @@ fn file_item_inner(
     let actions = target.and_then(|file| s.changed_file_actions(p, cx.session, file, &row_key));
     let view = can_view.then(|| s.view_file_button(p, cx.session, item.path, &row_key));
     let slots = usize::from(view.is_some()) + usize::from(actions.is_some());
+    let heading = s.assistive().then(|| {
+        let heading = file_heading(change_label(shown, (kind, counts)), true);
+        s.attach_toggle(heading, toggle_args.clone())
+    });
     let trigger = s.attach_toggle(
         file_trigger_face(p, shown, row_key, open, top, bottom, (kind, counts), slots),
         toggle_args,
@@ -484,7 +505,7 @@ fn file_item_inner(
         }
         views
     });
-    let (out, err_row) = wrap_file_item(p, shown, &sticky_key, cx.sticky, show_body, closing, shape, trigger, view, actions, views, errors, crate::disclosure::fold(s.knobs()));
+    let (out, err_row) = wrap_file_item(p, shown, &sticky_key, cx.sticky, show_body, closing, shape, trigger, heading, view, actions, views, errors, crate::disclosure::fold(s.knobs()));
     let out = if closing { s.attach_growth_settled(out, k, gap_card_prefix) } else { out };
     (out, err_row)
 }
