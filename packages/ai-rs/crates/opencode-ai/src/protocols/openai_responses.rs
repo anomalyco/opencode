@@ -4155,6 +4155,14 @@ mod ws_driver_unit_tests {
         let keys: Vec<&str> = ws_body.keys().map(String::as_str).collect();
         assert_eq!(keys, vec!["type", "model", "input"]);
         assert_eq!(ws_body["type"], json!("response.create"));
+
+        // A raw `type` override in the HTTP body never replaces the WebSocket event type.
+        let ws_body = to_ws_response_create(schema_obj(json!({
+            "type": "other",
+            "model": "gpt-5.4"
+        })))
+        .unwrap();
+        assert_eq!(ws_body["type"], json!("response.create"));
     }
 
     #[test]

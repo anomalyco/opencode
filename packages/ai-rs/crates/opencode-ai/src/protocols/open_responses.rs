@@ -2377,6 +2377,7 @@ impl ParserState {
         };
         let nested_val = obj
             .get("error")
+            .filter(|v| !v.is_null())
             .or_else(|| obj.get("response").and_then(|r| r.get("error")));
         let nested_msg = match nested_val {
             Some(Value::String(s)) if !s.is_empty() => Some(s.clone()),
@@ -2397,8 +2398,8 @@ impl ParserState {
         };
         let status = obj
             .get("status")
-            .or_else(|| obj.get("status_code"))
             .and_then(Value::as_u64)
+            .or_else(|| obj.get("status_code").and_then(Value::as_u64))
             .and_then(|n| u16::try_from(n).ok());
         let message = summary.clone().unwrap_or_else(|| {
             if raw_str == "{}" {
@@ -2904,6 +2905,34 @@ mod tests {
             }
         }
         (deltas, fold.assistant_message())
+    }
+
+    fn stream_failure(frame: Value) -> AiError {
+        let provider = Provider::builder("fixture").api(api()).build().unwrap();
+        let request = Request::prompt(provider.try_model("model").unwrap(), "Hi");
+        let mut parser = ParserState::new(&request, Arc::new(BaseAdapter));
+        parser.step(&frame, &frame.to_string()).unwrap_err()
+    }
+
+    #[test]
+    fn null_top_level_error_does_not_shadow_response_error() {
+        let err = stream_failure(json!({
+            "type": "response.failed",
+            "error": null,
+            "response": {"status": "failed", "error": {"code": "previous_response_not_found", "message": "gone"}}
+        }));
+        assert_eq!(err.message(), "previous_response_not_found: gone");
+    }
+
+    #[test]
+    fn non_numeric_status_does_not_shadow_status_code() {
+        let err = stream_failure(json!({
+            "type": "error",
+            "status": "failed",
+            "status_code": 401,
+            "message": "denied"
+        }));
+        assert!(err.is_auth(), "{:?}", err.reason());
     }
 
     #[test]

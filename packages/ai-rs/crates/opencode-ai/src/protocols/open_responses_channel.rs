@@ -31,6 +31,7 @@ fn as_text(v: Option<&Value>) -> Option<String> {
 pub(crate) fn error_detail(obj: &Map<String, Value>) -> (Option<String>, Option<String>) {
     let raw = obj
         .get("error")
+        .filter(|v| !v.is_null())
         .or_else(|| obj.get("response").and_then(|r| r.get("error")));
     let nested_msg = match raw {
         Some(Value::String(s)) if !s.is_empty() => Some(s.clone()),
@@ -102,7 +103,10 @@ pub(crate) fn to_ws_response_create(body: Map<String, Value>) -> Result<Map<Stri
     let mut out = Map::with_capacity(body.len() + 1);
     out.insert("type".into(), Value::String("response.create".into()));
     for (k, v) in body {
-        if matches!(k.as_str(), "stream" | "stream_options" | "background") {
+        if matches!(
+            k.as_str(),
+            "type" | "stream" | "stream_options" | "background"
+        ) {
             continue;
         }
         out.insert(k, v);
