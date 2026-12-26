@@ -781,17 +781,28 @@ export function shellTarget(command: string, shell: typeof ShellOutput.Type) {
   }
   if (!/(?:^|[\s;&|(])git\s+(?:-C\s+\S+\s+)?push\b/.test(command)) return undefined
   // Git doesn't print the full SHA a commit watch needs, so the push watches its branch.
+  // Git pads sideband lines with spaces, or clears to end of line on a terminal; strip that once before parsing.
+  const output = shell.output.replace(/(?:[ \t]|\x1b\[K)+$/gm, "")
+  // GitHub's transfer notice points at the canonical repository; the To line still shows the legacy one.
+  const moved = new Set(
+    Array.from(
+      output.matchAll(
+        /^remote: This repository moved\. Please use the new location:\r?\nremote:[ \t]+(?:https:\/\/github\.com\/|(?:ssh:\/\/)?(?:git@)?github\.com[:/])([\w.-]+\/[\w.-]+?)(?:\.git)?\/?$/gm,
+      ),
+      (match) => match[1].toLowerCase(),
+    ),
+  )
   const remotes = Array.from(
-    shell.output.matchAll(
+    output.matchAll(
       /^To (?:https:\/\/github\.com\/|(?:ssh:\/\/)?(?:git@)?github\.com[:/])([\w.-]+\/[\w.-]+?)(?:\.git)?\/?$/gm,
     ),
   )
   const branches = Array.from(
-    shell.output.matchAll(/^\s*[+*]?\s*(?:[0-9a-f]+\.\.\.?[0-9a-f]+|\[new branch\])\s+\S+\s+->\s+(\S+)/gm),
+    output.matchAll(/^\s*[+*]?\s*(?:[0-9a-f]+\.\.\.?[0-9a-f]+|\[new branch\])\s+\S+\s+->\s+(\S+)/gm),
   )
-  const repo = remotes[0]?.[1]
+  const repo = [...moved][0] ?? remotes[0]?.[1]
   const branch = branches[0]?.[1]
-  if (remotes.length !== 1 || branches.length !== 1 || !repo || !branch) return undefined
+  if (moved.size > 1 || remotes.length !== 1 || branches.length !== 1 || !repo || !branch) return undefined
   return { _tag: "GitHubBranch", repo: repo.toLowerCase(), branch }
 }
 
