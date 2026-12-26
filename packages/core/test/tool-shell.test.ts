@@ -150,6 +150,8 @@ const executionNode = makeGlobalNode({
         active: Effect.succeed(new Set()),
         isActive: () => Effect.succeed(false),
         resume: complete,
+        wakeIfIdle: () => Effect.succeed(false),
+        serialized: (_sessionID, effect) => effect,
         wake: () => Effect.void,
         poke: () => Effect.void,
         interrupt: () => Effect.succeed(false),

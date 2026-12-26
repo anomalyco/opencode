@@ -16,6 +16,7 @@ import { Command } from "../command.js"
 import { Credential } from "../credential.js"
 import { Environment } from "../environment/index.js"
 import { Form } from "../form.js"
+import { Flag } from "../flag.js"
 import { Bus } from "../bus.js"
 import { Integration } from "../integration.js"
 import { IntegrationConnection } from "../integration/connection.js"
@@ -71,6 +72,7 @@ export const makeFactory = Effect.fn("PluginHost.makeFactory")(function* (plugin
   const mcp = yield* Mcp.Service
   const environment = yield* Environment.Service
   const forms = yield* Form.Service
+  const flags = yield* Flag.Service
   const location = yield* Location.Service
   const reference = yield* Reference.Service
   const rpc = yield* Rpc.Service
@@ -651,6 +653,14 @@ export const makeFactory = Effect.fn("PluginHost.makeFactory")(function* (plugin
       }),
       move: sessions.move,
       synthetic: sessions.synthetic,
+      syntheticConditional: Effect.fn(function* (input) {
+        if (!(yield* flags.enabled("conditional_wake")))
+          return yield* Effect.fail(new Error("Conditional wake is disabled; enable experimental.conditional_wake"))
+        return yield* sessions.syntheticConditional({
+          ...input,
+          agent: input.experimental.wakeIfIdle.agent,
+        })
+      }),
       interrupt: (input) =>
         sessions
           .interrupt(input.sessionID, { resume: input.resume })
@@ -751,6 +761,7 @@ export const requirements = LayerNode.group([
   Mcp.node,
   Environment.node,
   Form.node,
+  Flag.node,
   Location.node,
   Reference.node,
   Rpc.node,

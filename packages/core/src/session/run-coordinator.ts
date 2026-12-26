@@ -25,6 +25,8 @@ export interface Coordinator<Key, E, Reason = never> {
    * an active one checks again before it settles.
    */
   readonly poke: (key: Key) => Effect.Effect<void>
+  /** Reserves a fresh execution only while idle; leaves a busy key and its doorbell untouched. */
+  readonly wakeIfIdle: (key: Key) => Effect.Effect<boolean>
   /**
    * Stops the active execution. Idle or already stopping keys are not interrupted again, though
    * an in-memory doorbell is still silenced. Resolves once the interruption is accepted, not
@@ -310,6 +312,15 @@ export const make = <Key, E, Reason = never>(options: {
 
     const wake = (key: Key) => doorbell.ring(key).pipe(Effect.andThen(poke(key)))
 
+    const wakeIfIdle = (key: Key) =>
+      Effect.sync(() => {
+        if (closed || executions.has(key)) return false
+        // Like an explicit resume, this starts fresh without ringing the durable doorbell.
+        // The synchronous reservation ensures a concurrent prompt joins rather than starts again.
+        start(key, true)
+        return true
+      })
+
     const interrupt = (key: Key, reason?: Reason): Effect.Effect<boolean> =>
       Effect.sync(() => {
         // Wakes recorded so far belong to the interrupted intent, even when idle or already
@@ -362,6 +373,7 @@ export const make = <Key, E, Reason = never>(options: {
       run,
       wake,
       poke,
+      wakeIfIdle,
       interrupt,
       interruption,
       awaitIdle,
