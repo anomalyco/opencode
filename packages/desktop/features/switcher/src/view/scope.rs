@@ -17,7 +17,8 @@ const PILL_TEXT_MAX_W: f32 = 148.0;
 /// Project filter control shown on the right of the tab row when filtering applies.
 pub(super) fn trigger<H: SwitcherPalette>(s: &H, p: &Pal) -> Option<El> {
     let host: &dyn SwitcherHost = s;
-    if !host.unified_search() || !scope::applies(host.switcher().mode) {
+    let sw = host.switcher();
+    if !host.unified_search() || !scope::applies(sw.mode) || sw.is_command_mode(true) || scope::explicit_pick(host) {
         return None;
     }
     let active = scope::active(host);
@@ -37,7 +38,6 @@ pub(super) fn trigger<H: SwitcherPalette>(s: &H, p: &Pal) -> Option<El> {
                 .h(PILL_H)
                 .pl(8.0)
                 .pr(4.0)
-                .mr(-4.0)
                 .gap(4.0)
                 .center_y()
                 .radius(6.0)

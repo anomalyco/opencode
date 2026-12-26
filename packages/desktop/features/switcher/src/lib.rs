@@ -23,7 +23,6 @@ pub mod search_index;
 pub mod servers;
 mod session_index;
 pub mod shown;
-mod tabs;
 mod unarchive;
 pub mod view;
 
@@ -423,6 +422,19 @@ pub struct Switcher {
 impl Switcher {
     pub fn is_open(&self) -> bool {
         matches!(self.phase, SwitcherPhase::Open { .. })
+    }
+
+    /// In unified search, a leading `>` enters VS Code-style command mode (outside the explicit project picker).
+    pub(crate) fn command_query(&self, unified: bool) -> Option<&str> {
+        if !unified || self.pick.is_some() {
+            return None;
+        }
+        self.search.text.trim_start().strip_prefix('>').map(str::trim)
+    }
+
+    /// Whether the unified dialog is currently in `>` command mode.
+    pub fn is_command_mode(&self, unified: bool) -> bool {
+        self.command_query(unified).is_some()
     }
 
     /// Whether the unified dialog is currently showing the inline project-filter picker.

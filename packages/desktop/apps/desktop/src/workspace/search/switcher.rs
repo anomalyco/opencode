@@ -284,7 +284,7 @@ pub(crate) fn is_search_open(s: &App) -> bool {
         .kernel
         .slots
         .try_untracked(&SWITCHER)
-        .is_some_and(|sw| sw.is_open() && sw.mode != SwitcherMode::Commands);
+        .is_some_and(|sw| sw.is_open() && sw.mode != SwitcherMode::Commands && !sw.is_command_mode(s.settings.unified_search()));
     let home = matches!(Tracked::untracked(&s.route), Route::Home) && {
         let search = Tracked::untracked(&s.search);
         search.focused || !search.text.is_empty()

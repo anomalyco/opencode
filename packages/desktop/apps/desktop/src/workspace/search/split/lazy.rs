@@ -273,9 +273,18 @@ pub(super) fn key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
     let open = mode.is_some() || has_pending(s);
     if ev.key == Key::Escape && open { dismiss(s, tx, Target::Switcher); return true; }
     if Bind::CommandSearch.matches_tx(ev, tx) { return toggle(s, tx, SwitcherMode::Commands); }
-    if Bind::FileOpen.matches_tx(ev, tx) && s.active_session_id().is_some() && !s.settings_open() { return toggle(s, tx, SwitcherMode::All); }
+    if Bind::FileOpen.matches_tx(ev, tx) && s.active_session_id().is_some() && !s.settings_open() {
+        return toggle(s, tx, if s.settings.unified_search() { SwitcherMode::Sessions } else { SwitcherMode::All });
+    }
     if mode.is_some() && Bind::QuickOpen.matches_tx(ev, tx) { return toggle(s, tx, SwitcherMode::QuickOpen); }
-    if Bind::Palette.matches_tx(ev, tx) { return toggle(s, tx, SwitcherMode::All); }
+    if Bind::Palette.matches_tx(ev, tx) {
+        let want = if s.settings.unified_search() {
+            if Bind::Palette.matches_secondary_tx(ev, tx) { SwitcherMode::Commands } else { SwitcherMode::Sessions }
+        } else {
+            SwitcherMode::All
+        };
+        return toggle(s, tx, want);
+    }
     if Bind::SessionSearch.matches_tx(ev, tx) { return toggle(s, tx, SwitcherMode::Sessions); }
     open && modal::consumes_pending_key(ev, tx)
 }

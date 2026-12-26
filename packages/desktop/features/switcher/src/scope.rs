@@ -38,15 +38,16 @@ pub(crate) struct InlineToken<'a> {
     pub needle: &'a str,
 }
 
-/// Tabs whose sessions obey the project filter; `Commands` stays global while preserving it.
+/// Modes whose sessions obey the project filter.
 pub(crate) fn applies(mode: SwitcherMode) -> bool {
-    matches!(mode, SwitcherMode::All | SwitcherMode::Sessions | SwitcherMode::Archived)
+    matches!(mode, SwitcherMode::Sessions | SwitcherMode::Archived)
 }
 
-/// The filter the open tab is narrowed to.
+/// The filter the open session search is narrowed to (inactive in `>` command mode).
 pub(crate) fn active(host: &dyn SwitcherHost) -> Option<&ProjectFilter> {
     let sw = host.switcher();
-    sw.filter.as_ref().filter(|_| applies(sw.mode) && host.unified_search())
+    let unified = host.unified_search();
+    sw.filter.as_ref().filter(|_| unified && applies(sw.mode) && !sw.is_command_mode(unified))
 }
 
 /// Whether `server` / `id` is the currently selected project filter.
@@ -63,7 +64,7 @@ pub(crate) fn has_projects(host: &dyn SwitcherHost) -> bool {
 
 /// Parses an active `project:<needle>` token around the caret when the explicit picker isn't open.
 pub(crate) fn inline_token_in(sw: &Switcher) -> Option<InlineToken<'_>> {
-    if sw.pick.is_some() || !applies(sw.mode) {
+    if sw.pick.is_some() || !applies(sw.mode) || sw.is_command_mode(true) {
         return None;
     }
     let text = sw.search.text.as_str();
@@ -123,7 +124,7 @@ pub(crate) fn set_input(sw: &mut Switcher, value: &str, caret: usize) {
     sw.query_changed();
 }
 
-fn reset_list(host: &mut dyn SwitcherHost, now: f64, tx: Option<&mut Tx>) {
+pub(crate) fn reset_list(host: &mut dyn SwitcherHost, now: f64, tx: Option<&mut Tx>) {
     let sw = host.switcher_mut();
     sw.active.clear();
     *sw.order.get_mut() = Default::default();
@@ -191,12 +192,15 @@ pub(crate) fn dismiss_inline(host: &mut dyn SwitcherHost, tx: &mut Tx) -> bool {
 /// Applies a picked project (or `All projects`) from the explicit picker, `project:`, or `All`.
 pub(crate) fn choose(host: &mut dyn SwitcherHost, filter: Option<ProjectFilter>, tx: &mut Tx) {
     if let Some(pick) = host.switcher_mut().pick.take() {
-        let len = pick.saved.len();
+        // Picking a project after opening the picker from `>` command mode lands in session search.
+        let restored = if pick.saved.trim_start().starts_with('>') { "" } else { pick.saved.as_str() };
         let cur = host.switcher().mode;
-        set_input(host.switcher_mut(), &pick.saved, len);
+        set_input(host.switcher_mut(), restored, restored.len());
         if cur != pick.target {
             host.switcher_mut().filter = filter;
-            crate::tabs::switch(host, pick.target, tx);
+            tx.instant();
+            crate::open_with_tx(host, pick.target, tx);
+            tx.focus("switcher-input", false);
         } else {
             set(host, filter, tx);
         }
@@ -263,7 +267,9 @@ pub(crate) fn drill(host: &mut dyn SwitcherHost, filter: ProjectFilter, tx: &mut
         return;
     }
     host.switcher_mut().filter = Some(filter);
-    crate::tabs::switch(host, SwitcherMode::Sessions, tx);
+    tx.instant();
+    crate::open_with_tx(host, SwitcherMode::Sessions, tx);
+    tx.focus("switcher-input", false);
 }
 
 /// The Sessions tab narrowed to a project offers a new session there first, while nothing is
