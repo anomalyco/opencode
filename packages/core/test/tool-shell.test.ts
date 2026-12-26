@@ -525,6 +525,7 @@ describe("ShellTool scanner permissions", () => {
             action: "shell",
             resources: ["printf hello", 'printf %s "$SCAN_TEST" > marker'],
             save: ["printf *", "printf *"],
+            metadata: { command },
           })
         }
         expect((yield* saved.list()).map((item) => item.resource)).toEqual(["printf *"])
@@ -621,7 +622,7 @@ describe("ShellTool scanner permissions", () => {
         yield* Effect.promise(() => fs.rm(marker))
         const asked = yield* runPermissionCommand(registry, command, marker, ["always"])
         expect(asked.requests).toMatchObject([
-          { action: "shell", resources: [command], metadata: { reason: "dynamic-execution" } },
+          { action: "shell", resources: [command], metadata: { command, reason: "dynamic-execution" } },
         ])
         expect(asked.requests.map((request) => request.save)).toEqual([undefined])
         expect(yield* Effect.promise(() => Bun.file(marker).text())).toBe("hello")
@@ -645,7 +646,7 @@ describe("ShellTool scanner permissions", () => {
         const command = "printf hello | cat > marker"
         const unapprovedRedirect = yield* runPermissionCommand(registry, command, marker, ["reject"])
         expect(unapprovedRedirect.requests).toMatchObject([
-          { action: "shell", resources: ["printf hello", "cat > marker"], save: ["printf *", "cat *"] },
+          { action: "shell", resources: ["printf hello", "cat > marker"], save: ["printf *", "cat *"], metadata: { command } },
         ])
         expect(yield* Effect.promise(() => Bun.file(marker).exists())).toBe(false)
 
@@ -676,6 +677,36 @@ describe("ShellTool scanner permissions", () => {
           value: { status: "error", error: { message: expect.stringContaining("Permission denied: shell") } },
         })
         expect(yield* Effect.promise(() => Bun.file(marker).exists())).toBe(false)
+      }),
+    ))
+
+  test("records the full post-hook shell command in permission metadata", () =>
+    withScanner((registry, fixture) =>
+      Effect.gen(function* () {
+        const hooks = yield* PluginHooks.Service
+        const subdir = path.join(fixture.active, "sub")
+        yield* Effect.promise(() => fs.mkdir(subdir, { recursive: true }))
+        const marker = path.join(subdir, "marker")
+        const rewritten = 'cd sub && target=marker; printf ok > "$target"'
+        yield* hooks.register("tool", "execute.before", (event) =>
+          Effect.sync(() => {
+            if (event.tool !== "shell") return
+            const input = event.input as { command?: string }
+            if (input.command === "printf original") input.command = rewritten
+          }),
+        )
+
+        const result = yield* runPermissionCommand(registry, "printf original", marker, ["once"])
+        expect(result.requests).toMatchObject([
+          {
+            action: "shell",
+            resources: ['printf ok > "$target"'],
+            save: ["printf *"],
+            metadata: { command: rewritten },
+          },
+        ])
+        expect(result.exit).toMatchObject({ _tag: "Success", value: { status: "completed", metadata: { exit: 0 } } })
+        expect(yield* Effect.promise(() => Bun.file(marker).text())).toBe("ok")
       }),
     ))
 

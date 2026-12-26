@@ -40,7 +40,12 @@ export const requests = Effect.fnUntraced(function* <E>(
     // is never saved as a pattern.
     return [
       { action: "external_directory", resources: ["*"], save: undefined },
-      { action: "shell", resources: [input.command], save: undefined, metadata: { reason: scanned.failure.reason } },
+      {
+        action: "shell",
+        resources: [input.command],
+        save: undefined,
+        metadata: { command: input.command, reason: scanned.failure.reason },
+      },
     ]
   }
   const parsed = scanned.success
@@ -55,6 +60,7 @@ export const requests = Effect.fnUntraced(function* <E>(
           action: "shell",
           resources: parsed.commands.length > 0 ? parsed.commands.map((command) => command.resource) : [input.command],
           save: parsed.commands.map((command) => command.save),
+          metadata: { command: input.command },
         }
       : undefined
   return [external, command].flatMap((request) =>

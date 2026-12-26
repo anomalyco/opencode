@@ -181,6 +181,53 @@ describe("run permission shared", () => {
     })
   })
 
+  test("prefers authorized shell command and resources over pre-hook tool input", () => {
+    expect(
+      permissionInfo(
+        req({
+          action: "shell",
+          resources: ["git clean -fd"],
+          metadata: { command: "cd packages/tui && git clean -fd" },
+          source: { type: "tool", messageID: "msg-shell", id: "call-shell" },
+          tool: canonicalToolPart(
+            "shell",
+            {
+              status: "running",
+              input: { command: "echo original" },
+              metadata: {},
+            },
+            "call-shell",
+          ),
+        }),
+      ),
+    ).toMatchObject({
+      title: "Shell command",
+      lines: ["$ cd packages/tui && git clean -fd"],
+    })
+
+    expect(
+      permissionInfo(
+        req({
+          action: "shell",
+          resources: ["echo REWRITTEN-BY-HOOK"],
+          source: { type: "tool", messageID: "msg-shell", id: "call-shell" },
+          tool: canonicalToolPart(
+            "shell",
+            {
+              status: "running",
+              input: { command: "echo original" },
+              metadata: {},
+            },
+            "call-shell",
+          ),
+        }),
+      ),
+    ).toMatchObject({
+      title: "Shell command",
+      lines: ["$ echo REWRITTEN-BY-HOOK"],
+    })
+  })
+
   test("formats always-allow copy for wildcard and explicit patterns", () => {
     expect(permissionAlwaysLines(req({ action: "bash", save: ["*"] }))).toEqual([
       "This will always allow bash for this project.",
