@@ -123,7 +123,8 @@ const layer = Layer.effectDiscard(
     ) {
       if (!(yield* list.hasDevices())) return
       const session = yield* sessions.get(sessionID)
-      if (session.parentID) return
+      // A session archived before its turn ends (`opencode run --archived`) has no later archive event to clear this.
+      if (session.parentID || session.time.archived) return
       // A running subagent's report starts another turn, so this one isn't the last. Running shells don't hold the
       // push, or a session with a dev server running would never send one.
       const running = yield* SessionBackground.outstanding(
