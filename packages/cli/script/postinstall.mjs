@@ -21,8 +21,13 @@ const arch =
   platform === "windows" && nodeArch === "x64" && process.env.PROCESSOR_IDENTIFIER?.startsWith("ARM")
     ? "arm64"
     : nodeArch
-// Windows cannot spawn npm's .cmd shim directly, so reuse the npm CLI that runs this script.
-const npm = process.env.npm_execpath?.endsWith("npm-cli.js") ? [process.execPath, process.env.npm_execpath] : ["npm"]
+// Manual recovery has no npm_execpath, and Windows cannot spawn npm.cmd directly.
+const bundled = path.join(path.dirname(process.execPath), "node_modules", "npm", "bin", "npm-cli.js")
+const npm = process.env.npm_execpath?.endsWith("npm-cli.js")
+  ? [process.execPath, process.env.npm_execpath]
+  : platform === "windows" && fs.existsSync(bundled)
+    ? [process.execPath, bundled]
+    : ["npm"]
 const sourceBinary = platform === "windows" ? `${sourceCommand}.exe` : sourceCommand
 const targetBinary = path.resolve(directory, packageJson.bin[command])
 const dependencies = packageJson.optionalDependencies ?? {}
