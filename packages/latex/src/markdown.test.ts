@@ -49,6 +49,27 @@ async function setup(content: string, width = 80) {
   return { ...output, markdown, palette }
 }
 
+test.each(["tex", "latex", "math"])("falls back to source for prose fences: %s", async (language) => {
+  const output = await setup(
+    `\`\`\`${language}\nHello world. This is a sentence with spaces.\nSecond line here.\n\`\`\``,
+  )
+  expect(output.markdown.getChildren()[0]).toBeInstanceOf(CodeRenderable)
+  // A streaming code block paints blank until the stream ends.
+  output.markdown.streaming = false
+  await output.renderOnce()
+  expect(output.markdown.getChildren()[0]).toBeInstanceOf(CodeRenderable)
+  expect(output.captureCharFrame()).toContain("Hello world.")
+  expect(output.captureCharFrame()).toContain("Second line here.")
+  expect(output.captureCharFrame()).not.toContain("Helloworld.")
+})
+
+test("still renders formulas whose text contains spaces", async () => {
+  const output = await setup("```latex\n\\text{hello world} = x\n```")
+  expect(output.markdown.getChildren()[0]).toBeInstanceOf(ScrollBoxRenderable)
+  expect(output.captureCharFrame()).toContain("hello world")
+  expect(output.captureCharFrame()).not.toContain("\\text")
+})
+
 test.each(["latex", "math", "tex", "LATEX title=example"])("renders a %s fence", async (language) => {
   const output = await setup(`\`\`\`${language}\n\\frac{1}{2}\n\`\`\``)
   const formula = output.markdown.getChildren()[0]?.getChildren()[0]

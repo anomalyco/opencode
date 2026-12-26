@@ -106,6 +106,10 @@ export function createLatexCodeBlockRenderer(
 }
 
 function layoutLatex(source: string) {
+  // Plain prose parses as math (letters are variables, spaces are ignored),
+  // so without this check a sentence renders as one joined string. Fall back
+  // to the source block instead; real math always carries math syntax.
+  if (isProse(source)) return undefined
   try {
     return renderLatex(source, { strict: true, displayMode: true })
   } catch (error) {
@@ -113,4 +117,20 @@ function layoutLatex(source: string) {
     if (error instanceof LatexParseError || error instanceof RangeError) return undefined
     throw error
   }
+}
+
+// A fence is prose when it holds several words separated by whitespace and
+// carries no math syntax: no LaTeX command, script, group, alignment, or
+// binary/relation operator, no Unicode math symbol, and no function call
+// such as f(x). Punctuation such as . , : ; ! ? and quotes is prose text,
+// not math, so it does not disqualify a fence.
+function isProse(source: string) {
+  const words = /[\p{L}\p{N}]+(?:\s+[\p{L}\p{N}]+)+/u
+  const mathSyntax = /[\\^_{}&~$#%+\-*/=<>|]/u
+  const mathSymbol =
+    /[×÷±\u0370-\u03ff\u{1d400}-\u{1d7ff}\u2070-\u209f\u20d0-\u20ff\u2190-\u21ff\u2200-\u22ff\u2300-\u23ff]/u
+  const functionCall = /[\p{L}\p{N}][([]/u
+  return (
+    words.test(source) && !mathSyntax.test(source) && !mathSymbol.test(source) && !functionCall.test(source)
+  )
 }
