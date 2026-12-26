@@ -564,6 +564,16 @@ export function fromPromise(plugin: Plugin) {
               status: (input) => run(host.integration.connection.status(input)),
             },
           },
+          lsp: {
+            transform: transform(host.lsp),
+            reload: () => run(host.lsp.reload()),
+            status: () => run(host.lsp.status()),
+            diagnostics: (input) => run(host.lsp.diagnostics(input)),
+            definition: (input) => run(host.lsp.definition(input)),
+            references: (input) => run(host.lsp.references(input)),
+            hover: (input) => run(host.lsp.hover(input)),
+            request: (input) => run(host.lsp.request(input)),
+          },
           mcp: {
             list: adaptApiMethod(McpEndpoints["mcp.list"], host.mcp.list),
             transform: transform(host.mcp),

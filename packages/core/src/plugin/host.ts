@@ -22,6 +22,7 @@ import { IntegrationConnection } from "../integration/connection.js"
 import { KV } from "../kv.js"
 import { Location } from "../location.js"
 import { LocationServiceMap } from "../location-service-map.js"
+import { Lsp } from "../lsp.js"
 import { Model } from "../model.js"
 import { Mcp } from "../mcp/index.js"
 import { Session } from "../session.js"
@@ -72,6 +73,7 @@ export const makeFactory = Effect.fn("PluginHost.makeFactory")(function* (plugin
   const environment = yield* Environment.Service
   const forms = yield* Form.Service
   const location = yield* Location.Service
+  const lsp = yield* Lsp.Service
   const reference = yield* Reference.Service
   const rpc = yield* Rpc.Service
   const skill = yield* Skill.Service
@@ -525,6 +527,16 @@ export const makeFactory = Effect.fn("PluginHost.makeFactory")(function* (plugin
           })
         }),
     },
+    lsp: {
+      transform: lsp.transform,
+      reload: lsp.reload,
+      status: () => Effect.sync(() => lsp.status()),
+      diagnostics: lsp.diagnostics,
+      definition: lsp.definition,
+      references: lsp.references,
+      hover: lsp.hover,
+      request: lsp.request,
+    },
     skill: {
       list: () => response(skill.list()),
       reload: skill.reload,
@@ -747,6 +759,7 @@ export const requirements = LayerNode.group([
   Environment.node,
   Form.node,
   Location.node,
+  Lsp.node,
   Reference.node,
   Rpc.node,
   Skill.node,

@@ -741,6 +741,69 @@ const { text } = await ctx.experimental.generate.transcription({
 })
 ```
 
+### Language servers
+
+No language server ships by default. Define servers in the `lsp` config key or
+from a plugin. OpenCode starts a server only when a tool or plugin asks it
+something. The `lsp` domain lists configured servers, registers more, and
+queries diagnostics, definition, references, hover and raw requests.
+
+```ts
+const servers = await ctx.lsp.status()
+const diagnostics = await ctx.lsp.diagnostics({ file: "/workspace/src/index.ts" })
+```
+
+Register or override a server. Use `editor.remove(name)` or `lsp: { name: { disabled: true } }` to disable one.
+
+```ts
+await ctx.lsp.transform((editor) => {
+  editor.set({
+    name: "custom",
+    command: ["my-lsp", "--stdio"],
+    extensions: [".custom"],
+  })
+})
+```
+
+Positions in `definition`, `references`, `hover` and `request` are one-based.
+`request` sends any LSP method, and takes `line` and `character` when the method
+targets a position.
+
+```ts
+const hover = await ctx.lsp.hover({ file: "/workspace/src/index.ts", line: 10, character: 4 })
+const result = await ctx.lsp.request({
+  file: "/workspace/src/index.ts",
+  method: "textDocument/documentSymbol",
+  line: 1,
+  character: 1,
+})
+```
+
+#### Reference
+
+Schemas: [`Lsp.Server`](/build/api#schema-Lsp.Server), [`Lsp.Diagnostic`](/build/api#schema-Lsp.Diagnostic),
+[`Lsp.Location`](/build/api#schema-Lsp.Location), [`Lsp.Hover`](/build/api#schema-Lsp.Hover)
+
+```ts
+interface LspContext {
+  status(): Promise<readonly LspStatus[]>
+  transform(callback: (editor: LspEditor) => void): Promise<Registration>
+  reload(): Promise<void>
+  diagnostics(input: LspDiagnosticsInput): Promise<readonly LspDiagnostic[]>
+  definition(input: LspPositionInput): Promise<readonly LspLocation[]>
+  references(input: LspReferencesInput): Promise<readonly LspLocation[]>
+  hover(input: LspPositionInput): Promise<LspHover | null>
+  request(input: LspRequestInput): Promise<unknown>
+}
+
+interface LspEditor {
+  list(): readonly LspServer[]
+  get(name: string): LspServer | undefined
+  set(server: LspServer): void
+  remove(name: string): void
+}
+```
+
 ### Permissions
 
 Ask for permission before performing an action. `assert` evaluates the session's [permission rules](/permissions),

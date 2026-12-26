@@ -22,6 +22,7 @@ import { ConfigCommandPlugin } from "../config/plugin/command.js"
 import { ConfigFormatterPlugin } from "../config/plugin/formatter.js"
 import { ConfigIdentityPlugin } from "../config/plugin/identity.js"
 import { ConfigInstructionPlugin } from "../config/plugin/instruction.js"
+import { ConfigLspPlugin } from "../config/plugin/lsp.js"
 import { ConfigMcpPlugin } from "../config/plugin/mcp.js"
 import { ConfigObservers } from "../config/plugin/observers.js"
 import { ConfigProviderPlugin } from "../config/plugin/provider.js"
@@ -52,6 +53,7 @@ import { Integration } from "../integration.js"
 import { Job } from "../job.js"
 import { KV } from "../kv.js"
 import { Location } from "../location.js"
+import { Lsp } from "../lsp.js"
 import { Machines } from "../machine/machines.js"
 import { ModelsDev } from "../models-dev.js"
 import { Mcp } from "../mcp/index.js"
@@ -178,6 +180,7 @@ const nodes = [
   aiClient,
   aiHttpClient,
   Location.node,
+  Lsp.node,
   Machines.node,
   ModelsDev.node,
   Mcp.node,
@@ -279,6 +282,7 @@ const post = [
   ConfigCommandPlugin.Plugin,
   ConfigObservers.compaction,
   ConfigFormatterPlugin.Plugin,
+  ConfigLspPlugin.Plugin,
   ConfigObservers.image,
   ConfigObservers.locationWatcher,
   ConfigObservers.shell,
