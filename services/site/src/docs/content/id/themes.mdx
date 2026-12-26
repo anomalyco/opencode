@@ -1,0 +1,264 @@
+---
+title: "Tema"
+description: "Buat tema terminal OpenCode kustom sebagai berkas JSON, dengan mode terang dan gelap, hue, warna status, dan token."
+---
+
+Pilih tema dari UI terminal dengan menekan `Ctrl+P`, memilih **Open settings**, dan membuka **Theme**. Anda juga dapat
+mengaturnya langsung di konfigurasi CLI global Anda:
+
+```json title="~/.config/opencode/cli.json"
+{
+  "theme": {
+    "name": "tokyonight",
+    "mode": "system"
+  }
+}
+```
+
+Tema milik klien terminal. Letakkan pilihan tema di `cli.json`, bukan `opencode.json`. Lihat
+[pengaturan CLI](/cli/config) untuk lokasi konfigurasi dan pengaturan terminal lainnya.
+
+## Mode
+
+Gunakan `system` untuk mengikuti tampilan terminal Anda, atau kunci tema ke satu mode:
+
+```json title="~/.config/opencode/cli.json"
+{
+  "theme": {
+    "name": "opencode",
+    "mode": "dark"
+  }
+}
+```
+
+| Nilai    | Perilaku                                      |
+| -------- | --------------------------------------------- |
+| `system` | Mengikuti mode terang atau gelap terminal. |
+| `dark`   | Selalu menggunakan tema gelap.                   |
+| `light`  | Selalu menggunakan tema terang.                  |
+
+Jika tema kustom hanya menyediakan satu mode, OpenCode menggunakan mode tersebut saat mode lainnya diminta.
+
+## Bawaan
+
+Pilih tema bawaan berdasarkan namanya:
+
+```json title="~/.config/opencode/cli.json"
+{
+  "theme": {
+    "name": "catppuccin"
+  }
+}
+```
+
+Tema yang tersedia meliputi:
+
+- `aura`, `ayu`, `carbonfox`, `cobalt2`, `cursor`, `dracula`, `everforest`, `flexoki`
+- `catppuccin`, `catppuccin-frappe`, `catppuccin-macchiato`
+- `github`, `gruvbox`, `kanagawa`, `material`, `matrix`, `mercury`, `monokai`, `nightowl`, `nord`
+- `one-dark`, `opencode`, `opencode-classic`, `orng`, `lucent-orng`, `osaka-jade`, `palenight`, `rosepine`
+- `solarized`, `synthwave84`, `tokyonight`, `vercel`, `vesper`, `zenburn`
+
+Tema `system` tersedia saat OpenCode dapat membaca palet terminal Anda.
+
+## Berkas
+
+Untuk membuat tema global bernama `ocean`, gunakan alat tema untuk menghasilkan berkas lengkap di direktori tema global.
+Struktur yang relevan terlihat seperti ini:
+
+```json title="~/.config/opencode/themes/ocean.json (excerpt)"
+{
+  "base": {
+    "text": {
+      "base": "#d8f3ff"
+    }
+  },
+  "dark": {
+    "hue": {
+      "accent": "$hue.cyan"
+    }
+  }
+}
+```
+
+Lalu pilih `ocean` di pengaturan atau atur `theme.name` ke `ocean` di `cli.json`. Nama berkas, tanpa `.json`, adalah
+nama tema.
+
+| Cakupan | Direktori                                  |
+| ------- | ------------------------------------------ |
+| Global  | `~/.config/opencode/themes/`               |
+| Proyek  | `.opencode/themes/` di pohon proyek    |
+
+OpenCode hanya membaca berkas `.json`. Tema yang lebih dekat ke direktori saat ini menggantikan tema global atau induk
+dengan nama yang sama.
+
+## Format
+
+Setiap tema V2 mendeklarasikan satu pohon token `base` lengkap dan setidaknya satu palet hue `light` atau `dark`.
+Mode hanya mewarisi dari base berkas tersebut; mode tidak mewarisi dari tema bawaan OpenCode atau dari satu sama lain.
+Gunakan alat tema untuk menghasilkan base lengkap sebelum menyesuaikannya.
+
+Contoh di bawah hanya menunjukkan bagian yang relevan untuk setiap konsep; contoh tersebut bukan berkas tema lengkap.
+
+```json title="themes/ocean.json"
+{
+  "base": {
+    "text": {
+      "base": "#16324f"
+    }
+  },
+  "light": {
+    "hue": {}
+  },
+  "dark": {
+    "hue": {},
+    "text": { "base": "#d8f3ff" }
+  }
+}
+```
+
+## Warna
+
+Gunakan warna heksadesimal, `transparent`, atau referensi ke warna tema lain:
+
+```json title="themes/ocean.json"
+{
+  "base": {
+    "text": {
+      "base": "#d8f3ff",
+      "muted": "$hue.neutral.400"
+    },
+    "background": {
+      "base": "transparent"
+    }
+  }
+}
+```
+
+Nilai heksadesimal dapat menggunakan 3, 4, 6, atau 8 digit. Referensi diawali dengan `$`; referensi hue menggunakan
+bentuk `$hue.<name>.<step>`.
+
+## Hue
+
+Timpa alias hue untuk mengubah sekelompok warna terkait sekaligus:
+
+```json title="themes/ocean.json"
+{
+  "base": {
+    "categorical": ["accent", "purple", "green"]
+  },
+  "dark": {
+    "hue": {
+      "accent": "$hue.cyan",
+      "interactive": "$hue.blue"
+    }
+  }
+}
+```
+
+| Jenis    | Nilai                                                               |
+| ------- | -------------------------------------------------------------------- |
+| Dasar    | `gray`, `red`, `orange`, `yellow`, `green`, `cyan`, `blue`, `purple` |
+| Alias   | `accent`, `interactive`, `neutral`                                 |
+| Langkah    | `100`, `200`, `300`, `400`, `500`, `600`, `700`, `800`, `900`      |
+
+Langkah hue mengikuti arah kontras mode: tema terang berjalan dari gelap di `100` hingga terang di `900`, sedangkan
+tema gelap berjalan dari terang di `100` hingga gelap di `900`.
+
+`categorical` mengatur hue berurutan yang digunakan untuk membedakan agen dan item berulang lainnya. Nilai ini harus
+berisi setidaknya satu hue dasar atau alias.
+
+## Status
+
+Gunakan kunci status untuk mengubah warna interaktif. Status yang tidak ditentukan menggunakan nilai base terdekat:
+
+```json title="themes/ocean.json"
+{
+  "base": {
+    "text": {
+      "action": {
+        "primary": {
+          "base": "$hue.interactive.400",
+          "$hovered": "$hue.interactive.300",
+          "$disabled": "$hue.neutral.600"
+        }
+      }
+    }
+  }
+}
+```
+
+| Grup     | Nilai                                                    |
+| --------- | --------------------------------------------------------- |
+| Tindakan   | `primary`, `secondary`, `destructive`                     |
+| Status    | `$hovered`, `$focused`, `$pressed`, `$selected`, `$disabled` |
+
+Bidang formulir menggunakan kunci status yang sama langsung di bawah `text.formfield` atau `background.formfield`.
+
+## Token
+
+`base` yang lengkap berisi setiap grup token. Sebuah mode dapat menimpa bagian mana pun darinya setelah menyediakan
+palet hue lengkapnya:
+
+```json title="themes/ocean.json"
+{
+  "base": {
+    "border": {
+      "base": "$hue.neutral.700"
+    },
+    "syntax": {
+      "comment": "$hue.neutral.500",
+      "keyword": "$hue.accent.400"
+    },
+    "diff": {
+      "text": {
+        "added": "$hue.green.400",
+        "removed": "$hue.red.400"
+      }
+    }
+  }
+}
+```
+
+| Grup        | Tujuan                                                       |
+| ------------ | ------------------------------------------------------------- |
+| `text`       | Teks base, redup, samar, pilihan, tindakan, bidang formulir, dan umpan balik |
+| `background` | Isian latar untuk base, pilihan, permukaan, tindakan, bidang formulir, dan umpan balik |
+| `border`     | Garis tepi                                                       |
+| `scrollbar`  | Bilah gulir                                                    |
+| `diff`       | Warna untuk baris yang ditambahkan, dihapus, konteks, sorotan, dan nomor baris |
+| `syntax`     | Penyorotan kode sumber                                      |
+| `markdown`   | Elemen Markdown                                              |
+
+Kunci sintaks adalah `comment`, `keyword`, `function`, `variable`, `string`, `number`, `type`, `operator`, dan
+`punctuation`. Kunci Markdown adalah `text`, `heading`, `link`, `linkText`, `code`, `blockQuote`, `emphasis`, `strong`,
+`horizontalRule`, `listItem`, `listEnumeration`, `image`, `imageText`, dan `codeBlock`.
+
+## Permukaan terangkat
+
+Panel, dialog, menu, dan toast memilih kedalamannya dari `background.raised`. Dialog juga mendukung permukaan
+kontekstual `@dialog`. TUI menyelesaikan ulang palet setelah menerapkan `@dialog`, sehingga token yang merujuk
+`$background.base` mengikuti latar dialog:
+
+```json title="themes/ocean.json"
+{
+  "base": {
+    "background": {
+      "base": "#071521",
+      "raised": {
+        "base": "#0c1f2e",
+        "high": "#102a3c",
+        "max": "#16364b"
+      }
+    },
+    "@dialog": {
+      "background": {
+        "base": "$background.raised.base"
+      }
+    }
+  }
+}
+```
+
+`@dialog` menerima grup token yang sama seperti mode base. `base` kontekstual suatu tindakan juga menjadi nilai
+cadangan untuk status yang tidak ditentukan; penimpaan status eksplisit tetap diutamakan.

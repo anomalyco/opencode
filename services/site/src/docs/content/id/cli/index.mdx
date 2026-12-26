@@ -1,0 +1,105 @@
+---
+title: "Pengenalan CLI"
+description: "Mulai antarmuka terminal OpenCode, jalankan prompt dari skrip dan CI, serta kelola layanan latar belakang bersama."
+---
+
+Jalankan CLI di proyek untuk membuka antarmuka terminal layar penuh:
+
+```bash
+opencode
+```
+
+Berikan direktori untuk bekerja di proyek lain:
+
+```bash
+opencode ~/code/my-project
+```
+
+Terminal yang disarankan:
+
+- [Ghostty](https://ghostty.org)
+- [WezTerm](https://wezterm.org)
+- [Alacritty](https://alacritty.org)
+- [Kitty](https://sw.kovidgoyal.net/kitty/)
+
+Dukungan truecolor memberi tema warna yang paling akurat; terminal tanpa dukungan tersebut memakai perkiraan dari palet
+yang tersedia.
+
+## Otomasi
+
+Gunakan `opencode run` untuk mengirim prompt tanpa membuka antarmuka interaktif. Perintah ini dirancang untuk skrip, pekerjaan CI, dan
+alur kerja lain yang membutuhkan keluaran model langsung di terminal.
+
+```bash
+opencode run "Explain this repository"
+```
+
+## Mini
+
+Gunakan `opencode mini` untuk memulai antarmuka interaktif minimal OpenCode alih-alih TUI layar penuh.
+
+```bash
+opencode mini
+```
+
+Jalankan `opencode mini --help` untuk melihat opsi sesi, model, agen, prompt, dan replay.
+
+## Layanan latar belakang
+
+Secara bawaan, OpenCode menemukan atau memulai satu server latar belakang bersama untuk akun pengguna Anda. Setiap klien OpenCode lokal
+terhubung ke server tersebut, yang menguasai sesi, konfigurasi, integrasi, izin, dan eksekusi alat.
+
+Gunakan `--standalone` untuk berjalan dengan server privat, atau `--server` untuk terhubung ke URL server tertentu:
+
+```bash
+opencode --standalone
+opencode --server http://localhost:4096
+```
+
+Agar server privat menjadi bawaan untuk perintah CLI alih-alih memulai layanan bersama, nonaktifkan layanan bersama:
+
+```bash
+opencode service set disabled true
+opencode
+```
+
+Perintah ini menghentikan layanan latar belakang yang sedang berjalan. `--server` tetap terhubung ke server yang dipilih secara eksplisit; `opencode service start`
+tetap dapat memulai layanan bersama secara eksplisit. Untuk kembali ke penggunaan layanan otomatis, jalankan `opencode service unset disabled`.
+Pairing memerlukan layanan bersama dan tidak tersedia saat layanan dinonaktifkan.
+
+Lihat [Pemecahan masalah](/troubleshooting) untuk diagnostik layanan bersama dan [referensi API](/build/api) untuk endpoint server.
+
+## Jalur
+
+Cetak jalur lokal tertentu untuk dipakai dengan alat lain:
+
+```bash
+opencode debug paths db
+sqlite3 "$(opencode debug paths db)"
+```
+
+Selector opsional menerima `db`, `home`, `data`, `config`, `cache`, `state`, `tmp`, `bin`, `log`, atau `repos` dan hanya mencetak
+jalur tersebut beserta baris baru. Jalur basis data mengikuti kanal rilis dan `OPENCODE_DB`; override basis data relatif
+diselesaikan di bawah direktori data, dan `:memory:` dicetak apa adanya. Perintah ini tidak memulai server atau membuka basis data.
+
+Hilangkan selector untuk menampilkan semua jalur dengan label:
+
+```bash
+opencode debug paths
+```
+
+## Uninstal
+
+Pratinjau berkas dan instalasi yang akan dihapus:
+
+```bash
+opencode uninstall --dry-run
+```
+
+Jalankan `opencode uninstall` untuk mengonfirmasi penghapusan. OpenCode menghentikan layanan latar belakang terdaftar dan terminal persisten sebelum
+menghapus direktori cache global, yang dipakai bersama oleh versi dan kanal OpenCode. Data sesi, konfigurasi, dan
+status tidak pernah dihapus.
+
+- `--force` (`-f`) melewati konfirmasi; gunakan untuk penghapusan noninteraktif.
+- Instalasi melalui package manager memakai package manager yang terdeteksi. Instalasi curl mencetak perintah akhir untuk menghapus
+  executable secara manual.

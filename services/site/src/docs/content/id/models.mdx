@@ -1,0 +1,549 @@
+---
+title: "Model"
+description: "Pilih model per sesi atau eksekusi, tetapkan default, dan konfigurasi varian, penalaran, cache prompt, serta model lokal."
+---
+
+Pilih model untuk sesi saat ini dengan `/models`:
+
+```text
+/models
+```
+
+OpenCode mencantumkan model dari [models.dev](https://models.dev), integrasi penyedia, dan konfigurasi Anda. Pemilih hanya menampilkan model yang diaktifkan dan penyedianya tersedia di proyek saat ini. Hubungkan penyedia di [Providers](/providers).
+
+## Memilih
+
+Pilih entri dari `/models` alih-alih menebak penyedia atau ID modelnya. Pilihan tersebut berlaku untuk sesi saat ini dan tidak mengubah konfigurasi Anda.
+
+```text
+anthropic/claude-sonnet-5-5
+```
+
+Ketersediaan bergantung pada proyek:
+
+- Model harus diaktifkan.
+- Penyedianya harus tersedia di proyek saat ini.
+- Kredensial dan konfigurasi dari proyek lain tidak terbawa secara otomatis.
+
+## Menjalankan
+
+Gunakan `--model` untuk memilih model untuk satu eksekusi baris perintah tanpa mengubah default yang dikonfigurasi:
+
+```bash
+opencode run --model anthropic/claude-sonnet-5-5 "Refactor parseToken"
+```
+
+Agen dan perintah juga dapat memilih modelnya sendiri. Lihat [Agents](/agents) dan [Commands](/commands).
+
+## Default
+
+Tetapkan `model` di `opencode.json` atau `opencode.jsonc` untuk memilih default bagi pekerjaan baru:
+
+```jsonc title="opencode.jsonc"
+{
+  "$schema": "https://opencode.ai/config.json",
+  "model": "anthropic/claude-sonnet-5-5",
+}
+```
+
+Model yang dikonfigurasi menjadi default katalog saat diaktifkan dan penyedianya tersedia. Jika tidak, OpenCode kembali ke model terbaru yang tersedia dan didukung.
+
+- Model yang sudah dipilih untuk suatu sesi lebih diutamakan daripada default yang dikonfigurasi.
+- Mengganti model suatu sesi tidak menulis ulang berkas konfigurasi.
+- `model` root saat ini hanya menyimpan penyedia dan model default, bukan varian.
+
+Lihat [Config](/config) untuk lokasi konfigurasi dan prioritas.
+
+## Model gratis
+
+Tetapkan `OPENCODE_DISABLE_FREE_MODELS=1` (atau `true`) pada proses server untuk menyembunyikan [model OpenCode gratis](/console/models#free-models):
+
+```bash
+OPENCODE_DISABLE_FREE_MODELS=1 opencode serve
+```
+
+Untuk server latar belakang bersama:
+
+```bash
+opencode service set env OPENCODE_DISABLE_FREE_MODELS 1
+```
+
+Gratis berarti model `opencode` atau `opencode-go` tanpa harga input. Model ini menghilang dari katalog dan default; memilihnya secara eksplisit gagal dengan `Model unavailable`. Saat belum masuk, penyedia `opencode` tidak ada sampai Anda menghubungkan akun OpenCode Console atau menetapkan `OPENCODE_API_KEY`, yang memulihkan model berbayarnya.
+
+Untuk memblokir model gratis bagi semua orang di organisasi, gunakan kebijakan sebagai gantinya. Lihat [Enterprise](/enterprise#block-free-models).
+
+## Varian
+
+Varian adalah opsi bernama untuk satu model, sering dipakai untuk tingkat penalaran atau anggaran token. Tambahkan `#variant` saat memilihnya untuk eksekusi, sesi, agen, atau perintah:
+
+```bash
+opencode run --model openai/gpt-6.1-sol#high "Review this migration plan"
+```
+
+Nama varian berasal dari metadata katalog model terpilih saat ini. Nama seperti `low`, `high`, dan `max` tidak tersedia untuk setiap model, dan varian yang tidak dikenal menghasilkan galat resolusi model.
+
+Tentukan varian baru, atau ganti varian katalog dengan ID yang sama, di array `variants` milik model:
+
+```jsonc title="opencode.jsonc"
+{
+  "$schema": "https://opencode.ai/config.json",
+  "providers": {
+    "openai": {
+      "models": {
+        "gpt-6.1-sol": {
+          "settings": {
+            "reasoningEffort": "medium",
+          },
+          "variants": [
+            {
+              "id": "fast",
+              "settings": {
+                "reasoningEffort": "low",
+              },
+            },
+            {
+              "id": "deep",
+              "settings": {
+                "reasoningEffort": "high",
+                "reasoningSummary": "auto",
+              },
+            },
+          ],
+        },
+      },
+    },
+  },
+}
+```
+
+Setiap varian dapat berisi `settings`, `headers`, dan `body`. Nilainya diterapkan setelah nilai penyedia dan model.
+
+Untuk mengganti varian penalaran suatu model, jelaskan kontrol penalarannya di `capabilities.reasoning`, dengan bentuk v2 [models.dev](https://models.dev). OpenCode membangun varian untuk paket model berdasarkan konfigurasi tersebut:
+
+```jsonc title="opencode.jsonc"
+{
+  "providers": {
+    "openai": {
+      "models": {
+        "gpt-6.1-sol": {
+          "capabilities": {
+            "reasoning": {
+              "supported": true,
+              "effort": ["low", "medium", "high"],
+            },
+          },
+        },
+      },
+    },
+  },
+}
+```
+
+| Field       | Tujuan                                                                    |
+| ----------- | -------------------------------------------------------------------------- |
+| `supported` | Apakah model melakukan penalaran. `false`, atau `true` tanpa kontrol, tidak menambahkan varian. |
+| `toggle`    | Menambahkan varian `none` yang mematikan penalaran.                       |
+| `effort`    | Tingkat usaha yang ditawarkan. `default` mempertahankan default penyedia dan tidak menambahkan varian. |
+| `budget`    | `min` dan `max` token pemikiran opsional. Diabaikan saat `effort` ditetapkan. |
+
+Varian yang tercantum di `variants` diterapkan di atas varian yang dibangun dari `capabilities.reasoning`.
+
+## Opsi
+
+Entri penyedia dan model dapat menyesuaikan permintaan dengan `settings`, `headers`, dan `body`:
+
+```jsonc title="opencode.jsonc"
+{
+  "providers": {
+    "openai": {
+      "settings": {
+        "baseURL": "https://api.example.com/v1",
+      },
+      "headers": {
+        "X-Team": "platform",
+      },
+      "models": {
+        "gpt-6.1-sol": {
+          "settings": {
+            "reasoningEffort": "high",
+          },
+          "body": {
+            "store": false,
+          },
+        },
+      },
+    },
+  },
+}
+```
+
+| Field      | Tujuan                                                            |
+| ---------- | ------------------------------------------------------------------ |
+| `settings` | Opsi paket penyedia seperti `baseURL` atau `reasoningEffort`.  |
+| `headers`  | Header permintaan HTTP tambahan.                                 |
+| `body`     | Field body permintaan khusus penyedia.                            |
+
+OpenCode menerapkan nilai penyedia terlebih dahulu, nilai model kedua, dan varian terpilih terakhir.
+
+- Objek `settings` dan `body` bersarang digabungkan.
+- Array dan nilai skalar yang muncul belakangan menggantikan nilai sebelumnya.
+- Nama header dicocokkan tanpa membedakan huruf besar-kecil.
+- Opsi bersifat khusus penyedia dan dapat diabaikan atau ditolak oleh paket penyedia lain.
+
+## Alias
+
+Gunakan `modelID` untuk memberi model API ID katalog yang lebih ramah:
+
+```jsonc title="opencode.jsonc"
+{
+  "$schema": "https://opencode.ai/config.json",
+  "model": "openai/coding-default",
+  "providers": {
+    "openai": {
+      "models": {
+        "coding-default": {
+          "modelID": "gpt-6.1-sol",
+          "name": "Coding default",
+          "capabilities": {
+            "tools": true,
+            "freeform": ["text", "lark"],
+            "input": ["text", "image"],
+            "output": ["text"],
+          },
+          "limit": {
+            "context": 200000,
+            "output": 32000,
+          },
+        },
+      },
+    },
+  },
+}
+```
+
+Di sini, `openai/coding-default` adalah referensi yang dapat dipilih dan `gpt-6.1-sol` dikirim ke penyedia. Untuk model yang belum ada di katalog, OpenCode mengasumsikan:
+
+- Dukungan alat JSON, input teks dan gambar, serta output teks. Tidak ada input alat freeform kecuali `capabilities.freeform` mencantumkan formatnya.
+- Batas konteks 200,000 token dan batas output 32,000 token.
+- Batas input yang tidak ditentukan.
+
+OpenCode mengenali `text`, `regex`, dan `lark`. Nama format lain dari models.dev diabaikan tanpa menghapus model atau alatnya. Jika proxy di depan model katalog menolak alat freeform, tetapkan `capabilities.freeform` ke `[]` pada model tersebut.
+
+Ini adalah asumsi cadangan, bukan kemampuan yang terdeteksi. Tetapkan nilai `capabilities` dan `limit` yang akurat jika diketahui; nilai eksplisit menggantikan nilai cadangan. Perangkuman otomatis menggunakan `limit.input` yang dibatasi oleh `limit.context`; lihat [Window](/compaction#window). Tambahkan `disabled: true` untuk menyembunyikan model dari katalog yang tersedia:
+
+```jsonc title="opencode.jsonc"
+{
+  "providers": {
+    "openai": {
+      "models": {
+        "legacy-model": {
+          "disabled": true,
+        },
+      },
+    },
+  },
+}
+```
+
+## Penalaran
+
+Untuk model yang kompatibel dengan OpenAI yang mengalirkan penalaran dalam field pesan asisten khusus, tetapkan `compatibility.reasoningField`:
+
+```jsonc title="opencode.jsonc"
+{
+  "providers": {
+    "local": {
+      "models": {
+        "reasoner": {
+          "compatibility": {
+            "reasoningField": "reasoning_content",
+          },
+        },
+      },
+    },
+  },
+}
+```
+
+OpenCode mengenali `reasoning`, `reasoning_content`, dan `reasoning_text`, serta menerima string khusus penyedia lainnya. OpenCode membaca penalaran yang dialirkan dari field tersebut dan memulihkan field itu saat mengirim pesan asisten sebelumnya kembali ke model. Lihat [Compatibility](#compatibility) untuk field `requireReasoning` terkait.
+
+## Cache prompt
+
+OpenCode menempatkan titik henti cache prompt secara otomatis pada rute yang diketahui membutuhkannya, seperti Anthropic. Saat model Claude dilayani melalui proxy yang kompatibel dengan OpenAI seperti LiteLLM, OpenCode tidak dapat mengetahui bahwa model tersebut memerlukan titik henti `cache_control` gaya Anthropic. Tetapkan `compatibility.cacheFormat` pada model Claude tersebut:
+
+```jsonc title="opencode.jsonc"
+{
+  "providers": {
+    "litellm": {
+      "package": "@opencode/ai/providers/openai-compatible",
+      "settings": { "baseURL": "https://litellm.example.com/v1" },
+      "models": {
+        "claude-sonnet-5-5": {
+          "compatibility": { "cacheFormat": "anthropic" },
+        },
+        "claude-opus-5-5": {
+          "compatibility": { "cacheFormat": "anthropic" },
+        },
+        // Other models on the same proxy cache automatically and need no setting.
+        "gpt-6.1-sol": {},
+      },
+    },
+  },
+}
+```
+
+OpenCode lalu menandai definisi alat terakhir, prompt sistem, dan pesan terbaru dengan `cache_control: { "type": "ephemeral" }`, yang menggunakan masa berlaku cache default lima menit pada endpoint tersebut. Gunakan `"alibaba"` untuk model Alibaba Model Studio, yang menerima penanda yang sama tetapi mengabaikannya pada definisi alat. Tetapkan `compatibility.cacheFormat` pada penyedia sebagai gantinya jika semua model yang dilayaninya menerima format yang sama. Lihat [Compatibility](#compatibility) untuk field lainnya.
+
+### Masa berlaku cache
+
+OpenCode tidak mengirim masa berlaku cache secara default, jadi setiap penyedia menggunakan default-nya sendiri, seperti lima menit di Anthropic. Tetapkan `settings.cache.ttl` pada penyedia atau model untuk meminta masa berlaku yang berbeda. Pengaturan model menggantikan pengaturan penyedia.
+
+```jsonc title="opencode.jsonc"
+{
+  "providers": {
+    "anthropic": {
+      "settings": { "cache": { "ttl": "1h" } },
+      "models": {
+        "claude-haiku-5-5": { "settings": { "cache": { "ttl": "5m" } } },
+      },
+    },
+  },
+}
+```
+
+`ttl` menerima angka dan satuan: `ms`, `s`, `m`, `h` atau `d`, seperti `"5m"`, `"1h"` atau `"24h"`. OpenCode mengirimkannya apa adanya, jadi gunakan nilai yang diterima penyedia:
+
+| API | Tempat masa berlaku disimpan |
+| --- | --- |
+| Anthropic Messages | `cache_control.ttl` di setiap penanda cache. Anthropic menerima `"5m"` dan `"1h"`. |
+| Bedrock Converse | `ttl` di setiap `cachePoint`. Model Claude lama yang hanya meng-cache selama lima menit mengabaikan `"1h"`. |
+| OpenAI Chat and Responses | `"24h"` dikirim ke `prompt_cache_retention`; nilai lain dikirim ke `prompt_cache_options.ttl`. |
+
+Penyedia yang meng-cache otomatis tanpa penanda, seperti Gemini, mengabaikannya. Masa berlaku yang lebih panjang biasanya lebih mahal untuk ditulis: Anthropic menagih 2× harga input untuk penulisan cache satu jam dan 1.25× untuk lima menit.
+
+[Warming](/warming) dapat menggunakan masa berlaku tersebut untuk mengatur waktu permintaannya dengan `interval: "auto"`.
+
+## Kompatibilitas
+
+`compatibility` menjelaskan keanehan permintaan dan respons API yang melayani suatu model, seperti field mana yang membawa penalaran atau apakah endpoint menerima `prompt_cache_key`. Setiap model dilayani melalui satu API, dan suatu field hanya berlaku saat API tersebut membacanya. Field lain diabaikan.
+
+```jsonc title="opencode.jsonc"
+{
+  "providers": {
+    "local": {
+      "compatibility": { "streamUsage": false },
+      "models": {
+        "reasoner": {
+          "compatibility": { "reasoningField": "reasoning_content", "maxTokensField": "max_tokens" },
+        },
+      },
+    },
+  },
+}
+```
+
+`compatibility` penyedia berlaku untuk setiap model penyedia tersebut. `compatibility` milik model menggantikannya field demi field: OpenCode mulai dari nilai yang diterbitkan [models.dev](https://models.dev) untuk API model tersebut (`reasoningField`, `maxTokensField`, dan `mediaInput`, serta `supportsEffortUpdates` dan `supportsSystemUpdates` saat models.dev menandai API mendukungnya), lalu menerapkan konfigurasi model. Field yang tidak ditetapkan mempertahankan default atau deteksi bawaan paket penyedia. `supportsThinkingBlockBinding`, `supportsEffortUpdates` dan `supportsSystemUpdates` hanya untuk model.
+
+| Field | Fungsinya | Dibaca oleh | Nilai dan default |
+| --- | --- | --- | --- |
+| `reasoningField` | Field pesan asisten yang membawa penalaran. Diperiksa pertama saat membaca penalaran yang dialirkan dan digunakan saat mengirim penalaran sebelumnya kembali. | OpenAI Chat | Nama field apa pun kecuali `role`, `content`, `refusal`, atau `tool_calls`. Jika tidak ditetapkan, menggunakan field yang terlihat di stream, jika tidak `reasoning_content`. |
+| `requireReasoning` | Mengirim field penalaran pada setiap pesan asisten sebelumnya, sebagai string kosong jika tidak ada penalaran. | OpenAI Chat | `true` atau `false`. Default-nya `true` saat `reasoningField` ditetapkan atau modelnya DeepSeek, jika tidak `false`. |
+| `maxTokensField` | Field body yang membawa batas token output. | OpenAI Chat | `max_completion_tokens` atau `max_tokens`. Jika tidak ditetapkan, mendeteksi `max_tokens` untuk penyedia yang membutuhkannya, seperti DeepSeek, Moonshot, Together AI, Z.AI, dan Cerebras, jika tidak `max_completion_tokens`. |
+| `requireFinishReason` | Memperlakukan stream yang berakhir tanpa `finish_reason` sebagai galat respons tidak lengkap. `false` menerimanya sebagai selesai. | OpenAI Chat | `true` atau `false`. Default-nya `true`. |
+| `requireAssistantAfterTool` | Menyisipkan pesan asisten antara hasil alat dan pesan pengguna berikutnya, untuk endpoint yang menolak urutan tersebut. | OpenAI Chat | `true` atau `false`. Default-nya `true` untuk ID model keluarga Mistral, jika tidak `false`. |
+| `supportsPromptCacheKey` | Apakah endpoint menerima field body `prompt_cache_key`. | OpenAI Chat, OpenAI Responses, Mistral | `true` atau `false`. OpenAI Chat hanya mengirim kunci saat `true`, yang ditetapkan secara default oleh beberapa paket penyedia. API lain mengirimnya kecuali `false`. |
+| `streamUsage` | Meminta penggunaan token di stream dengan `stream_options.include_usage`. | OpenAI Chat | `true` atau `false`. Default-nya `true`. |
+| `cacheFormat` | Sintaks penanda cache prompt yang diterima endpoint. Menggantikan penempatan titik henti otomatis penyedia. `alibaba` melewati definisi alat. | Setiap API dengan penanda cache prompt, termasuk OpenAI Chat, Anthropic Messages, dan Bedrock Converse | `anthropic` atau `alibaba`. Jika tidak ditetapkan, memakai default penyedia. Lihat [Prompt caching](#prompt-caching). |
+| `requireSignature` | Menghapus blok pemikiran sebelumnya yang tidak memiliki tanda tangan. `false` mengirimnya kembali dengan tanda tangan kosong, untuk endpoint kompatibel yang menerima pemikiran tanpa tanda tangan. Pemikiran kosong tetap dihapus dalam kedua kasus. | Anthropic Messages | `true` atau `false`. Jika tidak ditetapkan, default-nya `false` untuk paket penyedia Moonshot, MiniMax, Alibaba, dan Z.AI Coding Plan, model Vercel AI Gateway di luar `anthropic/`, penyedia, endpoint, dan ID model Kimi dan Xiaomi MiMo, serta ID model yang dimulai dengan `qwen` atau `minimax-`, jika tidak `true`. |
+| `supportsThinkingBlockBinding` | Meminta API menghapus blok pemikiran yang konteks sebelumnya berubah alih-alih menolak permintaan. | Anthropic Messages, Bedrock Converse | `true` atau `false`. Jika tidak ditetapkan, mendeteksi Claude 5.1 dan versi lebih baru. |
+| `supportsEffortUpdates` | Mengirim perubahan tingkat penalaran sebagai pembaruan per pesan, yang mempertahankan cache prompt. Jika tidak, tingkat berubah untuk seluruh permintaan. | Anthropic Messages, OpenAI Responses | `true` atau `false`. Jika tidak ditetapkan, mendeteksi Claude Opus 5, Claude 5.1 dan versi lebih baru, serta GPT-6 dan versi lebih baru. |
+| `supportsSystemUpdates` | Mengirim pesan sistem yang ditambahkan di tengah percakapan sebagai pesan sistem native. Jika tidak, pesan tersebut dibungkus sebagai teks pada giliran pengguna berikutnya. | Anthropic Messages | `true` atau `false`. Jika tidak ditetapkan, mendeteksi Claude Opus 4.8 dan Claude 5 serta versi lebih baru. |
+| `mediaInput` | Tempat gambar dan media lain ditempatkan dalam permintaan keputusan. | System One | `assets` (gambar yang direferensikan dari state), `state` (inline di state), atau `root` (daftar `images`, `audio`, dan `videos` tingkat atas). Jika tidak ditetapkan, memakai default penyedia. |
+
+## Lokal
+
+OpenCode secara otomatis menemukan model dari Ollama, LM Studio, dan vLLM di alamat lokal default-nya. Anda juga dapat mengonfigurasi server apa pun yang kompatibel dengan OpenAI secara manual.
+
+```text
+ollama/gemma3:4b
+lmstudio/google/gemma-4-26b-a4b
+vllm/Qwen/Qwen3-Coder-30B-A3B-Instruct
+```
+
+### Ollama
+
+Dengan Ollama mendengarkan di `http://127.0.0.1:11434`, pilih model yang ditemukan dengan ID penyedia `ollama`:
+
+```jsonc title="opencode.jsonc"
+{
+  "$schema": "https://opencode.ai/config.json",
+  "model": "ollama/gemma3:4b",
+}
+```
+
+OpenCode menyegarkan inventaris di latar belakang dan membaca kemampuan konteks, visi, serta penggunaan alat dari Ollama. Model khusus embedding dikecualikan.
+
+Untuk host atau port lain, tetapkan URL yang kompatibel dengan OpenAI milik Ollama. Penemuan masih menggunakan API native Ollama di prefiks jalur yang sama:
+
+```jsonc title="opencode.jsonc"
+{
+  "providers": {
+    "ollama": {
+      "settings": {
+        "baseURL": "http://127.0.0.1:5678/v1",
+        "apiKey": "{env:OLLAMA_API_KEY}",
+      },
+    },
+  },
+}
+```
+
+- Abaikan `apiKey` saat endpoint tidak memerlukan autentikasi bearer.
+- Nonaktifkan penemuan dengan `"plugins": ["-opencode.provider.ollama"]`.
+
+### LM Studio
+
+Dengan server LM Studio tanpa autentikasi di `http://127.0.0.1:1234`, pilih model yang ditemukan dengan ID penyedia `lmstudio`:
+
+```jsonc title="opencode.jsonc"
+{
+  "$schema": "https://opencode.ai/config.json",
+  "model": "lmstudio/google/gemma-4-26b-a4b",
+}
+```
+
+OpenCode menyegarkan inventaris di latar belakang dan membaca kemampuan konteks, visi, serta penggunaan alat dari LM Studio. Model embedding dikecualikan.
+
+Untuk host atau port lain, tetapkan URL yang kompatibel dengan OpenAI. Model tetap ditemukan secara otomatis:
+
+```jsonc title="opencode.jsonc"
+{
+  "providers": {
+    "lmstudio": {
+      "settings": {
+        "baseURL": "http://127.0.0.1:5678/v1",
+        "apiKey": "{env:LMSTUDIO_API_KEY}",
+      },
+    },
+  },
+}
+```
+
+- Abaikan `apiKey` saat autentikasi LM Studio dinonaktifkan.
+- Nonaktifkan penemuan dengan `"plugins": ["-opencode.provider.lmstudio"]`.
+
+### vLLM
+
+Dengan vLLM mendengarkan di `http://127.0.0.1:8000`, pilih model yang ditemukan dengan ID penyedia `vllm`:
+
+```jsonc title="opencode.jsonc"
+{
+  "$schema": "https://opencode.ai/config.json",
+  "model": "vllm/Qwen/Qwen3-Coder-30B-A3B-Instruct",
+}
+```
+
+OpenCode memeriksa `/health`, menyegarkan `/v1/models` di latar belakang, menggunakan `max_model_len` yang dilaporkan sebagai batas konteks, dan hanya menyertakan kartu model yang dimiliki oleh `vllm`.
+
+Model yang ditemukan mengiklankan input dan output teks, tetapi tidak visi atau alat. vLLM mengaktifkan pemanggilan alat dengan flag server seperti `--enable-auto-tool-choice` dan `--tool-call-parser`, yang tidak dilaporkan oleh penemuan.
+
+Untuk endpoint lain atau server terautentikasi, tetapkan URL yang kompatibel dengan OpenAI:
+
+```jsonc title="opencode.jsonc"
+{
+  "providers": {
+    "vllm": {
+      "settings": {
+        "baseURL": "http://127.0.0.1:9000/v1",
+        "apiKey": "{env:VLLM_API_KEY}",
+      },
+    },
+  },
+}
+```
+
+- Abaikan `apiKey` saat autentikasi dinonaktifkan.
+- Nonaktifkan penemuan dengan `"plugins": ["-opencode.provider.vllm"]`.
+- Proxy dengan prefiks jalur didukung. Misalnya, `https://example.com/vllm/v1` memeriksa `/vllm/health` dan menemukan `/vllm/v1/models`.
+
+### Kompatibel
+
+Untuk server lain yang kompatibel dengan OpenAI, tentukan paket penyedia, endpoint, dan setidaknya satu model:
+
+```jsonc title="opencode.jsonc"
+{
+  "$schema": "https://opencode.ai/config.json",
+  "model": "local/coder",
+  "providers": {
+    "local": {
+      "name": "Local server",
+      "package": "@opencode/ai/providers/openai-compatible",
+      "settings": {
+        "baseURL": "http://127.0.0.1:1234/v1",
+      },
+      "models": {
+        "coder": {
+          "modelID": "model-name-on-server",
+          "capabilities": {
+            "tools": true,
+            "input": ["text"],
+            "output": ["text"],
+          },
+          "limit": {
+            "context": 32768,
+            "output": 8192,
+          },
+        },
+      },
+    },
+  },
+}
+```
+
+Gunakan nama model asli server, batas, jenis input dan output, serta dukungan alat. OpenCode tidak dapat mendeteksi apakah nilai cadangan model kustom akurat. Jika endpoint memerlukan kunci, tambahkan `apiKey` ke `settings` dengan substitusi lingkungan seperti `"apiKey": "{env:LOCAL_API_KEY}"`; jangan commit rahasia.
+
+## Referensi
+
+Pemilih model menggunakan `provider/model` dengan `#variant` opsional:
+
+```text
+openai/gpt-6.1-sol
+openai/gpt-6.1-sol#high
+openrouter/anthropic/claude-sonnet-5.5#high
+```
+
+| Bagian       | Aturan                                                       |
+| ---------- | ---------------------------------------------------------- |
+| Penyedia   | Berakhir di `/` pertama; tidak boleh berisi `/` atau `#`.          |
+| Model      | Boleh berisi karakter `/` tambahan; tidak boleh berisi `#`. |
+| Varian    | Mengikuti `#` jika ada.                                  |
+| Huruf besar-kecil     | ID penyedia dan model peka huruf besar-kecil.                 |
+
+Gunakan ID katalog alih-alih nama tampilan penyedia. Field `model` root, agen, dan perintah menerima bentuk string di atas atau objek yang diperluas:
+
+```jsonc
+{
+  "model": {
+    "providerID": "openrouter",
+    "model": "anthropic/claude-sonnet-5.5",
+  },
+}
+```
+
+Bentuk yang diperluas berguna untuk konfigurasi yang dihasilkan atau programatis.
+
+## Catatan penting
+
+Perhatikan aturan berikut saat mengonfigurasi model:
+
+```jsonc
+{
+  "model": "openai/gpt-6.1-sol"
+}
+```
+
+- Objek pemilih menggunakan `model`; entri katalog penyedia menggunakan `modelID` untuk ID yang dikirim ke penyedia.
+- Meskipun bentuk pemilihan root menerima varian, default katalog V2 tidak menyimpannya. Pilih varian untuk sesi, eksekusi, agen, atau perintah sebagai gantinya.
+- Opsi model bersifat khusus penyedia. Paket penyedia lain dapat mengabaikan atau menolaknya.
+- Data katalog, kredensial, dan konfigurasi bersifat terbatas per lokasi. Model yang tersedia di satu proyek mungkin tidak tersedia di proyek lain.
+- Berkas konfigurasi biasanya dimuat ulang secara otomatis. Permintaan model yang sedang berjalan mempertahankan pengaturan saat permintaan dimulai.

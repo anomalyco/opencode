@@ -1,0 +1,350 @@
+---
+title: "Agen"
+description: "Definisikan agen yang dapat dipakai ulang dalam Markdown atau konfigurasi, masing-masing dengan prompt sistem, model, izin, dan mode sendiri."
+---
+
+Buat berkas Markdown untuk menambahkan agen yang dapat dipakai ulang. Contoh ini menambahkan peninjau baca-saja yang dapat dijalankan agen utama untuk peninjauan kode:
+
+```md title=".opencode/agents/reviewer.md"
+---
+description: Reviews changes for correctness and regressions
+mode: subagent
+model: anthropic/claude-sonnet-5-5#high
+permissions:
+  - action: edit
+    resource: "*"
+    effect: deny
+  - action: shell
+    resource: "*"
+    effect: deny
+---
+
+Review the current changes. List findings in severity order with file and line references.
+```
+
+Minta agen utama Anda untuk memakainya:
+
+```text
+Use the reviewer subagent to review my current changes.
+```
+
+Agen menggabungkan prompt sistem, preferensi model, izin, dan detail tampilan menjadi profil asisten bernama.
+
+## Lokasi
+
+Simpan agen Markdown secara global untuk semua proyek atau di dalam proyek:
+
+```text
+~/.config/opencode/agents/<name>.md
+.opencode/agents/<name>.md
+```
+
+OpenCode menemukan direktori `.opencode` proyek mulai dari direktori saat ini hingga akar sistem berkas. Jalur bersarang menjadi bagian dari ID agen:
+
+```text
+.opencode/agents/team/reviewer.md  →  team/reviewer
+```
+
+Untuk menetapkan ID agen secara eksplisit alih-alih menurunkannya dari jalur berkas, tambahkan bidang string `name` ke frontmatter Markdown. Setiap entri `agents.<id>` di `opencode.jsonc` harus cocok dengan ID yang sama untuk digabungkan dengan berkas, atau hilangkan `name` agar ID tetap diturunkan dari jalur.
+
+## Format
+
+### Markdown
+
+Frontmatter menerima bidang yang sama dengan entri konfigurasi `agents`, ditambah string opsional `name` yang menimpa ID agen yang diturunkan dari jalur. Isi Markdown menjadi prompt `system` agen:
+
+```md title=".opencode/agents/explainer.md"
+---
+description: Explains code without changing it
+mode: subagent
+---
+
+Explain the relevant code with short examples. Do not edit files.
+```
+
+Bidang frontmatter V1 sudah usang. Lihat [Berkas agen](/migrate-v1#agent-files) untuk cara berkas yang masih memakainya dibaca.
+
+### JSONC
+
+Definisikan agen di bawah `agents` dalam [berkas konfigurasi OpenCode](/config) apa pun:
+
+```jsonc title="opencode.jsonc"
+{
+  "$schema": "https://opencode.ai/config.json",
+  "agents": {
+    "reviewer": {
+      "description": "Reviews current changes",
+      "mode": "subagent",
+      "system": "Report findings in severity order.",
+      "permissions": [
+        { "action": "edit", "resource": "*", "effect": "deny" },
+      ],
+    },
+  },
+}
+```
+
+## Pemilihan
+
+Setel agen utama yang dipakai saat sesi belum memilih agen:
+
+```jsonc title="opencode.jsonc"
+{
+  "$schema": "https://opencode.ai/config.json",
+  "default_agent": "writer",
+  "agents": {
+    "writer": { "mode": "primary" },
+  },
+}
+```
+
+Bawaan yang dipilih harus ada, terlihat, dan mendukung penggunaan utama. Jika tidak, OpenCode memakai `build`, lalu agen pertama yang terlihat dan mampu berjalan sebagai agen utama. Mengubah pengaturan ini tidak mengganti agen yang tersimpan pada sesi yang sudah ada.
+
+## Mode
+
+Setel `mode` sesuai tempat agen seharusnya berjalan:
+
+```jsonc
+{
+  "agents": {
+    "reviewer": { "mode": "subagent" },
+  },
+}
+```
+
+| Mode | Perilaku |
+| --- | --- |
+| `primary` | Berjalan sebagai agen utama untuk sesi. Ini bawaan untuk agen khusus baru. |
+| `subagent` | Hanya berjalan di sesi anak melalui alat `subagent`. |
+| `all` | Berjalan sebagai agen utama atau subagen. |
+
+Subagen berjalan dengan konteks baru di sesi anaknya sendiri. Subagen selalu berjalan di
+latar belakang: sesi induk menerima laporan saat sesi anak menganggur, dan lagi
+setelah setiap putaran pekerjaan berikutnya. Izin `subagent` agen induk mengatur
+agen mana yang boleh dijalankan; sesi anak memakai izinnya sendiri yang terkonfigurasi.
+
+```jsonc
+{
+  "agents": {
+    "orchestrator": {
+      "permissions": [
+        { "action": "subagent", "resource": "*", "effect": "deny" },
+        { "action": "subagent", "resource": "reviewer", "effect": "allow" },
+      ],
+    },
+  },
+}
+```
+
+## Bawaan
+
+OpenCode menyertakan agen yang terlihat berikut:
+
+| Agen | Mode | Tujuan |
+| --- | --- | --- |
+| **Build** (`build`) | `primary` | Agen pengodean bawaan. Alat dan akses di luar ruang kerja diizinkan secara bawaan; pembacaan berkas lingkungan sensitif meminta persetujuan. |
+| **Plan** (`plan`) | `primary` | Menjelajah dan merencanakan tanpa mengedit berkas proyek biasa. Agen ini dapat menulis berkas rencana OpenCode saat diminta, dan perintah shell tetap dikendalikan izin. |
+| **General** (`general`) | `subagent` | Menangani riset dan pekerjaan multi-langkah dengan akses alat yang luas, tetapi tidak dapat menjalankan lebih banyak subagen. |
+| **Explore** (`explore`) | `subagent` | Mencari dan membaca kode atau sumber web tanpa mengedit berkas. |
+
+Timpa agen bawaan dengan memakai ID yang sama:
+
+```jsonc
+{
+  "agents": {
+    "build": {
+      "permissions": [
+        { "action": "shell", "resource": "git push *", "effect": "ask" },
+      ],
+    },
+  },
+}
+```
+
+Agen tersembunyi `compaction`, `title`, dan `summary` melakukan pemeliharaan dan tidak dapat dipilih langsung. V2 tidak memiliki agen `scout` bawaan.
+
+## Penggabungan
+
+Definisi agen digabungkan dalam urutan konfigurasi. Nilai skalar yang lebih baru mengganti nilai sebelumnya, peta permintaan digabungkan berdasarkan kunci, dan aturan izin ditambahkan:
+
+```jsonc
+{
+  "permissions": [
+    { "action": "shell", "resource": "*", "effect": "ask" },
+  ],
+  "agents": {
+    "build": {
+      "permissions": [
+        { "action": "shell", "resource": "git status", "effect": "allow" },
+      ],
+    },
+  },
+}
+```
+
+Izin global `permissions` berlaku sebelum aturan khusus agen, sehingga aturan agen yang lebih baru dapat memperhalusnya.
+
+## Opsi
+
+### Deskripsi
+
+`description` menjelaskan tujuan agen. Tambahkan ke subagen karena OpenCode menampilkannya kepada model yang memilih agen untuk dijalankan:
+
+```yaml
+description: Reviews database migrations for safety
+```
+
+### Mode
+
+`mode` menerima `primary`, `subagent`, atau `all`. Jika dihilangkan pada agen khusus baru, bawaannya `primary`:
+
+```yaml
+mode: all
+```
+
+### Model
+
+`model` memakai `provider/model` dengan `#variant` opsional:
+
+```yaml
+model: anthropic/claude-sonnet-5-5#high
+```
+
+Konfigurasi JSON juga menerima bentuk yang diperluas:
+
+```jsonc
+{
+  "agents": {
+    "reviewer": {
+      "model": {
+        "providerID": "anthropic",
+        "model": "claude-sonnet-5-5",
+        "variant": "high",
+      },
+    },
+  },
+}
+```
+
+- Subagen memakai modelnya yang terkonfigurasi, atau mewarisi model sesi induk saat tidak ada yang dikonfigurasi.
+- Sesi menyimpan model yang dipilihnya secara terpisah. Memilih agen utama berdasarkan ID tidak mengubah model tersebut.
+
+### Sistem
+
+`system` menetapkan prompt sistem agen. Nilai yang tidak kosong mengganti prompt dasar penyedia untuk agen tersebut:
+
+```jsonc
+{
+  "agents": {
+    "reviewer": { "system": "Review only. Do not modify files." },
+  },
+}
+```
+
+Instruksi proyek, keahlian, referensi, dan sumber instruksi lain tetap ditambahkan. Pada agen Markdown, taruh teks ini di isi dokumen alih-alih bidang frontmatter `system`.
+
+### Izin
+
+`permissions` adalah daftar aturan pencocokan yang berurutan:
+
+```jsonc
+{
+  "agents": {
+    "reviewer": {
+      "permissions": [
+        { "action": "*", "resource": "*", "effect": "deny" },
+        { "action": "read", "resource": "src/**", "effect": "allow" },
+      ],
+    },
+  },
+}
+```
+
+| Field | Arti |
+| --- | --- |
+| `action` | Tindakan alat atau izin. Wildcard didukung. |
+| `resource` | Jalur, perintah, ID agen, atau nilai lain yang dicocokkan oleh tindakan. Wildcard didukung. |
+| `effect` | `allow`, `ask`, atau `deny`. |
+
+Aturan yang cocok terakhir yang menang, jadi taruh aturan luas sebelum pengecualian. Tindakan yang umum meliputi:
+
+| Tindakan | Mencakup |
+| --- | --- |
+| `shell` | Perintah shell |
+| `edit` | Alat edit, write, dan patch |
+| `subagent` | Agen anak |
+| `read`, `glob`, `grep` | Alat penemuan lokal |
+| `webfetch`, `websearch` | Alat web |
+| `skill` | Pemuatan keahlian |
+
+Untuk resource `read`, `edit`, dan `external_directory`, OpenCode memperluas `~` dan `$HOME`:
+
+```jsonc
+{ "action": "read", "resource": "~/notes/**", "effect": "allow" }
+```
+
+Resource shell tetap berupa teks perintah mentah dan tidak memperluas nilai tersebut.
+
+### Langkah
+
+`steps` menetapkan jumlah maksimum langkah model yang positif:
+
+```yaml
+steps: 8
+```
+
+Pada langkah terakhir, OpenCode menghapus alat dan meminta model meringkas dalam teks. Input pengguna baru mengatur ulang jatah.
+
+### Tersembunyi
+
+`hidden` menghapus agen dari daftar biasa, penemuan interaktif, dan katalog subagen:
+
+```yaml
+hidden: true
+```
+
+Ini mengatur visibilitas, bukan keamanan. Gunakan izin untuk membatasi perilaku.
+
+### Warna
+
+`color` menetapkan warna UI agen dengan nilai hex enam digit:
+
+```yaml
+color: "#ff6b6b"
+```
+
+### Dinonaktifkan
+
+`disabled` menghapus agen bawaan atau khusus pada titik tersebut dalam pemuatan konfigurasi:
+
+```jsonc
+{
+  "agents": {
+    "plan": { "disabled": true },
+  },
+}
+```
+
+### Permintaan
+
+`request` menerima overlay header dan body JSON per agen:
+
+```jsonc
+{
+  "agents": {
+    "reviewer": {
+      "request": {
+        "headers": { "x-agent": "reviewer" },
+        "body": { "temperature": 0.1 },
+      },
+    },
+  },
+}
+```
+
+<Callout type="warning">
+  Runner sesi V2 mempertahankan nilai-nilai ini tetapi belum mengirimkannya dengan permintaan model. Konfigurasikan pengaturan
+  permintaan yang aktif pada penyedia, model, atau varian model.
+</Callout>
+
+Jangan memakai bidang tingkat atas lama seperti `temperature`, `top_p`, `prompt`, `permission`, `tools`, `disable`, atau `maxSteps` dalam konfigurasi agen V2 baru.

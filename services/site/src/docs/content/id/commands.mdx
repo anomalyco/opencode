@@ -1,0 +1,261 @@
+---
+title: "Perintah"
+description: "Ubah prompt menjadi perintah slash yang dapat dipakai ulang dalam Markdown atau JSON, dengan argumen, keluaran shell, dan lampiran."
+---
+
+Buat `.opencode/commands/review.md` untuk mengubah prompt menjadi `/review`:
+
+```md title=".opencode/commands/review.md"
+Review $ARGUMENTS for bugs and missing tests.
+```
+
+Jalankan dari TUI dengan target:
+
+```text
+/review src/auth.ts
+```
+
+OpenCode mengirim `Review src/auth.ts for bugs and missing tests.` sebagai prompt pengguna.
+
+## Markdown
+
+Tempatkan perintah global di `~/.config/opencode/commands/` dan perintah proyek di `.opencode/commands/`.
+
+```text
+~/.config/opencode/commands/review.md
+.opencode/commands/review.md
+```
+
+Hanya berkas `.md` yang ditemukan. Jalur bersarang menjadi nama perintah dengan pemisah `/`:
+
+```md title=".opencode/commands/team/review.md"
+Review $ARGUMENTS using the team's checklist.
+```
+
+Jalankan perintah bersarang sebagai `/team/review src/auth.ts`. Direktori tunggal lama `command/` juga ditemukan,
+tetapi gunakan `commands/` untuk berkas baru.
+
+Tambahkan frontmatter YAML saat perintah membutuhkan metadata. Isi Markdown yang sudah dipangkas selalu menjadi templat prompt.
+
+```md title=".opencode/commands/review.md"
+---
+description: Review code for correctness
+agent: plan
+model: anthropic/claude-sonnet-5-5#high
+---
+
+Review $ARGUMENTS. Report bugs first.
+```
+
+## JSON
+
+Definisikan perintah di bawah `commands` dalam [berkas konfigurasi](/config) JSON atau JSONC OpenCode apa pun. Setiap perintah memerlukan
+`template`.
+
+```jsonc title="opencode.jsonc"
+{
+  "$schema": "https://opencode.ai/config.json",
+  "commands": {
+    "review": {
+      "description": "Review code for correctness",
+      "template": "Review $ARGUMENTS. Report bugs first.",
+    },
+  },
+}
+```
+
+## Bidang
+
+Frontmatter Markdown dan entri JSON menerima bidang yang sama, kecuali Markdown mengambil `template` dari isi berkas.
+
+| Field | Wajib | Perilaku |
+| --- | --- | --- |
+| `template` | JSON saja | Templat prompt. |
+| `description` | Tidak | Teks yang ditampilkan di daftar perintah dan penemuan. |
+| `agent` | Tidak | Agen yang dipilih saat perintah dijalankan. |
+| `model` | Tidak | Timpa model dalam format `provider/model` atau `provider/model#variant`. |
+| `subagent` | Tidak | `true` menjalankan di sesi anak latar belakang; `false` memaksa sesi saat ini. |
+| `subtask` | Tidak | Alias usang untuk `subagent`. |
+
+Misalnya, perintah JSON ini menetapkan semua bidang opsional saat ini:
+
+```jsonc title="opencode.jsonc"
+{
+  "commands": {
+    "audit": {
+      "template": "Audit $ARGUMENTS.",
+      "description": "Audit a package",
+      "agent": "general",
+      "model": "anthropic/claude-sonnet-5-5#high",
+      "subagent": true,
+    },
+  },
+}
+```
+
+Jangan menaruh `template` di frontmatter Markdown; isi dokumen yang menyediakannya.
+
+## Argumen
+
+Gunakan `$ARGUMENTS` untuk seluruh string argumen persis seperti yang dimasukkan.
+
+```md title=".opencode/commands/component.md"
+Create a typed React component named $ARGUMENTS.
+```
+
+Untuk `/component Account Settings`, placeholder menjadi `Account Settings`.
+
+## Posisi
+
+Gunakan `$1`, `$2`, dan angka yang lebih tinggi untuk argumen posisional yang diurai. Kutip tunggal atau ganda mengelompokkan kata dan dihapus.
+
+```md title=".opencode/commands/check.md"
+Check $1. Focus on $2.
+```
+
+Untuk `/check src/auth.ts "error handling"`, `$1` menjadi `src/auth.ts` dan `$2` menjadi `error handling`.
+
+Placeholder dengan angka tertinggi memakai argumennya dan semua setelahnya. Posisi yang hilang menjadi string kosong.
+
+```md title=".opencode/commands/compare.md"
+Compare $1 with $2.
+```
+
+Untuk `/compare api stable branch`, OpenCode mengirim `Compare api with stable branch.`
+
+## Fallback
+
+Saat templat tidak memiliki `$ARGUMENTS` atau placeholder posisional, OpenCode menambahkan argumen yang tidak kosong setelah baris kosong.
+
+```md title=".opencode/commands/explain.md"
+Explain this code clearly.
+```
+
+Untuk `/explain src/cache.ts`, prompt menjadi:
+
+```text
+Explain this code clearly.
+
+src/cache.ts
+```
+
+## Shell
+
+Bungkus perintah shell dalam `!` diikuti backtick untuk menyisipkan keluarannya sebelum prompt dikirim.
+
+```md title=".opencode/commands/review-diff.md"
+Review this diff:
+
+!`git diff --stat && git diff`
+```
+
+OpenCode menjalankan setiap blok dengan shell yang dikonfigurasi di lokasi proyek aktif dan menyisipkan keluaran gabungannya.
+Placeholder argumen diperluas terlebih dahulu:
+
+```md title=".opencode/commands/history.md"
+Summarize these commits:
+
+!`git log --oneline -$1`
+```
+
+Untuk `/history 5`, shell menerima `git log --oneline -5`. Jangan menaruh argumen yang tidak tepercaya di dalam blok shell.
+
+<Callout type="warning">
+  Blok shell berjalan saat OpenCode mengevaluasi perintah, di luar alur izin alat agen. Hanya gunakan perintah dari
+  sumber yang Anda percayai.
+</Callout>
+
+## Lampiran
+
+Templat yang tersimpan tidak memperluas `@path`; teks itu tetap menjadi teks prompt biasa.
+
+```md title=".opencode/commands/readme.md"
+Review @README.md.
+```
+
+Untuk melampirkan berkas, tambahkan melalui kolom input saat menjalankan perintah. OpenCode mempertahankan lampiran kolom input tersebut
+saat mengirim prompt yang sudah diperluas.
+
+## Eksekusi
+
+Perintah memperluas argumen dan blok shell sebelum mengirim prompt pengguna yang persisten. Perintah berjalan di sesi saat ini secara
+bawaan.
+
+```md title=".opencode/commands/plan.md"
+---
+agent: plan
+---
+
+Plan $ARGUMENTS.
+```
+
+Menjalankan `/plan migration` mengalihkan sesi saat ini ke `plan` sebelum mengirim prompt.
+
+Pemilihan model mengikuti aturan berikut:
+
+1. `model` perintah menimpa semua model lain.
+2. Jika tidak, model terkonfigurasi dari agen perintah yang dipilih menimpa model yang aktif saat pemanggilan.
+3. Jika tidak, model sesi saat ini tetap aktif.
+
+Misalnya, perintah ini memilih agennya sekaligus model eksplisit:
+
+```md title=".opencode/commands/design.md"
+---
+agent: plan
+model: openai/gpt-6.1-sol#high
+---
+
+Design $ARGUMENTS.
+```
+
+## Latar belakang
+
+Setel `subagent: true` untuk menjalankan perintah di sesi anak latar belakang.
+
+```md title=".opencode/commands/audit.md"
+---
+description: Audit changes
+agent: general
+subagent: true
+---
+
+Audit $ARGUMENTS for bugs and missing tests.
+```
+
+Sesi induk tetap tersedia dan mempertahankan agen serta modelnya. OpenCode mengirim hasil atau kegagalan sesi anak kembali ke induk
+saat sesi anak selesai.
+
+| Nilai | Perilaku |
+| --- | --- |
+| `true` | Selalu gunakan sesi anak, bahkan saat agen yang dipilih memiliki `mode: primary`. |
+| `false` | Selalu gunakan sesi saat ini, bahkan saat agen yang dipilih memiliki `mode: subagent`. |
+| Omitted | Gunakan sesi anak hanya saat agen yang dipilih memiliki `mode: subagent`. |
+
+Sesi anak memakai model perintah, lalu model agen yang dipilih, lalu model induk. `subtask` lama tetap
+diterima; jika kedua bidang ada, `subagent` yang menang.
+
+```yaml
+subagent: false
+subtask: true
+```
+
+Contoh ini berjalan di sesi saat ini karena `subagent` diutamakan.
+
+## Pemuatan
+
+Perintah Markdown dan JSON berbagi satu registri. Sumber yang lebih baru menggantikan perintah sebelumnya dengan nama yang sama.
+
+```text
+~/.config/opencode/commands/review.md   # Lower priority
+.opencode/commands/review.md           # Replaces the global command
+```
+
+Sumber proyek diutamakan atas sumber global, dan sumber proyek yang lebih dekat diutamakan atas sumber leluhur.
+Definisi khusus juga dapat menggantikan perintah bawaan sebelumnya. OpenCode memuat ulang berkas perintah dan perubahan konfigurasi
+secara otomatis.
+
+```md title=".opencode/commands/review.md"
+Review only the staged changes: !`git diff --cached`
+```
+
+Menyimpan berkas ini memperbarui `/review` tanpa memulai ulang OpenCode.

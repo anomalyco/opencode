@@ -20,6 +20,7 @@ import { dict as no } from "~/i18n/no"
 import { dict as br } from "~/i18n/br"
 import { dict as th } from "~/i18n/th"
 import { dict as tr } from "~/i18n/tr"
+import { dict as id } from "~/i18n/id"
 import { content as zhContent } from "~/i18n/content/zh"
 import { content as zhtContent } from "~/i18n/content/zht"
 import { content as koContent } from "~/i18n/content/ko"
@@ -37,6 +38,7 @@ import { content as noContent } from "~/i18n/content/no"
 import { content as brContent } from "~/i18n/content/br"
 import { content as thContent } from "~/i18n/content/th"
 import { content as trContent } from "~/i18n/content/tr"
+import { content as idContent } from "~/i18n/content/id"
 
 register("en", { dict: en, content: {}, same: [] }, true)
 const languages = {
@@ -57,6 +59,7 @@ const languages = {
   br: [br, brContent],
   th: [th, thContent],
   tr: [tr, trContent],
+  id: [id, idContent],
 } as const
 for (const [locale, [dict, content]] of Object.entries(languages))
   register(locale as keyof typeof languages, payload(dict, content), true)

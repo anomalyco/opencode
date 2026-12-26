@@ -1,0 +1,270 @@
+---
+title: "Keahlian"
+description: "Tulis berkas SKILL.md yang memberi agen OpenCode instruksi yang dapat dipakai ulang untuk suatu tugas, dimuat hanya saat tugas membutuhkannya."
+---
+
+Buat keahlian untuk memberi agen instruksi yang dapat dipakai ulang bagi tugas tertentu. Taruh berkas `SKILL.md` di `.opencode/skills/<skill-id>` dan jelaskan kapan memakainya di `description`.
+
+```markdown title=".opencode/skills/git-release/SKILL.md"
+---
+name: Git Release
+description: Prepare release notes, version bumps, and GitHub releases
+---
+
+## Workflow
+
+1. Read `references/release-policy.md`.
+2. Summarize merged changes since the previous tag.
+3. Propose the version bump before changing files.
+4. Run `scripts/changelog.ts` only after the user approves the version.
+```
+
+OpenCode mengiklankan keahlian ini saat relevan. Agen kemudian dapat memuat instruksinya dengan alat `skill` alih-alih menambahkan setiap keahlian ke setiap prompt.
+
+## Membuat
+
+Simpan skrip, referensi, dan templat terkait di samping `SKILL.md`:
+
+```text
+.opencode/skills/
+└── git-release/
+    ├── SKILL.md
+    ├── scripts/
+    │   └── changelog.ts
+    └── references/
+        └── release-policy.md
+```
+
+Jalur yang ditulis di dalam keahlian bersifat relatif terhadap direktori yang berisi `SKILL.md`. Bentuk direktori disarankan karena memberi berkas pendukung direktori dasar privat.
+
+## Penemuan
+
+OpenCode otomatis mencari di lokasi berikut:
+
+| Cakupan               | Sumber                                 |
+| --------------------- | -------------------------------------- |
+| Global                | `~/.config/opencode/skills`            |
+| Kompatibilitas global | `~/.claude/skills`, `~/.agents/skills` |
+| Proyek                | `.opencode/skills`                     |
+| Kompatibilitas proyek | `.claude/skills`, `.agents/skills`     |
+
+Untuk sumber proyek, OpenCode mencari dari direktori saat ini hingga akar sistem berkas dan menyertakan direktori yang cocok di setiap tingkat.
+
+Setiap sumber dapat berisi salah satu bentuk:
+
+```text
+skills/
+├── review.md
+└── git-release/
+    └── SKILL.md
+```
+
+- Berkas Markdown harus berada di akar sumber, seperti `skills/review.md`.
+- Berkas yang bernama persis `SKILL.md` dapat bersarang di direktori pengelompokan, seperti `skills/git-release/SKILL.md` atau `skills/teams/release/SKILL.md`.
+- Direktori yang berisi `SKILL.md` adalah satu keahlian. OpenCode tidak mencari ke dalamnya untuk keahlian lain.
+- Berkas dan direktori tersembunyi serta `node_modules` dilewati.
+- Pencarian berhenti enam direktori di bawah akar sumber.
+
+## Sumber
+
+Tambahkan lebih banyak direktori lokal atau katalog HTTP dengan array `skills` di `opencode.json` atau `opencode.jsonc` apa pun:
+
+```jsonc title="opencode.jsonc"
+{
+  "$schema": "https://opencode.ai/config.json",
+  "skills": [
+    "./team-skills",
+    "~/shared/opencode-skills",
+    "/opt/company-skills",
+    "https://example.com/opencode/skills/",
+  ],
+}
+```
+
+| Nilai | Resolusi |
+| ----- | ---------- |
+| Jalur relatif | Dari direktori kerja OpenCode aktif, bukan berkas konfigurasi |
+| Jalur `~/` | Dari direktori home pengguna saat ini |
+| Jalur absolut | Dipakai apa adanya |
+| URL `http://` atau `https://` | Dimuat sebagai katalog HTTP |
+
+Setiap berkas konfigurasi yang ditemukan menyumbang entrinya. Array `skills` digabungkan, bukan diganti.
+
+Ruang kerja [OpenCode Console](/console) yang terhubung juga dapat berbagi keahlian.
+
+## Katalog
+
+Katalog HTTP adalah base URL dengan berkas `index.json`:
+
+```json title="index.json"
+{
+  "skills": [
+    {
+      "name": "git-release",
+      "version": "3",
+      "files": ["git-release.md", "references/release-policy.md"]
+    }
+  ]
+}
+```
+
+Untuk entri tersebut, OpenCode mengunduh setiap berkas dari `<base-url>/git-release/<file>`.
+
+| Aturan | Persyaratan |
+| ---- | ----------- |
+| Jalur | Harus aman, relatif, dan same-origin |
+| Berkas entri | Sertakan `SKILL.md` atau `<name>.md`, seperti `git-release.md` |
+| Pembaruan | Naikkan `version` saat berkas berubah agar OpenCode menyegarkan cache-nya |
+
+Setiap direktori keahlian yang diunduh menjadi akar sumber yang dinamai sesuai entri, sehingga `git-release.md` dan `SKILL.md` sama-sama memiliki ID `git-release`.
+
+## Frontmatter
+
+Gunakan frontmatter untuk menamai keahlian dan mengatur tempat kemunculannya:
+
+```markdown title="SKILL.md"
+---
+name: Git Release
+description: Prepare a repository release
+metadata:
+  opencode/autoinvoke: false
+---
+
+Prepare the changelog, version bump, tag, and release notes.
+```
+
+| Field                          | Perilaku                                                          |
+| ------------------------------ | ----------------------------------------------------------------- |
+| `name`                         | Nama tampilan; bawaannya ID yang diturunkan dari jalur            |
+| `description`                  | Ringkasan yang dipakai untuk menampilkan keahlian kepada model    |
+| `metadata.opencode/autoinvoke` | Setel ke `false` untuk menghilangkan keahlian dari daftar tersedia model |
+| `disable-model-invocation`     | Setel ke `true` untuk efek yang sama dengan `opencode/autoinvoke: false` |
+
+Semua frontmatter opsional saat runtime. Tambahkan `description` yang jelas saat model seharusnya menemukan keahlian; keahlian tanpa deskripsi tidak diiklankan.
+
+`opencode/autoinvoke: false` hanya menyembunyikan keahlian dari daftar tersedia model. Keahlian tetap terdaftar dan masih dapat dimuat secara eksplisit berdasarkan ID. Jika `disable-model-invocation` dan `opencode/autoinvoke` sama-sama disetel, `opencode/autoinvoke` yang menang. V2 menerima bidang portabilitas seperti `license` dan `compatibility` tetapi tidak menafsirkannya.
+
+## ID
+
+Jalur berkas menentukan ID keahlian. `name` di frontmatter hanya label tampilan.
+
+| Berkas                            | ID            |
+| --------------------------------- | ------------- |
+| `<source>/git-release.md`         | `git-release` |
+| `<source>/git-release/SKILL.md`   | `git-release` |
+| `<source>/teams/release/SKILL.md` | `release`     |
+
+ID bersifat persis dan peka huruf besar-kecil. Untuk keahlian portabel, gunakan ID kebab-case huruf kecil yang unik sepanjang 1–64 karakter dan selaraskan dengan nama direktori:
+
+```text
+^[a-z0-9]+(-[a-z0-9]+)*$
+```
+
+V2 saat ini tidak memberlakukan pola ini, rekomendasi 1–64 karakter, kecocokan antara `name` dan direktori, atau panjang deskripsi maksimum.
+
+## Prioritas
+
+Keahlian dipilih berdasarkan ID. Jika dua sumber mendefinisikan `git-release`, sumber yang terdaftar lebih akhir menyediakan keahlian yang dimuat OpenCode:
+
+```text
+~/.config/opencode/skills/git-release/SKILL.md  ← lower precedence
+.opencode/skills/git-release/SKILL.md           ← loaded
+```
+
+Sumber didaftarkan dari prioritas lebih rendah ke lebih tinggi:
+
+1. Keahlian bawaan
+2. `.claude/skills`, global dulu lalu dari leluhur terjauh menuju direktori saat ini
+3. `.agents/skills`, global dulu lalu dari leluhur terjauh menuju direktori saat ini
+4. `~/.config/opencode/skills`
+5. `.opencode/skills` proyek, dari leluhur terjauh menuju direktori saat ini
+6. Entri konfigurasi `skills` eksplisit, dalam prioritas konfigurasi dan urutan array
+
+Hindari ID duplikat kecuali Anda berniat menimpa keahlian sebelumnya.
+
+## Pemuatan
+
+Pada setiap langkah model, OpenCode mendaftar keahlian yang diizinkan yang memiliki deskripsi dan tidak menyetel `opencode/autoinvoke` ke `false`. Daftar itu hanya mencakup ID, nama, dan deskripsi, bukan isi Markdown lengkap.
+
+Model memuat keahlian dengan memanggil alat `skill` dengan ID persisnya:
+
+```json title="skill tool input"
+{
+  "id": "git-release"
+}
+```
+
+OpenCode kemudian:
+
+1. Memilih definisi saat ini untuk ID tersebut.
+2. Memeriksa izin `skill` agen yang dipilih.
+3. Menambahkan isi Markdown, tanpa frontmatter, ke percakapan.
+4. Menyediakan direktori dasar keahlian dan sampel hingga sepuluh jalur berkas pendukung.
+
+Untuk memuat keahlian sendiri, sebutkan di prompt Anda sebagai `@skill-id`.
+
+Isi berkas pendukung tidak dimuat otomatis. Agen membacanya saat keahlian mengarahkannya untuk melakukannya. Sampel berkas tersedia untuk keahlian `SKILL.md` berbasis direktori; keahlian Markdown datar tidak menerima daftar berkas tetangga.
+
+## Izin
+
+Gunakan tindakan `skill` dan ID keahlian sebagai resource. Aturan berjalan berurutan, dan aturan yang cocok terakhir yang menang:
+
+```jsonc title="opencode.jsonc"
+{
+  "permissions": [
+    { "action": "skill", "resource": "*", "effect": "allow" },
+    { "action": "skill", "resource": "internal-*", "effect": "deny" },
+    { "action": "skill", "resource": "experimental-*", "effect": "ask" },
+  ],
+}
+```
+
+| Efek | Perilaku |
+| ------ | -------- |
+| `allow` | Mengiklankan dan memuat keahlian yang cocok tanpa persetujuan |
+| `ask` | Mengiklankan keahlian yang cocok dan bertanya sebelum memuatnya |
+| `deny` | Menyembunyikan keahlian yang cocok dari model dan menolak pemuatan |
+
+Tempatkan aturan yang sama di bawah `agents.<id>.permissions` untuk menerapkannya hanya ke satu agen.
+
+## Keahlian MCP
+
+[Server MCP](/mcp-servers) yang terhubung dan menawarkan keahlian melalui ekstensi `io.modelcontextprotocol/skills` menambahkannya sebagai `<server>:<skill>`, seperti `team:deploy`. Keahlian itu diiklankan dan dimuat seperti keahlian lain, tanpa prompt. Tidak ada yang dibaca dari server sampai suatu keahlian atau salah satu berkasnya dipakai, dan setiap berkas diperiksa terhadap ukuran dan digest yang dicantumkan server.
+
+Untuk bertanya sebelum setiap versi baru keahlian MCP dimuat, tambahkan aturan ini setelah izin `skill` yang lebih luas:
+
+```jsonc title="opencode.jsonc"
+{
+  "permissions": [{ "action": "skill", "resource": "*@sha256:*", "effect": "ask" }],
+}
+```
+
+Keahlian MCP diperiksa sebagai ID-nya dan `<id>@sha256:<hash>`, dengan hash mencakup berkas-berkasnya. Memilih **Allow always** menyimpan versi persis itu untuk proyek, sehingga OpenCode bertanya lagi saat server mengubah keahlian. Keahlian dari direktori lokal dan katalog tidak berversi, jadi aturan itu tidak cocok dengan keduanya.
+
+Izin adalah preferensi pengguna. Aturan di bawah `agents.<id>.permissions` berjalan setelah setiap aturan tingkat atas, termasuk aturan terkelola, sehingga konfigurasi pengguna dapat mengizinkan apa yang ditanyakan aturan `ask` terkelola. Untuk memblokir keahlian MCP, gunakan [kebijakan](/policies) terkelola dengan `skill.use`:
+
+```jsonc
+{
+  "policies": [{ "action": "skill.use", "resource": "*:*", "effect": "deny" }],
+}
+```
+
+`*:*` cocok dengan setiap ID `<server>:<skill>`; gunakan `team:*` untuk memblokir keahlian satu server. Keahlian yang ditolak dihapus untuk setiap agen, dan konfigurasi pengguna atau proyek tidak dapat mengizinkannya kembali.
+
+## Pemecahan masalah
+
+Misalnya, ID keahlian ini adalah `release`, bukan nama frontmatter-nya `Git Release`:
+
+```text
+.opencode/skills/release/SKILL.md
+                      └─ ID: release
+```
+
+Jika keahlian hilang atau memuat konten yang salah:
+
+1. Pastikan berkas berupa `*.md` di akar atau berkas bersarang bernama persis `SKILL.md`.
+2. Periksa ID peka huruf besar-kecil yang diturunkan dari jalur, bukan `name` di frontmatter.
+3. Tambahkan `description` jika model seharusnya menemukan keahlian.
+4. Periksa `opencode/autoinvoke` dan izin `skill` agen yang dipilih.
+5. Cari sumber lebih akhir yang mendefinisikan ID yang sama.
+6. Untuk katalog HTTP, verifikasi `index.json`, jalur berkas same-origin, dan `version` yang berubah.
