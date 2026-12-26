@@ -467,6 +467,9 @@ function describe(status: number, message: string, body: string) {
   // Scope, disabled-API and client errors are configuration problems, not plan eligibility.
   // The reason can sit in error.details, so check the whole body.
   if (/scope|SERVICE_DISABLED|serviceusage|oauth client is not authorized/i.test(body)) return
+  // Google asks some accounts to verify once before using the Gemini API; that is not a plan problem.
+  if (/must be verified|verify-account/i.test(message))
+    return "Google needs you to verify your account before it can use the Gemini API. Verify it at https://aistudio.google.com/verify-account, then try again."
   return `Your Google account doesn't have an eligible ${name}. Upgrade to ${plan} at ${plansURL} or use a Gemini API key.`
 }
 
