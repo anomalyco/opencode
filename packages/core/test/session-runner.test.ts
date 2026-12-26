@@ -6077,9 +6077,10 @@ describe("SessionRunnerLLM", () => {
       "x-opencode-session": sessionID,
       "x-opencode-client": "opencode",
     })
+    expect(s.requests[0]?.affinity).toBe(sessionID)
   })
 
-  scenario("uses parent cache affinity for child model requests", function* (s) {
+  scenario("caches child model requests apart from their parent", function* (s) {
     const parentID = Session.ID.make("ses_runner_parent")
 
     yield* s.db
@@ -6093,12 +6094,12 @@ describe("SessionRunnerLLM", () => {
     expect(s.requests[0]?.http?.headers).toMatchObject({
       "x-opencode-session-id": sessionID,
       "x-opencode-parent-session-id": parentID,
-      "x-session-affinity": parentID,
-      "X-Session-Id": parentID,
+      "x-session-affinity": s.requests[0]?.affinity,
+      "X-Session-Id": s.requests[0]?.affinity,
       "x-parent-session-id": parentID,
       "x-opencode-session": parentID,
     })
-    expect(s.requests[0]?.affinity).toBe(parentID)
+    expect(s.requests[0]?.affinity).toMatch(/^sub_[0-9a-f]{32}$/)
   })
 
   scenario("runs different sessions concurrently", function* (s) {
