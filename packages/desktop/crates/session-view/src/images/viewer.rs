@@ -112,9 +112,15 @@ pub struct Viewing {
     pub(crate) dragged: Dragged,
     /// The gallery or agent reply images it was opened from, which ← and → step through.
     pub(crate) strip: Option<GalleryStrip>,
+    in_dialog: bool,
 }
 
 impl Viewing {
+    /// Whether the thumbnail opened this preview inside a dialog.
+    pub fn in_dialog(&self) -> bool {
+        self.in_dialog
+    }
+
     /// The viewed image's shared-element id.
     pub fn id(&self) -> &str {
         &self.id
@@ -136,6 +142,7 @@ impl Viewing {
             natural,
             dragged: Dragged::File(file),
             strip,
+            in_dialog: false,
         }
     }
 
@@ -159,6 +166,7 @@ impl Viewing {
             natural,
             dragged: Dragged::Markdown { directory, src },
             strip,
+            in_dialog: false,
         }
     }
 }
@@ -169,6 +177,7 @@ pub struct Strip {
     pub(crate) key: String,
     pub(crate) files: Arc<[Attachment]>,
     pub(crate) at: usize,
+    in_dialog: bool,
 }
 
 impl Strip {
@@ -177,7 +186,14 @@ impl Strip {
             key: key.into(),
             files,
             at,
+            in_dialog: false,
         }
+    }
+
+    /// Present the viewer above the thumbnail's enclosing dialog.
+    pub fn in_dialog(mut self, in_dialog: bool) -> Self {
+        self.in_dialog = in_dialog;
+        self
     }
 
     /// The open image's shared-element id.
@@ -565,13 +581,15 @@ fn build_attachment_viewing(
     reply: Option<GalleryStrip>,
 ) -> Viewing {
     let gallery = reply.unwrap_or_else(|| GalleryStrip::from_strip(strip));
-    Viewing::for_attachment(
+    let mut viewing = Viewing::for_attachment(
         store,
         id.to_owned(),
         strip.files[strip.at].clone(),
         image.clone(),
         Some(gallery),
-    )
+    );
+    viewing.in_dialog = strip.in_dialog;
+    viewing
 }
 
 #[inline(never)]
