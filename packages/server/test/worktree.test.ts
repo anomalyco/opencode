@@ -2,14 +2,26 @@ import fs from "node:fs/promises"
 import path from "node:path"
 import { $ } from "bun"
 import { expect, test } from "bun:test"
-import { Effect, Scope } from "effect"
+import { SdkPlugins } from "@opencode/core/plugin/sdk"
+import { Plugin } from "@opencode/plugin/effect"
+import { Context, Deferred, Effect, Scope } from "effect"
 import { tmpdir } from "../../core/test/fixture/tmpdir"
+import { serveRoutes } from "./fixture/routes"
 import { startServer } from "./fixture/server"
 import { OpenCode } from "@opencode/client"
 import { initRepo } from "../../core/test/fixture/git"
 
 const live = <A, E>(name: string, body: () => Effect.Effect<A, E, Scope.Scope>, timeout?: number) =>
   test.concurrent(name, () => Effect.runPromise(Effect.scoped(body())), timeout)
+
+const makeClient = (handler: (request: Request) => Promise<Response>, headers?: Record<string, string>) =>
+  OpenCode.make({
+    baseUrl: "http://opencode.local",
+    ...(headers === undefined ? {} : { headers }),
+    fetch: Object.assign((input: string | URL | Request, init?: RequestInit) => handler(new Request(input, init)), {
+      preconnect: fetch.preconnect,
+    }),
+  })
 
 live("list and refresh read saved inventory even when its checkout is missing, without booting a location", () =>
   Effect.gen(function* () {
@@ -133,10 +145,15 @@ live(
         await fs.mkdir(config)
         await Bun.write(path.join(config, "opencode.json"), JSON.stringify({ worktree: { directory: destination } }))
       })
-      const server = yield* startServer(config)
-      const api = OpenCode.make({
-        baseUrl: server.base,
-        headers: { ...server.headers, "x-opencode-directory": encodeURIComponent("/unrelated-missing-directory") },
+      const server = yield* serveRoutes({
+        database: { path: ":memory:" },
+        config: { directory: config },
+        fs: { filewatcher: false },
+        models: { fetch: false },
+      })
+      yield* server.pluginsLoaded(project)
+      const api = makeClient(server.handler, {
+        "x-opencode-directory": encodeURIComponent("/unrelated-missing-directory"),
       })
       yield* Effect.promise(async () => {
         const session = await api.session.create({ location: { directory: project } })
@@ -183,20 +200,28 @@ live(
           }),
         )
       })
-      const server = yield* startServer(config)
-      const api = OpenCode.make({ baseUrl: server.base, headers: server.headers })
-      yield* Effect.promise(async () => {
+      const server = yield* serveRoutes({
+        database: { path: ":memory:" },
+        config: { directory: config },
+        fs: { filewatcher: false },
+        models: { fetch: false },
+      })
+      const api = makeClient(server.handler)
+      const session = yield* Effect.promise(async () => {
         const a = await api.session.create({ location: { directory: nested } })
         const b = await api.session.create({ location: { directory: second } })
         expect(a.projectID).toBe(b.projectID)
-        const projectID = a.projectID
-        const custom = await api.worktree.create({ projectID, name: "custom" })
-        const builtin = await api.worktree.create({ projectID, from: second, name: "other-clone" })
+        return { projectID: a.projectID, otherProjectID: b.projectID }
+      })
+      yield* server.pluginsLoaded(first)
+      const created = yield* Effect.promise(async () => {
+        const custom = await api.worktree.create({ projectID: session.projectID, name: "custom" })
+        const builtin = await api.worktree.create({ projectID: session.projectID, from: second, name: "other-clone" })
         expect(custom.directory).toBe(path.join(destination, "custom"))
         expect(builtin.directory).toBe(path.join(destination, "other-clone"))
-        const otherRows = await api.worktree.list({ projectID: b.projectID })
+        const otherRows = await api.worktree.list({ projectID: session.otherProjectID })
         expect(otherRows).toContainEqual({ directory: custom.directory, strategy: "test-copy" })
-        const rows = await api.worktree.list({ projectID })
+        const rows = await api.worktree.list({ projectID: session.projectID })
         expect(rows).toContainEqual({
           directory: custom.directory,
           strategy: "test-copy",
@@ -205,11 +230,15 @@ live(
 
         await Bun.write(path.join(custom.directory, "dirty.txt"), "keep me")
         await api.debug.location.evict({ location: { directory: first } })
-        const remove = new URL("/api/worktree", server.base)
-        const failure = await fetch(remove, {
+        return { custom, builtin, rows }
+      })
+      yield* server.pluginsLoaded(first)
+      yield* Effect.promise(async () => {
+        const remove = new URL("/api/worktree", "http://opencode.local")
+        const failure = await server.fetch(remove, {
           method: "DELETE",
-          headers: { ...server.headers, "content-type": "application/json" },
-          body: JSON.stringify({ projectID, directory: custom.directory, force: false }),
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ projectID: session.projectID, directory: created.custom.directory, force: false }),
         })
         expect(failure.status).toBe(400)
         expect(await failure.json()).toMatchObject({
@@ -217,21 +246,21 @@ live(
           name: "WorktreeError",
           data: { forceRequired: true },
         })
-        expect(await Bun.file(path.join(custom.directory, "dirty.txt")).text()).toBe("keep me")
-        expect(await api.worktree.list({ projectID })).toEqual(rows)
+        expect(await Bun.file(path.join(created.custom.directory, "dirty.txt")).text()).toBe("keep me")
+        expect(await api.worktree.list({ projectID: session.projectID })).toEqual(created.rows)
         expect(await api.debug.location.list()).toContainEqual({ directory: first })
 
         await api.worktree.remove({
-          projectID,
-          directory: custom.directory,
+          projectID: session.projectID,
+          directory: created.custom.directory,
           force: true,
         })
         await api.worktree.remove({
-          projectID,
-          directory: builtin.directory,
+          projectID: session.projectID,
+          directory: created.builtin.directory,
           force: false,
         })
-        expect((await api.worktree.list({ projectID })).filter((row) => row.strategy)).toEqual([])
+        expect((await api.worktree.list({ projectID: session.projectID })).filter((row) => row.strategy)).toEqual([])
       })
     }),
   30_000,
@@ -261,10 +290,16 @@ live(
           }),
         )
       })
-      const server = yield* startServer(path.join(tmp.path, "config"))
-      const api = OpenCode.make({ baseUrl: server.base, headers: server.headers })
+      const server = yield* serveRoutes({
+        database: { path: ":memory:" },
+        config: { directory: path.join(tmp.path, "config") },
+        fs: { filewatcher: false },
+        models: { fetch: false },
+      })
+      const api = makeClient(server.handler)
+      const session = yield* Effect.promise(() => api.session.create({ location: { directory: source } }))
+      yield* server.pluginsLoaded(source)
       yield* Effect.promise(async () => {
-        const session = await api.session.create({ location: { directory: source } })
         await api.worktree.refresh({ projectID: session.projectID })
         expect(await api.worktree.list({ projectID: session.projectID })).toContainEqual({
           directory: path.join(destination, "delegated"),
@@ -273,4 +308,43 @@ live(
       })
     }),
   30_000,
+)
+
+live(
+  "refresh returns immediately without waiting for slow plugin activation on a cold location",
+  () =>
+    Effect.gen(function* () {
+      const tmp = yield* Effect.acquireDisposable(Effect.promise(() => tmpdir("opencode-worktree-async-")))
+      const repo = path.join(tmp.path, "repo")
+      yield* Effect.promise(async () => {
+        await fs.mkdir(repo)
+        await initRepo(repo)
+      })
+      const started = yield* Deferred.make<void>()
+      const release = yield* Deferred.make<void>()
+      const server = yield* serveRoutes({
+        database: { path: ":memory:" },
+        config: { directory: path.join(tmp.path, "config") },
+        fs: { filewatcher: false },
+        models: { fetch: false },
+      })
+      yield* Context.get(server.context, SdkPlugins.Service).register(
+        Plugin.define({
+          id: "slow-worktree-test",
+          effect: () =>
+            Effect.gen(function* () {
+              yield* Deferred.succeed(started, undefined)
+              yield* Deferred.await(release)
+            }),
+        }),
+      )
+      yield* Effect.addFinalizer(() => Deferred.succeed(release, undefined).pipe(Effect.asVoid))
+      const api = makeClient(server.handler)
+      const session = yield* Effect.promise(() => api.session.create({ location: { directory: repo } }))
+      yield* Effect.promise(() => api.worktree.refresh({ projectID: session.projectID })).pipe(
+        Effect.timeout("5 seconds"),
+      )
+      yield* Deferred.await(started).pipe(Effect.timeout("5 seconds"))
+    }),
+  15_000,
 )
