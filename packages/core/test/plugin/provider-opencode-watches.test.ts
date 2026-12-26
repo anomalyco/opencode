@@ -12,6 +12,7 @@ import { OpencodePlugin } from "@opencode/core/plugin/provider/opencode"
 import { OpencodeWatches } from "@opencode/core/plugin/provider/opencode-watches"
 import { Session } from "@opencode/core/session"
 import { SyntheticConflictError } from "@opencode/core/session/error"
+import { SessionInbox } from "@opencode/core/session/inbox"
 import { SessionMessage } from "@opencode/core/session/message"
 import { Tool } from "@opencode/core/tool"
 import { Agent } from "@opencode/core/agent"
@@ -615,8 +616,8 @@ describe("OpencodePlugin event watches", () => {
           expect(wakes.map((wake) => wake.resume)).toEqual([true, true, true, true, true, false])
           expect(wakes.slice(3).map((wake) => wake.description)).toEqual([
             "acme/app#1 on GitHub",
-            "acme/app#1 on GitHub (further updates wait for your next prompt)",
-            "acme/app#1 on GitHub (further updates wait for your next prompt)",
+            "acme/app#1 on GitHub (further updates wait for a later wake or prompt)",
+            "acme/app#1 on GitHub (further updates wait for a later wake or prompt)",
           ])
 
           yield* hooks.trigger("session", "prompt", {
@@ -631,15 +632,61 @@ describe("OpencodePlugin event watches", () => {
       ),
   )
 
-  it.effect("tells the agent in the text it reads when updates stop waking it", () =>
+  it.effect("tells the agent in the text it reads when updates are held", () =>
     withConsole({}, (console) =>
       Effect.gen(function* () {
         const { host, wakes } = yield* start(console)
         const session = yield* host.session.create({})
         yield* waitUntil(Effect.sync(() => console.state.opens === 1))
         for (const index of [1, 2, 3, 4, 5, 6]) yield* deliver(console, watchEvent(session.id, `evt_${index}`))
-        const paused = "Further updates won't wake this session until the user's next prompt."
-        expect(wakes.map((wake) => wake.text.includes(paused))).toEqual([false, false, false, false, true, true])
+        const held =
+          "Further updates beyond the wake limit are held without waking this session; they are delivered with the next wake or the user's next prompt, and the limit can clear without a prompt. If you're waiting on one, tell the user updates are paused, not stopped."
+        expect(wakes.map((wake) => wake.text.includes(held))).toEqual([false, false, false, false, true, true])
+      }),
+    ),
+  )
+
+  it.effect("delivers held updates with the next wake instead of on their own", () =>
+    withConsole({}, (console) =>
+      Effect.gen(function* () {
+        const { host, wakes } = yield* start(console)
+        const inbox = yield* SessionInbox.Service
+        const sessions = yield* Session.Service
+        const session = yield* host.session.create({})
+        yield* waitUntil(Effect.sync(() => console.state.opens === 1))
+        for (const index of [1, 2, 3, 4, 5]) {
+          yield* deliver(console, watchEvent(session.id, `evt_${index}`))
+          // Each allowed wake starts a run that promotes its steering update.
+          expect(yield* inbox.promote(session.id, "steer")).toBe(1)
+        }
+        for (const index of [6, 7]) yield* deliver(console, watchEvent(session.id, `evt_${index}`))
+        expect(wakes.slice(-2).map((wake) => wake.resume)).toEqual([false, false])
+        const pending = yield* inbox.list(session.id)
+        expect(pending.map((item) => [item.type, item.delivery])).toEqual([
+          ["synthetic", "steer"],
+          ["synthetic", "steer"],
+        ])
+        expect(
+          pending.map((item) =>
+            item.type === "synthetic" ? item.payload.text.includes("updates are paused, not stopped") : false,
+          ),
+        ).toEqual([true, true])
+        expect(yield* sessions.messages({ sessionID: session.id, order: "asc" })).toHaveLength(5)
+
+        yield* TestClock.adjust("10 minutes")
+        yield* deliver(console, watchEvent(session.id, "evt_8"))
+        expect(wakes.at(-1)?.resume).toBe(true)
+        expect(yield* inbox.promote(session.id, "steer")).toBe(3)
+        expect(yield* inbox.list(session.id)).toEqual([])
+        const messages = yield* sessions.messages({ sessionID: session.id, order: "asc" })
+        expect(messages).toHaveLength(8)
+        expect(
+          messages
+            .slice(5)
+            .map((message) =>
+              message.type === "synthetic" ? message.text.includes("updates are paused, not stopped") : false,
+            ),
+        ).toEqual([true, true, false])
       }),
     ),
   )
