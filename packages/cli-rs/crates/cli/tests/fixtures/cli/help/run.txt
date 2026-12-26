@@ -5,7 +5,7 @@
   [36mopencode run [flags] [<message...>][0m
 
 [1mARGUMENTS[0m
-  [32mmessage...[0m [2mstring[0m    Message to send[2m (optional)[0m
+  [32mmessage...[0m [2mstring[0m    Message to send. Piped stdin is appended to this message[2m (optional)[0m
 
 [1mFLAGS[0m
   [32m--continue[0m, [32m-c[0m            Continue the last session

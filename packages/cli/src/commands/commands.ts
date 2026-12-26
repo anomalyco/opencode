@@ -422,7 +422,7 @@ const Root = Spec.make(typeof OPENCODE_CLI_NAME === "string" ? OPENCODE_CLI_NAME
       globalFlags: ServerFlags,
       params: {
         message: Argument.String("message").pipe(
-          Argument.withDescription("Message to send"),
+          Argument.withDescription("Message to send. Piped stdin is appended to this message"),
           Argument.variadic({ min: 0 }),
         ),
         continue: Flag.Boolean("continue").pipe(
