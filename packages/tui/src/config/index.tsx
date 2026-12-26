@@ -462,6 +462,12 @@ export function useCompactionFoldExperiment() {
   return () => config.data.experimental?.compaction_fold === true
 }
 
+/** Reactive accessor for the temporary "session-history" experiment. */
+export function useSessionHistoryExperiment() {
+  const config = useConfig()
+  return () => config.data.experimental?.["session-history"] === true
+}
+
 /** Reactive accessor for the temporary "client-mcp" experiment. */
 export function useClientMcpExperiment() {
   const config = useConfig()

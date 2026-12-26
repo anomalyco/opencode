@@ -174,7 +174,7 @@ fn prompt_history_under_contention() {
     assert_all(&history, "b");
     let loaded = jsonl::History::load(&dir);
     assert_eq!(std::fs::read_to_string(&file).unwrap().lines().count(), jsonl::MAX_HISTORY_ENTRIES);
-    assert_eq!(json!(loaded.entries().iter().map(|entry| &entry["text"]).collect::<Vec<_>>()), history);
+    assert_eq!(json!(loaded.entries(None).iter().map(|entry| &entry["text"]).collect::<Vec<_>>()), history);
     assert!(leftovers(&dir).is_empty(), "{:?}", leftovers(&dir));
     eprintln!(
         "prompt-history.jsonl: {below} reads below the limit, {at} past it, all whole; {} lines before the load trimmed it",
