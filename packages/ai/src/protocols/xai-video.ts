@@ -6,7 +6,8 @@ import { mergeJsonRecords } from "../schema/index.js"
 import { type VideoModel, VideoResponse, type VideoRequest } from "../video.js"
 import { JsonObject, ProviderShared, lenient, optionalNull } from "./shared.js"
 
-const route = MediaProtocol.identity({ id: "xai-video", name: "xAI Video", provider: "xai" })
+// Shared wire protocol: keep user-facing messages neutral so hosted/custom models aren't attributed to xAI.
+const route = MediaProtocol.identity({ id: "xai-video", name: "Video", provider: "xai" })
 export const DEFAULT_BASE_URL = "https://api.x.ai/v1"
 export const PATH = "/videos/generations"
 export const EDIT_PATH = "/videos/edits"
@@ -100,8 +101,8 @@ const FAILURE = {
 // 5. Request body construction
 // ---------------------------------------------------------------------------
 
-const mediaInput = (asset: Media.Asset) =>
-  ProviderShared.mediaReference(asset, route.provider, route.name).pipe(
+const mediaInput = (asset: Media.Asset, label: string) =>
+  ProviderShared.mediaReference(asset, route.provider, label).pipe(
     Effect.map((reference) => (reference.type === "ref" ? { file_id: reference.value } : { url: reference.value })),
   )
 
@@ -112,19 +113,20 @@ const nativeOptions = (options: XAIVideoOptions | undefined) => {
 }
 
 const fromRequest = Effect.fn("XAIVideo.fromRequest")(function* (request: Request) {
+  const label = request.model.id || "This video model"
   const references = request.references ?? []
   if (references.some((asset) => asset.kind === "video"))
-    return yield* route.unsupported("video.references", `${route.name} has no reference video input`)
-  const image = request.start === undefined ? undefined : yield* mediaInput(request.start)
-  const lastFrame = request.end === undefined ? undefined : yield* mediaInput(request.end)
+    return yield* route.unsupported("video.references", `${label} does not support reference video input`)
+  const image = request.start === undefined ? undefined : yield* mediaInput(request.start, label)
+  const lastFrame = request.end === undefined ? undefined : yield* mediaInput(request.end, label)
   const images = yield* Effect.forEach(
     references.filter((asset) => asset.kind !== "audio"),
-    mediaInput,
+    (asset) => mediaInput(asset, label),
   )
   const audios = yield* Effect.forEach(
     references.filter((asset) => asset.kind === "audio"),
     (asset) =>
-      ProviderShared.mediaReference(asset, route.provider, route.name).pipe(
+      ProviderShared.mediaReference(asset, route.provider, label).pipe(
         Effect.map((reference) => ({ url: reference.value })),
       ),
   )
@@ -222,9 +224,8 @@ const decodeResult = Effect.fn("XAIVideo.decodeResult")(function* (
   // `respect_moderation: false` marks a filtered result; a URL may still be present, so only a missing one fails.
   const moderated = decoded.video?.respect_moderation === false
   const url = decoded.video?.url || undefined
-  if (url === undefined && moderated)
-    return yield* output.contentPolicy(`${route.name} withheld the video for moderation`)
-  if (url === undefined) return yield* output.invalid(`${route.name} completed without a video URL`)
+  if (url === undefined && moderated) return yield* output.contentPolicy("Video was withheld for moderation")
+  if (url === undefined) return yield* output.invalid("Video generation completed without a video URL")
   const duration = decoded.video?.duration ?? undefined
   const width = decoded.video?.width ?? undefined
   const height = decoded.video?.height ?? undefined

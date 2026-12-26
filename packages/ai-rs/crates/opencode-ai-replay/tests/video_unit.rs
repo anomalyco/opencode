@@ -263,7 +263,10 @@ async fn xai_video_start_modes_validation_and_no_submit_retry() {
         e_ref_vid.reason(),
         AiErrorReason::Unsupported { .. }
     ));
-    assert!(e_ref_vid.message().contains("reference video"));
+    assert_eq!(
+        e_ref_vid.message(),
+        "grok-imagine-video-1.5 does not support reference video input"
+    );
 
     let e_start_vid = c_no
         .video()
@@ -582,7 +585,7 @@ async fn xai_video_status_result_cancel_terminals_poll_stream_and_retries() {
     ));
     assert_eq!(
         err_pend.message(),
-        "xAI Video generation req_1 has not finished; await it before reading the result"
+        "Video generation req_1 has not finished; await it before reading the result"
     );
     assert!(err_pend.body().unwrap().contains("\"pending\""));
 
@@ -591,37 +594,37 @@ async fn xai_video_status_result_cancel_terminals_poll_stream_and_retries() {
         (
             json!({ "status": "failed", "error": { "code": "invalid_argument", "message": "Prompt cannot be empty." } }),
             "InvalidRequest",
-            "xAI Video generation failed (invalid_argument): Prompt cannot be empty.",
+            "Video generation failed (invalid_argument): Prompt cannot be empty.",
         ),
         (
             json!({ "status": "failed", "error": { "code": "failed_precondition", "message": "Extension is not supported." } }),
             "InvalidRequest",
-            "xAI Video generation failed (failed_precondition): Extension is not supported.",
+            "Video generation failed (failed_precondition): Extension is not supported.",
         ),
         (
             json!({ "status": "failed", "error": { "code": "imagine:content-moderated", "message": "Generated video rejected by content moderation." } }),
             "ContentFilter",
-            "xAI Video generation failed (imagine:content-moderated): Generated video rejected by content moderation.",
+            "Video generation failed (imagine:content-moderated): Generated video rejected by content moderation.",
         ),
         (
             json!({ "status": "failed", "error": { "code": "permission_denied", "message": "Team lacks access." } }),
             "Authentication",
-            "xAI Video generation failed (permission_denied): Team lacks access.",
+            "Video generation failed (permission_denied): Team lacks access.",
         ),
         (
             json!({ "status": "failed", "error": { "code": "service_unavailable", "message": "Overloaded." } }),
             "Provider",
-            "xAI Video generation failed (service_unavailable): Overloaded.",
+            "Video generation failed (service_unavailable): Overloaded.",
         ),
         (
             json!({ "status": "failed", "error": { "code": "constructor", "message": "Future code." } }),
             "Provider",
-            "xAI Video generation failed (constructor): Future code.",
+            "Video generation failed (constructor): Future code.",
         ),
         (
             json!({ "status": "expired" }),
             "JobIncomplete",
-            "xAI Video generation req_1 expired",
+            "Video generation req_1 expired",
         ),
     ];
     for (body, expected_tag, expected_msg) in terminals {
@@ -761,6 +764,68 @@ async fn xai_video_status_result_cancel_terminals_poll_stream_and_retries() {
     assert_eq!(info.width, Some(1280));
     assert_eq!(info.height, Some(720));
     assert_eq!(info.duration_seconds, None);
+
+    // Custom-hosted models using the shared xai-video wire protocol do not attribute errors to xAI
+    let custom = xai::Xai::from_env()
+        .api_key("test")
+        .base_url("https://gateway.test/xai/v1")
+        .video("custom-video");
+    let c_custom_no_net = Client::builder()
+        .transport(Arc::new(ScriptedTransport::new(|_, _| {
+            panic!("should not send")
+        })))
+        .build()
+        .unwrap();
+    let custom_ref_err = c_custom_no_net
+        .video()
+        .start(VideoRequest::new(custom.clone(), "x").reference(
+            MediaAsset::from_url("https://example.test/motion.mp4").media_type("video/mp4"),
+        ))
+        .await
+        .unwrap_err();
+    assert_eq!(
+        custom_ref_err.message(),
+        "custom-video does not support reference video input"
+    );
+    assert!(
+        !custom_ref_err
+            .message()
+            .to_ascii_lowercase()
+            .contains("xai")
+    );
+
+    for (body, expected) in [
+        (
+            json!({ "status": "pending", "progress": 40 }),
+            "Video generation req_1 has not finished; await it before reading the result",
+        ),
+        (
+            json!({ "status": "failed", "error": { "message": "boom" } }),
+            "Video generation failed: boom",
+        ),
+        (
+            json!({ "status": "expired" }),
+            "Video generation req_1 expired",
+        ),
+        (
+            json!({ "status": "done", "video": { "respect_moderation": false } }),
+            "Video was withheld for moderation",
+        ),
+        (
+            json!({ "status": "done", "video": {} }),
+            "Video generation completed without a video URL",
+        ),
+    ] {
+        let cc = Client::builder()
+            .transport(Arc::new(ScriptedTransport::new(move |_, _| {
+                json_resp(200, body.clone())
+            })))
+            .build()
+            .unwrap();
+        let err = cc.video().result(&custom, "req_1").await.unwrap_err();
+        assert_eq!(err.message(), expected);
+        assert!(!err.message().to_ascii_lowercase().contains("xai"));
+    }
 
     // 4. generate + stream + timeout with ManualClock
     let clock_gen = ManualClock::new();

@@ -26,7 +26,8 @@ pub const EDIT_PATH: &str = "/videos/edits";
 pub const EXTEND_PATH: &str = "/videos/extensions";
 pub const STATUS_PATH: &str = "/videos";
 
-const ROUTE: MediaIdentity = MediaIdentity::new("xai-video", "xAI Video", "xai");
+// Shared wire protocol: keep user-facing messages neutral so hosted/custom models aren't attributed to xAI.
+const ROUTE: MediaIdentity = MediaIdentity::new("xai-video", "Video", "xai");
 
 const STATUS_TABLE: &[(&str, StatusState)] = &[
     ("pending", StatusState::Running),
@@ -78,8 +79,8 @@ pub fn api() -> Api {
     Api::video("xai-video", Arc::new(XaiVideoProtocol))
 }
 
-fn media_input_json(asset: &MediaAsset) -> Result<Value> {
-    match media_reference(asset, Some(ROUTE.provider), ROUTE.name)? {
+fn media_input_json(asset: &MediaAsset, label: &str) -> Result<Value> {
+    match media_reference(asset, Some(ROUTE.provider), label)? {
         MediaReference::Ref(id) => Ok(json!({ "file_id": id })),
         MediaReference::DataUrl(url) | MediaReference::Url(url) => Ok(json!({ "url": url })),
     }
@@ -128,6 +129,10 @@ impl VideoRouteProtocol for XaiVideoProtocol {
     }
 
     fn encode_start(&self, request: &VideoRequest) -> Result<MediaBody> {
+        let label = match request.model.id().as_str() {
+            "" => "This video model",
+            id => id,
+        };
         if request
             .references
             .iter()
@@ -135,7 +140,7 @@ impl VideoRouteProtocol for XaiVideoProtocol {
         {
             return Err(ROUTE.unsupported(
                 "video.references",
-                format!("{} has no reference video input", ROUTE.name),
+                format!("{label} does not support reference video input"),
             ));
         }
 
@@ -146,20 +151,20 @@ impl VideoRouteProtocol for XaiVideoProtocol {
         );
         body.insert("prompt".into(), Value::String(request.prompt.clone()));
         if let Some(start) = &request.start {
-            body.insert("image".into(), media_input_json(start)?);
+            body.insert("image".into(), media_input_json(start, label)?);
         }
         if let Some(end) = &request.end {
-            body.insert("last_frame".into(), media_input_json(end)?);
+            body.insert("last_frame".into(), media_input_json(end, label)?);
         }
 
         let mut images = Vec::new();
         let mut audios = Vec::new();
         for asset in &request.references {
             if asset.kind() == MediaKind::Audio {
-                let r = media_reference(asset, Some(ROUTE.provider), ROUTE.name)?;
+                let r = media_reference(asset, Some(ROUTE.provider), label)?;
                 audios.push(json!({ "url": r.value() }));
             } else {
-                images.push(media_input_json(asset)?);
+                images.push(media_input_json(asset, label)?);
             }
         }
         if !images.is_empty() {
@@ -277,12 +282,9 @@ impl VideoRouteProtocol for XaiVideoProtocol {
                 .filter(|u| !u.is_empty());
             let Some(url) = url else {
                 if moderated {
-                    return Err(output.content_policy(format!(
-                        "{} withheld the video for moderation",
-                        ROUTE.name
-                    )));
+                    return Err(output.content_policy("Video was withheld for moderation"));
                 }
-                return Err(output.invalid(format!("{} completed without a video URL", ROUTE.name)));
+                return Err(output.invalid("Video generation completed without a video URL"));
             };
 
             let mut asset = MediaAsset::from_url(url).media_type("video/mp4");
