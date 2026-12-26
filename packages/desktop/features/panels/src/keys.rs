@@ -508,6 +508,16 @@ pub fn panels_key(host: &mut dyn PanelsHost, ev: &KeyEvent, tx: &mut Tx) -> bool
         return false;
     }
 
+    // While focus is inside a terminal (either its screen or its active tab), session tab
+    // shortcuts (`⌘1..9`, `⌘T`, `⌘⇧T`, `⌘⇧[/]`) belong to the app's session tabs instead of the
+    // side-panel strip. `Bind::TabClose` (`⌘W`) still closes the terminal in `key_terminal_in`.
+    let in_terminal = host.terminal_focused(tx)
+        || pane_shown_tab(host, host.side().active_pane_focus)
+            .is_some_and(|k| k.starts_with("terminal:"));
+    if in_terminal {
+        return false;
+    }
+
     // 5. Side-region tab strip shortcuts when focus is in the side/bottom tab strip.
     // (`Bind::TabClose` runs unconditionally through the unified `try_close_side_tab` route.)
     if Bind::PaneTabNew.matches_tx(ev, tx) {

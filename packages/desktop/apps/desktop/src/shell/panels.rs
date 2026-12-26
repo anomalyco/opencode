@@ -215,6 +215,10 @@ impl PanelsHost for App {
         crate::plugin_host::editors::plugin_focused(self, plugin)
     }
 
+    fn terminal_focused(&self, tx: &Tx) -> bool {
+        tx.focused() == Some(crate::terminal::grid::SCREEN_KEY)
+    }
+
     fn blur_panel_fields(&mut self) {
         crate::plugin_host::blur_fields(self);
     }
