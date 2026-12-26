@@ -43,7 +43,7 @@ import { tmpdirScoped } from "./fixture/tmpdir"
 import { tempGlobalLayer } from "./fixture/global"
 import { offlineModels } from "./fixture/models"
 import { testEffect } from "./lib/effect"
-import { executeTool, registerToolPlugin, toolIdentity } from "./lib/tool"
+import { executeTool, registerToolPlugin, toolDefinitions, toolIdentity } from "./lib/tool"
 import { languageModel } from "../../ai/test/lib/model"
 
 const childText = "child final response"
@@ -567,6 +567,9 @@ describe("SubagentTool", () => {
           yield* withSubagent(parent.location)
           const locations = yield* LocationServiceMap.Service
           const registry = yield* Tool.Service.pipe(Effect.provide(locations.get(parent.location)))
+          const definition = (yield* toolDefinitions(registry)).find((tool) => tool.name === SubagentTool.name)
+          expect(definition?.inputSchema).toHaveProperty("properties.sessionID.type", "string")
+          expect(definition?.inputSchema).not.toHaveProperty("properties.sessionID.pattern")
 
           const first = yield* executeTool(registry, {
             sessionID: parent.id,
@@ -735,6 +738,7 @@ describe("SubagentTool", () => {
             agent: Agent.ID.make("reviewer"),
           })
           const switched = yield* sessions.create({
+            id: Session.ID.make("sesCustom"),
             parentID: parent.id,
             title: "fallback review",
             agent: Agent.ID.make("fallback"),
@@ -743,7 +747,7 @@ describe("SubagentTool", () => {
           yield* withSubagent(parent.location)
           const locations = yield* LocationServiceMap.Service
           const registry = yield* Tool.Service.pipe(Effect.provide(locations.get(parent.location)))
-          const call = (sessionID: Session.ID, id: string, agent = "reviewer") =>
+          const call = (sessionID: string, id: string, agent = "reviewer") =>
             executeTool(registry, {
               sessionID: parent.id,
               ...toolIdentity,
@@ -763,21 +767,17 @@ describe("SubagentTool", () => {
               message: `Subagent session not found: ${missing}`,
             },
           })
-          expect(
-            yield* executeTool(registry, {
-              sessionID: parent.id,
-              ...toolIdentity,
-              call: {
-                type: "tool-call",
-                id: "call-malformed-child-id",
-                name: SubagentTool.name,
-                input: { agent: "reviewer", description: "follow up", prompt: "continue", sessionID: "placeholder" },
-              },
-            }),
-          ).toMatchObject({
+          expect(yield* call("placeholder", "call-malformed-child-id")).toMatchObject({
             status: "error",
             error: { message: expect.stringContaining('sessionID: Expected a string starting with "ses"') },
           })
+          for (const id of ["ses", "ses_"]) {
+            expect(yield* call(id, `call-truncated-${id}`)).toMatchObject({
+              status: "error",
+              error: { message: expect.stringContaining("full sessionID") },
+            })
+          }
+          expect((yield* sessions.list({ parentID: parent.id })).data).toHaveLength(1)
           expect(yield* call(parent.id, "call-parent-id")).toEqual({
             status: "error",
             error: {
