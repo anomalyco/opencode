@@ -191,6 +191,9 @@ pub trait ColdPackHost {
     /// Untracked read-only references into the active window's cold-pack inputs.
     fn refs(&self) -> PackRefs<'_>;
 
+    /// Untracked parent session ID for `id`, matching the first-seen row in `PackRefs::sessions`.
+    fn parent_of(&self, id: &str) -> Option<&str>;
+
     /// Tracked active server key for the window.
     fn active_server(&self) -> &ServerKey;
 

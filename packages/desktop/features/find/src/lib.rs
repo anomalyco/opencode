@@ -24,10 +24,31 @@ use std::sync::Arc;
 
 use opencode_kit::model::Transcript;
 use opencode_ui::keymap::Bind;
-use rune::{HighlightLayoutBatch, Key, KeyEvent, Latest, TextEdit, Tx, Waker};
+use rune::{HighlightLayoutBatch, Key, KeyEvent, Latest, TextEdit, Tx, WakeKey, Waker};
 use session_view::disclosure::Disclosures;
 
-pub use machine::{Anchor, Effect, Event, OpenFind, State, transition};
+use machine::{CopyWake, OpenWarmup};
+pub use machine::{Anchor, Effect, Event, OpenFind, State, WakeEffect, transition};
+
+/// Replaceable, cancellable per-window wake key for deferred empty-query open warmup (`"findopdf"`).
+pub(crate) const FIND_OPEN_DEFER_WAKE_KEY: WakeKey = WakeKey::new(0x6669_6e64_6f70_6466);
+/// Replaceable, cancellable per-window wake key for incremental transcript copy slices (`"findcpy0"`).
+pub(crate) const FIND_COPY_WAKE_KEY: WakeKey = WakeKey::new(0x6669_6e64_6370_7930);
+
+/// Wake cancellations deferred when `sync_index` runs without `&mut Tx`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum PendingCancel { #[default] None, OpenDefer, Copy, Both }
+
+impl PendingCancel {
+    pub(crate) fn record(&mut self, effect: WakeEffect) {
+        *self = match (*self, effect) {
+            (Self::None, WakeEffect::CancelOpenDefer) => Self::OpenDefer,
+            (Self::None, WakeEffect::CancelCopy) => Self::Copy,
+            (Self::Copy, WakeEffect::CancelOpenDefer) | (Self::OpenDefer, WakeEffect::CancelCopy) => Self::Both,
+            (cur, _) => cur,
+        };
+    }
+}
 pub use matches::{ACTIVE_KEY, markdown_mark, seek_active, text_mark, unfold_if_hidden};
 pub use preview::{HoverZone, Preview, PreviewEffect, PreviewEvent, PreviewMode, Zone};
 use scan::{Answer, Copying};
@@ -103,6 +124,12 @@ pub trait FindHost: opencode_kernel::AppEnv {
     /// Keys of timeline rows currently visible on screen for `session` (from its last drawn frame).
     fn visible_timeline_rows(&self, _session: &str) -> Vec<String> {
         Vec::new()
+    }
+    /// Borrows the keys of timeline rows currently visible on screen for `session` without cloning.
+    /// Defaults to forwarding [`Self::visible_timeline_rows`] for external implementors.
+    fn with_visible_timeline_rows(&self, session: &str, visit: &mut dyn FnMut(&[String])) {
+        let rows = self.visible_timeline_rows(session);
+        visit(&rows);
     }
     /// Nearest timeline row keys `(prev_before_viewport, next_after_viewport)` satisfying `accept`
     /// when `visible_timeline_rows(session)` contains only non-indexed rows (e.g. a tall tool group).
@@ -181,6 +208,10 @@ pub trait FindHost: opencode_kernel::AppEnv {
     fn search_fold_language(&self) -> &str {
         opencode_i18n::locale().tag()
     }
+    /// Monotonic root view-build counter used to defer empty-query open warmup past the opening frame.
+    fn view_runs(&self) -> u64 {
+        0
+    }
 }
 
 #[derive(Default)]
@@ -190,6 +221,7 @@ pub struct Find {
 
     pub(crate) indexer: Latest<Arc<Index>>,
     pub(crate) matcher: Latest<(u64, String, Arc<Results>)>,
+    pub(crate) pending_cancel: PendingCancel,
 }
 
 impl Find {
@@ -239,6 +271,8 @@ impl Find {
             active: _,
             indexing: _,
             preview: _,
+            warmup: _,
+            copy_wake: _,
         } = *open;
         let matching_query = match matching {
             scan::Matching::Idle => None,
@@ -371,16 +405,40 @@ pub fn is_focused(s: &dyn FindHost) -> bool {
     s.find().is_focused()
 }
 
+pub(crate) fn run_wake_effect(effect: WakeEffect, tx: &mut Tx) {
+    match effect {
+        WakeEffect::ArmOpenDeferNow => tx.wake_after_key(FIND_OPEN_DEFER_WAKE_KEY, std::time::Duration::ZERO),
+        WakeEffect::ArmOpenDeferAt(due) => tx.wake_at_key(FIND_OPEN_DEFER_WAKE_KEY, due),
+        WakeEffect::CancelOpenDefer => tx.cancel_wake(FIND_OPEN_DEFER_WAKE_KEY),
+        WakeEffect::ArmCopyNow => tx.wake_after_key(FIND_COPY_WAKE_KEY, std::time::Duration::ZERO),
+        WakeEffect::CancelCopy => tx.cancel_wake(FIND_COPY_WAKE_KEY),
+    }
+}
+
+fn flush_pending_cancels(s: &mut dyn FindHost, tx: &mut Tx) {
+    let pending = s.find().pending_cancel;
+    if pending == PendingCancel::None { return; }
+    s.find_mut().pending_cancel = PendingCancel::None;
+    if matches!(pending, PendingCancel::OpenDefer | PendingCancel::Both) { tx.cancel_wake(FIND_OPEN_DEFER_WAKE_KEY); }
+    if matches!(pending, PendingCancel::Copy | PendingCancel::Both) { tx.cancel_wake(FIND_COPY_WAKE_KEY); }
+}
+
 /// Steps Find's machine and carries out what it asks.
 pub(crate) fn apply_event(s: &mut dyn FindHost, event: Event<'_>, tx: &mut Tx) {
+    flush_pending_cancels(s, tx);
     let switching = match &event {
         Event::Open { source_id, session } | Event::SessionChanged { source_id, session } => {
             s.find().open().is_some_and(|o| (o.source_id, o.session.as_str()) != (*source_id, *session))
         }
         _ => false,
     };
-    if switching && let Some(open) = s.find_mut().open_mut() {
-        scan::retire_pipeline(open);
+    if switching {
+        let f = s.find_mut();
+        f.indexer.cancel();
+        f.matcher.cancel();
+        if let Some(open) = f.open_mut() {
+            scan::retire_pipeline(open);
+        }
     }
     let effects = s.find_mut().state.step(event);
     for effect in effects {
@@ -398,8 +456,8 @@ pub(crate) fn apply_event(s: &mut dyn FindHost, event: Event<'_>, tx: &mut Tx) {
                 let input = &mut s.find_mut().input;
                 input.focused = false;
                 input.cancel_composition();
-                // The bar's field leaves the tree: nothing takes its focus, not the next control.
-                tx.blur();
+                // The bar's field leaves the tree: under a screen reader return to the session heading instead of limbo.
+                if tx.system_screen_reader() { tx.return_focus("title-heading", false); } else { tx.blur(); }
             }
             Effect::Reveal => seek_active(s, tx),
             Effect::RequestPoll => tx.request_poll(),
@@ -407,27 +465,91 @@ pub(crate) fn apply_event(s: &mut dyn FindHost, event: Event<'_>, tx: &mut Tx) {
             // `retire_pipeline` already drained superseded session state before `step`.
             Effect::RetireAnswer(_) => {}
             Effect::Preview(effect) => preview::run_effect(effect, tx),
+            Effect::Wake(effect) => run_wake_effect(effect, tx),
         }
     }
 }
 
-/// Opens Find in the active session (or focuses and selects its query when already open).
-pub fn open(s: &mut dyn FindHost, tx: &mut Tx) {
+fn set_warmup(s: &mut dyn FindHost, next: OpenWarmup, wake: Option<WakeEffect>, tx: &mut Tx) {
+    let changed = s.find().open().is_some_and(|o| o.warmup != next);
+    if changed && let Some(open) = s.find_mut().open_mut() { open.warmup = next; }
+    if let Some(effect) = wake { run_wake_effect(effect, tx); }
+}
+
+fn sync_copy_wake(s: &mut dyn FindHost, copy_advanced: bool, tx: &mut Tx) {
+    let Some((running, armed)) = s.find().open().map(|o| {
+        (copy_advanced && matches!(o.copying, Copying::Running { .. }), o.copy_wake == CopyWake::Armed)
+    }) else { return };
+    if running {
+        if !armed && let Some(open) = s.find_mut().open_mut() { open.copy_wake = CopyWake::Armed; }
+        // Always re-arm on an advancing slice: Rune drains a due wake when the frame begins.
+        run_wake_effect(WakeEffect::ArmCopyNow, tx);
+    } else if armed {
+        if let Some(open) = s.find_mut().open_mut() { open.copy_wake = CopyWake::Idle; }
+        run_wake_effect(WakeEffect::CancelCopy, tx);
+    }
+}
+
+pub(crate) fn sync_and_wake(s: &mut dyn FindHost, tx: &mut Tx) {
+    flush_pending_cancels(s, tx);
+    let current = scan::sync_session(s, Some(tx));
+    let paused = s.settings_open();
+    let deferred = step_open_warmup(s, current.as_deref(), paused, tx);
+    let advanced = !deferred && !paused && scan::sync_index_for(s, current, Some(tx));
+    sync_copy_wake(s, advanced, tx);
+}
+
+fn step_open_warmup(s: &mut dyn FindHost, current: Option<&str>, paused: bool, tx: &mut Tx) -> bool {
+    let (warmup, empty) = { let f = s.find(); (f.open().map_or(OpenWarmup::Ready, |o| o.warmup), f.query().is_empty()) };
+    if warmup == OpenWarmup::Ready { return false; }
+    let (mut next, deferred, wake) = if !empty {
+        (OpenWarmup::NeedsPrepare, paused, warmup.is_deferred().then_some(WakeEffect::CancelOpenDefer))
+    } else {
+        let mut next = warmup;
+        let (deferred, wake) = next.poll(s.view_runs(), tx.clock(), paused);
+        (next, deferred, wake)
+    };
+    let prepare = !paused && !deferred && next == OpenWarmup::NeedsPrepare && current.is_some();
+    if prepare { next = OpenWarmup::Ready; }
+    set_warmup(s, next, wake, tx);
+    if prepare && let Some(id) = current { s.prepare_full_transcript(id); }
+    deferred
+}
+
+fn open_inner(s: &mut dyn FindHost, immediate: bool, sync_now: bool, tx: &mut Tx) {
     let Some(id) = s.active_session_id().map(str::to_owned) else { return };
     s.reveal_timeline(&id, tx);
-    s.prepare_full_transcript(&id);
     s.close_picker();
-    scan::sync_index_with(s, Some(tx));
     let source_id = s.transcript_source_id();
     apply_event(s, Event::Open { source_id, session: &id }, tx);
-    scan::sync_index_with(s, Some(tx));
+    let (empty, paused) = (s.find().query().is_empty(), s.settings_open());
+    let (warmup, cold) = s.find().open().map_or((OpenWarmup::Ready, false), |o| {
+        (o.warmup, o.index.is_none() && matches!(o.indexing, scan::Indexing::Idle) && matches!(o.copying, Copying::Idle))
+    });
+    if !immediate && empty && cold {
+        if paused {
+            set_warmup(s, OpenWarmup::NeedsPrepare, warmup.is_deferred().then_some(WakeEffect::CancelOpenDefer), tx);
+        } else if !warmup.is_deferred() {
+            let view_run = s.view_runs();
+            set_warmup(s, OpenWarmup::Pending { view_run }, Some(WakeEffect::ArmOpenDeferNow), tx);
+        }
+    } else {
+        set_warmup(s, OpenWarmup::Ready, warmup.is_deferred().then_some(WakeEffect::CancelOpenDefer), tx);
+        s.prepare_full_transcript(&id);
+        if sync_now { sync_and_wake(s, tx); }
+    }
     tx.instant();
+}
+
+/// Opens Find in the active session (or focuses and selects its query when already open).
+pub fn open(s: &mut dyn FindHost, tx: &mut Tx) {
+    open_inner(s, false, true, tx);
 }
 
 /// Opens Find on `query` with message `message`'s first match lit and in view once the
 /// matches are known: a search result's jump to what matched.
 pub fn open_at(s: &mut dyn FindHost, query: &str, message: &str, tx: &mut Tx) {
-    open(s, tx);
+    open_inner(s, true, false, tx);
     if !s.find().is_open() {
         return;
     }
@@ -437,7 +559,7 @@ pub fn open_at(s: &mut dyn FindHost, query: &str, message: &str, tx: &mut Tx) {
     } else {
         apply_event(s, Event::TargetMessage { message }, tx);
     }
-    scan::sync_index_with(s, Some(tx));
+    sync_and_wake(s, tx);
 }
 
 /// Edit › Find menu action: opens session Find on a session route, or focuses Home search on Home.
@@ -464,8 +586,11 @@ pub fn step(s: &mut dyn FindHost, delta: i32, tx: &mut Tx) {
     if !s.timeline_visible() {
         return;
     }
-    sync_index(s);
+    sync_and_wake(s, tx);
     let count = s.find().count();
+    if count == 0 && tx.system_screen_reader() && !s.find().counting() && !s.find().query().is_empty() {
+        tx.announce(opencode_i18n::t!("dialog.jump.noMatches"), rune::LiveRegion::Polite);
+    }
     apply_event(s, Event::Move { delta, count }, tx);
 }
 
@@ -498,7 +623,7 @@ pub fn typed(s: &mut dyn FindHost, tx: &mut Tx) {
     }
     let empty = s.find().query().is_empty();
     apply_event(s, Event::QueryChanged { empty }, tx);
-    scan::sync_index_with(s, Some(tx));
+    sync_and_wake(s, tx);
     if s.find().count() == 0 {
         tx.instant();
     }
@@ -506,6 +631,7 @@ pub fn typed(s: &mut dyn FindHost, tx: &mut Tx) {
 
 /// Polls Find's background index/match workers, older-page target reads, and incremental row copy.
 pub fn poll(s: &mut dyn FindHost, tx: &mut Tx) -> bool {
+    flush_pending_cancels(s, tx);
     let landed = scan::land(s, tx);
     // Find opened on a message that isn't loaded: the page before the oldest loaded one is read,
     // as the reader's scroll to the top would, until the message is in or nothing is left.
@@ -517,14 +643,20 @@ pub fn poll(s: &mut dyn FindHost, tx: &mut Tx) -> bool {
     if !s.find().is_open() {
         return landed;
     }
+    let current = scan::sync_session(s, Some(tx));
+    if !s.find().is_open() {
+        return true;
+    }
     let was = {
         let f = s.find();
         (f.open().and_then(|o| o.checked.as_ref().map(|c| c.1)), f.count(), f.counting())
     };
-    let copy_advanced = scan::sync_index_with(s, Some(tx));
+    let paused = s.settings_open();
+    let deferred = step_open_warmup(s, current.as_deref(), paused, tx);
+    let copy_advanced = !deferred && !paused && scan::sync_index_for(s, current, Some(tx));
     let reveal_ran = flush_pending_reveal(s, tx);
     let close_stale = (s.find().preview_open()
-        && (!s.find_previews_enabled() || !s.timeline_visible() || s.settings_open()))
+        && (!s.find_previews_enabled() || !s.timeline_visible() || paused))
         || (s.find().preview_pinned() && !s.find().input.focused);
     let preview_ran = if close_stale {
         preview::dispatch(s, PreviewEvent::Close, Some(tx))
@@ -533,16 +665,14 @@ pub fn poll(s: &mut dyn FindHost, tx: &mut Tx) -> bool {
     } else {
         false
     };
+    // A copy under way goes on next frame only while syncing is actively advancing it
+    // (opening Settings pauses syncing, so cancel the keyed wake instead of spinning while paused).
+    sync_copy_wake(s, copy_advanced, tx);
     let f = s.find();
     let Some(open) = f.open() else {
         return true;
     };
-    // A copy under way goes on next frame only while syncing is actively advancing it
-    // (opening Settings pauses syncing, so do not spin zero-delay wakes while paused).
     let copying = copy_advanced && matches!(open.copying, Copying::Running { .. });
-    if copying {
-        tx.wake_after(std::time::Duration::ZERO);
-    }
     landed
         || reveal_ran
         || preview_ran

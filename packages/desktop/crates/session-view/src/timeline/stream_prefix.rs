@@ -619,7 +619,7 @@ pub(crate) fn find_split(src: &str, stream_key: Option<StreamSourceKey>) -> Opti
 type MdMedia = crate::images::markdown::MdMedia;
 
 struct TrySplitArgs<'a> {
-    session: &'a str, row_key: &'a str, src: &'a str, fade: f32, animate: bool,
+    session: &'a str, row_key: &'a str, src: &'a str, fade: f32, animate: bool, windowed: bool,
     message: Option<&'a str>, prompt: Option<rune::Direction>, scan: Option<TextScan>,
     tips: &'a [(String, String)], stream_key: Option<StreamSourceKey>,
     style: &'a rune_kit::MarkdownStyle, bool_code_ov: bool, row_max_w: f32, row_pl: f32,
@@ -647,6 +647,7 @@ mod ops {
         fn has_code_block_actions(&self, p: &Pal, lang: Option<&str>) -> bool;
         fn copied_shared(&self) -> Rc<[String]>;
         fn copied_stamp(&self) -> u64;
+        fn code_blocks_version(&self) -> u64;
         fn column_frame_key(&self, session: &str) -> Option<Rc<str>>;
         fn media_store(&self) -> &MediaStore;
         fn reply_link_help_version(&self) -> Option<u64>;
@@ -664,6 +665,7 @@ mod ops {
         fn has_code_block_actions(&self, p: &Pal, lang: Option<&str>) -> bool { !S::code_block_actions(p, lang, "").is_empty() }
         fn copied_shared(&self) -> Rc<[String]> { crate::copied::shared(self) }
         fn copied_stamp(&self) -> u64 { crate::copied::stamp(self) }
+        fn code_blocks_version(&self) -> u64 { <S as TimelineHost>::code_blocks_version(self) }
         fn column_frame_key(&self, session: &str) -> Option<Rc<str>> { crate::genui::column_frame_key_for(self, Some(session)) }
         fn media_store(&self) -> &MediaStore { <S as TimelineHost>::media_store(self) }
         fn reply_link_help_version(&self) -> Option<u64> { S::reply_link_help_version() }
@@ -684,14 +686,14 @@ mod ops {
 #[allow(clippy::too_many_arguments)]
 pub(super) fn try_render_split<S: TimelineHost>(
     s: &S, p: &Pal, session: &str, row_key: &str, src: &str, fade: f32,
-    animate: bool, message: Option<&str>,
+    animate: bool, windowed: bool, message: Option<&str>,
     prompt: Option<rune::Direction>, scan: Option<TextScan>, tips: &[(String, String)],
     stream_key: Option<StreamSourceKey>, style: &rune_kit::MarkdownStyle, bool_code_ov: bool,
     row_max_w: f32, row_pl: f32, get_msg_rc: &impl Fn() -> Option<Rc<str>>,
     make_media: &impl Fn() -> Option<MdMedia>,
 ) -> Option<El> {
     try_render_split_inner(s, p, TrySplitArgs {
-        session, row_key, src, fade, animate, message, prompt, scan, tips, stream_key, style,
+        session, row_key, src, fade, animate, windowed, message, prompt, scan, tips, stream_key, style,
         bool_code_ov, row_max_w, row_pl, get_msg_rc, make_media,
     })
 }
@@ -699,7 +701,7 @@ pub(super) fn try_render_split<S: TimelineHost>(
 #[inline(never)]
 fn try_render_split_inner(s: &dyn ops::SplitOps, p: &Pal, a: TrySplitArgs<'_>) -> Option<El> {
     let TrySplitArgs {
-        session, row_key, src, fade, animate, message, prompt, scan, tips, stream_key, style,
+        session, row_key, src, fade, animate, windowed, message, prompt, scan, tips, stream_key, style,
         bool_code_ov, row_max_w, row_pl, get_msg_rc, make_media,
     } = a;
     if scan.is_some_and(|sc| sc.has(FLAG_DISPLAY_MATH) || sc.has(super::row_height::FLAG_MERMAID))
@@ -733,7 +735,7 @@ fn try_render_split_inner(s: &dyn ops::SplitOps, p: &Pal, a: TrySplitArgs<'_>) -
         (
             (p.theme, p.generation, p.dark, p.forced, p.readable, opencode_ui::readability::stamp()),
             opencode_i18n::locale().id(), crate::scroller::device_scale().to_bits(),
-            (crate::style::hover_none(), animate),
+            (crate::style::hover_none(), animate, windowed),
             (row_max_w.to_bits(), row_pl.to_bits(), bool_code_ov, crate::style::content_w().to_bits(), overflow_frame.as_deref()),
             (prompt, message, session, row_key, tips, s.reply_link_help_version(), heading_offset),
         ).hash(&mut h);
@@ -743,7 +745,7 @@ fn try_render_split_inner(s: &dyn ops::SplitOps, p: &Pal, a: TrySplitArgs<'_>) -
         }
         if info.settled_fences > 0 {
             (s.copied_stamp(), s.wrap_code_blocks(), s.code_wrap_row_stamp(row_key),
-                rune_kit::syntax::web_ready_generation(), (!bool_code_ov).then_some(style)).hash(&mut h);
+                rune_kit::syntax::web_ready_generation(), s.code_blocks_version(), (!bool_code_ov).then_some(style)).hash(&mut h);
         }
         if info.settled_hints.has_img || info.settled_hints.has_link {
             let m = s.media_store();
@@ -759,7 +761,7 @@ fn try_render_split_inner(s: &dyn ops::SplitOps, p: &Pal, a: TrySplitArgs<'_>) -
                 src: settled, fade: 0.0, streaming: false, animate, style: style.clone(),
                 copied: Rc::clone(&copied), get_msg_rc, make_media, tips, dir: prompt, wrap,
                 hints: Some(info.settled_hints), stream_key: prefix_sk,
-                split_opts: SplitMarkdownOpts { table_key: Some(TableCacheKey::new(table_doc_key, StreamRole::Prefix)), code_index_offset: 0, heading_level_offset: heading_offset, windowed: false },
+                split_opts: SplitMarkdownOpts { table_key: Some(TableCacheKey::new(table_doc_key, StreamRole::Prefix)), code_index_offset: 0, diff_index_offset: 0, heading_level_offset: heading_offset, windowed, reply_streaming: true },
             }).key(prefix_key)
         })
     });
@@ -773,7 +775,7 @@ fn try_render_split_inner(s: &dyn ops::SplitOps, p: &Pal, a: TrySplitArgs<'_>) -
         src: tail, fade, streaming: true, animate, style: style.clone(), copied, get_msg_rc,
         make_media, tips, dir: info.tail_dir.or(prompt), wrap: tail_wrap,
         hints: Some(info.tail_hints), stream_key: tail_stream_key,
-        split_opts: SplitMarkdownOpts { table_key: Some(TableCacheKey::new(table_doc_key, StreamRole::Tail)), code_index_offset: info.settled_source_fences, heading_level_offset: heading_offset, windowed: false },
+        split_opts: SplitMarkdownOpts { table_key: Some(TableCacheKey::new(table_doc_key, StreamRole::Tail)), code_index_offset: info.settled_source_fences, diff_index_offset: info.settled_fences.saturating_sub(info.settled_source_fences), heading_level_offset: heading_offset, windowed, reply_streaming: true },
     }).key("md-tail");
     let tail_el = if info.seam_mt > 0.0 { tail_el.mt(info.seam_mt) } else { tail_el };
     Some(col().w_full().child(prefix_el).child(tail_el))

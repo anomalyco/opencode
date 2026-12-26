@@ -8,10 +8,15 @@ use session_view::dock::{Variant, button};
 use session_view::palette::{Elevate as _, Pal};
 
 use crate::line_comments::machine::Draft;
+#[cfg(target_arch = "wasm32")]
+use crate::line_comments::HostCast;
 use crate::line_comments::{LineCommentsHost, Spot, line_comment_config, line_comment_field};
 use crate::quote::comment::{self as field, FieldEvent, FieldKey};
 
+#[cfg(not(target_arch = "wasm32"))]
 use super::{V1_LABEL, V2_TEXT, grip, hex, v1_face};
+#[cfg(target_arch = "wasm32")]
+use super::{V1_LABEL, V2_TEXT, grip_with, hex, v1_face};
 
 /// The v2 field's height: four 16 pt lines (`rows={4}`, `packages/ui/src/data-display/line-comment/line-comment.tsx:311`).
 const V2_FIELD_H: f32 = 4.0 * 16.0;
@@ -100,6 +105,7 @@ fn field_input_shell(host: &dyn LineCommentsHost, p: &Pal, spot: &Spot, draft: &
 /// The field both layouts share: the draft bound to the mode at `spot`, its keys stepping the
 /// field's machine, and `@` searching workspace files across all line-comment surfaces (including
 /// wide Review diffs; omitting it in the old web preview was a bug, `#57526`).
+#[cfg(not(target_arch = "wasm32"))]
 fn field_input<H: LineCommentsHost + 'static>(s: &H, p: &Pal, spot: &Spot, draft: &Draft, style: TextStyle, placeholder: &str) -> El {
     let (edit, change, key) = (spot.clone(), spot.clone(), spot.clone());
     field_input_shell(s, p, spot, draft, style, placeholder)
@@ -108,6 +114,22 @@ fn field_input<H: LineCommentsHost + 'static>(s: &H, p: &Pal, spot: &Spot, draft
         .on_input_key(move |s: &mut H, ev, tx| on_input_key(s, &key, ev, tx))
 }
 
+#[cfg(target_arch = "wasm32")]
+pub(super) struct HostRef<'a, H: 'static> {
+    pub(super) host: &'a H,
+    pub(super) cast: HostCast<H>,
+}
+
+#[cfg(target_arch = "wasm32")]
+fn field_input_with<H: 'static>(r: &HostRef<'_, H>, p: &Pal, spot: &Spot, draft: &Draft, style: TextStyle, placeholder: &str) -> El {
+    let (edit, change, key, cast) = (spot.clone(), spot.clone(), spot.clone(), r.cast);
+    field_input_shell((cast.as_ref)(r.host), p, spot, draft, style, placeholder)
+        .on_edit(move |s: &mut H| on_edit_draft((cast.as_mut)(s), &edit))
+        .on_input_change(move |s: &mut H, tx: &mut Tx| on_input_change((cast.as_mut)(s), &change, tx))
+        .on_input_key(move |s: &mut H, ev, tx| on_input_key((cast.as_mut)(s), &key, ev, tx))
+}
+
+#[cfg(not(target_arch = "wasm32"))]
 fn mention_list<H: LineCommentsHost + 'static>(p: &Pal, spot: &Spot, draft: &Draft) -> Option<El> {
     let spot = spot.clone();
     crate::quote::editor::mention_rows::<H>(
@@ -117,61 +139,185 @@ fn mention_list<H: LineCommentsHost + 'static>(p: &Pal, spot: &Spot, draft: &Dra
     )
 }
 
+#[cfg(target_arch = "wasm32")]
+fn mention_list_with<H: 'static>(cast: HostCast<H>, p: &Pal, spot: &Spot, draft: &Draft) -> Option<El> {
+    let spot = spot.clone();
+    crate::quote::editor::mention_rows::<H>(
+        p,
+        &draft.field.mention,
+        Rc::new(move |s: &mut H, e: FieldEvent, tx: &mut Tx| on_field_event((cast.as_mut)(s), &spot, e, tx)),
+    )
+}
+
+struct EditorInput<'a> {
+    spot: &'a Spot,
+    draft: &'a Draft,
+    submit: &'a str,
+    editing: Option<&'a str>,
+}
+
+trait EditorOps {
+    fn field_input(&self, p: &Pal, spot: &Spot, draft: &Draft, style: TextStyle, placeholder: &str) -> El;
+    fn scroll(&self, key: &'static str, p: &Pal, viewport: El, content: El) -> El;
+    fn grip(&self, p: &Pal, spot: &Spot, height: f32) -> El;
+    fn mention_list(&self, p: &Pal, spot: &Spot, draft: &Draft) -> Option<El>;
+    fn wire_cancel(&self, el: El, spot: Spot) -> El;
+    fn wire_submit_hover(&self, el: El, spot: Spot) -> El;
+    fn wire_submit_press(&self, el: El, spot: Spot) -> El;
+    fn swallow_press(&self, el: El) -> El;
+}
+
+const _: Option<&dyn EditorOps> = None;
+
+#[cfg(not(target_arch = "wasm32"))]
+impl<H: LineCommentsHost + 'static> EditorOps for H {
+    fn field_input(&self, p: &Pal, spot: &Spot, draft: &Draft, style: TextStyle, placeholder: &str) -> El {
+        field_input::<H>(self, p, spot, draft, style, placeholder)
+    }
+
+    fn scroll(&self, key: &'static str, p: &Pal, viewport: El, content: El) -> El {
+        session_view::scroller::scroller(key).build::<H>(p, viewport, content)
+    }
+
+    fn grip(&self, p: &Pal, spot: &Spot, height: f32) -> El {
+        grip::<H>(p, spot, height)
+    }
+
+    fn mention_list(&self, p: &Pal, spot: &Spot, draft: &Draft) -> Option<El> {
+        mention_list::<H>(p, spot, draft)
+    }
+
+    fn wire_cancel(&self, el: El, spot: Spot) -> El {
+        el.on_press(move |s: &mut H, tx: &mut Tx| on_cancel(s, &spot, tx))
+    }
+
+    fn wire_submit_hover(&self, el: El, spot: Spot) -> El {
+        el.on_hover_change(move |s: &mut H, inside, tx: &mut Tx| {
+            if inside {
+                on_submit_hover(s, &spot, tx);
+            } else {
+                tx.live_only();
+            }
+        })
+    }
+
+    fn wire_submit_press(&self, el: El, spot: Spot) -> El {
+        el.on_press(move |s: &mut H, tx: &mut Tx| on_submit(s, &spot, tx))
+    }
+
+    fn swallow_press(&self, el: El) -> El {
+        el.on_background_press(|_: &mut H| {})
+    }
+}
+
+#[cfg(target_arch = "wasm32")]
+impl<H: 'static> EditorOps for HostRef<'_, H> {
+    fn field_input(&self, p: &Pal, spot: &Spot, draft: &Draft, style: TextStyle, placeholder: &str) -> El {
+        field_input_with::<H>(self, p, spot, draft, style, placeholder)
+    }
+
+    fn scroll(&self, key: &'static str, p: &Pal, viewport: El, content: El) -> El {
+        session_view::scroller::scroller(key).build::<H>(p, viewport, content)
+    }
+
+    fn grip(&self, p: &Pal, spot: &Spot, height: f32) -> El {
+        grip_with::<H>(self.cast, p, spot, height)
+    }
+
+    fn mention_list(&self, p: &Pal, spot: &Spot, draft: &Draft) -> Option<El> {
+        mention_list_with::<H>(self.cast, p, spot, draft)
+    }
+
+    fn wire_cancel(&self, el: El, spot: Spot) -> El {
+        let cast = self.cast;
+        el.on_press(move |s: &mut H, tx: &mut Tx| on_cancel((cast.as_mut)(s), &spot, tx))
+    }
+
+    fn wire_submit_hover(&self, el: El, spot: Spot) -> El {
+        let cast = self.cast;
+        el.on_hover_change(move |s: &mut H, inside, tx: &mut Tx| {
+            if inside {
+                on_submit_hover((cast.as_mut)(s), &spot, tx);
+            } else {
+                tx.live_only();
+            }
+        })
+    }
+
+    fn wire_submit_press(&self, el: El, spot: Spot) -> El {
+        let cast = self.cast;
+        el.on_press(move |s: &mut H, tx: &mut Tx| on_submit((cast.as_mut)(s), &spot, tx))
+    }
+
+    fn swallow_press(&self, el: El) -> El {
+        el.on_background_press(|_: &mut H| {})
+    }
+}
+
 /// `button-v2` small: 24 tall, 9 in, 4 round.
-fn small_button<H: 'static>(p: &Pal, key: &str, label: &str, variant: Variant, live: bool, press: impl Fn(&mut H, &mut Tx) + 'static) -> El {
-    let b = button(p, key, label, variant, None, live).h(24.0).px(9.0).radius(4.0);
-    if live { b.on_press(press) } else { b }
+fn small_button_shell(p: &Pal, key: &str, label: &str, variant: Variant, live: bool) -> El {
+    button(p, key, label, variant, None, live).h(24.0).px(9.0).radius(4.0)
 }
 
 /// `LineCommentEditor`, default layout.
+#[cfg(not(target_arch = "wasm32"))]
 pub(super) fn editor_v2<H: LineCommentsHost + 'static>(s: &H, p: &Pal, spot: &Spot, draft: &Draft, submit: &str, editing: Option<&str>) -> El {
+    editor_v2_inner(s, p, EditorInput { spot, draft, submit, editing }, s)
+}
+
+#[cfg(target_arch = "wasm32")]
+pub(super) fn editor_v2_with<H: 'static>(r: HostRef<'_, H>, p: &Pal, spot: &Spot, draft: &Draft, submit: &str, editing: Option<&str>) -> El {
+    editor_v2_inner((r.cast.as_ref)(r.host), p, EditorInput { spot, draft, submit, editing }, &r)
+}
+
+#[inline(never)]
+fn editor_v2_inner(s: &dyn LineCommentsHost, p: &Pal, input: EditorInput<'_>, ops: &dyn EditorOps) -> El {
+    let EditorInput { spot, draft, submit, editing } = input;
     // Scrollable four-line textarea (`packages/ui/src/data-display/line-comment/line-comment.tsx:311`,
     // `line-comment.css:131-147`): clips and scrolls inside 64 pt so long drafts never cover the footer.
-    let field = field_input::<H>(s, p, spot, draft, V2_TEXT, opencode_i18n::t!("ui.lineComment.contextPlaceholder")).min_h(V2_FIELD_H);
-    let input = session_view::scroller::scroller("line-comment-v2-scroll").build::<H>(p, col().w_full().h(V2_FIELD_H), field);
+    let field = ops.field_input(p, spot, draft, V2_TEXT, opencode_i18n::t!("ui.lineComment.contextPlaceholder")).min_h(V2_FIELD_H);
+    let input = ops.scroll("line-comment-v2-scroll", p, col().w_full().h(V2_FIELD_H), field);
     let can = !draft.text.text.trim().is_empty();
     let alt = draft.field.alternate;
     let can_send = s.can_send_comment();
     let delivery = delivery_label(s);
     let submit_label = if alt { delivery } else { submit };
     let submit_live = can && (!alt || can_send);
-    let (cancel, send, hover) = (spot.clone(), spot.clone(), spot.clone());
-    let submit_btn = small_button::<H>(p, "line-comment-submit", submit_label, Variant::Contrast, submit_live, move |s, tx| {
-        on_submit(s, &send, tx);
-    })
-    .help(submit)
-    .help_keys(["⏎".to_owned()])
-    .help_row(delivery)
-    .help_keys(mod_enter_keys())
-    .help_above()
-    .on_hover_change(move |s: &mut H, inside, tx: &mut Tx| {
-        if inside {
-            on_submit_hover(s, &hover, tx);
-        } else {
-            tx.live_only();
-        }
-    });
+    let submit_shell = small_button_shell(p, "line-comment-submit", submit_label, Variant::Contrast, submit_live);
+    let submit_btn = if submit_live { ops.wire_submit_press(submit_shell, spot.clone()) } else { submit_shell };
+    let submit_btn = ops.wire_submit_hover(
+        submit_btn
+            .help(submit)
+            .help_keys(["⏎".to_owned()])
+            .help_row(delivery)
+            .help_keys(mod_enter_keys())
+            .help_above(),
+        spot.clone(),
+    );
+    let cancel_btn = ops.wire_cancel(
+        small_button_shell(p, "line-comment-cancel", opencode_i18n::t!("ui.lineComment.cancel"), Variant::Ghost, true),
+        spot.clone(),
+    );
     let actions = row()
         .key("actions")
         .gap(8.0)
         .center_y()
-        .child(small_button::<H>(p, "line-comment-cancel", opencode_i18n::t!("ui.lineComment.cancel"), Variant::Ghost, true, move |s, tx| {
-            on_cancel(s, &cancel, tx);
-        }))
+        .child(cancel_btn)
         .child(submit_btn);
-    col()
-        .key(editing.map_or_else(|| "line-comment-draft".to_owned(), |id| format!("line-comment-edit-{id}")))
-        .w_full()
-        .max_w(400.0)
-        .padding(12.0)
-        .gap(12.0)
-        .radius(6.0)
-        .fill(p.layer1)
-        .elevate(p.raised)
-        .preserve_focus_on_press(true)
-        .on_press(|_: &mut H| {})
-        .child(col().key("line-comment-field-col").w_full().gap(8.0).child(input).children(mention_list::<H>(p, spot, draft)))
-        .child(row().key("footer").w_full().gap(4.0).center_y().child(el().grow(1.0)).child(actions))
+    ops.swallow_press(
+        col()
+            .key(editing.map_or_else(|| "line-comment-draft".to_owned(), |id| format!("line-comment-edit-{id}")))
+            .w_full()
+            .max_w(400.0)
+            .padding(12.0)
+            .gap(12.0)
+            .radius(6.0)
+            .fill(p.layer1)
+            .elevate(p.raised)
+            .preserve_focus_on_press(true),
+    )
+    .child(col().key("line-comment-field-col").w_full().gap(8.0).child(input).children(ops.mention_list(p, spot, draft)))
+    .child(row().key("footer").w_full().gap(4.0).center_y().child(el().grow(1.0)).child(actions))
 }
 
 fn v1_action_shell(p: &Pal, border: Color, key: &str, label: &str, primary: bool, live: bool) -> El {
@@ -201,6 +347,7 @@ fn v1_action_shell(p: &Pal, border: Color, key: &str, label: &str, primary: bool
 
 /// The inline `LineCommentEditor`: a bordered field on `surface-base`, ringed in the focus blue
 /// while it has the keyboard, over "Commenting on line N", Cancel and the submit.
+#[cfg(not(target_arch = "wasm32"))]
 pub(super) fn editor_v1<H: LineCommentsHost + 'static>(
     s: &H,
     p: &Pal,
@@ -210,6 +357,31 @@ pub(super) fn editor_v1<H: LineCommentsHost + 'static>(
     submit: &str,
     editing: Option<&str>,
 ) -> El {
+    editor_v1_inner(s, p, EditorInput { spot, draft, submit, editing }, lines, s)
+}
+
+#[cfg(target_arch = "wasm32")]
+pub(super) fn editor_v1_with<H: 'static>(
+    r: HostRef<'_, H>,
+    p: &Pal,
+    spot: &Spot,
+    draft: &Draft,
+    lines: String,
+    submit: &str,
+    editing: Option<&str>,
+) -> El {
+    editor_v1_inner((r.cast.as_ref)(r.host), p, EditorInput { spot, draft, submit, editing }, lines, &r)
+}
+
+#[inline(never)]
+fn editor_v1_inner(
+    s: &dyn LineCommentsHost,
+    p: &Pal,
+    input: EditorInput<'_>,
+    lines: String,
+    ops: &dyn EditorOps,
+) -> El {
+    let EditorInput { spot, draft, submit, editing } = input;
     let (face, ring) = v1_face(p);
     let focused = draft.text.focused;
     // `--surface-base` under a 1 px `--v2-border-border-base`.
@@ -219,9 +391,8 @@ pub(super) fn editor_v1<H: LineCommentsHost + 'static>(
     // Scrollable textarea inside `field-box` (`packages/session-ui/src/components/line-comment.tsx:287`,
     // `line-comment-styles.ts:154-166`): clips and scrolls within the resizable box above the actions row.
     let inner_h = (height - 16.0).max(0.0);
-    let field = field_input::<H>(s, p, spot, draft, V1_FIELD, opencode_i18n::t!("ui.lineComment.placeholder")).min_h(inner_h);
-    let scroll = session_view::scroller::scroller("line-comment-v1-scroll")
-        .build::<H>(p, col().w_full().grow(1.0).shrink().min_h(0.0), field);
+    let field = ops.field_input(p, spot, draft, V1_FIELD, opencode_i18n::t!("ui.lineComment.placeholder")).min_h(inner_h);
+    let scroll = ops.scroll("line-comment-v1-scroll", p, col().w_full().grow(1.0).shrink().min_h(0.0), field);
     let mut input = col()
         .key("field-box")
         .w_full()
@@ -232,7 +403,7 @@ pub(super) fn editor_v1<H: LineCommentsHost + 'static>(
         // Focused, the border turns `focus::color(p)` with a forced-color-aware outer focus ring.
         .box_shadow(rune::Shadow { spread: 1.0, color: if focused { focus::color(p) } else { border }, inset: true, ..rune::Shadow::default() })
         .child(scroll)
-        .child(grip::<H>(p, spot, height));
+        .child(ops.grip(p, spot, height));
     if focused {
         input = match opencode_ui::palette::kit(p).forced {
             Some(highlight) => input.outline(focus::WIDTH, focus::OFFSET, highlight),
@@ -245,44 +416,42 @@ pub(super) fn editor_v1<H: LineCommentsHost + 'static>(
     let delivery = delivery_label(s);
     let submit_label = if alt { delivery } else { submit };
     let submit_live = can && (!alt || can_send);
-    let (cancel, send, hover) = (spot.clone(), spot.clone(), spot.clone());
-    let cancel_btn = v1_action_shell(p, border, "line-comment-cancel", opencode_i18n::t!("ui.common.cancel"), false, true)
-        .on_press(move |s: &mut H, tx: &mut Tx| on_cancel(s, &cancel, tx));
-    let submit_shell = v1_action_shell(p, border, "line-comment-submit", submit_label, true, submit_live)
-        .help(submit)
-        .help_keys(["⏎".to_owned()])
-        .help_row(delivery)
-        .help_keys(mod_enter_keys())
-        .help_above()
-        .on_hover_change(move |s: &mut H, inside, tx: &mut Tx| {
-            if inside {
-                on_submit_hover(s, &hover, tx);
-            } else {
-                tx.live_only();
-            }
-        });
+    let cancel_btn = ops.wire_cancel(
+        v1_action_shell(p, border, "line-comment-cancel", opencode_i18n::t!("ui.common.cancel"), false, true),
+        spot.clone(),
+    );
+    let submit_shell = ops.wire_submit_hover(
+        v1_action_shell(p, border, "line-comment-submit", submit_label, true, submit_live)
+            .help(submit)
+            .help_keys(["⏎".to_owned()])
+            .help_row(delivery)
+            .help_keys(mod_enter_keys())
+            .help_above(),
+        spot.clone(),
+    );
     let submit_btn = if submit_live {
-        submit_shell.on_press(move |s: &mut H, tx: &mut Tx| on_submit(s, &send, tx))
+        ops.wire_submit_press(submit_shell, spot.clone())
     } else {
         submit_shell
     };
     let label = format!("{}{}{}", opencode_i18n::t!("ui.lineComment.editorLabel.prefix"), lines, opencode_i18n::t!("ui.lineComment.editorLabel.suffix"));
-    col()
-        .key(editing.map_or_else(|| "line-comment-draft".to_owned(), |id| format!("line-comment-edit-{id}")))
-        .w_full()
-        .padding(8.0)
-        .radius(14.0)
-        .fill(face)
-        .box_shadow(Pal::ring_out(ring))
-        .preserve_focus_on_press(true)
-        .on_press(|_: &mut H| {})
+    ops.swallow_press(
+        col()
+            .key(editing.map_or_else(|| "line-comment-draft".to_owned(), |id| format!("line-comment-edit-{id}")))
+            .w_full()
+            .padding(8.0)
+            .radius(14.0)
+            .fill(face)
+            .box_shadow(Pal::ring_out(ring))
+            .preserve_focus_on_press(true),
+    )
         .child(
             col()
                 .key("editor")
                 .w_full()
                 .gap(8.0)
                 .child(input)
-                .children(mention_list::<H>(p, spot, draft))
+                .children(ops.mention_list(p, spot, draft))
                 .child(
                     row()
                         .key("actions")

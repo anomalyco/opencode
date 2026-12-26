@@ -13,25 +13,43 @@ use crate::palette::Pal;
 /// sequence through its BEL, `ESC \` or 0x9c terminator, and CSI and related escapes. An `ESC ]`
 /// whose terminator hasn't streamed in yet is only an escape, so the text after it stays.
 pub fn strip_ansi(text: &str) -> Cow<'_, str> {
-    if !text.contains(['\u{1b}', '\u{9b}']) {
+    let Some(first) = find_ansi_start(text.as_bytes()) else {
         return Cow::Borrowed(text);
-    }
+    };
     let mut out = String::with_capacity(text.len());
-    let mut rest = text;
-    while let Some(at) = rest.find(['\u{1b}', '\u{9b}']) {
-        out.push_str(&rest[..at]);
-        let tail = &rest[at..];
-        match escape_len(tail) {
-            Some(n) => rest = &tail[n..],
+    out.push_str(&text[..first]);
+    let mut rest = &text[first..];
+    loop {
+        match escape_len(rest) {
+            Some(n) => rest = &rest[n..],
             None => {
-                let ch = tail.chars().next().map_or(1, char::len_utf8);
-                out.push_str(&tail[..ch]);
-                rest = &tail[ch..];
+                let ch = rest.chars().next().map_or(1, char::len_utf8);
+                out.push_str(&rest[..ch]);
+                rest = &rest[ch..];
             }
         }
+        let Some(at) = find_ansi_start(rest.as_bytes()) else {
+            break;
+        };
+        out.push_str(&rest[..at]);
+        rest = &rest[at..];
     }
     out.push_str(rest);
     Cow::Owned(out)
+}
+
+/// Finds the next UTF-8 byte offset of `U+001B` (`0x1b`) or `U+009B` (`[0xc2, 0x9b]`) using SIMD.
+#[inline]
+fn find_ansi_start(bytes: &[u8]) -> Option<usize> {
+    let mut pos = 0;
+    while let Some(rel) = memchr::memchr2(0x1b, 0xc2, &bytes[pos..]) {
+        let i = pos + rel;
+        if bytes[i] == 0x1b || bytes.get(i + 1) == Some(&0x9b) {
+            return Some(i);
+        }
+        pos = i + 1;
+    }
+    None
 }
 
 /// The byte length of the escape `s` starts with, if it is one.
@@ -169,27 +187,39 @@ fn url_stop(c: char) -> bool {
 
 /// Strips trailing ASCII sentence punctuation and unmatched closing brackets from a scanned URL.
 fn trim_url_end(s: &str, scheme: usize) -> &str {
-    let mut url = s;
-    while url.len() > scheme {
-        let Some(last) = url.chars().next_back() else { break };
-        let drop = match last {
-            ',' | '.' | ';' | ':' | '!' | '?' => true,
-            ')' => {
-                let body = &url[scheme..];
-                body.bytes().filter(|&b| b == b')').count() > body.bytes().filter(|&b| b == b'(').count()
+    let bytes = s.as_bytes();
+    let mut end = bytes.len();
+    // Lazily precount `(open_paren, close_paren, open_brack, close_brack)` once across
+    // `bytes[scheme..end]` only when a trailing `)` or `]` is reached, keeping trimming `O(U)`.
+    let mut counts: Option<(usize, usize, usize, usize)> = None;
+    while end > scheme {
+        match bytes[end - 1] {
+            b',' | b'.' | b';' | b':' | b'!' | b'?' => end -= 1,
+            b @ (b')' | b']') => {
+                let c = counts.get_or_insert_with(|| {
+                    let (mut op, mut cp, mut ob, mut cb) = (0usize, 0usize, 0usize, 0usize);
+                    for &x in &bytes[scheme..end] {
+                        match x {
+                            b'(' => op += 1,
+                            b')' => cp += 1,
+                            b'[' => ob += 1,
+                            b']' => cb += 1,
+                            _ => {}
+                        }
+                    }
+                    (op, cp, ob, cb)
+                });
+                let (open, close) = if b == b')' { (c.0, &mut c.1) } else { (c.2, &mut c.3) };
+                if *close <= open {
+                    break;
+                }
+                *close -= 1;
+                end -= 1;
             }
-            ']' => {
-                let body = &url[scheme..];
-                body.bytes().filter(|&b| b == b']').count() > body.bytes().filter(|&b| b == b'[').count()
-            }
-            _ => false,
-        };
-        if !drop {
-            break;
+            _ => break,
         }
-        url = &url[..url.len() - last.len_utf8()];
     }
-    url
+    &s[..end]
 }
 
 /// The byte ranges of the http(s) URLs in `text`, without the sentence punctuation or closing
@@ -220,19 +250,13 @@ pub fn urls(text: &str) -> Vec<Range<usize>> {
 /// browser (`linked-text-link`: an underline at 40% of the text's colour, the base text colour
 /// and a full underline under the pointer). The pointer keeps the arrow over them: official's is
 /// a plain `<a>`, and `packages/ui/src/styles/base.css:84` gives every `a` `cursor: default`.
+#[inline]
 pub fn linked<S: TimelineHost>(p: &Pal, body: &str, font: rune::TextStyle, ink: rune::Color) -> El {
-    let ranges = urls(body);
-    let mut t = text(body.to_owned()).font(font).color(ink).wrap_anywhere();
-    if ranges.is_empty() {
+    let (t, has_links) = linked_face(p, body, font, ink);
+    if !has_links {
         return t;
     }
-    let spans: Vec<Span> = ranges.iter().map(|r| Span::new(r.start, r.end).underline(ink.alpha(0.4))).collect();
-    t = t.spans(spans);
-    for r in &ranges {
-        let url = &body[r.clone()];
-        t = t.link(Link::new(r.clone(), url).hover(LinkPaint::new().color(p.text).underline(p.text)).help(url));
-    }
-    t.link_cursor(rune::Cursor::Default)
+    t
         .on_link(|s: &mut S, url: &str, tx: &mut Tx| {
             tx.instant();
             s.open_link(url, tx);
@@ -240,6 +264,22 @@ pub fn linked<S: TimelineHost>(p: &Pal, body: &str, font: rune::TextStyle, ink: 
         .on_link_secondary(|s: &mut S, url: &str, press, tx: &mut Tx| {
             let _ = s.reply_link_menu(url, press, tx);
         })
+}
+
+#[inline(never)]
+fn linked_face(p: &Pal, body: &str, font: rune::TextStyle, ink: rune::Color) -> (El, bool) {
+    let ranges = urls(body);
+    let mut t = text(body).font(font).color(ink).wrap_anywhere();
+    if ranges.is_empty() {
+        return (t, false);
+    }
+    let spans: Vec<Span> = ranges.iter().map(|r| Span::new(r.start, r.end).underline(ink.alpha(0.4))).collect();
+    t = t.spans(spans);
+    for r in &ranges {
+        let url = &body[r.clone()];
+        t = t.link(Link::new(r.clone(), url).hover(LinkPaint::new().color(p.text).underline(p.text)).help(url));
+    }
+    (t.link_cursor(rune::Cursor::Default), true)
 }
 
 pub(crate) fn forget_viewable_sessions(session_ids: &[String]) {

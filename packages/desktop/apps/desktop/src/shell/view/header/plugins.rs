@@ -11,6 +11,7 @@ mod context;
 
 use std::borrow::Cow;
 use std::hash::{Hash, Hasher};
+use std::rc::Rc;
 
 use opencode_kit::model::{SessionInfo, Transcript};
 use opencode_plugin_runtime::icons as plugin_icons;
@@ -29,6 +30,7 @@ pub(crate) use context::{ContextSnapshot, context_snapshot};
 const CONTEXT_ORDER: i64 = 10;
 /// Slot order of the bundled `details` button trigger in `session.header`.
 const DETAILS_ORDER: i64 = 20;
+const _: () = assert!(CONTEXT_ORDER < DETAILS_ORDER);
 /// Default shortcut bound by bundled `plugins/details/init.js` (`AddCommand("toggle")`).
 const DETAILS_DEFAULT_BIND: &str = "mod+shift+y";
 
@@ -42,7 +44,7 @@ struct HeaderPluginsEntry {
     details_on: bool,
     details_bind_found: bool,
     details_bind_hash: u64,
-    details_keycaps: Vec<String>,
+    details_keycaps: Rc<[String]>,
 }
 
 fn compute_native_enabled(plugins: &crate::plugin_host::PluginHost, id: &str) -> bool {
@@ -64,11 +66,27 @@ fn compute_native_enabled(plugins: &crate::plugin_host::PluginHost, id: &str) ->
 /// precomputed localized keycaps by
 /// `(Tracked::id(&s.plugins), Tracked::version(&s.plugins), plugin_host::contrib::epoch(), keymap_ver, locale_id)`
 /// so builds never linearly scan `plugins.list` or re-parse `Keybind`s on every header render.
+#[inline]
 fn with_header_plugins<R>(s: &App, f: impl FnOnce(&HeaderPluginsEntry) -> R) -> R {
+    let mut f = Some(f);
+    let mut out = None;
+    with_header_plugins_dyn(s, &mut |entry: &HeaderPluginsEntry| {
+        if let Some(cb) = f.take() {
+            out = Some(cb(entry));
+        }
+    });
+    match out {
+        Some(val) => val,
+        None => unreachable!("with_header_plugins_dyn always invokes callback once"),
+    }
+}
+
+#[inline(never)]
+fn with_header_plugins_dyn(s: &App, f: &mut dyn FnMut(&HeaderPluginsEntry)) {
     const CAP: usize = 4;
     thread_local! {
-        static CACHE: std::cell::RefCell<std::collections::VecDeque<HeaderPluginsEntry>> =
-            const { std::cell::RefCell::new(std::collections::VecDeque::new()) };
+        static CACHE: std::cell::RefCell<Vec<HeaderPluginsEntry>> =
+            const { std::cell::RefCell::new(Vec::new()) };
     }
     let plugins_id = rune::Tracked::id(&s.plugins);
     let plugins_ver = rune::Tracked::version(&s.plugins);
@@ -83,30 +101,31 @@ fn with_header_plugins<R>(s: &App, f: impl FnOnce(&HeaderPluginsEntry) -> R) -> 
                 && e.keymap_ver == keymap_ver
                 && e.locale_id == locale_id
         }) {
-            return f(&entries[pos]);
+            f(&entries[pos]);
+            return;
         }
         let plugins = rune::Tracked::untracked(&s.plugins);
         let context_on = compute_native_enabled(plugins, "context");
         let details_on = compute_native_enabled(plugins, "details");
-        let mut details_bind_found = false;
-        let mut details_bind_hash = 0u64;
-        let mut details_keycaps = Vec::new();
-        if details_on {
+        let (details_bind_found, details_bind_hash, details_keycaps) = if details_on {
+            let mut found = false;
+            let mut hash = 0u64;
+            let mut keycaps = None;
             for (_, p) in plugins.listed() {
                 let c = p.half.contribs.borrow();
                 if let Some(cmd) = c.commands.iter().find(|c| c.key == "details.toggle") {
-                    details_bind_found = true;
+                    found = true;
                     let mut bh = std::hash::DefaultHasher::new();
                     cmd.spec.bind.as_deref().hash(&mut bh);
-                    details_bind_hash = bh.finish();
-                    details_keycaps = compute_details_keycaps(cmd.spec.bind.as_deref());
+                    hash = bh.finish();
+                    keycaps = Some(compute_details_keycaps(cmd.spec.bind.as_deref()));
                     break;
                 }
             }
-            if !details_bind_found {
-                details_keycaps = compute_details_keycaps(None);
-            }
-        }
+            (found, hash, Rc::<[String]>::from(keycaps.unwrap_or_else(|| compute_details_keycaps(None))))
+        } else {
+            (false, 0u64, Rc::<[String]>::from([]))
+        };
         let next = HeaderPluginsEntry {
             plugins_id,
             plugins_ver,
@@ -124,13 +143,13 @@ fn with_header_plugins<R>(s: &App, f: impl FnOnce(&HeaderPluginsEntry) -> R) -> 
             pos
         } else {
             if entries.len() >= CAP {
-                entries.pop_front();
+                entries.remove(0);
             }
-            entries.push_back(next);
+            entries.push(next);
             entries.len() - 1
         };
-        f(&entries[idx])
-    })
+        f(&entries[idx]);
+    });
 }
 
 /// Whether the native header trigger should render for bundled (or `--plugin-dir` dev) plugin `id`:
@@ -217,8 +236,29 @@ pub(super) fn header_actions(
 
     let plugin_els =
         crate::plugin_host::slot_with_orders(s, p, "session.header", &info.id, true, compact);
-    // Stable sort: with no plugin slots this keeps `context` (10) before `details` (20).
-    let mut ordered: Vec<(i64, El)> = Vec::with_capacity(plugin_els.len() + 2);
+    let native_len = usize::from(ctx_el.is_some()) + usize::from(det_el.is_some());
+    if plugin_els.len() <= 1 {
+        let mut out = Vec::with_capacity(native_len + plugin_els.len());
+        let mut pending = plugin_els.into_iter().next();
+        if let Some(el) = ctx_el {
+            if let Some((_, p_el)) = pending.take_if(|(order, _)| *order < CONTEXT_ORDER) {
+                out.push(p_el);
+            }
+            out.push(el);
+        }
+        if let Some(el) = det_el {
+            if let Some((_, p_el)) = pending.take_if(|(order, _)| *order < DETAILS_ORDER) {
+                out.push(p_el);
+            }
+            out.push(el);
+        }
+        if let Some((_, p_el)) = pending {
+            out.push(p_el);
+        }
+        return out;
+    }
+    // Stable sort: keeps `context` (10) before `details` (20) and breaks ties by insertion order.
+    let mut ordered: Vec<(i64, El)> = Vec::with_capacity(native_len + plugin_els.len());
     ordered.extend(ctx_el.map(|el| (CONTEXT_ORDER, el)));
     ordered.extend(det_el.map(|el| (DETAILS_ORDER, el)));
     ordered.extend(plugin_els);
@@ -280,10 +320,12 @@ fn details_button(s: &App, p: &Pal, info: &SessionInfo, scope: &str) -> Option<E
         let tooltip = plugin_message(s, "details", lang, "tooltip", "Session details");
         let keys = details_keycaps(s);
 
-        let mut btn = row()
-            .role("button")
-            .label(title.as_ref())
-            .has_popup(rune::HasPopup::Dialog)
+        let base = row().role("button");
+        let mut btn = match title {
+            Cow::Borrowed(t) => base.label_static(t),
+            Cow::Owned(t) => base.label(t),
+        }
+        .has_popup(rune::HasPopup::Dialog)
             .expanded(open)
             .help(tooltip.into_owned())
             .size(28.0, 28.0)
@@ -299,7 +341,7 @@ fn details_button(s: &App, p: &Pal, info: &SessionInfo, scope: &str) -> Option<E
                     .color(if open { p.icon } else { p.icon_muted }),
             );
         if !keys.is_empty() {
-            btn = btn.help_keys(keys);
+            btn = btn.help_keys(keys.iter());
         }
         if open {
             btn = btn.fill(p.pressed);
@@ -330,6 +372,6 @@ fn compute_details_keycaps(recorded_bind: Option<&str>) -> Vec<String> {
 
 /// Active shortcut keycaps for `details.toggle` (matching `Commands.Keybind("details.toggle")`),
 /// served from `HeaderPluginsEntry` so builds avoid parsing `Keybind`s; empty when unbound.
-fn details_keycaps(s: &App) -> Vec<String> {
-    with_header_plugins(s, |e| e.details_keycaps.clone())
+fn details_keycaps(s: &App) -> Rc<[String]> {
+    with_header_plugins(s, |e| Rc::clone(&e.details_keycaps))
 }

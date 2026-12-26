@@ -110,21 +110,25 @@ fn wire_resolved_inner(
     let mut flat: Vec<(usize, Range<usize>, &str)> = pills.enumerate().map(|(i, (r, id))| (i, r, id)).collect();
     let trimmed = text.trim();
     flat.sort_unstable_by_key(|(idx, r, _)| (r.start, *idx));
-    let mut out = Wire { display: trimmed.to_owned(), ..Default::default() };
-    let utf16 = |s: &str| s.encode_utf16().count();
+    let mut out = Wire { text: String::with_capacity(span.len()), display: trimmed.to_owned(), ..Default::default() };
+    let utf16 = |s: &str| if s.is_ascii() { s.len() } else { s.encode_utf16().count() };
+    let mut out_utf16 = 0usize;
     let mut at = span.start;
     for (_, range, id) in flat {
         if range.start < at {
             continue;
         }
-        out.text.push_str(&text[at..range.start]);
+        let gap = &text[at..range.start];
+        out.text.push_str(gap);
+        out_utf16 += utf16(gap);
         let shown = &text[range.clone()];
         let (kind, value) = id.split_once(':').unwrap_or(("", id));
         let content = match kind {
             "session" if session_id_ok(value) => format!("@session:{value}"),
             _ => shown.to_owned(),
         };
-        let start = utf16(&out.text);
+        let start = out_utf16;
+        out_utf16 += utf16(&content);
         let at_byte = out.text.len();
         out.text.push_str(&content);
         if kind != "session"
@@ -137,7 +141,7 @@ fn wire_resolved_inner(
             }
             out.marks.push(UserMention { range: at_byte..out.text.len(), kind: k });
         }
-        let mention = Some(Mention { start, end: start + utf16(&content), text: content.clone() });
+        let mention = Some(Mention { start, end: out_utf16, text: content });
         match kind {
             "agent" => out.agents.push(AgentInput { name: value.to_owned(), mention }),
             "skill" => out.skills.push(SkillInput { id: value.to_owned(), name: skill_name(value), mention }),

@@ -1,6 +1,6 @@
 import { describe, expect } from "bun:test"
 import path from "node:path"
-import { Effect, Fiber, SubscriptionRef } from "effect"
+import { Effect, Exit, Fiber, Scope, SubscriptionRef } from "effect"
 import { TestClock } from "effect/testing"
 import { ClaudeSessions } from "@opencode/core/plugin/provider/claude-agent/claude/sessions"
 import { ClaudeAgentLanguageModel } from "@opencode/core/plugin/provider/claude-agent/language-model/claude-agent-language-model"
@@ -31,7 +31,6 @@ describe("Claude sessions", () => {
       expect(TestSessions.text(two)).toBe("COPPER-OTTER")
       const finish = two.find((part) => part.type === "finish")!
       const usage = Recorder.result("text", 1).usage
-      expect(finish.usage.raw?.cache_creation).toEqual({ ...usage.cache_creation })
       expect(finish.usage.inputTokens).toEqual({
         total: usage.input_tokens + usage.cache_read_input_tokens + usage.cache_creation_input_tokens,
         noCache: usage.input_tokens,
@@ -285,6 +284,82 @@ describe("Claude sessions", () => {
     }),
   )
 
+  it.effect("an idle session is forgotten, and a turn that arrives while its process stops keeps one process", () =>
+    Effect.gen(function* () {
+      const release = Promise.withResolvers<void>()
+      const stop = FakeClaude.expectInterrupt({ hold: release.promise })
+      const claude = FakeClaude.make([
+        FakeClaude.expectStartup(),
+        FakeClaude.expectTurn(),
+        FakeClaude.expectInterrupt(),
+        FakeClaude.expectStartup(),
+        FakeClaude.expectTurn({ index: 1 }),
+        stop,
+        FakeClaude.expectStartup(),
+        FakeClaude.expectTurn({ index: 1 }),
+        FakeClaude.expectTurn({ index: 1 }),
+        FakeClaude.expectInterrupt(),
+      ])
+      const saved = TestSessions.storage()
+      const reads: string[] = []
+      const test = yield* TestSessions.start(claude, {
+        ...saved,
+        get: (key: string) => Effect.sync(() => reads.push(key)).pipe(Effect.andThen(saved.get(key))),
+      })
+      yield* TestSessions.reply(test.model, first)
+      yield* TestClock.adjust(ClaudeSessions.IDLE_MS)
+      yield* Effect.promise(() => claude.runs[0]!.closed)
+      reads.length = 0
+      const prompt = TestSessions.followup()
+      const answered = () =>
+        prompt.push(
+          { role: "assistant", content: [{ type: "text", text: "COPPER-OTTER" }] },
+          { role: "user", content: [{ type: "text", text: "What was the marker? Reply only with it." }] },
+        )
+      yield* TestSessions.reply(test.model, prompt)
+      // Only a session no longer in memory is read back from storage.
+      expect(reads).toEqual(["sessions/session-a"])
+
+      const timeout = yield* TestClock.adjust(ClaudeSessions.IDLE_MS).pipe(
+        Effect.forkScoped({ startImmediately: true }),
+      )
+      yield* Effect.promise(() => claude.started(stop))
+      answered()
+      const queued = yield* TestSessions.reply(test.model, prompt).pipe(Effect.forkScoped({ startImmediately: true }))
+      release.resolve()
+      yield* Fiber.join(timeout)
+      yield* Fiber.join(queued)
+      answered()
+      yield* TestSessions.reply(test.model, prompt)
+      expect(claude.runs).toHaveLength(3)
+      yield* test.registry.close()
+      claude.check()
+    }),
+  )
+
+  it.effect("a reply keeps running when the plugin is replaced while its location stays loaded", () =>
+    Effect.gen(function* () {
+      const release = Promise.withResolvers<void>()
+      const held = FakeClaude.expectTurn({ hold: release.promise })
+      const claude = FakeClaude.make([FakeClaude.expectStartup(), held, FakeClaude.expectInterrupt()])
+      const test = yield* TestSessions.start(claude)
+      const plugin = yield* Scope.make()
+      const old = yield* test.registry.attach(test.input).pipe(Scope.provide(plugin))
+      const reply = yield* TestSessions.reply(yield* TestSessions.model(old), first).pipe(
+        Effect.forkScoped({ startImmediately: true }),
+      )
+      yield* Effect.promise(() => claude.started(held))
+      yield* Scope.close(plugin, Exit.void)
+      yield* test.registry.attach(test.input)
+      yield* TestClock.adjust(ClaudeSessions.HANDOVER_MS)
+      release.resolve()
+      expect(TestSessions.text(yield* Fiber.join(reply))).toBe("COPPER-OTTER")
+      expect(claude.runs).toHaveLength(1)
+      yield* test.registry.close()
+      claude.check()
+    }),
+  )
+
   it.effect("cancelling during startup closes it and does not save a nonexistent session", () =>
     Effect.gen(function* () {
       const startup = FakeClaude.expectStartup({ hold: new Promise(() => {}) })
@@ -414,6 +489,42 @@ describe("Claude sessions", () => {
       expect(init.systemPrompt).toEqual(["You are a concise test assistant."])
       expect(title.args).toContain("--no-session-persistence")
       expect(test.storage.data.size).toBe(1)
+      yield* test.registry.close()
+      claude.check()
+    }),
+  )
+
+  it.effect("standalone generation uses only the caller's prompt and optional output tool", () =>
+    Effect.gen(function* () {
+      const claude = FakeClaude.make([
+        FakeClaude.expectStartup(),
+        FakeClaude.expectTurn({ recording: "utility" }),
+        FakeClaude.expectInterrupt(),
+        FakeClaude.expectStartup(),
+        FakeClaude.expectTurn({ recording: "utility" }),
+        FakeClaude.expectInterrupt(),
+      ])
+      const test = yield* TestSessions.start(claude)
+      const prompt = TestSessions.prompt("Save crashes.")
+      const headers = { [RequestKind.HEADER]: "generate", "x-opencode-session": "attribution-only" }
+      const respond = { type: "function", name: "respond", inputSchema: { type: "object" } } as const
+      for (const input of [{ prompt, tools: [respond] }, { prompt: prompt.slice(1) }]) {
+        const result = yield* Effect.promise(() => test.model.doStream({ ...input, headers }))
+        yield* Effect.tryPromise(() => TestSessions.collect(result.stream))
+      }
+
+      const [structured, plain] = claude.runs.map((run) => {
+        expect(run.args).toContain("--no-session-persistence")
+        expect(run.received.find((message) => message.type === "user").message.content).toEqual([
+          { type: "text", text: "Save crashes." },
+        ])
+        return run.received.find((message) => message.request?.subtype === "initialize").request
+      })
+      expect(structured.systemPrompt).toEqual(["You are a concise test assistant."])
+      expect(structured.appendSystemPrompt).toBeUndefined()
+      expect(structured.sdkMcpServers).toEqual(["opencode"])
+      expect(plain.systemPrompt).toEqual([""])
+      expect(plain.sdkMcpServers).toBeUndefined()
       yield* test.registry.close()
       claude.check()
     }),

@@ -13,7 +13,6 @@ import PROMPT_ASTRA_6_3 from "./system-prompt/gpt-astra-6.3.txt"
 import PROMPT_META from "./system-prompt/meta.txt"
 import PROMPT_META_EMBER from "./system-prompt/meta-ember.txt"
 import PROMPT_KIMI from "./system-prompt/kimi.txt"
-import PROMPT_TRINITY from "./system-prompt/trinity.txt"
 import PROMPT_ANTHROPIC from "./system-prompt/anthropic.txt"
 
 const GPT_6_2 = ["gpt-6.2", "gpt-6-2", "gpt-62", "gpt-latest", "gpt-sol-latest", "gpt-terra-latest"]
@@ -50,9 +49,6 @@ export const AnthropicPlugin = make(
   "append",
 )
 
-export const ArceePlugin = make("opencode.prompt.arcee", (model) =>
-  model.id.toLowerCase().includes("trinity") ? PROMPT_TRINITY : undefined,
-)
 export const MetaPlugin = make("opencode.prompt.meta", [
   {
     optimize: (model) => (model.id.toLowerCase().includes("muse-ember") ? PROMPT_META_EMBER : undefined),
@@ -76,7 +72,7 @@ export const KimiPlugin = make(
   "append",
 )
 
-export const Plugins = [OpenAIPlugin, AnthropicPlugin, ArceePlugin, MetaPlugin, KimiPlugin] as const
+export const Plugins = [OpenAIPlugin, AnthropicPlugin, MetaPlugin, KimiPlugin] as const
 
 function combine(text: string, rendered: string, mode: Mode) {
   if (mode === "override") return rendered

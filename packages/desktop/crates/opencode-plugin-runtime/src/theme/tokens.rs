@@ -2,7 +2,7 @@
 //! `packages/ui/src/theme/v2/{mapping,resolve}.ts` and `apps/desktop/tools/themes.ts`.
 
 /// V2 tokens emitted without the `v2-` prefix (matching `tools/themes.ts` `V2`).
-pub(super) const V2_KEYS: &[&str] = &[
+pub(super) static V2_KEYS: &[&str] = &[
     "background-bg-base",
     "background-bg-deep",
     "background-bg-layer-01",
@@ -74,7 +74,7 @@ pub(super) const V2_KEYS: &[&str] = &[
 ];
 
 /// V1 tokens emitted directly (matching `tools/themes.ts` `V1`).
-pub(super) const V1_KEYS: &[&str] = &[
+pub(super) static V1_KEYS: &[&str] = &[
     "text-stronger",
     "text-strong",
     "text-base",
@@ -102,7 +102,7 @@ pub(super) const V1_KEYS: &[&str] = &[
     "syntax-diff-delete",
 ];
 
-pub(super) const V2_SEMANTICS_LIGHT: &[(&str, &str)] = &[
+pub(super) static V2_SEMANTICS_LIGHT: &[(&str, &str)] = &[
     ("v2-background-bg-base", "var(--v2-grey-50)"),
     ("v2-background-bg-deep", "var(--v2-grey-100)"),
     ("v2-background-bg-layer-01", "var(--v2-grey-100)"),
@@ -155,7 +155,7 @@ pub(super) const V2_SEMANTICS_LIGHT: &[(&str, &str)] = &[
     ("v2-illustration-illustration-layer-03", "var(--v2-grey-500)"),
 ];
 
-pub(super) const V2_SEMANTICS_DARK: &[(&str, &str)] = &[
+pub(super) static V2_SEMANTICS_DARK: &[(&str, &str)] = &[
     ("v2-background-bg-base", "var(--v2-grey-1100)"),
     ("v2-background-bg-deep", "var(--v2-grey-1200)"),
     ("v2-background-bg-layer-01", "var(--v2-grey-1000)"),
@@ -208,7 +208,7 @@ pub(super) const V2_SEMANTICS_DARK: &[(&str, &str)] = &[
     ("v2-illustration-illustration-layer-03", "var(--v2-grey-700)"),
 ];
 
-pub(super) const V1_BRIDGE_REFS: &[(&str, &str)] = &[
+pub(super) static V1_BRIDGE_REFS: &[(&str, &str)] = &[
     ("background-base", "var(--v2-background-bg-base)"),
     ("background-weak", "var(--v2-background-bg-layer-01)"),
     ("background-strong", "var(--v2-background-bg-base)"),
@@ -238,7 +238,7 @@ pub(super) const V1_BRIDGE_REFS: &[(&str, &str)] = &[
     ("syntax-punctuation", "var(--v2-text-text-muted)"),
 ];
 
-pub(super) const V2_PREFIXES: &[&str] = &[
+pub(super) static V2_PREFIXES: &[&str] = &[
     "grey-",
     "blue-",
     "green-",
@@ -260,7 +260,7 @@ pub(super) const V2_PREFIXES: &[&str] = &[
     "avatar-border-",
 ];
 
-pub(super) const V1_AVATAR_LIGHT: &[(&str, &str)] = &[
+pub(super) static V1_AVATAR_LIGHT: &[(&str, &str)] = &[
     ("avatar-background-pink", "#feeef8"),
     ("avatar-background-mint", "#e1fbf4"),
     ("avatar-background-orange", "#fff1e7"),
@@ -275,7 +275,7 @@ pub(super) const V1_AVATAR_LIGHT: &[(&str, &str)] = &[
     ("avatar-text-lime", "#5d770d"),
 ];
 
-pub(super) const V1_AVATAR_DARK: &[(&str, &str)] = &[
+pub(super) static V1_AVATAR_DARK: &[(&str, &str)] = &[
     ("avatar-background-pink", "#501b3f"),
     ("avatar-background-mint", "#033a34"),
     ("avatar-background-orange", "#5f2a06"),
@@ -290,7 +290,7 @@ pub(super) const V1_AVATAR_DARK: &[(&str, &str)] = &[
     ("avatar-text-lime", "#c4f042"),
 ];
 
-pub(super) const V2_AVATAR_LIGHT: &[(&str, &str)] = &[
+pub(super) static V2_AVATAR_LIGHT: &[(&str, &str)] = &[
     ("v2-avatar-fg", "#ffffffff"),
     ("v2-avatar-bg-orange", "#ee7330ff"),
     ("v2-avatar-border-orange", "#d16427ff"),
@@ -312,7 +312,7 @@ pub(super) const V2_AVATAR_LIGHT: &[(&str, &str)] = &[
     ("v2-avatar-border-gray", "#3a3a3aff"),
 ];
 
-pub(super) const V2_AVATAR_DARK: &[(&str, &str)] = &[
+pub(super) static V2_AVATAR_DARK: &[(&str, &str)] = &[
     ("v2-avatar-fg", "#ffffffff"),
     ("v2-avatar-bg-orange", "#723d22ff"),
     ("v2-avatar-border-orange", "#ff8648ff"),

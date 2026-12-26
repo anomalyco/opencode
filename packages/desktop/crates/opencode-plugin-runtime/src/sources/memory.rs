@@ -22,7 +22,7 @@ pub fn record_key<'a>(id: &'a str, server: Option<&str>) -> Cow<'a, str> {
     }
 }
 
-/// Keyring-safe plugin owner for `Secrets` (restricted to `[A-Za-z0-9._-]`, <= 128 bytes).
+/// Colon- and keyring-safe plugin owner for `Secrets`, `Store`/`MemoryStore`, and data dirs (`[A-Za-z0-9._-]`, <= 128 bytes).
 /// Local plugins keep bare `id`; remote plugins get `srv_<32-hex-sha256>_<id>`, which cannot
 /// collide with manifest IDs since those exclude `_` and are <= 64 bytes.
 pub fn secret_owner<'a>(id: &'a str, server: Option<&str>) -> Cow<'a, str> {

@@ -117,7 +117,7 @@ PROFILE=${OPENCODE_RUNE_PROFILE:-release}
 # A pull request from a branch with "thin-build" in its name is built as the dev channel builds
 # (release-thin), so a change can be sized and timed as that channel ships it.
 case "${GITHUB_HEAD_REF:-}" in *thin-build*) PROFILE=release-thin ;; esac
-# Fonts, sounds, plugin catalogs/packs, fixture.json, and plugin-types live in the bundle (apps/desktop/build.rs:
+# Fonts, sounds.pack, i18n/locales.pack, plugin catalogs/packs, themes.min.json, fixture.json, and plugin-types live in the bundle (apps/desktop/build.rs:
 # cfg(bundle_assets); src/workspace/system/bundle.rs): macOS reads a new exe whole before its
 # first run, and a file in Resources only when the app opens it.
 : "${OPENCODE_RUNE_BUNDLE_ASSETS:=1}"
@@ -711,12 +711,10 @@ if [ "${OPENCODE_RUNE_BUNDLE_CLI:-1}" != "0" ]; then
   bash "$ROOT/scripts/guardrails/run-js.sh" "$ROOT/scripts/fetch-cli.mjs" \
     --target "$cli_target" --dest "$APP/Contents/Resources" --channel "$OPENCODE_RUNE_BUILD_CHANNEL"
 fi
-cp -R "$ROOT/apps/desktop/assets/fonts" "$ROOT/apps/desktop/assets/sounds" "$APP/Contents/Resources/"
+cp -R "$ROOT/apps/desktop/assets/fonts" "$APP/Contents/Resources/"
 if [ "${OPENCODE_RUNE_BUNDLE_ASSETS:-1}" = 1 ] || [ "${OPENCODE_RUNE_BUNDLE_I18N:-0}" = 1 ]; then
-  # Every language but English: the i18n crate's build wrote them beside the exe (crates/opencode-i18n/build.rs).
-  rm -rf "$APP/Contents/Resources/i18n"
-  cp -R "$(dirname "$BIN")/i18n" "$APP/Contents/Resources/i18n"
-  ls "$APP/Contents/Resources/i18n"/*.spans > /dev/null || { echo "no language files in $(dirname "$BIN")/i18n" >&2; exit 1; }
+  # Pack non-English locales beside the exe into one raw-DEFLATE archive (crates/opencode-i18n/src/bundle.rs).
+  python3 "$ROOT/apps/desktop/scripts/stage-i18n-pack.py" "$(dirname "$BIN")/i18n" "$APP/Contents/Resources/i18n/locales.pack"
 fi
 if [ "${OPENCODE_RUNE_BUNDLE_ASSETS:-1}" = 1 ]; then
   # Built-in plugin message catalogs (apps/desktop/embed_plugins.rs; English stays embedded as fallback).
@@ -730,6 +728,11 @@ if [ "${OPENCODE_RUNE_BUNDLE_ASSETS:-1}" = 1 ]; then
   # Built-in plugin bytecode packs (apps/desktop/web_plugins.rs; verified against index.json).
   rm -rf "$APP/Contents/Resources/plugin-packs"
   python3 "$ROOT/apps/desktop/scripts/stage-plugin-packs.py" "$(dirname "$BIN")/plugin-packs" "$APP/Contents/Resources/plugin-packs"
+  # Staged bundle artifacts beside the exe: minified theme catalog (oc-2 embedded) and LPC-12 sounds.pack.
+  for f in themes.min.json sounds.pack; do
+    [ -s "$(dirname "$BIN")/$f" ] || { echo "missing or empty $f in $(dirname "$BIN")" >&2; exit 1; }
+    cp "$(dirname "$BIN")/$f" "$APP/Contents/Resources/$f"
+  done
   cp "$ROOT/apps/desktop/assets/fixture.json" "$APP/Contents/Resources/fixture.json"
   [ -s "$APP/Contents/Resources/fixture.json" ] || { echo "missing fixture.json" >&2; exit 1; }
   mkdir -p "$APP/Contents/Resources/plugin-types/types"

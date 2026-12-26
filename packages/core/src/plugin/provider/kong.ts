@@ -1,10 +1,9 @@
 import type { ProviderEditor } from "@opencode/plugin/effect/provider"
 import { define } from "@opencode/plugin/effect/plugin"
 import { Form } from "@opencode/schema/form"
-import { Effect, Option, Result, Schema, Stream } from "effect"
+import { Effect, Option, Result, Schema } from "effect"
 import { HttpClient, HttpClientRequest, HttpClientResponse } from "effect/http"
 import { App } from "../../app.js"
-import { Bus } from "../../bus.js"
 import { Config } from "../../config.js"
 import { Credential } from "../../credential.js"
 import { Identity } from "../../identity.js"
@@ -13,10 +12,10 @@ import { IntegrationConnection } from "../../integration/connection.js"
 import { Model } from "../../model.js"
 import { Provider } from "../../provider.js"
 import { SharedCache } from "../../shared-cache.js"
+import { gatewayURL } from "../../util/gateway-url.js"
 import { Variant } from "../../variant.js"
 import type { PluginInternal } from "../internal.js"
-import { configuredAPIKey, foldProvider } from "./configured.js"
-import { fingerprint, gatewayURL } from "./gateway.js"
+import { configuration, filterStatus, fingerprint, Rejected, watch } from "./gateway.js"
 import { ProviderRefresh } from "./refresh.js"
 
 const providerID = Provider.ID.make("kong")
@@ -65,16 +64,6 @@ const decodeRefusal = Schema.decodeUnknownOption(
 const unreadBody = "request body doesn't contain valid prompts"
 const decodeMetadata = Schema.decodeUnknownOption(Schema.Struct({ baseURL: Schema.optional(Schema.String) }))
 
-/** Kong refused the key or token. */
-class Rejected extends Schema.TaggedError<Rejected>()("Kong.Rejected", {
-  status: Schema.Number,
-  reason: Schema.optional(Schema.String),
-}) {
-  override get message() {
-    return `Kong rejected the API key (HTTP ${this.status})${this.reason ? `: ${this.reason}` : ""}`
-  }
-}
-
 const baseURLField = Form.StringField.make({
   type: "string",
   key: "baseURL",
@@ -89,16 +78,16 @@ export const KongPlugin = define({
   id: "opencode.provider.kong",
   effect: Effect.fn(function* (ctx) {
     const config = yield* Effect.serviceOption(Config.Service)
-    const bus = yield* Bus.Service
     const providers = yield* Provider.Service
     const identities = yield* Identity.Service
     const cache = yield* SharedCache.Service
     const http = yield* HttpClient.HttpClient
     const credentials = yield* Credential.Service
+    const providerConfig = configuration(config, providers, providerID)
     const readConfigured = Effect.fnUntraced(function* () {
       const entries = Option.isSome(config) ? yield* config.value.entries() : []
       return {
-        ...foldProvider(entries, providerID),
+        ...(yield* providerConfig.read(entries)),
         // Their IDs, and the model each one names, so the catalog lookup below sees them before config overlays them.
         models: new Map(
           entries.flatMap((entry) =>
@@ -113,18 +102,7 @@ export const KongPlugin = define({
     })
     const configured = yield* readConfigured()
     // Chat requests send the catalog provider's headers and fall back to its `settings.apiKey` without a connection.
-    // Config's own plugin puts them there only after this one starts, so until then they come from config directly.
-    const requestAuth = Effect.fnUntraced(function* () {
-      const provider = yield* providers.get(providerID)
-      return {
-        identity: provider?.experimental?.identity ?? configured.identity,
-        headers: provider?.headers ?? configured.headers ?? {},
-        apiKey:
-          configured.env.map((name) => process.env[name]).find(Boolean) ??
-          configuredAPIKey(provider?.settings) ??
-          configuredAPIKey(configured.settings),
-      }
-    })
+    const requestAuth = () => providerConfig.auth(configured)
     // The key chat sends without an identity: the active saved or environment key, else the configured one.
     const activeKey = Effect.fnUntraced(function* () {
       const connection = yield* ctx.integration.connection.active(integrationID)
@@ -250,40 +228,14 @@ export const KongPlugin = define({
         fingerprint(JSON.stringify(request.headers)),
       ].join(":")
     })
-    const watched = { inputs: yield* inputs(), models: JSON.stringify([...configured.models]) }
-    // Config's own plugin applies the provider's headers, key and env variables after this one starts, and again after
-    // each config change, so discovery follows the catalog as well as the config.
-    yield* ctx.event.subscribe({ types: ["config.updated", "provider.updated", "integration.updated"] }).pipe(
-      Stream.runForEach(() =>
-        Effect.gen(function* () {
-          Object.assign(configured, yield* readConfigured())
-          const next = yield* inputs()
-          const models = JSON.stringify([...configured.models])
-          if (models !== watched.models) {
-            watched.models = models
-            yield* ctx.provider.reload()
-          }
-          if (next === watched.inputs) return
-          watched.inputs = next
-          yield* ctx.integration.reload()
-          yield* discovered.refresh
-        }),
-      ),
-      Effect.forkScoped({ startImmediately: true }),
-    )
-    // An identity keeps its sign-in under its own integration, so signing in or out of it switches no Kong credential.
-    yield* bus.subscribe(Credential.Event.Switched).pipe(
-      Stream.filterEffect((event) =>
-        requestAuth().pipe(
-          Effect.map(
-            (request) =>
-              request.identity !== undefined && event.data.integrationID === Identity.integrationID(request.identity),
-          ),
-        ),
-      ),
-      Stream.runForEach(() => discovered.refresh),
-      Effect.forkScoped({ startImmediately: true }),
-    )
+    yield* watch(ctx, {
+      configured,
+      read: readConfigured(),
+      auth: requestAuth(),
+      inputs: inputs(),
+      models: (configured) => JSON.stringify([...configured.models]),
+      refresh: discovered.refresh,
+    })
 
     yield* ctx.provider.transform((editor) => {
       const state = discovered.current
@@ -397,12 +349,10 @@ function fetchModels(
       ),
     )
     .pipe(
-      Effect.flatMap(
-        Effect.fnUntraced(function* (response) {
-          if (response.status !== 401 && response.status !== 403)
-            return yield* HttpClientResponse.filterStatusOk(response)
-          const body = Option.getOrUndefined(decodeRefusal(yield* response.text.pipe(Effect.orElseSucceed(() => ""))))
-          return yield* new Rejected({ status: response.status, reason: body?.message ?? body?.error?.message })
+      Effect.flatMap((response) =>
+        filterStatus(response, "Kong rejected the API key", (body) => {
+          const detail = Option.getOrUndefined(decodeRefusal(body))
+          return detail?.message ?? detail?.error?.message
         }),
       ),
       Effect.flatMap(HttpClientResponse.schemaBodyJson(List)),

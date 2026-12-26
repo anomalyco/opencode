@@ -76,12 +76,13 @@ impl BatchPool {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-pub(super) use native::{BatchPool, decode_str_slice};
+pub(super) use native::{BatchPool, decode_shared_slice, decode_str_slice};
 
+#[inline(never)]
 fn decode_bytes_seq(
     buf: &[u8],
     ranges: &[(usize, usize)],
-    mut emit: impl FnMut(Option<ParsedEnvelope>),
+    emit: &mut dyn FnMut(Option<ParsedEnvelope>),
 ) -> Result<(), serde_json::Error> {
     for &(start, end) in ranges {
         emit(parse_envelope_bytes(&buf[start..end])?);
@@ -101,8 +102,11 @@ fn reset_batch(buf: &mut Vec<u8>, ranges: &mut Vec<(usize, usize)>) {
 mod native {
     use std::num::NonZeroUsize;
     use std::sync::atomic::{AtomicUsize, Ordering};
-    use std::sync::{Arc, Condvar, Mutex, PoisonError};
-    use std::thread::{Builder, JoinHandle, ScopedJoinHandle};
+    use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, PoisonError};
+    use std::thread::{Builder, JoinHandle};
+    use std::time::Duration;
+
+    use rune_core::time::Instant;
 
     use super::super::envelope::{
         ParsedEnvelope, RawEnvelope, parse_envelope_parallel, parse_envelope_str,
@@ -152,6 +156,12 @@ mod native {
             self.0 += other.0;
             other.0 = 0;
         }
+
+        fn take_one(&mut self) -> Option<Self> {
+            if self.0 == 0 { return None; }
+            self.0 -= 1;
+            Some(Self(1))
+        }
     }
 
     impl Drop for WorkerPermits {
@@ -165,11 +175,16 @@ mod native {
     type SlotResult = Result<RawEnvelope, serde_json::Error>;
 
     #[inline]
+    fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> { m.lock().unwrap_or_else(PoisonError::into_inner) }
+
+    #[inline]
     fn thread_budget(items: usize) -> usize {
-        std::thread::available_parallelism()
-            .map_or(1, NonZeroUsize::get)
-            .min(MAX_THREADS)
-            .min(items)
+        std::thread::available_parallelism().map_or(1, NonZeroUsize::get).min(MAX_THREADS).min(items)
+    }
+
+    fn parallel_worker_count(ranges: &[(usize, usize)]) -> usize {
+        let data_bytes: usize = ranges.iter().map(|&(s, e)| e - s).sum();
+        if data_bytes >= PARALLEL_MIN_BYTES && ranges.len() >= 2 { thread_budget(ranges.len()).saturating_sub(1) } else { 0 }
     }
 
     fn build_lpt_order(ranges: &[(usize, usize)], order: &mut Vec<usize>) {
@@ -190,118 +205,190 @@ mod native {
         ordered
     }
 
-    /// Decodes `ranges` within already-UTF-8-validated, surrogate-sanitized `text` in parallel
-    /// (zero copy of `text`). Returns `None` without calling `emit` or hydrating any `"user"`
-    /// envelope when the page is below the parallel threshold or when any element fails to parse,
-    /// letting `parse_wire_page` fall back to sequential `PageVisitor` with original coordinates.
-    pub(crate) fn decode_str_slice(
+    fn emit_ordered_str(
         text: &str,
         ranges: &[(usize, usize)],
+        ordered: Vec<Option<SlotResult>>,
         mut emit: impl FnMut(Option<ParsedEnvelope>),
     ) -> Option<()> {
-        let data_bytes: usize = ranges.iter().map(|&(s, e)| e - s).sum();
-        let threads = if data_bytes >= PARALLEL_MIN_BYTES && ranges.len() >= 2 {
-            thread_budget(ranges.len())
-        } else {
-            1
-        };
-        if threads < 2 {
-            return None;
-        }
-        let mut permits = WorkerPermits::try_acquire(threads - 1);
-        if permits.0 == 0 {
-            return None;
-        }
-
-        let mut order = Vec::with_capacity(ranges.len());
-        build_lpt_order(ranges, &mut order);
-        let next = AtomicUsize::new(0);
-        let collected = Mutex::new(Vec::with_capacity(ranges.len()));
-
-        let drain = || {
-            let mut local = Vec::new();
-            let mut scratch = Vec::new();
-            let mut header_buf = Vec::new();
-            loop {
-                let pos = next.fetch_add(1, Ordering::Relaxed);
-                let Some(&idx) = order.get(pos) else {
-                    break;
-                };
-                let (start, end) = ranges[idx];
-                let slice = &text[start..end];
-                let res = super::super::fast_env::try_parse_assistant_envelope(
-                    slice.as_bytes(),
-                    &mut scratch,
-                    &mut header_buf,
-                )
-                .unwrap_or_else(|| parse_envelope_parallel(slice));
-                local.push((idx, res));
-            }
-            if !local.is_empty() {
-                collected.lock().unwrap_or_else(PoisonError::into_inner).extend(local);
-            }
-        };
-
-        // Explicitly `join()` every `ScopedJoinHandle` (including while unwinding) so OS thread
-        // teardown and TLS `zstd` compressor destructors finish before `permits` are released.
-        // Rust's implicit `thread::scope` wait on dropped handles can return before TLS drop.
-        struct JoinAllOnDrop<'scope>(Vec<ScopedJoinHandle<'scope, ()>>);
-        impl Drop for JoinAllOnDrop<'_> {
-            fn drop(&mut self) {
-                for handle in self.0.drain(..) {
-                    drop(handle.join());
-                }
-            }
-        }
-
-        let want_workers = permits.0;
-        std::thread::scope(|scope| {
-            let mut handles = JoinAllOnDrop(Vec::with_capacity(want_workers));
-            for _ in 0..want_workers {
-                if let Ok(handle) =
-                    Builder::new().name("opencode-wire".to_owned()).spawn_scoped(scope, drain)
-                {
-                    handles.0.push(handle);
-                } else {
-                    break;
-                }
-            }
-            permits.release_count(want_workers - handles.0.len());
-            drain();
-            let mut first_panic = None;
-            for handle in handles.0.drain(..) {
-                if let Err(payload) = handle.join()
-                    && first_panic.is_none()
-                {
-                    first_panic = Some(payload);
-                }
-            }
-            if let Some(payload) = first_panic {
-                std::panic::resume_unwind(payload);
-            }
-        });
-        drop(permits);
-
-        let ordered = scatter_results(
-            ranges.len(),
-            collected.into_inner().unwrap_or_else(PoisonError::into_inner),
-        );
-        if ordered.iter().any(|slot| matches!(slot, Some(Err(_)))) {
-            return None;
-        }
+        if ordered.iter().any(|slot| !matches!(slot, Some(Ok(_)))) { return None; }
         for (idx, slot) in ordered.into_iter().enumerate() {
-            let Some(res) = slot else {
-                unreachable!("wire decode worker panicked");
-            };
-            match res.ok()? {
+            match slot?.ok()? {
                 RawEnvelope::Ready(opt) => emit(opt),
-                RawEnvelope::DeferredUser => {
-                    let (start, end) = ranges[idx];
-                    emit(parse_envelope_str(&text[start..end]).ok()?.0);
-                }
+                RawEnvelope::DeferredUser => emit(parse_envelope_str(&text[ranges[idx].0..ranges[idx].1]).ok()?.0),
             }
         }
         Some(())
+    }
+
+    /// Decodes `ranges` within already-UTF-8-validated, surrogate-sanitized `text` on the
+    /// process-wide elastic `SHARED_POOL` worker pool (zero `unsafe`, zero transient OS thread
+    /// spawns once warm). Clones the borrowed `text` into an owned `Arc<Vec<u8>>` only after
+    /// confirming the parallel threshold and worker availability; callers that already own an
+    /// `Arc<Vec<u8>>` use [`decode_shared_slice`] directly with zero copy. Returns `None` without
+    /// calling `emit` or hydrating any `"user"` envelope when below threshold, when no workers are
+    /// available, or if any element fails or a worker panics, letting `parse_wire_page` fall back
+    /// to sequential `PageVisitor` with original coordinates.
+    pub(crate) fn decode_str_slice(
+        text: &str,
+        ranges: Vec<(usize, usize)>,
+        emit: impl FnMut(Option<ParsedEnvelope>),
+    ) -> Option<()> {
+        if parallel_worker_count(&ranges) == 0 {
+            return None;
+        }
+        let live = lock(&shared_pool().state).live;
+        if live == 0 && ACTIVE_WORKERS.load(Ordering::Acquire) >= MAX_WORKERS {
+            return None;
+        }
+        decode_shared_slice(Arc::new(text.as_bytes().to_vec()), text, ranges, emit)
+    }
+
+    /// Idle lifetime after which an unused `opencode-wire` worker exits back to `0` OS threads
+    /// (`BatchPool` is drop-scoped with no timeout; `30 s` matches `session/pages/worker/pool.rs`
+    /// and `opencode-plugin-runtime/src/tasks.rs`).
+    const WIRE_WORKER_IDLE_EXIT: Duration = Duration::from_secs(30);
+
+    struct SharedJobDone { active: usize, panicked: bool }
+    struct SharedJob {
+        bytes: Arc<Vec<u8>>, ranges: Vec<(usize, usize)>, order: Vec<usize>, next: AtomicUsize,
+        collected: Mutex<Vec<(usize, SlotResult)>>, done: Mutex<SharedJobDone>, done_cv: Condvar,
+    }
+    struct SharedPoolState { jobs: Vec<Arc<SharedJob>>, live: usize, idle: usize }
+    struct SharedPool { state: Mutex<SharedPoolState>, wake: Condvar }
+    static SHARED_POOL: OnceLock<SharedPool> = OnceLock::new();
+    fn shared_pool() -> &'static SharedPool {
+        SHARED_POOL.get_or_init(|| SharedPool {
+            state: Mutex::new(SharedPoolState { jobs: Vec::new(), live: 0, idle: 0 }),
+            wake: Condvar::new(),
+        })
+    }
+
+    struct SharedWorkerGuard { pool: &'static SharedPool, _permit: WorkerPermits }
+    impl Drop for SharedWorkerGuard {
+        fn drop(&mut self) {
+            // Release TLS libzstd contexts before `_permit` drops and decrements `ACTIVE_WORKERS`.
+            crate::model::release_tls_zstd_contexts();
+            lock(&self.pool.state).live -= 1;
+        }
+    }
+    struct SharedJobGuard(Arc<SharedJob>);
+    impl Drop for SharedJobGuard {
+        fn drop(&mut self) {
+            let mut ds = lock(&self.0.done);
+            if std::thread::panicking() { ds.panicked = true; }
+            ds.active -= 1;
+            if ds.active == 0 { self.0.done_cv.notify_one(); }
+        }
+    }
+    struct CallerJobGuard<'a>(&'a SharedPool, &'a Arc<SharedJob>);
+    impl Drop for CallerJobGuard<'_> {
+        fn drop(&mut self) {
+            self.1.next.fetch_max(self.1.order.len(), Ordering::Relaxed);
+            lock(&self.0.state).jobs.retain(|j| !Arc::ptr_eq(j, self.1));
+        }
+    }
+
+    fn drain_shared_job(job: &SharedJob, scratch: &mut Vec<u8>, header_buf: &mut Vec<u8>) -> bool {
+        let mut local = Vec::new();
+        while let Some(&idx) = job.order.get(job.next.fetch_add(1, Ordering::Relaxed)) {
+            let slice = &job.bytes[job.ranges[idx].0..job.ranges[idx].1];
+            let res = super::super::fast_env::try_parse_assistant_envelope(slice, scratch, header_buf)
+                .unwrap_or_else(|| std::str::from_utf8(slice).map_err(serde::de::Error::custom).and_then(parse_envelope_parallel));
+            local.push((idx, res));
+        }
+        trim_scratch(scratch);
+        trim_scratch(header_buf);
+        if local.is_empty() { return false; }
+        lock(&job.collected).extend(local);
+        true
+    }
+
+    fn shared_worker_loop(pool: &'static SharedPool, permit: WorkerPermits) {
+        let _worker = SharedWorkerGuard { pool, _permit: permit };
+        let (mut scratch, mut header_buf, mut dirty) = (Vec::new(), Vec::new(), false);
+        loop {
+            let picked = {
+                let (mut st, mut exit_at) = (lock(&pool.state), None::<Instant>);
+                loop {
+                    st.jobs.retain(|j| j.next.load(Ordering::Relaxed) < j.order.len());
+                    if let Some(job) = st.jobs.first().map(Arc::clone) {
+                        lock(&job.done).active += 1;
+                        break Some(job);
+                    }
+                    if dirty {
+                        drop(st);
+                        (scratch, header_buf, dirty) = (Vec::new(), Vec::new(), false);
+                        crate::model::release_tls_zstd_contexts();
+                        st = lock(&pool.state);
+                        continue;
+                    }
+                    let now = Instant::now();
+                    let deadline = *exit_at.get_or_insert_with(|| now + WIRE_WORKER_IDLE_EXIT);
+                    let rem = deadline.saturating_duration_since(now);
+                    if rem.is_zero() { break None; }
+                    st.idle += 1;
+                    st = pool.wake.wait_timeout(st, rem).unwrap_or_else(PoisonError::into_inner).0;
+                    st.idle -= 1;
+                }
+            };
+            let Some(job) = picked else { return };
+            let guard = SharedJobGuard(job);
+            if drain_shared_job(&guard.0, &mut scratch, &mut header_buf) { dirty = true; }
+            drop(guard);
+        }
+    }
+
+    fn spawn_shared_workers(pool: &'static SharedPool, mut permits: WorkerPermits) {
+        let (to_spawn, mut spawned) = (permits.0, 0);
+        while let Some(permit) = permits.take_one() {
+            if Builder::new().name("opencode-wire".to_owned()).spawn(move || shared_worker_loop(pool, permit)).is_ok() {
+                spawned += 1;
+            } else { break; }
+        }
+        if spawned < to_spawn { lock(&pool.state).live -= to_spawn - spawned; }
+    }
+
+    /// Decodes `ranges` within already-UTF-8-validated, surrogate-sanitized `bytes` on the
+    /// process-wide elastic worker pool (zero copy, zero `unsafe`). Returns `None` without calling
+    /// `emit` when below threshold, when no workers exist, or if any element fails or a worker
+    /// panics, letting `parse_wire_page_shared` fall back to sequential `PageVisitor`.
+    pub(crate) fn decode_shared_slice(
+        bytes: Arc<Vec<u8>>, text: &str, ranges: Vec<(usize, usize)>, emit: impl FnMut(Option<ParsedEnvelope>),
+    ) -> Option<()> {
+        let want_workers = parallel_worker_count(&ranges);
+        if want_workers == 0 { return None; }
+        let count = ranges.len();
+        let mut order = Vec::with_capacity(count);
+        build_lpt_order(&ranges, &mut order);
+        let job = Arc::new(SharedJob {
+            bytes, ranges, order, next: AtomicUsize::new(0),
+            collected: Mutex::new(Vec::with_capacity(count)),
+            done: Mutex::new(SharedJobDone { active: 0, panicked: false }), done_cv: Condvar::new(),
+        });
+        let pool = shared_pool();
+        let spawn_permits = {
+            let mut st = lock(&pool.state);
+            let permits = WorkerPermits::try_acquire(want_workers.saturating_sub(st.idle).min(MAX_WORKERS.saturating_sub(st.live)));
+            st.live += permits.0;
+            if st.live == 0 { return None; }
+            st.jobs.push(Arc::clone(&job));
+            for _ in 0..want_workers.min(st.idle) { pool.wake.notify_one(); }
+            permits
+        };
+        let caller_guard = CallerJobGuard(pool, &job);
+        if spawn_permits.0 > 0 { spawn_shared_workers(pool, spawn_permits); }
+        let (mut scratch, mut header_buf) = (Vec::new(), Vec::new());
+        drain_shared_job(&job, &mut scratch, &mut header_buf);
+        drop((scratch, header_buf, caller_guard));
+        let panicked = {
+            let mut ds = lock(&job.done);
+            while ds.active > 0 { ds = job.done_cv.wait(ds).unwrap_or_else(PoisonError::into_inner); }
+            ds.panicked
+        };
+        if panicked { return None; }
+        let collected = std::mem::take(&mut *lock(&job.collected));
+        emit_ordered_str(text, &job.ranges, scatter_results(count, collected), emit)
     }
 
     struct BatchJob {
@@ -468,9 +555,18 @@ mod native {
         /// Waits for any previously submitted in-flight batch (helping drain remaining items on
         /// the calling thread), reclaims its buffers into `spare_*`, and emits its results in
         /// strict input order, stopping at the first error.
+        #[inline]
         pub(crate) fn finish_batch(
             &mut self,
             mut emit: impl FnMut(Option<ParsedEnvelope>),
+        ) -> Result<(), serde_json::Error> {
+            self.finish_batch_inner(&mut emit)
+        }
+
+        #[inline(never)]
+        fn finish_batch_inner(
+            &mut self,
+            emit: &mut dyn FnMut(Option<ParsedEnvelope>),
         ) -> Result<(), serde_json::Error> {
             let Some((job, count)) = self.in_flight.take() else {
                 return Ok(());
@@ -528,18 +624,29 @@ mod native {
         /// worker pool asynchronously (swapping cleared `spare_*` back into `(buf, ranges)` so the
         /// caller can immediately read and split the next batch in parallel). Falls back to inline
         /// sequential decoding when the batch is small or no workers are available.
+        #[inline]
         pub(crate) fn submit_batch(
             &mut self,
             buf: &mut Vec<u8>,
             ranges: &mut Vec<(usize, usize)>,
             mut emit: impl FnMut(Option<ParsedEnvelope>),
         ) -> Result<(), serde_json::Error> {
-            if let Err(err) = self.finish_batch(&mut emit) {
+            self.submit_batch_inner(buf, ranges, &mut emit)
+        }
+
+        #[inline(never)]
+        fn submit_batch_inner(
+            &mut self,
+            buf: &mut Vec<u8>,
+            ranges: &mut Vec<(usize, usize)>,
+            emit: &mut dyn FnMut(Option<ParsedEnvelope>),
+        ) -> Result<(), serde_json::Error> {
+            if let Err(err) = self.finish_batch_inner(emit) {
                 reset_batch(buf, ranges);
                 return Err(err);
             }
             if ranges.len() < 2 || buf.len() < PARALLEL_MIN_BYTES || self.target_workers == 0 {
-                let res = decode_bytes_seq(buf, ranges, &mut emit);
+                let res = decode_bytes_seq(buf, ranges, emit);
                 reset_batch(buf, ranges);
                 return res;
             }
@@ -549,7 +656,7 @@ mod native {
                 self.handles.len().saturating_sub(st.dead_workers)
             };
             if live_workers == 0 {
-                let res = decode_bytes_seq(buf, ranges, &mut emit);
+                let res = decode_bytes_seq(buf, ranges, emit);
                 reset_batch(buf, ranges);
                 return res;
             }
@@ -586,15 +693,15 @@ mod native {
             ranges: &mut Vec<(usize, usize)>,
             mut emit: impl FnMut(Option<ParsedEnvelope>),
         ) -> Result<(), serde_json::Error> {
-            if let Err(err) = self.finish_batch(&mut emit) {
+            if let Err(err) = self.finish_batch_inner(&mut emit) {
                 reset_batch(buf, ranges);
                 return Err(err);
             }
             let outcome = if ranges.is_empty() {
                 Ok(())
             } else {
-                self.submit_batch(buf, ranges, &mut emit)?;
-                self.finish_batch(&mut emit)
+                self.submit_batch_inner(buf, ranges, &mut emit)?;
+                self.finish_batch(emit)
             };
             if buf.capacity() == 0 && self.spare_buf.capacity() > 0 {
                 std::mem::swap(buf, &mut self.spare_buf);

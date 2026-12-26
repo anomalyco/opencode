@@ -325,10 +325,12 @@ pub(super) fn apply(app: &mut App, plugin: &std::rc::Rc<str>, request: Request, 
             }
         }
         Request::OpenProject { server, title } => project_request::request(app, server, title, tx),
+        Request::ConnectServer(key) => crate::plugin_host::connect_server(app, &key, tx),
         Request::RunCommand { id, input } => match (id.strip_prefix("server:"), input) {
-            (Some(key), _) => crate::plugin_host::connect_server(app, key, tx),
+            (Some(key), _) if app.plugins.is_builtin_or_override_plugin(plugin) => crate::plugin_host::connect_server(app, key, tx),
+            (Some(_), _) => {}
             // Session details' Automations list opens the page on one automation.
-            (None, Some(input)) if id == "automations.open" => crate::automations::open_by_id(app, &input, tx),
+            (None, Some(input)) if id == "automations.open" && app.plugins.is_builtin_or_override_plugin(plugin) => crate::automations::open_by_id(app, &input, tx),
             // Context panel's export button exports that session off the UI thread (including subagents).
             (None, Some(input))
                 if id == "session.export"

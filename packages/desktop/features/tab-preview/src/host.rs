@@ -36,6 +36,9 @@ pub trait TabPreviewHost {
     /// Untracked read of the window's preview state (never subscribes or bumps reactive version).
     fn preview_untracked(&self) -> &Preview;
 
+    /// Whether this window allows hover previews to start or remain pending (never subscribes).
+    fn allows_preview_untracked(&self) -> bool;
+
     /// Tracked mutable write of the window's preview state (called only on real `Open`/`Closed`
     /// or `Warm` expiry transitions).
     fn preview_mut(&mut self) -> &mut Preview;

@@ -3,7 +3,6 @@ import fs from "node:fs/promises"
 import os from "node:os"
 import path from "node:path"
 import { expect } from "bun:test"
-import { ShellSelect } from "@opencode/core/shell/select"
 import { binaryPath } from "@opencode/pty"
 import { PersistentPty } from "@opencode/schema/persistent-pty"
 import { Session } from "@opencode/schema/session"
@@ -711,7 +710,6 @@ function testDirectory() {
       const root = await fs.mkdtemp(path.join(os.tmpdir(), "opencode-pty-server-test-"))
       process.env.OPENCODE_PTY_BIN = binary
       process.env.SHELL = "/bin/sh"
-      ShellSelect.resolve.reset()
       return {
         database: path.join(root, "opencode.db"),
         directory: path.join(root, "runtime"),
@@ -724,7 +722,6 @@ function testDirectory() {
         await fs.rm(fixture.root, { recursive: true, force: true })
         restore("OPENCODE_PTY_BIN", fixture.environment.binary)
         restore("SHELL", fixture.environment.shell)
-        ShellSelect.resolve.reset()
       }),
   )
 }

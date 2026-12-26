@@ -6,6 +6,9 @@
 //! `main.wasm`. On native desktop and unsplit `-Dev` web builds, [`SplitSlot::load`] resolves
 //! synchronously in zero frames.
 
+#[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+pub(crate) mod theme_icons;
+
 use std::any::Any;
 use std::cell::Cell;
 #[cfg(feature = "perf-monitor")]
@@ -133,6 +136,10 @@ pub(crate) struct EngineSplit {
 
 impl Default for EngineSplit {
     fn default() -> Self {
+        #[cfg(all(target_arch = "wasm32", not(rune_wasm_split)))]
+        opencode_plugin_runtime::icons::register_theme_icon_lookup(
+            opencode_plugin_runtime::icons::lookup_all_theme_icons,
+        );
         Self {
             slot: slot(load_psychoscript_engine),
             phase: EnginePhase::Idle,
@@ -165,6 +172,26 @@ thread_local! {
     static READY_ENGINE: Cell<Option<PsychoscriptEngine>> = const { Cell::new(None) };
 }
 
+pub(crate) type CachedPillLookupFn = fn(
+    &App,
+    &crate::plugin_host::Plugin,
+    &dyn LiveVm,
+    ui::slots::pills::ComposerPillKey<'_>,
+    &mut dyn FnMut() -> Option<JsFn>,
+    &mut dyn FnMut(u64, &ui::slots::CachedPillView),
+);
+
+pub(crate) type CodeBlockFn =
+    fn(&App, &Pal, usize, &str, &JsFn, ui::surfaces::CodeBlockInput<'_>, El) -> Option<El>;
+
+pub(crate) type MarkdownCodeBlockFn = fn(
+    &App,
+    Option<&str>,
+    &Pal,
+    &[ui::surfaces::CodeBlockCandidate],
+    ui::surfaces::CodeBlockInput<'_>,
+) -> Option<El>;
+
 /// `Copy` vtable of plain function pointers returned across `#[rune::split("psychoscript")]`.
 #[derive(Clone, Copy)]
 pub(crate) struct PsychoscriptEngine {
@@ -191,11 +218,21 @@ pub(crate) struct PsychoscriptEngine {
     pub(crate) eval_composer_pill: fn(&dyn LiveVm, &JsFn, &str, &str, bool) -> Option<(opencode_plugin_spec::ComposerPillView, Vec<Option<JsFn>>)>,
     pub(crate) spawn_fn: fn(&dyn LiveVm, &JsFn, &[Data], Option<&mut Tx>),
     pub(crate) run_command_fn: fn(&mut App, usize, &JsFn, Option<&str>, &mut Tx) -> bool,
+    #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+    pub(crate) message_menu_items: fn(&App, &str, &str, &str, &str) -> Vec<commands::menus::MessageMenuItem>,
+    #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+    pub(crate) run_message_menu_item: fn(&mut App, &str, &str, &str, &str, &str, &mut Tx) -> bool,
     pub(crate) run_mcp_call: fn(&mut App, usize, &JsFn, McpCall, &str, &str, &mut Tx),
     pub(crate) run_server_source:
         fn(&dyn LiveVm, &JsFn, &str, Option<server_sources::Settle>, &mut Tx),
     pub(crate) render_opt_lazy:
         fn(&App, &Pal, usize, &str, &JsFn, u64, &mut dyn FnMut() -> Data) -> Option<El>,
+    pub(crate) live_titlebar_pills: fn(&App, &Pal, bool, bool, &mut Vec<El>),
+    pub(crate) live_composer_pills: fn(&App, &Pal, &str) -> Vec<El>,
+    pub(crate) reconcile_pill_menu: fn(&mut App, &mut Tx) -> bool,
+    pub(crate) with_cached_composer_pill: CachedPillLookupFn,
+    pub(crate) code_block_in: CodeBlockFn,
+    pub(crate) markdown_code_block_in: MarkdownCodeBlockFn,
     pub(crate) window_overlay_slots: fn(&App, &Pal, [f32; 2]) -> Vec<El>,
     pub(crate) popover_view: fn(&App, &Pal) -> Vec<El>,
     pub(crate) dialog_view_in: fn(&App, &Pal, &Cx<App>, opencode_plugin_spec::DialogLayer) -> Vec<El>,
@@ -204,19 +241,46 @@ pub(crate) struct PsychoscriptEngine {
     pub(crate) tooltip_poll: fn(&mut App, &mut Tx) -> bool,
     pub(crate) dnd_overlay: fn(&App, &Pal) -> Vec<El>,
     pub(crate) dnd_on_key: fn(&mut App, &KeyEvent, &mut Tx) -> bool,
-    pub(crate) prompt_view: fn(&App, &Pal, &Cx<App>) -> Vec<El>,
-    pub(crate) prompt_key: fn(&mut App, &KeyEvent, &mut Tx) -> bool,
-    pub(crate) prompt_dismiss: fn(&mut App, &mut Tx),
-    pub(crate) inspector_open: fn(&mut App, String, &mut Tx),
-    pub(crate) inspector_on_setup: fn(&mut App),
-    pub(crate) inspector_view: fn(&App, &Pal, &Cx<App>) -> Vec<El>,
-    pub(crate) inspector_poll: fn(&mut App, f64, &mut Tx) -> bool,
-    pub(crate) inspector_key: fn(&mut App, &KeyEvent, &mut Tx) -> bool,
+    pub(crate) dnd_clear_plugin: fn(&mut App, &str),
+    pub(crate) split_pane_dep_version: fn(&App, &str) -> u64,
+    pub(crate) split_pane_clear_plugin: fn(&mut App, &str),
+    pub(crate) trim_code_node_cache: fn(bool) -> bool,
     pub(crate) console_eval: fn(&App, &str, &str) -> Result<String, String>,
     pub(crate) i18n_clear_vm: fn(&dyn LiveVm),
     pub(crate) collect_garbage: fn(&App),
     pub(crate) collect_garbage_sweep: fn(&mut App, bool, bool) -> bool,
     pub(crate) reset_gc_cursor: fn(&mut App),
+    #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+    pub(crate) dormant_note_started: fn(&mut App, usize),
+    #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+    pub(crate) dormant_save: fn(&mut App),
+    #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+    pub(crate) dormant_sleep_recorded: fn(&mut App, &str) -> bool,
+    #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+    pub(crate) dormant_sleep_unused: fn(&mut App),
+    #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+    pub(crate) dormant_poll_active_sleep: fn(&mut App, &Tx) -> bool,
+    #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+    pub(crate) dormant_build_started_record:
+        fn(&App, usize) -> Option<(String, opencode_plugin_runtime::dormant::Record)>,
+    #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+    pub(crate) dormant_write_records: fn(String, bool),
+    #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+    pub(crate) dormant_merge_fresh_records: fn(&mut App),
+    #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+    pub(crate) dormant_window_contract_busy: fn(&App, usize, &str) -> bool,
+    #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+    pub(crate) dormant_mcp_tools_busy: fn(&App, usize) -> bool,
+    #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+    pub(crate) dormant_has_visible_titlebar_item: fn(&App, usize, &str) -> bool,
+    #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+    pub(crate) dormant_has_visible_composer_pill:
+        fn(&App, usize, &str, &str, &opencode_plugin_runtime::dormant::Record) -> bool,
+    #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+    pub(crate) dormant_app_half_entries:
+        fn(&App, &str) -> Vec<opencode_feature_plugin_dormancy::dormant::host::AppHalfFlags>,
+    #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+    pub(crate) dormant_evict_app_half_compiled: fn(&dyn Fn(&str) -> bool) -> usize,
     #[cfg(feature = "perf-monitor")]
     pub(crate) breakdown_vm_bytes: fn(&dyn LiveVm, &mut HashSet<usize>) -> (AllocatedBytes, usize, usize),
     #[cfg(feature = "perf-monitor")]
@@ -263,9 +327,19 @@ pub(crate) async fn load_psychoscript_engine() -> PsychoscriptEngine {
             }
         },
         run_command_fn: commands::run_fn_impl,
+        #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+        message_menu_items: commands::menus::message_menu_items_impl,
+        #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+        run_message_menu_item: commands::menus::run_message_menu_item_impl,
         run_mcp_call: commands::run_mcp_call_impl,
         run_server_source: server_sources::run_impl,
         render_opt_lazy: ui::surfaces::render_opt_lazy_impl,
+        live_titlebar_pills: ui::slots::pills::live_titlebar_pills_impl,
+        live_composer_pills: ui::slots::pills::live_composer_pills_impl,
+        reconcile_pill_menu: ui::slots::pills::reconcile_pill_menu_impl,
+        with_cached_composer_pill: ui::slots::pills::with_cached_composer_pill_impl,
+        code_block_in: ui::surfaces::code_block_impl,
+        markdown_code_block_in: ui::surfaces::markdown_code_block_impl,
         window_overlay_slots: ui::slots::window_overlay_slots_impl,
         popover_view: ui::overlays::popover_view_impl,
         dialog_view_in: ui::overlays::dialog_view_in_impl,
@@ -274,14 +348,10 @@ pub(crate) async fn load_psychoscript_engine() -> PsychoscriptEngine {
         tooltip_poll: ui::tooltip::poll_impl,
         dnd_overlay: ui::dnd::overlay_impl,
         dnd_on_key: ui::dnd::on_key_impl,
-        prompt_view: ui::prompt_dialog::view_impl,
-        prompt_key: ui::prompt_dialog::key_impl,
-        prompt_dismiss: ui::prompt_dialog::dismiss_impl,
-        inspector_open: ui::inspector::open_impl,
-        inspector_on_setup: ui::inspector::on_setup_impl,
-        inspector_view: ui::inspector::view_impl,
-        inspector_poll: ui::inspector::poll_impl,
-        inspector_key: ui::inspector::key_impl,
+        dnd_clear_plugin: ui::dnd::clear_plugin,
+        split_pane_dep_version: ui::split_pane::dep_version_impl,
+        split_pane_clear_plugin: ui::split_pane::clear_plugin,
+        trim_code_node_cache: ui::code_node::trim_cache,
         console_eval: console::eval_impl,
         i18n_clear_vm: |vm| {
             if let Some(s) = as_script(vm) {
@@ -291,6 +361,34 @@ pub(crate) async fn load_psychoscript_engine() -> PsychoscriptEngine {
         collect_garbage: memory::collect_garbage_impl,
         collect_garbage_sweep: memory::collect_garbage_sweep_impl,
         reset_gc_cursor: memory::reset_gc_cursor_impl,
+        #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+        dormant_note_started: super::dormant::note_started_impl,
+        #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+        dormant_save: super::dormant::save_impl,
+        #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+        dormant_sleep_recorded: super::dormant_sweep::sleep_recorded_impl,
+        #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+        dormant_sleep_unused: super::dormant_sweep::sleep_unused_impl,
+        #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+        dormant_poll_active_sleep: super::dormant_sweep::poll_active_sleep_impl,
+        #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+        dormant_build_started_record: super::dormant::build_started_record,
+        #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+        dormant_write_records: super::dormant::write_records,
+        #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+        dormant_merge_fresh_records: super::boot::merge_fresh_dormant_records,
+        #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+        dormant_window_contract_busy: super::dormant::window_contract_busy,
+        #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+        dormant_mcp_tools_busy: super::dormant::mcp_tools_busy_at,
+        #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+        dormant_has_visible_titlebar_item: super::dormant::has_visible_titlebar_item,
+        #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+        dormant_has_visible_composer_pill: super::event_wakes::has_visible_composer_pill,
+        #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+        dormant_app_half_entries: super::dormant::app_half_entries,
+        #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+        dormant_evict_app_half_compiled: super::dormant::evict_app_half_compiled,
         #[cfg(feature = "perf-monitor")]
         breakdown_vm_bytes: |vm, seen| {
             let Some(s) = as_script(vm) else {
@@ -330,10 +428,16 @@ pub(crate) fn ready_any() -> Option<PsychoscriptEngine> {
     READY_ENGINE.get()
 }
 
-/// True when the engine chunk loader has an active request or in-flight/retrying download.
+#[inline]
+fn engine_needs_poll(app: &App) -> bool {
+    app.kernel.slots.try_untracked(&PSYCHOSCRIPT_ENGINE).is_some_and(EngineSplit::needs_poll)
+}
+
+/// True when the engine chunk loader or lazy `plugin_prompt` split has an active request or
+/// in-flight/retrying download.
 #[inline]
 pub(crate) fn needs_poll(app: &App) -> bool {
-    app.kernel.slots.try_untracked(&PSYCHOSCRIPT_ENGINE).is_some_and(EngineSplit::needs_poll)
+    engine_needs_poll(app) || ui::prompt_dialog::needs_poll()
 }
 
 /// True while the engine chunk is settled in `EnginePhase::Failed` (automatic background wakes
@@ -471,11 +575,12 @@ fn format_load_error(err: Option<&LazyError<SplitError>>) -> String {
 /// Polls `PSYCHOSCRIPT_ENGINE`, starting a deferred load/retry with the real `Tx` and notifying
 /// `Life::Loading` plugins when the chunk becomes ready or permanently fails.
 pub(crate) fn poll(app: &mut App, tx: &mut Tx) -> bool {
-    if !needs_poll(app) {
-        return false;
+    let prompt_changed = ui::prompt_dialog::poll(app, tx);
+    if !engine_needs_poll(app) {
+        return prompt_changed;
     }
     let settings_open = app.settings_open();
-    let (changed, ready_eng, became_ready, pending_inspector, failed) = {
+    let (changed, is_ready, became_ready, pending_inspector, failed) = {
         let st = app.kernel.slots.get_or_default_mut_untracked(&PSYCHOSCRIPT_ENGINE);
         let mut changed = false;
         if st.pending_inspector.is_some() && !settings_open {
@@ -499,7 +604,7 @@ pub(crate) fn poll(app: &mut App, tx: &mut Tx) -> bool {
             {
                 st.explicit_request = false;
             }
-            (changed, Some(eng), became_ready, pending, None)
+            (changed, true, became_ready, pending, None)
         } else if st.slot.is_failed() && st.phase != EnginePhase::Failed {
             st.phase = EnginePhase::Failed;
             let had_inspector = st.pending_inspector.take().is_some();
@@ -511,9 +616,9 @@ pub(crate) fn poll(app: &mut App, tx: &mut Tx) -> bool {
             let msg = format_load_error(st.slot.error());
             #[cfg(not(target_arch = "wasm32"))]
             let (explicit, stale, msg) = (had_inspector, false, String::new());
-            (changed, None, false, None, Some((msg, stale, explicit)))
+            (changed, false, false, None, Some((msg, stale, explicit)))
         } else {
-            (changed, None, false, None, None)
+            (changed, false, false, None, None)
         }
     };
     let opened_inspector = pending_inspector.is_some() && settings_open;
@@ -521,14 +626,17 @@ pub(crate) fn poll(app: &mut App, tx: &mut Tx) -> bool {
         app.kernel.slots.touch(&PSYCHOSCRIPT_ENGINE);
         poll_state::mark_dirty(app);
     }
-    if let Some(eng) = ready_eng {
+    if is_ready {
+        if became_ready && let Some(waker) = rune::Tracked::untracked(&app.waker).clone() {
+            ui::prompt_dialog::setup_waker(app, waker);
+        }
         #[cfg(target_arch = "wasm32")]
         if became_ready {
             super::psbc_web::on_engine_ready(app, tx);
             super::boot::resume_page_later(app);
         }
         if let Some(plugin_id) = pending_inspector && settings_open {
-            (eng.inspector_open)(app, plugin_id, tx);
+            ui::inspector::open_after_engine_ready(app, plugin_id, tx);
         }
     } else if let Some((ref err, stale, explicit)) = failed {
         ui::inspector::dismiss_unloaded(app, tx);
@@ -537,7 +645,7 @@ pub(crate) fn poll(app: &mut App, tx: &mut Tx) -> bool {
         #[cfg(not(target_arch = "wasm32"))]
         let _ = (err, stale, explicit);
     }
-    changed || became_ready || opened_inspector || failed.is_some()
+    prompt_changed || changed || became_ready || opened_inspector || failed.is_some()
 }
 
 /// Reloads the browser page via the active web-update hook or `window.location.reload()`.

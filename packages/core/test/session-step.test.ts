@@ -136,9 +136,7 @@ for (const fixture of [
       expect(Exit.isSuccess(result)).toBe(fixture.finish === "stop")
       expect(executions).toBe(fixture.lastStep ? 0 : 1)
       if (Exit.isSuccess(result))
-        expect(result.value).toEqual(
-          SessionStep.Outcome.Completed({ needsContinuation: !fixture.lastStep, cache: { started: 0, ttl: undefined } }),
-        )
+        expect(result.value).toEqual(SessionStep.Outcome.Completed({ needsContinuation: !fixture.lastStep }))
       expect(yield* llm.requests()).toHaveLength(1)
       expect(captures).toBe(2)
       const [message] = yield* SessionHistory.withParts(
@@ -721,10 +719,25 @@ const failTools = (locationClosed: boolean, ...errors: SessionModelRequest.Execu
     return { exit, stops, data: message?.data }
   })
 
+it.live("reports the cause even when its text also appears in the command", () =>
+  Effect.gen(function* () {
+    const { data } = yield* failTools(
+      false,
+      new Tool.Error({ message: "Unable to execute command: echo denied", error: new Error("denied") }),
+    )
+    expect(data).toMatchObject({
+      content: [{ type: "tool", state: { status: "error", error: { message: "denied" } } }],
+    })
+  }),
+)
+
 it.live("cuts a failed tool's message to the tool output limits", () =>
   Effect.gen(function* () {
     const lines = Array.from({ length: 2_400 }, (_, index) => `line ${index + 1}`)
-    const { data } = yield* failTools(false, new Tool.Error({ message: lines.join("\n") }))
+    const { data } = yield* failTools(
+      false,
+      new Tool.Error({ message: "Command failed", error: new Error(lines.join("\n")) }),
+    )
     expect(data).toMatchObject({
       content: [
         {
@@ -755,9 +768,12 @@ for (const closed of [false, true]) {
 
   it.live(`continues a cancelled permission only after reload (location closed: ${closed})`, () =>
     Effect.gen(function* () {
-      const { exit, stops } = yield* failTools(closed, new Permission.CancelledError())
+      const { exit, stops, data } = yield* failTools(closed, new Permission.CancelledError())
       expect(stops).toEqual([])
-      if (closed) return expect(exit).toMatchObject({ value: { _tag: "Completed", needsContinuation: true } })
+      expect(data).toMatchObject({
+        content: [{ state: { error: { type: closed ? "tool.interrupted" : "aborted" } } }],
+      })
+      if (closed) return expect(exit).toMatchObject({ value: { _tag: "Reloaded" } })
       expect(Exit.hasInterrupts(exit)).toBe(true)
     }),
   )
@@ -770,7 +786,9 @@ for (const closed of [false, true]) {
       const message = closed
         ? "Interaction cancelled because the location shut down"
         : "The user dismissed this question"
-      expect(data).toMatchObject({ content: [{ state: { error: { message } } }] })
+      expect(data).toMatchObject({
+        content: [{ state: { error: { type: closed ? "tool.interrupted" : "aborted", message } } }],
+      })
     }),
   )
 }
@@ -786,8 +804,8 @@ it.live("a user rejection takes precedence over a sibling cancelled by reload", 
     expect(stops).toEqual(["user"])
     expect(data).toMatchObject({
       content: [
-        { state: { error: { message: expect.stringContaining("location shut down") } } },
-        { state: { error: { message: "The user declined this tool call" } } },
+        { state: { error: { type: "aborted", message: expect.stringContaining("location shut down") } } },
+        { state: { error: { type: "aborted", message: "The user declined this tool call" } } },
       ],
     })
   }),
@@ -910,7 +928,7 @@ for (const finish of ["stop", "content-filter"] as const) {
 
 }
 
-it.effect("returns Outcome.EmptyResponse for a stop response without visible text or tool calls", () =>
+it.effect("returns Outcome.EmptyResponse for a stop or tool-calls response without visible text or tool calls", () =>
   Effect.gen(function* () {
     const db = (yield* Database.Service).db
     const llm = yield* TestLLM.Test
@@ -981,6 +999,8 @@ it.effect("returns Outcome.EmptyResponse for a stop response without visible tex
         ),
       ),
     ).toMatchObject({ _tag: "EmptyResponse" })
+
+    expect(yield* runAttempt(TestLLM.toolCalls())).toMatchObject({ _tag: "EmptyResponse" })
 
     expect(
       yield* runAttempt(

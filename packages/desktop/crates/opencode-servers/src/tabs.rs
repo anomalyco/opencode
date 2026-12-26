@@ -429,6 +429,40 @@ impl<'de> Deserialize<'de> for StrictTabKindTag {
         d.deserialize_any(V)
     }
 }
+#[inline(never)]
+fn build_session_tab(
+    server: Option<String>,
+    session_id: Option<String>,
+    route_session_id: Option<String>,
+    route_parent_id: Option<String>,
+) -> Option<SessionTab> {
+    let (Some(server), Some(session_id)) = (server, session_id) else {
+        return None;
+    };
+    if !valid_session_tab_ids(&server, &session_id, route_session_id.as_deref()) {
+        return None;
+    }
+    Some(
+        SessionTab::new(ServerKey::new(&server), session_id)
+            .with_route(route_session_id, route_parent_id),
+    )
+}
+
+#[inline(never)]
+fn finish_session_tab(
+    kind: Option<TabKindTag>,
+    server: Option<String>,
+    session_id: Option<String>,
+    route_session_id: Option<String>,
+    route_parent_id: Option<String>,
+) -> WireSessionTab {
+    WireSessionTab(if kind == Some(TabKindTag::Session) {
+        build_session_tab(server, session_id, route_session_id, route_parent_id)
+    } else {
+        None
+    })
+}
+
 struct WireSessionTab(Option<SessionTab>);
 
 impl<'de> Deserialize<'de> for WireSessionTab {
@@ -458,20 +492,96 @@ impl<'de> Deserialize<'de> for WireSessionTab {
                         }
                     }
                 }
-                if kind == Some(TabKindTag::Session)
-                    && let (Some(server), Some(session_id)) = (server, session_id)
-                    && valid_session_tab_ids(&server, &session_id, route_session_id.as_deref())
-                {
-                    return Ok(WireSessionTab(Some(
-                        SessionTab::new(ServerKey::new(&server), session_id)
-                            .with_route(route_session_id, route_parent_id),
-                    )));
-                }
-                Ok(WireSessionTab(None))
+                Ok(finish_session_tab(kind, server, session_id, route_session_id, route_parent_id))
             }
         }
         d.deserialize_any(V)
     }
+}
+
+#[derive(Default)]
+struct WireTabFields<'de> {
+    kind: Option<TabKindTag>,
+    server: Option<String>,
+    session_id: Option<String>,
+    route_session_id: Option<String>,
+    route_parent_id: Option<String>,
+    draft_id: Option<String>,
+    directory: Option<String>,
+    worktree: Option<String>,
+    branch: Option<String>,
+    mcp_raw: Option<&'de RawValue>,
+}
+
+#[inline(never)]
+fn is_wire_tab_str_key(key: &str) -> bool {
+    matches!(
+        key,
+        "server" | "sessionId" | "routeSessionId" | "routeParentId" | "draftID" | "directory"
+            | "worktree" | "branch"
+    )
+}
+
+#[inline(never)]
+fn apply_wire_tab_str(f: &mut WireTabFields<'_>, key: &str, val: Option<String>) {
+    match key {
+        "server" => f.server = val,
+        "sessionId" => f.session_id = val,
+        "routeSessionId" => f.route_session_id = val,
+        "routeParentId" => f.route_parent_id = val,
+        "draftID" => f.draft_id = val,
+        "directory" => f.directory = val,
+        "worktree" => f.worktree = val,
+        "branch" => f.branch = val,
+        _ => {}
+    }
+}
+
+#[inline(never)]
+fn replace_wire_tab_mcp<'de>(
+    slot: &mut Option<&'de RawValue>,
+    next: &'de RawValue,
+) -> Result<(), serde_json::Error> {
+    if let Some(prev) = slot.replace(next) {
+        serde_json::from_str::<StrictIgnored>(prev.get())?;
+    }
+    Ok(())
+}
+
+#[inline(never)]
+fn finish_wire_tab(f: WireTabFields<'_>) -> Result<WireTab, serde_json::Error> {
+    let tab = match f.kind {
+        Some(TabKindTag::Session) => {
+            if let Some(raw_mcp) = f.mcp_raw {
+                serde_json::from_str::<StrictIgnored>(raw_mcp.get())?;
+            }
+            build_session_tab(f.server, f.session_id, f.route_session_id, f.route_parent_id)
+                .map(Tab::Session)
+        }
+        Some(TabKindTag::Draft) => {
+            if let (Some(draft_id), Some(server), Some(directory)) =
+                (f.draft_id, f.server, f.directory)
+                && valid_draft_tab_ids(&draft_id, &server)
+            {
+                let mcp = match f.mcp_raw {
+                    Some(raw_mcp) => serde_json::from_str::<StrictObjectValue>(raw_mcp.get())?.0,
+                    None => None,
+                };
+                Some(Tab::Draft(DraftTab {
+                    draft_id,
+                    server: ServerKey::new(&server),
+                    directory,
+                    worktree: f.worktree,
+                    branch: f.branch,
+                    mcp,
+                }))
+            } else {
+                None
+            }
+        }
+        _ => None,
+    };
+    Ok(WireTab(tab))
 }
 
 struct WireTab(Option<Tab>);
@@ -486,76 +596,23 @@ impl<'de> Deserialize<'de> for WireTab {
                 Ok(WireTab(None))
             }
             fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
-                let mut kind = None;
-                let mut server = None;
-                let mut session_id = None;
-                let mut route_session_id = None;
-                let mut route_parent_id = None;
-                let mut draft_id = None;
-                let mut directory = None;
-                let mut worktree = None;
-                let mut branch = None;
-                let mut mcp_raw: Option<&'de RawValue> = None;
+                let mut f = WireTabFields::default();
                 while let Some(KeyStr(key)) = map.next_key::<KeyStr<'de>>()? {
                     match &*key {
-                        "type" => kind = Some(map.next_value::<StrictTabKindTag>()?.0),
-                        "server" => server = map.next_value::<StrictLenientString>()?.0,
-                        "sessionId" => session_id = map.next_value::<StrictLenientString>()?.0,
-                        "routeSessionId" => route_session_id = map.next_value::<StrictLenientString>()?.0,
-                        "routeParentId" => route_parent_id = map.next_value::<StrictLenientString>()?.0,
-                        "draftID" => draft_id = map.next_value::<StrictLenientString>()?.0,
-                        "directory" => directory = map.next_value::<StrictLenientString>()?.0,
-                        "worktree" => worktree = map.next_value::<StrictLenientString>()?.0,
-                        "branch" => branch = map.next_value::<StrictLenientString>()?.0,
+                        "type" => f.kind = Some(map.next_value::<StrictTabKindTag>()?.0),
                         "mcp" => {
-                            if let Some(prev) = mcp_raw.replace(map.next_value::<&'de RawValue>()?) {
-                                serde_json::from_str::<StrictIgnored>(prev.get()).map_err(de::Error::custom)?;
-                            }
+                            let raw = map.next_value::<&'de RawValue>()?;
+                            replace_wire_tab_mcp(&mut f.mcp_raw, raw).map_err(de::Error::custom)?;
+                        }
+                        k if is_wire_tab_str_key(k) => {
+                            apply_wire_tab_str(&mut f, k, map.next_value::<StrictLenientString>()?.0);
                         }
                         _ => {
                             map.next_value::<StrictIgnored>()?;
                         }
                     }
                 }
-                match kind {
-                    Some(TabKindTag::Session) => {
-                        if let Some(raw_mcp) = mcp_raw {
-                            serde_json::from_str::<StrictIgnored>(raw_mcp.get()).map_err(de::Error::custom)?;
-                        }
-                        if let (Some(server), Some(session_id)) = (server, session_id)
-                            && valid_session_tab_ids(&server, &session_id, route_session_id.as_deref())
-                        {
-                            return Ok(WireTab(Some(Tab::Session(
-                                SessionTab::new(ServerKey::new(&server), session_id)
-                                    .with_route(route_session_id, route_parent_id),
-                            ))));
-                        }
-                    }
-                    Some(TabKindTag::Draft) => {
-                        if let (Some(draft_id), Some(server), Some(directory)) = (draft_id, server, directory)
-                            && valid_draft_tab_ids(&draft_id, &server)
-                        {
-                            let mcp = match mcp_raw {
-                                Some(raw_mcp) => {
-                                    serde_json::from_str::<StrictObjectValue>(raw_mcp.get())
-                                        .map_err(de::Error::custom)?
-                                        .0
-                                }
-                                None => None,
-                            };
-                            return Ok(WireTab(Some(Tab::Draft(DraftTab {
-                                draft_id,
-                                server: ServerKey::new(&server),
-                                directory,
-                                worktree,
-                                branch,
-                                mcp,
-                            }))));
-                        }
-                    }
-                    _ => {}
-                }
-                Ok(WireTab(None))
+                finish_wire_tab(f).map_err(de::Error::custom)
             }
         }
         d.deserialize_any(V)

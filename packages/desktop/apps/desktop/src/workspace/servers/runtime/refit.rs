@@ -2,11 +2,13 @@
 
 #![forbid(unsafe_code)]
 
+use std::collections::HashSet;
+
 use opencode_kit::client::Server;
 use opencode_kit::servers::ServerKey;
 
 use super::super::host::ServerRuntimeHost;
-use super::{Listed, Listing, Meta, listed, new_half, own_server, set_sidecar};
+use super::{INDEX_THRESHOLD, Listed, Listing, Meta, key_index, listed, new_half, own_server, set_sidecar};
 
 /// The listing changed: halves of servers no longer listed, or listed anew, go (their tabs stay,
 /// as Desktop keeps a tab while its server is away); listed servers the window has no half of
@@ -14,7 +16,12 @@ use super::{Listed, Listing, Meta, listed, new_half, own_server, set_sidecar};
 pub(super) fn refit(host: &mut dyn ServerRuntimeHost) -> bool {
     // A server signed out has no connection: windows hold an offline half of it.
     let listed: Vec<Listed> = listed().into_iter().filter(|l| !l.signed_out).collect();
-    let stale = |key: &ServerKey, meta: &Meta| match listed.iter().find(|l| l.key == *key) {
+    let listed_idx = (listed.len() > INDEX_THRESHOLD).then(|| key_index(&listed, |l| l.key.clone()));
+    let find_listed = |key: &ServerKey| match &listed_idx {
+        Some(map) => map.get(key).and_then(|&idx| listed.get(idx)),
+        None => listed.iter().find(|l| l.key == *key),
+    };
+    let stale = |key: &ServerKey, meta: &Meta| match find_listed(key) {
         Some(l) => {
             meta.base != l.server.base
                 || meta.auth.as_deref() != l.server.auth_header()
@@ -67,12 +74,20 @@ pub(super) fn refit(host: &mut dyn ServerRuntimeHost) -> bool {
         changed = true;
     }
     if !deferred
-        && let Some(l) = listed.iter().find(|l| l.key == key)
+        && let Some(l) = find_listed(&key)
         && host.checkout().slot.meta.listing != Listing::Listed(l.attempt)
     {
         host.checkout_mut().slot.meta.listing = Listing::Listed(l.attempt);
         changed = true;
     }
+    let mut parked_keys: Option<HashSet<ServerKey>> = {
+        let parked = &host.checkout().slot.parked;
+        (listed.len() > 1 && (listed.len() > INDEX_THRESHOLD || parked.len() > INDEX_THRESHOLD)).then(|| {
+            let mut set = HashSet::with_capacity(parked.len().max(listed.len()));
+            set.extend(parked.iter().map(|(k, ..)| k.clone()));
+            set
+        })
+    };
     for l in &listed {
         #[cfg(target_arch = "wasm32")]
         if !l.key.is_sidecar()
@@ -84,17 +99,25 @@ pub(super) fn refit(host: &mut dyn ServerRuntimeHost) -> bool {
         }
         let missing = {
             let slot = &host.checkout().slot;
-            l.key != slot.active && !slot.parked.iter().any(|(k, ..)| *k == l.key)
+            l.key != slot.active
+                && match &parked_keys {
+                    Some(set) => !set.contains(&l.key),
+                    None => !slot.parked.iter().any(|(k, ..)| *k == l.key),
+                }
         };
         if missing {
             let (meta, mut half) = new_half(host, &l.key, true);
             half.park_media();
             host.checkout_mut().slot.parked.push((l.key.clone(), meta, half));
+            host.restore_saved_list(&l.key);
+            if let Some(set) = &mut parked_keys {
+                set.insert(l.key.clone());
+            }
             changed = true;
         }
     }
     for (k, meta, _) in &mut host.checkout_mut().slot.parked {
-        if let Some(l) = listed.iter().find(|l| l.key == *k) && meta.listing != Listing::Listed(l.attempt) {
+        if let Some(l) = find_listed(k) && meta.listing != Listing::Listed(l.attempt) {
             meta.listing = Listing::Listed(l.attempt);
             changed = true;
         }

@@ -2012,42 +2012,6 @@ pub fn experimental_artifacts_view(input: &ExperimentalArtifactsViewInput) -> Ca
     call
 }
 
-/// `GET /api/experimental/secret` (`secret.list`)
-pub fn experimental_secret_list(input: &ExperimentalSecretListInput) -> Call<ExperimentalSecretListOutput> {
-    let mut call = Call::new("GET", "/api/experimental/secret".to_owned(), Reply::Data, 200, &[400, 401, 403]);
-    if let Some(value) = &input.project_id {
-        call.query("projectID", value);
-    }
-    if let Some(value) = &input.scope {
-        call.query("scope", value);
-    }
-    call
-}
-
-/// `PUT /api/experimental/secret` (`secret.set`)
-pub fn experimental_secret_set(input: &ExperimentalSecretSetInput) -> Call<ExperimentalSecretSetOutput> {
-    let mut call = Call::new("PUT", "/api/experimental/secret".to_owned(), Reply::Data, 200, &[400, 401, 403]);
-    call.object();
-    call.field("name", &input.name);
-    call.field("value", &input.value);
-    call.field("scope", &input.scope);
-    if let Some(value) = &input.project_id {
-        call.field("projectID", value);
-    }
-    call
-}
-
-/// `DELETE /api/experimental/secret` (`secret.remove`)
-pub fn experimental_secret_remove(input: &ExperimentalSecretRemoveInput) -> Call<()> {
-    let mut call = Call::new("DELETE", "/api/experimental/secret".to_owned(), Reply::Empty, 204, &[400, 401, 403]);
-    call.query("name", &input.name);
-    call.query("scope", &input.scope);
-    if let Some(value) = &input.project_id {
-        call.query("projectID", value);
-    }
-    call
-}
-
 /// `GET /api/experimental/job` (`job.list`)
 pub fn experimental_job_list(input: &ExperimentalJobListInput) -> Call<ExperimentalJobListOutput> {
     let mut call = Call::new("GET", "/api/experimental/job".to_owned(), Reply::Data, 200, &[400, 401, 404]);
@@ -2302,11 +2266,6 @@ pub fn experimental_space_unsubscribe(input: &ExperimentalSpaceUnsubscribeInput)
 /// `POST /api/experimental/space/reset` (`space.reset`)
 pub fn experimental_space_reset() -> Call<()> {
     Call::new("POST", "/api/experimental/space/reset".to_owned(), Reply::Empty, 204, &[400, 401])
-}
-
-/// `POST /api/experimental/location/scratch` (`location.scratch`)
-pub fn experimental_location_scratch() -> Call<ExperimentalLocationScratchOutput> {
-    Call::new("POST", "/api/experimental/location/scratch".to_owned(), Reply::Json, 200, &[400, 401, 403, 404, 503])
 }
 
 /// `GET /api/shell` (`list`)
@@ -3633,30 +3592,6 @@ pub fn probe(name: &str, input: &serde_json::Value) -> Option<Result<Call<serde_
             })
             .cast())
         })()),
-        "experimental.secret.list" => Some((|| {
-            Ok(experimental_secret_list(&ExperimentalSecretListInput {
-                project_id: field(input, "projectID")?,
-                scope: field(input, "scope")?,
-            })
-            .cast())
-        })()),
-        "experimental.secret.set" => Some((|| {
-            Ok(experimental_secret_set(&ExperimentalSecretSetInput {
-                name: field(input, "name")?,
-                value: field(input, "value")?,
-                scope: field(input, "scope")?,
-                project_id: field(input, "projectID")?,
-            })
-            .cast())
-        })()),
-        "experimental.secret.remove" => Some((|| {
-            Ok(experimental_secret_remove(&ExperimentalSecretRemoveInput {
-                name: field(input, "name")?,
-                scope: field(input, "scope")?,
-                project_id: field(input, "projectID")?,
-            })
-            .cast())
-        })()),
         "experimental.job.list" => Some((|| {
             Ok(experimental_job_list(&ExperimentalJobListInput {
                 session_id: field(input, "sessionID")?,
@@ -3792,7 +3727,6 @@ pub fn probe(name: &str, input: &serde_json::Value) -> Option<Result<Call<serde_
             .cast())
         })()),
         "experimental.space.reset" => Some((|| Ok(experimental_space_reset().cast()))()),
-        "experimental.location.scratch" => Some((|| Ok(experimental_location_scratch().cast()))()),
         "shell.list" => Some((|| Ok(shell_list(&ShellListInput { location: field(input, "location")? }).cast()))()),
         "shell.create" => Some((|| {
             Ok(shell_create(&ShellCreateInput {

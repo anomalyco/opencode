@@ -258,18 +258,16 @@ fn decorate_slot(
     switching: bool,
     flight: Option<String>,
     spring: Option<rune::Spring>,
-    sel_mod: bool,
-    sel_on: bool,
-    sel_key: String,
-    target: Target,
 ) -> El {
     let slot = if muted || has_draft {
         if !vertical {
             let s = if muted && density != TabDensity::IconOnly {
-                sidebar::pins::marked_slot(slot, sidebar::pins::muted_mark(&pal), mark)
-                    .description(sidebar::pins::row_description(mark, true, has_draft))
+                // Inline `marked_slot`'s padding and icon without its `.description(...)`, which
+                // omits `has_draft` and would overwrite `pill`'s description on non-memoized tabs.
+                slot.pr(22.0)
+                    .child(el().pin(None, Some(0.0), Some(4.0), Some(0.0)).w(16.0).center().child(sidebar::pins::muted_mark(&pal)))
             } else {
-                slot.description(sidebar::pins::row_description(mark, muted, has_draft))
+                slot
             };
             if has_draft {
                 // Horizontal tabs never steal pill width for drafts: IconOnly pins to bottom-end
@@ -323,27 +321,16 @@ fn decorate_slot(
     } else {
         slot
     };
-    // The arrows open the tab they reach as they pass it; its menu on a right-click.
+    // The arrows open the tab they reach as they pass it; its menu attaches via `TabItem`.
     let slot = slot.on_key(move |s: &mut App, ev, _: &mut Tx| s.prefetch_navigation(&nav_ids, index, ev));
     // A layout switch flies the tab between the titlebar and the sidebar on GLIDE.
     let slot = if switching { slot.motion(GLIDE) } else { slot };
     // The active tab is the session's place in every layout: it flies into its Inbox card,
     // and back, as one element (`active_flight`), on SETTLE between the sidebar's two.
-    let slot = match (flight, spring) {
+    match (flight, spring) {
         (Some(flight), Some(spring)) => slot.matched(flight).motion(spring),
         (Some(flight), None) => slot.matched(flight),
         (None, _) => slot,
-    };
-    let slot = if sel_mod { slot.press_on_down() } else { slot };
-    if sel_on {
-        slot.on_secondary_press(move |s: &mut App, press: rune::PointerPress, tx: &mut Tx| {
-            if sidebar::selection::handle_context_menu(s, &sel_key, press, tx) {
-                return;
-            }
-            crate::session_menu::open(s, target.clone(), press, tx);
-        })
-    } else {
-        crate::session_menu::on(slot, target)
     }
 }
 
@@ -367,7 +354,7 @@ pub(super) fn item<'a>(
     let StripCtx { show_hints, sel_on, sel_mod, switching, spring, .. } = ctx;
     let draft = t.is_draft();
     let face = &meta.face;
-    // Defer `Target`, `sel_key`, and `active_flight` allocations until a per-tab `slot_ver` miss.
+    // Defer `Target` (rename/menu) and `active_flight` (`slot_ver` miss) allocations.
     let marked = meta.marked;
     // Ordinary strips omit server badges (only previews name the server, `tab-nav.tsx:158-164`);
     // vertical strips like Customize supply an optional faint trailing `label` (`tab-nav.tsx:585`).
@@ -493,6 +480,15 @@ pub(super) fn item<'a>(
         })
     });
     let mut item = TabItem::new(uid, face.title.clone()).status(display_mark).marked(marked);
+    if panel_controls {
+        item = item.controls("panel-body");
+    }
+    if muted || has_draft {
+        item = item.description(sidebar::pins::row_description(mark, muted, has_draft));
+    }
+    if sel_mod {
+        item = item.press_on_down(true);
+    }
     let close_title = face.title.trim();
     if !close_title.is_empty() {
         item = item.close_label(format!("{} {close_title}", opencode_i18n::t!("common.closeTab")));
@@ -507,18 +503,31 @@ pub(super) fn item<'a>(
     if let Some(field) = editing_field {
         item = item.editor(field);
     }
-    let (count, vertical, hover_none) = (ctx.count, ctx.vertical, ctx.hover_none);
+    let menu_nav_ids = Rc::clone(&nav_ids);
+    item = item.on_secondary_press(move |s: &mut App, press: rune::PointerPress, tx: &mut Tx| {
+        let Some(uid) = menu_nav_ids.get(index) else {
+            return;
+        };
+        if sel_on
+            && with_prefixed_key("tab:", uid, |sel_key| {
+                sidebar::selection::handle_context_menu(s, sel_key, press, tx)
+            })
+        {
+            return;
+        }
+        if let Some(target) = s.tab(uid).map(|tab| Target::on(&tab.server, &tab.id, Spot::Tab)) {
+            crate::session_menu::open(s, target, press, tx);
+        }
+    });
+    let (vertical, hover_none) = (ctx.vertical, ctx.hover_none);
     item.decorate(move |slot, density| {
         if let Some(ver) = slot_ver {
-            let slot_nav_ids = Rc::clone(&nav_ids);
-            // Pre-apply `aria_tab` attributes inside the memo so `built.root` matches the
-            // trailing `rune_headless::tab_strip::aria_tab` pass in `tab::build` and preserves
-            // Rune's `same_root_el` flattened-node reuse across unchanged tabs.
+            // `tab::build` applies `aria_tab` to the sibling `pill`, leaves `slot` as
+            // `role("none").focusable(false)` before `decorate`, and skips
+            // `forward_decorated_props` on memoized roots, preserving `same_root_el` reuse.
             with_prefixed_key("t-", uid, |slot_key| {
                 rune::memo(slot_key, (ver, density), move || {
                     let flight = active.then(|| active_flight(uid));
-                    let sel_key = if sel_on { format!("tab:{uid}") } else { String::new() };
-                    let target = Target::on(&t.server, &t.id, Spot::Tab);
                     decorate_slot(
                         slot,
                         density,
@@ -531,27 +540,16 @@ pub(super) fn item<'a>(
                         has_draft,
                         marked,
                         label_overlay,
-                        slot_nav_ids,
+                        nav_ids,
                         index,
                         switching,
                         flight,
                         spring,
-                        sel_mod,
-                        sel_on,
-                        sel_key,
-                        target,
                     )
-                    .position_in_set(index + 1, count)
-                    .focusable(true)
-                    .focus_selected(is_active)
-                    .role("tab")
-                    .controls(if panel_controls { "panel-body" } else { "" })
                 })
             })
         } else {
             let flight = active.then(|| active_flight(uid));
-            let sel_key = if sel_on { format!("tab:{uid}") } else { String::new() };
-            let target = Target::on(&t.server, &t.id, Spot::Tab);
             decorate_slot(
                 slot,
                 density,
@@ -569,12 +567,7 @@ pub(super) fn item<'a>(
                 switching,
                 flight,
                 spring,
-                sel_mod,
-                sel_on,
-                sel_key,
-                target,
             )
-            .controls(if panel_controls { "panel-body" } else { "" })
         }
     })
 }

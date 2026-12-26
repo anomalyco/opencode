@@ -2,24 +2,76 @@
 //! merged added/removed/mixed bands, comment ticks, Find ticks, 180 Hz live viewport lens,
 //! hover crosshair, and floating target preview tooltip (`0` GPU textures, `0` backdrop blur).
 
+#[cfg(target_arch = "wasm32")]
+use std::cell::Cell;
+use std::cell::RefCell;
 use std::rc::Rc;
 
 use opencode_ui::palette::{Elevate as _, Pal};
+use opencode_ui::virtual_key::with_prefixed_key;
 use rune::{Drag, El, Phase, PointerEvent, TextStyle, Tx, col, el, memo, row, text};
 
 use super::index::OverviewIndex;
+#[cfg(target_arch = "wasm32")]
+use super::index::{CommentedLines, SavedCommentsVersion};
 use super::{
     BUCKETS, BandKind, MAX_TICKS, MIN_OVERVIEW_ROWS, MIN_VIEW_W, RAIL_H_BUCKET, RAIL_W, RailEvent,
-    RailMode,
-    ScrubDrag, apply_rail_event, frac_to_bucket, frac_to_tick_bucket, jump_to_row, nearest_band,
-    nearest_tick, resolve_scrub_row, step_rail,
+    RailMode, ScrubDrag, apply_rail_event, frac_to_bucket, frac_to_tick_bucket, jump_to_row_impl,
+    nearest_band, nearest_tick, ops, resolve_scrub_row, step_rail_impl,
 };
 use crate::HEADER_H;
 use crate::diff::state::DiffDocState;
+#[cfg(not(target_arch = "wasm32"))]
 use crate::notes::LineNotes;
 
 /// Minimum visual height of a hunk band marker.
 const MIN_BAND_H: f32 = 2.0;
+/// Maximum `root_key` byte length retained by the single-slot `RAIL_KEYS` TLS (`<= ~1.1 KiB`).
+const MAX_CACHED_ROOT_KEY_BYTES: usize = 256;
+
+struct RailKeys {
+    root: Rc<str>,
+    track: Rc<str>,
+    overview: Rc<str>,
+    scroll_target: Rc<str>,
+}
+
+fn build_rail_keys(root_key: &str) -> (Rc<str>, Rc<str>, Rc<str>) {
+    (
+        with_prefixed_key(root_key, "-overview-track", |k| Rc::from(k)),
+        with_prefixed_key(root_key, "-overview", |k| Rc::from(k)),
+        with_prefixed_key(root_key, "/scroll-scroll-area/scroll", |k| Rc::from(k)),
+    )
+}
+
+fn rail_keys(root_key: &str) -> (Rc<str>, Rc<str>, Rc<str>) {
+    if root_key.len() > MAX_CACHED_ROOT_KEY_BYTES {
+        return build_rail_keys(root_key);
+    }
+    thread_local! {
+        static RAIL_KEYS: RefCell<Option<RailKeys>> = const { RefCell::new(None) };
+    }
+    RAIL_KEYS.with(|slot| {
+        let mut slot = slot.borrow_mut();
+        if let Some(entry) = slot.as_ref()
+            && &*entry.root == root_key
+        {
+            return (
+                Rc::clone(&entry.track),
+                Rc::clone(&entry.overview),
+                Rc::clone(&entry.scroll_target),
+            );
+        }
+        let (track, overview, scroll_target) = build_rail_keys(root_key);
+        *slot = Some(RailKeys {
+            root: Rc::from(root_key),
+            track: Rc::clone(&track),
+            overview: Rc::clone(&overview),
+            scroll_target: Rc::clone(&scroll_target),
+        });
+        (track, overview, scroll_target)
+    })
+}
 
 const TIP_PRIMARY: TextStyle = TextStyle::new(11.0, 530.0)
     .lh(16.0)
@@ -30,10 +82,94 @@ const TIP_MUTED: TextStyle = TextStyle::new(11.0, 440.0)
     .tracking(0.02)
     .features("'tnum' 1, 'lnum' 1");
 
+type GetDiffMut<S> = Rc<dyn Fn(&mut S) -> &mut DiffDocState>;
+
+trait RailOps {
+    fn ensure_index(&self, doc: &DiffDocState);
+    fn wire_track(&self, track: El, drag_target: Rc<str>) -> El;
+}
+
+const _: Option<&dyn RailOps> = None;
+
+fn wire_track_for<S: 'static>(track: El, get_mut: &GetDiffMut<S>, drag_target: Rc<str>) -> El {
+    let (gm_layout, gm_hover, gm_move, gm_drag) = (
+        get_mut.clone(),
+        get_mut.clone(),
+        get_mut.clone(),
+        get_mut.clone(),
+    );
+    track
+        .on_layout_tx(move |s: &mut S, r: [f32; 4], tx: &mut Tx| {
+            on_rail_layout((gm_layout)(s), r[3], tx);
+        })
+        .on_hover_change(move |s: &mut S, inside: bool, tx: &mut Tx| {
+            if inside {
+                tx.live_only();
+            } else {
+                apply_rail_event((gm_hover)(s), RailEvent::PointerLeave, tx);
+            }
+        })
+        .on_pointer_move_local(move |s: &mut S, ev: PointerEvent, tx: &mut Tx| {
+            on_rail_pointer_move((gm_move)(s), ev, tx);
+        })
+        .on_drag(move |s: &mut S, d: &mut Drag, tx: &mut Tx| {
+            handle_rail_drag((gm_drag)(s), &drag_target, d, tx);
+        })
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+struct RailHooks<'a, S: 'static> {
+    s: &'a S,
+    get_mut: &'a GetDiffMut<S>,
+    notes: Option<&'a dyn LineNotes<S>>,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl<S: 'static> RailOps for RailHooks<'_, S> {
+    fn ensure_index(&self, doc: &DiffDocState) { doc.overview.ensure_index(self.s, doc, self.notes); }
+    fn wire_track(&self, track: El, drag_target: Rc<str>) -> El { wire_track_for(track, self.get_mut, drag_target) }
+}
+
+#[cfg(target_arch = "wasm32")]
+struct ErasedRailHooks<'a, 'b, 'c, S: 'static> {
+    get_mut: &'a GetDiffMut<S>,
+    saved_comments_version: Cell<Option<SavedCommentsVersion<'b>>>,
+    commented_lines: Cell<Option<CommentedLines<'c>>>,
+}
+
+#[cfg(target_arch = "wasm32")]
+impl<S: 'static> RailOps for ErasedRailHooks<'_, '_, '_, S> {
+    fn ensure_index(&self, doc: &DiffDocState) {
+        doc.overview.ensure_index_inner(doc, self.saved_comments_version.take(), self.commented_lines.take());
+    }
+    fn wire_track(&self, track: El, drag_target: Rc<str>) -> El { wire_track_for(track, self.get_mut, drag_target) }
+}
+
+#[inline(never)]
+fn on_rail_layout(doc: &DiffDocState, h: f32, tx: &mut Tx) {
+    if !doc.overview.on_rail_height(h, &doc.state) {
+        tx.live_only();
+    }
+}
+
+#[inline(never)]
+fn on_rail_pointer_move(doc: &mut DiffDocState, ev: PointerEvent, tx: &mut Tx) {
+    let frac = norm_frac(ev.y, ev.h);
+    let marker_h = painted_marker_height(doc.overview.viewport.rail_h.get(), ev.h);
+    let row = if marker_h > 0.0 {
+        doc.overview.resolve_click_row(doc, norm_frac(ev.y, marker_h), frac)
+    } else {
+        resolve_scrub_row(ops::row_count(&doc.state), frac)
+    };
+    apply_rail_event(doc, RailEvent::PointerMove { frac, row }, tx);
+}
+
 /// Builds the overview navigator rail and optional floating hover/scrub preview tooltip for
 /// `doc`. Returns `None` when the diff is empty, tiny, non-overflowing, narrow, or has zero
 /// change/comment/find signals.
+#[cfg(not(target_arch = "wasm32"))]
 #[allow(clippy::type_complexity)]
+#[inline]
 pub(crate) fn build_rail<S: 'static>(
     s: &S,
     p: &Pal,
@@ -43,31 +179,53 @@ pub(crate) fn build_rail<S: 'static>(
     get_mut: &Rc<dyn Fn(&mut S) -> &mut DiffDocState>,
     notes: Option<&dyn LineNotes<S>>,
 ) -> Option<(El, Option<El>)> {
-    let doc = (get)(s);
-    let total = doc.row_count();
-    if total < MIN_OVERVIEW_ROWS {
-        return None;
-    }
-    let view_w = doc.overview.view_w.get();
-    if view_w > 0.0 && view_w < MIN_VIEW_W {
-        return None;
-    }
-    let vis = doc.visible_rows();
-    if !vis.is_empty() && vis.start == 0 && vis.end >= total {
-        return None;
-    }
+    let hooks = RailHooks { s, get_mut, notes };
+    build_rail_inner((get)(s), p, root_key, sticky_cap, &hooks)
+}
 
-    doc.overview.ensure_index(s, doc, notes);
-    let (key, has_signals) = {
-        let borrow = doc.overview.cache.borrow();
-        let idx = borrow.as_ref()?;
-        (idx.key, !idx.is_empty_signals())
+#[cfg(target_arch = "wasm32")]
+#[inline]
+pub(super) fn build_rail_erased<S: 'static>(
+    doc: &DiffDocState,
+    p: &Pal,
+    root_key: &str,
+    sticky_cap: bool,
+    get_mut: &GetDiffMut<S>,
+    saved_comments_version: Option<SavedCommentsVersion<'_>>,
+    commented_lines: Option<CommentedLines<'_>>,
+) -> Option<(El, Option<El>)> {
+    let hooks = ErasedRailHooks {
+        get_mut,
+        saved_comments_version: Cell::new(saved_comments_version),
+        commented_lines: Cell::new(commented_lines),
     };
+    build_rail_inner(doc, p, root_key, sticky_cap, &hooks)
+}
+
+#[inline(never)]
+fn build_rail_inner(
+    doc: &DiffDocState,
+    p: &Pal,
+    root_key: &str,
+    sticky_cap: bool,
+    rail_ops: &dyn RailOps,
+) -> Option<(El, Option<El>)> {
+    let total = ops::row_count(&doc.state);
+    if total < MIN_OVERVIEW_ROWS { return None; }
+    let view_w = doc.overview.view_w.get();
+    if view_w > 0.0 && view_w < MIN_VIEW_W { return None; }
+    let vis = ops::visible_rows(&doc.state);
+    if !vis.is_empty() && vis.start == 0 && vis.end >= total { return None; }
+
+    rail_ops.ensure_index(doc);
+    let (key, has_signals) = doc
+        .overview
+        .with_cache(|idx| idx.map(|c| (c.key, !c.is_empty_signals())))?;
     if !has_signals {
         return None;
     }
 
-    let rail_key = [root_key, "-overview-track"].concat();
+    let (rail_key, overview_key, scroll_target) = rail_keys(root_key);
     if doc.overview.viewport.rail_h.get() <= 0.0
         && let Some(h) = rune::memo::layout_with(&rail_key, |r| r[3])
         && h.is_finite()
@@ -77,7 +235,7 @@ pub(crate) fn build_rail<S: 'static>(
     }
     let mode = doc.overview.mode;
     let scrubbing = matches!(mode, RailMode::Scrubbing { .. });
-    if !scrubbing || doc.overview.viewport.thumb_rect.get()[3] <= 0.0 {
+    if !scrubbing || ops::viewport_thumb_h(&doc.overview.viewport) <= 0.0 {
         doc.overview.sync_viewport_fallback(&doc.state, true);
     }
     let rail_h = doc.overview.viewport.rail_h.get();
@@ -87,17 +245,18 @@ pub(crate) fn build_rail<S: 'static>(
         -1
     };
 
-    let markers = memo(
-        [root_key, "-overview-markers"].concat(),
-        (p.theme, p.generation, key, rail_h_bucket, scrubbing),
-        || {
-            let borrow = doc.overview.cache.borrow();
-            let Some(idx) = borrow.as_ref() else {
-                return el();
-            };
-            build_markers(p, idx, marker_layout_height(rail_h), scrubbing)
-        },
-    );
+    let markers = with_prefixed_key(root_key, "-overview-markers", |k| {
+        memo(
+            k,
+            (p.theme, p.generation, key, rail_h_bucket, scrubbing),
+            || {
+                doc.overview.with_cache(|idx| match idx {
+                    Some(c) => build_markers(p, c, marker_layout_height(rail_h), scrubbing),
+                    None => el(),
+                })
+            },
+        )
+    });
 
     let (fill_a, border_a) = match (p.dark, scrubbing) {
         (true, true) => (0.14, 0.34),
@@ -126,21 +285,9 @@ pub(crate) fn build_rail<S: 'static>(
         _ => None,
     };
 
-    let (gm_layout, gm_hover, gm_move, gm_drag) = (
-        get_mut.clone(),
-        get_mut.clone(),
-        get_mut.clone(),
-        get_mut.clone(),
-    );
-    let scroll_target = [root_key, "/scroll-scroll-area/scroll"].concat();
-    let drag_target = scroll_target.clone();
-    let files = doc.files();
-    let focus_file = doc.only().and_then(|i| files.get(i)).or_else(|| files.first().filter(|_| files.len() == 1));
-    let base_label = opencode_i18n::t!("rune.diff.label");
-    let rail_label = match focus_file.map(|f| f.path()).filter(|path| !path.is_empty()) {
-        Some(path) => format!("{base_label}: {path}"),
-        None => base_label.to_owned(),
-    };
+    let files = ops::files(&doc.state);
+    let focus_file = ops::only(&doc.state).and_then(|i| files.get(i)).or_else(|| files.first().filter(|_| files.len() == 1));
+    let base_label = ops::diff_label();
     let track = col()
         .key(rail_key)
         .w(RAIL_W)
@@ -149,36 +296,14 @@ pub(crate) fn build_rail<S: 'static>(
         .clip_soft(0.0)
         .fill(p.code_bg)
         .border_sides([0.0, 0.0, 0.0, 0.5], p.border_muted)
-        .role("navigation")
-        .label(rail_label)
-        .wheel_scrolls(scroll_target)
-        .on_layout_tx(move |s: &mut S, r: [f32; 4], tx: &mut Tx| {
-            let doc = (gm_layout)(s);
-            if !doc.overview.on_rail_height(r[3], &doc.state) {
-                tx.live_only();
-            }
-        })
-        .on_hover_change(move |s: &mut S, inside: bool, tx: &mut Tx| {
-            if !inside {
-                apply_rail_event((gm_hover)(s), RailEvent::PointerLeave, tx);
-            } else {
-                tx.live_only();
-            }
-        })
-        .on_pointer_move_local(move |s: &mut S, ev: PointerEvent, tx: &mut Tx| {
-            let doc = (gm_move)(s);
-            let frac = norm_frac(ev.y, ev.h);
-            let marker_h = painted_marker_height(doc.overview.viewport.rail_h.get(), ev.h);
-            let row = if marker_h > 0.0 {
-                doc.overview.resolve_click_row(doc, norm_frac(ev.y, marker_h), frac)
-            } else {
-                resolve_scrub_row(doc.row_count(), frac)
-            };
-            apply_rail_event(doc, RailEvent::PointerMove { frac, row }, tx);
-        })
-        .on_drag(move |s: &mut S, d: &mut Drag, tx: &mut Tx| {
-            handle_rail_drag((gm_drag)(s), &drag_target, d, tx);
-        })
+        .role("navigation");
+    let track = match focus_file.map(ops::file_path).filter(|path| !path.is_empty()) {
+        Some(path) => track.label(format!("{base_label}: {path}")),
+        None => track.label_static(base_label),
+    }
+    .wheel_scrolls(&*scroll_target);
+    let track = rail_ops
+        .wire_track(track, scroll_target)
         .child(markers)
         .child(thumb)
         .children(crosshair);
@@ -192,7 +317,7 @@ pub(crate) fn build_rail<S: 'static>(
             .border_layout()
     });
     let rail = col()
-        .key([root_key, "-overview"].concat())
+        .key(overview_key)
         .w(RAIL_W)
         .h_full()
         .children(cap)
@@ -316,33 +441,31 @@ fn build_tooltip(
         RailMode::Scrubbing { frac, last_row } => (frac, frac, last_row),
         RailMode::Idle => return None,
     };
-    let meta = doc.row_meta(row_idx)?;
-    let files = doc.files();
+    let meta = ops::row_meta(&doc.state, row_idx)?;
+    let files = ops::files(&doc.state);
     let file = files.get(meta.file)?;
-    let multi_file = doc.only().is_none() && files.len() > 1;
-    let (_, file_name) = opencode_kit::path::split(file.path());
-    let line_label = meta.new_line.or(meta.old_line).map(|n| format!("L{n}"));
+    let multi_file = ops::only(&doc.state).is_none() && files.len() > 1;
+    let (_, file_name) = ops::path_split(ops::file_path(file));
+    let line_no = meta.new_line.or(meta.old_line);
 
-    let (adds, dels, has_comment, has_find) = {
-        let borrow = doc.overview.cache.borrow();
-        if let Some(idx) = borrow.as_ref() {
+    let (adds, dels, has_comment, has_find) = doc.overview.with_cache(|idx| match idx {
+        Some(c) => {
             let b = frac_to_bucket(marker_frac);
             let tb = frac_to_tick_bucket(marker_frac);
-            let band = nearest_band(&idx.bands, b);
+            let band = nearest_band(&c.bands, b);
             (
                 band.map_or(0, |x| x.adds),
                 band.map_or(0, |x| x.dels),
-                nearest_tick(&idx.comments, tb).is_some(),
-                nearest_tick(&idx.finds, tb).is_some(),
+                nearest_tick(&c.comments, tb).is_some(),
+                nearest_tick(&c.finds, tb).is_some(),
             )
-        } else {
-            (0, 0, false, false)
         }
-    };
+        None => (0, 0, false, false),
+    });
 
     let name_max_w = (doc.overview.view_w.get() * 0.55).clamp(110.0, 180.0);
     let file_el = || {
-        text(file_name.to_owned())
+        text(file_name)
             .font(TIP_PRIMARY)
             .color(p.text)
             .max_w(name_max_w)
@@ -350,7 +473,7 @@ fn build_tooltip(
             .min_w(0.0)
             .truncate_fade()
     };
-    let count_el = |s: String, color| text(s).dir(rune::Direction::Ltr).font(TIP_MUTED).color(color);
+    let count_el = |node: El, color| node.dir(rune::Direction::Ltr).font(TIP_MUTED).color(color);
     let mut content = row().gap(6.0).center_y().min_w(0.0);
     if let Some(dot) = has_comment.then_some(p.interactive).or_else(|| has_find.then_some(p.warning)) {
         content = content.child(el().size(5.0, 5.0).radius(2.5).fill(dot));
@@ -358,17 +481,17 @@ fn build_tooltip(
     if multi_file {
         content = content.child(file_el());
     }
-    if let Some(lbl) = line_label {
+    if let Some(n) = line_no {
         let (ty, color) = if multi_file { (TIP_MUTED, p.muted) } else { (TIP_PRIMARY, p.text) };
-        content = content.child(text(lbl).font(ty).color(color));
+        content = content.child(rune::el::text_fmt(format_args!("L{n}")).font(ty).color(color));
     } else if !multi_file {
         content = content.child(file_el());
     }
     if adds > 0 {
-        content = content.child(count_el(format!("+{adds}"), p.diff.add_text));
+        content = content.child(count_el(rune::el::text_fmt(format_args!("+{adds}")), p.diff.add_text));
     }
     if dels > 0 {
-        content = content.child(count_el(format!("-{dels}"), p.diff.del_text));
+        content = content.child(count_el(rune::el::text_fmt(format_args!("-{dels}")), p.diff.del_text));
     }
 
     let tip_y =
@@ -435,8 +558,8 @@ fn scrub_to_frac(
             .preview_scroll(target_y, max_y, view_y, rail_h);
         return;
     }
-    let row = resolve_scrub_row(doc.row_count(), frac);
-    jump_to_row(doc, row, tx);
+    let row = resolve_scrub_row(ops::row_count(&doc.state), frac);
+    jump_to_row_impl(doc, row, tx);
 }
 
 /// Handles pointer down, drag move, and release on the overview navigator track.
@@ -495,7 +618,7 @@ fn handle_rail_drag(doc: &mut DiffDocState, scroll_target: &str, d: &Drag, tx: &
                 } else {
                     0.0
                 };
-                let row = resolve_scrub_row(doc.row_count(), scroll_frac);
+                let row = resolve_scrub_row(ops::row_count(&doc.state), scroll_frac);
                 doc.overview.scrub = Some(ScrubDrag {
                     grab,
                     rail_h,
@@ -514,7 +637,7 @@ fn handle_rail_drag(doc: &mut DiffDocState, scroll_target: &str, d: &Drag, tx: &
                 && let Some(anchor_row) =
                     doc.overview.resolve_marker_row(doc, norm_frac(y, marker_h))
             {
-                let total = doc.row_count();
+                let total = ops::row_count(&doc.state);
                 let row_frac = if total > 1 {
                     (anchor_row as f32 / (total - 1) as f32).clamp(0.0, 1.0)
                 } else {
@@ -542,7 +665,7 @@ fn handle_rail_drag(doc: &mut DiffDocState, scroll_target: &str, d: &Drag, tx: &
             } else {
                 0.0
             };
-            let row = resolve_scrub_row(doc.row_count(), scroll_frac);
+            let row = resolve_scrub_row(ops::row_count(&doc.state), scroll_frac);
             doc.overview.scrub = Some(ScrubDrag {
                 grab,
                 rail_h,
@@ -579,14 +702,14 @@ fn handle_rail_drag(doc: &mut DiffDocState, scroll_target: &str, d: &Drag, tx: &
                 .clamp(0.0, thumb_h);
             let desired_top = (d.y - grab).clamp(0.0, travel);
             let scroll_frac = (desired_top / travel).clamp(0.0, 1.0);
-            let row = resolve_scrub_row(doc.row_count(), scroll_frac);
+            let row = resolve_scrub_row(ops::row_count(&doc.state), scroll_frac);
             doc.overview.scrub = Some(ScrubDrag {
                 grab,
                 rail_h,
                 hold_y: None,
             });
             scrub_to_frac(doc, scroll_target, scroll_frac, rail_h, tx);
-            let effects = step_rail(
+            let effects = step_rail_impl(
                 &mut doc.overview.mode,
                 RailEvent::DragMove {
                     frac: scroll_frac,

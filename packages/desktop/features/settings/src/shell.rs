@@ -72,9 +72,6 @@ pub(crate) fn groups_with(s: &dyn SettingsHost, plugin_pages: &[PluginPageMeta])
     if is_builtin_page_visible(s, &Page::Roles) {
         server.push(Page::Roles);
     }
-    if is_builtin_page_visible(s, &Page::Secrets) {
-        server.push(Page::Secrets);
-    }
     server.extend([Page::Extensions, Page::Projects, Page::Worktrees, Page::Servers]);
     let mut plugins = Vec::new();
     let mut last = Vec::new();
@@ -107,7 +104,6 @@ fn is_builtin_page_visible(s: &dyn SettingsHost, page: &Page) -> bool {
         | Page::Experimental
         | Page::About => true,
         Page::Roles => s.settings().model_roles(),
-        Page::Secrets => s.env_secrets_flag(&s.settings_pages().server.key) == Some(true),
         Page::Plugin(..) | Page::Project(..) => false,
     }
 }
@@ -378,7 +374,6 @@ fn nav_region_inputs(s: &dyn SettingsHost, p: &Pal, width: f32, height: f32, fra
         s.is_settings_window(),
         &pages.page,
         s.settings().model_roles(),
-        s.env_secrets_flag(&pages.server.key),
         frame.multiple_servers(s),
     )
         .hash(&mut h);
@@ -427,7 +422,7 @@ fn nav<H: SettingsHost + PopupHost + 'static>(s: &H, p: &Pal, width: f32, height
         let dir = dir.clone();
         let tabs = pages::project::Tab::ALL
             .iter()
-            .fold(col().key("settings-nav-group-0").role("tablist").focus_group().w_full().gap(4.0), |c, tab| {
+            .fold(col().key("settings-nav-group-0").role("tablist").label_static(t!("command.category.settings")).focus_group().w_full().gap(4.0), |c, tab| {
                 c.child(nav_item(s, p, &Page::Project(dir.clone(), *tab), frame))
             });
         return col()
@@ -452,7 +447,7 @@ fn nav<H: SettingsHost + PopupHost + 'static>(s: &H, p: &Pal, width: f32, height
     let content_h: f32 = groups.iter().map(|g| g.len() as f32 * 28.0 + g.len().saturating_sub(1) as f32 * 4.0).sum::<f32>()
         + groups.len().saturating_sub(1) as f32 * 16.0;
     let gutter = if content_h > room + 0.5 { 8.0 } else { 0.0 };
-    let mut list = col().key("settings-nav-list").role("tablist").focus_group().w_full().pr(gutter).gap(16.0);
+    let mut list = col().key("settings-nav-list").role("tablist").label_static(t!("command.category.settings")).focus_group().w_full().pr(gutter).gap(16.0);
     for (g, group) in groups.into_iter().enumerate() {
         let items = group.iter().fold(col().key(format!("settings-nav-group-{g}")).w_full().gap(4.0), |c, page| c.child(nav_item(s, p, page, frame)));
         list = list.child(items);

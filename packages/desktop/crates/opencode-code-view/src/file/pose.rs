@@ -10,54 +10,26 @@
 
 use std::hash::{DefaultHasher, Hash, Hasher};
 
+use opencode_ui::virtual_key::with_prefixed_key;
 use rune::El;
-use rune::present::{PopulatedRange, RetainedLayerId, RetainedLayerSpec, ScrollConfig};
 
 use super::state::CodeDocState;
 
-/// Whether a [`CodeViewer`](super::CodeViewer) is the route that may hold the window's
-/// `PoseOnly` scroll layer.
+/// Whether a [`CodeViewer`](super::CodeViewer) uses the narrow Files pilot wrapper.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) enum PoseRoute {
     /// Every other viewer (docked and plugin `ui.codeView` tabs included): unchanged.
     #[default]
     Baseline,
-    /// The narrow Files source route. It always builds the stationary root and stage, so a
-    /// veto flipping on or off never changes the scroll container's place in the tree; the
-    /// layer attaches only while `Some`.
-    Pilot(Option<RetainedLayerId>),
-}
-
-impl PoseRoute {
-    /// Drops the layer unless the document is eligible and its line comments are quiet
-    /// (`notes_quiet` runs only for a pilot holding a layer).
-    pub(crate) fn certify(self, st: &CodeDocState, notes_quiet: impl FnOnce() -> bool) -> Self {
-        match self {
-            Self::Pilot(Some(id)) if st.pose_scroll_eligible() && notes_quiet() => {
-                Self::Pilot(Some(id))
-            }
-            Self::Pilot(_) => Self::Pilot(None),
-            Self::Baseline => Self::Baseline,
-        }
-    }
-
-    pub(crate) fn spec(self) -> Option<RetainedLayerSpec> {
-        match self {
-            // Rune resolves the populated range from the live `ScrollState`, as Files HTML does.
-            Self::Pilot(Some(id)) => Some(
-                RetainedLayerSpec::new(id)
-                    .with_scroll(ScrollConfig::vertical(PopulatedRange::default(), 0.0)),
-            ),
-            Self::Pilot(None) | Self::Baseline => None,
-        }
-    }
+    /// The narrow Files source route: builds the stationary root and stage wrapper so ownership
+    /// changes never move the scroll container's place in the tree.
+    Pilot,
 }
 
 /// The pilot's root: the stationary `bg_base` fill under a hard rectangular clip
 /// (`clip_soft(0.0)`), then an intermediate stage holding the scroll container, as Files HTML's
 /// certified view (`features/files/src/html.rs`). No rounded mask on the moving viewport.
-pub(crate) fn pilot_root(root_key: String, bg: rune::Color, scroll: El) -> El {
-    let stage = format!("{root_key}-stage");
+pub(crate) fn pilot_root(root_key: &str, bg: rune::Color, scroll: El) -> El {
     rune::col()
         .key(root_key)
         .w_full()
@@ -67,8 +39,7 @@ pub(crate) fn pilot_root(root_key: String, bg: rune::Color, scroll: El) -> El {
         .fill(bg)
         .clip_soft(0.0)
         .child(
-            rune::col()
-                .key(stage)
+            with_prefixed_key(root_key, "-stage", |k| rune::col().key(k))
                 .w_full()
                 .grow(1.0)
                 .min_h(0.0)
@@ -84,13 +55,22 @@ impl CodeDocState {
     ///
     /// Unwrapped text (two-axis scroll, edge fade and a sticky gutter) never is.
     pub fn pose_scroll_candidate(&self) -> bool {
+        #[cfg(target_arch = "wasm32")]
+        {
+            return super::split_bridge::pose_scroll_candidate(self);
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        self.pose_scroll_candidate_impl()
+    }
+
+    pub(super) fn pose_scroll_candidate_impl(&self) -> bool {
         self.content.is_text()
             && self.wrap()
             && self.line_count() > 0
             && !self.find_open()
             && self.selection().is_none()
             && !self.line_gesture_active()
-            && !self.has_pending_highlights()
+            && !self.has_pending_highlights_impl()
     }
 
     /// [`Self::pose_scroll_candidate`] whose rows overflow the measured viewport now: the live
@@ -105,6 +85,15 @@ impl CodeDocState {
     /// identities, a settled syntax chunk, selection or overflow flip (`rev`), Find's state, wrap,
     /// and the viewport width the rows wrap to. O(1): no line, chunk or document scan.
     pub fn pose_scroll_key(&self) -> u64 {
+        #[cfg(target_arch = "wasm32")]
+        {
+            return super::split_bridge::pose_scroll_key(self);
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        self.pose_scroll_key_impl()
+    }
+
+    pub(super) fn pose_scroll_key_impl(&self) -> u64 {
         let m = &self.scroll;
         let mut h = DefaultHasher::new();
         (

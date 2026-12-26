@@ -1,6 +1,28 @@
 //! Desktop host adapter for `opencode-feature-restore` (`features/restore`).
 
+// `deny` instead of `forbid`: `split` expands `#[rune::split]` with `#[allow(unsafe_code)]` under
+// `all(target_arch = "wasm32", rune_wasm_split)`.
+#![deny(unsafe_code)]
+
+mod split;
+
+#[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
 pub use opencode_feature_restore::*;
+#[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+pub use opencode_feature_restore::{
+    DraftPromotion, DraftText, Parked, ParkedFile, Restore, composer_holds, hydrate_draft_files,
+    promote_draft_state, prune_promoted_sessions, read_window, resolve_promoted_draft,
+};
+#[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+use opencode_feature_restore::{
+    ColdTranscript, ContextFile, OrganizeState, RestoreHost, RestoreRoute, RestoreTab,
+    RestoreVersions, StorageNotice, draft_document_of, draft_has_content, drop_shown_draft, host,
+    hydrate_restore, land_inline, land_place, land_upload, park_draft, park_shown_draft, persist,
+    places, restore_ui, resume_settings_page, retry_unhydrated_draft_files, show_draft,
+    tell_storage_notice,
+};
+#[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+pub use split::{clear_boot_preview, hydrate_boot_preview, stash_background_boot_previews, trim_restore};
 
 use std::cell::Cell;
 use std::cmp::Reverse;
@@ -25,7 +47,7 @@ use crate::{App, Route};
 
 pub(crate) static RESTORE: Slot<Restore> = Slot::new_untracked_mut();
 static KEPT_PLACES: Slot<places::Kept> = Slot::new();
-static SIDE_PERSIST: Slot<SidePersistCache> = Slot::new();
+pub(super) static SIDE_PERSIST: Slot<SidePersistCache> = Slot::new();
 
 /// RAII guard for an off-UI `side` / `side.rest` job so dropped or panicking spawns mark `aborted = seq`.
 struct SideWriteGuard { seq: u64, seq_arc: Arc<AtomicU64>, committed: Arc<AtomicU64>, aborted: Arc<AtomicU64>, done: bool }
@@ -39,11 +61,11 @@ impl Drop for SideWriteGuard {
 
 /// Per-key stamp, sequence, completion, and abort tracking for `"side"` or `"side.rest"`.
 #[derive(Default)]
-struct SideWriteTrack { stamp: Cell<Option<(u64, u64)>>, seq: Arc<AtomicU64>, committed: Arc<AtomicU64>, aborted: Arc<AtomicU64>, commit_lock: Arc<Mutex<()>> }
+pub(super) struct SideWriteTrack { pub(super) stamp: Cell<Option<(u64, u64)>>, seq: Arc<AtomicU64>, committed: Arc<AtomicU64>, aborted: Arc<AtomicU64>, commit_lock: Arc<Mutex<()>> }
 
 impl SideWriteTrack {
     fn is_pending(&self) -> bool { let s = self.seq.load(Ordering::Acquire); s > 0 && self.committed.load(Ordering::Acquire) != s }
-    fn is_aborted(&self) -> bool { let s = self.seq.load(Ordering::Acquire); s > 0 && self.aborted.load(Ordering::Acquire) == s }
+    pub(super) fn is_aborted(&self) -> bool { let s = self.seq.load(Ordering::Acquire); s > 0 && self.aborted.load(Ordering::Acquire) == s }
     fn next_seq(&self) -> u64 {
         loop {
             let cur = self.seq.load(Ordering::Acquire);
@@ -86,8 +108,8 @@ impl SideWriteTrack {
 
 thread_local! { static IN_PERSIST_TICK: Cell<bool> = const { Cell::new(false) }; }
 
-struct InPersistTickGuard(bool);
-impl InPersistTickGuard { fn enter() -> Self { Self(IN_PERSIST_TICK.with(|c| c.replace(true))) } }
+pub(super) struct InPersistTickGuard(bool);
+impl InPersistTickGuard { pub(super) fn enter() -> Self { Self(IN_PERSIST_TICK.with(|c| c.replace(true))) } }
 impl Drop for InPersistTickGuard { fn drop(&mut self) { IN_PERSIST_TICK.with(|c| c.set(self.0)); } }
 
 struct RestoreAsyncGuard { in_flight: Arc<AtomicUsize>, outcome_gen: Arc<AtomicU64>, done: AtomicBool }
@@ -102,8 +124,8 @@ const RESTORE_SCROLL_MAX_WAIT_SECS: f64 = 5.0;
 const RESTORE_SCROLL_WAKE_KEY: rune::WakeKey = rune::WakeKey::new(0x7273_7472_5f73_6372);
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-struct UrgentPersistVer { route: u64, tabs: u64, checkout: u64, composer: u64, attach: u64, quote: u64, add_menu: u64, parked_drafts: u64 }
-fn urgent_persist_ver(s: &App) -> UrgentPersistVer {
+pub(super) struct UrgentPersistVer { pub(super) route: u64, pub(super) tabs: u64, pub(super) checkout: u64, pub(super) composer: u64, pub(super) attach: u64, pub(super) quote: u64, pub(super) add_menu: u64, pub(super) parked_drafts: u64 }
+pub(super) fn urgent_persist_ver(s: &App) -> UrgentPersistVer {
     let sl = &s.kernel.slots;
     UrgentPersistVer {
         route: rune::Tracked::version(&s.route), tabs: rune::Tracked::version(&s.tabs), checkout: s.checkout.version(),
@@ -113,10 +135,10 @@ fn urgent_persist_ver(s: &App) -> UrgentPersistVer {
     }
 }
 
-#[derive(Clone, Copy)] enum DeferMode { None, Urgent, Normal }
+#[derive(Clone, Copy)] pub(super) enum DeferMode { None, Urgent, Normal }
 #[derive(Clone, Copy, Default)]
 enum ScrollDefer { #[default] Idle, Deferred { first: f64, wake_armed: f64 }, PendingCancel }
-enum ScrollDeferEvent { Poll { now: f64, mode: DeferMode }, Flush { has_tx: bool } }
+pub(super) enum ScrollDeferEvent { Poll { now: f64, mode: DeferMode }, Flush { has_tx: bool } }
 enum ScrollDeferEffect { Run { cancel_wake: bool }, Skip, WakeAt(f64) }
 
 impl ScrollDefer {
@@ -140,15 +162,15 @@ impl ScrollDefer {
 }
 
 #[derive(Clone, Copy)]
-struct CleanPersistTick { tracked_epoch: (u64, u64), checkout_ver: u64, async_outcome_gen: u64, next_due_clock: f64, is_settings: bool }
+pub(super) struct CleanPersistTick { pub(super) tracked_epoch: (u64, u64), pub(super) checkout_ver: u64, pub(super) async_outcome_gen: u64, pub(super) next_due_clock: f64, pub(super) is_settings: bool }
 
 /// Per-window untracked caches (`Cell`/`Arc` — zero slot bumps) for native `SideState` stamping,
 /// off-UI `SideSnapshot` barriers, `preview_liveness`, scroll deferral, and the clean-epoch gate.
 #[derive(Default)]
-struct SidePersistCache {
-    hot: SideWriteTrack, rest: SideWriteTrack, preview_liveness: Cell<Option<[u64; 9]>>, clean_tick: Cell<Option<CleanPersistTick>>,
-    scroll_defer: Cell<ScrollDefer>, last_urgent: Cell<Option<UrgentPersistVer>>, prev_focused: Cell<bool>,
-    async_in_flight: Arc<AtomicUsize>, async_outcome_gen: Arc<AtomicU64>,
+pub(super) struct SidePersistCache {
+    pub(super) hot: SideWriteTrack, pub(super) rest: SideWriteTrack, preview_liveness: Cell<Option<[u64; 9]>>, pub(super) clean_tick: Cell<Option<CleanPersistTick>>,
+    scroll_defer: Cell<ScrollDefer>, pub(super) last_urgent: Cell<Option<UrgentPersistVer>>, pub(super) prev_focused: Cell<bool>,
+    async_in_flight: Arc<AtomicUsize>, pub(super) async_outcome_gen: Arc<AtomicU64>, place_wait_wake: Cell<Option<f64>>,
 }
 
 impl SidePersistCache {
@@ -157,8 +179,8 @@ impl SidePersistCache {
         RestoreAsyncGuard { in_flight: Arc::clone(&self.async_in_flight), outcome_gen: Arc::clone(&self.async_outcome_gen), done: AtomicBool::new(false) }
     }
     #[inline]
-    fn has_async_work(&self, expected_gen: u64) -> bool { self.async_in_flight.load(Ordering::Acquire) > 0 || self.async_outcome_gen.load(Ordering::Acquire) != expected_gen }
-    fn step_scroll_defer(&self, event: ScrollDeferEvent, tx: Option<&mut Tx>) -> bool {
+    pub(super) fn has_async_work(&self, expected_gen: u64) -> bool { self.async_in_flight.load(Ordering::Acquire) > 0 || self.async_outcome_gen.load(Ordering::Acquire) != expected_gen }
+    pub(super) fn step_scroll_defer(&self, event: ScrollDeferEvent, tx: Option<&mut Tx>) -> bool {
         let mut st = self.scroll_defer.get();
         let fx = st.step(event);
         self.scroll_defer.set(st);
@@ -400,7 +422,8 @@ impl RestoreHost for App {
 
     fn open_restored_settings(&mut self, tab: &str) {
         self.set_settings_open(true);
-        self.kernel.slots.get_mut(&crate::settings::SETTINGS_PAGES).page = crate::settings::pages::Page::parse(tab);
+        // `secrets` is a retired page: land on General. `Page::parse` keeps the id free for a plugin's own page.
+        self.kernel.slots.get_mut(&crate::settings::SETTINGS_PAGES).page = crate::settings::pages::Page::parse(if tab == "secrets" { "general" } else { tab });
         crate::plugin_host::dormant::wake_settings(self);
     }
 
@@ -445,8 +468,9 @@ impl RestoreHost for App {
     fn reopen_place(&mut self, id: &str) { self.timeline_fx.ends.reopen(id); }
     fn place_due(&self, id: &str) -> bool { self.timeline_fx.ends.due(id) }
     fn place_due_row(&self, id: &str) -> Option<&str> { self.timeline_fx.ends.due_row(id) }
-    fn land_place(&mut self, id: &str, tx: &mut Tx) { self.timeline_fx.ends.land(id, tx); }
-    fn wait_place(&mut self, id: &str, now: f64) -> bool { self.timeline_fx.ends.wait(id, now) }
+    fn land_place(&mut self, id: &str, tx: &mut Tx) { if rune::Tracked::untracked(&self.timeline_fx.ends).due(id) { self.timeline_fx.ends.land(id, tx); host::cancel_place_wait_wake(self, tx); } }
+    fn wait_place(&mut self, id: &str, now: f64) -> Option<f64> { rune::Tracked::untracked(&self.timeline_fx.ends).peek_wait(id, now).unwrap_or_else(|| self.timeline_fx.ends.wait_deadline(id, now)) }
+    fn place_wait_wake(&self) -> Option<&Cell<Option<f64>>> { self.kernel.slots.try_untracked(&SIDE_PERSIST).map(|c| &c.place_wait_wake) }
     fn timeline_place(&self, id: &str) -> Option<(String, f32)> { self.timeline_fx.ends.place(id) }
     fn timeline_places(&self, sessions: &[&str]) -> Vec<Place> { self.timeline_fx.ends.places(sessions.iter().copied()) }
 
@@ -650,9 +674,9 @@ impl App {
         })
     }
 
-    fn flush_launch_saved(&mut self) {
+    pub(super) fn flush_launch_saved(&mut self) {
         crate::tabs::strip_motion::flush_pending_closes(self);
-        crate::launch::save_first_screen(self);
+        crate::launch::saved::save(self);
         let (had_side, had_rest) = self.kernel.slots.untracked(&SIDE_PERSIST).cancel_async_writes();
         if had_side { persist::clear_written_window_key(self, "side"); }
         if had_rest { persist::clear_written_window_key(self, "side.rest"); }
@@ -664,23 +688,6 @@ impl App {
     pub fn hydrate_restore(&mut self) -> bool { let c = !self.window.is_settings() && hydrate_restore(self); if c { self.kernel.slots.untracked(&RESTORE).note_parked_drafts_changed(); } c }
     pub fn resume_settings_page(&mut self) { resume_settings_page(self); }
 
-    pub fn save_on_close(&mut self) {
-        if self.window.is_settings() {
-            self.before_close();
-            self.after_close();
-            self.storage_flush(FlushReason::Close, false);
-            return;
-        }
-        self.flush_launch_saved();
-        save_on_close(self);
-    }
-
-    pub fn save_on_quit(&mut self) {
-        if self.window.is_settings() { self.after_quit(); return; }
-        self.flush_launch_saved();
-        save_on_quit(self);
-    }
-
     pub(crate) fn show_draft(&mut self) -> bool {
         let flush = !self.stage_active() && self.persists() && { let r = self.kernel.slots.untracked(&RESTORE); r.has_pending_draft_debounce() && (r.shown != draft_key(&self.route) || r.pending_draft_server_differs(crate::servers::runtime::active(self))) };
         if flush { persist::flush_pending_active_draft(self); }
@@ -691,22 +698,17 @@ impl App {
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn draft_documents(&self) -> std::collections::HashMap<String, String> { draft_documents(self) }
     pub(crate) fn flush_pending_draft(&mut self) { if self.persists() && self.kernel.slots.untracked(&RESTORE).has_pending_draft_debounce() { persist::flush_pending_active_draft(self); } }
-    pub(crate) fn arm_composer_draft_persist(&mut self, tx: &mut Tx) {
-        if !crate::attended() || rune::Tracked::untracked(&self.window).is_settings() || !matches!(*rune::Tracked::untracked(&self.source), crate::Source::Live { .. }) { return; }
-        let (v, now, r, srv) = (urgent_persist_ver(self), tx.clock(), self.kernel.slots.untracked(&RESTORE), self.checkout.active_untracked());
-        let flush = persist::arm_draft_persist(r, (v.composer, v.attach, v.quote, v.add_menu), (v.parked_drafts, v.tabs, v.route, v.checkout), srv, now, tx);
-        undo::arm_undo_settle(r, &rune::Tracked::untracked(&self.window).id, srv, rune::Tracked::untracked(&self.composer), rune::Tracked::version(&self.composer), now, tx);
-        if flush { let _p = rune::tracked::Paused::new(); persist::flush_pending_active_draft(self); }
-    }
     pub(crate) fn draft_document_of(&self, k: &str) -> Option<String> {
         if self.persists() && let Some((doc, draft)) = persist::prepare_shown_draft_for_handoff(self) { crate::storage::set_doc(&doc, Some(draft)); }
         draft_document_of(self, k)
     }
     pub fn poll_restore(&mut self, now: bool) {
+        #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+        if now && !self.window.is_settings() { crate::queue::flush_pending_rewrite_undo(self); }
         let c = self.kernel.slots.untracked(&SIDE_PERSIST);
         c.clean_tick.set(None);
         let _ = c.step_scroll_defer(ScrollDeferEvent::Flush { has_tx: false }, None);
-        if !self.window.is_settings() { persist::poll_restore_side(self, now); }
+        if !self.window.is_settings() { persist::poll_restore_side(self, now); split::note_flushed(self, now); }
     }
     pub(crate) fn composer_holds(&self, key: &str) -> bool { composer_holds(self, key) }
     #[cfg(not(target_arch = "wasm32"))]
@@ -733,9 +735,6 @@ impl App {
     pub(crate) fn land_inline(&mut self, server: &ServerKey, key: Option<&str>, file: Attachment) -> bool { land_inline(self, server, key, file) }
     pub(crate) fn land_upload(&mut self, server: &ServerKey, key: Option<&str>, r: PathAttachment) { land_upload(self, server, key, r); }
     pub(crate) fn land_place(&mut self, id: &str, tx: &mut Tx) -> bool { land_place(self, id, tx) }
-    pub(crate) fn poll_places(&mut self, now: f64, tx: &mut Tx) -> bool { poll_places(self, now, tx) }
-    pub(crate) fn poll_preview(&mut self, now: bool) { preview::poll_preview_side(self, now); }
-    pub(crate) fn poll_undo(&mut self, now: f64, tx: &mut Tx) { poll_undo(self, now, tx); }
 }
 
 /// Kernel feature registration for window state restoration, drafts, places, previews, and copies.
@@ -746,53 +745,19 @@ impl Feature<App> for RestoreFeature {
 
     fn register(&self, builder: &mut KernelBuilder<App>) {
         use crate::tick::stage;
-        builder.register_slot(&RESTORE).register_slot(&crate::view::COMPOSER_EDITOR_REGION).register_slot(&KEPT_PLACES).register_slot(&SIDE_PERSIST);
+        split::register(builder);
+        builder.register_slot(&RESTORE).register_slot(&crate::view::COMPOSER_EDITOR_REGION).register_slot(&crate::view::EDITOR_SCROLL).register_slot(&KEPT_PLACES).register_slot(&SIDE_PERSIST);
         builder.schedule(stage::INGEST_HYDRATE, "restore.places", |s, now, tx| s.poll_places(now, tx));
         // Precaution: both `restore.places` and `restore.undo` write to restore state and storage.
         builder.schedule(stage::INGEST_HYDRATE, "restore.undo", |s, now, tx| { s.poll_undo(now, tx); false }).after("restore.places");
         // Each draft keeps its own composer in any window, saved or not (`restore::show_draft`).
         // Known: runs after `status_toast.poll` (`REACT_STATUS`) and `narrow.poll` settle `route`,
         // and after `composer_input.attach` (`REACT_PANELS`).
-        builder.schedule(stage::REACT_SHELL, "restore.show_draft", |s, _, _| s.show_draft()).after("narrow.poll");
-        builder.schedule(stage::PERSIST_FLUSH, "restore.persist", |s, now, tx| {
-            if !s.persists() { return false; }
-            let is_settings = s.window.is_settings();
-            let mut changed = s.tell_storage_notice();
-            if !is_settings && !s.kernel.slots.untracked(&RESTORE).hydrated() { changed |= s.hydrate_restore(); }
-            changed |= crate::crash_notice::poll(s);
-            let cache = s.kernel.slots.untracked(&SIDE_PERSIST);
-            let r = s.kernel.slots.untracked(&RESTORE);
-            let focused = rune::Tracked::untracked(&s.window).focused;
-            let blur_flush = !is_settings && cache.prev_focused.replace(focused) && !focused && r.has_pending_draft_debounce();
-            // Compare urgent versions before the clean-tick shortcut so untracked parked-draft bumps are never swallowed.
-            let cur_urgent = urgent_persist_ver(s);
-            let urgent_changed = cache.last_urgent.get() != Some(cur_urgent);
-            if !changed && !blur_flush && !urgent_changed
-                && let Some(c) = cache.clean_tick.get()
-                && c.is_settings == is_settings && now.is_finite() && now < c.next_due_clock
-                && c.tracked_epoch == rune::tracked::current_mutation_epoch()
-                && c.checkout_ver == s.checkout.version()
-                && !cache.has_async_work(c.async_outcome_gen)
-                && !cache.hot.is_aborted() && !cache.rest.is_aborted()
-                && (is_settings || r.hydrated()) && !persist::has_pending_restore_blobs(r)
-            { let _ = cache.step_scroll_defer(ScrollDeferEvent::Flush { has_tx: true }, Some(tx)); return false; }
-            let urgent_pending = urgent_changed || r.has_pending_draft_debounce() || r.has_pending_route_draft_debounce();
-            let missing_transcript = !is_settings && matches!(rune::Tracked::untracked(&s.route), Route::Session { id, .. } if !rune::Tracked::untracked(&s.transcripts).contains_key(id));
-            let can_defer = !changed && !blur_flush && !rune::quitting() && crate::tick::can_throttle(s)
-                && (crate::tick::is_persist_frame_busy() || crate::tick::is_scroll_or_drag_active()) && (is_settings || r.hydrated()) && !persist::has_pending_restore_blobs(r) && !missing_transcript;
-            let mode = if !can_defer { DeferMode::None } else if urgent_pending { DeferMode::Urgent } else { DeferMode::Normal };
-            if !cache.step_scroll_defer(ScrollDeferEvent::Poll { now, mode }, Some(tx)) { return false; }
-            let outcome_before = cache.async_outcome_gen.load(Ordering::Acquire);
-            if blur_flush { s.kernel.slots.untracked(&SIDE_PERSIST).clean_tick.set(None); persist::poll_restore_side(s, false); }
-            { let _guard = InPersistTickGuard::enter(); changed |= persist::poll_persist_tick_side(s, now, tx, is_settings); }
-            let post_urgent = urgent_persist_ver(s);
-            let cache = s.kernel.slots.untracked(&SIDE_PERSIST);
-            cache.last_urgent.set(Some(post_urgent));
-            let next_clean = (!changed && !cache.has_async_work(outcome_before))
-                .then(|| persist::clean_tick_next_due(&*s, now, is_settings)).flatten()
-                .map(|next_due_clock| CleanPersistTick { tracked_epoch: rune::tracked::current_mutation_epoch(), checkout_ver: s.checkout.version(), async_outcome_gen: outcome_before, next_due_clock, is_settings });
-            cache.clean_tick.set(next_clean);
+        builder.schedule(stage::REACT_SHELL, "restore.show_draft", |s, _, tx| {
+            let changed = s.show_draft();
+            crate::view::sync_editor_scroll(s, tx);
             changed
-        });
+        }).after("narrow.poll");
+        builder.schedule(stage::PERSIST_FLUSH, "restore.persist", split::poll_persist);
     }
 }

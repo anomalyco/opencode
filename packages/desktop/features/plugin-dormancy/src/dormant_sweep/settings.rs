@@ -194,6 +194,7 @@ fn retry_timed_out_settings(host: &mut dyn PluginDormancyHost, page: SettingsPag
     for (i, id) in ids {
         let n = host.watchdog_retries_mut().entry(id.clone()).or_insert(0);
         *n += 1;
+        #[cfg(not(target_arch = "wasm32"))]
         eprintln!(
             "plugins: retrying {id} on Settings open after startup watchdog (attempt {n}/{MAX_WATCHDOG_RETRIES})"
         );

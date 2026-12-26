@@ -16,25 +16,12 @@ pub const WORKERS_AI_AUTH_ENV_VARS: &[&str] = &[
 
 /// Percent-encode a single URL path segment (matching JS `encodeURIComponent`).
 pub fn encode_path_segment(segment: &str) -> String {
-    let mut out = String::with_capacity(segment.len());
-    for byte in segment.bytes() {
-        let safe = byte.is_ascii_alphanumeric()
-            || matches!(
-                byte,
-                b'-' | b'_' | b'.' | b'!' | b'~' | b'*' | b'\'' | b'(' | b')'
-            );
-        if safe {
-            out.push(byte as char);
-        } else {
-            out.push_str(&format!("%{byte:02X}"));
-        }
-    }
-    out
+    crate::protocols::shared::encode_uri_component(segment)
 }
 
 /// Derive the OpenAI-compatible `/ai/v1` base URL from `base_url` or `account_id`.
 pub fn ai_v1_base_url(account_id: Option<&str>, base_url: Option<&str>) -> Option<String> {
-    if let Some(url) = base_url {
+    if let Some(url) = base_url.filter(|s| !s.is_empty()) {
         return Some(url.to_owned());
     }
     let account = account_id.filter(|s| !s.is_empty())?;
@@ -51,7 +38,7 @@ pub fn run_base_url(
     base_url: Option<&str>,
     name: &str,
 ) -> std::result::Result<String, String> {
-    let ai_v1 = match (base_url, account_id) {
+    let ai_v1 = match (base_url.filter(|s| !s.is_empty()), account_id) {
         (Some(url), _) => url.trim_end_matches('/').to_owned(),
         (None, Some(account)) if !account.trim().is_empty() => format!(
             "https://api.cloudflare.com/client/v4/accounts/{}/ai/v1",
@@ -85,5 +72,24 @@ pub fn gateway_compatibility(model_id: &str) -> Compatibility {
         workers_ai_compatibility()
     } else {
         Compatibility::default()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn empty_base_url_falls_back_to_account_id() {
+        assert_eq!(
+            ai_v1_base_url(Some("acct-1"), Some("")).as_deref(),
+            Some("https://api.cloudflare.com/client/v4/accounts/acct-1/ai/v1")
+        );
+        assert_eq!(ai_v1_base_url(None, Some("")), None);
+        #[cfg(any(feature = "image", feature = "decision"))]
+        assert_eq!(
+            run_base_url(Some("acct-1"), Some(""), "cloudflare").as_deref(),
+            Ok("https://api.cloudflare.com/client/v4/accounts/acct-1/ai/run")
+        );
     }
 }

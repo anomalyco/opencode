@@ -38,10 +38,12 @@ impl Drop for Watch {
     }
 }
 
-/// Whether `OPENCODE_FILEWATCHER_DISABLE`, else `OPENCODE_DISABLE_FILEWATCHER`, is `1` or `true`.
+/// Whether `OPENCODE_FILEWATCHER_DISABLE`, else `OPENCODE_DISABLE_FILEWATCHER`, else
+/// `OPENCODE_EXPERIMENTAL_DISABLE_FILEWATCHER`, is `1` or `true`.
 pub fn disabled(var: impl Fn(&str) -> Option<String>) -> bool {
     var("OPENCODE_FILEWATCHER_DISABLE")
         .or_else(|| var("OPENCODE_DISABLE_FILEWATCHER"))
+        .or_else(|| var("OPENCODE_EXPERIMENTAL_DISABLE_FILEWATCHER"))
         .is_some_and(|value| value == "1" || value.to_lowercase() == "true")
 }
 
@@ -476,17 +478,29 @@ mod platform {
         loop {
             let now = Instant::now();
             if now >= next_rearm {
-                for entry in entries.values_mut() {
-                    if entry.armed == entry.dir.is_dir() {
-                        continue;
-                    }
-                    entry.armed = if entry.armed {
-                        let _ = watcher.unwatch(&entry.dir);
-                        false
+                let changed: Vec<u64> = entries
+                    .iter()
+                    .filter_map(|(&id, entry)| (entry.armed != entry.dir.is_dir()).then_some(id))
+                    .collect();
+                for id in changed {
+                    let Some(entry) = entries.get(&id) else { continue };
+                    let (armed, canonical) = if entry.armed {
+                        let canonical = entry.canonical.clone();
+                        let shared = entries.iter().any(|(&k, o)| k != id && o.armed && o.canonical == canonical);
+                        if !shared {
+                            let _ = watcher.unwatch(&canonical);
+                        }
+                        (false, canonical)
                     } else {
-                        watcher.watch(&entry.dir, RecursiveMode::NonRecursive).is_ok()
+                        let canonical = std::fs::canonicalize(&entry.dir).unwrap_or_else(|_| entry.dir.clone());
+                        let shared = entries.values().any(|o| o.armed && o.canonical == canonical);
+                        (shared || watcher.watch(&canonical, RecursiveMode::NonRecursive).is_ok(), canonical)
                     };
-                    entry.due = Some(now + entry.debounce);
+                    if let Some(entry) = entries.get_mut(&id) {
+                        entry.armed = armed;
+                        entry.canonical = canonical;
+                        entry.due = Some(now + entry.debounce);
+                    }
                 }
                 next_rearm = now + REARM_INTERVAL;
             }
@@ -536,14 +550,16 @@ mod platform {
     fn handle_cmd(watcher: &mut notify::RecommendedWatcher, entries: &mut HashMap<u64, Entry>, cmd: Cmd) {
         match cmd {
             Cmd::Add { id, dir, filter, debounce, on_change, reply } => {
-                let already = entries.values().any(|entry| entry.armed && entry.dir == dir);
+                // Watch the resolved target so macOS FSEvents follows a trailing symlink and unwatch still removes the
+                // old target after a symlink is retargeted, matching Linux inotify's inode watch.
+                let canonical = std::fs::canonicalize(&dir).unwrap_or_else(|_| dir.clone());
+                let already = entries.values().any(|entry| entry.armed && entry.canonical == canonical);
                 let result = if already {
                     Ok(())
                 } else {
-                    watcher.watch(&dir, RecursiveMode::NonRecursive).map_err(|error| error.to_string())
+                    watcher.watch(&canonical, RecursiveMode::NonRecursive).map_err(|error| error.to_string())
                 };
                 if result.is_ok() {
-                    let canonical = std::fs::canonicalize(&dir).unwrap_or_else(|_| dir.clone());
                     entries.insert(id, Entry { dir, canonical, armed: true, filter, debounce, on_change, due: None });
                 }
                 let _ = reply.send(result);
@@ -551,9 +567,9 @@ mod platform {
             Cmd::Remove(id) => {
                 if let Some(entry) = entries.remove(&id)
                     && entry.armed
-                    && !entries.values().any(|other| other.armed && other.dir == entry.dir)
+                    && !entries.values().any(|other| other.armed && other.canonical == entry.canonical)
                 {
-                    let _ = watcher.unwatch(&entry.dir);
+                    let _ = watcher.unwatch(&entry.canonical);
                 }
             }
             Cmd::Event(paths) => {
@@ -584,6 +600,11 @@ mod tests {
         assert!(disabled(env(&[("OPENCODE_FILEWATCHER_DISABLE", "1")])));
         assert!(disabled(env(&[("OPENCODE_DISABLE_FILEWATCHER", "TRUE")])));
         assert!(!disabled(env(&[("OPENCODE_FILEWATCHER_DISABLE", "0"), ("OPENCODE_DISABLE_FILEWATCHER", "1")])));
+        assert!(disabled(env(&[("OPENCODE_EXPERIMENTAL_DISABLE_FILEWATCHER", "true")])));
+        assert!(!disabled(env(&[
+            ("OPENCODE_DISABLE_FILEWATCHER", "0"),
+            ("OPENCODE_EXPERIMENTAL_DISABLE_FILEWATCHER", "1"),
+        ])));
         assert!(!disabled(env(&[])));
     }
 

@@ -4,7 +4,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
@@ -25,12 +25,15 @@ use rune_psychoscript::LogLevel;
 use super::super::sources_host::PluginSourcesEnv;
 use crate::plugin_host::{Origin, Tier, tasks};
 
+pub(super) type CachedBundle = (String, Origin, Manifest, Option<String>);
+
 #[derive(Clone)]
 pub(super) struct FetchTag {
     pub(super) server_key: ServerKey,
     pub(super) attempt: u64,
     pub(super) sidecar_gen: u64,
     pub(super) scope_gen: u64,
+    pub(super) sidecar_stamp: u64,
 }
 
 pub(super) struct FetchRequest {
@@ -42,7 +45,8 @@ pub(super) struct FetchRequest {
     pub(super) home_dir: Option<String>,
     pub(super) project_dirs: Vec<String>,
     pub(super) managed: bool,
-    pub(super) cached: BTreeMap<String, (String, Origin, Manifest, Option<String>)>,
+    pub(super) cached: BTreeMap<String, CachedBundle>,
+    pub(super) latest_scope_gen: Arc<AtomicU64>,
     pub(super) tag: FetchTag,
 }
 
@@ -59,21 +63,18 @@ pub(super) enum FetchOutcome {
         tag: FetchTag,
         packages: Vec<FetchedPackage>,
         failed_dirs: BTreeSet<String>,
+        failed_ids: BTreeSet<String>,
         partial_error: Option<String>,
     },
-    Unsupported {
-        tag: FetchTag,
-    },
-    Failed {
-        tag: FetchTag,
-        error: String,
-    },
+    Superseded { tag: FetchTag, packages: Vec<FetchedPackage> },
+    Unsupported { tag: FetchTag },
+    Failed { tag: FetchTag, error: String },
 }
 
 impl FetchOutcome {
     pub(super) fn tag(&self) -> &FetchTag {
         match self {
-            Self::Fetched { tag, .. } | Self::Unsupported { tag } | Self::Failed { tag, .. } => tag,
+            Self::Fetched { tag, .. } | Self::Superseded { tag, .. } | Self::Unsupported { tag } | Self::Failed { tag, .. } => tag,
         }
     }
 }
@@ -233,6 +234,7 @@ pub(super) fn require_home_dir(env: PluginSourcesEnv) -> Option<String> {
 #[derive(Default)]
 pub(super) struct ScopeTracker {
     scope_gen: u64,
+    shared_gen: Arc<AtomicU64>,
     last_sidecar_stamp: Option<u64>,
     window_dirs: BTreeMap<u64, Vec<String>>,
     active_dirs: Vec<String>,
@@ -264,17 +266,20 @@ impl ScopeTracker {
         (self.last_sidecar_stamp == Some(raw)).then_some(self.scope_gen)
     }
 
+    pub(super) fn latest_gen(&self) -> Arc<AtomicU64> { Arc::clone(&self.shared_gen) }
+
+    pub(super) fn sidecar_stamp(&self) -> Option<u64> { self.last_sidecar_stamp }
+
     pub(super) fn sync_sidecar_stamp(&mut self, raw: u64) -> u64 {
         if self.last_sidecar_stamp != Some(raw) {
             self.last_sidecar_stamp = Some(raw);
             self.scope_gen = self.scope_gen.wrapping_add(1).max(1);
+            self.shared_gen.store(self.scope_gen, Ordering::Release);
         }
         self.scope_gen
     }
 
-    pub(super) fn snapshot(&self) -> (Vec<String>, u64) {
-        (self.active_dirs.clone(), self.scope_gen)
-    }
+    pub(super) fn snapshot(&self) -> (Vec<String>, u64) { (self.active_dirs.clone(), self.scope_gen) }
 
     pub(super) fn contains_dir_key(&self, key: &str) -> bool {
         self.active_keys.contains(key)
@@ -295,6 +300,7 @@ impl ScopeTracker {
             self.active_dirs = next;
             self.active_keys = next_keys;
             self.scope_gen = self.scope_gen.wrapping_add(1).max(1);
+            self.shared_gen.store(self.scope_gen, Ordering::Release);
         }
     }
 }
@@ -306,16 +312,18 @@ pub(super) fn retain_failed_scope_packages(
     packages: &mut Vec<FetchedPackage>,
     prev_fetched: &BTreeMap<String, FetchedPackage>,
     failed_dirs: &BTreeSet<String>,
+    failed_ids: &BTreeSet<String>,
     scopes: &ScopeTracker,
 ) -> BTreeSet<String> {
     let seen: BTreeSet<String> = packages.iter().map(|p| p.entry.server_id.clone()).collect();
     let mut retained = BTreeSet::new();
     for (sid, prev) in prev_fetched {
         if !seen.contains(sid)
-            && prev
-                .project_scope_key
-                .as_deref()
-                .is_some_and(|key| failed_dirs.contains(key) && scopes.contains_dir_key(key))
+            && (failed_ids.contains(sid)
+                || prev
+                    .project_scope_key
+                    .as_deref()
+                    .is_some_and(|key| failed_dirs.contains(key) && scopes.contains_dir_key(key)))
         {
             retained.insert(sid.clone());
             packages.push(prev.clone());
@@ -355,7 +363,7 @@ pub(super) fn spawn_fetch(req: FetchRequest, waker: Option<rune::Waker>, wake_al
 }
 
 async fn fetch_on_worker(req: FetchRequest) -> FetchOutcome {
-    let FetchRequest { server, server_key, server_label, is_local, include_files, home_dir, project_dirs, managed, cached, tag } = req;
+    let FetchRequest { server, server_key, server_label, is_local, include_files, home_dir, project_dirs, managed, cached, latest_scope_gen, tag } = req;
     let mut retry_idx = if managed { 0 } else { EMPTY_INVENTORY_DELAYS_MS.len() };
     let plugins = match list_plugins_ready(&server, home_dir.as_deref(), &mut retry_idx).await {
         Ok(PluginEndpoint::Supported(list)) => list,
@@ -382,8 +390,12 @@ async fn fetch_on_worker(req: FetchRequest) -> FetchOutcome {
         })
         .collect();
     let mut failed_dirs: BTreeSet<String> = BTreeSet::new();
+    let mut failed_ids: BTreeSet<String> = BTreeSet::new();
     let mut first_error: Option<String> = None;
     for dir in project_dirs.iter().take(64) {
+        if latest_scope_gen.load(Ordering::Acquire) != tag.scope_gen {
+            return FetchOutcome::Superseded { tag, packages: Vec::new() };
+        }
         let list = match list_plugins_ready(&server, Some(dir.as_str()), &mut retry_idx).await {
             Ok(PluginEndpoint::Supported(list)) => list,
             Ok(PluginEndpoint::Unsupported) => continue,
@@ -411,6 +423,9 @@ async fn fetch_on_worker(req: FetchRequest) -> FetchOutcome {
     let mut seen_dirs: BTreeSet<PathBuf> = BTreeSet::new();
     let mut packages = Vec::with_capacity(candidates.len());
     for (server_id, scope_dir, base_prov) in candidates {
+        if latest_scope_gen.load(Ordering::Acquire) != tag.scope_gen {
+            return FetchOutcome::Superseded { tag, packages };
+        }
         let is_home = scope_dir == home_dir;
         let provenance = if is_local { base_prov } else { format!("{base_prov} · {server_label}") };
         let known_rev = include_files.then(|| cached.get(&server_id).map(|(r, ..)| r.as_str())).flatten();
@@ -464,25 +479,30 @@ async fn fetch_on_worker(req: FetchRequest) -> FetchOutcome {
                     });
                     continue;
                 }
-                return FetchOutcome::Failed {
-                    tag,
-                    error: format!("GET /api/plugin/gui ({server_id}): {err}"),
-                };
+                let msg = format!("GET /api/plugin/gui ({server_id}): {err}");
+                failed_ids.insert(server_id.clone());
+                first_error.get_or_insert_with(|| msg.clone());
+                if include_files && !cached.contains_key(&server_id) {
+                    let (_, found) = load_descriptor(&server_id, &provenance, &server_key, &server.base, true, &server_id, Vec::new(), Some(err.to_string()), None, &serde_json::Value::Null);
+                    packages.push(FetchedPackage {
+                        entry: SidecarGuiEntry { server_id, provenance, directory: String::new(), manifest: String::new(), revision: String::new(), options: serde_json::Value::Null, content: SidecarGuiContent::Unreadable { error: err.to_string() } },
+                        found,
+                        project_scope_key: None,
+                    });
+                }
+                continue;
             }
         }
     }
     let partial_error = first_error.map(|first| {
-        let extra = failed_dirs.len().saturating_sub(1);
-        if extra == 0 {
-            first
-        } else {
-            format!("{first} (+{extra} more project directories)")
-        }
+        let extra = failed_dirs.len().saturating_add(failed_ids.len()).saturating_sub(1);
+        if extra == 0 { first } else { format!("{first} (+{extra} more)") }
     });
     FetchOutcome::Fetched {
         tag,
         packages,
         failed_dirs,
+        failed_ids,
         partial_error,
     }
 }
@@ -513,7 +533,7 @@ fn load_descriptor(
     directory: &str,
     files: Vec<(String, String)>,
     files_error: Option<String>,
-    prev_hit: Option<&(String, Origin, Manifest, Option<String>)>,
+    prev_hit: Option<&CachedBundle>,
     options: &serde_json::Value,
 ) -> (PathBuf, Found) {
     #[cfg(not(target_arch = "wasm32"))]

@@ -245,9 +245,15 @@ pub struct Scroller {
 
 /// A vertical scroll container keyed `key`, with `scrollbar.css`'s bar unless [`Scroller::bar`]
 /// says otherwise.
+#[inline]
 pub fn scroller(key: impl Into<String>) -> Scroller {
+    scroller_from_string(key.into())
+}
+
+#[inline(never)]
+fn scroller_from_string(key: String) -> Scroller {
     Scroller {
-        key: Rc::from(key.into()),
+        key: Rc::from(key),
         spec: ScrollSpec { stick_bottom: false },
         bar: Bar::Native,
         stable: false,
@@ -335,7 +341,13 @@ impl Scroller {
     /// `viewport` (sized and styled, its fades and handlers set; the key and the scroll are set
     /// here) scrolling `content`. A bar wraps the viewport in an area that takes its size and
     /// place, so set everything on `viewport` first.
+    #[inline]
     pub fn build<S: 'static>(self, p: &Pal, viewport: El, content: El) -> El {
+        self.build_inner(p, viewport, content)
+    }
+
+    #[inline(never)]
+    fn build_inner(self, p: &Pal, viewport: El, content: El) -> El {
         let viewport = self.prepare_viewport(viewport);
         let h_start = self.h_track_start;
         let attach = |el: El, style: ScrollBarStyle| {
@@ -350,7 +362,7 @@ impl Scroller {
         match self.bar {
             Bar::Native => {
                 let bar = if self.always { native_bar(p).always_visible() } else { native_bar(p) };
-                native::<S>(bar, h_start, self.key, self.stable, self.both_axes, viewport, content)
+                native(bar, h_start, self.key, self.stable, self.both_axes, viewport, content)
             }
             Bar::ScrollView => attach(viewport.child(content), ScrollBarStyle::scroll_view(&kit(p))),
             Bar::MenuScroll => attach(viewport.child(content), ScrollBarStyle::menu_scroll(p.border_muted, p.q.border_strong)),
@@ -369,7 +381,7 @@ fn tree_bar(fg: Color, bg: Color) -> ScrollBarStyle {
 
 /// `scrollbar.css`'s bar: the content's 8 point gutter while it overflows, measured from both
 /// heights, and the bar in it. Only a change in whether it overflows runs the view again.
-fn native<S: 'static>(bar: ScrollBarStyle, h_start: f32, key: Rc<str>, stable: bool, both_axes: bool, viewport: El, content: El) -> El {
+fn native(bar: ScrollBarStyle, h_start: f32, key: Rc<str>, stable: bool, both_axes: bool, viewport: El, content: El) -> El {
     let attach = |el: El| {
         if both_axes {
             let h_bar = if h_start != 0.0 { bar.horizontal().track_offset(h_start, 0.0) } else { bar.horizontal() };
@@ -384,15 +396,15 @@ fn native<S: 'static>(bar: ScrollBarStyle, h_start: f32, key: Rc<str>, stable: b
     let overflows = FITS.with_borrow_mut(|f| f.is_overflowing_touch(&key));
     attach(
         viewport
-            .on_layout_tx(measure::<S>(key.clone(), 0))
-            .child(col().w_full().pr(if overflows { GUTTER } else { 0.0 }).on_layout_tx(measure::<S>(key, 1)).child(content)),
+            .on_layout_any(measure(key.clone(), 0))
+            .child(col().w_full().pr(if overflows { GUTTER } else { 0.0 }).on_layout_any(measure(key, 1)).child(content)),
     )
 }
 
 /// Notes height `slot` (0 the viewport's, 1 the content's) of container `key`; a layout that
 /// doesn't change whether it overflows is live only (inside a viewport, that's every scroll frame).
-fn measure<S: 'static>(key: Rc<str>, slot: usize) -> impl Fn(&mut S, [f32; 4], &mut Tx) + 'static {
-    move |_, r, tx| {
+fn measure(key: Rc<str>, slot: usize) -> impl Fn([f32; 4], &mut Tx) + 'static {
+    move |r, tx| {
         let flipped = FITS.with_borrow_mut(|f| f.measure(&key, slot, r[3]));
         if !flipped {
             tx.live_only();
@@ -412,25 +424,4 @@ pub struct Place {
     pub row: String,
     pub at: f32,
     pub far: bool,
-}
-
-/// Whether legacy explicit `El::retained_layer` (`PoseOnly`) scroll layers should be attached.
-///
-/// Matches Rune's `RUNE_SPATIAL_NODES` gate: returns `false` on native targets by default so
-/// scrollports run on `SpatialNode` (with instant `RUNE_SPATIAL_NODES=0` rollback), and `true`
-/// on `wasm32` where `SpatialNode` remains opt-in during soak.
-#[inline]
-pub fn use_legacy_retained_layer() -> bool {
-    #[cfg(target_arch = "wasm32")]
-    {
-        true
-    }
-    #[cfg(not(target_arch = "wasm32"))]
-    {
-        static LEGACY: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-        *LEGACY.get_or_init(|| {
-            std::env::var_os("RUNE_SPATIAL_NODES")
-                .is_some_and(|v| matches!(v.to_str(), Some("0" | "false" | "FALSE" | "no" | "NO")))
-        })
-    }
 }

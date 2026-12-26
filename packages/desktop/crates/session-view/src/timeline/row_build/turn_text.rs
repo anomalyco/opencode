@@ -177,14 +177,14 @@ impl RowSpec {
         let ver = (
             cx.base,
             (body_scan.hash, shown_len),
-            [live, ui_on, claiming, footer, ctx.assistive && cfg!(not(target_arch = "wasm32"))],
+            [live, ui_on, claiming, footer, ctx.screen_reader && cfg!(not(target_arch = "wasm32"))],
             [pt.to_bits(), reveal.to_bits(), room.to_bits()],
             dw,
             has_fence.then(|| {
                 let hidden = s.diagrams().is_open()
                     .then(|| body.with_str(|b| s.diagrams().hidden_in(paced_slice.map_or(b, |n| &b[..n]))))
                     .flatten();
-                (hidden, body_scan.has(FLAG_MERMAID).then(rune_kit::mermaid::web_ready_generation))
+                (hidden, body_scan.has(FLAG_MERMAID).then(rune_kit::mermaid::web_ready_generation), s.code_blocks_version())
             }),
             line,
             (copied, wrap, math_gen, pictures, chips, own, (code, videos, inline_media)),
@@ -293,6 +293,7 @@ mod ops {
         fn software_decorative_reduced(&self) -> bool;
         fn line_hold(&self) -> &Hold;
         fn code_block_lang(&self, lang: &str) -> bool;
+        fn code_blocks_version(&self) -> u64;
         fn genui_width(&self, session: &str) -> f32;
         fn genui_diagram_width(&self, session: &str) -> f32;
         fn copied_stamp(&self) -> u64;
@@ -331,6 +332,7 @@ mod ops {
         fn software_decorative_reduced(&self) -> bool { <S as TimelineHost>::software_decorative_reduced(self) }
         fn line_hold(&self) -> &Hold { <S as TimelineHost>::line_hold(self) }
         fn code_block_lang(&self, lang: &str) -> bool { <S as TimelineHost>::code_block_lang(self, lang) }
+        fn code_blocks_version(&self) -> u64 { <S as TimelineHost>::code_blocks_version(self) }
         fn genui_width(&self, session: &str) -> f32 { crate::genui::width_for(self, Some(session)) }
         fn genui_diagram_width(&self, session: &str) -> f32 { crate::genui::diagram_width_for(self, Some(session)) }
         fn copied_stamp(&self) -> u64 { crate::copied::stamp(self) }

@@ -3,7 +3,7 @@
 
 use opencode_ui::focus::FocusExt;
 use rune::{Cursor, El, Link, LinkPaint, Span, TextStyle, Tx, col, el, icon, row, spacer, text};
-use rune_kit::{ButtonVariant, TextInput};
+use rune_kit::{Button, ButtonVariant, TextInput};
 use rune_theme_opencode::icons as ic;
 use opencode_ui::palette::{Pal, kit};
 
@@ -411,14 +411,57 @@ fn browser_step_frame(p: &Pal, name: &str, slots: BrowserStepSlots) -> El {
     e.children(slots.paste_block).child(ui::step_actions().child(slots.open_btn).child(slots.trailing_btn))
 }
 
+trait BrowserStepOps {
+    fn auth_notice(&self, c: &Conn, p: &Pal) -> Option<El>;
+    fn confirmation_field(&self, p: &Pal, code: String) -> El;
+    fn wire_paste_toggle(&self, el: El, locked: bool, shown: bool) -> El;
+    fn wire_paste_input(&self, field: TextInput) -> TextInput;
+    fn wire_submit_btn(&self, btn: Button) -> Button;
+    fn open_browser(&self, p: &Pal) -> El;
+}
+
+const _: Option<&dyn BrowserStepOps> = None;
+
+impl<H: ConnectHost + 'static> BrowserStepOps for H {
+    fn auth_notice(&self, c: &Conn, p: &Pal) -> Option<El> {
+        auth_notice::<H>(c, p)
+    }
+
+    fn confirmation_field(&self, p: &Pal, code: String) -> El {
+        copy_field::<H>(p, "connect-confirmation", Some(opencode_i18n::t!("provider.connect.oauth.auto.confirmationCode")), None, None, code)
+    }
+
+    fn wire_paste_toggle(&self, el: El, locked: bool, shown: bool) -> El {
+        el.on_press(move |s: &mut H, tx: &mut Tx| toggle_paste(s, locked, shown, tx))
+    }
+
+    fn wire_paste_input(&self, field: TextInput) -> TextInput {
+        field
+            .on_edit_opt(|s: &mut H| s.connect_mut().entry_mut())
+            .on_change(|s: &mut H, tx: &mut Tx| input(s, Input::PasteEdited, tx))
+            .on_submit(|s: &mut H, tx: &mut Tx| submit_redirect(s, tx))
+    }
+
+    fn wire_submit_btn(&self, btn: Button) -> Button {
+        btn.on_press(|s: &mut H, tx: &mut Tx| submit_redirect(s, tx))
+    }
+
+    fn open_browser(&self, p: &Pal) -> El {
+        open_browser::<H>(p)
+    }
+}
+
 pub(super) fn browser<H: ConnectHost + 'static>(s: &H, p: &Pal) -> El {
+    browser_inner(s, p, s)
+}
+
+#[inline(never)]
+fn browser_inner(s: &dyn ConnectHost, p: &Pal, ops: &dyn BrowserStepOps) -> El {
     let Some(open) = s.connect().dialog() else { return col() };
     let c = current(s);
     let name = crate::provider_name(s, &provider_id(s));
-    let notice = auth_notice::<H>(c, p);
-    let confirmation = confirmation_code(c).map(|code| {
-        copy_field::<H>(p, "connect-confirmation", Some(opencode_i18n::t!("provider.connect.oauth.auto.confirmationCode")), None, None, code)
-    });
+    let notice = ops.auth_notice(c, p);
+    let confirmation = confirmation_code(c).map(|code| ops.confirmation_field(p, code));
     let mut failed_flag = false;
     let mut paste_block = None;
     let mut submit_btn = None;
@@ -429,19 +472,18 @@ pub(super) fn browser<H: ConnectHost + 'static>(s: &H, p: &Pal) -> El {
                 conn::Paste::Editing { open: expanded, error } => (expanded.unwrap_or(matches!(open.auth_host, AuthHost::Remote(_))), false, error.as_ref()),
                 _ => (true, true, None),
             };
-            let toggle = paste_toggle_face(p, shown).on_press(move |s: &mut H, tx: &mut Tx| toggle_paste(s, locked, shown, tx));
+            let toggle = ops.wire_paste_toggle(paste_toggle_face(p, shown), locked, shown);
             let expanded = shown.then(|| {
                 let label = opencode_i18n::t!("ui.redirectPaste.label");
                 let message = err.map(|e| match e {
                     conn::EntryError::Required => opencode_i18n::t!("ui.redirectPaste.required"),
                     conn::EntryError::Rejected(m) => m,
                 });
-                let field = TextInput::new(&open.entry)
-                    .large().width(None).label(label).placeholder(opencode_i18n::t!("ui.redirectPaste.placeholder"))
-                    .spellcheck(false).disabled(locked).selection_style(p.field_selection).invalid(err.is_some())
-                    .on_edit_opt(|s: &mut H| s.connect_mut().entry_mut())
-                    .on_change(|s: &mut H, tx: &mut Tx| input(s, Input::PasteEdited, tx))
-                    .on_submit(|s: &mut H, tx: &mut Tx| submit_redirect(s, tx));
+                let field = ops.wire_paste_input(
+                    TextInput::new(&open.entry)
+                        .large().width(None).label(label).placeholder(opencode_i18n::t!("ui.redirectPaste.placeholder"))
+                        .spellcheck(false).disabled(locked).selection_style(p.field_selection).invalid(err.is_some()),
+                );
                 let field = if let Some(msg) = message { field.description(msg) } else { field };
                 let mut built = field.build(&kit(p));
                 if err.is_some() {
@@ -452,9 +494,7 @@ pub(super) fn browser<H: ConnectHost + 'static>(s: &H, p: &Pal) -> El {
             paste_block = Some(paste_block_frame(p, toggle, expanded));
             if shown && !open.entry.text.trim().is_empty() && *paste != conn::Paste::Accepted {
                 submit_btn = Some(
-                    ui::button(opencode_i18n::t!("common.continue"), ButtonVariant::Submit)
-                        .disabled(locked)
-                        .on_press(|s: &mut H, tx: &mut Tx| submit_redirect(s, tx))
+                    ops.wire_submit_btn(ui::button(opencode_i18n::t!("common.continue"), ButtonVariant::Submit).disabled(locked))
                         .build(&kit(p))
                         .key("connect-paste-submit")
                         .busy(locked),
@@ -463,7 +503,7 @@ pub(super) fn browser<H: ConnectHost + 'static>(s: &H, p: &Pal) -> El {
         }
     }
     let trailing_btn = submit_btn.unwrap_or_else(|| wait_button(p, opencode_i18n::t!("provider.connect.status.waiting")));
-    browser_step_frame(p, &name, BrowserStepSlots { notice, confirmation, failed: failed_flag, paste_block, open_btn: open_browser::<H>(p), trailing_btn })
+    browser_step_frame(p, &name, BrowserStepSlots { notice, confirmation, failed: failed_flag, paste_block, open_btn: ops.open_browser(p), trailing_btn })
 }
 
 #[inline(never)]

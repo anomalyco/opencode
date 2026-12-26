@@ -241,16 +241,19 @@ mod tests {
             anthropic_messages::AnthropicMessagesProtocol.tool_update_kinds()
         );
         assert!(!gw_anth.supports_async_tools());
-        let gw_openai = GatewayProtocol::new(
-            "gw-openai-responses",
-            Arc::new(crate::protocols::openai_responses::OpenAiResponsesProtocol),
-            |req| {
-                Ok(PreparedGatewayRequest {
-                    request: req.clone(),
-                    body_overlay: Map::new(),
-                })
-            },
-        );
-        assert!(gw_openai.supports_async_tools());
+        #[cfg(feature = "openai-responses")]
+        {
+            let gw_openai = GatewayProtocol::new(
+                "gw-openai-responses",
+                Arc::new(crate::protocols::openai_responses::OpenAiResponsesProtocol),
+                |req| {
+                    Ok(PreparedGatewayRequest {
+                        request: req.clone(),
+                        body_overlay: Map::new(),
+                    })
+                },
+            );
+            assert!(gw_openai.supports_async_tools());
+        }
     }
 }

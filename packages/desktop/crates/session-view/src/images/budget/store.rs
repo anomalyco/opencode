@@ -2,10 +2,13 @@
 
 use std::cell::{Cell, RefCell};
 use std::collections::HashSet;
+#[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
 use std::hash::BuildHasher;
 use std::rc::Rc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
+#[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
 use opencode_kit::model::Attachment;
 use rustc_hash::FxHashMap;
 
@@ -34,8 +37,15 @@ enum MdTrim {
     Pixels(usize, usize),
 }
 
+#[derive(Clone, Copy)]
+enum TrimProtect {
+    None,
+    MountedRefsOnly,
+    FrameAndMounted,
+}
+
 impl StoreSlot {
-    pub(in crate::images) fn new(media_state: Arc<Mutex<FxHashMap<String, Fetched>>>, markdown: Rc<MdStore>) -> Rc<Self> {
+    pub(in crate::images) fn new(media_state: Arc<Mutex<FxHashMap<String, Fetched>>>, media_version: Arc<AtomicU64>, markdown: Rc<MdStore>) -> Rc<Self> {
         let slot = Rc::new(Self {
             id: next_store_id(),
             clock: ResidencyClock::default(),
@@ -47,6 +57,7 @@ impl StoreSlot {
             ref_sizes: RefCell::default(),
             shas: RefCell::default(),
             media_state,
+            media_version,
             markdown,
         });
         register(&slot);
@@ -76,30 +87,38 @@ impl StoreSlot {
         if shrink { cache::shrink_map(&mut state, 16); }
     }
 
-    fn run_local_pixels(&self, limit: usize, pin: Pin<'_>, cur_frame: Option<u64>, garbage: &mut MediaGarbage) -> usize {
+    fn bump_media_version(&self) {
+        self.media_version.fetch_add(1, Ordering::AcqRel);
+    }
+
+    fn run_local_pixels(&self, limit: usize, pin: Pin<'_>, cur_frame: Option<u64>, protect_mounted: bool, garbage: &mut MediaGarbage) -> usize {
         let (mut images, mut refs) = (self.images.borrow_mut(), self.refs.borrow_mut());
-        let demoted = cache::evict_pixels(&mut images, &mut refs, limit, pin, cur_frame, garbage);
+        let (demoted, cancelled) = cache::evict_pixels(&mut images, &mut refs, limit, pin, cur_frame, protect_mounted, garbage);
         let after = cache::pixel_bytes(&images, &refs);
         drop((images, refs));
         self.sync_demoted(demoted);
+        if cancelled { self.bump_media_version(); }
         after
     }
 
-    fn run_local_ref_bytes(&self, limit: usize, pin: Pin<'_>, cur_frame: Option<u64>, garbage: &mut MediaGarbage) -> usize {
+    fn run_local_ref_bytes(&self, limit: usize, pin: Pin<'_>, cur_frame: Option<u64>, protect_mounted: bool, garbage: &mut MediaGarbage) -> usize {
         let mut refs = self.refs.borrow_mut();
-        let dropped = cache::evict_ref_bytes(&mut refs, limit, pin, cur_frame, garbage);
+        let (dropped, cancelled) = cache::evict_ref_bytes(&mut refs, limit, pin, cur_frame, protect_mounted, garbage);
         let after = cache::ref_bytes(&refs);
         drop(refs);
         self.sync_dropped(dropped, false, garbage);
+        if cancelled { self.bump_media_version(); }
         after
     }
 
-    fn evict_metric(&self, metric: Metric, local_budget: usize, global_budget: usize, pin: Pin<'_>, protect_frame: bool, garbage: &mut MediaGarbage) {
+    #[allow(clippy::too_many_arguments)]
+    fn evict_metric(&self, metric: Metric, local_budget: usize, global_budget: usize, pin: Pin<'_>, protect_frame: bool, protect_mounted: bool, garbage: &mut MediaGarbage) {
         if matches!(metric, Metric::RefBytes) && !self.can_refetch.get() { return; }
         let cur_frame = protect_frame.then(|| self.clock.protect_frame()).flatten();
+        let protect_mounted = protect_mounted && !self.is_parked();
         let trim_self = |limit: usize, g: &mut MediaGarbage| match metric {
-            Metric::Pixels(_) => self.run_local_pixels(limit, pin, cur_frame, g),
-            Metric::RefBytes => self.run_local_ref_bytes(limit, pin, cur_frame, g),
+            Metric::Pixels(_) => self.run_local_pixels(limit, pin, cur_frame, protect_mounted, g),
+            Metric::RefBytes => self.run_local_ref_bytes(limit, pin, cur_frame, protect_mounted, g),
         };
         let self_used = trim_self(local_budget, garbage);
         let excess = metric_excess(metric, self.id, self_used, global_budget);
@@ -115,29 +134,35 @@ impl StoreSlot {
         if rem > 0 { let _ = trim_self(self_used.saturating_sub(rem), garbage); }
     }
 
-    pub(in crate::images) fn evict_local_and_global_pixels(&self, local_budget: usize, global_budget: usize, pin: Pin<'_>, protect_frame: bool, peer_scope: PeerScope, garbage: &mut MediaGarbage) {
-        self.evict_metric(Metric::Pixels(peer_scope), local_budget, global_budget, pin, protect_frame, garbage);
+    #[allow(clippy::too_many_arguments)]
+    pub(in crate::images) fn evict_local_and_global_pixels(&self, local_budget: usize, global_budget: usize, pin: Pin<'_>, protect_frame: bool, protect_mounted: bool, peer_scope: PeerScope, garbage: &mut MediaGarbage) {
+        self.evict_metric(Metric::Pixels(peer_scope), local_budget, global_budget, pin, protect_frame, protect_mounted, garbage);
     }
 
-    pub(in crate::images) fn evict_local_and_global_ref_bytes(&self, local_budget: usize, global_budget: usize, pin: Pin<'_>, protect_frame: bool, garbage: &mut MediaGarbage) {
-        self.evict_metric(Metric::RefBytes, local_budget, global_budget, pin, protect_frame, garbage);
+    pub(in crate::images) fn evict_local_and_global_ref_bytes(&self, local_budget: usize, global_budget: usize, pin: Pin<'_>, protect_frame: bool, protect_mounted: bool, garbage: &mut MediaGarbage) {
+        self.evict_metric(Metric::RefBytes, local_budget, global_budget, pin, protect_frame, protect_mounted, garbage);
     }
 
     #[allow(clippy::too_many_arguments)]
     fn trim_with_budgets(
         &self, media: &cache::Media, pins: (Pin<'_>, Pin<'_>), md_pin: Option<(Option<&str>, &str)>,
         px: (usize, usize), refs: (usize, usize), md: MdTrim,
-        protect_frame: bool, scope: PeerScope, floor: usize, mut garbage: MediaGarbage,
+        protect: TrimProtect, scope: PeerScope, floor: usize, mut garbage: MediaGarbage,
     ) {
+        let (protect_frame, protect_mounted_px, protect_mounted_refs) = match protect {
+            TrimProtect::None => (false, false, false),
+            TrimProtect::MountedRefsOnly => (false, false, true),
+            TrimProtect::FrameAndMounted => (true, true, true),
+        };
         cache::prune_orphan_inline(&mut self.images.borrow_mut(), &self.refs.borrow(), &media.state, &mut garbage);
-        self.evict_local_and_global_pixels(px.0, px.1, pins.0, protect_frame, scope, &mut garbage);
-        self.evict_local_and_global_ref_bytes(refs.0, refs.1, pins.1, protect_frame, &mut garbage);
+        self.evict_local_and_global_pixels(px.0, px.1, pins.0, protect_frame, protect_mounted_px, scope, &mut garbage);
+        self.evict_local_and_global_ref_bytes(refs.0, refs.1, pins.1, protect_frame, protect_mounted_refs, &mut garbage);
         media.prune_orphaned_ready(&self.refs.borrow(), pins.1, &mut garbage);
         match md {
             MdTrim::Active(mp, mb, gp) => self.markdown.trim(mp, mb, gp, md_pin, scope),
             MdTrim::TabSwitch => self.markdown.trim_tab_switch(md_pin),
             MdTrim::Rest => self.markdown.trim_rest(md_pin),
-            MdTrim::Pixels(mp, gp) => self.markdown.trim_pixels(mp, gp, md_pin, protect_frame, scope),
+            MdTrim::Pixels(mp, gp) => self.markdown.trim_pixels(mp, gp, md_pin, scope),
         }
         self.shrink_tables(floor);
         drop_media_garbage(garbage);
@@ -150,7 +175,7 @@ impl StoreSlot {
             media, (p, p), viewing.md(),
             (cache::PIXEL_BUDGET, GLOBAL_PIXEL_BUDGET), (cache::REF_BYTES_BUDGET, GLOBAL_REF_BYTES_BUDGET),
             MdTrim::Active(MD_PIXEL_BUDGET, MD_BYTES_BUDGET, GLOBAL_MD_PIXEL_BUDGET),
-            true, PeerScope::ParkedThenActive, 16, MediaGarbage::default(),
+            TrimProtect::FrameAndMounted, PeerScope::ParkedThenActive, 16, MediaGarbage::default(),
         );
     }
 
@@ -160,7 +185,7 @@ impl StoreSlot {
         self.trim_with_budgets(
             media, (p, p), viewing.md(),
             (cache::REST_PIXEL_BUDGET, GLOBAL_REST_PIXEL_BUDGET), (cache::REST_REF_BYTES_BUDGET, GLOBAL_REST_REF_BYTES_BUDGET),
-            MdTrim::Rest, true, PeerScope::ParkedOnly, 0, MediaGarbage::default(),
+            MdTrim::Rest, TrimProtect::MountedRefsOnly, PeerScope::ParkedOnly, 0, MediaGarbage::default(),
         );
     }
 
@@ -197,13 +222,14 @@ impl StoreSlot {
             media, (pin, pin), md_pin,
             (cache::TAB_SWITCH_PIXEL_BUDGET, GLOBAL_TAB_SWITCH_PIXEL_BUDGET), (cache::REF_BYTES_BUDGET, GLOBAL_REF_BYTES_BUDGET),
             MdTrim::TabSwitch,
-            false, PeerScope::ParkedOnly, 16, garbage,
+            TrimProtect::None, PeerScope::ParkedOnly, 16, garbage,
         );
     }
 
     /// Quiet 5-minute maintenance: dehydrates cold decoded pixels down to rest pixel budgets and
     /// evicts off-tab encoded `ref_bytes` down to `REST_REF_BYTES_BUDGET` while pinning every
     /// visible tab's `active_ref_hashes`, open lightbox, composer queue, and offline fixtures.
+    #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
     #[inline]
     pub(in crate::images) fn trim_maintenance<S: BuildHasher>(
         &self, media: &cache::Media, viewing: ViewingPin<'_>, pinned: &[Attachment], active_ref_hashes: &HashSet<String, S>,
@@ -212,7 +238,7 @@ impl StoreSlot {
     }
 
     #[inline(never)]
-    fn trim_maintenance_in(&self, media: &cache::Media, pins: (Pin<'_>, Pin<'_>), md_pin: Option<(Option<&str>, &str)>) {
+    pub(in crate::images) fn trim_maintenance_in(&self, media: &cache::Media, pins: (Pin<'_>, Pin<'_>), md_pin: Option<(Option<&str>, &str)>) {
         let (px_budget, md_budget, ref_budget) = if self.is_parked() {
             (PARKED_PIXEL_BUDGET, MD_PARKED_PIXEL_BUDGET, PARKED_REF_BYTES_BUDGET)
         } else {
@@ -222,25 +248,31 @@ impl StoreSlot {
             media, pins, md_pin,
             (px_budget, GLOBAL_REST_PIXEL_BUDGET), (ref_budget, GLOBAL_REST_REF_BYTES_BUDGET),
             MdTrim::Pixels(md_budget, GLOBAL_MD_REST_PIXEL_BUDGET),
-            true, PeerScope::ParkedOnly, 16, MediaGarbage::default(),
+            TrimProtect::MountedRefsOnly, PeerScope::ParkedOnly, 16, MediaGarbage::default(),
         );
     }
 
     pub(in crate::images) fn rest_pixels(&self, media: &cache::Media) {
         let mut garbage = MediaGarbage::default();
-        garbage.inlines.extend(self.images.borrow_mut().drain().map(|(_, e)| e));
+        let mut cancelled = false;
+        for (_, e) in self.images.borrow_mut().drain() {
+            cancelled |= !e.prepared.image.is_ready();
+            garbage.inlines.push(e);
+        }
         self.shas.borrow_mut().clear();
         let mut refs = self.refs.borrow_mut();
         let mut state = media.state.lock().unwrap_or_else(|e| e.into_inner());
         for (hash, slot) in refs.iter_mut() {
             if let Some((_, image)) = slot.demote() {
+                cancelled |= !image.is_ready();
                 garbage.images.push(image);
                 state.insert(hash.clone(), Fetched::Ready(slot.bytes().clone()));
             }
         }
         drop((state, refs));
+        if cancelled { self.bump_media_version(); }
         let ref_budget = if self.is_parked() { PARKED_REF_BYTES_BUDGET } else { cache::REST_REF_BYTES_BUDGET };
-        self.evict_local_and_global_ref_bytes(ref_budget, GLOBAL_REST_REF_BYTES_BUDGET, Pin::None, false, &mut garbage);
+        self.evict_local_and_global_ref_bytes(ref_budget, GLOBAL_REST_REF_BYTES_BUDGET, Pin::None, false, false, &mut garbage);
         media.prune_orphaned_ready(&self.refs.borrow(), Pin::None, &mut garbage);
         self.markdown.rest();
         self.shrink_tables(0);
@@ -270,7 +302,7 @@ impl StoreSlot {
     /// drops non-active refetchable `ref_bytes`, caps active-session compressed `ref_bytes` at
     /// [`HIDDEN_REF_BYTES_BUDGET`] (`1 MiB`), and drops evicted buffers synchronously before
     /// iOS Safari suspends the page.
-    #[cfg(target_arch = "wasm32")]
+    #[cfg(all(target_arch = "wasm32", not(rune_wasm_split)))]
     #[inline]
     pub(in crate::images) fn rest_hidden<S: BuildHasher>(
         &self,
@@ -286,7 +318,7 @@ impl StoreSlot {
 
     #[cfg(target_arch = "wasm32")]
     #[inline(never)]
-    fn rest_hidden_in(
+    pub(in crate::images) fn rest_hidden_in(
         &self,
         media: &cache::Media,
         hard_pin: Pin<'_>,
@@ -338,6 +370,7 @@ impl StoreSlot {
             HIDDEN_REF_BYTES_BUDGET,
             hard_pin,
             false,
+            false,
             &mut garbage,
         );
         changed |= self.ref_bytes() < before_refs;
@@ -358,7 +391,7 @@ impl StoreSlot {
             media, (Pin::None, Pin::None), None,
             (PARKED_PIXEL_BUDGET, GLOBAL_PIXEL_BUDGET), (PARKED_REF_BYTES_BUDGET, GLOBAL_REF_BYTES_BUDGET),
             MdTrim::Active(MD_PARKED_PIXEL_BUDGET, MD_PARKED_BYTES_BUDGET, GLOBAL_MD_PIXEL_BUDGET),
-            false, PeerScope::ParkedOnly, 0, MediaGarbage::default(),
+            TrimProtect::None, PeerScope::ParkedOnly, 0, MediaGarbage::default(),
         );
     }
 
@@ -371,9 +404,10 @@ impl StoreSlot {
         let (Ok(mut images), Ok(mut refs)) = (self.images.try_borrow_mut(), self.refs.try_borrow_mut()) else { return 0 };
         let before = cache::pixel_bytes(&images, &refs);
         if before <= target { return 0; }
-        let demoted = cache::evict_pixels(&mut images, &mut refs, target, Pin::None, self.clock.protect_frame(), garbage);
+        let (demoted, cancelled) = cache::evict_pixels(&mut images, &mut refs, target, Pin::None, self.clock.protect_frame(), !self.is_parked(), garbage);
         let after = cache::pixel_bytes(&images, &refs);
         self.sync_demoted(demoted);
+        if cancelled { self.bump_media_version(); }
         if self.is_parked()
             && after < before
             && let (Ok(mut ref_sizes), Ok(mut shas)) = (self.ref_sizes.try_borrow_mut(), self.shas.try_borrow_mut())
@@ -388,9 +422,10 @@ impl StoreSlot {
         let Ok(mut refs) = self.refs.try_borrow_mut() else { return 0 };
         let before = cache::ref_bytes(&refs);
         if before <= target { return 0; }
-        let dropped = cache::evict_ref_bytes(&mut refs, target, Pin::None, None, garbage);
+        let (dropped, cancelled) = cache::evict_ref_bytes(&mut refs, target, Pin::None, None, false, garbage);
         let after = cache::ref_bytes(&refs);
         self.sync_dropped(dropped, true, garbage);
+        if cancelled { self.bump_media_version(); }
         if after < before { cache::shrink_map(&mut refs, 0); }
         before.saturating_sub(after)
     }
@@ -399,7 +434,10 @@ impl StoreSlot {
 impl MediaStore {
     /// Approximate map-table, key, clip-slot, and UI-state overhead owned by this `MediaStore`,
     /// strictly disjoint from `app.media.ref_bytes`, `app.media.md_bytes`, and `rune.image.caches`.
-    pub fn overhead_bytes(&self, seen_bytes: &mut HashSet<usize>) -> usize {
+    #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
+    #[inline]
+    pub fn overhead_bytes(&self, seen_bytes: &mut HashSet<usize>) -> usize { self.overhead_bytes_impl(seen_bytes) }
+    pub(in crate::images) fn overhead_bytes_impl(&self, seen_bytes: &mut HashSet<usize>) -> usize {
         let mut total = self
             .slot
             .markdown
@@ -466,20 +504,28 @@ impl MediaStore {
     }
 
     /// Total retained encoded `media:` ref bytes currently held in this store (`0` if contended).
-    pub fn ref_bytes(&self) -> usize { self.slot.ref_bytes() }
+    #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
+    #[inline]
+    pub fn ref_bytes(&self) -> usize { self.ref_bytes_impl() }
+    pub(in crate::images) fn ref_bytes_impl(&self) -> usize { self.slot.ref_bytes() }
     /// Whether refetchable `ref_bytes` exceed the 30 s active-sweep ceiling (`1.5 MiB` native / `1 MiB` wasm32 or parked).
-    pub fn exceeds_active_ref_ceiling(&self) -> bool { self.slot.can_refetch.get() && self.slot.ref_bytes() > self.slot.active_ref_ceiling() }
+    #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
+    #[inline]
+    pub fn exceeds_active_ref_ceiling(&self) -> bool { self.exceeds_active_ref_ceiling_impl() }
+    pub(in crate::images) fn exceeds_active_ref_ceiling_impl(&self) -> bool { self.slot.can_refetch.get() && self.slot.ref_bytes() > self.slot.active_ref_ceiling() }
     /// Refs-only active-sweep trim: evicts unpinned refetchable off-tab `ref_bytes` down to
-    /// `REST_REF_BYTES_BUDGET` (active) / `1 MiB` (parked) with `protect_frame = true`, preserving active decoded pixels & markdown.
+    /// `REST_REF_BYTES_BUDGET` (active) / `1 MiB` (parked) without stale frame protection (preserving
+    /// mounted active-window tiles, explicit pins, decoded pixels & markdown).
+    #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
     #[inline]
     pub fn trim_active_ref_bytes<S: BuildHasher>(&self, pinned: &[Attachment], active_ref_hashes: &HashSet<String, S>) {
         if !self.slot.can_refetch.get() { return; }
         self.trim_active_ref_bytes_in(self.viewing_pin().with_attachments_and_refs(pinned, active_ref_hashes));
     }
     #[inline(never)]
-    fn trim_active_ref_bytes_in(&self, ref_pin: Pin<'_>) {
+    pub(in crate::images) fn trim_active_ref_bytes_in(&self, ref_pin: Pin<'_>) {
         let mut garbage = MediaGarbage::default();
-        self.slot.evict_local_and_global_ref_bytes(self.slot.active_ref_ceiling(), GLOBAL_REST_REF_BYTES_BUDGET, ref_pin, true, &mut garbage);
+        self.slot.evict_local_and_global_ref_bytes(self.slot.active_ref_ceiling(), GLOBAL_REST_REF_BYTES_BUDGET, ref_pin, false, true, &mut garbage);
         self.media.prune_orphaned_ready(&self.slot.refs.borrow(), ref_pin, &mut garbage);
         cache::shrink_map(&mut self.slot.refs.borrow_mut(), 16);
         drop_media_garbage(garbage);
@@ -487,18 +533,19 @@ impl MediaStore {
     /// Immediate post-close / post-evict trim: prunes orphaned inline entries and evicts unpinned
     /// refetchable `ref_bytes` down to `0` (preserving `viewing`, composer `pinned`, and
     /// `active_ref_hashes`) rather than waiting for the `24 MiB` active cap.
+    #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
     #[inline]
     pub fn trim_unpinned_ref_bytes<S: BuildHasher>(&self, pinned: &[Attachment], active_ref_hashes: &HashSet<String, S>, protect_frame: bool) {
         let ref_pin = self.slot.can_refetch.get().then(|| self.viewing_pin().with_attachments_and_refs(pinned, active_ref_hashes));
         self.trim_unpinned_ref_bytes_in(ref_pin, protect_frame);
     }
     #[inline(never)]
-    fn trim_unpinned_ref_bytes_in(&self, ref_pin: Option<Pin<'_>>, protect_frame: bool) {
+    pub(in crate::images) fn trim_unpinned_ref_bytes_in(&self, ref_pin: Option<Pin<'_>>, protect_frame: bool) {
         let mut garbage = MediaGarbage::default();
         cache::prune_orphan_inline(&mut self.slot.images.borrow_mut(), &self.slot.refs.borrow(), &self.media.state, &mut garbage);
         if let Some(ref_pin) = ref_pin {
             let cur_frame = protect_frame.then(|| self.slot.clock.protect_frame()).flatten();
-            let _ = self.slot.run_local_ref_bytes(0, ref_pin, cur_frame, &mut garbage);
+            let _ = self.slot.run_local_ref_bytes(0, ref_pin, cur_frame, protect_frame && !self.slot.is_parked(), &mut garbage);
             self.media.prune_orphaned_ready(&self.slot.refs.borrow(), ref_pin, &mut garbage);
             cache::shrink_map(&mut self.slot.refs.borrow_mut(), 16);
         }

@@ -6,10 +6,9 @@ use std::rc::Rc;
 use rune::{El, TextStyle, col, row, text};
 
 use super::{
-    CodeWrap, MarkdownHints, NESTED_GAP, SplitMarkdownOpts, UI, content_w, hover_none,
-    reply_heading_offset, reply_heading_offset_split,
-    markdown_styled_wrap_scanned, markdown_styled_wrap_split, nested_collapsible, outline,
-    sticky_top, streaming_motion,
+    CodeWrap, MarkdownHints, NESTED_GAP, SplitMarkdownOpts, UI, allow_windowed_markdown, content_w,
+    hover_none, markdown_styled_wrap_split, nested_collapsible, outline, reply_heading_offset,
+    reply_heading_offset_split, sticky_top, streaming_motion,
 };
 use crate::TimelineHost;
 use crate::palette::Pal;
@@ -41,7 +40,7 @@ pub struct ThoughtPart<'a> {
     pub streaming: bool,
 }
 
-/// Per-part incremental Markdown streaming metadata for [`reasoning_body`] (`StreamSourceKey`
+/// Per-part incremental Markdown streaming metadata for `reasoning_body_inner` (`StreamSourceKey`
 /// from `Transcript::reasoning_append_proof` and `MarkdownHints` from `text_scan`).
 #[derive(Clone, Copy, Default)]
 pub(crate) struct ThoughtStreamMeta {
@@ -90,7 +89,7 @@ pub fn reasoning<S: TimelineHost>(
 ///
 /// Streams at most 4 KiB per settled part (plus O(1) tail-byte accounting) because
 /// `FOLD_TRAVEL_CAP` maxes out at 2000 pt (default 1000 pt), avoiding a full redundant `ColdStr`
-/// decompression ahead of [`reasoning_body`].
+/// decompression ahead of `reasoning_body_inner`.
 pub(crate) fn thought_height_hint(parts: &[ThoughtPart]) -> f32 {
     const LINE_H: f32 = 20.0;
     const PARA_GAP: f32 = 12.0;
@@ -192,31 +191,28 @@ pub fn reasoning_at<S: TimelineHost>(
     )
 }
 
-/// Like [`reasoning_at`], naming the owning timeline row (`row_key`) when it is not the default
-/// standalone `th-{msg}-{index}` (for example a thought-only `c-*` group or a nested `r-*` step).
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn reasoning_in_row<S: TimelineHost>(
-    s: &S,
-    p: &Pal,
-    key: &str,
-    row_key: Option<&str>,
-    parts: &[ThoughtPart],
-    stream_meta: &[ThoughtStreamMeta],
+struct ReasoningHeadArgs<'a> {
+    key: &'a str,
+    row_key: Option<&'a str>,
+    parts: &'a [ThoughtPart<'a>],
+    stream_meta: &'a [ThoughtStreamMeta],
     secs: Option<i64>,
     thinking: bool,
     open: bool,
     fade: f32,
     sticky: f32,
-) -> El {
+}
+
+#[inline(never)]
+fn reasoning_in_row_inner(s: &dyn ops::ReasoningOps, p: &Pal, a: ReasoningHeadArgs<'_>) -> El {
+    let ReasoningHeadArgs { key, row_key, parts, stream_meta, secs, thinking, open, fade, sticky } = a;
     let streaming = thinking;
-    let default_open = s
-        .timeline_detail()
-        .expanded(crate::detail::Category::Thinking);
-    let closing = crate::disclosure::is_shutting(s, key);
+    let default_open = s.thinking_default_open();
+    let closing = s.is_shutting(key);
     let meta = outline::reasoning_header_meta(parts, secs, streaming, open || closing);
     let open = open && meta.has_details;
     let closing = closing && meta.has_details;
-    let quiet = s.reduced_motion() || s.software_decorative_reduced();
+    let quiet = s.quiet();
     // Roll only the status word. The neighboring heading retains its face and baseline.
     let title = opencode_ui::drum::Drum::new(format!("thought/{key}"), meta.word, UI, p.muted)
         .pad_y(TRIGGER_INSET)
@@ -224,9 +220,9 @@ pub(crate) fn reasoning_in_row<S: TimelineHost>(
         .reduced(quiet)
         .face(&|words, active| {
             if streaming && active {
-                crate::working::shimmer(s, p, words, UI)
+                s.shimmer(p, words, UI)
             } else {
-                row().child(text(words.to_owned()).key("label").font(UI).color(p.muted))
+                row().child(text(words).key("label").font(UI).color(p.muted))
             }
         })
         .build();
@@ -241,48 +237,87 @@ pub(crate) fn reasoning_in_row<S: TimelineHost>(
         heading_el,
         meta.tooltip,
     );
-    let hold = format!("{key}/head");
-    let fold_row = row_key
-        .map(str::to_owned)
-        .or_else(|| crate::disclosure::row_key(key))
-        .unwrap_or_else(|| hold.clone());
-    let trigger = if meta.has_details {
-        outline::reasoning_trigger_details_chrome(p, trigger, open).on_press(
-            crate::disclosure::set_in_row::<S>(
-                key.to_owned(),
+    // `open` and `closing` are already gated on `meta.has_details` above, and
+    // `wrap_reasoning_head` reads `hold` only when `expanded` is true.
+    let expanded = open || closing;
+    let (trigger, body, hold) = if meta.has_details {
+        let hold = format!("{key}/head");
+        let fold_row = row_key
+            .map(str::to_owned)
+            .or_else(|| crate::disclosure::row_key(key))
+            .unwrap_or_else(|| hold.clone());
+        let (trigger_fold, trigger_hold, body_keys) = if expanded {
+            (fold_row.clone(), hold.clone(), Some((fold_row, hold)))
+        } else {
+            (fold_row, hold, None)
+        };
+        let trigger = s.wire_trigger_press(
+            outline::reasoning_trigger_details_chrome(p, trigger, open),
+            CollapseArgs {
+                key: key.to_owned(),
                 default_open,
-                fold_row.clone(),
-                hold.clone(),
-                meta.hint,
-            ),
-        )
+                fold_row: trigger_fold,
+                hold: trigger_hold,
+                hint: meta.hint,
+            },
+        );
+        let (body, hold) = if let Some((fold_row, hold)) = body_keys {
+            let body = reasoning_body_inner(
+                s,
+                p,
+                ReasoningBodyArgs {
+                    key,
+                    default_open,
+                    fold_row,
+                    hold: hold.clone(),
+                    hint: meta.hint,
+                    parts,
+                    stream_meta,
+                    closing,
+                    fade,
+                    top_offset: 0.0,
+                },
+            );
+            (Some(body), Some(hold))
+        } else {
+            (None, None)
+        };
+        (trigger, body, hold)
     } else {
-        trigger.role("group")
+        (trigger.role("group"), None, None)
     };
-    let body = (open || closing).then(|| {
-        reasoning_body(
-            s,
-            p,
-            key,
-            default_open,
-            fold_row,
-            hold.clone(),
-            meta.hint,
-            parts,
-            stream_meta,
-            closing,
-            fade,
-            0.0,
-        )
-    });
     outline::wrap_reasoning_head(
         p,
         trigger,
         meta.has_details,
-        open || closing,
+        expanded,
         sticky,
-        &hold,
+        hold.as_deref().unwrap_or(""),
         body,
+    )
+}
+
+/// Like [`reasoning_at`], naming the owning timeline row (`row_key`) when it is not the default
+/// standalone `th-{msg}-{index}` (for example a thought-only `c-*` group or a nested `r-*` step).
+#[inline]
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn reasoning_in_row<S: TimelineHost>(
+    s: &S,
+    p: &Pal,
+    key: &str,
+    row_key: Option<&str>,
+    parts: &[ThoughtPart],
+    stream_meta: &[ThoughtStreamMeta],
+    secs: Option<i64>,
+    thinking: bool,
+    open: bool,
+    fade: f32,
+    sticky: f32,
+) -> El {
+    reasoning_in_row_inner(
+        s,
+        p,
+        ReasoningHeadArgs { key, row_key, parts, stream_meta, secs, thinking, open, fade, sticky },
     )
 }
 
@@ -311,6 +346,7 @@ struct ReasoningSplitArgs<'a> {
     src: &'a str,
     reveal: f32,
     animate: bool,
+    windowed: bool,
     stream_key: Option<rune_kit::markdown::StreamSourceKey>,
     style: &'a rune_kit::MarkdownStyle,
 }
@@ -335,12 +371,11 @@ struct CollapseArgs {
 }
 
 mod ops {
-    use rune::{Direction, El};
+    use rune::{Direction, El, TextStyle};
 
     use super::{
         CodeWrap, CollapseArgs, NESTED_GAP, SplitMarkdownOpts, ThoughtMdArgs,
-        markdown_styled_wrap_scanned, markdown_styled_wrap_split, nested_collapsible,
-        streaming_motion,
+        markdown_styled_wrap_split, nested_collapsible, streaming_motion,
     };
     use crate::TimelineHost;
     use crate::diagram::Diagrams;
@@ -348,7 +383,15 @@ mod ops {
     use crate::palette::Pal;
 
     pub(super) trait ReasoningOps: 'static {
+        fn thinking_default_open(&self) -> bool;
+        fn is_shutting(&self, key: &str) -> bool;
+        fn quiet(&self) -> bool;
+        fn shimmer(&self, p: &Pal, words: &str, font: TextStyle) -> El;
+        fn wire_trigger_press(&self, trigger: El, target: CollapseArgs) -> El;
         fn streaming_motion(&self) -> bool;
+        fn screen_reader(&self) -> bool;
+        fn has_matching_code_block(&self, src: &str) -> bool;
+        fn code_blocks_version(&self) -> u64;
         fn reply_link_help_version(&self) -> Option<u64>;
         fn has_rewrite_markdown(&self, src: &str) -> bool;
         fn has_code_block_actions(&self, p: &Pal, lang: Option<&str>) -> bool;
@@ -356,7 +399,7 @@ mod ops {
         fn diagrams(&self) -> &Diagrams;
         fn genui_width(&self) -> f32;
         fn genui_diagram_width(&self) -> f32;
-        fn render_scanned_md(&self, p: &Pal, args: ThoughtMdArgs<'_>, heading_offset: u8) -> El;
+        fn render_scanned_md(&self, p: &Pal, args: ThoughtMdArgs<'_>, heading_offset: u8, windowed: bool) -> El;
         fn render_split_md(&self, p: &Pal, args: ThoughtMdArgs<'_>, dir: Option<Direction>, opts: SplitMarkdownOpts) -> El;
         fn collapse_section(&self, p: &Pal, body: El, target: CollapseArgs) -> El;
     }
@@ -364,7 +407,25 @@ mod ops {
     const _: Option<&dyn ReasoningOps> = None;
 
     impl<S: TimelineHost> ReasoningOps for S {
+        fn thinking_default_open(&self) -> bool {
+            <S as TimelineHost>::timeline_detail(self).expanded(crate::detail::Category::Thinking)
+        }
+        fn is_shutting(&self, key: &str) -> bool { crate::disclosure::is_shutting(self, key) }
+        fn quiet(&self) -> bool {
+            <S as TimelineHost>::reduced_motion(self) || <S as TimelineHost>::software_decorative_reduced(self)
+        }
+        fn shimmer(&self, p: &Pal, words: &str, font: TextStyle) -> El {
+            crate::working::shimmer(self, p, words, font)
+        }
+        fn wire_trigger_press(&self, trigger: El, target: CollapseArgs) -> El {
+            trigger.on_press(crate::disclosure::set_in_row::<S>(
+                target.key, target.default_open, target.fold_row, target.hold, target.hint,
+            ))
+        }
         fn streaming_motion(&self) -> bool { streaming_motion(self) }
+        fn screen_reader(&self) -> bool { <S as TimelineHost>::screen_reader(self) }
+        fn has_matching_code_block(&self, src: &str) -> bool { S::has_markdown_code_blocks() && crate::style::diff::may_have_matching_code_block::<S>(src) }
+        fn code_blocks_version(&self) -> u64 { <S as TimelineHost>::code_blocks_version(self) }
         fn reply_link_help_version(&self) -> Option<u64> { S::reply_link_help_version() }
         fn has_rewrite_markdown(&self, src: &str) -> bool { S::rewrite_markdown(src).is_some() }
         fn has_code_block_actions(&self, p: &Pal, lang: Option<&str>) -> bool { !S::code_block_actions(p, lang, "").is_empty() }
@@ -372,11 +433,20 @@ mod ops {
         fn diagrams(&self) -> &Diagrams { <S as TimelineHost>::diagrams(self) }
         fn genui_width(&self) -> f32 { crate::genui::width(self) }
         fn genui_diagram_width(&self) -> f32 { crate::genui::diagram_width(self) }
-        fn render_scanned_md(&self, p: &Pal, args: ThoughtMdArgs<'_>, heading_offset: u8) -> El {
-            markdown_styled_wrap_scanned::<S>(
+        fn render_scanned_md(&self, p: &Pal, args: ThoughtMdArgs<'_>, heading_offset: u8, windowed: bool) -> El {
+            let table_key = args.stream_key.map(|k| {
+                crate::table_fmt::TableCacheKey::new(k.source_id, crate::table_fmt::StreamRole::Full)
+            });
+            markdown_styled_wrap_split::<S>(
                 p, args.src, args.reveal, args.streaming, args.animate, args.style,
                 &[], crate::copied::empty(), || None, || None, &[], None, None,
-                CodeWrap::scoped(args.part_scope), args.hints, args.stream_key, heading_offset,
+                CodeWrap::scoped(args.part_scope), args.hints, args.stream_key,
+                SplitMarkdownOpts {
+                    table_key,
+                    code_index_offset: 0, diff_index_offset: 0,
+                    heading_level_offset: heading_offset,
+                    windowed, reply_streaming: args.streaming,
+                },
             )
         }
         fn render_split_md(&self, p: &Pal, args: ThoughtMdArgs<'_>, dir: Option<Direction>, opts: SplitMarkdownOpts) -> El {
@@ -397,29 +467,11 @@ mod ops {
     }
 }
 
-#[inline]
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn reasoning_body<S: TimelineHost>(
-    s: &S,
-    p: &Pal,
-    key: &str,
-    default_open: bool,
-    fold_row: String,
-    hold: String,
-    hint: f32,
-    parts: &[ThoughtPart],
-    stream_meta: &[ThoughtStreamMeta],
-    closing: bool,
-    fade: f32,
-    top_offset: f32,
-) -> El {
-    reasoning_body_inner(s, p, ReasoningBodyArgs { key, default_open, fold_row, hold, hint, parts, stream_meta, closing, fade, top_offset })
-}
-
 #[inline(never)]
 fn reasoning_body_inner(s: &dyn ops::ReasoningOps, p: &Pal, a: ReasoningBodyArgs<'_>) -> El {
     let ReasoningBodyArgs { key, default_open, fold_row, hold, hint, parts, stream_meta, closing, fade, top_offset } = a;
     let animate = s.streaming_motion();
+    let base_windowed = allow_windowed_markdown(s.screen_reader());
     let last_idx = match parts {
         [_] => Some(0),
         _ => parts
@@ -454,6 +506,8 @@ fn reasoning_body_inner(s: &dyn ops::ReasoningOps, p: &Pal, a: ReasoningBodyArgs
                 .unwrap_or_else(|| crate::timeline::rhythm::thought_bottom_trim_body(body_str));
             last_trim.set(trim);
         }
+        let has_fence = meta.hints.map_or_else(|| part.body.may_have_fence(), |h| h.has_fence);
+        let windowed = base_windowed && !(has_fence && s.has_matching_code_block(body_str));
         let part_scope = format!("{fold_row}-{key}-{i}");
         if part.streaming
             && let Some(split_el) = try_render_reasoning_split(
@@ -464,6 +518,7 @@ fn reasoning_body_inner(s: &dyn ops::ReasoningOps, p: &Pal, a: ReasoningBodyArgs
                     src: body_str,
                     reveal,
                     animate,
+                    windowed,
                     stream_key: meta.stream_key,
                     style: &style,
                 },
@@ -484,6 +539,7 @@ fn reasoning_body_inner(s: &dyn ops::ReasoningOps, p: &Pal, a: ReasoningBodyArgs
                 stream_key: meta.stream_key,
             },
             reply_heading_offset(body_str, part.streaming),
+            windowed,
         )
     };
     // One thought is its words; several stand a paragraph apart, an empty one left out unless
@@ -495,7 +551,12 @@ fn reasoning_body_inner(s: &dyn ops::ReasoningOps, p: &Pal, a: ReasoningBodyArgs
                 .iter()
                 .enumerate()
                 .filter(|(_, part)| part.streaming || !part.body.is_blank())
-                .map(|(i, part)| col().key(format!("part-{i}")).w_full().child(md(i, part))),
+                .map(|(i, part)| {
+                    let mut key_buf = [0u8; 32];
+                    let part_key =
+                        opencode_ui::virtual_key::format_index_key(b"part-", i, &mut key_buf);
+                    col().key(part_key).w_full().child(md(i, part))
+                }),
         ),
     };
     let trim = last_trim.get();
@@ -517,7 +578,7 @@ fn try_render_reasoning_split(
     p: &Pal,
     a: ReasoningSplitArgs<'_>,
 ) -> Option<El> {
-    let ReasoningSplitArgs { part_scope, src, reveal, animate, stream_key, style } = a;
+    let ReasoningSplitArgs { part_scope, src, reveal, animate, windowed, stream_key, style } = a;
     let link_help_ver = s.reply_link_help_version()?;
     if s.has_rewrite_markdown(src) {
         return None;
@@ -558,7 +619,7 @@ fn try_render_reasoning_split(
             opencode_i18n::locale().id(),
             crate::scroller::device_scale().to_bits(),
             rune::text::font_epoch(),
-            (hover_none(), animate),
+            (hover_none(), animate, windowed),
             content_w().to_bits(),
             style,
             (part_scope, link_help_ver, heading_offset),
@@ -577,6 +638,7 @@ fn try_render_reasoning_split(
                 (
                     rune_kit::syntax::web_ready_generation(),
                     rune_kit::mermaid::web_ready_generation(),
+                    s.code_blocks_version(),
                 ),
             )
                 .hash(&mut h);
@@ -606,9 +668,9 @@ fn try_render_reasoning_split(
                         table_doc_key,
                         crate::table_fmt::StreamRole::Prefix,
                     )),
-                    code_index_offset: 0,
+                    code_index_offset: 0, diff_index_offset: 0,
                     heading_level_offset: heading_offset,
-                    windowed: false,
+                    windowed, reply_streaming: true,
                 },
             )
             .key(prefix_key.to_owned())
@@ -641,8 +703,9 @@ fn try_render_reasoning_split(
                     crate::table_fmt::StreamRole::Tail,
                 )),
                 code_index_offset: info.settled_source_fences,
+                diff_index_offset: info.settled_fences.saturating_sub(info.settled_source_fences),
                 heading_level_offset: heading_offset,
-                windowed: false,
+                windowed, reply_streaming: true,
             },
         )
         .key("md-tail");

@@ -7,23 +7,31 @@
 //! start shut. With no file known yet, the first tool's title alone.
 
 mod caches;
+mod render;
+#[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+mod split_bridge;
 
 use std::cell::OnceCell;
 use std::hash::{Hash, Hasher};
 use std::rc::Rc;
 
-pub(super) use caches::{
-    cached_fallback_diff, counts_cache_bytes, forget_sessions, open_diffs_cache_bytes, rest_trim,
+pub(super) use caches::cached_fallback_diff;
+#[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
+pub(super) use caches::{counts_cache_bytes, forget_sessions, open_diffs_cache_bytes, rest_trim};
+#[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+pub(super) use split_bridge::{
+    counts_cache_bytes, fallback_view, forget_sessions, open_diffs_cache_bytes, rest_trim,
+    script_changes,
 };
 use caches::{cached_chained_counts, cached_chained_diff, cached_edit_counts, cached_open_input_diff};
 
 use opencode_ui::virtual_key::with_replaced_key;
 use rune::{El, Span, col, el, icon, rich, row, text};
-use rune_kit::diff::{FileDiff, parse};
+use rune_kit::diff::{FileDiff, LineKind, parse};
 
 use crate::turn_diff::{TurnDiffFile, TurnDiffStatus};
 
-use super::{Call, Ctx, Display, Press, TEXT_CONTEXT, Trigger, still, trigger, write_file_disclosure_key};
+use super::{Call, Ctx, TEXT_CONTEXT};
 use crate::TimelineHost;
 use crate::focus::FocusExt;
 use crate::palette::Pal;
@@ -127,8 +135,28 @@ impl<'a> Source<'a> {
         if h.old_start + u32::from(h.old_count == 0) > 1 || h.new_start + u32::from(h.new_count == 0) > 1 {
             return None;
         }
-        let side = |keep: rune_kit::diff::LineKind| h.lines.iter().filter(|l| l.kind != keep).map(|l| format!("{}\n", l.text)).collect::<String>();
-        Some((side(rune_kit::diff::LineKind::Added), side(rune_kit::diff::LineKind::Removed)))
+        let (mut before_cap, mut after_cap) = (0usize, 0usize);
+        for l in &h.lines {
+            let line_len = l.text.len() + 1;
+            if l.kind != LineKind::Added {
+                before_cap += line_len;
+            }
+            if l.kind != LineKind::Removed {
+                after_cap += line_len;
+            }
+        }
+        let (mut before, mut after) = (String::with_capacity(before_cap), String::with_capacity(after_cap));
+        for l in &h.lines {
+            if l.kind != LineKind::Added {
+                before.push_str(&l.text);
+                before.push('\n');
+            }
+            if l.kind != LineKind::Removed {
+                after.push_str(&l.text);
+                after.push('\n');
+            }
+        }
+        Some((before, after))
     }
 }
 
@@ -173,11 +201,33 @@ impl Item<'_> {
         h.finish()
     }
 
+    fn can_chain(&self) -> bool {
+        self.entries.len() >= 2 && self.entries.iter().all(|e| e.source.can_chain())
+    }
+
+    /// Whether this row holds an unresolved `LazyPatch` whose decode is not gated on
+    /// `cached_chained_diff` (chain-eligible rows stay lazy until `compute_chained` misses so
+    /// cache hits never decompress metadata).
+    fn needs_group_patch_prefetch(&self) -> bool {
+        self.entries
+            .iter()
+            .any(|e| matches!(&e.source, Source::LazyPatch { patch, .. } if patch.get().is_none()))
+            && !self.can_chain()
+    }
+
+    fn prefetch_lazy_patches(&self) {
+        if self.entries.len() < 2 {
+            return;
+        }
+        prefetch_lazy_patches(&[self]);
+    }
+
     /// The net diff when each change starts where the one before ended (unmemoized compute).
     fn compute_chained(&self) -> Option<FileDiff> {
-        if self.entries.len() < 2 || !self.entries.iter().all(|e| e.source.can_chain()) {
+        if !self.can_chain() {
             return None;
         }
+        self.prefetch_lazy_patches();
         let contents: Vec<(String, String)> = self.entries.iter().map(|e| e.source.contents()).collect::<Option<_>>()?;
         contents.windows(2).all(|w| w[0].1 == w[1].0).then(|| FileDiff::from_texts_with_context(self.path, &contents[0].0, &contents[contents.len() - 1].1, TEXT_CONTEXT))
     }
@@ -185,7 +235,7 @@ impl Item<'_> {
     /// Memoized net diff for open multi-edit cards, returning a stable `Rc<FileDiff>` so
     /// `diff_cache::prepare` hits Tier-1 `Weak<FileDiff>` without re-diffing or dual-hashing.
     fn chained(&self, session: &str) -> Option<Rc<FileDiff>> {
-        if self.entries.len() < 2 || !self.entries.iter().all(|e| e.source.can_chain()) {
+        if !self.can_chain() {
             return None;
         }
         let digest = self.chain_digest();
@@ -200,7 +250,7 @@ impl Item<'_> {
     }
 
     fn collapsed_update_counts(&self) -> (u64, u64) {
-        if self.entries.len() < 2 || !self.entries.iter().all(|e| e.source.can_chain()) {
+        if !self.can_chain() {
             return self.counts(None);
         }
         let key = self.chain_digest();
@@ -217,12 +267,63 @@ impl Item<'_> {
     fn patch_diffs(&self, chained: Option<Rc<FileDiff>>) -> Vec<Rc<FileDiff>> {
         match chained {
             Some(fd) => vec![fd],
-            None => self
-                .entries
-                .iter()
-                .filter(|e| !matches!(e.source, Source::LazyFile { .. }))
-                .map(|e| e.source.diff(e.path, e.kind))
-                .collect(),
+            None => {
+                self.prefetch_lazy_patches();
+                self.entries
+                    .iter()
+                    .filter(|e| !matches!(e.source, Source::LazyFile { .. }))
+                    .map(|e| e.source.diff(e.path, e.kind))
+                    .collect()
+            }
+        }
+    }
+}
+
+/// Batches unresolved `LazyPatch` entries that share a `ToolPayload` (2+ slots) across `items` so
+/// each payload's compressed metadata is decompressed and streamed once. Singleton groups remain
+/// lazy so rows whose patches are never read avoid decompression.
+fn prefetch_lazy_patches(items: &[&Item<'_>]) {
+    type Slot<'a> = (usize, &'a OnceCell<Option<String>>);
+    type Group<'a> = (&'a opencode_kit::model::ToolPayload, Slot<'a>, Vec<Slot<'a>>);
+    let mut first: Option<(usize, &opencode_kit::model::ToolPayload, Slot<'_>)> = None;
+    let mut groups: rustc_hash::FxHashMap<usize, Group<'_>> = rustc_hash::FxHashMap::default();
+    for item in items {
+        for entry in &item.entries {
+            let Source::LazyPatch { call, raw_index, patch, .. } = &entry.source else { continue };
+            if patch.get().is_some() {
+                continue;
+            }
+            // Key by inner `ToolPayload` address (via `summary()` inside its `Arc`) so cloned
+            // handles to the same payload batch together without `unsafe`.
+            let key = std::ptr::from_ref(call.payload.summary()).addr();
+            let slot = (*raw_index, patch);
+            if groups.is_empty() {
+                match first.take() {
+                    None => {
+                        first = Some((key, call.payload, slot));
+                        continue;
+                    }
+                    Some((fk, fp, fslot)) => {
+                        groups.insert(fk, (fp, fslot, Vec::new()));
+                    }
+                }
+            }
+            groups.entry(key).and_modify(|g| g.2.push(slot)).or_insert((call.payload, slot, Vec::new()));
+        }
+    }
+    for (payload, first_slot, rest) in groups.into_values() {
+        if rest.is_empty() {
+            continue;
+        }
+        let mut indices = Vec::with_capacity(1 + rest.len());
+        indices.push(first_slot.0);
+        indices.extend(rest.iter().map(|&(raw_index, _)| raw_index));
+        let mut values = payload.file_patches_for(&indices).into_iter();
+        if let Some(value) = values.next() {
+            first_slot.1.get_or_init(|| value);
+        }
+        for ((_, patch), value) in rest.into_iter().zip(values) {
+            patch.get_or_init(|| value);
         }
     }
 }
@@ -252,8 +353,40 @@ fn script_entry<'a>(c: Call<'a>, msg: &'a str, f: &'a opencode_kit::model::ToolF
 }
 
 /// Raw `(path, additions, deletions, chainable)` entries for conservative card height estimation.
+#[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
 pub(super) fn raw_entries<'a>(c: &Call<'a>) -> impl Iterator<Item = (&'a str, u64, u64, bool)> {
     entries(c).into_iter().map(|e| (e.path, e.additions, e.deletions, e.source.can_chain()))
+}
+
+/// Raw `(path, additions, deletions, chainable)` entries for conservative card height estimation
+/// without adding an eager split-wasm edge into [`entries`] or `caches::cached_edit_counts`.
+#[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+pub(super) fn raw_entries<'a>(c: &Call<'a>) -> impl Iterator<Item = (&'a str, u64, u64, bool)> {
+    let sum = c.summary();
+    if sum.files_len().is_some_and(|n| n > 0) {
+        return sum
+            .files()
+            .iter()
+            .filter(|f| f.patch_card)
+            .map(|f| {
+                let path: &'a str = &f.file;
+                (path, f.additions, f.deletions, f.chainable_patch)
+            })
+            .collect::<Vec<_>>()
+            .into_iter();
+    }
+    if !sum.input.input_draws_card {
+        return Vec::new().into_iter();
+    }
+    let Some(p) = sum.input.path() else { return Vec::new().into_iter() };
+    let counts = if c.name == "write" {
+        sum.input.write_lines().map(|lines| (lines, 0))
+    } else if matches!(c.name, "edit" | "multiedit") {
+        split_bridge::cached_edit_counts(c, p)
+    } else {
+        None
+    };
+    counts.map(|(a, d)| (p, a, d, false)).into_iter().collect::<Vec<_>>().into_iter()
 }
 
 /// The changes call `c` made: its `metadata.files` (from [`opencode_kit::model::ToolFileSummary`]
@@ -318,9 +451,16 @@ fn changed<'a>(c: &Call<'a>, f: &'a TurnDiffFile) -> Option<Entry<'a>> {
 /// corners and 1 pt overlapped dividers (`accordion.css:15`), open as Timeline detail's Edits say.
 /// Intentional Rune choice over official's New timeline separated cards (`timeline-next.css:85`).
 pub fn group<S: TimelineHost>(s: &S, p: &Pal, cx: Ctx, calls: &[Call]) -> El {
+    #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
+    { group_impl(s, p, cx, calls) }
+    #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+    { split_bridge::group(s, p, cx, calls) }
+}
+
+fn group_impl<S: TimelineHost>(s: &S, p: &Pal, cx: Ctx, calls: &[Call]) -> El {
     let Some(first) = calls.first() else { return col() };
     let open = s.timeline_detail().expanded(crate::detail::Category::Edit);
-    group_entries(s, p, cx, first, calls, calls.iter().flat_map(entries), open, (usize::MAX, false), (true, true), FileGroup::Tools)
+    group_entries(s, p, cx, calls.iter().flat_map(entries), render::GroupSpec { first, calls, open, split: (usize::MAX, false), edges: (true, true), group: FileGroup::Tools })
 }
 
 /// Consecutive diff-bearing script file changes (`ScriptChangeGroup`, `tool-renderer.tsx:1245`,
@@ -336,19 +476,26 @@ pub(super) fn stacked_script_changes<'a, S: TimelineHost>(
     let calls: Vec<Call<'a>> = items.iter().map(|(c, _, _)| *c).collect();
     let entries = items.iter().map(|&(c, msg, f)| script_entry(c, msg, f));
     let open = s.timeline_detail().expanded(crate::detail::Category::Edit);
-    group_entries(s, p, cx, first, &calls, entries, open, (usize::MAX, false), edges, FileGroup::Script(deleted))
+    group_entries(s, p, cx, entries, render::GroupSpec { first, calls: &calls, open, split: (usize::MAX, false), edges, group: FileGroup::Script(deleted) })
 }
 
 /// Like [`group`] with each file shut until pressed directly over a borrowed slice of compact
 /// typed [`TurnDiffFile`] entries (for `turn_diff`), avoiding `serde_json::Value` retention.
 pub fn shut_files<S: TimelineHost>(s: &S, p: &Pal, cx: Ctx, call_id: &str, files: &[TurnDiffFile], shown: usize, closing: bool) -> El {
+    #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
+    { shut_files_impl(s, p, cx, call_id, files, shown, closing) }
+    #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+    { split_bridge::shut_files(s, p, cx, call_id, files, shown, closing) }
+}
+
+fn shut_files_impl<S: TimelineHost>(s: &S, p: &Pal, cx: Ctx, call_id: &str, files: &[TurnDiffFile], shown: usize, closing: bool) -> El {
     if !files.iter().any(TurnDiffFile::is_changed) {
         return col();
     }
     let empty = opencode_kit::model::ToolPayload::default();
     let call = Call::from_payload(call_id, "patch", &opencode_kit::model::ToolStatus::Completed, &empty);
     let single = [call];
-    group_entries(s, p, cx, &call, &single, files.iter().filter_map(|f| changed(&call, f)), false, (shown, closing), (true, true), FileGroup::Turn)
+    group_entries(s, p, cx, files.iter().filter_map(|f| changed(&call, f)), render::GroupSpec { first: &call, calls: &single, open: false, split: (shown, closing), edges: (true, true), group: FileGroup::Turn })
 }
 
 /// Outer-corner and border-overlap shape for one row in a stacked file accordion.
@@ -383,205 +530,41 @@ impl FileGroup<'_> {
     }
 }
 
-#[allow(clippy::too_many_arguments)]
+#[inline]
 fn group_entries<'a, S: TimelineHost>(
     s: &S,
     p: &Pal,
     cx: Ctx,
-    first: &Call<'a>,
-    calls: &[Call<'a>],
-    entries: impl Iterator<Item = Entry<'a>>,
-    open: bool,
-    split: (usize, bool),
-    edges: (bool, bool),
-    group: FileGroup<'_>,
+    mut entries: impl Iterator<Item = Entry<'a>>,
+    spec: render::GroupSpec<'a, '_>,
 ) -> El {
-    let mut items: Vec<Item<'a>> = Vec::new();
-    for e in entries {
-        match items.iter_mut().find(|i| i.path == e.path) {
-            Some(i) => i.entries.push(e),
-            None => items.push(Item { path: e.path, entries: vec![e] }),
-        }
-    }
-    if items.is_empty() {
-        // Nothing changed yet: the first tool's title alone, its file count to come.
-        let title = match first.name {
-            "edit" | "multiedit" => opencode_i18n::t!("ui.messagePart.title.edit"),
-            "write" => opencode_i18n::t!("ui.messagePart.title.write"),
-            _ => opencode_i18n::t!("ui.tool.patch"),
-        };
-        let pending = calls.iter().find(|c| super::busy(c.status, cx.live)).unwrap_or(first);
-        let d = Display::of(s, cx, pending, false);
-        return still(trigger(s, p, cx, first, d, Trigger { title: title.into(), ..Default::default() }, Press::None, None));
-    }
-    // Consecutive file changes share one stacked accordion card with shared outer corners and
-    // 1 pt overlapped dividers (`accordion.css:15`).
-    let len = items.len();
-    let (shown, closing) = split;
-    let shown = shown.min(len);
-    let fold = crate::disclosure::fold(s.knobs());
-    let edge = rune::StreamEdge { word_fade: 0.0, ..rune::edge::FEATHER };
-    let growth = |c: El| c.transition(rune::Transition::none()).whole_rows().growth(rune::GrowthSpec { spring: fold, edge });
-    let mut visible = growth(col().key("files-shown").w_full());
-    let mut tail = col().key("files-tail").w_full();
-    let mut has_tail = false;
-    let mut keyed: Vec<&str> = Vec::new();
-    for (i, item) in items.iter().enumerate() {
-        let owner = item.entries[0].call;
-        // The first row a call shows carries its key, so opening the call from the host keeps it in view.
-        let row_key = if keyed.contains(&owner.id) { format!("file-{}-{i}", first.id) } else { format!("tool-{}", owner.id) };
-        keyed.push(owner.id);
-        // In a script patch group, each file opens by the id of its first change so a later
-        // change to the same file keeps the row's disclosure state (`tool-renderer.tsx:1268`).
-        let disc_group = if matches!(group, FileGroup::Script(_)) { owner.id } else { first.id };
-        let shape = RowShape {
-            first: i == 0 && edges.0,
-            last: (i + 1 == len && edges.1) || (closing && i + 1 == shown),
-            overlap: i > 0 || !edges.0,
-        };
-        let (file, err_row) = file_item(s, p, cx, disc_group, item, row_key, open, shape, group.action_target(item));
-        if i < shown {
-            visible = visible.child(file).children(err_row);
-        } else {
-            tail = tail.child(file).children(err_row);
-            has_tail = true;
-        }
-    }
-    // Outer column has no flex gap before `body_slot`, so a zero-height closing tail never
-    // leaves an extra gap that would jolt away when `Shutting` expires.
-    let mut card = col().key("files").w_full().child(visible);
-    if has_tail {
-        card = card.child(crate::disclosure::body_slot(growth(tail), closing));
-    }
-    card
+    render::group_entries_inner(s, p, cx, &mut entries, spec)
 }
 
-/// One row inside a stacked file accordion, and under it the change while open, and the file's
-/// errors.
-#[allow(clippy::too_many_arguments)]
-fn file_item<S: TimelineHost>(s: &S, p: &Pal, cx: Ctx, group: &str, item: &Item, row_key: String, default_open: bool, shape: RowShape, target: Option<crate::ChangedFile>) -> (El, Option<El>) {
-    let shown = super::session_relative(s, cx.session, item.path);
-    let mut k = String::new();
-    write_file_disclosure_key(&mut k, group, shown);
-    // Until pressed, `default_open` decides: Timeline detail's Edits, or shut in Changed files.
-    let open = crate::disclosure::is_open(s, &k, default_open);
-    let closing = !open && crate::disclosure::is_shutting(s, &k);
-    let show_body = open || closing;
-    let first_entry = &item.entries[0];
-    let owner = first_entry.call;
-    let owner_sum = owner.summary();
-    let diag_file = owner_sum.input.path().unwrap_or(item.path);
-    let errors = first_entry
-        .check_diagnostics
-        .then(|| diagnostics(p, owner_sum.diagnostics(), diag_file))
-        .flatten();
-    // The card's bottom corners round whichever section ends it: the errors, the change or the row.
-    let end = errors.is_none();
-    let top = if shape.first { RADIUS } else { 0.0 };
-    let bottom = if shape.last && end && !show_body { RADIUS } else { 0.0 };
-    let kind = item.kind();
-    let (chained, counts) = if show_body {
-        let ch = item.chained(cx.session);
-        let cnt = if kind == Kind::Update { item.counts(ch.as_deref()) } else { (0, 0) };
-        (ch, cnt)
-    } else {
-        (None, if kind == Kind::Update { item.collapsed_update_counts() } else { (0, 0) })
-    };
-    let diffs = show_body.then(|| item.patch_diffs(chained));
-    let fallback_msg = item.last_lazy_file_msg();
-    let gap_card_prefix = super::diff::card_gap_prefix(cx.session, &k);
-    let close_hint = if open {
-        let ds = diffs.as_deref().unwrap_or(&[]);
-        let mut lines: usize = ds.iter().flat_map(|fd| &fd.hunks).map(|h| h.lines.len() + 1).sum();
-        lines = lines.saturating_add(super::diff::open_gap_lines(s.expanded(), &gap_card_prefix));
-        if let Some(msg) = fallback_msg {
-            let fb_kind = if ds.is_empty() { kind } else { Kind::Update };
-            lines = lines.saturating_add(super::fallback::estimated_lines(s, cx.session, msg, item.path, fb_kind));
-        }
-        lines as f32 * super::diff::ROW
-    } else {
-        0.0
-    };
-    let change = change_badge(p, kind, counts);
-    // Matches the contiguous keyed suffix of `trigger` inside `header` so Rune's sticky-header
-    // hold (`fold_hidden_above`) and `recall::Marks::is_header_stuck` share one key.
-    let sticky_key = format!("head/{row_key}");
-    // Each file item folds on its own `files-shown` / `files-tail` growth stack so Rune delegates
-    // the height delta via `nested_deficits` without re-animating the parent group or clipping
-    // sibling file rows.
-    let on_toggle = {
-        let (key, fold_row, hold, gap_card_prefix) = (k.clone(), row_key.clone(), sticky_key.clone(), gap_card_prefix.clone());
-        let lazy_load = item.last_lazy_file_msg().map(|m| (cx.session.to_owned(), m.to_owned(), item.path.to_owned()));
-        move |s: &mut S, tx: &mut rune::Tx| {
-            let was_shutting = crate::disclosure::is_shutting(s, &key);
-            let opening = !crate::disclosure::is_open(s, &key, default_open);
-            if opening && !was_shutting {
-                s.expanded_mut().retain(|gk| !super::diff::matches_card_gap(gk, &gap_card_prefix));
-            }
-            crate::disclosure::set_in_row::<S>(key.clone(), default_open, fold_row.clone(), hold.clone(), close_hint)(s, tx);
-            if !opening && !crate::disclosure::is_shutting(s, &key) {
-                s.expanded_mut().retain(|gk| !super::diff::matches_card_gap(gk, &gap_card_prefix));
-            }
-            if let Some((session, msg, path)) = &lazy_load {
-                if opening {
-                    if matches!(
-                        s.script_file_fallback(session, msg, path, false),
-                        crate::ScriptFileFallback::Unloaded
-                            | crate::ScriptFileFallback::Missing
-                            | crate::ScriptFileFallback::Failed
-                    ) {
-                        s.load_script_file(session, path);
-                    }
-                } else {
-                    s.unpin_script_file(session, path);
-                }
-            }
+fn append_change_summary(out: &mut String, kind: Kind, (add, del): (u64, u64)) {
+    let mut push = |part: &str| {
+        if !part.is_empty() {
+            if !out.is_empty() { out.push(' '); }
+            out.push_str(part);
         }
     };
-    let actions = target.and_then(|file| s.changed_file_actions(p, cx.session, file, &row_key));
-    let trigger = file_trigger_face(p, shown, row_key, open, top, bottom, change, actions.is_some()).on_press(on_toggle);
-    let views = diffs.map(|diffs| {
-        let corner = if shape.last && end { RADIUS } else { 0.0 };
-        let inner = (corner - 1.0).max(0.0);
-        let has_patches = !diffs.is_empty();
-        let diff_count = diffs.len();
-        let plain_add = kind == Kind::Add;
-        let mut views = col()
-            .key("views")
-            .w_full()
-            .children(diffs.into_iter().enumerate().map(|(di, fd)| {
-                let mut sh = std::collections::hash_map::DefaultHasher::new();
-                (s.timeline_frame(), cx.session, &k, di).hash(&mut sh);
-                let gap_prefix = super::diff::diff_gap_prefix(cx.session, &k, di);
-                let row_r = if fallback_msg.is_none() && di + 1 == diff_count { inner } else { 0.0 };
-                super::diff::view::<S>(s, p, fd, plain_add, &gap_prefix, sh.finish(), row_r)
-            }));
-        if let Some(msg) = fallback_msg {
-            let fb_kind = if has_patches { Kind::Update } else { kind };
-            let mut sh = std::collections::hash_map::DefaultHasher::new();
-            (s.timeline_frame(), cx.session, &k, diff_count).hash(&mut sh);
-            let fb_prefix = super::diff::fallback_gap_prefix(cx.session, &k);
-            views = views.child(super::fallback::view(s, p, cx.session, msg, item.path, fb_kind, (&fb_prefix, sh.finish()), inner, !closing));
+    match kind {
+        Kind::Add => push(opencode_i18n::t!("ui.patch.action.created")),
+        Kind::Delete => push(opencode_i18n::t!("ui.patch.action.deleted")),
+        Kind::Update => {
+            if add > 0 { push(&format!("+{add}")); }
+            if del > 0 { push(&format!("-{del}")); }
         }
-        views
-    });
-    let (out, err_row) = wrap_file_item(p, shown, &sticky_key, cx.sticky, show_body, closing, shape, trigger, actions, views, errors, crate::disclosure::fold(s.knobs()));
-    let out = if closing {
-        out.on_growth_settled_tx(move |s: &mut S, tx: &mut rune::Tx| {
-            if crate::disclosure::settle_shut::<S>(s, tx, &k) {
-                s.expanded_mut().retain(|gk| !super::diff::matches_card_gap(gk, &gap_card_prefix));
-            }
-        })
-    } else {
-        out
-    };
-    (out, err_row)
+    }
 }
 
 #[inline(never)]
 #[allow(clippy::too_many_arguments)]
-fn file_trigger_face(p: &Pal, shown: &str, row_key: String, open: bool, top: f32, bottom: f32, change: Option<El>, has_actions: bool) -> El {
+fn file_trigger_face(p: &Pal, shown: &str, row_key: String, open: bool, top: f32, bottom: f32, change: (Kind, (u64, u64)), action_slots: usize) -> El {
     let (name, words) = path_name_and_label(p, shown);
+    let mut label = shown.to_owned();
+    append_change_summary(&mut label, change.0, change.1);
+    let change = change_badge(p, change.0, change.1);
     // `apply-patch-file-info` (`patch.tsx:77-105`, `timeline-next.css:89-105`): the change counts
     // follow the file's name, and the grabber sits 4 pt closer to the right edge so its arrows
     // balance the file icon on the left.
@@ -596,11 +579,11 @@ fn file_trigger_face(p: &Pal, shown: &str, row_key: String, open: bool, top: f32
         .child(icon(rune_theme_opencode::file_icons::file(name), 16.0).key("icon").color(p.text))
         .child(words)
         .children(change);
-    // Keep the menu and disclosure separate tab stops. Reserve the button's 24 pt and
-    // a 6 pt gap beside the grabber without changing the height of a sticky header.
+    // Keep the action buttons and disclosure separate tab stops. Reserve each 24 pt button and
+    // its 6 pt gap beside the grabber without changing the height of a sticky header.
     let marks = row()
         .key("marks")
-        .pl(if has_actions { 30.0 } else { 0.0 })
+        .pl(30.0 * action_slots as f32)
         .h_full()
         .center_y()
         .child(icon(&rune_theme_opencode::icons::CHEVRON_GRABBER_VERTICAL, 16.0).key("grabber").mr(-4.0).color(p.text));
@@ -609,7 +592,7 @@ fn file_trigger_face(p: &Pal, shown: &str, row_key: String, open: bool, top: f32
     row()
         .key(row_key)
         .role("button")
-        .label(shown.to_owned())
+        .label(label)
         .expanded(open)
         .w_full()
         .h(32.0)
@@ -632,11 +615,13 @@ fn file_trigger_face(p: &Pal, shown: &str, row_key: String, open: bool, top: f32
 
 #[inline(never)]
 #[allow(clippy::too_many_arguments)]
-fn wrap_file_item(p: &Pal, shown: &str, sticky_key: &str, sticky: f32, show_body: bool, closing: bool, shape: RowShape, trigger: El, actions: Option<El>, views: Option<El>, errors: Option<El>, fold: rune::Spring) -> (El, Option<El>) {
+fn wrap_file_item(p: &Pal, shown: &str, sticky_key: &str, sticky: f32, show_body: bool, closing: bool, shape: RowShape, trigger: El, view: Option<El>, actions: Option<El>, views: Option<El>, errors: Option<El>, fold: rune::Spring) -> (El, Option<El>) {
     // Only attach `sticky_top` (and track it for `sticky_fade`) while open or closing; a
     // closed row stays short so `PoseOnly` scrolling is never blocked by a collapsed file card.
+    let view_right = if actions.is_some() { 61.0 } else { 31.0 };
     let mut header = row().key("head").w_full().fill(p.bg_base)
         .child(trigger)
+        .children(view.map(|button| button.pin(None, Some(4.0), Some(view_right), None)))
         .children(actions.map(|button| button.pin(None, Some(4.0), Some(31.0), None)));
     let mut head_anchor = None;
     if show_body {

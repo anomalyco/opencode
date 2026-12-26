@@ -64,6 +64,7 @@ pub(in crate::plugin_host::runtime) struct TrustPrompt<'a> {
     pub(in crate::plugin_host::runtime) origin: &'a Origin,
     pub(in crate::plugin_host::runtime) tier: Tier,
     pub(in crate::plugin_host::runtime) provenance: Option<String>,
+    pub(in crate::plugin_host::runtime) remote_server: Option<String>,
 }
 
 /// Classification of an existing `Tier::Package` entry when deciding whether a coordinator

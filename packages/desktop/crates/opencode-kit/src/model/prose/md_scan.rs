@@ -161,16 +161,20 @@ pub fn plain_visible_tenths(line: &str) -> usize {
 enum InlineMode { Text { prev_space: bool }, LinkDest { depth: usize }, BracketSkip { depth: usize }, HtmlTag }
 impl Default for InlineMode { fn default() -> Self { Self::Text { prev_space: true } } }
 
-const ASCII_PROSE_TENTHS: [u8; 128] = {
+const fn ascii_prose_tenth(b: u8) -> u8 {
+    match b {
+        b' ' | b'i' | b'l' | b'I' | b'j' | b't' | b'f' | b'r' | b'.' | b',' | b':' | b';'
+        | b'!' | b'|' | b'\'' | b'"' | b'`' | b'(' | b')' | b'[' | b']' | b'{' | b'}'
+        | b'/' | b'\\' | b'-' | b'^' => 25,
+        _ => 50,
+    }
+}
+
+static ASCII_PROSE_TENTHS: [u8; 128] = {
     let mut t = [0u8; 128];
     let mut b = 0x20usize;
     while b <= 0x7E {
-        t[b] = match b as u8 {
-            b' ' | b'i' | b'l' | b'I' | b'j' | b't' | b'f' | b'r' | b'.' | b',' | b':' | b';'
-            | b'!' | b'|' | b'\'' | b'"' | b'`' | b'(' | b')' | b'[' | b']' | b'{' | b'}'
-            | b'/' | b'\\' | b'-' | b'^' => 25,
-            _ => 50,
-        };
+        t[b] = ascii_prose_tenth(b as u8);
         b += 1;
     }
     t
@@ -178,13 +182,13 @@ const ASCII_PROSE_TENTHS: [u8; 128] = {
 
 /// Fast-path proportional tenths (`0` marks bytes requiring inline dispatch: control chars,
 /// whitespace, Markdown/HTML/entity/`ses_` triggers, and non-ASCII UTF-8 bytes).
-const ASCII_FAST_TENTHS: [u8; 256] = {
+static ASCII_FAST_TENTHS: [u8; 256] = {
     let mut t = [0u8; 256];
     let mut b = 0x21usize;
     while b <= 0x7E {
         t[b] = match b as u8 {
             b'!' | b'&' | b'*' | b'<' | b'[' | b'\\' | b']' | b'_' | b'`' | b's' | b'~' => 0,
-            _ => ASCII_PROSE_TENTHS[b],
+            c => ascii_prose_tenth(c),
         };
         b += 1;
     }

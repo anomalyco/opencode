@@ -10,7 +10,6 @@ import { LayerNode } from "@opencode/util/effect/layer-node"
 import { Bus } from "@opencode/core/bus"
 import { EventTable } from "@opencode/core/event/sql"
 import { Instructions } from "@opencode/core/instructions/index"
-import { Flag } from "@opencode/core/flag"
 import { Job } from "@opencode/core/job"
 import { SessionCompaction } from "@opencode/core/session/compaction"
 import { SessionCompactionBackground } from "@opencode/core/session/compaction-background"
@@ -121,9 +120,7 @@ const layer = AppNodeBuilder.build(
     Location.node.replace(Location.boundNode({ directory: AbsolutePath.make("/project") })),
   ],
 )
-// Tests channels keep flags off; the subagent tests turn theirs on.
 const it = testEffect(layer)
-const flagged = testEffect(layer.pipe(Layer.provide(Layer.succeed(Flag.Overrides, "compaction_jobs"))))
 
 it.effect("compaction describes tool media without embedding base64", () =>
   Effect.gen(function* () {
@@ -983,6 +980,20 @@ it.effect("compaction keeps the output limit for a request that fits its target"
   }),
 )
 
+it.effect("a buffer under the minimum reserve does not become the summary output limit", () =>
+  Effect.gen(function* () {
+    requests = []
+    const compaction = yield* SessionCompaction.Service
+    // Legacy `reserved: 2000` is read as this buffer.
+    yield* compaction.transform((editor) => editor.configure({ buffer: 2_000 }))
+    const session = yield* insertSession(Session.ID.make("ses_small_buffer_compaction"))
+
+    expect(yield* compactManually(session, [textUser("Short conversation")])).toEqual({ status: "completed" })
+    expect(requests).toHaveLength(1)
+    expect(requests[0]?.maxTokens).toBe(16_000)
+  }),
+)
+
 it.effect("compaction hooks can supply the summary instead of the model", () =>
   Effect.gen(function* () {
     requests = []
@@ -1367,160 +1378,6 @@ it.effect("summary measured recovery reuses usage only for the matching agent", 
       ],
       maxTokens: summaryBuffer,
     })
-  }),
-)
-
-const idleTests = testEffect(layer.pipe(Layer.provide(Layer.succeed(Flag.Overrides, "idle_compaction"))))
-
-const idleFixture = Effect.fnUntraced(function* (input = 200_000, age = 53) {
-  requests = []
-  const compaction = yield* SessionCompaction.Service
-  const session = yield* insertSession(Session.ID.create())
-  // By default start the clock a minute before the idle timer is due.
-  const messages = [
-    textUser("First question"),
-    measured("First answer", 80_000, -(age + 1) * 60_000),
-    textUser("Latest question"),
-    measured("Latest answer", input, -age * 60_000),
-  ]
-  yield* storeMessages(session.id, messages)
-  const context = {
-    ...loaded(session, messages),
-    model: { ...resolved, limit: { context: 1_000_000, output: 32_000 }, cache: { ttl: "1h" as const } },
-  }
-  const resume = () => compaction.resume(session.id, Effect.succeed(context))
-  const prepare = (loaded: SessionContext.Loaded = context, ttl?: string) =>
-    compaction.precompute(Effect.succeed(loaded), { idle: { started: -age * 60_000, ttl } })
-  return { compaction, context, resume, prepare }
-})
-
-idleTests.effect("idle compaction writes at 54 minutes and uses the summary only on a cold resume", () =>
-  Effect.gen(function* () {
-    const { prepare, context, resume } = yield* idleFixture()
-    const store = yield* SessionStore.Service
-    yield* prepare()
-    yield* TestClock.adjust("59 seconds")
-    expect(requests).toHaveLength(0)
-    yield* TestClock.adjust("1 second")
-    expect(requests).toHaveLength(1)
-    expect((yield* store.context(context.session.id)).at(-1)?.type).toBe("assistant")
-    yield* TestClock.adjust("6 minutes")
-    expect(yield* resume()).toBeTrue()
-    expect(requests).toHaveLength(1)
-    expect(yield* store.context(context.session.id)).toMatchObject([
-      {
-        type: "compaction",
-        summary: "## Objective\n- manual summary",
-        metadata: { recent: "[User]: Latest question\n\n[Assistant]: Latest answer" },
-      },
-    ])
-  }),
-)
-
-idleTests.effect("idle compaction times an unknown lifetime from inactivity, not the start of a long request", () =>
-  Effect.gen(function* () {
-    const { prepare, context } = yield* idleFixture()
-    yield* prepare({ ...context, model: { ...context.model, cache: undefined } })
-    yield* TestClock.adjust("53 minutes")
-    expect(requests).toHaveLength(0)
-    yield* TestClock.adjust("1 minute")
-    expect(requests).toHaveLength(1)
-  }),
-)
-
-idleTests.effect("idle compaction cancels the pending request on activity", () =>
-  Effect.gen(function* () {
-    const { prepare, resume } = yield* idleFixture()
-    yield* prepare()
-    yield* TestClock.adjust("30 seconds")
-    expect(yield* resume()).toBeFalse()
-    yield* TestClock.adjust("1 minute")
-    expect(requests).toHaveLength(0)
-  }),
-)
-
-idleTests.effect("idle compaction skips prompts below 200k input tokens", () =>
-  Effect.gen(function* () {
-    const { prepare } = yield* idleFixture(199_999)
-    yield* prepare()
-    yield* TestClock.adjust("2 minutes")
-    expect(requests).toHaveLength(0)
-  }),
-)
-
-idleTests.effect("idle compaction skips five-minute caches", () =>
-  Effect.gen(function* () {
-    const { prepare, context } = yield* idleFixture(200_000, 0)
-    const short: SessionContext.Loaded = { ...context, model: { ...context.model, cache: { ttl: "5m" } } }
-    yield* prepare(short)
-    yield* TestClock.adjust("5 minutes")
-    expect(requests).toHaveLength(0)
-  }),
-)
-
-idleTests.effect("idle compaction respects reported five-minute writes over a configured hour", () =>
-  Effect.gen(function* () {
-    const { prepare, context } = yield* idleFixture()
-    yield* prepare(context, "5m")
-    yield* TestClock.adjust("2 minutes")
-    expect(requests).toHaveLength(0)
-  }),
-)
-
-idleTests.effect("idle compaction skips a timer while a descendant has outstanding work", () =>
-  Effect.gen(function* () {
-    const { context, prepare } = yield* idleFixture()
-    yield* prepare()
-    const subagent = yield* child(context.session.id, "ses_idle_busy_child", 1)
-    yield* runningShell(subagent.id, "sh_idle_busy")
-    yield* TestClock.adjust("2 minutes")
-    expect(requests).toHaveLength(0)
-  }),
-)
-
-idleTests.effect("idle compaction leaves a ready summary unused while background work is running", () =>
-  Effect.gen(function* () {
-    const { context, prepare, resume } = yield* idleFixture()
-    yield* prepare()
-    yield* TestClock.adjust("2 minutes")
-    expect(requests).toHaveLength(1)
-    yield* runningShell(context.session.id, "sh_resume_busy")
-    yield* TestClock.adjust("5 minutes")
-    expect(yield* resume()).toBeFalse()
-  }),
-)
-
-it.effect("idle compaction requires the experimental flag", () =>
-  Effect.gen(function* () {
-    const { prepare } = yield* idleFixture()
-    yield* prepare()
-    yield* TestClock.adjust("2 minutes")
-    expect(requests).toHaveLength(0)
-  }),
-)
-
-idleTests.effect("idle compaction rechecks background compaction when the timer fires", () =>
-  Effect.gen(function* () {
-    const { compaction, prepare } = yield* idleFixture()
-    yield* prepare()
-    yield* compaction.transform((editor) => editor.configure({ background: false }))
-    yield* TestClock.adjust("2 minutes")
-    expect(requests).toHaveLength(0)
-  }),
-)
-
-idleTests.effect("idle compaction reuses a near-limit summary and leaves a warm resume alone", () =>
-  Effect.gen(function* () {
-    const { prepare, resume } = yield* idleFixture(805_000)
-    yield* prepare()
-    yield* TestClock.adjust("1 minute")
-    expect(requests).toHaveLength(1)
-    yield* TestClock.adjust("1 minute")
-    expect(yield* resume()).toBeFalse()
-    expect(requests).toHaveLength(1)
-    yield* TestClock.adjust("5 minutes")
-    expect(yield* resume()).toBeTrue()
-    expect(requests).toHaveLength(1)
   }),
 )
 
@@ -1925,9 +1782,10 @@ it.effect("a background summary waits for a response whose prompt is still cache
   }),
 )
 
-test("compaction prompt mentions subagents only under the compaction_jobs flag", () => {
-  expect(SessionCompaction.buildPrompt(true, false, true)).toContain("<subagents>")
-  expect(SessionCompaction.buildPrompt(true)).not.toContain("<subagents>")
+test("compaction update prompt tells the model not to repeat subagents or background-work tags", () => {
+  const prompt = SessionCompaction.buildPrompt(true)
+  expect(prompt).toContain("<subagents>")
+  expect(prompt).toContain("<background-work>")
 })
 
 /** A direct child of `parentID`; a `time_busy` with no later `time_idle` marks it running. */
@@ -1978,18 +1836,7 @@ const runningJob = (id: string, recovery: Job.Recovery) =>
     })
   })
 
-it.effect("compaction lists no subagents while the compaction_jobs flag is off", () =>
-  Effect.gen(function* () {
-    const parent = yield* insertSession(Session.ID.make("ses_subagents_off"))
-    yield* child(parent.id, "ses_subagents_off_child", 100)
-    const messages = [textUser("Question")]
-    yield* storeMessages(parent.id, messages)
-    expect(yield* compactManually(parent, messages)).toEqual({ status: "completed" })
-    expect(yield* subagentsOf(parent.id)).toBeUndefined()
-  }),
-)
-
-flagged.effect("compaction lists running children first, then the newest idle direct children", () =>
+it.effect("compaction lists running children first, then the newest idle direct children", () =>
   Effect.gen(function* () {
     const parent = yield* insertSession(Session.ID.make("ses_subagents"))
     yield* child(parent.id, "ses_sub_running", 1, { time_busy: 1 })
@@ -2014,7 +1861,7 @@ flagged.effect("compaction lists running children first, then the newest idle di
   }),
 )
 
-flagged.effect("compaction lists at most MAX subagents, even when more are running", () =>
+it.effect("compaction lists at most MAX subagents, even when more are running", () =>
   Effect.gen(function* () {
     const parent = yield* insertSession(Session.ID.make("ses_subagents_cap"))
     yield* Effect.forEach(Array.from({ length: SessionCompactionSubagents.MAX + 1 }), (_, index) =>
@@ -2027,7 +1874,7 @@ flagged.effect("compaction lists at most MAX subagents, even when more are runni
   }),
 )
 
-flagged.effect(
+it.effect(
   "compaction lists the session's own running background jobs, and counts a subagent with its own as running",
   () =>
     Effect.gen(function* () {
@@ -2046,7 +1893,7 @@ flagged.effect(
     }),
 )
 
-flagged.effect("compaction lists an automation run's child only while the parent continues it as a subagent", () =>
+it.effect("compaction lists an automation run's child only while the parent continues it as a subagent", () =>
   Effect.gen(function* () {
     const parent = yield* insertSession(Session.ID.make("ses_subagents_automation"))
     yield* child(parent.id, "ses_sub_real", 1)
@@ -2068,7 +1915,7 @@ flagged.effect("compaction lists an automation run's child only while the parent
   }),
 )
 
-flagged.effect("compaction lists a Code Mode agent() child only while the parent continues it as a subagent", () =>
+it.effect("compaction lists a Code Mode agent() child only while the parent continues it as a subagent", () =>
   Effect.gen(function* () {
     const parent = yield* insertSession(Session.ID.make("ses_subagents_codemode"))
     yield* child(parent.id, "ses_sub_real_cm", 1)
@@ -2089,7 +1936,7 @@ flagged.effect("compaction lists a Code Mode agent() child only while the parent
   }),
 )
 
-flagged.effect("compaction cuts a long background shell command", () =>
+it.effect("compaction cuts a long background shell command", () =>
   Effect.gen(function* () {
     const parent = yield* insertSession(Session.ID.make("ses_background_long"))
     yield* runningShell(parent.id, "sh_long", `python - <<'EOF'\n${"print(1)\n".repeat(500)}EOF`)
@@ -2106,7 +1953,7 @@ flagged.effect("compaction cuts a long background shell command", () =>
   }),
 )
 
-flagged.effect("a swapped-in background summary lists subagents started after it was written", () =>
+it.effect("a swapped-in background summary lists subagents started after it was written", () =>
   Effect.gen(function* () {
     requests = []
     const compaction = yield* SessionCompaction.Service
@@ -2123,7 +1970,7 @@ flagged.effect("a swapped-in background summary lists subagents started after it
   }),
 )
 
-flagged.effect("a fork drops the subagents and background jobs its parent's checkpoint listed", () =>
+it.effect("a fork drops the subagents and background jobs its parent's checkpoint listed", () =>
   Effect.gen(function* () {
     const bus = yield* Bus.Service
     const parent = yield* insertSession(Session.ID.make("ses_subagents_fork_parent"))

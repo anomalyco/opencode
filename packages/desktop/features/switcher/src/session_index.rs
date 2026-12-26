@@ -5,7 +5,7 @@ use opencode_search::SearchArena;
 use opencode_search::case_fold::LowerQuery;
 use rustc_hash::FxHashMap;
 
-use crate::entries::{Action, Entry, Listed, MATCHES, RECENT, RECENT_SESSIONS, project_label};
+use crate::entries::{Action, Entry, Listed, MATCHES, project_label, recent_limit};
 use crate::search_index::{self, Scope};
 use crate::{SwitcherHost, SwitcherMode, is_automation, title_of};
 
@@ -68,18 +68,41 @@ impl<'a> LoadedSlot<'a> {
 /// The palette's sessions for `q`: the loaded roots from the shared index
 /// (`search_index`), and the sessions the server found that aren't loaded, in one
 /// order (score, then newest); a session in both shows its newer copy. `listed`: which of them,
-/// archived or not.
+/// archived or not. A session tab narrowed to a project (`scope.rs`) lists that project's alone.
 pub(crate) fn session_matches(host: &dyn SwitcherHost, q: &str, group: &'static str, listed: Listed) -> Vec<Entry> {
     let trimmed = q.trim();
-    let limit = if trimmed.is_empty() { RECENT_SESSIONS.max(RECENT) } else { MATCHES };
     let sw = host.switcher();
+    let limit = if trimmed.is_empty() { recent_limit(host) } else { MATCHES };
+    let filter = crate::scope::active(host);
+    // Another server's project: its rows are that server's (`servers.rs`).
+    if filter.is_some_and(|f| f.server != host.active_server()) {
+        return Vec::new();
+    }
+    let within = |s: &SessionInfo| filter.is_none_or(|f| host.project_for_session(s).is_some_and(|p| p.id == f.id));
+    // A project's newest: the ones loaded and the page its server sent, newest first.
+    if trimmed.is_empty() && filter.is_some() {
+        return crate::merged_roots_for(host, &sw.loaded)
+            .into_iter()
+            .filter(|s| s.parent.is_none() && listed.has(s.is_archived()) && !is_automation(&s.title) && within(s))
+            .take(limit)
+            .map(|s| entry(host, s, group))
+            .collect();
+    }
     let fulltext = crate::fulltext_rows_cached(host, q);
     let titles = sw.mode == SwitcherMode::All;
-    let scope = match listed {
-        _ if titles => Scope::CommandTitles,
-        Listed::Active => Scope::Palette { archived: false },
-        Listed::Archived => Scope::Palette { archived: true },
-        Listed::Both => Scope::Sessions,
+    let scope = match (filter, listed) {
+        (Some(f), _) => {
+            let archived = match listed {
+                Listed::Active => Some(false),
+                Listed::Archived => Some(true),
+                Listed::Both => None,
+            };
+            Scope::Project { project: f.id.clone(), archived }
+        }
+        (None, _) if titles => Scope::CommandTitles,
+        (None, Listed::Active) => Scope::Palette { archived: false },
+        (None, Listed::Archived) => Scope::Palette { archived: true },
+        (None, Listed::Both) => Scope::Sessions,
     };
     let cached_hits = search_index::find_sessions_cached(host, scope, q, limit);
     let loaded_cap = if !cached_hits.is_empty() { sw.loaded.len() } else { 0 };
@@ -96,7 +119,7 @@ pub(crate) fn session_matches(host: &dyn SwitcherHost, q: &str, group: &'static 
         let Some(s) = search_index::search_session(host, id) else { continue };
         let s = loaded_by_id.get(s.id.as_str()).and_then(|slot| slot.first_at_least(s.updated)).unwrap_or(s);
         // The newer copy may be listed otherwise now (unarchived from its row, or archived).
-        if !titles && !listed.has(s.is_archived()) {
+        if (!titles && !listed.has(s.is_archived())) || !within(s) {
             continue;
         }
         hit_ids.insert(s.id.as_str());
@@ -108,8 +131,8 @@ pub(crate) fn session_matches(host: &dyn SwitcherHost, q: &str, group: &'static 
         let query = LowerQuery::new(trimmed);
         let exact_id = crate::parse_session_id(q);
         for s in sw.loaded.iter().chain(host.sessions().iter()) {
-            let exact = exact_id == Some(s.id.as_str());
-            if !(exact || (s.parent.is_none() && listed.has(s.is_archived()) && query.matches(&s.id))) {
+            let exact = exact_id == Some(s.id.as_str()) && (sw.mode != SwitcherMode::Sessions || !host.unified_search() || listed.has(s.is_archived()));
+            if !(exact || (s.parent.is_none() && listed.has(s.is_archived()) && query.matches(&s.id) && within(s))) {
                 continue;
             }
             if hit_ids.insert(s.id.as_str()) {
@@ -122,7 +145,7 @@ pub(crate) fn session_matches(host: &dyn SwitcherHost, q: &str, group: &'static 
     let found: Vec<&SessionInfo> = sw
         .loaded
         .iter()
-        .filter(|s| listed.has(s.is_archived()) && search_index::search_session(host, &s.id).is_none() && !hit_ids.contains(s.id.as_str()))
+        .filter(|s| listed.has(s.is_archived()) && within(s) && search_index::search_session(host, &s.id).is_none() && !hit_ids.contains(s.id.as_str()))
         .collect();
     if !found.is_empty() {
         if trimmed.is_empty() {
@@ -156,24 +179,29 @@ pub(crate) fn session_matches(host: &dyn SwitcherHost, q: &str, group: &'static 
     for r in fulltext.iter() {
         if !hit_ids.contains(r.session.as_str())
             && let Some(s) = search_index::search_session(host, &r.session).or(r.fallback.as_ref())
+            && within(s)
+            && listed.has(s.is_archived())
         {
             hit_ids.insert(s.id.as_str());
             hits.push((0, host.session_active_ms(s), s));
         }
     }
-    hits.into_iter()
-        .map(|(_, _, s)| Entry {
-            key: format!("session:{}", s.id),
-            action: Action::Session(s.id.to_string()),
-            title: title_of(s),
-            project: s.project.as_str().to_owned(),
-            description: project_label(host, s),
-            hint: None,
-            chord: None,
-            group,
-            updated: Some(host.session_active_ms(s)),
-            open: host.is_tab_open(None, &s.id),
-            archived: s.is_archived(),
-        })
-        .collect()
+    hits.into_iter().map(|(_, _, s)| entry(host, s, group)).collect()
+}
+
+/// Session `s`'s row on the window's own server.
+fn entry(host: &dyn SwitcherHost, s: &SessionInfo, group: &'static str) -> Entry {
+    Entry {
+        key: format!("session:{}", s.id),
+        action: Action::Session(s.id.to_string()),
+        title: title_of(s),
+        project: s.project.as_str().to_owned(),
+        description: project_label(host, s),
+        hint: None,
+        chord: None,
+        group,
+        updated: Some(host.session_active_ms(s)),
+        open: host.is_tab_open(None, &s.id),
+        archived: s.is_archived(),
+    }
 }

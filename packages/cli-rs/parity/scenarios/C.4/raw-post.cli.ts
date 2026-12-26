@@ -1,5 +1,5 @@
 // `api post /api/thing?x=1 -d ... -H ...`: a raw method and path, the body sent as given, JSON by default,
-// and a text reply without a final newline gets one.
+// and a reply without a final newline stays unchanged when stdout is not a terminal.
 import { defineCli } from "../../cli/run"
 
 export default defineCli({

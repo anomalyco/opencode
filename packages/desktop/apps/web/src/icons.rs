@@ -25,7 +25,67 @@ extern "C" {
     static MODULE_URL: String;
 }
 
-#[wasm_bindgen(inline_js = "export function fetchIconPack(url, baseUrl, maxBytes, onDone) {\n  (async () => {\n    const resolved = new URL(url, baseUrl || document.baseURI).href;\n    const r = await fetch(resolved, { credentials: 'same-origin', redirect: 'manual' });\n    if (r.type === 'opaqueredirect' || !r.ok) {\n      await r.body?.cancel().catch(() => {});\n      throw new Error(`${url}: HTTP ${r.status || 302}`);\n    }\n    const cl = Number(r.headers.get('content-length'));\n    if (Number.isFinite(cl) && cl > maxBytes) {\n      await r.body?.cancel().catch(() => {});\n      throw new Error(`${url}: content-length ${cl} exceeds ${maxBytes} bytes`);\n    }\n    if (!r.body) {\n      const text = await r.text();\n      if (new TextEncoder().encode(text).byteLength > maxBytes) {\n        throw new Error(`${url}: body exceeds ${maxBytes} bytes`);\n      }\n      return text;\n    }\n    const reader = r.body.getReader();\n    const chunks = [];\n    let total = 0;\n    try {\n      for (;;) {\n        const { done, value } = await reader.read();\n        if (done) break;\n        total += value.byteLength;\n        if (total > maxBytes) {\n          await reader.cancel().catch(() => {});\n          throw new Error(`${url}: body exceeds ${maxBytes} bytes`);\n        }\n        chunks.push(value);\n      }\n    } finally {\n      reader.releaseLock();\n    }\n    const out = new Uint8Array(total);\n    let at = 0;\n    for (const chunk of chunks) {\n      out.set(chunk, at);\n      at += chunk.byteLength;\n    }\n    return new TextDecoder('utf-8', { fatal: true }).decode(out);\n  })().then(\n    text => onDone(true, text),\n    err => onDone(false, err instanceof Error ? err.message : String(err)),\n  );\n}\n")]
+#[wasm_bindgen(inline_js = r#"
+// Lazily initialized, immutable codec singletons (stateless when `stream` is omitted/`false`;
+// `textEncoder` stays unallocated on streaming browsers that provide `Response.body`).
+let textDecoder;
+let textEncoder;
+
+export function fetchIconPack(url, baseUrl, maxBytes, onDone) {
+  (async () => {
+    const resolved = new URL(url, baseUrl || document.baseURI).href;
+    const r = await fetch(resolved, { credentials: 'same-origin', redirect: 'manual' });
+    if (r.type === 'opaqueredirect' || !r.ok) {
+      await r.body?.cancel().catch(() => {});
+      throw new Error(`${url}: HTTP ${r.status || 302}`);
+    }
+    const cl = Number(r.headers.get('content-length'));
+    if (Number.isFinite(cl) && cl > maxBytes) {
+      await r.body?.cancel().catch(() => {});
+      throw new Error(`${url}: content-length ${cl} exceeds ${maxBytes} bytes`);
+    }
+    if (!r.body) {
+      const text = await r.text();
+      if ((textEncoder ??= new TextEncoder()).encode(text).byteLength > maxBytes) {
+        throw new Error(`${url}: body exceeds ${maxBytes} bytes`);
+      }
+      return text;
+    }
+    const reader = r.body.getReader();
+    const chunks = [];
+    let total = 0;
+    try {
+      for (;;) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        if (value.byteLength === 0) continue;
+        total += value.byteLength;
+        if (total > maxBytes) {
+          await reader.cancel().catch(() => {});
+          throw new Error(`${url}: body exceeds ${maxBytes} bytes`);
+        }
+        chunks.push(value);
+      }
+    } finally {
+      reader.releaseLock();
+    }
+    if (chunks.length === 0) return '';
+    let out = chunks[0];
+    if (chunks.length > 1) {
+      out = new Uint8Array(total);
+      let at = 0;
+      for (const chunk of chunks) {
+        out.set(chunk, at);
+        at += chunk.byteLength;
+      }
+    }
+    return (textDecoder ??= new TextDecoder('utf-8', { fatal: true })).decode(out);
+  })().then(
+    text => onDone(true, text),
+    err => onDone(false, err instanceof Error ? err.message : String(err)),
+  );
+}
+"#)]
 extern "C" {
     #[wasm_bindgen(js_name = fetchIconPack)]
     fn fetch_icon_pack(url: &str, base_url: &str, max_bytes: u32, on_done: &js_sys::Function);

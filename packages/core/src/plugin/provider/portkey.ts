@@ -1,11 +1,9 @@
 import { define } from "@opencode/plugin/effect/plugin"
 import { Form } from "@opencode/schema/form"
-import { Effect, Option, Result, Schema, Stream } from "effect"
+import { Effect, Option, Result, Schema } from "effect"
 import { HttpClient, HttpClientRequest, HttpClientResponse } from "effect/http"
 import { App } from "../../app.js"
-import { Bus } from "../../bus.js"
 import { Config } from "../../config.js"
-import { Credential } from "../../credential.js"
 import { Flag } from "../../flag.js"
 import { Identity } from "../../identity.js"
 import { Integration } from "../../integration.js"
@@ -13,10 +11,10 @@ import { IntegrationConnection } from "../../integration/connection.js"
 import { Model } from "../../model.js"
 import { Provider } from "../../provider.js"
 import { SharedCache } from "../../shared-cache.js"
+import { gatewayURL } from "../../util/gateway-url.js"
 import { Variant } from "../../variant.js"
 import type { PluginInternal } from "../internal.js"
-import { configuredAPIKey, foldProvider } from "./configured.js"
-import { fingerprint, gatewayURL } from "./gateway.js"
+import { chatAuth, configuration, filterStatus, fingerprint, Rejected, watch } from "./gateway.js"
 import { ProviderRefresh } from "./refresh.js"
 
 const providerID = Provider.ID.make("portkey")
@@ -55,16 +53,6 @@ const decodeError = Schema.decodeUnknownOption(
   ),
 )
 
-/** Portkey refused the key, a JWT in its place, or what it may do. */
-class Rejected extends Schema.TaggedError<Rejected>()("Portkey.Rejected", {
-  status: Schema.Number,
-  reason: Schema.optional(Schema.String),
-}) {
-  override get message() {
-    return `Portkey rejected the API key (HTTP ${this.status})${this.reason ? `: ${this.reason}` : ""}`
-  }
-}
-
 type Listed = {
   readonly id: string
   /** The provider's own model IDs this one may go by, most specific first, to find it on models.dev. */
@@ -84,28 +72,15 @@ export const PortkeyPlugin = define({
   effect: Effect.fn(function* (ctx) {
     if (!(yield* Flag.enabled("portkey"))) return
     const config = yield* Effect.serviceOption(Config.Service)
-    const bus = yield* Bus.Service
     const providers = yield* Provider.Service
     const identities = yield* Identity.Service
     const cache = yield* SharedCache.Service
     const http = yield* HttpClient.HttpClient
-    const readConfigured = Effect.fnUntraced(function* () {
-      return foldProvider(Option.isSome(config) ? yield* config.value.entries() : [], providerID)
-    })
+    const providerConfig = configuration(config, providers, providerID)
+    const readConfigured = providerConfig.read
     const configured = yield* readConfigured()
     // Chat requests send the catalog provider's headers and fall back to its `settings.apiKey` without a connection.
-    // Config's own plugin puts them there only after this one starts, so until then they come from config directly.
-    const requestAuth = Effect.fnUntraced(function* () {
-      const provider = yield* providers.get(providerID)
-      return {
-        identity: provider?.experimental?.identity ?? configured.identity,
-        headers: provider?.headers ?? configured.headers ?? {},
-        apiKey:
-          configured.env.map((name) => process.env[name]).find(Boolean) ??
-          configuredAPIKey(provider?.settings) ??
-          configuredAPIKey(configured.settings),
-      }
-    })
+    const requestAuth = () => providerConfig.auth(configured)
 
     // Registered before the first discovery, so it already sees a key from Portkey's env variable.
     yield* ctx.integration.transform((editor) => {
@@ -140,9 +115,13 @@ export const PortkeyPlugin = define({
         // As in chat: a provider that names an identity sends its token and never a saved key, and `{identity:<id>}`
         // in a header value is filled with that identity's token.
         const named = request.identity
-        const auth = yield* Effect.all({
-          token: named ? identities.token(named) : Effect.succeed(undefined),
-          headers: identities.headers(request.headers),
+        const auth = yield* chatAuth(ctx, identities, {
+          integrationID,
+          identity: named,
+          headers: request.headers,
+          apiKey: request.apiKey,
+          connection,
+          allowOAuth: false,
         }).pipe(Effect.result)
         // Without a sign-in for the identity, chat asks for one, so the discovered models go until it signs in again.
         // Any other failure fails chat too, so the list stays as it was.
@@ -155,37 +134,23 @@ export const PortkeyPlugin = define({
                 : current,
             poll: true,
           }
-        // The connection is the one requests use: a saved key first, then the integration's env variables, which
-        // include a configured provider's `env` list.
-        const credential =
-          !named && connection
-            ? yield* ctx.integration.connection.resolve(connection).pipe(Effect.orElseSucceed(() => undefined))
-            : undefined
         // Config overlays the provider's settings after this plugin, so it also wins for discovery.
         const explicit = gatewayURL(
-          configured.settings?.baseURL ?? credential?.metadata?.baseURL ?? process.env[baseURLEnv],
+          configured.settings?.baseURL ?? auth.success.credential?.metadata?.baseURL ?? process.env[baseURLEnv],
           versionPath,
         )
-        const apiKey = named ? undefined : credential?.type === "key" ? credential.key : request.apiKey
+        const apiKey = named
+          ? undefined
+          : auth.success.credential?.type === "key"
+            ? auth.success.credential.key
+            : request.apiKey
         // Portkey Cloud always needs a key, so without one or a gateway of its own this provider isn't in use.
         if (!named && !apiKey && !explicit && !hasAuthHeader(request.headers))
           return { connection, value: undefined, poll: false }
         const root = explicit ?? cloud
-        const headers = new Headers(
-          named && auth.success.token !== undefined
-            ? Identity.requestHeaders({
-                identity: named,
-                token: auth.success.token,
-                headers: request.headers,
-                filled: auth.success.headers,
-              })
-            : apiKey
-              ? Identity.bearer(auth.success.headers, apiKey)
-              : auth.success.headers,
-        )
+        const headers = new Headers(auth.success.headers)
         withPortkeyKey(headers)
-        // An identity's token changes on every renewal, but the user it names stays the same.
-        const secret = named ? `identity:${named}` : fingerprint(apiKey)
+        const secret = auth.success.secret
         const key = `portkey:${IntegrationConnection.key(connection) ?? "settings"}:${secret}:${fingerprint(JSON.stringify(request.headers))}:${root}`
         const previous = current?.key === key ? current : undefined
         const loaded = yield* cache
@@ -221,35 +186,13 @@ export const PortkeyPlugin = define({
         fingerprint(JSON.stringify(request.headers)),
       ].join(":")
     })
-    const watched = { inputs: yield* inputs() }
-    // Config's own plugin applies the provider's headers, key and env variables after this one starts, and again after
-    // each config change, so discovery follows the catalog as well as the config.
-    yield* ctx.event.subscribe({ types: ["config.updated", "provider.updated", "integration.updated"] }).pipe(
-      Stream.runForEach(() =>
-        Effect.gen(function* () {
-          Object.assign(configured, yield* readConfigured())
-          const next = yield* inputs()
-          if (next === watched.inputs) return
-          watched.inputs = next
-          yield* ctx.integration.reload()
-          yield* discovered.refresh
-        }),
-      ),
-      Effect.forkScoped({ startImmediately: true }),
-    )
-    // An identity keeps its sign-in under its own integration, so signing in or out of it switches no Portkey credential.
-    yield* bus.subscribe(Credential.Event.Switched).pipe(
-      Stream.filterEffect((event) =>
-        requestAuth().pipe(
-          Effect.map(
-            (request) =>
-              request.identity !== undefined && event.data.integrationID === Identity.integrationID(request.identity),
-          ),
-        ),
-      ),
-      Stream.runForEach(() => discovered.refresh),
-      Effect.forkScoped({ startImmediately: true }),
-    )
+    yield* watch(ctx, {
+      configured,
+      read: readConfigured(),
+      auth: requestAuth(),
+      inputs: inputs(),
+      refresh: discovered.refresh,
+    })
 
     // The package sends the key as a bearer token, which Portkey reads only without `x-portkey-api-key`, so the key
     // goes in both. `Authorization` stays for an open-source gateway, which forwards it to the model's provider.
@@ -327,14 +270,7 @@ function fetchModels(
         ),
       )
       .pipe(
-        Effect.flatMap(
-          Effect.fnUntraced(function* (response) {
-            if (response.status !== 401 && response.status !== 403)
-              return yield* HttpClientResponse.filterStatusOk(response)
-            const text = yield* response.text.pipe(Effect.orElseSucceed(() => ""))
-            return yield* new Rejected({ status: response.status, reason: reason(text) })
-          }),
-        ),
+        Effect.flatMap((response) => filterStatus(response, "Portkey rejected the API key", reason)),
         Effect.flatMap(HttpClientResponse.schemaBodyJson(Page)),
         Effect.timeout("15 seconds"),
       )

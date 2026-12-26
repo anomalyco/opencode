@@ -51,36 +51,6 @@ thread_local! {
     static PENDING_META: RefCell<Option<PendingToolbarMeta>> = const { RefCell::new(None) };
 }
 
-/// Caches whether `catalog.models` contains any duplicate `provider:id` keys (including colon
-/// collisions like `("a:b", "c")` vs `("a", "b:c")`) per `(Tracked::id, Tracked::version)` so
-/// `has_effort` uses O(log N) exact-pair lookup when keys are unique and preserves exact
-/// first-match linear scan semantics whenever duplicate keys exist.
-fn catalog_has_duplicate_keys(s: &App, models: &[opencode_kit::model::Model]) -> bool {
-    const CAP: usize = 4;
-    thread_local! {
-        static CACHE: RefCell<std::collections::VecDeque<(u64, u64, bool)>> =
-            const { RefCell::new(std::collections::VecDeque::new()) };
-    }
-    let cid = rune::Tracked::id(&s.composer_ext.pickers.catalog);
-    let ver = rune::Tracked::version(&s.composer_ext.pickers.catalog);
-    CACHE.with_borrow_mut(|entries| {
-        if let Some((_, _, has_dups)) = entries.iter().find(|(id, v, _)| *id == cid && *v == ver) {
-            return *has_dups;
-        }
-        let mut seen = rustc_hash::FxHashSet::with_capacity_and_hasher(models.len(), Default::default());
-        let has_dups = models.iter().any(|m| !seen.insert(m.key.as_ref()));
-        if let Some(pos) = entries.iter().position(|(id, _, _)| *id == cid) {
-            entries[pos] = (cid, ver, has_dups);
-        } else {
-            if entries.len() >= CAP {
-                entries.pop_front();
-            }
-            entries.push_back((cid, ver, has_dups));
-        }
-        has_dups
-    })
-}
-
 impl ToolbarModelMeta {
     fn resolve(s: &App) -> Self {
         let selected = s.selection();
@@ -92,13 +62,12 @@ impl ToolbarModelMeta {
             let catalog = &*s.composer_ext.pickers.catalog;
             let provider = selected.model.provider.as_str();
             let model_id = selected.model.id.as_str();
-            let has_dups = catalog_has_duplicate_keys(s, &catalog.models);
             super::super::header::plugins::with_colon_key(provider, model_id, |key| {
-                let by_key = catalog.models.find_key(key);
-                let exact_model = if has_dups {
-                    catalog.models.iter().find(|m| m.id() == model_id && m.provider() == provider)
-                } else {
-                    by_key.filter(|m| m.id() == model_id && m.provider() == provider)
+                let by_key = catalog.models.find_first_key(key);
+                let exact_model = match by_key {
+                    Some(m) if !provider.is_empty() && m.id() == model_id && m.provider() == provider => Some(m),
+                    None if !provider.is_empty() => None,
+                    _ => catalog.models.find_first_ref(provider, model_id),
                 };
                 let has_effort = exact_model.is_some_and(|m| !m.variants.is_empty());
                 let badge_stamp = (!model_id.is_empty())
@@ -141,7 +110,11 @@ impl ToolbarModelMeta {
             });
             let agent = self.show_agent.then(|| model::capitalize(&self.selected.agent));
             let model_name = s.composer_ext.pickers.model_name(model);
-            let provider = s.composer_ext.pickers.provider_label(model);
+            let provider = if self.presets {
+                None
+            } else {
+                opencode_pickers::presets::view::composer_provider(&s.composer_ext.pickers, model).map(str::to_owned)
+            };
             let model_w = if self.presets {
                 opencode_pickers::presets::view::trigger_label_w(s, |w| narrow::text_w(w, UI))
             } else {
@@ -189,7 +162,7 @@ pub(super) fn items(s: &App, p: &Pal, scope: &str, queues: bool) -> Vec<El> {
         && !editing_ready
         && matches!(
             rune::Tracked::untracked(&s.route),
-            Route::Session { id, .. } if !crate::queue::rows(s, id).is_empty()
+            Route::Session { id, .. } if crate::queue::has_rows(s, id)
         );
     let toolbar_slots_ver = crate::plugin_host::ui::slots::slot_surfaces_version(
         s,

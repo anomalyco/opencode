@@ -197,14 +197,22 @@ export const layer = (options?: Options) =>
         })
       })
 
+      const loadDocument = Effect.fnUntraced(function* (
+        substitute: Parameters<typeof ConfigVariable.substitute>[0],
+        path?: AbsolutePath,
+      ) {
+        const text = yield* ConfigVariable.substitute(substitute)
+        const source = substitute.type === "path" ? substitute.path : substitute.source
+        const info = yield* parseInfo(text, source)
+        if (!info) return
+        return new Document({ type: "document", ...(path ? { path } : {}), info })
+      })
+
       const loadFile = Effect.fnUntraced(function* (filepath: string, references: Set<string>) {
         const text = yield* fs.readFileStringSafe(filepath)
         if (text === undefined) return
         references.add(filepath)
-        const substituted = yield* ConfigVariable.substitute({ type: "path", path: filepath, text, references })
-        const info = yield* parseInfo(substituted, filepath)
-        if (!info) return
-        return new Document({ type: "document", path: AbsolutePath.make(filepath), info })
+        return yield* loadDocument({ type: "path", path: filepath, text, references }, AbsolutePath.make(filepath))
       })
 
       const loadWellknownEntry = Effect.fnUntraced(function* (entry: WellKnown.Entry, references: Set<string>) {
@@ -224,7 +232,7 @@ export const layer = (options?: Options) =>
             ),
           )
         return yield* Effect.forEach(configs, (config) =>
-          ConfigVariable.substitute({
+          loadDocument({
             type: "virtual",
             source: entry.origin,
             dir: entry.origin,
@@ -232,12 +240,11 @@ export const layer = (options?: Options) =>
             env: variables,
             references,
           }).pipe(
-            Effect.flatMap((text) => parseInfo(text, entry.origin)),
-            Effect.map((info) =>
-              info
+            Effect.map((document) =>
+              document
                 ? new ConfigIntegration.WellKnownDocument({
                     type: "document",
-                    info,
+                    info: document.info,
                     integrationID: entry.integrationID,
                   })
                 : undefined,
@@ -292,15 +299,17 @@ export const layer = (options?: Options) =>
           return []
         }
         references.add(plist)
-        const text = yield* ConfigVariable.substitute({
-          type: "virtual",
-          source: plist,
-          dir: path.dirname(plist),
-          text: ConfigDiscovery.stripPreferenceMetadata(result.value.stdout.toString()),
-          references,
-        })
-        const info = yield* parseInfo(text, plist)
-        return info ? [new Document({ type: "document", path: plist, info })] : []
+        const document = yield* loadDocument(
+          {
+            type: "virtual",
+            source: plist,
+            dir: path.dirname(plist),
+            text: ConfigDiscovery.stripPreferenceMetadata(result.value.stdout.toString()),
+            references,
+          },
+          plist,
+        )
+        return document ? [document] : []
       })
 
       const loadRegistry = Effect.fn("Config.loadRegistry")(function* (references: Set<string>) {
@@ -313,15 +322,14 @@ export const layer = (options?: Options) =>
           ),
         )
         if (value === undefined) return []
-        const text = yield* ConfigVariable.substitute({
+        const document = yield* loadDocument({
           type: "virtual",
           source: ConfigDiscovery.registryKey,
           dir: ConfigDiscovery.systemDirectory(),
           text: value,
           references,
         })
-        const info = yield* parseInfo(text, ConfigDiscovery.registryKey)
-        return info ? [new Document({ type: "document", info })] : []
+        return document ? [document] : []
       })
 
       const loadDirectory = Effect.fnUntraced(function* (directory: AbsolutePath, references: Set<string>) {
@@ -348,15 +356,14 @@ export const layer = (options?: Options) =>
           : []
         const content =
           options?.content !== undefined
-            ? yield* ConfigVariable.substitute({
+            ? yield* loadDocument({
                 type: "virtual",
                 source: "OPENCODE_CONFIG_CONTENT",
                 dir: location.directory,
                 text: options.content,
                 references,
               }).pipe(
-                Effect.flatMap((text) => parseInfo(text, "OPENCODE_CONFIG_CONTENT")),
-                Effect.map((info) => (info ? [new Document({ type: "document", info })] : [])),
+                Effect.map((document) => (document ? [document] : [])),
                 Effect.orDie,
               )
             : []
@@ -654,12 +661,8 @@ function applyPatch(text: string, patch: Patch) {
         withShell,
       )
     : withShell
-  const withMcpApps =
-    patch.experimental?.mcp_apps === undefined
-      ? withAgents
-      : editConfigJson(withAgents, ["experimental", "mcp_apps"], patch.experimental.mcp_apps ?? undefined)
-  if (patch.experimental?.env_secrets === undefined) return withMcpApps
-  return editConfigJson(withMcpApps, ["experimental", "env_secrets"], patch.experimental.env_secrets ?? undefined)
+  if (patch.experimental?.mcp_apps === undefined) return withAgents
+  return editConfigJson(withAgents, ["experimental", "mcp_apps"], patch.experimental.mcp_apps ?? undefined)
 }
 
 function applyAgentModelPatch(text: string, id: string, model: string | null) {

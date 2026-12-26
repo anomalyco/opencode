@@ -157,13 +157,15 @@ const baseLayer = Layer.effect(
       ? yield* fs.realPath(location.directory).pipe(
           // Linux realpath succeeds on an unreadable directory, so probe readability explicitly.
           Effect.tap((real) => fs.access(real, { readable: true })),
-          Effect.catch((cause): Effect.Effect<never, DirectoryNotFoundError | DirectoryAccessDeniedError> => {
-            if (cause.reason._tag === "NotFound")
-              return Effect.fail(new DirectoryNotFoundError({ directory: location.directory, cause }))
-            if (FSUtil.isAccessDenied(cause))
-              return Effect.fail(new DirectoryAccessDeniedError({ directory: location.directory, cause }))
-            return Effect.die(cause)
-          }),
+          Effect.catchReason(
+            "PlatformError",
+            "NotFound",
+            (_, cause) => Effect.fail(new DirectoryNotFoundError({ directory: location.directory, cause })),
+            (_, cause) =>
+              FSUtil.isAccessDenied(cause)
+                ? Effect.fail(new DirectoryAccessDeniedError({ directory: location.directory, cause }))
+                : Effect.die(cause),
+          ),
         )
       : location.directory
 

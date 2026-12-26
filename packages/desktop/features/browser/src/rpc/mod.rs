@@ -148,6 +148,7 @@ pub struct BrowserRpcState {
     holds: hold::RpcHoldManager,
     agent_tabs: agent_tabs::AgentTabTracker,
     wake: std::cell::Cell<hold::RpcWake>,
+    wake_handle: hold::RpcWakeHandle,
     idle_sweep: std::cell::Cell<idle_prune::IdleSweepState>,
     reconcile_stamp: std::cell::Cell<Option<stamp::ReconcileStamp>>,
     tabs_sync_stamp: std::cell::Cell<Option<stamp::TabsSyncStamp>>,
@@ -177,6 +178,7 @@ impl Default for BrowserRpcState {
             next_diag_scope: 1, ref_counter: 0, last_renderer_epoch: 0, active_trace_host: None,
             router: Default::default(), holds: Default::default(), agent_tabs: Default::default(),
             wake: std::cell::Cell::new(hold::RpcWake::Idle),
+            wake_handle: Default::default(),
             idle_sweep: std::cell::Cell::new(idle_prune::IdleSweepState::Idle),
             reconcile_stamp: Default::default(), tabs_sync_stamp: Default::default(),
             session_summary: Default::default(), live_tabs_cache: Default::default(),
@@ -421,10 +423,9 @@ fn min_wake(cur: &mut Option<Instant>, next: Instant) {
 fn finish_poll_wake(app: &dyn BrowserRpcHost, st: &BrowserRpcState, now: Instant, earliest: Option<Instant>, needs_rearm_wake: bool, tx: &mut Tx) {
     let combined = [earliest, idle_prune::next_wake(st), st.tunnels.next_wake()].into_iter().flatten().min();
     let mut wake = st.wake.get();
-    if let Some(delay) = wake.step(now, combined) {
-        tx.wake_after(delay);
-    }
+    let effect = wake.step(now, combined);
     st.wake.set(wake);
+    st.wake_handle.apply(effect, wake == hold::RpcWake::Idle, tx);
     if needs_rearm_wake {
         let host = &app.browser_untracked().host;
         if host.message_waker().is_some() {
@@ -464,6 +465,7 @@ pub fn poll(app: &mut dyn BrowserRpcHost, tx: &mut Tx) -> bool {
         return false;
     }
     if !app.is_live() || !app.browser_rpc_enabled() {
+        app.rpc_untracked().wake_handle.cancel(tx);
         return comes_back::deactivate_if_active(app);
     }
     let started = now_opt.unwrap_or_else(Instant::now);
@@ -633,7 +635,9 @@ pub fn poll(app: &mut dyn BrowserRpcHost, tx: &mut Tx) -> bool {
             }
 
             let has_captures = sessions.values().any(|a| !a.captures.is_empty()) || !preserved_captures.is_empty();
-            if has_captures {
+            if has_captures
+                || session::diagnostics_bytes(&sessions) > session::MAX_ACTIVE_DIAGNOSTICS_BYTES
+            {
                 let active_server = app.active_server().clone();
                 let active_root = app.active_session_id().map(|sid| app.panel_root(sid).to_owned());
                 if session::prune_idle_captures(&mut sessions, &mut preserved_captures, |srv, sid| {

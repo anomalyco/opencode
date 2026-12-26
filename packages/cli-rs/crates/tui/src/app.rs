@@ -44,7 +44,12 @@ pub struct Launch {
     pub plugins: Option<crate::plugins::host::External>,
     /// The terminal's OSC 7577 token ([`crate::features::program_resume`]).
     pub resume_token: Option<String>,
+    /// Optional update source wired once the TUI is mounted ([`crate::features::update_notification::set_source`]).
+    pub updater: Option<UpdaterFactory>,
 }
+
+/// Builds the TUI's update source once [`Tui`] exists.
+pub type UpdaterFactory = Box<dyn FnOnce(&Rc<Tui>) -> Rc<dyn crate::features::update_notification::Source>>;
 
 /// The shared context. Held as `Rc<Tui>`; widget callbacks keep a [`Weak`].
 pub struct Tui {
@@ -124,6 +129,7 @@ type Follower = Rc<dyn Fn(&Tui, &Changes) -> bool>;
 struct Files {
     config: CliConfig,
     storage: Option<Storage>,
+    home: std::path::PathBuf,
     state: std::path::PathBuf,
     cache: std::path::PathBuf,
 }
@@ -197,6 +203,10 @@ impl Tui {
         self.files.as_ref().map(|files| files.cache.clone())
     }
 
+    pub fn home_dir(&self) -> Option<std::path::PathBuf> {
+        self.files.as_ref().map(|files| files.home.clone())
+    }
+
     /// The event connection's state while it is open.
     pub fn connection_watch(&self) -> Option<tokio::sync::watch::Receiver<events::State>> {
         self.connection.borrow().as_ref().map(Connection::watch)
@@ -259,6 +269,7 @@ impl Tui {
         let before = self.route.replace(Rc::new(route.clone()));
         // The viewer shows the media of the route it was opened over.
         if *before != route {
+            crate::plugins::host::note_route_changed(self);
             crate::media::viewer::close(self);
             crate::media::scan::pause(self);
         }
@@ -363,14 +374,21 @@ impl Tui {
             let changes = Changes::new(&dirty, &self.data);
             if !changes.is_empty() {
                 opencode_plugin::ticking(true, || self.sync_changes(&changes));
+            } else {
+                crate::plugins::host::note_changes(self, self.seen.get(), &changes, false);
             }
             self.dirty.set(dirty);
         }
         crate::features::events::signals(self);
     }
 
+    pub(crate) fn sync_held(&self) -> bool {
+        self.held.get()
+    }
+
     fn sync_changes(&self, changes: &Changes) {
         let statuses = crate::tabs::sync_statuses(self, changes);
+        crate::plugins::host::note_changes(self, self.seen.get(), changes, statuses);
         if let Some(view) = self.view.borrow().as_ref() {
             view.sync(self, changes);
         }
@@ -387,8 +405,10 @@ impl Tui {
         crate::frame::sync_app(self, changes);
         crate::features::title::sync(self, changes);
         crate::features::events::sync(self, changes);
+        crate::media::scan::sync(self, changes);
         crate::plugins::host::sync(self);
         self.local.sync(changes);
+        crate::features::quick_switch::sync(self, changes);
         crate::tabs::sync(self, changes, statuses);
         crate::frame::sync(self);
         crate::frame::observe_markers(self, changes);
@@ -496,11 +516,50 @@ impl Tui {
     }
 }
 
+impl Tui {
+    /// Installs the per-`App` Kitty 3×3 spinner hook so default Braille spinners share `Frame::activity`.
+    fn install_spinner_hook(&self) {
+        crate::frame::ring::watch_placeholders(self);
+        let sprites = self.frame.activity.clone();
+        let weak = self.weak();
+        let resolve = Rc::new(move || {
+            let Some(tui) = weak.upgrade() else {
+                return (None, Color::DEFAULT_FOREGROUND, Color::rgb(0, 0, 0));
+            };
+            let Some(target) = crate::frame::ring::activity_placeholders(&tui).0 else {
+                return (None, Color::DEFAULT_FOREGROUND, Color::rgb(0, 0, 0));
+            };
+            let page = tui.page();
+            let bg = crate::routes::session::quiet::page_background(&tui, &page);
+            let (neutral, _, _) = opencode_tui_ui::motion::ActivityColors::new(&page, bg).palette();
+            (Some(target), neutral, bg)
+        });
+        let release_tui = self.weak();
+        let release_sprites = Rc::downgrade(&sprites);
+        let on_release = Some(Rc::new(move |flushed| {
+            let Some(tui) = release_tui.upgrade() else { return };
+            if flushed {
+                crate::frame::ring::forget_placeholders(&tui);
+            } else if let Some(sprites) = release_sprites.upgrade()
+                && sprites.has_pending_deletes()
+            {
+                crate::routes::session::quiet::retry_flush(tui.app.clone(), sprites, release_tui.clone(), 40);
+            }
+        }) as Rc<dyn Fn(bool)>);
+        opencode_tui_ui::motion::set_spinner_hook(
+            &self.app,
+            Some(opencode_tui_ui::motion::SpinnerHook { sprites, resolve, on_release }),
+        );
+    }
+}
+
 impl Drop for Tui {
     /// An open dialog holds the dialog stack, which holds the keymap and with it every plugin's commands, so the TUI
     /// frees them as it ends.
     fn drop(&mut self) {
+        opencode_tui_ui::motion::set_spinner_hook(&self.app, None);
         crate::features::startup::end_loading(self);
+        let _ = self.frame.activity.clear();
         self.dialogs.release();
     }
 }
@@ -544,6 +603,7 @@ pub fn mount_with(app: &App, deps: Deps, args: Args) -> Rc<Tui> {
             .inspect_err(|error| log::warn!("TUI storage is unavailable: {error}"))
             .ok()
             .map(|storage| storage.with_server(args.storage_key.clone())),
+        home: roots.paths.home.clone(),
         state: roots.paths.state.clone(),
         cache: roots.paths.cache.clone(),
     });
@@ -703,6 +763,7 @@ pub fn mount_with(app: &App, deps: Deps, args: Args) -> Rc<Tui> {
     crate::features::highlights::install(&tui, deps.continue_);
     crate::features::devtools::mount(&tui, &shell);
     crate::media::install(&tui);
+    tui.install_spinner_hook();
     crate::features::startup::run(&tui, continue_);
     tui
 }
@@ -753,9 +814,17 @@ pub fn run_on(app: App, launch: Launch, started: impl FnOnce(&Rc<Tui>) -> opentu
     if let Some(external) = launch.plugins {
         crate::plugins::host::external(&tui, external);
     }
+    if let Some(updater) = launch.updater {
+        crate::features::update_notification::set_source(&tui, updater(&tui));
+    }
     started(&tui)?;
     crate::prompt::editor_context::start(&tui, crate::prompt::editor_context::Source::from_env());
     let result = app.run();
+    // Delete any Living 3×3 Kitty images still tracked; after host termination the session is closed, so flush
+    // remaining `d=I` commands straight to stdout once the local terminal returns.
+    if !tui.frame.activity.clear() && !tui.app.is_headless() {
+        crate::features::epilogue::write_raw(&tui.frame.activity.take_deletions());
+    }
     // Print as soon as the terminal returns: a second Ctrl+C can interrupt teardown.
     if let Some(text) = crate::features::epilogue::text(&tui).filter(|_| result.is_ok()) {
         crate::features::epilogue::print(&text);
@@ -988,8 +1057,15 @@ fn install_theme(tui: &Rc<Tui>) {
         tui.theme_changed();
     }));
     tui.app.on_palette(bind!(tui, |tui, _, palette| {
+        let before = tui.painted.get();
         tui.theme.borrow_mut().palette(TerminalColors::from_palette(palette));
         tui.theme_changed();
+        // A custom transparent theme resolves to the same Theme struct even when OSC 11 changed; refresh contrast.
+        if before.background.base.a < u8::MAX && tui.painted.get() == before {
+            crate::features::startup::restyle_loading(&tui);
+            tui.restyle_route();
+            tui.app.request_redraw();
+        }
     }));
     let pending = tui.keymap.keymap().on_pending_sequence(bind!(tui, |tui, sequence| {
         if sequence.is_empty() && tui.restyle.take() {

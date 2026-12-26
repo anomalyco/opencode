@@ -20,6 +20,13 @@ use opencode_storage::WindowFrame as Frame;
 const DEFAULT_SIZE: (f32, f32) = (1280.0, 800.0);
 /// Desktop's Settings window size, in points, when none was saved (`windows/index.ts`, `opencode#67759`).
 const SETTINGS_DEFAULT_SIZE: (f32, f32) = (980.0, 720.0);
+/// Win32 places iconic (minimized) windows at `(-32000, -32000)` in physical desktop pixels.
+const WIN32_ICONIC_COORD: i32 = -32000;
+
+/// Returns `true` on Windows when both coordinates hit Win32's iconic (minimized) sentinel.
+pub(super) const fn is_win32_iconic_position(x: i32, y: i32) -> bool {
+    cfg!(windows) && x <= WIN32_ICONIC_COORD && y <= WIN32_ICONIC_COORD
+}
 
 /// A frame a window restores to: its top-left and its content size, in desktop pixels.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -99,20 +106,22 @@ impl Placement {
         if p.minimized {
             return (self, None);
         }
-        let (was, before) = match self {
-            Placement::Opening { mode, normal, .. } => (mode, normal),
+        let (was, before, before_display) = match self {
+            Placement::Opening { mode, normal, .. } => (mode, normal, None),
             #[cfg(target_os = "linux")]
-            Placement::Sized { mode, .. } => (mode, None),
-            Placement::Placed { mode, normal, .. } => (mode, Some(normal)),
+            Placement::Sized { mode, display, .. } => (mode, None, display),
+            Placement::Placed { mode, normal, display } => (mode, Some(normal), display),
         };
-        let current = (p.content_size.0 > 0 && p.content_size.1 > 0)
+        let iconic_pos = is_win32_iconic_position(p.position.0, p.position.1);
+        let current = (p.content_size.0 > 0 && p.content_size.1 > 0 && !iconic_pos)
             .then_some(Normal { position: p.position, size: p.content_size });
         let restore = p
             .restore
-            .filter(|(_, (w, h))| *w > 0 && *h > 0)
+            .filter(|((x, y), (w, h))| *w > 0 && *h > 0 && !is_win32_iconic_position(*x, *y))
             .map(|(position, size)| Normal { position, size });
-        // Win32 can transiently report a zero-extent client rect without `minimized`:
-        // never clobber the saved restored frame with one.
+        // Win32 can transiently report a zero-extent client rect or iconic `(-32000, -32000)`
+        // position without `minimized`: never clobber the saved restored frame with one, while
+        // preserving a valid `restore` rect when provided.
         let (mode, normal) = match (p.full_screen, p.maximized) {
             // Full screen hides the frame it came from: keep the one from before it.
             (true, _) => {
@@ -125,12 +134,20 @@ impl Placement {
                 (Mode::Maximized, normal)
             }
             // Restored, or snapped: where it is on screen, as Desktop saves `getBounds()`.
+            // When `position` hit Win32's iconic sentinel without `minimized`, keep a valid
+            // `restore` rect (and prior mode) rather than dropping it.
             (false, false) => {
-                let Some(normal) = current else { return (self, None) };
-                (Mode::Restored, normal)
+                if let Some(normal) = current {
+                    (Mode::Restored, normal)
+                } else if iconic_pos && let Some(normal) = restore {
+                    (was, normal)
+                } else {
+                    return (self, None);
+                }
             }
         };
-        let display = p.display.map(|((x, y), (w, h))| [x, y, w as i32, h as i32]);
+        let p_display = p.display.map(|((x, y), (w, h))| [x, y, w as i32, h as i32]);
+        let display = if iconic_pos { before_display.or(p_display) } else { p_display };
         let next = Placement::Placed { mode, normal, display };
         (next, Some(next.frame()))
     }

@@ -554,7 +554,7 @@ pub(super) fn poll_impl(app: &App, window_now: f64, tx: &mut Tx) -> bool {
                 if !removed_ws.is_empty()
                     && let Some(sig) = a.half.signal(vm, "Workspace.Removed")
                 {
-                    for (server, directory) in removed_ws {
+                    for (server, directory) in removed_ws.into_iter().filter(|(s, _)| services::origin_allows_server(a.half.server.as_deref(), s)) {
                         fired.push((
                             sig.clone(),
                             services::map([("server", Data::String(server)), ("directory", Data::String(directory))]),

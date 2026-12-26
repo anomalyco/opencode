@@ -15,7 +15,7 @@ use crate::media::embedding::{
     EmbeddingInputType, EmbeddingRequest, EmbeddingResponse, EmbeddingValue,
 };
 use crate::protocols::shared::{
-    ModalityTokens, merge_json_records, modality_usage, require_inline_media,
+    ModalityTokens, is_http_url, merge_json_records, modality_usage, require_inline_media,
 };
 use crate::schema::events::Usage;
 use crate::schema::media::{MediaKind, MediaSource};
@@ -133,9 +133,7 @@ pub(crate) fn embed_content(route_name: &str, value: &EmbeddingValue) -> Result<
         EmbeddingValue::Media(asset) => {
             let file_uri = match &asset.source {
                 MediaSource::Url { url }
-                    if asset.kind() == MediaKind::Video
-                        && (url.to_ascii_lowercase().starts_with("http://")
-                            || url.to_ascii_lowercase().starts_with("https://")) =>
+                    if asset.kind() == MediaKind::Video && is_http_url(url) =>
                 {
                     Some(url.clone())
                 }

@@ -20,7 +20,7 @@ pub(crate) mod section_head;
 pub(crate) mod sections;
 pub(crate) mod selection;
 
-pub(crate) use dock::{dock_arming, docked_flight, toggle_dock};
+pub(crate) use dock::{dock_arming, docked_flight, end_poll, toggle_dock};
 pub use peek_chrome::{PEEK_DELAY, PEEK_IN, PEEK_OUT, PEEK_SHADOW, PEEK_SHADOW_BLUR};
 pub(crate) use peek_chrome::{collapsed_slot, peek, peek_held, track_peek};
 pub(super) use peek_chrome::{collapsed_width, sidebar_toggle, toggle_button};
@@ -366,13 +366,14 @@ fn contents(s: &App, p: &Pal, top: f32, peek_shown: bool, inputs: impl std::hash
             session_view::scroller::device_scale().to_bits(),
             crate::keymap::overrides::version(),
             (home, automations_open, settings_open),
+            s.search_label(),
         );
         rune::region_with("sidebar-actions", actions_inputs, || {
             col()
                 .key("sidebar-actions")
                 .w_full()
                 .gap(3.0)
-                .children(actions(p, home, automations_open))
+                .children(actions(p, home, automations_open, s.search_label()))
         })
     });
     let header_slots = crate::plugin_host::sidebar_header_slots(s, p);
@@ -429,12 +430,18 @@ fn contents(s: &App, p: &Pal, top: f32, peek_shown: bool, inputs: impl std::hash
 
 /// Native sidebar header row (macOS/Linux side tabs), isolated in its own `"sidebar-header"`
 /// region when no dynamic plugin header slots are mounted so tab switches reuse it whole.
-fn native_header(s: &App, p: &Pal, lights_end: f32, header_slots: Vec<El>) -> El {
+fn native_header(
+    #[cfg_attr(target_arch = "wasm32", allow(unused_variables))] s: &App,
+    p: &Pal,
+    lights_end: f32,
+    header_slots: Vec<El>,
+) -> El {
     let build_row = |slots: Option<Vec<El>>| {
-        row().w_full().h(48.0).mb(2.0).gap(8.0).center_y().window_drag_thresholded()
-            .child(el().key("lights").w((lights_end - INSET_START).max(0.0)).h(28.0))
-            .children(cfg!(target_os = "linux").then(|| crate::app_menu::button(s, p).ml(-2.0)))
-            .child(spacer())
+        let bar = row().w_full().h(48.0).mb(2.0).gap(8.0).center_y().window_drag_thresholded()
+            .child(el().key("lights").w((lights_end - INSET_START).max(0.0)).h(28.0));
+        #[cfg(not(target_arch = "wasm32"))]
+        let bar = bar.children(cfg!(target_os = "linux").then(|| crate::app_menu::button(s, p).ml(-2.0)));
+        bar.child(spacer())
             .children(slots.map(|items| row().key("plugin-sidebar-header").gap(4.0).center_y().no_window_drag().children(items)))
             .child(el().key("toggle-slot").size(28.0, 28.0))
     };
@@ -448,7 +455,7 @@ fn native_header(s: &App, p: &Pal, lights_end: f32, header_slots: Vec<El>) -> El
     rune::region_with("sidebar-header", inputs, || build_row(None))
 }
 
-fn actions(p: &Pal, home: bool, automations_open: bool) -> Vec<El> {
+fn actions(p: &Pal, home: bool, automations_open: bool, search_label: &'static str) -> Vec<El> {
     let new = action_row(p, "new", &ic::EDIT, t!("command.session.new"), crate::keymap::Bind::TabNew.keycaps(), false)
         .matched(super::titlebar::NAV_NEW).matched_crop().motion(GLIDE)
         .preserve_focus_on_press(true)
@@ -459,7 +466,7 @@ fn actions(p: &Pal, home: bool, automations_open: bool) -> Vec<El> {
         .on_press(|s: &mut App, tx: &mut Tx| {
             s.toggle_home(tx);
         });
-    let search = action_row(p, "search", &ic::MAGNIFYING_GLASS, t!("command.session.search"), crate::keymap::Bind::SessionSearch.keycaps(), false)
+    let search = action_row(p, "search", &ic::MAGNIFYING_GLASS, search_label, crate::keymap::Bind::SessionSearch.keycaps(), false)
         .matched(super::titlebar::NAV_SEARCH).matched_crop().motion(GLIDE)
         .on_press(|s: &mut App, tx: &mut Tx| {
             s.close_settings();

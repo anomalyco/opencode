@@ -14,7 +14,7 @@
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, PoisonError};
 
-use opencode_feature_settings::Settings;
+use opencode_feature_settings::{Settings, matches_font_name};
 use rune::Tx;
 use rune_knobs::Knob;
 
@@ -83,11 +83,11 @@ pub(crate) fn is_commit_mono_url(url: &str) -> bool {
     url.contains("CommitMono")
 }
 
-/// Returns `true` when `name` matches Commit Mono (`"CommitMono"` or `"Commit Mono"`,
-/// ASCII case-insensitive, ignoring surrounding whitespace and CSS quotes).
+/// Returns `true` when `name` matches Commit Mono (ignoring ASCII case, whitespace, and
+/// surrounding CSS quotes).
 fn is_commit_mono_name(name: &str) -> bool {
-    let name = name.trim().trim_matches(['"', '\'']).trim();
-    name.eq_ignore_ascii_case("commitmono") || name.eq_ignore_ascii_case("commit mono")
+    let name = name.trim().trim_matches(['"', '\'']);
+    matches_font_name(name, "Commit Mono")
 }
 
 /// Returns `true` when a built-in preset's primary CSS family is Commit Mono.

@@ -73,6 +73,7 @@ mod prompt;
 mod prompt_footer;
 mod pump;
 mod queue;
+mod quiet;
 mod reconnect;
 mod resize;
 mod review_ms1;

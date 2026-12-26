@@ -94,7 +94,7 @@ fn write_psbc_packs(
     code.push_str("];\n");
 
     let index_path = packs_dir.join("index.json");
-    let index_bytes = serde_json::to_vec_pretty(&index)
+    let index_bytes = serde_json::to_vec(&index)
         .unwrap_or_else(|e| panic!("serialize {}: {e}", index_path.display()));
     write_if_changed(&index_path, &index_bytes);
 

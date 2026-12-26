@@ -100,31 +100,29 @@ pub(crate) struct CodeSourceRef {
     append_epoch: NonZeroU64,
 }
 
+#[inline(never)]
+fn code_source_from_transcript(
+    t: &Transcript, session: &str, message: &str, part: usize, len: usize, expected_epoch: u64,
+) -> Option<CodeSourceRef> {
+    let (epoch, text) = assistant_part(t, message, part)?;
+    (epoch.get() == expected_epoch && text.len() >= len).then(|| CodeSourceRef {
+        session: SharedStr::new(session),
+        message: SharedStr::new(message),
+        part,
+        start: 0,
+        end: len,
+        append_epoch: epoch,
+    })
+}
+
 impl CodeSourceRef {
     /// Captures a lazy slice reference only when `(session, message, part)` still holds a live
     /// `TextAppendProof` matching `expected_epoch` and covers at least `len` bytes.
+    #[inline]
     pub(crate) fn for_part<S: TimelineHost>(
-        s: &S,
-        session: &str,
-        message: &str,
-        part: usize,
-        len: usize,
-        expected_epoch: u64,
+        s: &S, session: &str, message: &str, part: usize, len: usize, expected_epoch: u64,
     ) -> Option<Self> {
-        let append_epoch = s
-            .with_transcript(session, |t| {
-                let (epoch, text) = assistant_part(t, message, part)?;
-                (epoch.get() == expected_epoch && text.len() >= len).then_some(epoch)
-            })
-            .flatten()?;
-        Some(Self {
-            session: SharedStr::new(session),
-            message: SharedStr::new(message),
-            part,
-            start: 0,
-            end: len,
-            append_epoch,
-        })
+        s.with_transcript(session, |t| code_source_from_transcript(t, session, message, part, len, expected_epoch)).flatten()
     }
 
     pub(super) fn frame_key(&self) -> u64 {
@@ -238,13 +236,13 @@ fn ensure_overrides_rest_hook() {
 /// `for_each_code_wrap_row` indexes every `:` prefix (including `-m-`, `-v-`, and `-md-` scopes),
 /// so `(0, false)` skips the scan (relying on the 64-bit `DefaultHasher` wrapping sum, where a
 /// non-empty all-wrapped row collides with `0` at `~2^-64`, matching `code_wrap_session_stamp`).
-fn scoped_wrap_overrides<S: TimelineHost>(
-    s: &S,
+#[inline(never)]
+fn scoped_wrap_overrides(
+    m: &HashMap<String, bool>,
+    (row_stamp, has_unwrap): (u64, bool),
     scope: &str,
     scope_rc: &Rc<str>,
 ) -> Option<Rc<HashMap<String, bool>>> {
-    let m = s.code_wrap_overrides().filter(|m| !m.is_empty())?;
-    let (row_stamp, has_unwrap) = s.code_wrap_row_info(scope);
     if row_stamp == 0 && !has_unwrap {
         return None;
     }
@@ -331,9 +329,13 @@ impl Default for CodeWrap {
 }
 
 impl CodeWrap {
+    #[inline]
     pub fn of<S: TimelineHost>(s: &S, scope: &str) -> Self {
         let scope_rc = intern_scope(scope);
-        let overrides = scoped_wrap_overrides(s, scope, &scope_rc);
+        let overrides = s
+            .code_wrap_overrides()
+            .filter(|m| !m.is_empty())
+            .and_then(|m| scoped_wrap_overrides(m, s.code_wrap_row_info(scope), scope, &scope_rc));
         Self {
             default: s.wrap_code_blocks(),
             scope: scope_rc,
@@ -526,12 +528,11 @@ fn code_line_width_cached(source: &str) -> f32 {
     })
 }
 
-fn code_card_overflows(
-    c: &rune_kit::CodeFrame<'_>,
-    scale: f32,
-    overflow_frame: Option<&str>,
-) -> bool {
-    if c.overflows_at(scale) {
+/// Whether a line of `c` runs past its card, unwrapped. The card's hairline border takes no
+/// layout width, so this holds at every display scale; `inset_x` counts the card's own padding
+/// and any list, quote or bubble indent around it.
+fn code_card_overflows(c: &rune_kit::CodeFrame<'_>, overflow_frame: Option<&str>) -> bool {
+    if c.overflows() {
         return true;
     }
     let Some(frame) = overflow_frame else {
@@ -541,13 +542,10 @@ fn code_card_overflows(
     if widest <= 0.0 {
         return false;
     }
-    let s = if scale.is_finite() && scale > 0.0 {
-        scale
-    } else {
-        1.0
-    };
-    let border_side = (0.5 * s + 1.0 / 64.0).floor().max(1.0) / s;
-    let needed = widest + 24.0 + 2.0 * border_side;
+    let needed = widest + c.inset_x();
+    if frame == "q-details-wrap" {
+        return rune::memo::layout_with(frame, move |r| r[2] > 0.0 && r[2] < needed).unwrap_or(false);
+    }
     let max_w = content_w().max(0.0);
     let side_pad = sides();
     let pred = move |r: [f32; 4]| (r[2] - side_pad).clamp(0.0, max_w) < needed;
@@ -562,36 +560,49 @@ fn code_card_overflows(
         .unwrap_or(false)
 }
 
+struct CodeCardFns {
+    copy: fn(&Pal, bool, usize, CopyPayload) -> El,
+    wrap: fn(&Pal, String, bool, bool) -> El,
+    actions: fn(&Pal, Option<&str>, &str) -> Vec<El>,
+    has_code_blocks: bool,
+    code_block: fn(&Pal, &str, &str, &str, bool) -> Option<El>,
+}
+
+struct CodeCardMeta<'a> {
+    copied: &'a [String], wrap_default: bool, scope: &'a str,
+    overflow_frame: Option<&'a str>, code_index_offset: usize, code_source: Option<&'a CodeSourceRef>, streaming: bool,
+}
+
+#[inline]
 #[allow(clippy::too_many_arguments)]
 pub(super) fn code_card<S: TimelineHost>(
-    p: &Pal,
-    card: El,
-    c: &rune_kit::CodeFrame<'_>,
-    copied: &[String],
-    wrap_default: bool,
-    scope: &str,
-    overflow_frame: Option<&str>,
-    code_index_offset: usize,
-    code_source: Option<&CodeSourceRef>,
+    p: &Pal, card: El, c: &rune_kit::CodeFrame<'_>, copied: &[String], wrap_default: bool,
+    scope: &str, overflow_frame: Option<&str>, code_index_offset: usize, code_source: Option<&CodeSourceRef>, streaming: bool,
 ) -> El {
-    let abs_index = c.index + code_index_offset;
-    let done = is_code_copied(copied, abs_index, c.source);
-    let payload = match code_source.filter(|_| c.open && !c.source.is_empty()) {
-        Some(src) => CopyPayload::Lazy {
-            src: src.clone(),
-            local_index: c.index,
-            expected_len: c.source.len(),
-        },
+    code_card_inner(p, card, c, &CodeCardMeta { copied, wrap_default, scope, overflow_frame, code_index_offset, code_source, streaming },
+        CodeCardFns { copy: copy_button::<S>, wrap: wrap_button::<S>, actions: S::code_block_actions, has_code_blocks: S::has_markdown_code_blocks(), code_block: S::markdown_code_block })
+}
+
+#[inline(never)]
+fn code_card_inner(p: &Pal, card: El, c: &rune_kit::CodeFrame<'_>, m: &CodeCardMeta<'_>, fns: CodeCardFns) -> El {
+    let abs_index = c.index + m.code_index_offset;
+    if fns.has_code_blocks
+        && let Some(lang) = c.language.filter(|l| !l.is_empty())
+    {
+        let key = format!("{}:{abs_index}", m.scope);
+        if let Some(custom) = (fns.code_block)(p, lang, &key, c.source, m.streaming) {
+            return custom;
+        }
+    }
+    let done = is_code_copied(m.copied, abs_index, c.source);
+    let payload = match m.code_source.filter(|_| c.open && !c.source.is_empty()) {
+        Some(src) => CopyPayload::Lazy { src: src.clone(), local_index: c.index, expected_len: c.source.len() },
         None => CopyPayload::Owned(c.source.to_owned()),
     };
-    let copy = copy_button::<S>(p, done, abs_index, payload);
-    let actions = if c.open {
-        Vec::new()
-    } else {
-        S::code_block_actions(p, c.language, c.source)
-    };
-    let wrap = (!c.open && code_card_overflows(c, crate::scroller::device_scale(), overflow_frame))
-        .then(|| wrap_button::<S>(p, format!("{scope}:{abs_index}"), c.wrapped, wrap_default));
+    let copy = (fns.copy)(p, done, abs_index, payload);
+    let actions = if c.open { Vec::new() } else { (fns.actions)(p, c.language, c.source) };
+    let wrap = (!c.open && code_card_overflows(c, m.overflow_frame))
+        .then(|| (fns.wrap)(p, format!("{}:{abs_index}", m.scope), c.wrapped, m.wrap_default));
     // `markdown.css:421-432` (UP-065 #64576): opaque code background behind the hover buttons,
     // fading 24 pt left and 8 pt down so lines soften instead of cutting, stopping 1 pt inside
     // the block's 0.5 pt hairline border (`inset: -3px -3px -8px -24px` around the 4 pt-inset buttons).
@@ -621,31 +632,23 @@ pub(super) fn code_card<S: TimelineHost>(
         .child(buttons.group_opacity(idle, 1.0))
 }
 
-/// The 24 pt ghost button that toggles soft-wrapping for one code block (`markdown.tsx:240-264`).
-fn wrap_button<S: TimelineHost>(p: &Pal, key: String, wrapped: bool, wrap_default: bool) -> El {
-    let label = if wrapped {
-        opencode_i18n::t!("ui.message.unwrapLines")
-    } else {
-        opencode_i18n::t!("ui.message.wrapLines")
-    };
+#[inline(never)]
+fn wrap_button_face(p: &Pal, wrapped: bool) -> El {
+    let label = if wrapped { opencode_i18n::t!("ui.message.unwrapLines") } else { opencode_i18n::t!("ui.message.wrapLines") };
     row()
-        .key("wrap")
-        .role("button")
-        .label(label)
-        .help(label)
-        .help_above()
-        .size(24.0, 24.0)
-        .center()
-        .radius(6.0)
-        .focus_default(p)
-        .hover(p.hover)
-        .press(p.pressed)
-        .on_press(move |s: &mut S, _tx: &mut Tx| {
-            let next = !wrapped;
-            // Choosing the default again follows Settings › Timeline › Wrap code blocks from then on.
-            s.set_code_wrap_override(key.clone(), (next != wrap_default).then_some(next));
-        })
+        .key("wrap").role("button").label(label).help(label).help_above()
+        .size(24.0, 24.0).center().radius(6.0).focus_default(p).hover(p.hover).press(p.pressed)
         .child(icon(&ic::TEXT_WRAP, 16.0).color(p.icon_muted))
+}
+
+/// The 24 pt ghost button that toggles soft-wrapping for one code block (`markdown.tsx:240-264`).
+#[inline]
+fn wrap_button<S: TimelineHost>(p: &Pal, key: String, wrapped: bool, wrap_default: bool) -> El {
+    wrap_button_face(p, wrapped).on_press(move |s: &mut S, _tx: &mut Tx| {
+        let next = !wrapped;
+        // Choosing the default again follows Settings › Timeline › Wrap code blocks from then on.
+        s.set_code_wrap_override(key.clone(), (next != wrap_default).then_some(next));
+    })
 }
 
 enum CopyPayload {
@@ -719,25 +722,18 @@ fn nth_code_block(blocks: Vec<rune_kit::markdown::Block>, target: usize) -> Opti
     None
 }
 
-fn resolve_open_code<S: TimelineHost>(
-    s: &S,
-    src: &CodeSourceRef,
-    local_index: usize,
-    expected_len: usize,
-) -> Option<String> {
-    s.with_transcript(src.session.as_str(), |t| {
-        let (epoch, text) = assistant_part(t, src.message.as_str(), src.part)?;
-        if epoch != src.append_epoch {
-            return None;
-        }
-        text.with_str(|raw| {
-            let slice = raw.get(src.start..src.end)?;
-            let blocks = rune_kit::markdown::parse_with(slice, super::REPLY_DIALECT);
-            let code = nth_code_block(blocks, local_index)?;
-            (code.len() == expected_len).then_some(code)
-        })
+#[inline(never)]
+fn resolve_open_code_in(t: &Transcript, src: &CodeSourceRef, local_index: usize, expected_len: usize) -> Option<String> {
+    let (epoch, text) = assistant_part(t, src.message.as_str(), src.part)?;
+    if epoch != src.append_epoch {
+        return None;
+    }
+    text.with_str(|raw| {
+        let slice = raw.get(src.start..src.end)?;
+        let blocks = rune_kit::markdown::parse_with(slice, super::REPLY_DIALECT);
+        let code = nth_code_block(blocks, local_index)?;
+        (code.len() == expected_len).then_some(code)
     })
-    .flatten()
 }
 
 /// The 24 pt ghost button that copies a code block, reusing `copied::icon_button_lazy` so
@@ -752,11 +748,9 @@ fn copy_button<S: TimelineHost>(p: &Pal, done: bool, abs_index: usize, payload: 
         true,
         glyph,
         move |s| match &payload {
-            CopyPayload::Lazy {
-                src,
-                local_index,
-                expected_len,
-            } => resolve_open_code(s, src, *local_index, *expected_len),
+            CopyPayload::Lazy { src, local_index, expected_len } => s
+                .with_transcript(src.session.as_str(), |t| resolve_open_code_in(t, src, *local_index, *expected_len))
+                .flatten(),
             CopyPayload::Owned(text) => Some(text.clone()),
         },
         move |body| {

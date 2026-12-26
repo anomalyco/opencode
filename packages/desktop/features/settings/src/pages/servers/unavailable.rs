@@ -7,7 +7,7 @@ use opencode_servers::settings::{self, Availability, Reason, RetryEffect, RetryE
 use opencode_ui::popup::PopupHost;
 use opencode_ui::widgets;
 use rune::machine::Attempt;
-use rune::{El, Tx, col, icon, row, text};
+use rune::{El, Tx, WakeKey, col, icon, row, text};
 use rune_kit::{Button, ButtonVariant};
 use rune_theme_opencode::icons as ic;
 use opencode_ui::palette::{Pal, kit};
@@ -25,6 +25,8 @@ pub enum Wait {
 
 const TITLE: rune::TextStyle = rune::TextStyle::new(13.0, 530.0).lh(16.0);
 const DESCRIPTION: rune::TextStyle = rune::TextStyle::new(13.0, 440.0).lh(20.0);
+/// Keyed wake for unavailable-server retry timeouts (`0x0700_0B00_...`, even, disjoint).
+const RETRY_WAKE_KEY: WakeKey = WakeKey::new(0x0700_0B00_0000_0000);
 
 fn edit_unavailable_server(s: &mut dyn SettingsHost, http: Option<&str>, tx: &mut Tx) {
     match http {
@@ -222,9 +224,18 @@ pub fn step(s: &mut dyn SettingsHost, event: RetryEvent, tx: &mut Tx) {
                 let due = s.clock() + timeout_ms as f64 / 1000.0;
                 let waiter = s.retry_server_health(tx).unwrap_or(0);
                 s.settings_pages_mut().server.wait = Wait::Armed { attempt, waiter, due };
-                tx.wake_at(due);
+                if due.is_finite() {
+                    tx.wake_at_key(RETRY_WAKE_KEY, due);
+                } else {
+                    tx.cancel_wake(RETRY_WAKE_KEY);
+                }
             }
-            RetryEffect::TimeoutCancel => s.settings_pages_mut().server.wait = Wait::Off,
+            RetryEffect::TimeoutCancel => {
+                if matches!(s.settings_pages().server.wait, Wait::Armed { .. }) {
+                    s.settings_pages_mut().server.wait = Wait::Off;
+                    tx.cancel_wake(RETRY_WAKE_KEY);
+                }
+            }
         }
     }
     if before != s.settings_pages().server.retry.retrying() {
@@ -243,8 +254,9 @@ pub fn poll(s: &mut dyn SettingsHost, tx: &mut Tx) {
     if s.server_health_retry_resolved(waiter) {
         return step(s, RetryEvent::Settled { attempt }, tx);
     }
-    if s.clock() >= due {
+    if s.clock() >= due || !due.is_finite() {
         s.settings_pages_mut().server.wait = Wait::Off;
+        tx.cancel_wake(RETRY_WAKE_KEY);
         step(s, RetryEvent::TimedOut { attempt }, tx);
     }
 }

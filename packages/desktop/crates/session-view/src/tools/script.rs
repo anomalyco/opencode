@@ -11,7 +11,7 @@ use std::fmt::Write as _;
 use std::hash::{Hash, Hasher};
 
 use opencode_kit::model::{ToolFileSummary, ToolPayload, ToolStatus};
-use opencode_ui::virtual_key::with_prefixed_key;
+use opencode_ui::virtual_key::{format_u64, with_prefixed_key};
 use rune::{El, col};
 
 use self::heights::block_has_open_fallback_in;
@@ -34,7 +34,10 @@ impl std::fmt::Display for ChangeId<'_> {
 
 /// The id of the change at offset `index` of script `script` in assistant message `msg`: its
 /// card's call and disclosure key.
-pub fn change_id(msg: &str, script: &str, index: usize) -> String { ChangeId(msg, script, index).to_string() }
+pub fn change_id(msg: &str, script: &str, index: usize) -> String {
+    let mut buf = [0u8; 20];
+    [msg, "-", script, "-file-", format_u64(index as u64, &mut buf)].concat()
+}
 
 /// Compact zero-decompression metadata for a non-empty flat-execute `Output` row placed after a
 /// script file change (`OutputPlacement` and `GroupPlan`).
@@ -60,8 +63,8 @@ impl ScriptOutputMeta<&str> {
 /// The non-empty script `Output` metadata placed after change `(msg, script, index)`. Builds the
 /// [`change_id`] lookup key into the reused `key_buf` (no per-change `format!`) and skips it
 /// entirely when no script places an `Output` row (`output_after` empty, the common case).
-type ScriptChange<'a> = (&'a str, &'a str, usize, &'a ToolFileSummary, &'a ToolPayload);
-type OutputLookup<'a> = (&'a str, &'a ToolStatus, Option<usize>);
+pub(super) type ScriptChange<'a> = (&'a str, &'a str, usize, &'a ToolFileSummary, &'a ToolPayload);
+pub(super) type OutputLookup<'a> = (&'a str, &'a ToolStatus, Option<usize>);
 
 struct StackedArgs<'a> {
     probes: &'a [Call<'a>],
@@ -150,7 +153,7 @@ mod ops {
     }
 }
 
-fn format_change_key<'k>(key_buf: &'k mut String, msg: &str, script: &str, index: usize) -> &'k str {
+pub(super) fn format_change_key<'k>(key_buf: &'k mut String, msg: &str, script: &str, index: usize) -> &'k str {
     key_buf.clear();
     // Writing into a `String` cannot fail.
     write!(key_buf, "{}", ChangeId(msg, script, index)).ok();
@@ -201,7 +204,7 @@ fn blocks<Id>(
     out
 }
 
-fn blocks_by(list: &[ScriptChange<'_>], has_any: bool, contains: &dyn Fn(&str) -> bool) -> Vec<std::ops::Range<usize>> {
+pub(super) fn blocks_by(list: &[ScriptChange<'_>], has_any: bool, contains: &dyn Fn(&str) -> bool) -> Vec<std::ops::Range<usize>> {
     if !has_any {
         return if list.is_empty() { Vec::new() } else { std::iter::once(0..list.len()).collect() };
     }
@@ -220,10 +223,10 @@ fn blocks_by(list: &[ScriptChange<'_>], has_any: bool, contains: &dyn Fn(&str) -
     out
 }
 
-struct OutputAfter<'m> {
-    has_any: bool,
-    contains: &'m dyn Fn(&str) -> bool,
-    get: &'m dyn Fn(&str) -> Option<OutputLookup<'m>>,
+pub(super) struct OutputAfter<'m> {
+    pub(super) has_any: bool,
+    pub(super) contains: &'m dyn Fn(&str) -> bool,
+    pub(super) get: &'m dyn Fn(&str) -> Option<OutputLookup<'m>>,
 }
 
 /// A script's changes, `(msg, script, index, file_summary, script_payload)` in order
@@ -237,11 +240,33 @@ pub fn changes<S: TimelineHost, Id: AsRef<str>>(
     s: &S, p: &Pal, cx: Ctx, list: &[(&str, &str, usize, &ToolFileSummary, &ToolPayload)],
     output_after: &std::collections::HashMap<String, ScriptOutputMeta<Id>>,
 ) -> El {
-    changes_inner(s, p, cx, list, OutputAfter {
-        has_any: !output_after.is_empty(),
-        contains: &|k| output_after.contains_key(k),
-        get: &|k| output_after.get(k).map(|m| (m.script_id.as_ref(), &m.status, m.clean_lines)),
-    })
+    #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
+    {
+        changes_inner(s, p, cx, list, OutputAfter {
+            has_any: !output_after.is_empty(),
+            contains: &|k| output_after.contains_key(k),
+            get: &|k| output_after.get(k).map(|m| (m.script_id.as_ref(), &m.status, m.clean_lines)),
+        })
+    }
+    #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+    {
+        super::files::script_changes(s, p, cx, list, OutputAfter {
+            has_any: !output_after.is_empty(),
+            contains: &|k| output_after.contains_key(k),
+            get: &|k| output_after.get(k).map(|m| (m.script_id.as_ref(), &m.status, m.clean_lines)),
+        })
+    }
+}
+
+#[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+pub(super) fn changes_impl<S: TimelineHost>(
+    s: &S,
+    p: &Pal,
+    cx: Ctx<'_>,
+    list: &[ScriptChange<'_>],
+    output: OutputAfter<'_>,
+) -> El {
+    changes_inner(s, p, cx, list, output)
 }
 
 #[inline(never)]
@@ -317,7 +342,7 @@ fn changes_inner(
                 last: ci + 1 == count_len,
                 overlap: has_diffs || ci > 0,
             };
-            card = card.child(s.counts_row_summary(p, cx, format!("change-{id}"), file, shape));
+            card = card.child(s.counts_row_summary(p, cx, ["change-", &id].concat(), file, shape));
         }
         out = out.child(if has_above { card.mt(CARD_GAP) } else { card });
         has_above = true;

@@ -8,37 +8,9 @@ pub mod alibaba_images;
 pub mod alibaba_messages;
 #[cfg(feature = "alibaba")]
 pub mod alibaba_responses;
-#[cfg(any(
-    feature = "alibaba",
-    feature = "amazon-bedrock",
-    feature = "anthropic",
-    feature = "anthropic-compatible",
-    feature = "azure",
-    feature = "cloudflare-ai-gateway",
-    feature = "google-vertex",
-    feature = "meta",
-    feature = "minimax",
-    feature = "moonshot",
-    feature = "opencode",
-    feature = "vercel-ai-gateway",
-    feature = "zai-coding-plan"
-))]
+#[cfg(proto_anthropic_messages)]
 pub mod anthropic_messages;
-#[cfg(any(
-    feature = "alibaba",
-    feature = "amazon-bedrock",
-    feature = "anthropic",
-    feature = "anthropic-compatible",
-    feature = "azure",
-    feature = "cloudflare-ai-gateway",
-    feature = "google-vertex",
-    feature = "meta",
-    feature = "minimax",
-    feature = "moonshot",
-    feature = "opencode",
-    feature = "vercel-ai-gateway",
-    feature = "zai-coding-plan"
-))]
+#[cfg(proto_anthropic_messages)]
 pub mod anthropic_threads;
 #[cfg(feature = "transcription")]
 pub mod assemblyai_transcription;
@@ -54,7 +26,7 @@ pub mod cloudflare_run_extraction;
 pub mod cloudflare_workers_ai_images;
 #[cfg(feature = "cohere")]
 pub mod cohere_chat;
-#[cfg(feature = "openai-responses")]
+#[cfg(any(feature = "openai-responses", feature = "xai"))]
 pub mod compaction;
 #[cfg(feature = "speech")]
 pub mod deepgram_speech;
@@ -95,6 +67,8 @@ pub mod google_vertex_embed_content;
 pub mod google_vertex_predict_embeddings;
 #[cfg(feature = "image")]
 pub mod image_sizing;
+#[cfg(any(feature = "image", feature = "video"))]
+pub(crate) mod interactions_job;
 #[cfg(feature = "image")]
 pub mod meta_images;
 #[cfg(feature = "meta")]
@@ -107,91 +81,21 @@ pub mod meta_video;
 pub mod minimax_images;
 #[cfg(feature = "video")]
 pub mod minimax_video;
-#[cfg(feature = "mistral")]
+#[cfg(any(feature = "mistral", feature = "google-vertex"))]
 pub mod mistral_chat;
 #[cfg(any(feature = "mistral", feature = "google-vertex"))]
 pub(crate) mod mistral_content;
-#[cfg(any(
-    feature = "alibaba",
-    feature = "amazon-bedrock",
-    feature = "cloudflare-ai-gateway",
-    feature = "digitalocean",
-    feature = "meta",
-    feature = "minimax",
-    feature = "moonshot",
-    feature = "openai-compatible",
-    feature = "openrouter",
-    feature = "venice",
-    feature = "vercel-ai-gateway",
-    feature = "xai",
-    feature = "zai-coding-plan"
-))]
+#[cfg(proto_open_responses)]
 pub mod open_responses;
-#[cfg(any(
-    feature = "alibaba",
-    feature = "amazon-bedrock",
-    feature = "azure",
-    feature = "baseten",
-    feature = "cerebras",
-    feature = "cloudflare-ai-gateway",
-    feature = "cloudflare-workers-ai",
-    feature = "cohere",
-    feature = "deepinfra",
-    feature = "deepseek",
-    feature = "digitalocean",
-    feature = "fireworks",
-    feature = "google-vertex",
-    feature = "groq",
-    feature = "meta",
-    feature = "minimax",
-    feature = "moonshot",
-    feature = "openai",
-    feature = "openai-compatible",
-    feature = "opencode",
-    feature = "openrouter",
-    feature = "togetherai",
-    feature = "venice",
-    feature = "vercel-ai-gateway",
-    feature = "xai",
-    feature = "zai",
-    feature = "zai-coding-plan"
-))]
+#[cfg(any(feature = "openai-responses", feature = "xai"))]
+pub(crate) mod open_responses_channel;
+#[cfg(proto_openai_chat)]
 pub mod openai_chat;
 #[cfg(feature = "decision")]
 pub mod openai_decisions;
 #[cfg(feature = "embedding")]
 pub mod openai_embeddings;
-#[cfg(any(
-    test,
-    feature = "alibaba",
-    feature = "amazon-bedrock",
-    feature = "azure",
-    feature = "baseten",
-    feature = "cerebras",
-    feature = "cloudflare-ai-gateway",
-    feature = "cloudflare-workers-ai",
-    feature = "cohere",
-    feature = "deepinfra",
-    feature = "deepseek",
-    feature = "digitalocean",
-    feature = "fireworks",
-    feature = "google-vertex",
-    feature = "groq",
-    feature = "meta",
-    feature = "minimax",
-    feature = "moonshot",
-    feature = "openai",
-    feature = "openai-compatible",
-    feature = "openai-responses",
-    feature = "opencode",
-    feature = "openrouter",
-    feature = "togetherai",
-    feature = "venice",
-    feature = "vercel-ai-gateway",
-    feature = "xai",
-    feature = "zai",
-    feature = "zai-coding-plan"
-))]
+#[cfg(any(test, proto_openai_chat, proto_open_responses))]
 pub(crate) mod openai_freeform;
 #[cfg(feature = "image")]
 pub mod openai_images;
@@ -215,7 +119,7 @@ pub mod prepare;
     feature = "zai-coding-plan"
 ))]
 pub(crate) mod regional_shared;
-#[cfg(any(proto_open_responses, feature = "openai-responses"))]
+#[cfg(proto_open_responses)]
 mod responses_reasoning;
 #[cfg(feature = "video")]
 pub mod seedance_video;
@@ -226,8 +130,6 @@ pub(crate) mod speaker_turns;
 pub(crate) mod speech_common;
 #[cfg(feature = "decision")]
 pub mod system_one;
-#[cfg(test)]
-pub(crate) mod tool_stream;
 #[cfg(feature = "venice")]
 pub mod venice_chat;
 #[cfg(feature = "image")]

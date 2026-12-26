@@ -450,17 +450,19 @@ pub(super) fn is_plain_quote_start(inner_rest: &str, next: Option<&str>) -> bool
 pub(super) fn scan_hints(s: &str) -> MarkdownHints {
     let b = s.as_bytes();
     let has_img = s.contains("![");
+    let has_fence = s.contains("```") || s.contains("~~~");
     MarkdownHints {
         has_pipe: b.contains(&b'|'),
         has_img,
         has_link: has_img || b.contains(&b'[') || s.contains("://") || s.contains("www."),
         has_ses_raw: s.contains("session-raw:"),
-        has_fence: s.contains("```") || s.contains("~~~"),
+        has_fence,
+        has_mermaid: has_fence && crate::style::may_have_mermaid_diagram(s),
     }
 }
 
-/// First strong directional character on a prose line (matching Unicode UAX #9 P2/P3) plus whether
-/// the line contains any RTL strong character.
+/// Prose direction of a line (`rune_kit::markdown::prose_dir` on non-ASCII lines, ASCII fast path
+/// otherwise) plus whether the line contains any RTL strong character.
 pub(super) fn line_dir_and_rtl(s: &str) -> (Option<rune::Direction>, bool) {
     if s.is_ascii() {
         return (
@@ -470,19 +472,9 @@ pub(super) fn line_dir_and_rtl(s: &str) -> (Option<rune::Direction>, bool) {
             false,
         );
     }
-    let (mut first, mut has_rtl) = (None, false);
-    for ch in s.chars() {
-        let cp = ch as u32;
-        if (0x0590..=0x08FF).contains(&cp) || (0xFB1D..=0xFEFC).contains(&cp) {
-            has_rtl = true;
-            if first.is_none() {
-                first = Some(rune::Direction::Rtl);
-            }
-        } else if ch.is_alphabetic() && first.is_none() {
-            first = Some(rune::Direction::Ltr);
-        }
-    }
-    (first, has_rtl)
+    let dir = rune_kit::markdown::prose_dir(s);
+    let has_rtl = dir == Some(rune::Direction::Rtl) || super::super::parts::has_rtl(s);
+    (dir, has_rtl)
 }
 
 pub(super) fn merge(all: &mut MarkdownHints, add: MarkdownHints) {
@@ -491,6 +483,7 @@ pub(super) fn merge(all: &mut MarkdownHints, add: MarkdownHints) {
     all.has_link |= add.has_link;
     all.has_ses_raw |= add.has_ses_raw;
     all.has_fence |= add.has_fence;
+    all.has_mermaid |= add.has_mermaid;
 }
 
 pub(super) fn clean(raw: &str) -> &str {

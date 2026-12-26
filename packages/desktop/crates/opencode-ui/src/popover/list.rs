@@ -227,6 +227,7 @@ impl List {
         self.header_inner(p, key.into(), label);
     }
 
+    #[inline(never)]
     fn header_inner(&mut self, p: &Pal, key: String, label: &str) {
         let top = if self.logical_count == 0 { (self.look.head - self.top).max(0.0) } else { self.look.head };
         let mut h = DefaultHasher::new();
@@ -242,7 +243,7 @@ impl List {
             .hash(&mut h);
         // `rune::memo` assigns its ID as the root element's key, preserving `key` verbatim.
         let e = rune::memo(key, h.finish(), || {
-            let content = text(label.to_owned()).font(HEADER).color(p.faint).shrink().truncate();
+            let content = text(label).font(HEADER).color(p.faint).shrink().truncate();
             self.build_header_el(None, content, HEADER_H, top)
         });
         self.push(e, top + HEADER_H);
@@ -252,8 +253,13 @@ impl List {
     /// sticky band, opacity fade, and gradient shade as [`List::header`].
     #[inline]
     pub fn custom_header(&mut self, _p: &Pal, key: impl Into<String>, content: El, content_h: f32) {
+        self.custom_header_inner(key.into(), content, content_h);
+    }
+
+    #[inline(never)]
+    fn custom_header_inner(&mut self, key: String, content: El, content_h: f32) {
         let top = if self.logical_count == 0 { (self.look.head - self.top).max(0.0) } else { self.look.head };
-        let e = self.build_header_el(Some(key.into()), content, content_h, top);
+        let e = self.build_header_el(Some(key), content, content_h, top);
         self.push(e, top + content_h);
     }
 
@@ -313,17 +319,26 @@ impl List {
     /// Lazily builds an option row only when `lit`, `pin`, or intersecting the active
     /// [`ViewportWindow`]. Offscreen unpinned rows collapse into exact-height spacers while
     /// preserving exact `lit` highlight coordinates and total list height.
+    #[inline]
     pub fn option_lazy(&mut self, lit: bool, pin: bool, build: impl FnOnce() -> El) {
+        if let Some(h) = self.option_lazy_inner(lit, pin) {
+            let e = build();
+            self.push(e, h);
+        }
+    }
+
+    #[inline(never)]
+    fn option_lazy_inner(&mut self, lit: bool, pin: bool) -> Option<f32> {
         let top = self.next_top();
         let h = self.look.row_h;
         if lit {
             self.lit = Some(top);
         }
         if lit || pin || self.window.is_none_or(|w| w.contains(top, h)) {
-            let e = build();
-            self.push(e, h);
+            Some(h)
         } else {
             self.skip_row(h);
+            None
         }
     }
 

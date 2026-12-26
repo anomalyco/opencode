@@ -55,6 +55,26 @@ pub(super) fn view_inner(
     p: &Pal,
     fd: Rc<FileDiff>,
     gap_prefix: &str,
+    opts: (bool, u64, f32),
+    gap_el: &GapElFn,
+    build_virtual: &dyn Fn(VirtualViewArgs) -> El,
+) -> El {
+    #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
+    {
+        view_inner_impl(s, p, fd, gap_prefix, opts, gap_el, build_virtual)
+    }
+    #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+    {
+        split_bridge::view_inner(s, p, fd, gap_prefix, opts, gap_el, build_virtual)
+    }
+}
+
+#[inline(never)]
+fn view_inner_impl(
+    s: &dyn DiffOps,
+    p: &Pal,
+    fd: Rc<FileDiff>,
+    gap_prefix: &str,
     (plain_add, scope, bottom_r): (bool, u64, f32),
     gap_el: &GapElFn,
     build_virtual: &dyn Fn(VirtualViewArgs) -> El,
@@ -179,13 +199,29 @@ pub(super) fn emit_virtual_key(
     i: usize,
     emit: &mut dyn FnMut(&str),
 ) {
+    #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
+    {
+        emit_virtual_key_impl(prepared, expanded, entries, i, emit);
+    }
+    #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+    {
+        split_bridge::emit_virtual_key(prepared, expanded, entries, i, emit);
+    }
+}
+
+#[inline(never)]
+fn emit_virtual_key_impl(
+    prepared: &PreparedDiff,
+    expanded: Option<&[Item]>,
+    entries: &[DiffEntry],
+    i: usize,
+    emit: &mut dyn FnMut(&str),
+) {
     let items = expanded.unwrap_or_else(|| prepared.items());
     match entries[i] {
         DiffEntry::Single(idx) => {
             let item = items[idx];
-            if let Some(key) = diff_cache::static_virtual_row_key(prepared, item) {
-                emit(&key);
-            } else {
+            if !diff_cache::with_virtual_row_key(prepared, item, emit) {
                 let key = StackRowKey::unscoped(item);
                 emit(key.as_str());
             }
@@ -199,6 +235,18 @@ pub(super) fn emit_virtual_key(
 
 #[inline(never)]
 pub(super) fn build_virtual_row(c: &VirtualRowCtx<'_>, i: usize, gap_el: &GapElFn) -> El {
+    #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
+    {
+        build_virtual_row_impl(c, i, gap_el)
+    }
+    #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+    {
+        split_bridge::build_virtual_row(c, i, gap_el)
+    }
+}
+
+#[inline(never)]
+fn build_virtual_row_impl(c: &VirtualRowCtx<'_>, i: usize, gap_el: &GapElFn) -> El {
     let VirtualRowCfg { last_idx, patch_hash, a11y_locale, prepared_id, memoize_rows, max_cols, scope, bottom_r } = c.cfg;
     let (look, fd, rows, gap_prefix) = (c.look, c.fd, c.rows, c.gap_prefix);
     let items = rows.slice();
@@ -264,5 +312,223 @@ pub(super) fn build_virtual_row(c: &VirtualRowCtx<'_>, i: usize, gap_el: &GapElF
                 }
             }
         }
+    }
+}
+
+#[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+mod split_bridge {
+    use std::cell::Cell;
+    use std::rc::Rc;
+
+    use rune::{El, col, el, row, text};
+    use rune_kit::diff::FileDiff;
+
+    use super::super::ROW;
+    use super::super::band::DiffEntry;
+    use super::super::ops::DiffOps;
+    use super::super::super::diff_cache::{Item, PreparedDiff, file_gaps};
+    use super::{
+        GapElFn, VirtualRowCtx, VirtualViewArgs, build_virtual_row_impl, emit_virtual_key_impl,
+        view_inner_impl,
+    };
+    use crate::diagram::DetailsSplitBridge;
+    use crate::palette::Pal;
+    use crate::style::UI;
+    use crate::turn_diff::{
+        DiffRenderLoadState, load_state, mark_deferred, recovery_button, request_load,
+        subscribe_ready,
+    };
+
+    #[derive(Clone, Copy)]
+    struct DiffRenderHooks {
+        #[allow(clippy::type_complexity)]
+        view_inner: fn(
+            &dyn DiffOps,
+            &Pal,
+            Rc<FileDiff>,
+            &str,
+            (bool, u64, f32),
+            &GapElFn,
+            &dyn Fn(VirtualViewArgs) -> El,
+        ) -> El,
+        #[allow(clippy::type_complexity)]
+        emit_virtual_key:
+            fn(&PreparedDiff, Option<&[Item]>, &[DiffEntry], usize, &mut dyn FnMut(&str)),
+        build_virtual_row: fn(&VirtualRowCtx<'_>, usize, &GapElFn) -> El,
+    }
+
+    thread_local! {
+        static HOOKS: Cell<Option<DiffRenderHooks>> = const { Cell::new(None) };
+    }
+
+    impl DetailsSplitBridge {
+        #[doc(hidden)]
+        pub fn install_diff_render_hooks() {
+            HOOKS.set(Some(DiffRenderHooks {
+                view_inner: view_inner_impl,
+                emit_virtual_key: emit_virtual_key_impl,
+                build_virtual_row: build_virtual_row_impl,
+            }));
+        }
+    }
+
+    pub(super) fn view_inner(
+        s: &dyn DiffOps,
+        p: &Pal,
+        fd: Rc<FileDiff>,
+        gap_prefix: &str,
+        opts: (bool, u64, f32),
+        gap_el: &GapElFn,
+        build_virtual: &dyn Fn(VirtualViewArgs) -> El,
+    ) -> El {
+        if let Some(h) = HOOKS.get() {
+            return (h.view_inner)(s, p, fd, gap_prefix, opts, gap_el, build_virtual);
+        }
+        unloaded_view(p, &fd, opts.1, opts.2, s.assistive())
+    }
+
+    pub(super) fn emit_virtual_key(
+        prepared: &PreparedDiff,
+        expanded: Option<&[Item]>,
+        entries: &[DiffEntry],
+        i: usize,
+        emit: &mut dyn FnMut(&str),
+    ) {
+        if let Some(h) = HOOKS.get() {
+            (h.emit_virtual_key)(prepared, expanded, entries, i, emit);
+        }
+    }
+
+    pub(super) fn build_virtual_row(c: &VirtualRowCtx<'_>, i: usize, gap_el: &GapElFn) -> El {
+        HOOKS.get().map_or_else(col, |h| (h.build_virtual_row)(c, i, gap_el))
+    }
+
+    fn format_hex_key<'a>(prefix: &[u8], mut n: u64, buf: &'a mut [u8; 32]) -> &'a str {
+        const HEX: &[u8; 16] = b"0123456789abcdef";
+        let mut len = prefix.len().min(buf.len());
+        buf[..len].copy_from_slice(&prefix[..len]);
+        let mut tmp = [0u8; 16];
+        let mut i = tmp.len();
+        loop {
+            i -= 1;
+            tmp[i] = HEX[(n & 0xf) as usize];
+            n >>= 4;
+            if n == 0 {
+                break;
+            }
+        }
+        let digits = &tmp[i..];
+        let take = digits.len().min(buf.len() - len);
+        buf[len..len + take].copy_from_slice(&digits[..take]);
+        len += take;
+        std::str::from_utf8(&buf[..len]).unwrap_or("")
+    }
+
+    fn unloaded_view(p: &Pal, fd: &FileDiff, scope: u64, bottom_r: f32, assistive: bool) -> El {
+        let mut card_buf = [0u8; 32];
+        let card_key = format_hex_key(b"diff-", scope, &mut card_buf);
+        if fd.hunks.is_empty() {
+            let mut out = col().key(card_key).dir(rune::Direction::Ltr).w_full().fill(p.code_bg);
+            if bottom_r > 0.0 {
+                out = out.corners([0.0, 0.0, bottom_r, bottom_r]);
+            }
+            if assistive {
+                out = out.role("list").label_static(opencode_i18n::t!("rune.diff.label"));
+            }
+            return out;
+        }
+        let lines: usize = fd.hunks.iter().map(|h| h.lines.len()).sum();
+        let gaps = file_gaps(fd);
+        let separators = if gaps.is_empty() {
+            fd.hunks.len().saturating_sub(1)
+        } else {
+            gaps.iter().filter(|g| g.len > 0).count()
+        };
+        let est_rows = lines.saturating_add(separators).max(1);
+        mark_deferred();
+        request_load();
+        let state = load_state();
+        let mut reg_buf = [0u8; 32];
+        let reg_key = format_hex_key(b"dr-view-", scope, &mut reg_buf);
+        let inputs = (
+            p.theme,
+            p.generation,
+            p.dark,
+            opencode_i18n::locale().id(),
+            opencode_i18n::direction() as u8,
+            est_rows,
+            bottom_r.to_bits(),
+            assistive,
+            state,
+        );
+        let inner = rune::region_with(reg_key, inputs, || {
+            subscribe_ready();
+            unloaded_diff_face(p, est_rows, bottom_r, assistive, state)
+        });
+        col().key(card_key).w_full().child(inner)
+    }
+
+    fn unloaded_diff_face(
+        p: &Pal,
+        est_rows: usize,
+        bottom_r: f32,
+        assistive: bool,
+        state: DiffRenderLoadState,
+    ) -> El {
+        let mut header = row()
+            .key("hdr")
+            .w_full()
+            .h(ROW)
+            .px(12.0)
+            .gap(8.0)
+            .center_y()
+            .child(text(opencode_i18n::t!("rune.diff.label")).key("title").font(UI).color(p.muted));
+        let failed = matches!(state, DiffRenderLoadState::Failed { .. });
+        header = match state {
+            DiffRenderLoadState::Failed { stale } => header
+                .child(
+                    text(opencode_i18n::t!("ui.sessionTurn.diffs.failed"))
+                        .key("status")
+                        .font(UI)
+                        .color(p.faint)
+                        .truncate()
+                        .shrink()
+                        .min_w(0.0),
+                )
+                .child(rune::spacer())
+                .child(recovery_button(p, stale).key("action")),
+            DiffRenderLoadState::Idle | DiffRenderLoadState::Loading | DiffRenderLoadState::Ready => header
+                .child(text(opencode_i18n::t!("common.loading")).key("status").font(UI).color(p.faint)),
+        };
+        let min_h = if failed { ROW } else { (est_rows as f32) * ROW };
+        let mut out = col().w_full().min_h(min_h).fill(p.code_bg).child(header);
+        if !failed {
+            const BARS: [(&str, f32); 5] = [
+                ("sk-0", 220.0),
+                ("sk-1", 300.0),
+                ("sk-2", 160.0),
+                ("sk-3", 260.0),
+                ("sk-4", 190.0),
+            ];
+            let bar_color = p.text.alpha(if p.dark { 0.058 } else { 0.065 });
+            for &(key, w) in BARS.iter().take(est_rows.saturating_sub(1)) {
+                out = out.child(
+                    row()
+                        .key(key)
+                        .w_full()
+                        .h(ROW)
+                        .px(12.0)
+                        .center_y()
+                        .child(el().w(w).shrink().min_w(0.0).h(10.0).radius(4.0).fill(bar_color)),
+                );
+            }
+        }
+        if assistive {
+            out = out.role("list").label_static(opencode_i18n::t!("rune.diff.label"));
+        }
+        if bottom_r > 0.0 {
+            out = out.corners([0.0, 0.0, bottom_r, bottom_r]);
+        }
+        out
     }
 }

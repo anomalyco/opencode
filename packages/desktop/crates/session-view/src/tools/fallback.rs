@@ -75,6 +75,24 @@ mod ops {
     }
 }
 
+#[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+pub(super) struct ViewArgs<'a> {
+    pub(super) session: &'a str,
+    pub(super) msg: &'a str,
+    pub(super) path: &'a str,
+    pub(super) kind: Kind,
+    pub(super) gap: (&'a str, u64),
+    pub(super) bottom_r: f32,
+    pub(super) request_load: bool,
+}
+
+#[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+pub(super) fn view_impl<S: TimelineHost>(s: &S, p: &Pal, a: ViewArgs<'_>) -> El {
+    let can_open = s.can_open_script_file();
+    let fallback = s.script_file_fallback(a.session, a.msg, a.path, a.request_load);
+    view_inner(s, p, a.session, a.path, a.kind, a.gap, a.bottom_r, can_open, fallback)
+}
+
 /// Renders the expanded body for a patchless script file change.
 #[inline]
 #[allow(clippy::too_many_arguments)]
@@ -89,9 +107,20 @@ pub(super) fn view<S: TimelineHost>(
     bottom_r: f32,
     request_load: bool,
 ) -> El {
-    let can_open = s.can_open_script_file();
-    let fallback = s.script_file_fallback(session, msg, path, request_load);
-    view_inner(s, p, session, path, kind, gap, bottom_r, can_open, fallback)
+    #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
+    {
+        let can_open = s.can_open_script_file();
+        let fallback = s.script_file_fallback(session, msg, path, request_load);
+        view_inner(s, p, session, path, kind, gap, bottom_r, can_open, fallback)
+    }
+    #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+    {
+        super::files::fallback_view(
+            s,
+            p,
+            ViewArgs { session, msg, path, kind, gap, bottom_r, request_load },
+        )
+    }
 }
 
 /// Capped inline line estimate for a loaded patchless fallback without pinning or queueing a read.
@@ -255,7 +284,13 @@ fn format_bytes(bytes: usize) -> String {
     }
 }
 
+#[inline]
 fn status_strip(p: &Pal, key: &'static str, msg: impl Into<String>, action: Option<El>) -> El {
+    status_strip_inner(p, key, msg.into(), action)
+}
+
+#[inline(never)]
+fn status_strip_inner(p: &Pal, key: &'static str, msg: String, action: Option<El>) -> El {
     let mut r = row()
         .key(key)
         .w_full()
@@ -265,18 +300,30 @@ fn status_strip(p: &Pal, key: &'static str, msg: impl Into<String>, action: Opti
         .gap(12.0)
         .center_y()
         .fill(p.code_bg)
-        .child(text(msg.into()).key("msg").font(UI.lh(19.5)).color(p.muted).shrink().min_w(0.0));
+        .child(text(msg).key("msg").font(UI.lh(19.5)).color(p.muted).shrink().min_w(0.0));
     if let Some(act) = action {
         r = r.child(rune::spacer()).child(act);
     }
     r
 }
 
+#[inline]
 fn bar_strip(
     p: &Pal,
     key: &'static str,
     sides: [f32; 4],
     msg: impl Into<String>,
+    action: Option<El>,
+) -> El {
+    bar_strip_inner(p, key, sides, msg.into(), action)
+}
+
+#[inline(never)]
+fn bar_strip_inner(
+    p: &Pal,
+    key: &'static str,
+    sides: [f32; 4],
+    msg: String,
     action: Option<El>,
 ) -> El {
     let mut r = row()
@@ -289,20 +336,25 @@ fn bar_strip(
         .center_y()
         .fill(p.layer1)
         .border_sides(sides, p.border)
-        .child(text(msg.into()).key("msg").font(UI.lh(19.5)).color(p.muted).shrink().min_w(0.0));
+        .child(text(msg).key("msg").font(UI.lh(19.5)).color(p.muted).shrink().min_w(0.0));
     if let Some(act) = action {
         r = r.child(rune::spacer()).child(act);
     }
     r
 }
 
+#[inline]
 fn action_button<S: TimelineHost>(
     p: &Pal,
     key: &'static str,
     label: impl Into<String>,
     on_press: impl Fn(&mut S, &mut Tx) + 'static,
 ) -> El {
-    let label = label.into();
+    action_button_inner(p, key, label.into()).on_press(on_press)
+}
+
+#[inline(never)]
+fn action_button_inner(p: &Pal, key: &'static str, label: String) -> El {
     text(label.clone())
         .key(key)
         .role("button")
@@ -311,7 +363,6 @@ fn action_button<S: TimelineHost>(
         .color(p.accent)
         .radius(4.0)
         .focus_default(p)
-        .on_press(on_press)
 }
 
 fn open_button<S: TimelineHost>(

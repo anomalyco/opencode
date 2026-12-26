@@ -13,14 +13,16 @@ use opencode_ui::widgets::button;
 use rune::{Align, El, Icon, Tx, col, icon, row, text};
 #[allow(deprecated)]
 use rune_kit::ButtonSize;
-use rune_kit::{ButtonVariant, Loader};
+use rune_kit::{Button, ButtonVariant, Loader};
 use rune_theme_opencode::icons as ic;
 
 use super::host::{EngineProgressKeys, McpAppsHost};
 use super::machine::{Placement, ReadyView, ViewPhase};
 use super::panel;
 use super::protocol::{MCP_APP_INITIAL_HEIGHT, MCP_APP_MAX_HEIGHT, extract_views, tab_id};
-use super::state::{McpAppEntry, PendingEnsure, ViewKey, retry_view};
+use super::state::{
+    INLINE_SURFACE_PREFIX, McpAppEntry, PANEL_SURFACE_PREFIX, PendingEnsure, ViewKey, retry_view,
+};
 
 const PROGRESS_KEYS: EngineProgressKeys = EngineProgressKeys {
     card: "mcp-app-engine-installing",
@@ -38,7 +40,12 @@ fn mut_browser_host<H: McpAppsHost>(host: &mut H) -> &mut BrowserHost {
 }
 
 fn focus_mcp_tab<H: McpAppsHost>(host: &mut H, tid: u64) {
-    host.mcp_apps_mut().focused_tab = Some(tid);
+    // `pressed` runs on `on_drag(Phase::Down)`, including middle-click and touch-down where Rune
+    // does not move keyboard focus, so only `on_surface_focus(..., true)` latches `focused_tab`
+    // and blurs unconditionally.
+    if host.mcp_apps_untracked().focused_tab == Some(tid) {
+        host.blur_composer_and_plugin_fields();
+    }
     host.browser_host_mut().focus_embed_tab(tid);
 }
 
@@ -57,9 +64,130 @@ fn small_ghost(
     btn
 }
 
+type KeyAction = fn(&mut dyn McpAppsHost, &ViewKey, &mut Tx);
+
+struct SurfaceSpec {
+    key: String,
+    surface_id: u64,
+    tid: u64,
+    scale: f32,
+    zoom: f32,
+    capture_wheel: bool,
+}
+
+trait ViewOps {
+    fn wire_inline_lifecycle(&self, wrap: El, key: &ViewKey, mount_gen: u64) -> El;
+    fn wire_key_action(&self, btn: Button, key: ViewKey, action: KeyAction) -> Button;
+    fn wire_install(&self, btn: Button) -> Button;
+    fn surface(&self, browser: &BrowserHost, spec: SurfaceSpec) -> El;
+}
+
+const _: Option<&dyn ViewOps> = None;
+
+#[inline(never)]
+fn on_inline_layout(s: &mut dyn McpAppsHost, key: &ViewKey, mount_gen: u64, size: [f32; 2], tx: &mut Tx) {
+    let visible = size[0] > 0.5 && size[1] > 0.5;
+    let changed = if let Some(st) = s.try_mcp_apps_untracked() {
+        let mut set = st.mounted_inline.borrow_mut();
+        if visible {
+            set.insert(key.clone(), mount_gen) != Some(mount_gen)
+        } else {
+            set.remove(key).is_some()
+        }
+    } else {
+        false
+    };
+    if changed {
+        s.sync_visible_browser_tabs();
+        if visible {
+            tx.instant();
+            return;
+        }
+    }
+    tx.live_only();
+}
+
+#[inline(never)]
+fn on_inline_unmount(s: &mut dyn McpAppsHost, key: &ViewKey, mount_gen: u64, tx: &mut Tx) {
+    let removed = s.try_mcp_apps_untracked().is_some_and(|st| {
+        let mut set = st.mounted_inline.borrow_mut();
+        if set.get(key) == Some(&mount_gen) {
+            set.remove(key);
+            true
+        } else {
+            false
+        }
+    });
+    if removed {
+        s.sync_visible_browser_tabs();
+    }
+    tx.live_only();
+}
+
+#[inline(never)]
+fn on_surface_focus(s: &mut dyn McpAppsHost, tid: u64, focused: bool) {
+    if focused {
+        s.blur_composer_and_plugin_fields();
+        s.mcp_apps_mut().focused_tab = Some(tid);
+    } else if s.mcp_apps_untracked().focused_tab == Some(tid) {
+        s.mcp_apps_mut().focused_tab = None;
+    }
+}
+
+impl<H: McpAppsHost + 'static> ViewOps for H {
+    fn wire_inline_lifecycle(&self, wrap: El, key: &ViewKey, mount_gen: u64) -> El {
+        let mount_key = key.clone();
+        let unmount_key = key.clone();
+        wrap.on_layout_tx(move |s: &mut H, [_, _, w, h], tx| {
+            on_inline_layout(s, &mount_key, mount_gen, [w, h], tx);
+        })
+        .on_unmount(move |s: &mut H, tx| {
+            on_inline_unmount(s, &unmount_key, mount_gen, tx);
+        })
+    }
+
+    fn wire_key_action(&self, btn: Button, key: ViewKey, action: KeyAction) -> Button {
+        btn.on_press(move |s: &mut H, tx: &mut Tx| action(s, &key, tx))
+    }
+
+    fn wire_install(&self, btn: Button) -> Button {
+        btn.on_press(|s: &mut H| s.start_browser_install())
+    }
+
+    fn surface(&self, browser: &BrowserHost, spec: SurfaceSpec) -> El {
+        let tid = spec.tid;
+        browser
+            .surface_el_with_read_and_wheel(
+                spec.key,
+                spec.surface_id,
+                tid,
+                spec.scale,
+                spec.zoom,
+                read_browser_host::<H>,
+                mut_browser_host::<H>,
+                focus_mcp_tab::<H>,
+                spec.capture_wheel,
+            )
+            .chain_on_focus_change(move |s: &mut H, focused: bool, _| {
+                on_surface_focus(s, tid, focused);
+            })
+    }
+}
+
 /// Renders all MCP App views attached to `call` under its timeline row or group.
 pub fn render_inline<H: McpAppsHost + 'static>(
     host: &H,
+    p: &Pal,
+    session: &str,
+    call: &session_view::tools::Call<'_>,
+) -> Option<El> {
+    render_inline_inner(host, host, p, session, call)
+}
+
+#[inline(never)]
+fn render_inline_inner(
+    host: &dyn McpAppsHost,
+    ops: &dyn ViewOps,
     p: &Pal,
     session: &str,
     call: &session_view::tools::Call<'_>,
@@ -81,9 +209,9 @@ pub fn render_inline<H: McpAppsHost + 'static>(
         let key = ViewKey::new(active.clone(), session.to_owned(), tid);
         if let Some(entry) = slot.entries.get(&key) {
             if entry.placement == Placement::SidePanel {
-                items.push(render_moved::<H>(p, &key, &entry.call.server));
+                items.push(render_moved(ops, p, &key, &entry.call.server));
             } else {
-                items.push(render_card(host, p, &key, entry, false));
+                items.push(render_card_inner(host, ops, p, &key, entry, false));
             }
         } else {
             slot.queue_ensure(PendingEnsure {
@@ -117,6 +245,18 @@ pub fn render_card<H: McpAppsHost + 'static>(
     entry: &McpAppEntry,
     fill: bool,
 ) -> El {
+    render_card_inner(host, host, p, key, entry, fill)
+}
+
+#[inline(never)]
+fn render_card_inner(
+    host: &dyn McpAppsHost,
+    ops: &dyn ViewOps,
+    p: &Pal,
+    key: &ViewKey,
+    entry: &McpAppEntry,
+    fill: bool,
+) -> El {
     let mut wrap = col()
         .key(
             [
@@ -131,68 +271,31 @@ pub fn render_card<H: McpAppsHost + 'static>(
     if fill {
         wrap = wrap.grow(1.0).min_h(0.0);
     } else {
-        wrap = wrap.pt(8.0);
-        let mount_key = key.clone();
-        let unmount_key = key.clone();
-        let mount_gen = entry.mount_gen;
-        wrap = wrap
-            .on_layout_tx(move |s: &mut H, [_, _, w, h], tx| {
-                let visible = w > 0.5 && h > 0.5;
-                let changed = if let Some(st) = s.try_mcp_apps_untracked() {
-                    let mut set = st.mounted_inline.borrow_mut();
-                    if visible {
-                        set.insert(mount_key.clone(), mount_gen) != Some(mount_gen)
-                    } else {
-                        set.remove(&mount_key).is_some()
-                    }
-                } else {
-                    false
-                };
-                if changed {
-                    s.sync_visible_browser_tabs();
-                    if visible {
-                        tx.instant();
-                        return;
-                    }
-                }
-                tx.live_only();
-            })
-            .on_unmount(move |s: &mut H, tx| {
-                let removed = s.try_mcp_apps_untracked().is_some_and(|st| {
-                    let mut set = st.mounted_inline.borrow_mut();
-                    if set.get(&unmount_key) == Some(&mount_gen) {
-                        set.remove(&unmount_key);
-                        true
-                    } else {
-                        false
-                    }
-                });
-                if removed {
-                    s.sync_visible_browser_tabs();
-                }
-                tx.live_only();
-            });
+        wrap = ops.wire_inline_lifecycle(wrap.pt(8.0), key, entry.mount_gen);
     }
 
     match &entry.phase {
         ViewPhase::Loading { .. } => wrap.child(render_loading(host, p, &key.tab_id)),
         ViewPhase::Failed { message, .. } => {
-            wrap.child(render_failed::<H>(p, key, &entry.call.server, message))
+            wrap.child(render_failed(ops, p, key, &entry.call.server, message))
         }
         ViewPhase::Ready(ready) => {
             if !fill {
-                let move_key = key.clone();
                 let btn_key = ["mcp-app-move-", key.tab_id.as_str()].concat();
-                let move_btn = small_ghost(
-                    p,
-                    btn_key.clone(),
-                    t!("rune.mcpApp.move"),
-                    Some(&ic::OUTLINE_ARROW_TO_CORNER_TOP_RIGHT),
-                )
-                .on_press(move |s: &mut H, tx: &mut Tx| panel::move_to_panel(s, &move_key, tx))
-                .build(&kit(p))
-                .key(btn_key)
-                .focus_default(p);
+                let move_btn = ops
+                    .wire_key_action(
+                        small_ghost(
+                            p,
+                            btn_key.clone(),
+                            t!("rune.mcpApp.move"),
+                            Some(&ic::OUTLINE_ARROW_TO_CORNER_TOP_RIGHT),
+                        ),
+                        key.clone(),
+                        panel::move_to_panel,
+                    )
+                    .build(&kit(p))
+                    .key(btn_key)
+                    .focus_default(p);
                 wrap = wrap.child(
                     row()
                         .key(["mcp-app-bar-", key.tab_id.as_str()].concat())
@@ -202,13 +305,15 @@ pub fn render_card<H: McpAppsHost + 'static>(
                         .child(move_btn),
                 );
             }
-            wrap.child(render_frame(host, p, key, ready, fill))
+            wrap.child(render_frame(host, ops, p, key, ready, fill))
         }
     }
 }
 
-fn render_frame<H: McpAppsHost + 'static>(
-    host: &H,
+#[inline(never)]
+fn render_frame(
+    host: &dyn McpAppsHost,
+    ops: &dyn ViewOps,
     p: &Pal,
     key: &ViewKey,
     ready: &ReadyView,
@@ -255,8 +360,11 @@ fn render_frame<H: McpAppsHost + 'static>(
         )),
         EngineStatus::NotInstalled => {
             let dl_key = ["mcp-app-dl-", key.tab_id.as_str()].concat();
-            let dl_btn = button(t!("rune.browser.engine.download"), ButtonVariant::Contrast)
-                .on_press(|s: &mut H| s.start_browser_install())
+            let dl_btn = ops
+                .wire_install(button(
+                    t!("rune.browser.engine.download"),
+                    ButtonVariant::Contrast,
+                ))
                 .build(&kit(p))
                 .key(dl_key)
                 .focus_default(p);
@@ -272,11 +380,10 @@ fn render_frame<H: McpAppsHost + 'static>(
         EngineStatus::Failed(failure) => {
             let retry_btn = failure.fault.retryable().then(|| {
                 let rk = ["mcp-app-retry-eng-", key.tab_id.as_str()].concat();
-                button(
+                ops.wire_install(button(
                     t!("rune.browser.engine.retryDownload"),
                     ButtonVariant::Contrast,
-                )
-                .on_press(|s: &mut H| s.start_browser_install())
+                ))
                 .build(&kit(p))
                 .key(rk)
                 .focus_default(p)
@@ -309,32 +416,19 @@ fn render_frame<H: McpAppsHost + 'static>(
                 let surface_id =
                     host.surface_instance_id(kind, panel::PLUGIN, &key.session, Some(&key.tab_id));
                 let capture_wheel = fill || ready.height >= MCP_APP_MAX_HEIGHT;
-                let surf_key = [
-                    "mcp-app-surf-",
-                    if fill { "p-" } else { "i-" },
-                    key.tab_id.as_str(),
-                ]
-                .concat();
-                let surf = browser
-                    .surface_el_with_read_and_wheel(
-                        surf_key,
+                let prefix = if fill { PANEL_SURFACE_PREFIX } else { INLINE_SURFACE_PREFIX };
+                let surf_key = [prefix, key.tab_id.as_str()].concat();
+                let surf = ops.surface(
+                    browser,
+                    SurfaceSpec {
+                        key: surf_key,
                         surface_id,
                         tid,
-                        scale / zoom,
+                        scale: scale / zoom,
                         zoom,
-                        read_browser_host::<H>,
-                        mut_browser_host::<H>,
-                        focus_mcp_tab::<H>,
                         capture_wheel,
-                    )
-                    .chain_on_focus_change(move |s: &mut H, focused: bool, _| {
-                        let st = s.mcp_apps_mut();
-                        if focused {
-                            st.focused_tab = Some(tid);
-                        } else if st.focused_tab == Some(tid) {
-                            st.focused_tab = None;
-                        }
-                    });
+                    },
+                );
                 return box_el.child(surf);
             }
             box_el
@@ -372,16 +466,21 @@ fn render_loading(host: &dyn McpAppsHost, p: &Pal, id: &str) -> El {
         .child(host.loading_shimmer(p, t!("rune.mcpApp.loading"), UI))
 }
 
-fn render_failed<H: McpAppsHost + 'static>(
+#[inline(never)]
+fn render_failed(
+    ops: &dyn ViewOps,
     p: &Pal,
     key: &ViewKey,
     server: &str,
     message: &str,
 ) -> El {
-    let retry_key = key.clone();
     let btn_key = ["mcp-app-retry-", key.tab_id.as_str()].concat();
-    let retry_btn = small_ghost(p, btn_key.clone(), t!("rune.mcpApp.retry"), None)
-        .on_press(move |s: &mut H, tx: &mut Tx| retry_view(s, &retry_key, tx))
+    let retry_btn = ops
+        .wire_key_action(
+            small_ghost(p, btn_key.clone(), t!("rune.mcpApp.retry"), None),
+            key.clone(),
+            retry_view,
+        )
         .build(&kit(p))
         .key(btn_key)
         .focus_default(p);
@@ -417,26 +516,33 @@ fn render_failed<H: McpAppsHost + 'static>(
         }))
 }
 
-fn render_moved<H: McpAppsHost + 'static>(p: &Pal, key: &ViewKey, server: &str) -> El {
-    let show_key = key.clone();
-    let ret_key = key.clone();
+#[inline(never)]
+fn render_moved(ops: &dyn ViewOps, p: &Pal, key: &ViewKey, server: &str) -> El {
     let show_btn_key = ["mcp-app-show-", key.tab_id.as_str()].concat();
     let ret_btn_key = ["mcp-app-return-", key.tab_id.as_str()].concat();
-    let show_btn = small_ghost(p, show_btn_key.clone(), t!("rune.mcpApp.show"), None)
-        .on_press(move |s: &mut H, tx: &mut Tx| panel::show_in_panel(s, &show_key, tx))
+    let show_btn = ops
+        .wire_key_action(
+            small_ghost(p, show_btn_key.clone(), t!("rune.mcpApp.show"), None),
+            key.clone(),
+            panel::show_in_panel,
+        )
         .build(&kit(p))
         .key(show_btn_key)
         .focus_default(p);
-    let ret_btn = small_ghost(
-        p,
-        ret_btn_key.clone(),
-        t!("rune.mcpApp.return"),
-        Some(&ic::OUTLINE_UNDO),
-    )
-    .on_press(move |s: &mut H, tx: &mut Tx| panel::return_to_timeline(s, &ret_key, tx))
-    .build(&kit(p))
-    .key(ret_btn_key)
-    .focus_default(p);
+    let ret_btn = ops
+        .wire_key_action(
+            small_ghost(
+                p,
+                ret_btn_key.clone(),
+                t!("rune.mcpApp.return"),
+                Some(&ic::OUTLINE_UNDO),
+            ),
+            key.clone(),
+            panel::return_to_timeline,
+        )
+        .build(&kit(p))
+        .key(ret_btn_key)
+        .focus_default(p);
     row()
         .key(["mcp-app-moved-", key.tab_id.as_str()].concat())
         .w_full()

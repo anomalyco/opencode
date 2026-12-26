@@ -23,17 +23,23 @@
 //! (apps of their own beside dev's, as OpenCode Desktop's Dev, Beta and production apps are);
 //! dev keeps `rune-opencode`. The browser engine's folder stays shared.
 
+use std::borrow::Cow;
 use std::path::PathBuf;
+#[cfg(not(target_arch = "wasm32"))]
 use std::sync::OnceLock;
 
+#[cfg(not(target_arch = "wasm32"))]
 use rune::dirs::AppDirs;
 
 use crate::App;
 
+#[cfg(not(target_arch = "wasm32"))]
 const APP_ID: &str = "rune-opencode";
+#[cfg(not(target_arch = "wasm32"))]
 const DEBUG_APP_ID: &str = "rune-opencode.debug";
 
 /// The app's folders, for code that removes them (`install`).
+#[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn app() -> Option<&'static AppDirs> {
     static DIRS: OnceLock<Option<AppDirs>> = OnceLock::new();
     DIRS.get_or_init(|| {
@@ -49,11 +55,13 @@ pub(crate) fn app() -> Option<&'static AppDirs> {
 
 /// A release build's folders' name: `rune-opencode`, or a pull request's build's own
 /// `rune-opencode.pr-<N>` (its bundle id, `anomaly.opencode-rune.pr.<N>`, is set at build time).
+#[cfg(not(target_arch = "wasm32"))]
 fn release_id() -> &'static str {
     static ID: OnceLock<String> = OnceLock::new();
     ID.get_or_init(pr_id)
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn pr_id() -> String {
     let pr = option_env!("OPENCODE_RUNE_BUNDLE_ID").and_then(|id| {
         id.strip_prefix("ai.opencode.desktop.pr.")
@@ -71,14 +79,22 @@ fn pr_id() -> String {
 }
 
 /// Whether `RUNE_DIRS_ROOT` put every folder this app writes under one scratch root.
+#[cfg(not(target_arch = "wasm32"))]
 pub fn rooted() -> bool {
     app().is_some_and(AppDirs::is_rooted)
 }
+#[cfg(target_arch = "wasm32")]
+#[inline]
+pub fn rooted() -> bool { false }
 
 /// The app's database (`opencode.sqlite`) and the files it imported from, retired beside it.
+#[cfg(not(target_arch = "wasm32"))]
 pub fn data() -> Option<PathBuf> {
     Some(app()?.data().to_owned())
 }
+#[cfg(target_arch = "wasm32")]
+#[inline]
+pub fn data() -> Option<PathBuf> { None }
 
 /// User configuration: `plugins-override/` (the same folder as `data` on macOS and Windows).
 #[cfg(not(target_arch = "wasm32"))]
@@ -87,14 +103,19 @@ pub fn config() -> Option<PathBuf> {
 }
 
 /// Rebuildable caches; safe to delete.
+#[cfg(not(target_arch = "wasm32"))]
 pub fn cache() -> Option<PathBuf> {
     Some(app()?.cache().to_owned())
 }
+#[cfg(all(target_arch = "wasm32", feature = "office"))]
+#[inline]
+pub fn cache() -> Option<PathBuf> { None }
 
 /// The log folder: the motion log (and any historical `perf/` logs), what Export logs packs.
 /// macOS keeps the folder it always had on dev (and under `RUNE_DIRS_ROOT`); each other channel's
 /// app id (`stable`, `beta`, `pr-<N>`, `debug`) names its own beside it, so two running channels
 /// never share one `motion.jsonl`.
+#[cfg(not(target_arch = "wasm32"))]
 pub fn logs() -> Option<PathBuf> {
     let app = app()?;
     #[cfg(target_os = "macos")]
@@ -113,6 +134,7 @@ pub fn motion_log() -> Option<PathBuf> {
 /// Where the updater downloads a release and keeps its records: the team bundle's caches on
 /// macOS (`ai.opencode.desktop` on stable, `ai.opencode.desktop.dev` on dev, beta its own), the
 /// app's cache folder elsewhere.
+#[cfg(not(target_arch = "wasm32"))]
 pub fn updates() -> Option<PathBuf> {
     let app = app()?;
     #[cfg(target_os = "macos")]
@@ -127,6 +149,9 @@ pub fn updates() -> Option<PathBuf> {
     let cache = app.cache().join("Updates");
     Some(cache)
 }
+#[cfg(target_arch = "wasm32")]
+#[inline]
+pub fn updates() -> Option<PathBuf> { None }
 
 /// OpenCode Desktop's Electron `userData` folders in deterministic channel priority order
 /// (`packages/desktop/src/main/identity.ts:12-31`):
@@ -135,6 +160,7 @@ pub fn updates() -> Option<PathBuf> {
 /// - `dev` / PR / debug / `RUNE_DIRS_ROOT`: Dev first (`ai.opencode.desktop.dev`), falling back
 ///   to production (`ai.opencode.desktop`) only when Dev is confirmed absent (also matches
 ///   `perf/launch.bench.ts`, which places its fixture under `config/ai.opencode.desktop`).
+#[cfg(not(target_arch = "wasm32"))]
 pub fn official() -> Vec<PathBuf> {
     let Some(app) = app() else { return Vec::new() };
     let names: &[&str] = if app.is_rooted() || cfg!(debug_assertions) {
@@ -148,6 +174,9 @@ pub fn official() -> Vec<PathBuf> {
     };
     names.iter().map(|n| app.sibling(n).config().to_owned()).collect()
 }
+#[cfg(target_arch = "wasm32")]
+#[inline]
+pub fn official() -> Vec<PathBuf> { Vec::new() }
 
 /// The browser and office engines' folders (installed versions, profiles, sockets), shared
 /// with every Rune app: beside this app's, so `RUNE_DIRS_ROOT` moves them too.
@@ -165,6 +194,7 @@ pub fn hex_support() -> Option<PathBuf> {
 /// Where Export saves a session or debug logs.
 /// On Windows, honors the user's Downloads known folder (including OneDrive or custom drive
 /// redirection) unless `RUNE_DIRS_ROOT` roots all folders under a scratch directory.
+#[cfg(not(target_arch = "wasm32"))]
 pub fn downloads() -> Option<PathBuf> {
     let app = app()?;
     #[cfg(target_os = "windows")]
@@ -175,20 +205,37 @@ pub fn downloads() -> Option<PathBuf> {
     }
     Some(app.downloads()?.to_owned())
 }
+#[cfg(target_arch = "wasm32")]
+#[inline]
+pub fn downloads() -> Option<PathBuf> { None }
 
 /// The user's home folder as text (`USERPROFILE` on Windows), or empty when there is none.
+#[cfg(not(target_arch = "wasm32"))]
 pub fn home() -> String {
     app().and_then(AppDirs::home).map(|h| h.to_string_lossy().into_owned()).unwrap_or_default()
 }
+#[cfg(target_arch = "wasm32")]
+#[inline]
+pub fn home() -> String { String::new() }
 
 impl App {
     /// `dir` on `server` with that server's home folder shown as `~`: this machine's (the
     /// fixture's, in a fixture run) for the app's own server, another's as it reported it
     /// (`servers::health::home`), else the folder as it is (`previewPath`, `tab-nav.tsx:146-155`).
     pub(crate) fn tilde(&self, server: &opencode_kit::servers::ServerKey, dir: &str) -> String {
+        self.home_folder_on(server).map_or_else(|| dir.to_owned(), |home| opencode_kit::path::tilde(dir, &home))
+    }
+
+    /// The home folder of the server the turn works against, once known and while Settings ›
+    /// Experimental › Home folder is on.
+    pub(crate) fn home_folder(&self) -> Option<Cow<'_, str>> {
+        self.settings.home_folder().then(|| self.home_folder_on(crate::servers::runtime::active(self))).flatten()
+    }
+
+    fn home_folder_on(&self, server: &opencode_kit::servers::ServerKey) -> Option<Cow<'_, str>> {
         if crate::servers::runtime::is_local_sidecar(server) {
-            return opencode_kit::path::tilde(dir, &self.home);
+            return (!self.home.is_empty()).then(|| Cow::Borrowed(self.home.as_str()));
         }
-        crate::servers::health::home(server).map_or_else(|| dir.to_owned(), |home| opencode_kit::path::tilde(dir, &home))
+        crate::servers::health::home(server).map(Cow::Owned)
     }
 }
