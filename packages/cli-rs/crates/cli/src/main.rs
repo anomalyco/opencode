@@ -85,12 +85,34 @@ fn main() -> ExitCode {
 }
 
 /// `service set <key> <value>` and `service set env <name> <value>` carry secrets such as the password or a provider
-/// key; the logged arguments keep the values out. Flags and their values may come first, so the pair is found anywhere.
-fn logged_args(args: &[String]) -> Vec<&str> {
+/// key, and so do the values of `--answer`, `--header`, `--env` and `--data`; the logged arguments keep the values
+/// out. Flags and their values may come first, so the pair is found anywhere. URLs keep only their scheme, host and path.
+fn logged_args(args: &[String]) -> Vec<String> {
+    const SECRET: &[&str] = &["--answer", "--header", "--env", "--data", "-H", "-d", "--H", "--d"];
+    const URL: &[&str] = &["--url", "--server"];
+    let url = |url: &str| {
+        let (url, query) = url.split_once('?').map_or((url, ""), |(url, _)| (url, "?<redacted>"));
+        let start = url.find("://").map_or(0, |index| index + 3);
+        let end = url[start..].find('/').map_or(url.len(), |index| start + index);
+        let host = url[start..end].rfind('@').map_or(start, |index| start + index + 1);
+        format!("{}{}{query}", &url[..start], &url[host..])
+    };
     let set = args.windows(2).position(|pair| pair[0] == "service" && pair[1] == "set");
     let kept =
         set.map_or(args.len(), |set| set + if args.get(set + 2).is_some_and(|arg| arg == "env") { 4 } else { 3 });
-    args.iter().enumerate().map(|(index, arg)| if index < kept { arg.as_str() } else { "<redacted>" }).collect()
+    args.iter()
+        .enumerate()
+        .map(|(index, arg)| {
+            let after = |flags: &[&str]| index > 0 && flags.contains(&args[index - 1].as_str());
+            match arg.split_once('=') {
+                _ if index >= kept || after(SECRET) => "<redacted>".to_owned(),
+                _ if after(URL) => url(arg),
+                Some((flag, _)) if SECRET.contains(&flag) => format!("{flag}=<redacted>"),
+                Some((flag, value)) if URL.contains(&flag) => format!("{flag}={}", url(value)),
+                _ => arg.clone(),
+            }
+        })
+        .collect()
 }
 
 fn exit(result: error::Result<()>) -> ExitCode {

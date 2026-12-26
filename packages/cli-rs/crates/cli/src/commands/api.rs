@@ -56,7 +56,7 @@ pub fn run(context: &Context, args: &ApiArgs) -> error::Result<()> {
         let mut headers = auth;
         for header in &args.header {
             let Some((name, value)) = header.split_once(':').filter(|(name, _)| !name.is_empty()) else {
-                bail!("Invalid header, expected name:value: {header}");
+                bail!("Invalid header, expected name:value");
             };
             // `headers.set`: a later value replaces an earlier one of the same name.
             let name = name.trim().to_ascii_lowercase();
