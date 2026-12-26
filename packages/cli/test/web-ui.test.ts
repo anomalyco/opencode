@@ -9,6 +9,7 @@ import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import path from "node:path"
 import { brotliCompressSync } from "node:zlib"
+import { SpellCatalog } from "../src/services/spell-catalog"
 import { WebUi } from "../src/services/web-ui"
 import { it } from "../../core/test/lib/effect"
 
@@ -148,6 +149,41 @@ describe("web UI", () => {
           const page = yield* get("/", "br")
           expect(page.headers.get("content-encoding")).toBeNull()
           expect(new TextDecoder().decode(page.body)).toBe(html)
+        }),
+      ).pipe(Effect.provide(NodeFileSystem.layer)),
+    )
+  })
+
+  test("serves missing spell catalog dictionaries through the lazy resolver", async () => {
+    const requests: string[] = []
+    const cache = path.join(root, "spell-cache")
+    await Effect.runPromise(
+      Effect.scoped(
+        Effect.gen(function* () {
+          const transform = yield* WebUi.handler({
+            assets: { "index.html": "<html></html>" },
+            dictionaries: {
+              cache,
+              fetch: async (input) => {
+                requests.push(input)
+                return new Response("missing", { status: 404 })
+              },
+            },
+          })
+          const http = yield* NodeHttpServer.make(createServer, { host: "127.0.0.1", port: 0 })
+          yield* http.serve(transform(Effect.succeed(HttpServerResponse.empty({ status: 404 }))))
+          const origin = HttpServer.formatAddress(http.address)
+
+          const dictionary = yield* Effect.promise(() => fetch(`${origin}/spell/bo.aff`))
+          expect(dictionary.status).toBe(404)
+          expect(dictionary.headers.get("cache-control")).toBe("no-store")
+          expect(requests).toEqual([
+            `https://raw.githubusercontent.com/LibreOffice/dictionaries/${SpellCatalog.commit}/bo/bo.aff`,
+          ])
+
+          const unknown = yield* Effect.promise(() => fetch(`${origin}/spell/zz-ZZ.aff`))
+          expect(unknown.status).toBe(404)
+          expect(requests).toHaveLength(1)
         }),
       ).pipe(Effect.provide(NodeFileSystem.layer)),
     )
