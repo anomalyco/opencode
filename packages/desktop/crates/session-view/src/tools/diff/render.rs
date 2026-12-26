@@ -10,7 +10,7 @@ use rustc_hash::FxHasher;
 use super::band::{DiffEntry, band_el, band_memo_hash, max_unwrapped_cols, plan_entries};
 use super::keys::StackRowKey;
 use super::ops::DiffOps;
-use super::{Look, VIRTUAL, VirtualItems, gap_is_open, gap_key_for, language, resolve_items};
+use super::{DiffTail, Look, VIRTUAL, VirtualItems, gap_is_open, gap_key_for, language, resolve_items};
 use super::super::diff_cache::{self, GapSpan, Item, PlanKey, PlanWeights, PreparedDiff};
 use crate::palette::Pal;
 
@@ -23,6 +23,8 @@ pub(super) struct VirtualViewArgs {
     pub(super) gap_prefix: Rc<str>,
     pub(super) scope: u64,
     pub(super) bottom_r: f32,
+    pub(super) skip_entries: usize,
+    pub(super) sight: Option<(Rc<str>, Rc<str>)>,
     pub(super) out: El,
 }
 
@@ -56,26 +58,74 @@ pub(super) fn view_inner(
     fd: Rc<FileDiff>,
     gap_prefix: &str,
     opts: (bool, u64, f32),
+    tail: DiffTail<'_>,
     gap_el: &GapElFn,
     build_virtual: &dyn Fn(VirtualViewArgs) -> El,
 ) -> El {
     #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
     {
-        view_inner_impl(s, p, fd, gap_prefix, opts, gap_el, build_virtual)
+        view_inner_impl(s, p, fd, gap_prefix, opts, tail, gap_el, build_virtual)
     }
     #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
     {
-        split_bridge::view_inner(s, p, fd, gap_prefix, opts, gap_el, build_virtual)
+        split_bridge::view_inner(s, p, fd, gap_prefix, opts, tail, gap_el, build_virtual)
     }
 }
 
+fn tail_skip_entries(entries: &[DiffEntry], keep: Option<usize>) -> usize {
+    let Some(keep) = keep.filter(|&k| k > 0) else {
+        return 0;
+    };
+    let mut acc = 0usize;
+    let mut start = entries.len();
+    while start > 0 && acc < keep {
+        start -= 1;
+        acc += match entries[start] {
+            DiffEntry::Band { len, .. } => len,
+            DiffEntry::Single(_) => 1,
+        };
+    }
+    start
+}
+
+fn entry_first_path(
+    card_key: &str,
+    scope: u64,
+    prepared: &PreparedDiff,
+    items: &[Item],
+    entry: DiffEntry,
+) -> String {
+    let mut row_key = StackRowKey::new();
+    let memoize = prepared.was_cached();
+    match entry {
+        DiffEntry::Single(item_idx) => {
+            let item = items[item_idx];
+            if memoize {
+                row_key = StackRowKey::scoped(scope, item);
+            } else if !diff_cache::with_virtual_row_key(prepared, item, |k| row_key.push_bytes(k.as_bytes())) {
+                row_key = StackRowKey::unscoped(item);
+            }
+        }
+        DiffEntry::Band { start, len } => {
+            row_key = if memoize {
+                StackRowKey::scoped_band(scope, items[start], len)
+            } else {
+                StackRowKey::unscoped_band(items[start], len)
+            };
+        }
+    }
+    [card_key, "/", row_key.as_str()].concat()
+}
+
 #[inline(never)]
+#[allow(clippy::too_many_arguments)]
 fn view_inner_impl(
     s: &dyn DiffOps,
     p: &Pal,
     fd: Rc<FileDiff>,
     gap_prefix: &str,
     (plain_add, scope, bottom_r): (bool, u64, f32),
+    tail: DiffTail<'_>,
     gap_el: &GapElFn,
     build_virtual: &dyn Fn(VirtualViewArgs) -> El,
 ) -> El {
@@ -88,6 +138,7 @@ fn view_inner_impl(
     let max_cols = max_unwrapped_cols(s.media_store_id(), scope, card_key.as_str(), &look);
     let mut out = col().key(card_key.as_str()).dir(rune::Direction::Ltr).w_full().fill(p.code_bg);
     if bottom_r > 0.0 { out = out.corners([0.0, 0.0, bottom_r, bottom_r]); }
+    if tail.settling { out = out.instant_changes(); }
     if items.len() > VIRTUAL {
         let (entries, gap_prefix) = if prepared.was_cached() {
             let patch_hash = prepared.rows_version();
@@ -131,16 +182,44 @@ fn view_inner_impl(
         } else {
             (Rc::from(plan_entries(items, &fd, &prepared, &look.theme, max_cols)), Rc::from(gap_prefix))
         };
+        let skip_entries = tail_skip_entries(&entries, tail.keep);
+        let sight = if tail.active && skip_entries > 0 && let Some(&first_entry) = entries.get(skip_entries) {
+            let first_path = entry_first_path(card_key.as_str(), scope, &prepared, items, first_entry);
+            s.set_tail_group(tail.session, tail.disc_key, skip_entries, tail.rise, first_path);
+            Some((Rc::from(tail.session), Rc::from(tail.disc_key)))
+        } else {
+            None
+        };
         if look.assistive { out = out.role("list").label_static(opencode_i18n::t!("rune.diff.label")); }
         let rows = VirtualItems { prepared, expanded, expand_stamp };
-        return build_virtual(VirtualViewArgs { look, fd, rows, entries, max_cols, gap_prefix, scope, bottom_r, out });
+        return build_virtual(VirtualViewArgs { look, fd, rows, entries, max_cols, gap_prefix, scope, bottom_r, skip_entries, sight, out });
+    }
+    let entries = plan_entries(items, &fd, &prepared, &look.theme, max_cols);
+    let skip_entries = tail_skip_entries(&entries, tail.keep);
+    let mut bk = StackRowKey::new();
+    if prepared.was_cached() {
+        bk.push_bytes(b"d");
+        bk.push_hex(scope);
+        bk.push_bytes(b"-b");
+    }
+    if tail.active && skip_entries > 0 && let Some(&first_entry) = entries.get(skip_entries) {
+        let first_key = match first_entry {
+            DiffEntry::Band { start, len } => StackRowKey::unscoped_band(items[start], len),
+            DiffEntry::Single(item_idx) => StackRowKey::unscoped(items[item_idx]),
+        };
+        let path = if prepared.was_cached() {
+            [card_key.as_str(), "/", bk.as_str(), "/", first_key.as_str()].concat()
+        } else {
+            [card_key.as_str(), "/", first_key.as_str()].concat()
+        };
+        s.set_tail_group(tail.session, tail.disc_key, skip_entries, tail.rise, path);
     }
     let build_inline = || {
-        let entries = plan_entries(items, &fd, &prepared, &look.theme, max_cols);
         let (patch_hash, last_idx) = (prepared.rows_version(), entries.len().saturating_sub(1));
         let mut inner = col().w_full();
         if look.assistive { inner = inner.role("list").label_static(opencode_i18n::t!("rune.diff.label")); }
-        for (idx, entry) in entries.into_iter().enumerate() {
+        for (rel_idx, entry) in entries.into_iter().skip(skip_entries).enumerate() {
+            let idx = skip_entries + rel_idx;
             let row_r = if idx == last_idx { bottom_r } else { 0.0 };
             match entry {
                 DiffEntry::Band { start, len } => {
@@ -176,8 +255,7 @@ fn view_inner_impl(
         inner
     };
     if prepared.was_cached() {
-        let (mut bk, mut mh, gaps) = (StackRowKey::new(), FxHasher::default(), prepared.gaps());
-        bk.push_bytes(b"d"); bk.push_hex(scope); bk.push_bytes(b"-b");
+        let (mut mh, gaps) = (FxHasher::default(), prepared.gaps());
         for &item in items {
             match item {
                 Item::Line(hi, li) => { let l = &fd.hunks[hi].lines[li]; (0u8, hi, li, if l.kind == LineKind::Removed { l.old } else { l.new }, l.changes.as_slice()).hash(&mut mh); }
@@ -186,7 +264,7 @@ fn view_inner_impl(
                 Item::Separator(hi) => (3u8, hi).hash(&mut mh),
             }
         }
-        let ver = (prepared.id(), expand_stamp, mh.finish(), look.pal_stamp, look.plain_add, look.assistive, max_cols, opencode_i18n::locale().id(), gap_prefix, bottom_r.to_bits());
+        let ver = (prepared.id(), expand_stamp, mh.finish(), look.pal_stamp, look.plain_add, look.assistive, max_cols, opencode_i18n::locale().id(), gap_prefix, bottom_r.to_bits(), skip_entries);
         out.child(rune::memo(bk.as_str(), ver, build_inline))
     } else { out.child(build_inline()) }
 }
@@ -323,6 +401,7 @@ mod split_bridge {
     use rune::{El, col, el, row, text};
     use rune_kit::diff::FileDiff;
 
+    use super::super::DiffTail;
     use super::super::ROW;
     use super::super::band::DiffEntry;
     use super::super::ops::DiffOps;
@@ -348,6 +427,7 @@ mod split_bridge {
             Rc<FileDiff>,
             &str,
             (bool, u64, f32),
+            DiffTail<'_>,
             &GapElFn,
             &dyn Fn(VirtualViewArgs) -> El,
         ) -> El,
@@ -372,17 +452,19 @@ mod split_bridge {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn view_inner(
         s: &dyn DiffOps,
         p: &Pal,
         fd: Rc<FileDiff>,
         gap_prefix: &str,
         opts: (bool, u64, f32),
+        tail: DiffTail<'_>,
         gap_el: &GapElFn,
         build_virtual: &dyn Fn(VirtualViewArgs) -> El,
     ) -> El {
         if let Some(h) = HOOKS.get() {
-            return (h.view_inner)(s, p, fd, gap_prefix, opts, gap_el, build_virtual);
+            return (h.view_inner)(s, p, fd, gap_prefix, opts, tail, gap_el, build_virtual);
         }
         unloaded_view(p, &fd, opts.1, opts.2, s.assistive())
     }

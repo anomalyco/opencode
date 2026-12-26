@@ -235,6 +235,13 @@ pub(super) fn planned_step_gap(items: &GroupPlan, skip: usize, j: usize) -> f32 
     }
 }
 
+struct StepBuildResult {
+    el: El,
+    closing: bool,
+    placeholder: bool,
+    settling: bool,
+}
+
 #[allow(clippy::too_many_arguments)]
 #[inline(never)]
 pub(super) fn build_planned_step_in_transcript(
@@ -247,7 +254,7 @@ pub(super) fn build_planned_step_in_transcript(
     (skip, count, j): (usize, usize, usize),
     (top, live, fade, script_diffs): (f32, bool, f32, bool),
     build_step: &dyn Fn(crate::tools::Ctx<'_>, &[Step<'_>], f32) -> El,
-) -> Option<(El, bool, bool)> {
+) -> Option<StepBuildResult> {
     let index = skip + j;
     let at = &items.at;
     let (i, n) = items.runs[index];
@@ -280,11 +287,30 @@ pub(super) fn build_planned_step_in_transcript(
         .first()
         .and_then(Step::tool_ref)
         .is_some_and(|tool| tool.summary().input.empty_input);
-    Some((
-        build_step(cx, &steps, step_fade),
-        closing_step(expanded, group_key, &steps, &items.output),
+    Some(StepBuildResult {
+        el: build_step(cx, &steps, step_fade),
+        closing: closing_step(expanded, group_key, &steps, &items.output),
         placeholder,
-    ))
+        settling: settling_step(expanded, &steps),
+    })
+}
+
+fn settling_step(expanded: &Disclosures, steps: &[Step]) -> bool {
+    if !expanded.has_settling_file_diff() {
+        return false;
+    }
+    steps.iter().any(|st| match st {
+        Step::Change { msg, script, index, .. } => {
+            with_key(format_args!("tool:{msg}-{script}-file-{index}"), |k| {
+                expanded.any_settling_file_diff_parts(k, "/", "")
+            })
+        }
+        _ => st.tool_ref().is_some_and(|t| {
+            with_key(format_args!("tool:{}", t.id), |k| {
+                expanded.any_settling_file_diff_parts(k, "/", "")
+            })
+        }),
+    })
 }
 
 #[inline(never)]
@@ -292,19 +318,18 @@ pub(super) fn group_step_row_wrap(
     knobs: &rune_knobs::Knobs,
     gap: f32,
     built: El,
-    closing: bool,
-    placeholder: bool,
-    reduced_motion: bool,
+    (closing, placeholder, settling, reduced_motion): (bool, bool, bool, bool),
 ) -> El {
     // The gap is the row's own, so the list holds rows alone. Each step is the
     // innermost owner of the row it opens, so it feathers its own moving edge, and
     // one folding shut clips at once so its own height drop springs it.
     let feather = knobs.get(&crate::disclosure::FOLD_FEATHER);
+    let spring = if settling { rune::Spring::NONE } else { crate::disclosure::fold(knobs) };
     let row = col()
         .w_full()
         .pt(gap)
         .child(col().key("content").w_full().child(built))
-        .fold_glide(crate::disclosure::fold(knobs))
+        .fold_glide(spring)
         .fold_feather(feather);
     let row = if placeholder && !reduced_motion {
         row.transition(rune::Transition::asymmetric(
@@ -669,8 +694,9 @@ fn step_ver(ctx: &StepMemoCtx<'_>, messages: &[Message], items: &GroupPlan, (ski
 fn render_planned_step(ctx: &StepMemoCtx<'_>, messages: &[Message], items: &GroupPlan, span: std::ops::Range<usize>, (skip, count, j, keyed): (usize, usize, usize, bool), build_step: &dyn Fn(crate::tools::Ctx<'_>, &[Step<'_>], f32) -> El) -> El {
     let (gap, row_key) = (planned_step_gap(items, skip, j), items.keys[skip + j].as_str());
     let build = || {
-        let (built, closing, placeholder) = build_planned_step_in_transcript(ctx.expanded, messages, items, span.clone(), ctx.session, ctx.group_key, (skip, count, j), ctx.geom, build_step).unwrap_or_else(|| (col(), false, false));
-        group_step_row_wrap(ctx.knobs, gap, built, closing, placeholder, ctx.reduced_motion)
+        let res = build_planned_step_in_transcript(ctx.expanded, messages, items, span.clone(), ctx.session, ctx.group_key, (skip, count, j), ctx.geom, build_step)
+            .unwrap_or_else(|| StepBuildResult { el: col(), closing: false, placeholder: false, settling: false });
+        group_step_row_wrap(ctx.knobs, gap, res.el, (res.closing, res.placeholder, res.settling, ctx.reduced_motion))
     };
     // `rune::memo` assigns `row_key` as the root key, preserving `group_step_path` verbatim.
     match messages.get(span.clone()).and_then(|slice| step_ver(ctx, slice, items, (skip, count, j), gap)) {
@@ -687,7 +713,7 @@ pub(super) fn build_virtual_group_row(a: VirtualGroupRowArgs<'_>, visit_transcri
     let ctx = StepMemoCtx::new(a.step_memo, a.pal, (a.session, a.group_key, std::rc::Rc::as_ptr(a.group_marks) as usize), (a.top, a.live, a.fade, a.script_diffs));
     let mut found = None;
     let has_t = visit_transcript(&mut |t| { if let Some(span) = resolve_group_span(t, a.span, a.start_id) { found = Some(render_planned_step(&ctx, &t.messages, a.items, span, (a.skip, a.count, a.j, false), build_step)); } });
-    found.filter(|_| has_t).unwrap_or_else(|| group_step_row_wrap(ctx.knobs, planned_step_gap(a.items, a.skip, a.j), col(), false, false, ctx.reduced_motion))
+    found.filter(|_| has_t).unwrap_or_else(|| group_step_row_wrap(ctx.knobs, planned_step_gap(a.items, a.skip, a.j), col(), (false, false, false, ctx.reduced_motion)))
 }
 
 #[inline(never)]
@@ -745,7 +771,7 @@ pub(super) fn draw_group_inner(p: &Pal, a: DrawGroupArgs<'_>, h: &DrawGroupHooks
                     }).collect());
                 });
                 let rows: Vec<El> = built_rows.filter(|_| has_t).unwrap_or_else(|| {
-                    (0..count).map(|j| group_step_row_wrap(ctx.knobs, planned_step_gap(plan, skip, j), col(), false, false, ctx.reduced_motion).key(plan.keys[skip + j].as_str())).collect()
+                    (0..count).map(|j| group_step_row_wrap(ctx.knobs, planned_step_gap(plan, skip, j), col(), (false, false, false, ctx.reduced_motion)).key(plan.keys[skip + j].as_str())).collect()
                 });
                 list_base.children(rows)
             }

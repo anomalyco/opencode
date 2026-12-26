@@ -351,7 +351,9 @@ fn wrap_row_settled(spec: &RowSpec, cx: &WrapContext<'_>, row: El) -> El {
         // Prepending a measured prefix isn't a second open. Land the outer
         // extent with the inner rows; stick_bottom or the detached keep
         // then consumes exactly this delta without cutting a live sibling.
-        let spring = if matches!(disc_state, Some(Disclosure::SettlingTail { .. })) {
+        let spring = if matches!(disc_state, Some(Disclosure::SettlingTail { .. }))
+            || spec.settling_file_diff_in(cx.expanded)
+        {
             rune::Spring::NONE
         } else if rising_tall || (smooth && edge == FoldEdge::Closed) {
             crate::knobs::growth(k)
@@ -365,7 +367,12 @@ fn wrap_row_settled(spec: &RowSpec, cx: &WrapContext<'_>, row: El) -> El {
         // first five fold away under its clip while the row springs from N files to five.
         let closing = cx.expanded.has_timed() && is_shutting(spec.get_disclosure(cx.expanded));
         let row = if closing { row.clip_soft(0.0) } else { row };
-        row.fold_glide(crate::disclosure::fold(k))
+        let spring = if spec.settling_file_diff_in(cx.expanded) {
+            rune::Spring::NONE
+        } else {
+            crate::disclosure::fold(k)
+        };
+        row.fold_glide(spring)
             .fold_feather(k.get(&crate::disclosure::FOLD_FEATHER))
     } else if spec.key.starts_with("a-") || matches!(spec.content, RowContent::CompactionQueued(_))
     {
@@ -506,6 +513,27 @@ impl RowSpec {
         self.key
             .strip_prefix("q-")
             .is_some_and(|id| is_shutting(expanded.get_prefixed("tool:", id)))
+    }
+
+    #[inline]
+    fn settling_file_diff_in(&self, expanded: &Disclosures) -> bool {
+        if !expanded.has_settling_file_diff() {
+            return false;
+        }
+        if let Some(id) = self.key.strip_prefix("td-") {
+            return expanded.any_settling_file_diff_parts("tool:turn-diff-", id, "/");
+        }
+        if matches!(
+            &self.content,
+            RowContent::Turn { detail, .. }
+                if matches!(detail.kind, TurnRowKind::Calls { kind: crate::turns::Calls::Files, .. })
+        ) {
+            return true;
+        }
+        if let Some(id) = self.key.strip_prefix("p-") {
+            return expanded.any_settling_file_diff_parts("tool:", id, "/");
+        }
+        self.key.starts_with("c-") && !self.key.starts_with("c-ev-")
     }
 
     /// Only a group with its own disclosure has a rail and a virtual stack of steps.

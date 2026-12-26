@@ -429,6 +429,34 @@ impl Marks {
         sight.step = Some(keys[idx].clone());
     }
 
+    /// Records the visible row at `idx` using `step_for(idx)` (for virtualized diff tails where
+    /// row keys are stack-formatted without a `Vec<String>`), clearing `step` when none overlap.
+    pub fn set_tail_visible_index(
+        &self,
+        session: &str,
+        group: &str,
+        visible: &rune::VisibleRows,
+        step_for: impl FnOnce(usize) -> String,
+    ) {
+        let mut sight = self.tail_sight.borrow_mut();
+        let Some(sight) = sight
+            .as_mut()
+            .filter(|s| s.session == session && s.group == group)
+        else {
+            return;
+        };
+        if visible.overlapping.is_empty() {
+            sight.step = None;
+            return;
+        }
+        let idx = if !visible.fully_visible.is_empty() {
+            visible.fully_visible.start
+        } else {
+            visible.overlapping.start
+        };
+        sight.step = Some(step_for(idx));
+    }
+
     /// Takes the visible step recorded for `group`'s `rise` on `session`.
     pub fn take_tail_anchor(&self, session: &str, group: &str, rise: u64) -> Option<String> {
         let current = self.tail_generation.get();

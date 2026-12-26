@@ -53,7 +53,7 @@ mod ops {
     use crate::palette::Pal;
 
     pub(super) trait FallbackOps: 'static {
-        fn diff_view(&self, p: &Pal, fd: Rc<FileDiff>, plain_add: bool, gap_prefix: &str, scope: u64, bottom_r: f32) -> El;
+        fn diff_view(&self, p: &Pal, fd: Rc<FileDiff>, plain_add: bool, gap_prefix: &str, scope: u64, bottom_r: f32, tail: super::super::diff::DiffTail<'_>) -> El;
         fn open_btn(&self, p: &Pal, key: &'static str, label: &'static str, session: &str, path: &str) -> El;
         fn load_btn(&self, p: &Pal, key: &'static str, label: &'static str, session: &str, path: &str) -> El;
     }
@@ -61,8 +61,8 @@ mod ops {
     const _: Option<&dyn FallbackOps> = None;
 
     impl<S: TimelineHost> FallbackOps for S {
-        fn diff_view(&self, p: &Pal, fd: Rc<FileDiff>, plain_add: bool, gap_prefix: &str, scope: u64, bottom_r: f32) -> El {
-            super::super::diff::view::<S>(self, p, fd, plain_add, gap_prefix, scope, bottom_r)
+        fn diff_view(&self, p: &Pal, fd: Rc<FileDiff>, plain_add: bool, gap_prefix: &str, scope: u64, bottom_r: f32, tail: super::super::diff::DiffTail<'_>) -> El {
+            super::super::diff::view_tail::<S>(self, p, fd, plain_add, gap_prefix, scope, bottom_r, tail)
         }
 
         fn open_btn(&self, p: &Pal, key: &'static str, label: &'static str, session: &str, path: &str) -> El {
@@ -84,13 +84,14 @@ pub(super) struct ViewArgs<'a> {
     pub(super) gap: (&'a str, u64),
     pub(super) bottom_r: f32,
     pub(super) request_load: bool,
+    pub(super) tail: super::diff::DiffTail<'a>,
 }
 
 #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
 pub(super) fn view_impl<S: TimelineHost>(s: &S, p: &Pal, a: ViewArgs<'_>) -> El {
     let can_open = s.can_open_script_file();
     let fallback = s.script_file_fallback(a.session, a.msg, a.path, a.request_load);
-    view_inner(s, p, a.session, a.path, a.kind, a.gap, a.bottom_r, can_open, fallback)
+    view_inner(s, p, a.session, a.path, a.kind, a.gap, a.bottom_r, a.tail, can_open, fallback)
 }
 
 /// Renders the expanded body for a patchless script file change.
@@ -106,19 +107,20 @@ pub(super) fn view<S: TimelineHost>(
     gap: (&str, u64),
     bottom_r: f32,
     request_load: bool,
+    tail: super::diff::DiffTail<'_>,
 ) -> El {
     #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
     {
         let can_open = s.can_open_script_file();
         let fallback = s.script_file_fallback(session, msg, path, request_load);
-        view_inner(s, p, session, path, kind, gap, bottom_r, can_open, fallback)
+        view_inner(s, p, session, path, kind, gap, bottom_r, tail, can_open, fallback)
     }
     #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
     {
         super::files::fallback_view(
             s,
             p,
-            ViewArgs { session, msg, path, kind, gap, bottom_r, request_load },
+            ViewArgs { session, msg, path, kind, gap, bottom_r, request_load, tail },
         )
     }
 }
@@ -155,6 +157,7 @@ fn view_inner(
     kind: Kind,
     (gap_prefix, scope): (&str, u64),
     bottom_r: f32,
+    tail: super::diff::DiffTail<'_>,
     can_open: bool,
     fallback: ScriptFileFallback<'_>,
 ) -> El {
@@ -167,7 +170,7 @@ fn view_inner(
             let fd = cached_fallback_diff("fb-patch", h.finish(), path, || {
                 super::diff::parse_patch(path, kind == Kind::Add, kind == Kind::Delete, patch)
             });
-            s.diff_view(p, fd, kind == Kind::Add, gap_prefix, scope, bottom_r)
+            s.diff_view(p, fd, kind == Kind::Add, gap_prefix, scope, bottom_r, tail)
         }
         ScriptFileFallback::Text(content) => {
             if content.is_empty() {
@@ -180,7 +183,7 @@ fn view_inner(
             let fd = cached_fallback_diff("fb-text", h.finish(), path, || {
                 FileDiff::from_texts_with_context(path, "", shown, TEXT_CONTEXT)
             });
-            let diff_el = s.diff_view(p, fd, true, gap_prefix, scope, if truncated { 0.0 } else { bottom_r });
+            let diff_el = s.diff_view(p, fd, true, gap_prefix, scope, if truncated { 0.0 } else { bottom_r }, tail);
             if kind != Kind::Update && !truncated {
                 return diff_el;
             }
