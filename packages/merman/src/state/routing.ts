@@ -1100,7 +1100,7 @@ function alternateBodySafeTransitionPlan(
   for (const source of stateRoutePorts(plan.route.from)) {
     for (const target of stateRoutePorts(plan.route.to)) {
       const safePath = findBodySafePath(source.outside, target.outside, diagram, bounds, plan, search, budget)
-      if (!safePath) continue
+      if (!safePath?.length) continue
       const prefix = plan.route.from.width > 1 && plan.route.from.height > 1 ? [source.border] : []
       const suffix =
         plan.route.targetIsChoice || plan.route.targetIsHiddenMarker
@@ -1302,14 +1302,15 @@ function placeStateTransitionLabels(
         candidate.route.transition.from === plan.route.transition.from &&
         candidate.route.kind === (plan.route.kind === "self" ? "vertical" : "self"),
     )
+    const belowState = outsideBottomY(plan.route.from)
     const corridorTop =
       plan.route.kind === "side-parallel" &&
       plans.some((candidate) => candidate !== plan && candidate.route.transition.to === plan.route.transition.to)
         ? Math.min(...plan.path.map(([, y]) => y))
         : sharesLoopCorridor &&
-            (plan.route.kind === "self" ||
+            ((plan.route.kind === "self" && plan.path.some(([, y]) => y >= belowState)) ||
               (plan.route.kind === "vertical" && plan.route.from.centerY < plan.route.to.centerY))
-          ? plan.route.from.top + plan.route.from.height
+          ? belowState
           : undefined
     const corridorBottom = corridorTop === undefined ? undefined : Math.max(...plan.path.map(([, y]) => y))
     const isClear = (x: number, y: number): boolean => {
