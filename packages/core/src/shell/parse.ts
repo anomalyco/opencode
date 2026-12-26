@@ -19,6 +19,9 @@ export type Result = {
   directories: string[]
 }
 
+type DirectoryScope = { stack: string[]; previous?: string }
+type DirectoryResolution = { directories: string[]; targets: Array<string | undefined>; complete: boolean }
+
 export class OpaqueError extends Schema.TaggedError<OpaqueError>()("ShellParse.OpaqueError", {
   reason: Schema.String,
 }) {
@@ -159,11 +162,25 @@ export function scan(
     const shellName = ShellSelect.name(shell)
     const scanned = powershell
       ? ShellScan.scanPowerShell(command)
-      : ShellScan.scan(command, shellName === "bash" || shellName === "zsh" ? shellName : "posix")
+      : ShellScan.scan(command, shellName === "bash" || shellName === "zsh" ? shellName : "posix", {
+          trackDirectories: true,
+        })
     if (scanned.kind === "opaque") return yield* new OpaqueError({ reason: scanned.reason })
 
     const output: Result = { commands: [], directories: [] }
+    const scopes = new Map<number, DirectoryScope>([[0, { stack: [cwd] }]])
+    const scopeFor = (item: (typeof scanned.commands)[number]) => {
+      const directory = item.directory
+      if (!directory) return scopes.get(0)!
+      const existing = scopes.get(directory.id)
+      if (existing) return existing
+      const parent = scopes.get(directory.parent) ?? scopes.get(0)!
+      const state = { stack: [...parent.stack], previous: parent.previous }
+      scopes.set(directory.id, state)
+      return state
+    }
     for (const item of scanned.commands) {
+      const scope = powershell ? undefined : scopeFor(item)
       // Declarations are skipped as standalone permission resources, while nested substitutions remain.
       if (item.declaration) continue
       if (item.redirectPrefixEnd !== undefined) {
@@ -212,8 +229,21 @@ export function scan(
           })
       const directoryCommand = unwrapDirectoryCommand(powershell ? words : item.rawWords, parts, powershell)
       if (directoryCommand) {
-        const resolved = directoryArgs(directoryCommand, powershell, cwd, shell, home, rules)
-        output.directories.push(...resolved.directories)
+        const running = scope?.stack[0] ?? cwd
+        const resolved = directoryArgs(directoryCommand, powershell, running, shell, home, rules)
+        if (powershell) {
+          output.directories.push(...resolved.directories)
+        } else {
+          for (const [index, directory] of resolved.directories.entries()) {
+            const target = resolved.targets[index]
+            output.directories.push(
+              target === undefined || rules.resolve(cwd, directory) === target
+                ? directory
+                : rules.relative(cwd, target) || ".",
+            )
+          }
+          if (scope && item.directory?.update !== false) advanceDirectory(scope, directoryCommand, resolved)
+        }
         if (directoryCommand === parts && resolved.complete) continue
       }
       const selected = prefix(words)
@@ -452,29 +482,28 @@ function directoryArgs(
   shell: string,
   home: string | undefined,
   rules: path.PlatformPath,
-) {
+): DirectoryResolution {
   const head = command[0]?.text.toLowerCase() ?? ""
-  if (head === "popd" || head === "pop-location") return { directories: [], complete: false }
+  if (head === "popd" || head === "pop-location") return { directories: [], targets: [], complete: false }
 
   if (!powershell) {
-    let endOfOptions = false
-    const operands = command.slice(1).filter((part) => {
-      if (endOfOptions) return true
-      if (part.text === "--") {
-        endOfOptions = true
-        return false
+    const operands = posixDirectoryOperands(command)
+    if (operands.length === 0) return { directories: [], targets: [], complete: false }
+    const resolved = operands.map((part) => {
+      if (part.text === "-") return undefined
+      const directory = directoryArgument(part.text, false, cwd, shell, part.unquotedTilde ?? false, home, rules)
+      if (directory === undefined) return undefined
+      return {
+        directory,
+        target: (part.unquotedTilde ?? false) && directory.startsWith("~") ? undefined : rules.resolve(cwd, directory),
       }
-      if (part.text === "-") return true
-      return !part.text.startsWith("-")
     })
-    if (operands.length === 0) return { directories: [], complete: false }
-    const resolved = operands.map((part) =>
-      part.text === "-"
-        ? undefined
-        : directoryArgument(part.text, false, cwd, shell, part.unquotedTilde ?? false, home, rules),
-    )
-    const directories = resolved.filter((item): item is string => item !== undefined)
-    return { directories, complete: directories.length === operands.length }
+    const entries = resolved.filter((item): item is NonNullable<typeof item> => item !== undefined)
+    return {
+      directories: entries.map((item) => item.directory),
+      targets: entries.map((item) => item.target),
+      complete: entries.length === operands.length,
+    }
   }
 
   const directories: string[] = []
@@ -503,7 +532,7 @@ function directoryArgs(
     if (!endOfParameters && part.type === "command_parameter") {
       if (POWERSHELL_STACK_FLAG_RE.test(part.text)) {
         complete = false
-        return { directories, complete }
+        return { directories, targets: [], complete }
       }
       literalFlag = POWERSHELL_LITERAL_FLAG_RE.test(part.text)
       pathFlag = literalFlag || /^-p(?:ath|at|a)?:?$/i.test(part.text)
@@ -517,7 +546,87 @@ function directoryArgs(
     if (value) directories.push(value)
     if (!value) complete = false
   }
-  return { directories, complete: sawOperand && complete }
+  return { directories, targets: [], complete: sawOperand && complete }
+}
+
+function posixDirectoryOperands(command: Part[]) {
+  let endOfOptions = false
+  return command.slice(1).filter((part) => {
+    if (endOfOptions) return true
+    if (part.text === "--") {
+      endOfOptions = true
+      return false
+    }
+    if (part.text === "-") return true
+    return !part.text.startsWith("-")
+  })
+}
+
+function setCurrent(scope: DirectoryScope, target: string) {
+  const current = scope.stack[0]
+  scope.stack[0] = target
+  if (current !== undefined) scope.previous = current
+}
+
+function advanceDirectory(scope: DirectoryScope, command: Part[], resolved: DirectoryResolution) {
+  const head = command[0]?.text.toLowerCase() ?? ""
+  const args = command.slice(1).map((part) => part.text)
+  if (head === "popd") {
+    const index = popdIndex(args, scope.stack.length)
+    if (index !== undefined && index < scope.stack.length && scope.stack.length > 1) {
+      const current = scope.stack[0]
+      scope.stack.splice(index, 1)
+      if (index === 0 && current !== undefined) scope.previous = current
+    }
+    return
+  }
+  if (head === "pushd" && resolved.targets.length === 0) {
+    if (args.length === 0 && scope.stack.length >= 2) {
+      const current = scope.stack[0]!
+      setCurrent(scope, scope.stack[1]!)
+      scope.stack[1] = current
+    }
+    return
+  }
+  if (head !== "cd" && head !== "chdir" && head !== "pushd") return
+  const operands = posixDirectoryOperands(command)
+  if ((head === "cd" || head === "chdir") && operands.length === 1) {
+    const operand = operands[0]!
+    const previous = operand.text === "-" || ((operand.unquotedTilde ?? false) && operand.text === "~-")
+    if (previous) {
+      if (scope.previous === undefined) return
+      const current = scope.stack[0]
+      scope.stack[0] = scope.previous
+      scope.previous = current
+      return
+    }
+  }
+  if (!resolved.complete || resolved.targets.length !== 1) return
+  const target = resolved.targets[0]
+  if (target === undefined) return
+  if (head === "pushd") {
+    if (args.includes("-n")) scope.stack.splice(Math.min(1, scope.stack.length), 0, target)
+    else scope.stack.unshift(target)
+    return
+  }
+  setCurrent(scope, target)
+}
+
+function popdIndex(args: string[], length: number) {
+  let index = 0
+  let suppress = false
+  for (const arg of args) {
+    if (arg === "--") continue
+    if (arg === "-n") {
+      suppress = true
+      continue
+    }
+    const match = /^([+-])(\d+)$/.exec(arg)
+    if (!match) continue
+    const value = Number(match[2])
+    index = match[1] === "+" ? value : length - 1 - value
+  }
+  return suppress ? undefined : index
 }
 
 function directoryArgument(

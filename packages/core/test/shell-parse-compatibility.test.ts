@@ -25,7 +25,7 @@ const compatibilityCases: Array<[string, string, Record<string, string>, ShellPa
       "bash",
       "cd src && cd .. && git status",
       {},
-      { commands: [{ resource: "git status", save: "git status *" }], directories: ["src", ".."] },
+      { commands: [{ resource: "git status", save: "git status *" }], directories: ["src", "."] },
     ],
     ["zsh", "git status", {}, { commands: [{ resource: "git status", save: "git status *" }], directories: [] }],
     ["fish", "git status", {}, { commands: [{ resource: "git status", save: "git status *" }], directories: [] }],
@@ -83,7 +83,12 @@ const compatibilityCases: Array<[string, string, Record<string, string>, ShellPa
       {},
       { commands: [{ resource: "git status", save: "git status *" }], directories: ["src dir"] },
     ],
-    ["bash", 'cd "src dir"; cd escaped\\ space', {}, { commands: [], directories: ["src dir", "escaped space"] }],
+    [
+      "bash",
+      'cd "src dir"; cd escaped\\ space',
+      {},
+      { commands: [], directories: ["src dir", "src dir/escaped space"] },
+    ],
     [
       "bash",
       "cd '$HOME'; cd '~/outside'",
