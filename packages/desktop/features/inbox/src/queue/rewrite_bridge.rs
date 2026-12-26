@@ -90,7 +90,7 @@ fn drop_origin(origin_id: u64) { if origin_id != 0 && let Some(f) = HOST_DROP.ge
 fn toast_reverted(host: &mut dyn QueueHost) { host.toast_say(opencode_i18n::t!("session.queue.reverted").into(), String::new()); }
 
 fn restore_to_composer(host: &mut dyn QueueHost, session: &str, removed: Removed, title: &str, desc: &str) {
-    let _rest = super::edit::apply_draft_effect(host, session, Effect::Merge { text: removed.text, files: removed.files, paths: removed.paths, quotes: removed.comments });
+    let _rest = super::edit::apply_draft_effect(host, session, Effect::Merge(removed.into()));
     host.toast_say(title.into(), desc.into());
 }
 

@@ -28,6 +28,19 @@ pub struct Removed {
     pub at: usize,
 }
 
+impl From<Removed> for super::machine::Draft {
+    fn from(removed: Removed) -> Self {
+        Self {
+            caret: removed.text.len(),
+            entry: opencode_ui::prompt_history::Entry { text: removed.text, pills: Vec::new() },
+            files: removed.files,
+            paths: removed.paths,
+            quotes: removed.comments,
+            ..Default::default()
+        }
+    }
+}
+
 /// One entry per Undo in the shared outbox, including overlapping Undos in sibling windows.
 pub(crate) struct RestoreFence {
     pub(crate) session: String,
@@ -202,7 +215,7 @@ fn to_composer(host: &mut dyn QueueHost, session: &str, removed: Removed, title:
     let _rest = super::core_ops::apply_draft_effect(
         host,
         session,
-        Effect::Merge { text: removed.text, files: removed.files, paths: removed.paths, quotes: removed.comments },
+        Effect::Merge(removed.into()),
     );
     if !title.is_empty() {
         host.toast_say(title.into(), description.into());

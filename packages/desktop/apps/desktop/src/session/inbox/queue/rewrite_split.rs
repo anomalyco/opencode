@@ -184,20 +184,21 @@ mod imp {
         ran
     }
     fn restore_removed_for_server(s: &mut App, server: &ServerKey, session: &str, removed: Removed) {
+        let draft = machine::Draft::from(removed);
         if !(crate::restore::composer_holds(s, session) && drafts::owns_session_draft_for(s, server, session)) {
-            drafts::merge_parked_draft_for(s, server.clone(), session, removed.text, removed.files, removed.paths, removed.comments);
+            drafts::merge_parked_draft_for(s, server.clone(), session, draft);
             return;
         }
-        let merged = machine::merged_text(&s.composer.text, &removed.text);
-        let caret = merged.len();
-        s.composer.replace_text(merged); s.composer.set_caret(caret);
+        let mut entry = opencode_ui::prompt_history::Entry::of(&s.composer);
+        machine::merge_entry(&mut entry, draft.entry);
+        entry.put(&mut s.composer, entry.text.len());
         if !opencode_ui::style::touch_controls() { s.composer.focused = true; }
-        s.composer_ext.attach.files.extend(removed.files);
-        s.composer_ext.attach.paths.extend(removed.paths);
-        if !removed.comments.is_empty() {
+        s.composer_ext.attach.files.extend(draft.files);
+        s.composer_ext.attach.paths.extend(draft.paths);
+        if !draft.quotes.is_empty() {
             let q = s.kernel.slots.get_mut(&crate::quote::QUOTE);
             let existing = q.quotes();
-            for c in removed.comments {
+            for c in draft.quotes {
                 if !existing.contains(&c) { q.push(c); }
             }
         }

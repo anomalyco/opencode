@@ -11,14 +11,14 @@ use opencode_kit::wire_error::{WireError, WireKind};
 use opencode_ui::prompt_history::Entry;
 use rune::machine::{Attempt, Effects, Seq};
 
-pub use super::edit::{Draft, Edit, merged_text};
+pub use super::edit::{Draft, Edit, merge_entry};
 use super::edit::merge;
 use super::transfer::Descent;
 pub use super::view::Row;
 use super::view::RowLabel;
 pub use types::{
     Active, AdmittedPose, EditOp, Effect, Event, GONE_SECS, MUTATION_TIMEOUT_SECS, Operation,
-    ReorderKind, RestoreEdit, Stage, State, UNDO_DOUBT_SECS, UndoPayload, Undone,
+    ReorderKind, RestoreEdit, Stage, State, UNDO_DOUBT_SECS, Undone,
 };
 
 #[derive(Clone, Debug, Default)]
@@ -286,7 +286,7 @@ impl Queue {
                 if let Some(d) = self.doubt.take_if(|d| !ids.contains(&d.id))
                     && !delivered
                 {
-                    effects.push(Effect::Merge { text: d.text, files: d.files, paths: d.paths, quotes: d.quotes });
+                    effects.push(Effect::Merge(*d.draft));
                 }
                 effects
             }
@@ -315,12 +315,12 @@ impl Queue {
             }
             Event::SteerFirstRequested { now } => self.steer_first(rows, base_rows, now),
             Event::Requested { operation, now } => self.request(operation, rows, base_rows, now),
-            Event::UndoRequested { id, text, files, paths, quotes, shell, now } => {
+            Event::UndoRequested { id, draft, shell, now } => {
                 if !matches!(self.state, State::Idle) || !row_ready(rows, &id) {
                     return Effects::none();
                 }
                 if shell { return Effects::one(Effect::UndoShell); }
-                self.enqueue(Operation::Undo { id, payload: Box::new(UndoPayload { text, files, paths, quotes }) }, base_rows, now)
+                self.enqueue(Operation::Undo { id, draft: Box::new(draft) }, base_rows, now)
             }
             Event::Moved { attempt, moved } => {
                 match self.current_mut(attempt) {
@@ -528,8 +528,8 @@ impl Queue {
         let moved = active.operation.moved().to_vec();
         self.moved.extend(moved.iter().cloned());
         let mut effects = self.advance(&moved, base_rows, now);
-        if let Operation::Undo { payload, .. } = active.operation {
-            effects.push(Effect::Merge { text: payload.text, files: payload.files, paths: payload.paths, quotes: payload.quotes });
+        if let Operation::Undo { draft, .. } = active.operation {
+            effects.push(Effect::Merge(*draft));
         }
         effects
     }
@@ -546,15 +546,15 @@ impl Queue {
         effects.push(Effect::Failed(why));
         let returned = match active.operation {
             Operation::Edit(e) if !e.admitted => Some(e.prompt),
-            Operation::Undo { id, payload } => {
-                self.doubt = Some(Undone { id, text: payload.text, files: payload.files, paths: payload.paths, quotes: payload.quotes, expiry: now + UNDO_DOUBT_SECS });
+            Operation::Undo { id, draft } => {
+                self.doubt = Some(Undone { id, draft, expiry: now + UNDO_DOUBT_SECS });
                 None
             }
             _ => None,
         };
         match (returned, &mut self.state) {
             (Some(prompt), State::EditingWhileMutating { edit, .. }) => merge(&mut edit.stash, prompt),
-            (Some(prompt), _) => effects.push(Effect::Merge { text: prompt.entry.text, files: prompt.files, paths: prompt.paths, quotes: prompt.quotes }),
+            (Some(prompt), _) => effects.push(Effect::Merge(prompt)),
             (None, _) => {}
         }
         effects.extend(self.advance(&[], base_rows, now));
