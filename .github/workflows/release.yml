@@ -460,7 +460,7 @@ jobs:
       - name: Set up Node
         uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
-          node-version: "26.4.0"
+          node-version: "26.15.1"
       - name: Download verified catalog, Rune Web, and Windows helpers
         uses: ./.github/release/download
         with:
@@ -1263,7 +1263,7 @@ jobs:
       - name: Set up Node
         uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
-          node-version: "24.11.0"
+          node-version: "24.24.0"
       - name: Download verified CLI artifacts
         uses: ./.github/release/download
         with:

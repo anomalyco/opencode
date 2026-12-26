@@ -17,7 +17,7 @@ import { verifyArtifact } from "./verify-artifact"
 import { NativeArch } from "../../../script/native-arch"
 import { bundledModelsSnapshot, compiledModelsSnapshotModule } from "../../core/script/models-snapshot"
 
-const NODE_VERSION = "26.4.0"
+const NODE_VERSION = "26.15.1"
 const dir = path.resolve(import.meta.dirname, "..")
 const outdir = path.resolve(
   dir,
@@ -58,11 +58,11 @@ if (appArchiveOnly) {
   process.exit(0)
 }
 if (targets.length === 0) {
-  if (requested === "darwin-x64") throw new Error("Node 26.4 SEA does not support macOS x64")
+  if (requested === "darwin-x64") throw new Error("Node 26.15 SEA does not support macOS x64")
   throw new Error(`Unknown Node target: ${requested}`)
 }
 if (!bundleOnly && targets.some((target) => target.platform === "darwin" && target.arch === "x64")) {
-  throw new Error("Node 26.4 SEA does not support macOS x64")
+  throw new Error("Node 26.15 SEA does not support macOS x64")
 }
 const modelsSnapshot = compiledModelsSnapshotModule(await bundledModelsSnapshot())
 const appArchive = archivePath ? await Bun.file(archivePath).bytes() : await buildAppArchive(Script.channel, Script.version, { skipBuild: skipWebUi })
