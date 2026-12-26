@@ -193,6 +193,7 @@ literals!(NewLocation { Launch = "launch", Inherit = "inherit" });
 literals!(Permissions { Prompt = "prompt", Autoaccept = "autoaccept" });
 literals!(TabsMode { Auto = "auto", On = "on", Off = "off" });
 literals!(TabsScope { Global = "global", Cwd = "cwd" });
+literals!(PinnedScope { Global = "global", Scoped = "scoped" });
 literals!(TabsLayout { Horizontal = "horizontal", Vertical = "vertical" });
 literals!(TabsIndicators { Status = "status", Numbers = "numbers" });
 literals!(MiniWorkSpinner {
@@ -240,6 +241,7 @@ section!(Session {
     markdown: Markdown,
     new_location: NewLocation,
     permissions: Permissions,
+    pinned_scope: PinnedScope,
     footer_cost: bool,
 });
 section!(Tabs { mode: TabsMode, enabled: bool, scope: TabsScope, layout: TabsLayout, indicators: TabsIndicators });
@@ -686,6 +688,7 @@ pub struct Resolved {
     pub cursor_blinking: bool,
     pub new_location: NewLocation,
     pub permissions: Permissions,
+    pub pinned_scope: PinnedScope,
     pub tps: bool,
     pub tabs: ResolvedTabs,
     /// Inside herdr (`HERDR_ENV=1`) or a Herdr.app pane (`HC_TERMINAL_ID`) when resolved, so
@@ -740,6 +743,7 @@ impl Resolved {
             cursor_blinking: cursor.blinking.unwrap_or(true),
             new_location: session.new_location.unwrap_or(NewLocation::Launch),
             permissions: session.permissions.unwrap_or(Permissions::Prompt),
+            pinned_scope: session.pinned_scope.unwrap_or(PinnedScope::Global),
             tps: session.tps.unwrap_or(true),
             tabs: ResolvedTabs {
                 mode,

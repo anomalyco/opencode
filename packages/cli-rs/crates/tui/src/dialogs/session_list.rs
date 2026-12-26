@@ -9,7 +9,7 @@ use opencode_api::generated::{
     LocationPublicInfo, Project, SessionGetInput, SessionInfo, SessionListInput, SessionListInputOrder,
     SessionRemoveInput,
 };
-use opencode_local::cli_config::TabsScope;
+use opencode_local::cli_config::{PinnedScope, TabsScope};
 use opencode_store::state::State as Store;
 use opencode_store::{Location, SessionStatus};
 use opencode_tui_ui::dialog::DIALOG_LIST_INSET;
@@ -473,6 +473,7 @@ impl List {
         let delete_key = tui.keymap.shortcut("session.delete").unwrap_or_default();
         let to_delete = self.state.borrow().to_delete.clone();
         let exact_id = crate::features::session_links::parse_id(&self.state.borrow().filter).map(str::to_owned);
+        let scoped = tui.config().pinned_scope == PinnedScope::Scoped && !self.state.borrow().all_projects;
         let picker = picker_location(&tui);
         tui.data.read(|store| {
             let location = store.location(Some(&picker)).and_then(|data| data.info.as_ref());
@@ -481,13 +482,17 @@ impl List {
                 .into_iter()
                 .filter(|session| session.parent_id.is_none() || exact_id.as_deref() == Some(session.id.as_str()))
                 .collect();
-            // Pins are global, even when the current directory or page excludes them.
+            // Pins are global unless session.pinned_scope is scoped, which follows the picker scope.
             let search = self.state.borrow().filter.trim().to_lowercase();
             for id in &pinned_ids {
                 let Some(pin) = store.session(id) else { continue };
                 if sessions.iter().any(|session| &session.id == id)
                     || pin.parent_id.is_some()
                     || pin.time.archived.is_some()
+                    || (scoped
+                        && !location.is_some_and(|current| {
+                            pin.project_id == current.project.id && pin.location.directory == current.directory
+                        }))
                     || !(search.is_empty() || matches(pin, &search))
                 {
                     continue;

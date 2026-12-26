@@ -197,6 +197,9 @@ export const Info = Schema.Struct({
       permissions: Schema.optional(Schema.Literals(["prompt", "autoaccept"])).annotate({
         description: "Prompt for permission requests or accept them automatically",
       }),
+      pinned_scope: Schema.optional(Schema.Literals(["global", "scoped"])).annotate({
+        description: "Show pinned sessions from every directory or only the current session-list scope",
+      }),
     }),
   ).annotate({ description: "Session transcript presentation settings" }),
   tabs: Schema.optional(
@@ -288,9 +291,10 @@ export type Resolved = Omit<Info, "attention" | "cursor" | "keybinds" | "leader"
     style: "block" | "underline" | "line" | "default"
     blinking: boolean
   }
-  session: Omit<NonNullable<Info["session"]>, "new_location" | "permissions" | "tps"> & {
+  session: Omit<NonNullable<Info["session"]>, "new_location" | "permissions" | "pinned_scope" | "tps"> & {
     new_location: "launch" | "inherit"
     permissions: "prompt" | "autoaccept"
+    pinned_scope: "global" | "scoped"
     tps: boolean
   }
   tabs: {
@@ -341,6 +345,7 @@ export function resolve(
       ...input.session,
       new_location: input.session?.new_location ?? "launch",
       permissions: input.session?.permissions ?? "prompt",
+      pinned_scope: input.session?.pinned_scope ?? "global",
       tps: input.session?.tps ?? true,
     },
     tabs: {
