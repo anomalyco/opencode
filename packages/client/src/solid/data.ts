@@ -55,6 +55,11 @@ import {
 import { createStore, produce, reconcile } from "solid-js/store"
 import type { SessionInbox } from "@opencode/schema/session-inbox"
 import { batch, createEffect, createMemo, createSignal, onCleanup } from "solid-js"
+import { dispatch } from "./events"
+import { createRows } from "./rows"
+import { createStream, type PartChange } from "./stream"
+import * as transcript from "./transcript"
+import { omitFileData } from "./transcript"
 
 export type DataSessionStatus = "idle" | "running"
 /**
@@ -199,14 +204,6 @@ function optimisticFiles(files: SessionPromptInput["files"]) {
   return items?.length ? items : undefined
 }
 
-// Keeps an empty `data:<mime>;base64,` URI so the item still says what it was. It is built from `mime` because any
-// slice of the original URI is a V8 sliced string that keeps the whole payload alive.
-function omitFileData(content: [ToolContent, ...ToolContent[]]): [ToolContent, ...ToolContent[]] {
-  const omit = (item: ToolContent): ToolContent =>
-    item.type === "file" && item.uri.startsWith("data:") ? { ...item, uri: `data:${item.mime};base64,` } : item
-  return [omit(content[0]), ...content.slice(1).map(omit)]
-}
-
 const hasFileData = (part: Extract<SessionMessageInfo, { type: "assistant" }>["content"][number]) =>
   part.type === "tool" &&
   "content" in part.state &&
@@ -245,8 +242,6 @@ function before(history: SessionMessageInfo[], fetched: SessionMessageInfo[]) {
   const at = history.findIndex((item) => item.id === fetched[0]?.id)
   return at < 0 ? undefined : history.slice(0, at)
 }
-
-type PartChange = "updated" | "ended" | "progress"
 
 // A read can miss a live transition and still know more about a sibling part. Match the same
 // identities as the stream: a tool call ID, or a zero-based ordinal within text or reasoning.
@@ -691,23 +686,6 @@ export function createData(config: CreateDataInput) {
     })
   }
 
-  // Text and reasoning parts whose start this client saw. A part already open when its message was
-  // read comes back empty and missed its earlier deltas, so it waits for its ended event's full text.
-  // A part that arrives with text already has its prefix, so later deltas still extend it.
-  const streaming = new Map<string, "live" | "reloaded">()
-  const streamKey = (kind: string, data: { assistantMessageID: string; ordinal: number }) =>
-    `${data.assistantMessageID}:${kind}:${data.ordinal}`
-  const clearStreaming = (sessionID: string, keep?: (id: string, key: string) => boolean | undefined) => {
-    const ids = messageIndex.get(sessionID)
-    if (!ids) return
-    for (const key of streaming.keys()) {
-      const id = key.slice(0, key.indexOf(":"))
-      if (!ids.has(id)) continue
-      const state = keep?.(id, key)
-      if (state === undefined) streaming.delete(key)
-      if (state === false) streaming.set(key, "reloaded")
-    }
-  }
   const message = {
     changed(sessionID: string, id: string) {
       const read = messageReads.get(sessionID)?.rows
@@ -722,11 +700,7 @@ export function createData(config: CreateDataInput) {
         }),
       )
     },
-    append(messages: SessionMessageInfo[], index: Map<string, number>, item: SessionMessageInfo) {
-      if (index.has(item.id)) return
-      index.set(item.id, messages.length)
-      messages.push(item)
-    },
+    append: transcript.append,
     insert(sessionID: string, item: SessionMessageInfo) {
       message.update(sessionID, (draft, index) => {
         if (!index.has(item.id)) messageReads.get(sessionID)?.rows.set(item.id, "added")
@@ -769,31 +743,36 @@ export function createData(config: CreateDataInput) {
       result.session.message.invalidate(sessionID)
       refresh(() => result.session.message.sync(sessionID))
     },
-    activeAssistant(messages: SessionMessageInfo[]) {
-      const item = messages.findLast((item) => item.type === "assistant" && !item.time.completed)
-      return item?.type === "assistant" ? item : undefined
-    },
+    activeAssistant: transcript.activeAssistant,
     clearRetry(sessionID: string, messages: SessionMessageInfo[]) {
-      const item = messages.findLast((item) => item.type === "assistant")
-      if (item?.type !== "assistant" || !item.retry) return
+      const item = transcript.latestAssistant(messages)
+      if (!item?.retry) return
       message.changed(sessionID, item.id)
       item.retry = undefined
     },
-    shell(messages: SessionMessageInfo[], shellID: string) {
-      const item = messages.findLast((item) => item.type === "shell" && item.shellID === shellID)
-      return item?.type === "shell" ? item : undefined
-    },
-    compaction(messages: SessionMessageInfo[]) {
-      const item = messages.findLast((item) => item.type === "compaction" && item.status === "running")
-      return item?.type === "compaction" ? item : undefined
-    },
-    reindex(messages: SessionMessageInfo[], index: Map<string, number>, start: number) {
-      for (let position = start; position < messages.length; position++) {
-        const item = messages[position]
-        if (item) index.set(item.id, position)
-      }
-    },
+    shell: transcript.shell,
+    compaction: transcript.compaction,
+    reindex: transcript.reindex,
   }
+
+  const stream = createStream({
+    message,
+    omitFiles,
+    refreshUsageLimits,
+    trackPart: (sessionID, key, change) => messageReads.get(sessionID)?.parts.set(key, change),
+    reading: (sessionID) => messageReads.has(sessionID),
+    messageIDs: (sessionID) => messageIndex.get(sessionID),
+  })
+  const rows = createRows({
+    message,
+    loaded: (sessionID) => store.session.message[sessionID] !== undefined,
+    removePending,
+    observeCompaction: (sessionID, inputID) => compacting.get(sessionID)?.observed.add(inputID),
+    fallbackCompaction: (sessionID, id) => {
+      const read = messageReads.get(sessionID)
+      if (read) read.fallback ??= id
+    },
+  })
 
   function index(sessionID: string) {
     const existing = messageIndex.get(sessionID)
@@ -874,7 +853,7 @@ export function createData(config: CreateDataInput) {
     messageReads.delete(sessionID)
     messageLoads.delete(sessionID)
     compactionSeq.delete(sessionID)
-    clearStreaming(sessionID)
+    stream.clear(sessionID)
     messageIndex.delete(sessionID)
     anchored.delete(sessionID)
     stranded.delete(sessionID)
@@ -975,6 +954,7 @@ export function createData(config: CreateDataInput) {
       if ((compactionSeq.get(event.data.sessionID) ?? -1) >= event.durable.seq) return
       compactionSeq.set(event.data.sessionID, event.durable.seq)
     }
+    if (dispatch(stream.handlers, event) || dispatch(rows, event)) return
     switch (event.type) {
       case "server.connected": {
         const updates = new Map<string, DataSessionStatus | undefined>()
@@ -1248,260 +1228,6 @@ export function createData(config: CreateDataInput) {
           time: { created: event.created },
         })
         return
-      case "session.synthetic":
-        message.insert(event.data.sessionID, {
-          id: SessionMessage.ID.fromEvent(event.id),
-          type: "synthetic",
-          text: event.data.text,
-          description: event.data.description,
-          metadata: event.data.metadata,
-          time: { created: event.created },
-        })
-        return
-      case "session.shell.started":
-        message.insert(event.data.sessionID, {
-          id: SessionMessage.ID.fromEvent(event.id),
-          type: "shell",
-          shellID: event.data.shell.id,
-          command: event.data.shell.command,
-          status: event.data.shell.status,
-          exit: event.data.shell.exit,
-          metadata:
-            event.data.shell.metadata.background === true ? { ...event.metadata, background: true } : event.metadata,
-          time: { created: event.created },
-        })
-        return
-      case "session.shell.ended":
-        if (!store.session.message[event.data.sessionID]) return
-        message.update(event.data.sessionID, (draft) => {
-          const match = message.shell(draft, event.data.shell.id)
-          if (!match) return
-          match.status = event.data.shell.status
-          match.exit = event.data.shell.exit
-          match.output = event.data.output
-          match.time.completed = event.created
-        })
-        return
-      case "session.step.started":
-        message.update(event.data.sessionID, (draft, index) => {
-          const position = index.get(event.data.assistantMessageID)
-          const existing = position === undefined ? undefined : draft[position]
-          if (
-            existing?.type === "assistant" &&
-            (existing.time.completed !== undefined || event.data.started <= existing.time.created)
-          )
-            return
-          message.changed(event.data.sessionID, event.data.assistantMessageID)
-          if (existing?.type === "assistant") {
-            existing.agent = event.data.agent
-            existing.model = event.data.model
-            existing.credentialID = event.data.credentialID
-            existing.retry = undefined
-            existing.error = undefined
-            existing.finish = undefined
-            existing.rawFinish = undefined
-            existing.native = undefined
-            existing.time.created = event.data.started
-            existing.time.firstToken = undefined
-            existing.time.streamed = undefined
-            existing.time.completed = undefined
-            if (event.data.snapshot) existing.snapshot = { ...existing.snapshot, start: event.data.snapshot }
-            return
-          }
-          const currentAssistant = message.activeAssistant(draft)
-          if (currentAssistant) {
-            message.changed(event.data.sessionID, currentAssistant.id)
-            currentAssistant.time.completed = event.created
-          }
-          // A failed stream can project retry state onto an assistant that already completed.
-          message.clearRetry(event.data.sessionID, draft)
-          message.append(draft, index, {
-            id: event.data.assistantMessageID,
-            type: "assistant",
-            agent: event.data.agent,
-            model: event.data.model,
-            credentialID: event.data.credentialID,
-            metadata: event.metadata,
-            content: [],
-            snapshot: event.data.snapshot ? { start: event.data.snapshot } : undefined,
-            time: { created: event.data.started },
-          })
-        })
-        return
-      case "session.step.streamed":
-        message.editAssistant(event.data.sessionID, event.data.assistantMessageID, (assistant) => {
-          assistant.time.streamed = event.created
-        })
-        return
-      case "session.step.first-token":
-        message.editAssistant(event.data.sessionID, event.data.assistantMessageID, (assistant) => {
-          assistant.time.firstToken = event.created
-        })
-        return
-      case "session.step.ended": {
-        message.editAssistant(event.data.sessionID, event.data.assistantMessageID, (assistant) => {
-          assistant.time.completed = event.created
-          assistant.finish = event.data.finish
-          assistant.rawFinish = event.data.rawFinish
-          assistant.native = event.data.native
-          assistant.cost = event.data.cost
-          assistant.tokens = event.data.tokens
-          if (event.data.snapshot) assistant.snapshot = { ...assistant.snapshot, end: event.data.snapshot }
-        })
-        return
-      }
-      case "session.step.failed":
-        // A budget refusal means the cached usage limits are out of date, which is what the refusal sends people to.
-        if (
-          event.location &&
-          (event.data.error.type === "provider.budget-limit" || event.data.error.type === "provider.model-budget-limit")
-        )
-          refreshUsageLimits(event.location)
-        message.editAssistant(event.data.sessionID, event.data.assistantMessageID, (assistant) => {
-          assistant.time.completed = event.created
-          assistant.finish = event.data.finish ?? "error"
-          assistant.rawFinish = event.data.rawFinish
-          assistant.native = event.data.native
-          assistant.error = event.data.error
-          assistant.retry = undefined
-          if (event.data.cost !== undefined && event.data.tokens !== undefined) {
-            assistant.cost = event.data.cost
-            assistant.tokens = event.data.tokens
-          }
-        })
-        return
-      case "session.text.started":
-      case "session.reasoning.started":
-      case "session.text.delta":
-      case "session.reasoning.delta":
-      case "session.text.ended":
-      case "session.reasoning.ended":
-        message.editAssistant(event.data.sessionID, event.data.assistantMessageID, (assistant) => {
-          const kind = event.type.startsWith("session.text.") ? "text" : "reasoning"
-          const parts =
-            kind === "text"
-              ? assistant.content.filter((part) => part.type === "text")
-              : assistant.content.filter((part) => part.type === "reasoning")
-          const key = streamKey(kind, event.data)
-          const changes = messageReads.get(event.data.sessionID)?.parts
-          if (event.type === "session.text.started" || event.type === "session.reasoning.started") {
-            if (event.data.ordinal < parts.length) return
-            if (event.data.ordinal > parts.length) return message.missed(event.data.sessionID)
-            streaming.set(key, "live")
-            changes?.set(key, "updated")
-            assistant.content.push(
-              event.type === "session.text.started"
-                ? { type: "text", text: "" }
-                : { type: "reasoning", text: "", native: event.data.native, time: { created: event.created } },
-            )
-            return
-          }
-          const part = parts[event.data.ordinal]
-          if (part?.type === "reasoning" && part.time?.completed !== undefined) return
-          if (event.type === "session.text.delta" || event.type === "session.reasoning.delta") {
-            if (!part || assistant.time.completed !== undefined || event.data.ordinal !== parts.length - 1) return
-            if (streaming.get(key) !== "live" && part.text === "") return
-            part.text += event.data.delta
-            changes?.set(key, "updated")
-            return
-          }
-          const reloaded = streaming.get(key) === "reloaded"
-          streaming.delete(key)
-          if (!part) {
-            // A reload can replace a stream we saw start with just its empty placeholder.
-            const last = parts.at(-1)
-            if (reloaded && !messageReads.has(event.data.sessionID) && last?.type === "text" && last.text === "")
-              last.text = event.data.text
-            return message.missed(event.data.sessionID)
-          }
-          part.text = event.data.text
-          changes?.set(key, "ended")
-          if (part.type === "text") return
-          part.time = { created: part.time?.created ?? event.created, completed: event.created }
-          if (event.data.native !== undefined) part.native = event.data.native
-        })
-        return
-      case "session.tool.input.started":
-        message.editAssistant(event.data.sessionID, event.data.assistantMessageID, (assistant) => {
-          if (assistant.content.some((part) => part.type === "tool" && part.id === event.data.id)) return
-          messageReads.get(event.data.sessionID)?.parts.set(`${assistant.id}:tool:${event.data.id}`, "updated")
-          assistant.content.push({
-            type: "tool",
-            id: event.data.id,
-            name: event.data.name,
-            time: { created: event.created },
-            state: { status: "streaming", input: "" },
-          })
-        })
-        return
-      case "session.tool.input.delta":
-        message.editTool(event, (tool) => {
-          if (tool.state.status !== "streaming") return
-          tool.state.input += event.data.delta
-          return "updated"
-        })
-        return
-      case "session.tool.input.ended":
-        message.editTool(event, (tool) => {
-          if (tool.state.status !== "streaming") return
-          tool.state.input = event.data.text
-          return "ended"
-        })
-        return
-      case "session.tool.called":
-        message.editTool(event, (tool) => {
-          if (tool.state.status !== "streaming") return
-          tool.time.ran = event.created
-          tool.executed = event.data.executed
-          tool.native = event.data.native
-          tool.state = { status: "running", input: event.data.input, metadata: {} }
-          return "updated"
-        })
-        return
-      case "session.tool.progress":
-        message.editTool(event, (tool) => {
-          if (tool.state.status !== "running") return
-          tool.state.metadata = event.data.metadata
-          return "progress"
-        })
-        return
-      case "session.tool.success":
-        message.editTool(event, (tool) => {
-          if (tool.state.status === "streaming") return message.missed(event.data.sessionID)
-          if (tool.state.status !== "running") return
-          tool.state = {
-            status: "completed",
-            input: tool.state.input,
-            metadata: event.data.metadata,
-            content: omitFiles() ? omitFileData(event.data.content) : [...event.data.content],
-          }
-          tool.executed = event.data.executed || tool.executed === true
-          if (event.data.native) tool.native = { ...tool.native, ...event.data.native }
-          tool.time.completed = event.created
-          return "ended"
-        })
-        return
-      case "session.tool.failed":
-        message.editTool(event, (tool) => {
-          if (tool.state.status !== "streaming" && tool.state.status !== "running") return
-          tool.state = {
-            status: "error",
-            error: event.data.error,
-            input: typeof tool.state.input === "string" ? {} : tool.state.input,
-            metadata: event.data.metadata,
-            content: omitFiles() && event.data.content ? omitFileData(event.data.content) : event.data.content,
-          }
-          tool.executed = event.data.executed || tool.executed === true
-          if (event.data.native) tool.native = { ...tool.native, ...event.data.native }
-          tool.time.completed = event.created
-          return "ended"
-        })
-        return
-      case "session.retry.scheduled":
-        message.editAssistant(event.data.sessionID, event.data.assistantMessageID, (assistant) => {
-          assistant.retry = { attempt: event.data.attempt, at: event.data.at, error: event.data.error }
-        })
-        return
       case "session.execution.started":
         setSessionActive(event.data.sessionID, "running")
         // Revalidate so `time.busy` follows the projected execution start.
@@ -1509,20 +1235,6 @@ export function createData(config: CreateDataInput) {
         result.session.invalidate(event.data.sessionID)
         refresh(() => result.session.sync(event.data.sessionID))
         return
-      case "session.compaction.started": {
-        if (event.data.inputID) removePending(event.data.sessionID, event.data.inputID)
-        const id = event.data.inputID ?? SessionMessage.ID.fromEvent(event.id)
-        message.insert(event.data.sessionID, {
-          id,
-          type: "compaction",
-          status: "running",
-          reason: event.data.reason,
-          summary: "",
-          time: { created: event.created },
-        })
-        if (event.data.inputID) compacting.get(event.data.sessionID)?.observed.add(event.data.inputID)
-        return
-      }
       case "session.execution.succeeded":
       case "session.execution.failed":
       case "session.execution.interrupted":
@@ -1613,76 +1325,6 @@ export function createData(config: CreateDataInput) {
         })
         sync.invalidate(`session.message:${event.data.sessionID}`)
         refresh(() => result.session.message.sync(event.data.sessionID))
-        return
-      case "session.compaction.delta":
-        if (!store.session.message[event.data.sessionID]) return
-        message.update(event.data.sessionID, (draft) => {
-          const current = message.compaction(draft)
-          if (current?.status === "running") current.summary += event.data.text
-        })
-        return
-      case "session.compaction.ended":
-        message.update(event.data.sessionID, (draft, index) => {
-          const position = draft.findLastIndex((item) => item.type === "compaction" && item.status === "running")
-          const current = draft[position]
-          const id = current?.id ?? SessionMessage.ID.fromEvent(event.id)
-          message.changed(event.data.sessionID, id)
-          if (current?.type === "compaction") {
-            Object.assign(current, {
-              status: "completed",
-              reason: event.data.reason,
-              model: event.data.model,
-              credentialID: event.data.credentialID,
-              native: event.data.native,
-              summary: event.data.text,
-              cost: event.data.cost,
-              tokens: event.data.tokens,
-            })
-            return
-          }
-          const read = messageReads.get(event.data.sessionID)
-          if (read) read.fallback ??= id
-          message.append(draft, index, {
-            id,
-            type: "compaction",
-            status: "completed",
-            reason: event.data.reason,
-            model: event.data.model,
-            credentialID: event.data.credentialID,
-            native: event.data.native,
-            summary: event.data.text,
-            cost: event.data.cost,
-            tokens: event.data.tokens,
-            time: { created: event.created },
-          })
-        })
-        return
-      case "session.compaction.failed":
-        if (event.data.inputID) removePending(event.data.sessionID, event.data.inputID)
-        message.update(event.data.sessionID, (draft, index) => {
-          const position = draft.findLastIndex((item) => item.type === "compaction" && item.status === "running")
-          const current = draft[position]
-          const failed: Extract<SessionMessageInfo, { type: "compaction"; status: "failed" }> = {
-            id: current?.id ?? event.data.inputID ?? SessionMessage.ID.fromEvent(event.id),
-            type: "compaction",
-            status: "failed",
-            reason: event.data.reason,
-            error: event.data.error,
-            metadata: current?.type === "compaction" ? current.metadata : event.metadata,
-            cost: event.data.cost,
-            tokens: event.data.tokens,
-            time: current?.type === "compaction" ? current.time : { created: event.created },
-          }
-          message.changed(event.data.sessionID, failed.id)
-          if (current?.type === "compaction") {
-            draft[position] = failed
-            return
-          }
-          const read = messageReads.get(event.data.sessionID)
-          if (read && !event.data.inputID) read.fallback ??= failed.id
-          message.append(draft, index, failed)
-        })
-        if (event.data.inputID) compacting.get(event.data.sessionID)?.observed.add(event.data.inputID)
         return
       case "permission.asked":
         if (store.session.permission[event.data.sessionID]?.some((request) => request.id === event.data.id)) return
@@ -2470,7 +2112,7 @@ export function createData(config: CreateDataInput) {
               stranded.delete(sessionID)
               // Reloaded streams wait for full values. Streams updated during the read retain their prefixes.
               const next = new Map(messages.map((message, index) => [message.id, index]))
-              clearStreaming(sessionID, (id, key) => {
+              stream.clear(sessionID, (id, key) => {
                 const item = messages[next.get(id) ?? -1]
                 if (item?.type === "assistant" && item.time.completed === undefined) return live.parts.has(key)
               })
