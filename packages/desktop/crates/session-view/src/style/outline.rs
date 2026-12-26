@@ -725,6 +725,10 @@ pub(super) fn markdown_styled_wrap_split_inner(p: &Pal, a: WrapSplitArgs<'_>) ->
             windowed: split_opts.windowed,
             scope: &code_wrap.scope,
         });
+        let base = match super::reply::transform(md_src) {
+            Some(transform) => base.input_transform(transform),
+            None => base,
+        };
         let code_ok = streaming && !is_rewritten && !enhanced.is_edited();
         let md = configure(
             p,

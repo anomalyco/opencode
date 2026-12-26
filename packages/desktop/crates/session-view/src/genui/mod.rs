@@ -169,7 +169,7 @@ pub fn find_with(body: &str, query: &str, find_md: MarkdownFindFn) -> Vec<Vec<Ra
 
 fn find_impl(body: &str, query: &str, #[cfg(target_arch = "wasm32")] find_md: MarkdownFindFn) -> Vec<Vec<Range<usize>>> {
     #[cfg(not(target_arch = "wasm32"))]
-    let find_md = markdown::find_with;
+    let find_md = crate::style::reply::find;
     let case = folded();
     let Some(segs) = split_impl(body, false) else {
         return find_md(body, query, case, crate::style::REPLY_DIALECT);

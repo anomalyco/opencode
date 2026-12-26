@@ -5,8 +5,6 @@ use std::marker::PhantomData;
 use std::ops::Range;
 
 use rune::{Color, El, TextStyle, col, text};
-#[cfg(not(target_arch = "wasm32"))]
-use rune_kit::markdown;
 use rune_parts::Node;
 use rune_parts::view::{PartsResolver, outline as draw};
 
@@ -68,7 +66,7 @@ pub(super) fn find(
     #[cfg(target_arch = "wasm32")] find_md: super::MarkdownFindFn,
 ) -> Vec<Vec<Range<usize>>> {
     #[cfg(not(target_arch = "wasm32"))]
-    let find_md = markdown::find_with;
+    let find_md = crate::style::reply::find;
     find_md(words, query, super::folded(), crate::style::REPLY_DIALECT)
 }
 

@@ -23,6 +23,7 @@ pub(crate) mod diff;
 mod heading;
 mod outline;
 mod reasoning;
+pub mod reply;
 mod wrap;
 
 pub(crate) use self::reasoning::{

@@ -13,6 +13,7 @@ use std::sync::Arc;
 use opencode_kit::model::{Message, Part};
 use rune_kit::markdown::{Case, Rendered};
 use rune_kit::search::Fold;
+use session_view::style::{REPLY_DIALECT, reply};
 
 /// Minimum estimated heap bytes before handing a retired value to [`retire`]; smaller buffers drop
 /// inline without boxing or touching the shared off-UI drop queue.
@@ -558,7 +559,10 @@ impl Index {
                 None => {
                     let body = source.body(i);
                     let shows = match row.kind {
-                        Kind::Reply => Some(Arc::new(Rendered::new_with(body, session_view::style::REPLY_DIALECT))),
+                        Kind::Reply => Some(Arc::new(match reply::transform(body) {
+                            Some(t) => Rendered::new_with_transform(body, REPLY_DIALECT, &t),
+                            None => Rendered::new_with(body, REPLY_DIALECT),
+                        })),
                         Kind::UserMarkdown => Some(Arc::new(Rendered::new_with(body, session_view::user_markdown::DIALECT))),
                         Kind::Bubble | Kind::Outline => None,
                     };
@@ -627,13 +631,11 @@ impl Index {
             (Kind::UserMarkdown, None) => {
                 Rendered::new_with(body, session_view::user_markdown::DIALECT).find(body, query, Case::Folded(fold))
             }
-            (Kind::Reply, None) => {
-                rune_kit::markdown::find_with(body, query, Case::Folded(fold), session_view::style::REPLY_DIALECT)
-            }
+            (Kind::Reply, None) => reply::find(body, query, Case::Folded(fold), REPLY_DIALECT),
             #[cfg(not(target_arch = "wasm32"))]
             (Kind::Outline, _) => session_view::genui::find(body, query),
             #[cfg(target_arch = "wasm32")]
-            (Kind::Outline, _) => session_view::genui::find_with(body, query, rune_kit::markdown::find_with),
+            (Kind::Outline, _) => session_view::genui::find_with(body, query, reply::find),
         }
     }
 

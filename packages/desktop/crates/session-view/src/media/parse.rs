@@ -166,7 +166,11 @@ fn md_options() -> Options {
 
 #[inline]
 pub(crate) fn markdown_parser(src: &str) -> Parser<'_> {
-    Parser::new_ext_with_max_block_depth(src, md_options(), PARSER_MAX_BLOCK_DEPTH)
+    markdown_parser_with(src, Options::empty())
+}
+
+pub(crate) fn markdown_parser_with(src: &str, extra: Options) -> Parser<'_> {
+    Parser::new_ext_with_max_block_depth(src, md_options() | extra, PARSER_MAX_BLOCK_DEPTH)
 }
 
 /// Visits non-fenced, non-link inline code spans from Markdown in document order, stopping early
