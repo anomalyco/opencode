@@ -173,9 +173,10 @@ agents.
 
 ### Updates
 
-Control update checks from the global config. Set `update` to `"disable"` to
-skip them, `"notify"` to show available updates before installing them, or
-`"auto"` to install updates automatically. When omitted, `update` defaults to `"notify"`.
+Control checks for a new OpenCode release from the global config. Set `update`
+to `"disable"` to skip those checks, `"notify"` to show available updates before
+installing them, or `"auto"` to install updates automatically. When omitted,
+`update` defaults to `"notify"`.
 
 Automatic installation does not restart a running server. Restart it manually to activate the installed update.
 Project-level values are ignored.
@@ -185,6 +186,11 @@ Project-level values are ignored.
   "update": "notify",
 }
 ```
+
+The [web app](/cli/web) checks separately for a newer browser build served by
+the connected server. It can still show a reload prompt when `update` is
+`"disable"`. Reloading the web app does not install a new OpenCode release or
+restart the server.
 
 ### Username
 
