@@ -8,7 +8,7 @@ import { Mcp } from "@opencode/core/mcp/index"
 import { Session } from "@opencode/core/session"
 import { Tool } from "@opencode/core/tool"
 import { McpTool } from "@opencode/core/tool/mcp"
-import { Context, Effect, Exit, Layer, Schedule, Scope } from "effect"
+import { Context, Duration, Effect, Exit, Layer, Schedule, Scope } from "effect"
 import { HttpRouter, HttpServer } from "effect/http"
 import { createServer } from "node:http"
 import path from "node:path"
@@ -28,14 +28,25 @@ const authorization = `Basic ${btoa("opencode:secret")}`
 const serve = Effect.fnUntraced(function* () {
   const directory = (yield* tmpdirScoped("opencode-client-mcp-")).path
   const context = yield* Layer.build(
-    createRoutes({
-      password: "secret",
-      app: { version: "test-version" },
-      database: { path: ":memory:" },
-      models: { fetch: false },
-      config: { directory, project: false, content: "{}" },
-      fs: { filewatcher: false },
-    }).pipe(Layer.provideMerge(NodeHttpServer.layerHttpServices)),
+    createRoutes(
+      {
+        password: "secret",
+        app: { version: "test-version" },
+        database: { path: ":memory:" },
+        models: { fetch: false },
+        config: { directory, project: false, content: "{}" },
+        fs: { filewatcher: false },
+      },
+      () => [],
+      [
+        Mcp.node.replace(
+          Mcp.configured({
+            clientInfo: { name: "opencode", version: "test-version" },
+            detachGrace: Duration.millis(10),
+          }),
+        ),
+      ],
+    ).pipe(Layer.provideMerge(NodeHttpServer.layerHttpServices)),
   )
   const server = createServer()
   const http = yield* NodeHttpServer.make(() => server, { port: 0, host: "127.0.0.1" })
