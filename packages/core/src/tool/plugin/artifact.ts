@@ -2,11 +2,13 @@ export * as ArtifactTools from "./artifact.js"
 
 import { ToolFailure } from "@opencode/ai/effect"
 import type { Context } from "@opencode/plugin/effect/plugin"
+import type { Progress } from "@opencode/schema/job"
 import { optional } from "@opencode/schema/schema"
 import { FSUtil } from "@opencode/util/fs-util"
 import path from "path"
 import { Effect, Schema, Stream } from "effect"
 import { Artifact } from "../../artifact.js"
+import { ArtifactProgress } from "../../artifact/progress.js"
 import { Environment } from "../../environment/index.js"
 import { FileAccess } from "../../file-access.js"
 import { Flag } from "../../flag.js"
@@ -189,15 +191,24 @@ export const Plugin = {
     })
 
     // Publishing past this server needs an explicit allow: a blanket `"permission": "allow"` doesn't grant it.
-    const publish = (context: FileAccess.Invocation, title: string) => ({
+    const publish = (
+      context: FileAccess.Invocation,
+      title: string,
+      report: (update: Progress) => Effect.Effect<void>,
+    ) => ({
       authorize: (target: Artifact.Target) =>
-        permission.assert({
-          action: "artifact_publish",
-          resources: [`${target.destination}:${target.visibility}`],
-          save: [`${target.destination}:${target.visibility}`],
-          metadata: { title, ...target },
-          ...Permission.invocation(context),
-        }),
+        report({ phase: "authorizing", message: `Waiting for approval to publish to ${target.destination}` }).pipe(
+          Effect.andThen(
+            permission.assert({
+              action: "artifact_publish",
+              resources: [`${target.destination}:${target.visibility}`],
+              save: [`${target.destination}:${target.visibility}`],
+              metadata: { title, ...target },
+              ...Permission.invocation(context),
+            }),
+          ),
+          Effect.andThen(report({ phase: "publishing", message: "Publishing artifact" })),
+        ),
     })
 
     yield* ctx.tool
@@ -211,29 +222,29 @@ export const Plugin = {
           output: Artifact.Info,
           options: { namespace: "opencode", codemode: true },
           execute: (input, context) =>
-            source(input, context)
-              .pipe(
-                Effect.flatMap((from) =>
-                  artifacts.create(
-                    {
-                      title: input.title,
-                      files: from.files,
-                      entry: input.entry,
-                      provider: input.provider === undefined ? undefined : Artifact.ProviderID.make(input.provider),
-                      visibility: input.visibility,
-                      sessionID: context.sessionID,
-                    },
-                    publish(context, input.title),
-                  ),
-                ),
+            Effect.gen(function* () {
+              if (input.directory !== undefined)
+                yield* ArtifactProgress.report({ phase: "reading", message: `Reading folder ${input.directory}` })
+              const from = yield* source(input, context)
+              return yield* artifacts.create(
+                {
+                  title: input.title,
+                  files: from.files,
+                  entry: input.entry,
+                  provider: input.provider === undefined ? undefined : Artifact.ProviderID.make(input.provider),
+                  visibility: input.visibility,
+                  sessionID: context.sessionID,
+                },
+                publish(context, input.title, ArtifactProgress.report),
               )
-              .pipe(
-                Effect.map((info) => ({
-                  output: info,
-                  content: `Published ${info.title} (${info.id} via ${info.provider}): ${info.url}`,
-                })),
-                Effect.mapError(failure),
-              ),
+            }).pipe(
+              Effect.provideService(ArtifactProgress.Report, context.progress),
+              Effect.map((info) => ({
+                output: info,
+                content: `Published ${info.title} (${info.id} via ${info.provider}): ${info.url}`,
+              })),
+              Effect.mapError(failure),
+            ),
         })
 
         editor.add({
@@ -266,23 +277,23 @@ export const Plugin = {
           output: Artifact.Info,
           options: { namespace: "opencode", codemode: true },
           execute: (input, context) =>
-            source(input, context)
-              .pipe(
-                Effect.flatMap((from) =>
-                  artifacts.update(
-                    input.id,
-                    { title: input.title, files: from.files, entry: input.entry, sessionID: context.sessionID },
-                    { ...publish(context, input.title ?? input.id), complete: from.complete },
-                  ),
-                ),
+            Effect.gen(function* () {
+              if (input.directory !== undefined)
+                yield* ArtifactProgress.report({ phase: "reading", message: `Reading folder ${input.directory}` })
+              const from = yield* source(input, context)
+              return yield* artifacts.update(
+                input.id,
+                { title: input.title, files: from.files, entry: input.entry, sessionID: context.sessionID },
+                { ...publish(context, input.title ?? input.id, ArtifactProgress.report), complete: from.complete },
               )
-              .pipe(
-                Effect.map((info) => ({
-                  output: info,
-                  content: `Updated ${info.title} (${info.id}): ${info.url}`,
-                })),
-                Effect.mapError(failure),
-              ),
+            }).pipe(
+              Effect.provideService(ArtifactProgress.Report, context.progress),
+              Effect.map((info) => ({
+                output: info,
+                content: `Updated ${info.title} (${info.id}): ${info.url}`,
+              })),
+              Effect.mapError(failure),
+            ),
         })
 
         editor.add({
