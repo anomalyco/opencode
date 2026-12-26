@@ -282,6 +282,22 @@ function openServingCache() {
   return servingCachePromise;
 }
 
+// The cached shell for a route's address: a `<base>` at the mount, ahead of every relative URL,
+// so it loads what it would at the mount.
+async function withMountBase(response) {
+  const html = await response.text();
+  const base = `<base href="${scope.href}">`;
+  const charset = html.match(/<meta\s+charset[^>]*>/i);
+  const body = /<base\b/i.test(html)
+    ? html
+    : charset
+      ? html.replace(charset[0], `${charset[0]}${base}`)
+      : `${base}${html}`;
+  const headers = new Headers(response.headers);
+  headers.delete('content-length');
+  return new Response(body, { status: response.status, statusText: response.statusText, headers });
+}
+
 function spaTargetUrl(url, path) {
   const target = new URL('./', scope);
   const nextParams = new URLSearchParams(url.search);
@@ -552,23 +568,42 @@ self.addEventListener('fetch', event => {
     !path.startsWith('_assets/');
 
   if (isSpaNavigate) {
-    const target = spaTargetUrl(url, path);
+    // An app route (`settings`, `server/<base64>/session/<id>`) is the page itself: the server's
+    // copy (which names its way back to the mount with a `<base>`) when it is this build's, else
+    // the cached shell pointed at the mount. Only a host with neither falls back to the mount
+    // with the route as an older address's query (`?session=…`), which the app still opens.
     event.respondWith((async () => {
+      const shell = async () => {
+        const kept = await (await openServingCache()).match(INDEX_KEY);
+        return kept ? withMountBase(kept) : Response.redirect(spaTargetUrl(url, path).href, 302);
+      };
       try {
         const response = await fetch(request);
+        if (
+          response.type === 'opaqueredirect' ||
+          response.redirected ||
+          (response.status >= 300 && response.status < 400) ||
+          response.status === 401 ||
+          response.status === 403
+        ) {
+          return response;
+        }
         const ct = (response.headers.get('content-type') ?? '').toLowerCase();
-        if (ct.includes('text/html')) {
+        if (response.ok && ct.includes('text/html')) {
           const html = await response.clone().text();
-          if (html.includes('<script id="page"')) {
-            return Response.redirect(target.href, 302);
+          // Not OpenCode's page: a proxy or captive-portal login wall, passed through.
+          if (!html.includes('<script id="page"')) return response;
+          try {
+            return await verifyAndWrapIndexResponse(response);
+          } catch {
+            self.registration.update().catch(() => {});
+            return shell();
           }
         }
-        if (response.status === 404 && !/\.[a-z0-9]{1,12}$/i.test(path)) {
-          return Response.redirect(target.href, 302);
-        }
+        if (response.status === 404 && !/\.[a-z0-9]{1,12}$/i.test(path)) return shell();
         return response;
       } catch {
-        return Response.redirect(target.href, 302);
+        return shell();
       }
     })());
     return;

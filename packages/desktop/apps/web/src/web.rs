@@ -1,7 +1,8 @@
-//! The browser entry: the desktop app's window, as the page. The page's query names the server
-//! (`?server=http://127.0.0.1:4096`) and the page-safe options [`page_args`] accepts (`?session=…`,
-//! `?settings`, `?debug`, `?zoom=1.25`, `?theme=dark`); unknown or malformed query parameters are ignored so a
-//! shared link never traps the module. The page (index.html) takes a password out of its address
+//! The browser entry: the desktop app's window, as the page. The page's route opens its place
+//! (`/server/<base64 server>/session/<id>`, `/settings`, `/automations`), its query names the server
+//! (`?server=http://127.0.0.1:4096`) and the page-safe options [`page_args`] accepts (`?debug`,
+//! `?zoom=1.25`, `?theme=dark`, and an older address's `?session=…` and `?settings`); unknown or
+//! malformed query parameters and routes are ignored so a shared link never traps the module. The page (index.html) takes a password out of its address
 //! before it loads this, and hands it to [`start`].
 
 use std::cell::Cell;
@@ -134,7 +135,7 @@ pub fn start(server: Option<String>, password: Option<String>) {
     CACHED_DPR.set(device_scale());
     // The page's arguments first: the storage and the app's spec read them.
     #[cfg_attr(feature = "playground", allow(unused_mut))]
-    let (mut args, open_settings) = page_args();
+    let (mut args, opens) = page_args();
     #[cfg(not(feature = "playground"))]
     let resolved_server = server.as_deref().map(str::trim).filter(|s| !s.is_empty()).map(str::to_owned);
     #[cfg(not(feature = "playground"))]
@@ -180,7 +181,7 @@ pub fn start(server: Option<String>, password: Option<String>) {
         }
         web_api::attach_perf(app, move || {
             let mut s = web_api::new_preview_app();
-            if open_settings && !web_api::settings_open(&s) {
+            if opens == Opens::Settings && !web_api::settings_open(&s) {
                 s.open_settings();
             }
             if let Some(dpr) = CACHED_DPR.get() {
@@ -243,7 +244,7 @@ pub fn start(server: Option<String>, password: Option<String>) {
         flush_on_pagehide();
         web_api::attach_perf(app, move || {
             let mut s = web_api::new_app();
-            if open_settings && !web_api::settings_open(&s) {
+            if opens == Opens::Settings && !web_api::settings_open(&s) {
                 s.open_settings();
             }
             if let Some(dpr) = CACHED_DPR.get() {
@@ -258,7 +259,16 @@ pub fn start(server: Option<String>, password: Option<String>) {
         })
         .on_ready(move |_| {
             web_api::storage_presented();
-            handle.update_if(web_api::launch_ready);
+            handle.update_if(move |s, tx| {
+                let ready = web_api::launch_ready(s, tx);
+                // The launch restores the last tab: the address's place goes over it.
+                match opens {
+                    Opens::Settings if !web_api::settings_open(s) => s.open_settings(),
+                    Opens::Automations => web_api::open_automations(s, tx),
+                    _ => return ready,
+                }
+                true
+            });
             icons::start_lazy_load(handle.clone());
         })
         .on_rest(web_api::rest)
@@ -399,15 +409,15 @@ fn flush_on_pagehide() {
 /// filesystem flags (`?help`, `?scale=…`, `?scene=…`, `?fixture=…`, `?snap=…`), malformed values
 /// and arbitrary link parameters (`?utm_source=…`) are ignored rather than trapping before the
 /// first frame.
-fn page_args() -> (Vec<String>, bool) {
-    let Some(search) = web_sys::window().and_then(|w| w.location().search().ok()) else {
-        return (Vec::new(), false);
+fn page_args() -> (Vec<String>, Opens) {
+    let Some(location) = web_sys::window().map(|w| w.location()) else {
+        return (Vec::new(), Opens::Nothing);
     };
-    let Ok(params) = web_sys::UrlSearchParams::new_with_str(&search) else {
-        return (Vec::new(), false);
+    let Ok(params) = web_sys::UrlSearchParams::new_with_str(&location.search().unwrap_or_default()) else {
+        return (Vec::new(), Opens::Nothing);
     };
     let mut out = Vec::new();
-    let mut open_settings = false;
+    let mut opens = Opens::Nothing;
     for entry in params.entries().into_iter().flatten() {
         let pair = js_sys::Array::from(&entry);
         let (Some(key), value) = (pair.get(0).as_string(), pair.get(1).as_string().unwrap_or_default()) else { continue };
@@ -437,9 +447,7 @@ fn page_args() -> (Vec<String>, bool) {
                 out.push("--egg-seed".into());
                 out.push(value);
             }
-            "settings" => {
-                open_settings = !matches!(value.as_str(), "0" | "false");
-            }
+            "settings" if !matches!(value.as_str(), "0" | "false") => opens = Opens::Settings,
             "debug" | "reduced-motion" | "sidebar-closed" | "read-only" | "no-plugins" | "plugins-eager" | "no-stream" => {
                 if !matches!(value.as_str(), "0" | "false") {
                     out.push(["--", key.as_str()].concat());
@@ -448,5 +456,28 @@ fn page_args() -> (Vec<String>, bool) {
             _ => {}
         }
     }
-    (out, open_settings)
+    // The route under the page's mount, the address the app gives each place (`browser_history`).
+    let path = location.pathname().unwrap_or_default();
+    let route = path.strip_prefix(browser_history::mount().as_str()).unwrap_or_default().trim_end_matches('/');
+    let mut segments = route.split('/');
+    match (segments.next(), segments.next(), segments.next(), segments.next(), segments.next()) {
+        (Some("settings"), ..) => opens = Opens::Settings,
+        (Some("automations"), None, ..) => opens = Opens::Automations,
+        (Some("server"), Some(server), Some("session"), Some(id), None)
+            if cfg!(not(feature = "playground")) && !server.is_empty() && !id.is_empty() && !out.iter().any(|a| a == "--session") =>
+        {
+            out.push("--session".into());
+            out.push(id.to_owned());
+        }
+        _ => {}
+    }
+    (out, opens)
+}
+
+/// The place the page's address opens over the app's own launch route.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Opens {
+    Nothing,
+    Settings,
+    Automations,
 }

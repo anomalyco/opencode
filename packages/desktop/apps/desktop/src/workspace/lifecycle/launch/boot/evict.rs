@@ -158,7 +158,7 @@ pub(super) fn on_live_connected(
 /// headless reads when needed.
 pub(super) fn finish_connect(s: &mut App, active_srv: &ServerKey, tx: &mut Tx) {
     // `--session <id or title words>` opens a session of the app's own server at start; in a
-    // browser, of the page's server (`?session=`, the address a session's page has).
+    // browser, of the page's server (its route `/server/<base64>/session/<id>`, or `?session=`).
     if let Some(raw) = arg("--session").filter(|_| cfg!(target_arch = "wasm32") || active_srv.is_sidecar()) {
         let already = |id: &str| matches!(&*s.route, Route::Session { id: cur, .. } if cur == id);
         let found = s.sessions.iter().find(|x| x.id == raw)

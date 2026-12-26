@@ -370,9 +370,45 @@ pub fn dismiss_touch_keyboard_tx(s: &mut App, tx: &mut Tx) -> bool {
     changed || had_text_focus
 }
 
-pub fn active_session_id(s: &App) -> Option<&str> {
-    match &*s.route {
-        Route::Session { id, .. } => Some(id.as_str()),
-        _ => None,
+/// Where the window is, as the page's address names it: the web app's routes (`/`, `/settings`,
+/// `/automations`, `/new-session`, `/server/<base64 server>/session/<id>`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Page<'a> {
+    Home,
+    Settings,
+    Automations,
+    NewSession,
+    Session { server: &'a str, id: &'a str },
+}
+
+impl Page<'_> {
+    /// The address under the page's mount, without a leading `/`: empty for Home.
+    pub fn path(&self) -> String {
+        match self {
+            Page::Home => String::new(),
+            Page::Settings => "settings".to_owned(),
+            Page::Automations => "automations".to_owned(),
+            Page::NewSession => "new-session".to_owned(),
+            Page::Session { server, id } => {
+                ["server/", &opencode_kit::servers::key::base64_url_encode(server.as_bytes()), "/session/", id].concat()
+            }
+        }
     }
+}
+
+/// The page the window shows; Settings over any route.
+pub fn page(s: &App) -> Page<'_> {
+    if s.settings_open() {
+        return Page::Settings;
+    }
+    match &*s.route {
+        Route::Home => Page::Home,
+        Route::Automations => Page::Automations,
+        Route::Draft(_) => Page::NewSession,
+        Route::Session { server, id } => Page::Session { server: server.as_str(), id },
+    }
+}
+
+pub fn open_automations(s: &mut App, tx: &mut Tx) {
+    crate::surfaces::automations::open(s, tx);
 }

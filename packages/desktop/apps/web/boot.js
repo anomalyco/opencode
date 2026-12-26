@@ -48,26 +48,22 @@ const readBoundedBody = typeof boundedBody === 'function' ? boundedBody : async 
   return { status: response.status, headers: [...response.headers], body, type: response.type ?? 'default', redirected: !!response.redirected, exceeded, limit, length };
 };
 
-// Normalize bare mount paths (`/rune` -> `/rune/`) and legacy slashless SPA routes
-// (`/settings` -> `/?settings=`, `/server/local/session/ses_...` -> `/?session=ses_...`)
-// before kicking off any fetches.
-const mountPath = new URL('.', import.meta.url).pathname;
-const needsSlash = !/\/$|\.html$/.test(location.pathname);
+// Normalize a bare mount path (`/rune` -> `/rune/`) before kicking off any fetches. Any other path
+// under the mount is the app's own route (`settings`, `server/<base64>/session/<id>`): the server
+// gave this page a `<base>` back to the mount, which is pinned absolute here so relative URLs
+// (fonts, chunks, `api/`) keep resolving there once the app moves the address to another route.
+const mountUrl = new URL('.', import.meta.url);
+const mountPath = mountUrl.pathname;
+const needsSlash = `${location.pathname}/` === mountPath;
 if (needsSlash) {
-  if (location.pathname !== mountPath && location.pathname.startsWith(mountPath)) {
-    const relPath = location.pathname.slice(mountPath.length).replace(/^\/+|\/+$/g, '');
-    const nextParams = new URLSearchParams(location.search);
-    const sessionMatch = relPath.match(/(?:^|\/)session\/(ses_[A-Za-z0-9_-]+)(?:\/|$)/);
-    if (sessionMatch && !nextParams.has('session')) {
-      nextParams.set('session', sessionMatch[1]);
-    } else if ((relPath === 'settings' || relPath.startsWith('settings/')) && !nextParams.has('settings')) {
-      nextParams.set('settings', '');
-    }
-    const qs = nextParams.toString();
-    location.replace(`${mountPath}${qs ? `?${qs}` : ''}${location.hash}`);
-  } else {
-    location.replace(`${location.pathname}/${location.search}${location.hash}`);
+  location.replace(`${mountPath}${location.search}${location.hash}`);
+} else {
+  let base = document.querySelector('base');
+  if (!base) {
+    base = document.createElement('base');
+    document.head.prepend(base);
   }
+  base.href = mountUrl.href;
 }
 
 const PAGE = JSON.parse(document.querySelector('#page')?.textContent ?? '{}');
@@ -212,7 +208,7 @@ function resolvePageServer() {
     }
     return { kind: 'ok', url: resolved, explicit: true };
   }
-  const mountBase = new URL('./', location.href).href.replace(/\/+$/, '');
+  const mountBase = mountUrl.href.replace(/\/+$/, '');
   return { kind: 'ok', url: mountBase, explicit: false };
 }
 
@@ -451,7 +447,7 @@ dispatchLocale({ type: 'start', promise: new Promise(r => { resolveLocale = r; }
 if (!needsSlash) setStatus(hasWasm ? { kind: 'loading' } : { kind: 'error', key: 'rune.web.needsWasm' });
 
 // ── Explicit token storage & candidate/verified state machine (same-origin credentials pass) ─
-const folder = location.pathname.replace(/[^/]*$/, '') || '/';
+const folder = mountPath;
 function clearLegacyCookies() {
   const secure = location.protocol === 'https:' ? '; Secure' : '';
   for (const name of ['opencode-rune-signin', 'opencode-rune-server']) {
@@ -758,7 +754,8 @@ function startFirstReads(base, token) {
   clearFirstReads();
   const auth = authOf(token);
   const paths = ['/api/project', '/api/session?parentID=null&archived=false&order=desc&limit=500', '/api/session/active'];
-  const rawSid = (params.get('session')?.trim() ?? '').replace(/^@session:/, '');
+  const routeSid = location.pathname.slice(mountPath.length).match(/^server\/[^/]+\/session\/([^/]+)\/?$/)?.[1];
+  const rawSid = (params.get('session')?.trim() || routeSid || '').replace(/^@session:/, '');
   const sessionPath = /^ses_[A-Za-z0-9_-]+$/.test(rawSid) ? `/api/session/${encodeURIComponent(rawSid)}/message?limit=12&order=desc` : null;
   if (sessionPath) paths.push(sessionPath);
   const map = new Map();
@@ -1052,7 +1049,7 @@ async function recoverWasmMismatch(err, phase, onFatalError) {
   if (!reg && !sw.controller) return false;
   if (safeGetItem('sessionStorage', WASM_MISMATCH_KEY) === '1') return false;
   if (!safeSetItem('sessionStorage', WASM_MISMATCH_KEY, '1')) return false;
-  const scope = new URL('./', location.href);
+  const scope = mountUrl;
   const scopePart = encodeURIComponent(scope.pathname);
   const prefix = `rune-v2:${scopePart}:`;
   const stagePrefix = `rune-v2-stage:${scopePart}:`;
