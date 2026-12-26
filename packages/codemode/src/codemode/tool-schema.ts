@@ -195,7 +195,14 @@ const renderSchema = (
       return "{}"
     }
     const members = alternatives.map((item) => renderSchema(item, nested, depth + 1, seen))
-    if (members.some((member) => member === "unknown")) return "unknown"
+    if (members.some((member) => member === "unknown")) {
+      // Alternatives that only constrain, such as `{ required: ["id"] }`, leave the properties beside them.
+      const constraints =
+        members.every((member) => member === "unknown") &&
+        !alternatives.some((item) => hasUnresolvedRef(item, nested.definitions))
+      if (!constraints || Object.keys(schema.properties ?? {}).length === 0) return "unknown"
+      return renderSchema({ ...schema, anyOf: undefined, oneOf: schema.anyOf && schema.oneOf }, nested, depth + 1, seen)
+    }
     return intersection([
       members.join(" | "),
       renderSchema({ ...schema, anyOf: undefined, oneOf: undefined }, nested, depth + 1, seen),

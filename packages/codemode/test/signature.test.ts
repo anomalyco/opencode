@@ -777,6 +777,16 @@ describe("union schemas render every alternative", () => {
     ).toBe("{ x: never; label: string }")
   })
 
+  test("keeps properties beside alternatives that only list required fields", () => {
+    const schema = { type: "object", properties: { id: { type: "string" }, name: { type: "string" } } }
+    const required = [{ required: ["id"] }, { required: ["name"] }]
+    expect(jsonSchemaToTypeScript({ ...schema, anyOf: required })).toBe("{ id?: string; name?: string }")
+    expect(jsonSchemaToTypeScript({ ...schema, oneOf: required })).toBe("{ id?: string; name?: string }")
+    const url = { type: "object", properties: { url: { type: "string" } } }
+    expect(jsonSchemaToTypeScript({ ...schema, anyOf: required, oneOf: [url] })).toContain("url?: string")
+    expect(jsonSchemaToTypeScript({ ...schema, anyOf: [{ $ref: "https://example.com/schema" }] })).toBe("unknown")
+  })
+
   test("keeps string enums with other values alongside numbers", () => {
     expect(
       jsonSchemaToTypeScript({
