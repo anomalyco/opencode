@@ -1062,7 +1062,7 @@ describe("Code Mode opencode:// fetch", () => {
     ])
   })
 
-  test("asks as the opencode api command that would make the same call", async () => {
+  test("asks under the opencode_api permission with method and canonical path", async () => {
     const asked: Array<{ action: string; resources: ReadonlyArray<string>; save?: ReadonlyArray<string> }> = []
     const sent: Array<string> = []
     const handle = api((request) => Effect.sync(() => (sent.push(request.url), Response.json({ ok: true }))))
@@ -1079,16 +1079,16 @@ describe("Code Mode opencode:// fetch", () => {
     expect(await run(permissionService({ assert: (input) => Effect.sync(() => void asked.push(input)) }))).toBe("sent")
     expect(asked).toEqual([
       expect.objectContaining({
-        action: "shell",
-        resources: [`opencode api post /api/session/${context.sessionID}/prompt`],
-        save: ["opencode api post *"],
+        action: "opencode_api",
+        resources: [`POST /api/session/${context.sessionID}/prompt`],
+        save: ["POST *"],
       }),
     ])
     const denied = permissionService({
       assert: (input) =>
         Effect.fail(new Permission.BlockedError({ rules: [], permission: input.action, resources: input.resources })),
     })
-    expect(await run(denied)).toContain("Permission denied: shell")
+    expect(await run(denied)).toContain("Permission denied: opencode_api")
     expect(sent).toHaveLength(1)
   })
 

@@ -36,6 +36,7 @@ import type { Agent } from "./agent.js"
 import { App } from "./app.js"
 import { Bus } from "./bus.js"
 import type { CodeModeAgents } from "./codemode/agents.js"
+import { CodeModeApi } from "./codemode/api.js"
 import { CodeModeCatalog } from "./codemode/catalog.js"
 import { ServerHandoff } from "./codemode/handoff-signal.js"
 import { CodeModeRepl } from "./codemode/repl.js"
@@ -644,7 +645,11 @@ const layer = Layer.effect(
           const codemode = !codeModeEnabled
             ? undefined
             : (() => {
-                const key = `${mode.full ? "1" : "0"}${mode.repl ? "1" : "0"}\0${codemodeEntries.map(([name]) => name).join("\0")}`
+                const apiAvailable =
+                  options?.api !== undefined &&
+                  CodeModeApi.isAvailable(Context.get(options.api, CodeModeApi.Service)) &&
+                  !PermissionPolicy.isActionDenied(policy, "opencode_api")
+                const key = `${mode.full ? "1" : "0"}${mode.repl ? "1" : "0"}${apiAvailable ? "1" : "0"}\0${codemodeEntries.map(([name]) => name).join("\0")}`
                 // Discovery is immutable for a registry revision and visible tool set. Keep executors
                 // fresh, but share the inventory, whose prepared runtime and much larger rendered catalog
                 // are cached by identity, and the execute tool's definition across steps.
@@ -656,7 +661,7 @@ const layer = Layer.effect(
                 const inventory: CodeModeTool.Inventory = cached?.inventory ?? {
                   tools: new Map(codemodeEntries),
                   registry: data.tools,
-                  namespaces: data.namespaces,
+                  namespaces: apiAvailable ? withOpencodeApiHint(data.namespaces) : data.namespaces,
                   definitions: data.definitions,
                 }
                 const tool = CodeModeTool.create({
@@ -933,6 +938,17 @@ function* codeModeTools(registered: Data["tools"], paths: ReadonlyArray<string>)
 /** Whether the policy leaves Code Mode's `execute` reachable, as `snapshot` decides it. */
 export const codeModeAvailable = (policy: PermissionPolicy.Policy) =>
   !PermissionPolicy.isActionDenied(policy, "execute")
+
+const OPENCODE_API_HINT =
+  'For other OpenCode API operations (such as switching a session\'s model), load the opencode skill to use fetch("opencode:///api/...").'
+
+function withOpencodeApiHint(namespaces: ReadonlyMap<string, Tool.Namespace>): ReadonlyMap<string, Tool.Namespace> {
+  const opencode = namespaces.get("opencode")
+  if (!opencode?.description) return namespaces
+  const next = new Map(namespaces)
+  next.set("opencode", { ...opencode, description: `${opencode.description} ${OPENCODE_API_HINT}` })
+  return next
+}
 
 const CATALOG_CACHE_LIMIT = 32
 

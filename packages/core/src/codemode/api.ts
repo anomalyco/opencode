@@ -18,6 +18,8 @@ export const disabled = failing(
   'opencode:// URLs are off. In a local or dev build, enable them with OPENCODE_FLAGS=opencode_api or "experimental": { "opencode_api": true }.',
 )
 
+export const isAvailable = (api: Interface | undefined) => api !== undefined && api !== unavailable && api !== disabled
+
 export const node = makeGlobalNode({
   service: Service,
   layer: Layer.succeed(Service, unavailable),
@@ -88,7 +90,7 @@ export const allowed = [
 ] as const
 
 // HEAD and OPTIONS are intentionally omitted: no OpenAPI route declares them, and HttpRouter auto-routes HEAD to GET,
-// which would bypass `opencode api get ...` permission deny rules.
+// which would bypass `GET ...` `opencode_api` permission deny rules.
 const allowedMethods = new Set(["GET", "POST", "PUT", "PATCH", "DELETE"])
 
 const parsedAllowed = allowed.map((pattern) => {

@@ -128,6 +128,23 @@ export function permissionPresentation(
     }
   }
 
+  if (action === "opencode_api") {
+    const method = text(metadata.method)
+    const url = text(metadata.url)
+    const directory = text(metadata.directory)
+    const body = text(metadata.body)
+    const target = method && url ? `${method} ${url}` : url || resources[0] || ""
+    return {
+      icon: "%",
+      title: target ? `OpenCode API ${target}` : "OpenCode API",
+      lines: [
+        ...(target ? [`Request: ${target}`] : []),
+        ...(directory ? [`Directory: ${formatPath(directory)}`] : []),
+        ...(body ? [`Body: ${body}`] : []),
+      ],
+    }
+  }
+
   if (action === "artifact_publish") {
     return {
       icon: "↑",

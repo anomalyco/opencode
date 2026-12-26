@@ -44,10 +44,14 @@ it.live("sends Code Mode opencode:// requests to the server's own router with th
         new Request("http://opencode.local/api/session", {
           method: "POST",
           headers: { "content-type": "application/json", authorization: `Basic ${btoa("opencode:secret")}` },
-          // opencode:// asks as the opencode api command, so the session allows it without a prompt.
+          // opencode:// asks under opencode_api, so denying shell and webfetch still lets it through.
           body: JSON.stringify({
             location: { directory },
-            permissions: [{ action: "*", resource: "*", effect: "allow" }],
+            permissions: [
+              { action: "*", resource: "*", effect: "allow" },
+              { action: "shell", resource: "*", effect: "deny" },
+              { action: "webfetch", resource: "*", effect: "deny" },
+            ],
           }),
         }),
       ).then((response) => response.json()),
@@ -88,6 +92,48 @@ it.live("sends Code Mode opencode:// requests to the server's own router with th
 
     expect(result.output.error, result.output.output).toBeUndefined()
     expect(JSON.parse(result.output.output)).toEqual(["test-version", directory, "child", parent.id])
+
+    // Denying opencode_api blocks opencode:// through the real Permission.Service.
+    const deniedCreated = yield* Effect.promise(() =>
+      handler(
+        new Request("http://opencode.local/api/session", {
+          method: "POST",
+          headers: { "content-type": "application/json", authorization: `Basic ${btoa("opencode:secret")}` },
+          body: JSON.stringify({
+            location: { directory },
+            permissions: [
+              { action: "*", resource: "*", effect: "allow" },
+              { action: "opencode_api", resource: "*", effect: "deny" },
+            ],
+          }),
+        }),
+      ).then((response) => response.json()),
+    )
+    const deniedSession = Schema.decodeUnknownSync(Schema.Struct({ data: Session.Info }))(deniedCreated).data
+    const deniedResult = yield* Effect.gen(function* () {
+      const permission = yield* Permission.Service
+      const api = Context.make(CodeModeApi.Service, Context.get(app, CodeModeApi.Service)).pipe(
+        Context.add(Location.Service, yield* Location.Service),
+      )
+      return yield* CodeModeTool.create({
+        inventory: { tools: new Map() },
+        mode: CodeModeTool.plain,
+        executeTool: () => Effect.die("The program calls no tools."),
+        permission,
+        api,
+      }).execute(
+        { code: 'try { await fetch("opencode:///api/info"); return "sent" } catch (e) { return e.message }' },
+        {
+          sessionID: deniedSession.id,
+          agent: Agent.ID.make("build"),
+          messageID: SessionMessage.ID.create(),
+          id: Tool.CallID.make("call_opencode_api_denied"),
+          progress: () => Effect.void,
+          tool: noToolCalls,
+        },
+      )
+    }).pipe(Effect.provide(locations.get(Location.Ref.make({ directory: AbsolutePath.make(directory) }))))
+    expect(deniedResult.output.output).toContain("Permission denied: opencode_api")
 
     // The router-level gate blocks disallowed routes and normalization bypasses for internal callers only.
     const internal = Context.get(app, CodeModeApi.Service)

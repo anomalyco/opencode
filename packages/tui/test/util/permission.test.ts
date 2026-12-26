@@ -32,4 +32,31 @@ test("preserves permission roots and self-contained metadata", () => {
       },
     }),
   ).toMatchObject({ title: 'Publish "Report" to console:opencode.ai:org_1 (private)', lines: [] })
+  expect(
+    permissionPresentation({
+      action: "opencode_api",
+      resources: ["POST /api/session/ses_1/prompt"],
+      metadata: {
+        method: "POST",
+        url: "opencode:///api/session/ses_1/prompt",
+        directory: "/other/repo",
+        body: '{"text":"hi"}',
+      },
+    }),
+  ).toMatchObject({
+    icon: "%",
+    title: "OpenCode API POST opencode:///api/session/ses_1/prompt",
+    lines: ["Request: POST opencode:///api/session/ses_1/prompt", "Directory: /other/repo", 'Body: {"text":"hi"}'],
+  })
+  expect(
+    permissionPresentation({
+      action: "opencode_api",
+      resources: ["GET /api/info"],
+      metadata: { method: "GET", url: "opencode:///api/info" },
+    }),
+  ).toMatchObject({
+    icon: "%",
+    title: "OpenCode API GET opencode:///api/info",
+    lines: ["Request: GET opencode:///api/info"],
+  })
 })

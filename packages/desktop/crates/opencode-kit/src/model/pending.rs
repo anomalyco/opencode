@@ -21,6 +21,7 @@ pub struct PermissionAutomation {
 pub enum PermissionInput {
     Arguments(Vec<(String, String)>),
     Publish { title: String, provider: String, destination: String, visibility: String },
+    Api { method: String, url: String, directory: String, body: String },
 }
 
 /// Something a session is waiting on a person for.

@@ -385,6 +385,24 @@ fn presentation_matches_the_typescript_rules() {
         ),
         (
             show(
+                "opencode_api",
+                &["POST /api/session/ses_1/prompt"],
+                Value::Null,
+                json!({
+                    "method": "POST",
+                    "url": "opencode:///api/session/ses_1/prompt",
+                    "directory": "/project/sub",
+                    "body": "{\"text\":\"hi\"}",
+                }),
+            ),
+            (
+                "%",
+                "OpenCode API POST opencode:///api/session/ses_1/prompt",
+                vec!["Request: POST opencode:///api/session/ses_1/prompt", "Directory: sub", "Body: {\"text\":\"hi\"}"],
+            ),
+        ),
+        (
+            show(
                 "artifact_publish",
                 &[],
                 Value::Null,

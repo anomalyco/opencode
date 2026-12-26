@@ -5,6 +5,7 @@ import { CodeModeBun } from "@opencode/core/codemode/bun"
 import { CodeModeExecution } from "@opencode/core/codemode/execution"
 import { CodeModeFetch } from "@opencode/core/codemode/fetch"
 import { Location } from "@opencode/core/location"
+import { ManagedPolicy } from "@opencode/core/managed-policy"
 import { Permission } from "@opencode/core/permission"
 import { AbsolutePath } from "@opencode/core/schema"
 import { Agent } from "@opencode/schema/agent"
@@ -363,8 +364,107 @@ describe("fetch opencode:// URLs", () => {
     for (const [url] of cases) {
       expect(await run(`return await (await fetch(${JSON.stringify(url)})).text()`, { permission, api })).toBe("ok")
     }
-    expect(asked).toEqual(cases.map(([, expected]) => `opencode api get ${expected}`))
+    expect(asked).toEqual(cases.map(([, expected]) => `GET ${expected}`))
     expect(sent).toEqual(cases.map(([, expected]) => `http://opencode.local${expected}`))
+  })
+
+  test("gates opencode:// with opencode_api permission and canonical metadata", async () => {
+    const asked: Permission.AssertInput[] = []
+    const permission = permissionService({
+      assert: (request) => Effect.sync(() => void asked.push(request)),
+    })
+    const api: CodeModeApi.Interface = { fetch: () => Effect.succeed(new Response("ok")) }
+    const longBody = "x".repeat(600)
+    await run(
+      `await fetch("opencode:///api/session/../session/ses_1/prompt", {
+        method: "post",
+        headers: { "x-opencode-directory": "%2Fother%2Frepo" },
+        body: ${JSON.stringify(longBody)},
+      })
+      await fetch("opencode:///api/vcs/status?location%5Bdirectory%5D=%2Fquery%2Frepo")
+      await fetch("opencode:///api/vcs/status", { headers: { "x-opencode-directory": "/bad%zz" } })
+      await fetch("opencode:///api/session", { method: "POST", body: new URLSearchParams({ a: "1", b: "2" }) })
+      await fetch("opencode:///api/session", { method: "POST", body: new TextEncoder().encode('{"title":"hi"}') })
+      await fetch("opencode:///api/session", { method: "POST", body: new Uint8Array([0xff, 0xfe, 0xfd]) })
+      await fetch("opencode:///api/session", { method: "POST", body: new Uint8Array(2500) })
+      await fetch("opencode:///api/session", { method: "POST", body: "" })`,
+      { permission, api, directory: "/default/repo" },
+    )
+    expect(
+      asked.map((item) => ({
+        action: item.action,
+        resources: item.resources,
+        save: item.save,
+        metadata: item.metadata,
+      })),
+    ).toEqual([
+      {
+        action: "opencode_api",
+        resources: ["POST /api/session/ses_1/prompt"],
+        save: ["POST *"],
+        metadata: {
+          method: "POST",
+          url: "opencode:///api/session/ses_1/prompt",
+          directory: "/other/repo",
+          body: `${"x".repeat(500)}…`,
+        },
+      },
+      {
+        action: "opencode_api",
+        resources: ["GET /api/vcs/status?location%5Bdirectory%5D=%2Fquery%2Frepo"],
+        save: ["GET *"],
+        metadata: {
+          method: "GET",
+          url: "opencode:///api/vcs/status?location%5Bdirectory%5D=%2Fquery%2Frepo",
+          directory: "/query/repo",
+        },
+      },
+      {
+        action: "opencode_api",
+        resources: ["GET /api/vcs/status"],
+        save: ["GET *"],
+        metadata: {
+          method: "GET",
+          url: "opencode:///api/vcs/status",
+          directory: "/bad%zz",
+        },
+      },
+      {
+        action: "opencode_api",
+        resources: ["POST /api/session"],
+        save: ["POST *"],
+        metadata: { method: "POST", url: "opencode:///api/session", body: "a=1&b=2" },
+      },
+      {
+        action: "opencode_api",
+        resources: ["POST /api/session"],
+        save: ["POST *"],
+        metadata: { method: "POST", url: "opencode:///api/session", body: '{"title":"hi"}' },
+      },
+      {
+        action: "opencode_api",
+        resources: ["POST /api/session"],
+        save: ["POST *"],
+        metadata: { method: "POST", url: "opencode:///api/session", body: "<3 bytes>" },
+      },
+      {
+        action: "opencode_api",
+        resources: ["POST /api/session"],
+        save: ["POST *"],
+        metadata: { method: "POST", url: "opencode:///api/session", body: "<2500 bytes>" },
+      },
+      {
+        action: "opencode_api",
+        resources: ["POST /api/session"],
+        save: ["POST *"],
+        metadata: { method: "POST", url: "opencode:///api/session" },
+      },
+    ])
+
+    // ManagedPolicy matches `opencode_api:*` as an open tool.use action.
+    expect(
+      ManagedPolicy.toolPolicy([{ action: "tool.use", resource: "opencode_api:*", effect: "deny" }], asked[0]!)?.effect,
+    ).toBe("deny")
   })
 
   test("rejects unsupported methods before asking permission", async () => {

@@ -323,6 +323,8 @@ fn pending_heap_bytes(p: &opencode_kit::model::Pending) -> usize {
                         + sat_sum(args.iter().map(|(key, val)| key.capacity() + val.capacity())),
                     PermissionInput::Publish { title, provider, destination, visibility } =>
                         title.capacity() + provider.capacity() + destination.capacity() + visibility.capacity(),
+                    PermissionInput::Api { method, url, directory, body } =>
+                        method.capacity() + url.capacity() + directory.capacity() + body.capacity(),
                 }
             })),
         Pending::Form { id, session, directory, title, fields, kind } => {
