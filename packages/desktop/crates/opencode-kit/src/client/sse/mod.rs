@@ -23,6 +23,7 @@ use crate::wire_error::{WireError, WireKind};
 #[cfg(not(target_arch = "wasm32"))]
 mod dial;
 mod framing;
+mod mutated_paths;
 
 #[cfg(not(target_arch = "wasm32"))]
 pub(super) use dial::{ConnectedSse, ContentEncoding, dial_sse};
@@ -644,6 +645,11 @@ fn prepare_tool_event(
             && te.raw_metadata.is_some_and(has_file_mutation_meta);
         (None, mutates, header_input)
     };
+    let mutated_paths = if mutates_files_meta && te.kind == ToolEventKind::Success {
+        te.raw_metadata.and_then(mutated_paths::scan)
+    } else {
+        None
+    };
     Incoming::ToolEvent(Arc::new(PreparedToolEvent {
         kind: te.kind,
         session_id: te.session_id.into_owned(),
@@ -651,6 +657,7 @@ fn prepare_tool_event(
         id: te.id.into_owned(),
         wire_name,
         mutates_files_meta,
+        mutated_paths,
         header_input,
         location: te.location.map(owned_location),
         hub_at_us: None,
