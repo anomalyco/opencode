@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use crate::probe::Endpoint;
+use crate::probe::{Endpoint, local_url};
 
 /// How long a sidecar without terminals stays valid.
 const EMPTY_TTL_MS: f64 = 30_000.0;
@@ -28,7 +28,7 @@ pub async fn prepare(transport: Arc<dyn Transport>, file: &Path, info: &Registra
     if read(file).is_some_and(|existing| existing.current() && existing.from(info)) {
         return;
     }
-    let Ok(client) = Endpoint::new(&info.url, info.password.clone()).client(transport) else { return };
+    let Ok(client) = Endpoint::new(local_url(&info.url), info.password.clone()).client(transport) else { return };
     let handoff_timeout = HANDOFF_TIMEOUT.max(timeout);
     let handoff = match tokio::time::timeout(handoff_timeout, client.experimental_persistent_pty_handoff()).await {
         Ok(Ok(output)) => match output.handoff {
@@ -254,5 +254,23 @@ mod tests {
         assert_eq!(environment(&file).1, None);
         write(&format!(r#"{{"source":{{"pid":9,"url":"u"}},"handoff":{{"ticket":"t"}},"expiresAt":{later}}}"#));
         assert_eq!(environment(&file).1, None);
+    }
+
+    #[tokio::test]
+    async fn prepare_dials_loopback_for_wildcard_registration_and_keeps_source_url() {
+        let dir = opencode_util::temp::tempdir().unwrap();
+        let file = dir.path().join("service.json");
+        let wildcard = Registration { url: "http://0.0.0.0:4096".to_owned(), ..info(9) };
+        std::fs::write(&file, serde_json::to_string(&wildcard).unwrap()).unwrap();
+        let server = Arc::new(Server::default().reply(HANDOFF_URL, Reply::json(200, handoff_body())));
+        prepare(server.clone(), &file, &wildcard, Duration::from_secs(1)).await;
+        let urls: Vec<String> = server.requests().into_iter().map(|(url, _)| url).collect();
+        assert_eq!(urls, [HANDOFF_URL]);
+        let (_, value) = environment(&file);
+        let value: Value = serde_json::from_str(&value.expect("handoff matches wildcard registration")).unwrap();
+        assert_eq!(value["ticket"], "t");
+        let text = std::fs::read_to_string(sidecar(&file)).unwrap();
+        let published: Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(published["source"]["url"], "http://0.0.0.0:4096");
     }
 }

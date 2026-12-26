@@ -9,7 +9,7 @@ use base64::Engine as _;
 use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio::process::{Child, ChildStdin, Command};
 
-use crate::probe::Endpoint;
+use crate::probe::{Endpoint, local_url};
 #[cfg(unix)]
 use crate::stop::{self, Signal};
 
@@ -81,7 +81,7 @@ pub async fn start(command: &[OsString], cwd: &Path, print_logs: bool) -> Result
     };
     server.endpoint.url = serde_json::from_str::<serde_json::Value>(&ready)
         .ok()
-        .and_then(|value| value.get("url")?.as_str().map(str::to_owned))
+        .and_then(|value| value.get("url")?.as_str().map(local_url))
         .ok_or_else(|| Error(format!("Invalid standalone server ready line: {ready}")))?;
     Ok(server)
 }
