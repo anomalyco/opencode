@@ -481,7 +481,7 @@ With vLLM listening at `http://127.0.0.1:8000`, select a discovered model with t
 ```
 
 OpenCode checks `/health`, refreshes `/v1/models` in the background, uses the reported `max_model_len` as the context
-limit, and includes only model cards owned by `vllm`.
+limit, and includes only model cards owned by `vllm` or `vllm-frontend-rs`.
 
 Discovered models advertise text input and output, but not vision or tools. vLLM enables tool calling with server flags
 such as `--enable-auto-tool-choice` and `--tool-call-parser`, which discovery does not report.
