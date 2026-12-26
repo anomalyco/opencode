@@ -1358,6 +1358,8 @@ declare module "opencode:plugin" {
     subtask?: boolean
   }
 
+  export type ConfigCompactionBuffer = ConfigCompactionPercent | number
+
   export type ConfigCompactionPercent = string
 
   export type ConfigDirectoryEncoded = {
@@ -1459,7 +1461,7 @@ declare module "opencode:plugin" {
       keep?: {
         tokens?: number
       }
-      buffer?: ConfigCompactionPercent | number
+      buffer?: ConfigCompactionBuffer
     }
     skills?: string[]
     commands?: Record<string, ConfigCommandEncoded>
@@ -5104,6 +5106,9 @@ declare module "opencode:plugin" {
       config: {
         update: (input?: {
           shell?: string | null
+          compaction?: {
+            buffer?: ConfigCompactionBuffer | null
+          }
           agents?: Record<string, {
             model?: ConfigModelShort | null
           }>

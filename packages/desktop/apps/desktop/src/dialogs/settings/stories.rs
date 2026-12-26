@@ -168,6 +168,16 @@ rune_register::register!(crate::scenes::SCENE_LIST: crate::scenes::Scene = [
     ("settings-shortcuts", |s| on(s, Page::Shortcuts)),
     ("settings-pairing", |s| on(s, Page::Plugin("pairing.pairing".into()))),
     ("settings-server", |s| on(s, Page::Servers)),
+    // Server preferences as a global config sets them, compacting with 20,000 tokens free (a
+    // threshold the list doesn't name); fixture runs read no server.
+    ("settings-server-preferences", |s| {
+        use crate::settings::pages::servers::{Shells, compaction::Buffer};
+        on(s, Page::Servers);
+        let servers = &mut s.kernel.slots.get_mut(&super::SETTINGS_PAGES).servers;
+        let key = opencode_kit::servers::ServerKey::sidecar();
+        servers.shells.insert(key.clone(), Shells { list: vec![("/bin/zsh".into(), "zsh".into(), true), ("/bin/bash".into(), "bash".into(), true)], current: "zsh".into() });
+        servers.compaction.insert(key, Buffer::Tokens(20_000));
+    }),
     ("settings-experimental", |s| on(s, Page::Experimental)),
     ("settings-about", |s| on(s, Page::About)),
     // Settings search for "notif": its results in the rail, Preferences beside them.

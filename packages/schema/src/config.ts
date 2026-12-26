@@ -129,8 +129,12 @@ const AgentPatch = Schema.Struct({
   model: Schema.NullOr(ConfigModel.Short).pipe(optional),
 })
 
+/** Fields absent from a patch are left as they are; `null` removes one. */
 export const Patch = Schema.Struct({
   shell: Schema.NullOr(Schema.String).pipe(optional),
+  compaction: Schema.Struct({
+    buffer: Schema.NullOr(ConfigCompaction.Buffer).pipe(optional),
+  }).pipe(optional),
   agents: Schema.Record(Schema.NonEmptyString, AgentPatch).pipe(optional),
   experimental: Schema.Struct({
     mcp_apps: Schema.NullOr(Schema.Boolean).pipe(optional),
