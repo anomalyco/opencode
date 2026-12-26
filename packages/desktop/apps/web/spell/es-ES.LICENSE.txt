@@ -1,0 +1,17 @@
+es_ES Hunspell Dictionary
+Version from LibreOffice/dictionaries (es/es_ES.aff, es/es_ES.dic)
+https://github.com/LibreOffice/dictionaries
+
+Spanish dictionary developed and maintained by Santiago Bosio together with
+the LibreOffice/Apache OpenOffice Spanish dictionary community (see
+README_hunspell_es.txt in the same repository for the full list of
+contributors).
+
+The dictionary (the affix file and the word list) is distributed under a
+triple disjunctive license scheme: GNU GPL version 3 or later, GNU LGPL
+version 3 or later, or MPL version 1.1 or later. You may select freely under
+which of these licenses you will use it.
+
+  GNU GPL v3 or later:  https://www.gnu.org/licenses/gpl-3.0.en.html
+  GNU LGPL v3 or later: https://www.gnu.org/licenses/lgpl-3.0.en.html
+  MPL 1.1 or later:     https://www.mozilla.org/en-US/MPL/1.1/

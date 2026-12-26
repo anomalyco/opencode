@@ -129,8 +129,10 @@ pub fn start(server: Option<String>, password: Option<String>) {
     opencode_ui::style::set_pointer(pointer & 1 != 0, pointer & 2 != 0);
     let cpu_only = initial_cpu_canvas_only();
     opencode_ui::style::set_permanent_cpu_canvas(cpu_only);
-    // The dictionaries beside the page (`spell/`, scripts/web.ps1).
-    rune::spell::set_web_dictionaries(&["en-US"]);
+    // The dictionaries beside the page (`spell/`, scripts/web.ps1). Which of them a field checks
+    // is the user's pick in its Spellcheck Languages menu or, until then, the browser's own
+    // preferred languages.
+    rune::spell::set_web_dictionaries(&["en-US", "es-ES"]);
     CACHED_DPR.set(device_scale());
     // The page's arguments first: the storage and the app's spec read them.
     #[cfg_attr(feature = "playground", allow(unused_mut))]

@@ -1468,6 +1468,13 @@ The complete license, source credits, and verbatim component notices ship in `ap
   distributed as widely as possible.
   ```
 
+The browser client (`apps/web`) also ships the **es_ES Hunspell Dictionary** (from **LibreOffice/dictionaries**, `https://github.com/LibreOffice/dictionaries`) in `apps/web/spell/es-ES.aff` and `apps/web/spell/es-ES.dic`.
+
+The complete license and source credits ship in `apps/web/spell/es-ES.LICENSE.txt` (and `spell/es-ES.LICENSE.txt` in browser distributions):
+
+- **Spanish dictionary:** developed and maintained by Santiago Bosio and the LibreOffice/Apache OpenOffice Spanish dictionary community
+- **License:** triple disjunctive scheme, GNU GPL version 3 or later, GNU LGPL version 3 or later, or MPL version 1.1 or later (the user may choose)
+
 ---
 
 ## 5. Native & Vendored Engines
