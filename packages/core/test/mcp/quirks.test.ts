@@ -429,6 +429,30 @@ describe("MCP protocol quirks", () => {
     }).pipe(Effect.provideService(McpClient.ProbeTimeout, 50)),
   )
 
+  for (const [protocol, pool, expected] of [
+    ["auto", false, ["private", "initialize", "private"]],
+    ["auto", true, ["shared", "initialize", "private", "initialize", "private"]],
+    ["2026-07-28", false, ["private", "private"]],
+  ] as const)
+    it.live(`a modern-only stdio server gets a fresh probe after missing discovery (${protocol}, pool: ${pool})`, () =>
+      Effect.gen(function* () {
+        const cwd = (yield* tmpdirScoped()).path
+        const log = path.join(cwd, "handshakes")
+        const fixture = new ConfigMCP.Local({
+          type: "local",
+          command: [process.execPath, path.join(import.meta.dir, "fixture/late-discovery.ts"), log, protocol],
+          cwd,
+          protocol,
+          pool,
+          // The 100ms startup exceeds the auto probe budget but fits within pinned discovery.
+          timeout: { startup: 500 },
+        })
+        const place = yield* (yield* world).open({ servers: { fixture } })
+        expect(yield* place.settled("fixture")).toEqual({ status: "connected" })
+        expect((yield* Effect.promise(() => Bun.file(log).text())).trim().split("\n")).toEqual([...expected])
+      }).pipe(Effect.provideService(McpClient.ProbeTimeout, 50)),
+    )
+
   it.live("a local server runs in its cwd, resolved from the Location, with its environment", () =>
     Effect.gen(function* () {
       const directory = (yield* tmpdirScoped()).path
