@@ -3,7 +3,7 @@
 use std::rc::Rc;
 
 use opencode_i18n::t;
-use opencode_kit::model::{AutomationAction, AutomationOutcome, AutomationStatus, AutomationTarget, AutomationTrigger};
+use opencode_kit::model::{AutomationAction, AutomationInfo, AutomationOutcome, AutomationStatus, AutomationTarget, AutomationTrigger};
 use opencode_kit::servers::ServerKey;
 use opencode_ui::palette::{Pal, kit};
 use opencode_ui::widgets::button;
@@ -51,13 +51,14 @@ fn run_entry_action(s: &mut dyn AutomationsHost, target: &Entry, action: EntryAc
         }
         EntryAction::Delete => {
             tx.instant();
-            let (key, server, id, name) = (
+            let (key, server, id, name, event) = (
                 target.key.clone(),
                 target.server.clone(),
                 target.row.id.clone(),
                 target.row.name.clone(),
+                matches!(target.row.trigger, AutomationTrigger::Event { .. }),
             );
-            super::ask_delete(s, key, server, id, name);
+            super::ask_delete(s, key, server, id, name, event);
         }
         EntryAction::Fix => super::fix_in_session(s, target, tx),
     }
@@ -154,7 +155,7 @@ fn inspector_inner(s: &dyn AutomationsHost, ops: &dyn DetailOps, p: &Pal, entry:
                     row().w_full().flex_wrap().gap(6.0).center_y()
                         .child(text(relative_time(at, s.now_minute_ms())).font(META).color(p.muted))
                         .child(text("·").font(META).color(p.faint))
-                        .child(instant_with_zone(p, format_date(at), at, &info.tz, META))
+                        .child(instant_with_zone(p, format_date(at), at, info, META))
                 }),
                 body: out,
                 kind: Body::Output,
@@ -202,7 +203,7 @@ fn header(p: &Pal, entry: &Rc<Entry>, spec: HeaderSpec, ops: &dyn DetailOps) -> 
         status_pill(p.danger, true, text(t!("automations.note.failed")).font(BODY).color(p.danger))
     } else if expired && let Some(at) = info.expires {
         let template = t!("automations.endedOn", date = SLOT);
-        sentence(template, instant_with_zone(p, format_date(at), at, &info.tz, BODY), p.muted)
+        sentence(template, instant_with_zone(p, format_date(at), at, info, BODY), p.muted)
     } else if live {
         status_pill(p.success, true, text(t!("automations.note.live")).font(BODY).color(p.success))
     } else if info.status == AutomationStatus::Paused {
@@ -225,7 +226,7 @@ fn header(p: &Pal, entry: &Rc<Entry>, spec: HeaderSpec, ops: &dyn DetailOps) -> 
         }
     } else if let Some((before, time, after)) = trigger_time_span(info, &entry.trigger) {
         let time_el = match at_trigger_instant(info) {
-            Some(at_ms) => instant_with_zone(p, time, at_ms, &info.tz, BODY),
+            Some(at_ms) => instant_with_zone(p, time, at_ms, info, BODY),
             None => time_with_zone(p, time, &info.tz, BODY),
         };
         let mut r = row().key("auto-when-trigger").center_y().shrink().min_w(0.0);
@@ -408,7 +409,7 @@ fn details(s: &dyn AutomationsHost, ops: &dyn DetailOps, p: &Pal, entry: &Entry)
             .center_y()
             .child(text(relative_time(at, s.now_minute_ms())).font(META).color(p.muted))
             .child(text("·").font(META).color(p.faint))
-            .child(instant_with_zone(p, format_date(at), at, &info.tz, META));
+            .child(instant_with_zone(p, format_date(at), at, info, META));
         rows = rows.child(field(p, t!("automations.nextRunLabel"), next_val));
     }
     let shown = s.tilde(&entry.server, &info.directory);
@@ -430,7 +431,7 @@ fn details(s: &dyn AutomationsHost, ops: &dyn DetailOps, p: &Pal, entry: &Entry)
     if info.status != AutomationStatus::Done
         && let Some(at) = info.expires
     {
-        rows = rows.child(field(p, t!("automations.expires"), instant_with_zone(p, format_date(at), at, &info.tz, META)));
+        rows = rows.child(field(p, t!("automations.expires"), instant_with_zone(p, format_date(at), at, info, META)));
     }
     rows
 }
@@ -447,8 +448,8 @@ fn time_with_zone(p: &Pal, words: String, tz: &str, font: rune::TextStyle) -> El
     text(words).font(font).color(p.text).help(tz.to_owned()).help_above()
 }
 
-fn instant_with_zone(p: &Pal, words: String, at_ms: i64, tz: &str, font: rune::TextStyle) -> El {
-    let (primary, secondary) = instant_zone_tooltip(at_ms, tz);
+fn instant_with_zone(p: &Pal, words: String, at_ms: i64, info: &AutomationInfo, font: rune::TextStyle) -> El {
+    let (primary, secondary) = instant_zone_tooltip(at_ms, info);
     let el = text(words).font(font).color(p.text).help(primary).help_above();
     match secondary {
         Some(row) => el.help_row(row),

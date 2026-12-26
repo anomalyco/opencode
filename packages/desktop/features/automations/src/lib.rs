@@ -47,6 +47,7 @@ pub enum DeleteModal {
         server: ServerKey,
         id: String,
         name: String,
+        event: bool,
     },
 }
 
@@ -210,6 +211,7 @@ pub fn open_new_automation(s: &mut dyn AutomationsHost, prompt: Option<&str>, tx
 /// failing automation (`packages/app/src/automations/model.ts:171-181`, `opencode#67373`).
 pub fn fix_in_session(s: &mut dyn AutomationsHost, entry: &source::Entry, tx: &mut Tx) {
     let row = &entry.row;
+    let event = matches!(row.trigger, opencode_kit::model::AutomationTrigger::Event { .. });
     let output = row.last_output.as_deref().map(str::trim).filter(|o| !o.is_empty());
     let prompt = match output {
         Some(out) => {
@@ -219,8 +221,13 @@ pub fn fix_in_session(s: &mut dyn AutomationsHost, entry: &source::Entry, tx: &m
             } else {
                 out.to_owned()
             };
-            opencode_i18n::t!("automations.fixPromptWithError", name = row.name, id = row.id, error = tail)
+            if event {
+                opencode_i18n::t!("rune.automations.fixEventPromptWithError", name = row.name, id = row.id, error = tail)
+            } else {
+                opencode_i18n::t!("automations.fixPromptWithError", name = row.name, id = row.id, error = tail)
+            }
         }
+        None if event => opencode_i18n::t!("rune.automations.fixEventPrompt", name = row.name, id = row.id),
         None => opencode_i18n::t!("automations.fixPrompt", name = row.name, id = row.id),
     };
     if entry.server != *s.active_server() {
@@ -247,8 +254,8 @@ pub fn delete_modal_open(s: &dyn AutomationsHost) -> bool {
     !matches!(s.automations().delete_modal, DeleteModal::Closed)
 }
 
-pub fn ask_delete(s: &mut dyn AutomationsHost, key: String, server: ServerKey, id: String, name: String) {
-    s.automations_mut().delete_modal = DeleteModal::Confirm { key, server, id, name };
+pub fn ask_delete(s: &mut dyn AutomationsHost, key: String, server: ServerKey, id: String, name: String, event: bool) {
+    s.automations_mut().delete_modal = DeleteModal::Confirm { key, server, id, name, event };
 }
 
 pub fn cancel_delete(s: &mut dyn AutomationsHost, tx: &mut Tx) -> bool {

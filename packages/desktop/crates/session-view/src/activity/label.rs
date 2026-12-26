@@ -250,7 +250,14 @@ impl<'s> Counts<'s> {
         }
     }
 
-    fn record_summary(&mut self, raw_name: &'s str, summary: &'s opencode_kit::model::ToolSummary, rule: rules::Rule, script_steps: bool) {
+    fn record_summary(
+        &mut self,
+        raw_name: &'s str,
+        summary: &'s opencode_kit::model::ToolSummary,
+        rule: rules::Rule,
+        script_steps: bool,
+        skip_automation: bool,
+    ) {
         match rule.mode {
             Mode::Edit => {
                 self.set_flag(Self::FLAG_EDIT);
@@ -268,15 +275,19 @@ impl<'s> Counts<'s> {
                 bump(&mut self.runs, 1);
             }
             Mode::Tool => {
-                self.set_flag(Self::FLAG_TOOL);
                 let name = rules::current_name(raw_name);
                 if name == crate::turns::codemode::CODEMODE_LLM_TOOL {
+                    self.set_flag(Self::FLAG_TOOL);
                     bump(&mut self.model_calls, 1);
                 } else if let Some((ns, _)) = crate::turns::codemode::split_tool_namespace(name) {
-                    if self.seen_namespaces.insert(ns) {
-                        self.direct_namespaces.push(ns);
+                    if !(skip_automation && ns == "automation") {
+                        self.set_flag(Self::FLAG_TOOL);
+                        if self.seen_namespaces.insert(ns) {
+                            self.direct_namespaces.push(ns);
+                        }
                     }
                 } else {
+                    self.set_flag(Self::FLAG_TOOL);
                     let title = crate::turns::tool_title(name);
                     self.use_tool(title, script_steps && title == name);
                 }
@@ -299,7 +310,7 @@ impl<'s> Counts<'s> {
 
     /// Expands an `execute` script's pre-extracted `metadata.toolCalls` facts directly into `self`
     /// (`stepFacts`, `packages/session-ui/src/timeline/facts.ts:307-350`, `opencode#66650`).
-    fn record_script_summary(&mut self, summary: &'s opencode_kit::model::ToolSummary) -> bool {
+    fn record_script_summary(&mut self, summary: &'s opencode_kit::model::ToolSummary, skip_automation: bool) -> bool {
         let Some(exec) = summary.execute() else { return false };
         let g = &exec.group;
         if !g.any {
@@ -319,6 +330,9 @@ impl<'s> Counts<'s> {
             bump(n, by);
         }
         for tool in &g.tools {
+            if skip_automation && crate::turns::codemode::split_tool_namespace(tool).is_some_and(|(ns, _)| ns == "automation") {
+                continue;
+            }
             self.set_flag(Self::FLAG_TOOL);
             let title = crate::turns::tool_title(tool);
             self.use_tool(title, title == tool.as_ref());
@@ -397,6 +411,11 @@ pub fn activity_with<'s>(steps: &[Step<'s>], script_steps: bool) -> Option<Activ
 /// Like [`activity_with`], reusing precomputed `work_events(steps)`.
 pub fn activity_with_work<'s>(steps: &[Step<'s>], work: &[Event], script_steps: bool) -> Option<Activity> {
     use opencode_i18n::{plural, t};
+    let event_notices = steps
+        .iter()
+        .filter(|st| matches!(st, Step::Notice(n) if matches!(n.kind, opencode_kit::model::NoticeKind::Event(_))))
+        .count();
+    let skip_automation = event_notices > 0;
     let mut counts = Counts::default();
     let mut fallback_scripts: Vec<&str> = Vec::new();
     let mut non_fallback_calls = false;
@@ -412,7 +431,7 @@ pub fn activity_with_work<'s>(steps: &[Step<'s>], work: &[Event], script_steps: 
         }
         // A flattened error describes the calls alongside it, not an extra command.
         if (script_steps || sum.script_error()) && rule.name == "execute" {
-            if counts.record_script_summary(sum) {
+            if counts.record_script_summary(sum, skip_automation) {
                 non_fallback_calls = true;
             } else {
                 // A stepless script counts as itself only when nothing else in its group counts,
@@ -423,10 +442,16 @@ pub fn activity_with_work<'s>(steps: &[Step<'s>], work: &[Event], script_steps: 
             continue;
         }
         non_fallback_calls = true;
-        counts.record_summary(t.name, sum, rule, script_steps);
+        counts.record_summary(t.name, sum, rule, script_steps, skip_automation);
     }
     let (buckets, _) = events::summarize_shells(work);
     let launched: Vec<String> = buckets.iter().map(|b| events::launch_count(b.verb, b.count)).collect();
+    let event_clause = (event_notices > 0).then(|| {
+        clause("event", Some(event_notices), plural!("rune.activity.event", event_notices))
+    });
+    let event_car = event_clause
+        .as_ref()
+        .map(|c| car("event", t!("rune.activity.received"), Vec::new(), vec![c.clone()]));
     // The files a script changed count as files where they are placed in the group, after direct
     // edits (`activityFacts`), and name the group as edits do.
     let mut other_script_files = false;
@@ -448,6 +473,23 @@ pub fn activity_with_work<'s>(steps: &[Step<'s>], work: &[Event], script_steps: 
     // (`packages/session-ui/src/timeline-next/tools/activity-label.ts:53-59`).
     let edits = |m: Mode| m == Mode::Edit && !counts.files.is_empty();
     let Some(mode) = PRIORITY.into_iter().find(|&m| edits(m) || (!(m == Mode::Edit && script_steps) && counts.has_mode(m))) else {
+        if let Some(ev) = event_car {
+            let main_clause = ev.clauses[0].clone();
+            let main = main_clause.text.clone();
+            let mut cars = vec![ev];
+            cars.extend(buckets.iter().map(shell_car));
+            return Some(Activity {
+                verb: t!("rune.activity.received").to_owned(),
+                chips: Vec::new(),
+                main_clauses: vec![main_clause],
+                main,
+                others: launched.clone(),
+                other_clauses: buckets.iter().zip(&launched).map(|(b, text)| shell_clause(b, text.clone())).collect(),
+                other_chips: Vec::new(),
+                other_chips_verb: None,
+                cars,
+            });
+        }
         let first = buckets.first()?;
         let main = plural!("ui.timeline.event.shells", first.count);
         return Some(Activity {
@@ -525,7 +567,16 @@ pub fn activity_with_work<'s>(steps: &[Step<'s>], work: &[Event], script_steps: 
     let mut main = String::with_capacity(main_clauses.iter().map(|c| c.text.len() + 2).sum());
     push_joined(&mut main, main_clauses.iter().map(|c| c.text.as_str()), ", ");
     let launched_clauses = buckets.iter().zip(&launched).map(|(b, text)| shell_clause(b, text.clone()));
-    let other_clauses: Vec<Clause> = PRIORITY.into_iter().filter(|m| *m != mode).flat_map(others_of).chain(launched_clauses).collect();
+    let event_other = event_clause.map(|c| {
+        clause("event", c.count, format!("{} {}", t!("rune.activity.received"), c.text))
+    });
+    let other_clauses: Vec<Clause> = PRIORITY
+        .into_iter()
+        .filter(|m| *m != mode)
+        .flat_map(others_of)
+        .chain(launched_clauses)
+        .chain(event_other)
+        .collect();
     let others = other_clauses.iter().map(|c| c.text.clone()).collect();
     let direct_namespaces: Vec<String> = counts.direct_namespaces.into_iter().map(str::to_owned).collect();
     let (chips, other_chips) = if mode == Mode::Tool {
@@ -534,7 +585,7 @@ pub fn activity_with_work<'s>(steps: &[Step<'s>], work: &[Event], script_steps: 
         (Vec::new(), direct_namespaces)
     };
     let other_chips_verb = (!other_chips.is_empty()).then(|| t!("ui.timeline.activity.usedOther").to_owned());
-    // Build self-verbed priority-ordered train cars: Edit -> Run -> Tool -> Explore -> Shells.
+    // Build self-verbed priority-ordered train cars: Edit -> Run -> Tool -> Explore -> Shells -> Event.
     // Crucially, Explore keeps "Read 2 files, 1 search" (or "Explored 1 search" when 0 reads)
     // untouched when Ran or Edited promotes in front — zero renames, zero verb swaps!
     let mut cars: Vec<Car> = Vec::new();
@@ -553,5 +604,8 @@ pub fn activity_with_work<'s>(steps: &[Step<'s>], work: &[Event], script_steps: 
         cars.push(car("explore", verb, Vec::new(), explore_main));
     }
     cars.extend(buckets.iter().map(shell_car));
+    if let Some(ev) = event_car {
+        cars.push(ev);
+    }
     Some(Activity { verb: mode_verb(mode).to_owned(), chips, main, main_clauses, others, other_clauses, other_chips, other_chips_verb, cars })
 }

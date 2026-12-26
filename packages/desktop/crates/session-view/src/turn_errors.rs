@@ -675,7 +675,7 @@ pub(crate) fn notice_in_row_impl<S: TimelineHost>(
             )
         }
         NoticeKind::Idle(_) => col(),
-        NoticeKind::Instructions { .. } | NoticeKind::Restart | NoticeKind::Job { .. } | NoticeKind::Text(_) => {
+        NoticeKind::Instructions { .. } | NoticeKind::Restart | NoticeKind::Job { .. } | NoticeKind::Text(_) | NoticeKind::Event(_) => {
             if s.timeline_tiles() {
                 crate::activity::notice_glyph::tile(s, p, session_of(s), n, row_key)
             } else {

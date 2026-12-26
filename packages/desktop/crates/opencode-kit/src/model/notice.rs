@@ -81,6 +81,8 @@ pub enum NoticeKind {
     /// `body`: trimmed report output/error for a finished Code Mode script (bounded at
     /// `MAX_JOB_BODY_BYTES`; stays smaller than `Finished` so `size_of::<NoticeKind>()` is unchanged).
     Job { id: String, description: String, script: Option<Outcome>, required: bool, body: Option<Box<str>> },
+    /// An MCP event automation wake (`metadata.automation.trigger == "event"`).
+    Event(String),
     Text(String),
     /// The run ended (an `idle` message): never shown as a notice, it closes the turn whose changed
     /// files Changed files lists, and carries the structured error on `outcome: "failed"` when the
@@ -448,6 +450,9 @@ fn kind(ty: &str, m: &Value) -> Option<NoticeKind> {
                     d.to_owned()
                 })
                 .or_else(|| bg.as_ref().and_then(super::BackgroundResult::fallback_description))?;
+            if source == Some("automation") && m["metadata"]["automation"]["trigger"].as_str() == Some("event") {
+                return Some(NoticeKind::Event(text));
+            }
             NoticeKind::Text(text)
         }
         _ => return None,
