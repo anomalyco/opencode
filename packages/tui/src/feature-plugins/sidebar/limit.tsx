@@ -23,7 +23,7 @@ export function SidebarLimit(props: { context: Plugin.Context }) {
   return (
     <Show when={state()}>
       {(value) => (
-        <box>
+        <box flexShrink={0}>
           <text fg={theme.text.base}>
             <b>Limit</b>
           </text>
