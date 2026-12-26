@@ -66,6 +66,11 @@ export interface Interface {
 
 export class Service extends Context.Service<Service, Interface>()("@opencode/PluginHooks") {}
 
+/** True during read-only context inspection (e.g. context-usage estimates); side-effectful built-in hooks skip work. */
+export const ReadOnly = Context.Reference<boolean>("@opencode/PluginHooks/ReadOnly", {
+  defaultValue: () => false,
+})
+
 const layer = Layer.effect(
   Service,
   Effect.gen(function* () {

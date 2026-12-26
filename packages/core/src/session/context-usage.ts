@@ -1,6 +1,6 @@
 export * as SessionContextUsage from "./context-usage.js"
 
-import type { ContentPart, Message, ToolDefinition } from "@opencode/ai/effect"
+import { Message, SystemPart, type ContentPart, type ToolDefinition } from "@opencode/ai/effect"
 import type { Entry } from "@opencode/schema/config"
 import type { Instruction } from "@opencode/schema/instruction"
 import type { Attachment, FileAttachment } from "@opencode/schema/prompt"
@@ -9,7 +9,8 @@ import type { SessionContextUsage as SCU } from "@opencode/schema/session-contex
 import { Global } from "@opencode/util/global"
 import { isRecord } from "@opencode/util/record"
 import { and, asc, desc, eq, gte, inArray, lte, sql } from "drizzle-orm"
-import { Effect, Option, Schema } from "effect"
+import { Cause, Effect, Option, Schema } from "effect"
+import { Agent } from "../agent.js"
 import { CodeModeCatalog } from "../codemode/catalog.js"
 import { CodeModeInstructions } from "../codemode/instructions.js"
 import { Config } from "../config.js"
@@ -19,6 +20,7 @@ import { Instructions } from "../instructions/index.js"
 import { Location } from "../location.js"
 import { Mime } from "../mime.js"
 import { Model } from "../model.js"
+import { PluginHooks } from "../plugin/hooks.js"
 import { IdentityPlugin } from "../plugin/identity.js"
 import { OptimizePlugin } from "../plugin/optimize.js"
 import { SessionCompaction } from "./compaction.js"
@@ -35,6 +37,7 @@ import {
 import { SessionContext } from "./context.js"
 import { SessionErrors } from "./error.js"
 import { SessionHistory } from "./history.js"
+import { SessionHookMessage } from "./hook-message.js"
 import { SessionMessage } from "./message.js"
 import { toLLMMessages } from "./runner/to-llm-message.js"
 import type { SessionSchema } from "./schema.js"
@@ -47,7 +50,18 @@ import { SessionSystemPrompt } from "./system-prompt.js"
 type Db = Database.Interface["db"]
 type RawDraft = Omit<SCU.RawPart, "index" | "offsetTokens">
 type Slice = SCU.PromptPart & { wire: string; category: SCU.BucketID; ref: SCU.ItemRef }
-type ResolvedPrompt = { source: SCU.PromptSource; system: Slice[]; tools: SCU.PromptPart[] }
+type ResolvedPrompt = {
+  source: SCU.PromptSource
+  system: Slice[]
+  tools: SCU.PromptPart[]
+  agentID?: Agent.ID
+  toolDefs: readonly ToolDefinition[]
+}
+type HookedMessages = {
+  readonly byEntry: ReadonlyArray<readonly Message[]>
+  readonly inserted: ReadonlyArray<readonly Message[]>
+  readonly pruned: ReadonlySet<number>
+}
 type WireExtra = { gid?: string; dir?: "in" | "out"; isCm?: boolean; media?: { bytes: number; dim?: SCU.MediaDim } }
 type WireItem = WireExtra & { kind: "wire"; part: RawDraft }
 type StepEvent = {
@@ -61,6 +75,7 @@ type StepEvent = {
   reasoning: number
   cacheRead: number
   cacheWrite: number
+  pruned?: boolean
 }
 type EpochItem = WireItem | StepEvent
 type MutItem = {
@@ -260,7 +275,7 @@ const resolvePrompt = Effect.fnUntraced(function* (
     const tokens = estimateTokens(text.length, 3.5)
     return [{ label: t.name, source: `tool/${t.name}`, chars: text.length, tokens, ...(keep ? { text } : {}) }]
   })
-  return { source: sel ? "live" : "estimated", system, tools }
+  return { source: sel ? "live" : "estimated", system, tools, agentID: sel?.agent.id, toolDefs: defs }
 })
 
 const loadInstructionBlobs = Effect.fnUntraced(function* (db: Db, initial: Instruction.Values | null | undefined) {
@@ -309,7 +324,7 @@ type PutFn = (
   title: string,
   chars: number,
   tokens: number,
-  ref: SCU.ItemRef,
+  ref?: SCU.ItemRef,
   extra?: WireExtra & { meta?: string },
 ) => void
 
@@ -319,21 +334,188 @@ const makePut =
     const { meta, ...rest } = extra ?? {}
     items.push({
       kind: "wire",
-      part: { slot: "messages", wire, role, category, title, chars, tokens, ref, ...(meta ? { meta } : {}) },
+      part: {
+        slot: "messages",
+        wire,
+        role,
+        category,
+        title,
+        chars,
+        tokens,
+        ...(ref ? { ref } : {}),
+        ...(meta ? { meta } : {}),
+      },
       ...rest,
     })
   }
+
+const applyContextHooks = Effect.fnUntraced(function* (input: {
+  readonly hooks: PluginHooks.Interface
+  readonly sessionID: SessionSchema.ID
+  readonly agentID: Agent.ID
+  readonly model: Model.Ref
+  readonly entries: ReadonlyArray<{ seq: number; message: SessionMessage.MediaInfo }>
+  readonly prompt: ResolvedPrompt
+}): Effect.fn.Return<HookedMessages | undefined> {
+  const byRef = new WeakMap<object, number>()
+  const byContentRef = new WeakMap<object, number>()
+  const byMessageID = new Map<string, number>()
+  const byToolCallID = new Map<string, number>()
+  const idless: Array<{ readonly owner: number; readonly role: Message["role"]; used: boolean }> = []
+  const initialChars: number[] = Array.from({ length: input.entries.length }, () => 0)
+  const initial: Array<ReturnType<typeof SessionHookMessage.enter>> = []
+
+  input.entries.forEach((entry, ei) => {
+    const m = entry.message
+    for (const item of toLLMMessages([stubMsg(m)], input.model)) {
+      initialChars[ei] = initialChars[ei]! + item.content.reduce((s, p) => s + partChars(p), 0)
+      const requestMsg: SessionHookMessage.RequestMessage =
+        m.metadata === undefined || item.id !== m.id ? item : { ...item, metadata: m.metadata }
+      const hookMsg = SessionHookMessage.enter(requestMsg)
+      byRef.set(hookMsg, ei)
+      byContentRef.set(hookMsg.content, ei)
+      if (item.id !== undefined) byMessageID.set(item.id, ei)
+      if (item.role === "tool") {
+        for (const part of item.content) {
+          if (part.type === "tool-result") byToolCallID.set(part.id, ei)
+        }
+      }
+      if (item.role !== "tool" && item.id === undefined) {
+        idless.push({ owner: ei, role: item.role, used: false })
+      }
+      initial.push(hookMsg)
+    }
+  })
+
+  const shaped = yield* Effect.suspend(() =>
+    input.hooks.trigger("session", "context", {
+      sessionID: input.sessionID,
+      agent: input.agentID,
+      model: input.model,
+      system: input.prompt.system.map((s) => SystemPart.make(s.text ?? "")),
+      messages: initial,
+      options: {},
+      tools: Object.fromEntries(
+        input.prompt.toolDefs.map((t) => [
+          t.name,
+          { description: t.description, input: structuredClone(t.inputSchema) },
+        ]),
+      ),
+    }),
+  ).pipe(
+    Effect.provideService(PluginHooks.ReadOnly, true),
+    Effect.catchCause((cause) =>
+      Cause.hasInterruptsOnly(cause)
+        ? Effect.failCause(cause)
+        : Effect.logWarning("context-usage hook failed", { sessionID: input.sessionID, cause }).pipe(
+            Effect.as(undefined),
+          ),
+    ),
+  )
+  if (!shaped) return undefined
+
+  const decoded = shaped.messages.map((rawMsg) => ({ rawMsg, msg: SessionHookMessage.fromHook(rawMsg) }))
+  const owners: Array<number | undefined> = decoded.map((entry) => {
+    let owner = byRef.get(entry.rawMsg) ?? byContentRef.get(entry.rawMsg.content)
+    if (owner === undefined && entry.msg.role === "tool") {
+      for (const part of entry.msg.content) {
+        if (part.type === "tool-result") {
+          owner = byToolCallID.get(part.id)
+          if (owner !== undefined) break
+        }
+      }
+    }
+    if (owner === undefined && entry.msg.id !== undefined) owner = byMessageID.get(entry.msg.id)
+    if (owner !== undefined && entry.msg.id === undefined && entry.msg.role !== "tool") {
+      const slot = idless.find((item) => !item.used && item.owner === owner && item.role === entry.msg.role)
+      if (slot) slot.used = true
+    }
+    return owner
+  })
+
+  // Pass 2: match immutably cloned id-less entries (system, model-switched, native compaction) between anchored neighbors.
+  for (let i = 0; i < decoded.length; i++) {
+    if (owners[i] !== undefined) continue
+    const msg = decoded[i]!.msg
+    if (msg.id !== undefined || msg.role === "tool") continue
+    let prev = -1
+    for (let j = i - 1; j >= 0; j--) {
+      if (owners[j] !== undefined) {
+        prev = owners[j]!
+        break
+      }
+    }
+    let next = input.entries.length
+    for (let j = i + 1; j < decoded.length; j++) {
+      if (owners[j] !== undefined) {
+        next = owners[j]!
+        break
+      }
+    }
+    const slot = idless.find((item) => !item.used && item.role === msg.role && item.owner >= prev && item.owner <= next)
+    if (slot) {
+      slot.used = true
+      owners[i] = slot.owner
+    }
+  }
+
+  const byEntry: Message[][] = Array.from({ length: input.entries.length }, () => [])
+  const inserted: Message[][] = Array.from({ length: input.entries.length + 1 }, () => [])
+  let nextSlot = 0
+
+  for (let i = 0; i < decoded.length; i++) {
+    const owner = owners[i]
+    const msg = decoded[i]!.msg
+    if (owner === undefined) {
+      inserted[nextSlot]!.push(msg)
+      continue
+    }
+    byEntry[owner]!.push(msg)
+    if (owner + 1 > nextSlot) nextSlot = owner + 1
+  }
+
+  const pruned = new Set<number>()
+  for (let ei = 0; ei < input.entries.length; ei++) {
+    const afterChars = byEntry[ei]!.reduce((s, wm) => s + wm.content.reduce((cs, p) => cs + partChars(p), 0), 0)
+    if (afterChars < initialChars[ei]!) pruned.add(ei)
+  }
+  return { byEntry, inserted, pruned }
+})
 
 function projectMessages(
   entries: ReadonlyArray<{ seq: number; message: SessionMessage.MediaInfo }>,
   targetModel: Model.Ref,
   toolBlobs: ReadonlyMap<string, SessionBlob.Meta>,
   paths: GlobalPaths,
+  hooked?: HookedMessages,
 ): EpochItem[] {
   const items: EpochItem[] = []
   let mi = 0
+  let prunedSinceStep = false
 
-  for (const { seq, message: m } of entries) {
+  const emitInserted = (messages: readonly Message[] | undefined) => {
+    if (!messages) return
+    for (const wm of messages) {
+      const role = toRole(wm.role)
+      const chars = wm.content.reduce((s, p) => s + partChars(p), 0)
+      if (chars > 0) {
+        const preview = snip(Message.text(wm))
+        makePut(items, `messages[${mi}]`, role)(
+          role === "system" ? "notices" : "chat",
+          preview || (role === "system" ? "Hook system message" : "Hook message"),
+          chars,
+          estimateTokens(chars),
+        )
+      }
+      mi += 1
+    }
+  }
+
+  for (let ei = 0; ei < entries.length; ei++) {
+    emitInserted(hooked?.inserted[ei])
+    const entry = entries[ei]!
+    const seq = entry.seq
+    const m = entry.message
     if (m.type === "assistant" && m.tokens) {
       const t = m.tokens
       const prompt = nonNeg(SessionCompaction.promptTokens(t))
@@ -349,10 +531,13 @@ function projectMessages(
           reasoning: nonNeg(t.reasoning),
           cacheRead: nonNeg(t.cache.read),
           cacheWrite: nonNeg(t.cache.write),
+          ...(prunedSinceStep ? { pruned: true } : {}),
         })
+        prunedSinceStep = false
       }
     }
-    const wired = toLLMMessages([stubMsg(m)], targetModel)
+    if (hooked?.pruned.has(ei)) prunedSinceStep = true
+    const wired = hooked ? hooked.byEntry[ei]! : toLLMMessages([stubMsg(m)], targetModel)
     if (wired.length === 0) continue
 
     if (m.type === "user") {
@@ -379,7 +564,11 @@ function projectMessages(
         return entry
       }
       wm.content.forEach((p, pi) => {
-        const put = makePut(items, wm.content.length > 1 ? `messages[${mi}].content[${pi}]` : `messages[${mi}]`, "user")
+        const put = makePut(
+          items,
+          wm.content.length > 1 ? `messages[${mi}].content[${pi}]` : `messages[${mi}]`,
+          toRole(wm.role),
+        )
         if (pi < skills.length && p.type === "text") {
           const { s, index } = skills[pi]!
           put("skills", s.name, p.text.length, estimateTokens(p.text.length), msgRef(m.id, { index, name: s.name }))
@@ -415,14 +604,16 @@ function projectMessages(
         }
       })
     } else if (m.type === "synthetic") {
-      const put = makePut(items, `messages[${mi}]`, "user")
-      const slices = classifySynthetic(m, paths)
+      const put = makePut(items, `messages[${mi}]`, toRole(wired[0]!.role))
+      const text = Message.text(wired[0]!)
+      const slices = classifySynthetic(text === m.text ? m : { ...m, text }, paths)
       slices.forEach((s, i) =>
         put(s.cat, s.label, s.chars, s.est, msgRef(m.id, slices.length > 1 ? { index: i } : undefined)),
       )
     } else if (m.type === "system") {
-      const put = makePut(items, `messages[${mi}]`, "system")
-      for (const s of routeSystemUpdate(m))
+      const put = makePut(items, `messages[${mi}]`, toRole(wired[0]!.role))
+      const text = Message.text(wired[0]!)
+      for (const s of routeSystemUpdate(text === m.text ? m : { ...m, text }))
         put(
           s.cat,
           m.description || s.source || "system update",
@@ -431,16 +622,17 @@ function projectMessages(
           msgRef(m.id, s.source ? { source: s.source } : undefined),
         )
     } else if (m.type === "skill") {
-      makePut(items, `messages[${mi}]`, "user")(
+      const chars = wired[0]!.content.reduce((s, p) => s + partChars(p), 0)
+      makePut(items, `messages[${mi}]`, toRole(wired[0]!.role))(
         "skills",
         m.name,
-        m.text.length,
-        estimateTokens(m.text.length),
+        chars,
+        estimateTokens(chars),
         msgRef(m.id, { name: m.name }),
       )
     } else if (m.type === "shell") {
       const chars = wired[0]!.content.reduce((s, p) => s + partChars(p), 0)
-      makePut(items, `messages[${mi}]`, "user")(
+      makePut(items, `messages[${mi}]`, toRole(wired[0]!.role))(
         "shell",
         snip(m.command, 48) || "shell",
         chars,
@@ -569,8 +761,14 @@ function projectMessages(
         })
       })
     }
-    mi += wired.length
+    if (m.type === "compaction" || m.type === "assistant") {
+      mi += wired.length
+      continue
+    }
+    mi += 1
+    if (wired.length > 1) emitInserted(wired.slice(1))
   }
+  emitInserted(hooked?.inserted[entries.length])
   return items
 }
 
@@ -696,7 +894,7 @@ function attributeEpoch(items: readonly EpochItem[], prompt: ResolvedPrompt, top
     // when the ratio is plausible (handles Claude/Gemini/GPT tokenizers and media without model tables).
     const estSum = pendingEvs.reduce((s, e) => s + e.part.tokens, 0)
     const ratio = !isFirst && delta > 0 && estSum > 0 ? delta / estSum : 1
-    const useDelta = !isFirst && delta > 0 && estSum > 0 && ratio >= 0.3 && ratio <= 3.0
+    const useDelta = !isFirst && delta > 0 && estSum > 0 && ratio >= 0.3 && ratio <= (ev.pruned ? 1.0 : 3.0)
     let rem = delta
     pendingEvs.forEach((pe, idx) => {
       const tok = useDelta
@@ -712,7 +910,7 @@ function attributeEpoch(items: readonly EpochItem[], prompt: ResolvedPrompt, top
     for (const [cat, tok] of pending) if (tok > best) [primary, best] = [cat, tok]
     if (!primary && isFirst && prompt.system.length > 0) primary = "baseline"
     const label = (top.label || (isFirst ? "initial request" : "continuation")).slice(0, 64)
-    const { kind: _k, modelKey: _m, ...nums } = ev
+    const { kind: _k, modelKey: _m, pruned: _p, ...nums } = ev
     steps.push({
       ...nums,
       delta,
@@ -795,6 +993,7 @@ const loadAndPrepare = Effect.fnUntraced(function* (sessionID: SessionSchema.ID,
     .select({
       directory: SessionTable.directory,
       workspaceID: SessionTable.workspace_id,
+      agent: SessionTable.agent,
       model: SessionTable.model,
       epochStart: InstructionStateTable.epoch_start,
       initialValues: InstructionStateTable.initial_values,
@@ -899,16 +1098,35 @@ const loadAndPrepare = Effect.fnUntraced(function* (sessionID: SessionSchema.ID,
     ],
     { concurrency: "unbounded" },
   )
+  const targetModel = model ?? FALLBACK_MODEL
+  const hooks = Option.getOrUndefined(yield* Effect.serviceOption(PluginHooks.Service))
+  const loc = Option.getOrUndefined(yield* Effect.serviceOption(Location.Service))
+  const hasHooks =
+    hooks !== undefined &&
+    loc !== undefined &&
+    loc.directory === header.directory &&
+    loc.workspaceID === (header.workspaceID ?? undefined) &&
+    (yield* hooks.has("session", "context", targetModel.providerID))
   const prompt = yield* resolvePrompt(
     sessionID,
     model,
     header.directory,
     header.workspaceID ?? undefined,
     rawValues,
-    includeText,
+    includeText || hasHooks,
     paths,
   )
-  const items = projectMessages(visible, model ?? FALLBACK_MODEL, toolBlobs, paths)
+  const hooked = hasHooks
+    ? yield* applyContextHooks({
+        hooks,
+        sessionID,
+        agentID: prompt.agentID ?? header.agent ?? Agent.defaultID,
+        model: targetModel,
+        entries: visible,
+        prompt,
+      })
+    : undefined
+  const items = projectMessages(visible, targetModel, toolBlobs, paths, hooked)
   const lastStep = items.findLast((e): e is StepEvent => e.kind === "step")
   return {
     sessionID,
@@ -932,7 +1150,14 @@ export const get = Effect.fn("SessionContextUsage.get")(function* (
     source,
     chars,
     tokens,
-    ...(text !== undefined ? { text } : {}),
+    ...(input.includeText === true && text !== undefined ? { text } : {}),
+  }))
+  const tools = p.prompt.tools.map((t) => ({
+    label: t.label,
+    source: t.source,
+    chars: t.chars,
+    tokens: t.tokens,
+    ...(input.includeText === true && t.text !== undefined ? { text: t.text } : {}),
   }))
   const window: SCU.Window = {
     measured: attr.lastStep?.prompt ?? 0,
@@ -950,7 +1175,7 @@ export const get = Effect.fn("SessionContextUsage.get")(function* (
     window,
     cache: attr.cache,
     media: attr.media,
-    prompt: { source: p.prompt.source, system, tools: p.prompt.tools },
+    prompt: { source: p.prompt.source, system, tools },
     buckets: attr.buckets,
     steps: attr.steps,
   }

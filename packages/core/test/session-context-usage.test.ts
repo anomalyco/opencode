@@ -14,6 +14,7 @@ import { BlobV2Table } from "@opencode/core/blob-store/sql"
 import { SessionCompaction } from "@opencode/core/session/compaction"
 import { SessionContext } from "@opencode/core/session/context"
 import { SessionContextUsage } from "@opencode/core/session/context-usage"
+import { PluginHooks } from "@opencode/core/plugin/hooks"
 import { routeSystemUpdate } from "@opencode/core/session/context-usage-classify"
 import { SessionMessage } from "@opencode/core/session/message"
 import { SessionSchema } from "@opencode/core/session/schema"
@@ -542,6 +543,242 @@ describe("SessionContextUsage", () => {
           [5, "pasted.png", "image/png"],
         ])
         expect(usage.media.count).toBe(4)
+      }),
+  )
+
+  itDb.effect("applies session context hooks so pruned tool results and dropped messages reduce token estimates", () =>
+    Effect.gen(function* () {
+      const { db } = yield* Database.Service
+      const sessionID = sid("slim_dcp_prune")
+      yield* seedSession(db, sessionID)
+
+      const bigOutput = Array.from({ length: 1200 }, (_, i) => `line ${i} lorem ipsum dolor sit amet`).join("\n")
+      yield* insertMsg(db, sessionID, 1, mid("u_drop"), "user", {
+        text: "drop-me ".repeat(500),
+        time: { created: t0 },
+      })
+      yield* insertMsg(db, sessionID, 2, mid("u_keep"), "user", {
+        text: "Run shell command.",
+        time: { created: t0 + 1 },
+      })
+      yield* insertMsg(db, sessionID, 3, mid("a1"), "assistant", {
+        agent: Agent.ID.make("build"),
+        model: claudeRef,
+        finish: "tool-calls",
+        tokens: { input: 500, output: 40, reasoning: 0, cache: { read: 0, write: 0 } },
+        content: [
+          {
+            type: "tool",
+            id: "call_sh1",
+            name: "shell",
+            state: {
+              status: "completed",
+              input: { command: "cat big.log" },
+              content: [{ type: "text", text: bigOutput }],
+            },
+            time: { created: t0 + 2, ran: t0 + 3, completed: t0 + 4 },
+          },
+        ],
+        time: { created: t0 + 2, completed: t0 + 5 },
+      })
+      yield* insertMsg(db, sessionID, 4, mid("a2"), "assistant", {
+        agent: Agent.ID.make("build"),
+        model: claudeRef,
+        finish: "stop",
+        tokens: { input: 650, output: 20, reasoning: 0, cache: { read: 0, write: 0 } },
+        content: [{ type: "text", text: "Done." }],
+        time: { created: t0 + 6, completed: t0 + 7 },
+      })
+
+      const baseline = yield* SessionContextUsage.get({ sessionID })
+      const baselineShell = baseline.buckets.find((b) => b.id === "shell")!.tokens
+      expect(baselineShell).toBeGreaterThan(5000)
+
+      let sawReadOnly = false
+      const hookedEnv = Layer.mergeAll(
+        Layer.succeed(Location.Service, Location.Service.of({ directory, project })),
+        mockGlobal,
+        LayerNode.compile(PluginHooks.node),
+      )
+
+      const [usage, raw] = yield* Effect.gen(function* () {
+        const hooks = yield* PluginHooks.Service
+        yield* hooks.register("session", "context", (event) =>
+          Effect.gen(function* () {
+            sawReadOnly = yield* PluginHooks.ReadOnly
+            event.messages = event.messages
+              .filter((m) => m.id !== mid("u_drop"))
+              .map((m) =>
+                m.role === "tool"
+                  ? {
+                      ...m,
+                      content: m.content.map((p) =>
+                        p.type === "tool-result" ? { ...p, result: { type: "text" as const, value: "[pruned]" } } : p,
+                      ),
+                    }
+                  : m,
+              )
+          }),
+        )
+        return yield* Effect.all([SessionContextUsage.get({ sessionID }), SessionContextUsage.raw({ sessionID })])
+      }).pipe(Effect.scoped, Effect.provide(hookedEnv))
+
+      expect(sawReadOnly).toBe(true)
+      const prunedShell = usage.buckets.find((b) => b.id === "shell")!.tokens
+      expect(prunedShell).toBeLessThan(100)
+      expect(usage.estimatedTotal).toBeLessThan(baseline.estimatedTotal - 5000)
+      expect(usage.window.measured).toBe(650)
+      expect(usage.steps).toHaveLength(2)
+      expect(raw.parts.some((p) => p.ref?.messageID === mid("u_drop"))).toBe(false)
+      // Default get()/raw() must not leak prompt text even though hooks received system text.
+      expect(usage.prompt.system.every((s) => s.text === undefined)).toBe(true)
+      expect(usage.prompt.tools.every((t) => t.text === undefined)).toBe(true)
+      expect(raw.parts.every((p) => p.text === undefined)).toBe(true)
+      for (const b of usage.buckets) {
+        for (const it of b.items) {
+          if (!it.ref) continue
+          expect(raw.parts.some((p) => JSON.stringify(p.ref) === JSON.stringify(it.ref))).toBe(true)
+        }
+      }
+    }),
+  )
+
+  itDb.effect(
+    "handles partial pruning without delta upscaling, cloned system messages, split messages, inserted messages, mismatched locations, and hook defects",
+    () =>
+      Effect.gen(function* () {
+        const { db } = yield* Database.Service
+        const sessionID = sid("slim_hook_edge")
+        yield* seedSession(db, sessionID)
+
+        yield* insertMsg(db, sessionID, 1, mid("u1"), "user", { text: "Hello.", time: { created: t0 } })
+        yield* insertMsg(db, sessionID, 2, mid("sys1"), "system", {
+          text: "<system-update>" + "mcp-info ".repeat(200) + "</system-update>",
+          metadata: { instructionSources: ["core/mcp-guidance"] },
+          time: { created: t0 + 1 },
+        })
+        yield* insertMsg(db, sessionID, 3, mid("a1"), "assistant", {
+          agent: Agent.ID.make("build"),
+          model: claudeRef,
+          finish: "tool-calls",
+          tokens: { input: 200, output: 20, reasoning: 0, cache: { read: 0, write: 0 } },
+          content: [
+            {
+              type: "tool",
+              id: "call_part",
+              name: "shell",
+              state: {
+                status: "completed",
+                input: { command: "cat part.log" },
+                content: [{ type: "text", text: "x".repeat(35_000) }],
+              },
+              time: { created: t0 + 2, ran: t0 + 3, completed: t0 + 4 },
+            },
+          ],
+          time: { created: t0 + 2, completed: t0 + 5 },
+        })
+        // Historical delta is +10,000 (measured before partial pruning to ~4,000 tokens, ratio ~2.5).
+        yield* insertMsg(db, sessionID, 4, mid("a2"), "assistant", {
+          agent: Agent.ID.make("build"),
+          model: claudeRef,
+          finish: "stop",
+          tokens: { input: 10_200, output: 10, reasoning: 0, cache: { read: 0, write: 0 } },
+          content: [{ type: "text", text: "Hi." }],
+          time: { created: t0 + 6, completed: t0 + 7 },
+        })
+
+        const env = Layer.mergeAll(
+          Layer.succeed(Location.Service, Location.Service.of({ directory, project })),
+          mockGlobal,
+          LayerNode.compile(PluginHooks.node),
+        )
+
+        const [usage, raw] = yield* Effect.gen(function* () {
+          const hooks = yield* PluginHooks.Service
+          yield* hooks.register("session", "context", (event) =>
+            Effect.sync(() => {
+              const mapped = event.messages.flatMap((m) => {
+                if (m.id === mid("u1"))
+                  return [
+                    m,
+                    {
+                      id: mid("u1"),
+                      role: "user" as const,
+                      content: [{ type: "text" as const, text: "split ".repeat(40) }],
+                    },
+                  ]
+                if (m.role === "system")
+                  return [{ ...m, content: [{ type: "text" as const, text: "<system-update>short</system-update>" }] }]
+                if (m.role === "tool")
+                  return [
+                    {
+                      ...m,
+                      content: m.content.map((p) =>
+                        p.type === "tool-result"
+                          ? { ...p, result: { type: "text" as const, value: "y".repeat(14_000) } }
+                          : p,
+                      ),
+                    },
+                  ]
+                return [m]
+              })
+              event.messages = [{ role: "user", content: [{ type: "text", text: "injected ".repeat(100) }] }, ...mapped]
+            }),
+          )
+          return yield* Effect.all([SessionContextUsage.get({ sessionID }), SessionContextUsage.raw({ sessionID })])
+        }).pipe(Effect.scoped, Effect.provide(env))
+
+        // Partial pruning (~4k tokens) must not be upscaled back to historical 10k delta.
+        const shellTok = usage.buckets.find((b) => b.id === "shell")!.tokens
+        expect(shellTok).toBeGreaterThan(3500)
+        expect(shellTok).toBeLessThan(5000)
+
+        // Cloned id-less system message keeps its mcp bucket and ItemRef while shrinking.
+        const sysPart = raw.parts.find((p) => p.ref?.messageID === mid("sys1"))
+        expect(sysPart?.category).toBe("mcp")
+        expect(sysPart?.chars).toBe("<system-update>short</system-update>".length)
+
+        // Both the leading inserted message and the split second message of u1 are counted with contiguous wire indices.
+        const messageParts = raw.parts.filter((p) => p.slot === "messages")
+        expect(messageParts[0]?.wire).toBe("messages[0]")
+        expect(messageParts[0]?.ref).toBeUndefined()
+        expect(messageParts[0]?.tokens).toBeGreaterThan(100)
+        expect(messageParts.some((p) => p.wire === "messages[2]" && p.ref === undefined && p.tokens > 40)).toBe(true)
+        expect(usage.buckets.find((b) => b.id === "chat")!.tokens).toBeGreaterThan(150)
+
+        // Mismatched location must not run hooks.
+        let invokedOnOtherLocation = false
+        const otherDir = AbsolutePath.make("/other-project")
+        const otherEnv = Layer.mergeAll(
+          Layer.succeed(
+            Location.Service,
+            Location.Service.of({
+              directory: otherDir,
+              project: { id: Project.ID.global, directory: otherDir, canonical: otherDir },
+            }),
+          ),
+          mockGlobal,
+          LayerNode.compile(PluginHooks.node),
+        )
+        yield* Effect.gen(function* () {
+          const hooks = yield* PluginHooks.Service
+          yield* hooks.register("session", "context", () =>
+            Effect.sync(() => {
+              invokedOnOtherLocation = true
+            }),
+          )
+          yield* SessionContextUsage.get({ sessionID })
+        }).pipe(Effect.scoped, Effect.provide(otherEnv))
+        expect(invokedOnOtherLocation).toBe(false)
+
+        // Defect in a hook falls back safely to unhooked estimates.
+        const fallback = yield* Effect.gen(function* () {
+          const hooks = yield* PluginHooks.Service
+          yield* hooks.register("session", "context", () => Effect.die(new Error("boom")))
+          return yield* SessionContextUsage.get({ sessionID })
+        }).pipe(Effect.scoped, Effect.provide(env))
+        expect(fallback.window.measured).toBe(10_200)
+        expect(fallback.estimatedTotal).toBeGreaterThan(0)
       }),
   )
 })
