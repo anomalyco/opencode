@@ -4,6 +4,7 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { Effect } from "effect"
 import { SqlClient } from "effect/sql"
+import { fileJournal } from "@opencode/core/database/journal"
 import { sqliteLayer } from "@opencode/core/database/sqlite.bun"
 
 const node = Bun.which("node")
@@ -33,7 +34,7 @@ describe.skipIf(process.platform === "win32" || !node)("node sqlite client", () 
       ])
       expect({ code, stderr: code === 0 ? "" : stderr }).toEqual({ code: 0, stderr: "" })
       expect(JSON.parse(stdout.trim().split("\n").at(-1)!)).toEqual({
-        journal: "wal",
+        journal: (await Effect.runPromise(fileJournal(dir))).disableWAL ? "delete" : "wal",
         reason: "ConstraintError",
         rows: 2,
         inserted: [{ id: 1, name: "Ada" }],
