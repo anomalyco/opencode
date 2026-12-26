@@ -1,6 +1,6 @@
 #!/usr/bin/env bun
 
-import { Script } from "@opencode/script"
+import { Script } from "../packages/script/src/index.ts"
 import { $ } from "bun"
 import { rm } from "node:fs/promises"
 import path from "node:path"
