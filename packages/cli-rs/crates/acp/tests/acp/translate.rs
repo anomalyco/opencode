@@ -819,3 +819,28 @@ fn replay_rows() {
         assert!(crate::wire::matches(&actual, &expected), "{name}\n  actual:   {actual}\n  expected: {expected}");
     }
 }
+
+#[test]
+fn starts_a_command_turn_at_its_delivery_but_not_at_a_background_shell_notice() {
+    let ctx =
+        TurnContext { start: Some(TurnStart { kind: StartKind::Command, id: "msg_input".to_owned() }), ..ctx(false) };
+    let result = run(
+        &[
+            shell_notice(ROOT, "msg_notice", "sh_bg", true),
+            delivered(ROOT, "msg_notice"),
+            text_delta(ROOT, "msg_wake", "early", 0),
+            succeeded(ROOT),
+        ],
+        &ctx,
+    );
+    assert!(result.updates.is_empty(), "{:?}", result.updates);
+    assert_eq!(result.terminal, None);
+
+    let result =
+        run(&[delivered(ROOT, "msg_command"), text_delta(ROOT, "msg_reply", "reply", 0), succeeded(ROOT)], &ctx);
+    assert_matches(
+        &json!(result.updates),
+        &json!([{ "sessionUpdate": "agent_message_chunk", "content": { "type": "text", "text": "reply" } }]),
+    );
+    assert_eq!(result.terminal, Some(Terminal::Succeeded));
+}

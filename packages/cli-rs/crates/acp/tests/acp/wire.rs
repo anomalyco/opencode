@@ -606,6 +606,8 @@ impl Server {
                 let mut submission = json!({ "kind": "command", "sessionID": id });
                 merge(&mut submission, &body);
                 self.state().submissions.push(submission);
+                // The server queues the command's expanded prompt under an inbox ID of its own.
+                self.send(&turn(id, "msg_command", Vec::new()));
                 no_content()
             }
             ("POST", ["api", "session", id, "compact"]) => {

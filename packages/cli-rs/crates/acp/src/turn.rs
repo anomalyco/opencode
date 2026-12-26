@@ -1,7 +1,7 @@
 //! Each prompt runs in its own task so it can settle and respond after cancellation. A background follower tracks
 //! unfinished children and the parent turns their reports start. The next prompt inherits those children.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 use std::time::Duration;
@@ -36,6 +36,8 @@ use crate::translate::{self, Output, StartKind, Terminal, TurnContext, TurnState
 
 /// Core acknowledges an interrupt before its cleanup settles, and its shell tool waits 3 s before SIGKILL.
 pub const CANCEL_DRAIN_TIMEOUT: Duration = Duration::from_secs(5);
+/// How long a command's turn may take to show it started before ACP asks the server whether the session is running.
+const COMMAND_START_GRACE: Duration = Duration::from_millis(500);
 
 const SEEN_LIMIT: usize = 4096;
 
@@ -485,8 +487,9 @@ impl Turns {
         let _abort = AbortOnDrop(abort.clone());
         let mut joined = result.clone();
         let work = async {
+            let children = lock(&turn.state).children.keys().cloned().collect::<HashSet<_>>();
             self.submit(attached, prepared).await?;
-            if prepared.command.is_some() {
+            if prepared.command.is_some() && !self.command_started(attached, turn, &children, &mut joined).await? {
                 return Ok(Terminal::Succeeded);
             }
             join(&mut joined).await
@@ -501,6 +504,29 @@ impl Turns {
                 Exit::Interrupted
             }
         }
+    }
+
+    /// Whether a command's submission set work going: a plugin command may only have side effects and never prompt
+    /// the session, and its turn would then never start. The command endpoint returns once the command ran, so work it
+    /// queued has started the session (or a child it created) by then; the grace lets those events arrive.
+    async fn command_started(
+        &self,
+        attached: &Attached,
+        turn: &Turn,
+        children: &HashSet<String>,
+        joined: &mut watch::Receiver<Option<Result<Terminal, Failure>>>,
+    ) -> Result<bool, Failure> {
+        if tokio::time::timeout(COMMAND_START_GRACE, joined.wait_for(Option::is_some)).await.is_ok() {
+            return Ok(true);
+        }
+        {
+            let state = lock(&turn.state);
+            if state.started || state.children.keys().any(|id| !children.contains(id)) {
+                return Ok(true);
+            }
+        }
+        let active = check(self.client.session_active().await)?;
+        Ok(active.contains_key(&attached.id) || lock(&turn.state).started)
     }
 
     /// `_session/steering`: redirects a running turn; an idle session is left alone so a steer never starts a turn.

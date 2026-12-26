@@ -28,6 +28,9 @@ const RETRY_META: &str = "opencode/retry";
 pub enum StartKind {
     Input,
     Compaction,
+    /// A command's expanded prompt is queued under an inbox ID the server picks, so any delivery to the session
+    /// starts the turn except a background shell's notice.
+    Command,
 }
 
 /// The inbox item that starts the turn.
@@ -257,10 +260,14 @@ pub fn fold<'a>(state: &mut TurnState, incoming: &'a Event, ctx: &'a TurnContext
         V2Event::SessionInboxDelivered(SessionInboxDelivered { data, .. })
         | V2Event::SessionInboxCancelled(SessionInboxCancelled { data, .. }) => {
             let inbox = data.inbox_id.as_str();
+            let notice = state.shells.values().any(|notice| notice.as_deref() == Some(inbox));
             state.shells.retain(|_, notice| notice.as_deref() != Some(inbox));
             if session_id == ctx.session_id
                 && matches!(event, V2Event::SessionInboxDelivered(_))
-                && ctx.start.as_ref().is_none_or(|start| inbox == start.id)
+                && ctx
+                    .start
+                    .as_ref()
+                    .is_none_or(|start| inbox == start.id || (start.kind == StartKind::Command && !notice))
             {
                 state.started = true;
             }
