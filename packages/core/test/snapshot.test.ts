@@ -494,6 +494,47 @@ describe.concurrent("Snapshot", () => {
     { timeout: 15_000 },
   )
 
+  testEffect(Layer.empty).live(
+    "adopts the snapshot store after the project folder is renamed",
+    () =>
+      withTempDir((tmp) =>
+        Effect.gen(function* () {
+          const project = path.join(tmp.path, "project")
+          const moved = path.join(tmp.path, "moved")
+          yield* Effect.promise(async () => {
+            await fs.mkdir(project)
+            await fs.writeFile(path.join(project, "tracked.txt"), "initial\n")
+            await initGit(project, true)
+            // An uncommitted state has no matching tree in the source repository's object store.
+            await fs.writeFile(path.join(project, "tracked.txt"), "one\n")
+          })
+
+          const before = yield* Effect.gen(function* () {
+            const snapshot = yield* Snapshot.Service
+            return yield* snapshot.capture()
+          }).pipe(Effect.provide(snapshotLayer(tmp.path, project)))
+          expect(before).toBeDefined()
+          if (!before) return
+
+          yield* Effect.promise(async () => {
+            await fs.rename(project, moved)
+            await fs.writeFile(path.join(moved, "tracked.txt"), "two\n")
+          })
+
+          yield* Effect.gen(function* () {
+            const snapshot = yield* Snapshot.Service
+            const after = yield* snapshot.capture()
+            expect(after).toBeDefined()
+            if (!after) return
+            expect(yield* snapshot.files({ from: before, to: after })).toEqual([RelativePath.make("tracked.txt")])
+            yield* snapshot.restore({ files: new Map([[RelativePath.make("tracked.txt"), before]]) })
+            expect(yield* read(path.join(moved, "tracked.txt"))).toBe("one\n")
+          }).pipe(Effect.provide(snapshotLayer(tmp.path, moved)))
+        }),
+      ),
+    { timeout: 15_000 },
+  )
+
   testEffect(Layer.empty).live("returns no-op results without touching disk when Environment.local is false", () =>
     withTempDir((tmp) =>
       Effect.gen(function* () {
