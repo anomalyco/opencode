@@ -2729,6 +2729,7 @@ describe("OpenAI Chat route", () => {
       )
 
       expect((yield* Ref.get(events)).some((event) => event.type === "text-delta")).toBeTrue()
+      expect(error.isRetryable).toBe(true)
       expect(error.message).toBe("Connection lost while reading the response: ECONNRESET: socket closed unexpectedly")
       expect(error.reason).toMatchObject({
         _tag: "Network",
@@ -2756,6 +2757,23 @@ describe("OpenAI Chat route", () => {
         operation: "read",
         code: "ECONNRESET",
       })
+    }),
+  )
+
+  it.effect("surfaces JSON errors returned with HTTP 200 instead of an event stream", () =>
+    Effect.gen(function* () {
+      const message = "Request payload too large for this model."
+      const body = encodeJson({ error: { message, type: "invalid_request_error", code: "request_too_large" } })
+      const error = yield* ai
+        .generate(request)
+        .pipe(
+          Effect.provide(fixedResponse(body, { headers: { "content-type": "application/json; charset=utf-8" } })),
+          Effect.flip,
+        )
+
+      expect(error.message).toBe(message)
+      expect(error.reason._tag).toBe("PayloadTooLarge")
+      expect(error.isRetryable).toBe(false)
     }),
   )
 

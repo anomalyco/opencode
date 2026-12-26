@@ -1,4 +1,4 @@
-import { Effect, Option, Schema, SchemaGetter, SchemaIssue } from "effect"
+import { Effect, Option, Schema, SchemaGetter, SchemaIssue, Sink, Stream } from "effect"
 import { Tool } from "@opencode/schema/tool"
 import { Api } from "../api.js"
 import { Framing } from "../route/framing.js"
@@ -21,7 +21,7 @@ import {
   type UserMessage,
 } from "../schema/index.js"
 import { reportedCode } from "../utils/provider-codes.js"
-import { classifyProviderFailure } from "../provider-error.js"
+import { classifyProviderFailure, providerErrorMessage } from "../provider-error.js"
 import { type JsonObject, optionalNull, ProviderShared } from "./shared.js"
 import { explicitCache, placesMarkers, requestTTL } from "../cache-policy.js"
 import * as Cache from "./utils/cache.js"
@@ -1528,7 +1528,26 @@ export const protocol = Protocol.make({
   },
 })
 
-export const framing = Framing.sseWithDone
+// Some gateways return a JSON error with HTTP 200. Only buffer a JSON object:
+// a real event stream must still deliver deltas before the connection closes.
+export const framing: Framing.Definition<string> = {
+  frame: (bytes) =>
+    Stream.unwrap(
+      Effect.gen(function* () {
+        const input = bytes.pipe(Stream.dropWhile((chunk) => chunk.every((b) => b <= 32)))
+        const [first, rest] = yield* Stream.peel(input, Sink.head())
+        if (Option.isNone(first)) return Stream.empty
+        const body = Stream.concat(Stream.make(first.value), rest)
+        if (first.value.find((b) => b > 32) !== "{".charCodeAt(0)) return Framing.sseWithDone.frame(body)
+
+        const rawBody = yield* Stream.mkString(body.pipe(Stream.decodeText()))
+        const message = providerErrorMessage(rawBody)
+        if (!message) return Stream.empty
+        return yield* new AIError({ reason: classifyProviderFailure({ message, rawBody }) })
+      }),
+    ),
+}
+
 export const httpTransport = HttpTransport.sseJson.with<OpenAIChatBody>().with({ framing })
 
 /** The Chat Completions API, which any host binds with its own base URL and auth. */
