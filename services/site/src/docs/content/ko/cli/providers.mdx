@@ -95,6 +95,8 @@ opencode service unset env ANTHROPIC_API_KEY
   `gcloud auth application-default login`으로 인증하고 `GOOGLE_CLOUD_PROJECT`를 설정하세요.
 - Azure는 `az`가 설치되어 있으면 **Microsoft Entra ID (Azure CLI)**를 연결 방식으로 제공합니다. 먼저 `az login`을
   실행한 다음 `/connect`나 `auth login azure`에서 해당 방식을 선택하세요.
+- [Claude Agent](/providers#claude-agent)는 Claude Code의 로그인 정보를 사용합니다. 먼저 터미널에서 `claude auth login`을 실행하세요.
+  그런 다음 `/connect`에서 Claude Agent를 선택하거나 터미널에서 `opencode auth login claude-agent`를 실행하세요.
 
 ```bash
 gcloud auth application-default login
