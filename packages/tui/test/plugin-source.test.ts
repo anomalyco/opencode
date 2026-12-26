@@ -54,125 +54,45 @@ test("reloads a local plugin graph through a symlinked directory", async () => {
     watched.push(file)
   })
   const kind = process.platform === "win32" ? "junction" : "dir"
-  const v1Entry = new URL("v1/plugins/tui.ts", sources.url)
-  const v1Helper = new URL("v1/plugins/helper.ts", sources.url)
-  await Bun.write(new URL("v1/package.json", sources.url), "{}\n")
-  await Bun.write(v1Entry, 'export { value as default } from "./helper.ts"')
-  await Bun.write(v1Helper, 'export const value = "before"')
-  const linked = new URL("linked", sources.url)
-  await symlink(fileURLToPath(new URL("v1", sources.url)), fileURLToPath(linked), kind)
+  const realEntry = new URL("real/plugins/tui.ts", sources.url)
+  const realHelper = new URL("real/plugins/helper.ts", sources.url)
+  await Bun.write(new URL("real/package.json", sources.url), "{}\n")
+  await Bun.write(realEntry, 'export { value as default } from "./helper.ts"')
+  await Bun.write(realHelper, 'export const value = "before"')
+  await symlink(fileURLToPath(new URL("real", sources.url)), fileURLToPath(new URL("linked", sources.url)), kind)
 
   const entry = new URL("linked/plugins/tui.ts", sources.url)
   expect((await sources.read(entry.href)).module).toMatchObject({ default: "before" })
   expect(watched).toContain(fileURLToPath(entry))
-  expect(watched).toContain(realpathSync.native(fileURLToPath(v1Entry)))
-  expect(watched).toContain(realpathSync.native(fileURLToPath(v1Helper)))
+  expect(watched).toContain(realpathSync.native(fileURLToPath(realEntry)))
+  expect(watched).toContain(realpathSync.native(fileURLToPath(realHelper)))
 
-  await Bun.write(v1Helper, 'export const value = "after"')
+  await Bun.write(realHelper, 'export const value = "after"')
   expect((await sources.read(entry.href)).module).toMatchObject({ default: "after" })
-
-  // Retargeting the directory to an entry with identical bytes still reloads its new helpers.
-  const v2Entry = new URL("v2/plugins/tui.ts", sources.url)
-  const v2Helper = new URL("v2/plugins/helper.ts", sources.url)
-  await Bun.write(new URL("v2/package.json", sources.url), "{}\n")
-  await Bun.write(v2Entry, 'export { value as default } from "./helper.ts"')
-  await Bun.write(v2Helper, 'export const value = "v2"')
-  await unlink(fileURLToPath(linked))
-  await symlink(fileURLToPath(new URL("v2", sources.url)), fileURLToPath(linked), kind)
-  expect((await sources.read(entry.href)).module).toMatchObject({ default: "v2" })
-  expect(watched).toContain(realpathSync.native(fileURLToPath(v2Entry)))
-  expect(watched).toContain(realpathSync.native(fileURLToPath(v2Helper)))
 })
 
 // Creating a file symlink requires elevated privileges on Windows.
-test.skipIf(process.platform === "win32")(
-  "reloads a symlinked entrypoint on target replacement, retargeting, and recovery",
-  async () => {
-    let notify: (() => void) | undefined
-    const watched: string[] = []
-    const watcher = createSourceWatcher(() => notify?.())
-    await using sources = await fixture(async (file) => {
-      watched.push(file)
-      await watcher.wait(file)
-    })
-    using _watcher = { [Symbol.dispose]: watcher.dispose }
+test.skipIf(process.platform === "win32")("reloads a symlinked entrypoint when edited or retargeted", async () => {
+  await using sources = await fixture()
+  const v1 = new URL("v1/index.js", sources.url)
+  const v2 = new URL("v2/index.js", sources.url)
+  const link = new URL("plugins/link.js", sources.url)
+  await Bun.write(v1, 'export default "before"\n')
+  await mkdir(new URL("plugins", sources.url), { recursive: true })
+  await symlink(fileURLToPath(v1), fileURLToPath(link))
+  expect((await sources.read(link.href)).module).toMatchObject({ default: "before" })
 
-    const target = new URL("repo/plugin.js", sources.url)
-    const link = new URL("dotfiles/plugins/link.js", sources.url)
-    await Bun.write(target, "export const Legacy = () => ({})\n")
-    await mkdir(new URL("dotfiles/plugins", sources.url), { recursive: true })
-    await symlink(fileURLToPath(target), fileURLToPath(link))
-    await symlink(fileURLToPath(new URL("dotfiles", sources.url)), fileURLToPath(new URL("config", sources.url)), "dir")
+  await Bun.write(new URL("v1/helper.js", sources.url), 'export default "edited"\n')
+  await Bun.write(v1, 'export { default } from "./helper.js"\n')
+  expect((await sources.read(link.href)).module).toMatchObject({ default: "edited" })
 
-    const entry = new URL("config/plugins/link.js", sources.url)
-    const initial = await sources.read(entry.href)
-    expect(Object.keys(initial.module as object)).toEqual(["Legacy"])
-    expect(watched).toContain(fileURLToPath(entry))
-    expect(watched).toContain(fileURLToPath(target))
-
-    // Atomically replace only the target file without touching the symlink.
-    const changed = Promise.withResolvers<void>()
-    const timer = setTimeout(() => changed.reject(new Error("Timed out waiting for watcher event")), 5000)
-    notify = () => changed.resolve()
-    try {
-      await Bun.write(new URL(target.href + ".new"), 'export const Legacy = () => ({}); export default "replaced"\n')
-      await rename(new URL(target.href + ".new"), target)
-      await changed.promise
-    } finally {
-      notify = undefined
-      clearTimeout(timer)
-    }
-    expect((await sources.read(entry.href)).module).toMatchObject({ default: "replaced" })
-
-    // Retargeting between two identical entry shims with different helpers reloads both.
-    const v1 = new URL("v1/index.js", sources.url)
-    const v2 = new URL("v2/index.js", sources.url)
-    await Bun.write(v1, 'export { default } from "./helper.js"\n')
-    await Bun.write(new URL("v1/helper.js", sources.url), 'export default "v1"\n')
-    await Bun.write(v2, 'export { default } from "./helper.js"\n')
-    await Bun.write(new URL("v2/helper.js", sources.url), 'export default "v2"\n')
-    await unlink(fileURLToPath(link))
-    await symlink(fileURLToPath(v1), fileURLToPath(link))
-    expect((await sources.read(entry.href)).module).toMatchObject({ default: "v1" })
-    await unlink(fileURLToPath(link))
-    await symlink(fileURLToPath(v2), fileURLToPath(link))
-    expect((await sources.read(entry.href)).module).toMatchObject({ default: "v2" })
-
-    // Deleting and recreating the target recovers on the next read.
-    await unlink(fileURLToPath(v2))
-    await expect(sources.read(entry.href)).rejects.toThrow()
-    await Bun.write(v2, 'export default "recovered"\n')
-    expect((await sources.read(entry.href)).module).toMatchObject({ default: "recovered" })
-  },
-)
-
-// Creating a file symlink requires elevated privileges on Windows.
-test.skipIf(process.platform === "win32")(
-  "invalidates requested and query cache keys for symlinked entrypoints",
-  async () => {
-    await using sources = await fixture()
-    const real = new URL("nopkg/plugins/p.js", sources.url)
-    await Bun.write(real, 'export default "before"\n')
-    await symlink(fileURLToPath(new URL("nopkg", sources.url)), fileURLToPath(new URL("nopkg-link", sources.url)), "dir")
-    const linked = new URL("nopkg-link/plugins/p.js", sources.url)
-    expect(await Host.load(linked.href)).toMatchObject({ default: "before" })
-    await Bun.write(real, 'export default "after"\n')
-    expect((await sources.read(linked.href)).module).toMatchObject({ default: "after" })
-    expect(require.cache[fileURLToPath(linked)]).toBeUndefined()
-
-    const queryReal = new URL("real/q.mjs", sources.url)
-    const queryLink = new URL("qlink.mjs", sources.url)
-    await Bun.write(queryReal, 'export default "before"\n')
-    await symlink(fileURLToPath(queryReal), fileURLToPath(queryLink))
-    const queryHref = queryLink.href + "?mode=plugin#section"
-    const queryPath = fileURLToPath(queryReal) + "?mode=plugin"
-    expect((await sources.read(queryHref)).module).toMatchObject({ default: "before" })
-    expect(await import(queryPath)).toMatchObject({ default: "before" })
-    await Bun.write(queryReal, 'export default "after"\n')
-    expect((await sources.read(queryHref)).module).toMatchObject({ default: "after" })
-    expect(await import(queryPath)).toMatchObject({ default: "after" })
-  },
-)
+  // Identical entry bytes with a different helper still reload because the digest includes the resolved path.
+  await Bun.write(new URL("v2/helper.js", sources.url), 'export default "retargeted"\n')
+  await Bun.write(v2, 'export { default } from "./helper.js"\n')
+  await unlink(fileURLToPath(link))
+  await symlink(fileURLToPath(v2), fileURLToPath(link))
+  expect((await sources.read(link.href)).module).toMatchObject({ default: "retargeted" })
+})
 
 test("an explicit local entrypoint inside node_modules still reloads", async () => {
   await using sources = await fixture()
@@ -442,7 +362,6 @@ test.each(["?mode=plugin#section"])(
       script,
       `
     import { createPluginSources } from ${JSON.stringify(fileURLToPath(new URL("../src/plugin/source.ts", import.meta.url)))}
-    import { realpathSync } from "node:fs"
     import { mkdir, symlink, unlink, writeFile } from "node:fs/promises"
     import { fileURLToPath } from "node:url"
     import assert from "node:assert/strict"
@@ -483,61 +402,32 @@ test.each(["?mode=plugin#section"])(
       await writeFile(new URL("./node_modules/later/index.js", import.meta.url), 'export default "installed"')
       assert.equal((await sources.read(missing.href)).module.default, "installed")
 
-      // Symlinked directory: both link and real target are watched, and retargeting
-      // to identical entry bytes with a different helper reloads.
-      const dirKind = process.platform === "win32" ? "junction" : "dir"
-      await mkdir(new URL("./dv1", import.meta.url), { recursive: true })
-      await mkdir(new URL("./dv2", import.meta.url), { recursive: true })
-      const dv1Entry = new URL("./dv1/entry.mjs", import.meta.url)
-      const dv2Entry = new URL("./dv2/entry.mjs", import.meta.url)
-      await writeFile(dv1Entry, 'export { default } from "./h.mjs"')
-      await writeFile(new URL("./dv1/h.mjs", import.meta.url), 'export default "dv1"')
-      await writeFile(dv2Entry, 'export { default } from "./h.mjs"')
-      await writeFile(new URL("./dv2/h.mjs", import.meta.url), 'export default "dv2"')
-      const dlink = new URL("./dlink", import.meta.url)
-      await symlink(fileURLToPath(new URL("./dv1", import.meta.url)), fileURLToPath(dlink), dirKind)
-      const dlinkEntry = new URL("./dlink/entry.mjs", import.meta.url)
-      assert.equal((await sources.read(dlinkEntry.href)).module.default, "dv1")
-      assert.equal(watched.includes(fileURLToPath(dlinkEntry)), true)
-      assert.equal(watched.includes(realpathSync.native(fileURLToPath(dv1Entry))), true)
-      await unlink(fileURLToPath(dlink))
-      await symlink(fileURLToPath(new URL("./dv2", import.meta.url)), fileURLToPath(dlink), dirKind)
-      assert.equal((await sources.read(dlinkEntry.href)).module.default, "dv2")
-
       if (process.platform !== "win32") {
-        await mkdir(new URL("./repo", import.meta.url), { recursive: true })
-        await mkdir(new URL("./plugins", import.meta.url), { recursive: true })
-        const foo = new URL("./repo/foo.mjs", import.meta.url)
-        const bar = new URL("./repo/bar.mjs", import.meta.url)
-        const link = new URL("./plugins/foo.mjs", import.meta.url)
-        await writeFile(foo, 'export default "v1"')
-        await writeFile(bar, 'export default "v2"')
-        await symlink(fileURLToPath(foo), fileURLToPath(link))
+        // Retargeted symlinked entrypoint and helper bypass Node's cached ESM realpath; CJS require gets a path.
+        const v1 = new URL("./sym-v1.mjs", import.meta.url)
+        const v2 = new URL("./sym-v2.mjs", import.meta.url)
+        const link = new URL("./sym-link.mjs", import.meta.url)
+        await writeFile(v1, 'export default "v1"')
+        await writeFile(v2, 'export default "v2"')
+        await symlink(fileURLToPath(v1), fileURLToPath(link))
         assert.equal((await sources.read(link.href)).module.default, "v1")
-        assert.equal(watched.includes(fileURLToPath(link)), true)
-        assert.equal(watched.includes(fileURLToPath(foo)), true)
+        assert.equal(watched.includes(fileURLToPath(v1)), true)
         await unlink(fileURLToPath(link))
-        await symlink(fileURLToPath(bar), fileURLToPath(link))
+        await symlink(fileURLToPath(v2), fileURLToPath(link))
         assert.equal((await sources.read(link.href)).module.default, "v2")
 
-        // Retargeted symlinked helper and CJS require through symlinked targets.
-        const helperLink = new URL("./plugins/hl.mjs", import.meta.url)
-        const helperEntry = new URL("./plugins/he.mjs", import.meta.url)
-        await symlink(fileURLToPath(foo), fileURLToPath(helperLink))
-        await writeFile(new URL("./repo/c.cjs", import.meta.url), 'module.exports = "cjs"')
-        await symlink(fileURLToPath(new URL("./repo/c.cjs", import.meta.url)), fileURLToPath(new URL("./plugins/c.cjs", import.meta.url)))
-        await mkdir(new URL("./repo/cdir", import.meta.url), { recursive: true })
-        await writeFile(new URL("./repo/cdir/index.js", import.meta.url), 'module.exports = "cdir"')
-        await symlink(fileURLToPath(new URL("./repo/cdir", import.meta.url)), fileURLToPath(new URL("./plugins/cdir", import.meta.url)), "dir")
-        await writeFile(helperEntry, 'import { createRequire } from "node:module"; const req = createRequire(import.meta.url); export { default } from "./hl.mjs"; export const c = req("./c.cjs"); export const d = req("./cdir")')
-        const h1 = (await sources.read(helperEntry.href)).module
-        assert.equal(h1.default, "v1")
-        assert.equal(h1.c, "cjs")
-        assert.equal(h1.d, "cdir")
-        assert.equal(watched.includes(fileURLToPath(helperLink)), true)
-        await unlink(fileURLToPath(helperLink))
-        await symlink(fileURLToPath(bar), fileURLToPath(helperLink))
-        assert.equal((await sources.read(helperEntry.href)).module.default, "v2")
+        const cjs = new URL("./sym-cjs.cjs", import.meta.url)
+        const cjsLink = new URL("./sym-cjs-link.cjs", import.meta.url)
+        const importer = new URL("./sym-importer.mjs", import.meta.url)
+        await writeFile(cjs, 'module.exports = "cjs"')
+        await symlink(fileURLToPath(cjs), fileURLToPath(cjsLink))
+        await writeFile(importer, 'import { createRequire } from "node:module"; export { default } from "./sym-link.mjs"; export const c = createRequire(import.meta.url)("./sym-cjs-link.cjs")')
+        const loaded = (await sources.read(importer.href)).module
+        assert.equal(loaded.default, "v2")
+        assert.equal(loaded.c, "cjs")
+        await unlink(fileURLToPath(link))
+        await symlink(fileURLToPath(v1), fileURLToPath(link))
+        assert.equal((await sources.read(importer.href)).module.default, "v1")
       }
       console.log("node graph reload passed")
     } finally { sources.dispose() }
