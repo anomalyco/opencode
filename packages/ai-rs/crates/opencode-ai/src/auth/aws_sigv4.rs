@@ -215,14 +215,8 @@ fn resolve_default_chain_with_env(
     profile: Option<&str>,
     env: &dyn Fn(&str) -> Option<String>,
 ) -> Result<AwsCredentials> {
-    // Match `@aws-sdk/credential-provider-node` `defaultProvider`: when an explicit profile or
-    // non-empty `AWS_PROFILE` is set, skip static env credentials and resolve that profile.
-    let requested_profile = profile
-        .filter(|v| !v.trim().is_empty())
-        .map(str::to_owned)
-        .or_else(|| env("AWS_PROFILE").filter(|v| !v.trim().is_empty()));
-
-    if requested_profile.is_none()
+    // When no explicit profile is requested, check standard AWS environment variables first.
+    if profile.is_none()
         && let (Some(access_key_id), Some(secret_access_key)) =
             (env("AWS_ACCESS_KEY_ID"), env("AWS_SECRET_ACCESS_KEY"))
         && !access_key_id.trim().is_empty()
@@ -240,7 +234,9 @@ fn resolve_default_chain_with_env(
         });
     }
 
-    let profile_name = requested_profile
+    let profile_name = profile
+        .map(str::to_owned)
+        .or_else(|| env("AWS_PROFILE").filter(|v| !v.trim().is_empty()))
         .or_else(|| env("AWS_DEFAULT_PROFILE").filter(|v| !v.trim().is_empty()))
         .unwrap_or_else(|| "default".to_owned());
 
@@ -714,47 +710,20 @@ aws_secret_access_key = staging-secret
     }
 
     #[test]
-    fn default_chain_prefers_aws_profile_over_env_credentials_and_trims_session_token() {
-        let dir = std::env::temp_dir().join(format!("aws-sigv4-profile-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        let creds_path = dir.join("credentials");
-        std::fs::write(
-            &creds_path,
-            "[work]\naws_access_key_id = AKIAWORK\naws_secret_access_key = work-secret\n",
-        )
-        .unwrap();
-        let missing_cfg = dir.join("config");
-
+    fn default_chain_trims_env_session_token() {
         let mut vars = BTreeMap::new();
         vars.insert("AWS_ACCESS_KEY_ID".to_owned(), "AKIAENV".to_owned());
         vars.insert("AWS_SECRET_ACCESS_KEY".to_owned(), "env-secret".to_owned());
         vars.insert("AWS_SESSION_TOKEN".to_owned(), "  tok-123 \n".to_owned());
-        vars.insert("AWS_PROFILE".to_owned(), "work".to_owned());
-        vars.insert(
-            "AWS_SHARED_CREDENTIALS_FILE".to_owned(),
-            creds_path.to_string_lossy().into_owned(),
-        );
-        vars.insert(
-            "AWS_CONFIG_FILE".to_owned(),
-            missing_cfg.to_string_lossy().into_owned(),
-        );
 
-        let from_profile =
-            resolve_default_chain_with_env("us-east-1", None, &|k| vars.get(k).cloned()).unwrap();
-        assert_eq!(from_profile.access_key_id, "AKIAWORK");
-
-        vars.insert("AWS_PROFILE".to_owned(), "missing".to_owned());
-        assert!(
-            resolve_default_chain_with_env("us-east-1", None, &|k| vars.get(k).cloned()).is_err()
-        );
-
-        vars.insert("AWS_PROFILE".to_owned(), String::new());
         let from_env =
             resolve_default_chain_with_env("us-east-1", None, &|k| vars.get(k).cloned()).unwrap();
         assert_eq!(from_env.access_key_id, "AKIAENV");
         assert_eq!(from_env.session_token.unwrap().expose(), "tok-123");
 
-        let _ = std::fs::remove_dir_all(&dir);
+        vars.insert("AWS_SESSION_TOKEN".to_owned(), "   ".to_owned());
+        let without_token =
+            resolve_default_chain_with_env("us-east-1", None, &|k| vars.get(k).cloned()).unwrap();
+        assert!(without_token.session_token.is_none());
     }
 }
