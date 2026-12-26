@@ -13,6 +13,7 @@ export type MathNode =
       numeratorAlign?: "left" | "right"
     }
   | { type: "root"; body: MathNode; index?: MathNode }
+  | { type: "boxed"; body: MathNode }
   | { type: "scripts"; base: MathNode; superscript?: MathNode; subscript?: MathNode }
   | { type: "delimited"; left: string; body: MathNode; right: string }
   | { type: "matrix"; rows: MathNode[][]; environment: MatrixEnvironment; columns?: string }
