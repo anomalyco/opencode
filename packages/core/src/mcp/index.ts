@@ -908,13 +908,16 @@ export const layer = (options?: Options) =>
 
       const makeEntry = (name: ServerName, config: Mcp.ServerConfig, started: number): ServerEntry => {
         const identity = identityOf(config)
-        // Remote servers share unless they opt out. Local servers run on this Location's execution plane, so
-        // only Locations on the host share them, and only when they opt in. A server that uses an identity is never
-        // shared: the same identity name can stand for another account elsewhere.
+        // Servers share unless they opt out. Local servers run on this Location's execution plane, so only Locations
+        // on the host share them, and by default only with a fixed cwd: without one each directory runs its own, and a
+        // shared connection would only lose its roots. A server that uses an identity is never shared: the same
+        // identity name can stand for another account elsewhere.
         const pooled =
           identity === undefined &&
           config.protocol !== "legacy" &&
-          (config.type === "remote" ? config.pool !== false : config.pool === true && environment.local === true)
+          (config.type === "remote"
+            ? config.pool !== false
+            : environment.local === true && (config.pool ?? McpPool.fixedCwd(config.cwd)))
         const base: Omit<McpConnection.Input, "endpointLoads" | "shared" | "spec"> = {
           authProvider: Effect.suspend(() =>
             selectCredential(name, entry).pipe(

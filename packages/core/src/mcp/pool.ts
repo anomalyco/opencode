@@ -139,6 +139,17 @@ export const key = (input: RemoteKey | LocalKey) => {
   } satisfies Record<keyof Mcp.LocalConfig | "plane", Schema.Json>)
 }
 
+/**
+ * Whether a local server's `cwd` resolves to the same folder from every directory, as `~` and absolute paths do
+ * (`FileAccess.resolvePath`). A relative or unset one runs in each directory's own folder.
+ */
+export const fixedCwd = (cwd: string | undefined) => {
+  if (cwd === undefined) return false
+  if (cwd === "~" || cwd.startsWith("~/")) return true
+  if (process.platform !== "win32") return cwd.startsWith("/")
+  return cwd.startsWith("~\\") || /^([\\/]|[A-Za-z]:[\\/])/.test(cwd)
+}
+
 function fingerprint(secret: string | Readonly<Record<string, string>> | undefined) {
   if (secret === undefined || (typeof secret === "object" && Object.keys(secret).length === 0)) return null
   return SharedCache.fingerprint(typeof secret === "string" ? secret : canonicalJson(secret))
