@@ -13,7 +13,7 @@ use crate::generation::{GenerationStatus, JobProgress};
 use crate::media::protocol::{
     DecodeContext, FailureKind, MediaBody, MediaIdentity, MediaProtocolKind, MediaReference,
     PollContext, StartedToken, StatusState, TextOutput, VideoRouteProtocol, encode_uri_component,
-    map_failure, media_reference, xai_usage,
+    map_failure, media_reference, video_resolution, xai_usage,
 };
 use crate::media::video::{VideoRequest, VideoResponse};
 use crate::protocols::shared::json_number_f64;
@@ -182,7 +182,10 @@ impl VideoRouteProtocol for XaiVideoProtocol {
             );
         }
         if let Some(res) = &request.resolution {
-            body.insert("resolution".into(), Value::String(res.as_str().to_owned()));
+            body.insert(
+                "resolution".into(),
+                Value::String(video_resolution(res).to_owned()),
+            );
         }
         if let Some(sound) = request.sound {
             body.insert("generate_audio".into(), Value::Bool(sound));
@@ -396,4 +399,16 @@ struct XaiVideoResult {
 struct XaiVideoError {
     code: Option<String>,
     message: Option<String>,
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::media::protocol::video_resolution;
+    use crate::schema::options::Resolution;
+
+    #[test]
+    fn video_resolution_spells_4k_lowercase() {
+        assert_eq!(video_resolution(&Resolution::K4), "4k");
+        assert_eq!(video_resolution(&Resolution::P720), "720p");
+    }
 }

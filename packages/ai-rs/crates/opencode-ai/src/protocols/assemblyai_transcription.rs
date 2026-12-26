@@ -13,6 +13,7 @@ use crate::error::{
     AiError, AiErrorReason, HttpContext, JobIncompleteState, ProviderProblem, Result,
 };
 use crate::media::job::{JobStatus, StartedJob};
+use crate::media::protocol::encode_uri_component;
 use crate::media::transcription::{
     TranscriptionKind, TranscriptionProtocol, TranscriptionRequest, TranscriptionResponse,
     TranscriptionSegment, TranscriptionTimestamps, TranscriptionWord,
@@ -285,7 +286,7 @@ impl TranscriptionProtocol for AssemblyAiTranscriptionProtocol {
     }
 
     fn status_path(&self, id: &str) -> Result<String> {
-        Ok(format!("{PATH}/{id}"))
+        Ok(format!("{PATH}/{}", encode_uri_component(id)))
     }
 
     fn decode_status(
@@ -310,7 +311,7 @@ impl TranscriptionProtocol for AssemblyAiTranscriptionProtocol {
     }
 
     fn result_path(&self, id: &str) -> Result<String> {
-        Ok(format!("{PATH}/{id}"))
+        Ok(format!("{PATH}/{}", encode_uri_component(id)))
     }
 
     fn decode_result(
@@ -435,4 +436,23 @@ pub fn api() -> Api {
         "assemblyai-transcription",
         Arc::new(AssemblyAiTranscriptionProtocol),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn job_paths_percent_encode_the_transcript_id() {
+        let id = "abc/../x?y=1 z";
+        let expected = format!("{PATH}/abc%2F..%2Fx%3Fy%3D1%20z");
+        assert_eq!(
+            AssemblyAiTranscriptionProtocol.status_path(id).unwrap(),
+            expected
+        );
+        assert_eq!(
+            AssemblyAiTranscriptionProtocol.result_path(id).unwrap(),
+            expected
+        );
+    }
 }

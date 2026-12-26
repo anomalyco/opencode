@@ -780,6 +780,15 @@ pub fn encode_uri_component(input: &str) -> String {
     out
 }
 
+/// Video wire value for a [`crate::Resolution`]: video APIs spell the 4K tier `4k`
+/// (as `@opencode/ai`'s `VideoResolution` does), while image APIs keep `4K`.
+pub(crate) fn video_resolution(resolution: &crate::schema::options::Resolution) -> &str {
+    match resolution {
+        crate::schema::options::Resolution::K4 => "4k",
+        other => other.as_str(),
+    }
+}
+
 /// Resolved media reference for JSON provider payloads.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum MediaReference {

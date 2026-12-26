@@ -13,7 +13,7 @@ use crate::generation::GenerationStatus;
 use crate::media::protocol::{
     DecodeContext, FailureKind, MediaBody, MediaIdentity, MediaProtocolKind, MediaReference,
     PollContext, StartedToken, StatusState, TextOutput, VideoRouteProtocol, charged,
-    encode_uri_component, map_failure, media_reference,
+    encode_uri_component, map_failure, media_reference, video_resolution,
 };
 use crate::media::video::{VideoRequest, VideoResponse};
 use crate::protocols::shared::json_number_f64;
@@ -227,7 +227,10 @@ impl VideoRouteProtocol for MetaVideoProtocol {
             body.insert("ratio".into(), Value::String(aspect.as_str().to_owned()));
         }
         if let Some(res) = &request.resolution {
-            body.insert("resolution".into(), Value::String(res.as_str().to_owned()));
+            body.insert(
+                "resolution".into(),
+                Value::String(video_resolution(res).to_owned()),
+            );
         }
 
         let native_out: Map<String, Value> = request
