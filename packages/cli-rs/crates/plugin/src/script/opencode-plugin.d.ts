@@ -1881,9 +1881,9 @@ declare module "opencode:plugin" {
     hidden?: boolean
     when?: FormWhen[]
     type: "integer"
-    minimum?: number | "Infinity" | "-Infinity" | "NaN"
-    maximum?: number | "Infinity" | "-Infinity" | "NaN"
-    default?: number | "Infinity" | "-Infinity" | "NaN"
+    minimum?: number
+    maximum?: number
+    default?: number
   }
 
   export type FormIntegerField1 = {
@@ -1894,9 +1894,9 @@ declare module "opencode:plugin" {
     hidden?: boolean
     when?: FormWhen1[]
     type: "integer"
-    minimum?: number | "NaN" | "Infinity" | "-Infinity"
-    maximum?: number | "NaN" | "Infinity" | "-Infinity"
-    default?: number | "NaN" | "Infinity" | "-Infinity"
+    minimum?: number
+    maximum?: number
+    default?: number
   }
 
   export type FormMetadata = Record<string, unknown>

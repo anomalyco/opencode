@@ -131,7 +131,10 @@ pub struct CacheUsage {
 
 impl CacheUsage {
     pub fn of(message: &SessionMessageAssistant) -> Self {
-        Self { read: message.tokens.as_ref().map_or(0.0, |tokens| tokens.cache.read), model: message.model.clone() }
+        Self {
+            read: message.tokens.as_ref().map_or(0.0, |tokens| tokens.cache.read as f64),
+            model: message.model.clone(),
+        }
     }
 }
 
@@ -209,10 +212,14 @@ impl TurnUsage {
                     } else {
                         Vec::new()
                     },
-                    new_tokens: total - tokens.cache.read,
-                    cached: tokens.cache.read,
-                    cache_hit: cache_hit_percent(tokens.input, tokens.cache.read, tokens.cache.write)
-                        .map_or_else(|| "—".to_owned(), format_percent),
+                    new_tokens: total - tokens.cache.read as f64,
+                    cached: tokens.cache.read as f64,
+                    cache_hit: cache_hit_percent(
+                        tokens.input as f64,
+                        tokens.cache.read as f64,
+                        tokens.cache.write as f64,
+                    )
+                    .map_or_else(|| "—".to_owned(), format_percent),
                     total,
                     reuse_drop,
                 })
@@ -356,10 +363,9 @@ impl UsageInner {
 }
 
 pub fn total(message: &SessionMessageAssistant) -> f64 {
-    message
-        .tokens
-        .as_ref()
-        .map_or(0.0, |tokens| tokens.input + tokens.output + tokens.reasoning + tokens.cache.read + tokens.cache.write)
+    message.tokens.as_ref().map_or(0.0, |tokens| {
+        (tokens.input + tokens.output + tokens.reasoning + tokens.cache.read + tokens.cache.write) as f64
+    })
 }
 
 pub fn cache_reuse_drop(previous: Option<&CacheUsage>, current: &CacheUsage) -> Option<f64> {
@@ -472,7 +478,7 @@ pub fn tokens_per_second(messages: &[SessionMessageInfo], index: Option<usize>, 
 /// Whether the step streamed less reasoning text than one UTF-16 unit per reported reasoning token,
 /// so the provider reasoned out of view (hidden or summarized thinking).
 fn hidden_reasoning(step: &SessionMessageAssistant) -> bool {
-    let reasoning = step.tokens.as_ref().map_or(0.0, |tokens| tokens.reasoning);
+    let reasoning = step.tokens.as_ref().map_or(0.0, |tokens| tokens.reasoning as f64);
     if reasoning <= 0.0 {
         return false;
     }
@@ -488,7 +494,7 @@ fn hidden_reasoning(step: &SessionMessageAssistant) -> bool {
 }
 
 fn step_tokens(step: &SessionMessageAssistant) -> f64 {
-    step.tokens.as_ref().map_or(0.0, |tokens| tokens.output + tokens.reasoning)
+    step.tokens.as_ref().map_or(0.0, |tokens| (tokens.output + tokens.reasoning) as f64)
 }
 
 fn turn_steps(messages: &[SessionMessageInfo], index: Option<usize>, legacy: bool) -> Vec<&SessionMessageAssistant> {

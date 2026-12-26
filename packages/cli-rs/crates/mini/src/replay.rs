@@ -1180,10 +1180,15 @@ impl Transcript {
             V2Event::SessionStepEnded(ended) => {
                 let data = &ended.data;
                 let tokens = &data.tokens;
-                let total = tokens.input + tokens.output + tokens.reasoning + tokens.cache.read + tokens.cache.write;
-                let cache_hit = (tokens.cache.read > 0.0)
+                let total =
+                    (tokens.input + tokens.output + tokens.reasoning + tokens.cache.read + tokens.cache.write) as f64;
+                let cache_hit = (tokens.cache.read > 0)
                     .then(|| {
-                        opencode_tui_ui::locale::cache_hit_percent(tokens.input, tokens.cache.read, tokens.cache.write)
+                        opencode_tui_ui::locale::cache_hit_percent(
+                            tokens.input as f64,
+                            tokens.cache.read as f64,
+                            tokens.cache.write as f64,
+                        )
                     })
                     .flatten();
                 let quiet = self.flush_quiet(data.assistant_message_id.as_str());

@@ -1,6 +1,8 @@
 import { expect, test } from "bun:test"
 import { Usage } from "@opencode/ai/effect"
+import { Schema } from "effect"
 import { Money } from "@opencode/schema/money"
+import { TokenUsage } from "@opencode/schema/token-usage"
 import { SessionUsage } from "@opencode/core/session/usage"
 
 // $1 per million fresh input tokens, so a million of them price at $1 from the catalog.
@@ -106,4 +108,39 @@ test("records billed-accurate cost while storing context-sized tokens for fallba
     cache: { read: 200_000, write: 0 },
   })
   expect(longContext.cost).toBeCloseTo(0.3825, 10)
+})
+
+test("rounds fractional provider token counts so TokenUsage.Info can encode them", () => {
+  const recorded = SessionUsage.record(
+    new Usage({ nonCachedInputTokens: 120.5, inputTokens: 120.5, outputTokens: 40 }),
+    [],
+  )
+  expect(recorded.tokens).toEqual({
+    input: 121,
+    output: 40,
+    reasoning: 0,
+    cache: { read: 0, write: 0 },
+  })
+  expect(Schema.decodeUnknownSync(TokenUsage.Info)(recorded.tokens)).toEqual(recorded.tokens)
+  expect(Schema.encodeSync(TokenUsage.Info)(recorded.tokens)).toEqual(recorded.tokens)
+})
+
+test("clamps non-finite and negative token counts to zero integers", () => {
+  const recorded = SessionUsage.record(
+    new Usage({
+      nonCachedInputTokens: Number.NaN,
+      outputTokens: Number.POSITIVE_INFINITY,
+      reasoningTokens: -3.2,
+      cacheReadInputTokens: Number.NEGATIVE_INFINITY,
+      cacheWriteInputTokens: 0.4,
+    }),
+    [],
+  )
+  expect(recorded.tokens).toEqual({
+    input: 0,
+    output: 0,
+    reasoning: 0,
+    cache: { read: 0, write: 0 },
+  })
+  expect(Schema.encodeSync(TokenUsage.Info)(recorded.tokens)).toEqual(recorded.tokens)
 })

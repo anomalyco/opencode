@@ -148,11 +148,11 @@ fn poster(read: &dyn Read, stats: &SessionStatsInfo) -> Node {
     let (columns, rows) = read.info().size;
     let width = (i64::from(columns) - 8).clamp(12, 110) as u16;
     let compact = rows < 38;
-    let tokens = stats.tokens.input
+    let tokens = (stats.tokens.input
         + stats.tokens.output
         + stats.tokens.reasoning
         + stats.tokens.cache.read
-        + stats.tokens.cache.write;
+        + stats.tokens.cache.write) as f64;
     let total = number(tokens);
     let mut children = Vec::new();
     let title =

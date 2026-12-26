@@ -420,7 +420,7 @@ impl Inner {
                 .map(str::to_owned)
             }),
             Some(FormField::Number(field)) => range(number(&field.minimum), number(&field.maximum)),
-            Some(FormField::Integer(field)) => range(number(&field.minimum), number(&field.maximum)),
+            Some(FormField::Integer(field)) => range(integer(field.minimum), integer(field.maximum)),
             _ => None,
         };
         text.unwrap_or_else(|| "Type your answer".to_owned())

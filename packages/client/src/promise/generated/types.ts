@@ -779,9 +779,9 @@ export type FormIntegerField = {
   hidden?: boolean
   when?: Array<FormWhen>
   type: "integer"
-  minimum?: number | "Infinity" | "-Infinity" | "NaN"
-  maximum?: number | "Infinity" | "-Infinity" | "NaN"
-  default?: number | "Infinity" | "-Infinity" | "NaN"
+  minimum?: number
+  maximum?: number
+  default?: number
 }
 
 export type FormBooleanField = {
@@ -4360,9 +4360,9 @@ export type SessionFormCreateInput = {
             readonly value: string | number | "Infinity" | "-Infinity" | "NaN" | boolean
           }>
           readonly type: "integer"
-          readonly minimum?: number | "Infinity" | "-Infinity" | "NaN"
-          readonly maximum?: number | "Infinity" | "-Infinity" | "NaN"
-          readonly default?: number | "Infinity" | "-Infinity" | "NaN"
+          readonly minimum?: number
+          readonly maximum?: number
+          readonly default?: number
         }
       | {
           readonly key: string
@@ -4462,9 +4462,9 @@ export type SessionFormCreateInput = {
             readonly value: string | number | "Infinity" | "-Infinity" | "NaN" | boolean
           }>
           readonly type: "integer"
-          readonly minimum?: number | "Infinity" | "-Infinity" | "NaN"
-          readonly maximum?: number | "Infinity" | "-Infinity" | "NaN"
-          readonly default?: number | "Infinity" | "-Infinity" | "NaN"
+          readonly minimum?: number
+          readonly maximum?: number
+          readonly default?: number
         }
       | {
           readonly key: string

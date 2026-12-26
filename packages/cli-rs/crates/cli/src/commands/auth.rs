@@ -1334,7 +1334,7 @@ fn text_answer(field: &FormField, message: String) -> error::Result<Option<FormV
     let (placeholder, initial) = match field {
         FormField::String(field) => (field.placeholder.clone(), field.default.clone()),
         FormField::Number(field) => (None, field.default.as_ref().map(shell_exit_text)),
-        FormField::Integer(field) => (None, field.default.as_ref().map(shell_exit_text)),
+        FormField::Integer(field) => (None, field.default.map(|value| number_to_string(value as f64))),
         _ => (None, None),
     };
     let mut text = prompt::text(message).validate(|input| validate_text(field, input));
@@ -1361,7 +1361,7 @@ fn validate_text(field: &FormField, value: &str) -> Option<String> {
     }
     let bounds = match field {
         FormField::Number(field) => Some((false, form::number(&field.minimum), form::number(&field.maximum))),
-        FormField::Integer(field) => Some((true, form::number(&field.minimum), form::number(&field.maximum))),
+        FormField::Integer(field) => Some((true, form::integer(field.minimum), form::integer(field.maximum))),
         _ => None,
     };
     if let Some((integer, minimum, maximum)) = bounds {
@@ -1423,7 +1423,7 @@ fn default(field: &FormField) -> Option<FormValue> {
     match field {
         FormField::String(field) => field.default.clone().map(FormValue::String),
         FormField::Number(field) => number(&field.default),
-        FormField::Integer(field) => number(&field.default),
+        FormField::Integer(field) => form::integer(field.default).map(FormValue::Number),
         FormField::Boolean(field) => field.default.map(FormValue::Bool),
         FormField::Multiselect(field) => field.default.clone().map(FormValue::Array),
         _ => None,

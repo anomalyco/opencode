@@ -258,8 +258,8 @@ pub fn usage(
         _ => None,
     });
     let Some((index, model, tokens)) = found else { return (None, start) };
-    let total = tokens.input + tokens.output + tokens.reasoning + tokens.cache.read + tokens.cache.write;
-    if !total.is_finite() || total <= 0.0 {
+    let total = (tokens.input + tokens.output + tokens.reasoning + tokens.cache.read + tokens.cache.write) as f64;
+    if total <= 0.0 {
         return (None, index);
     }
     let model =
@@ -269,13 +269,14 @@ pub fn usage(
         let ratio = total / context as f64 * 100.0;
         ratio.is_finite().then(|| ratio.round() as i64)
     });
-    let has_cache_support = tokens.cache.read > 0.0
-        || tokens.cache.write > 0.0
+    let has_cache_support = tokens.cache.read > 0
+        || tokens.cache.write > 0
         || messages.iter().any(has_cache_tokens)
         || model.is_some_and(|model| model.cost.iter().any(|tier| tier.cache.read > 0.0 || tier.cache.write > 0.0));
-    let cache_hit =
-        has_cache_support.then(|| cache_hit_percent(tokens.input, tokens.cache.read, tokens.cache.write)).flatten();
-    let cold_start = has_cache_support && cache_hit.is_some() && tokens.cache.read <= 0.0;
+    let cache_hit = has_cache_support
+        .then(|| cache_hit_percent(tokens.input as f64, tokens.cache.read as f64, tokens.cache.write as f64))
+        .flatten();
+    let cold_start = has_cache_support && cache_hit.is_some() && tokens.cache.read <= 0;
     (Some(Usage { tokens: total, percent, window: context, cache_hit_percent: cache_hit, cold_start }), index)
 }
 
@@ -283,7 +284,7 @@ fn has_cache_tokens(message: &SessionMessageInfo) -> bool {
     matches!(
         message,
         SessionMessageInfo::Assistant(assistant)
-            if assistant.tokens.as_ref().is_some_and(|tokens| tokens.cache.read > 0.0 || tokens.cache.write > 0.0)
+            if assistant.tokens.as_ref().is_some_and(|tokens| tokens.cache.read > 0 || tokens.cache.write > 0)
     )
 }
 
@@ -297,7 +298,7 @@ fn mark(message: &SessionMessageInfo) -> u64 {
             (&message.model.provider_id, &message.model.id).hash(&mut hasher);
             if let Some(tokens) = &message.tokens {
                 let counts = [tokens.input, tokens.output, tokens.reasoning, tokens.cache.read, tokens.cache.write];
-                counts.map(f64::to_bits).hash(&mut hasher);
+                counts.hash(&mut hasher);
             }
         }
         _ => 0.hash(&mut hasher),

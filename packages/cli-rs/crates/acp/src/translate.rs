@@ -73,11 +73,11 @@ pub struct Tokens {
 impl Tokens {
     fn of(tokens: &TokenUsageInfo) -> Self {
         Self {
-            input: tokens.input,
-            output: tokens.output,
-            reasoning: tokens.reasoning,
-            cache_read: tokens.cache.read,
-            cache_write: tokens.cache.write,
+            input: tokens.input as f64,
+            output: tokens.output as f64,
+            reasoning: tokens.reasoning as f64,
+            cache_read: tokens.cache.read as f64,
+            cache_write: tokens.cache.write as f64,
         }
     }
 
