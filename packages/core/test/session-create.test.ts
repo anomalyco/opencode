@@ -1648,6 +1648,23 @@ describe("SessionTransfer", () => {
     }),
   )
 
+  it.effect("redacts the session subpath in sanitized exports", () =>
+    Effect.gen(function* () {
+      const session = yield* Session.Service
+      const transfer = yield* SessionTransfer.Service
+      const { db } = yield* Database.Service
+      const created = yield* session.create({ location })
+      yield* db.update(SessionTable).set({ path: "../../private/project" }).where(eq(SessionTable.id, created.id)).run()
+
+      expect((yield* transfer.export({ sessionID: created.id })).info.subpath).toBe(
+        RelativePath.make("../../private/project"),
+      )
+      expect((yield* transfer.export({ sessionID: created.id, sanitize: true })).info.subpath).toBe(
+        RelativePath.make(`[redacted:session-subpath:${created.id}]`),
+      )
+    }),
+  )
+
   it.effect("rejects an existing session ID without changing its transcript", () =>
     Effect.gen(function* () {
       const session = yield* Session.Service
