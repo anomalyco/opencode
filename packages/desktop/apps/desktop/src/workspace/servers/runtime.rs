@@ -542,7 +542,7 @@ pub(crate) struct DesiredStamp { pub(crate) route: (u64, u64), pub(crate) draft_
 /// Exact copyable stamp of every input read by `windows::sync_shown`.
 #[cfg(not(target_arch = "wasm32"))]
 #[derive(Clone, Copy, PartialEq, Eq)]
-pub(crate) struct ShownStamp { pub(crate) window: (u64, u64), pub(crate) tabs: (u64, u64), pub(crate) desired: DesiredStamp, pub(crate) checkout: (u64, u64), pub(crate) swap_gen: u64, pub(crate) pages: (u64, u64), pub(crate) focus_gen: u64 }
+pub(crate) struct ShownStamp { pub(crate) window: (u64, u64), pub(crate) tabs: (u64, u64), pub(crate) desired: DesiredStamp, pub(crate) checkout: (u64, u64), pub(crate) swap_gen: u64, pub(crate) pages: (u64, u64), pub(crate) fork: (u64, u64), pub(crate) focus_gen: u64 }
 /// Per-window steady-turn stamps stored in `StateSlots` (adds zero fields to `App`).
 #[derive(Default)]
 pub(crate) struct TurnStamp { enter: Cell<Option<(DesiredStamp, u64, u64, u64)>>, #[cfg(not(target_arch = "wasm32"))] pub(crate) shown: Cell<Option<ShownStamp>> }

@@ -162,8 +162,10 @@ impl ForkState {
     /// Approximate heap bytes owned by the fork dialog and any in-flight fork draft.
     pub fn estimated_bytes(&self, seen_bytes: &mut HashSet<usize>) -> usize {
         let mut total = self.search.text.capacity();
-        if let ForkModal::Open { active, .. } = &self.modal {
-            total = total.saturating_add(opt_str_bytes(active.as_ref()));
+        if let ForkModal::Open { active, history, .. } = &self.modal {
+            total = total
+                .saturating_add(opt_str_bytes(active.as_ref()))
+                .saturating_add(history.estimated_bytes(seen_bytes));
         }
         if let fork_m::State::Forking {
             session, boundary, ..

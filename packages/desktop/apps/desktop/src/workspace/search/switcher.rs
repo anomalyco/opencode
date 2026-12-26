@@ -154,7 +154,8 @@ fn palette_command_stamp(app: &App) -> PaletteCommandStamp {
         | (u8::from(app.narrow()) << 1)
         | (u8::from(open_root_exporting) << 2)
         | (u8::from(crate::plugin_host::services::diag::memory_log_active()) << 3)
-        | (u8::from(active_retrying) << 4);
+        | (u8::from(active_retrying) << 4)
+        | (u8::from(app.can_fork_session()) << 5);
     PaletteCommandStamp {
         route: Tracked::version(&app.route), tabs: Tracked::version(&app.tabs),
         settings: Tracked::version(&app.settings), layout: Tracked::version(&app.layout),
