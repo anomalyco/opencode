@@ -332,6 +332,38 @@ describe("FileSystemSearch", () => {
     }),
   )
 
+  it.live("falls back to ripgrep for a directory below home whose worktree is rooted at home", () =>
+    Effect.gen(function* () {
+      let observed: Ripgrep.FindInput | undefined
+      const home = os.homedir()
+      const directory = path.join(home, "work")
+      const layer = AppNodeBuilder.build(FileSystemSearch.node, [
+        Location.node.replace(
+          Layer.succeed(
+            Location.Service,
+            Location.Service.of(
+              location(
+                { directory: AbsolutePath.make(directory) },
+                {
+                  projectDirectory: AbsolutePath.make(home),
+                  vcs: { type: "git", store: AbsolutePath.make(path.join(home, ".git")) },
+                },
+              ),
+            ),
+          ),
+        ),
+        // Only the discriminating branch reaches this stub: the eager fff index never calls ripgrep.
+        // The fff-vs-ripgrep choice only bites where Fff.available() is true; elsewhere both use ripgrep.
+        Ripgrep.node.replace(ripgrepStub("src/index.ts", (input) => (observed = input))),
+      ])
+      yield* Effect.gen(function* () {
+        const search = yield* FileSystemSearch.Service
+        yield* search.find({ query: "src", type: "file" })
+        expect(observed?.cwd).toBe(directory)
+      }).pipe(Effect.provide(layer))
+    }),
+  )
+
   it.effect("refreshes a stale ripgrep index atomically without blocking search", () =>
     Effect.gen(function* () {
       let scans = 0

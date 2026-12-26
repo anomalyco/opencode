@@ -240,7 +240,9 @@ const layer = (options?: Options) =>
       if (options?.fff === false || (options?.fff === undefined && process.platform === "win32") || !Fff.available())
         return ripgrepLayer
       // Non-VCS locations can contain many repositories, so avoid eagerly content-indexing the entire aggregate tree.
-      return location.vcs && !Protected.isHome(location.directory) ? fffLayer : ripgrepLayer
+      // A repository whose worktree root is home or an ancestor of it holds the whole home tree, so the worktree root
+      // decides alongside the location; a repository nested below home stays eligible.
+      return location.vcs && !Protected.containsHome(location.project.directory) ? fffLayer : ripgrepLayer
     }),
   )
 
