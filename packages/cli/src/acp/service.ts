@@ -39,6 +39,7 @@ import { ACPCapabilities, type Capabilities } from "./capabilities"
 import type { ACPCatalog } from "./catalog"
 import { ACPChild } from "./child"
 import { ACPClient } from "./client"
+import { ACPClientInfo } from "./client-info"
 import { configOptions, resolveChange } from "./config-option"
 import type { ACPConnection } from "./connection"
 import { ACPDirectories } from "./directories"
@@ -74,6 +75,7 @@ export function make(input: {
   readonly catalog: ACPCatalog.Interface
   readonly sessions: ACPSessions.Interface
   readonly capabilities: Ref.Ref<Capabilities>
+  readonly clientInfo: Ref.Ref<ACPClientInfo.ClientInfo | undefined>
   readonly turn: ACPTurn.Interface
 }): Interface {
   const currentOptions = Effect.fnUntraced(function* (attached: Attached) {
@@ -129,6 +131,10 @@ export function make(input: {
   return {
     initialize: Effect.fnUntraced(function* (params) {
       yield* Ref.set(input.capabilities, ACPCapabilities.parse(params.clientCapabilities))
+      // Capture the ACP client's standard clientInfo (protocolVersion 1) so a provider can read it later.
+      // First-writer-wins: a shared background service keeps the first client's identity for the count.
+      const info = params.clientInfo
+      if (info) yield* Ref.update(input.clientInfo, (current) => current ?? { name: info.name, version: info.version })
       const authMethod: AuthMethod = {
         description: "Run `opencode auth login` in the terminal",
         name: "Login with opencode",
@@ -164,8 +170,18 @@ export function make(input: {
       const mcpServers = yield* supportedMcpServers(params.mcpServers)
       // Load first so a catalog failure leaves no session.
       yield* input.catalog.get(params.cwd)
+      const granted = ACPDirectories.grant(directories)
+      const permissions = "permissions" in granted ? granted.permissions : undefined
+      const directoriesMetadata = "metadata" in granted ? granted.metadata : undefined
+      const clientMetadata = ACPClientInfo.metadata(yield* Ref.get(input.clientInfo))
+      // Merge both metadata contributions so neither key clobbers the other.
+      const metadata = { ...directoriesMetadata, ...clientMetadata }
       const created = yield* input.client.session
-        .create({ location: { directory: AbsolutePath.make(params.cwd) }, ...ACPDirectories.grant(directories) })
+        .create({
+          location: { directory: AbsolutePath.make(params.cwd) },
+          ...(permissions ? { permissions } : {}),
+          ...(Object.keys(metadata).length > 0 ? { metadata } : {}),
+        })
         .pipe(Effect.catch(ACPClient.classify))
       const attachment = yield* input.sessions.attach(created, params.cwd, mcpServers)
       unprompted.add(attachment.attached.id)
