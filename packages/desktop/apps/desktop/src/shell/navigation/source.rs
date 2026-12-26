@@ -8,7 +8,7 @@ use std::collections::{BTreeSet, HashMap};
 use std::collections::HashSet;
 use std::rc::Rc;
 
-use opencode_kit::model::{Inbox, InternedDir, OptInternedStr, Pending, Project, SessionInfo, SharedStr};
+use opencode_kit::model::{InternedDir, OptInternedStr, Pending, Project, SessionInfo, SharedStr};
 use opencode_kit::path;
 use opencode_kit::servers::ServerKey;
 use rustc_hash::{FxHashMap, FxHashSet};
@@ -146,7 +146,6 @@ struct ServerSnapshot<'a> {
     running: &'a std::collections::HashSet<String>,
     requests: &'a std::collections::HashSet<(String, String)>,
     pending: &'a [Pending],
-    inboxes: &'a HashMap<String, Inbox>,
     closed: &'a [String],
     branches: &'a crate::inbox_model::Branches,
     new_worktree: &'a crate::new_worktree::NewWorktree,
@@ -253,7 +252,6 @@ fn collect_server<'a>(
     let mut working_jobs = s.working_jobs_on(snap.server).peekable();
     let need_index = working_jobs.peek().is_some()
         || !snap.running.is_empty()
-        || !snap.inboxes.is_empty()
         || !snap.pending.is_empty()
         || !snap.requests.is_empty()
         || !snap.archived_extra.is_empty()
@@ -288,12 +286,6 @@ fn collect_server<'a>(
                 let slot = starts.entry(root).or_insert(None);
                 *slot = Some(slot.map_or(started, |prev| prev.min(started)));
             }
-        }
-    }
-    for (iid, inbox) in snap.inboxes {
-        if !inbox.items.is_empty() || inbox.compaction.is_some() {
-            busy_ids.insert(iid.as_str());
-            busy_ids.insert(index.root_of(iid));
         }
     }
     for p in snap.pending {
@@ -675,7 +667,7 @@ pub fn collect_input(s: &App) -> ViewInput {
                 sessions: rune::Tracked::untracked(&s.sessions), archived_extra,
                 recent_page: rune::Tracked::untracked(&s.recent_page),
                 running: rune::Tracked::untracked(&s.running), requests: rune::Tracked::untracked(&s.requests),
-                pending: rune::Tracked::untracked(&s.pending), inboxes: rune::Tracked::untracked(&s.inboxes),
+                pending: rune::Tracked::untracked(&s.pending),
                 closed: rune::Tracked::untracked(&s.project_state.closed),
                 branches: rune::Tracked::untracked(&s.sidebar_inbox.branches),
                 new_worktree: s.kernel.slots.untracked(&crate::new_worktree::NEW_WORKTREE),
@@ -688,7 +680,7 @@ pub fn collect_input(s: &App) -> ViewInput {
             continue;
         }
         let collected = s.checkout.with_parked_nav(key, |link, closed, branches, new_worktree, nw_ver| {
-            link.with_nav_data(|projects, raw_sessions, recent_page, running, requests, pending, inboxes, projects_ver| {
+            link.with_nav_data(|projects, raw_sessions, recent_page, running, requests, pending, _, projects_ver| {
                 let projects_stamp: ProjectStamp = (
                     crate::session_cost::projects_structural_version_cell(projects_ver.0, projects_ver.1),
                     nw_ver,
@@ -696,7 +688,7 @@ pub fn collect_input(s: &App) -> ViewInput {
                 );
                 let snap = ServerSnapshot {
                     server: key, projects, sessions: raw_sessions, archived_extra, recent_page,
-                    running, requests, pending, inboxes, closed, branches, new_worktree,
+                    running, requests, pending, closed, branches, new_worktree,
                     projects_stamp, is_active: false,
                 };
                 let sc = cache.servers.entry(key.clone()).or_default();

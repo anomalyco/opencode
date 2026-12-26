@@ -444,7 +444,9 @@ impl App {
         let accepted = rune::Tracked::untracked(&self.inboxes).get(session).is_some_and(|ib| ib.accepts_list_read(owner, since));
         if accepted && let Some(items) = rows {
             if self.queue.starts.has(session) { self.promote_start(session, None, tx); }
+            let listed = rune::Tracked::untracked(&self.inboxes).get(session).map_or(since == 0, |ib| ib.accepts_listing(since));
             self.inbox_listed(session, items, since);
+            if listed { crate::stop::reconcile_inbox_snapshot(self, session); }
         }
         if let Some(ib) = self.inboxes.get_mut(session) { ib.end_list_read(owner, since); }
         crate::shell::memory_reclaim::prune_settled_inbox(self, session);

@@ -267,8 +267,10 @@ impl SendFailedHost for App {
     fn picked_choice(&self) -> (Option<String>, Option<ModelRef>) { crate::pickers::PickerHost::picked_choice(self) }
 
     fn on_send_result(&mut self, id: &str, result: SendResult) {
-        if result == SendResult::Failed && let Some(sid) = rune::Tracked::untracked(&self.unsent).get(id).map(|s| s.session.clone()) {
-            crate::stop::send_failed(self, &sid, id);
+        if matches!(result, SendResult::Failed | SendResult::Accepted)
+            && let Some(sid) = rune::Tracked::untracked(&self.unsent).get(id).map(|s| s.session.clone())
+        {
+            if result == SendResult::Failed { crate::stop::send_failed(self, &sid, id); } else { crate::stop::note_idle_send_accepted(self, &sid, id); }
         }
         let active_server = self.checkout.active_untracked().clone();
         let in_flight = self.kernel.slots.try_untracked(&crate::quote::QUOTE).and_then(|q| {
@@ -373,7 +375,10 @@ impl App {
 
     pub fn check_sends(&mut self) { crate::queue::split::check_sends(self); }
     pub(crate) fn poll_sends(&mut self) -> bool { let c = crate::queue::split::poll_sends(self); if c { crate::windows::peer::touch(self); } c }
-    pub fn judge_sends_by_page(&mut self, session: &str, messages: &[Message]) -> bool { crate::queue::split::judge_sends_by_page(self, session, messages) }
+    pub fn judge_sends_by_page(&mut self, session: &str, messages: &[Message]) -> bool {
+        let changed = crate::queue::split::judge_sends_by_page(self, session, messages);
+        crate::stop::reconcile_page(self, session, messages) || changed
+    }
     pub fn judge_sends_by_inbox(&mut self, session: &str, ids: &[String]) -> bool { crate::queue::split::judge_sends_by_inbox(self, session, ids) }
     pub(crate) fn admitted_send(&mut self, id: &str) -> bool { let c = self.confirm_pending_exec(id); let a = crate::queue::split::admitted_send(self, id); a || c }
     pub(crate) fn open_outbox(&mut self) { crate::queue::split::open_outbox(self); }

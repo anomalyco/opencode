@@ -38,9 +38,8 @@ pub static KEEP_AWAKE: Slot<ActivityKeepAwake> = Slot::new();
 #[cfg(not(target_arch = "wasm32"))]
 mod imp {
     use std::cell::{Cell, RefCell};
-    use std::collections::{HashMap, HashSet};
+    use std::collections::HashSet;
 
-    use opencode_kit::model::Inbox;
     use opencode_kit::servers::ServerKey;
     use opencode_kit::servers::link::Link;
     use opencode_servers::ServerConn;
@@ -92,7 +91,6 @@ mod imp {
         runtime_ver: u64,
         running: (u64, u64),
         starts: (u64, u64),
-        inboxes: (u64, u64),
         requests: (u64, u64),
         checkout: (u64, u64),
         server_links: (u64, u64),
@@ -229,7 +227,6 @@ mod imp {
                 runtime_ver: 0,
                 running: (0, 0),
                 starts: (0, 0),
-                inboxes: (0, 0),
                 requests: (0, 0),
                 checkout: (0, 0),
                 server_links: (0, 0),
@@ -237,10 +234,10 @@ mod imp {
                 browser_rpc_ver: 0,
             };
         }
-        let (running, inboxes, requests) = if active_local {
-            (cell(&s.running), cell(&s.inboxes), cell(&s.requests))
+        let (running, requests) = if active_local {
+            (cell(&s.running), cell(&s.requests))
         } else {
-            ((0, 0), (0, 0), (0, 0))
+            ((0, 0), (0, 0))
         };
         KeepAwakeStamp {
             live: true,
@@ -250,7 +247,6 @@ mod imp {
             runtime_ver: crate::servers::runtime::version(),
             running,
             starts: cell(&s.queue.starts),
-            inboxes,
             requests,
             checkout: cell(s.checkout.tracked()),
             server_links: cell(&s.services.server_links),
@@ -265,8 +261,8 @@ mod imp {
         !requests.is_empty() && requests.iter().any(|(session, _)| session == sid)
     }
 
-    /// Whether `running` or queued steering/compaction `inboxes` contain any session not blocked
-    /// on a pending permission or form prompt in `requests`.
+    /// Whether `running` contains any session not blocked on a pending permission or form prompt
+    /// in `requests`.
     ///
     /// `requests` holds pending human prompts (not in-flight RPCs), so non-empty `requests` (such
     /// as stray `"global"` MCP elicitations) never counts as active work on its own. Running
@@ -274,14 +270,9 @@ mod imp {
     /// is excluded while its subagents keep inhibiting sleep.
     pub(crate) fn has_unblocked_session_work(
         running: &HashSet<String>,
-        inboxes: &HashMap<String, Inbox>,
         requests: &HashSet<(String, String)>,
     ) -> bool {
         running.iter().any(|sid| !has_pending_request(requests, sid))
-            || inboxes.iter().any(|(sid, inbox)| {
-                (inbox.steering().next().is_some() || inbox.compaction.is_some())
-                    && !has_pending_request(requests, sid)
-            })
     }
 
     /// Whether `key`'s server link is in a terminal state where cached session activity must not
@@ -303,7 +294,6 @@ mod imp {
             && !is_link_terminal(s, s.checkout.active_untracked())
             && has_unblocked_session_work(
                 Tracked::untracked(&s.running),
-                Tracked::untracked(&s.inboxes),
                 Tracked::untracked(&s.requests),
             )
         {

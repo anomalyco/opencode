@@ -339,6 +339,11 @@ impl App {
                 crate::stop::send_settled(self, sid, id);
             } else if ty == "session.inbox.cancelled" && let Some(id) = data["inboxID"].as_str().filter(|id| !id.is_empty()) {
                 crate::stop::send_failed(self, sid, id);
+            } else if ty == "session.inbox.enqueued"
+                && data["item"]["type"] == "user"
+                && let Some(id) = data["inboxID"].as_str().filter(|id| !id.is_empty())
+            {
+                crate::stop::note_idle_send_accepted(self, sid, id);
             }
         }
         if ty.starts_with("session.revert.") && !sid.is_empty() { (done.revert, done.reread_inbox) = self.apply_revert(ty, data, sid); }
@@ -455,6 +460,7 @@ impl App {
     // project the same run, including its Working age and terminal markers.
     fn start_execution(&mut self, sid: &str, started: i64) -> bool {
         self.stops.active_sync.note_execution(sid, true);
+        self.stops.clear_idle_send_expiry(sid);
         let mut changed = false;
         if let Some(idx) = self.session_index(sid) {
             let busy = opencode_kit::model::OptTimestamp::some(started);
@@ -486,6 +492,9 @@ impl App {
                 if self.stops.pending(sid) {
                     self.stops.active_sync.note_execution(sid, true);
                     self.stops.defer_start(sid, started);
+                    if let Some(pid) = rune::Tracked::untracked(&self.stops).promoted_held_prompt(sid).map(str::to_owned) {
+                        crate::stop::send_settled(self, sid, &pid);
+                    }
                     return false;
                 }
                 if self.stops.confirmed(sid) { self.stops.forget(sid); }
@@ -504,16 +513,26 @@ impl App {
             }
             t if is_execution_ended(t) || t == "session.idle" => {
                 self.stops.active_sync.note_execution(sid, false);
+                if rune::Tracked::untracked(&self.stops).held_server_running(sid) {
+                    self.stops.set_held_server_running(sid, false);
+                }
                 let was = rune::Tracked::untracked(&self.running).contains(sid) && self.running.remove(sid);
                 if was
-                    && rune::Tracked::untracked(&self.stops).idle_send(sid).is_some_and(|pid| {
-                        !matches!(
-                            rune::Tracked::untracked(&self.unsent).state(pid),
-                            Some(crate::send_failed::State::Sending | crate::send_failed::State::Accepted),
-                        )
-                    })
+                    && let Some((pid, state)) = rune::Tracked::untracked(&self.stops)
+                        .idle_send(sid)
+                        .map(|pid| (pid.to_owned(), rune::Tracked::untracked(&self.unsent).state(pid)))
                 {
-                    self.stops.clear_idle_send(sid, None);
+                    match state {
+                        Some(crate::send_failed::State::Sending | crate::send_failed::State::Waiting) => {}
+                        Some(crate::send_failed::State::Accepted) => {
+                            if ty == "session.execution.failed" {
+                                self.stops.arm_idle_send_expiry(sid, *self.now_ms);
+                            }
+                        }
+                        Some(crate::send_failed::State::Unconfirmed | crate::send_failed::State::Failed) | None => {
+                            self.stops.clear_idle_send(sid, Some(&pid));
+                        }
+                    }
                 }
                 crate::stop::confirmed(self, sid);
                 if is_shutdown_interrupt(ty, data) { return was; }
