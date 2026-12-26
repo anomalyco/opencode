@@ -65,6 +65,8 @@ test("a newer root permission does not replace the shown subagent permission", a
   expect(setup.captureCharFrame()).toContain("echo CHILD_FIRST")
   expect(setup.captureCharFrame()).not.toContain("echo ROOT_SECOND")
 
+  setup.mockInput.pressTab()
+  await setup.flush()
   setup.mockInput.pressEnter()
   await setup.waitFor(() => replies.length === 1)
   expect(replies).toEqual([childRequest.id])
