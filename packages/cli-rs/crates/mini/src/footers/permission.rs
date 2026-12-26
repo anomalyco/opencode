@@ -337,6 +337,16 @@ pub fn paint(app: &App, root: &View, body: &Body<'_>) -> Painted {
                         .width(Length::percent(100.0)),
                 ),
         );
+        // Why the plugin or policy asks, as `permission.evaluate` set it.
+        if let Some(message) = body.request.info.message.as_deref().filter(|message| !message.trim().is_empty()) {
+            content.add(
+                &View::new(app)
+                    .width(Length::percent(100.0))
+                    .padding_edge(Edge::Left, if compact { 0 } else { 1 })
+                    .shrink(0.0)
+                    .child(&line(message.to_owned(), theme.muted)),
+            );
+        }
         // A diff draws as the scrollback draws an edit, a patch as highlighted text; narrow, both stay text.
         if let Some(diff) = &info.diff {
             if width >= 40 {
