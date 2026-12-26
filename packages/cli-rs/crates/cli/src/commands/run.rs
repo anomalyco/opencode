@@ -80,14 +80,12 @@ async fn execute(
     let root = opencode_local::paths::current_dir()?;
     let directory = root.to_string_lossy().into_owned();
     let argument = Some(args.message.join(" ")).filter(|message| !message.is_empty());
-    // With a message argument, stdin is extra context: a shell pipe is read in full, but the open, silent
-    // stdin that spawn's default stdio gives a child must not hold the run.
-    let piped = if std::io::stdin().is_terminal() {
-        None
-    } else if argument.is_some() {
-        read_stdin_async(&mut signal, || read_stdin_if_ready(PIPED_INPUT_GRACE)).await?
-    } else {
-        read_stdin_async(&mut signal, || read_stdin().map(Some)).await?
+    let piped = match args.stdin {
+        Some(false) => None,
+        Some(true) => read_stdin_async(&mut signal, || read_stdin().map(Some)).await?,
+        None if std::io::stdin().is_terminal() => None,
+        None if argument.is_some() => read_stdin_async(&mut signal, || read_stdin_if_ready(PIPED_INPUT_GRACE)).await?,
+        None => read_stdin_async(&mut signal, || read_stdin().map(Some)).await?,
     };
     if *signal.borrow() {
         return Ok(());
@@ -198,34 +196,81 @@ fn read_stdin() -> std::io::Result<String> {
     Ok(String::from_utf8_lossy(&bytes).into_owned())
 }
 
-/// `readStdinIfReady`: a shell pipe or redirected file is read in full, however slow its producer. Any other
-/// stdin (the socket that spawn's default stdio gives a child) is read only if it has data or ends within
-/// `grace`; otherwise it is left unread.
+/// `readStdinIfReady`: a redirected regular file is read in full. Any other non-TTY stdin (pipes,
+/// FIFOs, sockets, or special devices) is read in full only if data or EOF arrives within `grace`;
+/// otherwise it is left unread so an open, silent pipe from a parent process or SSH does not hang `run`.
 fn read_stdin_if_ready(grace: std::time::Duration) -> std::io::Result<Option<String>> {
     #[cfg(unix)]
     {
-        use rustix::event::{PollFd, PollFlags, Timespec, poll};
-        use rustix::fs::{FileType, fstat};
-        use rustix::io::Errno;
-        let stdin = std::io::stdin();
-        let kind = FileType::from_raw_mode(fstat(&stdin)?.st_mode);
-        if !matches!(kind, FileType::Fifo | FileType::RegularFile) {
-            let deadline = std::time::Instant::now() + grace;
-            loop {
-                let remaining = deadline.saturating_duration_since(std::time::Instant::now());
-                let timeout = Timespec { tv_sec: remaining.as_secs() as _, tv_nsec: remaining.subsec_nanos() as _ };
-                match poll(&mut [PollFd::new(&stdin, PollFlags::IN)], Some(&timeout)) {
-                    Ok(0) => return Ok(None),
-                    Ok(_) => break,
-                    Err(Errno::INTR) => continue,
-                    Err(error) => return Err(error.into()),
-                }
-            }
+        use std::os::fd::AsFd;
+        if !wait_fd_ready(std::io::stdin().as_fd(), grace)? {
+            return Ok(None);
         }
     }
-    #[cfg(not(unix))]
+    #[cfg(windows)]
+    {
+        use std::os::windows::io::AsHandle;
+        if !wait_handle_ready(std::io::stdin().as_handle(), grace) {
+            return Ok(None);
+        }
+    }
+    #[cfg(not(any(unix, windows)))]
     let _ = grace;
     read_stdin().map(Some)
+}
+
+#[cfg(unix)]
+fn wait_fd_ready(fd: std::os::fd::BorrowedFd<'_>, grace: std::time::Duration) -> std::io::Result<bool> {
+    use rustix::event::{PollFd, PollFlags, Timespec, poll};
+    use rustix::fs::{FileType, fstat};
+    use rustix::io::Errno;
+    let stat = match fstat(fd) {
+        Ok(stat) => stat,
+        Err(Errno::BADF) => return Ok(false),
+        Err(error) => return Err(error.into()),
+    };
+    if FileType::from_raw_mode(stat.st_mode) == FileType::RegularFile {
+        return Ok(true);
+    }
+    let deadline = std::time::Instant::now() + grace;
+    loop {
+        let remaining = deadline.saturating_duration_since(std::time::Instant::now());
+        let timeout = Timespec { tv_sec: remaining.as_secs() as _, tv_nsec: remaining.subsec_nanos() as _ };
+        match poll(&mut [PollFd::new(&fd, PollFlags::IN)], Some(&timeout)) {
+            Ok(0) => return Ok(false),
+            Ok(_) => return Ok(true),
+            Err(Errno::INTR) => continue,
+            Err(error) => return Err(error.into()),
+        }
+    }
+}
+
+#[cfg(windows)]
+fn wait_handle_ready(handle: std::os::windows::io::BorrowedHandle<'_>, grace: std::time::Duration) -> bool {
+    use opencode_util::win::HandleKind;
+    match opencode_util::win::handle_kind(handle) {
+        HandleKind::Disk => return true,
+        HandleKind::Pipe => {}
+        HandleKind::Other => return false,
+    }
+    let deadline = std::time::Instant::now() + grace;
+    loop {
+        match opencode_util::win::pipe_available(handle) {
+            Ok(0) => {
+                let remaining = deadline.saturating_duration_since(std::time::Instant::now());
+                if remaining.is_zero() {
+                    return false;
+                }
+                std::thread::sleep(remaining.min(std::time::Duration::from_millis(10)));
+            }
+            Ok(_) => return true,
+            // `PeekNamedPipe` only returns `ERROR_BROKEN_PIPE` after buffered bytes are drained, so a
+            // closed empty pipe has nothing left to read. Any other error (e.g. a Winsock socket that
+            // `GetFileType` also classifies as `FILE_TYPE_PIPE`, or an unconnected/unreadable pipe)
+            // must not fall through to a blocking `read_stdin()`.
+            Err(_) => return false,
+        }
+    }
 }
 
 fn merge_input(message: Option<String>, piped: Option<String>) -> Option<String> {
@@ -291,5 +336,65 @@ mod tests {
 
         let (_keep, mut active) = watch::channel(false);
         assert_eq!(read_stdin_async(&mut active, || Ok(Some("piped".into()))).await.unwrap().as_deref(), Some("piped"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn wait_fd_ready_handles_open_pipes_data_eof_and_files() {
+        use std::io::Write;
+        use std::os::fd::AsFd;
+        use std::time::Duration;
+
+        // Open silent pipe times out instead of blocking indefinitely (#65887).
+        let (rx, _tx) = std::io::pipe().unwrap();
+        assert!(!wait_fd_ready(rx.as_fd(), Duration::from_millis(50)).unwrap());
+
+        // Pipe with data is ready immediately.
+        let (rx, mut tx) = std::io::pipe().unwrap();
+        tx.write_all(b"ctx").unwrap();
+        assert!(wait_fd_ready(rx.as_fd(), Duration::from_millis(50)).unwrap());
+
+        // Closed empty pipe is ready immediately (EOF).
+        let (rx, tx) = std::io::pipe().unwrap();
+        drop(tx);
+        assert!(wait_fd_ready(rx.as_fd(), Duration::from_millis(50)).unwrap());
+
+        // Regular file bypasses polling unconditionally.
+        let file = std::fs::File::open(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("Cargo.toml")).unwrap();
+        assert!(wait_fd_ready(file.as_fd(), Duration::ZERO).unwrap());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn wait_handle_ready_handles_open_pipes_data_eof_and_files() {
+        use std::io::Write;
+        use std::os::windows::io::AsHandle;
+        use std::time::Duration;
+
+        // Open silent pipe times out instead of blocking indefinitely (#65887).
+        let (rx, _tx) = std::io::pipe().unwrap();
+        assert!(!wait_handle_ready(rx.as_handle(), Duration::from_millis(50)));
+
+        // Pipe with data is ready immediately (including after the writer closes).
+        let (rx, mut tx) = std::io::pipe().unwrap();
+        tx.write_all(b"ctx").unwrap();
+        assert!(wait_handle_ready(rx.as_handle(), Duration::from_millis(50)));
+        drop(tx);
+        assert!(wait_handle_ready(rx.as_handle(), Duration::from_millis(50)));
+
+        // Closed empty pipe resolves immediately without waiting for `grace` or triggering a read.
+        let (rx, tx) = std::io::pipe().unwrap();
+        drop(tx);
+        let started = std::time::Instant::now();
+        assert!(!wait_handle_ready(rx.as_handle(), Duration::from_secs(5)));
+        assert!(started.elapsed() < Duration::from_secs(1));
+
+        // Regular file bypasses polling unconditionally.
+        let file = std::fs::File::open(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("Cargo.toml")).unwrap();
+        assert!(wait_handle_ready(file.as_handle(), Duration::ZERO));
+
+        // Character device (`NUL`) is not treated as ready for a blocking read.
+        let nul = std::fs::File::open("NUL").unwrap();
+        assert!(!wait_handle_ready(nul.as_handle(), Duration::from_secs(5)));
     }
 }

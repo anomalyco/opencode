@@ -28,6 +28,7 @@ export type RunCommandInput = {
   title?: string
   archived?: boolean
   thinking?: boolean
+  stdin?: boolean
   auto?: boolean
 }
 
@@ -62,13 +63,7 @@ async function run(input: RunCommandInput, signal: AbortSignal) {
     fail("--worktree starts a new session and cannot be combined with --continue or --session")
   const directory = process.cwd()
   const argument = input.message.join(" ") || undefined
-  // With a message argument, stdin is extra context: a shell pipe is read in full, but the open, silent
-  // stdin that spawn's default stdio gives a child must not hold the run.
-  const piped = process.stdin.isTTY
-    ? undefined
-    : argument
-      ? await readStdinIfReady(PIPED_INPUT_GRACE_MS, signal)
-      : await readStdin(signal)
+  const piped = await readRunStdin(input.stdin, argument, signal)
   if (signal.aborted) return
   const message = mergeInput(argument, piped)
   if (!message?.trim()) fail("You must provide a message")
@@ -149,6 +144,14 @@ export function mergeInput(message: string | undefined, piped: string | undefine
   if (!message) return piped || undefined
   if (!piped) return message
   return message + "\n" + piped
+}
+
+function readRunStdin(stdin: boolean | undefined, argument: string | undefined, signal: AbortSignal) {
+  if (stdin === false) return Promise.resolve(undefined)
+  if (stdin === true) return readStdin(signal)
+  if (process.stdin.isTTY) return Promise.resolve(undefined)
+  if (argument) return readStdinIfReady(PIPED_INPUT_GRACE_MS, signal)
+  return readStdin(signal)
 }
 
 export function parseRunModel(value?: string) {
