@@ -6,6 +6,7 @@
 
 pub mod chrome;
 pub mod popup;
+mod title;
 mod tree;
 
 use std::collections::HashSet;

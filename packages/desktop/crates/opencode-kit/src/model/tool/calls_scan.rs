@@ -289,8 +289,7 @@ impl<'de> RawInputState<'de> {
             RawInputField::Code => {
                 if let Some(code) = atom.as_str() {
                     self.scan.has_code = !code.trim_end().is_empty();
-                    self.scan.f.code_first_line =
-                        code.lines().map(str::trim).find(|l| !l.is_empty()).map(Box::from);
+                    self.scan.f.code_first_line = super::script_title::script_title(code);
                 } else {
                     self.scan.has_code = false;
                     self.scan.f.code_first_line = None;

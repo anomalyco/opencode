@@ -206,7 +206,7 @@ fn script_calls_for(host: &dyn SubagentsHost, id: &str) -> Rc<[CachedScriptCall]
 
 /// The open session's own Code Mode scripts running in the background, oldest first
 /// (`requests/background.ts`'s `scripts`). Each completed `execute` call carrying `metadata.jobID`
-/// names the job by the first non-blank line of `input.code`.
+/// names the job from its `input.code` summary, else its `title` or `"Script"`.
 pub fn scripts(host: &dyn SubagentsHost, id: &str) -> Vec<Script> {
     let running: Vec<&JobInfo> = running(host).filter(|j| j.is_codemode() && j.session_id == id).collect();
     if running.is_empty() {
@@ -219,12 +219,18 @@ pub fn scripts(host: &dyn SubagentsHost, id: &str) -> Vec<Script> {
         .into_iter()
         .filter_map(|j| {
             let call = calls.iter().rfind(|c| c.job_id == j.id)?;
-            Some(Script {
-                id: j.id.clone(),
-                session: id.to_owned(),
-                label: call.label.as_deref().map_or_else(|| j.id.clone(), str::to_owned),
-                started: j.time.started,
-            })
+            let label = call
+                .label
+                .as_deref()
+                .or_else(|| {
+                    j.title
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|t| !t.is_empty() && *t != "Code Mode script")
+                })
+                .unwrap_or_else(|| opencode_i18n::t!("ui.timeline.script.title"))
+                .to_owned();
+            Some(Script { id: j.id.clone(), session: id.to_owned(), label, started: j.time.started })
         })
         .collect();
     out.sort_unstable_by(|a, b| (a.started, &a.id).cmp(&(b.started, &b.id)));

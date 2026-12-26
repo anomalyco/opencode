@@ -80,8 +80,10 @@ pub(super) fn row_of_any<H: 'static>(host: &dyn Any, p: &Pal, sh: &Shell, time_c
 fn row_of_inner<H: ViewHost>(host: &dyn SubagentsHost, p: &Pal, sh: &Shell, time_col_w: f32) -> El {
     let open = sh.clone();
     let key: Rc<str> = Rc::from(sh.id.as_str());
+    let title = super::title::shell_title(&sh.command);
+    let title = title.as_deref().unwrap_or_else(|| opencode_i18n::t!("ui.tool.shell"));
     let end_el = end_inner::<H>(host, p, &sh.id, Some(&key), Kind::Shell, (sh.started > 0).then(|| panel_clock(host) - sh.started), time_col_w);
-    with_prefixed_key("shell-", &sh.id, |k| build_row_shell(p, k, core_ops::mark_lead(p, Kind::Shell), &sh.command, None, end_el))
+    with_prefixed_key("shell-", &sh.id, |k| build_row_shell(p, k, core_ops::mark_lead(p, Kind::Shell), title, None, end_el))
         .on_press(move |s: &mut H, tx: &mut Tx| s.run(|h| select_shell(h, open.clone(), tx)))
         .on_key(move |s: &mut H, ev: &KeyEvent, tx: &mut Tx| s.run_key(|h| stop_on_delete(h, &key, Kind::Shell, ev, tx)))
 }

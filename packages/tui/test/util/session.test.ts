@@ -1,6 +1,6 @@
 import type { JobInfo, SessionMessageInfo } from "@opencode/client"
 import { describe, expect, test } from "bun:test"
-import { jobLabel, jobProgress, listedJobs, sessionFamily, ownedJobs, scriptLabel } from "../../src/util/session"
+import { jobLabel, jobProgress, listedJobs, sessionFamily, ownedJobs, scriptLabel, shellLabel } from "../../src/util/session"
 
 describe("util.session", () => {
   test("flattens nested subagents from any session in the family", () => {
@@ -48,25 +48,47 @@ test("ownedJobs follows a subagent job to its child when the child's parent is n
   ])
 })
 
-test("scriptLabel names a script by its first line of code, then its title", () => {
+test("scriptLabel skips @input blocks and comments, summarizes calls, then falls back to title", () => {
   const job: JobInfo = { kind: "codemode", id: "cm_1", sessionID: "session", status: "running", time: { started: 1 } }
-  const messages = [
-    {
-      id: "msg",
-      type: "assistant",
-      content: [
-        {
-          type: "tool",
-          id: "part",
-          name: "execute",
-          state: { status: "completed", input: { code: "\n  // Build both\nawait 1" }, metadata: { jobID: "cm_1" } },
-        },
-      ],
-    },
-  ] as unknown as SessionMessageInfo[]
-  expect(scriptLabel(messages, job)).toBe("// Build both")
+  const makeMessages = (code: string) =>
+    [
+      {
+        id: "msg",
+        type: "assistant",
+        content: [
+          {
+            type: "tool",
+            id: "part",
+            name: "execute",
+            state: { status: "completed", input: { code }, metadata: { jobID: "cm_1" } },
+          },
+        ],
+      },
+    ] as unknown as SessionMessageInfo[]
+  expect(
+    scriptLabel(
+      makeMessages(
+        "// @input: leak <<'END'\nexport T=1\nEND\nconst r = await tools.shell({ command: inputs.leak })\nawait tools.read({ path: 'a' })",
+      ),
+      job,
+    ),
+  ).toBe("shell · read (2 calls)")
+  expect(scriptLabel(makeMessages("\n  // Build both\nawait Bun.sleep(1000)"), job)).toBe("await Bun.sleep(1000)")
+  expect(scriptLabel(makeMessages("// @input: only <<'END'\nhi\nEND\n// just a comment"), job)).toBe("Script")
+  expect(scriptLabel([], { ...job, title: "Code Mode script" })).toBe("Script")
   expect(scriptLabel([], { ...job, title: "Build" })).toBe("Build")
   expect(scriptLabel([], job)).toBe("Script")
+})
+
+test("shellLabel skips exports, comments, and preamble commands", () => {
+  expect(shellLabel("export T=/private/var/folders/qb/lb3gt2zx0h\nbun test packages/core/test/leak.test.ts")).toBe(
+    "bun test packages/core/test/leak.test.ts",
+  )
+  expect(shellLabel("set -euo pipefail && cd /work && RUST_LOG=info cargo check -p opencode-desktop && echo ok")).toBe(
+    "cargo check -p opencode-desktop && echo ok",
+  )
+  expect(shellLabel("bash -lc 'export FOO=1; pytest -q'")).toBe("pytest -q")
+  expect(shellLabel("# comment\nexport FOO=1")).toBe("Shell")
 })
 
 test("listedJobs keeps the session's own scripts, images and videos", () => {

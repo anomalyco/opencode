@@ -11,6 +11,7 @@ mod input;
 mod output_scan;
 pub(super) use output_scan::PlainAsciiScan;
 mod prepared;
+mod script_title;
 pub mod summary;
 mod tail;
 pub(crate) mod wire_scan;

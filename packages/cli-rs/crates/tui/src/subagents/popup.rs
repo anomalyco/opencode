@@ -1362,7 +1362,7 @@ fn shell_rows(state: &opencode_store::State, session: &SessionID) -> Vec<Row> {
         .map(|shell| Row {
             key: Some(Key::Shell(shell.info.id.0.clone())),
             glyph: Some(Glyph::Working),
-            title: shell.info.command.split('\n').next().unwrap_or_default().to_owned(),
+            title: single_line(&super::title::shell_label(&shell.info.command)),
             clock: Some(shell.info.time.started),
             ..Row::default()
         })
@@ -1406,7 +1406,7 @@ fn job_rows(state: &opencode_store::State, session: &SessionID, jobs: &[JobInfo]
     jobs.iter()
         .map(|job| {
             let (kind, title, detail) = match job {
-                JobInfo::Codemode(_) => ("Script", single_line(script_label(messages, job.id(), job.title())), None),
+                JobInfo::Codemode(_) => ("Script", single_line(&script_label(messages, job.id(), job.title())), None),
                 JobInfo::Image(image) => {
                     let model = single_line(&image.model);
                     let detail = model.trim();
@@ -1430,7 +1430,7 @@ fn job_rows(state: &opencode_store::State, session: &SessionID, jobs: &[JobInfo]
 }
 
 pub(super) fn script_row_title(state: &opencode_store::State, session: &SessionID, job: &JobCodeMode) -> String {
-    single_line(script_label(state.messages(session), &job.id, job.title.as_deref()))
+    single_line(&script_label(state.messages(session), &job.id, job.title.as_deref()))
 }
 
 fn find_execute_part<'a>(messages: &'a [SessionMessageInfo], job_id: &str) -> Option<&'a SessionMessageAssistantTool> {
@@ -1457,11 +1457,16 @@ fn find_execute_part<'a>(messages: &'a [SessionMessageInfo], job_id: &str) -> Op
         .next_back()
 }
 
-fn script_label<'a>(messages: &'a [SessionMessageInfo], job_id: &str, title: Option<&'a str>) -> &'a str {
+fn script_label(messages: &[SessionMessageInfo], job_id: &str, title: Option<&str>) -> String {
     let code = find_execute_part(messages, job_id).and_then(|tool| ToolInput::of(&tool.state).get("code").non_empty());
-    code.and_then(|code| code.split('\n').map(str::trim).find(|line| !line.is_empty()))
-        .or_else(|| title.filter(|title| !title.trim().is_empty()))
-        .unwrap_or("Script")
+    code.and_then(super::title::script_code_label)
+        .or_else(|| {
+            title
+                .map(str::trim)
+                .filter(|title| !title.is_empty() && *title != "Code Mode script")
+                .map(str::to_owned)
+        })
+        .unwrap_or_else(|| "Script".to_owned())
 }
 
 /// The path's final segment across `/` and `\\` separators, else the whole path (TS `jobLabel`).
