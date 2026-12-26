@@ -681,7 +681,13 @@ function context(plugin: Plugin) {
     },
     read: (key: string) => plugin.snapshots.get(key),
     readError: (key: string) => plugin.readErrors.get(key),
-    invalidate: () => viewAll(plugin),
+    invalidate: () => {
+      // Solid's signal-driven invalidations must reach slot claims too, or plugin-internal timers
+      // never repaint them (`opencode#72840`) and a claim's first layout never sees the row's size,
+      // leaving its flexGrow spacers collapsed (`opencode#72841`).
+      viewAll(plugin)
+      for (const mount of plugin.claimMounts.values()) viewClaim(plugin, mount)
+    },
     cleanup: (cleanup: () => unknown) => cleanUp(plugin, cleanup),
     fetch(request: Json): Promise<Json> {
       // A fetch the host did not take answers no ID, and no reply comes: it ends as a failed reply does. One the host
