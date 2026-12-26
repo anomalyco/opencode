@@ -37,6 +37,7 @@ function plugin(input: {
   storage?: Record<string, unknown>
   deny?: (call: AssertCall) => string | undefined
   answer?: unknown
+  files?: Browser.File[]
 }) {
   const sessions = new Map((input.sessions ?? []).map((row) => [row.id, { ...row }]))
   const storage = new Map(Object.entries(input.storage ?? {}))
@@ -97,7 +98,7 @@ function plugin(input: {
                   if (control.type === "command")
                     void Effect.runPromise(
                       handlers.result(
-                        { sessionID: [...sessions.keys()][0], connectionID: control.connectionID, requestID: control.requestID, outcome: { type: "success", result: { value: input.answer ?? { tabs: [], focusedTabID: null }, files: [] } } },
+                        { sessionID: [...sessions.keys()][0], connectionID: control.connectionID, requestID: control.requestID, outcome: { type: "success", result: { value: input.answer ?? { tabs: [], focusedTabID: null }, files: input.files ?? [] } } },
                         call,
                       ),
                     ).catch(() => undefined)
@@ -373,6 +374,36 @@ describe("the file route", () => {
 
     expect(messages).toEqual(["Permission denied: read", "Permission denied: external_directory"])
     expect(fake.commands()).toBe(0)
+  })
+
+  // A capture is read-only: it writes into this server's own cache, never a workspace file. Checking that write as
+  // `edit` refused browser.screenshot in plan mode and for any agent with edit denied (#70363).
+  test("a capture is not gated on edit permission, so screenshots work when edits are denied", async () => {
+    await using dir = await workspace()
+    const capture = {
+      id: Browser.FileID.make(`file_${crypto.randomUUID()}`),
+      name: "screenshot.png",
+      mime: "image/png",
+      data: new Uint8Array([137, 80, 78, 71]),
+    }
+    const fake = plugin({
+      directory: dir.root,
+      sessions: [session("ses_a", dir.root)],
+      answer: { tab },
+      files: [capture],
+      deny: (call) => (call.action === "edit" ? "Permission denied: edit" : undefined),
+    })
+    const result = await Effect.runPromise(
+      Effect.gen(function* () {
+        yield* BrowserConnection.make(fake.context).pipe(Effect.flatMap((connection) => BrowserTools.register(fake.context, connection)))
+        yield* fake.attach("ses_a")
+
+        return yield* fake.run("screenshot", { tabID }, "ses_a")
+      }).pipe(Effect.scoped),
+    )
+
+    expect(fake.asserts.map((assert) => assert.action)).not.toContain("edit")
+    expect((result as { output: { files: { name: string }[] } }).output.files.map((file) => file.name)).toEqual(["screenshot.png"])
   })
 })
 
