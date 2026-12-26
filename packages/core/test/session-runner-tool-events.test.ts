@@ -40,7 +40,14 @@ const capture = (
   },
 ) => {
   const published: Array<{ readonly type: string; readonly data: unknown }> = []
-  const bus: Pick<Bus.Interface, "publish"> = {
+  const batches: string[][] = []
+  const bus: Pick<Bus.Interface, "publish" | "publishAll"> = {
+    publishAll: (inputs) =>
+      Effect.gen(function* () {
+        batches.push(inputs.map(([definition]) => definition.type))
+        const events = yield* Effect.forEach(inputs, ([definition, data]) => bus.publish(definition, data))
+        return events as Bus.PublishResult<typeof inputs>
+      }),
     publish: (definition, data) => {
       const publish = Effect.sync(() => {
         const event = { id: Event.ID.create(), type: definition.type, data } as Event.Payload<typeof definition>
@@ -59,6 +66,7 @@ const capture = (
   }
   return {
     published,
+    batches,
     publisher: createStreamEventPublisher(bus, {
       sessionID,
       agent: Agent.ID.make("build"),
@@ -75,7 +83,7 @@ const capture = (
 }
 
 test("ignores a repeated tool input start before any input arrives", async () => {
-  const { published, publisher } = capture()
+  const { published, publisher, batches } = capture()
   const start = StreamEvent.toolInputStart({ id: "call-repeat", name: "read" })
   await Effect.runPromise(publisher.publish(start))
   await Effect.runPromise(publisher.publish(start))
@@ -87,6 +95,7 @@ test("ignores a repeated tool input start before any input arrives", async () =>
     publisher.publish(StreamEvent.toolCall({ id: "call-repeat", name: "read", input: { path: "a" } })),
   )
 
+  expect(batches).toEqual([["session.step.started", "session.step.first-token", "session.tool.input.started"]])
   const types = published.map((event) => event.type)
   expect(types.filter((type) => type === "session.tool.input.started.1")).toHaveLength(1)
   expect(published.find((event) => event.type === "session.tool.input.ended.1")?.data).toMatchObject({
@@ -256,6 +265,7 @@ testEffect(
       .run()
     const publisher = createStreamEventPublisher(
       {
+        publishAll: bus.publishAll,
         publish: (definition, data, options) =>
           (definition.type === SessionEvent.Tool.Success.type ? Deferred.succeed(queued, undefined) : Effect.void).pipe(
             Effect.andThen(bus.publish(definition, data, options)),
@@ -640,6 +650,22 @@ test("binary failure emits no success event", async () => {
   expect(published.some((event) => event.type === "session.tool.success.2")).toBe(false)
   expect(published.some((event) => event.type === "session.tool.failed.2")).toBe(true)
 })
+
+it.effect("batches the step start with its first token only when output opens the step", () =>
+  Effect.gen(function* () {
+    for (const started of [false, true]) {
+      const { publisher, batches, published } = capture()
+      if (started) yield* publisher.startAssistant()
+      yield* publisher.publish(StreamEvent.textStart({ id: "text" }))
+      expect(batches).toEqual(started ? [] : [["session.step.started", "session.step.first-token"]])
+      expect(published.map((event) => event.type)).toEqual([
+        "session.step.started.1",
+        "session.step.first-token.1",
+        "session.text.started.1",
+      ])
+    }
+  }),
+)
 
 test("step start waits for the pending start snapshot", async () => {
   const snapshot = Effect.runSync(Deferred.make<Snapshot.ID | undefined>())
