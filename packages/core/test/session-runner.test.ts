@@ -1821,7 +1821,7 @@ describe("SessionRunnerLLM", () => {
       expect(s.requests[0]?.toolChoice).toBeUndefined()
       expect(s.requests[1]?.toolChoice).toBeUndefined()
       expect(s.requests[1]?.messages.at(-1)).toMatchObject({
-        role: "assistant",
+        role: "user",
         content: [{ type: "text", text: expect.stringContaining("last step") }],
       })
       expect(
@@ -4193,7 +4193,7 @@ describe("SessionRunnerLLM", () => {
     expect(s.requests).toHaveLength(4)
     expect(s.requests[2].toolChoice).toBeUndefined()
     expect(s.requests[2].messages.at(-1)).not.toMatchObject({
-      role: "assistant",
+      role: "user",
       content: [{ type: "text", text: expect.stringContaining("last step") }],
     })
     expect(s.executions).toEqual(["continue"])
@@ -6769,7 +6769,7 @@ describe("SessionRunnerLLM", () => {
     expect(s.requests[1]?.system).toEqual(s.requests[0]?.system)
     expect(s.requests[1]?.messages.slice(0, s.requests[0]!.messages.length)).toEqual([...s.requests[0]!.messages])
     expect(s.requests[1]?.messages.at(-1)).toMatchObject({
-      role: "assistant",
+      role: "user",
       content: [{ type: "text", text: expect.stringContaining("last step") }],
     })
     expect(s.executions).toEqual(["done"])
@@ -6828,7 +6828,7 @@ describe("SessionRunnerLLM", () => {
     expect(s.requests[1]?.toolChoice).toBeUndefined()
     expect(s.requests[1]?.tools).toEqual(s.requests[0]?.tools)
     expect(s.requests[1]?.messages.at(-1)).toMatchObject({
-      role: "assistant",
+      role: "user",
       content: [{ type: "text", text: expect.stringContaining(CodeModeAgents.OUTPUT_TOOL) }],
     })
     expect(s.executions).toEqual(["work"])
@@ -6866,13 +6866,13 @@ describe("SessionRunnerLLM", () => {
     expect(s.requests[1]?.toolChoice).toBeUndefined()
     expect(s.requests[1]?.tools).not.toEqual([])
     expect(s.requests[1]?.messages.at(-1)).not.toMatchObject({
-      role: "assistant",
+      role: "user",
       content: [{ type: "text", text: expect.stringContaining("last step") }],
     })
     expect(s.requests[2]?.toolChoice).toBeUndefined()
     expect(s.requests[2]?.tools).toEqual(s.requests[1]?.tools)
     expect(s.requests[2]?.messages.at(-1)).toMatchObject({
-      role: "assistant",
+      role: "user",
       content: [{ type: "text", text: expect.stringContaining("last step") }],
     })
     expect(s.executions).toEqual(["before", "after"])
@@ -8063,13 +8063,13 @@ describe("SessionRunnerLLM", () => {
     expect(s.requests[1]?.toolChoice).toBeUndefined()
     expect(s.requests[1]?.tools.map((tool) => tool.name)).toContain("echo")
     expect(s.requests[1]?.messages.at(-1)).not.toMatchObject({
-      role: "assistant",
+      role: "user",
       content: [{ type: "text", text: expect.stringContaining("last step") }],
     })
     expect(s.requests[2]?.toolChoice).toBeUndefined()
     expect(s.requests[2]?.tools).toEqual(s.requests[1]?.tools)
     expect(s.requests[2]?.messages.at(-1)).toMatchObject({
-      role: "assistant",
+      role: "user",
       content: [{ type: "text", text: expect.stringContaining("last step") }],
     })
     expect(s.executions).toEqual(["recovered"])
@@ -8470,7 +8470,7 @@ describe("SessionRunnerLLM", () => {
     expect(s.requests[0]?.toolChoice).toBeUndefined()
     expect(s.requests[1]?.toolChoice).toBeUndefined()
     expect(s.requests[1]?.messages.at(-1)).toMatchObject({
-      role: "assistant",
+      role: "user",
       content: [{ type: "text", text: expect.stringContaining("last step") }],
     })
     expect((yield* recordedEventTypes(sessionID)).filter((type) => type === "session.tool.failed.2")).toHaveLength(2)
