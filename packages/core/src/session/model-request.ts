@@ -181,6 +181,20 @@ const VIDEO_APIS = new Set(["generate-content", "interactions"])
 
 type MediaUpdate = string | { readonly mime: string } | undefined
 
+// A PNG can have a valid signature but end halfway through IDAT. The empty
+// IEND chunk (length, type and CRC) is the same for every complete PNG.
+const PNG_END = Buffer.from("0000000049454e44ae426082", "hex")
+
+function hasPngEnd(data: string | Uint8Array) {
+  if (typeof data !== "string")
+    return Buffer.from(data.buffer, data.byteOffset, data.byteLength).lastIndexOf(PNG_END) >= 0
+  // Start on a base64 quartet boundary. Only decode the whole payload for
+  // unusual encodings (whitespace), trailing bytes or a missing trailer.
+  const start = Math.max(0, Math.floor(data.length / 4) - 5) * 4
+  if (Buffer.from(data.slice(start), "base64").includes(PNG_END)) return true
+  return Buffer.from(data, "base64").lastIndexOf(PNG_END) >= 0
+}
+
 const unsupportedMedia = (
   media: {
     readonly mime: string
@@ -211,6 +225,8 @@ const unsupportedMedia = (
         : Mime.detectMedia(media.inline.data.subarray(0, 64))
     if (detected !== undefined && !detected.startsWith("image/"))
       return `ERROR: Cannot read ${label} (unsupported image format: ${detected}). Inform the user.`
+    if (detected === "image/png" && !hasPngEnd(media.inline.data))
+      return `ERROR: Cannot read ${label} (the PNG is truncated). Inform the user.`
     if (detected !== undefined) mime = detected
   }
   const apis = modality === "audio" ? AUDIO_APIS : modality === "video" ? VIDEO_APIS : undefined
