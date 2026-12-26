@@ -333,7 +333,7 @@ fn handle_drag(host: &mut dyn TerminalSurfaceHost, input: &ViewportInput, d: &mu
                     }
                 }
             }
-            // A drag held at or past the text's top or bottom edge scrolls the terminal
+            // A drag held past the text's top or bottom edge scrolls the terminal
             // ([`poll_edge_scroll`]) until it moves back inside or lets go.
             if held {
                 let dir = edge::edge_dir(d.y - input.origin.1, input.avail_h);
