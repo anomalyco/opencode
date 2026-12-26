@@ -817,6 +817,12 @@ const layer = Layer.effect(
             const outcome = yield* running(
               record.id,
               AutomationCode.run(owner, action, {
+                beforeEffects:
+                  run.claim._tag === "Scheduled"
+                    ? apply(record.id, (current) => AutomationLifecycle.startCode(current, run)).pipe(
+                        Effect.flatMap((started) => (started ? Effect.void : Effect.interrupt)),
+                      )
+                    : Effect.void,
                 automationID: record.id,
                 messageID: SessionMessage.ID.make(id),
                 state: record.state,
@@ -882,6 +888,12 @@ const layer = Layer.effect(
     const runDue = Effect.fnUntraced(function* (record: Record, run: Run, now: number) {
       // Claimed for each run, not once per tick: the lease may have passed to another process since the tick began.
       if (!(yield* lease.claim(now))) return
+      // This slot outlived its scheduler. A tool may already have acted, even without a result.
+      if (record.schedule._tag === "Timer" && run.due !== undefined && record.schedule.codeStartedFor === run.due)
+        return yield* codeFailed(record, run, {
+          ok: false,
+          error: "Code run interrupted. Skipped replay because tools may already have run.",
+        })
       // A slot that only comes up late, after the automation expired (downtime, a retry), never runs.
       if (AutomationLifecycle.expire(record, now))
         return yield* apply(record.id, (current) => AutomationLifecycle.expire(current, now))
@@ -972,7 +984,6 @@ const layer = Layer.effect(
       return started
     }, Effect.withSpan("Automation.tick"))
 
-    // A run interrupted by remove, or by losing leadership, just didn't happen.
     const tick = Clock.currentTimeMillis.pipe(
       Effect.flatMap(startDue),
       Effect.flatMap((started) =>

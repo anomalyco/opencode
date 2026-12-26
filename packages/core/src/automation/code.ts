@@ -42,6 +42,7 @@ const FORBIDDEN_TOOLS = new Set([
 ])
 
 export interface RunInput {
+  readonly beforeEffects: Effect.Effect<void>
   readonly automationID: Automation.ID
   readonly messageID: SessionMessage.ID
   readonly state: Schema.Json
@@ -246,6 +247,8 @@ export const run = Effect.fnUntraced(function* (
   }
   const timeout = input.timeout
   const limit = timeout === undefined ? Option.none() : Automation.durationMillis(timeout)
+  // Pure programs can still retry a handoff under its stable message ID.
+  if (resolved.success.actions.length > 0) yield* input.beforeEffects
   const executed = yield* resolved.success.tools
     .check({
       code: action.code,

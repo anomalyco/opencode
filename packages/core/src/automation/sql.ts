@@ -23,6 +23,8 @@ export const AutomationTable = sqliteTable(
     action: text({ mode: "json" }).$type<Automation.Action>().notNull(),
     status: text().$type<Automation.Status>().notNull().default("active"),
     next_due_at: integer(),
+    /** Due time of the slot whose code may have called tools before the scheduler stopped. */
+    code_started_for: integer(),
     expires_at: integer(),
     run_count: integer().notNull().default(0),
     failures: integer().notNull().default(0),

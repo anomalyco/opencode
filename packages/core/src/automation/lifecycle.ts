@@ -41,7 +41,11 @@ const WatchPaused = Schema.TaggedStruct("Paused", { cursor: Cursor })
 const WatchDone = Schema.TaggedStruct("Done", { cursor: Cursor })
 const WatchLifecycle = Schema.Union([WatchActive, WatchPaused, WatchDone])
 
-const Timer = Schema.TaggedStruct("Timer", { trigger: TimerTrigger, lifecycle: TimerLifecycle })
+const Timer = Schema.TaggedStruct("Timer", {
+  trigger: TimerTrigger,
+  lifecycle: TimerLifecycle,
+  codeStartedFor: Schema.optionalKey(Schema.Number),
+})
 const Watch = Schema.TaggedStruct("Watch", {
   trigger: Automation.Event,
   /** The agent that authorized the watch, checked again before each stream and event. */
@@ -244,6 +248,7 @@ const decodeSchedule = (
   const nextDue = row.next_due_at
   return Timer.make({
     trigger,
+    ...(row.code_started_for === nextDue && { codeStartedFor: nextDue }),
     lifecycle: row.status === "active" ? TimerActive.make({ nextDue, ...retry }) : TimerPaused.make({ nextDue }),
   })
 }
@@ -251,6 +256,7 @@ const decodeSchedule = (
 /** The row's columns for a record. Only this writes the lifecycle columns, so they always match the schedule. */
 export const encode = (record: Record) => {
   const schedule = record.schedule
+  const due = nextDue(schedule)
   return {
     id: record.id,
     project_id: record.projectID,
@@ -261,7 +267,8 @@ export const encode = (record: Record) => {
     tz: record.tz,
     action: record.action,
     status: status(schedule),
-    next_due_at: nextDue(schedule) ?? null,
+    next_due_at: due ?? null,
+    code_started_for: schedule._tag === "Timer" && due !== undefined && schedule.codeStartedFor === due ? due : null,
     retry_at: schedule.lifecycle._tag === "Active" ? (schedule.lifecycle.retryAt ?? null) : null,
     event_position: schedule._tag === "Watch" ? { agent: schedule.agent, cursor: schedule.lifecycle.cursor } : null,
     expires_at: record.expiresAt ?? null,
@@ -341,6 +348,21 @@ export const claim = (record: Record, claim: Claim): Run | undefined => {
   }
 }
 
+/** Persist the slot before code can make a tool call. A paused or replaced slot cannot start. */
+export const startCode = (current: Record, run: Run): Record | undefined => {
+  const schedule = current.schedule
+  if (
+    schedule._tag !== "Timer" ||
+    schedule.lifecycle._tag !== "Active" ||
+    schedule.lifecycle.nextDue !== run.due ||
+    schedule.codeStartedFor === run.due ||
+    current.history.runCount !== run.runCount ||
+    !isDeepStrictEqual(schedule.trigger, run.trigger)
+  )
+    return undefined
+  return { ...current, schedule: Timer.make({ ...schedule, codeStartedFor: run.due }) }
+}
+
 /** What came of a run. */
 export type Outcome = {
   /** When it ended: a timer's next slot is the first after it. */
@@ -369,13 +391,16 @@ export const settle = (current: Record, run: Run, outcome: Outcome): Record | un
   const status = current.schedule.lifecycle._tag
   if (current.history.runCount !== run.runCount || status === "Done") return undefined
   if (status === "Paused" && outcome.ran === undefined) return undefined
+  // A late completion after a lease handoff must not advance the following slot.
+  const sameTrigger = isDeepStrictEqual(current.schedule.trigger, run.trigger)
+  if (sameTrigger && run.due !== undefined && nextDue(current.schedule) !== run.due) return undefined
   const history = noted(current.history, outcome.note, outcome.failures)
   return {
     ...current,
     state: outcome.state !== undefined && isDeepStrictEqual(current.state, run.state) ? outcome.state : current.state,
     history: outcome.ran === undefined ? history : { ...history, runCount: run.runCount + 1, lastRunAt: outcome.ran },
     updated: outcome.updated ?? current.updated,
-    schedule: isDeepStrictEqual(current.schedule.trigger, run.trigger)
+    schedule: sameTrigger
       ? advance(current, run, outcome.ended, outcome.done === true, status)
       : held(current.schedule, status),
   }

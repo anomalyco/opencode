@@ -67,6 +67,7 @@ const schema: Omit<DatabaseMigration.Imperative, "id"> = {
           \`action\` text NOT NULL,
           \`status\` text DEFAULT 'active' NOT NULL,
           \`next_due_at\` integer,
+          \`code_started_for\` integer,
           \`expires_at\` integer,
           \`run_count\` integer DEFAULT 0 NOT NULL,
           \`failures\` integer DEFAULT 0 NOT NULL,
