@@ -163,6 +163,7 @@ const nodes = [
   Flag.node,
   Formatter.node,
   Generate.node,
+  GoalPlugin.locksNode,
   LocationWatcherPolicy.node,
   FileSystem.node,
   FSUtil.node,

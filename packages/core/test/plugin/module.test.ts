@@ -1,5 +1,5 @@
 import { expect } from "bun:test"
-import { cp, mkdir, realpath, symlink } from "node:fs/promises"
+import { cp, mkdir, realpath, rename, symlink } from "node:fs/promises"
 import path from "node:path"
 import {
   Brand,
@@ -76,6 +76,69 @@ it.live("watches creation of an external helper with missing parent directories"
     yield* Fiber.join(changed)
     const loaded = yield* modules.load(operation)
     expect(loaded).toMatchObject({ id: "appeared" })
+  }),
+)
+
+// Creating a file symlink requires elevated privileges on Windows.
+const posixLive = process.platform === "win32" ? it.live.skip : it.live
+
+posixLive("watches and reloads a symlinked plugin when its target is replaced or retargeted", () =>
+  Effect.gen(function* () {
+    const directory = yield* tmpdirScoped()
+    const target = path.join(directory.path, "repo/plugin.js")
+    const next = path.join(directory.path, "repo-v2/plugin.js")
+    const link = path.join(directory.path, "plugins/link.js")
+    yield* Effect.promise(async () => {
+      await Bun.write(target, "export const Legacy = () => ({})\n")
+      await Bun.write(next, 'export default { id: "retargeted", async setup() {} }\n')
+      await mkdir(path.dirname(link), { recursive: true })
+      await symlink(target, link)
+    })
+    const base = yield* Watcher.Service
+    const subscribed: Watcher.WatchInput[] = []
+    const modules = yield* PluginModule.make().pipe(
+      Effect.provideService(Watcher.Service, {
+        subscribe: (input, onReady) => {
+          subscribed.push(input)
+          return base.subscribe(input, onReady)
+        },
+      }),
+    )
+    const operation = { type: "add" as const, target: link, options: {} }
+    expect(Exit.isFailure(yield* modules.load(operation).pipe(Effect.exit))).toBe(true)
+    expect(subscribed).toContainEqual({ path: link, type: "file" })
+    expect(subscribed).toContainEqual({ path: target, type: "file" })
+
+    const waitForChange = (mutate: () => Promise<void>) =>
+      Effect.gen(function* () {
+        let mutated = false
+        const changed = yield* modules.changes().pipe(
+          Stream.filter(() => mutated),
+          Stream.runHead,
+          Effect.timeout("5 seconds"),
+          Effect.forkScoped({ startImmediately: true }),
+        )
+        yield* Effect.promise(async () => {
+          mutated = true
+          await mutate()
+        })
+        yield* Fiber.join(changed)
+      })
+
+    // Atomically replace only the symlink target (as git pull or editors do).
+    yield* waitForChange(async () => {
+      await Bun.write(`${target}.tmp`, 'export default { id: "replaced", async setup() {} }\n')
+      await rename(`${target}.tmp`, target)
+    })
+    expect(yield* modules.load(operation)).toMatchObject({ id: "replaced" })
+
+    // Atomically retarget the symlink itself (as Home Manager or Stow do).
+    yield* waitForChange(async () => {
+      await symlink(next, `${link}.tmp`)
+      await rename(`${link}.tmp`, link)
+    })
+    expect(yield* modules.load(operation)).toMatchObject({ id: "retargeted" })
+    expect(subscribed).toContainEqual({ path: next, type: "file" })
   }),
 )
 

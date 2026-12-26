@@ -307,6 +307,7 @@ pub struct StartedToken {
 pub struct DecodeContext<Req> {
     pub request: Req,
     pub body: MediaBody,
+    pub mode: MediaMode,
     pub clock: Arc<dyn Clock>,
 }
 
@@ -807,7 +808,9 @@ pub fn media_reference(
     if let Some(inline) = asset.inline() {
         return Ok(MediaReference::DataUrl(inline.data_url));
     }
-    if let MediaSource::Url { url } = &asset.source {
+    if let MediaSource::Url { url } = &asset.source
+        && !url.is_empty()
+    {
         return Ok(MediaReference::Url(url.clone()));
     }
     if let (Some(expected), MediaSource::Ref { provider: p, id }) = (provider, &asset.source)
@@ -1023,7 +1026,7 @@ pub fn modality_usage(
             .iter()
             .filter(|(m, _)| m.eq_ignore_ascii_case(target))
             .filter_map(|(_, t)| *t)
-            .sum();
+            .fold(0u64, u64::saturating_add);
         (total > 0).then_some(total)
     };
     ModalityUsage {
