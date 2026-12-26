@@ -6,7 +6,7 @@ import { Provider } from "@opencode/schema/provider"
 import { UsageLimits } from "@opencode/schema/usage-limits"
 import { makeLocationNode } from "@opencode/util/effect/app-node"
 import { httpClient } from "@opencode/util/effect/app-node-platform"
-import { Context, Clock, Duration, Effect, Layer, Schema } from "effect"
+import { Context, Clock, Duration, Effect, Layer, Predicate, Schema } from "effect"
 import { HttpClient, HttpClientRequest, HttpClientResponse } from "effect/http"
 import { ConsoleAccess } from "./console-access.js"
 import type { Credential } from "./credential.js"
@@ -19,6 +19,9 @@ export type Info = UsageLimits.Info
 export class UnavailableError extends Schema.TaggedError<UnavailableError>()("UsageLimits.UnavailableError", {
   message: Schema.String,
 }) {}
+
+// Console refused the stored sign-in (revoked or expired); the location is signed out, not failing.
+class SignedOutError extends Schema.TaggedError<SignedOutError>()("UsageLimits.SignedOut", {}) {}
 
 export interface Interface {
   /** The usage limits of the OpenCode Console workspace this location is signed in to, if it is. */
@@ -50,12 +53,18 @@ export const layer = Layer.effect(
       if (!connection) return undefined
       const credential = yield* integrations.connection
         .resolve(connection)
-        .pipe(Effect.mapError((error) => new UnavailableError({ message: error.message })))
+        .pipe(
+          Effect.catch((error) =>
+            Predicate.isTagged(error.cause, "OpencodeConsole.SignedOut")
+              ? Effect.succeed(undefined)
+              : Effect.fail(new UnavailableError({ message: error.message })),
+          ),
+        )
       if (!credential || credential.type === "external") return undefined
       const workspaceID = credential.metadata?.orgID
       if (typeof workspaceID !== "string") return undefined
       const server = ConsoleAccess.server(credential)
-      const [budgets, go] = yield* Effect.all(
+      const loaded = yield* Effect.all(
         [readBudgets(http, server, credential), readGo(http, server, credential, workspaceID)],
         { concurrency: 2 },
       ).pipe(
@@ -63,7 +72,10 @@ export const layer = Layer.effect(
           duration: Duration.seconds(15),
           orElse: () => Effect.fail(new UnavailableError({ message: "OpenCode Console usage limits timed out" })),
         }),
+        Effect.catch((error) => (error instanceof SignedOutError ? Effect.succeed(undefined) : Effect.fail(error))),
       )
+      if (loaded === undefined) return undefined
+      const [budgets, go] = loaded
       if (go !== undefined) yield* announce(workspaceID)
       return {
         workspace: {
@@ -123,38 +135,39 @@ function readBudgets(http: HttpClient.HttpClient, server: string, credential: Cr
     headers: ConsoleAccess.headers(credential),
   }).pipe(
     Effect.flatMap((response) =>
-      response.status === 403
-        ? Effect.succeed([])
-        : HttpClientResponse.filterStatusOk(response).pipe(
-            Effect.flatMap(HttpClientResponse.schemaBodyJson(Schema.Array(ConsoleBudget))),
-            Effect.map((budgets) =>
-              budgets.map((budget) => ({
-                id: budget.ruleID,
-                limit: Money.USD.make(budget.limitDollars),
-                spent: Money.USD.make(budget.spentDollars),
-                scope: budget.scope,
-                per: budget.per,
-                coverage: budget.coverage,
-                models: budget.models.map((model) => ({
-                  providerID: Provider.ID.make(model.providerID),
-                  modelID: Model.ID.make(model.modelID),
-                  name: model.name,
-                  ...(model.spentDollars === undefined ? {} : { spent: Money.USD.make(model.spentDollars) }),
-                })),
-                vendors: budget.vendors.map((vendor) => vendor.name),
-                ...(budget.inputPriceAtLeast === undefined
-                  ? {}
-                  : { inputPriceAtLeast: Money.USDPerMillionTokens.make(budget.inputPriceAtLeast) }),
-                picked: budget.picked,
-                shared: budget.shared,
-                resetsAt: budget.resetsAt.getTime(),
-              })),
-            ),
-          ),
+      Effect.gen(function* () {
+        if (response.status === 401) return yield* new SignedOutError()
+        if (response.status === 403) return []
+        const ok = yield* HttpClientResponse.filterStatusOk(response)
+        const budgets = yield* HttpClientResponse.schemaBodyJson(Schema.Array(ConsoleBudget))(ok)
+        return budgets.map((budget) => ({
+          id: budget.ruleID,
+          limit: Money.USD.make(budget.limitDollars),
+          spent: Money.USD.make(budget.spentDollars),
+          scope: budget.scope,
+          per: budget.per,
+          coverage: budget.coverage,
+          models: budget.models.map((model) => ({
+            providerID: Provider.ID.make(model.providerID),
+            modelID: Model.ID.make(model.modelID),
+            name: model.name,
+            ...(model.spentDollars === undefined ? {} : { spent: Money.USD.make(model.spentDollars) }),
+          })),
+          vendors: budget.vendors.map((vendor) => vendor.name),
+          ...(budget.inputPriceAtLeast === undefined
+            ? {}
+            : { inputPriceAtLeast: Money.USDPerMillionTokens.make(budget.inputPriceAtLeast) }),
+          picked: budget.picked,
+          shared: budget.shared,
+          resetsAt: budget.resetsAt.getTime(),
+        }))
+      }),
     ),
     Effect.scoped,
-    Effect.mapError(
-      (error) => new UnavailableError({ message: `OpenCode Console budgets are unavailable: ${error.message}` }),
+    Effect.mapError((error) =>
+      error instanceof SignedOutError
+        ? error
+        : new UnavailableError({ message: `OpenCode Console budgets are unavailable: ${error.message}` }),
     ),
   )
 }
@@ -179,20 +192,23 @@ function readGo(
     )
     .pipe(
       Effect.flatMap((response) =>
-        response.status === 403
-          ? Effect.succeed(undefined)
-          : HttpClientResponse.filterStatusOk(response).pipe(
-              Effect.flatMap(HttpClientResponse.schemaBodyJson(GoUsage)),
-              Effect.map((body) => ({
-                rolling: meter(body.usage.rolling),
-                weekly: meter(body.usage.weekly),
-                monthly: meter(body.usage.monthly),
-              })),
-            ),
+        Effect.gen(function* () {
+          if (response.status === 401) return yield* new SignedOutError()
+          if (response.status === 403) return undefined
+          const ok = yield* HttpClientResponse.filterStatusOk(response)
+          const body = yield* HttpClientResponse.schemaBodyJson(GoUsage)(ok)
+          return {
+            rolling: meter(body.usage.rolling),
+            weekly: meter(body.usage.weekly),
+            monthly: meter(body.usage.monthly),
+          }
+        }),
       ),
       Effect.scoped,
-      Effect.mapError(
-        (error) => new UnavailableError({ message: `OpenCode Go usage is unavailable: ${error.message}` }),
+      Effect.mapError((error) =>
+        error instanceof SignedOutError
+          ? error
+          : new UnavailableError({ message: `OpenCode Go usage is unavailable: ${error.message}` }),
       ),
     )
 }
