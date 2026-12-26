@@ -765,13 +765,30 @@ export const layer = Layer.effect(
             (previous !== undefined && message.id === previous.id) ||
             message.content.some((part) => part.type === "compaction"),
         ) + 1
-      const summary = previous !== undefined && !SessionHistory.isNativeCompaction(previous) ? previous : undefined
-      // TODO: Read the previous summary from the hooked request once it no longer merges summary and recent into one
-      // message. Until then it is rebuilt from storage, which drops a compaction hook's edits to that message.
-      const lead = summary
-        ? toLLMMessages([{ ...summary, metadata: { ...summary.metadata, recent: "" } }], context.model.ref)
-        : request.messages.slice(0, end)
-      const recent = summary ? SessionRecentText.kept(summary) : ""
+      const checkpoint =
+        previous !== undefined && !SessionHistory.isNativeCompaction(previous)
+          ? request.messages.find((message) => message.id === previous.id)
+          : undefined
+      const recentBlock = checkpoint?.content
+        .find((part) => part.type === "text")
+        ?.text.match(/\n<\/summary>(\n\n<recent-context>\n([\s\S]*?)\n<\/recent-context>)/)
+      const recent = recentBlock?.[2] ?? ""
+      // The checkpoint came through the compaction hook in `request`. Keep its summary and other edits as-is, and
+      // separate only the recent text that can be dropped to fit. If a hook changes the wrapper, keep it whole rather
+      // than rebuilding the message from stored history and restoring text the hook removed.
+      const lead =
+        checkpoint && recentBlock
+          ? request.messages.slice(0, end).map((message) =>
+              message.id === checkpoint.id
+                ? Message.make({
+                    ...message,
+                    content: message.content.map((part) =>
+                      part.type === "text" ? { ...part, text: part.text.replace(recentBlock[1], "") } : part,
+                    ),
+                  })
+                : message,
+            )
+          : request.messages.slice(0, end)
 
       // A user message and everything after it, up to the next one, is one exchange. Each is rendered at every level
       // once, so shortening is running arithmetic over these sizes. The previous summary's recent part is already
