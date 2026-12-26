@@ -27,6 +27,7 @@ const layer = Layer.effect(
     const ready = yield* Latch.make(true)
     const pending = new Set<object>()
     let closed = false
+    let settled = false
     const holdUnsafe = () => {
       if (closed) return Effect.void
       const token = {}
@@ -143,10 +144,12 @@ const layer = Layer.effect(
               if (prefix === definitions.length && active.size === definitions.length) {
                 inventory = snapshot()
                 yield* publish(inventory)
+                settled = true
                 return
               }
 
-              yield* State.batch(
+              // After the first complete activation, keep serving that catalog until the reload finishes.
+              yield* (settled ? State.stage : State.batch)(
                 Effect.gen(function* () {
                   // Registrations are ordered by setup, so only the unchanged prefix can stay alive.
                   const previous = new Map(Array.from(active.entries()).slice(prefix))
@@ -203,6 +206,7 @@ const layer = Layer.effect(
                 }),
               )
               yield* publish(inventory)
+              settled = true
             }),
           ),
         (release) => release,

@@ -878,6 +878,91 @@ it.effect("host event subscriptions deliver requested rpc types and ignore unkno
   }),
 )
 
+it.live("keeps the previous command catalog visible while plugins reload", () =>
+  Effect.gen(function* () {
+    const plugins = yield* Plugin.Service
+    const commands = yield* Command.Service
+    const entered = yield* Deferred.make<void>()
+    const release = yield* Deferred.make<void>()
+    const names = () => commands.list().pipe(Effect.map((items) => items.map((item) => item.name).toSorted()))
+    const plugin = (id: string, revision: string, pause = false): Plugin.Generation => ({
+      id,
+      revision,
+      effect: (ctx) =>
+        Effect.gen(function* () {
+          if (pause) {
+            yield* Deferred.succeed(entered, undefined)
+            yield* Deferred.await(release)
+          }
+          yield* ctx.command.transform((editor) =>
+            editor.add({ name: `${id}-${revision}`, execute: () => Effect.void }),
+          )
+        }),
+    })
+
+    yield* plugins.activate([plugin("a", "1"), plugin("b", "1"), plugin("c", "1")])
+    expect(yield* names()).toEqual(["a-1", "b-1", "c-1"])
+
+    const reload = yield* plugins
+      .activate([plugin("a", "1"), plugin("b", "2", true), plugin("c", "2")])
+      .pipe(Effect.forkChild({ startImmediately: true }))
+    yield* Effect.ensuring(
+      Effect.gen(function* () {
+        yield* Deferred.await(entered)
+        expect(yield* names()).toEqual(["a-1", "b-1", "c-1"])
+        yield* Deferred.succeed(release, undefined)
+        yield* Fiber.join(reload)
+        expect(yield* names()).toEqual(["a-1", "b-2", "c-2"])
+      }),
+      Deferred.succeed(release, undefined),
+    )
+  }),
+)
+
+it.live("keeps the previous command catalog visible when a reloaded plugin falls back", () =>
+  Effect.gen(function* () {
+    const plugins = yield* Plugin.Service
+    const commands = yield* Command.Service
+    const entered = yield* Deferred.make<void>()
+    const release = yield* Deferred.make<void>()
+    const names = () => commands.list().pipe(Effect.map((items) => items.map((item) => item.name).toSorted()))
+    const plugin = (revision: string, fail: boolean): Plugin.Generation => ({
+      id: "greeter",
+      revision,
+      effect: (ctx) =>
+        Effect.gen(function* () {
+          if (fail) {
+            yield* Deferred.succeed(entered, undefined)
+            yield* Deferred.await(release)
+            return yield* Effect.die(new Error("Setup failed"))
+          }
+          yield* ctx.command.transform((editor) =>
+            editor.add({ name: `greet-${revision}`, execute: () => Effect.void }),
+          )
+        }),
+    })
+
+    yield* plugins.activate([plugin("1", false)])
+    expect(yield* names()).toEqual(["greet-1"])
+
+    const reload = yield* plugins.activate([plugin("2", true)]).pipe(Effect.forkChild({ startImmediately: true }))
+    yield* Effect.ensuring(
+      Effect.gen(function* () {
+        yield* Deferred.await(entered)
+        expect(yield* names()).toEqual(["greet-1"])
+        yield* Deferred.succeed(release, undefined)
+        yield* Fiber.join(reload)
+        expect(yield* names()).toEqual(["greet-1"])
+        expect((yield* plugins.list())[0]?.state).toMatchObject({
+          status: "failed",
+          error: expect.stringContaining("Setup failed"),
+        })
+      }),
+      Deferred.succeed(release, undefined),
+    )
+  }),
+)
+
 it.effect("unknown event type warnings name the subscribing plugin", () =>
   Effect.gen(function* () {
     const plugins = yield* Plugin.Service

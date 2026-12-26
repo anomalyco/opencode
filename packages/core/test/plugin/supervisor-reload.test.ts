@@ -180,6 +180,8 @@ describe("PluginSupervisor reload", () => {
           yield* rpc
             .call("greeter", "info", {})
             .pipe(Effect.retry({ times: 80, schedule: Schedule.spaced("25 millis") }))
+          // RPC registers during setup; command catalogs swap only when reload finishes.
+          yield* plugins.awaitActivation
           expect(yield* rpc.call("greeter", "info", {})).toBe(2)
           expect(yield* commands.get("greet-v1")).toBeUndefined()
           expect(yield* commands.get("greet-v2")).toBeDefined()
