@@ -35,6 +35,7 @@ import {
 import type { FormBodyState } from "./form.shared"
 import type { RunFooterTheme } from "./theme"
 import type { FormCancel, FormReply, MiniFormRequest } from "./types"
+import { isEnter } from "../util/key"
 import { stringWidth } from "../util/string-width"
 
 export function RunFormBody(props: {
@@ -269,12 +270,12 @@ export function RunFormBody(props: {
       event.preventDefault()
       return
     }
-    if (confirm() && event.name === "return") {
+    if (confirm() && isEnter(event)) {
       submit()
       event.preventDefault()
       return
     }
-    if (current()?.type === "external" && event.name === "return") {
+    if (current()?.type === "external" && isEnter(event)) {
       void external()
       event.preventDefault()
       return
@@ -296,7 +297,7 @@ export function RunFormBody(props: {
       event.preventDefault()
       return
     }
-    if (event.name === "return") {
+    if (isEnter(event)) {
       choose()
       event.preventDefault()
     }

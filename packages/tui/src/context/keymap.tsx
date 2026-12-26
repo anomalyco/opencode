@@ -88,6 +88,16 @@ function Provider(props: ParentProps<{ config?: KeymapConfig }>) {
       if (key === context.input) return
       return [{ key, displays: context.displays }]
     }),
+    // Kitty-protocol terminals report numpad Enter as `kpenter`, a distinct key name from the
+    // main `return` key. Normalize it before dispatch so keymap bindings and raw keyboard
+    // handlers treat it like Enter, with any modifiers preserved.
+    keymap.intercept(
+      "key",
+      ({ event }) => {
+        if (event.name === "kpenter") event.name = "return"
+      },
+      { priority: 1000 },
+    ),
     registerBaseLayoutFallback(keymap),
     registerEscapeClearsPendingSequence(keymap),
     registerBackspacePopsPendingSequence(keymap),
