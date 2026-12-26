@@ -136,7 +136,12 @@ describe("Bash arithmetic real-shell oracle", () => {
         const observed = execution.stderr.toString().trim().split("\n").filter(Boolean)
         expect(observed).toEqual(Array.from({ length: expression.split("scan_probe").length - 1 }, () => "scan_probe"))
         expect(result.commands.filter((command) => command.words[0] === "scan_probe")).toHaveLength(observed.length)
-        expect(result.commands[0]?.words).toEqual(["printf", "%s\\n", expression])
+        expect(result.commands.slice(0, 3).map((command) => command.resource)).toEqual([
+          "value=2",
+          "other=3",
+          "third=4",
+        ])
+        expect(result.commands[3]?.words).toEqual(["printf", "%s\\n", expression])
       }
     })
   }

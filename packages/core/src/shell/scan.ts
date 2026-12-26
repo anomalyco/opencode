@@ -19,11 +19,12 @@ type Command = {
   // Exclusive raw-token ends relative to resource, for source-shaped permission prefixes.
   wordEnds?: number[]
   statementHead?: true
-  declaration?: true
   // Words before the first redirect when redirects appear between arguments.
   redirectWordCount?: number
   // Exclusive prefix end relative to resource for commandless or group redirects.
   redirectPrefixEnd?: number
+  // Exclusive prefix end relative to resource for standalone variable or provider assignments.
+  assignmentPrefixEnd?: number
 }
 
 // Opaque describes a parsing limitation, not a permission decision.
@@ -176,6 +177,7 @@ type BashState = {
   nestedCommands: Command[]
   words: string[]
   rawWords: string[]
+  assignmentOpEnds: Array<number | undefined>
   // Pending heredocs, shared with nested groups: a body starts after the next newline token at any nesting.
   heredocs: BashHeredoc[]
   structures: Array<{
@@ -200,6 +202,7 @@ type BashState = {
   ampersandRedirectWords: number | undefined
   commandWordIndex: number
   assignmentWord: boolean
+  assignmentOpEnd: number | undefined
   assignmentHeadUnsafe: boolean
   invalid: OpaqueReason | undefined
   redirectTarget: boolean
@@ -296,6 +299,7 @@ function finishBashWord(state: BashState) {
     state.words.push(state.word)
     // Unquoted trailing continuations are ignored syntax, not part of the raw token.
     state.rawWords.push(state.input.slice(state.wordStart, state.wordEnd))
+    state.assignmentOpEnds.push(state.assignmentOpEnd)
   }
   if (state.redirectTarget) {
     if (!state.dupRedirect || !/^(?:\d+-?|-)$/.test(state.input.slice(state.wordStart, state.wordEnd)))
@@ -310,6 +314,7 @@ function finishBashWord(state: BashState) {
   state.output = ""
   state.wordStarted = false
   state.assignmentWord = false
+  state.assignmentOpEnd = undefined
   state.assignmentHeadUnsafe = false
 }
 
@@ -389,12 +394,6 @@ function finishBashCommand(state: BashState, boundary = false, newline = false) 
       resource,
       words: state.words.slice(name),
       rawWords: state.rawWords.slice(name),
-      ...(name === 0 &&
-      !state.hasRedirect &&
-      BASH_DECLARATIONS.has(state.rawWords[0]) &&
-      resource.startsWith(state.rawWords[0])
-        ? { declaration: true as const }
-        : {}),
       ...(state.redirectWordCount !== undefined && state.redirectWordCount < state.words.length
         ? { redirectWordCount: state.redirectWordCount - name }
         : {}),
@@ -462,6 +461,11 @@ function finishBashCommand(state: BashState, boundary = false, newline = false) 
       state.commands.push(command)
       owner = command
     }
+  } else if (name < 0 && !inHeader && state.commandStart !== undefined && state.words.length > 0) {
+    for (let index = 0; index < state.rawWords.length; index++) {
+      const resource = state.rawWords[index]
+      state.commands.push(assignmentCommand(resource, state.assignmentOpEnds[index] ?? resource.length))
+    }
   }
   for (const heredoc of state.heredocs) {
     if (owner && newline && !heredoc.owned) {
@@ -477,6 +481,7 @@ function finishBashCommand(state: BashState, boundary = false, newline = false) 
   if (!inHeader && (state.words.length > 0 || state.hasRedirect)) bashStatement(state)
   state.words.length = 0
   state.rawWords.length = 0
+  state.assignmentOpEnds.length = 0
   state.commandWordIndex = -1
   state.commandStart = undefined
   state.dupRedirect = false
@@ -507,6 +512,7 @@ function scanBash(
     nestedCommands: [],
     words: [],
     rawWords: [],
+    assignmentOpEnds: [],
     heredocs: heredocs ?? [],
     structures: [],
     word: "",
@@ -521,6 +527,7 @@ function scanBash(
     ampersandRedirectWords: undefined,
     commandWordIndex: -1,
     assignmentWord: false,
+    assignmentOpEnd: undefined,
     assignmentHeadUnsafe: false,
     invalid: undefined,
     redirectTarget: false,
@@ -624,6 +631,7 @@ function scanBash(
           return { kind: "opaque", reason: "invalid-structure" }
         state.nestedCommands.push(...subscript)
         state.assignmentWord = true
+        state.assignmentOpEnd = end + 1 + assign.length - state.wordStart
         state.word += input.slice(index, end + 1)
         index = end
         state.wordEnd = index + 1
@@ -691,8 +699,10 @@ function scanBash(
       !state.assignmentWord &&
       !state.assignmentHeadUnsafe &&
       /^[A-Za-z_][A-Za-z0-9_]*\+?$/.test(state.word)
-    )
+    ) {
       state.assignmentWord = true
+      state.assignmentOpEnd = index + 1 - state.wordStart
+    }
     bashAppend(state, char)
     state.wordEnd = index + 1
   }
@@ -1858,6 +1868,7 @@ function scanPowerShellList(
   if (depth >= MAX_SUBSTITUTION_DEPTH || budget.remaining < 0) return { kind: "opaque", reason: "invalid-structure" }
   const commands: Command[] = []
   const nestedCommands: Command[] = []
+  const assignments: Array<{ start: number; prefixEnd: number }> = []
   const words: string[] = []
   const rawWords: string[] = []
   const wordEnds: number[] = []
@@ -1919,7 +1930,12 @@ function scanPowerShellList(
   }
   const finishCommand = (end: number, required = false) => {
     finishWord(end)
-    if (words.length && ((!expression && !clause) || hasFileRedirect))
+    const hasAssignments = assignments.length > 0
+    for (const assignment of assignments.splice(0)) {
+      const resource = input.slice(assignment.start, commandEnd).trimEnd()
+      commands.push(assignmentCommand(resource, assignment.prefixEnd - assignment.start))
+    }
+    if (words.length && ((!expression && !clause) || (hasFileRedirect && !hasAssignments)))
       commands.push({
         resource: input.slice(segment, commandEnd).trimEnd(),
         words: [...words],
@@ -2151,7 +2167,14 @@ function scanPowerShellList(
     }
     const assign = inExpression && !clause && (char === "=" || (/[-+*/%]/.test(char) && input[index + 1] === "="))
     if (assign || (inExpression && close === ")" && !started && testAt(POWERSHELL_IN_RE, input, index))) {
-      if (assign) finishWord(index)
+      if (assign) {
+        finishWord(index)
+        const opEnd = char === "=" ? index + 1 : index + 2
+        if (hash === false && hasPowerShellProviderVariable(rawWords)) {
+          assignments.push({ start: segment, prefixEnd: opEnd })
+          commandEnd = opEnd
+        }
+      }
       words.length = 0
       rawWords.length = 0
       wordEnds.length = 0
@@ -2567,6 +2590,78 @@ function powerShellHereString(
     lineStart = input[index] === "\r" || input[index] === "\n"
   }
   return { kind: "opaque", reason: "unterminated-quote" }
+}
+
+const POWERSHELL_VARIABLE_SCOPES = new Set(["global", "local", "script", "private", "variable", "using"])
+const POWERSHELL_PROVIDER_VAR_RE = /\$([\p{L}\p{Nl}\d_]+):/uy
+
+function assignmentCommand(resource: string, end: number): Command {
+  const prefixEnd = Math.max(1, Math.min(resource.length, end))
+  const prefixToken = resource.slice(0, prefixEnd)
+  return {
+    resource,
+    words: [prefixToken],
+    rawWords: [prefixToken],
+    assignmentPrefixEnd: prefixEnd,
+  }
+}
+
+function hasPowerShellProviderVariable(rawWords: readonly string[]) {
+  for (const token of rawWords) {
+    if (!token.includes("$")) continue
+    let bracketDepth = 0
+    let parenDepth = 0
+    let quote: "'" | '"' | undefined
+    for (let index = 0; index < token.length; index++) {
+      const char = token[index]
+      if (quote) {
+        if (quote === '"' && char === "`") index++
+        else if (char === quote && token[index + 1] === quote) index++
+        else if (char === quote) quote = undefined
+        continue
+      }
+      if (char === "'" || char === '"') {
+        quote = char
+        continue
+      }
+      if (char === "[") {
+        bracketDepth++
+        continue
+      }
+      if (char === "]") {
+        if (bracketDepth > 0) bracketDepth--
+        continue
+      }
+      if (char === "(") {
+        parenDepth++
+        continue
+      }
+      if (char === ")") {
+        if (parenDepth > 0) parenDepth--
+        continue
+      }
+      if (bracketDepth > 0 || parenDepth > 0 || char !== "$") continue
+      if (token[index + 1] === "{") {
+        let name = ""
+        let end = index + 2
+        for (; end < token.length && token[end] !== "}"; end++) {
+          if (token[end] === "`" && end + 1 < token.length) {
+            end++
+            name += token[end]
+            continue
+          }
+          name += token[end]
+        }
+        const colon = name.indexOf(":")
+        if (colon > 0 && !POWERSHELL_VARIABLE_SCOPES.has(name.slice(0, colon).toLowerCase())) return true
+        index = end
+        continue
+      }
+      const match = matchAt(POWERSHELL_PROVIDER_VAR_RE, token, index)
+      if (match && !POWERSHELL_VARIABLE_SCOPES.has(match[1].toLowerCase())) return true
+    }
+  }
+  return false
 }
 
 function powerShellRedirect(input: string, index: number) {

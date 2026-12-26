@@ -207,19 +207,29 @@ describe("ShellScan", () => {
     },
   )
 
-  test("does not invent a command for assignment-only input", () => {
-    expect(ShellScan.scan("FOO=bar")).toEqual({ kind: "scanned", commands: [] })
+  test("retains standalone assignments as explicit permission resources", () => {
+    expect(ShellScan.scan("FOO=bar")).toEqual({
+      kind: "scanned",
+      commands: [{ resource: "FOO=bar", words: ["FOO="], rawWords: ["FOO="], assignmentPrefixEnd: 4 }],
+    })
+    expect(ShellScan.scan("A=1 PATH+=/tmp/evil")).toEqual({
+      kind: "scanned",
+      commands: [
+        { resource: "A=1", words: ["A="], rawWords: ["A="], assignmentPrefixEnd: 2 },
+        { resource: "PATH+=/tmp/evil", words: ["PATH+="], rawWords: ["PATH+="], assignmentPrefixEnd: 6 },
+      ],
+    })
   })
 
   test.each([
-    ["PATH=.; git status", ["git"]],
-    ["PATH=. # comment\ngit status", ["git"]],
-    ["CDPATH=/usr # comment\ncd bin; rm victim", ["cd", "rm"]],
-    ["HOME=/etc # comment\ncd; rm victim", ["cd", "rm"]],
-    ["VALUE=$(printf 2); echo $((VALUE + 1))", ["printf", "echo"]],
-    ["MSG='Use ${FOO} here'; some_cmd || exit $?", ["some_cmd", "exit"]],
+    ["PATH=.; git status", ["PATH=", "git"]],
+    ["PATH=. # comment\ngit status", ["PATH=", "git"]],
+    ["CDPATH=/usr # comment\ncd bin; rm victim", ["CDPATH=", "cd", "rm"]],
+    ["HOME=/etc # comment\ncd; rm victim", ["HOME=", "cd", "rm"]],
+    ["VALUE=$(printf 2); echo $((VALUE + 1))", ["VALUE=", "printf", "echo"]],
+    ["MSG='Use ${FOO} here'; some_cmd || exit $?", ["MSG=", "some_cmd", "exit"]],
     ["f() { local REGEX='[0-9]+${FOO}'; return $?; }", ["local", "return"]],
-  ] as const)("scans assignment-only boundaries without evaluating their effects: %s", (command, names) => {
+  ] as const)("scans assignment-only boundaries as explicit permission resources: %s", (command, names) => {
     const result = ShellScan.scan(command)
     expect(result.kind).toBe("scanned")
     if (result.kind === "opaque") return
@@ -483,6 +493,31 @@ describe("ShellScan PowerShell", () => {
     expect(ShellScan.scanPowerShell("Write-Output ok > output.txt # ; Remove-Item *")).toMatchObject({
       kind: "scanned",
       commands: [{ resource: "Write-Output ok > output.txt", words: ["Write-Output", "ok"] }],
+    })
+  })
+
+  test("retains PowerShell env and provider variable assignments while skipping plain variable scopes", () => {
+    expect(ShellScan.scanPowerShell('$env:GIT_EXTERNAL_DIFF="calc.exe"; git diff')).toMatchObject({
+      kind: "scanned",
+      commands: [
+        {
+          resource: '$env:GIT_EXTERNAL_DIFF="calc.exe"',
+          words: ["$env:GIT_EXTERNAL_DIFF="],
+          assignmentPrefixEnd: 23,
+        },
+        { resource: "git diff", words: ["git", "diff"] },
+      ],
+    })
+    expect(ShellScan.scanPowerShell('$x = ($env:PATH = "C:\\evil"); $a = $env:B = "1"; $global:z = 2')).toMatchObject({
+      kind: "scanned",
+      commands: [
+        { resource: '$env:PATH = "C:\\evil"', words: ["$env:PATH ="], assignmentPrefixEnd: 11 },
+        { resource: '$env:B = "1"', words: ["$env:B ="], assignmentPrefixEnd: 8 },
+      ],
+    })
+    expect(ShellScan.scanPowerShell("$h = @{ $env:PATH = 1 }; $arr[$env:IDX] = 2")).toEqual({
+      kind: "scanned",
+      commands: [],
     })
   })
 

@@ -71,6 +71,7 @@ const compatibilityCases: Array<[string, string, Record<string, string>, ShellPa
       {},
       {
         commands: [
+          { resource: "target=/outside", save: "target=*" },
           { resource: 'cd "$target"', save: "cd *" },
           { resource: "pwd", save: "pwd *" },
         ],
@@ -110,6 +111,7 @@ const compatibilityCases: Array<[string, string, Record<string, string>, ShellPa
       {},
       {
         commands: [
+          { resource: "HOME=/outside", save: "HOME=*" },
           { resource: "cd", save: "cd *" },
           { resource: "pwd", save: "pwd *" },
         ],
@@ -128,7 +130,14 @@ const compatibilityCases: Array<[string, string, Record<string, string>, ShellPa
       "bash",
       "export X=value; unset X; git status",
       {},
-      { commands: [{ resource: "git status", save: "git status *" }], directories: [] },
+      {
+        commands: [
+          { resource: "export X=value", save: "export *" },
+          { resource: "unset X", save: "unset *" },
+          { resource: "git status", save: "git status *" },
+        ],
+        directories: [],
+      },
     ],
     [
       "bash",
