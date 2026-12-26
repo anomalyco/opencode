@@ -1,8 +1,10 @@
+import { AI } from "@opencode/ai/effect"
 import { Bus } from "@opencode/core/bus"
 import { Config } from "@opencode/core/config"
 import { ConfigIdentityPlugin } from "@opencode/core/config/plugin/identity"
 import { ConfigProviderPlugin } from "@opencode/core/config/plugin/provider"
 import { Credential } from "@opencode/core/credential"
+import { AIHttpClient } from "@opencode/core/effect/app-node-platform"
 import { Identity } from "@opencode/core/identity"
 import { Integration } from "@opencode/core/integration"
 import { Model } from "@opencode/core/model"
@@ -15,6 +17,7 @@ import { Document, Event, Info } from "@opencode/schema/config"
 import { Money } from "@opencode/schema/money"
 import { describe, expect, test } from "bun:test"
 import { Clock, Effect, Schema } from "effect"
+import { HttpClient, HttpClientResponse } from "effect/http"
 import { TestClock } from "effect/testing"
 import captured from "../fixture/litellm.json"
 import { withEnv } from "../fixture/env"
@@ -354,6 +357,37 @@ describe("LiteLLMPlugin", () => {
           limit: { context: 200_000, output: 64_000 },
         })
         expect(yield* modelIDs).toEqual(["claude-sonnet", "stub-chat"])
+      }),
+    ),
+  )
+
+  it.effect("presents the provider's client certificate on native discovery and drops it when it is removed", () =>
+    withEnv(unset, () =>
+      Effect.gen(function* () {
+        const bus = yield* Bus.Service
+        const origin = "https://litellm.test"
+        const tls = { cert: "test-cert", key: "test-key" }
+        const certificates: Provider.Settings["tls"][] = []
+        const client = (name: string) =>
+          HttpClient.make((request) =>
+            Effect.gen(function* () {
+              certificates.push(yield* AI.CurrentTls)
+              return HttpClientResponse.fromWeb(request, Response.json({ data: [{ model_name: name }] }))
+            }),
+          )
+        yield* configure({ litellm: { settings: { baseURL: origin, apiKey: "sk-key", tls } } })
+        yield* install().pipe(
+          Effect.provideService(HttpClient.HttpClient, client("public")),
+          Effect.provideService(AIHttpClient, client("company")),
+        )
+
+        expect(yield* eventually(modelIDs, (ids) => ids.length > 0)).toEqual(["company"])
+        expect(certificates).toEqual([tls])
+
+        yield* configure({ litellm: { settings: { baseURL: origin, apiKey: "sk-key" } } })
+        yield* bus.publish(Event.Updated, {})
+        expect(yield* eventually(modelIDs, (ids) => ids.includes("public"))).toEqual(["public"])
+        expect(certificates).toEqual([tls, undefined])
       }),
     ),
   )
