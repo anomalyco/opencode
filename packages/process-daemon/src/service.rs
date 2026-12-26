@@ -33,6 +33,10 @@ const OUTPUT_BATCH_BYTES: usize = 8 * 1024;
 const OUTPUT_BATCH_DELAY: Duration = Duration::from_millis(1);
 const MAX_INPUT_BYTES: usize = 1024 * 1024;
 const MAX_ROWS_BYTES: usize = 1024 * 1024;
+/// How long `list` and `get` wait for a PTY's actor to refresh its
+/// foreground process before answering with the cached info.
+#[cfg(not(windows))]
+const FOREGROUND_REFRESH_TIMEOUT: Duration = Duration::from_millis(250);
 
 pub type TerminalId = u64;
 
@@ -668,6 +672,11 @@ struct TerminalHandle {
     pty_child: Option<Arc<PtyChild>>,
     info: Arc<RwLock<ProcessInfo>>,
     joins: Mutex<Option<Vec<JoinHandle<()>>>>,
+    /// The reply of the `RefreshForegroundProcess` request still in the
+    /// actor queue, if any. Later callers wait on it instead of queueing
+    /// another, so a stalled actor holds at most one.
+    #[cfg(not(windows))]
+    pending_refresh: Mutex<Option<Receiver<Result<()>>>>,
 }
 
 /// How long a PTY child may outlive the SIGHUP of `terminate` before SIGKILL.
@@ -1019,6 +1028,8 @@ impl TerminalHandle {
             #[cfg(unix)]
             pty_child: Some(pty_child),
             info,
+            #[cfg(not(windows))]
+            pending_refresh: Mutex::new(None),
             joins: Mutex::new(Some(vec![
                 actor.thread,
                 writer_thread,
@@ -1043,9 +1054,59 @@ impl TerminalHandle {
         // runs after `list` or `get` took this handle; the cached info is then final.
         #[cfg(not(windows))]
         if self.mode.is_pty() {
-            let _ = self.request(|reply| ActorMessage::RefreshForegroundProcess { reply });
+            self.refresh_foreground_process();
         }
         self.info()
+    }
+
+    /// Asks the actor to refresh the foreground process, waiting at most
+    /// `FOREGROUND_REFRESH_TIMEOUT`. An actor held up by controller
+    /// backpressure answers late or never, so the caller then reads the
+    /// cached info instead of waiting behind it. While a refresh is still
+    /// queued, callers wait on it rather than queueing another, so polling a
+    /// stalled terminal does not fill its queue with refreshes.
+    #[cfg(not(windows))]
+    fn refresh_foreground_process(&self) {
+        let deadline = Instant::now() + FOREGROUND_REFRESH_TIMEOUT;
+        let reply_rx = {
+            let Ok(mut pending) = self.pending_refresh.lock() else {
+                return;
+            };
+            // The actor sends the reply and then drops its sender, so a
+            // queued refresh reads as empty and a handled one as a value or
+            // a disconnect.
+            match pending.as_ref() {
+                Some(reply_rx)
+                    if matches!(
+                        reply_rx.try_recv(),
+                        Err(crossbeam_channel::TryRecvError::Empty)
+                    ) =>
+                {
+                    reply_rx.clone()
+                }
+                _ => {
+                    let (reply_tx, reply_rx) = bounded(1);
+                    *pending = None;
+                    if self
+                        .actor_tx
+                        .send_deadline(
+                            ActorMessage::RefreshForegroundProcess { reply: reply_tx },
+                            deadline,
+                        )
+                        .is_err()
+                    {
+                        return;
+                    }
+                    *pending = Some(reply_rx.clone());
+                    reply_rx
+                }
+            }
+        };
+        crossbeam_channel::select_biased! {
+            recv(reply_rx) -> _ => {}
+            recv(self.actor_done) -> _ => {}
+            recv(crossbeam_channel::at(deadline)) -> _ => {}
+        }
     }
 
     fn request<T>(&self, make: impl FnOnce(Reply<Result<T>>) -> ActorMessage) -> Result<T> {
@@ -2461,6 +2522,8 @@ mod tests {
                 #[cfg(unix)]
                 pty_child: None,
                 info,
+                #[cfg(not(windows))]
+                pending_refresh: Mutex::new(None),
                 joins: Mutex::new(Some(vec![
                     actor,
                     #[cfg(windows)]
@@ -2469,6 +2532,42 @@ mod tests {
             },
             writer_rx,
         )
+    }
+
+    #[cfg(not(windows))]
+    #[test]
+    fn a_stalled_actor_holds_at_most_one_foreground_refresh() {
+        // An actor that never reads its queue, like one held up by a
+        // controller that stopped reading.
+        let (actor_tx, messages) = bounded(ACTOR_QUEUE_CAPACITY);
+        let (_actor_done_tx, actor_done) = bounded::<()>(0);
+        let handle = TerminalHandle {
+            order: 0,
+            mode: ProcessMode::Pty,
+            actor_tx,
+            actor_done,
+            shutdown_tx: Mutex::new(None),
+            killer: Mutex::new(Box::new(TestKiller)),
+            cancel: Mutex::new(None),
+            process: None,
+            info: Arc::new(RwLock::new(test_info())),
+            pending_refresh: Mutex::new(None),
+            joins: Mutex::new(None),
+        };
+
+        for _ in 0..3 {
+            handle.refreshed_info();
+        }
+        assert_eq!(messages.len(), 1);
+
+        // Once the actor handles it, the next call queues a new refresh.
+        let Ok(ActorMessage::RefreshForegroundProcess { reply }) = messages.try_recv() else {
+            panic!("expected a foreground refresh");
+        };
+        reply.send(Ok(())).unwrap();
+        drop(reply);
+        handle.refreshed_info();
+        assert_eq!(messages.len(), 1);
     }
 
     #[test]
