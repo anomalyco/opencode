@@ -80,9 +80,10 @@ auth, use `{env:MCP_API_KEY}` instead of inline secrets.
 
 ## [V1 to V2 migration](https://opencode.ai/docs/migrate-v1)
 
-V1 config files and `.opencode/` definitions remain compatible; only the
-server API and plugin API have breaking changes. Converting to native V2 config
-is optional. When asked to migrate, inspect the full config, preserve behavior
+Supported V1 server configuration and `.opencode/` definitions remain compatible.
+The breaking changes are the server API and clients, the plugin API, and terminal
+client configuration moving from layered `tui.json(c)` to one global `cli.json`.
+Converting server configuration to native V2 config is optional. When asked to migrate, inspect the full config, preserve behavior
 and unrelated settings, and for plugins also follow the
 [plugins guide](https://opencode.ai/docs/build/plugins). If non-API V1
 functionality fails in V2, use the `report` skill to file a compatibility bug.
@@ -144,7 +145,9 @@ guides.
 First determine whether the problem is in the client, shared server, or one
 project:
 
-- Check `opencode service status` and `opencode api get /api/info`.
+- Check `opencode service status`. `opencode api get /api/info` checks API health,
+  but may start the background service if no compatible healthy service is
+  available. Skip it when diagnosing without starting a service.
 - Run `opencode --standalone` (private server) to isolate shared-service issues.
 - Inspect `~/.local/share/opencode/log/opencode.log` (`role=cli` for client
   startup, `role=server` for sessions, providers, plugins, permissions, tools).
