@@ -13,6 +13,7 @@ fn apply_ops(host: &mut dyn ops::HostOps, kind: Kind, key: &str) -> bool {
     let mut selected = host.selection();
     let session = host.picker_scope();
     let draft = host.picker_draft();
+    let uses_presets = host.picker_uses_presets();
     // An open session's selection owns the effort it shows, whatever is saved or
     // configured later (`selection.tsx` `set`); a draft's goes on inheriting until one is
     // chosen (`composer/selection.ts` `set`).
@@ -27,20 +28,32 @@ fn apply_ops(host: &mut dyn ops::HostOps, kind: Kind, key: &str) -> bool {
             let std_key = pk.standard_key(&resolved_key);
             let prev_std = pk.standard_key(&selected.model.key());
             let same = prev_std == std_key;
+            let carried = crate::normalized_variant(&selected.model.variant).to_owned();
             // Copies only the two fields it needs into the selection's own buffers, not the
             // whole catalog `Model` (name, variants, key).
             m.id().clone_into(&mut selected.model.id);
             m.provider().clone_into(&mut selected.model.provider);
-            pk.prefs.picked(&std_key);
             let staged = pk.staged.get(key).cloned();
-            match staged {
-                Some(staged) => {
-                    pk.prefs.set_variant(&std_key, &staged);
-                    selected.model.variant = staged;
+            enum ModelEffort {
+                Set(String),
+                Inherited,
+                Keep,
+            }
+            let plan = match staged {
+                Some(staged) => ModelEffort::Set(m.clamp_effort(Some(&staged), !uses_presets).to_owned()),
+                None if same => ModelEffort::Keep,
+                None if !carried.is_empty() && m.supports_effort(&carried) => ModelEffort::Set(carried),
+                None => ModelEffort::Inherited,
+            };
+            pk.prefs.picked(&std_key);
+            match plan {
+                ModelEffort::Set(variant) => {
+                    pk.prefs.set_variant(&std_key, &variant);
+                    selected.model.variant = variant;
                     selected.effort = Effort::Chosen;
                 }
-                None if same => {}
-                None => selected.effort = Effort::Inherited,
+                ModelEffort::Inherited => selected.effort = Effort::Inherited,
+                ModelEffort::Keep => {}
             }
         }
         Kind::Agent => {
@@ -115,10 +128,23 @@ pub(super) fn commit(host: &mut impl PickerHost, selected: Selection, kind: Kind
 fn commit_ops(host: &mut dyn ops::HostOps, mut selected: Selection, kind: Kind) {
     let session = host.picker_scope();
     let draft = host.picker_draft();
+    let uses_presets = host.picker_uses_presets();
     let pk = host.pickers_mut();
     if selected.effort == Effort::Inherited {
         selected.model.variant = pk.inherited_effort(&selected.agent, &selected.model.key());
         if !draft { selected.effort = Effort::Chosen; }
+    }
+    if let Some(m) = pk.catalog.models.find_key(&selected.model.key()) {
+        let clamped = m.clamp_effort(Some(&selected.model.variant), !uses_presets);
+        if selected.model.variant != clamped {
+            clamped.clone_into(&mut selected.model.variant);
+        }
+        debug_assert!(
+            selected.model.variant.is_empty() || m.supports_effort(&selected.model.variant),
+            "committed invalid effort {:?} for model {}",
+            selected.model.variant,
+            m.key,
+        );
     }
     if draft && kind != Kind::Agent { pk.remember_draft_pick(&session, &selected); }
     let running = host.picker_running();

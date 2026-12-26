@@ -54,6 +54,7 @@ pub fn recent_at_open<S: PickerHost>(s: &S) -> Vec<String> {
 pub(super) fn entries<'a>(
     pk: &'a Pickers,
     agent: &str,
+    carried: &str,
     now: Option<Preset>,
     valid: &[ValidPreset<'a>],
 ) -> Vec<Entry<'a>> {
@@ -77,7 +78,7 @@ pub(super) fn entries<'a>(
         if favorites.iter().any(|f| f.model.key == model.key) && !(in_use && !in_favorites) {
             continue;
         }
-        let mut row = model_row(pk, agent, model, pk.prefs.speed(key).map(str::to_owned));
+        let mut row = model_row(pk, agent, carried, model, pk.prefs.speed(key).map(str::to_owned));
         if in_use
             && !pk.preset_menu.tweak.contains_key(&row.id)
             && let Some(now) = &now
@@ -110,7 +111,7 @@ pub(super) fn entries<'a>(
     listed.sort_by_key(|model| model.free());
     let models: Vec<Row<'a>> = listed
         .into_iter()
-        .map(|model| catalog_row_with_prefix(pk, agent, valid, model, None, CATALOG))
+        .map(|model| catalog_row_with_prefix(pk, agent, carried, valid, model, None, CATALOG))
         .collect();
     out.extend(group_rows(pk, models));
 
