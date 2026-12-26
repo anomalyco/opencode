@@ -403,5 +403,6 @@
   "rune.sections.addTo": "섹션에 추가",
   "rune.sidebar.unsentDraft": "전송되지 않은 초안",
   "rune.settings.appearance.row.screenReader.title": "스크린 리더",
-  "rune.settings.appearance.row.screenReader.description": "채팅 상태를 알리고 스크린 리더 지원을 사용하거나 자동으로 감지합니다"
+  "rune.settings.appearance.row.screenReader.description": "채팅 상태를 알리고 스크린 리더 지원을 사용하거나 자동으로 감지합니다",
+  "rune.settings.timeline.row.width.fill": "전체"
 }

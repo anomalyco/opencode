@@ -278,5 +278,6 @@
   "rune.sections.addTo": "ސެކްޝަނަށް އިތުރުކުރޭ",
   "rune.sidebar.unsentDraft": "ނުފޮނުވި ޑްރާފްޓް",
   "rune.settings.appearance.row.screenReader.title": "ސްކްރީން ރީޑަރ",
-  "rune.settings.appearance.row.screenReader.description": "ޗެޓްގެ ހާލަތު އިއުލާނުކޮށް ސްކްރީން ރީޑަރ ސަޕޯޓް ހުޅުވާލާ، ނުވަތަ އޮޓޮމެޓިކުން ދެނެގަނޭ"
+  "rune.settings.appearance.row.screenReader.description": "ޗެޓްގެ ހާލަތު އިއުލާނުކޮށް ސްކްރީން ރީޑަރ ސަޕޯޓް ހުޅުވާލާ، ނުވަތަ އޮޓޮމެޓިކުން ދެނެގަނޭ",
+  "rune.settings.timeline.row.width.fill": "Fill"
 }

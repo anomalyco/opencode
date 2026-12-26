@@ -403,5 +403,6 @@
   "rune.sections.addTo": "ወደ ክፍል ጨምር",
   "rune.sidebar.unsentDraft": "ያልተላከ ረቂቅ",
   "rune.settings.appearance.row.screenReader.title": "ስክሪን አንባቢ",
-  "rune.settings.appearance.row.screenReader.description": "የውይይት ሁኔታን ያሳውቁ እና የስክሪን አንባቢ ድጋፍን ያንቁ፣ ወይም በራስ-ሰር ይለዩ"
+  "rune.settings.appearance.row.screenReader.description": "የውይይት ሁኔታን ያሳውቁ እና የስክሪን አንባቢ ድጋፍን ያንቁ፣ ወይም በራስ-ሰር ይለዩ",
+  "rune.settings.timeline.row.width.fill": "Fill"
 }

@@ -243,5 +243,6 @@
   "rune.sections.addTo": "དབྱེ་ཚན་ནང་ཁ་སྐོང་འབད",
   "rune.sidebar.unsentDraft": "མ་གཏང་བའི་ཟིན་བྲིས།",
   "rune.settings.appearance.row.screenReader.title": "གསལ་གཞི་ལྷག་བྱེད།",
-  "rune.settings.appearance.row.screenReader.description": "ཁ་ལབ་གནས་སྟངས་གསལ་བསྒྲགས་འབད་དེ་ གསལ་གཞི་ལྷག་བྱེད་རྒྱབ་སྐྱོར་ལྕོགས་ཅན་བཟོ། ཡང་ན་ རང་བཞིན་གྱིས་ངོས་འཛིན་འབད།"
+  "rune.settings.appearance.row.screenReader.description": "ཁ་ལབ་གནས་སྟངས་གསལ་བསྒྲགས་འབད་དེ་ གསལ་གཞི་ལྷག་བྱེད་རྒྱབ་སྐྱོར་ལྕོགས་ཅན་བཟོ། ཡང་ན་ རང་བཞིན་གྱིས་ངོས་འཛིན་འབད།",
+  "rune.settings.timeline.row.width.fill": "Fill"
 }

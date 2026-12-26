@@ -889,5 +889,6 @@
   "rune.settings.followUp.unbound": "Choose whether to queue follow-ups or steer the current turn.",
   "rune.settings.shortcuts.promptNeedsModifier": "Use a modifier key, Enter, or a function key for prompt shortcuts.",
   "rune.settings.appearance.row.screenReader.title": "Screen reader",
-  "rune.settings.appearance.row.screenReader.description": "Announce chat status and enable screen reader support, or detect automatically"
+  "rune.settings.appearance.row.screenReader.description": "Announce chat status and enable screen reader support, or detect automatically",
+  "rune.settings.timeline.row.width.fill": "Fill"
 }

@@ -403,5 +403,6 @@
   "rune.sections.addTo": "Aan sectie toevoegen",
   "rune.sidebar.unsentDraft": "Niet-verzonden concept",
   "rune.settings.appearance.row.screenReader.title": "Schermlezer",
-  "rune.settings.appearance.row.screenReader.description": "Chatstatus aankondigen en ondersteuning voor schermlezers inschakelen, of automatisch detecteren"
+  "rune.settings.appearance.row.screenReader.description": "Chatstatus aankondigen en ondersteuning voor schermlezers inschakelen, of automatisch detecteren",
+  "rune.settings.timeline.row.width.fill": "Volledig"
 }

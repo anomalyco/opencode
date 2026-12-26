@@ -184,13 +184,14 @@ thread_local! {
 }
 
 /// Settings › Preferences › Timeline width (`timelineWidth`), as `--container-session` less its
-/// 24 px sides: Focused 488, Comfortable 744 (Desktop's default) and Wide 1000.
+/// 24 px sides: Focused 488, Comfortable 744 (default), Wide 1000, and Fill (panel width).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum Width {
     Focused,
     #[default]
     Comfortable,
     Wide,
+    Fill,
 }
 
 impl Width {
@@ -199,6 +200,7 @@ impl Width {
             Width::Focused => 488.0 - 48.0,
             Width::Comfortable => CONTENT_W,
             Width::Wide => 1000.0 - 48.0,
+            Width::Fill => 10_000.0 - 48.0,
         }
     }
 }
