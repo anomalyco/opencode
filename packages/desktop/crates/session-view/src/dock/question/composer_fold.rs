@@ -371,7 +371,19 @@ fn header_actions(minimized: bool, fold_focused: bool, dashes: Option<El>, fold_
 #[inline(never)]
 fn header_frame(p: &Pal, stacked: bool, minimized: bool, tint: bool, details: El, actions: El) -> El {
     let v_pad = if minimized { 4.0 } else { 2.0 };
-    let tint_bg = el().key("q-header-tint").absolute(0.0, 0.0).w_full().h_full().radius(8.0).fill(p.layer1).opacity(if tint { 1.0 } else { 0.0 }).opacity_motion(tint_ease());
+    // Open, the tint sits 8 pt above and below the question details (`question-answer-composer.css`:
+    // `inset-block: calc(anchor(...) -/+ 8px)`). The header itself is shorter when a wrapped prompt
+    // is taller than the 28 pt action buttons, so size the tint from the details viewport (whose 6 pt
+    // top inset is inside it) instead of the header box. Folded keeps the header-filling tint.
+    let tint_bg = el().key("q-header-tint").absolute(0.0, 0.0).w_full();
+    let tint_bg = match (!minimized)
+        .then(|| rune::memo::layout_with(&format!("q-details-{tab}"), |r| (r[3].round() + 10.0).max(0.0)))
+        .flatten()
+    {
+        Some(h) => tint_bg.h(h),
+        None => tint_bg.h_full(),
+    };
+    let tint_bg = tint_bg.radius(8.0).fill(p.layer1).opacity(if tint { 1.0 } else { 0.0 }).opacity_motion(tint_ease());
     let base = if stacked { col().gap(2.0) } else { row().gap(12.0).items_start() }
         .key("q-header")
         .ml(-10.0)
