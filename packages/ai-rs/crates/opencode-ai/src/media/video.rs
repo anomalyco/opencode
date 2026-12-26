@@ -18,9 +18,9 @@ use crate::generation::{
     StartedGeneration, result_events, wait,
 };
 use crate::media::protocol::{
-    DecodeContext, MediaProtocolKind, ResolvedExchange, VideoRouteProtocol, call_followup,
-    call_get_with_retry, is_valid_aspect_ratio, make_poll_context, merge_native_defaults,
-    not_queued_error, resolve_exchange, submit_media_body,
+    DecodeContext, MediaMode, MediaProtocolKind, ResolvedExchange, VideoRouteProtocol,
+    call_followup, call_get_with_retry, is_valid_aspect_ratio, make_poll_context,
+    merge_native_defaults, not_queued_error, resolve_exchange, submit_media_body,
 };
 use crate::provider::Model;
 use crate::schema::events::Usage;
@@ -557,6 +557,7 @@ impl<'a> VideoClient<'a> {
                 DecodeContext {
                     request,
                     body,
+                    mode: MediaMode::Generate,
                     clock: self.client.clock().clone(),
                 },
             )
