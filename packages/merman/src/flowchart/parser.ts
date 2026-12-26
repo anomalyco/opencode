@@ -338,6 +338,7 @@ export function parseMermaidFlowchartDiagram(content: string): FlowchartDiagram 
   const edges: FlowchartEdge[] = []
   const subgraphs: FlowchartSubgraph[] = []
   const subgraphStack: Array<{ subgraph: FlowchartSubgraph; lineNumber: number; sourceLine: string }> = []
+  const subgraphLocations = new Map<string, { lineNumber: number; sourceLine: string }>()
   const explicitShapeIds = new Set<string>()
   const referencedInOpenSubgraphs = new Map<string, Set<string>>()
   const trackNodeToken = (stripped: string): string => {
@@ -377,6 +378,7 @@ export function parseMermaidFlowchartDiagram(content: string): FlowchartDiagram 
       }
       subgraphs.push(subgraph)
       subgraphStack.push({ subgraph, lineNumber: source.lineNumber, sourceLine: line })
+      subgraphLocations.set(subgraph.id, { lineNumber: source.lineNumber, sourceLine: line })
       continue
     }
 
@@ -462,6 +464,55 @@ export function parseMermaidFlowchartDiagram(content: string): FlowchartDiagram 
     )
   }
 
+  rejectCyclicSubgraphs(subgraphs, subgraphLocations)
   resolveSubgraphEndpoints(nodes, edges, subgraphs, explicitShapeIds, referencedInOpenSubgraphs)
   return { direction, nodes: [...nodes.values()], edges, subgraphs }
+}
+
+/**
+ * Repeated subgraph IDs can make one subgraph its own ancestor, which recurses forever in endpoint
+ * resolution and walks parent chains forever in layout. The diagram can't be drawn, so it is rejected.
+ */
+function rejectCyclicSubgraphs(
+  subgraphs: readonly FlowchartSubgraph[],
+  locations: ReadonlyMap<string, { lineNumber: number; sourceLine: string }>,
+): void {
+  // An ID's entries can have different parents, so every parent of an ID is an edge to follow.
+  const parents = new Map<string, Set<string>>()
+  for (const subgraph of subgraphs) {
+    if (subgraph.parentId === undefined) continue
+    const set = parents.get(subgraph.id) ?? new Set<string>()
+    set.add(subgraph.parentId)
+    parents.set(subgraph.id, set)
+  }
+  // Iterative depth-first search, so deep nesting cannot overflow the stack.
+  const state = new Map<string, "visiting" | "done">()
+  for (const start of parents.keys()) {
+    if (state.has(start)) continue
+    const stack: Array<{ id: string; remaining: Iterator<string> }> = []
+    const enter = (id: string) => {
+      state.set(id, "visiting")
+      stack.push({ id, remaining: (parents.get(id) ?? new Set<string>())[Symbol.iterator]() })
+    }
+    enter(start)
+    while (stack.length > 0) {
+      const frame = stack[stack.length - 1]!
+      const next = frame.remaining.next()
+      if (next.done) {
+        state.set(frame.id, "done")
+        stack.pop()
+        continue
+      }
+      if (state.get(next.value) === "visiting") {
+        const location = locations.get(next.value)
+        throw new MermaidSyntaxError(
+          "flowchart",
+          location?.lineNumber ?? 1,
+          location?.sourceLine ?? "",
+          "Cyclic subgraph nesting",
+        )
+      }
+      if (!state.has(next.value)) enter(next.value)
+    }
+  }
 }
