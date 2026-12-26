@@ -12,7 +12,7 @@ use crate::TimelineHost;
 use crate::disclosure::Disclosure;
 use crate::focus::FocusExt;
 use crate::palette::Pal;
-use crate::style::{HOVER_FADE, UI, arrow, readable};
+use crate::style::{HOVER_FADE, INSTANT, UI, arrow, readable};
 
 /// Web Search lists this many links, then "+N more".
 const LINKS: usize = 10;
@@ -442,8 +442,83 @@ fn generic_trigger(name: &str, sum: &opencode_kit::model::ToolSummary) -> Trigge
 }
 
 /// Any other tool, an MCP server's: "Called `tool`", the first of its description, query, URL,
-/// path, pattern or name, and up to three more of its plain inputs.
+/// path, pattern or name, and up to three more of its plain inputs. Expanding it shows every
+/// input and the result (opencode#55961).
 pub fn generic<S: TimelineHost>(s: &S, p: &Pal, cx: Ctx, c: &Call) -> El {
-    let d = Display::of(s, cx, c, false);
-    still(trigger(s, p, cx, c, d, generic_trigger(c.name, c.summary()), Press::None, None))
+    let has_content = generic_has_content(c);
+    let d = Display::of(s, cx, c, has_content);
+    let press = if has_content { Press::Toggle(super::key(c.id)) } else { Press::None };
+    let line = trigger(s, p, cx, c, d, generic_trigger(c.name, c.summary()), press, None);
+    if !has_content {
+        return still(line);
+    }
+    disclosure(s, line, d, || generic_body::<S>(p, c))
+}
+
+pub(super) fn generic_has_content(c: &Call) -> bool {
+    !c.summary().input.empty_input || super::output_len(c) > 0
+}
+
+fn generic_entries(input: &serde_json::Value) -> Vec<(String, String)> {
+    let Some(map) = input.as_object() else {
+        return Vec::new();
+    };
+    map.iter()
+        .map(|(key, value)| {
+            let text = match value {
+                serde_json::Value::String(s) => s.clone(),
+                other => serde_json::to_string_pretty(other).unwrap_or_default(),
+            };
+            (key.clone(), text)
+        })
+        .collect()
+}
+
+fn generic_text<S: TimelineHost>(p: &Pal, raw: &str) -> El {
+    if raw.len() >= 2048 {
+        let content = super::log::visible::<S>(p, raw, crate::style::TOOL_CODE, p.text, false, 20.0);
+        super::console::capped(content)
+    } else {
+        readable(p, text(raw.to_owned()).font(crate::style::TOOL_CODE).color(p.text).wrap_anywhere()).w_full()
+    }
+}
+
+fn generic_body<S: TimelineHost>(p: &Pal, c: &Call) -> El {
+    let input = c.payload.input();
+    let entries = generic_entries(&input);
+    let out = output(c);
+    let mut fields = col().key("generic-tool-fields").w_full().gap(8.0);
+    for (i, (key, value)) in entries.iter().enumerate() {
+        fields = fields.child(
+            col()
+                .key(format!("input-{i}"))
+                .w_full()
+                .gap(2.0)
+                .child(text(key.clone()).font(UI).color(p.muted).wrap_anywhere())
+                .child(generic_text::<S>(p, value)),
+        );
+    }
+    if !out.is_empty() {
+        fields = fields.child(
+            col()
+                .key("output")
+                .w_full()
+                .gap(2.0)
+                .child(text(opencode_i18n::t!("ui.basicTool.output")).font(UI).color(p.muted))
+                .child(generic_text::<S>(p, &out)),
+        );
+    }
+    let card = col()
+        .key("generic-tool-card")
+        .w_full()
+        .px(12.0)
+        .py(8.0)
+        .radius(6.0)
+        .fill(p.layer1)
+        .border(crate::scroller::border_width(0.5), p.border)
+        .border_layout()
+        .hover_group()
+        .hover_motion(INSTANT, INSTANT)
+        .child(fields);
+    body(card, false, crate::timeline::rhythm::S - 6.0)
 }

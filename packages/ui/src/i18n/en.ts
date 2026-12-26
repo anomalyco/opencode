@@ -358,6 +358,7 @@ const source = {
   "ui.tool.other": "Tool",
 
   "ui.basicTool.called": "Called `{{tool}}`",
+  "ui.basicTool.output": "Output",
   "ui.toolErrorCard.failed": "Failed",
   "ui.toolErrorCard.copyError": "Copy error",
 
