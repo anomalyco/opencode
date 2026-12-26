@@ -159,6 +159,7 @@ impl SettingsHost for App {
         fn set_renderer(&mut self, renderer: Renderer);
         fn active_renderer(&self) -> rune::RendererKind;
         fn render_tier(&self) -> Option<rune::RenderTier>;
+        fn hardware_gpu(&self) -> HardwareGpu;
         fn integrations(&self, dir: Option<&str>) -> Option<&[std::sync::Arc<Integration>]>;
         fn open_connect(&mut self, provider: Option<&str>, from_settings: bool, tx: &mut Tx);
         fn sync_mcp(&mut self, dir: &str);

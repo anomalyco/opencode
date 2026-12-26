@@ -28,7 +28,7 @@ use opencode_kit::model::Model;
 use crate::Settings;
 use crate::jobs::SettingsJob;
 use crate::pages;
-use crate::types::{ReduceMotion, Renderer, RendererOverride, TextRenderer};
+use crate::types::{HardwareGpu, ReduceMotion, Renderer, RendererOverride, TextRenderer};
 
 /// Object-safe host boundary for the Settings screen, preferences, search, and all built-in pages.
 pub trait SettingsHost: opencode_kernel::AppEnv + opencode_kernel::AppFeedback + opencode_kernel::AppOverlays {
@@ -192,6 +192,8 @@ pub trait SettingsHost: opencode_kernel::AppEnv + opencode_kernel::AppFeedback +
         opencode_ui::style::permanent_cpu_canvas()
             || self.render_tier().is_some_and(rune::RenderTier::is_software)
     }
+    /// Whether this window has settled on a hardware GPU for GPU-only text renderers (`Slug`).
+    fn hardware_gpu(&self) -> HardwareGpu;
     /// Renderer preference captured when this session launched, for restart detection.
     fn launch_renderer(&self) -> Renderer {
         Renderer::default()

@@ -127,6 +127,19 @@ pub fn effective_launch_cpu_first() -> rune::CpuFirst {
     env_renderer_override().map_or_else(launch_cpu_first, Renderer::cpu_first)
 }
 
+/// Whether this launch is pinned to CPU-only rendering (`--renderer cpu`, saved
+/// [`Renderer::Cpu`], `RUNE_CPU_FIRST=only`, or mobile web's `Auto` default).
+pub fn launch_cpu_only() -> bool {
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        effective_launch_renderer() == Renderer::Cpu
+    }
+    #[cfg(target_arch = "wasm32")]
+    {
+        effective_launch_cpu_first() == rune::CpuFirst::Only
+    }
+}
+
 /// Returns `true` when running in a mobile/tablet browser (including iPadOS desktop mode,
 /// `MacIntel` with `maxTouchPoints > 1`), matching Rune's `isMobileHost` helper in `cpu_canvas.js`.
 #[cfg(target_arch = "wasm32")]

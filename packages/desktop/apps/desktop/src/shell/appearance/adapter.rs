@@ -5,7 +5,7 @@
 
 #[cfg(feature = "knobs")]
 use opencode_feature_settings::preferences::{PreferenceRow, SwitchWrite};
-use opencode_feature_settings::{ReduceMotion, Renderer, Settings, TextRenderer};
+use opencode_feature_settings::{HardwareGpu, ReduceMotion, Renderer, Settings, TextRenderer};
 use opencode_kit::client::Write;
 use opencode_kit::model::Transcript;
 use opencode_ui::palette::Pal;
@@ -340,6 +340,10 @@ impl AppearanceHost for App {
         &mut self.appearance_state.text_rendering
     }
 
+    fn hardware_gpu(&self) -> HardwareGpu {
+        App::hardware_gpu(self)
+    }
+
     fn trace_text_renderer(&self, name: &'static str) {
         crate::launch::trace::renderer(name);
     }
@@ -535,6 +539,15 @@ impl App {
         super::background::move_to_background_host(self, tx)
     }
 
+    /// Whether this window has settled on a hardware GPU for GPU-only text renderers (`Slug`).
+    pub(crate) fn hardware_gpu(&self) -> HardwareGpu {
+        HardwareGpu::classify(
+            self.active_renderer(),
+            self.render_tier(),
+            super::renderer::launch_cpu_only(),
+        )
+    }
+
     /// Saves Text rendering and says which it is in a toast; [`super::text_rendering::poll`]
     /// redraws with it.
     pub fn set_text_renderer(&mut self, r: TextRenderer) {
@@ -594,8 +607,26 @@ pub fn language_poll(s: &mut App, tx: &mut Tx) -> bool {
     super::language::poll_host(s, tx)
 }
 
-pub fn text_rendering_poll(s: &mut App, tx: &mut Tx) {
-    super::text_rendering::poll_host(s, tx);
+pub fn text_rendering_poll(s: &mut App, tx: &mut Tx) -> bool {
+    super::text_rendering::poll_host(s, tx)
+}
+
+/// Records the window's active renderer and settled tier from `view::app`, waking the poll loop
+/// once when a transition can change whether a saved `Slug` choice is applied or fallen back.
+pub(crate) fn text_rendering_note_renderer(
+    s: &App,
+    kind: rune::RendererKind,
+    tier: Option<rune::RenderTier>,
+) {
+    let prev = s.hardware_gpu();
+    s.set_active_renderer(kind);
+    s.set_render_tier(tier);
+    if s.hardware_gpu() != prev
+        && Tracked::untracked(&s.settings).text_renderer == TextRenderer::Slug
+        && let Some(waker) = Tracked::untracked(&s.waker).as_ref()
+    {
+        waker();
+    }
 }
 
 #[cfg(feature = "knobs")]

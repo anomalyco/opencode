@@ -121,8 +121,7 @@ pub(crate) fn active_zoom(user_zoom: f32) -> f32 {
 /// into the device scale, so every size, border, icon and motion is the zoomed one.
 pub fn app(s: &App, cx: &mut Cx<App>) -> El {
     s.bump_view_runs();
-    s.set_active_renderer(cx.renderer_kind());
-    s.set_render_tier(cx.render_tier());
+    crate::text_rendering::note_renderer(s, cx.renderer_kind(), cx.render_tier());
     rune::Tracked::untracked(&s.plugins).shared.images.borrow().sync_frame(s.view_runs());
     let a11y_active = cx.a11y_active();
     crate::terminal::split::set_a11y_active(s, a11y_active);

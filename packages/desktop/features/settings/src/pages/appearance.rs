@@ -461,13 +461,16 @@ fn view_inner(s: &dyn SettingsHost, ops: &dyn AppearanceOps, p: &Pal) -> El {
                 ops.select_some_row(p, SelectArgs {
                     key: "settings-text-renderer-select",
                     label: t!("rune.textRendering.title"),
-                    options: TextRenderer::ALL
-                        .iter()
-                        .map(|r| match r.support() {
-                            rune::SmoothingSupport::No(reason) => (r.name().to_owned(), format!("{} \u{2014} {reason}", r.label()), false),
-                            _ => (r.name().to_owned(), r.label().to_owned(), true),
-                        })
-                        .collect(),
+                    options: {
+                        let hardware_gpu = s.hardware_gpu();
+                        TextRenderer::ALL
+                            .iter()
+                            .map(|r| match r.support(hardware_gpu) {
+                                rune::SmoothingSupport::No(reason) => (r.name().to_owned(), format!("{} \u{2014} {reason}", r.label()), false),
+                                _ => (r.name().to_owned(), r.label().to_owned(), true),
+                            })
+                            .collect()
+                    },
                     current: st.text_renderer.name(),
                     pick: pick_text_renderer,
                 }),
