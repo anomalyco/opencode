@@ -1550,6 +1550,28 @@ describe("ModelsDev Service", () => {
     }),
   )
 
+  it.effect("refresh() keeps a download that takes longer than ten seconds", () =>
+    Effect.gen(function* () {
+      const state = yield* Ref.make(initialState)
+      const mock = makeMockClient(state)
+      const slow = HttpClient.make((request) => Effect.sleep("30 seconds").pipe(Effect.andThen(mock.execute(request))))
+      const layer = Layer.fresh(
+        AppNodeBuilder.build(LayerNode.group([ModelsDev.node, Bus.node]), [
+          ModelsDev.node.replace(ModelsDev.configured({ fetch: false, snapshot: false })),
+          LayerNodePlatform.httpClient.replace(Layer.succeed(HttpClient.HttpClient, slow)),
+          KV.node.replace(makeMockKV(makeCache())),
+        ]),
+      )
+      yield* Effect.gen(function* () {
+        const models = yield* ModelsDev.Service
+        const refreshing = yield* models.refresh(true).pipe(Effect.forkChild({ startImmediately: true }))
+        yield* TestClock.adjust("30 seconds")
+        yield* Fiber.join(refreshing)
+        expect(yield* models.get()).toEqual(fixtureSnapshot)
+      }).pipe(Effect.provide(layer))
+    }),
+  )
+
   it.live("uses the default models URL when the configured URL is empty", () =>
     Effect.gen(function* () {
       const cache = makeCache()
