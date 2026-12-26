@@ -561,6 +561,35 @@ describe("SessionProjector", () => {
     }),
   )
 
+  it.effect("clears a stale inbox row without reinserting its already delivered message", () =>
+    Effect.gen(function* () {
+      const db = yield* seedSession()
+      const bus = yield* Bus.Service
+      const inbox = yield* SessionInbox.Service
+      const id = SessionMessage.ID.make("msg_stale_delivery")
+      const admitted = yield* inbox.admit({
+        id,
+        sessionID,
+        item: { type: "user", payload: { text: "keep the original" }, delivery: "queue" },
+      })
+      if (!admitted) return yield* Effect.die("Prompt admission failed")
+      const readPending = db.select().from(SessionInboxTable).where(eq(SessionInboxTable.id, id)).get()
+      const readMessage = db.select().from(SessionMessageTable).where(eq(SessionMessageTable.id, id)).get()
+      const stale = yield* readPending.pipe(Effect.orDie)
+      if (!stale) return yield* Effect.die("Missing test inbox row")
+
+      yield* bus.publish(SessionEvent.InboxDelivered, { sessionID, inboxID: id })
+      const original = yield* readMessage.pipe(Effect.orDie)
+      expect(original).toBeDefined()
+      yield* db.insert(SessionInboxTable).values(stale).pipe(Effect.orDie)
+
+      yield* bus.publish(SessionEvent.InboxDelivered, { sessionID, inboxID: id })
+
+      expect(yield* readPending.pipe(Effect.orDie)).toBeUndefined()
+      expect(yield* readMessage.pipe(Effect.orDie)).toEqual(original)
+    }),
+  )
+
   it.effect("projects durable context messages supported by the updater", () =>
     Effect.gen(function* () {
       const db = yield* seedSession({ agent: Agent.ID.make("plan"), model: previousModel })

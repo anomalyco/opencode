@@ -1102,6 +1102,22 @@ function projectSession(
           id: event.data.inboxID,
           sessionID: event.data.sessionID,
         })
+        if (input.type !== "user" && input.type !== "synthetic") return
+        // Older crash recovery could leave a pending copy of an already delivered prompt.
+        const existing = yield* db
+          .select({ id: SessionMessageTable.id })
+          .from(SessionMessageTable)
+          .where(
+            and(
+              eq(SessionMessageTable.id, input.id),
+              eq(SessionMessageTable.session_id, event.data.sessionID),
+              eq(SessionMessageTable.type, input.type),
+            ),
+          )
+          .get()
+          .pipe(Effect.orDie)
+        if (existing) return
+
         const time = { created: DateTime.makeUnsafe(event.created) }
         if (input.type === "user")
           yield* insertMessage(db, event, {
