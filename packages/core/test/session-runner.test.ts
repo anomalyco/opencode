@@ -750,6 +750,18 @@ const websocketDisconnected = () =>
     }),
   })
 
+const websocketIdleTimeout = () =>
+  new AIError({
+    reason: new AIError.Network({
+      message: "Timed out waiting for WebSocket data",
+      transport: "websocket",
+      operation: "read",
+      phase: "receive",
+      code: "idle-timeout",
+      delivery: "accepted",
+    }),
+  })
+
 const incompleteStream = () =>
   new AIError({
     reason: new AIError.Provider({
@@ -7899,6 +7911,33 @@ describe("SessionRunnerLLM", () => {
       },
       { role: "tool", content: [{ type: "tool-result", id: "call-before-close" }] },
     ])
+  })
+
+  scenario("bounds WebSocket idle-timeout retries after a settled local tool without repeating it", function* (s) {
+    const failure = websocketIdleTimeout()
+    yield* s.admit("Continue after idle timeout")
+    yield* s.llm.push(
+      TestLLM.failAfter(
+        failure,
+        StreamEvent.toolCall({ id: "call-before-idle", name: "echo", input: { text: "settled" } }),
+      ),
+      Stream.fail(failure),
+      Stream.fail(failure),
+      Stream.fail(failure),
+    )
+
+    const scheduled = yield* subscribeRetries(s)
+    const run = yield* s.resume.pipe(Effect.forkChild)
+    for (const delay of RETRY_GAPS_MAX.slice(0, 3)) {
+      yield* Queue.take(scheduled)
+      yield* TestClock.adjust(delay)
+    }
+    yield* Effect.yieldNow
+    expect(run.pollUnsafe()).toBeDefined()
+    expect(yield* Fiber.join(run).pipe(Effect.flip)).toBe(failure)
+    expect(s.requests).toHaveLength(4)
+    expect(s.executions).toEqual(["settled"])
+    expect(yield* recordedEventTypes(sessionID)).toContain("session.retry.scheduled.1")
   })
 
   scenario("retries an incomplete stream from a settled local tool defect", function* (s) {

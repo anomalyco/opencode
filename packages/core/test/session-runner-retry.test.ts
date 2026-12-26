@@ -15,6 +15,16 @@ const timeout = new AIError({
   reason: new AIError.Timeout({ message: "Timed out", operation: "request" }),
 })
 const internal = new AIError({ reason: new AIError.Provider({ problem: "internal", message: "internal" }) })
+const websocketIdleTimeout = new AIError({
+  reason: new AIError.Network({
+    message: "Timed out waiting for WebSocket data",
+    transport: "websocket",
+    operation: "read",
+    phase: "receive",
+    code: "idle-timeout",
+    delivery: "accepted",
+  }),
+})
 const dnsFailure = new AIError({
   reason: new AIError.Network({
     message: "getaddrinfo ENOTFOUND opencode.ai",
@@ -63,6 +73,12 @@ describe("SessionRunnerRetry.policy", () => {
   it.effect("stops retrying transport timeouts after three attempts", () =>
     Effect.gen(function* () {
       expect(yield* decisions(timeout, 4)).toEqual([true, true, true, false])
+    }),
+  )
+
+  it.effect("counts WebSocket idle timeouts toward the timeout cap", () =>
+    Effect.gen(function* () {
+      expect(yield* decisions(websocketIdleTimeout, 4)).toEqual([true, true, true, false])
     }),
   )
 

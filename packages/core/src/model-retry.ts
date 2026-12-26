@@ -69,8 +69,14 @@ const unreachableSchedule = Schedule.max([
 )
 
 // A timed-out attempt already waited minutes before failing, so the general allowance would let a
-// dead provider hold a call for most of an hour. Cap those attempts well below it.
+// dead provider hold a call for most of an hour. Cap those attempts well below it. A Session WebSocket
+// reports an idle wait as a Network failure with the `idle-timeout` code rather than a Timeout reason,
+// but it waited the same way and spends the same budget.
 const MAX_TIMEOUT_RETRIES = 3
+
+const isTimeoutFailure = (error: AIError) =>
+  error.reason._tag === "Timeout" ||
+  (error.reason._tag === "Network" && error.reason.transport === "websocket" && error.reason.code === "idle-timeout")
 
 export const policy = Effect.gen(function* () {
   const step = yield* Schedule.toStep(schedule)
@@ -88,7 +94,7 @@ export const policy = Effect.gen(function* () {
       if (!next) return undefined
       const [, duration] = next
       attempt++
-      if (input.cause.reason._tag === "Timeout") timeouts++
+      if (isTimeoutFailure(input.cause)) timeouts++
       return {
         attempt,
         delay: Math.ceil(Duration.toMillis(duration)),
