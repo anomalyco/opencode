@@ -901,6 +901,18 @@ const cloneOptions = (options: Tool.Options | undefined): Tool.Options | undefin
     ...(isRecord(options.codemode) ? { codemode: { ...options.codemode } } : {}),
   }
 
+/** How a tool is named before normalization, the way Code Mode paths address a namespaced tool. */
+const originName = (tool: Pick<Tool.Info, "name" | "options">) =>
+  tool.options?.namespace === undefined ? tool.name : `${tool.options.namespace}.${tool.name}`
+
+/**
+ * Two tools with the same origin are the documented override: a custom tool replacing a built-in one.
+ * Different origins that normalize to one id are a collision: neither is kept, since which one survived
+ * would depend on registration order.
+ */
+const sameOrigin = (a: Pick<Tool.Info, "name" | "options">, b: Pick<Tool.Info, "name" | "options">) =>
+  a.name === b.name && a.options?.namespace === b.options?.namespace
+
 /** Store a valid tool under its effective name, or record why it was skipped. */
 function commit(editor: Data, id: string, input: RegisteredTool) {
   // JavaScript plugins may leave out `input` for a tool that takes none.
@@ -908,6 +920,21 @@ function commit(editor: Data, id: string, input: RegisteredTool) {
     ...input,
     input: input.input === undefined || input.input === null ? {} : input.input,
     options: cloneOptions(input.options),
+  }
+  const existing = editor.tools.get(id)
+  if (existing !== undefined && !sameOrigin(existing, tool)) {
+    editor.errors.push({
+      kind: "tool",
+      name: tool.name,
+      namespace: tool.options?.namespace,
+      error: new RegistrationError({
+        name: id,
+        message: `Tool ${JSON.stringify(originName(existing))} and ${JSON.stringify(originName(tool))} both register as ${JSON.stringify(id)}`,
+      }),
+    })
+    editor.tools.delete(id)
+    editor.definitions.delete(id)
+    return
   }
   const registered = register(id, tool)
   if (Result.isFailure(registered)) {
