@@ -26,6 +26,9 @@ export const Overrides = FlagResolve.Overrides
 
 export const resolve = FlagResolve.resolve
 
+const sameEntries = (a: readonly Entry[], b: readonly Entry[]) =>
+  a === b || (a.length === b.length && a.every((entry, index) => entry === b[index]))
+
 const make = Effect.fnUntraced(function* (updates: Stream.Stream<unknown>) {
   const app = yield* App.Service
   const config = yield* Config.Service
@@ -33,9 +36,18 @@ const make = Effect.fnUntraced(function* (updates: Stream.Stream<unknown>) {
   const changes = yield* PubSub.unbounded<ReadonlySet<Key>>()
   yield* Effect.addFinalizer(() => PubSub.shutdown(changes))
   const resolveEntries = (entries: readonly Entry[]) => resolve({ entries, channel: app.channel, overrides })
-  let current = resolveEntries(yield* config.entries())
+  const initialEntries: readonly Entry[] = yield* config.entries()
+  let current = resolveEntries(initialEntries)
+  let cached = { entries: initialEntries, state: current }
+  const snapshot = (entries: readonly Entry[]) => {
+    if (sameEntries(entries, cached.entries)) return cached.state
+    const state = resolveEntries(entries)
+    cached = { entries, state }
+    return state
+  }
   const refresh = Effect.gen(function* () {
-    const next = resolveEntries(yield* config.entries())
+    const next = snapshot(yield* config.entries())
+    if (next === current) return
     const changed = new Set(
       Record.keys(ConfigFlag.registry).filter((key) => current[key].enabled !== next[key].enabled),
     )
@@ -48,11 +60,12 @@ const make = Effect.fnUntraced(function* (updates: Stream.Stream<unknown>) {
   )
   // Close the gap between the initial read and subscribing.
   yield* refresh
+  const all = Effect.map(config.entries(), snapshot)
   return Service.of({
     current: () => current,
     changes: () => Stream.fromPubSub(changes),
-    all: Effect.map(config.entries(), resolveEntries),
-    enabled: (key) => Effect.map(config.entries(), (entries) => resolveEntries(entries)[key].enabled),
+    all,
+    enabled: (key) => Effect.map(config.entries(), (entries) => snapshot(entries)[key].enabled),
   })
 })
 
