@@ -11,7 +11,7 @@ export const ID = Schema.String.check(Schema.isPattern(/^blob_[0-9a-f]{12}[0-9A-
   Schema.brand("Blob.ID"),
   Schema.annotate({
     identifier: "Blob.ID",
-    description: "A stored blob, such as a generated video or an uploaded image",
+    description: "ID of a stored blob, such as a generated video or an uploaded image",
   }),
   statics((schema) => ({
     create: () => schema.make("blob_" + descending()),

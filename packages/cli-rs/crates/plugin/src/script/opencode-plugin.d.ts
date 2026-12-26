@@ -1263,7 +1263,7 @@ declare module "opencode:plugin" {
     }
   }
 
-  /** A stored blob, such as a generated video or an uploaded image */
+  /** ID of a stored blob, such as a generated video or an uploaded image */
   export type BlobID = string
 
   export type BlobImage = {

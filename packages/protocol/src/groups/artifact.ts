@@ -83,7 +83,13 @@ export const ArtifactEndpoints = [
     error: [InvalidRequestError, ProviderNotFoundError, SessionNotFoundError, ...itemErrors],
   })
     .annotateMerge(locationQueryOpenApi)
-    .annotateMerge(annotations("update", "Update artifact", "Replace an artifact's files at the same ID and URL.")),
+    .annotateMerge(
+      annotations(
+        "update",
+        "Update artifact",
+        "Replace an artifact's files at the same ID and URL. Public files a read lists in omitted are kept unless you send that path or change which folder is public.",
+      ),
+    ),
   HttpApiEndpoint.delete("artifacts.delete", "/api/experimental/artifacts/:artifactID", {
     params,
     query: LocationQuery,
