@@ -42,8 +42,9 @@ export const ServerHandler = HttpApiBuilder.group(Api, "server.server", (handler
           const request = yield* HttpServerRequest.HttpServerRequest
           // Browser navigations ask for HTML: redirect to the web app with the pairing code in the URL fragment
           // without consuming the code or setting any cookie. Rune Web redeems it via GET /auth/connect/:code with
-          // Accept: application/json and stores the token explicitly.
-          const browser = request.headers.accept?.includes("text/html") === true
+          // Accept: application/json and stores the token explicitly. HEAD falls back to this GET route, so link
+          // checkers probing with HEAD get the same redirect and never consume the code.
+          const browser = request.method === "HEAD" || request.headers.accept?.includes("text/html") === true
           if (browser) {
             return HttpServerResponse.redirect(`/#pair=${encodeURIComponent(ctx.params.code)}`).pipe(
               HttpServerResponse.setHeader("cache-control", "no-store"),

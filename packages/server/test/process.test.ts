@@ -249,6 +249,14 @@ it.live("pairing links sign in browsers with a cookie and API clients with a tok
     expect(redirect.headers.get("location")).toBe(`/#pair=${encodeURIComponent(browser.code)}`)
     expect(redirect.headers.get("cache-control")).toBe("no-store")
     expect(redirect.headers.get("set-cookie")).toBeNull()
+    // Link checkers probe with HEAD (wslview sends two) and must not consume the code either.
+    yield* Effect.forEach([undefined, { accept: "application/json" }], (headers) =>
+      Effect.gen(function* () {
+        const probe = yield* request(`/auth/connect/${browser.code}`, { method: "HEAD", headers })
+        expect(probe.status).toBe(302)
+        expect(probe.headers.get("set-cookie")).toBeNull()
+      }),
+    )
 
     // The web app redeems the code explicitly via JSON and authenticates with HTTP Basic token credentials.
     const browserRedeemed = yield* request(`/auth/connect/${browser.code}`, {
