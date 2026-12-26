@@ -1164,6 +1164,75 @@ describe("doom loop plugin", () => {
     }),
   )
 
+  it.effect("folds the same three-segment C window across user history and challenges the next retry", () =>
+    Effect.gen(function* () {
+      const input = { filePath: "a.ts", oldString: "missing" }
+      const user = (id: string) =>
+        SessionMessage.User.make({
+          id: SessionMessage.ID.make(id),
+          type: "user",
+          text: "continue",
+          time: { created: foldedAt },
+        })
+      const batch = (segment: number) =>
+        Array.from({ length: 3 }, (_, i) => foldedFailure(`fold_window_${segment}_${i}`, "edit", input, "String not found"))
+      const history = [...batch(0), user("msg_fold_window_user_1"), ...batch(1), user("msg_fold_window_user_2"), ...batch(2)]
+      const h = yield* run({ history })
+      yield* Effect.exit(h.before(beforeEvent("edit", input, "fold_window_live_1")))
+      expect(h.asserted).toHaveLength(1)
+      const sig = DoomLoopDetector.signature("edit", input)
+      expect(h.asserted[0]?.resources).toEqual([`edit:${sig}:c`])
+    }),
+  )
+
+  it.effect("folds user-history eviction without resurrecting segment 0", () =>
+    Effect.gen(function* () {
+      const input = { filePath: "a.ts", oldString: "missing" }
+      const user = (id: string) =>
+        SessionMessage.User.make({
+          id: SessionMessage.ID.make(id),
+          type: "user",
+          text: "continue",
+          time: { created: foldedAt },
+        })
+      const history = [
+        ...Array.from({ length: 3 }, (_, i) => foldedFailure(`fold_evict_${i}`, "edit", input, "String not found")),
+        user("msg_fold_evict_user_1"),
+        user("msg_fold_evict_user_2"),
+        user("msg_fold_evict_user_3"),
+      ]
+      const h = yield* run({ history })
+      yield* Effect.exit(h.before(beforeEvent("edit", input, "fold_evict_live_1")))
+      expect(h.asserted).toHaveLength(0)
+    }),
+  )
+
+  it.effect("advances from folded history when a new live user message arrives", () =>
+    Effect.gen(function* () {
+      const input = { filePath: "a.ts", oldString: "missing" }
+      const user = (id: string) =>
+        SessionMessage.User.make({
+          id: SessionMessage.ID.make(id),
+          type: "user",
+          text: "continue",
+          time: { created: foldedAt },
+        })
+      const history = [
+        ...Array.from({ length: 3 }, (_, i) => foldedFailure(`fold_then_live_${i}`, "edit", input, "String not found")),
+        user("msg_fold_then_live_user_1"),
+      ]
+      const h = yield* run({ history })
+      yield* h.publish(inboxEnqueued({ type: "user", payload: { text: "continue" }, delivery: "queue" }, "msg_fold_then_live_user_2"))
+      yield* h.publish(inboxDelivered("msg_fold_then_live_user_2"))
+      yield* h.before(beforeEvent("edit", input, "fold_then_live_call_1"))
+      yield* h.after(errorEvent("edit", input, "fold_then_live_call_1", new Tool.Error({ message: "String not found" })))
+      yield* h.publish(inboxEnqueued({ type: "user", payload: { text: "continue" }, delivery: "queue" }, "msg_fold_then_live_user_3"))
+      yield* h.publish(inboxDelivered("msg_fold_then_live_user_3"))
+      yield* Effect.exit(h.before(beforeEvent("edit", input, "fold_then_live_call_2")))
+      expect(h.asserted).toHaveLength(0)
+    }),
+  )
+
   it.effect("folds background shell receipts into the unobserved layer but ignores user shell messages", () =>
     Effect.gen(function* () {
       const input = { command: "nohup long-build &" }
@@ -1326,9 +1395,12 @@ describe("doom loop plugin", () => {
       yield* hEvict.publish(
         inboxEnqueued({ type: "synthetic", payload: { text: "second" }, delivery: "steer" }, "msg_inb_newer_syn"),
       )
+      // The history fold already accounted msg_inb_evicted_user, so a late duplicate delivery must
+      // not advance or reset counters twice: A's rebuilt streak stays at six and evc_7 is challenged.
       yield* hEvict.publish(inboxDelivered("msg_inb_evicted_user"))
       expect(Exit.isSuccess(yield* Effect.exit(hEvict.before(beforeEvent("grep", grepInput, "evc_7"))))).toBe(true)
-      expect(hEvict.asserted).toHaveLength(0)
+      expect(hEvict.asserted).toHaveLength(1)
+      expect(hEvict.asserted[0]?.resources[0]).toBe(`grep:${DoomLoopDetector.signature("grep", grepInput)}`)
 
       // If session.context fails on an unknown inboxID, log a warning and skip the reset safely.
       const storageFail = new Map<string, Schema.Json>([[`circuit:${sessionID}`, true]])

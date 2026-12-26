@@ -17,12 +17,19 @@ import { DoomLoopDetector } from "./detector.js"
 // - Short-output cycle hashes and their one-shot alert state replay through the same detector entry
 //   points as live calls, so a partial cycle can continue and a sustained one does not remind again.
 //
-// Declared losses: C's failure streaks from before the latest compaction are invisible (miss
-// direction; the streak self-heals within a few calls); B restarts with a rebuilt line store but
-// a zero streak — safe because B's surgical block still requires the corroborating A streak,
-// which IS rebuilt; Code Mode inner calls are invisible (the outer "execute" part is skipped,
-// mirroring the live exemption, but the real tool names it re-entered with are not in history).
-// The circuit breaker cannot be folded from history; the plugin persists it separately.
+// - Declared losses: the C window starts at the latest compaction because older history is not in
+//   the "latest" view (miss direction; it re-accumulates within a few calls); B restarts with a
+//   rebuilt line store but a zero streak — safe because B's surgical block still requires the
+//   corroborating A streak, which IS rebuilt; Code Mode inner calls are invisible (the outer
+//   "execute" part is skipped, mirroring the live exemption, but the real tool names it re-entered
+//   with are not in history). The circuit breaker cannot be folded from history; it is persisted
+//   separately. User messages advance the same three-segment C window as the live path, including
+//   segment eviction and message-ID deduplication; no separate fold-only reset rules are introduced.
+//   Workspace file changes from `session.step.ended.files` are not represented in the folded
+//   `SessionMessage.Info[]` history (assistant `snapshot.files` is not a verified equivalent), so a
+//   restart/LRU re-fold may conservatively retain C failures that a live filesChanged cleared.
+//   This can produce repeated C permission asks while the restored streak remains above threshold,
+//   but never a hard interrupt.
 
 // Error types a persisted error part can carry without the call ever having executed — the live
 // after hook (and thus signal C) never saw them: declines and interruptions ("aborted" —
@@ -33,7 +40,7 @@ const UNEXECUTED_ERROR_TYPES = new Set(["aborted", "tool.input-json", "tool.inpu
 export function fold(state: DoomLoopDetector.SessionState, messages: ReadonlyArray<SessionMessage.Info>) {
   for (const message of messages) {
     if (message.type === "user") {
-      DoomLoopDetector.userMessage(state)
+      DoomLoopDetector.userMessage(state, message.id)
       continue
     }
     // Standalone shell messages are user-run commands (Session.shell), not model tool calls; the
@@ -49,8 +56,8 @@ export function fold(state: DoomLoopDetector.SessionState, messages: ReadonlyArr
         )
           continue
         // A legacy C warning rides the persisted error message; strip it so the failure hash
-        // matches what live accounted. recordFailed excludes argument-validation rejections via
-        // the same message prefix the live path matches on.
+        // matches what live accounted. Argument-validation rejections carry the prefix the live
+        // path matches on and count toward the same per-signature failure streak.
         const suffix = DoomLoopDetector.injectedFailureSuffix(part.name)
         const message = part.state.error.message
         const errorText = message.endsWith(suffix) ? message.slice(0, -suffix.length) : message

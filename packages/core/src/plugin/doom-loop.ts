@@ -405,7 +405,7 @@ export function makePlugin(options?: { maxTrackedSessions?: number; maxTrackedIn
                   )
             if (!isUser) return
             yield* ctx.storage.remove(circuitKey(sessionID)).pipe(Effect.ignore)
-            mutate(sessionID, DoomLoopDetector.userMessage)
+            mutate(sessionID, (state) => DoomLoopDetector.userMessage(state, event.data.inboxID))
             return
           }
           if (event.type === "session.step.ended") {

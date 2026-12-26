@@ -5,9 +5,11 @@ export * as DoomLoopDetector from "./detector.js"
 // - Signal A: per-signature (tool + canonical input) identical-output streak. Warn 3, block 6.
 // - Signal B: global line-level information novelty. Warn 3/5, surgical block 8 (needs A streak >= 3
 //   as corroboration), circuit breaker 12 (hard stop until the user speaks).
-// - Signal C: per-tool failure-equivalence streak (volatile tokens normalized before hashing).
-//   Warn 4, block 6. Interleaved successes of other tools do not reset it; a success of the same
-//   tool does.
+// - Signal C: per-signature (tool + canonical input) failure-equivalence streak over the current
+//   and previous two user-turn segments (three model-output segments total). A changed normalized
+//   error restarts that signature's window. Warn 4, block 6 via doom_loop ask. Interleaved
+//   successes of other tools do not reset it; success of the same signature or any workspace file
+//   change does.
 // - Same-message repeat guard: identical (tool, input) emitted 3 times within one assistant message
 //   asks exactly once (== 3, not >= 3, so later high-tier prompts cannot be starved by it).
 // - Signal D (short-output cycle): a bounded recent-hash window detects at least three complete
@@ -27,6 +29,13 @@ const CYCLE_WINDOW = 48
 const CYCLE_REPEATS = 3
 const C_WARN = 4
 const C_BLOCK = 6
+// Signal C survives user turns through a sliding window. A user message is a point in time;
+// model output is the segment between two points. Segment 0 precedes the first user message,
+// segment 1 sits between user messages 1 and 2, and so on. The window keeps the current segment
+// plus the previous two: exactly three model-output segments (turnIndex-2 ... turnIndex).
+// On the third user message, segment 0 (turn <= turnIndex-3) is evicted; the fourth evicts
+// segment 1. The active window always contains the latest three model-output segments.
+const C_USER_WINDOW_TURNS = 3
 const GUARD_TRIGGER = 3
 const UNOBSERVED_PROMPT = 6
 const LINE_LIMIT = 10_000
@@ -268,9 +277,16 @@ export interface SignatureEntry {
   streak: number
 }
 
+export interface FailureBucket {
+  readonly turn: number
+  count: number
+}
+
 export interface FailureEntry {
   lastFailureHash: string
-  streak: number
+  // At most C_USER_WINDOW_TURNS buckets, ordered oldest to newest. The total across these
+  // buckets is the cross-turn failure streak used by C_WARN / C_BLOCK.
+  buckets: FailureBucket[]
 }
 
 export interface SessionState {
@@ -280,6 +296,12 @@ export interface SessionState {
   cycleWindow: string[]
   cycleAlerted: boolean
   failures: Map<string, FailureEntry>
+  // Number of user messages observed (live delivery or history fold); the current model-output
+  // segment index for Signal C buckets. Enqueued/cancelled/synthetic messages do not advance it.
+  // Bounded set of user message IDs already folded or delivered. A late duplicate event is a
+  // no-op for the turn and A/B/D, but still re-arms the circuit in case an old KV read restored it.
+  seenUserMessageIDs: Set<string>
+  turnIndex: number
   // Only the current message's bucket is retained; a new messageID drops the old one.
   emitted: { messageID: string; counts: Map<string, number> }
   unobserved: Map<string, number>
@@ -295,6 +317,8 @@ export function state(): SessionState {
     cycleWindow: [],
     cycleAlerted: false,
     failures: new Map(),
+    seenUserMessageIDs: new Set(),
+    turnIndex: 0,
     emitted: { messageID: "", counts: new Map() },
     unobserved: new Map(),
     highTierPrompted: false,
@@ -347,8 +371,9 @@ export function beforeCall(current: SessionState, call: Call): Verdict {
     return { kind: "assert", signal: "b", message: copy.blockB, count: current.bStreak, aStreak: entry.streak }
   }
   const failure = current.failures.get(call.sigHash)
-  if (failure !== undefined && failure.streak >= C_BLOCK) {
-    return { kind: "assert", signal: "c", message: copy.blockC(call.tool, failure.streak), count: failure.streak }
+  const failureStreakTotal = failureStreak(failure)
+  if (failure !== undefined && failureStreakTotal >= C_BLOCK) {
+    return { kind: "assert", signal: "c", message: copy.blockC(call.tool, failureStreakTotal), count: failureStreakTotal }
   }
   return { kind: "pass" }
 }
@@ -463,26 +488,41 @@ export interface Failed {
   readonly tool: string
   readonly sigHash: string
   readonly errorText: string
-  // Argument-validation rejections that never executed do not count (OpenClaw argument-validation
-  // semantics); the model must be free to fix its arguments.
+  // Argument-validation rejections (tool never executed) count like other failures. Streaks are
+  // keyed by signature + identical normalized error, so fixing the arguments (new signature or new
+  // error) resets the streak, while repeating the identical malformed call accrues it.
   readonly validation: boolean
 }
 
 // Failure equivalence is keyed by signature (tool + canonical input), not by tool name alone:
 // different commands of one tool failing with the same normalized error would otherwise block an
-// unrelated call of that tool. A different error means progress and resets the streak. Interleaved
-// successes of other tools deliberately do not reset it.
+// unrelated call of that tool. Counts accumulate across the last three user-turn segments, but
+// only while the normalized error stays identical: a new error hash clears this signature's whole
+// window and restarts at the current segment. Interleaved successes of other tools do not reset it.
+export function failureStreak(entry: FailureEntry | undefined): number {
+  if (entry === undefined) return 0
+  let total = 0
+  for (const bucket of entry.buckets) total += bucket.count
+  return total
+}
+
 export function recordFailed(current: SessionState, call: Failed): string | undefined {
   clearCycle(current)
-  if (call.validation) return undefined
   const failureHash = fnv64(normalizeVolatile(call.errorText))
   const previous = current.failures.get(call.sigHash)
   const entry: FailureEntry =
     previous !== undefined && previous.lastFailureHash === failureHash
-      ? { lastFailureHash: failureHash, streak: previous.streak + 1 }
-      : { lastFailureHash: failureHash, streak: 1 }
+      ? previous
+      : { lastFailureHash: failureHash, buckets: [] }
+  let bucket = entry.buckets[entry.buckets.length - 1]
+  if (bucket === undefined || bucket.turn !== current.turnIndex) {
+    bucket = { turn: current.turnIndex, count: 0 }
+    entry.buckets.push(bucket)
+  }
+  bucket.count += 1
   lruSet(current.failures, call.sigHash, entry)
-  if (entry.streak === C_WARN) return copy.warnC(call.tool, entry.streak)
+  const streak = failureStreak(entry)
+  if (streak === C_WARN) return copy.warnC(call.tool, streak)
   return undefined
 }
 
@@ -504,26 +544,49 @@ export function compacted(current: SessionState) {
   clearCycle(current)
 }
 
-// User message: the circuit breaker's defined escape hatch and the per-turn scope boundary. B, the
-// recent cycle window, and the breaker reset, and A/C counters reset too — a new user turn opens a fresh observation window,
-// so a periodic legitimate re-check cannot accumulate into a block over days. A real loop
-// re-accumulates within seconds after an interrupt, so detection is preserved.
-export function userMessage(current: SessionState) {
+// User message: the circuit breaker's defined escape hatch and the per-turn scope boundary for
+// A/B/D. A real user turn still clears A, B, the recent cycle window and re-arms the breaker.
+// Signal C deliberately survives: failures slide forward one model-output segment and only the
+// segment older than the three-segment window is evicted. This catches auto-resume tools whose
+// injected continuations are indistinguishable from real user messages, while a success of the
+// same signature or an actual workspace file change still clears the failure window immediately.
+export function userMessage(current: SessionState, messageID?: string) {
+  const duplicate = messageID !== undefined && current.seenUserMessageIDs.has(messageID)
+  // Re-arming is idempotent and must survive a fold that restored a stale KV circuit after replay.
+  current.circuitBroken = false
+  if (duplicate) return
+  if (messageID !== undefined) {
+    current.seenUserMessageIDs.add(messageID)
+    // The bound is deliberately generous (same order as pendingInbox); oldest IDs are only needed
+    // to reject late duplicate deliveries, and dropping them is miss-direction on ancient events.
+    if (current.seenUserMessageIDs.size > 1_024) {
+      const oldest = current.seenUserMessageIDs.values().next().value
+      if (oldest !== undefined) current.seenUserMessageIDs.delete(oldest)
+    }
+  }
   current.signatures.clear()
-  current.failures.clear()
+  current.turnIndex += 1
+  const oldestKeptTurn = current.turnIndex - (C_USER_WINDOW_TURNS - 1)
+  for (const [sigHash, entry] of current.failures) {
+    entry.buckets = entry.buckets.filter((bucket) => bucket.turn >= oldestKeptTurn)
+    if (entry.buckets.length === 0) current.failures.delete(sigHash)
+  }
   current.bStreak = 0
   clearCycle(current)
-  current.circuitBroken = false
 }
 
-// Files actually changed on disk: the world-observable escape for B and short-output cycles.
+// Files actually changed on disk: the world-observable escape for B, short-output cycles, and C.
+// A file change is global evidence of progress (e.g. fixing a dependency or configuration), so all
+// Signal C failure windows clear; an individual success clears only its own signature's window.
 export function filesChanged(current: SessionState) {
+  current.failures.clear()
   current.bStreak = 0
   clearCycle(current)
 }
 
 // Execution-end sweep (memory bound): tighten the line store of the session that just finished.
-// A/C counters are preserved here — they only reset on a new user message (per-turn scoping).
+// A/C counters are preserved here. A resets on user delivery; C instead advances and trims its
+// three-segment window there, or clears immediately on signature success / workspace file changes.
 export function tighten(current: SessionState) {
   if (current.lines.order.length <= TIGHTENED_LINE_KEEP) return
   const evicted = current.lines.order.splice(0, current.lines.order.length - TIGHTENED_LINE_KEEP)
