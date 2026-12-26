@@ -949,6 +949,37 @@ fn thinking_signature_compatibility_inference_and_overrides() {
 }
 
 #[tokio::test]
+async fn normalizes_overlapping_content_blocks() {
+    let cases: Vec<Value> = serde_json::from_str(include_str!(
+        "../../../../ai/test/fixtures/conformance/anthropic-overlap.json"
+    ))
+    .unwrap();
+    for case in cases {
+        for include_raw in [false, true] {
+            let (client, _) = client_with_sse(sse_events(case["input"].as_array().unwrap()));
+            let mut stream = client
+                .stream(base_request().include_raw(include_raw))
+                .await
+                .unwrap();
+            let mut events = Vec::new();
+            while let Some(event) = stream.next().await {
+                let mut event = event.unwrap();
+                if matches!(event, StreamEvent::Raw(_)) {
+                    continue;
+                }
+                // Rust attaches the assembled message to Finish. TS returns it separately.
+                if let StreamEvent::Finish(finish) = &mut event {
+                    let message = finish.message.take().unwrap();
+                    assert_eq!(json!(message.content), case["content"], "{}", case["name"]);
+                }
+                events.push(event);
+            }
+            assert_eq!(json!(events), case["expected"], "{}", case["name"]);
+        }
+    }
+}
+
+#[tokio::test]
 async fn streams_and_replays_empty_and_non_empty_thinking_signatures_and_redacted() {
     let glm = anthropic_compatible::AnthropicCompatible::with_id(
         "custom-gateway",

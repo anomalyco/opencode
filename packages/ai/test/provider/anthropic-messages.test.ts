@@ -21,6 +21,7 @@ import { AnthropicMessages } from "../../src/protocols/anthropic-messages.js"
 import { GoogleVertex } from "../../src/providers/google-vertex.js"
 import { Meta } from "../../src/providers/meta.js"
 import { continuationRequest, nativeAnthropicMessagesContinuation } from "../continuation-scenarios.js"
+import overlaps from "../fixtures/conformance/anthropic-overlap.json"
 import { it } from "../lib/effect.js"
 import { dynamicResponse, fixedResponse, truncatedStream } from "../lib/http.js"
 import { sseEvents, sseNamedEvent, sseRaw } from "../lib/sse.js"
@@ -1358,6 +1359,18 @@ describe("Anthropic Messages route", () => {
       ])
     }),
   )
+
+  for (const scenario of overlaps) {
+    it.effect(scenario.name, () =>
+      Effect.gen(function* () {
+        const response = yield* generateResponse(request).pipe(
+          Effect.provide(fixedResponse(sseEvents(...scenario.input))),
+        )
+        expect(response.events).toEqual(scenario.expected)
+        expect(response.message.content).toEqual(scenario.content)
+      }),
+    )
+  }
 
   it.effect("preserves a reasoning signature when message_stop closes the block", () =>
     Effect.gen(function* () {

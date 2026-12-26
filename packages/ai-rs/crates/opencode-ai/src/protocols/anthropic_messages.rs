@@ -2688,6 +2688,29 @@ impl ParserState {
         }
     }
 
+    // Gateways can overlap blocks. Stop only the previous fragment of this
+    // kind, preserving its signature and leaving tools and other kinds open.
+    fn start_fragment(
+        &mut self,
+        index: usize,
+        block: OpenBlock,
+        events: &mut Vec<StreamEvent>,
+    ) -> Result<()> {
+        let previous = self.blocks.iter().find_map(|(&idx, open)| {
+            matches!(
+                (open, &block),
+                (OpenBlock::Text { .. }, OpenBlock::Text { .. })
+                    | (OpenBlock::Reasoning { .. }, OpenBlock::Reasoning { .. })
+            )
+            .then_some(idx)
+        });
+        if let Some(idx) = previous {
+            events.extend(self.on_content_block_stop(Some(idx), false)?);
+        }
+        self.blocks.insert(index, block);
+        Ok(())
+    }
+
     fn on_wire_block_start(
         &mut self,
         index: Option<usize>,
@@ -2764,7 +2787,11 @@ impl ParserState {
                         Some(OpenBlock::Text { id }) => id.clone(),
                         _ => {
                             let id = format!("text-{idx}");
-                            self.blocks.insert(idx, OpenBlock::Text { id: id.clone() });
+                            self.start_fragment(
+                                idx,
+                                OpenBlock::Text { id: id.clone() },
+                                &mut events,
+                            )?;
                             events.push(StreamEvent::TextStart(TextStartEvent {
                                 id: id.clone(),
                                 native: None,
@@ -2809,13 +2836,14 @@ impl ParserState {
                         }
                         _ => {
                             let id = format!("reasoning-{idx}");
-                            self.blocks.insert(
+                            self.start_fragment(
                                 idx,
                                 OpenBlock::Reasoning {
                                     id: id.clone(),
                                     signature: initial_sig,
                                 },
-                            );
+                                &mut events,
+                            )?;
                             events.push(StreamEvent::ReasoningStart(ReasoningStartEvent {
                                 id: id.clone(),
                                 native: meta.clone(),
@@ -2843,13 +2871,14 @@ impl ParserState {
                     let meta = self.native_meta(m);
                     if !matches!(self.blocks.get(&idx), Some(OpenBlock::Reasoning { .. })) {
                         let id = format!("reasoning-{idx}");
-                        self.blocks.insert(
+                        self.start_fragment(
                             idx,
                             OpenBlock::Reasoning {
                                 id: id.clone(),
                                 signature: None,
                             },
-                        );
+                            &mut events,
+                        )?;
                         events.push(StreamEvent::ReasoningStart(ReasoningStartEvent {
                             id,
                             native: Some(meta),
