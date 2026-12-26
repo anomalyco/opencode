@@ -287,6 +287,16 @@ impl SettingsHost for App {
         let _ = tx;
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
+    fn voice_calls_available(&self) -> bool {
+        crate::voice_call::available()
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn remove_voice_models(&mut self, tx: &mut Tx) {
+        crate::voice_call::remove_models(self, tx);
+    }
+
     fn play_sound(&mut self, id: &str) {
         crate::sounds::play(id);
     }

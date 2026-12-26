@@ -26,7 +26,7 @@ pub(crate) use crate::shell::{
 pub(crate) use crate::session::{
     composer::{
         add_selection, attachments, dictation, dropzone, free_limit, go_limit, line_comments, location_missing, mentions, pickers,
-        pill_menu, prompt_history, quote, quote::cards as quote_cards, slash, suggestions, undo,
+        pill_menu, prompt_history, quote, quote::cards as quote_cards, slash, suggestions, undo, voice_call,
     },
     events,
     events::{incoming, stream::pace as stream_pace},

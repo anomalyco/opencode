@@ -281,6 +281,9 @@ pub enum Write {
     /// `Incoming::Created` follows once both land. Failure reports `Incoming::SendFailed`
     /// with the prompt's id; ambiguous replies leave the session intact for a receipt check.
     StartAs { session: String, directory: String, prompt: Prompt },
+    /// `StartAs` without a prompt: the session alone, under the id the app chose.
+    /// `Incoming::Created` follows, or `Incoming::SendFailed` with an empty prompt id.
+    StartEmpty { session: String, directory: String, agent: Option<String>, model: Option<ModelRef> },
     /// Withdraws an undelivered prompt (`DELETE /api/session/:id/inbox/:item`).
     Cancel { session: String, item: String },
     /// Moves an undelivered prompt between the queue and steering (`PATCH …/inbox/:item`).
@@ -374,7 +377,8 @@ impl Write {
             Self::Prompt { session, .. } | Self::Permission { session, .. }
             | Self::Form { session, .. } | Self::CancelForm { session, .. }
             | Self::Send { session, .. }
-            | Self::StartAs { session, .. } | Self::Cancel { session, .. }
+            | Self::StartAs { session, .. } | Self::StartEmpty { session, .. }
+            | Self::Cancel { session, .. }
             | Self::Deliver { session, .. } | Self::Shell { session, .. }
             | Self::Rename { session, .. } | Self::View { session, .. }
             | Self::Metadata { session, .. } | Self::Background { session, .. }

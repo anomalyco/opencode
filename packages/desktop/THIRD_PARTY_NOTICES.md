@@ -1492,6 +1492,16 @@ The complete license, source credits, and verbatim component notices ship in `ap
   - **regress** (`0.12.0`, `https://github.com/ridiculousfish/regress`) — MIT OR Apache-2.0
   - **tz-rs** (`0.7.3`, `https://github.com/x-hgg-x/tz-rs`) — MIT OR Apache-2.0
   - **num-bigint** (`0.5.1`, `https://github.com/rust-num/num-bigint`) — MIT OR Apache-2.0
+- **Voice calls** (`packages/voice`, the separate `opencode-voice` program, only in builds that include it):
+  - **sherpa-onnx** (`https://github.com/k2-fsa/sherpa-onnx`, statically linked) — Apache-2.0
+  - **ONNX Runtime** (`https://github.com/microsoft/onnxruntime`, statically linked through sherpa-onnx) — MIT License
+    - `Copyright (c) Microsoft Corporation`
+  - Also linked through sherpa-onnx: **kaldi-native-fbank**, **kaldi-decoder**, **kaldi-native-io**, **kaldi-hmm-gmm**, **kaldifst**, **OpenFST** and **simple-sentencepiece** — Apache-2.0; **KISS FFT** (`Copyright (c) 2003-2010 Mark Borgerding. All rights reserved.`) — BSD-3-Clause; **utf8proc** (`Copyright (c) 2014-2021 by Steven G. Johnson, Jiahao Chen, Tony Kelman, Jonas Fonseca, and other contributors`) — MIT License, with Unicode data under the Unicode License
+  - **sonora** (`https://github.com/dignifiedquire/sonora`, echo cancellation, a port of the WebRTC audio processing module) — BSD-3-Clause
+    - `Copyright (c) 2011, The WebRTC Project Authors; (c) 2016, Arun Raghavan and contributors; (c) 2026, dignifiedquire`
+  - **Silero VAD** (`https://github.com/snakers4/silero-vad`, model embedded in the program) — MIT License
+    - `Copyright (c) 2020-present Silero Team`
+  - Downloaded when the user agrees, not shipped with the app: **Parakeet TDT 110M** (`https://huggingface.co/nvidia/parakeet-tdt_ctc-110m`, NVIDIA, converted to int8 ONNX) — CC-BY-4.0; **Pocket TTS** (`https://huggingface.co/kyutai/pocket-tts`, Kyutai, converted to int8 ONNX) — CC-BY-4.0; the voice `voice-zero/caro_davy` (`https://huggingface.co/kyutai/tts-voices`) — CC0-1.0
 
 ```text
 Copyright (c) 2008-2020 Marshall A. Greenblatt. Portions Copyright (c)

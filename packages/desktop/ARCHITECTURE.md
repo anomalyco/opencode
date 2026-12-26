@@ -55,6 +55,7 @@ Decoupled Rust feature crates in a flat, parallel layer with zero cross-feature 
 | `features/timeline-extras` | `opencode-feature-timeline-extras` | Agent todo pill/list, permission/question reply state machines, live subagent step rows, auto-accept, and timeline capture helpers |
 | `features/tips` | `opencode-feature-tips` | Paced one-time onboarding tip queue state machine and persistence |
 | `features/updater` | `opencode-feature-updater` | Release feed, verification, and platform update engine for macOS, Windows, and Linux (OS FFI unsafe allowlisted) |
+| `features/voice-call` | `opencode-feature-voice-call` | Voice call state machine, the `opencode-voice` sidecar process (`packages/voice`), call button and caption card |
 | `features/windows` | `opencode-feature-windows` | Window registry, placement/Wayland scale fitting, storage, legacy `wasm32` browser migration, closed-window reopen archiving, deferred persistence, close policy, shown-session queries, and taskbar state machine behind `WindowsHost` / `WindowsEnv` (`mod.rs`, `adapter*`, `life.rs`, `open.rs`, `peer*`, `settings_sync.rs`, `tear*`, and `tray.rs` stay in `apps/desktop`; `#![forbid(unsafe_code)]`) |
 | `features/workspace-tools` | `opencode-feature-workspace-tools` | New-worktree branch picker, per-folder `rune` client MCP hub, Home session search, and local SQLite full-text message search |
 

@@ -1044,6 +1044,7 @@ dependencies = [
  "opencode-feature-timeline-extras",
  "opencode-feature-tips",
  "opencode-feature-updater",
+ "opencode-feature-voice-call",
  "opencode-feature-windows",
  "opencode-feature-workspace-tools",
  "opencode-i18n",
@@ -1700,6 +1701,19 @@ dependencies = [
  "ureq",
  "url",
  "win-install",
+]
+
+[[package]]
+name = "opencode-feature-voice-call"
+version = "0.0.1"
+dependencies = [
+ "opencode-i18n",
+ "opencode-kernel",
+ "opencode-ui",
+ "rune",
+ "rune-kit-core",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

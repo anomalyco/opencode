@@ -257,7 +257,7 @@ fn start_scene(s: &mut App, worktree: bool) {
     s.transcripts.insert(id.clone(), opencode_kit::model::Transcript::new(id.clone(), vec![Message::User { id: prompt.clone(), text: TEXT.into() }]));
     *s.route = Route::here(id.clone());
     let start = if worktree {
-        super::machine::Start::Worktree { attempt: rune::machine::Attempt(1), draft: None, project_directory: directory, held: super::machine::Held { id: prompt }, due: f64::INFINITY }
+        super::machine::Start::Worktree { attempt: rune::machine::Attempt(1), draft: None, project_directory: directory, held: Some(super::machine::Held { id: prompt }), due: f64::INFINITY }
     } else {
         super::machine::Start::Creating { directory, draft: None, created: false, held: None, reconcile: super::machine::Reconcile::Idle, due: f64::INFINITY }
     };
