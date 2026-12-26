@@ -10,3 +10,4 @@ These packages are not bundled with OpenCode or loaded automatically. Do not add
 | [Figma](figma/README.md)                               | `packages/plugins/figma`                |
 | [S3 artifacts](s3-artifacts/README.md)                 | `packages/plugins/s3-artifacts`         |
 | [Vercel artifacts](vercel-artifacts/README.md)         | `packages/plugins/vercel-artifacts`     |
+| [Voice switch](voice-switch/README.md)                 | `packages/plugins/voice-switch`         |
