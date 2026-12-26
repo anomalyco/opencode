@@ -1,7 +1,5 @@
 //! Pure protocol helpers shared across all wire API implementations.
 
-#[cfg(any(test, feature = "openai-responses"))]
-use std::borrow::Cow;
 #[cfg(any(
     feature = "mistral",
     feature = "google-vertex",
@@ -36,8 +34,6 @@ use crate::schema::options::NativeMetadata;
     feature = "opencode"
 ))]
 use crate::schema::options::NativeOptions;
-#[cfg(any(test, feature = "openai-responses"))]
-use crate::schema::options::ReasoningEffort;
 use crate::schema::options::ToolSchemaSanitizer;
 #[cfg(any(
     feature = "decision",
@@ -1362,45 +1358,6 @@ pub(crate) fn apply_openai_request_ttl(ttl: Option<&str>, body: &mut Map<String,
         opts.insert("ttl".into(), Value::String(ttl.to_owned()));
         body.insert("prompt_cache_options".into(), Value::Object(opts));
     }
-}
-
-// =============================================================================
-// Request preparation: async tools, tool history, tool updates, effort updates
-// =============================================================================
-
-#[cfg(feature = "openai-responses")]
-pub(crate) use super::prepare::adds_tools;
-
-/// Remove all reasoning-effort markers from `request.messages`.
-#[cfg(any(test, feature = "openai-responses", feature = "xai"))]
-pub fn strip_effort_updates(request: &Request) -> Request {
-    super::prepare::strip_effort_updates(request.clone())
-}
-
-/// Resolve effort updates against the requested top-level `current` effort.
-#[cfg(any(test, feature = "openai-responses"))]
-pub fn resolve_effort_updates(
-    request: &Request,
-    current: Option<ReasoningEffort>,
-) -> (Cow<'_, Request>, Option<ReasoningEffort>) {
-    let (messages, effort) = super::prepare::resolve_effort_updates(
-        request,
-        current.as_ref().map(ReasoningEffort::as_str),
-    );
-    let resolved = match messages {
-        Cow::Borrowed(_) => Cow::Borrowed(request),
-        Cow::Owned(messages) => Cow::Owned(Request {
-            messages,
-            ..request.clone()
-        }),
-    };
-    (resolved, effort.map(ReasoningEffort::from))
-}
-
-/// Fold every `Message::tools(...)` marker into the request's top-level `tools`.
-#[cfg(any(test, feature = "openai-responses", feature = "xai"))]
-pub fn fold_tool_updates(request: Request) -> Request {
-    super::prepare::plan_tool_updates(request, None)
 }
 
 /// Meta's Muse models share Meta's Responses quirks directly or through a gateway (OpenCode Zen, OpenRouter). The

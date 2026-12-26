@@ -30,7 +30,7 @@ use crate::schema::events::{
 };
 use crate::schema::finish::{FinishDetails, FinishReason};
 use crate::schema::ids::ProviderId;
-use crate::schema::media::{MediaAsset, MediaSource};
+use crate::schema::media::MediaAsset;
 use crate::schema::messages::{
     AssistantContentPart, CompactionPart, MediaPart, Message, ReasoningPart, TextPart,
     ToolCallPart, ToolResultPart, UserContentPart,
@@ -49,6 +49,16 @@ pub const PATH: &str = "/responses";
 const DEFAULT_EFFORT: &str = "medium";
 
 /// Default native options for stateless Responses hosts (`store: false`, `include: ["reasoning.encrypted_content"]`).
+#[cfg(any(
+    feature = "cloudflare-ai-gateway",
+    feature = "digitalocean",
+    feature = "google-vertex",
+    feature = "openai-compatible",
+    feature = "openrouter",
+    feature = "venice",
+    feature = "vercel-ai-gateway",
+    feature = "xai",
+))]
 pub fn stateless_responses() -> NativeOptions {
     let mut map = NativeOptions::new();
     map.insert("store".into(), Value::Bool(false));
@@ -428,17 +438,12 @@ type ToolChangeLowerer<'a> = dyn FnMut(&ToolChanges) -> Result<Vec<Value>> + 'a;
 #[cfg(feature = "openai-responses")]
 pub(crate) fn lower_conversation_with_tool_changes(
     request: &Request,
+    messages: &[Message],
     adapter: &dyn ProviderAdapter,
     custom: &BTreeMap<String, CustomToolSpec>,
     lower_tool_changes: &mut ToolChangeLowerer<'_>,
 ) -> Result<Vec<Value>> {
-    lower_conversation_inner(
-        request,
-        &request.messages,
-        adapter,
-        custom,
-        Some(lower_tool_changes),
-    )
+    lower_conversation_inner(request, messages, adapter, custom, Some(lower_tool_changes))
 }
 
 /// Flatten and lower a request's tools using the Open Responses baseline and `adapter`.
@@ -793,12 +798,9 @@ pub(crate) fn lower_media(
     };
     let mime = part.media.media_type.to_ascii_lowercase();
     let kind = part.media.kind();
-    let remote = match &part.media.source {
-        MediaSource::Url { url } => Some(url.clone()),
-        _ => None,
-    };
-    let location = match &remote {
-        Some(url) => url.clone(),
+    let remote = part.media.remote_url();
+    let location = match remote {
+        Some(url) => url.to_owned(),
         None => part.media.wire_url().ok_or_else(|| {
             AiError::invalid_request(format!(
                 "{} requires inline media (bytes or base64) or a URL",
@@ -812,8 +814,8 @@ pub(crate) fn lower_media(
         }
         let mut obj = Map::new();
         obj.insert("type".into(), Value::String("input_file".into()));
-        if let Some(url) = remote {
-            obj.insert("file_url".into(), Value::String(url));
+        if remote.is_some() {
+            obj.insert("file_url".into(), Value::String(location));
             if let Some(d) = detail {
                 obj.insert("detail".into(), Value::String(d));
             }
