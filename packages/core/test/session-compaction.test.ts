@@ -1,5 +1,5 @@
 import { TestAI } from "@opencode/ai/testing"
-import { expect, test } from "bun:test"
+import { beforeEach, expect, test } from "bun:test"
 import { AIError, StreamEvent, Message, ToolDefinition, type LLMRequest } from "@opencode/ai/effect"
 import { ChatCompletions } from "@opencode/ai/apis"
 import { Google } from "@opencode/ai/providers/google"
@@ -48,6 +48,7 @@ import { testEffect } from "./lib/effect"
 import { languageModel } from "../../ai/test/lib/model"
 
 let requests: LLMRequest[] = []
+let responses: ReadonlyArray<ReadonlyArray<StreamEvent>> = []
 /** Runs before a request's response streams; tests hold it back to keep a background summary in flight. */
 let beforeResponse: Effect.Effect<void> = Effect.void
 let reject: ((request: LLMRequest) => boolean) | undefined
@@ -66,6 +67,10 @@ const cost = [
     },
   },
 ]
+beforeEach(() => {
+  requests = []
+  responses = []
+})
 const client = TestAI.layer({
   stream: (request: LLMRequest) => {
     requests.push(request)
@@ -80,7 +85,9 @@ const client = TestAI.layer({
       Stream.drain,
       Stream.concat(
         Stream.make(
-          StreamEvent.textDelta({ id: "summary", text: "## Objective\n- manual summary" }),
+          ...(responses[requests.length - 1] ?? [
+            StreamEvent.textDelta({ id: "summary", text: "## Objective\n- manual summary" }),
+          ]),
           StreamEvent.finish({
             reason: "stop",
             usage: {
@@ -596,6 +603,7 @@ const compactManually = (
   session: Session.Info,
   messages: readonly SessionMessage.Info[],
   inputID = SessionMessage.ID.create(),
+  summaryModel = resolved,
 ) =>
   Effect.gen(function* () {
     const bus = yield* Bus.Service
@@ -605,7 +613,11 @@ const compactManually = (
       reason: "manual",
       inputID,
     })
-    return yield* compaction.compact({ reason: "manual", context: loaded(session, messages), inputID })
+    return yield* compaction.compact({
+      reason: "manual",
+      context: { ...loaded(session, messages), model: summaryModel },
+      inputID,
+    })
   })
 
 /** Stores messages as the session's history so far, ahead of anything published next. */
@@ -770,6 +782,132 @@ it.effect("manual compaction summarizes short context instead of no-op", () =>
       { type: Bus.versionedType(SessionEvent.UsageRecorded.type, 1) },
       { type: Bus.versionedType(SessionEvent.Compaction.Ended.type, 1) },
     ])
+  }),
+)
+
+for (const timing of ["start", "end"] as const)
+  it.effect(`excludes commentary from compaction when the response phase arrives at ${timing}`, () =>
+    Effect.gen(function* () {
+      const session = yield* insertSession(Session.ID.make(`ses_compaction_phase_${timing}`))
+      const summary = "## Objective\n- final summary"
+      const native = { openai: { phase: "commentary" } }
+      responses = [
+        [
+          StreamEvent.textStart({ id: "commentary", native: timing === "start" ? native : undefined }),
+          StreamEvent.textDelta({ id: "commentary", text: "Preparing the summary" }),
+          StreamEvent.textEnd({ id: "commentary", native }),
+          StreamEvent.textStart({ id: "final", native: { openai: { phase: "final_answer" } } }),
+          StreamEvent.textDelta({ id: "final", text: summary }),
+          StreamEvent.textEnd({ id: "final" }),
+        ],
+      ]
+      const bus = yield* Bus.Service
+      const events = yield* bus.subscribe([SessionEvent.Compaction.Delta, SessionEvent.Compaction.Ended]).pipe(
+        Stream.takeUntil((event) => event.type === SessionEvent.Compaction.Ended.type),
+        Stream.runCollect,
+        Effect.forkScoped({ startImmediately: true }),
+      )
+
+      expect(yield* compactManually(session, [textUser("Summarize this")])).toEqual({ status: "completed" })
+      const published = yield* Fiber.join(events)
+      if (timing === "start") {
+        expect(
+          Array.from(published).flatMap((event) =>
+            event.type === SessionEvent.Compaction.Delta.type ? [event.data.text] : [],
+          ),
+        ).toEqual([summary])
+      }
+      const store = yield* SessionStore.Service
+      expect((yield* store.context(session.id))[0]).toMatchObject({ type: "compaction", summary })
+    }),
+  )
+
+it.effect("nudges when the only compaction template headings are in commentary", () =>
+  Effect.gen(function* () {
+    const session = yield* insertSession(Session.ID.make("ses_compaction_commentary_nudge"))
+    const summary = "## Objective\n- valid summary after the nudge"
+    responses = [
+      [
+        StreamEvent.textDelta({ id: "summary", text: "## Objective\n- commentary outline" }),
+        StreamEvent.textEnd({ id: "summary", native: { openai: { phase: "commentary" } } }),
+      ],
+      [StreamEvent.textDelta({ id: "summary", text: summary, native: { openai: { phase: "final_answer" } } })],
+    ]
+
+    expect(yield* compactManually(session, [textUser("Summarize this")])).toEqual({ status: "completed" })
+    expect(requests).toHaveLength(2)
+    expect(requests[1]?.messages.at(-1)?.content).toMatchObject([
+      { type: "text", text: expect.stringContaining("The previous response did not fill in the required summary template") },
+    ])
+    const store = yield* SessionStore.Service
+    expect((yield* store.context(session.id))[0]).toMatchObject({ type: "compaction", summary })
+  }),
+)
+
+it.effect("uses the provider metadata key and keeps commentary reclassified at block end", () =>
+  Effect.gen(function* () {
+    const session = yield* insertSession(Session.ID.make("ses_compaction_phase_fallback"))
+    const summaryModel = { ...resolved, model: { ...model, api: { ...model.api, metadataKey: undefined } } }
+    const summary = "## Objective\n- final summary"
+    const suffix = "\n- unphased text"
+    const native = { [model.provider]: { phase: "commentary" } }
+    responses = [
+      [
+        StreamEvent.textStart({ id: "commentary", native }),
+        StreamEvent.textDelta({ id: "commentary", text: "Preparing the summary" }),
+        StreamEvent.textEnd({ id: "commentary" }),
+        StreamEvent.textStart({ id: "final", native }),
+        StreamEvent.textDelta({ id: "final", text: summary }),
+        StreamEvent.textEnd({ id: "final", native: { [model.provider]: { phase: "final_answer" } } }),
+        StreamEvent.textStart({ id: "unphased", native }),
+        StreamEvent.textDelta({ id: "unphased", text: suffix }),
+        StreamEvent.textEnd({ id: "unphased", native: { [model.provider]: { phase: null } } }),
+      ],
+    ]
+
+    expect(
+      yield* compactManually(session, [textUser("Summarize this")], SessionMessage.ID.create(), summaryModel),
+    ).toEqual({ status: "completed" })
+    const store = yield* SessionStore.Service
+    expect((yield* store.context(session.id))[0]).toMatchObject({ type: "compaction", summary: summary + suffix })
+  }),
+)
+
+it.effect("uses authoritative text-end text when a block is reclassified out of commentary", () =>
+  Effect.gen(function* () {
+    const session = yield* insertSession(Session.ID.make("ses_compaction_phase_text_end_replace"))
+    const summary = "## Objective\n- final summary"
+    responses = [
+      [
+        StreamEvent.textStart({ id: "summary", native: { openai: { phase: "commentary" } } }),
+        StreamEvent.textDelta({ id: "summary", text: "## Objective\n- draft commentary" }),
+        StreamEvent.textEnd({ id: "summary", text: summary, native: { openai: { phase: "final_answer" } } }),
+      ],
+    ]
+
+    expect(yield* compactManually(session, [textUser("Summarize this")])).toEqual({ status: "completed" })
+    const store = yield* SessionStore.Service
+    expect((yield* store.context(session.id))[0]).toMatchObject({ type: "compaction", summary })
+  }),
+)
+
+it.effect("nudges when text-end replaces a reclassified commentary block with empty text", () =>
+  Effect.gen(function* () {
+    const session = yield* insertSession(Session.ID.make("ses_compaction_phase_text_end_empty"))
+    const summary = "## Objective\n- valid summary after empty replacement"
+    responses = [
+      [
+        StreamEvent.textStart({ id: "summary", native: { openai: { phase: "commentary" } } }),
+        StreamEvent.textDelta({ id: "summary", text: "## Objective\n- draft commentary" }),
+        StreamEvent.textEnd({ id: "summary", text: "", native: { openai: { phase: "final_answer" } } }),
+      ],
+      [StreamEvent.textDelta({ id: "summary", text: summary, native: { openai: { phase: "final_answer" } } })],
+    ]
+
+    expect(yield* compactManually(session, [textUser("Summarize this")])).toEqual({ status: "completed" })
+    expect(requests).toHaveLength(2)
+    const store = yield* SessionStore.Service
+    expect((yield* store.context(session.id))[0]).toMatchObject({ type: "compaction", summary })
   }),
 )
 
