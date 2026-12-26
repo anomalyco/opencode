@@ -17,7 +17,7 @@ import {
   type LLMRequest,
 } from "@opencode/ai/effect"
 import { expect } from "bun:test"
-import { Effect, Fiber, Layer, Stream } from "effect"
+import { Deferred, Effect, Exit, Fiber, Layer, Stream } from "effect"
 import { TestClock } from "effect/testing"
 import { HttpClient, HttpClientRequest, HttpClientResponse } from "effect/http"
 import { testEffect } from "./lib/effect"
@@ -1095,5 +1095,35 @@ it.effect("classifies a failed response an SDK reports without our fetch like on
     )
     expect(error.reason).toMatchObject({ _tag: "RateLimit", retryAfterMs: 7000 })
     expect(error.reason.http?.status).toBe(429)
+  }),
+)
+
+it.effect("forwards the call abort signal to AI SDK doStream and aborts it on interruption", () =>
+  Effect.gen(function* () {
+    const aisdk = yield* AISDK.Service
+    const started = yield* Deferred.make<void>()
+    let signal: AbortSignal | undefined
+    yield* aisdk.hook.sdk((event) => {
+      event.sdk = {
+        languageModel: () => ({
+          ...streamModel([]),
+          doStream: (options: LanguageModelV3CallOptions) =>
+            new Promise((_resolve, reject) => {
+              signal = options.abortSignal
+              options.abortSignal?.addEventListener("abort", () => reject(options.abortSignal?.reason), { once: true })
+              Deferred.doneUnsafe(started, Exit.void)
+            }),
+        }),
+      }
+    })
+    const resolved = yield* aisdk.model(model("@ai-sdk/openai-compatible"))
+    const fiber = yield* ai
+      .stream(ai.request({ model: resolved, prompt: "Hello" }))
+      .pipe(Stream.runDrain, Effect.provide(client), Effect.forkChild)
+    yield* Deferred.await(started)
+    expect(signal).toBeInstanceOf(AbortSignal)
+    expect(signal?.aborted).toBe(false)
+    yield* Fiber.interrupt(fiber)
+    expect(signal?.aborted).toBe(true)
   }),
 )
