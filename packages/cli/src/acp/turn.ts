@@ -500,11 +500,12 @@ export const make = Effect.fnUntraced(function* (input: {
     current: ACPTranslate.TurnState,
     exit: Exit.Exit<ACPTranslate.Terminal, ACPError.Failure>,
   ) {
-    if (Exit.isFailure(exit) && !Cause.hasInterrupts(exit.cause)) return yield* Effect.failCause(exit.cause)
     const terminal = Exit.isSuccess(exit) ? exit.value : "interrupted"
     const failure = terminal === "interrupted" ? undefined : ACPTranslate.failure(current)
-    if (failure) return yield* failure
+    // Usage was already recorded, so report it even when the turn failed.
     yield* sendUsageUpdate(attached, current)
+    if (Exit.isFailure(exit) && !Cause.hasInterrupts(exit.cause)) return yield* Effect.failCause(exit.cause)
+    if (failure) return yield* failure
     const cancelledWhileSettling = Exit.isFailure(yield* Effect.exit(Effect.interruptible(Effect.void)))
     return ACPTranslate.response(current, attached.id, cancelledWhileSettling ? "interrupted" : terminal)
   })
