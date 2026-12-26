@@ -104,9 +104,18 @@ const docTags = (schema: JsonSchema): Array<string> => {
   return tags
 }
 
+// Nullable wrappers often keep the parameter documentation on their non-null member.
+const schemaDescription = (schema: JsonSchema): string | undefined => {
+  if (typeof schema.description === "string") return schema.description
+  const alternatives = schema.anyOf ?? schema.oneOf
+  if (alternatives?.length !== 2 || !alternatives.some((item) => item.type === "null")) return undefined
+  const description = alternatives.find((item) => item.type !== "null")?.description
+  return typeof description === "string" ? description : undefined
+}
+
 const docLines = (schema: JsonSchema, width: number): Array<string> => {
   const summary = docTags(schema).join(" ")
-  const lines = (schema.description ?? "").split("\n").map((line) => line.replace(/\s+$/, ""))
+  const lines = (schemaDescription(schema) ?? "").split("\n").map((line) => line.replace(/\s+$/, ""))
   while (lines.length > 0 && lines[0]!.trim() === "") lines.shift()
   while (lines.length > 0 && lines[lines.length - 1]!.trim() === "") lines.pop()
   const inline = lines.length === 1 ? `${lines[0]}${lines[0].endsWith(".") ? "" : "."} ${summary}` : summary
@@ -262,7 +271,7 @@ export const inputProperties = <R>(tool: Tool<R>): Array<InputProperty> => {
     const required = new Set(schema?.required ?? [])
     return Object.entries(schema?.properties ?? {}).map(([name, value]) => ({
       name,
-      description: typeof value.description === "string" ? value.description : undefined,
+      description: schemaDescription(value),
       required: required.has(name),
     }))
   } catch {
