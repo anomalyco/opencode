@@ -102,7 +102,7 @@ pub(crate) enum PendingAction {
     UndoLast,
     RedoRevert,
     UndoRewind(UndoRewind),
-    RewindTo { session: String, message_id: String },
+    RewindTo { session: String, message_id: String, files: bool },
     ToggleMessageMenu { session: String, message_id: String },
     RecallOnLimit { session: String, data: Value },
     RecallRecentLimit { session: String },
@@ -176,7 +176,7 @@ pub(crate) struct HistoryModule {
     pub(crate) rewind_can_undo: fn(&App) -> bool,
     pub(crate) rewind_can_redo: fn(&App) -> bool,
     #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
-    pub(crate) rewind_to: fn(&mut App, &str, &str, &mut Tx),
+    pub(crate) rewind_to: fn(&mut App, &str, &str, bool, &mut Tx),
     pub(crate) rewind_undo_last: fn(&mut App, &mut Tx) -> bool,
     pub(crate) rewind_redo_revert: fn(&mut App, &mut Tx) -> bool,
     pub(crate) rewind_undo_rewind: fn(&mut App, UndoRewind, &mut Tx),
@@ -277,7 +277,7 @@ fn build_module() -> HistoryModule {
         rewind_can_undo: |s| rewind::can_undo_session(s),
         rewind_can_redo: |s| rewind::can_redo_session(s),
         #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
-        rewind_to: |s, sid, mid, tx| rewind::rewind_to(s, sid, mid, tx),
+        rewind_to: |s, sid, mid, files, tx| rewind::rewind_to(s, sid, mid, files, tx),
         rewind_undo_last: |s, tx| rewind::undo_last(s, tx),
         rewind_redo_revert: |s, tx| rewind::redo_revert(s, tx),
         rewind_undo_rewind: |s, undo, tx| rewind::undo_rewind(s, undo, tx),
@@ -514,7 +514,7 @@ fn replay_pending(s: &mut App, m: HistoryModule, action: PendingAction, tx: &mut
         PendingAction::UndoLast => { let id = s.active_session_id().map(str::to_owned); unpack_if(s, id); let _undone = (m.rewind_undo_last)(s, tx); }
         PendingAction::RedoRevert => { let id = s.active_session_id().map(str::to_owned); unpack_if(s, id); let _redone = (m.rewind_redo_revert)(s, tx); }
         PendingAction::UndoRewind(undo) => (m.rewind_undo_rewind)(s, undo, tx),
-        PendingAction::RewindTo { session, message_id } => { tx.animated(); (m.rewind_to)(s, &session, &message_id, tx); }
+        PendingAction::RewindTo { session, message_id, files } => { tx.animated(); (m.rewind_to)(s, &session, &message_id, files, tx); }
         PendingAction::ToggleMessageMenu { session, message_id } => (m.rewind_toggle_menu)(s, &session, &message_id, tx),
         PendingAction::RecallOnLimit { session, data } => { let _recalled = (m.rewind_recall_on_limit)(s, &session, &data); }
         PendingAction::RecallRecentLimit { session } => { let _recalled = (m.rewind_recall_recent_limit)(s, &session); }
