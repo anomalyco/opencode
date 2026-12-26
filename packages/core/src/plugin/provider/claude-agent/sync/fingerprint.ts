@@ -94,8 +94,9 @@ export function groups(prompt: LanguageModelV3Prompt, prefix: readonly { readonl
     const members = [hash(parts)]
     if (message.role === "user") {
       while (i < prompt.length) {
-        // A submitted input remains a boundary even when a later user message arrives without a visible reply.
-        const checkpoint = prefix[groups.length]
+        // Only the final saved checkpoint can be a submitted input waiting without a visible reply;
+        // splitting an earlier user group would turn a removed assistant reply into a matching prefix.
+        const checkpoint = groups.length === prefix.length - 1 ? prefix[groups.length] : undefined
         if (checkpoint && hash({ role: message.role, members: members.toSorted() }) === checkpoint.hash) break
         const next = prompt[i]!
         if (next.role !== "user") break

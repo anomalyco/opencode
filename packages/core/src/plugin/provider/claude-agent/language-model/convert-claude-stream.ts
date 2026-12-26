@@ -1,16 +1,39 @@
 export * as ConvertClaudeStream from "./convert-claude-stream.js"
 
 import type { LanguageModelV3FunctionTool, LanguageModelV3StreamPart } from "@ai-sdk/provider"
-import type { SDKMessage, SDKRateLimitInfo } from "@anthropic-ai/claude-agent-sdk"
+import type {
+  SDKAssistantMessage,
+  SDKMessage,
+  SDKPartialAssistantMessage,
+  SDKRateLimitInfo,
+} from "@anthropic-ai/claude-agent-sdk"
 import { AIError } from "@opencode/ai/effect"
 import { Provider } from "@opencode/schema/provider"
 import { ClaudeUsage } from "./usage.js"
 import { ToolNames } from "../tools/names.js"
 import { ClaudeAgentError } from "./claude-agent-error.js"
 
+// Claude Code stamps assistant entries it creates without calling a model (placeholders and errors) with this ID.
+const SYNTHETIC_MODEL = "<synthetic>"
+
+export function isSyntheticAssistant(message: SDKAssistantMessage) {
+  return Boolean(message.error) || message.message.model === SYNTHETIC_MODEL
+}
+
+export function syntheticStream() {
+  let active = false
+  return (message: SDKPartialAssistantMessage) => {
+    if (message.event.type === "message_start") active = message.event.message.model === SYNTHETIC_MODEL
+    const hidden = active
+    if (message.event.type === "message_stop") active = false
+    return hidden
+  }
+}
+
 export function make(tools: readonly LanguageModelV3FunctionTool[]) {
   const usage = ClaudeUsage.make()
   const failure = ClaudeAgentError.make()
+  const isSyntheticEvent = syntheticStream()
   const streamed = new Set<string>()
   const blocks = new Map<number, "text" | "reasoning">()
   let messageID = ""
@@ -41,6 +64,7 @@ export function make(tools: readonly LanguageModelV3FunctionTool[]) {
     if (error) return [{ type: "error", error }]
     if (message.type === "rate_limit_event") rateLimit = message.rate_limit_info
     if (message.type === "stream_event" && message.parent_tool_use_id === null) {
+      if (isSyntheticEvent(message)) return parts
       const event = message.event
       switch (event.type) {
         case "message_start":
@@ -101,8 +125,8 @@ export function make(tools: readonly LanguageModelV3FunctionTool[]) {
       }
     }
     if (message.type === "assistant" && message.parent_tool_use_id === null) {
-      // Synthetic API errors are diagnostics, not assistant answers.
-      if (message.error) return parts
+      // Synthetic messages (API errors and Claude Code placeholders) are not assistant answers.
+      if (isSyntheticAssistant(message)) return parts
       // Stream events carry API message IDs; only the complete assistant message carries the transcript UUID.
       metadata = { [Provider.ID.claudeAgent]: { sessionID: message.session_id, messageID: message.uuid } }
       usage.update(message.message.id, message.message.usage)
