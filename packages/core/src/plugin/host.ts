@@ -708,6 +708,7 @@ export const makeFactory = Effect.fn("PluginHost.makeFactory")(function* (plugin
       },
     },
   }
+  const warnedIdle = new Set<string>()
   return (pluginID: string): Plugin.Context => ({
     ...baseContext,
     event: {
@@ -722,9 +723,20 @@ export const makeFactory = Effect.fn("PluginHost.makeFactory")(function* (plugin
           return definition ? [definition] : []
         })
         const events = first ? bus.subscribe([first, ...rest]) : Stream.never
-        if (unknown.length === 0) return events
+        const idle = input.types.includes("session.idle")
+        if (!idle && unknown.length === 0) return events
         return Stream.unwrap(
-          Effect.logWarning("ignoring unknown event types", { pluginID, types: unknown }).pipe(Effect.as(events)),
+          Effect.gen(function* () {
+            if (idle && !warnedIdle.has(pluginID)) {
+              warnedIdle.add(pluginID)
+              yield* Effect.logWarning(
+                "session.idle is deprecated. Subscribe to session.execution.succeeded for successful executions.",
+                { pluginID },
+              )
+            }
+            if (unknown.length) yield* Effect.logWarning("ignoring unknown event types", { pluginID, types: unknown })
+            return events
+          }),
         )
       }) as Plugin.Context["event"]["subscribe"],
     },

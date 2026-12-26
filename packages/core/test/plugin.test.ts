@@ -907,3 +907,28 @@ it.effect("unknown event type warnings name the subscribing plugin", () =>
     expect(warnings).toEqual([["ignoring unknown event types", { pluginID: "probe", types: ["test.unknown"] }]])
   }),
 )
+
+it.effect("warns once per plugin about session.idle without dropping other events", () =>
+  Effect.gen(function* () {
+    const plugins = yield* Plugin.Service
+    const bus = yield* Bus.Service
+    const host = yield* PluginHost.makeFactory(plugins)
+    const warnings: unknown[] = []
+    const logger = Logger.layer([
+      Logger.make((entry) => {
+        if (entry.logLevel === "Warn") warnings.push(entry.message)
+      }),
+    ])
+    for (const value of ["first", "first", "second"]) {
+      const fiber = yield* host(value).event
+        .subscribe({ types: ["session.idle", "rpc.test.ping"] })
+        .pipe(Stream.take(1), Stream.runCollect, Effect.provide(logger), Effect.forkScoped({ startImmediately: true }))
+      yield* bus.publish(Rpc.eventDefinition("rpc.test.ping"), { value })
+      expect(Array.from(yield* Fiber.join(fiber))).toMatchObject([{ type: "rpc.test.ping", data: { value } }])
+    }
+    expect(warnings).toEqual([
+      [expect.stringContaining("session.execution.succeeded"), { pluginID: "first" }],
+      [expect.stringContaining("session.execution.succeeded"), { pluginID: "second" }],
+    ])
+  }),
+)
