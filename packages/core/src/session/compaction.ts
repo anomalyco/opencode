@@ -328,13 +328,19 @@ export const layer = Layer.effect(
       // opens here, before any wait, so a background summary still being written shows as a running compaction.
       if (trigger.reason !== "manual")
         yield* bus.publish(SessionEvent.Compaction.Started, { sessionID: context.session.id, reason: "auto" })
-      const swapped = held ? yield* usePrecomputed(selected, held, budget, native) : undefined
-      const compaction = swapped
-        ? Effect.succeed(swapped)
-        : native
+      const compaction = Effect.gen(function* () {
+        const swapped = held ? yield* usePrecomputed(selected, held, budget, native) : undefined
+        if (swapped) return swapped
+        return yield* native
           ? compactNatively(selected, budget, settings.keep)
           : summarize(selected, budget, settings.keep)
+      })
       return yield* compaction.pipe(
+        // A plugin hook that throws dies rather than failing. Settle the automatic compaction opened above before the
+        // defect propagates, or it stays running. The runner settles a manual one.
+        Effect.tapDefect((defect) =>
+          trigger.reason === "manual" ? Effect.void : publish(selected, { error: toSessionError(defect) }),
+        ),
         Effect.matchEffect({
           // A window replays only on the model it is stamped with. One a hook supplied for a summary was not written by
           // the compaction agent's model, so it belongs to the session's model.
