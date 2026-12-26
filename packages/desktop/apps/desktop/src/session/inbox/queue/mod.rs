@@ -3,8 +3,8 @@
 //! `QUEUE_OPS`, `QUEUE_DRAG`, `QUEUE_RUNS`, and `QUEUE_HOLD` stay registered eagerly at `Default`
 //! so direct `StateSlots` readers and `ServerQueues` accessors remain `O(1)` without a split guard.
 //! All interactive queue workflows, `panel`, edit/drag/rewrite handlers, inbox reconciliation,
-//! `<App as QueueHost>` vtable dispatch, and `opencode-feature-inbox::send_failed` sit behind
-//! `#[rune::split("inbox")]` in [`split`].
+//! and `<App as QueueHost>` vtable dispatch sit behind `#[rune::split("inbox")]` in [`split`];
+//! `opencode-feature-inbox::send_failed` sits behind `#[rune::split("inbox_send_failed")]`.
 
 // `deny` instead of `forbid`: `#[rune::split]` expands `#[allow(unsafe_code)]` with
 // `#[unsafe(link_section)]` / `extern "C"` under `all(target_arch = "wasm32", rune_wasm_split)`.
@@ -407,8 +407,18 @@ impl QueueHost for App {
         }
     }
     fn submit_alternate(&mut self, tx: &mut Tx) { self.submit(true, tx); }
-    fn send_failed(&self) -> Option<&dyn SendFailedHost> { Some(self) }
-    fn send_failed_mut(&mut self) -> Option<&mut dyn SendFailedHost> { Some(self) }
+    fn send_failed(&self) -> Option<&dyn SendFailedHost> {
+        #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
+        { Some(self) }
+        #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+        { crate::send_failed::outbox_split::as_host(self) }
+    }
+    fn send_failed_mut(&mut self) -> Option<&mut dyn SendFailedHost> {
+        #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
+        { Some(self) }
+        #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+        { crate::send_failed::outbox_split::as_host_mut(self) }
+    }
     #[cfg(target_arch = "wasm32")]
     fn host_any_mut(&mut self) -> Option<&mut dyn std::any::Any> { Some(self) }
 }

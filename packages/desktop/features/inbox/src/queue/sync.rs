@@ -19,7 +19,9 @@ pub fn apply_inbox(host: &mut dyn QueueHost, ty: &str, data: &serde_json::Value,
         && let Some(sf) = host.send_failed_mut()
     {
         // Receipt polling can run before any window reacts, even for an unseen inbox row.
-        send_failed::drop_cancelled(sf, sid, id)
+        #[cfg(target_arch = "wasm32")] let dropped = send_failed::split_bridge::drop_cancelled(sf, sid, id);
+        #[cfg(not(target_arch = "wasm32"))] let dropped = send_failed::drop_cancelled(sf, sid, id);
+        dropped
     } else {
         false
     };
@@ -98,7 +100,13 @@ pub(super) fn finish_inbox(host: &mut dyn QueueHost, sid: &str, change: InboxCha
 pub fn inbox_landed(host: &mut dyn QueueHost, ty: &str, data: &serde_json::Value, sid: &str) -> bool {
     let id = data["inboxID"].as_str().unwrap_or("");
     let settled = match (ty, host.send_failed_mut()) {
+        #[cfg(target_arch = "wasm32")]
+        ("session.inbox.enqueued", Some(sf)) => send_failed::split_bridge::admitted_send(sf, id),
+        #[cfg(not(target_arch = "wasm32"))]
         ("session.inbox.enqueued", Some(sf)) => send_failed::admitted_send(sf, id),
+        #[cfg(target_arch = "wasm32")]
+        ("session.inbox.delivered", Some(sf)) => send_failed::split_bridge::accept_send(sf, id),
+        #[cfg(not(target_arch = "wasm32"))]
         ("session.inbox.delivered", Some(sf)) => send_failed::accept_send(sf, id),
         _ => false,
     };
@@ -220,8 +228,8 @@ pub fn inbox_listed(host: &mut dyn QueueHost, sid: &str, rows: &[serde_json::Val
     finish_inbox(host, sid, InboxChange::Changed);
     host.on_peer_touch();
     if let Some(sf) = host.send_failed_mut() {
-        send_failed::judge_sends_by_inbox(sf, sid, &ids);
-        send_failed::check_sends(sf);
+        #[cfg(target_arch = "wasm32")] { send_failed::split_bridge::judge_sends_by_inbox(sf, sid, &ids); send_failed::split_bridge::check_sends(sf); }
+        #[cfg(not(target_arch = "wasm32"))] { send_failed::judge_sends_by_inbox(sf, sid, &ids); send_failed::check_sends(sf); }
     }
     transfer::reconcile(host, sid);
     sync_queue(host, sid, None);
@@ -262,7 +270,8 @@ pub fn prompt_delivered_landed(host: &mut dyn QueueHost, sid: &str, id: &str, ha
     if !id.is_empty()
         && let Some(sf) = host.send_failed_mut()
     {
-        send_failed::accept_send(sf, id);
+        #[cfg(target_arch = "wasm32")] send_failed::split_bridge::accept_send(sf, id);
+        #[cfg(not(target_arch = "wasm32"))] send_failed::accept_send(sf, id);
     }
     transfer::reconcile(host, sid);
     if had_inbox || host.queue_ops().contains_key(sid) {

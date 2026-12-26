@@ -259,7 +259,13 @@ pub fn admit_with(host: &mut dyn QueueHost, session: &str, mut prompt: Prompt, d
     if host.can_write() {
         let paths = sent.paths.clone();
         let ok = match host.send_failed_mut() {
+            #[cfg(target_arch = "wasm32")]
+            Some(sf) if first => send_failed::split_bridge::enqueue_prompt_first(sf, sent, write),
+            #[cfg(not(target_arch = "wasm32"))]
             Some(sf) if first => send_failed::enqueue_prompt_first(sf, sent, write),
+            #[cfg(target_arch = "wasm32")]
+            Some(sf) => send_failed::split_bridge::enqueue_prompt(sf, sent, write),
+            #[cfg(not(target_arch = "wasm32"))]
             Some(sf) => send_failed::enqueue_prompt(sf, sent, write),
             None => inbox_write(host, write),
         };
@@ -283,7 +289,8 @@ pub fn admit_with(host: &mut dyn QueueHost, session: &str, mut prompt: Prompt, d
     let waiting = host.send_failed().is_some_and(|sf| sf.unsent().state(&id) == Some(SendState::Waiting));
     if waiting {
         if let Some(sf) = host.send_failed_mut() {
-            send_failed::show_outbox(sf);
+            #[cfg(target_arch = "wasm32")] send_failed::split_bridge::show_outbox(sf);
+            #[cfg(not(target_arch = "wasm32"))] send_failed::show_outbox(sf);
         }
     } else {
         host.inboxes_mut().entry(session.to_owned()).or_default().upsert(item);
@@ -319,9 +326,10 @@ pub fn steer_first(host: &mut dyn QueueHost, session: &str) {
     };
     #[cfg(target_arch = "wasm32")]
     rewrite_bridge::cancel_for_session(host, session, Some(&first.id));
-    let promoted_waiting = host
-        .send_failed_mut()
-        .is_some_and(|sf| send_failed::steer_waiting_outbox(sf, session, &first.id));
+    #[cfg(target_arch = "wasm32")]
+    let promoted_waiting = host.send_failed_mut().is_some_and(|sf| send_failed::split_bridge::steer_waiting_outbox(sf, session, &first.id));
+    #[cfg(not(target_arch = "wasm32"))]
+    let promoted_waiting = host.send_failed_mut().is_some_and(|sf| send_failed::steer_waiting_outbox(sf, session, &first.id));
     if promoted_waiting {
         host.on_steered(session, &first.id);
         host.on_peer_touch();
@@ -440,7 +448,8 @@ pub fn step_queue(host: &mut dyn QueueHost, session: &str, event: Event) {
     if let Event::Moved { moved, .. } = &event
         && let Some(sf) = host.send_failed_mut()
     {
-        send_failed::remap_first_after(sf, session, moved);
+        #[cfg(target_arch = "wasm32")] send_failed::split_bridge::remap_first_after(sf, session, moved);
+        #[cfg(not(target_arch = "wasm32"))] send_failed::remap_first_after(sf, session, moved);
     }
     let was_busy = host.queue_ops().get(session).is_some_and(machine::Queue::busy);
     let current = edit::rows(host, session);
@@ -471,7 +480,8 @@ pub fn step_queue(host: &mut dyn QueueHost, session: &str, event: Event) {
         && !now_busy
         && let Some(sf) = host.send_failed_mut()
     {
-        send_failed::pump_outbox(sf);
+        #[cfg(target_arch = "wasm32")] send_failed::split_bridge::pump_outbox(sf);
+        #[cfg(not(target_arch = "wasm32"))] send_failed::pump_outbox(sf);
     }
 }
 
@@ -514,7 +524,8 @@ pub fn queue_settled(host: &mut dyn QueueHost, session: &str, attempt: u32, resu
         if let Operation::Remove { id } | Operation::Undo { id, .. } | Operation::Delete { id } = &active {
             // The HTTP reply is final even without an SSE echo. Succeeded can pump the outbox.
             if let Some(sf) = host.send_failed_mut() {
-                send_failed::drop_cancelled(sf, session, id);
+                #[cfg(target_arch = "wasm32")] send_failed::split_bridge::drop_cancelled(sf, session, id);
+                #[cfg(not(target_arch = "wasm32"))] send_failed::drop_cancelled(sf, session, id);
             }
             model::set_user_files(id, Vec::new());
         }

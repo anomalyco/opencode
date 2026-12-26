@@ -193,7 +193,8 @@ pub async fn execute_rewrite(srv: &Server, task: RewriteTask, on_progress: impl 
 pub(super) fn retire_cancelled(host: &mut dyn QueueHost, session: &str, hidden: &[String]) {
     if !hidden.is_empty() && let Some(sf) = host.send_failed_mut() {
         for id in hidden {
-            super::send_failed::drop_cancelled(sf, session, id);
+            #[cfg(target_arch = "wasm32")] super::send_failed::split_bridge::drop_cancelled(sf, session, id);
+            #[cfg(not(target_arch = "wasm32"))] super::send_failed::drop_cancelled(sf, session, id);
         }
     }
 }

@@ -41,14 +41,13 @@ pub enum LoadState {
     Failed { stale: bool },
 }
 
-/// `Copy` vtable of `inbox`-owned helpers and host-trait coercions invoked indirectly by
-/// `inbox_ui` so shared queue/outbox helpers and host vtables stay out of `shared.wasm`.
+/// `Copy` vtable of `inbox`-owned queue helpers and host-trait coercions invoked indirectly by
+/// `inbox_ui` so queue helpers and `<App as QueueHost>` stay out of `shared.wasm`. Outbox and
+/// `<App as SendFailedHost>` calls dispatch through [`crate::send_failed::split_bridge`].
 #[derive(Clone, Copy)]
 pub struct InboxUiCoreOps {
     as_queue_host: fn(&dyn Any) -> Option<&dyn QueueHost>,
     as_queue_host_mut: fn(&mut dyn Any) -> Option<&mut dyn QueueHost>,
-    as_send_failed_host: fn(&dyn Any) -> Option<&dyn SendFailedHost>,
-    as_send_failed_host_mut: fn(&mut dyn Any) -> Option<&mut dyn SendFailedHost>,
     rows: fn(&dyn QueueHost, &str) -> Vec<Row>,
     row_label: fn(&InboxItem) -> RowLabel,
     retain_session_rows: fn(&RowReveals, &str, &[Row], Option<&Queue>),
@@ -59,9 +58,6 @@ pub struct InboxUiCoreOps {
     withdraw: fn(&mut dyn QueueHost, &str, &str, &mut Tx),
     arm_timers_wake: fn(&dyn QueueHost, f64, f32, &mut Tx),
     release_descent: fn(&mut dyn QueueHost, &str, u32),
-    outbox_action: fn(&mut dyn SendFailedHost, &str, &str),
-    retry_send: fn(&mut dyn SendFailedHost, &str),
-    edit_failed_send: fn(&mut dyn SendFailedHost, &str),
 }
 
 #[derive(Clone, Copy)]
@@ -199,7 +195,7 @@ pub fn footer_state_tag() -> u64 {
 ///
 /// Call only from the `inbox` chunk (or unsplit web startup before Frame 0).
 #[inline(never)]
-pub fn build_core_ops<H: QueueHost + SendFailedHost + 'static>() -> InboxUiCoreOps {
+pub fn build_core_ops<H: QueueHost + 'static>() -> InboxUiCoreOps {
     core_cold::build::<H>()
 }
 
@@ -232,7 +228,7 @@ pub fn panel_any(host: &dyn Any, p: &Pal, session: &str, busy: bool) -> El {
 }
 
 pub fn footer_any(host: &dyn Any, p: &Pal, id: &str) -> Option<El> {
-    if let Some(hooks) = HOOKS.get() && has_core_ops() { return (hooks.footer)(host, p, id); }
+    if let Some(hooks) = HOOKS.get() && crate::send_failed::split_bridge::is_ready() { return (hooks.footer)(host, p, id); }
     None
 }
 
@@ -304,7 +300,7 @@ pub(crate) fn flight_targets(host: &dyn QueueHost, session: &str) -> Vec<(String
 }
 
 pub(crate) fn footer<H: SendFailedHost + 'static>(host: &H, p: &Pal, id: &str) -> Option<El> {
-    if let Some(hooks) = HOOKS.get() && has_core_ops() { return (hooks.footer)(host, p, id); }
+    if let Some(hooks) = HOOKS.get() && crate::send_failed::split_bridge::is_ready() { return (hooks.footer)(host, p, id); }
     if crate::send_failed::view::footer_version(host, id) != 0 { subscribe_ready(); request_load_if_idle(); }
     None
 }
@@ -321,12 +317,12 @@ pub(crate) fn with_queue_host_mut(host: &mut dyn Any, f: impl FnOnce(&mut dyn Qu
 
 #[inline]
 pub(crate) fn as_send_failed_host(host: &dyn Any) -> Option<&dyn SendFailedHost> {
-    match CORE_OPS.get() { Some(c) => (c.as_send_failed_host)(host), None => None }
+    crate::send_failed::split_bridge::as_host(host)
 }
 
 #[inline]
 pub(crate) fn with_send_failed_host_mut(host: &mut dyn Any, f: impl FnOnce(&mut dyn SendFailedHost)) {
-    if let Some(c) = CORE_OPS.get() && let Some(h) = (c.as_send_failed_host_mut)(host) { f(h); }
+    crate::send_failed::split_bridge::with_host_mut(host, f);
 }
 
 #[inline] pub(crate) fn rows(host: &dyn QueueHost, session: &str) -> Vec<Row> { match CORE_OPS.get() { Some(c) => (c.rows)(host, session), None => Vec::new() } }
@@ -339,28 +335,23 @@ pub(crate) fn with_send_failed_host_mut(host: &mut dyn Any, f: impl FnOnce(&mut 
 #[inline] pub(crate) fn withdraw(host: &mut dyn QueueHost, session: &str, id: &str, tx: &mut Tx) { if let Some(c) = CORE_OPS.get() { (c.withdraw)(host, session, id, tx); } }
 #[inline] pub(crate) fn arm_timers_wake(host: &dyn QueueHost, now: f64, scale: f32, tx: &mut Tx) { if let Some(c) = CORE_OPS.get() { (c.arm_timers_wake)(host, now, scale, tx); } }
 #[inline] pub(crate) fn release_descent(host: &mut dyn QueueHost, session: &str, serial: u32) { if let Some(c) = CORE_OPS.get() { (c.release_descent)(host, session, serial); } }
-#[inline] pub(crate) fn outbox_action(host: &mut dyn SendFailedHost, id: &str, action: &str) { if let Some(c) = CORE_OPS.get() { (c.outbox_action)(host, id, action); } }
-#[inline] pub(crate) fn retry_send(host: &mut dyn SendFailedHost, id: &str) { if let Some(c) = CORE_OPS.get() { (c.retry_send)(host, id); } }
-#[inline] pub(crate) fn edit_failed_send(host: &mut dyn SendFailedHost, id: &str) { if let Some(c) = CORE_OPS.get() { (c.edit_failed_send)(host, id); } }
+#[inline] pub(crate) fn outbox_action(host: &mut dyn SendFailedHost, id: &str, action: &str) { crate::send_failed::split_bridge::outbox_action(host, id, action); }
+#[inline] pub(crate) fn retry_send(host: &mut dyn SendFailedHost, id: &str) { crate::send_failed::split_bridge::retry_send(host, id); }
+#[inline] pub(crate) fn edit_failed_send(host: &mut dyn SendFailedHost, id: &str) { crate::send_failed::split_bridge::edit_failed_send(host, id); }
 
 mod core_cold {
     use std::any::Any;
 
     use super::InboxUiCoreOps;
     use crate::queue::{self, QueueHost, edit, transfer, view};
-    use crate::send_failed::{self, SendFailedHost};
 
     fn as_queue_host<H: QueueHost + 'static>(host: &dyn Any) -> Option<&dyn QueueHost> { host.downcast_ref::<H>().map(|s| s as &dyn QueueHost) }
     fn as_queue_host_mut<H: QueueHost + 'static>(host: &mut dyn Any) -> Option<&mut dyn QueueHost> { host.downcast_mut::<H>().map(|s| s as &mut dyn QueueHost) }
-    fn as_send_failed_host<H: SendFailedHost + 'static>(host: &dyn Any) -> Option<&dyn SendFailedHost> { host.downcast_ref::<H>().map(|s| s as &dyn SendFailedHost) }
-    fn as_send_failed_host_mut<H: SendFailedHost + 'static>(host: &mut dyn Any) -> Option<&mut dyn SendFailedHost> { host.downcast_mut::<H>().map(|s| s as &mut dyn SendFailedHost) }
 
-    pub(super) fn build<H: QueueHost + SendFailedHost + 'static>() -> InboxUiCoreOps {
+    pub(super) fn build<H: QueueHost + 'static>() -> InboxUiCoreOps {
         InboxUiCoreOps {
             as_queue_host: as_queue_host::<H>,
             as_queue_host_mut: as_queue_host_mut::<H>,
-            as_send_failed_host: as_send_failed_host::<H>,
-            as_send_failed_host_mut: as_send_failed_host_mut::<H>,
             rows: edit::rows,
             row_label: view::row_label,
             retain_session_rows: queue::retain_session_rows,
@@ -371,9 +362,6 @@ mod core_cold {
             withdraw: queue::withdraw,
             arm_timers_wake: queue::arm_timers_wake,
             release_descent: transfer::release,
-            outbox_action: send_failed::outbox_action,
-            retry_send: send_failed::retry_send,
-            edit_failed_send: send_failed::edit_failed_send,
         }
     }
 }

@@ -392,7 +392,7 @@ pub(crate) mod wasm {
             begin_background_read: begin_background_read_impl,
             put_back: crate::queue::restore::put_back,
             retire_restores: crate::queue::restore::retire_restores,
-            pump_outbox: crate::send_failed::pump_outbox,
+            pump_outbox: crate::send_failed::split_bridge::pump_outbox,
         }
     }
 

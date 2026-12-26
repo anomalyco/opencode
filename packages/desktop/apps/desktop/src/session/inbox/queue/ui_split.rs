@@ -25,7 +25,8 @@ pub(super) fn install_eager() {
 #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
 pub(super) use imp::{
     cancel_for_server, cancel_for_sessions, dismiss_row, enqueue_card, enqueue_target,
-    flush_descents, footer, launch_row_steer, on_close, panel, poll_if_pending, setup_waker,
+    flush_descents, footer, launch_row_steer, on_close, on_inbox_ready, panel, poll_if_pending,
+    setup_waker,
 };
 
 #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
@@ -279,11 +280,20 @@ mod imp {
         if ui_split_bridge::is_ready() { return false; }
         drain_driver_reset(s, tx);
         if !prune_and_has_demand(s) { cancel_if_unsettled(s, Some(tx)); return false; }
-        if !install_core_when_loaded() { return false; }
+        let (hp, hf) = demand_flags();
+        let panel_ready = hp && install_core_when_loaded();
+        let footer_ready = hf && opencode_feature_inbox::send_failed::split_bridge::is_ready();
+        if !panel_ready && !footer_ready { return false; }
         SPEC.poll(s, tx)
     }
 
     pub(in super::super) fn setup_waker(s: &mut App, waker: Waker) { SPEC.setup_waker(s, waker); }
+
+    pub(in super::super) fn on_inbox_ready() {
+        if ui_split_bridge::is_ready() || ui_split_bridge::needs_poll() || has_recorded_demand() {
+            let _ok = install_core_when_loaded();
+        }
+    }
 
     pub(in super::super) fn on_close(s: &mut App) {
         SPEC.on_close(s);
