@@ -210,14 +210,11 @@ pub(super) fn render_section_header(s: &App, p: &Pal, sec: &Section, options: bo
             if sec.collapsible {
                 // Folding rides the list's growth springs: the rows close or open as the
                 // sections below slide.
-                hdr = hdr.expanded(!sec.collapsed).on_press(move |s: &mut App, _: &mut Tx| {
+                hdr = hdr.expanded(!sec.collapsed).on_press(move |s: &mut App, tx: &mut Tx| {
                     if super::group_drag::take_press(s, &sec_id) {
                         return;
                     }
-                    let c = &mut state_mut(s).collapsed;
-                    if !c.remove(&sec_id) {
-                        c.insert(sec_id.clone());
-                    }
+                    crate::tabs::sections::sessions::fold_list_id(s, &sec_id, tx);
                 });
             }
             hdr = if tray {
@@ -240,11 +237,8 @@ pub(super) fn render_section_header(s: &App, p: &Pal, sec: &Section, options: bo
             let (fold_id, folded, name) = (sec.id.clone(), sec.collapsed, label.clone());
             hdr = hdr.on_secondary_press(move |s: &mut App, press, tx| {
                 let fold_id = fold_id.clone();
-                let fold: Rc<dyn Fn(&mut App, &mut Tx)> = Rc::new(move |s: &mut App, _: &mut Tx| {
-                    let c = &mut state_mut(s).collapsed;
-                    if !c.remove(&fold_id) {
-                        c.insert(fold_id.clone());
-                    }
+                let fold: Rc<dyn Fn(&mut App, &mut Tx)> = Rc::new(move |s: &mut App, tx: &mut Tx| {
+                    crate::tabs::sections::sessions::fold_list_id(s, &fold_id, tx);
                 });
                 if project {
                     let group = project_head::Group {
