@@ -495,6 +495,29 @@ test("raw JSON schemas resolve draft-07 definitions", async () => {
   )
 })
 
+test("raw JSON schemas with a pattern validate everything except the pattern", async () => {
+  const tool: Info = {
+    name: "pattern",
+    description: "Pattern tool",
+    input: {
+      type: "object",
+      properties: { session: { type: "string", pattern: "^ses_" }, gist: { type: "string", minLength: 1 } },
+      required: ["session", "gist"],
+    },
+    execute: (input) => Effect.succeed({ content: JSON.stringify(input) }),
+  }
+
+  expect(await Effect.runPromise(execute(tool, { session: "x", gist: "note" }, context))).toMatchObject({
+    content: [{ type: "text", text: '{"session":"x","gist":"note"}' }],
+  })
+  expect(await Effect.runPromise(Effect.flip(execute(tool, { session: "ses_1", topic: "x" }, context)))).toEqual(
+    new Tool.Error({
+      message:
+        'Invalid arguments for tool "pattern":\n- gist: Missing key\n\nArguments provided:\n{\n  "session": "ses_1",\n  "topic": "x"\n}\n\nUpdate the arguments and call the tool again.',
+    }),
+  )
+})
+
 test("raw JSON schemas pass input through when they cannot be imported", async () => {
   const tool: Info = {
     name: "invalid-schema",
