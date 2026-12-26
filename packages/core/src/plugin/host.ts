@@ -7,7 +7,7 @@ import { EventManifest } from "@opencode/schema/event-manifest"
 import type { Event } from "@opencode/schema/event"
 import { ServerConfig } from "@opencode/schema/mcp"
 import { App } from "../app.js"
-import { Clock, Context, Effect, Schema, Stream } from "effect"
+import { Clock, Effect, Schema, Stream } from "effect"
 import { Agent } from "../agent.js"
 import { Artifact } from "../artifact.js"
 import { AISDK } from "../aisdk.js"
@@ -43,7 +43,7 @@ import { WorktreeStrategies } from "../worktree/strategies.js"
 import { Generate } from "../generate.js"
 import { Permission } from "../permission.js"
 import { PluginHooks } from "./hooks.js"
-import type { Interface } from "../plugin.js"
+import { type Interface, Service } from "./service.js"
 import { LayerNode } from "@opencode/util/effect/layer-node"
 
 const mutable = <T>(value: T) => value as DeepMutable<T>
@@ -107,17 +107,16 @@ export const makeFactory = Effect.fn("PluginHost.makeFactory")(function* (plugin
         })
   const isCurrentLocation = (ref: Location.Ref) =>
     ref.directory === location.directory && ref.workspaceID === location.workspaceID
-  const response = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
-    effect.pipe(Effect.map((data) => ({ location: locationInfo(), data })))
   // Reads a service in the Location the input names, or this plugin's own when it names none.
   const fromLocation = <I, S, A, E>(
     input: Parameters<typeof locationRef>[0],
-    service: Context.Key<I, S>,
+    service: Effect.Effect<S, never, I>,
     current: S,
     use: (service: S) => Effect.Effect<A, E>,
   ) => {
     const ref = locationRef(input)
-    if (!ref || isCurrentLocation(ref)) return response(use(current))
+    if (!ref || isCurrentLocation(ref))
+      return use(current).pipe(Effect.map((data) => ({ location: locationInfo(), data })))
     return Effect.gen(function* () {
       return { location: locationInfo(yield* Location.Service), data: yield* use(yield* service) }
     }).pipe(Effect.provide(locations.get(ref)))
@@ -165,12 +164,16 @@ export const makeFactory = Effect.fn("PluginHost.makeFactory")(function* (plugin
     rpc: Object.assign(rpc.client, { register: rpc.register }),
     agent: {
       get: (input) =>
-        fromLocation(input, Agent.Service, agents, (agents) => agents.get(input.agentID)).pipe(
-          Effect.flatMap((result) =>
-            result.data
-              ? Effect.succeed({ ...result, data: result.data })
-              : Effect.fail(new Error(`Agent not found: ${input.agentID}`)),
-          ),
+        fromLocation(input, Agent.Service, agents, (agents) =>
+          agents
+            .get(input.agentID)
+            .pipe(
+              Effect.flatMap((agent) =>
+                agent === undefined
+                  ? Effect.fail(new Error(`Agent not found: ${input.agentID}`))
+                  : Effect.succeed(agent),
+              ),
+            ),
         ),
       list: (input) => fromLocation(input, Agent.Service, agents, (agents) => agents.list()),
       reload: agents.reload,
@@ -216,17 +219,19 @@ export const makeFactory = Effect.fn("PluginHost.makeFactory")(function* (plugin
       },
     },
     provider: {
-      list: () => response(providers.available()),
+      list: (input) => fromLocation(input, Provider.Service, providers, (providers) => providers.available()),
       get: (input) =>
-        providers
-          .get(Provider.ID.make(input.providerID))
-          .pipe(
-            Effect.flatMap((provider) =>
-              provider === undefined
-                ? Effect.fail(new Error(`Provider not found: ${input.providerID}`))
-                : response(Effect.succeed(provider)),
+        fromLocation(input, Provider.Service, providers, (providers) =>
+          providers
+            .get(Provider.ID.make(input.providerID))
+            .pipe(
+              Effect.flatMap((provider) =>
+                provider === undefined
+                  ? Effect.fail(new Error(`Provider not found: ${input.providerID}`))
+                  : Effect.succeed(provider),
+              ),
             ),
-          ),
+        ),
       reload: providers.reload,
       transform: (callback) =>
         providers.transform((editor) => {
@@ -274,7 +279,7 @@ export const makeFactory = Effect.fn("PluginHost.makeFactory")(function* (plugin
         ),
     },
     command: {
-      list: () => response(commands.list()),
+      list: (input) => fromLocation(input, Command.Service, commands, (commands) => commands.list()),
       reload: commands.reload,
       transform: commands.transform,
     },
@@ -352,31 +357,42 @@ export const makeFactory = Effect.fn("PluginHost.makeFactory")(function* (plugin
       text: generateText,
     },
     integration: {
-      list: () => response(integration.list()),
-      get: Effect.fn(function* (input) {
-        const item = yield* integration.get(Integration.ID.make(input.integrationID))
-        if (!item) return yield* Effect.fail(new Error(`Integration not found: ${input.integrationID}`))
-        return yield* response(Effect.succeed(item))
-      }),
+      list: (input) => fromLocation(input, Integration.Service, integration, (integration) => integration.list()),
+      get: (input) =>
+        fromLocation(input, Integration.Service, integration, (integration) =>
+          integration
+            .get(Integration.ID.make(input.integrationID))
+            .pipe(
+              Effect.flatMap((item) =>
+                item === undefined
+                  ? Effect.fail(new Error(`Integration not found: ${input.integrationID}`))
+                  : Effect.succeed(item),
+              ),
+            ),
+        ),
       connect: {
         key: (input) =>
-          integration.connection.key({
-            integrationID: Integration.ID.make(input.integrationID),
-            key: input.key,
-            answer: input.answer,
-            label: input.label,
-          }),
+          fromLocation(input, Integration.Service, integration, (integration) =>
+            integration.connection.key({
+              integrationID: Integration.ID.make(input.integrationID),
+              key: input.key,
+              answer: input.answer,
+              label: input.label,
+            }),
+          ).pipe(Effect.asVoid),
         external: (input) =>
-          integration.connection.external({
-            integrationID: Integration.ID.make(input.integrationID),
-            methodID: Integration.MethodID.make(input.methodID),
-            answer: input.answer,
-            label: input.label,
-          }),
+          fromLocation(input, Integration.Service, integration, (integration) =>
+            integration.connection.external({
+              integrationID: Integration.ID.make(input.integrationID),
+              methodID: Integration.MethodID.make(input.methodID),
+              answer: input.answer,
+              label: input.label,
+            }),
+          ).pipe(Effect.asVoid),
       },
       oauth: {
         connect: (input) =>
-          response(
+          fromLocation(input, Integration.Service, integration, (integration) =>
             integration.oauth.connect({
               integrationID: Integration.ID.make(input.integrationID),
               methodID: Integration.MethodID.make(input.methodID),
@@ -385,27 +401,31 @@ export const makeFactory = Effect.fn("PluginHost.makeFactory")(function* (plugin
             }),
           ),
         status: (input) =>
-          response(
+          fromLocation(input, Integration.Service, integration, (integration) =>
             integration.oauth.status({
               integrationID: Integration.ID.make(input.integrationID),
               attemptID: Integration.AttemptID.make(input.attemptID),
             }),
           ),
         complete: (input) =>
-          integration.oauth.complete({
-            integrationID: Integration.ID.make(input.integrationID),
-            attemptID: Integration.AttemptID.make(input.attemptID),
-            code: input.code,
-          }),
+          fromLocation(input, Integration.Service, integration, (integration) =>
+            integration.oauth.complete({
+              integrationID: Integration.ID.make(input.integrationID),
+              attemptID: Integration.AttemptID.make(input.attemptID),
+              code: input.code,
+            }),
+          ).pipe(Effect.asVoid),
         cancel: (input) =>
-          integration.oauth.cancel({
-            integrationID: Integration.ID.make(input.integrationID),
-            attemptID: Integration.AttemptID.make(input.attemptID),
-          }),
+          fromLocation(input, Integration.Service, integration, (integration) =>
+            integration.oauth.cancel({
+              integrationID: Integration.ID.make(input.integrationID),
+              attemptID: Integration.AttemptID.make(input.attemptID),
+            }),
+          ).pipe(Effect.asVoid),
       },
       command: {
         connect: (input) =>
-          response(
+          fromLocation(input, Integration.Service, integration, (integration) =>
             integration.command.connect({
               integrationID: Integration.ID.make(input.integrationID),
               methodID: Integration.MethodID.make(input.methodID),
@@ -413,17 +433,19 @@ export const makeFactory = Effect.fn("PluginHost.makeFactory")(function* (plugin
             }),
           ),
         status: (input) =>
-          response(
+          fromLocation(input, Integration.Service, integration, (integration) =>
             integration.command.status({
               integrationID: Integration.ID.make(input.integrationID),
               attemptID: Integration.AttemptID.make(input.attemptID),
             }),
           ),
         cancel: (input) =>
-          integration.command.cancel({
-            integrationID: Integration.ID.make(input.integrationID),
-            attemptID: Integration.AttemptID.make(input.attemptID),
-          }),
+          fromLocation(input, Integration.Service, integration, (integration) =>
+            integration.command.cancel({
+              integrationID: Integration.ID.make(input.integrationID),
+              attemptID: Integration.AttemptID.make(input.attemptID),
+            }),
+          ).pipe(Effect.asVoid),
       },
       reload: integration.reload,
       connection: {
@@ -489,10 +511,10 @@ export const makeFactory = Effect.fn("PluginHost.makeFactory")(function* (plugin
         ),
     },
     plugin: {
-      list: () => response(plugin.list()),
+      list: (input) => fromLocation(input, Service, plugin, (plugin) => plugin.list()),
     },
     reference: {
-      list: () => response(reference.list()),
+      list: (input) => fromLocation(input, Reference.Service, reference, (reference) => reference.list()),
       reload: reference.reload,
       transform: (callback) =>
         reference.transform((editor) => {
@@ -505,7 +527,7 @@ export const makeFactory = Effect.fn("PluginHost.makeFactory")(function* (plugin
         }),
     },
     skill: {
-      list: () => response(skill.list()),
+      list: (input) => fromLocation(input, Skill.Service, skill, (skill) => skill.list()),
       reload: skill.reload,
       transform: (callback) =>
         skill.transform((editor) => {
@@ -528,20 +550,24 @@ export const makeFactory = Effect.fn("PluginHost.makeFactory")(function* (plugin
       hook: (name, callback) => hooks.register("tool", name, callback),
     },
     vcs: {
-      get: () => response(vcs.info()),
-      base: () => response(vcs.base()),
+      get: (input) => fromLocation(input, Vcs.Service, vcs, (vcs) => vcs.info()),
+      base: (input) => fromLocation(input, Vcs.Service, vcs, (vcs) => vcs.base()),
       branch: {
-        list: (input) => response(vcs.branches({ search: input?.search, limit: input?.limit })),
+        list: (input) =>
+          fromLocation(input, Vcs.Service, vcs, (vcs) => vcs.branches({ search: input?.search, limit: input?.limit })),
       },
-      status: () => response(vcs.status()),
-      diff: (input) => response(vcs.diff(input.mode, { context: input.context, base: input.base })),
+      status: (input) => fromLocation(input, Vcs.Service, vcs, (vcs) => vcs.status()),
+      diff: (input) =>
+        fromLocation(input, Vcs.Service, vcs, (vcs) =>
+          vcs.diff(input.mode, { context: input.context, base: input.base }),
+        ),
       transform: vcs.transform,
       reload: vcs.reload,
     },
     websearch: {
-      providers: () => response(websearch.providers()),
+      providers: (input) => fromLocation(input, WebSearch.Service, websearch, (websearch) => websearch.providers()),
       query: (input) =>
-        response(
+        fromLocation(input, WebSearch.Service, websearch, (websearch) =>
           websearch.query({
             query: input.query,
             providerID: input.providerID === undefined ? undefined : WebSearch.ID.make(input.providerID),
