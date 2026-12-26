@@ -45,6 +45,11 @@ pub fn mention_glyph(kind: MentionKind) -> &'static Icon {
         MentionKind::Directory => &ic::FOLDER,
         MentionKind::Skill => &ic::POST_SKILL,
         MentionKind::Session => &SESSION,
+        MentionKind::Catalog(target) => match target.as_ref() {
+            mention::CatalogRef::Project { .. } => &ic::FOLDER,
+            mention::CatalogRef::Model { provider, id, .. } => opencode_ui::provider_mark::icon_for(provider, None, Some(id))
+                .unwrap_or(&opencode_ui::provider_mark::CUSTOM),
+        },
     }
 }
 
@@ -115,9 +120,16 @@ pub fn session_tip(id: &str, title: Option<&str>) -> String {
     }
 }
 
+pub struct BubblePill {
+    pub range: Range<usize>,
+    pub style: PillStyle,
+    pub image: Option<rune::Pixels>,
+    pub help: Option<String>,
+}
+
 pub type BubbleBadges = (
     String,
-    Vec<(Range<usize>, PillStyle)>,
+    Vec<BubblePill>,
     Vec<Span>,
     Vec<rune::Link>,
     Vec<Range<usize>>,
@@ -160,6 +172,7 @@ mod ops {
         fn session_ref(&self, id: &str) -> Option<SessionRef>;
         fn session_title(&self, id: &str) -> Option<String>;
         fn can_open_session(&self) -> bool;
+        fn project_image(&self, directory: &str, dark: bool) -> Option<rune::Pixels>;
         fn has_chip_preview(&self) -> bool;
         fn reply_link_help(&self, url: &str) -> Option<String>;
     }
@@ -173,6 +186,10 @@ mod ops {
 
         fn session_title(&self, id: &str) -> Option<String> {
             <S as TimelineHost>::session_title(self, id)
+        }
+
+        fn project_image(&self, directory: &str, dark: bool) -> Option<rune::Pixels> {
+            self.mention_project_image(directory, dark)
         }
 
         fn can_open_session(&self) -> bool {
@@ -256,7 +273,19 @@ fn bubble_badges_inner(s: &dyn ops::BubbleBadgeOps, p: &Pal, id: &str, body: &st
         .collect();
     let pills = marks
         .into_iter()
-        .map(|m| (m.range, mention_style(p, m.kind).fg(ink)))
+        .map(|m| {
+            let (image, help) = match &m.kind {
+                MentionKind::Catalog(target) => {
+                    let image = match target.as_ref() {
+                        mention::CatalogRef::Project { directory, .. } => s.project_image(directory, p.dark),
+                        _ => None,
+                    };
+                    (image, Some(target.expansion()))
+                }
+                _ => (None, None),
+            };
+            BubblePill { range: m.range, style: mention_style(p, m.kind).fg(ink), image, help }
+        })
         .collect();
     (text, pills, spans, links, paths)
 }

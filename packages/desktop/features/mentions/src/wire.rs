@@ -8,7 +8,7 @@ use opencode_kit::client::{AgentInput, FileInput, Mention, SkillInput};
 use opencode_kit::json::lenient::{
     DataList, KeyStr, SeqItem, StrictIgnored, StrictLenientBool, StrictLenientString, strict_map,
 };
-use opencode_kit::mention::{MentionKind, UserMention};
+use opencode_kit::mention::{CatalogMention, MentionKind, UserMention};
 pub use opencode_kit::path::{absolute, encode_path};
 
 /// `parseSessionMention`: an id the server turns back into a session.
@@ -46,8 +46,9 @@ pub fn whole_file_input(directory: &str, path: &str) -> FileInput {
 #[derive(Debug, Default, PartialEq)]
 pub struct Wire {
     pub text: String,
-    /// The text as typed (session pills show titles).
+    /// The text as typed, including session titles and compact catalog labels.
     pub display: String,
+    pub catalog_mentions: Vec<CatalogMention>,
     pub agents: Vec<AgentInput>,
     pub skills: Vec<SkillInput>,
     /// File mentions as `file://` references the server reads.
@@ -113,6 +114,7 @@ fn wire_resolved_inner(
     let mut out = Wire { text: String::with_capacity(span.len()), display: trimmed.to_owned(), ..Default::default() };
     let utf16 = |s: &str| if s.is_ascii() { s.len() } else { s.encode_utf16().count() };
     let mut out_utf16 = 0usize;
+    let mut display_start = 0;
     let mut at = span.start;
     for (_, range, id) in flat {
         if range.start < at {
@@ -123,16 +125,23 @@ fn wire_resolved_inner(
         out_utf16 += utf16(gap);
         let shown = &text[range.clone()];
         let (kind, value) = id.split_once(':').unwrap_or(("", id));
-        let content = match kind {
-            "session" if session_id_ok(value) => format!("@session:{value}"),
+        display_start += utf16(gap);
+        let badge = super::badge::kind_for(id, shown);
+        let content = match &badge {
+            Some(MentionKind::Catalog(target)) => {
+                out.catalog_mentions.push(CatalogMention { start: out_utf16, display_start, target: (**target).clone() });
+                target.expansion()
+            }
+            _ if kind == "session" && session_id_ok(value) => format!("@session:{value}"),
             _ => shown.to_owned(),
         };
+        display_start += utf16(shown);
         let start = out_utf16;
         out_utf16 += utf16(&content);
         let at_byte = out.text.len();
         out.text.push_str(&content);
         if kind != "session"
-            && let Some(mut k) = super::badge::kind_for(id, shown)
+            && let Some(mut k) = badge
         {
             if kind == "attachment"
                 && let Some(resolved) = resolve_attachment(value)
@@ -166,8 +175,8 @@ fn wire_resolved_inner(
                     out.attachment_mentions.entry(value.to_owned()).or_default().push(m);
                 }
             }
-            // Session mentions are already encoded inline as `@session:<id>` in `out.text` above.
-            "session" => {}
+            // Expanded inline above. Neither a model nor a project adds an attachment.
+            "session" | "catalog" => {}
             // Official decodes a closed `ContentPart` schema union and leaves non-matching parts
             // as plain text in `text` (`packages/app/src/composer/request.ts:126-154`); log any
             // unrecognized pill kind here so a malformed/unprefixed pill never vanishes silently.

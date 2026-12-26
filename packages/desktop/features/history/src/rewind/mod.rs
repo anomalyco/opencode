@@ -740,7 +740,7 @@ fn restore_pills(
     let mentions = mention::user_mentions(id);
     let attachments = model::user_file_mentions(id);
     let mut marks: Vec<(Range<usize>, SpanKind<'_>)> = session_view::user_parts::recorded_mentions(body, &mentions)
-        .map(|m| (m.range.clone(), SpanKind::Recorded(m.kind)))
+        .map(|m| (m.range.clone(), SpanKind::Recorded(m.kind.clone())))
         .collect();
     marks.extend(mention::session_tokens(body).into_iter().map(|(r, sid)| (r, SpanKind::Session(sid))));
     marks.sort_by_key(|(r, _)| r.start);
@@ -763,7 +763,12 @@ fn restore_pills(
                 format!("session:{sid}")
             }
             SpanKind::Recorded(mk) => {
-                out.push_str(raw);
+                if let MentionKind::Catalog(target) = &mk {
+                    out.push('@');
+                    out.push_str(target.name());
+                } else {
+                    out.push_str(raw);
+                }
                 let val = raw.strip_prefix('@').unwrap_or(raw);
                 match mk {
                     MentionKind::Agent => format!("agent:{val}"),
@@ -778,6 +783,7 @@ fn restore_pills(
                         }
                     }
                     MentionKind::Session => format!("session:{val}"),
+                    MentionKind::Catalog(target) => target.key(),
                 }
             }
         };

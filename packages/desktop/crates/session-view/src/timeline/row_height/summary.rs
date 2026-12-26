@@ -508,7 +508,7 @@ fn user_mentions_sig(mentions: &[opencode_kit::mention::UserMention]) -> u64 {
     let mut h = FxHasher::default();
     mentions.len().hash(&mut h);
     for m in mentions {
-        (m.range.start, m.range.end, m.kind).hash(&mut h);
+        (m.range.start, m.range.end, &m.kind).hash(&mut h);
     }
     h.finish()
 }

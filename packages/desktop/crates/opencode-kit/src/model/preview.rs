@@ -5,7 +5,7 @@
 //! messages before any server answers, with no `serde_json::Value` trees built on boot.
 //!
 //! The layout is private to this module and versioned ([`MIN_VERSION`]..=[`VERSION`]): older
-//! compatible versions decode cleanly while writes emit [`VERSION`] (`[7, count, codec, payload]`,
+//! compatible versions decode cleanly while writes emit [`VERSION`] (`[8, count, codec, payload]`,
 //! `codec`: `0` raw, `1` `zstd --fast=1` native, `2` raw deflate `wasm32`); unknown versions decode as
 //! none, and the session waits for the server as it would without a preview.
 
@@ -13,18 +13,17 @@ use std::sync::Arc;
 
 use super::cold_chunks::{read_assistant_core, read_compaction, read_notice_core, write_assistant_core, write_compaction, write_notice_core};
 use super::{Attachment, Message, ModelRef, Outcome, ProseText, Tokens, ToolPayload, intern_model};
-use crate::mention::{MentionKind, UserMention};
-use crate::prompt::PathAttachment;
-use crate::quote::PromptComment;
+mod extras;
+use extras::{read_user_extras, skip_extras, user_extras};
 mod search;
 pub use search::for_each_search_body;
 
-/// Oldest layout [`decode`] still reads (`2`/`4`/`5` pre-`ToolPayload`, `3` `context_tokens`, `6` raw `ToolPayload`, `7` `codec`).
+/// Oldest layout [`decode`] still reads (`2`/`4`/`5` pre-`ToolPayload`, `3` `context_tokens`, `6` raw `ToolPayload`, `7` `codec`, `8` catalog mentions).
 pub const MIN_VERSION: u8 = 2;
 /// First layout version that writes the 1-byte compression codec tag after `count`.
 const FIRST_CODEC_VERSION: u8 = 7;
 /// Current layout version written by [`encode`].
-pub const VERSION: u8 = 7;
+pub const VERSION: u8 = 8;
 const HEADER_FIXED: usize = 2; // version byte + codec byte (excludes count varint)
 const CODEC_RAW: u8 = 0;
 #[cfg(not(target_arch = "wasm32"))]
@@ -619,82 +618,6 @@ fn read_message(r: &mut R<'_>, version: u8, extras: Extras) -> Option<Message> {
         4 => Message::Notice(read_notice_core(r, false)?),
         _ => return None,
     })
-}
-
-/// What a user message keeps beside its text, from the stores the timeline reads.
-fn user_extras(w: &mut W, id: &str) {
-    write_files(w, &super::user_files(id), Some(INLINE_MAX));
-    let paths = crate::mention::user_path_attachments(id);
-    w.n(paths.len());
-    for p in paths.iter() {
-        w.s(&p.name);
-        w.s(&p.mime);
-        w.s(&p.path);
-    }
-    let comments = crate::quote::user_comments(id);
-    w.s(&if comments.is_empty() { String::new() } else { serde_json::to_string(&*comments).unwrap_or_default() });
-    let mentions = crate::mention::user_mentions(id);
-    w.n(mentions.len());
-    for m in mentions.iter() {
-        w.n(m.range.start);
-        w.n(m.range.end);
-        w.push(match m.kind {
-            MentionKind::Agent => 0,
-            MentionKind::Skill => 1,
-            MentionKind::File => 2,
-            MentionKind::Directory => 3,
-            MentionKind::Session => 4,
-            MentionKind::Image => 5,
-        });
-    }
-    w.oi(super::user_created(id));
-}
-
-fn skip_extras(r: &mut R<'_>) -> Option<()> {
-    for _ in 0..r.n()? { r.raw()?; r.raw()?; r.raw()?; if r.b()? { r.raw()?; } }
-    for _ in 0..r.n()? { r.raw()?; r.raw()?; r.raw()?; }
-    r.raw()?;
-    for _ in 0..r.n()? { r.n()?; r.n()?; r.u8()?; }
-    r.oi()?;
-    Some(())
-}
-
-fn read_user_extras(r: &mut R<'_>, id: &str) -> Option<()> {
-    let files = read_files(r)?;
-    if !files.is_empty() {
-        super::attachment::restore_user_files(id, files);
-    }
-    let paths = (0..r.n()?).map(|_| Some(PathAttachment { name: r.s()?, mime: r.s()?, path: r.s()?, mentions: Vec::new() })).collect::<Option<Vec<_>>>()?;
-    if !paths.is_empty() {
-        crate::mention::restore_user_path_attachments(id, paths);
-    }
-    // Comments are few and rare: their own small JSON.
-    let comments = r.s()?;
-    if !comments.is_empty() {
-        crate::quote::restore_user_comments(id, serde_json::from_str::<Vec<PromptComment>>(&comments).unwrap_or_default());
-    }
-    let mentions = (0..r.n()?)
-        .map(|_| {
-            let range = r.n()?..r.n()?;
-            let kind = match r.u8()? {
-                0 => MentionKind::Agent,
-                1 => MentionKind::Skill,
-                2 => MentionKind::File,
-                3 => MentionKind::Directory,
-                4 => MentionKind::Session,
-                5 => MentionKind::Image,
-                _ => MentionKind::File,
-            };
-            Some(UserMention { range, kind })
-        })
-        .collect::<Option<Vec<_>>>()?;
-    if !mentions.is_empty() {
-        crate::mention::restore_user_mentions(id, mentions);
-    }
-    if let Some(at) = r.oi()? {
-        super::restore_user_created(id, at);
-    }
-    Some(())
 }
 
 pub(super) fn write_files(w: &mut W, files: &[Attachment], cap: Option<usize>) {

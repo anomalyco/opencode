@@ -401,6 +401,7 @@ seq_visitor!('de, WireCommentSeq, WireCommentSeq(None), |seq| {
 #[derive(Default)]
 pub(super) struct WireUserMetadata<'de> {
     pub(super) display_text: Option<String>,
+    pub(super) catalog: Vec<crate::mention::CatalogMention>,
     pub(super) comments: Option<Vec<crate::quote::PromptComment>>,
     pub(super) attachments: Option<Vec<WireMetaAttachment<'de>>>,
 }
@@ -409,6 +410,7 @@ map_visitor!('de, WireUserMetadata<'de>, WireUserMetadata::default(), |map| {
     let mut out = WireUserMetadata::default();
     while let Some(k) = map.next_key::<KeyStr<'de>>()? {
         match &*k {
+            "catalogMentions" => out.catalog = crate::mention::CatalogMention::read(&map.next_value::<serde_json::Value>()?),
             "displayText" => out.display_text = map.next_value::<Atom<'de>>()?.into_string(),
             "comments" => out.comments = map.next_value::<WireCommentSeq>()?.0,
             "attachments" => out.attachments = map.next_value::<WireMetaAttachmentSeq<'de>>()?.0,

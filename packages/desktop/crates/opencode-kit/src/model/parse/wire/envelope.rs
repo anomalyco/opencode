@@ -386,8 +386,9 @@ fn hydrate_user_message<'de>(
         || user_skills.is_some()
         || user_files.is_some()
         || meta.attachments.is_some()
+        || !meta.catalog.is_empty()
     {
-        let mentions = crate::mention::parse_from_wire(
+        let mut mentions = crate::mention::parse_from_wire(
             &text,
             user_agents.as_deref().into_iter().flatten().map(WireMentionSpan::as_ref),
             user_skills.as_deref().into_iter().flatten().map(WireMentionSpan::as_ref),
@@ -403,6 +404,7 @@ fn hydrate_user_message<'de>(
             }),
             &meta_att_refs,
         );
+        mentions.extend(meta.catalog.into_iter().filter_map(|m| m.recorded(&text)));
         crate::mention::set_user_mentions(&id, mentions);
     }
     if let Some(items) = path_refs {

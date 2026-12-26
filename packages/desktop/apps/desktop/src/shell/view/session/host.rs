@@ -51,6 +51,10 @@ pub(super) fn resolve_fork_source<'a>(app: &'a App, session: &str, trigger_looku
 }
 
 impl session_view::TimelineHost for App {
+    fn mention_project_image(&self, directory: &str, dark: bool) -> Option<rune::Pixels> {
+        self.appearance_state.icons.pixels(self.project_at(directory)?, 16.0, dark)
+    }
+
     fn knobs(&self) -> &rune_knobs::Knobs {
         &self.diag.knobs
     }

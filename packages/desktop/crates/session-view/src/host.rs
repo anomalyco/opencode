@@ -13,6 +13,7 @@ use crate::{
 
 /// Host state and callbacks required by interactive timeline parts and overlays.
 pub trait TimelineHost: Sized + 'static {
+    fn mention_project_image(&self, _directory: &str, _dark: bool) -> Option<rune::Pixels> { None }
     fn knobs(&self) -> &Knobs;
     fn clock(&self) -> f64;
     /// Current display refresh rate in Hz when the host knows it (e.g. from Rune's
