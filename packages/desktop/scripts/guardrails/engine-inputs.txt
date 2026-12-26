@@ -1,7 +1,6 @@
 # Written by scripts/guardrails/engine-revision.mjs --write: the engine's inputs at this ENGINE_REVISION.
 # Inputs: apps/browser-engine, crates/browser-policy, crates/browser-extensions/src/icon.rs, crates/browser-extensions/src/integrity.rs, crates/browser-extensions/src/manifest.rs, crates/browser-pane/src/device.rs
-# same-revision: cfg-gate native-only helpers off wasm32 in browser-policy; native opencode-browser-engine sources and bytes are unchanged
-revision 76
+revision 77
 8687a88fbeedbb2fae93fb890b478664013e66db apps/browser-engine/Cargo.lock
 6807d7f3da36e142150f684017743d59682c5682 apps/browser-engine/Cargo.toml
 528bfc2bc7bfcd5183505505f91f9750e57e325b apps/browser-engine/build.rs
@@ -92,7 +91,7 @@ ab3769c801a88245c3324628d4aa00a25432ec3f apps/browser-engine/src/host_clipboard/
 4a07d0c424d9ea7631c4794f7c4e7beba0d2613f apps/browser-engine/src/ime_bounds.rs
 028e6577fc2aaf4f547ce7ac4f2dea7942c53cd9 apps/browser-engine/src/input_fps.rs
 0058b1678a7aabb49ff53320c5c0089098d45cbb apps/browser-engine/src/input_guard.rs
-43546b833203538c588a906845d9404e645a5ec0 apps/browser-engine/src/keys.rs
+34451da1eaf81b8a45f9e5113e2a5581de87e52e apps/browser-engine/src/keys.rs
 5aee4d9a93d3f72bb2b4dfd405d8090db6f9c47f apps/browser-engine/src/lib.rs
 34b5ee96852f365e1b9027a21c2535f2747f0bcd apps/browser-engine/src/linux_gpu.rs
 293e408f815d73eeb5225e3a25acf96863af2312 apps/browser-engine/src/linux_sandbox.rs

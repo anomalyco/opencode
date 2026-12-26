@@ -591,6 +591,26 @@ impl BrowserHost {
         }
     }
 
+    /// Sends the press of a modifier on its own to the page whose surface `key` has the keyboard.
+    ///
+    /// Rune hands a `Key::Modifier` release to the focused element's `on_key_up`, but its press
+    /// only to text inputs and the window's `on_key`, never to an element's `on_key`. Without this
+    /// call from the window's `on_key` a page hears Shift go up but not down. The release still
+    /// comes through the surface, so this ignores it.
+    pub fn surface_modifier_down(&mut self, key: &str, ev: &KeyEvent, tx: &Tx) -> bool {
+        if !matches!(ev.key, Key::Modifier { pressed: true, .. }) {
+            return false;
+        }
+        let Some(tab_id) = self.focused_surface_tab_id(key) else { return false };
+        if matches!(self.forward_key(tab_id, ev, true, tx, true), KeyForward::Ignored) {
+            return false;
+        }
+        if let Some(t) = self.tab_mut(tab_id) {
+            t.prompts.record_document_input();
+        }
+        true
+    }
+
     /// Forwards a keyboard event to an embedded surface from an auxiliary window and reports
     /// whether it was consumed or requires a host clipboard paste.
     pub fn embed_key(&mut self, tab_id: u64, ev: &KeyEvent, down: bool, tx: &Tx) -> EmbedKeyOutcome {
