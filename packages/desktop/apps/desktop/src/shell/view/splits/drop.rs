@@ -13,9 +13,7 @@ pub(crate) static DROP: Slot<Gesture> = Slot::new();
 pub(crate) struct Gesture {
     /// The chat area in window points, from its last layout.
     area: Cell<[f32; 4]>,
-    /// The dragged session's title and the pointer, in window points.
     held: Option<(String, [f32; 2])>,
-    /// Where the dragged session would land right now.
     target: Option<Target>,
     /// The row whose trailing press ends a drop, so it must not also open the session.
     dropped: Option<String>,
@@ -66,14 +64,12 @@ fn pane_rects(s: &App, w: f32, h: f32) -> Vec<(Position, [f32; 4])> {
     rects
 }
 
-/// Where a pane lands: a new full-height column, or a row inside a column.
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Spot { Column(usize), Row(usize, usize) }
 
 /// Plans a drop on the `edge` side of `at`. `rows` is how many panes each column has, and `from`
 /// is where the dragged session already sits, so dropping it moves it. Returns the place it takes
-/// once it is lifted out, or `None` when nothing would change
-/// or the grid (up to `MAX_COLUMNS` columns of one or two rows) has no room.
+/// once it is lifted out, or `None` when nothing would change or the grid has no room.
 fn plan(rows: &[usize], from: Option<Position>, at: Position, edge: Edge) -> Option<Spot> {
     if from == Some(at) { return None; }
     let mut left = rows.to_vec();
@@ -243,7 +239,6 @@ pub(crate) fn remember(s: &mut App) {
     s.kernel.slots.get_mut(&DROP).before = Some(route);
 }
 
-/// The dragged tab's session.
 fn tab_session(s: &App, id: &str) -> Option<(ServerKey, String)> {
     let tab = s.tab(id).filter(|t| !t.is_draft())?;
     Some((tab.server.clone(), super::super::tab_strip::face(s, tab).title))
@@ -301,7 +296,6 @@ fn label(edge: Edge) -> String {
     }.into()
 }
 
-/// The label and title chip, styled like the one that follows a dragged panel tab.
 fn pill(p: &Pal, content: String) -> El {
     row().center().max_w(240.0).h(28.0).px(10.0).radius(6.0).fill(p.bg_base).elevate(p.raised)
         .child(text(content).font(UI_MED).color(p.text).truncate())
@@ -328,7 +322,6 @@ pub(crate) fn overlay(s: &App, p: &Pal) -> El {
         .children(shade)
 }
 
-/// The dragged session's name, following the pointer across the whole window.
 pub(crate) fn ghost(s: &App, p: &Pal) -> Option<El> {
     let (title, [x, y]) = s.kernel.slots.get(&DROP).held.clone()?;
     Some(row().pin(Some(x + 12.0), Some(y + 12.0), None, None).paint_order(10).child(pill(p, title)))

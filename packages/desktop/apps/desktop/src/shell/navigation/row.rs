@@ -565,7 +565,6 @@ fn pinned_drag(row_el: El, server: &ServerKey, id: &str, title: &str, uid: &str,
     }
 }
 
-/// Any other session row can be dragged onto the chat to split it.
 fn split_drag(row_el: El, server: &ServerKey, id: &str, title: &str, uid: &str) -> El {
     let (server, id, uid) = (server.clone(), id.to_owned(), uid.to_owned());
     let title = crate::tabs::tab_title(title).to_string();

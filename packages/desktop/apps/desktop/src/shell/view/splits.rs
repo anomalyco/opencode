@@ -326,7 +326,6 @@ fn ensure_grid(s: &mut App) {
     }
 }
 
-/// Closes the focused pane and returns what it showed.
 fn close_pane(s: &mut App, tx: &mut Tx) -> Option<Route> {
     let g = grid(s)?;
     let closed = g.focused().clone();
