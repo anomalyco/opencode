@@ -31,6 +31,51 @@ export function httpError(status = 429, retryAfter?: string, url = "https://sear
   })
 }
 
+export function transportError(
+  cause: unknown = new Error("fetch failed"),
+  url = "https://search.example.com",
+  description?: string,
+) {
+  const request = HttpClientRequest.post(url)
+  return new HttpClientError.HttpClientError({
+    reason: new HttpClientError.TransportError({ request, cause, description }),
+  })
+}
+
+export function encodeError(cause: unknown = new Error("encode failed"), url = "https://search.example.com") {
+  const request = HttpClientRequest.post(url)
+  return new HttpClientError.HttpClientError({
+    reason: new HttpClientError.EncodeError({ request, cause }),
+  })
+}
+
+export function emptyBodyError(status = 204, url = "https://search.example.com") {
+  const request = HttpClientRequest.post(url)
+  return new HttpClientError.HttpClientError({
+    reason: new HttpClientError.EmptyBodyError({
+      request,
+      response: HttpClientResponse.fromWeb(request, new Response(null, { status })),
+    }),
+  })
+}
+
+export function invalidUrlError(cause: unknown = new Error("invalid URL"), url = "https://search.example.com") {
+  const request = HttpClientRequest.post(url)
+  return new HttpClientError.HttpClientError({
+    reason: new HttpClientError.InvalidUrlError({ request, cause }),
+  })
+}
+
+export function decodeError(status = 200, body = "sensitive response body", url = "https://search.example.com") {
+  const request = HttpClientRequest.post(url)
+  return new HttpClientError.HttpClientError({
+    reason: new HttpClientError.DecodeError({
+      request,
+      response: HttpClientResponse.fromWeb(request, new Response(body, { status })),
+    }),
+  })
+}
+
 // No providers are installed: tests register local executors through transform.
 // The normal Bus and KV implementations use the default in-memory database.
 export const layer = Layer.effectContext(

@@ -85,6 +85,29 @@ describe("built-in web search providers", () => {
     },
   )
 
+  it.effect("reports MCP JSON-RPC errors with the server message", () =>
+    Effect.gen(function* () {
+      resetWebSearchFixture(
+        `event: message\ndata: ${JSON.stringify({
+          jsonrpc: "2.0",
+          id: 1,
+          error: { code: -32000, message: "quota exceeded" },
+        })}\n\n`,
+      )
+      const integrations = yield* Integration.Service
+      const websearch = yield* WebSearch.Service
+      yield* WebSearchExa.Plugin.effect(
+        host({ integration: integrationHost(integrations), websearch: webSearchHost(websearch) }),
+      )
+      const error = yield* websearch.query({ query: "failed", providerID: WebSearch.ID.make("exa") }).pipe(Effect.flip)
+      expect(error).toBeInstanceOf(WebSearch.RequestError)
+      if (!(error instanceof WebSearch.RequestError)) return
+      expect(error.cause).toBeInstanceOf(Error)
+      expect(error.cause).toMatchObject({ message: "quota exceeded" })
+      expect(WebSearch.describeRequestError(error)).toBe("Web search failed via exa: quota exceeded")
+    }),
+  )
+
   it.effect("registers a provider without an integration", () =>
     Effect.gen(function* () {
       const integrations = yield* Integration.Service
