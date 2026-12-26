@@ -151,7 +151,7 @@ pub fn encode_request_with_hooks(
     let custom_tools = openai_freeform::tools(request);
 
     let mut cache_budget = (hooks.enable_cache_control
-        || request.model.capabilities().explicit_cache.is_some())
+        || request.model.capabilities().explicit_cache().is_some())
     .then(|| CacheControlBudget::new(4));
 
     let messages = lower_messages(
@@ -512,7 +512,11 @@ fn lower_native_options(
             .unwrap_or(false);
         body.insert("store".into(), Value::Bool(store));
     }
-    if request.model.capabilities().affinity.unwrap_or(false)
+    if request
+        .model
+        .capabilities()
+        .accepts_affinity()
+        .unwrap_or(false)
         && let Some(key) = prompt_cache_key(request)
     {
         body.insert("prompt_cache_key".into(), Value::String(key));
@@ -2249,9 +2253,9 @@ impl ParserState {
             };
         }
         let configured = self
-            .observed_reasoning_field
+            .configured_reasoning_field
             .as_deref()
-            .or(self.configured_reasoning_field.as_deref());
+            .or(self.observed_reasoning_field.as_deref());
         let mut de = serde_json::Deserializer::from_str(raw_str);
         let chunk = WireChatChunkSeed {
             configured_reasoning_field: configured,
@@ -2273,9 +2277,9 @@ impl ParserState {
 
     pub fn step(&mut self, raw: &Value, raw_str: &str) -> Result<Vec<StreamEvent>> {
         let configured = self
-            .observed_reasoning_field
+            .configured_reasoning_field
             .as_deref()
-            .or(self.configured_reasoning_field.as_deref());
+            .or(self.observed_reasoning_field.as_deref());
         let chunk = WireChatChunkSeed {
             configured_reasoning_field: configured,
         }
@@ -2383,9 +2387,9 @@ impl ParserState {
             // 1. Reasoning delta & structured reasoning_details
             let scalar = match extract_reasoning_delta(
                 &mut delta,
-                self.observed_reasoning_field
+                self.configured_reasoning_field
                     .as_deref()
-                    .or(self.configured_reasoning_field.as_deref()),
+                    .or(self.observed_reasoning_field.as_deref()),
             ) {
                 Some((field, text)) => {
                     if self.observed_reasoning_field.is_none() {
@@ -2687,9 +2691,9 @@ impl ParserState {
 
     fn reasoning_delta_metadata(&self) -> Option<NativeMetadata> {
         let field = self
-            .observed_reasoning_field
+            .configured_reasoning_field
             .as_deref()
-            .or(self.configured_reasoning_field.as_deref())?;
+            .or(self.observed_reasoning_field.as_deref())?;
         let mut inner = Map::with_capacity(1);
         inner.insert("reasoningField".into(), Value::String(field.to_owned()));
         let mut meta = NativeMetadata::new();
@@ -2700,9 +2704,9 @@ impl ParserState {
     fn reasoning_final_metadata(&self) -> Option<NativeMetadata> {
         let mut inner = Map::new();
         if let Some(field) = self
-            .observed_reasoning_field
+            .configured_reasoning_field
             .as_deref()
-            .or(self.configured_reasoning_field.as_deref())
+            .or(self.observed_reasoning_field.as_deref())
         {
             inner.insert("reasoningField".into(), Value::String(field.to_owned()));
         }
@@ -3305,5 +3309,140 @@ there"));
         );
         state.step_str_into(&frame, &mut out).unwrap();
         assert_eq!(state.next_tool_index, usize::MAX);
+    }
+
+    #[test]
+    fn encodes_cache_control_and_affinity_from_cache_capabilities() {
+        use crate::provider::ModelDefinition;
+        use crate::schema::messages::SystemPart;
+        use crate::schema::options::{
+            CacheCapabilities, CacheHint, CacheTarget, CacheTierConfig, Capabilities,
+            ExplicitCacheCapability,
+        };
+
+        let provider = Provider::builder("custom")
+            .base_url("https://api.example.test/v1")
+            .api(api())
+            .build_builtin();
+
+        // cache.explicit enables cache_control and cache.affinity enables prompt_cache_key.
+        let enabled = provider
+            .try_model_with(
+                "m",
+                ModelDefinition::default().capabilities(Capabilities {
+                    cache: Some(CacheCapabilities::Detailed {
+                        implicit: None,
+                        explicit: Some(CacheTierConfig::Detailed {
+                            ttl: None,
+                            max_breakpoints: Some(4),
+                            targets: Some(vec![CacheTarget::System]),
+                            min_tokens: None,
+                        }),
+                        affinity: Some(true),
+                    }),
+                    ..Capabilities::default()
+                }),
+            )
+            .unwrap();
+        let req = apply_cache_policy(
+            Request::prompt(enabled, "hi")
+                .system("sys")
+                .affinity("sess-1"),
+        );
+        let body = encode_request_with_hooks(&req, &LoweringHooks::default()).unwrap();
+        assert_eq!(body.get("prompt_cache_key"), Some(&json!("sess-1")));
+        let serialized = serde_json::to_string(&body).unwrap();
+        assert!(
+            serialized.contains("\"cache_control\""),
+            "expected cache_control in {serialized}"
+        );
+
+        // cache: false suppresses manual cache_control even when explicit_cache is Some(All).
+        let disabled = provider
+            .try_model_with(
+                "m",
+                ModelDefinition::default().capabilities(Capabilities {
+                    explicit_cache: Some(ExplicitCacheCapability::All),
+                    cache: Some(CacheCapabilities::Enabled(false)),
+                    ..Capabilities::default()
+                }),
+            )
+            .unwrap();
+        let mut part = SystemPart::new("sys");
+        part.cache = Some(CacheHint::ephemeral());
+        let req = Request::prompt(disabled, "hi").system_parts([part]);
+        let body = encode_request_with_hooks(&req, &LoweringHooks::default()).unwrap();
+        let serialized = serde_json::to_string(&body).unwrap();
+        assert!(
+            !serialized.contains("\"cache_control\""),
+            "unexpected cache_control in {serialized}"
+        );
+    }
+
+    #[test]
+    fn configured_reasoning_field_wins_over_observed_fallback() {
+        use crate::provider::ModelDefinition;
+        use crate::schema::options::Compatibility;
+
+        let chunks = [
+            r#"{"choices":[{"delta":{"reasoning_content":"fallback"}}]}"#,
+            r#"{"choices":[{"delta":{"thought":"primary","reasoning_content":"ignored"}}]}"#,
+            r#"{"choices":[{"delta":{},"finish_reason":"stop"}]}"#,
+        ];
+        for use_value_step in [false, true] {
+            let model = Provider::builder("custom")
+                .base_url("https://api.example.test/v1")
+                .api(api())
+                .build_builtin()
+                .try_model_with(
+                    "m",
+                    ModelDefinition::default().compatibility(Compatibility {
+                        reasoning_field: Some("thought".into()),
+                        ..Compatibility::default()
+                    }),
+                )
+                .unwrap();
+            let mut state = ParserState::from_request(&Request::prompt(model, "hi"));
+            let mut out = VecDeque::new();
+            for raw in chunks {
+                if use_value_step {
+                    let parsed: Value = serde_json::from_str(raw).unwrap();
+                    out.extend(state.step(&parsed, raw).unwrap());
+                } else {
+                    state.step_str_into(raw, &mut out).unwrap();
+                }
+            }
+            out.extend(state.finalize().unwrap());
+
+            let deltas: Vec<_> = out
+                .iter()
+                .filter_map(|ev| match ev {
+                    StreamEvent::ReasoningDelta(d) => Some((
+                        d.text.as_str(),
+                        d.native
+                            .as_ref()
+                            .and_then(|m| m.get("custom"))
+                            .and_then(|m| m.get("reasoningField"))
+                            .and_then(Value::as_str),
+                    )),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(
+                deltas,
+                vec![("fallback", Some("thought")), ("primary", Some("thought"))]
+            );
+
+            let end_field = out.iter().find_map(|ev| match ev {
+                StreamEvent::ReasoningEnd(e) => e
+                    .native
+                    .as_ref()
+                    .and_then(|m| m.get("custom"))
+                    .and_then(|m| m.get("reasoningField"))
+                    .and_then(Value::as_str),
+                _ => None,
+            });
+            assert_eq!(end_field, Some("thought"));
+        }
     }
 }

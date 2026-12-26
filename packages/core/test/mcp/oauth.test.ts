@@ -898,6 +898,33 @@ const refreshes: ReadonlyArray<{
     },
   },
   {
+    name: "forgets a registered client the token endpoint rejects with invalid_client, so the next login registers anew (#76190)",
+    server: { guarded: true },
+    config: (server) => remote(server.url),
+    saved: () => ({ metadata: { client: { client_id: "dcr-1", redirect_uris: ["http://127.0.0.1:1/callback"] } } }),
+    run: async (server, saved) => {
+      server.state.token = { _tag: "Reject", error: "invalid_client" }
+      expect(failure(await connect(await saved.provider(), server.url))).toBeInstanceOf(McpClient.NeedsAuthError)
+      const stored = await saved.stored()
+      expect(server.state.tokens.map((body) => body.get("client_id"))).toEqual(["dcr-1"])
+      expect(invalidated(stored)).toBe(true)
+      expect(stored && McpOAuth.clientFromCredential(stored)).toBe(undefined)
+    },
+  },
+  {
+    name: "keeps the registered client when the token endpoint rejects only the refresh token",
+    server: { guarded: true },
+    config: (server) => remote(server.url),
+    saved: () => ({ metadata: { client: { client_id: "dcr-1", redirect_uris: ["http://127.0.0.1:1/callback"] } } }),
+    run: async (server, saved) => {
+      server.state.token = { _tag: "Reject", error: "invalid_grant" }
+      expect(failure(await connect(await saved.provider(), server.url))).toBeInstanceOf(McpClient.NeedsAuthError)
+      const stored = await saved.stored()
+      expect(invalidated(stored)).toBe(true)
+      expect(stored && McpOAuth.clientFromCredential(stored)?.client_id).toBe("dcr-1")
+    },
+  },
+  {
     name: "signs out when the token endpoint names invalid_grant in `code` instead of `error` (#71723)",
     server: { guarded: true },
     run: async (server, saved) => {
