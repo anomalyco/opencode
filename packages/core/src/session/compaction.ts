@@ -13,7 +13,7 @@ import {
 import type { SessionCompactionResult } from "@opencode/plugin/effect/session"
 import type { SessionError } from "@opencode/schema/session-error"
 import { makeLocationNode } from "@opencode/util/effect/app-node"
-import { Cause, Clock, Context, DateTime, Effect, Exit, Fiber, Layer, Result, Scope, Stream } from "effect"
+import { Cause, Clock, Context, DateTime, Effect, Exit, Fiber, Layer, Option, Result, Scope, Stream } from "effect"
 import { Agent } from "../agent.js"
 import { Bus } from "../bus.js"
 import { Database } from "../database/database.js"
@@ -264,6 +264,7 @@ export const layer = Layer.effect(
     const models = yield* SessionRunnerModel.Service
     const db = (yield* Database.Service).db
     const requests = yield* SessionModelRequest.Service
+    const mediaLimits = Option.getOrUndefined(yield* Effect.serviceOption(MediaLimit.Service))
     const store = yield* SessionStore.Service
 
     const scope = yield* Scope.Scope
@@ -621,7 +622,13 @@ export const layer = Layer.effect(
       const send = (request: LLMRequest) => {
         if (ai.canCompact(request, { mechanism: "trigger" })) {
           return Effect.gen(function* () {
-            const retained = yield* retainedUserMessages(db, context.session.id, context.model, keep)
+            const retained = yield* retainedUserMessages(
+              db,
+              context.session.id,
+              context.model,
+              keep,
+              mediaLimits?.bounds(context.session.id, context.model)?.rejectedPdfs,
+            )
             const response = yield* llm
               .compact(request, { ...prepared.options, mechanism: "trigger" })
               .pipe(Effect.provideContext(prepared.context ?? Context.empty()))
@@ -711,11 +718,15 @@ export const layer = Layer.effect(
         if (!(cause instanceof AIError)) return yield* Effect.fail(cause)
         const error = toSessionError(cause)
         const tooLarge = cause.reason._tag === "PayloadTooLarge"
+        const rejectedPdf =
+          MediaLimit.isPdfRejection(cause) && SessionModelRequest.measureMedia(request.messages).counts.pdf > 0
+        if (rejectedPdf) {
+          const hash = SessionModelRequest.singlePdf(request.messages)
+          if (hash !== undefined) mediaLimits?.rejectPdf(context.session.id, context.model, hash)
+        }
 
         if (
-          (tooLarge ||
-            cause.reason._tag === "MediaLimit" ||
-            (MediaLimit.isPdfRejection(cause) && SessionModelRequest.measureMedia(request.messages).counts.pdf > 0)) &&
+          (tooLarge || cause.reason._tag === "MediaLimit" || rejectedPdf) &&
           (request === prepared.request || request === shrink.history)
         ) {
           asText = true
@@ -1022,6 +1033,7 @@ export const node = makeLocationNode({
     Job.node,
     aiClient,
     Model.node,
+    MediaLimit.node,
     SessionModelRequest.node,
     SessionRunnerModel.node,
     SessionStore.node,
@@ -1191,6 +1203,7 @@ const retainedUserMessages = Effect.fnUntraced(function* (
   sessionID: SessionSchema.ID,
   model: Pick<SessionContext.Loaded["model"], "ref" | "capabilities" | "model">,
   keep: number,
+  rejectedPdfs?: ReadonlySet<string>,
 ) {
   if (keep <= 0) return []
   let converted: ReadonlyArray<Message> = []
@@ -1201,7 +1214,7 @@ const retainedUserMessages = Effect.fnUntraced(function* (
     const page = yield* SessionHistory.taskInputs(db, sessionID, limit, cursor).pipe(Effect.orDie)
     // `toLLMMessages` and `unsupportedParts` are per-message, so convert only the new page before bounding media.
     converted = [...taskInputMessages(page.messages, model), ...converted]
-    const sendable = SessionModelRequest.boundMedia(converted)
+    const sendable = SessionModelRequest.boundMedia(converted, { rejectedPdfs })
     const start = oldestToDrop(sendable, estimateMessage, keep)
     if (start > 0 || page.next === undefined) return sendable.slice(start)
     cursor = page.next

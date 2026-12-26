@@ -350,14 +350,17 @@ const pdfHash = (media: { mime: string; data: () => Uint8Array | undefined }) =>
   if (bytes) return Hash.sha256(Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength))
 }
 
-/** A generic provider error does not identify which of several documents was rejected. */
+/** A generic provider error can identify a document only if every PDF has the same inline bytes. */
 export const singlePdf = (messages: LLMRequest["messages"]) => {
-  if (measureMedia(messages).counts.pdf !== 1) return
   let hash: string | undefined
+  let ambiguous = false
   replaceMedia(messages, (media) => {
-    hash ??= pdfHash(media)
+    if (mediaKind(media.mime) !== "pdf") return
+    const next = pdfHash(media)
+    if (next === undefined || (hash !== undefined && next !== hash)) ambiguous = true
+    hash ??= next
   })
-  return hash
+  return ambiguous ? undefined : hash
 }
 
 const removedNote = (media: { mime: string; name: string | undefined }) => {
