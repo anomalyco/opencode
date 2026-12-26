@@ -737,11 +737,50 @@ export const releaseMessage = (db: DatabaseService, sessionID: SessionSchema.ID,
     ),
   )
 
-/** Releases the blobs referenced at or after `seq`, for a revert. */
-export const releaseFrom = (db: DatabaseService, sessionID: SessionSchema.ID, seq: number) =>
-  release(db, eq(BlobRefTable.session_id, sessionID), gte(BlobRefTable.seq, seq)).pipe(
-    Effect.andThen(releaseLegacy(db, eq(LegacyBlobRefTable.session_id, sessionID), gte(LegacyBlobRefTable.seq, seq))),
-  )
+/** Releases the blobs referenced at or after `seq`, for a revert, keeping refs owned by surviving inbox rows. */
+export const releaseFrom = Effect.fnUntraced(function* (
+  db: DatabaseService,
+  sessionID: SessionSchema.ID,
+  seq: number,
+  keepMessageIDs: ReadonlyArray<SessionMessage.ID> = [],
+) {
+  if (keepMessageIDs.length === 0) {
+    yield* release(db, eq(BlobRefTable.session_id, sessionID), gte(BlobRefTable.seq, seq))
+    yield* releaseLegacy(db, eq(LegacyBlobRefTable.session_id, sessionID), gte(LegacyBlobRefTable.seq, seq))
+    return
+  }
+  const keep = new Set(keepMessageIDs)
+  const refs = yield* db
+    .selectDistinct({ messageID: BlobRefTable.message_id })
+    .from(BlobRefTable)
+    .where(and(eq(BlobRefTable.session_id, sessionID), gte(BlobRefTable.seq, seq)))
+    .all()
+    .pipe(Effect.orDie)
+  for (const batch of DatabaseBatch.batches(
+    refs.map((row) => row.messageID).filter((id) => !keep.has(id)),
+    1,
+    2,
+  ))
+    yield* release(db, eq(BlobRefTable.session_id, sessionID), gte(BlobRefTable.seq, seq), inArray(BlobRefTable.message_id, batch))
+
+  const legacyRefs = yield* db
+    .selectDistinct({ messageID: LegacyBlobRefTable.message_id })
+    .from(LegacyBlobRefTable)
+    .where(and(eq(LegacyBlobRefTable.session_id, sessionID), gte(LegacyBlobRefTable.seq, seq)))
+    .all()
+    .pipe(Effect.orDie)
+  for (const batch of DatabaseBatch.batches(
+    legacyRefs.map((row) => row.messageID).filter((id) => !keep.has(id)),
+    1,
+    2,
+  ))
+    yield* releaseLegacy(
+      db,
+      eq(LegacyBlobRefTable.session_id, sessionID),
+      gte(LegacyBlobRefTable.seq, seq),
+      inArray(LegacyBlobRefTable.message_id, batch),
+    )
+})
 
 /** Releases every blob a deleted session referenced. */
 export const releaseSession = (db: DatabaseService, sessionID: SessionSchema.ID) =>

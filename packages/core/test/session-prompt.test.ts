@@ -15,6 +15,7 @@ import { EventTable } from "@opencode/core/event/sql"
 import { Location } from "@opencode/schema/location"
 import { SessionEvent } from "@opencode/core/session/event"
 import { Model } from "@opencode/core/model"
+import { Money } from "@opencode/schema/money"
 import { Provider } from "@opencode/core/provider"
 import { Project } from "@opencode/core/project"
 import { ProjectTable } from "@opencode/core/project/sql"
@@ -202,6 +203,50 @@ const eventCount = (type: string) =>
   )
 
 const encodeMessage = Schema.encodeSync(SessionMessage.Info)
+const emitSubagentToolTurn = Effect.fnUntraced(function* (
+  bus: Bus.Interface,
+  parentID: Session.ID,
+  callID: string,
+  childID: Session.ID,
+  input: Record<string, unknown>,
+) {
+  const assistantID = SessionMessage.ID.create()
+  yield* bus.publish(SessionEvent.Step.Started, {
+    sessionID: parentID,
+    assistantMessageID: assistantID,
+    agent: Agent.defaultID,
+    model: { id: Model.ID.make("test-model"), providerID: Provider.ID.make("test-provider") },
+    started: Date.now(),
+  })
+  yield* bus.publish(SessionEvent.Tool.Input.Started, {
+    sessionID: parentID,
+    assistantMessageID: assistantID,
+    id: callID,
+    name: "subagent",
+  })
+  yield* bus.publish(SessionEvent.Tool.Called, {
+    sessionID: parentID,
+    assistantMessageID: assistantID,
+    id: callID,
+    input,
+    executed: true,
+  })
+  yield* bus.publish(SessionEvent.Tool.Success, {
+    sessionID: parentID,
+    assistantMessageID: assistantID,
+    id: callID,
+    executed: true,
+    content: [{ type: "text", text: "started" }],
+    metadata: { sessionID: childID, status: "running" },
+  })
+  yield* bus.publish(SessionEvent.Step.Ended, {
+    sessionID: parentID,
+    assistantMessageID: assistantID,
+    finish: "stop",
+    cost: Money.USD.zero,
+    tokens: { input: 0, output: 0, reasoning: 0, cache: { read: 0, write: 0 } },
+  })
+})
 const assistantRow = (id: SessionMessage.ID, seq: number) => {
   const {
     id: _,
@@ -419,6 +464,105 @@ describe("Session.prompt", () => {
       yield* session.revert.commit(sessionID)
 
       expect(yield* SessionInbox.find(db, completion.id)).toBeUndefined()
+    }),
+  )
+
+  it.effect("preserves a surviving subagent report admitted during a staged revert when a new prompt commits it", () =>
+    Effect.gen(function* () {
+      const tmp = yield* tmpdirScoped()
+      const session = yield* Session.Service
+      const bus = yield* Bus.Service
+      const { db } = yield* Database.Service
+      const parent = yield* session.create({ location: { directory: AbsolutePath.make(tmp.path) } })
+      const child = yield* session.create({ parentID: parent.id })
+
+      const first = yield* session.prompt({ sessionID: parent.id, text: "spawn child", resume: false })
+      yield* SessionInbox.promote(db, bus, parent.id, "steer")
+      yield* emitSubagentToolTurn(bus, parent.id, "call_surviving_subagent", child.id, {
+        prompt: "audit repo",
+        agent: "explore",
+      })
+
+      const boundary = yield* session.prompt({ sessionID: parent.id, text: "reverted turn", resume: false })
+      yield* SessionInbox.promote(db, bus, parent.id, "steer")
+      yield* bus.publish(SessionEvent.RevertEvent.Staged, {
+        sessionID: parent.id,
+        revert: { messageID: boundary.id, files: [] },
+      })
+      wakeCalls.length = 0
+
+      const report = yield* session.synthetic({
+        sessionID: parent.id,
+        text: `<background-result kind="subagent" sessionID="${child.id}" state="completed">done</background-result>`,
+        metadata: { source: "subagent", childID: child.id, agent: "explore", state: "completed" },
+      })
+      const generic = yield* session.synthetic({ sessionID: parent.id, text: "stale notice" })
+      expect(wakeCalls).toEqual([])
+
+      const next = yield* session.prompt({ sessionID: parent.id, text: "continue", resume: false })
+
+      expect(yield* SessionInbox.find(db, report.id)).toMatchObject({ id: report.id, type: "synthetic" })
+      expect(yield* SessionInbox.find(db, generic.id)).toBeUndefined()
+      expect((yield* SessionInbox.list(db, parent.id)).map((item) => item.id)).toEqual([report.id, next.id])
+      expect(yield* SessionDoorbell.peek(db, parent.id)).toBe(true)
+      expect(first.id).not.toBe(boundary.id)
+    }),
+  )
+
+  it.effect("wakes on explicit revert commit when a surviving subagent report remains and discards reverted-turn reports", () =>
+    Effect.gen(function* () {
+      const tmp = yield* tmpdirScoped()
+      const session = yield* Session.Service
+      const bus = yield* Bus.Service
+      const { db } = yield* Database.Service
+      const parent = yield* session.create({ location: { directory: AbsolutePath.make(tmp.path) } })
+      const survivingChild = yield* session.create({ parentID: parent.id })
+      const continuedChild = yield* session.create({ parentID: parent.id })
+      const revertedChild = yield* session.create({ parentID: parent.id })
+
+      yield* session.prompt({ sessionID: parent.id, text: "turn one", resume: false })
+      yield* SessionInbox.promote(db, bus, parent.id, "steer")
+      yield* emitSubagentToolTurn(bus, parent.id, "call_t1_0", survivingChild.id, { prompt: "work" })
+      yield* emitSubagentToolTurn(bus, parent.id, "call_t1_1", continuedChild.id, { prompt: "work" })
+
+      const boundary = yield* session.prompt({ sessionID: parent.id, text: "turn two", resume: false })
+      yield* SessionInbox.promote(db, bus, parent.id, "steer")
+      yield* emitSubagentToolTurn(bus, parent.id, "call_t2_0", revertedChild.id, { prompt: "new in reverted turn" })
+      yield* emitSubagentToolTurn(bus, parent.id, "call_t2_1", continuedChild.id, {
+        sessionID: continuedChild.id,
+        prompt: "follow-up in reverted turn",
+      })
+
+      yield* bus.publish(SessionEvent.RevertEvent.Staged, {
+        sessionID: parent.id,
+        revert: { messageID: boundary.id, files: [] },
+      })
+      wakeCalls.length = 0
+
+      const keptReport = yield* session.synthetic({
+        sessionID: parent.id,
+        text: "surviving child finished",
+        metadata: { source: "subagent", childID: survivingChild.id, agent: "explore", state: "completed" },
+      })
+      const revertedReport = yield* session.synthetic({
+        sessionID: parent.id,
+        text: "reverted child finished",
+        metadata: { source: "subagent", childID: revertedChild.id, agent: "explore", state: "completed" },
+      })
+      const continuedReport = yield* session.synthetic({
+        sessionID: parent.id,
+        text: "continued child finished",
+        metadata: { source: "subagent", childID: continuedChild.id, agent: "explore", state: "completed" },
+      })
+
+      expect(wakeCalls).toEqual([])
+      yield* session.revert.commit(parent.id)
+
+      expect((yield* SessionInbox.list(db, parent.id)).map((item) => item.id)).toEqual([keptReport.id])
+      expect(yield* SessionInbox.find(db, revertedReport.id)).toBeUndefined()
+      expect(yield* SessionInbox.find(db, continuedReport.id)).toBeUndefined()
+      expect(yield* SessionDoorbell.peek(db, parent.id)).toBe(true)
+      expect(wakeCalls).toEqual([parent.id])
     }),
   )
 

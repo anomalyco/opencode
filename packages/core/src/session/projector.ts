@@ -1007,6 +1007,86 @@ const layer = Layer.effectDiscard(
   }),
 )
 
+/**
+ * Returns pending post-boundary inbox IDs belonging to subagents from surviving parent history so
+ * committing a revert preserves their completion reports while discarding reports from reverted turns.
+ */
+const survivingSubagentInboxIDs = Effect.fnUntraced(function* (
+  db: DatabaseService,
+  sessionID: SessionSchema.ID,
+  boundarySeq: number,
+  boundaryTimeCreated: number,
+  postBoundaryInbox: ReadonlyArray<
+    Pick<typeof SessionInboxTable.$inferSelect, "id" | "type" | "payload">
+  >,
+): Effect.fn.Return<ReadonlyArray<SessionMessage.ID>> {
+  const reports: Array<{ id: SessionMessage.ID; childID: SessionSchema.ID }> = []
+  for (const row of postBoundaryInbox) {
+    if (row.type !== "synthetic" || !("metadata" in row.payload)) continue
+    const metadata = row.payload.metadata
+    if (
+      metadata !== undefined &&
+      metadata !== null &&
+      typeof metadata === "object" &&
+      !Array.isArray(metadata) &&
+      metadata.source === "subagent" &&
+      typeof metadata.childID === "string"
+    )
+      reports.push({ id: row.id, childID: metadata.childID as SessionSchema.ID })
+  }
+  if (reports.length === 0) return []
+
+  const toolCalls = yield* db
+    .select({
+      seq: SessionMessageTable.seq,
+      childID: sql<string | null>`coalesce(json_extract(${SessionPartTable.data}, '$.state.metadata.sessionID'), json_extract(${SessionPartTable.data}, '$.state.input.sessionID'))`,
+    })
+    .from(SessionPartTable)
+    .innerJoin(SessionMessageTable, eq(SessionPartTable.message_id, SessionMessageTable.id))
+    .where(
+      and(
+        eq(SessionPartTable.session_id, sessionID),
+        eq(SessionPartTable.type, "tool"),
+        sql`json_extract(${SessionPartTable.data}, '$.name') = 'subagent'`,
+      ),
+    )
+    .all()
+    .pipe(Effect.orDie)
+
+  const survivingTools = new Set<string>()
+  const revertedTools = new Set<string>()
+  for (const call of toolCalls) {
+    if (call.childID === null) continue
+    if (call.seq < boundarySeq) survivingTools.add(call.childID)
+    else revertedTools.add(call.childID)
+  }
+
+  // Fallback for subagent children spawned without a parent tool part (e.g. subagent commands).
+  const unresolved = reports
+    .map((report) => report.childID)
+    .filter((childID) => !revertedTools.has(childID) && !survivingTools.has(childID))
+  const preBoundaryChildren = new Set<string>()
+  for (const batch of DatabaseBatch.batches([...new Set(unresolved)], 1, 1)) {
+    const rows = yield* db
+      .select({ id: SessionTable.id, timeCreated: SessionTable.time_created })
+      .from(SessionTable)
+      .where(and(eq(SessionTable.parent_id, sessionID), inArray(SessionTable.id, batch)))
+      .all()
+      .pipe(Effect.orDie)
+    for (const row of rows) {
+      if (row.timeCreated < boundaryTimeCreated) preBoundaryChildren.add(row.id)
+    }
+  }
+
+  return reports
+    .filter(
+      (report) =>
+        !revertedTools.has(report.childID) &&
+        (survivingTools.has(report.childID) || preBoundaryChildren.has(report.childID)),
+    )
+    .map((report) => report.id)
+})
+
 function projectSession(
   db: DatabaseService,
   repl: CodeModeRepl.Interface,
@@ -1196,7 +1276,7 @@ function projectSession(
     case SessionEvent.RevertEvent.Committed.type:
       return Effect.gen(function* () {
         const boundary = yield* db
-          .select({ seq: SessionMessageTable.seq })
+          .select({ seq: SessionMessageTable.seq, timeCreated: SessionMessageTable.time_created })
           .from(SessionMessageTable)
           .where(
             and(eq(SessionMessageTable.session_id, event.data.sessionID), eq(SessionMessageTable.id, event.data.to)),
@@ -1204,6 +1284,28 @@ function projectSession(
           .get()
           .pipe(Effect.orDie)
         if (!boundary) return yield* Effect.die(new Error(`Revert boundary message not found: ${event.data.to}`))
+        const postBoundaryInbox = yield* db
+          .select({
+            id: SessionInboxTable.id,
+            type: SessionInboxTable.type,
+            payload: SessionInboxTable.payload,
+          })
+          .from(SessionInboxTable)
+          .where(
+            and(
+              eq(SessionInboxTable.session_id, event.data.sessionID),
+              gte(SessionInboxTable.enqueued_seq, boundary.seq),
+            ),
+          )
+          .all()
+          .pipe(Effect.orDie)
+        const keepInboxIDs = yield* survivingSubagentInboxIDs(
+          db,
+          event.data.sessionID,
+          boundary.seq,
+          boundary.timeCreated,
+          postBoundaryInbox,
+        )
         yield* db
           .delete(SessionMessageTable)
           .where(
@@ -1211,27 +1313,45 @@ function projectSession(
           )
           .run()
           .pipe(Effect.orDie)
-        yield* db
-          .delete(SessionInboxTable)
-          .where(
-            and(
-              eq(SessionInboxTable.session_id, event.data.sessionID),
-              gte(SessionInboxTable.enqueued_seq, boundary.seq),
-            ),
-          )
-          .run()
-          .pipe(Effect.orDie)
+        if (keepInboxIDs.length === 0)
+          yield* db
+            .delete(SessionInboxTable)
+            .where(
+              and(
+                eq(SessionInboxTable.session_id, event.data.sessionID),
+                gte(SessionInboxTable.enqueued_seq, boundary.seq),
+              ),
+            )
+            .run()
+            .pipe(Effect.orDie)
+        else {
+          const keepSet = new Set(keepInboxIDs)
+          const discardIDs = postBoundaryInbox.filter((row) => !keepSet.has(row.id)).map((row) => row.id)
+          for (const batch of DatabaseBatch.batches(discardIDs, 1, 1))
+            yield* db
+              .delete(SessionInboxTable)
+              .where(and(eq(SessionInboxTable.session_id, event.data.sessionID), inArray(SessionInboxTable.id, batch)))
+              .run()
+              .pipe(Effect.orDie)
+        }
         // The boundary took the terminal messages with it, so the summary follows the newest one left.
         const terminal = yield* latestTerminal(db, event.data.sessionID)
-        // The discarded history takes its owed drains with it; new work rings again.
+        const remainingInbox = yield* db
+          .select({ id: SessionInboxTable.id })
+          .from(SessionInboxTable)
+          .where(eq(SessionInboxTable.session_id, event.data.sessionID))
+          .limit(1)
+          .get()
+          .pipe(Effect.orDie)
+        // The discarded history takes its owed drains with it; any surviving work keeps the doorbell rung.
         yield* setSession(db, event.data.sessionID, {
           ...terminalSummary(terminal, false),
           revert: null,
-          doorbell: false,
+          doorbell: remainingInbox !== undefined,
           time_updated: event.created,
         })
         yield* InstructionState.rewind(db, event.data.sessionID, boundary.seq)
-        yield* SessionBlob.releaseFrom(db, event.data.sessionID, boundary.seq)
+        yield* SessionBlob.releaseFrom(db, event.data.sessionID, boundary.seq, keepInboxIDs)
         yield* repl.releaseFrom(db, event.data.sessionID, boundary.seq)
       })
     case SessionEvent.MessageContentUpdated.type:
