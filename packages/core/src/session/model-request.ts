@@ -562,10 +562,11 @@ export const layer = Layer.effect(
         system,
         messages: boundMedia(
           unsupportedParts(
-            // Strip the stored metadata hooks could read, so it never reaches the provider.
+            // Strip stored metadata and normalize plain parts added by hooks before inspecting media.
             (converted ? shaped.messages.map(SessionHookMessage.fromHook) : input.messages).map((message) => {
+              if (!converted && message.metadata === undefined) return message
               const { metadata, ...rest } = message
-              return metadata === undefined ? message : Message.make(rest)
+              return Message.make(rest)
             }),
             model.capabilities,
             model.model.provider,

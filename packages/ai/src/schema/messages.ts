@@ -104,9 +104,12 @@ export type MediaPartInput = Omit<MediaPart, "media"> &
     readonly mediaType?: string
   }
 
-const mediaPart = (input: MediaPartInput): MediaPart => {
-  const { mediaType, providerMetadata: _, ...part } = withNative(input)
-  return { ...part, media: Media.make(input.media, mediaType) }
+/** Older plugins write the data beside `mediaType` instead of under `media`; accepted only at runtime. */
+type MediaPartHookInput = MediaPartInput & { readonly data?: Media.Input }
+
+const mediaPart = (input: MediaPartHookInput): MediaPart => {
+  const { mediaType, media, data, providerMetadata: _, ...part } = withNative(input)
+  return { ...part, media: Media.make(media ?? data, mediaType) }
 }
 
 export const MediaPart = withStatics(decodesProviderMetadata(mediaPartSchema), {

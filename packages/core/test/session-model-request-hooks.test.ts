@@ -1,6 +1,7 @@
 import { describe, expect } from "bun:test"
 import {
   AssistantMessage,
+  Media,
   Message,
   ReasoningPart,
   SystemPart,
@@ -184,6 +185,33 @@ describe("SessionModelRequest HTTP hooks", () => {
       expect(replaced.body._tag).toBe("Uint8Array")
       if (replaced.body._tag !== "Uint8Array") return
       expect(new TextDecoder().decode(replaced.body.body)).toBe('{"replaced":true}')
+    }).pipe(Effect.provideService(SessionModelTransport.Service, transport)),
+  )
+
+  it.effect("normalizes a media part a hook writes in the legacy flat shape", () =>
+    Effect.gen(function* () {
+      const hooks = yield* PluginHooks.Service
+      yield* hooks.register("session", "context", (event) =>
+        Effect.sync(() => {
+          event.messages.push({
+            role: "user",
+            content: [{ type: "media", mediaType: "image/png", data: "AQID" }],
+          } as never)
+        }),
+      )
+      const requests = yield* SessionModelRequest.Service.pipe(Effect.provide(SessionModelRequest.layer))
+      const prepared = yield* requests.primary({
+        session,
+        agent: Agent.ID.make("build"),
+        model: { ...model, capabilities: { ...model.capabilities, input: ["text", "image"] } },
+        system: [],
+        messages: [],
+      })
+
+      expect(prepared.request.messages[0]?.content[0]).toEqual({
+        type: "media",
+        media: Media.base64("AQID", "image/png"),
+      })
     }).pipe(Effect.provideService(SessionModelTransport.Service, transport)),
   )
 
