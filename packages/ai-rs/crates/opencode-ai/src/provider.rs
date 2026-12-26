@@ -602,6 +602,7 @@ impl Provider {
             base_url: None,
             base_url_transform: None,
             auth: AuthSource::None,
+            auth_disabled: false,
             metadata_key: None,
             apis: BTreeMap::new(),
             catalog: BTreeMap::new(),
@@ -636,10 +637,26 @@ impl Provider {
         }
         self.auth_disabled = false;
         self.auth = replace_secret(self.auth, secret.clone());
+        let provider_is_static = matches!(self.auth, AuthSource::Static { .. });
         for apis in self.apis.values_mut() {
             for api in apis {
                 if let Some(auth) = api.overrides.auth.take() {
-                    api.overrides.auth = Some(replace_secret(auth, secret.clone()));
+                    // `model_for_kind` already applies a `Static` provider key over per-API `Env`,
+                    // `Static`, and `Custom` auth while keeping their header format; leaving them
+                    // unmutated ensures a later `.auth(AuthSource::Env { .. })` does not keep a
+                    // stale `Static` secret on those APIs.
+                    let next = if provider_is_static
+                        && matches!(
+                            auth,
+                            AuthSource::Env { .. }
+                                | AuthSource::Static { .. }
+                                | AuthSource::Custom(_)
+                        ) {
+                        auth
+                    } else {
+                        replace_secret(auth, secret.clone())
+                    };
+                    api.overrides.auth = Some(next);
                 }
             }
         }
@@ -1103,6 +1120,7 @@ pub struct ProviderBuilder {
     base_url: Option<String>,
     base_url_transform: Option<BaseUrlTransform>,
     auth: AuthSource,
+    auth_disabled: bool,
     metadata_key: Option<String>,
     apis: BTreeMap<ApiKind, Vec<Api>>,
     catalog: BTreeMap<String, BTreeMap<String, ModelDefinition>>,
@@ -1133,6 +1151,11 @@ impl ProviderBuilder {
 
     /// Set auth.
     pub fn auth(mut self, auth: AuthSource) -> Self {
+        if matches!(auth, AuthSource::None) {
+            self.auth_disabled = true;
+            return self;
+        }
+        self.auth_disabled = false;
         self.auth = auth;
         self
     }
@@ -1231,7 +1254,7 @@ impl ProviderBuilder {
             base_url_override: None,
             base_url_transform: self.base_url_transform,
             auth: self.auth,
-            auth_disabled: false,
+            auth_disabled: self.auth_disabled,
             metadata_key: self.metadata_key,
             apis: self.apis,
             catalog: self.catalog,
@@ -1795,5 +1818,79 @@ mod tests {
                 .unwrap(),
             Some(("x-api-key".to_owned(), "static-secret".to_owned()))
         );
+
+        // Explicit `ProviderBuilder::auth(AuthSource::None)` suppresses per-API `Env` auth
+        // (matching `Provider::auth(AuthSource::None)`), while keeping header format for overrides.
+        let p_explicit_none = Provider::builder("test")
+            .auth(AuthSource::None)
+            .api(dummy_api("env-api").with(|o| {
+                o.auth = Some(AuthSource::header_env("x-api-key", ["API_ONLY_KEY"]));
+            }))
+            .build()
+            .unwrap();
+        let explicit_none_model = p_explicit_none.try_model("m").unwrap();
+        assert_eq!(
+            explicit_none_model.auth().resolve("test", None).unwrap(),
+            None
+        );
+        assert_eq!(
+            explicit_none_model
+                .auth()
+                .resolve("test", Some(&Secret::new("req-k")))
+                .unwrap(),
+            Some(("x-api-key".to_owned(), "req-k".to_owned()))
+        );
+    }
+
+    #[cfg(all(feature = "opencode", feature = "cloudflare-ai-gateway"))]
+    #[test]
+    fn auth_env_after_api_key_replaces_stale_secret_on_per_api_env() {
+        use crate::providers::{cloudflare_ai_gateway::CloudflareAiGateway, opencode::OpenCode};
+
+        let new_env = "OPENCODE_TEST_REPLACED_ENV_KEY";
+        for oc in [
+            OpenCode::from_env()
+                .api_key("old")
+                .auth(AuthSource::bearer_env([new_env])),
+            OpenCode::from_env()
+                .api_key("old")
+                .no_auth()
+                .auth(AuthSource::bearer_env([new_env])),
+        ] {
+            assert!(matches!(
+                oc.chat("deepseek-v4.1-flash").auth(),
+                AuthSource::Env { env_vars, header, prefix }
+                    if env_vars == &[new_env]
+                        && header == "authorization"
+                        && prefix.as_deref() == Some("Bearer ")
+            ));
+            assert!(matches!(
+                oc.messages("claude-sonnet-4-6").auth(),
+                AuthSource::Env { env_vars, header, prefix: None }
+                    if env_vars == &[new_env] && header == "x-api-key"
+            ));
+        }
+
+        for cf in [
+            CloudflareAiGateway::account("acct")
+                .gateway_id("gw")
+                .build()
+                .api_key("old")
+                .auth(AuthSource::bearer_env([new_env])),
+            CloudflareAiGateway::account("acct")
+                .gateway_id("gw")
+                .build()
+                .api_key("old")
+                .no_auth()
+                .auth(AuthSource::bearer_env([new_env])),
+        ] {
+            assert!(matches!(
+                cf.responses("gpt-5.4").auth(),
+                AuthSource::Env { env_vars, header, prefix }
+                    if env_vars == &[new_env]
+                        && header == "cf-aig-authorization"
+                        && prefix.as_deref() == Some("Bearer ")
+            ));
+        }
     }
 }

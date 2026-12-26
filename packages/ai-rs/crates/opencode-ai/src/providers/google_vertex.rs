@@ -138,9 +138,8 @@ impl GoogleVertex {
         if secret.expose().is_empty() {
             return self;
         }
-        if matches!(self.config.custom_auth, Some(AuthSource::None)) {
-            self.config.custom_auth = None;
-        }
+        self.config.access_token = None;
+        self.config.custom_auth = None;
         self.config.api_key = Some(secret);
         self.rebuild()
     }
@@ -518,10 +517,25 @@ impl GoogleVertexBuilder {
             AuthSource::async_resolver(Arc::new(GoogleAdcAuth::new()))
         };
 
-        let express_or_oauth_auth = AuthSource::async_resolver(Arc::new(VertexHybridAuth {
-            express_key: express_key.clone(),
-            oauth: oauth_auth.clone(),
-        }));
+        // `apply_custom` only runs when the outer `AuthSource` is `Custom`, so keep `Custom`
+        // outermost instead of burying it inside `VertexHybridAuth` (`AuthSource::Async`).
+        let express_or_oauth_auth = match (&express_key, &oauth_auth) {
+            (None, AuthSource::Custom(inner)) => {
+                let inner = inner.clone();
+                AuthSource::custom(move |req, override_key| {
+                    if let Some(key) = override_key {
+                        let raw = crate::provider::validate_explicit_key(PROVIDER_ID, key)?;
+                        req.set_header("x-goog-api-key", raw);
+                        return Ok(());
+                    }
+                    (inner.0)(req, None)
+                })
+            }
+            _ => AuthSource::async_resolver(Arc::new(VertexHybridAuth {
+                express_key: express_key.clone(),
+                oauth: oauth_auth.clone(),
+            })),
+        };
 
         let base_url_opt = self.base_url.clone();
         let publisher_url: BaseUrlFn = {
@@ -1066,14 +1080,25 @@ mod tests {
         // Express Mode validation applies to post-build `api_key`.
         assert!(gv.model("endpoints/123").is_err());
         assert!(gv.messages("claude-sonnet-4-6").is_err());
-        assert!(
+        // Post-build `api_key` replaces prior `access_token` or custom `auth` (last call wins),
+        // while `GoogleVertexBuilder` still rejects combining them at build time.
+        for replaced in [
             GoogleVertex::builder()
                 .access_token("tok")
                 .build()
-                .api_key("express-key")
-                .model("gemini-2.5-flash")
-                .is_err()
-        );
+                .api_key("express-key"),
+            GoogleVertex::builder()
+                .auth(AuthSource::bearer("tok"))
+                .build()
+                .api_key("express-key"),
+        ] {
+            let m = replaced.model("gemini-2.5-flash").unwrap();
+            assert_eq!(m.base_url(), Some(EXPRESS_BASE_URL));
+            assert_eq!(
+                m.auth().resolve(PROVIDER_ID, None).unwrap(),
+                Some(("x-goog-api-key".to_owned(), "express-key".to_owned()))
+            );
+        }
 
         // `.no_auth().api_key("k")` re-enables Express Mode cleanly.
         let rekeyed = GoogleVertex::from_env()
@@ -1212,6 +1237,58 @@ mod tests {
                     .get("x-vertex-ai-llm-shared-request-type")
                     .map(String::as_str),
                 Some("priority")
+            );
+        }
+    }
+
+    #[test]
+    fn custom_auth_runs_on_express_capable_apis_and_yields_to_request_api_key() {
+        let client = Client::default();
+        let make_custom = || {
+            AuthSource::custom(|req, _| {
+                req.set_header("x-custom-auth", "signed");
+                Ok(())
+            })
+        };
+        for gv in [
+            GoogleVertex::builder()
+                .project("p")
+                .auth(make_custom())
+                .build(),
+            GoogleVertex::builder()
+                .project("p")
+                .build()
+                .auth(make_custom()),
+        ] {
+            let model = gv.model("gemini-2.5-pro").unwrap();
+            let req = client
+                .compile_request(&Request::prompt(model.clone(), "hi"))
+                .unwrap();
+            assert_eq!(
+                req.http_request
+                    .headers
+                    .get("x-custom-auth")
+                    .map(String::as_str),
+                Some("signed")
+            );
+            assert!(!req.http_request.headers.contains_key("x-goog-api-key"));
+
+            let overridden = client
+                .compile_request(&Request::prompt(model, "hi").api_key("r"))
+                .unwrap();
+            assert_eq!(
+                overridden
+                    .http_request
+                    .headers
+                    .get("x-goog-api-key")
+                    .map(String::as_str),
+                Some("r")
+            );
+            assert!(
+                !overridden
+                    .http_request
+                    .headers
+                    .contains_key("x-custom-auth")
             );
         }
     }
