@@ -776,7 +776,9 @@ describe("SubagentTool", () => {
             }),
           ).toMatchObject({
             status: "error",
-            error: { message: expect.stringContaining('sessionID: Expected a string starting with "ses"') },
+            error: {
+              message: expect.stringContaining('sessionID: Expected a string matching the RegExp ^ses_[A-Za-z0-9_-]+$'),
+            },
           })
           expect(yield* call(parent.id, "call-parent-id")).toEqual({
             status: "error",
