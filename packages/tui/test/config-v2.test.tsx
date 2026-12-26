@@ -133,6 +133,14 @@ test("shows transcript verbosity in session settings", () => {
   })
 })
 
+test("shows the tool expansion default in session settings", () => {
+  expect(settings.find((setting) => setting.path.join(".") === "session.tool_expansion")).toMatchObject({
+    category: "Session",
+    default: "auto",
+    values: ["auto", "always"],
+  })
+})
+
 test("names tool grouping explicitly in settings", () => {
   expect(settings.find((setting) => setting.path.join(".") === "session.grouping")).toMatchObject({
     title: "Tool grouping",

@@ -57,6 +57,9 @@ const ExecuteCall = Schema.Struct({
   tool: Schema.String,
   status: Schema.Literals(["running", "completed", "error", "interrupted"]),
   input: Schema.optionalKey(Schema.Record(Schema.String, Schema.Json)),
+  // Display-only result of the child call; never part of the model-facing call list.
+  output: Schema.optionalKey(Schema.String),
+  outputTruncated: Schema.optionalKey(Schema.Boolean),
   // The call's own metadata, so the app shows the row as it would the call made directly (an MCP App view, say).
   metadata: Schema.optionalKey(Schema.Record(Schema.String, Schema.Json)),
 })
@@ -384,7 +387,7 @@ type RunData = typeof RunData.Type
  * the old saved data to the new cancel (when the old `RunState` still decodes), so cancel must accept the previous
  * shape; its errors are ignored, so the work could be left running.
  */
-const RUN_STATE_FORMAT = "run-state/1"
+const RUN_STATE_FORMAT = "run-state/2"
 
 const lost = (runID: string) =>
   new ToolError({
@@ -689,6 +692,8 @@ export const create = (options: {
   /** Scoped REPL service when `mode.repl` is enabled. */
   readonly repl?: CodeModeRepl.Interface
   readonly offers?: (id: string) => boolean
+  /** Whether to keep display-only child results; resolved when this run starts or resumes. */
+  readonly resultPreviews?: Effect.Effect<boolean>
 }) => {
   const locationInfo =
     (options.services && Option.getOrUndefined(Context.getOption(options.services, Location.Service))) ??
@@ -706,6 +711,7 @@ export const create = (options: {
   const launch = <E>(runID: string, context: ToolContext, run: CodeMode.Program<RunServices, E>, restored?: RunState) =>
     Effect.gen(function* () {
       const offers = (yield* DirectOffers) ?? options.offers ?? (() => false)
+      const results = yield* options.resultPreviews ?? Effect.succeed(false)
       const callIndex = yield* Ref.make(restored?.callIndex ?? 0)
       const nextIndex = Ref.getAndUpdate(callIndex, (index) => index + 1)
       const files = yield* Ref.make<Array<CollectedFiles>>(
@@ -715,7 +721,7 @@ export const create = (options: {
       const calls: Array<ExecuteCall> = restored?.toolCalls.slice() ?? []
       const keys = new Map(Object.entries(restored?.rows ?? {}))
       // How much of the rows' budget their inputs and views have used.
-      const shown = { chars: 0 }
+      const shown = { chars: 0, resultChars: calls.reduce((total, call) => total + (call.output?.length ?? 0), 0) }
       const durableCalls = new Map(Object.entries(restored?.durable ?? {}))
       // Each call's before-hook outcome by key, so a call run again on resume fires the hook once and keeps its input.
       const beforeCalls = new Map(Object.entries(restored?.before ?? {}))
@@ -863,7 +869,7 @@ export const create = (options: {
                       }),
                     cancel: phases.cancel,
                   },
-            hooks: progressHooks(record, keys, shown, (call, result) =>
+            hooks: progressHooks(record, keys, shown, results, (call, result) =>
               Effect.gen(function* () {
                 const settled = settledCalls.get(call.key)
                 settledCalls.delete(call.key)
@@ -901,8 +907,8 @@ export const create = (options: {
           .flatMap((item) => item.files)
         const value: typeof ExecuteOutput.Type = {
           output: formatResult(executed, toolCalls),
-          // A call's metadata is for the app, which reads it from the execute call's metadata.
-          toolCalls: toolCalls.map(({ metadata: _, ...call }) => call),
+          // The app reads display-only metadata and result previews from the execute part's metadata.
+          toolCalls: toolCalls.map(({ metadata: _, output: _output, outputTruncated: _truncated, ...call }) => call),
           files: collected,
           ...(executed.ok ? {} : { error: true }),
         }
@@ -1159,7 +1165,8 @@ export function jsonClone(value: unknown): Schema.Json {
 function progressHooks(
   record: (update: (items: Array<ExecuteCall>) => void) => Effect.Effect<unknown>,
   keys: Map<string, number>,
-  shown: { chars: number },
+  shown: { chars: number; resultChars: number },
+  results: boolean,
   // psychoscript skips `tool.after` for a call a suspend detached, so a durable call settles from here.
   settled: (call: { readonly key: string }, result: CodeMode.CallResult) => Effect.Effect<void>,
 ) {
@@ -1167,7 +1174,8 @@ function progressHooks(
     record((items) => {
       const known = keys.get(call.key)
       if (known !== undefined && known < items.length) {
-        items[known] = { ...items[known], status: "running" }
+        const { output: _output, outputTruncated: _truncated, ...entry } = items[known]
+        items[known] = { ...entry, status: "running" }
         return
       }
       keys.set(call.key, items.length)
@@ -1179,7 +1187,8 @@ function progressHooks(
     const status = result.status === "success" ? "completed" : result.status === "interrupted" ? "interrupted" : "error"
     return record((items) => {
       if (index >= items.length) return
-      items[index] = { ...items[index], status }
+      const { output: _output, outputTruncated: _truncated, ...entry } = items[index]
+      items[index] = { ...entry, status, ...(results ? executeCallPreview(result, shown) : {}) }
     })
   }
   return {
@@ -1519,6 +1528,29 @@ function rowMetadata(metadata: Metadata | undefined) {
 const ROW_STRING_CHARS = 16_000
 const ROW_BUDGET_CHARS = 1_000_000
 const ROW_PREVIEW_CHARS = 200
+
+// Progress resends every child row; keep result text within a separate shared preview budget.
+const ROW_RESULT_BUDGET_CHARS = 256_000
+
+export function executeCallPreview(result: CodeMode.CallResult, shown: { resultChars: number }) {
+  if (result.status === "interrupted") return {}
+  const limit = Math.max(0, Math.min(ROW_STRING_CHARS, ROW_RESULT_BUDGET_CHARS - shown.resultChars))
+  if (limit === 0) return { outputTruncated: true }
+  const value = result.status === "success" ? result.value : result.error
+  try {
+    const text =
+      value instanceof globalThis.Error
+        ? value.message
+        : typeof value === "string"
+          ? value
+          : (JSON.stringify(value) ?? String(value))
+    const output = TextBoundary.head(text, limit)
+    shown.resultChars += output.length
+    return { output, ...(text.length > limit ? { outputTruncated: true } : {}) }
+  } catch {
+    return { outputTruncated: true }
+  }
+}
 
 function capInput(input: Record<string, typeof Schema.Json.Type>, shown: { chars: number }) {
   const cap = (value: typeof Schema.Json.Type): typeof Schema.Json.Type => {

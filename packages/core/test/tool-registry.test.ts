@@ -141,6 +141,38 @@ describe("Code Mode globals", () => {
   )
 })
 
+describe("Code Mode child result previews", () => {
+  for (const enabled of [true, false]) {
+    const flagged = testEffect(
+      registryLayer.pipe(
+        Layer.provide(Layer.succeed(Flag.Overrides, enabled ? "codemode_tool_results" : "-codemode_tool_results")),
+      ),
+    )
+    flagged.effect(`uses the registry's flag when result previews are ${enabled ? "enabled" : "disabled"}`, () =>
+      Effect.gen(function* () {
+        // A snapshot's executor has no service requirements; its caller need not expose the registry's dependencies.
+        expect(Option.isNone(yield* Effect.serviceOption(Flag.Service))).toBe(true)
+        const service = yield* Tool.Service
+        yield* transform(service, { echo: make() }, { codemode: true })
+        const snapshot = yield* service.snapshot()
+        const result = yield* snapshot.execute({
+          ...call("execute"),
+          call: {
+            type: "tool-call",
+            id: "call-preview",
+            name: "execute",
+            input: { code: 'return await tools.echo({ text: "child" })' },
+          },
+        })
+        expect(result.metadata?.toolCalls).toMatchObject([{ tool: "echo", status: "completed" }])
+        if (enabled) expect(result.metadata?.toolCalls).toMatchObject([{ output: '{"text":"child"}' }])
+        if (!enabled) expect(result.metadata?.toolCalls[0]).not.toHaveProperty("output")
+        expect(result.output.toolCalls[0]).not.toHaveProperty("output")
+      }),
+    )
+  }
+})
+
 describe("Tool", () => {
   it.effect("reads the current editor tools by effective name", () =>
     Effect.gen(function* () {

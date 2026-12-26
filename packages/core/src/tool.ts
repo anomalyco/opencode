@@ -662,6 +662,7 @@ const layer = Layer.effect(
                 const tool = CodeModeTool.create({
                   inventory,
                   mode,
+                  resultPreviews: flags.enabled("codemode_tool_results"),
                   executeTool: (name, item, input, context) => run(reachable, item, name, input, context, reachable),
                   permission,
                   services: options?.services,
