@@ -3,6 +3,7 @@ import { LayerNode } from "@opencode/util/effect/layer-node"
 import { Deferred, Effect, Schema, Stream } from "effect"
 import { ChildProcess, ChildProcessSpawner } from "effect/process"
 import { randomBytes } from "node:crypto"
+import { ShutdownDeadline } from "../shutdown-deadline"
 import { selfCommand } from "../util/process"
 
 const Ready = Schema.Struct({ url: Schema.String })
@@ -45,6 +46,20 @@ const makeEndpoint = Effect.fn("cli.standalone.endpoint")(
       Stream.runForEach((line) => Deferred.succeed(readyLine, line)),
       Effect.ensuring(Deferred.fail(readyLine, new Error("Standalone server exited before reporting readiness"))),
       Effect.forkScoped,
+    )
+    yield* Effect.addFinalizer(() =>
+      Effect.gen(function* () {
+        if (!(yield* proc.isRunning)) return
+        // Release the stdin lease before the process finalizer can force-kill the server on Windows.
+        yield* Stream.run(Stream.empty, proc.stdin)
+        yield* proc.exitCode
+      }).pipe(
+        Effect.interruptible,
+        Effect.timeout(ShutdownDeadline.DEADLINE),
+        Effect.catch((error) =>
+          Effect.logWarning("Standalone server did not finish cooperative shutdown; terminating it", { cause: error }),
+        ),
+      ),
     )
     const output = yield* Deferred.await(readyLine)
     const ready = yield* Effect.tryPromise(() => decodeReady(output))
