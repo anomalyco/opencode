@@ -1,6 +1,7 @@
 //! Session and draft row views, inline row actions, and session context menu for New navigation
 //! (`packages/app/src/shell/navigation/{row,row-actions}.tsx`, `opencode#67793`).
 
+use opencode_kit::servers::ServerKey;
 use opencode_feature_settings::new_navigation::RowAction;
 use opencode_i18n::t;
 use opencode_ui::focus::FocusExt;
@@ -456,6 +457,9 @@ fn render_session_row(
                 .hover(if highlighted { p.pressed } else { p.hover })
                 .press(p.pressed)
                 .on_press(move |s: &mut App, tx: &mut Tx| {
+                    if crate::view::splits::drop::take_press(s, &uid_press) {
+                        return;
+                    }
                     if draggable && super::pin_drag::take_press(s, &uid_press) {
                         return;
                     }
@@ -492,7 +496,13 @@ fn render_session_row(
             } else {
                 row_el.non_closable_tab::<App>()
             };
-            let row_el = if draggable { pinned_drag(row_el, sr.uid(), drag_offset, drag_lifted) } else { row_el };
+            let row_el = if draggable {
+                pinned_drag(row_el, &info.server, &info.id, &info.title, sr.uid(), drag_offset, drag_lifted)
+            } else if !sr.archived {
+                split_drag(row_el, &info.server, &info.id, &info.title, sr.uid())
+            } else {
+                row_el
+            };
             if muted || has_draft {
                 let tab_status = match sr.status {
                     Status::Working => Some(rune_kit::shell::TabItemStatus::Busy),
@@ -532,20 +542,36 @@ fn render_session_row(
 }
 /// A pinned row reorders by dragging (`pin_drag.rs`): it reports where it lays out, follows the
 /// pointer above its neighbours while lifted, and steps aside as another passes it.
-fn pinned_drag(row_el: El, uid: &str, offset: f32, lifted: bool) -> El {
+fn pinned_drag(row_el: El, server: &ServerKey, id: &str, title: &str, uid: &str, offset: f32, lifted: bool) -> El {
     let (rect_uid, drag_uid) = (uid.to_owned(), uid.to_owned());
+    let (server, id, title) = (server.clone(), id.to_owned(), crate::tabs::tab_title(title).to_string());
     let row_el = row_el
         .on_layout_tx(move |s: &mut App, rect: [f32; 4], tx: &mut Tx| {
             tx.live_only();
             super::pin_drag::note_rect(s, &rect_uid, rect);
         })
-        .on_drag(move |s: &mut App, d: &mut rune::Drag, tx: &mut Tx| super::pin_drag::on_drag(s, &drag_uid, d, tx))
+        .on_drag(move |s: &mut App, d: &mut rune::Drag, tx: &mut Tx| {
+            // Dropping on the chat splits it, so the reorder is called off.
+            if crate::view::splits::drop::on_drag(s, &server, &id, &title, &drag_uid, d, tx) && d.phase == rune::Phase::Up {
+                d.cancelled = true;
+            }
+            super::pin_drag::on_drag(s, &drag_uid, d, tx)
+        })
         .offset(0.0, offset);
     if lifted {
         row_el.raise().offset_motion(rune::Anim::INSTANT)
     } else {
         row_el.offset_motion(GLIDE)
     }
+}
+
+/// Any other session row can be dragged onto the chat to split it.
+fn split_drag(row_el: El, server: &ServerKey, id: &str, title: &str, uid: &str) -> El {
+    let (server, id, uid) = (server.clone(), id.to_owned(), uid.to_owned());
+    let title = crate::tabs::tab_title(title).to_string();
+    row_el.on_drag(move |s: &mut App, d: &mut rune::Drag, tx: &mut Tx| {
+        crate::view::splits::drop::on_drag(s, &server, &id, &title, &uid, d, tx);
+    })
 }
 
 /// Quantized age bucket for a row's relative timestamp ("now", "5m", "2h", "3d", "2w", "4mo",

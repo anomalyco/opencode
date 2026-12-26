@@ -378,7 +378,7 @@ pub fn app(s: &App, cx: &mut Cx<App>) -> El {
         .w_full().h_full().center()
         // Hovers land and leave at once, like Desktop.
         .hover_motion_within(INSTANT, INSTANT)
-        .child(crate::glitch::wrap(s, zoomed))
+        .child(crate::glitch::wrap(s, zoomed)).children(splits::drop::ghost(s, p))
         // Stays outside `OverlayDispatcher` and `glitch::wrap(zoomed(inner))`: the developer knobs
         // panel must draw above the paused glitch scrubber and outside the zoomed shell subtree.
         .child(crate::knobs::layer(s, p.dark))
@@ -586,7 +586,7 @@ fn shell(s: &App, p: &Pal, cx: &mut Cx<App>, zoom: f32) -> El {
             side.menu.close();
         })
         .child(panel_body)
-        .children(drop_overlay);
+        .children(drop_overlay).child(splits::drop::overlay(s, p));
     #[cfg(not(target_arch = "wasm32"))]
     let page = if split { page } else { crate::dropzone::page(page) };
     let panel = if area.inset_l + area.inset_r + area.inset_b > 0.0 || sb.narrow_bleed_x {

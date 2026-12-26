@@ -12,6 +12,8 @@ use rune_kit::headless::split_drag::{
 };
 use std::cell::Cell;
 
+pub(crate) mod drop;
+
 pub(crate) static SPLITS: Slot<State> = Slot::new();
 const MAX_COLUMNS: usize = 5;
 const HANDLE: f32 = 6.0;
@@ -307,6 +309,23 @@ pub(crate) fn menu(s: &App, existing: Option<Menu>) -> Option<Menu> {
     Some(menu)
 }
 
+/// Turns the single chat into a grid of one pane, ready to be split.
+fn ensure_grid(s: &mut App) {
+    if grid(s).is_none() {
+        let g = Grid {
+            server: crate::servers::runtime::active(s).clone(),
+            columns: vec![Column { width: 1.0, rows: vec![Pane {
+                route: (*s.route).clone(), editor_y: editor_y(s).cloned().unwrap_or_default(),
+            }] }],
+            focus: Position(0, 0),
+            top: 0.5,
+            drag: SplitDragState::Idle,
+            tabs_version: Tracked::version(&s.tabs),
+        };
+        *s.kernel.slots.get_mut(&SPLITS) = State::Split(Box::new(g));
+    }
+}
+
 pub(crate) fn pick(s: &mut App, id: &str, tx: &mut Tx) -> bool {
     if !matches!(id, ACROSS | BELOW | CLOSE) { return false; }
     if !enabled(s) { return true; }
@@ -327,19 +346,7 @@ pub(crate) fn pick(s: &mut App, id: &str, tx: &mut Tx) -> bool {
     let next = Route::Draft(draft.clone());
     let tab = crate::tabs::Tab::draft(draft, s.composer_directory());
     if crate::tabs::sections::on(s) { s.tabs.insert(0, tab); } else { s.tabs.push(tab); }
-    if grid(s).is_none() {
-        let g = Grid {
-            server: crate::servers::runtime::active(s).clone(),
-            columns: vec![Column { width: 1.0, rows: vec![Pane {
-                route: (*s.route).clone(), editor_y: editor_y(s).cloned().unwrap_or_default(),
-            }] }],
-            focus: Position(0, 0),
-            top: 0.5,
-            drag: SplitDragState::Idle,
-            tabs_version: Tracked::version(&s.tabs),
-        };
-        *s.kernel.slots.get_mut(&SPLITS) = State::Split(Box::new(g));
-    }
+    ensure_grid(s);
     step(s, Event::Add(axis, next.clone()));
     activate(s, &next, tx);
     keep_places(s, tx);
