@@ -14,7 +14,7 @@ use wasm_bindgen_futures::JsFuture;
 use super::ProbePolicy;
 use super::machine::{ClockSample, ConnectionSnapshot, PageEffect, PageEvent, PageState, Visibility, page_step};
 use crate::async_task::spawn_async;
-use crate::client::Server;
+use crate::client::{Server, SseStreamFilter};
 use crate::client::worker::CONNECT_TIMEOUT;
 
 /// Hard bound for the non-disruptive `/api/info` resume probe.
@@ -33,13 +33,16 @@ thread_local! {
 pub(in crate::client) struct WebStreamHandle {
     id: u64,
     closed: Arc<AtomicBool>,
+    /// Leaf-locked payload-preparation filter shared with the owning `EventHub`.
+    pub(in crate::client) filter: Arc<SseStreamFilter>,
 }
 
 impl WebStreamHandle {
     pub(super) fn new() -> (Self, u64, Arc<AtomicBool>) {
         let id = NEXT_STREAM_ID.fetch_add(1, Ordering::Relaxed);
         let closed = Arc::new(AtomicBool::new(false));
-        (Self { id, closed: Arc::clone(&closed) }, id, closed)
+        let filter = Arc::new(SseStreamFilter::permissive());
+        (Self { id, closed: Arc::clone(&closed), filter }, id, closed)
     }
 
     pub(in crate::client) fn close(&self) {

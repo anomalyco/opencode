@@ -4,14 +4,9 @@ use std::collections::VecDeque;
 use std::sync::Arc;
 
 use super::HUB_AT;
-#[cfg(not(target_arch = "wasm32"))]
 use super::SseStreamFilter;
-#[cfg(not(target_arch = "wasm32"))]
-use crate::client::ToolEventKind;
-#[cfg(not(target_arch = "wasm32"))]
 use crate::client::sse::ToolNameCache;
-use crate::client::{Incoming, StreamDelta};
-#[cfg(not(target_arch = "wasm32"))]
+use crate::client::{Incoming, StreamDelta, ToolEventKind};
 use crate::model::PreparedToolProgress;
 
 /// Maximum number of newest queued entries scanned when coalescing an incoming event, keeping
@@ -390,17 +385,13 @@ pub(super) fn try_coalesce_stream_event_from(
 }
 
 /// Per-hub state that mirrors watched active tool names and prepares surviving deferred
-/// `Incoming::ToolProgress` payloads after batch coalescing on native streams (zero-sized no-op on
-/// `wasm32`).
+/// `Incoming::ToolProgress` payloads after batch coalescing.
 #[derive(Default)]
 pub(super) struct ProgressPrep {
-    #[cfg(not(target_arch = "wasm32"))]
     filter: Option<Arc<SseStreamFilter>>,
-    #[cfg(not(target_arch = "wasm32"))]
     tool_names: ToolNameCache,
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 impl ProgressPrep {
     pub(super) fn attach_filter(&mut self, filter: &Arc<SseStreamFilter>) {
         filter.set_tool_names_bytes(self.tool_names.estimated_bytes());
@@ -457,33 +448,8 @@ impl ProgressPrep {
     }
 }
 
-#[cfg(target_arch = "wasm32")]
-impl ProgressPrep {
-    #[inline]
-    pub(super) fn track_dropped(&mut self, _items: &[Incoming]) {}
-
-    #[inline]
-    pub(super) fn finish_one(
-        &mut self,
-        _m: &mut Incoming,
-        _prepare: bool,
-        _retired_raw: &mut Vec<Arc<str>>,
-    ) {
-    }
-
-    #[inline]
-    pub(super) fn finish_batch(
-        &mut self,
-        _batch: &mut VecDeque<Incoming>,
-        _prepare: bool,
-        _retired_raw: &mut Vec<Arc<str>>,
-    ) {
-    }
-}
-
 /// Keeps `EventHub`'s mirrored watched-session tool-name cache aligned with stream lifecycle and
 /// tool-event messages processed in FIFO order. Returns `true` when `tool_names` changed.
-#[cfg(not(target_arch = "wasm32"))]
 fn track_tool_name(
     m: &Incoming,
     filter: Option<&SseStreamFilter>,
@@ -549,7 +515,6 @@ fn track_tool_name(
 /// Updates `tool_names` for `m` and, when `prepare_progress` is true, scans a surviving deferred
 /// `Incoming::ToolProgress` frame after batch coalescing. Any unneeded `raw_metadata` `Arc<str>`
 /// is pushed onto `retired_raw` so the caller drops it outside `Fan`'s mutex.
-#[cfg(not(target_arch = "wasm32"))]
 fn finish_tool_progress(
     m: &mut Incoming,
     filter: Option<&SseStreamFilter>,

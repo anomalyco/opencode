@@ -581,16 +581,7 @@ impl EventHub {
         let stream = Some(start_web_events(&server, idle, &events, &wake));
         #[cfg(not(target_arch = "wasm32"))]
         let stream = match start_events(&server, idle, &events, &wake) {
-            Ok(stream) => {
-                {
-                    let mut guard = fan.lock().unwrap_or_else(|e| e.into_inner());
-                    if let Fan::Open { prep, .. } = &mut *guard {
-                        prep.attach_filter(&stream.filter);
-                    }
-                }
-                stream.filter.enable_deferred_tool_progress_prep();
-                Some(stream)
-            }
+            Ok(stream) => Some(stream),
             Err(e) => {
                 use std::io::Write as _;
                 writeln!(std::io::stderr(), "opencode-kit: couldn't start opencode-events task: {e}").ok();
@@ -598,6 +589,15 @@ impl EventHub {
                 None
             }
         };
+        if let Some(stream) = &stream {
+            {
+                let mut guard = fan.lock().unwrap_or_else(|e| e.into_inner());
+                if let Fan::Open { prep, .. } = &mut *guard {
+                    prep.attach_filter(&stream.filter);
+                }
+            }
+            stream.filter.enable_deferred_tool_progress_prep();
+        }
         EventHub { base, fan, stream }
     }
 
@@ -607,8 +607,7 @@ impl EventHub {
     }
 
     /// Shared SSE payload-preparation filter controlling raw JSON retention and watched sessions
-    /// on the native stream worker (`None` if the stream failed to start).
-    #[cfg(not(target_arch = "wasm32"))]
+    /// on the active stream (`None` if the stream failed to start).
     pub fn stream_filter(&self) -> Option<&Arc<SseStreamFilter>> {
         self.stream.as_ref().map(|s| &s.filter)
     }

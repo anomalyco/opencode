@@ -493,7 +493,6 @@ pub(crate) fn live_server_for_key(s: &App, key: &ServerKey) -> Option<ClientServ
 
 /// Visits every parked server half's `(key, source, peer::Link)` without swapping checkouts or
 /// registering tracked reads.
-#[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn visit_parked_stores(
     s: &App,
     mut visit: impl FnMut(&ServerKey, &Source, &peer::Link),
