@@ -20,7 +20,8 @@ pub(super) fn finish(
 ) -> Section {
     // Today can't collapse: at midnight its sessions would slide into a collapsed Yesterday.
     let collapsible = item.heading.is_some() && !matches!(item.heading, Some(SectionHeading::Date(DateSection::Today)));
-    let collapsed = collapsible && input.collapsed.contains(&item.id);
+    // Hidden starts folded: its id in `collapsed` means it was opened.
+    let collapsed = collapsible && input.collapsed.contains(&item.id) != (item.kind == super::SectionKind::Hidden);
     let selected_key = input.selected.as_deref();
     let vhdr_key = format!("nav-vhdr-{}", item.id);
     let (rows, hidden_mark, hidden_sessions, unread, read, running) = match item.entries {

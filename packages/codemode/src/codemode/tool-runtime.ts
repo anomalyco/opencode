@@ -577,10 +577,12 @@ const missError = <R>(root: ToolNode<R>, segments: ReadonlyArray<string>, prepar
       ns ? segments.slice(1).join(" ") : name,
       index,
     )[0]
+    const suggestion = closest ? toolExpression(closest.description.path) : undefined
+    const attempted = suggestion === name ? toolExpression(name) : name
     return toolRuntimeError(
       "UnknownTool",
-      closest
-        ? `Unknown tool '${name}'. Did you mean ${toolExpression(closest.description.path)}?`
+      suggestion !== undefined
+        ? `Unknown tool '${attempted}'. Did you mean ${suggestion}?`
         : `Unknown tool '${name}'.`,
       ["Use search to find available tools."],
     )

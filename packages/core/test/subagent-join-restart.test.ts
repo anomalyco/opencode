@@ -24,6 +24,7 @@ import { AbsolutePath } from "@opencode/core/schema"
 import { Session } from "@opencode/core/session"
 import { SessionContext } from "@opencode/core/session/context"
 import { SessionEvent } from "@opencode/core/session/event"
+import { SessionDoorbell } from "@opencode/core/session/doorbell"
 import { SessionExecution } from "@opencode/core/session/execution"
 import { SessionRestart } from "@opencode/core/session/execution/restart"
 import { SessionInbox } from "@opencode/core/session/inbox"
@@ -60,12 +61,12 @@ type SessionID = SessionSchema.ID
 const sessionID = (value: string) => SessionSchema.ID.make(value)
 const encodeMessage = Schema.encodeSync(SessionMessage.Info)
 
-describe("subagent_join held subagent restart recovery", () => {
+describe("held subagent restart recovery", () => {
   const buildRestart = (
     scope: Scope.Closeable,
     drain: (input: Parameters<SessionRunner.Interface["drain"]>[0]) => Effect.Effect<void>,
     drains: SessionID[] = [],
-    flagOverrides = "subagent_join",
+    flagOverrides?: string,
     resumeScript?: Effect.Effect<Tool.NormalizedResult, Tool.Error>,
   ) =>
     Effect.gen(function* () {
@@ -103,8 +104,7 @@ describe("subagent_join held subagent restart recovery", () => {
         }),
       )
       // Minimal Location services so a seeded Code Mode call can resume in restart tests.
-      const resumeStub =
-        resumeScript === undefined ? undefined : () => Effect.succeed(Option.some(resumeScript))
+      const resumeStub = resumeScript === undefined ? undefined : () => Effect.succeed(Option.some(resumeScript))
       const plugin = Layer.succeed(
         Plugin.Service,
         Plugin.Service.of({
@@ -161,10 +161,13 @@ describe("subagent_join held subagent restart recovery", () => {
           () =>
             // The restart test only needs the Session runner, flag, and Code Mode resume stubs from the Location graph.
             // oxlint-disable-next-line typescript-eslint/no-unsafe-type-assertion
-            Layer.mergeAll(runner, Flag.testLayer([], { overrides: flagOverrides }), plugin, sessionContext, output) as unknown as Layer.Layer<
-              LocationServices,
-              FileSystem.DirectoryNotFoundError
-            >,
+            Layer.mergeAll(
+              runner,
+              Flag.testLayer([], { overrides: flagOverrides }),
+              plugin,
+              sessionContext,
+              output,
+            ) as unknown as Layer.Layer<LocationServices, FileSystem.DirectoryNotFoundError>,
         ),
       )
       return yield* Layer.buildWithScope(
@@ -175,12 +178,7 @@ describe("subagent_join held subagent restart recovery", () => {
           Layer.provide(Layer.succeed(Bus.Service, bus)),
           Layer.provide(Layer.succeed(SessionStore.Service, store)),
           Layer.provide(Layer.succeed(Job.Service, jobs)),
-          Layer.provide(
-            Layer.succeed(
-              SessionInbox.Service,
-              inbox,
-            ),
-          ),
+          Layer.provide(Layer.succeed(SessionInbox.Service, inbox)),
           Layer.provide(
             AppNodeBuilder.build(Instance.node, [LocationServiceMap.node.replace(locations)]).pipe(Layer.fresh),
           ),
@@ -336,6 +334,50 @@ describe("subagent_join held subagent restart recovery", () => {
       const body = messageText(messages[0])
       expect(body).toContain("Second delegation answer")
       expect(body).not.toContain("First delegation answer")
+      expect(yield* jobRows(database, child)).toEqual([])
+    }),
+  )
+
+  it.effect("reports only the latest assistant message when an unclaimed held row has no afterSeq", () =>
+    Effect.gen(function* () {
+      const database = yield* Database.Service
+      const parent = sessionID("ses_restart_missing_cursor_parent")
+      const child = sessionID("ses_restart_missing_cursor_child")
+      yield* seedSessions(database, [parent])
+      yield* seedSessions(database, [child], { parent_id: parent, agent: "explore", title: "Missing cursor" })
+      yield* seedAssistant(database, child, 1, "First delegation answer")
+      yield* seedIdle(database, child, 2, "succeeded")
+      yield* seedAssistant(database, child, 3, "Second delegation answer")
+      yield* seedIdle(database, child, 4, "succeeded")
+      yield* seedAssistant(database, child, 5, "Latest delegation answer")
+      yield* seedIdle(database, child, 6, "succeeded")
+      const notificationID = SessionMessage.ID.create()
+      yield* seedSubagentRow(database, {
+        parent,
+        child,
+        notificationID,
+        status: "running",
+        description: "Missing cursor",
+        timeCreated: 2,
+      })
+
+      const scope = yield* Scope.make()
+      yield* Effect.addFinalizer(() => Scope.close(scope, Exit.void))
+      const context = yield* buildRestart(scope, () => Effect.void)
+      const restart = Context.get(context, SessionRestart.Service)
+      const execution = Context.get(context, SessionExecution.Service)
+      const store = yield* SessionStore.Service
+      yield* restart.resumeSuspendedSessions
+      yield* execution.awaitIdle(parent)
+
+      const messages = (yield* store.messages({ sessionID: parent, order: "asc" })).filter(
+        (message) => message.type === "synthetic",
+      )
+      expect(messages).toHaveLength(1)
+      const body = messageText(messages[0])
+      expect(body).toContain("Latest delegation answer")
+      expect(body).not.toContain("First delegation answer")
+      expect(body).not.toContain("Second delegation answer")
       expect(yield* jobRows(database, child)).toEqual([])
     }),
   )
@@ -536,7 +578,10 @@ describe("subagent_join held subagent restart recovery", () => {
         const release = yield* Deferred.make<void>()
         const resumeScript: Effect.Effect<Tool.NormalizedResult> = Effect.gen(function* () {
           const pending = yield* jobs.unacknowledgedBackground
-          yield* Deferred.succeed(scriptStarted, pending.map((item) => item.id))
+          yield* Deferred.succeed(
+            scriptStarted,
+            pending.map((item) => item.id),
+          )
           yield* Deferred.await(release)
           return { content: [{ type: "text" as const, text: "resumed done" }] }
         })
@@ -547,7 +592,7 @@ describe("subagent_join held subagent restart recovery", () => {
           scope,
           ({ sessionID: id }) => (id === grandchild ? Effect.never : Effect.void),
           drains,
-          "full_codemode,subagent_join",
+          "full_codemode",
           resumeScript,
         )
         yield* Context.get(context, SessionRestart.Service).resumeSuspendedSessions
@@ -616,12 +661,86 @@ describe("subagent_join held subagent restart recovery", () => {
       expect(yield* jobRows(database, grandchild)).toEqual([])
     }),
   )
+
+  it.effect("keeps an unclaimed ringing durable agent() child alive across restart", () =>
+    Effect.gen(function* () {
+      const database = yield* Database.Service
+      const bus = yield* Bus.Service
+      const jobs = yield* Job.Service
+      const inbox = yield* SessionInbox.Service
+      const parent = sessionID("ses_restart_ring_parent")
+      const child = sessionID("ses_restart_ring_child")
+      const runID = "cm_restart_ring"
+      yield* seedSessions(database, [parent], { time_suspended: Date.now() })
+      yield* seedSessions(database, [child], {
+        parent_id: parent,
+        agent: "general",
+        doorbell: true,
+        metadata: { [CodeModeAgents.METADATA_KEY]: { childID: child, structured: false, kind: "agent", runID } },
+      })
+      yield* seedRunningExecute(bus, parent, "call-execute", runID)
+      yield* inbox.admit({
+        id: SessionMessage.ID.create(),
+        sessionID: child,
+        item: { type: "user", payload: { text: "wake child" }, delivery: "steer" },
+      })
+      const release = yield* Deferred.make<void>()
+      const resumeScript: Effect.Effect<Tool.NormalizedResult> = Effect.gen(function* () {
+        yield* jobs.unacknowledgedBackground
+        yield* Deferred.await(release)
+        return { content: [{ type: "text" as const, text: "resumed done" }] }
+      })
+      const drains: SessionID[] = []
+      const scope = yield* Scope.make()
+      yield* Effect.addFinalizer(() => Scope.close(scope, Exit.void))
+      const context = yield* buildRestart(scope, () => Effect.void, drains, "full_codemode", resumeScript)
+      const execution = Context.get(context, SessionExecution.Service)
+      yield* Context.get(context, SessionRestart.Service).resumeSuspendedSessions
+      yield* execution.awaitIdle(child)
+      yield* Deferred.succeed(release, undefined)
+
+      expect(drains).toContain(child)
+      expect(yield* SessionDoorbell.peek(database.db, child)).toBe(false)
+      expect(yield* claimValue(database, child)).toBeNull()
+      expect(yield* SessionInbox.list(database.db, child)).toEqual([])
+    }),
+  )
+
+  it.effect("abandons a cancelled suspended child on restart", () =>
+    Effect.gen(function* () {
+      const database = yield* Database.Service
+      const parent = sessionID("ses_restart_cancel_parent")
+      const child = sessionID("ses_restart_cancel_child")
+      yield* seedSessions(database, [parent])
+      yield* seedSessions(database, [child], { parent_id: parent, agent: "explore", time_suspended: Date.now() })
+      yield* seedSubagentRow(database, {
+        parent,
+        child,
+        notificationID: SessionMessage.ID.create(),
+        status: "cancelled",
+        description: "cancelled child",
+        timeCreated: 1,
+      })
+      const drains: SessionID[] = []
+      const scope = yield* Scope.make()
+      yield* Effect.addFinalizer(() => Scope.close(scope, Exit.void))
+      const context = yield* buildRestart(scope, () => Effect.void, drains)
+      const execution = Context.get(context, SessionExecution.Service)
+      yield* Context.get(context, SessionRestart.Service).resumeSuspendedSessions
+      yield* execution.awaitIdle(child)
+      expect(drains).not.toContain(child)
+      expect(yield* claimValue(database, child)).toBeNull()
+      expect(yield* jobRows(database, child)).toEqual([])
+    }),
+  )
 })
 
 function seedSessions(
   database: Database.Service["Service"],
   sessionIDs: ReadonlyArray<SessionID>,
-  values: Partial<Pick<typeof SessionTable.$inferInsert, "parent_id" | "title" | "metadata" | "time_suspended">> & {
+  values: Partial<
+    Pick<typeof SessionTable.$inferInsert, "parent_id" | "title" | "metadata" | "time_suspended" | "doorbell">
+  > & {
     readonly agent?: string
   } = {},
 ) {
@@ -646,6 +765,7 @@ function seedSessions(
           ...(rest.parent_id ? { parent_id: rest.parent_id } : {}),
           ...(rest.metadata ? { metadata: rest.metadata } : {}),
           ...(rest.time_suspended === undefined ? {} : { time_suspended: rest.time_suspended }),
+          ...(rest.doorbell === undefined ? {} : { doorbell: rest.doorbell }),
           ...(agent ? { agent: Agent.ID.make(agent) } : {}),
         })),
       )
@@ -654,12 +774,7 @@ function seedSessions(
   })
 }
 
-function seedAssistant(
-  database: Database.Service["Service"],
-  sessionID: SessionID,
-  seq: number,
-  text: string,
-) {
+function seedAssistant(database: Database.Service["Service"], sessionID: SessionID, seq: number, text: string) {
   const id = SessionMessage.ID.make(`msg_seed_${sessionID}_${seq}`)
   const {
     id: _,

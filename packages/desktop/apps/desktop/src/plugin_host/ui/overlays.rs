@@ -33,7 +33,7 @@ pub(in crate::plugin_host) fn eval_composer_pill_impl(
                 let dir = ctx.new_str(directory);
                 ctx.obj_set_str(obj, "sessionId", sid);
                 ctx.obj_set_str(obj, "directory", dir);
-                vec![obj]
+                [obj]
             },
             |ctx, val| {
                 if val.is_nullish() {
@@ -181,10 +181,14 @@ pub(in crate::plugin_host) fn popover_view_impl(app: &App, p: &Pal) -> Vec<El> {
         };
         // For `renderMenu`, the host keeps only the frame; for `rows`, it renders a standard
         // popover menu. In both cases the view's title (else its label) names it (`plugin-pills.tsx`).
-        let card = col()
+        let mut card = col()
             .key(if sid.is_empty() { ["plugin-pill-popover-", key].concat() } else { ["plugin-pill-popover-", sid, "-", key].concat() })
             .role(role)
             .label(name)
+            .focusable(true)
+            .tab_index(-1)
+            .no_focus_ring()
+            .focus_return(anchor.clone())
             .w(320.0)
             // `w-80 p-1` inside a 0.5 transparent border (`[data-composer-pill-panel]`).
             .padding(4.5)
@@ -193,6 +197,10 @@ pub(in crate::plugin_host) fn popover_view_impl(app: &App, p: &Pal) -> Vec<El> {
             .elevate(p.floating)
             .on_press(|_: &mut App| {})
             .child(content);
+        // Scoped to the bundled `goal` pill so third-party `renderMenu` popovers stay unaffected without expanding the plugin spec.
+        if role == "dialog" && key == "goal.goal" {
+            card = card.described_by("pill-summary");
+        }
         return wrap_popover_modal(app, vec![scrim, crate::popover::place(&app.diag.knobs, card, anchor, rune::Side::Top, rune::Align::Start, 8.0)]);
     }
     let Overlay::Popover { anchor, point, offset, side, align, gap, flyout, .. } = &app.plugins.overlay else { return Vec::new() };
@@ -214,7 +222,7 @@ pub(in crate::plugin_host) fn popover_view_impl(app: &App, p: &Pal) -> Vec<El> {
         data.clone()
     };
     let content = render(app, p, i, &["popover:", id.as_str()].concat(), &f, map([("data", data)]));
-    let mut content = col().key(["plugin-popover-", key].concat()).on_press(|_: &mut App| {}).child(content);
+    let mut content = col().key(["plugin-popover-", key].concat()).on_background_press(|_: &mut App| {}).child(content);
     if key == "browser.site" {
         content = content.motion(rune::Spring::NONE).instant_changes();
     }
@@ -279,7 +287,7 @@ fn flyout_view(app: &App, p: &Pal, i: usize, flyout: &Flyout) -> Option<El> {
             requests::step_flyout(s, None, FlyoutEvent::Settled, tx);
         })
         .child(content);
-    Some(col().key(["plugin-flyout-", key].concat()).anchored(list.row.clone(), list.side, rune::Align::Start, 6.0).on_press(|_: &mut App| {}).child(body))
+    Some(col().key(["plugin-flyout-", key].concat()).anchored(list.row.clone(), list.side, rune::Align::Start, 6.0).on_background_press(|_: &mut App| {}).child(body))
 }
 
 /// The open plugin dialog's card sized for `win`, without its modal scrim or focus trap (for

@@ -1,13 +1,20 @@
 //! The connection's workers: the serial fetch queue answering `Request`s, the serial write queue
 //! running `Write`s, and the shared event stream reactor, each waking the window when data lands.
 
+mod writes;
+
 use std::ops::ControlFlow;
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::Duration;
 
 use rune_core::Waker;
 use rune_core::machine::Effects;
-use crate::async_task::{AsyncQueue, async_queue, spawn_async};
+use crate::async_task::{AsyncQueue, async_queue};
+
+use self::writes::handle_write_boxed;
+#[cfg(target_arch = "wasm32")]
+#[doc(hidden)]
+pub use self::writes::{install_rewind_write_hook, install_session_menu_write_hook};
 
 use super::{Incoming, Request, Server, Write, list};
 use crate::wire_error::{WireError, WireKind};
@@ -18,11 +25,6 @@ pub(super) const CONNECT_TIMEOUT: Duration = Duration::from_secs(2);
 /// Official `reconnectDelay = 1_000` (`packages/client/src/solid/connection.ts:33`): flat 1 s
 /// delay between failed or dropped stream attempts, and the minimum uptime that resets `attempt`.
 pub(super) const RECONNECT_DELAY_MS: u64 = 1_000;
-/// Official `SEQUENCE_HANDOFF_MS = 250` (`packages/client/src/solid/data.ts:329-348`): how long a
-/// session's serial write lane waits for a blocking `/shell` or `/command` execution POST before
-/// releasing the lane so subsequent writes are not starved while the command runs.
-#[cfg(not(target_arch = "wasm32"))]
-const SEQUENCE_HANDOFF_MS: u64 = 250;
 
 /// Page size of [`SESSION_INDEX_PATH`] (`HOME_SESSION_PAGE_LIMIT = 500`,
 /// `packages/app/src/home/sessions/index.ts:9`).
@@ -373,329 +375,6 @@ pub fn connect_with_idle(server: Server, wake: Waker, idle: Duration) -> (AsyncQ
     read_events(&server, idle, &inbox_tx, &wake);
     (req_tx, write_tx, inbox)
 }
-/// Fail-open new-session prompt gate on the owning `Server`'s write thread (`<= 1 s` hard ceiling).
-///
-/// Invariant: no prompt is ever held longer than `PROMPT_GATE_TIMEOUT_MS` (1 s), dropped,
-/// duplicated, reordered, or sent to another server regardless of window close, tab switch,
-/// server switch, app quit, or panic. Dropping or sending on `release` wakes `recv_timeout`
-/// immediately and posts the prompt straight onto this worker's own `Server`.
-#[cfg(not(target_arch = "wasm32"))]
-fn wait_after_create(inbox_tx: &Sender<Incoming>, wake: &Waker, info: &crate::model::SessionInfo) {
-    let (tx, rx) = std::sync::mpsc::channel::<()>();
-    if inbox_tx
-        .send(Incoming::PromptGate {
-            session: info.id.to_string(),
-            directory: info.directory.clone(),
-            release: tx,
-        })
-        .is_ok()
-    {
-        wake();
-        rx.recv_timeout(Duration::from_millis(crate::browser_rpc::PROMPT_GATE_TIMEOUT_MS)).ok();
-    }
-}
-
-#[cfg(target_arch = "wasm32")]
-fn wait_after_create(_inbox_tx: &Sender<Incoming>, _wake: &Waker, _info: &crate::model::SessionInfo) {}
-
-/// Whether a held write may go: its gate's answer (`false` when the gate is gone), or at once.
-fn released(gate: &mut Option<std::sync::mpsc::Receiver<bool>>) -> bool {
-    gate.take().is_none_or(|g| g.recv().unwrap_or(false))
-}
-
-fn fail_msg(prompt_id: Option<(String, String)>, error: WireError) -> Incoming {
-    match prompt_id {
-        Some((session, id)) => Incoming::SendFailed { session, id, error },
-        None => Incoming::Failed(error),
-    }
-}
-
-/// Delivers the settlement of a handed-off `/shell` or `/command` execution POST to the inbox.
-fn deliver_exec_result(result: Result<(), WireError>, prompt_id: Option<(String, String)>, inbox_tx: &Sender<Incoming>, wake: &Waker) {
-    match result {
-        Ok(()) => if let Some((session, id)) = prompt_id { inbox_tx.send(Incoming::PromptAccepted { session, id }).ok(); },
-        Err(e) => { inbox_tx.send(fail_msg(prompt_id, e)).ok(); }
-    }
-    wake();
-}
-
-/// Runs a long-running execution POST (`POST /shell` or `POST /command`) on its own task and
-/// releases the session write lane after `SEQUENCE_HANDOFF_MS` (250 ms) on native targets (or after
-/// the spawned task's first poll on `wasm32`), matching `packages/client/src/solid/data.ts:329-348`.
-///
-/// Returns `None` once handed off (the spawned task delivers `PromptAccepted` / `SendFailed` /
-/// `Failed` + `wake()` when it settles), or `Some(result)` if spawning failed and the work ran
-/// inline on the lane instead.
-#[cfg(not(target_arch = "wasm32"))]
-async fn handoff_exec<F, Fut>(work: F, prompt_id: Option<(String, String)>, inbox_tx: &Sender<Incoming>, wake: &Waker) -> Option<Result<(), WireError>>
-where
-    F: FnOnce() -> Fut + Send + 'static,
-    Fut: std::future::Future<Output = Result<(), WireError>> + Send + 'static,
-{
-    let slot = std::sync::Arc::new(std::sync::Mutex::new(Some(work)));
-    let (task_slot, task_inbox, task_wake) = (slot.clone(), inbox_tx.clone(), wake.clone());
-    let (done_tx, done_rx) = channel::<()>();
-    let spawned = spawn_async("opencode-write-exec", async move {
-        let run = task_slot.lock().unwrap_or_else(|e| e.into_inner()).take();
-        let Some(run) = run else { return };
-        deliver_exec_result(run().await, prompt_id, &task_inbox, &task_wake);
-        done_tx.send(()).ok();
-    });
-    if spawned.is_err() {
-        let run = slot.lock().unwrap_or_else(|e| e.into_inner()).take()?;
-        return Some(run().await);
-    }
-    done_rx.recv_timeout(Duration::from_millis(SEQUENCE_HANDOFF_MS)).ok();
-    None
-}
-
-#[cfg(target_arch = "wasm32")]
-async fn handoff_exec<F, Fut>(work: F, prompt_id: Option<(String, String)>, inbox_tx: &Sender<Incoming>, wake: &Waker) -> Option<Result<(), WireError>>
-where
-    F: FnOnce() -> Fut + 'static,
-    Fut: std::future::Future<Output = Result<(), WireError>> + 'static,
-{
-    use std::cell::RefCell;
-    use std::rc::Rc;
-    use std::task::Poll;
-
-    type Started = Rc<RefCell<(bool, Option<std::task::Waker>)>>;
-    struct StartedGuard(Started);
-    impl StartedGuard {
-        fn signal(&self) {
-            let waiter = {
-                let mut st = self.0.borrow_mut();
-                if st.0 { return; }
-                st.0 = true;
-                st.1.take()
-            };
-            if let Some(w) = waiter { w.wake(); }
-        }
-    }
-    impl Drop for StartedGuard {
-        fn drop(&mut self) { self.signal(); }
-    }
-
-    let started: Started = Rc::new(RefCell::new((false, None)));
-    let (task_inbox, task_wake, task_started) = (inbox_tx.clone(), wake.clone(), Rc::clone(&started));
-    let spawned = spawn_async("opencode-write-exec", async move {
-        let guard = StartedGuard(task_started);
-        let mut fut = std::pin::pin!(work());
-        let res = std::future::poll_fn(|cx| {
-            let poll = fut.as_mut().poll(cx);
-            guard.signal();
-            poll
-        })
-        .await;
-        deliver_exec_result(res, prompt_id, &task_inbox, &task_wake);
-    });
-    if spawned.is_err() { return None; }
-    std::future::poll_fn(|cx| {
-        let mut st = started.borrow_mut();
-        if st.0 { return Poll::Ready(()); }
-        st.1 = Some(cx.waker().clone());
-        Poll::Pending
-    })
-    .await;
-    None
-}
-
-async fn handle_write(w: Write, server: Server, inbox_tx: Sender<Incoming>, wake: Waker) -> ControlFlow<()> {
-    #[cfg(not(target_arch = "wasm32"))]
-    let (mut gate, w) = match w {
-        Write::Gated { gate, write } => (Some(gate), *write),
-        w => (None, w),
-    };
-    #[cfg(target_arch = "wasm32")]
-    let mut gate: Option<std::sync::mpsc::Receiver<bool>> = None;
-    // Every gated write but a plain send waits for its row first: they change the server
-    // before they post the prompt (a session made, a revert committed).
-    if !matches!(w, Write::Send { .. }) && !released(&mut gate) {
-        return ControlFlow::Continue(());
-    }
-    let (ticket, w) = match w {
-        Write::Tracked { ticket, write } => (Some(ticket), *write),
-        w => (None, w),
-    };
-    let mut forked = None;
-    let mut prompt_id = match &w {
-        Write::Send { session, prompt }
-        | Write::SendFromRevert { session, prompt }
-        | Write::StartAs { session, prompt, .. }
-        | Write::StartInNewWorktree { session, prompt, .. } => prompt.id.clone().map(|id| (session.clone(), id)),
-        Write::Start { prompt, .. } => prompt.id.clone().map(|id| (String::new(), id)),
-        Write::Shell { session, id, .. } => id.clone().map(|id| (session.clone(), id)),
-        _ => None,
-    };
-    let request_id = match &w {
-        Write::Permission { request, .. } => Some(request.clone()),
-        Write::Form { form, .. } | Write::CancelForm { form, .. } => Some(form.clone()),
-        _ => None,
-    };
-    let secret_form = match &w {
-        Write::SaveSecretForm { form, name, .. } => Some((form.clone(), name.clone())),
-        _ => None,
-    };
-    let session_write = match &w {
-        Write::Rename { session, title } => Some(serde_json::json!({ "kind": "rename", "sessionID": session, "title": title })),
-        Write::Delete(session) => Some(serde_json::json!({ "kind": "delete", "sessionID": session })),
-        Write::Archive(session) => Some(serde_json::json!({ "kind": "archive", "sessionID": session })),
-        Write::Unarchive(session) => Some(serde_json::json!({ "kind": "unarchive", "sessionID": session })),
-        _ => None,
-    };
-    let result = match w {
-        Write::Prompt { session, text } => server.send_prompt(&session, &text).await,
-        Write::Permission { session, request, decision } => server.reply_permission(&session, &request, &decision).await,
-        Write::Form { session, form, answer, directory } => server.reply_form_in(&session, &form, answer, directory.as_deref()).await,
-        Write::CancelForm { session, form, directory } => server.cancel_form_in(&session, &form, directory.as_deref()).await,
-        Write::SaveSecretForm { name, value, scope, project_id, session, form, directory } => match server.set_secret(&name, &value, scope, project_id.as_deref()).await {
-            Ok(_) => server.reply_form_in(&session, &form, serde_json::json!({ "status": "saved", "scope": scope.as_str() }), directory.as_deref()).await,
-            Err(e) => Err(e),
-        },
-        Write::Interrupt(session) => server.stop(&session).await.map(|interrupted| {
-            if let (Some(interrupted), Some(ticket)) = (interrupted, &ticket) {
-                inbox_tx.send(Incoming::InterruptAcknowledged { session, attempt: ticket.attempt, interrupted }).ok();
-            }
-        }),
-        Write::Create { directory, text } => match server.create_session(&directory).await {
-            Ok(info) => {
-                wait_after_create(&inbox_tx, &wake, &info);
-                server.send_prompt(&info.id, &text).await.map(|()| { inbox_tx.send(Incoming::Created(info)).ok(); })
-            }
-            Err(e) => Err(e),
-        },
-        Write::Send { session, prompt } => {
-            // A send makes its request while its row commits, and posts it once it has.
-            let request = server.prepare(&session, &prompt).await;
-            if !released(&mut gate) {
-                return ControlFlow::Continue(());
-            }
-            if prompt.command.is_some() && ticket.is_none() {
-                match server.apply_choice(&session, &prompt).await {
-                    Err(e) => Err(e),
-                    Ok(()) => {
-                        let srv = server.clone();
-                        match handoff_exec(move || async move { srv.post_prepared(&session, &prompt, request).await.map(|_| ()) }, prompt_id.clone(), &inbox_tx, &wake).await {
-                            Some(res) => res,
-                            None => return ControlFlow::Continue(()),
-                        }
-                    }
-                }
-            } else {
-                server.send_prepared(&session, &prompt, request).await.map(|_| ())
-            }
-        }
-        Write::Start { directory, prompt } => match server.create_session(&directory).await {
-            Err(e) => Err(e),
-            Ok(mut info) => {
-                wait_after_create(&inbox_tx, &wake, &info);
-                if let Some(agent) = &prompt.agent { info.agent = crate::model::intern_agent_opt(agent); }
-                if let Some(m) = &prompt.model { info.model = crate::model::intern_model_opt(m.clone()); }
-                prompt_id = prompt.id.clone().map(|id| (info.id.to_string(), id));
-                inbox_tx.send(Incoming::Created(info.clone())).ok();
-                wake();
-                if prompt.command.is_some() && ticket.is_none() {
-                    let request = server.prepare(&info.id, &prompt).await;
-                    match server.apply_choice(&info.id, &prompt).await {
-                        Err(e) => Err(e),
-                        Ok(()) => {
-                            let (srv, sid) = (server.clone(), info.id);
-                            match handoff_exec(move || async move { srv.post_prepared(&sid, &prompt, request).await.map(|_| ()) }, prompt_id.clone(), &inbox_tx, &wake).await {
-                                Some(res) => res,
-                                None => return ControlFlow::Continue(()),
-                            }
-                        }
-                    }
-                } else {
-                    server.send(&info.id, &prompt).await.map(|_| ())
-                }
-            }
-        },
-        Write::StartAs { session, directory, prompt } => server
-            .start_as(&session, &directory, &prompt, |info| wait_after_create(&inbox_tx, &wake, info))
-            .await
-            .map(|info| { inbox_tx.send(Incoming::Created(info)).ok(); }),
-        Write::StartInNewWorktree { session, project, from, branch, prompt } => {
-            let made = || { inbox_tx.send(Incoming::WorktreeCreated { project: project.clone() }).ok(); };
-            server.start_in_new_worktree(&session, &project, &from, branch.as_deref(), &prompt, made, |info| wait_after_create(&inbox_tx, &wake, info))
-                .await
-                .map(|info| { inbox_tx.send(Incoming::Created(info)).ok(); })
-        }
-        Write::Cancel { session, item } => server.cancel_inbox(&session, &item).await,
-        Write::Deliver { session, item, delivery } => server.set_delivery(&session, &item, delivery).await,
-        Write::Shell { session, id, command } if ticket.is_none() => {
-            let srv = server.clone();
-            match handoff_exec(move || async move { srv.shell(&session, id.as_deref(), &command).await }, prompt_id.clone(), &inbox_tx, &wake).await {
-                Some(res) => res,
-                None => return ControlFlow::Continue(()),
-            }
-        }
-        Write::Shell { session, id, command } => server.shell(&session, id.as_deref(), &command).await,
-        Write::Rename { session, title } => server.rename_session(&session, &title).await,
-        Write::Delete(session) => server.delete_session(&session).await,
-        Write::Archive(session) => server.archive(&session).await,
-        Write::Unarchive(session) => server.unarchive(&session).await,
-        Write::View { session, idle } => server.view(&session, idle).await,
-        Write::Metadata { session, metadata } => server.set_metadata(&session, metadata).await,
-        Write::Background { session, quiet } => server.background(&session).await.or_else(|e| if quiet { Ok(()) } else { Err(e) }),
-        Write::Compact { session, id, model } => server.compact(&session, &id, model.as_ref()).await,
-        Write::Reload => server.write("POST", "/api/location/reload", None).await
-            .map(|_| { inbox_tx.send(Incoming::Status("Configuration reloaded".into())).ok(); }),
-        Write::OpenProject { directory, start_session } => {
-            let requested = directory.clone();
-            let opened = match server.open_project(&directory).await {
-                Ok((location, projects)) if start_session => server.create_session(&location.directory).await.map(|s| (location, projects, Some(s))),
-                Ok((location, projects)) => Ok((location, projects, None)),
-                Err(e) => Err(e),
-            };
-            match opened {
-                Ok((location, projects, session)) => { inbox_tx.send(Incoming::ProjectOpened { requested, location, projects, session }).ok(); }
-                Err(error) => { inbox_tx.send(Incoming::ProjectOpenFailed { directory: requested, error }).ok(); }
-            }
-            Ok(())
-        }
-        Write::RevertStage { session, message, settle } => {
-            if settle { server.revert_to(&session, &message).await } else { server.revert_stage(&session, &message).await }.map(|_| ())
-        }
-        Write::RevertClear(session) => server.revert_clear(&session).await,
-        Write::RevertCommit(session) => server.revert_commit(&session).await,
-        Write::SendFromRevert { session, prompt } if prompt.command.is_some() && ticket.is_none() => match server.prepare_from_revert(&session, &prompt).await {
-            Err(e) => Err(e),
-            Ok(request) => {
-                let srv = server.clone();
-                match handoff_exec(move || async move { srv.post_prepared(&session, &prompt, request).await.map(|_| ()) }, prompt_id.clone(), &inbox_tx, &wake).await {
-                    Some(res) => res,
-                    None => return ControlFlow::Continue(()),
-                }
-            }
-        },
-        Write::SendFromRevert { session, prompt } => server.send_from_revert(&session, &prompt).await.map(|_| ()),
-        Write::Fork { session, before } => server.fork_session(&session, before.as_deref()).await.map(|session| forked = Some(session)),
-        Write::Tracked { .. } => Err("a tracked write can't track another".into()),
-        #[cfg(not(target_arch = "wasm32"))]
-        Write::Gated { .. } => Err("a gated write can't hold another".into()),
-    };
-    let finish = |msg: Incoming| if inbox_tx.send(msg).is_err() { ControlFlow::Break(()) } else { wake(); ControlFlow::Continue(()) };
-    if let Some(ticket) = ticket {
-        return finish(Incoming::Settled { ticket, result: result.map(|()| forked) });
-    }
-    if let Some((form, name)) = secret_form {
-        return finish(Incoming::SecretFormSettled { form, name, error: result.err() });
-    }
-    if result.is_ok() {
-        if let Some(id) = &request_id { inbox_tx.send(Incoming::RequestReplied(id.clone())).ok(); }
-        if let Some((session, id)) = &prompt_id { inbox_tx.send(Incoming::PromptAccepted { session: session.clone(), id: id.clone() }).ok(); }
-    }
-    if let Some(mut data) = session_write {
-        data["ok"] = serde_json::json!(result.is_ok());
-        return finish(Incoming::SessionWrite { data, error: result.err() });
-    }
-    if let Err(e) = result {
-        return finish(fail_msg(prompt_id, e));
-    }
-    wake();
-    ControlFlow::Continue(())
-}
 
 async fn handle_request(r: Request, server: Server, inbox_tx: Sender<Incoming>, wake: Waker) -> ControlFlow<()> {
     let send = |m: Incoming| { let ok = inbox_tx.send(m).is_ok(); wake(); ok };
@@ -704,7 +383,7 @@ async fn handle_request(r: Request, server: Server, inbox_tx: Sender<Incoming>, 
         Request::Session(id) => send_res(server.read_message_page(&format!("/api/session/{id}/message?limit=80&order=desc"), true, false).await.map(|(page, _)| Incoming::Messages { session: id, messages: page.messages })),
         Request::Sessions { epoch } => send_res(server.fetch_sessions(SESSION_INDEX_PATH).await.map(|sessions| Incoming::Sessions { sessions, epoch })),
         Request::Projects => send_res(server.projects().await.map(Incoming::Projects)),
-        Request::DefaultDirectory => server.get_json_with("/api/location", crate::project::parse_location_bytes).await.ok().flatten().is_none_or(|loc| send(Incoming::DefaultDirectory(loc.directory))),
+        Request::DefaultDirectory(seq) => send(Incoming::DefaultDirectory(seq, server.get_json_with("/api/location", crate::project::parse_location_bytes).await.ok().flatten().map_or_else(String::new, |loc| loc.directory))),
         Request::Flags { directory, req } => { let outcome = server.flags(directory.as_deref()).await; send(Incoming::Flags { directory, req, outcome }) }
         Request::Info(id) => send_res(server.fetch_session(&id).await.map(Incoming::Info)),
         Request::Lookup(id) => match server.fetch_session(&id).await {
@@ -760,7 +439,7 @@ pub(super) fn spawn_workers(server: &Server, inbox_tx: &Sender<Incoming>, wake: 
                         queue: async_queue("opencode-write-session", move |(item, active)| {
                             let (s, i, wk) = (s.clone(), i.clone(), wk.clone());
                             async move {
-                                let flow = handle_write(item, s, i, wk).await;
+                                let flow = handle_write_boxed(item, s, i, wk).await;
                                 drop(active);
                                 flow
                             }
@@ -782,7 +461,7 @@ pub(super) fn spawn_workers(server: &Server, inbox_tx: &Sender<Incoming>, wake: 
             let (s, i, wk) = (server.clone(), inbox_tx.clone(), wake.clone());
             async move {
                 match fallback {
-                    Some(item) => handle_write(item, s, i, wk).await,
+                    Some(item) => handle_write_boxed(item, s, i, wk).await,
                     None => ControlFlow::Continue(()),
                 }
             }

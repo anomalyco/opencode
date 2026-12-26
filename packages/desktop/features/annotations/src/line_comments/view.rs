@@ -20,12 +20,17 @@ use std::rc::Rc;
 
 use opencode_ui::focus::FocusExt;
 use opencode_ui::popup::{Item, Menu, PopupHost, menu_button as ui_menu_button, open as ui_popup_open};
+use opencode_ui::virtual_key::with_prefixed_key;
 use rune::{Color, Cursor, Drag, El, Icon, Phase, TextStyle, Tx, col, el, icon, row, text};
 use session_view::palette::{Elevate as _, Pal};
-use session_view::style::INSTANT;
 
 use super::machine::{Event, GripEvent};
+#[cfg(target_arch = "wasm32")]
+use super::HostCast;
 use super::{CommentMenuPick, LineComment, LineCommentsHost, Range, Spot, Surface, line_comment};
+#[cfg(target_arch = "wasm32")]
+use editor::{HostRef, editor_v1_with, editor_v2_with};
+#[cfg(not(target_arch = "wasm32"))]
 use editor::{editor_v1, editor_v2};
 
 /// `line-comment-v2-textarea` and `-text`: 13 at 440 on `--line-height-compact`.
@@ -85,8 +90,37 @@ pub fn popup_menu_button<H: LineCommentsHost + PopupHost + 'static>(
 /// The boxes under line `line` on `side` of `spot`'s file: its saved comments in the order they
 /// were written (one being edited as its editor), then the new comment's editor.
 pub fn annotations<H: LineCommentsHost + 'static>(s: &H, p: &Pal, spot: &Spot, side: rune_kit::diff::Side, line: u32) -> Vec<El> {
-    let Some(session) = s.line_comments().session_matching(&spot.server, &spot.session, |a, b| s.same_peer_key(a, b)) else {
-        return draft_box::<H>(s, p, spot, side, line).into_iter().collect();
+    #[cfg(target_arch = "wasm32")]
+    { annotations_with(s, p, spot, side, line, HostCast::<H>::of()) }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let Some(session) = s.line_comments().session_matching(&spot.server, &spot.session, |a, b| s.same_peer_key(a, b)) else {
+            return draft_box::<H>(s, p, spot, side, line).into_iter().collect();
+        };
+        let mode = session.mode(spot.surface, &spot.path);
+        let narrow = spot.surface == Surface::Narrow;
+        let mut out: Vec<El> = session
+            .on_file(&spot.path)
+            .filter(|c| c.selection.anchor_side() == side && c.selection.anchor_line() == line)
+            .map(|c| match mode.editing(&c.id) {
+                Some(draft) if narrow => editor_v1::<H>(s, p, spot, draft, c.selection.label(), opencode_i18n::t!("common.save"), Some(&c.id)),
+                Some(draft) => editor_v2::<H>(s, p, spot, draft, opencode_i18n::t!("common.save"), Some(&c.id)),
+                None if narrow => card_v1::<H>(s, p, spot, c),
+                None => card_v2::<H>(s, p, spot, c),
+            })
+            .collect();
+        out.extend(draft_box::<H>(s, p, spot, side, line));
+        out
+    }
+}
+
+/// Like [`annotations`], taking [`HostCast`] so a lazy `wasm32` UI chunk never binds `H` to
+/// [`LineCommentsHost`] or emits a `<H as LineCommentsHost>` vtable reference.
+#[cfg(target_arch = "wasm32")]
+pub fn annotations_with<H: 'static>(s: &H, p: &Pal, spot: &Spot, side: rune_kit::diff::Side, line: u32, cast: HostCast<H>) -> Vec<El> {
+    let host = (cast.as_ref)(s);
+    let Some(session) = host.line_comments().session_matching(&spot.server, &spot.session, |a, b| host.same_peer_key(a, b)) else {
+        return draft_box_with::<H>(s, cast, p, spot, side, line).into_iter().collect();
     };
     let mode = session.mode(spot.surface, &spot.path);
     let narrow = spot.surface == Surface::Narrow;
@@ -94,16 +128,17 @@ pub fn annotations<H: LineCommentsHost + 'static>(s: &H, p: &Pal, spot: &Spot, s
         .on_file(&spot.path)
         .filter(|c| c.selection.anchor_side() == side && c.selection.anchor_line() == line)
         .map(|c| match mode.editing(&c.id) {
-            Some(draft) if narrow => editor_v1::<H>(s, p, spot, draft, c.selection.label(), opencode_i18n::t!("common.save"), Some(&c.id)),
-            Some(draft) => editor_v2::<H>(s, p, spot, draft, opencode_i18n::t!("common.save"), Some(&c.id)),
-            None if narrow => card_v1::<H>(s, p, spot, c),
-            None => card_v2::<H>(s, p, spot, c),
+            Some(draft) if narrow => editor_v1_with::<H>(HostRef { host: s, cast }, p, spot, draft, c.selection.label(), opencode_i18n::t!("common.save"), Some(&c.id)),
+            Some(draft) => editor_v2_with::<H>(HostRef { host: s, cast }, p, spot, draft, opencode_i18n::t!("common.save"), Some(&c.id)),
+            None if narrow => card_v1_with::<H>(s, cast, p, spot, c),
+            None => card_v2_with::<H>(s, cast, p, spot, c),
         })
         .collect();
-    out.extend(draft_box::<H>(s, p, spot, side, line));
+    out.extend(draft_box_with::<H>(s, cast, p, spot, side, line));
     out
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn draft_box<H: LineCommentsHost + 'static>(s: &H, p: &Pal, spot: &Spot, side: rune_kit::diff::Side, line: u32) -> Option<El> {
     let mode = s.line_comments().mode_matching(spot, |a, b| s.same_peer_key(a, b));
     let range = mode.draft_range().filter(|r| r.anchor_side() == side && r.anchor_line() == line)?;
@@ -112,6 +147,19 @@ fn draft_box<H: LineCommentsHost + 'static>(s: &H, p: &Pal, spot: &Spot, side: r
         editor_v1::<H>(s, p, spot, draft, range.label(), opencode_i18n::t!("ui.lineComment.submit"), None)
     } else {
         editor_v2::<H>(s, p, spot, draft, opencode_i18n::t!("ui.lineComment.submit"), None)
+    })
+}
+
+#[cfg(target_arch = "wasm32")]
+fn draft_box_with<H: 'static>(s: &H, cast: HostCast<H>, p: &Pal, spot: &Spot, side: rune_kit::diff::Side, line: u32) -> Option<El> {
+    let host = (cast.as_ref)(s);
+    let mode = host.line_comments().mode_matching(spot, |a, b| host.same_peer_key(a, b));
+    let range = mode.draft_range().filter(|r| r.anchor_side() == side && r.anchor_line() == line)?;
+    let draft = mode.draft()?;
+    Some(if spot.surface == Surface::Narrow {
+        editor_v1_with::<H>(HostRef { host: s, cast }, p, spot, draft, range.label(), opencode_i18n::t!("ui.lineComment.submit"), None)
+    } else {
+        editor_v2_with::<H>(HostRef { host: s, cast }, p, spot, draft, opencode_i18n::t!("ui.lineComment.submit"), None)
     })
 }
 
@@ -152,8 +200,7 @@ fn on_grip_drag(host: &mut dyn LineCommentsHost, spot: &Spot, height: f32, d: &D
 
 fn card_v2_shell(host: &dyn LineCommentsHost, p: &Pal, spot: &Spot, c: &LineComment) -> El {
     let tools = col().key("tools").h(25.33).child(menu_button(host, p, spot, c, false));
-    row()
-        .key(format!("line-comment-{}", c.id))
+    with_prefixed_key("line-comment-", &c.id, |k| row().key(k))
         .role("button")
         .label(c.comment.clone())
         .w_full()
@@ -166,7 +213,6 @@ fn card_v2_shell(host: &dyn LineCommentsHost, p: &Pal, spot: &Spot, c: &LineComm
         .elevate(p.raised)
         .focus_default(p)
         .hover(p.hover)
-        .hover_motion(INSTANT, INSTANT)
         .child(
             col()
                 .key("column")
@@ -181,6 +227,7 @@ fn card_v2_shell(host: &dyn LineCommentsHost, p: &Pal, spot: &Spot, c: &LineComm
 
 /// `LineComment`, display: the comment, and its `...` menu; a click anywhere on it opens its
 /// edit, and the pointer over it lights its lines (`comment.hovered`).
+#[cfg(not(target_arch = "wasm32"))]
 fn card_v2<H: LineCommentsHost + 'static>(s: &H, p: &Pal, spot: &Spot, c: &LineComment) -> El {
     let (open, hover) = (spot.clone(), spot.clone());
     let range = c.selection;
@@ -188,6 +235,16 @@ fn card_v2<H: LineCommentsHost + 'static>(s: &H, p: &Pal, spot: &Spot, c: &LineC
     card_v2_shell(s, p, spot, c)
         .on_hover_change(move |s: &mut H, inside, tx: &mut Tx| on_card_hover(s, &hover, range, inside, tx))
         .on_press(move |s: &mut H, tx: &mut Tx| on_card_press(s, &open, edit_click.clone(), tx))
+}
+
+#[cfg(target_arch = "wasm32")]
+fn card_v2_with<H: 'static>(s: &H, cast: HostCast<H>, p: &Pal, spot: &Spot, c: &LineComment) -> El {
+    let (open, hover) = (spot.clone(), spot.clone());
+    let range = c.selection;
+    let edit_click = Event::EditOpened { id: c.id.clone(), range, text: c.comment.clone() };
+    card_v2_shell((cast.as_ref)(s), p, spot, c)
+        .on_hover_change(move |s: &mut H, inside, tx: &mut Tx| on_card_hover((cast.as_mut)(s), &hover, range, inside, tx))
+        .on_press(move |s: &mut H, tx: &mut Tx| on_card_press((cast.as_mut)(s), &open, edit_click.clone(), tx))
 }
 
 /// The card's `...`: Edit and Delete (`FileCommentMenu`, `ReviewCommentMenu`).
@@ -208,8 +265,7 @@ fn menu_button(host: &dyn LineCommentsHost, p: &Pal, spot: &Spot, c: &LineCommen
         .label(label)
         .focus_default(p)
         .hover(p.hover)
-        .press(p.pressed)
-        .hover_motion(INSTANT, INSTANT);
+        .press(p.pressed);
     // `menu-v2` at its 160 floor, its end under the trigger's.
     let menu = Menu::new(label)
         .min_width(160.0)
@@ -236,8 +292,7 @@ fn card_v1_shell(host: &dyn LineCommentsHost, p: &Pal, spot: &Spot, c: &LineComm
         c.selection.label(),
         opencode_i18n::t!("ui.lineComment.label.suffix"),
     );
-    col()
-        .key(format!("line-comment-{}", c.id))
+    with_prefixed_key("line-comment-", &c.id, |k| col().key(k))
         .role("button")
         .label(c.comment.clone())
         .w_full()
@@ -248,7 +303,6 @@ fn card_v1_shell(host: &dyn LineCommentsHost, p: &Pal, spot: &Spot, c: &LineComm
         .box_shadow(Pal::ring_out(ring))
         .focus_default(p)
         .hover(p.hover)
-        .hover_motion(INSTANT, INSTANT)
         .child(
             row()
                 .key("head")
@@ -263,12 +317,22 @@ fn card_v1_shell(host: &dyn LineCommentsHost, p: &Pal, spot: &Spot, c: &LineComm
 
 /// The inline `LineComment`: the comment, its menu, and "Comment on line N"; a click opens it
 /// (`comment.toggled`), the pointer over it lights its lines.
+#[cfg(not(target_arch = "wasm32"))]
 fn card_v1<H: LineCommentsHost + 'static>(s: &H, p: &Pal, spot: &Spot, c: &LineComment) -> El {
     let (toggle, hover) = (spot.clone(), spot.clone());
     let (id, range) = (c.id.clone(), c.selection);
     card_v1_shell(s, p, spot, c)
         .on_hover_change(move |s: &mut H, inside, tx: &mut Tx| on_card_hover(s, &hover, range, inside, tx))
         .on_press(move |s: &mut H, tx: &mut Tx| on_card_press(s, &toggle, Event::CommentToggled { id: id.clone(), range }, tx))
+}
+
+#[cfg(target_arch = "wasm32")]
+fn card_v1_with<H: 'static>(s: &H, cast: HostCast<H>, p: &Pal, spot: &Spot, c: &LineComment) -> El {
+    let (toggle, hover) = (spot.clone(), spot.clone());
+    let (id, range) = (c.id.clone(), c.selection);
+    card_v1_shell((cast.as_ref)(s), p, spot, c)
+        .on_hover_change(move |s: &mut H, inside, tx: &mut Tx| on_card_hover((cast.as_mut)(s), &hover, range, inside, tx))
+        .on_press(move |s: &mut H, tx: &mut Tx| on_card_press((cast.as_mut)(s), &toggle, Event::CommentToggled { id: id.clone(), range }, tx))
 }
 
 fn grip_shell(p: &Pal) -> El {
@@ -284,9 +348,16 @@ fn grip_shell(p: &Pal) -> El {
 
 /// The v1 field's `resize: vertical` grip in its bottom-right corner: a drag there sets the
 /// field's height.
+#[cfg(not(target_arch = "wasm32"))]
 fn grip<H: LineCommentsHost + 'static>(p: &Pal, spot: &Spot, height: f32) -> El {
     let spot = spot.clone();
     grip_shell(p).on_drag(move |s: &mut H, d: &mut Drag, tx: &mut Tx| on_grip_drag(s, &spot, height, d, tx))
+}
+
+#[cfg(target_arch = "wasm32")]
+pub(super) fn grip_with<H: 'static>(cast: HostCast<H>, p: &Pal, spot: &Spot, height: f32) -> El {
+    let spot = spot.clone();
+    grip_shell(p).on_drag(move |s: &mut H, d: &mut Drag, tx: &mut Tx| on_grip_drag((cast.as_mut)(s), &spot, height, d, tx))
 }
 
 fn hex(s: &str) -> Color {

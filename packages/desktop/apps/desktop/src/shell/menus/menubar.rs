@@ -204,9 +204,16 @@ fn build_plugin_native_item(
     {
         item = item.after(native_target);
     }
-    if let Some(bind) = entry.bind.as_deref()
-        && let Ok(keys) = bind.parse()
-    {
+    let shortcut = match crate::keymap::overrides::bindings(key) {
+        Some(kb) => kb
+            .sequences()
+            .iter()
+            .find(|seq| seq.len() == 1)
+            .and_then(|seq| seq.chords().first())
+            .and_then(|c| c.to_string().parse::<rune::Shortcut>().ok()),
+        None => entry.bind.as_deref().and_then(|bind| bind.parse::<rune::Shortcut>().ok()),
+    };
+    if let Some(keys) = shortcut {
         item = item.key_equivalent(keys).keys_first();
     }
     item
@@ -311,9 +318,9 @@ fn view() -> Vec<MenuItem<App>> {
         fixed(act_item(m, "View/Reload", t!("desktop.menu.reload"), Act::Reload), "mod+r").keys_first(),
         keyed(act_item(m, "View/ToggleDeveloperTools", t!("desktop.menu.toggleDeveloperTools"), Act::DevTools), Bind::Knobs).keys_first(),
         MenuItem::separator().menu("View"),
-        fixed(act_item(m, "View/ActualSize", t!("desktop.menu.actualSize"), Act::ActualSize), "mod+0").keys_first(),
-        fixed(act_item(m, "View/ZoomIn", t!("desktop.menu.zoomIn"), Act::ZoomIn), "mod+=").keys_first(),
-        fixed(act_item(m, "View/ZoomOut", t!("desktop.menu.zoomOut"), Act::ZoomOut), "mod+-").keys_first(),
+        keyed(act_item(m, "View/ActualSize", t!("desktop.menu.actualSize"), Act::ActualSize), Bind::ZoomReset).keys_first(),
+        keyed(act_item(m, "View/ZoomIn", t!("desktop.menu.zoomIn"), Act::ZoomIn), Bind::ZoomIn).keys_first(),
+        keyed(act_item(m, "View/ZoomOut", t!("desktop.menu.zoomOut"), Act::ZoomOut), Bind::ZoomOut).keys_first(),
         MenuItem::separator().menu("View"),
         fixed(act_item(m, "View/ToggleFullScreen", t!("desktop.menu.toggleFullScreen"), Act::FullScreen), "ctrl+mod+f").keys_first(),
     ]

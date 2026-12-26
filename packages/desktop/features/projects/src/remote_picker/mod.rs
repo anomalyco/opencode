@@ -79,6 +79,8 @@ pub struct Open {
     seq: Seq,
     on_pick: OnPick,
     on_cancel: Option<OnCancel>,
+    /// Set to [`poll`] on open so `home::poll` avoids a static edge.
+    pub(crate) poll_fn: fn(&mut dyn ProjectsHost, &mut Tx) -> bool,
 }
 
 /// One folder's children (`PickerNode`).
@@ -155,14 +157,14 @@ fn install_open(host: &mut dyn ProjectsHost, open: Open, was_open: bool, return_
     if !was_open { host.on_overlay_opened(REMOTE_PICKER_OVERLAY_ID, return_focus); }
 }
 
-fn step_index(current: Option<usize>, len: usize, key: &Key, home_end: bool) -> Option<usize> {
+fn step_index(current: Option<usize>, len: usize, ev: &KeyEvent, home_end: bool, tx: &Tx) -> Option<usize> {
     if len == 0 { return None; }
-    Some(match key {
-        Key::Down => current.map_or(0, |i| (i + 1) % len),
-        Key::Up => current.map_or(len - 1, |i| (i + len - 1) % len),
-        Key::Home if home_end => 0,
-        Key::End if home_end => len - 1,
-        _ => return None,
+    Some(match opencode_ui::popover::nav_step_tx(ev, false, tx) {
+        Some(step) if step > 0 => current.map_or(0, |i| (i + 1) % len),
+        Some(_) => current.map_or(len - 1, |i| (i + len - 1) % len),
+        None if home_end && ev.key == Key::Home => 0,
+        None if home_end && ev.key == Key::End => len - 1,
+        None => return None,
     })
 }
 
@@ -220,7 +222,7 @@ fn open_dialog(
         // `[...projects.list(), ...sync.data.project]`: the server's projects in its own order, most
         // recently active first, then by id (`desc(time_active), asc(id)`, `sync.tsx:136-138`).
         let mut all: Vec<&Project> = h.projects().iter().collect();
-        all.sort_unstable_by(|a, b| b.active.cmp(&a.active).then_with(|| a.id.cmp(&b.id)));
+        all.sort_unstable_by(|a, b| crate::cmp_projects(a, b));
         let recent = all.into_iter()
             .filter(|p| p.id != "global" && !p.directory.is_empty() && seen.insert(clean_dir(&p.directory)))
             .take(10).cloned().collect();
@@ -240,6 +242,7 @@ fn open_dialog(
     host.project_state_mut().home_menu_open = false;
     let locate_job = match conn.clone() {
         Some(server_conn) => ProjectsJob::Remote { server: server_conn, request: RemoteRequest::Locate { attempt } },
+        #[cfg(not(target_arch = "wasm32"))]
         None => {
             let start = safe_local_dir(&[host.draft_dir(), host.home_dir()])
                 .map(|p| p.to_string_lossy().into_owned())
@@ -253,10 +256,13 @@ fn open_dialog(
                 request: RemoteRequest::Locate { attempt },
             }
         }
+        #[cfg(target_arch = "wasm32")]
+        None => return false,
     };
     install_open(host, Open {
         server: server.clone(), subtitle, conn, title, home: String::new(), location: None,
         tree: Tree::Locating { attempt }, input, suggest: Suggest::Closed, recent, git, seq, on_pick, on_cancel,
+        poll_fn: poll,
     }, was_open, return_focus);
     host.spawn_job(locate_job);
     true
@@ -330,7 +336,7 @@ pub fn open_preview(host: &mut dyn ProjectsHost) {
         title: opencode_i18n::t!("command.project.open").into(), subtitle: "Development server".into(),
         home: root.clone(), location: Some(root.clone()), tree: Tree::browsing(root.clone(), Node::Loaded(dirs)),
         recent, input: TextEdit::new(""), suggest: Suggest::Closed, git: BTreeSet::new(), seq: Seq::default(),
-        on_pick: Rc::new(|h, dir, _| h.set_draft_dir(dir)), on_cancel: None,
+        on_pick: Rc::new(|h, dir, _| h.set_draft_dir(dir)), on_cancel: None, poll_fn: poll,
     };
     open.sync_input(&root);
     install_open(host, open, was_open, None);
@@ -369,14 +375,16 @@ pub(crate) fn apply_located(
 
 fn spawn_list_dirs(host: &mut dyn ProjectsHost, server: Option<Server>, location: Option<String>, dir: String, attempt: Attempt, fresh: bool) {
     let request = RemoteRequest::ListDirs { location, dir, attempt, fresh };
-    match server {
-        Some(server) => host.spawn_job(ProjectsJob::Remote { server, request }),
-        None => host.spawn_job(ProjectsJob::Local {
+    let Some(server) = server else {
+        #[cfg(not(target_arch = "wasm32"))]
+        host.spawn_job(ProjectsJob::Local {
             home: host.home_dir().to_owned(),
             start: host.draft_dir().to_owned(),
             request,
-        }),
-    }
+        });
+        return;
+    };
+    host.spawn_job(ProjectsJob::Remote { server, request });
 }
 
 /// The tree opens on `root`, which is selected (`navigate`).
@@ -438,32 +446,25 @@ pub(crate) async fn read_dirs(conn: &Server, location: Option<&str>, dir: &str, 
 
 /// Lists subdirectories of local `dir` for the Linux `xdg-desktop-portal` fallback when no live
 /// server handle is available.
+#[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn read_local_dirs(dir: &str) -> Option<Vec<Dir>> {
-    #[cfg(target_arch = "wasm32")]
-    {
-        let _ = dir;
-        None
-    }
-    #[cfg(not(target_arch = "wasm32"))]
-    {
-        let entries = std::fs::read_dir(dir).ok()?;
-        let mut dirs = Vec::new();
-        for entry in entries.flatten() {
-            let is_dir = entry
-                .file_type()
-                .is_ok_and(|ft| ft.is_dir() || (ft.is_symlink() && entry.path().is_dir()));
-            if !is_dir {
-                continue;
-            }
-            let absolute = canonical(&entry.path().to_string_lossy());
-            let name = opencode_kit::path::basename(&absolute).to_owned();
-            if !name.is_empty() {
-                dirs.push(Dir { name, absolute });
-            }
+    let entries = std::fs::read_dir(dir).ok()?;
+    let mut dirs = Vec::new();
+    for entry in entries.flatten() {
+        let is_dir = entry
+            .file_type()
+            .is_ok_and(|ft| ft.is_dir() || (ft.is_symlink() && entry.path().is_dir()));
+        if !is_dir {
+            continue;
         }
-        dirs.sort_unstable_by(|a, b| rune::text::compare_names(&a.name, &b.name));
-        Some(dirs)
+        let absolute = canonical(&entry.path().to_string_lossy());
+        let name = opencode_kit::path::basename(&absolute).to_owned();
+        if !name.is_empty() {
+            dirs.push(Dir { name, absolute });
+        }
     }
+    dirs.sort_unstable_by(|a, b| rune::text::compare_names(&a.name, &b.name));
+    Some(dirs)
 }
 
 pub(crate) fn apply_listed(
@@ -489,13 +490,17 @@ pub(crate) fn apply_listed(
     tx.instant();
 }
 
-/// `hay.to_lowercase().starts_with(prefix_lower)` for an already-lowercased `prefix_lower`: a
-/// zero-alloc ASCII byte prefix check when both are ASCII, the Unicode lowercase otherwise.
+/// `hay.to_lowercase().starts_with(prefix_lower)` for an already-lowercased `prefix_lower`:
+/// zero-alloc ASCII prefix check or streaming `char::to_lowercase` (allocating only for `'Σ'`).
 fn starts_with_fold(hay: &str, prefix_lower: &str) -> bool {
     if hay.is_ascii() && prefix_lower.is_ascii() {
         return hay.as_bytes().get(..prefix_lower.len()).is_some_and(|p| p.eq_ignore_ascii_case(prefix_lower.as_bytes()));
     }
-    hay.to_lowercase().starts_with(prefix_lower)
+    if hay.contains('Σ') {
+        return hay.to_lowercase().starts_with(prefix_lower);
+    }
+    let mut chars = hay.chars().flat_map(char::to_lowercase);
+    prefix_lower.chars().all(|c| chars.next() == Some(c))
 }
 
 /// The path field changed: its folder's matching folders are suggested.
@@ -535,9 +540,10 @@ pub fn key(host: &mut dyn ProjectsHost, ev: &KeyEvent, tx: &mut Tx) -> bool {
     let action = {
         let Some(o) = host.remote_picker_mut().open_mut() else { return false };
         if o.input.is_composing() { return false; }
+        let is_nav = opencode_ui::popover::nav_step_tx(ev, false, tx).is_some();
         match (&mut o.suggest, &ev.key) {
-            (Suggest::Shown { items, active }, Key::Down | Key::Up) => {
-                if let Some(next) = step_index(*active, items.len(), &ev.key, false) {
+            (Suggest::Shown { items, active }, _) if is_nav => {
+                if let Some(next) = step_index(*active, items.len(), ev, false, tx) {
                     *active = Some(next);
                     tx.instant();
                 }
@@ -694,7 +700,7 @@ pub fn overlay_key(host: &mut dyn ProjectsHost, ev: &KeyEvent, tx: &mut Tx) -> b
                 o.suggest = Suggest::Closed;
                 return false;
             }
-            if let Some(next) = step_index(Some(*active), count, &ev.key, true) {
+            if let Some(next) = step_index(Some(*active), count, ev, true, tx) {
                 *active = next;
                 tx.instant();
                 tx.focus(format!("more-project-{next}"), true);

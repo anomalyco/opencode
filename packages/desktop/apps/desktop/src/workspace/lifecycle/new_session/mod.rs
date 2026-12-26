@@ -8,13 +8,14 @@
 //! Stop/Escape cancels it back to the draft tab; a phase that fails or runs out of time rolls back
 //! with the prompt restored in the composer.
 
-mod machine;
 #[cfg(all(not(target_arch = "wasm32"), feature = "stories"))]
 mod stories;
 
-pub use machine::{FAILED, Starts};
-pub(crate) use machine::Place;
-use machine::{Effect, Event, HeaderEvent, Held, ParkedStamp, Start, Why, has_non_user};
+pub use opencode_runtime::machines::new_session::FAILED;
+pub(crate) use opencode_runtime::machines::new_session::Place;
+use opencode_runtime::machines::new_session::{
+    self as machine, Effect, Event, HeaderEvent, Held, ParkedStamp, Why, has_non_user,
+};
 
 use crate::pickers::PickerHost as _;
 use opencode_kit::client::{Incoming, Prompt, Request, Write};
@@ -25,6 +26,16 @@ use rune::machine::Attempt;
 
 use crate::send_failed::{Phase, Sent};
 use crate::{App, Route, Source};
+
+/// Desktop wrapper over [`machine::Starts`] binding peer-key checks to `same_peer_key`.
+#[derive(Default)]
+pub struct Starts(machine::Starts);
+impl std::ops::Deref for Starts { type Target = machine::Starts; fn deref(&self) -> &Self::Target { &self.0 } }
+impl std::ops::DerefMut for Starts { fn deref_mut(&mut self) -> &mut Self::Target { &mut self.0 } }
+impl Starts {
+    pub(crate) fn has_for(&self, server: &ServerKey, session: &str) -> bool { self.0.has_for(server, session, crate::servers::runtime::same_peer_key) }
+    fn belongs_to(&self, server: &ServerKey, session: &str) -> bool { self.0.belongs_to(server, session, crate::servers::runtime::same_peer_key) }
+}
 
 impl App {
     fn step_start(&mut self, id: &str, event: Event, tx: &mut Tx) -> bool {
@@ -128,6 +139,7 @@ impl App {
         let directory = self.draft_dir().to_owned();
         let draft = self.prepare_start(id, &directory, tx);
         if self.live() {
+            crate::windows::peer::watch_session(self, id);
             let server = crate::servers::runtime::active(self).clone();
             let held = self.unsent.latest_for_session(id).map(|pid| Held { id: pid.to_owned() });
             let now = *self.clock;
@@ -149,6 +161,7 @@ impl App {
         let held = Held { id: sent.id.clone() };
         // A start with nothing to wait for journals at once, as before, so a write the outbox
         // refuses leaves the draft where it is.
+        crate::windows::peer::watch_session(self, id);
         if !matches!(place, Place::New { .. }) && toggling.is_empty() {
             if !self.enqueue_prompt(sent, Write::StartAs { session: id.to_owned(), directory: directory.clone(), prompt }) {
                 return false;
@@ -182,12 +195,7 @@ impl App {
     /// One of the folder `directory`'s MCP toggles ended (`mcp::mcp_settled`).
     pub(crate) fn start_mcp_settled(&mut self, directory: &str, toggle: Attempt, ok: bool, tx: &mut Tx) {
         let active = crate::servers::runtime::active(self);
-        let waiting: Vec<String> = Tracked::untracked(&self.queue.starts)
-            .starts
-            .iter()
-            .filter(|(_, (srv, s))| *srv == *active && matches!(s, Start::Mcp { directory: d, .. } if d == directory))
-            .map(|(id, _)| id.clone())
-            .collect();
+        let waiting = Tracked::untracked(&self.queue.starts).mcp_waiting_for(active, directory);
         if waiting.is_empty() { return; }
         let now = *self.clock;
         for id in waiting { self.step_start(&id, Event::McpSettled { directory: directory.to_owned(), toggle, ok, now }, tx); }
@@ -249,7 +257,10 @@ impl App {
 
     fn parked_start_stamp(&self, srv: &ServerKey, starts: &Starts, watch_sig: u64) -> Option<ParkedStamp> {
         self.checkout.with_parked_nav(srv, |link, _, _, _, _| {
-            starts.parked_stamp_for(srv, link, watch_sig).or_else(|| {
+            link.parked_vault_cells().map(|cells| {
+                let has_reply = link.with_home_data(|_, _, t, _, _| starts.any_watching_reply(srv, t)).unwrap_or(true);
+                ParkedStamp::from_parked(watch_sig, cells.running, link.hibernate_data_stamp(), has_reply)
+            }).or_else(|| {
                 crate::servers::runtime::same_peer_key(self.checkout.active_untracked(), srv).then(|| {
                     starts.shared_stamp_for(srv, (Tracked::id(&self.running), Tracked::version(&self.running)), Tracked::version(&self.unsent), Tracked::untracked(&self.transcripts), watch_sig)
                 })
@@ -308,12 +319,7 @@ impl App {
     /// lost and the session falls outside `Request::Sessions`.
     pub(crate) fn reconnected_starts(&mut self, tx: &mut Tx) {
         let active = crate::servers::runtime::active(self);
-        let ids: Vec<String> = Tracked::untracked(&self.queue.starts)
-            .starts
-            .iter()
-            .filter(|(_, (srv, s))| *srv == *active && matches!(s, Start::Creating { .. }))
-            .map(|(id, _)| id.clone())
-            .collect();
+        let ids = Tracked::untracked(&self.queue.starts).creating_ids_for(active);
         for id in ids { self.step_start(&id, Event::Probe { force: true }, tx); }
     }
 
@@ -557,6 +563,7 @@ impl App {
             self.list_children(id);
             self.window_opened(id);
             if let Some(dir) = self.session(id).map(|i| i.directory.clone()) {
+                self.remember_checkout(&dir);
                 crate::subagents::shells::list(self, &dir);
                 self.prefetch_review_vcs(&dir);
             }
@@ -640,10 +647,7 @@ impl App {
             } else {
                 self.composer_ext.attach.echoes.retain(|e| e.1 != sent.id);
                 self.kernel.slots.get_mut(&crate::prompt_history::PROMPTS).remove(&sent.draft, false);
-                let (quotes, secrets) = sent
-                    .prompt
-                    .map(|p| (p.comments, p.secrets))
-                    .unwrap_or_default();
+                let quotes = sent.prompt.map(|p| p.comments).unwrap_or_default();
                 let caret = sent.draft.text.len();
                 let original = crate::rewind::SavedDraft {
                     entry: sent.draft,
@@ -665,10 +669,6 @@ impl App {
                     merge_saved_drafts(&mut combined, next);
                 }
                 self.apply_draft(&draft, combined);
-                if !secrets.is_empty() {
-                    let key = if on_session { crate::session::composer::secrets::scope_key(self) } else { format!("draft:{}\0{draft}", active_srv.as_str()) };
-                    crate::session::composer::secrets::restore_for(self, key, secrets);
-                }
             }
         } else if let Some(next) = follow_up {
             let mut out = self.capture_draft(&draft);

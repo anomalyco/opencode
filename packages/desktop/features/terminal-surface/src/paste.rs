@@ -10,14 +10,18 @@
 //! Without bracketed paste a shell reads each line break as Enter, so a pasted script runs line
 //! by line as it arrives; Ghostty's own `clipboard-paste-protection` asks in the same cases.
 
+#[cfg(target_arch = "wasm32")]
+use std::any::Any;
+
 use opencode_i18n::t;
 use opencode_ui::dialog::TITLE;
 use opencode_ui::focus::FocusExt;
 use opencode_ui::palette::{Pal, kit};
 use opencode_ui::style::{UI, UI_SMALL};
+use opencode_ui::virtual_key::with_u64_key;
 use opencode_ui::widgets::{DialogKind, DialogSize, Fit, button, dialog_card, dialog_window, sized_modal};
 use rune::{Cx, El, TextStyle, Tx, col, row, spacer, text};
-use rune_kit::ButtonVariant;
+use rune_kit::{Button, ButtonVariant};
 
 use crate::{FocusClaimEvent, TerminalSurfaceHost, ops};
 
@@ -111,11 +115,13 @@ pub fn paste_into_terminal(host: &mut dyn TerminalSurfaceHost, ws: &str, tab: &s
         Paste::Ask => {
             host.terminal_mut().pending_paste = Some(Pending { ws: ws.to_owned(), tab: tab.to_owned(), text });
             host.on_overlay_opened(PASTE_OVERLAY_ID, None);
+            #[cfg(target_arch = "wasm32")]
+            crate::split_bridge::request_overlay();
         }
     }
 }
 
-fn matches_routed_server(host: &dyn TerminalSurfaceHost, ws: &str) -> bool {
+pub(crate) fn matches_routed_server(host: &dyn TerminalSurfaceHost, ws: &str) -> bool {
     host.is_story_stage()
         || (host.is_checked_out_server_routed()
             && ws.split_once('\0').is_some_and(|(srv, _)| srv == ops::server_id_str(host)))
@@ -136,16 +142,32 @@ pub(crate) fn dismiss_stale(host: &mut dyn TerminalSurfaceHost, tx: &mut Tx) -> 
     stale
 }
 
-/// The answer to the paste question: send it (without its last line break) or drop it.
-pub fn answer_paste(host: &mut dyn TerminalSurfaceHost, send: bool, tx: &mut Tx) {
+/// Dismisses a pending paste modal while the `terminal_overlays` chunk is still unloaded.
+#[cfg(target_arch = "wasm32")]
+pub(crate) fn dismiss_unloaded(host: &mut dyn TerminalSurfaceHost, tx: &mut Tx) {
     let Some(p) = host.terminal_mut().pending_paste.take() else { return };
     tx.animated();
     host.on_overlay_closed(PASTE_OVERLAY_ID);
-    if !matches_routed_server(host, &p.ws) {
-        return;
+    if matches_routed_server(host, &p.ws) {
+        drop(host.terminal_mut().focus_claim.step(FocusClaimEvent::Request));
     }
-    if send && let Some(t) = ops::terminal_tab_mut(host, &p.ws, &p.tab) {
-        let body = without_last_break(&p.text);
+}
+
+/// The answer to the paste question: send it (without its last line break) or drop it.
+pub fn answer_paste(host: &mut dyn TerminalSurfaceHost, send: bool, tx: &mut Tx) {
+    #[cfg(target_arch = "wasm32")]
+    {
+        crate::split_bridge::paste_answer(host, send, tx);
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        answer_paste_impl(host, send, tx);
+    }
+}
+
+pub(crate) fn send_paste_core(host: &mut dyn TerminalSurfaceHost, ws: &str, tab: &str, text: &str) {
+    if let Some(t) = ops::terminal_tab_mut(host, ws, tab) {
+        let body = without_last_break(text);
         t.session.paste(body.to_owned());
         if let Some(st) = t.backend.fixture_stream() {
             st.feed(body.as_bytes());
@@ -153,35 +175,106 @@ pub fn answer_paste(host: &mut dyn TerminalSurfaceHost, send: bool, tx: &mut Tx)
         let now = host.clock();
         host.terminal_mut().reset_blink(now);
     }
+}
+
+pub(crate) fn answer_paste_impl(host: &mut dyn TerminalSurfaceHost, send: bool, tx: &mut Tx) {
+    let Some(p) = host.terminal_mut().pending_paste.take() else { return };
+    tx.animated();
+    host.on_overlay_closed(PASTE_OVERLAY_ID);
+    #[cfg(target_arch = "wasm32")]
+    let routed = crate::split_bridge::core_ops::is_routed_server(host, &p.ws);
+    #[cfg(not(target_arch = "wasm32"))]
+    let routed = matches_routed_server(host, &p.ws);
+    if !routed {
+        return;
+    }
+    if send {
+        #[cfg(target_arch = "wasm32")]
+        crate::split_bridge::core_ops::send_paste(host, &p.ws, &p.tab, &p.text);
+        #[cfg(not(target_arch = "wasm32"))]
+        send_paste_core(host, &p.ws, &p.tab, &p.text);
+    }
     drop(host.terminal_mut().focus_claim.step(FocusClaimEvent::Request));
 }
 
 /// The question a paste that would run commands asks, over the window (`DialogSize::Normal`,
 /// `Fit::Content`, `12 pt` confirmation surface with smooth scrim/scale transition).
 pub fn dialog<H: TerminalSurfaceHost + 'static>(s: &H, p: &Pal, cx: &Cx<H>) -> Vec<El> {
+    #[cfg(target_arch = "wasm32")]
+    {
+        let Some(pending) = &s.terminal().pending_paste else { return Vec::new() };
+        if !matches_routed_server(s, &pending.ws) {
+            return Vec::new();
+        }
+        crate::split_bridge::paste_dialog(s, p, cx, &pending.text)
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        dialog_impl(s, p, cx)
+    }
+}
+
+#[cfg(target_arch = "wasm32")]
+pub(crate) fn dialog_any<H: 'static>(host: &dyn Any, p: &Pal, cx: &Cx<H>) -> Vec<El> {
+    let Some(s) = crate::split_bridge::core_ops::as_host(host) else {
+        return Vec::new();
+    };
+    let Some(pending) = &s.terminal().pending_paste else { return Vec::new() };
+    if !crate::split_bridge::core_ops::is_routed_server(s, &pending.ws) {
+        return Vec::new();
+    }
+    let win = dialog_window(cx, s.zoom());
+    dialog_for(
+        pending,
+        p,
+        win,
+        |btn, send| {
+            btn.on_press(move |s: &mut H, tx: &mut Tx| {
+                crate::split_bridge::core_ops::with_host_mut(s, |h| answer_paste_impl(h, send, tx));
+            })
+        },
+        |card| {
+            card.modal_tx(true, |s: &mut H, tx: &mut Tx| {
+                crate::split_bridge::core_ops::with_host_mut(s, |h| answer_paste_impl(h, false, tx));
+            })
+        },
+    )
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn dialog_impl<H: TerminalSurfaceHost + 'static>(s: &H, p: &Pal, cx: &Cx<H>) -> Vec<El> {
     let Some(pending) = &s.terminal().pending_paste else { return Vec::new() };
     if !matches_routed_server(s, &pending.ws) {
         return Vec::new();
     }
     let win = dialog_window(cx, s.zoom());
-    dialog_for::<H>(pending, p, win)
+    dialog_for(
+        pending,
+        p,
+        win,
+        |btn, send| btn.on_press(move |s: &mut H, tx: &mut Tx| answer_paste(s, send, tx)),
+        |card| card.modal_tx(true, |s: &mut H, tx: &mut Tx| answer_paste(s, false, tx)),
+    )
 }
 
-fn dialog_for<H: TerminalSurfaceHost + 'static>(pending: &Pending, p: &Pal, win: [f32; 2]) -> Vec<El> {
+fn dialog_for(
+    pending: &Pending,
+    p: &Pal,
+    win: [f32; 2],
+    wire_btn: fn(Button, bool) -> Button,
+    wire_modal: fn(El) -> El,
+) -> Vec<El> {
     let k = &kit(p);
-    let cancel = button(t!("common.cancel"), ButtonVariant::Ghost)
-        .on_press(|s: &mut H, tx: &mut Tx| answer_paste(s, false, tx))
+    let cancel = wire_btn(button(t!("common.cancel"), ButtonVariant::Ghost), false)
         .build(k)
         .key("terminal-paste-cancel")
         .focus_default(p)
         .autofocus();
-    let paste = button(t!("rune.terminal.paste.confirm"), ButtonVariant::Contrast)
-        .on_press(|s: &mut H, tx: &mut Tx| answer_paste(s, true, tx))
+    let paste = wire_btn(button(t!("rune.terminal.paste.confirm"), ButtonVariant::Contrast), true)
         .build(k)
         .key("terminal-paste-confirm")
         .focus_default(p);
-    let card = build_card_shell(pending, p, cancel, paste)
-        .modal_tx(true, |s: &mut H, tx: &mut Tx| answer_paste(s, false, tx));
+    let card = wire_modal(build_card_shell(pending, p, cancel, paste));
     sized_modal("terminal-paste", p, DialogSize::Normal, Fit::Content, win, card)
 }
 
@@ -201,7 +294,7 @@ fn build_card_shell(pending: &Pending, p: &Pal, cancel: El, paste: El) -> El {
         .box_shadow(Pal::ring_in(p.border_muted))
         .clip_soft(0.0);
     for (i, line) in lines.iter().enumerate() {
-        preview = preview.child(text(line.clone()).key(format!("terminal-paste-line-{i}")).font(CODE).color(p.text).truncate());
+        preview = preview.child(with_u64_key("terminal-paste-line-", i as u64, |k| text(line.clone()).key(k)).font(CODE).color(p.text).truncate());
     }
     if count > SHOWN_LINES {
         preview = preview.child(
@@ -214,12 +307,13 @@ fn build_card_shell(pending: &Pending, p: &Pal, cancel: El, paste: El) -> El {
         .key("terminal-paste-card")
         .role("alertdialog")
         .label(title.clone())
+        .described_by("terminal-paste-desc")
         .w_full()
         .padding(20.0)
         .gap(12.0)
         .clip_soft(0.0)
         .child(text(title).font(TITLE).color(p.text))
-        .child(text(t!("rune.terminal.paste.description")).font(BODY).color(p.muted).wrap().w_full())
+        .child(text(t!("rune.terminal.paste.description")).key("terminal-paste-desc").font(BODY).color(p.muted).wrap().w_full())
         .child(preview)
         .child(row().key("terminal-paste-footer").w_full().gap(8.0).pt(4.0).child(spacer()).child(cancel).child(paste))
 }

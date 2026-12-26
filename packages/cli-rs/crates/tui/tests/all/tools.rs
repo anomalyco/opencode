@@ -15,7 +15,9 @@ fn fake(messages: Vec<Value>, permissions: Vec<Value>) -> Fake {
     Fake::new(move |seen| match (seen.method.as_str(), seen.path.as_str()) {
         ("GET", "/api/session") => (200, json!({ "data": [], "cursor": {} })),
         ("GET", "/api/session/ses_t") => (200, json!({ "data": session("ses_t", "Tools") })),
-        ("GET", "/api/session/ses_child") => (200, json!({ "data": session("ses_child", "Child work") })),
+        ("GET", "/api/session/ses_child") => {
+            (200, json!({ "data": support::merge(session("ses_child", "Child work"), json!({ "parentID": "ses_t" })) }))
+        }
         ("GET", "/api/session/ses_t/message") => {
             (200, json!({ "data": messages.iter().rev().collect::<Vec<_>>(), "cursor": {} }))
         }
@@ -92,7 +94,7 @@ fn open_with(width: u16, height: u16, messages: Vec<Value>, permissions: Vec<Val
     let seen = fake.log();
     let info = Info {
         animations: Some(false),
-        session: Some(Session { grouping: Some(Grouping::None), verbosity: Some(Verbosity::Medium), ..session }),
+        session: Some(Session { grouping: Some(Grouping::None), verbosity: Some(Verbosity::High), ..session }),
         ..Info::default()
     };
     let deps =
@@ -685,6 +687,18 @@ fn a_subagent_row_follows_its_child_status() {
     h.wait_for("   ⋯ General Subagent — Check the docs\n");
     h.tui.data.set_status(&child, opencode_store::SessionStatus::Idle);
     h.wait_for("   ✓ General Subagent — Check the docs\n");
+    let usage = support::event(
+        "ses_child",
+        "session.usage.updated",
+        1,
+        json!({
+            "sessionID": "ses_child",
+            "cost": 0.45,
+            "tokens": { "input": 100, "output": 20, "reasoning": 0, "cache": { "read": 0, "write": 0 } },
+        }),
+    );
+    h.tui.data.apply([usage]);
+    h.wait_for("   ✓ General Subagent — Check the docs · $0.45\n");
 }
 
 #[test]

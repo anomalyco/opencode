@@ -139,7 +139,7 @@ const signIn = (app: App.Info, active: () => Credential.OAuth | undefined, stora
               response.writeHead(404).end("Not found")
               return
             }
-            const error = url.searchParams.get("error_description") ?? url.searchParams.get("error")
+            const error = url.searchParams.get("error_description") || url.searchParams.get("error")
             const authorizationCode = url.searchParams.get("code")
             if (error) {
               Deferred.doneUnsafe(received, Exit.fail(new Error(error)))
@@ -321,14 +321,13 @@ export const ChatGPTPlugin = define({
       })
       const updated = providers.get(providerID)
       if (!updated) return
+      const listed = account.current(source)
       providers.add({
         info: updated.provider,
         // The account's own list decides, like GitHub Copilot's; the models.dev list, then the built-in one, stand in
         // until it loads.
         models: Array.from(item.models.values()).filter((model) =>
-          account.current
-            ? OpenAISubscriptionModels.allowed(account.current, model)
-            : (plan.current ?? fallbackModels).has(model.id),
+          listed ? OpenAISubscriptionModels.allowed(listed, model) : (plan.current ?? fallbackModels).has(model.id),
         ),
         sourceConnection: source,
       })

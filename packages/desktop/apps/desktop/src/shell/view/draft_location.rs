@@ -3,6 +3,7 @@
 //! project, one branch button which opens its worktrees; and the folder, faint at the
 //! end, cut in the middle on a separator when it doesn't fit.
 
+use std::borrow::Cow;
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
@@ -52,9 +53,25 @@ pub(in crate::shell::view) fn used_state() -> Option<bool> {
 /// (`@max-[560px]:hidden`).
 pub(in crate::shell::view) fn location(s: &App, p: &Pal, show_folder: bool) -> El {
     let dir = s.draft_dir();
+    let creates = s.draft_creates();
+    let source = s.draft_branch_dir();
     let project = s.draft_project();
     let projectless = dir.is_empty() || path::is_scratch(dir);
-    let name = if projectless { t!("session.new.project.trigger.tooltip").to_owned() } else { project_or_dir(project, dir) };
+    let home = !projectless && s.home_folder().is_some_and(|home| path::same_directory(&home, dir));
+    let name = if projectless {
+        Cow::Borrowed(t!("session.new.project.trigger.tooltip"))
+    } else if home {
+        Cow::Borrowed(t!("rune.location.home"))
+    } else {
+        Cow::Owned(project_or_dir(project, dir))
+    };
+    let badge = if projectless {
+        icon(&ic::FOLDER, 16.0).color(p.icon_muted)
+    } else if home {
+        icon(&opencode_feature_switcher::project::view::HOUSE, 16.0).color(p.icon_muted)
+    } else {
+        crate::icons::badge(s, p, project, &name)
+    };
     // Desktop's `TRIGGER`: 28 tall, 6 in and 8 from the end, 4 pt corners, muted words that
     // turn base under the pointer with the hover overlay. It opens the location dialog on its
     // projects (`view.tsx:127`).
@@ -67,23 +84,34 @@ pub(in crate::shell::view) fn location(s: &App, p: &Pal, show_folder: bool) -> E
             tx.instant();
             s.open_project_switcher();
         })
-        .child(if projectless { icon(&ic::FOLDER, 16.0).color(p.icon_muted) } else { crate::icons::badge(s, p, project, &name) })
-        .child(text(name.clone()).font(UI).color(p.muted).group_color(p.text).truncate_fade())
+        .child(badge)
+        .child(text(name).font(UI).color(p.muted).group_color(p.text).truncate_fade())
         .child(icon(&ic::CHEVRON_DOWN, 16.0).color(p.icon_muted));
     let server = crate::servers::runtime::active(s);
-    let branch = s.sidebar_inbox.branches.get(server, dir);
-    let settled = !s.live() || s.sidebar_inbox.branches.settled(server, dir);
+    let branch = s.sidebar_inbox.branches.get(server, source);
+    let settled = !s.live() || s.sidebar_inbox.branches.settled(server, source);
     // `workspace/selector.tsx`: the checkout branch opens the location dialog. Local is a
     // destination in the dialog, not a second button next to the branch.
     let branch = project.filter(|p| project_git(&p.id) || branch.is_some()).map(|project| {
-        if s.draft_creates() {
-            return crate::new_worktree::trigger(s, p, branch.unwrap_or_else(|| t!("session.location.noBranch")));
+        if creates {
+            let current = if let Some(b) = branch {
+                crate::new_worktree::TriggerBranch::Branch(b)
+            } else if !settled && s.sidebar_inbox.branches.skeleton(server, source) {
+                crate::new_worktree::TriggerBranch::Skeleton
+            } else if !settled {
+                crate::new_worktree::TriggerBranch::Pending
+            } else if s.sidebar_inbox.branches.is_detached(server, source) {
+                crate::new_worktree::TriggerBranch::Branch("HEAD")
+            } else {
+                crate::new_worktree::TriggerBranch::Unresolved
+            };
+            return crate::new_worktree::trigger(s, p, current);
         }
         // Match official `NewSessionLocation` (`new-session/view.tsx:343-364`, `checkout-machine.ts`):
         // wait for `/api/vcs` to settle before showing "No branch", painting a 48×8 skeleton pill
         // only if loading exceeds 250 ms.
         let label = s.draft_base().or(branch).or_else(|| settled.then(|| t!("session.location.noBranch")));
-        let skeleton = label.is_none() && s.sidebar_inbox.branches.skeleton(server, dir);
+        let skeleton = label.is_none() && s.sidebar_inbox.branches.skeleton(server, source);
         let a11y = label.unwrap_or_else(|| t!("session.location.worktree"));
         let id = project.id.clone();
         let onboarding = !used();
@@ -97,7 +125,7 @@ pub(in crate::shell::view) fn location(s: &App, p: &Pal, show_folder: bool) -> E
                 s.open_project_worktrees(&id, tx);
             })
             .child(icon(&ic::BRANCH, 16.0).color(p.icon_muted))
-            .children(label.map(|l| text(l.to_owned()).dir(rune::Direction::Auto).font(UI).color(p.muted).group_color(p.text).truncate_fade()))
+            .children(label.map(|l| text(l).dir(rune::Direction::Auto).font(UI).color(p.muted).group_color(p.text).truncate_fade()))
             .children(skeleton.then(|| el().key("branch-skeleton").size(48.0, 8.0).radius(4.0).fill(p.layer2).a11y_hidden()))
             .children(onboarding.then(|| el().key("workspace-onboarding-dot").size(6.0, 6.0).radius(3.0).fill(p.accent)))
     });
@@ -124,12 +152,12 @@ pub(in crate::shell::view) fn location(s: &App, p: &Pal, show_folder: bool) -> E
         .gap(12.0)
         .center_y()
         .child(pickers)
-        .children((show_folder && !projectless).then(|| folder(p, dir)))
+        .children((show_folder && !projectless).then(|| folder(p, source)))
 }
 
 /// A picker in the row, before its look: Desktop's `TRIGGER` (`view.tsx:274-275`).
 fn trigger(p: &Pal, key: &str, label: &str) -> El {
-    row().key(key).role("button").label(label.to_owned()).focus_default(p).hover_group_focus().h(28.0).pl(6.0).pr(8.0).gap(6.0).center_y().radius(4.0).shrink().min_w(0.0)
+    row().key(key).role("button").label(label).focus_default(p).hover_group_focus().h(28.0).pl(6.0).pr(8.0).gap(6.0).center_y().radius(4.0).shrink().min_w(0.0)
 }
 
 /// The folder at the row's end, as the server names it (`view.tsx:420-460`): it keeps at
@@ -157,7 +185,7 @@ fn folder(p: &Pal, dir: &str) -> El {
         })
         .unwrap_or(0)
     };
-    let shown = fit.breakpoints[idx].1.clone();
+    let shown = fit.breakpoints[idx].1.as_str();
     let min_cap = if fit.minimum.is_finite() && fit.minimum > 0.0 {
         fit.minimum.ceil() + 6.0
     } else {
@@ -269,16 +297,6 @@ fn used() -> bool {
         USED.set(Some(used));
         used
     })
-}
-
-/// A new session will run in `dir`: a worktree of its project ends the onboarding
-/// (`view.tsx:84-90`).
-pub(crate) fn picked(s: &App, dir: &str) {
-    let Some(project) = s.project_at(dir) else { return };
-    if !s.project_worktrees(&project.id, &project.directory).iter().any(|w| path::trim(w) == path::trim(dir)) {
-        return;
-    }
-    mark_used(s);
 }
 
 /// A worktree, new or not, was picked: the onboarding's dot goes for good.

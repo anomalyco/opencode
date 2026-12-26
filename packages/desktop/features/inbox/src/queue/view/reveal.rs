@@ -1,9 +1,10 @@
 //! Per-window, per-server persistent `Live<f32>` word and action reveal channels for queue rows.
 
 use std::cell::RefCell;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
+use opencode_kit::model::Inbox;
 use rune::{Anim, Curve, Easing, Live};
 
 use super::super::machine::Queue;
@@ -147,6 +148,8 @@ impl RowBindings {
     }
 }
 
+const RETAIN_INDEX_THRESHOLD: usize = 4;
+
 type SessionRevealMap = HashMap<String, Rc<RefCell<RowRevealEntry>>>;
 
 struct Dismissal {
@@ -179,9 +182,20 @@ impl RowReveals {
     }
 
     pub(super) fn closing(&self, session: &str, revision: Option<u64>, rows: &[QueueRow]) -> bool {
+        self.closing_ids(session, revision, rows.iter().map(|r| r.id.as_str()))
+    }
+
+    pub(super) fn closing_plain(&self, session: &str, revision: Option<u64>, inbox: Option<&Inbox>) -> bool {
+        match inbox {
+            Some(inbox) => self.closing_ids(session, revision, inbox.queued().map(|i| i.id.as_str())),
+            None => self.closing_ids(session, revision, std::iter::empty()),
+        }
+    }
+
+    fn closing_ids<'a>(&self, session: &str, revision: Option<u64>, ids: impl Iterator<Item = &'a str>) -> bool {
         let mut last = self.dismissal.borrow_mut();
         let Some(d) = last.as_ref() else { return false };
-        if d.session == session && Some(d.revision) == revision && d.remaining.iter().eq(rows.iter().map(|r| &r.id)) {
+        if d.session == session && Some(d.revision) == revision && d.remaining.iter().map(String::as_str).eq(ids) {
             return true;
         }
         *last = None;
@@ -227,26 +241,50 @@ impl RowReveals {
         }
     }
 
+    fn prune_session(&self, session: &str, retain: impl FnOnce(&mut SessionRevealMap)) {
+        let mut map = self.sessions.borrow_mut();
+        let Some(by_row) = map.get_mut(session) else { return };
+        if !by_row.is_empty() {
+            retain(by_row);
+        }
+        if by_row.is_empty() {
+            map.remove(session);
+            Self::trim_outer(&mut map);
+        } else if by_row.capacity() > by_row.len().saturating_mul(2).saturating_add(16) {
+            by_row.shrink_to(by_row.len());
+        }
+    }
+
     pub(in crate::queue) fn retain_session_rows(&self, session: &str, rows: &[QueueRow], ops: Option<&Queue>) {
         if rows.is_empty() {
             self.forget_rows(session);
             return;
         }
-        let mut map = self.sessions.borrow_mut();
-        let mut drop_session = false;
-        if let Some(by_row) = map.get_mut(session) {
+        self.prune_session(session, |by_row| {
             let keep: Vec<String> = rows.iter().map(|r| row_key(ops, r)).collect();
-            by_row.retain(|rk, _| keep.iter().any(|live| live == rk));
-            if by_row.is_empty() {
-                drop_session = true;
-            } else if by_row.capacity() > by_row.len().saturating_mul(2).saturating_add(16) {
-                by_row.shrink_to(by_row.len());
+            if by_row.len() > RETAIN_INDEX_THRESHOLD && keep.len() > RETAIN_INDEX_THRESHOLD {
+                let live: HashSet<&str> = keep.iter().map(String::as_str).collect();
+                by_row.retain(|rk, _| live.contains(rk.as_str()));
+            } else {
+                by_row.retain(|rk, _| keep.iter().any(|live| live == rk));
             }
-        }
-        if drop_session {
-            map.remove(session);
-            Self::trim_outer(&mut map);
-        }
+        });
+    }
+
+    /// Like [`Self::retain_session_rows`] when `Queue` is absent or prunable (keys match `row_key_id(None, id)`).
+    pub(super) fn retain_session_plain(&self, session: &str, inbox: Option<&Inbox>) {
+        self.prune_session(session, |by_row| {
+            let Some(inbox) = inbox.filter(|i| i.queued().next().is_some()) else {
+                by_row.clear();
+                return;
+            };
+            if by_row.len() > RETAIN_INDEX_THRESHOLD && inbox.queued().nth(RETAIN_INDEX_THRESHOLD).is_some() {
+                let live: HashSet<&str> = inbox.queued().map(|i| i.id.as_str()).collect();
+                by_row.retain(|rk, _| rk.strip_prefix("queued-").is_some_and(|id| live.contains(id)));
+            } else {
+                by_row.retain(|rk, _| rk.strip_prefix("queued-").is_some_and(|id| inbox.queued().any(|i| i.id == id)));
+            }
+        });
     }
 
     #[allow(clippy::too_many_arguments)]

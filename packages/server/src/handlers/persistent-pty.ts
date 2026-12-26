@@ -30,9 +30,7 @@ import { makeArtifact } from "./artifact"
 import { makeBlob } from "./blob"
 import { makeBrowserTunnel } from "./experimental/browser-tunnel"
 import { makeAutomation } from "./automation"
-import { makeEnvSecret } from "./env-secret"
 import { makeJob } from "./job"
-import { makeScratch } from "./location"
 import { makeMachine, makeMachineLink } from "./machine"
 import { makePersistentPtyHandoff } from "./persistent-pty-handoff"
 import { makeMediaGet } from "./media"
@@ -65,7 +63,6 @@ export const PersistentPtyHandler = HttpApiBuilder.group(Api, "server.experiment
     const endpoint = yield* makePersistentPtyHandoff({ pty, handoff: signal })
     const artifact = yield* makeArtifact
     const job = yield* makeJob
-    const scratch = yield* makeScratch
     const space = yield* makeSpace
     const mediaGet = yield* makeMediaGet
     const blob = yield* makeBlob
@@ -74,7 +71,6 @@ export const PersistentPtyHandler = HttpApiBuilder.group(Api, "server.experiment
     const machineLink = yield* makeMachineLink
     const browserTunnel = yield* makeBrowserTunnel
     const push = yield* makePush
-    const envSecret = yield* makeEnvSecret
 
     return handlers
       .handleRaw("media.get", (ctx) => mediaGet(ctx.params.hash, ctx.request))
@@ -106,15 +102,11 @@ export const PersistentPtyHandler = HttpApiBuilder.group(Api, "server.experiment
       .handle("push.session.set", (ctx) => push.setSessionBell(ctx.params.sessionID, ctx.payload))
       .handle("push.session.remove", (ctx) => push.removeSessionBell(ctx.params.sessionID))
       .handle("push.settings.set", (ctx) => push.setSettings(ctx.payload))
-      .handle("location.scratch", (ctx) => scratch(ctx.request))
       .handle("space.write", (ctx) => space.write(ctx.payload.changes))
       .handle("space.sync", (ctx) => space.sync(ctx.payload.spaces))
       .handle("space.subscribe", (ctx) => space.subscribe(ctx.payload))
       .handle("space.unsubscribe", (ctx) => space.unsubscribe(ctx.payload))
       .handle("space.reset", () => space.reset())
-      .handle("secret.list", (ctx) => envSecret.list(ctx.query, ctx.request))
-      .handle("secret.set", (ctx) => envSecret.set(ctx.payload, ctx.request))
-      .handle("secret.remove", (ctx) => envSecret.remove(ctx.query, ctx.request))
       .handle("artifacts.providers", (ctx) => artifact.providers(ctx.query, ctx.request))
       .handle("artifacts.list", (ctx) => artifact.list(ctx.query, ctx.request))
       .handle("artifacts.create", (ctx) => artifact.create(ctx.query, ctx.payload, ctx.request))

@@ -45,7 +45,6 @@ import { CodeModeSnapshots } from "./codemode/snapshots.js"
 import { Database } from "./database/database.js"
 import { CodeModeTool } from "./codemode/tool.js"
 import { Flag } from "./flag.js"
-import { waitOffered } from "./tool/wait-guidance.js"
 import { Image } from "./image.js"
 import { Mime } from "./mime.js"
 import { Permission } from "./permission.js"
@@ -439,7 +438,6 @@ const layer = Layer.effect(
     })
     const durableRunner = (
       tools: ReadonlyMap<string, Tool.Info>,
-      reachable: ReadonlyMap<string, Tool.Info>,
       // An automation's own call IDs, which are not nested under a permission parent, as for its other calls.
       callID?: Effect.Effect<Tool.CallID>,
     ): CodeModeTool.Durable => ({
@@ -460,7 +458,7 @@ const layer = Layer.effect(
             // A rename runs the other tool directly, as a direct call does. Its result is saved whole, so `wait`
             // returns it without reconnecting: a renamed call need not survive a suspend.
             if (event.tool !== name) {
-              const execution = yield* executeTool(selected, event.tool, event.input, phase, reachable)
+              const execution = yield* executeTool(selected, event.tool, event.input, phase, tools)
               const result = Schema.decodeUnknownOption(Settled)(CodeModeTool.jsonValue(execution))
               if (Option.isNone(result))
                 return yield* new Tool.Error({
@@ -477,7 +475,7 @@ const layer = Layer.effect(
               const decoded = yield* decode(tool, event.input, true)
               // Saved before the work begins: a value JSON cannot hold would otherwise only fail after it started.
               const savedInput = jsonInput(event.input, decoded)
-              data = yield* Effect.suspend(() => spec.start(decoded, { ...phase, tool: calls(reachable, phase) })).pipe(
+              data = yield* Effect.suspend(() => spec.start(decoded, { ...phase, tool: calls(tools, phase) })).pipe(
                 Effect.mapError(settleError),
               )
               // The data is saved into the script, so it must be JSON before the call returns it.
@@ -520,7 +518,7 @@ const layer = Layer.effect(
             if (callID === undefined) yield* permission.nested(id, context.id)
             const phase = phaseContext(context, id)
             const execution = yield* Effect.suspend(() =>
-              spec.wait(record.data, { ...phase, tool: calls(reachable, phase) }),
+              spec.wait(record.data, { ...phase, tool: calls(tools, phase) }),
             ).pipe(
               Effect.flatMap((result) => settle(tool, result, true)),
               Effect.mapError(settleError),
@@ -646,8 +644,7 @@ const layer = Layer.effect(
           const codemode = !codeModeEnabled
             ? undefined
             : (() => {
-                const wait = waitOffered(flags)
-                const key = `${mode.full ? "1" : "0"}${mode.repl ? "1" : "0"}${wait ? "1" : "0"}\0${codemodeEntries.map(([name]) => name).join("\0")}`
+                const key = `${mode.full ? "1" : "0"}${mode.repl ? "1" : "0"}\0${codemodeEntries.map(([name]) => name).join("\0")}`
                 // Discovery is immutable for a registry revision and visible tool set. Keep executors
                 // fresh, but share the inventory, whose prepared runtime and much larger rendered catalog
                 // are cached by identity, and the execute tool's definition across steps.
@@ -663,7 +660,6 @@ const layer = Layer.effect(
                   definitions: data.definitions,
                 }
                 const tool = CodeModeTool.create({
-                  wait,
                   inventory,
                   mode,
                   executeTool: (name, item, input, context) => run(reachable, item, name, input, context, reachable),
@@ -671,7 +667,7 @@ const layer = Layer.effect(
                   services: options?.services,
                   api: options?.api,
                   agents: options?.agents,
-                  durable: durableRunner(reachable, reachable),
+                  durable: durableRunner(reachable),
                   handoff,
                   db: database?.db,
                   repl,
@@ -758,7 +754,18 @@ const layer = Layer.effect(
                   )
                 const background = yield* CodeModeJob.Current
                 if (!background) return yield* run(context)
-                if (found) return yield* background(context, run)
+                if (found)
+                  return yield* background(
+                    context,
+                    run,
+                    // Repair strips `background` against shell's Code Mode schema, so read the original call input.
+                    mode.full &&
+                      found.id === "shell" &&
+                      isRecord(input.call.input) &&
+                      input.call.input.background === true
+                      ? { background: true }
+                      : undefined,
+                  )
                 // Decoded as the tool will and prepared before a job starts, so bad code fails on this call.
                 const call: Option.Option<CodeMode.Input & CodeModeJob.Options> = Schema.decodeUnknownOption(
                   codemode.tool.input,
@@ -844,7 +851,6 @@ const layer = Layer.effect(
             }),
           durableRunner(
             tools,
-            tools,
             Ref.getAndUpdate(callSeq, (value) => value + 1).pipe(
               Effect.map((index) => Tool.CallID.make(`call_${input.context.messageID}_${index}`)),
             ),
@@ -868,7 +874,7 @@ const layer = Layer.effect(
           // Every registered tool, not this request's filtered inventory: an inner shell or durable tool still runs
           // when full_codemode is off or a policy hides it.
           tools: data.tools,
-          durable: durableRunner(data.tools, data.tools),
+          durable: durableRunner(data.tools),
           repl,
         })
       }),

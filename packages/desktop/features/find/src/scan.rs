@@ -10,80 +10,32 @@ use rune::Tx;
 use rune_kit::search::Fold;
 
 use crate::anchor::{COLD_RETRIES, start_viewport_anchor};
+pub(crate) use crate::machine::{Answer, CopyHashes, CopyKey, Copying, Indexing, Matching};
 use crate::machine::Anchor;
 use crate::preview::PreviewEvent;
 use crate::transcript_index::{
-    Index, KEY_BUDGET, Kind, Results, Source, retire_arc_source, retire_if_large,
+    Index, KEY_BUDGET, Kind, Results, Source, SourcePrefix, retire_arc_source, retire_if_large,
     retire_index, retire_pipeline_parts, retire_results, retire_source,
 };
-use crate::{Effect, Event, FindHost, OpenFind, State, apply_event};
-
-/// What the matches are: none; waiting for the transcript's index to land; provisional matches on
-/// screen while the worker matches the rest; or every row's, for the transcript of shape `shape`.
-#[derive(Default)]
-pub(crate) enum Answer {
-    #[default]
-    None,
-    Waiting { query: String },
-    Partial { query: String, results: Arc<Results> },
-    Complete { query: String, shape: u64, results: Arc<Results> },
-}
-
-/// What a copy of the transcript is checked against: its transcript store id, session, version
-/// (with whether it streams and whether outlines read as words) and how many messages show.
-pub(crate) type CopyKey = (u64, String, u64, usize);
+use crate::{Effect, Event, Find, FindHost, OpenFind, State, apply_event};
 
 /// Rows copied a frame (`find_shape`): ~4 ms at 100,000 messages.
 pub(crate) const COPY_BUDGET: usize = 16_384;
 /// Maximum UTF-8 bytes copied per UI frame in [`copy_rows`] so giant prose/code turns never stall a frame.
-pub(crate) const COPY_BYTE_BUDGET: usize = 256 * 1024;
-
-/// Find's copy of the open transcript's rows: none under way; under way, `done` messages read
-/// and hashed as it goes; or done.
-#[derive(Default)]
-pub(crate) enum Copying {
-    #[default]
-    Idle,
-    Running {
-        source_id: u64,
-        session: String,
-        flags: u8,
-        structural_rev: u64,
-        first_id: Option<String>,
-        last_copied_id: Option<String>,
-        last_prompt: Option<u32>,
-        next: Source,
-        done: usize,
-        hash: DefaultHasher,
-    },
-    Done(Source),
-}
-
-/// Find's index worker: idle, or making the index of transcript shape `shape`. It has its own
-/// worker, so keys arriving faster than a large index builds never restart the build.
-#[derive(Default, PartialEq)]
-pub(crate) enum Indexing {
-    #[default]
-    Idle,
-    Running { shape: u64 },
-}
-
-/// Find's match worker: idle, or matching `query` in the index of shape `shape`.
-#[derive(Default, PartialEq)]
-pub(crate) enum Matching {
-    #[default]
-    Idle,
-    Running { shape: u64, query: String },
-}
+pub(crate) const COPY_BYTE_BUDGET: usize = 64 * 1024;
 
 type LitSnapshot = (Box<str>, usize, Option<Vec<Range<usize>>>);
 
-fn str_sig(s: &str) -> u64 {
+fn str_sig(s: &str, tag: Option<u64>) -> u64 {
     let b = s.as_bytes();
     let mut h = DefaultHasher::new();
-    b.len().hash(&mut h);
-    b[..b.len().min(32)].hash(&mut h);
-    b[b.len().saturating_sub(32)..].hash(&mut h);
+    (b.len(), tag).hash(&mut h);
+    if tag.is_none() && b.len() <= 4096 {
+        b.hash(&mut h);
+    } else {
+        b[..b.len().min(32)].hash(&mut h);
+        b[b.len().saturating_sub(32)..].hash(&mut h);
+    }
     h.finish()
 }
 
@@ -129,7 +81,8 @@ fn copying_bytes(copying: &Copying) -> usize {
             .estimated_bytes()
             .saturating_add(session.capacity())
             .saturating_add(first_id.as_ref().map_or(0, String::capacity))
-            .saturating_add(last_copied_id.as_ref().map_or(0, String::capacity)),
+            .saturating_add(last_copied_id.as_ref().map_or(0, String::capacity))
+            .saturating_add(std::mem::size_of::<CopyHashes>()),
         Copying::Done(source) => source.estimated_bytes(),
     }
 }
@@ -326,29 +279,28 @@ pub(crate) fn target_waits(s: &dyn FindHost) -> bool {
     !loaded && s.has_unloaded_older_messages(id)
 }
 
+fn apply_session_effects(f: &mut Find, effects: rune::machine::Effects<Effect>, tx: &mut Option<&mut Tx>) {
+    for effect in effects {
+        match effect {
+            Effect::Release(open) => f.finish_close(open),
+            // `retire_pipeline` already drained superseded session state before `step`.
+            Effect::RetireAnswer(_) | Effect::FocusInput | Effect::BlurInput | Effect::Reveal | Effect::RequestPoll => {}
+            Effect::Preview(e) => if let Some(tx) = tx.as_deref_mut() { crate::preview::run_effect(e, tx); },
+            Effect::Wake(e) => if let Some(tx) = tx.as_deref_mut() { crate::run_wake_effect(e, tx); } else { f.pending_cancel.record(e); },
+        }
+    }
+}
+
 /// Keeps Find's session up with the route: another session's timeline keeps Find open on
 /// that session's matches (`session.changed`), and leaving the session view closes it, as
 /// Desktop's search goes with its session screen (`disposed`).
-fn sync_session(s: &mut dyn FindHost, mut tx: Option<&mut Tx>) -> Option<String> {
+pub(crate) fn sync_session(s: &mut dyn FindHost, mut tx: Option<&mut Tx>) -> Option<String> {
     let Some(id) = s.active_session_id().map(str::to_owned) else {
-        let dirty = {
-            let f = s.find();
-            f.is_open() || !f.input.text.is_empty() || f.input.focused
-        };
+        let dirty = { let f = s.find(); f.is_open() || !f.input.text.is_empty() || f.input.focused };
         if dirty {
             let f = s.find_mut();
-            for effect in f.state.step(Event::Left) {
-                match effect {
-                    Effect::Release(open) => f.finish_close(open),
-                    Effect::RetireAnswer(_) => {}
-                    Effect::Preview(e) => {
-                        if let Some(tx) = tx.as_deref_mut() {
-                            crate::preview::run_effect(e, tx);
-                        }
-                    }
-                    Effect::FocusInput | Effect::BlurInput | Effect::Reveal | Effect::RequestPoll => {}
-                }
-            }
+            let effects = f.state.step(Event::Left);
+            apply_session_effects(f, effects, &mut tx);
             f.input.clear();
             f.input.focused = false;
         }
@@ -359,22 +311,9 @@ fn sync_session(s: &mut dyn FindHost, mut tx: Option<&mut Tx>) -> Option<String>
         let f = s.find_mut();
         f.indexer.cancel();
         f.matcher.cancel();
-        if let Some(open) = f.open_mut() {
-            retire_pipeline(open);
-        }
-        for effect in f.state.step(Event::SessionChanged { source_id, session: &id }) {
-            match effect {
-                // `retire_pipeline` already drained superseded session state before `step`.
-                Effect::RetireAnswer(_) => {}
-                Effect::Release(open) => f.finish_close(open),
-                Effect::Preview(e) => {
-                    if let Some(tx) = tx.as_deref_mut() {
-                        crate::preview::run_effect(e, tx);
-                    }
-                }
-                Effect::FocusInput | Effect::BlurInput | Effect::Reveal | Effect::RequestPoll => {}
-            }
-        }
+        if let Some(open) = f.open_mut() { retire_pipeline(open); }
+        let effects = f.state.step(Event::SessionChanged { source_id, session: &id });
+        apply_session_effects(f, effects, &mut tx);
     }
     Some(id)
 }
@@ -383,20 +322,24 @@ fn sync_session(s: &mut dyn FindHost, mut tx: Option<&mut Tx>) -> Option<String>
 /// most [`KEY_BUDGET`] rows itself: past that, it lights the rows on screen and the worker
 /// matches the rest (and makes the index when the transcript changed).
 pub fn sync_index(s: &mut dyn FindHost) {
-    sync_index_with(s, None);
+    let current = sync_session(s, None);
+    // Settings covers the session, which keeps its Find as it was.
+    if s.settings_open() { return; }
+    let prepare = s.find().open().is_some_and(|o| o.warmup == crate::machine::OpenWarmup::NeedsPrepare);
+    if prepare && let Some(id) = current.as_deref().filter(|id| !id.is_empty()) {
+        if let Some(open) = s.find_mut().open_mut() { open.warmup = crate::machine::OpenWarmup::Ready; }
+        s.prepare_full_transcript(id);
+    }
+    sync_index_for(s, current, None);
 }
 
-/// [`sync_index`], also scheduling viewport highlight probes or target reveals on `tx` when given.
-/// Returns `true` when this call advanced an incremental row copy that still has slices left.
-pub(crate) fn sync_index_with(s: &mut dyn FindHost, mut tx: Option<&mut Tx>) -> bool {
-    let current = sync_session(s, tx.as_deref_mut());
-    // Settings covers the session, which keeps its Find as it was.
-    if s.settings_open() {
-        return false;
-    }
+pub(crate) fn sync_index_for(s: &mut dyn FindHost, current: Option<String>, mut tx: Option<&mut Tx>) -> bool {
     let current = current.unwrap_or_default();
     if !s.find().is_open() || current.is_empty() {
         clear_answer_and_probe(s, tx);
+        return false;
+    }
+    if s.find().query().is_empty() && s.find().open().is_some_and(|o| o.warmup.is_deferred()) {
         return false;
     }
     let skip_empty_rebuild = {
@@ -512,10 +455,8 @@ fn request_match(s: &mut dyn FindHost, query: String) {
 /// copied a slice a frame ([`COPY_BUDGET`] rows that changed), so opening Find on 100,000
 /// messages spreads its copy over a few frames; the shape before stays meanwhile.
 fn find_shape(s: &mut dyn FindHost, current: &str) -> (Option<u64>, bool) {
-    let (key, live, outlines, user_md) = {
-        let Some(t) = s.transcript(current) else {
-            return (None, false);
-        };
+    let key = {
+        let Some(t) = s.transcript(current) else { return (None, false) };
         let revert = s.session_revert(current);
         let shown = t.visible_len(revert);
         // Outlines read as their words only while a plugin draws them (Rune UI).
@@ -525,8 +466,7 @@ fn find_shape(s: &mut dyn FindHost, current: &str) -> (Option<u64>, bool) {
         let source_id = s.transcript_source_id();
         let version = s.transcript_version(current);
         let flags = u64::from(live) << 2 | u64::from(outlines) << 1 | u64::from(user_md);
-        let key = (source_id, current.to_owned(), version << 3 | flags, shown);
-        (key, live, outlines, user_md)
+        (source_id, current.to_owned(), version << 3 | flags, shown)
     };
     if let Some((shape, stale_copy)) = s.find().open().and_then(|o| {
         let (k, shape) = o.checked.as_ref()?;
@@ -537,11 +477,11 @@ fn find_shape(s: &mut dyn FindHost, current: &str) -> (Option<u64>, bool) {
         }
         return (Some(shape), false);
     }
-    let Some(open) = s.find_mut().open_mut() else {
-        return (None, false);
-    };
+    let Some(open) = s.find_mut().open_mut() else { return (None, false) };
+    let prev = (open.source_id == key.0 && open.session == current).then(|| open.source.clone()).flatten();
     let copying = std::mem::take(&mut open.copying);
-    let copying = copy_rows(s, current, &key, copying, live, outlines, user_md);
+    let copying = copy_rows(s, &key, copying, prev.as_deref());
+    drop(prev);
     let Some(open) = s.find_mut().open_mut() else {
         retire_copying(copying);
         return (None, false);
@@ -572,62 +512,62 @@ fn find_shape(s: &mut dyn FindHost, current: &str) -> (Option<u64>, bool) {
 /// reply still streaming keeps its last part even while empty), [`COPY_BUDGET`] rows a call.
 /// A copy under way goes on over the transcript as it is now, so one that changes every frame
 /// still lands; the next change starts another.
-fn copy_rows(s: &dyn FindHost, current: &str, key: &CopyKey, copying: Copying, live: bool, outlines: bool, user_md: bool) -> Copying {
-    let Some(t) = s.transcript(current) else {
-        return Copying::Idle;
-    };
+fn copy_rows(s: &dyn FindHost, key: &CopyKey, copying: Copying, prev: Option<&Source>) -> Copying {
+    let current = key.1.as_str();
+    let Some(t) = s.transcript(current) else { return Copying::Idle };
     let shown = key.3.min(t.messages.len());
-    let cur_flags = u8::from(live) << 2 | u8::from(outlines) << 1 | u8::from(user_md);
+    let cur_flags = (key.2 & 0b111) as u8;
+    let (live, outlines, user_md) = ((cur_flags & 4) != 0, (cur_flags & 2) != 0, (cur_flags & 1) != 0);
     let cur_rev = t.structural_rev();
+    let cur_extras = opencode_kit::model::prompt_extras_generation();
     let cur_first = t.messages.first().map(Message::id);
-    let (mut next, mut done, mut hash, mut last_prompt) = match copying {
+    let stamp = (key.0, cur_flags, cur_rev, cur_extras);
+    let hash_bubble = |id: &str, body: &str, h: &mut DefaultHasher| s.bubble_text(id, body).hash(h);
+    let (mut next, mut done, mut hash, mut last_prompt, mut fp, mut prefix_snap) = match copying {
         Copying::Running {
-            source_id,
-            session,
-            flags,
-            structural_rev,
-            first_id,
-            last_copied_id,
-            last_prompt,
-            next,
-            done,
-            hash,
-        } if source_id == key.0
-            && session == current
-            && flags == cur_flags
-            && structural_rev == cur_rev
-            && done <= shown
-            && first_id.as_deref() == cur_first
+            source_id, session, flags, structural_rev, first_id, last_copied_id, last_prompt, next, done, hashes,
+        } if source_id == key.0 && session == current && flags == cur_flags && structural_rev == cur_rev
+            && hashes.extras_gen == cur_extras && done <= shown && first_id.as_deref() == cur_first
             && (done == 0 || last_copied_id.as_deref() == t.messages.get(done - 1).map(Message::id)) =>
         {
-            (next, done, hash, last_prompt)
+            let CopyHashes { hash, fp, .. } = *hashes;
+            (next, done, hash, last_prompt, fp, None)
         }
         other => {
             retire_copying(other);
-            let mut hash = DefaultHasher::new();
-            (live, outlines, user_md).hash(&mut hash);
-            (Source::new(0), 0, hash, None)
+            if let Some((next, meta)) = prev.and_then(|p| Source::reuse_prefix(&t.messages[..shown], p, stamp, &hash_bubble)) {
+                let (done, hash, last_prompt) = (meta.msgs, meta.hash.clone(), meta.last_prompt);
+                (next, done, hash, last_prompt, None, Some(meta))
+            } else {
+                let mut hash = DefaultHasher::new();
+                (live, outlines, user_md).hash(&mut hash);
+                let next = if shown == 0 { Source::new(0) } else { Source::with_capacity_from(prev) };
+                (next, 0, hash, None, Some(DefaultHasher::new()), None)
+            }
         }
     };
     let last_reply = live
         .then(|| shown.checked_sub(1).filter(|&i| matches!(t.messages[i], Message::Assistant(_))))
         .flatten();
     let mut copied_bytes = 0usize;
-    let push = |next: &mut Source,
-                hash: &mut DefaultHasher,
-                bytes: &mut usize,
-                id: &str,
-                n: u32,
-                kind: Kind,
-                body: &str,
-                prompt: Option<u32>| {
-        let sig = str_sig(body);
+    let push = |next: &mut Source, hash: &mut DefaultHasher, bytes: &mut usize,
+                id: &str, n: u32, kind: Kind, body: &str, tag: Option<u64>, prompt: Option<u32>| {
+        let sig = str_sig(body, tag);
         (id, n, kind as u8, sig).hash(hash);
         *bytes = bytes.saturating_add(body.len());
         next.push(id, n, kind, body, sig, prompt);
     };
     let budget = next.len() + COPY_BUDGET;
     while done < shown && next.len() < budget && copied_bytes < COPY_BYTE_BUDGET {
+        if done + 1 == shown {
+            if shown >= 2 && prefix_snap.is_none() {
+                prefix_snap = fp.as_ref().map(|h| SourcePrefix {
+                    stamp, msgs: done, rows: next.len(), last_prompt, hash: hash.clone(), fp: h.finish(),
+                });
+            }
+        } else if fp.as_mut().is_some_and(|h| !Source::hash_prefix_msg(&t.messages[done], h, &hash_bubble)) {
+            fp = None;
+        }
         match &t.messages[done] {
             Message::Assistant(a) => {
                 let mut texts = 0u32;
@@ -640,17 +580,24 @@ fn copy_rows(s: &dyn FindHost, current: &str, key: &CopyKey, copying: Copying, l
                     }
                     let text_cow = text.as_cow();
                     let kind = if outlines && text.may_have_fence() && (text_cow.contains("```ui") || text_cow.contains("~~~ui")) { Kind::Outline } else { Kind::Reply };
-                    push(&mut next, &mut hash, &mut copied_bytes, &a.id, n, kind, &text_cow, last_prompt);
+                    let tag = a.part_gen(pi).map(std::num::NonZeroU64::get).or_else(|| text.is_settled().then(|| text.content_hash()));
+                    push(&mut next, &mut hash, &mut copied_bytes, &a.id, n, kind, &text_cow, tag, last_prompt);
                 }
             }
             Message::User { id, text } if !text.is_blank() || !opencode_kit::model::user_comments(id).is_empty() => {
                 last_prompt = Some(next.len() as u32);
                 let text_cow = text.as_cow();
+                let tag = (text.is_settled() || text.len() <= 4096).then(|| text.content_hash());
                 if user_md && session_view::user_markdown::has_markdown(&text_cow) {
-                    push(&mut next, &mut hash, &mut copied_bytes, id, 0, Kind::UserMarkdown, &text_cow, None);
+                    push(&mut next, &mut hash, &mut copied_bytes, id, 0, Kind::UserMarkdown, &text_cow, tag, None);
                 } else {
-                    let shown = s.bubble_text(id, &text_cow);
-                    push(&mut next, &mut hash, &mut copied_bytes, id, 0, Kind::Bubble, &shown, None);
+                    let shown = if session_view::user_markdown::skips_bubble_badges(text_cow.len(), false) {
+                        std::borrow::Cow::Borrowed(text_cow.as_ref())
+                    } else {
+                        s.bubble_text(id, &text_cow)
+                    };
+                    let btag = tag.filter(|_| matches!(shown, std::borrow::Cow::Borrowed(_)));
+                    push(&mut next, &mut hash, &mut copied_bytes, id, 0, Kind::Bubble, &shown, btag, None);
                 }
             }
             Message::User { .. } | Message::Note { .. } | Message::Compaction(_) => {
@@ -662,28 +609,25 @@ fn copy_rows(s: &dyn FindHost, current: &str, key: &CopyKey, copying: Copying, l
     }
     if done < shown {
         let last_copied_id = done.checked_sub(1).and_then(|i| t.messages.get(i)).map(|m| m.id().to_owned());
+        let hashes = Box::new(CopyHashes { hash, extras_gen: cur_extras, fp });
         return Copying::Running {
-            source_id: key.0,
-            session: current.to_owned(),
-            flags: cur_flags,
-            structural_rev: cur_rev,
-            first_id: cur_first.map(str::to_owned),
-            last_copied_id,
-            last_prompt,
-            next,
-            done,
-            hash,
+            source_id: key.0, session: current.to_owned(), flags: cur_flags, structural_rev: cur_rev,
+            first_id: cur_first.map(str::to_owned), last_copied_id, last_prompt, next, done, hashes,
         };
     }
     next.len().hash(&mut hash);
     next.shape = hash.finish().max(1);
+    if let Some(prefix) = prefix_snap { next.set_prefix(prefix); }
     next.compact();
     Copying::Done(next)
 }
 
 /// Rows of `index` the timeline shows now (its last drawn frame).
 fn rows_on_screen(s: &dyn FindHost, session: &str, index: &Index) -> Vec<usize> {
-    let mut rows: Vec<usize> = s.visible_timeline_rows(session).iter().filter_map(|k| index.row_of(k)).collect();
+    let mut rows = Vec::new();
+    s.with_visible_timeline_rows(session, &mut |visible| {
+        rows.extend(visible.iter().filter_map(|k| index.row_of(k)));
+    });
     rows.sort_unstable();
     rows.dedup();
     rows

@@ -120,6 +120,7 @@ pub(crate) const ORDER: &[&str] = &[
     "Question dock/Long question",
     "Composer/Queue row width",
     "Composer/Queue row sending",
+    "Composer/Queue quotes",
     "Composer/Quote cards",
     "Timeline/Quote scrolls away",
     "Timeline/Quote while streaming",

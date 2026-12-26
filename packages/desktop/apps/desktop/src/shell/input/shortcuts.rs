@@ -19,8 +19,8 @@ use crate::keymap::Bind;
 /// Dispatch phase determining where in the key chain a shortcut entry is checked.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Phase {
-    /// Native menu accelerators (`Ctrl+Shift+N` / `Ctrl+Shift+W` off macOS): dispatched in
-    /// `keys::on_key` right before `App::shortcut`.
+    /// Native menu accelerators (`Ctrl+Shift+N` / `Ctrl+Shift+W` / `F11` off macOS, `Ctrl+Q` on
+    /// Linux): dispatched in `keys::on_key` right before `App::shortcut`.
     WindowAccelerator,
     /// Built-in commands dispatched inside `App::shortcut` ahead of plugin shortcuts and default
     /// `.keybind(...)` commands (formerly `commands::KEY_BINDS`). First matching bind decides
@@ -68,7 +68,7 @@ const fn direct(
 }
 
 /// Every static built-in shortcut in one table, ordered by match priority within each [`Phase`].
-const TABLE: &[Entry] = &[
+const TABLE_INIT: &[Entry] = &[
     // ── Window accelerators (non-macOS menu accelerators without a palette command) ──────────────
     direct(Bind::WindowNew, Phase::WindowAccelerator, false, |s, _| {
         crate::windows::new_window(s);
@@ -80,6 +80,11 @@ const TABLE: &[Entry] = &[
     }),
     direct(Bind::WindowFullScreen, Phase::WindowAccelerator, false, |_, tx| {
         tx.toggle_full_screen();
+        true
+    }),
+    #[cfg(not(target_arch = "wasm32"))]
+    direct(Bind::AppQuit, Phase::WindowAccelerator, true, |s, tx| {
+        s.quit(tx);
         true
     }),
     // ── BeforePlugins (dispatched inside `App::shortcut` before plugin shortcuts) ────────────────
@@ -183,14 +188,15 @@ const TABLE: &[Entry] = &[
     }),
     direct(Bind::Knobs, Phase::Global, cfg!(feature = "knobs"), crate::knobs::toggle),
 ];
+static TABLE: &[Entry] = TABLE_INIT;
 
 // Compile-time check: a `Bind` can appear at most once in `TABLE`.
 const _: () = {
     let mut i = 0;
-    while i < TABLE.len() {
+    while i < TABLE_INIT.len() {
         let mut j = i + 1;
-        while j < TABLE.len() {
-            assert!(TABLE[i].bind as usize != TABLE[j].bind as usize, "shortcuts::TABLE contains a duplicate Bind");
+        while j < TABLE_INIT.len() {
+            assert!(TABLE_INIT[i].bind as usize != TABLE_INIT[j].bind as usize, "shortcuts::TABLE contains a duplicate Bind");
             j += 1;
         }
         i += 1;
@@ -219,8 +225,58 @@ pub(crate) fn validate(commands: &opencode_kernel::CommandRegistry<App>) {
     }
 }
 
+/// Dispatches window, command, and plugin shortcuts from a focused input or the window fallback.
+/// `with_field_sequence` feeds `key_sequence::field_key` first (callers that already ran it early
+/// pass `false`); `with_dictation` checks `dictation::key` (the window fallback already ran it).
+/// Yields to the focused text field when `ev` is an `Option` (macOS) or `AltGr` (non-macOS)
+/// chord producing a printable ASCII layout character, after stepping any pending chord.
+pub(crate) fn dispatch_shortcut(
+    s: &mut App,
+    ev: &KeyEvent,
+    tx: &mut Tx,
+    with_field_sequence: bool,
+    with_dictation: bool,
+) -> bool {
+    if with_field_sequence && crate::key_sequence::field_key(s, ev, tx) {
+        return true;
+    }
+    if crate::keys::yields_to_layout_text(ev, tx) {
+        return false;
+    }
+    // Bare Escape cancels/dismisses (and cannot be recorded in Settings › Shortcuts); never let
+    // a rebound command or built-in shortcut (such as `permissions.autoaccept`) trigger on it.
+    if crate::keys::is_bare_escape(ev, tx) {
+        return with_dictation && crate::dictation::is_active(s) && crate::dictation::key(s, ev, tx);
+    }
+    if crate::settings::pages::shortcuts::run_bound(s, ev, tx)
+        || (with_dictation && crate::dictation::key(s, ev, tx))
+        || crate::background::key(s, ev, tx)
+        || crate::find::shortcut(s, ev, tx)
+        || crate::commands::key(s, ev, tx)
+        || crate::plugin_host::key(s, ev, tx)
+    {
+        return true;
+    }
+    if tx.focused().is_some() && Bind::PastePlain.matches_tx(ev, tx) {
+        if tx.focused() == Some("prompt") {
+            crate::type_to_compose::request_paste_plain_focused(s, tx);
+        } else {
+            tx.request_paste();
+        }
+        return true;
+    }
+    if let Some(forward) = crate::history::bracket(ev, tx) {
+        s.navigate(forward, tx);
+        return true;
+    }
+    run(s, ev, tx)
+}
+
 /// Dispatches non-macOS window menu accelerators (`Phase::WindowAccelerator`).
 pub(crate) fn run_window_accelerators(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
+    if crate::keys::is_bare_escape(ev, tx) {
+        return false;
+    }
     let Some(&entry) = TABLE.iter().find(|e| e.phase == Phase::WindowAccelerator && e.bind.matches_tx(ev, tx)) else {
         return false;
     };
@@ -231,12 +287,18 @@ pub(crate) fn run_window_accelerators(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -
 /// matched (so `commands::key` skips fallback default `.keybind(...)` commands even if the matched
 /// command is disabled), or `None` when no `BeforePlugins` bind matched.
 pub(crate) fn match_before_plugins(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> Option<bool> {
+    if crate::keys::is_bare_escape(ev, tx) {
+        return None;
+    }
     let &entry = TABLE.iter().find(|e| e.phase == Phase::BeforePlugins && e.bind.matches_tx(ev, tx))?;
     Some(dispatch(s, entry, tx))
 }
 
 /// Runs the first matching window-wide shortcut in `Phase::AfterPlugins`, following the keyboard layout.
 pub fn run(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
+    if crate::keys::is_bare_escape(ev, tx) {
+        return false;
+    }
     let Some(&entry) = TABLE.iter().find(|e| e.phase == Phase::AfterPlugins && e.bind.matches_tx(ev, tx)) else {
         return false;
     };
@@ -253,6 +315,9 @@ pub(crate) fn is_navigation(ev: &KeyEvent, tx: &Tx) -> bool {
 /// Runs `Phase::Global` window commands (`Bind::Sidebar`, `Bind::Home`, `Bind::Knobs`), trying each matching entry
 /// in order so a disabled `Bind::Sidebar` on top tabs still lets `Bind::Home` match if overridden.
 pub(crate) fn run_global(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
+    if crate::keys::is_bare_escape(ev, tx) {
+        return false;
+    }
     for &entry in TABLE {
         if entry.phase == Phase::Global && entry.bind.matches_tx(ev, tx) && dispatch(s, entry, tx) {
             return true;
@@ -262,17 +327,22 @@ pub(crate) fn run_global(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
 }
 
 /// Whether `ev` is a window-wide shortcut that a focused browser page yields to the shell
-/// (every `Phase::AfterPlugins` entry in [`TABLE`] except in-page zoom, and `Phase::Global`
-/// entries marked `claims_from_browser`).
+/// (every `Phase::AfterPlugins` entry in [`TABLE`] except in-page zoom, and
+/// `Phase::WindowAccelerator` / `Phase::Global` entries marked `claims_from_browser`).
 #[cfg(not(target_arch = "wasm32"))]
 pub fn claims_from_browser(ev: &KeyEvent, tx: &Tx) -> bool {
+    if crate::keys::is_bare_escape(ev, tx) {
+        return false;
+    }
     TABLE
         .iter()
         .find(|e| e.phase == Phase::AfterPlugins && e.bind.matches_tx(ev, tx))
         .is_some_and(|e| e.claims_from_browser)
-        || TABLE
-            .iter()
-            .any(|e| e.phase == Phase::Global && e.claims_from_browser && e.bind.matches_tx(ev, tx))
+        || TABLE.iter().any(|e| {
+            matches!(e.phase, Phase::WindowAccelerator | Phase::Global)
+                && e.claims_from_browser
+                && e.bind.matches_tx(ev, tx)
+        })
 }
 
 /// The nearest other tab in `offset`'s direction, wrapping, that `include` accepts

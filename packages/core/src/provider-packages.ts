@@ -5,24 +5,22 @@ import {
   GENERATED_PROVIDER_PACKAGES,
   type AuthKind,
   type GeneratedProviderPackage,
+  type PackageKind,
 } from "./provider-packages.generated.js"
 
-export type { AuthKind, GeneratedProviderPackage }
+export type { AuthKind, GeneratedProviderPackage, PackageKind }
 export type Spec = GeneratedProviderPackage
 
 /**
  * Legacy `@opencode/ai/providers/*` paths removed from `@opencode/ai` that existing user configs,
  * Copilot routes, and catalogs may still name. Each maps to its replacement generated entrypoint.
  */
-export const aliases: Readonly<Record<string, string>> = {
+const aliases: Readonly<Record<string, string>> = {
   "@opencode/ai/providers/openai-compatible-responses": "@opencode/ai/providers/openai-compatible/responses",
 }
 
 /** Native `@opencode/ai/providers/*` entrypoints bundled with Core and loadable by name from config. */
-export const all: ReadonlySet<string> = new Set([
-  ...Object.keys(GENERATED_PROVIDER_PACKAGES),
-  ...Object.keys(aliases),
-])
+export const all: ReadonlySet<string> = new Set([...Object.keys(GENERATED_PROVIDER_PACKAGES), ...Object.keys(aliases)])
 
 function resolveExact(specifier: string | undefined): string | undefined {
   if (specifier === undefined) return undefined
@@ -77,7 +75,7 @@ export function usesAPIKeyAuth(specifier: string | undefined): boolean {
   if (name === undefined) return false
   const spec = get(name)
   if (!spec || (spec.auth !== "api-key" && spec.auth !== "auth-token")) return false
-  if (spec.provider === "openai" || spec.provider === "azure") return true
+  if (spec.provider === "openai" || spec.provider === "azure" || spec.provider === "openai-compatible") return true
   return KEYLESS_ALLOWLIST.has(name)
 }
 
@@ -89,4 +87,29 @@ export function oauthTokenKey(specifier: string): "authToken" | "accessToken" | 
   if (auth === "auth-token") return "authToken"
   if (auth === "access-token") return "accessToken"
   return "apiKey"
+}
+
+export function comparePackage(owner: string | undefined, a: string, b: string, preferSet?: ReadonlySet<string>) {
+  if (preferSet) {
+    const prefDiff = Number(preferSet.has(b)) - Number(preferSet.has(a))
+    if (prefDiff !== 0) return prefDiff
+  }
+  if (owner) {
+    const ownDiff = Number(get(b)?.provider === owner) - Number(get(a)?.provider === owner)
+    if (ownDiff !== 0) return ownDiff
+  }
+  return a < b ? -1 : a > b ? 1 : 0
+}
+
+export function mostCommon(
+  values: readonly string[],
+  compare: (a: string, b: string) => number = (a, b) => (a < b ? -1 : a > b ? 1 : 0),
+) {
+  const counts = new Map<string, number>()
+  for (const value of values) counts.set(value, (counts.get(value) ?? 0) + 1)
+  return [...counts].reduce<[string, number] | undefined>(
+    (best, entry) =>
+      !best || entry[1] > best[1] || (entry[1] === best[1] && compare(entry[0], best[0]) < 0) ? entry : best,
+    undefined,
+  )?.[0]
 }

@@ -174,6 +174,7 @@ thread_local! {
     static POINTER: std::cell::Cell<Pointer> = const { std::cell::Cell::new(Pointer::Hover) };
     static SAFE_AREA: std::cell::Cell<[f32; 4]> = const { std::cell::Cell::new([0.0; 4]) };
     static KEYBOARD_INSET: std::cell::Cell<f32> = const { std::cell::Cell::new(0.0) };
+    static DIALOG_TOP_INSET: std::cell::Cell<f32> = const { std::cell::Cell::new(0.0) };
     static KEYBOARD_RESIZES_VIEWPORT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     static PERMANENT_CPU_CANVAS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     static RENDER_TIER: std::cell::Cell<Option<rune::RenderTier>> = const { std::cell::Cell::new(None) };
@@ -232,6 +233,16 @@ pub fn set_keyboard_inset(v: f32) {
 /// The on-screen virtual keyboard's bottom occlusion in zoomed points (`0.0` when hidden or on
 /// desktop).
 pub fn keyboard_inset() -> f32 { KEYBOARD_INSET.get() }
+/// Sets the top titlebar/caption-control inset in zoomed points that modal dialogs must stay clear
+/// of (so custom-frame window controls such as Windows' `HTCLOSE` cannot intercept clicks on a
+/// dialog's close button). Non-finite and negative values clamp to `0.0`.
+pub fn set_dialog_top_inset(v: f32) {
+    DIALOG_TOP_INSET.set(if v.is_finite() { v.max(0.0) } else { 0.0 });
+}
+/// Top titlebar/caption-control inset in zoomed points for modal dialogs (`0.0` when absent).
+pub fn dialog_top_inset() -> f32 {
+    DIALOG_TOP_INSET.get()
+}
 /// Sets whether the host currently shrank the layout viewport for an on-screen software keyboard
 /// (`Cx::keyboard_resizes_viewport`, e.g. `interactive-widget=resizes-content`).
 pub fn set_keyboard_resizes_viewport(resizes: bool) { KEYBOARD_RESIZES_VIEWPORT.set(resizes); }
@@ -300,7 +311,7 @@ pub fn sticky_top() -> f32 { STICKY_TOP.get() }
 /// A text field (`rune::text_input`), as `base.css`'s touch rule has every field: on a phone it
 /// types at 16 (iOS zooms to a smaller one) while its placeholder keeps the design's size.
 pub fn field(edit: &rune::TextEdit, style: TextStyle) -> El {
-    if !touch_controls() {
+    if !cfg!(target_arch = "wasm32") || !touch_controls() {
         return rune::text_input(edit, style);
     }
     rune::text_input(edit, TextStyle { size: 16.0, ..style }).placeholder_font(style)
@@ -382,30 +393,30 @@ pub fn nested(p: &Pal, gap: f32, content: El) -> El {
 /// Interactive nested rail strip (`nested-rail.ts`, `timeline-next.css:130-146`): 14 pt hit strip
 /// holding a 1 pt rail 2 pt in that rests at half `p.border`, brightens to full `p.border` on
 /// hover, and runs `collapse` on click without entering Tab order.
-pub fn nested_rail<S: 'static>(p: &Pal, top: f32, bottom: f32, collapse: impl Fn(&mut S, &mut rune::Tx) + 'static) -> El {
-    let (strip, line) = rail_parts(p, top, bottom, collapse);
-    strip.child(line)
+#[inline] pub fn nested_rail<S: 'static>(p: &Pal, top: f32, bottom: f32, collapse: impl Fn(&mut S, &mut rune::Tx) + 'static) -> El {
+    nested_rail_inner(p, top, bottom, rune::TxHandler::new(collapse))
 }
+#[inline(never)] fn nested_rail_inner(p: &Pal, top: f32, bottom: f32, collapse: rune::TxHandler) -> El { let (s, l) = rail_parts(p, top, bottom, collapse); s.child(l) }
 
 /// A rail spanning a growth row. Stretching the hit strip leaves its children's layout
 /// alone, so the ink needs to follow the same presented bottom independently.
-pub fn growing_rail<S: 'static>(p: &Pal, top: f32, bottom: f32, collapse: impl Fn(&mut S, &mut rune::Tx) + 'static) -> El {
-    let (strip, line) = rail_parts(p, top, bottom, collapse);
-    strip.stretch_bottom().child(line.stretch_bottom())
+#[inline] pub fn growing_rail<S: 'static>(p: &Pal, top: f32, bottom: f32, collapse: impl Fn(&mut S, &mut rune::Tx) + 'static) -> El {
+    growing_rail_inner(p, top, bottom, rune::TxHandler::new(collapse))
 }
+#[inline(never)] fn growing_rail_inner(p: &Pal, top: f32, bottom: f32, collapse: rune::TxHandler) -> El { let (s, l) = rail_parts(p, top, bottom, collapse); s.stretch_bottom().child(l.stretch_bottom()) }
 
-fn rail_parts<S: 'static>(p: &Pal, top: f32, bottom: f32, collapse: impl Fn(&mut S, &mut rune::Tx) + 'static) -> (El, El) {
+fn rail_parts(p: &Pal, top: f32, bottom: f32, collapse: rune::TxHandler) -> (El, El) {
     let line = el().key("rail-line").pin(Some(2.0), Some(0.0), None, Some(0.0)).w(1.0).fill(p.border).group_opacity(0.5, 1.0);
-    let strip = el().key("rail").pin(Some(0.0), Some(top), None, Some(bottom)).w(14.0).hover_group().hover_motion(INSTANT, INSTANT).focusable(false).on_press(collapse);
+    let strip = el().key("rail").pin(Some(0.0), Some(top), None, Some(bottom)).w(14.0).hover_group().focusable(false).a11y_hidden().on_press(collapse);
     (strip, line)
 }
 
 /// Like [`nested`], with an interactive rail strip that brightens on hover and collapses the
 /// open row on click (`nested-rail.ts`, `timeline-next.css:130-146`).
-pub fn nested_collapsible<S: 'static>(p: &Pal, gap: f32, content: El, collapse: impl Fn(&mut S, &mut rune::Tx) + 'static) -> El {
-    let ink = nested_ink(gap);
-    nested_wrap(gap, nested_rail(p, gap + ink, ink, collapse), content)
+#[inline] pub fn nested_collapsible<S: 'static>(p: &Pal, gap: f32, content: El, collapse: impl Fn(&mut S, &mut rune::Tx) + 'static) -> El {
+    nested_collapsible_inner(p, gap, content, rune::TxHandler::new(collapse))
 }
+#[inline(never)] fn nested_collapsible_inner(p: &Pal, gap: f32, content: El, collapse: rune::TxHandler) -> El { let ink = nested_ink(gap); nested_wrap(gap, nested_rail_inner(p, gap + ink, ink, collapse), content) }
 
 /// Row-scoped key for an inactive Find highlight (`Tx::read_highlights_after_layout`).
 pub fn find_hit_key(row_key: &str, i: usize) -> String {
@@ -500,10 +511,12 @@ pub fn markdown_style(p: &Pal, color: Color, width: f32) -> MarkdownStyle {
         .heading_font(3, h3)
         .heading_font(4, h4);
     let md = apply_task_checkbox(md.list(32.0, 8.0).list_markers_outside(true).list_nested_indent(16.0, 28.0), p, 12.0)
-        // Wide tables and code scroll sideways (`overflow: auto`): code at a hard edge with
-        // its bar hidden, a table with `scrollbar.css`'s 4 pt transparent-track overlay thumb.
+        // Wide tables and code scroll sideways (`overflow: auto`) under `scrollbar.css`'s 4 pt
+        // transparent-track overlay thumb. Unwrapped code that runs past the card also fades over
+        // its last 12 pt (the card's right padding) instead of cutting a glyph at the border, so
+        // a clipped line reads as clipped; code that fits shows neither.
         .text_width(width)
-        .wide_fade(0.0)
+        .code_scroll_bar(rune_kit::ScrollBarStyle::table_overlay(p.border_muted, p.q.border_strong))
         .table_scroll_bar(p.border_muted, p.q.border_strong);
     let md = apply_table_look(md, p, k)
         .link_icons(14.0, 4.0)

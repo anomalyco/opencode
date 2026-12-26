@@ -259,7 +259,7 @@ impl VideoRouteProtocol for MetaVideoProtocol {
                     )
                 })?
             } else {
-                GenerationStatus::Running { progress: None }
+                GenerationStatus::running()
             };
             Ok(StartedToken {
                 token: decoded.id,

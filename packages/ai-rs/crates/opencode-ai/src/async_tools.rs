@@ -5,9 +5,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::protocols::prepare::tools_update;
-use crate::schema::messages::{
-    AssistantMessage, Message, SystemMessage, ToolMessage, ToolResultPart,
-};
+use crate::schema::messages::{Message, SystemMessage, ToolMessage, ToolResultPart};
 use crate::schema::request::Request;
 use crate::schema::tools::{ToolChanges, ToolDefinition, ToolEntry, ToolNamespace};
 
@@ -94,9 +92,7 @@ fn fold_results(messages: &[Message]) -> Option<Vec<Message>> {
         match message {
             Message::Assistant(assistant) if dropped => {
                 if let Some(Message::Assistant(prev)) = folded.last_mut() {
-                    let mut combined = prev.content.clone();
-                    combined.extend(assistant.content.iter().cloned());
-                    *prev = AssistantMessage::new(combined);
+                    prev.content.extend(assistant.content.iter().cloned());
                 } else {
                     folded.push(message.clone());
                 }
@@ -161,4 +157,57 @@ fn strip_async(tools: &[ToolEntry]) -> Vec<ToolEntry> {
             }),
         })
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::schema::messages::{AssistantContentPart, AssistantMessage, TextPart, ToolCallPart};
+    use crate::schema::options::NativeMetadata;
+    use crate::schema::tools::ToolResultValue;
+    use serde_json::{Map, Value, json};
+
+    #[test]
+    fn fold_results_preserves_previous_assistant_native_on_merge() {
+        let mut entry = Map::new();
+        entry.insert("itemId".into(), Value::String("msg_1".into()));
+        let mut native = NativeMetadata::new();
+        native.insert("openai".into(), entry);
+
+        let mut first = AssistantMessage::new(vec![AssistantContentPart::Text(TextPart::new(
+            "Working...",
+        ))]);
+        first.native = Some(native.clone());
+
+        let messages = vec![
+            Message::user("Run."),
+            Message::assistant(AssistantMessage::new(vec![AssistantContentPart::ToolCall(
+                ToolCallPart::new("c1", "job", json!({})),
+            )])),
+            Message::tool(
+                ToolResultPart::new("c1", "job", ToolResultValue::text("Started.")).running(true),
+            ),
+            Message::assistant(first),
+            Message::tool(ToolResultPart::new(
+                "c1",
+                "job",
+                ToolResultValue::text("Done"),
+            )),
+            Message::assistant_text("Finished!"),
+        ];
+
+        let folded = fold_results(&messages).expect("folded messages");
+        assert_eq!(folded.len(), 4);
+        let Message::Assistant(joined) = &folded[3] else {
+            panic!("expected joined assistant message");
+        };
+        assert_eq!(joined.native, Some(native));
+        assert_eq!(
+            joined.content,
+            vec![
+                AssistantContentPart::Text(TextPart::new("Working...")),
+                AssistantContentPart::Text(TextPart::new("Finished!")),
+            ]
+        );
+    }
 }

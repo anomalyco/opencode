@@ -1,28 +1,34 @@
 //! ⇧⌘O ("Search projects"), Desktop's project and worktree switcher (`new-session/location/dialog.tsx`),
 //! which the new-session page's project and worktree buttons open too.
 //!
-//! Lists this client's recent/used projects first, then any other server projects (`Other projects`),
-//! a Git project's worktrees behind its chevron (its checkout, New worktree, then the server's
-//! inventory), and `+ Add project` (`⌘O`) last. Selecting a project updates the open draft's
-//! folder on a New Session page, or opens a new session in that project from anywhere else.
+//! Lists `+ Add project` (`⌘O`) and the server's home folder at the top, followed by a single
+//! flat list of projects (this client's used ones first, then the rest), with each Git project's
+//! worktrees behind its chevron. Selecting a project updates the open draft's folder on a New
+//! Session page, or opens a new session in that project from anywhere else.
 
 pub mod branches;
 mod location;
 pub mod servers;
 pub mod view;
 
+use std::borrow::Cow;
+use std::cell::{Cell, RefCell};
+
 use opencode_i18n::t;
 use opencode_kit::model::{Project, project_git};
 use opencode_kit::servers::ServerKey;
 use opencode_search::query::{Highlight, HighlightEvent};
 use opencode_ui::keymap::Bind;
+use opencode_ui::palette::Pal;
 use rune::machine::{Attempt, Seq};
 use rune::{El, Key, KeyEvent, PointerEvent, TextEdit, Tx};
-use opencode_ui::palette::Pal;
+use rune_kit::search::{FoldScratch, FoldSearcher};
 
 pub use branches::{List as BranchList, apply_answer as apply_branch_answer, open_git_location};
 pub use servers::{Kind as ServerKind, Listed as ListedServer, poll};
 pub use view::view;
+
+pub(super) use opencode_kit::path::same_directory;
 
 use crate::entries::move_for;
 use crate::{PROJECT_OVERLAY_ID, search_fold, step_list_nav};
@@ -37,11 +43,11 @@ pub trait ProjectSwitcherHost: opencode_kernel::AppEnv + opencode_kernel::AppOve
     fn used_projects(&self) -> Vec<&Project>;
     fn other_projects(&self) -> Vec<&Project>;
     fn project_worktrees(&self, id: &str, root: &str) -> Vec<String>;
+    /// The active server's home folder to pin, once known and while the experiment is on.
+    fn home_folder(&self) -> Option<Cow<'_, str>>;
 
     // Route & draft state
     fn is_draft_route(&self) -> bool;
-    fn offers_scratch(&self) -> bool;
-    fn choose_scratch(&mut self, tx: &mut Tx);
     fn is_stage(&self) -> bool { false }
     fn open_draft_tab(&mut self, tx: &mut Tx);
     fn set_composer_focused(&mut self, focused: bool);
@@ -57,6 +63,7 @@ pub trait ProjectSwitcherHost: opencode_kernel::AppEnv + opencode_kernel::AppOve
     fn choose_new_worktree(&mut self, project_id: &str, directory: String);
     fn set_draft_base(&mut self, base: Option<String>);
     fn set_draft_dir(&mut self, directory: String);
+    fn set_draft_project(&mut self, directory: String);
     fn note_existing_worktree(&mut self, project_id: &str, directory: String);
     fn touch_project(&mut self, project_id: &str);
     fn sort_projects(&mut self);
@@ -74,6 +81,9 @@ pub trait ProjectSwitcherHost: opencode_kernel::AppEnv + opencode_kernel::AppOve
     fn active_server(&self) -> ServerKey { ServerKey::sidecar() }
     /// Reads all ready, healthy servers when more than one is listed (`Vec::new()` for a single server).
     fn read_listed_servers(&mut self, _drilled_project: Option<&str>) -> Vec<servers::Listed> { Vec::new() }
+    /// Non-swapping 64-bit stamp of every input read by [`Self::read_listed_servers`], letting
+    /// [`poll`] skip server swaps and deep clones while nothing changed (`None` disables skipping).
+    fn listed_servers_stamp(&self, _drilled: Option<&str>) -> Option<u64> { None }
     /// Requests the worktree inventory (and enqueues checkout branch lookup) for `project_id` on `server`.
     fn list_worktrees_on(&mut self, _server: Option<&ServerKey>, _project_id: &str) {}
     /// Moves the active draft or opens a new session in `directory` on `server`.
@@ -83,9 +93,11 @@ pub trait ProjectSwitcherHost: opencode_kernel::AppEnv + opencode_kernel::AppOve
 
     // Lifecycle, overlays, visuals & shortcuts
     /// Prepares the shell before opening the project switcher (closes pickers, switcher, settings,
-    /// home menu, blurs composer/search) and returns whether composer focus should be restored.
-    fn before_project_switcher_open(&mut self) -> bool {
-        false
+    /// home menu, blurs composer/search) and returns `(restore_composer, restore_focus)` to keep
+    /// when dismissed, carrying an open or dispatching switcher's saved origin instead of
+    /// `return_focus` (which may point at `switcher-input`).
+    fn before_project_switcher_open(&mut self, return_focus: Option<String>) -> (bool, Option<String>) {
+        (false, return_focus)
     }
     /// Restores composer focus after closing the project switcher when `restore_composer` is true.
     fn after_project_switcher_close(&mut self, _restore_composer: bool) {}
@@ -124,7 +136,6 @@ pub enum WorktreePick {
 pub enum StepMode {
     #[default]
     Projects,
-    Others,
     /// Add project with several servers: which one (`servers`).
     Servers,
     /// A project's worktrees, on `server` (None: the window's); `direct` when the dialog opened
@@ -144,10 +155,17 @@ pub struct OpenState {
     /// (`dialog.tsx:212-217`); typing keeps it.
     pub(crate) active: Highlight,
     /// The pointer's last point on a row: only a pointer that moved takes one (`dialog.tsx:395-399`).
-    pub(crate) pointer: Option<[f32; 2]>,
+    /// Held in a `Cell` so moving within the already-active row does not bump the switcher slot.
+    pub(crate) pointer: Cell<Option<[f32; 2]>>,
     pub(crate) restore_composer: bool,
+    pub(crate) restore_focus: Option<String>,
     /// Every ready server's projects, when more than one is listed (`servers.rs`).
     pub(crate) servers: Vec<servers::Listed>,
+    /// Stamp of the last [`ProjectSwitcherHost::read_listed_servers`] snapshot (`Cell` so recording
+    /// a matching stamp in [`poll`] does not bump the switcher slot).
+    pub(crate) servers_stamp: Cell<Option<u64>>,
+    /// Cached filtered rows for [`StepMode::Branches`], cleared on list or step transitions.
+    pub(crate) branch_rows: RefCell<Option<branches::RowCache>>,
     pub(crate) purpose: Purpose,
 }
 
@@ -161,7 +179,7 @@ pub enum ProjectSwitcherState {
 }
 
 pub(crate) enum LifecycleEvent {
-    Open { restore_composer: bool, servers: Vec<servers::Listed> },
+    Open { restore_composer: bool, restore_focus: Option<String>, servers: Vec<servers::Listed>, servers_stamp: Option<u64> },
     Close,
 }
 
@@ -178,11 +196,11 @@ impl ProjectSwitcherState {
         match self { Self::Open(open) => Some(open), Self::Closed => None }
     }
 
-    /// Transitions between `Closed` and `Open`, returning the open state's `restore_composer`
-    /// flag when closing from `Open`.
-    pub(crate) fn step(&mut self, event: LifecycleEvent) -> Option<bool> {
+    /// Transitions between `Closed` and `Open`, returning the open state's focus-return origin
+    /// when closing from `Open`.
+    pub(crate) fn step(&mut self, event: LifecycleEvent) -> Option<(bool, Option<String>)> {
         match event {
-            LifecycleEvent::Open { restore_composer, servers } => {
+            LifecycleEvent::Open { restore_composer, restore_focus, servers, servers_stamp } => {
                 if self.is_open() {
                     return None;
                 }
@@ -190,15 +208,18 @@ impl ProjectSwitcherState {
                     mode: StepMode::Projects,
                     history: Vec::new(),
                     active: Highlight::default(),
-                    pointer: None,
+                    pointer: Cell::new(None),
                     restore_composer,
+                    restore_focus,
                     servers,
+                    servers_stamp: Cell::new(servers_stamp),
+                    branch_rows: RefCell::new(None),
                     purpose: Purpose::NewSession,
                 }));
                 None
             }
             LifecycleEvent::Close => match std::mem::take(self) {
-                Self::Open(open) => Some(open.restore_composer),
+                Self::Open(open) => Some((open.restore_composer, open.restore_focus)),
                 Self::Closed => None,
             },
         }
@@ -220,9 +241,9 @@ pub enum RowKind {
     /// New worktree: the session starts in a worktree made from the project's checkout.
     Create { project_id: String, directory: String, server: Option<ServerKey> },
     Branch,
-    Other { count: usize },
     Add,
-    NoProject,
+    /// The active server's home folder.
+    Home { directory: String },
     /// A server Add project adds to (the Servers step).
     Server { key: ServerKey },
 }
@@ -236,9 +257,26 @@ pub struct SwitcherRow {
     pub kind: RowKind,
 }
 
-pub(super) fn matches_query(q: &str, fields: &[&str]) -> bool {
-    let fold = search_fold();
-    q.trim().is_empty() || fields.iter().any(|f| fold.contains(f, q))
+/// Query folded once under the active locale for a full filter pass, reusing scratch buffers.
+pub(super) struct QueryMatcher {
+    searcher: Option<(FoldSearcher, FoldScratch)>,
+}
+
+impl QueryMatcher {
+    pub(super) fn new(query: &str) -> Self {
+        let trimmed = query.trim();
+        let searcher = (!trimmed.is_empty()).then(|| (FoldSearcher::new(search_fold(), trimmed), FoldScratch::new()));
+        Self { searcher }
+    }
+
+    pub(super) fn is_empty(&self) -> bool {
+        self.searcher.is_none()
+    }
+
+    pub(super) fn matches_any(&mut self, fields: &[&str]) -> bool {
+        let Some((searcher, scratch)) = &mut self.searcher else { return true };
+        fields.iter().any(|f| searcher.contains(f, scratch))
+    }
 }
 
 impl ProjectSwitcher {
@@ -256,18 +294,6 @@ impl ProjectSwitcher {
         }
     }
 
-    /// The pointer moved on row `key` to `at`: it takes the row only when it moved.
-    pub(crate) fn point(&mut self, key: &str, at: [f32; 2]) -> bool {
-        let Some(open) = self.state.open_state_mut() else {
-            return false;
-        };
-        if open.pointer.replace(at) == Some(at) || open.active.pointed(key) {
-            return false;
-        }
-        open.active.step(HighlightEvent::Pointer(key.to_owned()));
-        true
-    }
-
     pub fn query(&self) -> &str {
         self.search.text.trim()
     }
@@ -276,33 +302,34 @@ impl ProjectSwitcher {
         self.state.open_state().is_some_and(|open| open.restore_composer)
     }
 
+    pub fn restore_origin(&self) -> Option<(bool, Option<String>)> {
+        self.state.open_state().map(|open| (open.restore_composer, open.restore_focus.clone()))
+    }
+
     pub(crate) fn servers(&self) -> &[servers::Listed] {
         self.state.open_state().map_or(&[], |open| open.servers.as_slice())
     }
 }
 
 pub fn rows(host: &dyn ProjectSwitcherHost) -> Vec<SwitcherRow> {
+    rows_slice(host).into_vec()
+}
+
+fn rows_slice(host: &dyn ProjectSwitcherHost) -> branches::CachedRows {
     let ps = host.project_switcher();
     let Some(open) = ps.state.open_state() else {
-        return Vec::new();
+        return branches::CachedRows::Owned(Vec::new());
     };
     let q = ps.query();
     if let StepMode::Branches { list, .. } = &open.mode {
-        return branches::rows(list, q);
+        return branches::rows_cached(&open.branch_rows, list, q);
     }
+    let mut rows = step_rows(host, open, q);
     // A folder that can't be chosen is left out; New worktree stays (`dialog.tsx`'s `omit`).
     if let Purpose::Worktree { omit } = &open.purpose {
-        let mut rows = step_rows(host, open, q);
         rows.retain(|r| !matches!(&r.kind, RowKind::Worktree { directory, .. } if same_directory(directory, omit)));
-        return rows;
     }
-    step_rows(host, open, q)
-}
-
-/// `sameDirectory`: one folder however its separators and trailing slash are written.
-fn same_directory(a: &str, b: &str) -> bool {
-    let norm = |s: &str| s.trim_end_matches(['/', '\\']).replace('\\', "/");
-    norm(a) == norm(b)
+    branches::CachedRows::Owned(rows)
 }
 
 fn step_rows(host: &dyn ProjectSwitcherHost, open: &OpenState, q: &str) -> Vec<SwitcherRow> {
@@ -313,7 +340,7 @@ fn step_rows(host: &dyn ProjectSwitcherHost, open: &OpenState, q: &str) -> Vec<S
                 branches::worktree_rows(host, servers::worktree_rows(host, &server, project), q)
             }
             StepMode::Servers => servers::server_rows(host, q),
-            mode => servers::project_rows(host, q, *mode == StepMode::Others),
+            _ => servers::project_rows(host, q),
         };
     }
     match &open.mode {
@@ -324,39 +351,46 @@ fn step_rows(host: &dyn ProjectSwitcherHost, open: &OpenState, q: &str) -> Vec<S
             let dirs = host.project_worktrees(&project.id, &project.directory);
             branches::worktree_rows(host, servers::build_worktree_rows(project, dirs, None), q)
         }
-        StepMode::Others => host
-            .other_projects()
-            .into_iter()
-            .filter(|p| matches_query(q, &[&p.name, &p.directory]))
-            .map(|p| project_row_item(p, false))
-            .collect(),
         StepMode::Projects => {
-            let others = host.other_projects();
-            let other_count = others.len();
-            let mut out: Vec<SwitcherRow> = host
-                .used_projects()
-                .into_iter()
-                .filter(|p| matches_query(q, &[&p.name, &p.directory]))
-                .map(|p| project_row_item(p, true))
-                .collect();
-            if !q.is_empty() {
-                out.extend(others.into_iter().filter(|p| matches_query(q, &[&p.name, &p.directory])).map(|p| project_row_item(p, false)));
-            }
-            servers::push_project_footer_rows(host, &mut out, q, other_count);
+            let mut matcher = QueryMatcher::new(q);
+            let mut out = Vec::new();
+            servers::push_project_action_rows(host, &mut out, &mut matcher);
+            let home = host.home_folder();
+            let used = host.used_projects().into_iter().map(|p| (p, true));
+            let others = host.other_projects().into_iter().map(|p| (p, false));
+            out.extend(
+                used.chain(others)
+                    .filter(|(p, _)| !servers::shown_as_home(home.as_deref(), p))
+                    .filter(|(p, _)| matcher.matches_any(&[&p.name, &p.directory]))
+                    .map(|(p, used)| project_row_item(p, used)),
+            );
             out
         }
     }
 }
 
+pub(crate) fn is_top_action(kind: &RowKind) -> bool {
+    matches!(kind, RowKind::Add | RowKind::Home { .. })
+}
+
+/// The lit row. Top actions stay above the projects without taking the default highlight, so Enter
+/// still picks the first matching project (falling back to the home folder, then `Add project`).
 pub fn active(host: &dyn ProjectSwitcherHost, rows: &[SwitcherRow]) -> Option<String> {
     let open = host.project_switcher().state.open_state()?;
-    open.active.resolve(rows.iter().map(|r| r.key.as_str()))
+    if let Highlight::Chosen { key, .. } = &open.active && rows.iter().any(|r| &r.key == key) {
+        return Some(key.clone());
+    }
+    rows.iter()
+        .find(|r| !is_top_action(&r.kind))
+        .or_else(|| rows.iter().find(|r| r.kind != RowKind::Add))
+        .or_else(|| rows.first())
+        .map(|r| r.key.clone())
 }
 
 pub fn toggle(host: &mut dyn ProjectSwitcherHost, tx: &mut Tx) {
     tx.instant();
     if host.project_switcher().is_open() {
-        close(host, true);
+        close_with_tx(host, true, tx);
         return;
     }
     // Outside a new session's page it opens one and searches there, so the pick is that
@@ -378,15 +412,17 @@ pub fn open_with_focus(host: &mut dyn ProjectSwitcherHost, return_focus: Option<
     if host.project_switcher().is_open() {
         return;
     }
-    let restore = host.before_project_switcher_open();
-    let listed = host.read_listed_servers(None);
+    let (restore_composer, restore_focus) = host.before_project_switcher_open(return_focus);
+    let restore_focus = restore_focus.filter(|k| !crate::is_switcher_input(k));
+    let pre = host.listed_servers_stamp(None);
+    let (listed, servers_stamp) = servers::read_stamped(host, None, pre);
     {
         let ps = host.project_switcher_mut();
-        ps.state.step(LifecycleEvent::Open { restore_composer: restore, servers: listed });
+        ps.state.step(LifecycleEvent::Open { restore_composer, restore_focus: restore_focus.clone(), servers: listed, servers_stamp });
         ps.search = TextEdit::new("");
         ps.search.focused = true;
     }
-    host.on_overlay_opened(PROJECT_OVERLAY_ID, return_focus);
+    host.on_overlay_opened(PROJECT_OVERLAY_ID, restore_focus);
 }
 
 fn open_worktrees_inner(
@@ -404,6 +440,8 @@ fn open_worktrees_inner(
         open.history = history;
         open.purpose = purpose;
         open.mode = StepMode::Worktrees { project: project.to_owned(), server: None, direct: true, base };
+        open.servers_stamp.set(None);
+        *open.branch_rows.get_mut() = None;
     }
 }
 
@@ -424,20 +462,35 @@ pub fn open_worktree_dialog(host: &mut dyn ProjectSwitcherHost, project: &str, o
 }
 
 pub fn close(host: &mut dyn ProjectSwitcherHost, restore: bool) {
+    close_inner(host, restore, None);
+}
+
+pub fn close_with_tx(host: &mut dyn ProjectSwitcherHost, restore: bool, tx: &mut Tx) {
+    close_inner(host, restore, Some(tx));
+}
+
+fn close_inner(host: &mut dyn ProjectSwitcherHost, restore: bool, tx: Option<&mut Tx>) {
     if !host.project_switcher().is_open() {
         return;
     }
-    let should_restore = {
+    let (restore_composer, restore_focus) = {
         let ps = host.project_switcher_mut();
-        let Some(restore_composer) = ps.state.step(LifecycleEvent::Close) else {
+        let Some(saved) = ps.state.step(LifecycleEvent::Close) else {
             return;
         };
         ps.search.focused = false;
         ps.search.cancel_composition();
-        restore && restore_composer
+        saved
     };
-    host.after_project_switcher_close(should_restore);
+    host.after_project_switcher_close(restore && restore_composer);
     host.on_overlay_closed(PROJECT_OVERLAY_ID);
+    if restore
+        && !restore_composer
+        && let Some(key) = restore_focus
+        && let Some(tx) = tx
+    {
+        tx.return_focus(key, tx.focus_visible());
+    }
 }
 
 /// Steps into `project_id`'s worktrees (a Git project's), asking the server for them.
@@ -469,7 +522,16 @@ pub(super) fn location_event(host: &mut dyn ProjectSwitcherHost, event: location
         let Some(open) = ps.state.open_state_mut() else {
             return false;
         };
-        location::step(&mut open.mode, &ps.search.text, &mut open.history, event)
+        let had_drilled = servers::drilled_project(&open.mode).map(str::to_owned);
+        let prev_mode = std::mem::discriminant(&open.mode);
+        let out = location::step(&mut open.mode, &ps.search.text, &mut open.history, event);
+        if servers::drilled_project(&open.mode) != had_drilled.as_deref() {
+            open.servers_stamp.set(None);
+        }
+        if std::mem::discriminant(&open.mode) != prev_mode {
+            *open.branch_rows.get_mut() = None;
+        }
+        out
     };
     for effect in effects {
         tx.instant();
@@ -490,7 +552,7 @@ pub(super) fn location_event(host: &mut dyn ProjectSwitcherHost, event: location
                     }
                 }
             }
-            location::Effect::Close => close(host, true),
+            location::Effect::Close => close_with_tx(host, true, tx),
             location::Effect::CreateFrom { project, server, directory, branch } => {
                 close(host, false);
                 if let Some(server) = server.filter(|k| *k != host.active_server()) {
@@ -506,7 +568,7 @@ pub(super) fn location_event(host: &mut dyn ProjectSwitcherHost, event: location
 }
 
 pub fn choose(host: &mut dyn ProjectSwitcherHost, key: &str, tx: &mut Tx) {
-    let Some(row) = rows(host).into_iter().find(|r| r.key == key) else { return };
+    let Some(row) = rows_slice(host).iter().find(|r| r.key == key).cloned() else { return };
     // One project's worktrees alone: the pick is the host's, whatever page is open.
     if matches!(host.project_switcher().state.open_state().map(|open| &open.purpose), Some(Purpose::Worktree { .. })) {
         let pick = match row.kind {
@@ -548,16 +610,23 @@ pub fn choose(host: &mut dyn ProjectSwitcherHost, key: &str, tx: &mut Tx) {
 }
 
 fn choose_here(host: &mut dyn ProjectSwitcherHost, row: SwitcherRow, worktree: bool, base: Option<String>, tx: &mut Tx) {
+    let project = matches!(row.kind, RowKind::Project { .. });
     match row.kind {
         RowKind::Branch => {
             location_event(host, location::Event::BranchChosen(row.title), tx);
         }
-        RowKind::Other { .. } => {
-            let lit = active(host, &rows(host));
-            location_event(host, location::Event::Others { active: lit }, tx);
-        }
         RowKind::Add => add_project(host, tx),
-        RowKind::NoProject => host.choose_scratch(tx),
+        RowKind::Home { directory } => {
+            tx.instant();
+            host.enqueue_branch_dir(directory.clone());
+            close(host, false);
+            if host.is_draft_route() {
+                host.set_draft_dir(directory);
+                host.auto_focus_composer(tx);
+            } else {
+                host.open_project_dir(&directory, true, tx);
+            }
+        }
         RowKind::Server { key } => {
             tx.instant();
             close(host, false);
@@ -584,7 +653,11 @@ fn choose_here(host: &mut dyn ProjectSwitcherHost, row: SwitcherRow, worktree: b
             host.sort_projects();
             close(host, false);
             if host.is_draft_route() {
-                host.set_draft_dir(directory);
+                if project {
+                    host.set_draft_project(directory);
+                } else {
+                    host.set_draft_dir(directory);
+                }
                 host.auto_focus_composer(tx);
             } else {
                 host.open_project_dir(&directory, true, tx);
@@ -616,18 +689,10 @@ pub fn key(host: &mut dyn ProjectSwitcherHost, ev: &KeyEvent, tx: &mut Tx) -> bo
         add_project(host, tx);
         return true;
     }
-    if !only && matches!(host.project_switcher().mode(), Some(StepMode::Projects | StepMode::Others)) && host.offers_scratch() {
-        if Bind::NoProject.matches_tx(ev, tx) && host.project_switcher().mode() == Some(&StepMode::Projects) {
-            host.choose_scratch(tx);
-            return true;
-        }
-        // Keep unused numbers in the picker rather than switching tabs behind it.
-        if let Some(index) = Bind::tab_at(ev, tx) {
-            if let Some(row) = rows(host).get(index) && matches!(row.kind, RowKind::Project { .. }) {
-                choose(host, &row.key, tx);
-            }
-            return true;
-        }
+    if !only && host.project_switcher().mode() == Some(&StepMode::Projects) && Bind::HomeFolder.matches_tx(ev, tx) && let Some(home) = host.home_folder() {
+        let row = servers::home_row(home.into_owned());
+        choose_here(host, row, false, None, tx);
+        return true;
     }
     let (text_len, at_end, at_start) = {
         let search = &host.project_switcher().search;
@@ -645,16 +710,15 @@ pub fn key(host: &mut dyn ProjectSwitcherHost, ev: &KeyEvent, tx: &mut Tx) -> bo
         _ => location::Pressed::Other,
     };
     if pressed != location::Pressed::Other {
-        let list_rows = rows(host);
+        let list_rows = rows_slice(host);
         if pressed == location::Pressed::Forward && at_end && active(host, &list_rows).as_deref() == Some("base") {
             choose(host, "base", tx);
             return true;
         }
         let multi = !host.project_switcher().servers().is_empty();
-        let lit = active(host, &list_rows).and_then(|a| list_rows.into_iter().find(|r| r.key == a)).map(|r| match r.kind {
-            RowKind::Project { id, drillable: d, server: Some(server), .. } => location::Lit::Project { drillable: d, key: r.key, id, server: Some(server) },
-            RowKind::Project { id, .. } => location::Lit::Project { drillable: drillable(host, &id), key: r.key, id, server: None },
-            RowKind::Other { .. } => location::Lit::Other,
+        let lit = active(host, &list_rows).and_then(|a| list_rows.iter().find(|r| r.key == a)).map(|r| match &r.kind {
+            RowKind::Project { id, drillable: d, server: Some(server), .. } => location::Lit::Project { drillable: *d, key: r.key.clone(), id: id.clone(), server: Some(server.clone()) },
+            RowKind::Project { id, .. } => location::Lit::Project { drillable: drillable(host, id), key: r.key.clone(), id: id.clone(), server: None },
             RowKind::Add if multi => location::Lit::Add,
             _ => location::Lit::Row,
         });
@@ -672,9 +736,9 @@ pub fn key(host: &mut dyn ProjectSwitcherHost, ev: &KeyEvent, tx: &mut Tx) -> bo
     }
 
     if let Some(mv) = move_for(ev, tx) {
-        let list_rows = rows(host);
+        let list_rows = rows_slice(host);
         let lit = active(host, &list_rows);
-        if let Some((_, key)) = step_list_nav(&list_rows, lit.as_deref(), mv, "project-switcher-scroll", "psw-", |r| &r.key, |r| r.section, tx) {
+        if let Some((_, key)) = step_list_nav(list_rows.as_slice(), lit.as_deref(), mv, "project-switcher-scroll", "psw-", |r| &r.key, |r| r.section, tx) {
             host.project_switcher_mut().activate(key);
         }
         return true;
@@ -682,7 +746,7 @@ pub fn key(host: &mut dyn ProjectSwitcherHost, ev: &KeyEvent, tx: &mut Tx) -> bo
 
     match ev.key {
         Key::Enter if !ev.mods.shift => {
-            let list_rows = rows(host);
+            let list_rows = rows_slice(host);
             if let Some(key) = active(host, &list_rows) {
                 choose(host, &key, tx);
             }
@@ -690,7 +754,7 @@ pub fn key(host: &mut dyn ProjectSwitcherHost, ev: &KeyEvent, tx: &mut Tx) -> bo
         }
         Key::Escape => {
             tx.instant();
-            close(host, true);
+            close_with_tx(host, true, tx);
             true
         }
         _ => false,
@@ -718,8 +782,15 @@ pub(crate) fn branch_search(host: &mut dyn ProjectSwitcherHost, tx: &mut Tx) {
 }
 
 pub(crate) fn row_pointer_move(host: &mut dyn ProjectSwitcherHost, key: &str, ev: PointerEvent, tx: &mut Tx) {
-    if !host.project_switcher_mut().point(key, [ev.window_x, ev.window_y]) {
+    let at = [ev.window_x, ev.window_y];
+    let take = host.project_switcher().state.open_state().is_some_and(|open| {
+        open.pointer.replace(Some(at)) != Some(at) && !open.active.pointed(key)
+    });
+    if !take {
         return tx.live_only();
+    }
+    if let Some(open) = host.project_switcher_mut().state.open_state_mut() {
+        open.active.step(HighlightEvent::Pointer(key.to_owned()));
     }
     tx.instant();
 }

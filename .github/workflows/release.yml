@@ -113,6 +113,17 @@ jobs:
     with:
       release_gate: true
 
+  # Same gate for the Rust client (packages/cli-rs): runs on Linux only without caches before tagging or publishing a
+  # stable release. Dev builds skip the gate because check-cli-rs already runs on pushes to dev.
+  verify-cli-rs:
+    needs: plan
+    if: needs.plan.outputs.channel == 'latest' && needs.plan.outputs.set_staging != 'true'
+    permissions:
+      contents: read
+    uses: ./.github/workflows/check-cli-rs.yml
+    with:
+      release_gate: true
+
   # Plans sidecar engines on dev and latest releases (all-or-nothing with the rest of the release).
   plan-engines:
     needs: [plan]
@@ -147,10 +158,10 @@ jobs:
         run: bash .github/release/engine-feed.sh --plan-all | tee -a "$GITHUB_OUTPUT"
 
   # A versioned release builds from a commit with its versions and changelog on the dispatched dev commit,
-  # tagged v<version>. Runs git only. Waits for verify, so a stable release is tagged only after the gate passes.
+  # tagged v<version>. Runs git only. Waits for verify and verify-cli-rs, so a stable release is tagged only after the gate passes.
   tag:
-    needs: [plan, verify, plan-engines]
-    if: ${{ !cancelled() && !failure() && needs.plan.result == 'success' && needs.plan.outputs.channel == 'latest' && needs.plan.outputs.set_staging != 'true' && needs.verify.result == 'success' && needs.plan-engines.result == 'success' }}
+    needs: [plan, verify, verify-cli-rs, plan-engines]
+    if: ${{ !cancelled() && !failure() && needs.plan.result == 'success' && needs.plan.outputs.channel == 'latest' && needs.plan.outputs.set_staging != 'true' && needs.verify.result == 'success' && needs.verify-cli-rs.result == 'success' && needs.plan-engines.result == 'success' }}
     runs-on: ubuntu-24.04
     # Stable tags are pushed with the release deploy key, the only non-releasers actor the v* tag ruleset admits.
     environment: ${{ needs.plan.outputs.channel == 'latest' && needs.plan.outputs.dry_run != 'true' && 'release' || '' }}
@@ -1214,8 +1225,8 @@ jobs:
 
   # Pushes the OCI image to GHCR before downstream publishes run (packages: write only; no OIDC/AWS).
   publish-docker:
-    needs: [plan, verify, plan-engines, build-cli, build-node, sign-macos, sign-windows, build-engines, sign-engines-macos, sign-engines-windows, verify-engines, build-desktop-linux, sign-desktop-macos, sign-desktop-windows-app, sign-desktop-windows, verify-desktop, desktop-deltas]
-    if: ${{ !cancelled() && !failure() && needs.plan.result == 'success' && needs.plan.outputs.release == 'true' && needs.plan.outputs.set_staging != 'true' && (needs.plan.outputs.channel != 'latest' || needs.verify.result == 'success') && needs.build-cli.result == 'success' && needs.sign-macos.result == 'success' && needs.sign-windows.result == 'success' && (needs.plan.outputs.node != 'true' || needs.build-node.result == 'success') && needs.build-desktop-linux.result == 'success' && needs.sign-desktop-macos.result == 'success' && needs.sign-desktop-windows-app.result == 'success' && needs.sign-desktop-windows.result == 'success' && needs.desktop-deltas.result == 'success' && (needs.plan.outputs.dry_run == 'true' || needs.verify-desktop.result == 'success') && ((needs.plan-engines.outputs.browser_engine != 'true' && needs.plan-engines.outputs.office_engine != 'true') || (needs.build-engines.result == 'success' && needs.sign-engines-macos.result == 'success' && needs.sign-engines-windows.result == 'success' && (needs.plan.outputs.dry_run == 'true' || needs.verify-engines.result == 'success'))) }}
+    needs: [plan, verify, verify-cli-rs, plan-engines, build-cli, build-node, sign-macos, sign-windows, build-engines, sign-engines-macos, sign-engines-windows, verify-engines, build-desktop-linux, sign-desktop-macos, sign-desktop-windows-app, sign-desktop-windows, verify-desktop, desktop-deltas]
+    if: ${{ !cancelled() && !failure() && needs.plan.result == 'success' && needs.plan.outputs.release == 'true' && needs.plan.outputs.set_staging != 'true' && (needs.plan.outputs.channel != 'latest' || (needs.verify.result == 'success' && needs.verify-cli-rs.result == 'success')) && needs.build-cli.result == 'success' && needs.sign-macos.result == 'success' && needs.sign-windows.result == 'success' && (needs.plan.outputs.node != 'true' || needs.build-node.result == 'success') && needs.build-desktop-linux.result == 'success' && needs.sign-desktop-macos.result == 'success' && needs.sign-desktop-windows-app.result == 'success' && needs.sign-desktop-windows.result == 'success' && needs.desktop-deltas.result == 'success' && (needs.plan.outputs.dry_run == 'true' || needs.verify-desktop.result == 'success') && ((needs.plan-engines.outputs.browser_engine != 'true' && needs.plan-engines.outputs.office_engine != 'true') || (needs.build-engines.result == 'success' && needs.sign-engines-macos.result == 'success' && needs.sign-engines-windows.result == 'success' && (needs.plan.outputs.dry_run == 'true' || needs.verify-engines.result == 'success'))) }}
     runs-on: ubuntu-24.04
     environment: ${{ needs.plan.outputs.dry_run != 'true' && 'release' || '' }}
     permissions:
@@ -1238,8 +1249,8 @@ jobs:
   # Attests build provenance and publishes npm packages strictly before minting AWS/Cloudflare credentials for R2,
   # so R2 tokens never exist during npm publish and long npm polling never holds an update-feed concurrency lock.
   publish-cli:
-    needs: [plan, verify, plan-engines, build-cli, build-node, sign-macos, sign-windows, build-engines, sign-engines-macos, sign-engines-windows, verify-engines, build-desktop-linux, sign-desktop-macos, sign-desktop-windows-app, sign-desktop-windows, verify-desktop, desktop-deltas, publish-docker]
-    if: ${{ !cancelled() && !failure() && needs.plan.result == 'success' && needs.plan.outputs.set_staging != 'true' && (needs.plan.outputs.channel != 'latest' || needs.verify.result == 'success') && (needs.plan.outputs.release != 'true' || needs.publish-docker.result == 'success') && needs.build-cli.result == 'success' && needs.sign-macos.result == 'success' && needs.sign-windows.result == 'success' && (needs.plan.outputs.node != 'true' || needs.build-node.result == 'success') && needs.build-desktop-linux.result == 'success' && needs.sign-desktop-macos.result == 'success' && needs.sign-desktop-windows-app.result == 'success' && needs.sign-desktop-windows.result == 'success' && needs.desktop-deltas.result == 'success' && (needs.plan.outputs.dry_run == 'true' || needs.verify-desktop.result == 'success') && ((needs.plan-engines.outputs.browser_engine != 'true' && needs.plan-engines.outputs.office_engine != 'true') || (needs.build-engines.result == 'success' && needs.sign-engines-macos.result == 'success' && needs.sign-engines-windows.result == 'success' && (needs.plan.outputs.dry_run == 'true' || needs.verify-engines.result == 'success'))) }}
+    needs: [plan, verify, verify-cli-rs, plan-engines, build-cli, build-node, sign-macos, sign-windows, build-engines, sign-engines-macos, sign-engines-windows, verify-engines, build-desktop-linux, sign-desktop-macos, sign-desktop-windows-app, sign-desktop-windows, verify-desktop, desktop-deltas, publish-docker]
+    if: ${{ !cancelled() && !failure() && needs.plan.result == 'success' && needs.plan.outputs.set_staging != 'true' && (needs.plan.outputs.channel != 'latest' || (needs.verify.result == 'success' && needs.verify-cli-rs.result == 'success')) && (needs.plan.outputs.release != 'true' || needs.publish-docker.result == 'success') && needs.build-cli.result == 'success' && needs.sign-macos.result == 'success' && needs.sign-windows.result == 'success' && (needs.plan.outputs.node != 'true' || needs.build-node.result == 'success') && needs.build-desktop-linux.result == 'success' && needs.sign-desktop-macos.result == 'success' && needs.sign-desktop-windows-app.result == 'success' && needs.sign-desktop-windows.result == 'success' && needs.desktop-deltas.result == 'success' && (needs.plan.outputs.dry_run == 'true' || needs.verify-desktop.result == 'success') && ((needs.plan-engines.outputs.browser_engine != 'true' && needs.plan-engines.outputs.office_engine != 'true') || (needs.build-engines.result == 'success' && needs.sign-engines-macos.result == 'success' && needs.sign-engines-windows.result == 'success' && (needs.plan.outputs.dry_run == 'true' || needs.verify-engines.result == 'success'))) }}
     runs-on: ubuntu-24.04
     environment: ${{ needs.plan.outputs.dry_run != 'true' && 'release' || '' }}
     permissions:

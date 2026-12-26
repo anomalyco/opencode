@@ -178,6 +178,7 @@ pub fn ensure(
     compiled: Option<Compiled>,
     options: Arc<serde_json::Value>,
     provenance: Option<String>,
+    server: Option<Arc<str>>,
 ) {
     #[cfg(not(target_arch = "wasm32"))]
     if QUIT_PHASE.get() != AppQuitPhase::Running {
@@ -190,7 +191,7 @@ pub fn ensure(
         return;
     }
     let caps = opencode_plugin_runtime::capabilities::CapabilitySet::from_manifest(manifest, tier);
-    let half = Half::new(&manifest.id, Kind::App, tier, caps, options, provenance);
+    let half = Half::new(&manifest.id, Kind::App, tier, caps, options, provenance, server);
     *half.catalogs.borrow_mut() = catalogs;
     let options = vm::options(half.clone()).with_ui(false);
     let compiled = match compiled {
@@ -223,7 +224,10 @@ pub fn ensure(
         let entry = manifest.app.as_deref().unwrap_or("app.js");
         console::push(&manifest.id, LogLevel::Error, &format!("{entry}: {}", e.message));
     }
-    half.adopt(script.vm_id());
+    let vm = script.vm_id();
+    if !half.adopt(vm) || script.error().is_some() {
+        services::store::withdraw_owner(&manifest.id, Kind::App, 0, None);
+    }
     HALVES.with_borrow_mut(|h| {
         h.push(Rc::new(AppHalf {
             script: box_script(script),
@@ -438,11 +442,13 @@ pub(super) fn probe_idle(
     entry_store_gen: u64,
 ) -> (bool, Option<f64>) {
     let menubar_active = crate::menubar::is_active();
+    #[cfg(not(target_arch = "wasm32"))]
+    let askpass_clean = !services::askpass::has_listeners();
+    #[cfg(target_arch = "wasm32")]
+    let askpass_clean = true;
     HALVES.with_borrow(|halves| {
         if halves.is_empty() {
-            if !menubar_active {
-                return (true, None);
-            }
+            if !menubar_active || !askpass_clean { return (askpass_clean, None); }
             let updater_on = crate::updater::shared_enabled();
             let epoch = menubar_epoch(halves, entry_epoch, entry_store_gen, 0, updater_on);
             return (MENUBAR_EPOCH.get() == Some(epoch), None);
@@ -456,11 +462,8 @@ pub(super) fn probe_idle(
             true
         };
         let mut clean = menubar_clean
+            && askpass_clean
             && APP_HALF_WAKE_SEQ.load(Ordering::Acquire) == LAST_POLLED_WAKE_SEQ.get();
-        #[cfg(not(target_arch = "wasm32"))]
-        {
-            clean &= !services::askpass::has_listeners();
-        }
         let cur_closed_seq = services::app_meta::host_window_closed_seq();
         let cur_removed_seq = services::app_meta::workspace_removed_seq();
         let mut earliest: Option<f64> = None;
@@ -551,7 +554,7 @@ pub(super) fn poll_impl(app: &App, window_now: f64, tx: &mut Tx) -> bool {
                 if !removed_ws.is_empty()
                     && let Some(sig) = a.half.signal(vm, "Workspace.Removed")
                 {
-                    for (server, directory) in removed_ws {
+                    for (server, directory) in removed_ws.into_iter().filter(|(s, _)| services::origin_allows_server(a.half.server.as_deref(), s)) {
                         fired.push((
                             sig.clone(),
                             services::map([("server", Data::String(server)), ("directory", Data::String(directory))]),

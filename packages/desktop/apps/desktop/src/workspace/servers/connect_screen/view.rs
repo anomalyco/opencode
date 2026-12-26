@@ -11,6 +11,7 @@ use super::super::machine::{self, Error, Event, Field, Method};
 use super::{CONNECT_SCREEN, Mode, ScreenEvent, dispatch_form, dispatch_screen, submit_form};
 use crate::App;
 use crate::palette::{Pal, kit};
+use crate::surfaces::egg::{WORDMARK_RECTS, wordmark_rect};
 
 fn error_words(e: &Error) -> String {
     match e {
@@ -33,23 +34,14 @@ fn scan_error_words(e: ScanError) -> &'static str {
 
 /// 160 pt OpenCode wordmark matching `@opencode/ui/wordmark` (`screen.css:19-23`).
 fn brand_wordmark(p: &Pal) -> El {
-    const RECTS: [(f32, f32, f32, f32, bool); 40] = [
-        (0., 6., 24., 6., false), (0., 12., 6., 24., false), (18., 12., 6., 24., false), (6., 30., 12., 6., false), (6., 18., 12., 12., true),
-        (30., 6., 24., 6., false), (30., 12., 6., 30., false), (48., 12., 6., 24., false), (36., 30., 12., 6., false), (36., 18., 12., 12., true),
-        (60., 6., 24., 6., false), (60., 12., 6., 24., false), (78., 12., 6., 12., false), (66., 18., 12., 6., false), (66., 30., 18., 6., false), (66., 24., 18., 6., true),
-        (90., 6., 18., 6., false), (90., 12., 6., 24., false), (108., 12., 6., 24., false), (96., 18., 12., 18., true),
-        (120., 6., 24., 6., false), (120., 12., 6., 18., false), (120., 30., 24., 6., false), (126., 18., 18., 12., true),
-        (150., 6., 24., 6., false), (150., 12., 6., 24., false), (168., 12., 6., 24., false), (156., 30., 12., 6., false), (156., 18., 12., 12., true),
-        (180., 6., 18., 6., false), (198., 0., 6., 36., false), (180., 12., 6., 24., false), (186., 30., 12., 6., false), (186., 18., 12., 12., true),
-        (210., 6., 24., 6., false), (210., 12., 6., 24., false), (228., 12., 6., 12., false), (216., 18., 12., 6., false), (216., 30., 18., 6., false), (216., 24., 18., 6., true),
-    ];
     let w = 160.0_f32;
     let k = w / 234.0;
     let h = 42.0 * k;
     let stem: Color = p.text.alpha(if p.dark { 0.28 } else { 0.22 });
     let weak: Color = p.text.alpha(if p.dark { 0.12 } else { 0.08 });
     let mut logo = el().key("server-connect-brand").role("img").label("OpenCode").size(w, h).dir(Direction::Ltr);
-    for (x, y, rw, rh, counter) in RECTS {
+    for &packed in &WORDMARK_RECTS {
+        let (x, y, rw, rh, counter) = wordmark_rect(packed);
         logo = logo.child(el().absolute(x * k, y * k).size(rw * k, rh * k).fill(if counter { weak } else { stem }));
     }
     row().w_full().justify_center().mb(16.0).child(logo)
@@ -112,7 +104,7 @@ fn scanner_section(p: &Pal, k: &rune_kit::Kit, scan: ScanState, video_view: &run
                 .size(rune_kit::ButtonSize::Large)
                 .on_press(|s: &mut App, tx: &mut Tx| {
                     tx.instant();
-                    if !crate::connect::split::reload_browser_page() {
+                    if !crate::surfaces::split::reload_browser_page() {
                         dispatch_screen(s, ScreenEvent::ScanRetried, tx);
                     }
                 })
@@ -176,9 +168,10 @@ pub fn view(s: &App, p: &Pal, _cx: &Cx<App>) -> El {
     if let Mode::Scanning(scan) = open.mode {
         content = content.child(scanner_section(p, k, scan, &open.scanner_view, danger));
     } else {
+        let error_text = v.error.as_ref().map(error_words);
         let label = |words: &str| text(words.to_owned()).font(TextStyle::new(13.0, 530.0).lh(16.0)).color(p.text);
         let field = |key: &str, edit: &TextEdit, name: &str, placeholder: &str, invalid: bool, pick: fn(&mut App) -> &mut TextEdit, which: Field| {
-            TextInput::new(edit)
+            let mut input = TextInput::new(edit)
                 .large()
                 .width(None)
                 .placeholder(placeholder.to_owned())
@@ -191,10 +184,16 @@ pub fn view(s: &App, p: &Pal, _cx: &Cx<App>) -> El {
                     let value = pick(s).text.clone();
                     dispatch_form(s, Event::FieldChanged(which, value), tx);
                 })
-                .on_submit(|s: &mut App, tx: &mut Tx| submit_form(s, tx))
-                .build(k)
-                .min_h(44.0)
-                .key(key.to_owned())
+                .on_submit(|s: &mut App, tx: &mut Tx| submit_form(s, tx));
+            if invalid && let Some(msg) = error_text.as_deref() {
+                input = input.description(msg);
+            }
+            let built = input.build(k).min_h(44.0).key(key.to_owned());
+            if invalid && error_text.is_some() {
+                built.described_by("server-connect-error")
+            } else {
+                built
+            }
         };
 
         let invalid = v.error.is_some();

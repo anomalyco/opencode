@@ -3,13 +3,16 @@
 
 #![forbid(unsafe_code)]
 
-use opencode_search::query::percent_encode as encode_component;
+use opencode_kit::async_task::BoxFuture;
+use opencode_kit::client::Server;
 use opencode_plugin_runtime::bindings::{Bytes, TypedCompleter};
 use opencode_plugin_spec as spec;
+use opencode_search::file_rank::normalize_path;
+use opencode_search::query::{encode_fs_path, percent_encode as encode_component};
 use rune_psychoscript::Data;
 
-use super::raw_workspace_dir;
-use crate::plugin_host::cx;
+use super::raw_workspace_dir_host;
+use super::super::fs_net_adapter::with_host_opt;
 
 const MAX_REMOTE_READ_BYTES: u64 = 32 << 20;
 
@@ -30,19 +33,19 @@ fn clean_rel(path: &str) -> Result<String, String> {
     Ok(norm.to_owned())
 }
 
-fn live_workspace() -> Option<(opencode_kit::client::Server, String)> {
-    cx::with_app(|app| {
-        if !app.live() {
+fn live_workspace() -> Option<(Server, String)> {
+    with_host_opt(|host| {
+        if !host.live() {
             return None;
         }
-        let srv = app.live_server_ref()?.clone();
-        let dir = raw_workspace_dir(app);
+        let srv = host.live_server_cloned()?;
+        let dir = raw_workspace_dir_host(host);
         (!dir.is_empty()).then_some((srv, dir))
     })
     .flatten()
 }
 
-pub(in crate::plugin_host::services) fn try_read_file(path: &str, done: TypedCompleter<spec::ReadResult>) -> Result<(), TypedCompleter<spec::ReadResult>> {
+pub(in super::super) fn try_read_file(path: &str, done: TypedCompleter<spec::ReadResult>) -> Result<(), TypedCompleter<spec::ReadResult>> {
     let Some((srv, dir)) = live_workspace() else { return Err(done) };
     let rel = match clean_rel(path) {
         Ok(r) if !r.is_empty() => r,
@@ -57,10 +60,10 @@ pub(in crate::plugin_host::services) fn try_read_file(path: &str, done: TypedCom
     };
     let url = format!(
         "/api/fs/read/{}?location%5Bdirectory%5D={}",
-        crate::review::data::encode_fs_path(&rel),
+        encode_fs_path(&rel),
         encode_component(&dir),
     );
-    crate::plugin_host::tasks::run_async(async move {
+    opencode_plugin_runtime::tasks::run_async(async move {
         let res = match srv.get_bytes_with_limit(&url, MAX_REMOTE_READ_BYTES).await {
             Ok(bytes) => match String::from_utf8(bytes) {
                 Ok(text) => spec::ReadResult { text: Some(text), error: None },
@@ -73,7 +76,7 @@ pub(in crate::plugin_host::services) fn try_read_file(path: &str, done: TypedCom
     Ok(())
 }
 
-pub(in crate::plugin_host::services) fn try_read_bytes(path: &str, done: TypedCompleter<Option<Bytes>>) -> Result<(), TypedCompleter<Option<Bytes>>> {
+pub(in super::super) fn try_read_bytes(path: &str, done: TypedCompleter<Option<Bytes>>) -> Result<(), TypedCompleter<Option<Bytes>>> {
     let Some((srv, dir)) = live_workspace() else { return Err(done) };
     let Some(rel) = clean_rel(path).ok().filter(|r| !r.is_empty()) else {
         done.resolve(None);
@@ -81,10 +84,10 @@ pub(in crate::plugin_host::services) fn try_read_bytes(path: &str, done: TypedCo
     };
     let url = format!(
         "/api/fs/read/{}?location%5Bdirectory%5D={}",
-        crate::review::data::encode_fs_path(&rel),
+        encode_fs_path(&rel),
         encode_component(&dir),
     );
-    crate::plugin_host::tasks::run_async(async move {
+    opencode_plugin_runtime::tasks::run_async(async move {
         let raw = done.into_raw();
         if !raw.is_live() {
             return;
@@ -101,20 +104,20 @@ pub(in crate::plugin_host::services) fn try_read_bytes(path: &str, done: TypedCo
     Ok(())
 }
 
-pub(in crate::plugin_host::services) fn try_list_dir(rel: &str, done: TypedCompleter<Vec<spec::DirEntry>>) -> Result<(), TypedCompleter<Vec<spec::DirEntry>>> {
+pub(in super::super) fn try_list_dir(rel: &str, done: TypedCompleter<Vec<spec::DirEntry>>) -> Result<(), TypedCompleter<Vec<spec::DirEntry>>> {
     let Some((srv, dir)) = live_workspace() else { return Err(done) };
     let Ok(rel) = clean_rel(rel) else {
         done.resolve(Vec::new());
         return Ok(());
     };
-    crate::plugin_host::tasks::run_async(async move {
+    opencode_plugin_runtime::tasks::run_async(async move {
         let out = fetch_dir_entries(&srv, &dir, &rel, Some(1024)).await.unwrap_or_default();
         done.resolve(out);
     });
     Ok(())
 }
 
-pub(in crate::plugin_host::services) fn try_stat(path: &str, done: TypedCompleter<spec::StatResult>) -> Result<(), TypedCompleter<spec::StatResult>> {
+pub(in super::super) fn try_stat(path: &str, done: TypedCompleter<spec::StatResult>) -> Result<(), TypedCompleter<spec::StatResult>> {
     let Some((srv, dir)) = live_workspace() else { return Err(done) };
     let Ok(rel) = clean_rel(path) else {
         done.resolve(missing_stat());
@@ -128,7 +131,7 @@ pub(in crate::plugin_host::services) fn try_stat(path: &str, done: TypedComplete
         Some((p, n)) => (p.to_owned(), n.to_owned()),
         None => (String::new(), rel.clone()),
     };
-    crate::plugin_host::tasks::run_async(async move {
+    opencode_plugin_runtime::tasks::run_async(async move {
         let stat = fetch_dir_entries(&srv, &dir, &parent, None)
             .await
             .and_then(|list| list.into_iter().find(|e| e.name == name || e.path == rel))
@@ -147,27 +150,32 @@ fn missing_stat() -> spec::StatResult {
     spec::StatResult { exists: false, is_dir: false, size: 0.0, modified: 0.0 }
 }
 
-async fn fetch_dir_entries(
-    srv: &opencode_kit::client::Server,
-    dir: &str,
-    rel: &str,
+// Outlined behind `BoxFuture` (`+ Send` on native, `!Send`-compatible on `wasm32`) so
+// `try_list_dir` and `try_stat` share one state machine.
+#[inline(never)]
+fn fetch_dir_entries<'a>(
+    srv: &'a Server,
+    dir: &'a str,
+    rel: &'a str,
     limit: Option<usize>,
-) -> Option<Vec<spec::DirEntry>> {
-    let entries = opencode_kit::servers::fs::list_entries(srv, dir, rel).await.ok()??;
-    let cap = limit.map_or(entries.len(), |n| entries.len().min(n));
-    let mut out = Vec::with_capacity(cap);
-    for (raw_path, is_dir) in entries.into_iter().take(cap) {
-        // `FileSystem.Entry` in the server protocol defines only `path` and `type`.
-        let trimmed = raw_path.trim();
-        if trimmed.is_empty() {
-            continue;
+) -> BoxFuture<'a, Option<Vec<spec::DirEntry>>> {
+    Box::pin(async move {
+        let entries = opencode_kit::servers::fs::list_entries(srv, dir, rel).await.ok()??;
+        let cap = limit.map_or(entries.len(), |n| entries.len().min(n));
+        let mut out = Vec::with_capacity(cap);
+        for (raw_path, is_dir) in entries.into_iter().take(cap) {
+            // `FileSystem.Entry` in the server protocol defines only `path` and `type`.
+            let trimmed = raw_path.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            let norm = normalize_path(trimmed).trim_matches('/').to_owned();
+            let name = norm.rsplit('/').next().unwrap_or_default().to_owned();
+            if name.is_empty() {
+                continue;
+            }
+            out.push(spec::DirEntry { name, path: norm, is_dir, size: 0.0, modified: 0.0 });
         }
-        let norm = crate::files::data::normalize_path(trimmed).trim_matches('/').to_owned();
-        let name = norm.rsplit('/').next().unwrap_or_default().to_owned();
-        if name.is_empty() {
-            continue;
-        }
-        out.push(spec::DirEntry { name, path: norm, is_dir, size: 0.0, modified: 0.0 });
-    }
-    Some(out)
+        Some(out)
+    })
 }

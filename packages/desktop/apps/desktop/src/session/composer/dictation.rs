@@ -11,7 +11,7 @@ pub use opencode_feature_dictation::*;
 use std::path::PathBuf;
 
 #[cfg(not(target_arch = "wasm32"))]
-use opencode_kernel::{Feature, KernelBuilder, Slot};
+use opencode_kernel::{Feature, KernelBuilder, OverlayRegistration, Slot};
 #[cfg(not(target_arch = "wasm32"))]
 use rune::{Chord, KeyEvent, TextEdit, Tx, Waker};
 
@@ -25,6 +25,19 @@ pub(crate) fn is_active(s: &App) -> bool {
     #[cfg(not(target_arch = "wasm32"))]
     {
         s.kernel.slots.get(&DICTATION).active()
+    }
+    #[cfg(target_arch = "wasm32")]
+    {
+        let _ = s;
+        false
+    }
+}
+
+/// Whether a failed dictation error is still standing (keeps the mic visible and red).
+pub(crate) fn has_error(s: &App) -> bool {
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        s.kernel.slots.get(&DICTATION).error().is_some()
     }
     #[cfg(target_arch = "wasm32")]
     {
@@ -57,8 +70,8 @@ pub fn preview(_: &App, _: &crate::palette::Pal) -> Option<rune::El> {
 }
 
 #[cfg(target_arch = "wasm32")]
-pub fn status(_: &App, _: &crate::palette::Pal) -> Option<rune::El> {
-    None
+pub fn overlay(_: &App, _: &crate::palette::Pal) -> Vec<rune::El> {
+    Vec::new()
 }
 
 #[cfg(target_arch = "wasm32")]
@@ -152,7 +165,7 @@ impl DictationHost for App {
         let route = rune::Tracked::version(&self.route);
         // A child session may have a question even though it has no prompt.
         if let Some(request) = self.dock_request() {
-            let Pending::Form { id, fields, secret: None, .. } = request else { return None };
+            let Pending::Form { id, fields, .. } = request else { return None };
             if self.dock_busy(id) {
                 return None;
             }
@@ -191,7 +204,7 @@ impl DictationHost for App {
             }
             DictationTarget::Question { route, form, field } => {
                 current == *route && self.pending.iter().any(|p| {
-                    matches!(p, Pending::Form { id, fields, secret: None, .. }
+                    matches!(p, Pending::Form { id, fields, .. }
                         if id.as_str() == form.as_ref() && fields.iter().any(|f|
                             f.key == field.as_ref() && session_view::dock::question::has_custom(f)))
                 })
@@ -240,6 +253,16 @@ impl DictationHost for App {
         crate::keymap::Bind::Dictate.keycaps()
     }
 
+    fn dictation_notice_anchor(&self) -> &'static str {
+        if session_view::dock::question::asking(self).is_some() {
+            "q-input"
+        } else if self.dock_face_str().is_some() {
+            "composer"
+        } else {
+            "mic"
+        }
+    }
+
     fn hex_support_dir(&self) -> Option<PathBuf> {
         crate::dirs::hex_support()
     }
@@ -274,13 +297,25 @@ impl Feature<App> for DictationFeature {
         builder.add_visibility("dictation.visibility", |s, shown, tx| {
             if !shown { window_left(s, true, tx); }
         });
+        builder.register_overlay(
+            OverlayRegistration::<App>::new("overlay.dictation")
+                .with_is_open(|s| {
+                    let d = s.kernel.slots.get(&DICTATION);
+                    d.recording() || d.error().is_some()
+                })
+                .with_render(crate::overlays::layer::SURFACE_POPOVER, |s, cx| {
+                    let p = &crate::palette::pal(s.dark(cx));
+                    crate::dictation::overlay(s, p)
+                })
+                .above("overlay.add_menu"),
+        );
         builder.register_escape_layer(
             opencode_kernel::EscapeLayer::<App>::new(
                 "escape.dictation_error",
                 crate::overlays::escape_band::FALLBACK,
                 |s| s.kernel.slots.get(&DICTATION).error().is_some(),
                 |s, _, tx| {
-                    if dismiss_error(s) {
+                    if escape_error(s) {
                         tx.follow_edge();
                     }
                 },
@@ -301,7 +336,7 @@ impl Feature<App> for DictationFeature {
 mod stories {
     //! The storybook's "Composer › Dictation", on the fake Hex.
 
-    use super::{Dictation, Heard, Problem, cancel, start, stop};
+    use super::{Dictation, Fix, Heard, Problem, cancel, start, stop};
     use crate::App;
     use crate::stories::{Story, Trigger, replay};
 
@@ -374,7 +409,34 @@ mod stories {
                     _ => hex_client::NOT_RUNNING,
                 };
                 cancel(s);
-                s.kernel.slots.get_mut(&super::DICTATION).fail(Problem::of(next));
+                let now = tx.clock();
+                s.kernel.slots.get_mut(&super::DICTATION).fail(Problem::of(next), now);
+            },
+        },
+        Trigger {
+            key: 't',
+            label: "Error without a fix",
+            run: |s, tx| {
+                tx.instant();
+                cancel(s);
+                let now = tx.clock();
+                s.kernel.slots.get_mut(&super::DICTATION).fail(Problem { says: "Hex heard nothing".into(), fix: None }, now);
+            },
+        },
+        Trigger {
+            key: 'l',
+            label: "Long error",
+            run: |s, tx| {
+                tx.instant();
+                cancel(s);
+                let now = tx.clock();
+                s.kernel.slots.get_mut(&super::DICTATION).fail(
+                    Problem {
+                        says: "Dictation didn't finish, and no words were heard. Try again, or open Microphone settings to check that Windows is allowing desktop apps to use the microphone.".into(),
+                        fix: Some(Fix::MicSettings),
+                    },
+                    now,
+                );
             },
         },
     ];

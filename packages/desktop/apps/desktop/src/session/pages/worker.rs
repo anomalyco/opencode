@@ -98,18 +98,24 @@ impl Default for PoolId {
     }
 }
 
-/// Aborts every in-flight `session-pages` HTTP fetch belonging to `pool_id` on `wasm32`.
+/// Aborts every in-flight `session-pages` HTTP fetch and wakes backoff pauses for `pool_id` on `wasm32`.
 pub(super) fn abort_pool(pool_id: PoolId) {
     #[cfg(target_arch = "wasm32")]
-    ureq_web::abort_tag_prefix(&format!("session-pages:{}:", pool_id.0));
+    {
+        ureq_web::abort_tag_prefix(&format!("session-pages:{}:", pool_id.0));
+        wake_pauses(pool_id.0);
+    }
     #[cfg(not(target_arch = "wasm32"))]
     let _ = pool_id;
 }
 
-/// Aborts every in-flight `session-pages` HTTP fetch belonging to `(pool_id, epoch)` on `wasm32`.
+/// Aborts every in-flight `session-pages` HTTP fetch and wakes backoff pauses for `(pool_id, epoch)` on `wasm32`.
 pub(super) fn abort_epoch(pool_id: PoolId, epoch: u64) {
     #[cfg(target_arch = "wasm32")]
-    ureq_web::abort_tag_prefix(&format!("session-pages:{}:{epoch}:", pool_id.0));
+    {
+        ureq_web::abort_tag_prefix(&format!("session-pages:{}:{epoch}:", pool_id.0));
+        wake_pauses(pool_id.0);
+    }
     #[cfg(not(target_arch = "wasm32"))]
     let _ = (pool_id, epoch);
 }
@@ -603,15 +609,21 @@ impl super::Pages {
             if last.as_deref() == id { return; }
             *last = id.map(Box::from);
         }
-        let changed = self.with_queue_mut(false, |q| {
-            if q.active_session.as_deref() == id { return false; }
+        let changed = self.with_queue_mut(None, |q| {
+            if q.active_session.as_deref() == id { return None; }
             q.active_session = id.map(str::to_owned);
             cancel_inactive_fg(q, id);
             #[cfg(target_arch = "wasm32")]
             abort_inactive_fg(q, id);
-            true
+            Some(q.pool_id)
         });
-        if changed { self.pool.notify(); }
+        if let Some(pool_id) = changed {
+            #[cfg(target_arch = "wasm32")]
+            wake_pauses(pool_id.0);
+            #[cfg(not(target_arch = "wasm32"))]
+            let _ = pool_id;
+            self.pool.notify();
+        }
     }
 
     /// Lock-free check whether any pre-connect early read, queued/running worker job, or
@@ -662,25 +674,95 @@ fn finish_inactive_fg(inner: &mut super::Queue, mut job: Job, effective_limit: u
 }
 
 #[cfg(target_arch = "wasm32")]
+thread_local! {
+    static NEXT_PAUSE_ID: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+    static PAUSE_WAKERS: std::cell::RefCell<rustc_hash::FxHashMap<u64, Vec<(u64, std::task::Waker)>>> =
+        std::cell::RefCell::new(rustc_hash::FxHashMap::default());
+}
+
+#[cfg(target_arch = "wasm32")]
+struct PauseRegistration {
+    pool_id: u64,
+    id: u64,
+    registered: bool,
+}
+
+#[cfg(target_arch = "wasm32")]
+impl PauseRegistration {
+    fn new(pool_id: u64) -> Self {
+        let id = NEXT_PAUSE_ID.with(|next| {
+            let id = next.get();
+            next.set(id.wrapping_add(1));
+            id
+        });
+        Self { pool_id, id, registered: false }
+    }
+
+    fn set(&mut self, waker: &std::task::Waker) {
+        PAUSE_WAKERS.with_borrow_mut(|map| {
+            let list = map.entry(self.pool_id).or_default();
+            if let Some((_, existing)) = list.iter_mut().find(|(id, _)| *id == self.id) {
+                existing.clone_from(waker);
+            } else {
+                list.push((self.id, waker.clone()));
+            }
+        });
+        self.registered = true;
+    }
+}
+
+#[cfg(target_arch = "wasm32")]
+impl Drop for PauseRegistration {
+    fn drop(&mut self) {
+        if !self.registered { return; }
+        PAUSE_WAKERS.with_borrow_mut(|map| {
+            let Some(list) = map.get_mut(&self.pool_id) else { return };
+            list.retain(|(id, _)| *id != self.id);
+            if list.is_empty() { map.remove(&self.pool_id); }
+        });
+    }
+}
+
+#[cfg(target_arch = "wasm32")]
+fn wake_pauses(pool_id: u64) {
+    let wakers = PAUSE_WAKERS.with_borrow_mut(|map| map.remove(&pool_id));
+    if let Some(wakers) = wakers {
+        for (_, waker) in wakers { waker.wake(); }
+    }
+}
+
+#[cfg(target_arch = "wasm32")]
 enum Pause { Waited, Abandoned, Obsolete, Stopped }
 
-/// Sleeps `total`, returning early if the pool stopped, `epoch` was superseded, or `active_id`
-/// ceased to be the active routed session.
+/// Sleeps `total` via one cancellable timer, waking early when the pool stops, `epoch` is
+/// superseded, or `active_id` ceases to be the active routed session.
 #[cfg(target_arch = "wasm32")]
 async fn pause(q: &Shared, total: Duration, epoch: u64, active_id: Option<&str>) -> Pause {
-    let check = || {
-        let g = q.lock();
-        match &*g {
-            QueueState::Stopped => Pause::Stopped,
-            QueueState::Running(inner) if inner.epoch != epoch => Pause::Obsolete,
-            QueueState::Running(inner) if active_id.is_some_and(|id| inner.active_session.as_deref() != Some(id)) => Pause::Abandoned,
-            QueueState::Running(_) => Pause::Waited,
-        }
+    use std::task::Poll;
+
+    let check = || match &*q.lock() {
+        QueueState::Stopped => (None, Pause::Stopped),
+        QueueState::Running(inner) if inner.epoch != epoch => (None, Pause::Obsolete),
+        QueueState::Running(inner) if active_id.is_some_and(|id| inner.active_session.as_deref() != Some(id)) => (None, Pause::Abandoned),
+        QueueState::Running(inner) => (Some(inner.pool_id.0), Pause::Waited),
     };
-    let until = Instant::now() + total;
-    while Instant::now() < until {
-        match check() { Pause::Waited => {} other => return other }
-        opencode_kit::async_task::sleep_async(Duration::from_millis(10).min(until - Instant::now())).await;
-    }
-    check()
+    let pool_id = match check() {
+        (Some(id), Pause::Waited) => id,
+        (_, status) => return status,
+    };
+    if total.is_zero() { return Pause::Waited; }
+    let mut reg = PauseRegistration::new(pool_id);
+    let mut sleep = std::pin::pin!(opencode_kit::async_task::sleep_async(total));
+    std::future::poll_fn(|cx| {
+        let (_, status) = check();
+        if !matches!(status, Pause::Waited) { return Poll::Ready(status); }
+        match sleep.as_mut().poll(cx) {
+            Poll::Ready(()) => Poll::Ready(check().1),
+            Poll::Pending => {
+                reg.set(cx.waker());
+                Poll::Pending
+            }
+        }
+    })
+    .await
 }

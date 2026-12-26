@@ -21,7 +21,6 @@ import PROMPT_GPT from "../../src/plugin/system-prompt/gpt.txt"
 import PROMPT_GPT_6_2 from "../../src/plugin/system-prompt/gpt-6.2.txt"
 import PROMPT_ASTRA from "../../src/plugin/system-prompt/gpt-astra.txt"
 import PROMPT_ASTRA_6_3 from "../../src/plugin/system-prompt/gpt-astra-6.3.txt"
-import PROMPT_TRINITY from "../../src/plugin/system-prompt/trinity.txt"
 import PROMPT_ANTHROPIC from "../../src/plugin/system-prompt/anthropic.txt"
 
 const it = testEffect(PluginTestLayer)
@@ -137,7 +136,7 @@ describe("OptimizePlugin", () => {
         ["k3.1-pro", `${fallback}\n\n${SessionSystemPrompt.render(PROMPT_KIMI, [])}`],
         ["qwen/qwen3.8-27b-kimiko", fallback],
         ["orca/orcacyber-k3.1-pro", fallback],
-        ["trinity", PROMPT_TRINITY],
+        ["trinity", fallback],
         ["meta/muse-spark-1.1", `${fallback}\n\n${SessionSystemPrompt.render(PROMPT_META, [])}`],
         ["llama-3.3", fallback],
       ] as const
@@ -386,15 +385,15 @@ describe("OptimizePlugin", () => {
     Effect.gen(function* () {
       const hooks = yield* PluginHooks.Service
       const pluginHost = yield* makeHost
-      yield* OptimizePlugin.ArceePlugin.effect(pluginHost)
+      yield* OptimizePlugin.OpenAIPlugin.effect(pluginHost)
       const gemini = context("gemini-2.5-pro")
-      const trinity = context("trinity")
+      const gpt = context("gpt-5")
 
       yield* hooks.trigger("session", "context", gemini)
-      yield* hooks.trigger("session", "context", trinity)
+      yield* hooks.trigger("session", "context", gpt)
 
       expect(gemini.system[0]?.text).toBe(fallback)
-      expect(trinity.system[0]?.text).toBe(SessionSystemPrompt.render(PROMPT_TRINITY, Object.keys(trinity.tools)))
+      expect(gpt.system[0]?.text).toBe(SessionSystemPrompt.render(PROMPT_GPT, Object.keys(gpt.tools)))
     }),
   )
 
@@ -476,51 +475,6 @@ describe("OptimizePlugin", () => {
         SessionSystemPrompt.render(PROMPT_GPT, Object.keys(unknown.tools)),
         IdentityPlugin.identity({ name: "unknown-gpt-5", ref: unknown.model }),
       ])
-    }),
-  )
-
-  it.effect("gates question guidance on question tool availability across override and append prompts", () =>
-    Effect.gen(function* () {
-      const catalog = yield* Provider.Service
-      const hooks = yield* PluginHooks.Service
-      const pluginHost = yield* makeHost
-      const ids = [
-        "gpt-5",
-        "gpt-6.2-sol",
-        "gpt-6-astra",
-        "gpt-6.3-astra",
-        "trinity",
-        "claude-sonnet-4",
-        "kimi-k2",
-        "meta/muse-spark-1.1",
-        "muse-ember-1.1",
-      ]
-      yield* catalog.transform((editor) => {
-        for (const id of ids) editor.models.update(Provider.ID.make("test"), Model.ID.make(id), () => {})
-      })
-      yield* Effect.forEach(OptimizePlugin.Plugins, (plugin) => plugin.effect(pluginHost), { discard: true })
-
-      const withTools = (id: string, toolNames: string[]): SessionHooks["context"] => ({
-        ...context(id, SessionSystemPrompt.make(toolNames)),
-        tools: Object.fromEntries(toolNames.map((name) => [name, { description: name, input: { type: "object" } }])),
-      })
-
-      yield* Effect.forEach(
-        ids,
-        (id) =>
-          Effect.gen(function* () {
-            const withQuestion = withTools(id, ["execute", "question"])
-            yield* hooks.trigger("session", "context", withQuestion)
-            expect(withQuestion.system[0]?.text).toContain("use the `question` tool instead of asking in plain text")
-            expect(withQuestion.system[0]?.text).not.toContain("${OPENCODE_TOOL_GUIDANCE}")
-
-            const withoutQuestion = withTools(id, ["execute"])
-            yield* hooks.trigger("session", "context", withoutQuestion)
-            expect(withoutQuestion.system[0]?.text).not.toMatch(/`?question`? tool/i)
-            expect(withoutQuestion.system[0]?.text).not.toContain("${OPENCODE_TOOL_GUIDANCE}")
-          }),
-        { discard: true },
-      )
     }),
   )
 })

@@ -189,6 +189,9 @@ describe("ConfigSkillPlugin.Plugin", () => {
             path.join(opencode, "skill"),
             path.join(opencode, "skills"),
             path.join(home, "shared"),
+            home,
+            // `~\` is a home path only on Windows.
+            ...(process.platform === "win32" ? [path.join(home, "windows")] : []),
             path.join(directory, "relative"),
           ]
           yield* Effect.promise(() => Promise.all(expected.map((item) => fs.mkdir(item, { recursive: true }))))
@@ -196,7 +199,12 @@ describe("ConfigSkillPlugin.Plugin", () => {
           yield* startEntries(
             [
               new Directory({ type: "directory", path: AbsolutePath.make(opencode) }),
-              new Document({ type: "document", info: decode({ skills: ["~/shared", "./relative"] }) }),
+              new Document({
+                type: "document",
+                info: decode({
+                  skills: ["~/shared", "~", ...(process.platform === "win32" ? ["~\\windows"] : []), "./relative"],
+                }),
+              }),
             ],
             directory,
             home,
@@ -728,6 +736,202 @@ describe("ConfigSkillPlugin.Plugin", () => {
           }).pipe(
             Effect.provide(eventsLayer),
             Effect.provide(Config.testLayer([], { claude: [AbsolutePath.make(claude)], agents: [] })),
+            Effect.provideService(SkillDiscovery.Service, emptyDiscovery),
+            Effect.provideService(Global.Service, Global.Service.of(Global.make())),
+            Effect.provideService(
+              Location.Service,
+              Location.Service.of(location({ directory: AbsolutePath.make(tmp.path) })),
+            ),
+          )
+        }),
+      ),
+    ),
+  )
+
+  it.effect("removes the stale skill watch before subscribing the replacement identity", () =>
+    Effect.acquireDisposable(Effect.promise(() => tmpdir())).pipe(
+      Effect.flatMap((tmp) =>
+        Effect.gen(function* () {
+          const first = path.join(tmp.path, "first")
+          yield* Effect.promise(async () => {
+            await fs.mkdir(path.join(first, "one"), { recursive: true })
+            await write(first, "one", "v1")
+          })
+          const pubsub = yield* PubSub.unbounded<Watcher.Update>()
+          const order: string[] = []
+          let calls = 0
+          let releaseUnsub!: () => void
+          const unsubGate = new Promise<void>((resolve) => {
+            releaseUnsub = resolve
+          })
+          const watcherService = Layer.succeed(
+            Watcher.Service,
+            Watcher.Service.of({
+              subscribe: () =>
+                Effect.sync(() => {
+                  const call = ++calls
+                  order.push(`subscribe:${call}`)
+                  return Stream.fromPubSub(pubsub).pipe(
+                    Stream.ensuring(
+                      Effect.promise(async () => {
+                        order.push(`unsubscribe:${call}:start`)
+                        if (call === 1) await unsubGate
+                        order.push(`unsubscribe:${call}:end`)
+                      }),
+                    ),
+                  )
+                }),
+            }),
+          )
+          let reloads = 0
+          yield* Effect.gen(function* () {
+            const bus = yield* Bus.Service
+            const service = yield* Skill.Service
+            const pluginHost = host({
+              event: { subscribe: () => bus.subscribe(Event.Updated) },
+              skill: {
+                list: () => Effect.die("unused skill.list"),
+                transform: service.transform,
+                reload: () => service.reload().pipe(Effect.tap(() => Effect.sync(() => reloads++))),
+              },
+            })
+            yield* ConfigSkillPlugin.Plugin.effect(pluginHost)
+            yield* drain
+            expect(order).toEqual(["subscribe:1"])
+
+            const gone = `${first}.gone`
+            yield* Effect.promise(async () => {
+              await fs.rename(first, gone)
+              try {
+                await fs.mkdir(path.join(first, "two"), { recursive: true })
+                await write(first, "two", "v1")
+              } finally {
+                await fs.rm(gone, { recursive: true, force: true })
+              }
+            })
+            const update: Watcher.Update = { type: "create", path: path.join(first, "two", "SKILL.md") }
+            yield* PubSub.publish(pubsub, update)
+            yield* advance(() => order.includes("unsubscribe:1:start"))
+            yield* drain
+            expect(order).toEqual(["subscribe:1", "unsubscribe:1:start"])
+
+            releaseUnsub()
+            yield* advance(() => reloads === 1)
+            yield* drain
+            expect(order).toEqual(["subscribe:1", "unsubscribe:1:start", "unsubscribe:1:end", "subscribe:2"])
+          }).pipe(
+            Effect.ensuring(Effect.sync(() => releaseUnsub())),
+            Effect.provide(watcherService),
+            Effect.provide(Config.testLayer([new Document({ type: "document", info: decode({ skills: [first] }) })])),
+            Effect.provideService(SkillDiscovery.Service, emptyDiscovery),
+            Effect.provideService(Global.Service, Global.Service.of(Global.make())),
+            Effect.provideService(
+              Location.Service,
+              Location.Service.of(location({ directory: AbsolutePath.make(tmp.path) })),
+            ),
+          )
+        }),
+      ),
+    ),
+  )
+
+  it.effect("keeps receiving skill updates after replacing a directory with a path-deduplicating native watcher", () =>
+    Effect.acquireDisposable(Effect.promise(() => tmpdir())).pipe(
+      Effect.flatMap((tmp) =>
+        Effect.gen(function* () {
+          const first = path.join(tmp.path, "first")
+          yield* Effect.promise(async () => {
+            await fs.mkdir(path.join(first, "one"), { recursive: true })
+            await write(first, "one", "v1")
+          })
+          const norm = (target: string) =>
+            process.platform === "win32" ? path.resolve(target).toLowerCase() : path.resolve(target)
+          const openByPath = new Map<string, number>()
+          const liveByPath = new Map<string, (update: Watcher.Update) => void>()
+          const order: string[] = []
+          const blindCalls: number[] = []
+          let calls = 0
+          let releaseUnsub!: () => void
+          const unsubGate = new Promise<void>((resolve) => {
+            releaseUnsub = resolve
+          })
+          const native: Watcher.NativeInterface = {
+            subscribe: (input) =>
+              Effect.sync(() => {
+                const call = ++calls
+                const key = norm(input.target)
+                const blind = (openByPath.get(key) ?? 0) > 0
+                openByPath.set(key, (openByPath.get(key) ?? 0) + 1)
+                order.push(`subscribe:${call}`)
+                if (blind) blindCalls.push(call)
+                else liveByPath.set(key, input.publish)
+                return {
+                  unsubscribe: async () => {
+                    order.push(`unsubscribe:${call}:start`)
+                    if (call === 1) await unsubGate
+                    const remaining = (openByPath.get(key) ?? 1) - 1
+                    if (remaining <= 0) openByPath.delete(key)
+                    else openByPath.set(key, remaining)
+                    if (liveByPath.get(key) === input.publish) liveByPath.delete(key)
+                    order.push(`unsubscribe:${call}:end`)
+                  },
+                }
+              }),
+          }
+          const emit = (target: string, update: Watcher.Update) =>
+            Effect.sync(() => {
+              liveByPath.get(norm(target))?.(update)
+            })
+          const nativeWatcher = Watcher.layer().pipe(Layer.provide(Layer.succeed(Watcher.Native, native)))
+          let reloads = 0
+          yield* Effect.gen(function* () {
+            const bus = yield* Bus.Service
+            const service = yield* Skill.Service
+            const pluginHost = host({
+              event: { subscribe: () => bus.subscribe(Event.Updated) },
+              skill: {
+                list: () => Effect.die("unused skill.list"),
+                transform: service.transform,
+                reload: () => service.reload().pipe(Effect.tap(() => Effect.sync(() => reloads++))),
+              },
+            })
+            yield* ConfigSkillPlugin.Plugin.effect(pluginHost)
+            yield* drain
+            const firstReal = yield* Effect.promise(() => fs.realpath(first))
+            expect(order).toEqual(["subscribe:1"])
+
+            const gone = `${first}.gone`
+            yield* Effect.promise(async () => {
+              await fs.rename(first, gone)
+              try {
+                await fs.mkdir(path.join(first, "two"), { recursive: true })
+                await write(first, "two", "v1")
+              } finally {
+                await fs.rm(gone, { recursive: true, force: true })
+              }
+            })
+            yield* emit(firstReal, { type: "create", path: path.join(first, "two", "SKILL.md") })
+            yield* advance(() => order.includes("unsubscribe:1:start"))
+            yield* drain
+            expect(order).toEqual(["subscribe:1", "unsubscribe:1:start"])
+
+            releaseUnsub()
+            yield* advance(() => reloads === 1)
+            yield* drain
+            expect(order).toEqual(["subscribe:1", "unsubscribe:1:start", "unsubscribe:1:end", "subscribe:2"])
+            expect(blindCalls).toEqual([])
+
+            yield* Effect.promise(async () => {
+              await fs.mkdir(path.join(first, "three"), { recursive: true })
+              await write(first, "three", "v1")
+            })
+            yield* emit(firstReal, { type: "create", path: path.join(first, "three", "SKILL.md") })
+            yield* advance(() => reloads === 2)
+            expect((yield* service.list()).map((item) => item.id)).toContain(Skill.ID.make("three"))
+          }).pipe(
+            Effect.ensuring(Effect.sync(() => releaseUnsub())),
+            Effect.provide(nativeWatcher),
+            Effect.provide(Config.testLayer([new Document({ type: "document", info: decode({ skills: [first] }) })])),
             Effect.provideService(SkillDiscovery.Service, emptyDiscovery),
             Effect.provideService(Global.Service, Global.Service.of(Global.make())),
             Effect.provideService(

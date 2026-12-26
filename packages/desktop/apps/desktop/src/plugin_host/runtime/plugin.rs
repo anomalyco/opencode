@@ -5,15 +5,15 @@
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::rc::Rc;
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock, Mutex, PoisonError};
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 
 use opencode_plugin_runtime::capabilities::{
     self, CapabilitySet, builtin_only_error, denied_error, is_privileged_tier,
 };
 use opencode_plugin_spec::{Capability, Manifest};
-use opencode_plugin_runtime::machines::LiveVm;
-use rune_psychoscript::{JsError, JsFn, JsVal};
+use opencode_plugin_runtime::machines::{LiveVm, Ticket};
+use rune_psychoscript::{Data, JsError, JsFn, JsVal};
 use rustc_hash::FxHashMap;
 
 pub use opencode_plugin_runtime::contribs::{Contrib, Contribs, Kind};
@@ -23,6 +23,38 @@ use crate::plugin_host::cx::Dep;
 use crate::plugin_host::{Hot, Life, Origin, Tier, Trust};
 
 static NEXT_HALF_INSTANCE: AtomicU64 = AtomicU64::new(1);
+static NEXT_RECOVERY_GEN: AtomicU64 = AtomicU64::new(1);
+static SERVER_RECOVERY_GEN: LazyLock<Mutex<FxHashMap<String, u64>>> = LazyLock::new(Mutex::default);
+
+/// Current monotonic recovery generation for `server` (`0` until retried), updated on connect or
+/// reconnect and removed on teardown so late failures from earlier in-flight fetches are dropped
+/// only for the recovering server.
+pub(in crate::plugin_host) fn resource_recovery_gen(server: &str) -> u64 {
+    SERVER_RECOVERY_GEN
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .get(server)
+        .copied()
+        .unwrap_or(0)
+}
+
+/// Identifies the exact plugin half and recovery generation that started a `Server.Resource` fetch.
+#[derive(Clone, Copy)]
+pub(in crate::plugin_host) struct ResourceOrigin {
+    window: bool,
+    instance_id: u64,
+    pub(in crate::plugin_host) started_gen: u64,
+}
+
+impl ResourceOrigin {
+    pub(in crate::plugin_host) fn capture(half: &Half, server: &str) -> Self {
+        Self {
+            window: half.kind == Kind::Window,
+            instance_id: half.instance_id,
+            started_gen: resource_recovery_gen(server),
+        }
+    }
+}
 
 pub struct Half {
     /// Monotonic process-wide ID unique to this `Half` instance (never reused across replacements).
@@ -36,6 +68,8 @@ pub struct Half {
     pub options: RefCell<Arc<serde_json::Value>>,
     /// Optional provenance label (e.g. npm package name/version) shown in trust UI and Settings.
     pub provenance: RefCell<Option<String>>,
+    /// Originating server key for remote package plugins (None for local or built-in plugins).
+    pub server: Option<Arc<str>>,
     /// Ownership token tracked by process-wide services (`askpass`) to prune entries when dropped.
     pub token: Rc<()>,
     /// A migrated bundled half explicitly invalidates its surfaces; other 1.0 plugins keep the implicit redraw.
@@ -52,12 +86,15 @@ pub struct Half {
     pub signal_mask: Cell<u8>,
     /// VM ids with at least one active `Composer.TextChanged` listener (`Connect`/`Once`/`Wait`).
     composer_text_vms: RefCell<Vec<u64>>,
+    /// `(vm_id, signal_name)` pairs with at least one active `Contracts.*.Changed` listener
+    /// (`Connect`/`Once`/`Wait`).
+    contract_signal_listeners: RefCell<Vec<(u64, String)>>,
     /// `Server.OnEvent(prefix, options?)` signals, by VM: `(vm_id, prefix, server_filter, signal)`.
     pub events: RefCell<Vec<(u64, String, Option<String>, JsVal)>>,
     /// Fires a script signal, by VM: `(signal, ...args) => signal.Fire(...args)`.
-    pub fire: RefCell<HashMap<u64, JsFn>>,
+    pub fire: RefCell<FxHashMap<u64, JsFn>>,
     /// Per-VM count of unsettled host async Promises (`async_method` / `tracked_async_fn`).
-    pub in_flight_async: RefCell<HashMap<u64, Arc<AtomicU32>>>,
+    pub in_flight_async: RefCell<FxHashMap<u64, Arc<AtomicU32>>>,
     /// Optional `ctx.BindHotState` save hook for the active VM.
     pub hot_save: RefCell<Option<JsFn>>,
     /// Optional `ctx.BindHotState` load hook for the active VM.
@@ -71,7 +108,7 @@ pub struct Half {
     /// Monotonic answer generation counter for `Server.Resource` (never resets across invalidations).
     pub resource_generation: Cell<i64>,
     /// What each surface read when it last ran, by surface id.
-    pub reads: RefCell<HashMap<String, Vec<Dep>>>,
+    pub reads: RefCell<FxHashMap<String, Vec<Dep>>>,
     pub catalogs: Rc<RefCell<crate::plugin_host::Catalogs>>,
     /// Supervised processes (`Process.Spawn` and `Process.RunAsync`) owned by this half.
     #[cfg(not(target_arch = "wasm32"))]
@@ -92,6 +129,8 @@ pub struct Half {
     pub epoch: Cell<u64>,
     /// What each watched signal saw last (`services::watch`).
     pub seen: RefCell<HashMap<String, u64>>,
+    /// Registered `Store.Value` defaults by VM id then store name, for `Changed` payload fallback.
+    pub store_defaults: RefCell<FxHashMap<u64, HashMap<String, Data>>>,
     /// What `Sessions.Changed` read when it last compared the sessions' versions.
     pub(crate) sessions_read: Cell<Option<crate::plugin_host::services::SessionInputs>>,
     /// Shell slots whose render failed in the running VM: they draw nothing until a reload.
@@ -156,6 +195,40 @@ impl Half {
             Some(want) => vms.contains(&want),
             None => !vms.is_empty(),
         }
+    }
+
+    /// Records whether `vm` currently holds at least one active listener on contract signal `name`.
+    pub fn set_contract_signal_listening(&self, vm: u64, name: &str, active: bool) {
+        let mut list = self.contract_signal_listeners.borrow_mut();
+        let pos = list.iter().position(|(v, n)| *v == vm && n == name);
+        match (active, pos) {
+            (true, None) => list.push((vm, name.to_owned())),
+            (false, Some(i)) => {
+                list.swap_remove(i);
+            }
+            _ => {}
+        }
+    }
+
+    /// True when `vm` has at least one active `Connect`/`Once`/`Wait` listener on the `.Changed`
+    /// signal for contract or registry `id`.
+    pub fn has_contract_signal_listener(&self, vm: u64, is_registry: bool, id: &str) -> bool {
+        let Ok(list) = self.contract_signal_listeners.try_borrow() else {
+            return false;
+        };
+        list.iter().any(|(v, name)| {
+            if *v != vm {
+                return false;
+            }
+            let rest = if is_registry {
+                name.strip_prefix("Contracts.Registry.")
+            } else if name.starts_with("Contracts.Registry.") {
+                None
+            } else {
+                name.strip_prefix("Contracts.")
+            };
+            rest.and_then(|s| s.strip_suffix(".Changed")) == Some(id)
+        })
     }
 
     /// Looks up a pinned host signal for `vm` and `name` without allocating.
@@ -245,6 +318,7 @@ impl Half {
         capabilities: CapabilitySet,
         options: Arc<serde_json::Value>,
         provenance: Option<String>,
+        server: Option<Arc<str>>,
     ) -> Rc<Half> {
         Rc::new(Half {
             instance_id: NEXT_HALF_INSTANCE.fetch_add(1, Ordering::Relaxed),
@@ -254,6 +328,7 @@ impl Half {
             capabilities: Cell::new(capabilities),
             options: RefCell::new(options),
             provenance: RefCell::new(provenance),
+            server,
             token: Rc::new(()),
             owns_redraw: super::redraw::explicit(tier, id),
             made: RefCell::default(),
@@ -262,6 +337,7 @@ impl Half {
             signals: RefCell::default(),
             signal_mask: Cell::new(0),
             composer_text_vms: RefCell::default(),
+            contract_signal_listeners: RefCell::default(),
             events: RefCell::default(),
             fire: RefCell::default(),
             in_flight_async: RefCell::default(),
@@ -283,6 +359,7 @@ impl Half {
             held: RefCell::default(),
             epoch: Cell::new(0),
             seen: RefCell::default(),
+            store_defaults: RefCell::default(),
             sessions_read: Cell::default(),
             failed: RefCell::default(),
             empty: RefCell::default(),
@@ -354,6 +431,26 @@ impl Half {
         serde_json::Value::Object(merged)
     }
 
+    /// Retains `Store.Value` defaults belonging only to `keep_vm`, shrinking excess capacity.
+    pub fn retain_store_defaults(&self, keep_vm: Option<u64>) {
+        let mut defaults = self.store_defaults.borrow_mut();
+        match keep_vm {
+            Some(vm) => {
+                defaults.retain(|v, map| *v == vm && !map.is_empty());
+                if defaults.is_empty() {
+                    defaults.shrink_to_fit();
+                } else if defaults.capacity() > defaults.len().saturating_mul(2).max(4) {
+                    let len = defaults.len();
+                    defaults.shrink_to(len);
+                }
+            }
+            None => {
+                defaults.clear();
+                defaults.shrink_to_fit();
+            }
+        }
+    }
+
     /// Takes what VM `vm` contributed, if its setup is the one that ran last. Forgets the
     /// signals, events and cached values of the VM it replaces.
     pub fn adopt(&self, vm: Option<u64>) -> bool {
@@ -363,7 +460,11 @@ impl Half {
                 self.adopted_vm.set(Some(vm));
                 *self.contribs.borrow_mut() = contribs;
                 self.signals.borrow_mut().retain(|v, map| *v == vm && !map.is_empty());
+                self.retain_store_defaults(Some(vm));
                 self.composer_text_vms.borrow_mut().retain(|&v| v == vm);
+                self.contract_signal_listeners
+                    .borrow_mut()
+                    .retain(|(v, _)| *v == vm);
                 self.recompute_signal_mask(Some(vm));
                 self.events.borrow_mut().retain(|(v, _, _, _)| *v == vm);
                 self.fire.borrow_mut().retain(|v, _| *v == vm);
@@ -379,6 +480,14 @@ impl Half {
                 crate::plugin_host::bump_signal_epoch();
                 crate::plugin_host::contrib::bump();
                 true
+            }
+            (Some((failed_vm, _)), _) if Some(failed_vm) != self.adopted_vm.get() => {
+                let mut defaults = self.store_defaults.borrow_mut();
+                defaults.remove(&failed_vm);
+                if defaults.is_empty() {
+                    defaults.shrink_to_fit();
+                }
+                false
             }
             _ => false,
         }
@@ -403,6 +512,11 @@ impl Half {
             let mut vms = self.composer_text_vms.borrow_mut();
             vms.clear();
             vms.shrink_to_fit();
+        }
+        {
+            let mut list = self.contract_signal_listeners.borrow_mut();
+            list.clear();
+            list.shrink_to_fit();
         }
         {
             let mut events = self.events.borrow_mut();
@@ -436,6 +550,7 @@ impl Half {
             seen.clear();
             seen.shrink_to_fit();
         }
+        self.retain_store_defaults(None);
         self.sessions_read.set(None);
         {
             let mut failed = self.failed.borrow_mut();
@@ -536,4 +651,106 @@ impl Plugin {
         self.manifest = next_manifest;
         Ok(())
     }
+}
+
+/// Resolves the live plugin half that originated a `Server.Resource` fetch, matching both
+/// plugin id and monotonic `instance_id` so completions never cross halves or stale reloads.
+pub(in crate::plugin_host) fn resource_half(
+    app: &crate::App,
+    plugin: &str,
+    origin: ResourceOrigin,
+) -> Option<Rc<Half>> {
+    let half = if origin.window {
+        rune::Tracked::untracked(&app.plugins).half(plugin).cloned()
+    } else {
+        super::app_half::find(plugin).map(|a| a.half.clone())
+    }?;
+    (half.instance_id == origin.instance_id).then_some(half)
+}
+
+/// Drops a matching `Ticket::Loading` entry instead of recording `Ticket::Failed` when a connect,
+/// reconnect, or cache teardown occurred while the fetch was in flight.
+pub(in crate::plugin_host) fn drop_stale_failed_resource(
+    app: &crate::App,
+    half: &Half,
+    map: &mut HashMap<String, Resource>,
+    key: &str,
+    attempt: u64,
+    started_gen: u64,
+) -> bool {
+    let server = key.split_once('\n').map_or(key, |(s, _)| s);
+    if started_gen == resource_recovery_gen(server) {
+        return false;
+    }
+    let matches_attempt = map
+        .get(key)
+        .is_some_and(|r| matches!(r.ticket, Ticket::Loading { attempt: a, .. } if a == attempt));
+    if !matches_attempt {
+        return false;
+    }
+    map.remove(key);
+    half.epoch.set(half.epoch.get().wrapping_add(1));
+    crate::plugin_host::bump_all_scopes();
+    super::poll_state::mark_dirty(app);
+    true
+}
+
+/// Drops cached `Server.Resource` entries scoped to `server` (only `Ticket::Failed` entries when
+/// `failed_only` is `true`), returning `true` if any entry was removed.
+pub(crate) fn clear_server_resources(
+    app: &crate::App,
+    server: &opencode_kit::servers::ServerKey,
+    failed_only: bool,
+) -> bool {
+    let srv = server.as_str();
+    {
+        let mut gens = SERVER_RECOVERY_GEN.lock().unwrap_or_else(PoisonError::into_inner);
+        if failed_only {
+            let next = NEXT_RECOVERY_GEN.fetch_add(1, Ordering::Relaxed);
+            if let Some(slot) = gens.get_mut(srv) {
+                *slot = next;
+            } else {
+                gens.insert(srv.to_owned(), next);
+            }
+        } else {
+            gens.remove(srv);
+        }
+    }
+    let prefix = format!("{server}\n");
+    let drop_from = |half: &Half| -> bool {
+        let Ok(mut resources) = half.resources.try_borrow_mut() else {
+            return false;
+        };
+        let before = resources.len();
+        resources.retain(|key, res| {
+            !key.starts_with(&prefix) || (failed_only && !matches!(res.ticket, Ticket::Failed { .. }))
+        });
+        if resources.len() != before {
+            half.epoch.set(half.epoch.get().wrapping_add(1));
+            true
+        } else {
+            false
+        }
+    };
+    let mut cleared = false;
+    for p in &rune::Tracked::untracked(&app.plugins).list {
+        cleared |= drop_from(&p.half);
+    }
+    let halves = super::app_half::each(|a| Some(a.half.clone()));
+    for half in &halves {
+        cleared |= drop_from(half);
+    }
+    if cleared {
+        crate::plugin_host::bump_all_scopes();
+        super::poll_state::mark_dirty(app);
+    }
+    cleared
+}
+
+/// Drops cached failed `Server.Resource` entries for `server` so the next render retries them.
+pub(crate) fn retry_failed_resources(
+    app: &crate::App,
+    server: &opencode_kit::servers::ServerKey,
+) -> bool {
+    clear_server_resources(app, server, true)
 }

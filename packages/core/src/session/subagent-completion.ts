@@ -22,11 +22,6 @@ export interface SyntheticSession<E = never> {
   }) => Effect.Effect<unknown, E>
 }
 
-export function text(message: SessionMessage.Info | undefined) {
-  if (message?.type !== "assistant") return NO_TEXT
-  return texts([message])
-}
-
 /** Joins the text of one or more assistant messages in order with a blank line, or NO_TEXT when none has text. */
 export function texts(messages: ReadonlyArray<SessionMessage.Info>) {
   return (
@@ -52,17 +47,6 @@ export const truncate = (value: string, max: number) => {
   return chars.length <= max ? value : `${chars.slice(0, max - 1).join("")}…`
 }
 
-const STILL_RUNNING = "\n\nBackground work still running:\n"
-
-export function formatBody(
-  body: string,
-  childSessionID: SessionSchema.ID,
-  background?: ReadonlyArray<RunningBackgroundItem>,
-): string {
-  if (!background || background.length === 0) return body
-  return `${body}${STILL_RUNNING}${background.map((item) => line(item, childSessionID)).join("\n")}`
-}
-
 /** One running background item as a list line, naming the session it runs in when that is not `owner`. */
 export function line(item: RunningBackgroundItem, owner: SessionSchema.ID) {
   const location = item.sessionID !== owner ? `, in ${item.sessionID}` : ""
@@ -79,7 +63,6 @@ export const deliver = Effect.fnUntraced(function* <E>(
   input: Pick<Job.Info, "status" | "output" | "error" | "notificationID"> & {
     recovery: Extract<Job.Recovery, { kind: "subagent" }>
   },
-  options?: { readonly join?: boolean },
 ) {
   if (input.status === "running") return
   const recovery = input.recovery
@@ -89,20 +72,15 @@ export const deliver = Effect.fnUntraced(function* <E>(
       : input.status === "error"
         ? (input.error ?? "Subagent failed")
         : (input.output ?? input.error ?? "Subagent cancelled")
-  // Under subagent_join reports list nothing, ever: no still-running list and no state="running".
-  const outstanding = options?.join ? [] : recovery.outstanding
-  // Older rows lack the snapshot. Replay their recorded job status and preserve the full report body.
-  const state = input.status === "completed" && outstanding?.length ? "running" : input.status
-  const formatted = formatBody(body, recovery.childSessionID, outstanding)
   yield* sessions.synthetic({
     ...(input.notificationID ? { id: input.notificationID } : {}),
     sessionID: recovery.parentSessionID,
     description: recovery.description,
     text: BackgroundResult.render(
-      `kind="subagent" sessionID="${recovery.childSessionID}" state="${state}" description="${recovery.description}"`,
-      formatted,
+      `kind="subagent" sessionID="${recovery.childSessionID}" state="${input.status}" description="${recovery.description}"`,
+      body,
     ),
     metadata: { source: "subagent", childID: recovery.childSessionID, agent: recovery.agent, state: input.status },
   })
-  if (input.notificationID) yield* jobs.completeBackground(input.notificationID, recovery.parentSessionID)
+  if (input.notificationID) yield* jobs.completeBackground(input.notificationID)
 })

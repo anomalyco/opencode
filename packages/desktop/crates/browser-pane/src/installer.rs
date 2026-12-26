@@ -13,7 +13,7 @@ use net_trust::sidecar::{
 };
 use rune::time::Instant;
 #[cfg(feature = "engine")]
-use sha2::{Digest, Sha256};
+use rune_sha::Sha256;
 
 pub use crate::ended::Ended;
 #[cfg(feature = "engine")]
@@ -23,7 +23,7 @@ pub(crate) use net_trust::sidecar::{debug_env_os as dev_override, is_reparse_or_
 /// revision (`158.0.7.49`). Bump it when the app needs an engine built from newer engine code (a
 /// protocol change); a release of a newer CEF with the same revision is an update for every app
 /// that accepts it.
-pub const ENGINE_REVISION: u32 = 67;
+pub const ENGINE_REVISION: u32 = 76;
 pub const ENGINE_BUNDLE_NAME: &str = if cfg!(any(windows, target_os = "linux")) {
     "OpenCode Browser Engine"
 } else {

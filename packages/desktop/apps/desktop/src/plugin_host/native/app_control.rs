@@ -14,12 +14,28 @@ use crate::knobs::agent::{self, Change};
 use crate::settings::{Settings, TerminalMarkShell};
 
 const PERMISSIONS_REFUSAL: &str = "permissions: permission approval policy (permissions.autoApprove, permissions.projects) is strictly user-controlled and cannot be modified by agents.";
+const KEYBINDS_REFUSAL: &str = "keybinds: keyboard shortcuts (keybinds, terminal.leaderKey) are strictly user-controlled and cannot be modified by agents. Change them in Settings › Shortcuts.";
 
 /// A settings-patch refusal, outlined so the validation and merge paths keep only a call on each error edge.
 #[cold]
 #[inline(never)]
 fn refused(args: std::fmt::Arguments<'_>) -> String {
     std::fmt::format(args)
+}
+
+#[cfg(feature = "knobs")]
+const KNOBS_LIST_SCHEMA: &str = r#"{"type":"object","properties":{"group":{"type":"string","description":"Only this panel group (case-insensitive), e.g. \"Global\", \"Experimental\", \"Timeline\"."},"query":{"type":"string","description":"Only knobs whose group, name, label or description contains this text (case-insensitive)."},"modifiedOnly":{"type":"boolean","description":"Only knobs moved off their default (default false)."}},"additionalProperties":false}"#;
+#[cfg(feature = "knobs")]
+const KNOBS_SET_SCHEMA: &str = r#"{"type":"object","properties":{"changes":{"type":"array","minItems":1,"description":"One entry per knob to move.","items":{"type":"object","properties":{"group":{"type":"string","description":"The knob's panel group, when its name appears in more than one."},"name":{"type":"string","description":"The knob's name as knobs_list reports it, or its panel label."},"value":{"type":["number","boolean","string"],"description":"A number within the knob's range, true/false for a switch, or a choice's label or 0-based index."}},"required":["name","value"],"additionalProperties":false}}},"required":["changes"],"additionalProperties":false}"#;
+#[cfg(feature = "knobs")]
+const KNOBS_RESET_SCHEMA: &str = r#"{"type":"object","properties":{"group":{"type":"string","description":"The group to reset, or the group name is in."},"name":{"type":"string","description":"One knob's name or panel label."},"all":{"type":"boolean","description":"Reset every knob in every group (default false)."}},"additionalProperties":false}"#;
+const SETTINGS_GET_SCHEMA: &str = r#"{"type":"object","properties":{"section":{"type":"string","description":"Return just this dot-separated key path of the live settings, e.g. \"appearance\" or \"workspaces.startIn\"."}},"additionalProperties":false}"#;
+const SETTINGS_SET_SCHEMA: &str = r#"{"type":"object","properties":{"patch":{"type":"object","minProperties":1,"description":"Writable settings keys from settings_get and their new values; a nested object merges into the live value."}},"required":["patch"],"additionalProperties":false}"#;
+
+fn schema(raw: &str) -> Value {
+    let parsed = serde_json::from_str::<Value>(raw);
+    debug_assert!(parsed.is_ok(), "invalid app_control tool schema: {:?}", parsed.as_ref().err());
+    parsed.unwrap_or_else(|_| Value::Object(Map::new()))
 }
 
 /// The host's MCP tools, listed with the plugins' own (`tools.rune.*` in Code Mode).
@@ -30,86 +46,29 @@ pub fn tools() -> Vec<McpTool> {
         McpTool::new(
             "knobs_list",
             "List OpenCode (Rune)'s live ⌥⇧⌘K knobs: every panel group with each knob's kind, current value, default, range or choices, and whether it is modified. Reads the running window, so it is what the person sees.",
-            json!({
-                "type": "object",
-                "properties": {
-                    "group": { "type": "string", "description": "Only this panel group (case-insensitive), e.g. \"Global\", \"Experimental\", \"Timeline\"." },
-                    "query": { "type": "string", "description": "Only knobs whose group, name, label or description contains this text (case-insensitive)." },
-                    "modifiedOnly": { "type": "boolean", "description": "Only knobs moved off their default (default false)." }
-                },
-                "additionalProperties": false
-            }),
+            schema(KNOBS_LIST_SCHEMA),
         ),
         McpTool::new(
             "knobs_set",
             "Set OpenCode (Rune)'s live ⌥⇧⌘K knobs by name, the same ones the panel edits: numbers are clamped to their range, switches take true/false, and choices take a label or a 0-based index. Each change persists, syncs Settings-mirrored experiments and readable tables, and repaints exactly as a click in the panel does.",
-            json!({
-                "type": "object",
-                "properties": {
-                    "changes": {
-                        "type": "array",
-                        "minItems": 1,
-                        "description": "One entry per knob to move.",
-                        "items": {
-                            "type": "object",
-                            "properties": {
-                                "group": { "type": "string", "description": "The knob's panel group, when its name appears in more than one." },
-                                "name": { "type": "string", "description": "The knob's name as knobs_list reports it, or its panel label." },
-                                "value": {
-                                    "type": ["number", "boolean", "string"],
-                                    "description": "A number within the knob's range, true/false for a switch, or a choice's label or 0-based index."
-                                }
-                            },
-                            "required": ["name", "value"],
-                            "additionalProperties": false
-                        }
-                    }
-                },
-                "required": ["changes"],
-                "additionalProperties": false
-            }),
+            schema(KNOBS_SET_SCHEMA),
         ),
         McpTool::new(
             "knobs_reset",
             "Reset one OpenCode (Rune) live knob, every knob in a group, or all knobs to their defaults, saving and repainting as the panel's Reset does.",
-            json!({
-                "type": "object",
-                "properties": {
-                    "group": { "type": "string", "description": "The group to reset, or the group name is in." },
-                    "name": { "type": "string", "description": "One knob's name or panel label." },
-                    "all": { "type": "boolean", "description": "Reset every knob in every group (default false)." }
-                },
-                "additionalProperties": false
-            }),
+            schema(KNOBS_RESET_SCHEMA),
         ),
     ]);
     list.extend([
         McpTool::new(
             "settings_get",
             "Read OpenCode (Rune)'s live allowlisted settings as structured JSON, with effective defaults populated and non-local server scopes redacted. Pass section to get one dot-separated key path alone.",
-            json!({
-                "type": "object",
-                "properties": {
-                    "section": { "type": "string", "description": "Return just this dot-separated key path of the live settings, e.g. \"appearance\" or \"workspaces.startIn\"." }
-                },
-                "additionalProperties": false
-            }),
+            schema(SETTINGS_GET_SCHEMA),
         ),
         McpTool::new(
             "settings_set",
-            "Change OpenCode (Rune)'s settings with a JSON merge patch of settings_get's writable keys, through the same path Settings' pages use, so saving and live window updates follow. Pass null for \"language\" to reset to system default or for individual \"keybinds\" entries to remove an override. Permission approval policy (\"permissions\"), credentials, and remote server addresses cannot be written.",
-            json!({
-                "type": "object",
-                "properties": {
-                    "patch": {
-                        "type": "object",
-                        "minProperties": 1,
-                        "description": "Writable settings keys from settings_get and their new values; a nested object merges into the live value."
-                    }
-                },
-                "required": ["patch"],
-                "additionalProperties": false
-            }),
+            "Change OpenCode (Rune)'s settings with a JSON merge patch of settings_get's writable keys, through the same path Settings' pages use, so saving and live window updates follow. Pass null for \"language\" to reset to system default. Permission approval policy (\"permissions\"), keyboard shortcuts (\"keybinds\", \"terminal.leaderKey\"), credentials, and remote server addresses cannot be written.",
+            schema(SETTINGS_SET_SCHEMA),
         ),
     ]);
     list
@@ -258,10 +217,16 @@ fn validate_patch_sections(patch: &Map<String, Value>) -> Result<(), String> {
     if patch.contains_key("permissions") {
         return Err(PERMISSIONS_REFUSAL.to_owned());
     }
+    if patch.contains_key("keybinds") {
+        return Err(KEYBINDS_REFUSAL.to_owned());
+    }
     if let Some(terminal) = patch.get("terminal") {
         let Some(term_obj) = terminal.as_object() else {
             return Err("terminal: expected an object with optionAsMeta and/or marks.".to_owned());
         };
+        if term_obj.contains_key("leaderKey") {
+            return Err(KEYBINDS_REFUSAL.to_owned());
+        }
         if let Some(marks) = term_obj.get("marks") {
             let Some(items) = marks.as_array() else {
                 return Err("terminal.marks: expected an array of shell ids.".to_owned());
@@ -280,31 +245,9 @@ fn validate_patch_sections(patch: &Map<String, Value>) -> Result<(), String> {
             }
         }
     }
-    if let Some(keybinds) = patch.get("keybinds") {
-        let Some(entries) = keybinds.as_object() else {
-            return Err("keybinds: expected an object mapping command ids to shortcut strings, \"none\", or null.".to_owned());
-        };
-        for (id, value) in entries {
-            if id.trim().is_empty() {
-                return Err("keybinds: command id cannot be empty.".to_owned());
-            }
-            match value {
-                Value::Null => {}
-                Value::String(spec)
-                    if spec == "none"
-                        || rune::KeyBindings::parse_alternatives(spec).is_ok_and(|kb| !kb.sequences().is_empty()) => {}
-                Value::String(spec) => {
-                    return Err(refused(format_args!("keybinds.{id}: {spec:?} isn't a valid keybind (use a chord like \"mod+k\", \"none\" to unbind, or null to reset).")));
-                }
-                _ => {
-                    return Err(refused(format_args!("keybinds.{id}: expected a keybind string, \"none\", or null.")));
-                }
-            }
-        }
-    }
     if let Some(last_used) = patch.get("workspaces").and_then(|w| w.get("lastUsed")) {
         let Some(entries) = last_used.as_object() else {
-            return Err("workspaces.lastUsed: expected an object mapping local project keys to \"default\" or \"workspace\".".to_owned());
+            return Err("workspaces.lastUsed: expected an object mapping local project keys to \"default\", \"workspace\" or a worktree path.".to_owned());
         };
         for key in entries.keys() {
             if !is_local_project_key(key) {
@@ -328,7 +271,11 @@ fn patch_settings(app: &mut App, patch: &Map<String, Value>, tx: &mut Tx) -> Res
         .map(String::as_str)
         .collect();
     if !unknown.is_empty() {
-        let mut valid: Vec<&str> = allowlist.keys().map(String::as_str).filter(|&k| k != "permissions").collect();
+        let mut valid: Vec<&str> = allowlist
+            .keys()
+            .map(String::as_str)
+            .filter(|&k| k != "permissions" && k != "keybinds")
+            .collect();
         valid.sort_unstable();
         return Err(refused(format_args!("Unknown settings key(s): {}. Writable keys: {}.", unknown.join(", "), valid.join(", "))));
     }
@@ -369,8 +316,8 @@ fn patch_settings(app: &mut App, patch: &Map<String, Value>, tx: &mut Tx) -> Res
 }
 
 /// Merges `patch` into `target` as RFC 7396 JSON Merge Patch does (allowing `null` to reset
-/// `"language"` to system default and to delete individual `"keybinds"` entries, while rejecting
-/// `null` on non-nullable fields), recording every touched leaf as `(pointer, expected_value)`.
+/// `"language"` to system default, while rejecting `null` on non-nullable fields), recording every
+/// touched leaf as `(pointer, expected_value)`.
 fn merge(
     target: &mut Map<String, Value>,
     patch: &Map<String, Value>,
@@ -385,14 +332,17 @@ fn merge(
         if path == "/permissions" || path.starts_with("/permissions/") {
             return Err(PERMISSIONS_REFUSAL.to_owned());
         }
+        if path == "/keybinds"
+            || path.starts_with("/keybinds/")
+            || path == "/terminal/leaderKey"
+            || path.starts_with("/terminal/leaderKey/")
+        {
+            return Err(KEYBINDS_REFUSAL.to_owned());
+        }
         match value {
             Value::Null if path == "/language" => {
                 target.insert(key.clone(), Value::Null);
                 leaves.push((path, Some(Value::Null)));
-            }
-            Value::Null if pointer == "/keybinds" => {
-                target.remove(key);
-                leaves.push((path, None));
             }
             Value::Null => {
                 return Err(refused(format_args!("{}: null isn't a settings value; set the default instead.", label(&path))));

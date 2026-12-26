@@ -4,6 +4,7 @@ use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
 
 use opencode_ui::palette::{Elevate as _, Pal};
+use opencode_ui::virtual_key::with_prefixed_key;
 use rune::{Cursor, Cx, Drag, El, Phase, Tx, col};
 
 use crate::SessionPane;
@@ -16,28 +17,6 @@ use crate::state::{BOTTOM_MIN_H, ResolvedEntry, ResolvedRegion, bottom_open, ses
 use crate::tabs::session_tab_pane;
 use crate::view::{SIDE_SPRING, SLOT_EPS, apply_slot_height, pane_box};
 use crate::width::bottom_height;
-
-#[inline]
-fn stack_region_key<'a>(
-    buf: &'a mut [u8; 160],
-    overflow: &'a mut String,
-    prefix: &str,
-    id: &str,
-) -> &'a str {
-    let len = prefix.len() + id.len();
-    if let Some(dst) = buf.get_mut(..len) {
-        dst[..prefix.len()].copy_from_slice(prefix.as_bytes());
-        dst[prefix.len()..].copy_from_slice(id.as_bytes());
-        if let Ok(s) = std::str::from_utf8(dst) {
-            return s;
-        }
-    }
-    overflow.clear();
-    overflow.reserve(len);
-    overflow.push_str(prefix);
-    overflow.push_str(id);
-    overflow.as_str()
-}
 
 /// Pinned tabs always live at the side (`resolve_side_region_now`). A bottom tab must
 /// therefore be stored in that pane, or be a New tab in it. Only ask providers then;
@@ -341,33 +320,28 @@ fn bottom_dock_inner(
         ),
         eh.finish(),
     );
-    let (mut body_key_buf, mut body_key_owned) = ([0u8; 160], String::new());
-    let body_key = stack_region_key(
-        &mut body_key_buf,
-        &mut body_key_owned,
-        "bottom-body-",
-        &reg.view_session,
-    );
-    let body = rune::region_with(body_key, body_inputs, || {
-        let mut frame = col().key("bottom-body").w_full().grow(1.0).min_h(0.0);
-        frame = match bottom_corners {
-            Some([br, bl]) => frame.clip_corners([10.0, 10.0, br, bl]),
-            None => frame.clip_rounded(10.0),
-        };
-        // The dock spans the window past the sidebar, 8 in from each side.
-        let inner = frame.child(
-            (hooks.build_pane_box)(
-                reg,
-                (body_w, body_h),
-                pose_owner,
-                held,
-                compact_key,
-                (false, open, false, unlisted),
-            )
-            .grow(1.0)
-            .min_h(0.0),
-        );
-        col().w_full().grow(1.0).min_h(0.0).child(inner)
+    let body = with_prefixed_key("bottom-body-", &reg.view_session, |body_key| {
+        rune::region_with(body_key, body_inputs, || {
+            let mut frame = col().key("bottom-body").w_full().grow(1.0).min_h(0.0);
+            frame = match bottom_corners {
+                Some([br, bl]) => frame.clip_corners([10.0, 10.0, br, bl]),
+                None => frame.clip_rounded(10.0),
+            };
+            // The dock spans the window past the sidebar, 8 in from each side.
+            let inner = frame.child(
+                (hooks.build_pane_box)(
+                    reg,
+                    (body_w, body_h),
+                    pose_owner,
+                    held,
+                    compact_key,
+                    (false, open, false, unlisted),
+                )
+                .grow(1.0)
+                .min_h(0.0),
+            );
+            col().w_full().grow(1.0).min_h(0.0).child(inner)
+        })
     });
     let handle = (hooks.wire_handle)(
         rune::el()
@@ -406,7 +380,11 @@ fn bottom_dock_inner(
         .key("bottom-dock")
         .w_full()
         .clip_soft(0.0)
-        .motion(SIDE_SPRING)
+        .motion(if opencode_ui::style::settled_software() {
+            rune::Spring::NONE
+        } else {
+            SIDE_SPRING
+        })
         .pl(8.0)
         .pr(8.0)
         .child(col().w_full().pb(8.0).child(handle).child(card));

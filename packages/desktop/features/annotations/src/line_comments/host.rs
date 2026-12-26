@@ -3,19 +3,24 @@
 //! comment a card or a new comment asked for (`comment.focus`), and showing a mode's lines
 //! selected again after the view reloaded them (a changed diff, a reread file).
 
+use std::cell::Cell;
 use std::hash::{Hash, Hasher};
 use std::rc::Rc;
 
 use opencode_code_view::notes::{Handoff, LineNotes, diff_range};
 use opencode_code_view::{CodeDocState, DiffDocState, FileLineSelection};
 use opencode_kit::servers::ServerKey;
+use rune::machine::Seq;
 use rune::{El, Tx};
 use rune_kit::diff::Side;
 use session_view::palette::Pal;
 
 use super::machine::{Event, Mode};
 use super::selection;
-use super::{LineCommentsHost, Range, Spot, Surface, focus, line_comment, resolve_bucket, sync_view_selection};
+use super::{
+    LineComments, LineCommentsHost, Range, Spot, Surface, focus, line_comment, resolve_bucket,
+    sync_view_selection,
+};
 
 /// A view's line comments: `(server, session)`'s, in `surface`.
 ///
@@ -34,6 +39,12 @@ impl Notes {
 
     fn spot(&self, host: &dyn LineCommentsHost, path: &str) -> Spot {
         Spot { server: resolve_bucket(host, &self.server), session: self.session.clone(), surface: self.surface, path: path.to_owned() }
+    }
+
+    /// Resolves this view's [`Spot`] for `path` using `host`'s canonical server bucket.
+    #[cfg(target_arch = "wasm32")]
+    pub fn spot_for(&self, host: &dyn LineCommentsHost, path: &str) -> Spot {
+        self.spot(host, path)
     }
 }
 
@@ -103,6 +114,31 @@ fn plus_impl(notes: &Notes, host: &mut dyn LineCommentsHost, path: &str, side: O
     line_comment(host, &spot, Event::DraftOpened(range), tx);
 }
 
+/// Trait-object entry point for [`LineNotes::text_selection`] on `wasm32` split boundaries.
+#[cfg(target_arch = "wasm32")]
+pub fn text_selection_dyn(
+    notes: &Notes,
+    host: &mut dyn LineCommentsHost,
+    viewer: &str,
+    dragging: bool,
+    selected: Option<(&str, Range, bool)>,
+    tx: &mut Tx,
+) {
+    text_selection_impl(notes, host, viewer, dragging, selected, tx);
+}
+
+/// Trait-object entry point for [`LineNotes::handoff`] on `wasm32` split boundaries.
+#[cfg(target_arch = "wasm32")]
+pub fn handoff_dyn(notes: &Notes, host: &mut dyn LineCommentsHost, path: &str, h: Handoff, tx: &mut Tx) {
+    handoff_impl(notes, host, path, h, tx);
+}
+
+/// Trait-object entry point for [`LineNotes::plus`] on `wasm32` split boundaries.
+#[cfg(target_arch = "wasm32")]
+pub fn plus_dyn(notes: &Notes, host: &mut dyn LineCommentsHost, path: &str, side: Option<Side>, line: u32, tx: &mut Tx) {
+    plus_impl(notes, host, path, side, line, tx);
+}
+
 fn pointer_moved_impl(host: &mut dyn LineCommentsHost, tx: &mut Tx) {
     if host.line_comments().plus_quiet.is_none() {
         tx.live_only();
@@ -143,6 +179,13 @@ impl<H: LineCommentsHost + 'static> LineNotes<H> for Notes {
 
     fn annotations(&self, s: &H, p: &Pal, path: &str, side: Side, line: u32) -> Vec<El> {
         super::view::annotations::<H>(s, p, &self.spot(s, path), side, line)
+    }
+
+    fn has_annotations(&self, s: &H, _p: &Pal, path: &str, side: Side, line: u32) -> bool {
+        s.line_comments().session_matching(&self.server, &self.session, |a, b| s.same_peer_key(a, b)).is_some_and(|c| {
+            c.on_file(path).any(|it| it.selection.anchor_side() == side && it.selection.anchor_line() == line)
+                || c.mode(self.surface, path).draft_range().is_some_and(|r| r.anchor_side() == side && r.anchor_line() == line)
+        })
     }
 
     fn handoff(&self, s: &mut H, path: &str, h: Handoff, tx: &mut Tx) {
@@ -203,16 +246,119 @@ pub(super) fn hash_mode(mode: &Mode, h: &mut impl Hasher) {
     }
 }
 
+#[derive(Clone, Copy, Default)]
+pub(super) struct ModeSummary {
+    rev: u64,
+    pub(super) any_mode: bool,
+    any_review: bool,
+}
+
+/// Cached outcome of `Mention::Loading` scans, fenced by `LineComments::field_seq`
+/// (`opencode_ui::compact_comment::field_step` is the sole entry into `Mention::Loading` and
+/// always advances `field_seq`).
+#[derive(Clone, Copy, Default)]
+pub(super) enum MentionCache {
+    #[default]
+    Unknown,
+    Empty(Seq),
+    Due { seq: Seq, due: f64 },
+}
+
+/// Interior-mutable poll certificates on [`LineComments`] so steady-state frames skip nested
+/// `by_server -> sessions -> modes -> files` walks without bumping the reactive slot.
+#[derive(Default)]
+pub(super) struct PollCache {
+    mode_summary: Cell<Option<ModeSummary>>,
+    /// `Some(seq)` certifies zero `Focus::Pending` targets at `LineComments::focus_seq`
+    /// (`focus::step` always advances `focus_seq` when entering `Focus::Pending`).
+    focus_clean_seq: Cell<Option<Seq>>,
+    mention: Cell<MentionCache>,
+    resync_stamp: Cell<Option<(u64, u64)>>,
+}
+
+impl PollCache {
+    pub(super) fn invalidate_mention(&self) {
+        self.mention.set(MentionCache::Unknown);
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    pub(super) fn clear_focus_clean(&self) {
+        self.focus_clean_seq.set(None);
+    }
+
+    pub(super) fn mentions_need_scan(&self, seq: Seq, now: f64) -> bool {
+        match self.mention.get() {
+            MentionCache::Empty(s) => s != seq,
+            MentionCache::Due { seq: s, due } => s != seq || now.is_nan() || now + 1e-9 >= due,
+            MentionCache::Unknown => true,
+        }
+    }
+
+    pub(super) fn set_mention_scan(&self, state: MentionCache) {
+        self.mention.set(state);
+    }
+}
+
+impl LineComments {
+    pub(super) fn bump_modes(&mut self) {
+        self.mode_rev = self.mode_rev.wrapping_add(1);
+        self.poll.resync_stamp.set(None);
+        self.poll.invalidate_mention();
+    }
+
+    pub(super) fn mode_summary(&self) -> ModeSummary {
+        if let Some(cached) = self.poll.mode_summary.get()
+            && cached.rev == self.mode_rev
+        {
+            return cached;
+        }
+        let mut any_mode = false;
+        let mut any_review = false;
+        'scan: for sessions in self.by_server.values() {
+            for s in sessions.values() {
+                for (&surface, m) in &s.modes {
+                    if m.values().any(|mode| mode.selected().is_some()) {
+                        any_mode = true;
+                        if surface == Surface::Review {
+                            any_review = true;
+                            break 'scan;
+                        }
+                    }
+                }
+            }
+        }
+        let summary = ModeSummary { rev: self.mode_rev, any_mode, any_review };
+        self.poll.mode_summary.set(Some(summary));
+        summary
+    }
+
+    /// Whether any session holds a non-idle mode on [`Surface::Review`], cached by mode revision
+    /// so host resync stamps can skip panel-visibility checks when none exist.
+    pub fn has_review_mode(&self) -> bool {
+        self.mode_summary().any_review
+    }
+
+    pub(super) fn has_pending_focus(&self) -> bool {
+        if self.poll.focus_clean_seq.get() == Some(self.focus_seq) {
+            return false;
+        }
+        let pending = self
+            .by_server
+            .values()
+            .any(|sessions| sessions.values().any(|c| c.focus.target().is_some()));
+        if !pending {
+            self.poll.focus_clean_seq.set(Some(self.focus_seq));
+        }
+        pending
+    }
+}
+
 /// Reveals the comment a session asked for in a view that shows its file (`focusComment`, the
 /// review's focus driver), and acknowledges it; lets a lapsed request go; and shows each mode's
 /// lines selected in a view that lost them to a reload.
 pub fn reveal(host: &mut dyn LineCommentsHost, tx: &mut Tx) -> bool {
     let mut changed = false;
-    let has_pending = host
-        .line_comments_untracked()
-        .by_server
-        .values()
-        .any(|sessions| sessions.values().any(|c| c.focus.target().is_some()));
+    let has_pending = host.line_comments_untracked().has_pending_focus();
     if has_pending {
         let now = tx.clock();
         let pending: Vec<(ServerKey, String, focus::Target, rune::machine::Attempt, f64)> = host
@@ -231,6 +377,7 @@ pub fn reveal(host: &mut dyn LineCommentsHost, tx: &mut Tx) -> bool {
                 let lc = host.line_comments_mut();
                 if let Some(c) = lc.by_server.get_mut(&server).and_then(|m| m.get_mut(&sid)) {
                     drop(focus::step(&mut lc.focus_seq, &mut c.focus, focus::Event::TimedOut { attempt, now }));
+                    lc.poll.focus_clean_seq.set(None);
                 }
                 changed = true;
                 continue;
@@ -264,9 +411,16 @@ pub fn reveal(host: &mut dyn LineCommentsHost, tx: &mut Tx) -> bool {
             let lc = host.line_comments_mut();
             if let Some(c) = lc.by_server.get_mut(&server).and_then(|m| m.get_mut(&sid)) {
                 drop(focus::step(&mut lc.focus_seq, &mut c.focus, focus::Event::Set(None, now)));
+                lc.poll.focus_clean_seq.set(None);
             }
             changed = true;
         }
+        if changed {
+            let _ = host.line_comments_untracked().has_pending_focus();
+        }
+        host.line_comments_untracked().sync_focus_wake(tx);
+    } else {
+        host.line_comments_untracked().cancel_focus_wake(tx);
     }
     resync(host);
     changed
@@ -275,27 +429,43 @@ pub fn reveal(host: &mut dyn LineCommentsHost, tx: &mut Tx) -> bool {
 /// A view that reloaded its lines (a changed diff, a reread file) shows the mode's lines again,
 /// as Desktop hands its viewer `selectedLines` on every render.
 fn resync(host: &mut dyn LineCommentsHost) {
-    let any = host.line_comments_untracked().by_server.values().any(|sessions| {
-        sessions.values().any(|c| {
-            c.modes
-                .values()
-                .flat_map(|m| m.values())
-                .any(|mode| mode.selected().is_some())
-        })
-    });
+    let (mode_rev, any) = {
+        let lc = host.line_comments_untracked();
+        (lc.mode_rev, lc.mode_summary().any_mode)
+    };
     if !any {
+        host.line_comments_untracked().poll.resync_stamp.set(None);
+        return;
+    }
+    let pre = host.selection_resync_stamp();
+    if pre != 0 && host.line_comments_untracked().poll.resync_stamp.get() == Some((mode_rev, pre)) {
         return;
     }
     let mut wanted = Vec::new();
     {
         let ro: &dyn LineCommentsHost = &*host;
         let active = ro.active_server();
+        let mut probe = Spot {
+            server: active.clone(),
+            session: String::new(),
+            surface: Surface::Files,
+            path: String::new(),
+        };
         for (server, sessions) in &ro.line_comments_untracked().by_server {
             if !ro.same_peer_key(server, &active) {
                 continue;
             }
+            probe.server = server.clone();
             for (sid, c) in sessions {
+                if c.modes.is_empty() {
+                    continue;
+                }
+                let mut session_set = false;
                 for (&surface, m) in &c.modes {
+                    if m.is_empty() {
+                        continue;
+                    }
+                    probe.surface = surface;
                     for (path, mode) in m {
                         let Some(range) = mode.selected() else { continue };
                         if surface == Surface::Review
@@ -303,12 +473,28 @@ fn resync(host: &mut dyn LineCommentsHost) {
                         {
                             continue;
                         }
-                        wanted.push((Spot { server: server.clone(), session: sid.clone(), surface, path: path.clone() }, range));
+                        if !session_set {
+                            probe.session.clear();
+                            probe.session.push_str(sid);
+                            session_set = true;
+                        }
+                        probe.path.clear();
+                        probe.path.push_str(path);
+                        if !ro.spot_on_active_server(&probe) {
+                            continue;
+                        }
+                        if surface == Surface::Review && ro.view_selection_on_other_file(&probe) {
+                            continue;
+                        }
+                        if ro.view_selection(&probe) != Some(range) {
+                            wanted.push((probe.clone(), range));
+                        }
                     }
                 }
             }
         }
     }
+    let mut mutated = false;
     for (spot, range) in wanted {
         if !host.spot_on_active_server(&spot) {
             continue;
@@ -316,10 +502,17 @@ fn resync(host: &mut dyn LineCommentsHost) {
         if spot.surface == Surface::Review && host.view_selection_on_other_file(&spot) {
             continue;
         }
-        if host.view_selection(&spot) != Some(range) {
+        let before = host.view_selection(&spot);
+        if before != Some(range) {
             host.set_view_selection(&spot, Some(range));
+            if host.view_selection(&spot) != before {
+                mutated = true;
+            }
         }
     }
+    let post = if pre != 0 && !mutated { host.selection_resync_stamp() } else { 0 };
+    let lc = host.line_comments_untracked();
+    lc.poll.resync_stamp.set((pre != 0 && pre == post && lc.mode_rev == mode_rev).then_some((mode_rev, post)));
 }
 
 /// Reads the highlighted line range of a [`CodeDocState`] in [`Range`] form.

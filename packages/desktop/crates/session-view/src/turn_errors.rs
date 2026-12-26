@@ -7,11 +7,14 @@
 //! a step again, the turn's tail says what failed and counts down to the next attempt in place
 //! (`timeline::tail`, from [`retry_copy_for`]).
 
+use std::borrow::Cow;
+
 use opencode_kit::model::{
     Assistant, GoActionKind, GoFundingSource, GoProduct, GoReason, GoWindow, Message, Notice, NoticeKind,
     Retry, StepError, capitalize, decode_go_refusal, effort_label, has_raw_go_action,
     is_default_effort, parse_iso_ms,
 };
+use opencode_ui::virtual_key::with_prefixed_key;
 use rune::{El, Link, LinkPaint, LocalTime, Span, Tx, col, icon, row, text};
 
 use crate::TimelineHost;
@@ -164,7 +167,8 @@ fn titled(p: &Pal, message: &str) -> El {
 
 fn mark(p: &Pal) -> El {
     // On the first line's middle, as `items-start` puts it beside 16 pt lines.
-    icon(&rune_theme_opencode::icons::OUTLINE_HEXAGONAL_WARNING, 16.0).key("mark").color(p.danger)
+    // Decorative: the row's alert already carries the message, so screen readers skip the mark.
+    icon(&rune_theme_opencode::icons::OUTLINE_HEXAGONAL_WARNING, 16.0).key("mark").color(p.danger).a11y_hidden()
 }
 
 const SWITCH_MODEL_HREF: &str = "switch-model";
@@ -390,11 +394,20 @@ fn status_line<S: TimelineHost>(p: &Pal, words: String, actions: Vec<InlineActio
 
 /// The turn's error row: a limit or Go access notice, or the warning mark and the error.
 pub fn error<S: TimelineHost>(s: &S, p: &Pal, a: &Assistant) -> El {
-    step_error(s, p, a.failure(), a.error().unwrap_or(""), a.completed.unwrap_or(a.created))
+    #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
+    { step_error_impl(s, p, a.failure(), a.error().unwrap_or(""), a.completed.unwrap_or(a.created)) }
+    #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+    { crate::compaction::split_bridge::step_error(s, p, &a.id, a.failure(), a.error().unwrap_or(""), a.completed.unwrap_or(a.created)) }
 }
 
 /// Renders a turn error from an assistant step or a failed `idle` message.
 pub fn step_error<S: TimelineHost>(s: &S, p: &Pal, failure: Option<&StepError>, fallback: &str, base_ms: i64) -> El {
+    #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
+    { step_error_impl(s, p, failure, fallback, base_ms) }
+    #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+    { crate::compaction::split_bridge::step_error(s, p, &base_ms.to_string(), failure, fallback, base_ms) }
+}
+pub(crate) fn step_error_impl<S: TimelineHost>(s: &S, p: &Pal, failure: Option<&StepError>, fallback: &str, base_ms: i64) -> El {
     if let Some(e) = failure && let Some((kind, at)) = limit_for(e, base_ms) {
         if kind == Limit::Go {
             let meta = go_limit_meta(e.body.as_deref());
@@ -468,9 +481,42 @@ fn retry_copy_secs(r: &Retry, secs: i64) -> (String, String) {
     (message, info)
 }
 
-/// Retry lines driven by `Working::retry_shown` and an untracked millisecond fallback so
-/// countdowns tick on exact `.5s` rounding boundaries without subscribing regions to 60 Hz `now_ms`.
-pub fn retry_copy_for<S: TimelineHost>(s: &S, r: &Retry) -> (String, String) {
+mod ops {
+    use opencode_kit::model::Transcript;
+
+    use crate::TimelineHost;
+    use crate::run_state::SessionRunState;
+    use crate::working::Working;
+
+    pub(super) trait RetryOps: 'static {
+        fn working_state(&self) -> &Working;
+        fn working_state_mut(&mut self) -> &mut Working;
+        fn now_ms_untracked(&self) -> i64;
+        fn active_session_id(&self) -> Option<&str>;
+        fn is_timeline_visible(&self) -> bool;
+        fn session_revert(&self, session: &str) -> Option<&str>;
+        fn is_session_stopped(&self, session: &str) -> bool;
+        fn visit_transcript(&self, session: &str, f: &mut dyn FnMut(&Transcript));
+        fn run_state(&self, session: &str) -> SessionRunState;
+    }
+
+    const _: Option<&dyn RetryOps> = None;
+
+    impl<S: TimelineHost> RetryOps for S {
+        fn working_state(&self) -> &Working { <S as TimelineHost>::working_state(self) }
+        fn working_state_mut(&mut self) -> &mut Working { <S as TimelineHost>::working_state_mut(self) }
+        fn now_ms_untracked(&self) -> i64 { <S as TimelineHost>::now_ms_untracked(self) }
+        fn active_session_id(&self) -> Option<&str> { <S as TimelineHost>::active_session_id(self) }
+        fn is_timeline_visible(&self) -> bool { <S as TimelineHost>::is_timeline_visible(self) }
+        fn session_revert(&self, session: &str) -> Option<&str> { <S as TimelineHost>::session_revert(self, session) }
+        fn is_session_stopped(&self, session: &str) -> bool { <S as TimelineHost>::is_session_stopped(self, session) }
+        fn visit_transcript(&self, session: &str, f: &mut dyn FnMut(&Transcript)) { let _ = <S as TimelineHost>::with_transcript(self, session, f); }
+        fn run_state(&self, session: &str) -> SessionRunState { <S as TimelineHost>::run_state(self, session) }
+    }
+}
+
+#[inline(never)]
+fn retry_copy_for_ops(s: &dyn ops::RetryOps, r: &Retry) -> (String, String) {
     let secs = s
         .working_state()
         .retry_shown
@@ -478,6 +524,18 @@ pub fn retry_copy_for<S: TimelineHost>(s: &S, r: &Retry) -> (String, String) {
         .map_or_else(|| countdown(r.at, s.now_ms_untracked()), |(_, _, secs)| secs);
     retry_copy_secs(r, secs)
 }
+
+/// Retry lines driven by `Working::retry_shown` and an untracked millisecond fallback so
+/// countdowns tick on exact `.5s` rounding boundaries without subscribing regions to 60 Hz `now_ms`.
+#[inline]
+pub fn retry_copy_for<S: TimelineHost>(s: &S, r: &Retry) -> (String, String) {
+    #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
+    { retry_copy_for_ops(s, r) }
+    #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+    { crate::compaction::split_bridge::retry_copy(s, r) }
+}
+#[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+pub(crate) fn retry_copy_impl<S: TimelineHost>(s: &S, r: &Retry) -> (String, String) { retry_copy_for_ops(s, r) }
 
 /// Whole seconds to the next attempt, as Desktop rounds them.
 fn countdown(at: i64, now: i64) -> i64 {
@@ -487,24 +545,25 @@ fn countdown(at: i64, now: i64) -> i64 {
     ((at - now) as f64 / 1000.0).round().max(0.0) as i64
 }
 
-/// Redraws the open session's countdown when its rounded second count changes, waking right after
-/// each `.5s` rounding boundary (and `r.at`) so `poll` and `retry_copy_for` agree with zero
-/// whole-second floor lag.
-pub fn poll<S: TimelineHost>(s: &mut S, tx: &mut Tx) -> bool {
+#[inline(never)]
+fn poll_ops(s: &mut dyn ops::RetryOps, tx: &mut Tx) -> bool {
     use crate::line_reveal::wake::{WakeEvent, apply_wake};
     use crate::run_state::{LiveActivity, open_retry};
     // Only the displayed retry owns a deadline. The outgoing hint is a frozen
     // copy inside the activity fade, even if the transcript is still busy.
-    let retrying = s.active_session_id().filter(|_| s.is_timeline_visible() && tx.window_visible()).and_then(|id| {
-        let revert = s.session_revert(id);
-        if revert.is_some() || s.is_session_stopped(id) { return None; }
-        let (attempt, at) = s.with_transcript(id, |t| {
-            let r = open_retry(t, revert)?;
-            if !t.busy() || t.messages.iter().rev().find(|m| !matches!(m, Message::Notice(_))).is_some_and(crate::run_state::aborted) { return None; }
-            Some((r.attempt, r.at))
-        })??;
-        if s.run_state(id).activity() != Some(LiveActivity::Retrying) { return None; }
-        let now = s.now_ms_untracked();
+    let host: &dyn ops::RetryOps = s;
+    let retrying = host.active_session_id().filter(|_| host.is_timeline_visible() && tx.window_visible()).and_then(|id| {
+        let revert = host.session_revert(id);
+        if revert.is_some() || host.is_session_stopped(id) { return None; }
+        let mut found = None;
+        host.visit_transcript(id, &mut |t| {
+            let Some(r) = open_retry(t, revert) else { return };
+            if !t.busy() || t.messages.iter().rev().find(|m| !matches!(m, Message::Notice(_))).is_some_and(crate::run_state::aborted) { return; }
+            found = Some((r.attempt, r.at));
+        });
+        let (attempt, at) = found?;
+        if host.run_state(id).activity() != Some(LiveActivity::Retrying) { return None; }
+        let now = host.now_ms_untracked();
         Some((attempt, at, countdown(at, now), now))
     });
     let shown = retrying.map(|(n, at, secs, _)| (n, at, secs));
@@ -521,6 +580,14 @@ pub fn poll<S: TimelineHost>(s: &mut S, tx: &mut Tx) -> bool {
     changed
 }
 
+/// Redraws the open session's countdown when its rounded second count changes, waking right after
+/// each `.5s` rounding boundary (and `r.at`) so `poll` and `retry_copy_for` agree with zero
+/// whole-second floor lag.
+#[inline]
+pub fn poll<S: TimelineHost>(s: &mut S, tx: &mut Tx) -> bool {
+    poll_ops(s, tx)
+}
+
 /// Whether notice `n` draws as a divider.
 pub fn is_divider(n: &Notice) -> bool {
     matches!(n.kind, NoticeKind::Moved { .. } | NoticeKind::Model { .. } | NoticeKind::Agent { .. })
@@ -533,7 +600,13 @@ pub fn notice<S: TimelineHost>(s: &S, p: &Pal, n: &Notice, run: crate::compactio
 
 /// Compact bare-mark notice row rendered inside an expanded `ContextGroup`'s `14 pt` nested rail.
 pub fn grouped_notice<S: TimelineHost>(s: &S, p: &Pal, n: &Notice) -> El {
-    crate::activity::notice_glyph::classic(s, p, session_of(s), n, &format!("notice-{}", n.id))
+    #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
+    { grouped_notice_impl(s, p, n) }
+    #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+    { crate::compaction::split_bridge::grouped_notice(s, p, n) }
+}
+pub(crate) fn grouped_notice_impl<S: TimelineHost>(s: &S, p: &Pal, n: &Notice) -> El {
+    with_prefixed_key("notice-", &n.id, |key| crate::activity::notice_glyph::classic(s, p, session_of(s), n, key))
 }
 
 /// Like [`notice`], supporting paired agent+model switch dividers (`alongside`) and multi-switch
@@ -547,17 +620,22 @@ pub fn notice_with<S: TimelineHost>(
     from: Option<&Notice>,
     run: crate::compaction::Run,
 ) -> El {
-    notice_in_row(s, p, &format!("n-{}", n.id), n, alongside, from, run)
+    with_prefixed_key("n-", &n.id, |key| notice_in_row(s, p, key, n, alongside, from, run))
 }
 
 pub(crate) fn notice_in_row<S: TimelineHost>(
-    s: &S,
-    p: &Pal,
-    row_key: &str,
-    n: &Notice,
-    alongside: Option<&Notice>,
-    from: Option<&Notice>,
-    run: crate::compaction::Run,
+    s: &S, p: &Pal, row_key: &str, n: &Notice, alongside: Option<&Notice>, from: Option<&Notice>, run: crate::compaction::Run,
+) -> El {
+    #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
+    { notice_in_row_impl(s, p, row_key, n, alongside, from, run) }
+    #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+    {
+        if matches!(n.kind, NoticeKind::Idle(_)) { return col(); }
+        crate::compaction::split_bridge::notice_in_row(s, p, crate::compaction::split_bridge::NoticeArgs { row_key, notice: n, alongside, from, run })
+    }
+}
+pub(crate) fn notice_in_row_impl<S: TimelineHost>(
+    s: &S, p: &Pal, row_key: &str, n: &Notice, alongside: Option<&Notice>, from: Option<&Notice>, run: crate::compaction::Run,
 ) -> El {
     match &n.kind {
         NoticeKind::Agent { .. } | NoticeKind::Model { .. } => switched_divider(s, p, n, alongside, from, run),
@@ -569,7 +647,7 @@ pub(crate) fn notice_in_row<S: TimelineHost>(
                 .shrink()
                 .min_w(0.0)
                 .child(text(opencode_i18n::t!("ui.sessionTimeline.notice.movedTo")).key("label").font(UI).color(p.faint))
-                .child(text(directory.clone()).key("value").font(UI).color(p.faint).truncate_fade().shrink().min_w(0.0));
+                .child(text(directory.as_str()).key("value").font(UI).color(p.faint).truncate_fade().shrink().min_w(0.0));
             crate::compaction::divider_of(s, p, words, run)
         }
         // Background work reporting back is an event (`noticeEvent`): a subagent's a row of its
@@ -584,11 +662,12 @@ pub(crate) fn notice_in_row<S: TimelineHost>(
             let events: Vec<_> = crate::activity::events::notice_event(n).into_iter().collect();
             // The row its trigger draws in (`n-{id}` or pending `c-ev-{id}`): a press holds that while the list folds.
             let hold = format!("{row_key}/trigger");
-            crate::activity::event_row::view(
+            crate::activity::event_row::view_in_row(
                 s,
                 p,
                 session_of(s),
                 &key,
+                row_key,
                 &events,
                 open,
                 crate::disclosure::set_in_row::<S>(key.clone(), false, row_key.to_owned(), hold.clone(), 0.0),
@@ -606,15 +685,19 @@ pub(crate) fn notice_in_row<S: TimelineHost>(
     }
 }
 
-/// Renders an agent switch, model switch, or paired agent + model switch as a single separator
-/// (`timeline-next/row.tsx:894-955`, `separator.tsx:34-43`, `opencode#67519`).
-fn switched_divider<S: TimelineHost>(
-    s: &S,
+fn faint(p: &Pal, key: &'static str, words: impl rune::IntoTextStr) -> El {
+    text(words).key(key).font(UI).color(p.faint).truncate_fade().shrink().min_w(0.0)
+}
+
+#[inline(never)]
+fn switched_divider_inner(
     p: &Pal,
     n: &Notice,
     alongside: Option<&Notice>,
     from: Option<&Notice>,
     run: crate::compaction::Run,
+    model_name: &dyn Fn(&opencode_kit::model::ModelRef) -> String,
+    speed_switch_of: &dyn Fn(&opencode_kit::model::ModelRef, &opencode_kit::model::ModelRef) -> Option<Option<String>>,
 ) -> El {
     let pair = [Some(n), alongside];
     let agent = pair.iter().flatten().find_map(|x| match &x.kind {
@@ -627,15 +710,14 @@ fn switched_divider<S: TimelineHost>(
     });
     let lead = agent.map(|a| opencode_i18n::t!("ui.timeline.notice.agentSwitched", agent = capitalize(a)));
     let dot = |key: &'static str| rune::el().key(key).size(2.25, 2.25).radius(2.0).fill(p.faint);
-    let faint = |key: &'static str, words: String| text(words).key(key).font(UI).color(p.faint).truncate_fade().shrink().min_w(0.0);
     let Some((model, own_previous)) = model else {
         let words = text(lead.unwrap_or_default()).key("label").font(UI).color(p.faint);
-        return crate::compaction::divider_of(s, p, words, run);
+        return crate::compaction::divider_of_inner(p, words, run);
     };
     let (lead_text, label, variant) = if let Some(lead) = lead {
         (
             Some(lead),
-            s.model_name(model),
+            Cow::Owned(model_name(model)),
             Some(model.variant.as_str()).filter(|v| !v.is_empty() && *v != "default"),
         )
     } else {
@@ -649,24 +731,24 @@ fn switched_divider<S: TimelineHost>(
         let speed_switch = if variant_only {
             None
         } else {
-            previous.and_then(|prev| s.model_speed_switch(model, prev))
+            previous.and_then(|prev| speed_switch_of(model, prev))
         };
         let (label, variant) = if variant_only {
             let label = if is_default_effort(&model.variant) {
-                opencode_i18n::t!("rune.notice.effortDefault").to_owned()
+                Cow::Borrowed(opencode_i18n::t!("rune.notice.effortDefault"))
             } else {
-                opencode_i18n::t!("rune.notice.effortSwitched", effort = effort_label(&model.variant))
+                Cow::Owned(opencode_i18n::t!("rune.notice.effortSwitched", effort = effort_label(&model.variant)))
             };
             (label, None)
         } else if let Some(speed) = speed_switch {
             let label = match speed {
-                Some(id) => opencode_i18n::t!("ui.sessionTimeline.notice.speedSwitched", speed = id),
-                None => opencode_i18n::t!("ui.sessionTimeline.notice.speedStandard").to_owned(),
+                Some(id) => Cow::Owned(opencode_i18n::t!("ui.sessionTimeline.notice.speedSwitched", speed = id)),
+                None => Cow::Borrowed(opencode_i18n::t!("ui.sessionTimeline.notice.speedStandard")),
             };
             (label, None)
         } else {
             (
-                opencode_i18n::t!("ui.sessionTimeline.notice.modelSwitched", model = s.model_name(model)),
+                Cow::Owned(opencode_i18n::t!("ui.sessionTimeline.notice.modelSwitched", model = model_name(model))),
                 Some(model.variant.as_str()).filter(|v| !v.is_empty() && *v != "default"),
             )
         };
@@ -676,11 +758,25 @@ fn switched_divider<S: TimelineHost>(
     if let Some(lead) = lead_text {
         words = words.child(text(lead).key("lead").font(UI).color(p.faint)).child(dot("lead-dot"));
     }
-    words = words.child(faint("label", label));
+    words = words.child(faint(p, "label", label));
     if let Some(v) = variant {
         words = words.child(dot("dot")).child(text(effort_label(v)).key("variant").font(UI).color(p.faint));
     }
-    crate::compaction::divider_of(s, p, words, run)
+    crate::compaction::divider_of_inner(p, words, run)
+}
+
+/// Renders an agent switch, model switch, or paired agent + model switch as a single separator
+/// (`timeline-next/row.tsx:894-955`, `separator.tsx:34-43`, `opencode#67519`).
+#[inline]
+fn switched_divider<S: TimelineHost>(
+    s: &S,
+    p: &Pal,
+    n: &Notice,
+    alongside: Option<&Notice>,
+    from: Option<&Notice>,
+    run: crate::compaction::Run,
+) -> El {
+    switched_divider_inner(p, n, alongside, from, run, &|m| s.model_name(m), &|m, prev| s.model_speed_switch(m, prev))
 }
 
 /// The session a notice row draws in: the open one.

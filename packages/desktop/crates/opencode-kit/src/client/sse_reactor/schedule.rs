@@ -1,7 +1,6 @@
 //! Task-pool dial scheduling, `spawn_after` reconnect timers, and `wake_reconnects()` epoch
 //! coordination for native SSE streams.
 
-use std::collections::HashMap;
 use std::io;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::mpsc::Sender;
@@ -10,6 +9,7 @@ use std::time::Duration;
 
 use rune_core::Waker;
 use rune_core::time::Instant;
+use rustc_hash::FxHashMap;
 
 use super::attach_to_reactor;
 use crate::client::sse::dial_sse;
@@ -26,14 +26,14 @@ struct WaitingRetry {
 struct Waiters {
     wake_epoch: u64,
     next_token: u64,
-    pending: HashMap<u64, WaitingRetry>,
+    pending: FxHashMap<u64, WaitingRetry>,
 }
 
 static WAITERS: OnceLock<Mutex<Waiters>> = OnceLock::new();
 
 fn lock_waiters() -> MutexGuard<'static, Waiters> {
     WAITERS
-        .get_or_init(|| Mutex::new(Waiters { wake_epoch: 0, next_token: 1, pending: HashMap::new() }))
+        .get_or_init(|| Mutex::new(Waiters { wake_epoch: 0, next_token: 1, pending: FxHashMap::default() }))
         .lock()
         .unwrap_or_else(PoisonError::into_inner)
 }

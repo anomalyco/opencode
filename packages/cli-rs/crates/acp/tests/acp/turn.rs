@@ -3,9 +3,9 @@ use std::sync::Arc;
 use serde_json::{Value, json};
 
 use crate::wire::{
-    Reply, WireOptions, assert_matches, background_shell, child_created, delivered, durable_event, ephemeral_event,
-    events, lock, permission_asked, shell_notice, start_session, step_ended, succeeded, text_delta, tokens,
-    tool_called, tool_started, tool_succeeded, turn,
+    Reply, Server, Wire, WireOptions, assert_matches, background_shell, child_created, delivered, durable_event,
+    ephemeral_event, events, lock, permission_asked, reasoning_delta, shell_notice, start_session, step_ended,
+    succeeded, text_delta, tokens, tool_called, tool_started, tool_succeeded, turn,
 };
 
 fn child_work() -> WireOptions {
@@ -128,6 +128,57 @@ async fn sends_nested_and_background_child_work_through_the_extension() {
         ]),
     )
     .await;
+}
+
+#[tokio::test]
+async fn does_not_duplicate_background_child_text_or_reasoning_across_prompts() {
+    let acp = start_session(
+        WireOptions {
+            on_prompt: Some(events(|call| {
+                let session = call.session_id.as_str();
+                if call.text == "launch" {
+                    return turn(session, &call.id, vec![child_created("ses_background", session, "Research")]);
+                }
+                turn(
+                    session,
+                    &call.id,
+                    vec![
+                        durable_event(
+                            "session.text.ended",
+                            json!({ "sessionID": "ses_background", "assistantMessageID": "msg_bg", "ordinal": 0, "text": "hello" }),
+                        ),
+                        durable_event(
+                            "session.reasoning.ended",
+                            json!({ "sessionID": "ses_background", "assistantMessageID": "msg_bg", "ordinal": 0, "text": "thi" }),
+                        ),
+                        succeeded("ses_background"),
+                    ],
+                )
+            })),
+            ..WireOptions::default()
+        },
+        json!({ "_meta": { "opencode/child-session-updates": true } }),
+    )
+    .await;
+
+    assert_eq!(acp.prompt(&acp.session_id, "launch").await.unwrap()["stopReason"], "end_turn");
+    acp.server.send(&[
+        durable_event("session.execution.started", json!({ "sessionID": "ses_background" })),
+        text_delta("ses_background", "msg_bg", "hel", 0),
+        reasoning_delta("ses_background", "msg_bg", "thi", 0),
+    ]);
+    acp.until("background child deltas", || (lock(&acp.child_updates).len() == 4).then_some(())).await;
+
+    assert_eq!(acp.prompt(&acp.session_id, "chat").await.unwrap()["stopReason"], "end_turn");
+    let chunks: Vec<Value> = lock(&acp.child_updates).iter().filter(|item| item["type"] == "update").cloned().collect();
+    assert_matches(
+        &json!(chunks),
+        &json!([
+            { "childSessionId": "ses_background", "update": { "sessionUpdate": "agent_message_chunk", "content": { "text": "hel" } } },
+            { "childSessionId": "ses_background", "update": { "sessionUpdate": "agent_thought_chunk", "content": { "text": "thi" } } },
+            { "childSessionId": "ses_background", "update": { "sessionUpdate": "agent_message_chunk", "content": { "text": "lo" } } },
+        ]),
+    );
 }
 
 #[tokio::test]
@@ -365,4 +416,51 @@ async fn steers_a_running_session_and_leaves_an_idle_one_alone() {
     let prompts = acp.server.state().prompts();
     assert_eq!(prompts.len(), 1);
     assert_matches(&prompts[0], &json!({ "text": "redirect", "delivery": "steer", "resume": false }));
+}
+
+async fn wire(f: fn(&str, &str, &str) -> Vec<Value>) -> Wire {
+    let on_prompt = Some(events(move |c| f(&c.session_id, &c.id, &c.text)));
+    start_session(WireOptions { on_prompt, ..Default::default() }, json!({})).await
+}
+fn texts(acp: &Wire) -> Vec<String> {
+    acp.turn_updates().into_iter().filter_map(|u| u["update"]["content"]["text"].as_str().map(str::to_owned)).collect()
+}
+
+#[tokio::test]
+async fn streams_wakes_slash_commands_and_hands_off_across_prompts() {
+    let f = |s: &str, id: &str, t: &str| {
+        let mut v = if t == "next" { vec![step_ended(s, "m3", "length", tokens(0))] } else { vec![] };
+        v.extend(turn(s, id, vec![text_delta(s, id, t, 0)]));
+        v
+    };
+    let acp = wire(f).await;
+    let s = &acp.session_id;
+    assert_eq!(acp.prompt(s, "launch").await.unwrap()["stopReason"], "end_turn");
+    let before = acp.server.state().requests.iter().filter(|(_, p)| p == "/api/event").count();
+    acp.server.send(&[delivered(s, "mw1"), text_delta(s, "m1", "w1", 0), succeeded(s)]);
+    acp.server.send(&[delivered(s, "mw3"), text_delta(s, "m3", "w3a", 0)]);
+    acp.wait_for_update("w3a", |u| u["update"]["content"]["text"] == "w3a").await;
+    assert_eq!(acp.prompt(s, "/review").await.unwrap()["stopReason"], "end_turn");
+    acp.server.send(&[text_delta(s, "m3", "w3b", 1)]);
+    assert_eq!(acp.prompt(s, "next").await.unwrap(), json!({ "stopReason": "end_turn", "_meta": {} }));
+    assert_eq!(acp.server.state().requests.iter().filter(|(_, p)| p == "/api/event").count(), before);
+    assert_eq!(texts(&acp), ["launch", "w1", "w3a", "w3b", "next"]);
+}
+
+#[tokio::test]
+async fn reopens_subscription_after_background_stream_eof_or_error() {
+    let f = |s: &str, id: &str, t: &str| match t {
+        "hold" => vec![delivered(s, "mw"), text_delta(s, "m0", "mid", 0)],
+        _ => turn(s, id, vec![text_delta(s, id, t, 0)]),
+    };
+    for lose in [Server::close_events, Server::drop_events] {
+        let acp = wire(f).await;
+        acp.prompt(&acp.session_id, "first").await.unwrap();
+        let hold = tokio::spawn(acp.begin_prompt("hold"));
+        acp.wait_for_update("mid", |u| u["update"]["content"]["text"] == "mid").await;
+        lose(&acp.server);
+        assert_eq!(hold.await.unwrap().unwrap_err().json()["data"]["errorName"], "ServerUnavailable");
+        assert_eq!(acp.prompt(&acp.session_id, "third").await.unwrap()["stopReason"], "end_turn");
+        assert_eq!(texts(&acp), ["first", "mid", "third"]);
+    }
 }

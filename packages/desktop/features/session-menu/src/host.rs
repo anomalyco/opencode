@@ -8,7 +8,7 @@
 use std::path::PathBuf;
 
 use opencode_kit::client::{Server, Write};
-use opencode_kit::model::{OptTimestamp, SessionInfo, Transcript};
+use opencode_kit::model::{OptTimestamp, SessionInfo};
 use opencode_kit::servers::ServerKey;
 use opencode_kit::wire_error::WireError;
 use opencode_ui::popup::{Menu, PopupAnchor};
@@ -74,11 +74,6 @@ pub trait SessionMenuHost: opencode_kernel::AppEnv + opencode_kernel::AppOverlay
     fn session(&self, id: &str) -> Option<&SessionInfo> {
         self.sessions().iter().find(|s| s.id == id)
     }
-    /// Loaded transcript for session `id` on the currently checked-out server, if available.
-    fn transcript(&self, id: &str) -> Option<&Transcript> {
-        let _ = id;
-        None
-    }
     /// Root session ID for `id` (or `id` itself for root/unknown sessions).
     fn root_of<'a>(&'a self, id: &'a str) -> &'a str {
         id
@@ -118,6 +113,10 @@ pub trait SessionMenuHost: opencode_kernel::AppEnv + opencode_kernel::AppOverlay
     }
     /// Whether a Storybook stage is mounted over the window (writes settle immediately).
     fn stage_active(&self) -> bool {
+        false
+    }
+    /// Whether the window is in narrow layout (inline header/tab rename fields are unmounted).
+    fn is_narrow(&self) -> bool {
         false
     }
 
@@ -180,10 +179,6 @@ pub trait SessionMenuHost: opencode_kernel::AppEnv + opencode_kernel::AppOverlay
         self.write_server(Write::View { session: root.to_owned(), idle });
     }
 
-    /// Display label for `server` (used in error formatting and labels).
-    fn server_label(&self, server: &ServerKey) -> String {
-        server.as_str().to_owned()
-    }
     /// Formats a typed [`WireError`] into a single-line human message for the active server.
     fn format_wire_error(&self, what: &str, error: &WireError) -> String {
         let _ = what;
@@ -255,6 +250,10 @@ pub trait SessionMenuHost: opencode_kernel::AppEnv + opencode_kernel::AppOverlay
     fn open_session(&mut self, server: &ServerKey, id: &str, tx: &mut Tx) {
         let _ = (server, id, tx);
     }
+    /// Pin rows (Pin or Unpin) the host adds to session `id`'s header menu; none by default.
+    fn pin_menu_extra(&self, _server: &ServerKey, _id: &str) -> Vec<crate::Line> {
+        Vec::new()
+    }
     /// Runs a pin row (`pin:…`) the host's menus added; `false` for another id.
     fn run_pin_menu_extra(&mut self, _server: &ServerKey, _id: &str, _menu_id: &str, _tx: &mut Tx) -> bool {
         false
@@ -291,10 +290,6 @@ pub trait SessionMenuHost: opencode_kernel::AppEnv + opencode_kernel::AppOverlay
     /// "Open in background", upstream #65209/#65212).
     fn open_session_in_background(&mut self, server: &ServerKey, id: &str) {
         let _ = (server, id);
-    }
-    /// Archives session `id` on `server`.
-    fn archive_session(&mut self, server: &ServerKey, id: &str, tx: &mut Tx) {
-        let _ = (server, id, tx);
     }
     /// Unarchives session `id` on `server`.
     fn unarchive_session(&mut self, server: &ServerKey, id: &str) {

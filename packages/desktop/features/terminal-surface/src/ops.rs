@@ -12,8 +12,10 @@ use terminal::{RestoreState, TerminalConfig, TerminalSession};
 use crate::{
     FocusClaimEvent, HoverLink, StoryStageEvent, TabBackend, TabSession, TerminalJob, TerminalReply,
     TerminalSurfaceHost, TerminalTab, TerminalWorkspace, calls, dir_name, grid, links, mount, panel_key,
-    persist, rename, side_ops, workspace_key,
+    persist, side_ops, workspace_key,
 };
+#[cfg(not(target_arch = "wasm32"))]
+use crate::rename;
 
 pub fn server_id_str(host: &dyn TerminalSurfaceHost) -> &str {
     host.live_server().map_or("fixture", |srv| srv.base.as_str())
@@ -57,7 +59,11 @@ pub fn terminal_waker(host: &dyn TerminalSurfaceHost) -> Waker {
     let dirty = host.terminal().dirty_flag.clone();
     let app_waker = host.waker();
     Arc::new(move || {
-        dirty.store(true, Ordering::Release);
+        // Use an `AcqRel` RMW rather than a plain `store` so concurrent workers preserve a single
+        // release/acquire chain (a plain `store` breaks the release sequence in C++20/Rust);
+        // `poll_terminal`'s `swap(false, AcqRel)` then synchronizes with every prior worker's
+        // `has_events` store, not only the last writer's.
+        dirty.swap(true, Ordering::AcqRel);
         if let Some(w) = &app_waker {
             w();
         }
@@ -185,10 +191,13 @@ pub fn select_terminal_tab(host: &mut dyn TerminalSurfaceHost, ws_key: &str, tab
         && ws.tabs.iter().any(|t| t.id == tab_id)
         && ws.active.as_deref() != Some(tab_id)
     {
+        ws.tabs.iter().for_each(|t| t.retained.clear_held_keys());
         ws.active = Some(tab_id.to_owned());
         changed = true;
     }
     if changed {
+        #[cfg(target_arch = "wasm32")]
+        crate::split_bridge::cancel_on_tab_change(ws_key);
         let _ = crate::touch_keys::reset_ctrl_latch(host);
     }
     focus_terminal_surface(host);
@@ -230,9 +239,16 @@ fn adjacent_key(order: &[&str], current: Option<&str>, offset: i32) -> Option<St
 
 /// Removes terminal `tab_id` and ends its shell; its tab has left, or leaves, the strip.
 pub fn close_terminal_tab(host: &mut dyn TerminalSurfaceHost, ws_key: &str, tab_id: &str, tx: &mut Tx) {
+    #[cfg(target_arch = "wasm32")]
+    crate::split_bridge::cancel_for_tab(ws_key, tab_id);
+    #[cfg(target_arch = "wasm32")]
+    let mut active_changed = false;
     if let Some(ws) = host.terminal_mut().workspaces.get_mut(ws_key)
         && let Some(idx) = ws.tabs.iter().position(|t| t.id == tab_id)
     {
+        #[cfg(target_arch = "wasm32")]
+        let was_effective_active =
+            ws.active.as_deref() == Some(tab_id) || (ws.active.is_none() && idx == 0);
         ws.tabs.remove(idx);
         if ws.active.as_deref() == Some(tab_id) {
             ws.active = if idx > 0 {
@@ -241,6 +257,14 @@ pub fn close_terminal_tab(host: &mut dyn TerminalSurfaceHost, ws_key: &str, tab_
                 ws.tabs.first().map(|t| t.id.clone())
             };
         }
+        #[cfg(target_arch = "wasm32")]
+        {
+            active_changed = was_effective_active;
+        }
+    }
+    #[cfg(target_arch = "wasm32")]
+    if active_changed {
+        crate::split_bridge::cancel_on_tab_change(ws_key);
     }
 
     // Closing a tab ends its shell on the server, as Desktop's close does.
@@ -275,7 +299,13 @@ pub fn new_terminal_in(host: &mut dyn TerminalSurfaceHost, ws_key: &str, after: 
             .next_title_number()
     };
     let title = format!("Terminal {num}");
-    let (init_cols, init_rows) = estimated_terminal_grid(host);
+    let target_session = match &after {
+        calls::After::Pane { session, .. } | calls::After::Side { session } if !session.is_empty() => {
+            Some(session.as_str())
+        }
+        _ => (!session_id.is_empty()).then_some(session_id.as_str()),
+    };
+    let (init_cols, init_rows) = estimated_terminal_grid(host, target_session);
 
     if let Some((srv, observer)) = live_terminals(host) {
         if observer {
@@ -367,7 +397,7 @@ pub fn start_terminal(
         let create = terminal_launch(
             host,
             &srv,
-            TerminalCreate::new(title).cwd(cwd).size(Some(estimated_terminal_grid(host))),
+            TerminalCreate::new(title).cwd(cwd).size(Some(estimated_terminal_grid(host, Some(sid)))),
             command,
             args,
         );
@@ -419,10 +449,10 @@ pub fn adopt_terminal(host: &mut dyn TerminalSurfaceHost, sid: &str, info: Persi
 }
 
 /// The grid a new terminal starts at, before the pane first measures itself.
-fn estimated_terminal_grid(host: &dyn TerminalSurfaceHost) -> (u16, u16) {
+fn estimated_terminal_grid(host: &dyn TerminalSurfaceHost, session_id: Option<&str>) -> (u16, u16) {
     let (font_choice, style) = grid::terminal_font_style(host.knobs());
     let (cell_w, cell_h) = grid::cell_metrics(font_choice, style);
-    let (pane_w, pane_h) = host.terminal_pane_estimate();
+    let (pane_w, pane_h) = host.terminal_pane_estimate(session_id);
     let est_w = (pane_w - grid::PAD_X * 2.0 - 8.0).max(cell_w * 10.0);
     let est_h = (pane_h - grid::BAR_H - grid::PAD_Y * 2.0).max(cell_h * 2.0);
     (((est_w / cell_w).floor() as u16).clamp(10, 500), ((est_h / cell_h).floor() as u16).clamp(2, 240))
@@ -524,6 +554,10 @@ fn insert_stream_with(
         quote_source: Cell::new(None),
         retained: crate::retained::TabRetained::default(),
     });
+    #[cfg(target_arch = "wasm32")]
+    if ws.active.as_deref() != Some(id) {
+        crate::split_bridge::cancel_on_tab_change(ws_key);
+    }
     ws.active = Some(id.to_owned());
     Some(id.to_owned())
 }
@@ -548,6 +582,9 @@ pub async fn execute_job(srv: &Server, job: TerminalJob) -> TerminalReply {
 pub fn apply_reply(host: &mut dyn TerminalSurfaceHost, reply: TerminalReply, tx: &mut Tx) {
     match reply {
         TerminalReply::Renamed { ws, pty_id, attempt, result } => {
+            #[cfg(target_arch = "wasm32")]
+            crate::split_bridge::apply_rename_reply(host, &ws, &pty_id, attempt, result, tx);
+            #[cfg(not(target_arch = "wasm32"))]
             rename::apply_rename_reply(host, &ws, &pty_id, attempt, result, tx);
         }
         TerminalReply::Removed { .. } => {}

@@ -46,13 +46,25 @@ pub async fn redeem(link: &Link) -> Redeemed {
 }
 
 #[cfg(target_arch = "wasm32")]
+#[cfg_attr(target_arch = "wasm32", inline(never))]
+fn step_redeem(url: &str, outcome: Result<SecretString, bool>, expired: &mut bool) -> Option<Redeemed> {
+    match outcome {
+        Ok(token) => Some(Redeemed::Paired(Pairing { url: url.to_owned(), password: token })),
+        Err(true) => {
+            *expired = true;
+            None
+        }
+        Err(false) => None,
+    }
+}
+
+#[cfg(target_arch = "wasm32")]
 async fn redeem_in_turn(link: &Link) -> Redeemed {
     let mut expired = false;
     for url in &link.urls {
-        match connect(url, &link.code).await {
-            Ok(token) => return Redeemed::Paired(Pairing { url: url.clone(), password: token }),
-            Err(true) => expired = true,
-            Err(false) => {}
+        let outcome = connect(url, &link.code).await;
+        if let Some(redeemed) = step_redeem(url, outcome, &mut expired) {
+            return redeemed;
         }
     }
     if expired { Redeemed::Expired } else { Redeemed::Unreachable }
@@ -101,8 +113,8 @@ fn redeem_at_once(link: &Link) -> Redeemed {
     if i != 0 && first_answered == Some(true) {
         let first_url = &link.urls[0];
         let first_ok = opencode_kit::async_task::block_on_fast(
-            crate::servers::check_secret(first_url, None, Some(&token), Duration::from_secs(5))
-        ) == crate::servers::Health::Healthy;
+            super::check_secret(first_url, None, Some(&token), Duration::from_secs(5))
+        ) == super::Health::Healthy;
         if first_ok {
             return Redeemed::Paired(Pairing { url: first_url.clone(), password: token });
         }
@@ -135,21 +147,40 @@ fn is_json_content_type(content_type: &str) -> bool {
         || (media.len() >= 5 && media.as_bytes()[media.len() - 5..].eq_ignore_ascii_case(b"+json"))
 }
 
-/// `GET /auth/connect/<code>` on `url`: the session token, or whether the server refused it (401).
-/// Never follows redirects so the single-use code cannot leak to another host.
-async fn connect(url: &str, code: &str) -> Result<SecretString, bool> {
+#[cfg(target_arch = "wasm32")]
+type ConnectResponse = ureq::Response;
+#[cfg(not(target_arch = "wasm32"))]
+type ConnectResponse = ureq::http::Response<ureq::Body>;
+
+#[cfg_attr(target_arch = "wasm32", inline(never))]
+fn build_connect_agent(url: &str) -> ureq::Agent {
     let config = net_trust::agent_config_for(url)
         .timeout_global(Some(Duration::from_secs(5)))
         .http_status_as_error(false)
         .max_redirects(0);
-    let agent = net_trust::build_agent(if is_loopback(url) { config.proxy(None) } else { config }.build());
-    let req = agent
+    net_trust::build_agent(if is_loopback(url) { config.proxy(None) } else { config }.build())
+}
+
+#[cfg(target_arch = "wasm32")]
+#[cfg_attr(target_arch = "wasm32", inline(never))]
+fn start_connect(url: &str, code: &str) -> ureq::SendFuture {
+    build_connect_agent(url)
         .get([url, "/auth/connect/", code].concat())
-        .header("Accept", "application/json");
-    #[cfg(target_arch = "wasm32")]
-    let mut resp = req.call_async().await.map_err(|_| false)?;
-    #[cfg(not(target_arch = "wasm32"))]
-    let mut resp = req.call().map_err(|_| false)?;
+        .header("Accept", "application/json")
+        .call_async()
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn run_connect(url: &str, code: &str) -> Result<ConnectResponse, bool> {
+    build_connect_agent(url)
+        .get([url, "/auth/connect/", code].concat())
+        .header("Accept", "application/json")
+        .call()
+        .map_err(|_| false)
+}
+
+#[cfg_attr(target_arch = "wasm32", inline(never))]
+fn parse_connect_response(mut resp: ConnectResponse) -> Result<SecretString, bool> {
     if resp.status().as_u16() == 401 {
         return Err(true);
     }
@@ -168,4 +199,14 @@ async fn connect(url: &str, code: &str) -> Result<SecretString, bool> {
         .map(SecretString::new);
     wipe_string(&mut body);
     parsed.ok_or(false)
+}
+
+/// `GET /auth/connect/<code>` on `url`: the session token, or whether the server refused it (401).
+/// Never follows redirects so the single-use code cannot leak to another host.
+async fn connect(url: &str, code: &str) -> Result<SecretString, bool> {
+    #[cfg(target_arch = "wasm32")]
+    let resp = start_connect(url, code).await.map_err(|_| false)?;
+    #[cfg(not(target_arch = "wasm32"))]
+    let resp = run_connect(url, code)?;
+    parse_connect_response(resp)
 }

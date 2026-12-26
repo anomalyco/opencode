@@ -2073,6 +2073,36 @@ describe("Config", () => {
     ),
   )
 
+  it.live("expands ~/ and, on Windows, ~\\ in {file:...} references", () =>
+    withTempDir((tmp) =>
+      withEnv({ OPENCODE_TEST_HOME: tmp.path }, () =>
+        Effect.gen(function* () {
+          yield* Effect.promise(async () => {
+            await fs.mkdir(path.join(tmp.path, "sub"), { recursive: true })
+            await fs.writeFile(path.join(tmp.path, "key.txt"), "secret")
+            await fs.writeFile(path.join(tmp.path, "sub", "nested.txt"), "nested")
+          })
+          const text = yield* ConfigVariable.substitute({
+            type: "virtual",
+            source: "test",
+            dir: path.join(tmp.path, "config"),
+            text: JSON.stringify({
+              slash: "{file:~/key.txt}",
+              backslash: "{file:~\\key.txt}",
+              nested: "{file:~\\sub\\nested.txt}",
+            }),
+          })
+          const win = process.platform === "win32"
+          expect(JSON.parse(text)).toEqual({
+            slash: "secret",
+            backslash: win ? "secret" : "",
+            nested: win ? "nested" : "",
+          })
+        }),
+      ),
+    ).pipe(Effect.provide(AppNodeBuilder.build(FSUtil.node))),
+  )
+
   it.effect("keeps env values unescaped when the config already parses", () =>
     Effect.gen(function* () {
       const text = yield* ConfigVariable.substitute({
@@ -2508,6 +2538,33 @@ describe("Config", () => {
           expect(sleeps.total()).toBe(before)
           expect(refreshes).toBe(1)
         }).pipe(Effect.provide(layer), Effect.provideService(Clock.Clock, sleeps.clock))
+      }),
+    ),
+  )
+
+  it.live("ignores null deletions for missing keys when updating an empty config", () =>
+    Effect.acquireDisposable(Effect.promise(() => tmpdir())).pipe(
+      Effect.flatMap((tmp) => {
+        const global = path.join(tmp.path, "global")
+        const project = path.join(tmp.path, "project")
+        return Effect.promise(() => fs.mkdir(project, { recursive: true })).pipe(
+          Effect.andThen(
+            Effect.gen(function* () {
+              const config = yield* Config.Service
+              expect(config.update).toBeDefined()
+              yield* config.update!({ shell: null, experimental: { mcp_apps: false } })
+              const afterFirst = JSON.parse(
+                yield* Effect.promise(() => fs.readFile(path.join(global, "opencode.jsonc"), "utf8")),
+              )
+              expect(afterFirst).toEqual({ experimental: { mcp_apps: false } })
+              yield* config.update!({ experimental: { mcp_apps: null } })
+              const afterSecond = JSON.parse(
+                yield* Effect.promise(() => fs.readFile(path.join(global, "opencode.jsonc"), "utf8")),
+              )
+              expect(afterSecond).toEqual({ experimental: {} })
+            }).pipe(Effect.provide(testLayer(project, global))),
+          ),
+        )
       }),
     ),
   )

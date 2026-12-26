@@ -9,7 +9,7 @@ use serde::de::{self, Deserialize, DeserializeSeed, Deserializer, MapAccess, Seq
 
 use super::{Entry, Kind, Listing};
 use crate::json::lenient::{
-    DataList, KeyStr, OptDataList, SeqElement, StrictIgnored, StrictLenientStr,
+    KeyStr, OptDataList, SeqElement, StrictIgnored, StrictLenientStr,
     StrictLenientString, StrictOptSeq, lenient_arms, strict_drain_map, strict_drain_seq,
     strict_map,
 };
@@ -182,11 +182,11 @@ impl<'de, const FILES_ONLY: bool> Deserialize<'de> for FindItem<FILES_ONLY> {
 pub(super) fn parse_find_paths_bytes(
     bytes: &[u8],
     files_only: bool,
-) -> Result<Vec<String>, String> {
+) -> Result<Option<Vec<String>>, String> {
     let paths = if files_only {
-        crate::json::from_slice::<DataList<FindItem<true>>>(bytes).map(|r| r.0)
+        crate::json::from_slice::<OptDataList<FindItem<true>>>(bytes).map(|r| r.0)
     } else {
-        crate::json::from_slice::<DataList<FindItem<false>>>(bytes).map(|r| r.0)
+        crate::json::from_slice::<OptDataList<FindItem<false>>>(bytes).map(|r| r.0)
     };
     paths.map_err(|e| e.to_string())
 }
@@ -340,12 +340,13 @@ pub(super) fn parse_skill_content_bytes(
     bytes: &[u8],
     target_path: &str,
 ) -> Result<Option<String>, String> {
-    let mut de = serde_json::Deserializer::from_slice(bytes);
-    let found = SkillRootSeed(target_path)
-        .deserialize(&mut de)
-        .map_err(|e| e.to_string())?;
-    de.end().map_err(|e| e.to_string())?;
-    Ok(found)
+    crate::json::parse_utf8_with(bytes, |text| {
+        let mut de = serde_json::Deserializer::from_str(text);
+        let found = SkillRootSeed(target_path).deserialize(&mut de)?;
+        de.end()?;
+        Ok(found)
+    })
+    .map_err(|e| e.to_string())
 }
 
 struct NonEmptySeq(bool);

@@ -3,18 +3,19 @@
 
 pub mod calls;
 use calls::{get_scoped, has_scoped, remove_scoped};
-pub use calls::has_shown_running_subagent_row;
+pub use calls::{has_drawn_running_subagent_row, has_shown_running_subagent_row, wake_for_reentered_row};
 
 mod bytes;
 use std::cell::{Cell, RefCell};
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{HashMap, HashSet};
 use std::hash::{Hash, Hasher};
 
-use opencode_kit::model::{SessionInfo, Transcript};
+use opencode_kit::model::{SessionInfo, ToolStatus, Transcript};
 use rune::{Tx, WakeKey};
 use serde_json::Value;
+use session_view::activity::tiles::SubagentTimer;
 
-const AGENT_ROWS_WAKE_KEY: WakeKey = WakeKey::new(0x6167_656e_7472_6f77);
+const AGENT_ROWS_WAKE_KEY: WakeKey = WakeKey::new(0x6167_656e_7472_7730);
 
 pub use session_view::subagent_card::{Run, State};
 
@@ -52,6 +53,24 @@ pub trait AgentRowsHost: opencode_kernel::AppEnv {
     /// Whether the active session page (timeline + subagent bar) is currently visible on screen.
     fn session_view_visible(&self) -> bool {
         true
+    }
+    /// Whether rendered timeline subagent rows show a live elapsed duration (default `true`).
+    fn shows_run_clock(&self) -> bool {
+        true
+    }
+    /// Non-rolling timer mode driven via `LiveText` without 1 Hz `Rebuild`s (`None` for
+    /// `Rolling`, untiled rows, or assistive mode).
+    fn live_timer_mode(&self) -> Option<SubagentTimer> {
+        None
+    }
+    /// Whether `session`'s last drawn row window holds a subagent row matching `is_running`
+    /// (`(call_id, child_session_id, tool_status)`), or `None` when no live `Projection` is held.
+    fn drawn_subagent_row_matching(
+        &self,
+        _session: &str,
+        _is_running: &mut dyn FnMut(&str, Option<&str>, Option<&ToolStatus>) -> bool,
+    ) -> Option<bool> {
+        None
     }
     /// Optional O(1) structural stamp `[(id, ver); 3]` for `(running, route, sessions_structural)`
     /// enabling zero-allocation negative caching when no running subagent tile is visible.
@@ -103,8 +122,8 @@ enum ClockWake {
 /// and 32-deep ancestor walks when a subagent clock is armed within the same second OR when
 /// no running subagent clock is currently visible (including scrolled-offscreen subagent tiles).
 enum PollFastState {
-    Armed { scope: String, active_sid: String, witness: String, bar_running: bool },
-    Quiet { scope: String, stamp: Option<[(u64, u64); 3]>, active_sid: String, running_fp: (u64, usize) },
+    Armed { scope: String, active_sid: String, witness: String, bar_running: bool, live_mode: Option<SubagentTimer> },
+    Quiet { scope: String, stamp: Option<[(u64, u64); 3]>, active_sid: String, running_fp: (u64, usize), live_mode: Option<SubagentTimer> },
 }
 
 /// What the event stream says about subagents beyond running or not.
@@ -123,7 +142,7 @@ pub struct Live {
     /// Cached `(armed_at, due_clock)` in `tx.clock()` domain before which no ended entry expires.
     next_prune_clock: Cell<Option<(f64, f64)>>,
     /// When each `(scope, subagent)`'s runs ended while we watched, and whether they failed, oldest first.
-    pub(crate) ends: HashMap<(String, String), VecDeque<(i64, bool)>>,
+    pub(crate) ends: HashMap<(String, String), Vec<(i64, bool)>>,
     /// When each `(scope, subagent call)` began, by its tool part, for calls made while we watched.
     pub called: HashMap<(String, String), i64>,
     /// The last poll's clock while a running time is shown (`None` while hidden so idle sessions
@@ -134,6 +153,13 @@ pub struct Live {
     observed_sec: Cell<Option<i64>>,
     wake: Cell<ClockWake>,
     poll_cache: RefCell<Option<PollFastState>>,
+    /// Per-running-tile `LiveText` handles keyed by `(scope, call_id)` (never bumps `AGENT_ROWS`).
+    live_times: RefCell<HashMap<(String, String), calls::LiveTimerEntry>>,
+    tier_gen: Cell<u64>,
+    /// Whole second last pushed into `live_times` (`None` while disarmed).
+    live_sec: Cell<Option<i64>>,
+    /// Last `Some(..)` drawn-running result per `(scope, session)` retained across projection swaps.
+    last_drawn_running: RefCell<HashMap<(String, String), bool>>,
 }
 
 impl Live {
@@ -148,6 +174,31 @@ impl Live {
     /// Last 1 Hz polled wall clock while any running subagent tile is visible (`None` when idle).
     #[inline]
     pub fn polled_ms(&self) -> Option<i64> { self.polled }
+
+    /// Monotonic `live_times` membership/tier generation (unchanged on 1 Hz text-only ticks).
+    #[inline] pub fn live_timer_tier_gen(&self) -> u64 { self.tier_gen.get() }
+    #[inline] pub(super) fn bump_tier_gen(&self) { self.tier_gen.set(self.tier_gen.get().wrapping_add(1)); }
+    /// Monotonic handle ID and width tier of the active `LiveText` timer for `(scope, child)`.
+    pub fn child_timer_tier_in(&self, scope: &str, child: &str) -> Option<(u64, Option<u8>)> {
+        self.live_times.borrow().iter().find(|((s, _), e)| s == scope && e.child == child).map(|(_, e)| (e.id, e.tier))
+    }
+
+    /// Order-independent stamp of active `LiveText` handle IDs and width tiers for `(scope, parent)`.
+    pub fn parent_timer_tier_stamp_in(&self, scope: &str, parent: &str) -> u64 {
+        let (mut xor, mut count) = (0u64, 0u64);
+        for ((s, call), e) in self.live_times.borrow().iter() {
+            if s == scope && e.parent == parent {
+                let mut h = std::collections::hash_map::DefaultHasher::new();
+                (call.as_str(), e.id, e.tier).hash(&mut h);
+                xor ^= h.finish().max(1);
+                count += 1;
+            }
+        }
+        xor ^ count.rotate_left(17)
+    }
+
+    #[inline]
+    pub(super) fn has_live_timers(&self) -> bool { !self.live_times.borrow().is_empty() }
 
     #[inline]
     fn prune_due(&self, now_clock: f64) -> bool {
@@ -180,13 +231,13 @@ impl Live {
         if steps.is_none() && began.is_none() && run.is_none() && ends.is_none() { return 0; }
         let mut h = std::hash::DefaultHasher::new();
         (
-            steps.map(|l| (l.list.len(), l.dropped, l.dropped_at, l.list.back().map(|(at, s)| (*at, s.as_str())))),
+            steps.map(|l| (l.list.len(), l.dropped, l.dropped_at, l.list.last().map(|(at, s)| (*at, s.as_str())))),
             began.copied(),
             run.map(|r| match r {
                 LiveRun::Running { started_at } => (*started_at, None, None),
                 LiveRun::Ended { ended_at, outcome } => (*ended_at, Some(std::mem::discriminant(outcome)), outcome.error()),
             }),
-            ends.map(|e| (e.len(), e.back().copied())),
+            ends.map(|e| (e.len(), e.last().copied())),
         ).hash(&mut h);
         h.finish().max(1)
     }
@@ -250,10 +301,10 @@ impl Live {
                     }
                 }
                 let ends = self.ends.entry(key).or_default();
-                ends.push_back((now_ms, failed));
-                if ends.len() > ENDS {
-                    ends.pop_front();
+                if ends.len() >= ENDS {
+                    ends.remove(0);
                 }
+                ends.push((now_ms, failed));
                 true
             }
             LiveEvent::PruneExpired { now_ms } => self.prune_expired(now_ms),
@@ -262,8 +313,8 @@ impl Live {
 
     fn session_last_at(&self, key: &(String, String)) -> Option<i64> {
         let ended = match self.runs.get(key) { Some(LiveRun::Ended { ended_at, .. }) => Some(*ended_at), _ => None };
-        let step_at = self.steps.get(key).and_then(|l| l.list.back().map(|(at, _)| *at).or((l.dropped > 0).then_some(l.dropped_at)));
-        [self.began.get(key).copied(), ended, self.ends.get(key).and_then(VecDeque::back).map(|(at, _)| *at), step_at].into_iter().flatten().max()
+        let step_at = self.steps.get(key).and_then(|l| l.list.last().map(|(at, _)| *at).or((l.dropped > 0).then_some(l.dropped_at)));
+        [self.began.get(key).copied(), ended, self.ends.get(key).and_then(|e| e.last().map(|(at, _)| *at)), step_at].into_iter().flatten().max()
     }
 
     fn is_orphan_expired(&self, key: &(String, String), now_ms: i64) -> bool {
@@ -296,13 +347,21 @@ impl Live {
         candidates.select_nth_unstable_by_key(drop_n, |c| c.0);
         for (_, key) in candidates.into_iter().take(drop_n) {
             self.runs.remove(&key); self.steps.remove(&key); self.began.remove(&key); self.ends.remove(&key);
+            self.drop_live_for_key(&key);
         }
         true
+    }
+
+    fn drop_live_for_key(&self, key: &(String, String)) {
+        calls::retain_live_times(self, |(s, _), e| !(s == &key.0 && (e.child == key.1 || e.parent == key.1)));
+        self.last_drawn_running.borrow_mut().remove(key);
     }
 
     fn shrink_tables(&mut self) {
         shrink_map(&mut self.steps); shrink_map(&mut self.began); shrink_map(&mut self.runs);
         shrink_map(&mut self.ends); shrink_map(&mut self.called);
+        shrink_map(&mut self.live_times.borrow_mut());
+        shrink_map(&mut self.last_drawn_running.borrow_mut());
     }
 
     /// True when any expired record exists or a table exceeds its hard cap.
@@ -325,11 +384,12 @@ impl Live {
             if drop_it { expired.push(sid.clone()); }
             !drop_it
         });
-        for sid in &expired { self.steps.remove(sid); self.began.remove(sid); self.ends.remove(sid); }
+        for sid in &expired { self.steps.remove(sid); self.began.remove(sid); self.ends.remove(sid); self.drop_live_for_key(sid); }
         let orphans: Vec<(String, String)> = self.steps.keys().chain(self.began.keys()).chain(self.ends.keys())
             .filter(|k| self.is_orphan_expired(k, now_ms)).cloned().collect();
         let had_orphans = !orphans.is_empty();
-        for sid in &orphans { self.steps.remove(sid); self.began.remove(sid); self.ends.remove(sid); }
+        for sid in &orphans { self.steps.remove(sid); self.began.remove(sid); self.ends.remove(sid); self.drop_live_for_key(sid); }
+        if self.last_drawn_running.borrow().len() > 64 { self.last_drawn_running.borrow_mut().clear(); }
         self.called.retain(|_, at| now_ms.saturating_sub(*at) < EXPIRY_MS);
         self.cap_called();
         let capped = self.cap_sessions();
@@ -341,8 +401,9 @@ impl Live {
 
     /// True when any per-session live subagent table holds state for `sid` in any scope.
     pub fn has_session_data(&self, sid: &str) -> bool {
-        self.steps.keys().chain(self.began.keys()).chain(self.runs.keys()).chain(self.ends.keys())
-            .any(|(_, id)| id == sid)
+        self.steps.keys().chain(self.began.keys()).chain(self.runs.keys()).chain(self.ends.keys()).any(|(_, id)| id == sid)
+            || self.live_times.borrow().values().any(|e| e.child == sid || e.parent == sid)
+            || self.last_drawn_running.borrow().keys().any(|(_, id)| id == sid)
     }
 
     /// Immediately drops live subagent records belonging to closed session `sid` across all scopes.
@@ -350,6 +411,8 @@ impl Live {
         self.steps.retain(|(_, id), _| id != sid);
         self.began.retain(|(_, id), _| id != sid);
         self.ends.retain(|(_, id), _| id != sid);
+        calls::retain_live_times(self, |(_, call), e| call != sid && e.child != sid && e.parent != sid);
+        self.last_drawn_running.borrow_mut().retain(|(_, id), _| id != sid);
         let mut removed_ended = false;
         self.runs.retain(|(_, id), r| {
             if id != sid { return true; }
@@ -361,7 +424,7 @@ impl Live {
     }
 }
 
-fn shrink_map<K: Eq + Hash, V>(m: &mut HashMap<K, V>) {
+pub(super) fn shrink_map<K: Eq + Hash, V>(m: &mut HashMap<K, V>) {
     if m.is_empty() && m.capacity() > 0 { *m = HashMap::new(); }
     else if m.capacity() > m.len().saturating_mul(2).saturating_add(16) { m.shrink_to(m.len()); }
 }
@@ -369,7 +432,7 @@ fn shrink_map<K: Eq + Hash, V>(m: &mut HashMap<K, V>) {
 /// One session's latest steps and when each came, newest last, and the steps it let go of.
 #[derive(Default)]
 struct Log {
-    list: VecDeque<(i64, String)>,
+    list: Vec<(i64, String)>,
     dropped: usize,
     /// When the newest step it let go of came.
     dropped_at: i64,
@@ -377,30 +440,23 @@ struct Log {
 
 /// "Read backoff.ts", "Grep reconnect", "Shell bun test": a tool call as a one-line step.
 pub fn step_of(name: &str, input: &Value) -> String {
-    let get = |k: &str| input[k].as_str().map(str::to_owned);
+    let get = |k: &str| input[k].as_str();
     let target = match name {
         "shell" | "bash" => get("description").or_else(|| get("command")),
-        "read" | "write" | "edit" => get("filePath").or_else(|| get("path")).map(|p| opencode_kit::path::basename(&p).to_owned()),
+        "read" | "write" | "edit" => get("filePath").or_else(|| get("path")).map(opencode_kit::path::basename),
         "grep" | "glob" => get("pattern"),
         "task" | "subagent" => get("description"),
         "webfetch" => get("url"),
         "skill" => get("name"),
         _ => None,
     };
-    format_step_target(name, target.as_deref())
+    format_step_target(name, target)
 }
 
 pub fn step_of_summary(name: &str, sum: &opencode_kit::model::ToolSummary) -> String {
-    let base;
     let target = match name {
         "shell" | "bash" => sum.input.description().or_else(|| sum.input.command()),
-        "read" | "write" | "edit" => match sum.input.raw_file_or_path() {
-            Some(p) => {
-                base = opencode_kit::path::basename(p).to_owned();
-                Some(base.as_str())
-            }
-            None => None,
-        },
+        "read" | "write" | "edit" => sum.input.raw_file_or_path().map(opencode_kit::path::basename),
         "grep" | "glob" => sum.input.pattern(),
         "task" | "subagent" => sum.input.description(),
         "webfetch" => sum.input.url(),
@@ -463,18 +519,16 @@ pub fn note_agent(host: &mut dyn AgentRowsHost, ty: &str, data: &Value, sid: &st
     let scope = host.server_scope();
     let began = get_scoped(&host.agent_rows().began, scope, sid).copied().unwrap_or(i64::MIN);
     // The same step again, in the same run.
-    if get_scoped(&host.agent_rows().steps, scope, sid).and_then(|log| log.list.back()).is_some_and(|l| l.1 == step && l.0 >= began) {
+    if get_scoped(&host.agent_rows().steps, scope, sid).and_then(|log| log.list.last()).is_some_and(|l| l.1 == step && l.0 >= began) {
         return false;
     }
     let key = (scope.to_owned(), sid.to_owned());
     let log = host.agent_rows_mut().steps.entry(key).or_default();
-    log.list.push_back((now_ms, step));
-    if log.list.len() > LOG
-        && let Some((at, _)) = log.list.pop_front()
-    {
+    if log.list.len() >= LOG {
         log.dropped += 1;
-        log.dropped_at = at;
+        log.dropped_at = log.list.remove(0).0;
     }
+    log.list.push((now_ms, step));
     true
 }
 
@@ -516,7 +570,7 @@ pub fn run_clock(host: &dyn AgentRowsHost) -> i64 {
     sec * 1000
 }
 
-fn running_fingerprint(running: &HashSet<String>) -> (u64, usize) {
+pub(super) fn running_fingerprint(running: &HashSet<String>) -> (u64, usize) {
     let mut xor = 0u64;
     for id in running {
         let mut h = std::collections::hash_map::DefaultHasher::new();
@@ -526,28 +580,41 @@ fn running_fingerprint(running: &HashSet<String>) -> (u64, usize) {
     (xor, running.len())
 }
 
-fn quiet_cache(scope: String, poll_stamp: Option<[(u64, u64); 3]>, fallback: Option<(String, (u64, usize))>) -> Option<PollFastState> {
+pub(super) fn quiet_cache(scope: String, poll_stamp: Option<[(u64, u64); 3]>, fallback: Option<(String, (u64, usize))>, live_mode: Option<SubagentTimer>) -> Option<PollFastState> {
     match (poll_stamp, fallback) {
-        (Some(s), _) => Some(PollFastState::Quiet { scope, stamp: Some(s), active_sid: String::new(), running_fp: (0, 0) }),
-        (None, Some((active_sid, running_fp))) => Some(PollFastState::Quiet { scope, stamp: None, active_sid, running_fp }),
+        (Some(s), _) => Some(PollFastState::Quiet { scope, stamp: Some(s), active_sid: String::new(), running_fp: (0, 0), live_mode }),
+        (None, Some((active_sid, running_fp))) => Some(PollFastState::Quiet { scope, stamp: None, active_sid, running_fp, live_mode }),
         (None, None) => None,
     }
 }
 
-fn disarm_clock(host: &mut dyn AgentRowsHost, tx: &mut Tx) {
+pub(super) fn disarm_clock(host: &mut dyn AgentRowsHost, tx: &mut Tx) {
     let rows = host.agent_rows();
-    let was_armed = matches!(rows.wake.get(), ClockWake::Armed { .. });
-    rows.wake.set(ClockWake::Idle);
+    if matches!(rows.wake.replace(ClockWake::Idle), ClockWake::Armed { .. }) { tx.cancel_wake(AGENT_ROWS_WAKE_KEY); }
     rows.observed_sec.set(None);
-    if was_armed { tx.cancel_wake(AGENT_ROWS_WAKE_KEY); }
+    rows.live_sec.set(None);
     if rows.polled.is_some() { host.agent_rows_mut().polled = None; }
 }
 
-fn clear_and_disarm(host: &mut dyn AgentRowsHost, tx: &mut Tx) {
+pub(super) fn arm_next_second(rows: &Live, tx: &mut Tx, now: i64, second: i64, now_clock: f64) {
+    let next_due_ms = (second + 1) * 1000;
+    let wake_cell = &rows.wake;
+    if !matches!(wake_cell.get(), ClockWake::Armed { armed_sec, due_ms, due_clock, .. }
+        if armed_sec == second && due_clock > now_clock + 1e-6 && due_clock - now_clock <= 1.5 && due_ms <= next_due_ms)
+    {
+        let due_clock = now_clock + (next_due_ms - now).max(1) as f64 / 1000.0;
+        wake_cell.set(ClockWake::Armed { armed_at: now_clock, armed_sec: second, due_ms: next_due_ms, due_clock });
+        tx.wake_at_key(AGENT_ROWS_WAKE_KEY, due_clock);
+    }
+}
+
+fn clear_and_disarm(host: &mut dyn AgentRowsHost, tx: &mut Tx, keep_observed: bool) {
     let rows = host.agent_rows();
     if rows.poll_cache.borrow().is_some() { *rows.poll_cache.borrow_mut() = None; }
-    if !matches!(rows.wake.get(), ClockWake::Idle) || rows.polled.is_some() || rows.observed_sec.get().is_some() {
+    let keep = keep_observed.then(|| rows.observed_sec.get().or_else(|| rows.polled.map(|ms| ms.div_euclid(1000).saturating_sub(1)))).flatten();
+    if !matches!(rows.wake.get(), ClockWake::Idle) || rows.polled.is_some() || rows.observed_sec.get() != keep || rows.live_sec.get().is_some() {
         disarm_clock(host, tx);
+        if keep.is_some() { host.agent_rows().observed_sec.set(keep); }
     }
 }
 
@@ -556,7 +623,7 @@ fn clear_and_disarm(host: &mut dyn AgentRowsHost, tx: &mut Tx) {
 /// true when [`run_clock`] advanced to a new whole second.
 pub fn poll(host: &mut dyn AgentRowsHost, tx: &mut Tx) -> bool {
     if !host.active_route_matches_server() {
-        clear_and_disarm(host, tx);
+        clear_and_disarm(host, tx, false);
         return false;
     }
     let now_clock = tx.clock();
@@ -578,71 +645,70 @@ pub fn poll(host: &mut dyn AgentRowsHost, tx: &mut Tx) -> bool {
             rows.next_prune_clock.set(Some((now_clock, now_clock + rem_ms / 1000.0)));
         }
     }
-    let visible = host.session_view_visible();
-    let active_sid = visible.then(|| host.active_session_id()).flatten();
-    let Some(active_sid) = active_sid.filter(|id| {
-        !host.running_sessions().is_empty()
-            || ((host.agent_rows().observed_sec.get().is_some() || host.agent_rows().polled.is_some())
-                && host.child_job_of(id).is_some())
-    }) else {
-        clear_and_disarm(host, tx);
+    let Some(active_sid) = host.session_view_visible().then(|| host.active_session_id()).flatten() else {
+        clear_and_disarm(host, tx, false);
         return false;
     };
+    if !tx.window_visible() { clear_and_disarm(host, tx, true); return false; }
+    let rows_ref = host.agent_rows();
+    if host.running_sessions().is_empty()
+        && !((rows_ref.observed_sec.get().is_some() || rows_ref.polled.is_some() || rows_ref.has_live_timers())
+            && host.child_job_of(active_sid).is_some())
+    {
+        calls::prune_live_timers(host);
+        calls::clear_drawn_scope(host.agent_rows(), host.server_scope());
+        clear_and_disarm(host, tx, false);
+        return false;
+    }
+    let live_mode = host.live_timer_mode();
     let poll_stamp = host.poll_stamp();
-    // O(1) steady-state fast exits before calling `host.now_ms()` (`SystemTime::now()`),
-    // allocating strings, or walking 32-deep session ancestor chains:
-    // 1. `PollFastState::Armed`: `ClockWake::Armed` is strictly in the future and our witness
-    //    subagent is still running.
-    // 2. `PollFastState::Quiet`: `ClockWake::Idle` with no `polled`/`observed_sec` (either no
-    //    running subagent under `active_sid`, or running subagent tiles are scrolled offscreen);
-    //    any rendered `run_clock` read transitions `wake` to `ClockWake::Requested` and breaks out.
     {
         let rows = host.agent_rows();
         let scope = host.server_scope();
-        let wake = rows.wake.get();
         let running = host.running_sessions();
         if let Some(cache) = rows.poll_cache.borrow().as_ref() {
-            match (cache, wake) {
+            match (cache, rows.wake.get()) {
                 (
-                    PollFastState::Armed { scope: cached_scope, active_sid: cached_sid, witness, bar_running },
+                    PollFastState::Armed { scope: cs, active_sid: ca, witness, bar_running, live_mode: cm },
                     ClockWake::Armed { armed_at, armed_sec, due_clock, .. },
-                ) if cached_scope == scope && cached_sid == active_sid
-                    && now_clock.is_finite()
-                    && now_clock >= armed_at
-                    && now_clock + 1e-6 < due_clock
+                ) if cs == scope && ca == active_sid && *cm == live_mode
+                    && now_clock.is_finite() && now_clock >= armed_at && now_clock + 1e-6 < due_clock
                     && (running.contains(witness.as_str()) || host.child_job_running(witness)) =>
                 {
-                    let prev_sec = rows.polled.map(|ms| ms.div_euclid(1000));
-                    let obs = rows.observed_sec.get();
-                    let settled = prev_sec == Some(armed_sec)
-                        || (prev_sec.is_none()
-                            && (obs == Some(armed_sec)
-                                || (obs.is_none()
-                                    && *bar_running
-                                    && running.contains(active_sid))));
-                    if settled {
-                        return false;
-                    }
+                    let settled = if live_mode.is_some() {
+                        rows.polled.is_none()
+                            && (rows.live_sec.get() == Some(armed_sec) || (*bar_running && running.contains(active_sid)))
+                    } else {
+                        let prev_sec = rows.polled.map(|ms| ms.div_euclid(1000));
+                        let obs = rows.observed_sec.get();
+                        prev_sec == Some(armed_sec)
+                            || (prev_sec.is_none() && (obs == Some(armed_sec) || (obs.is_none() && *bar_running && running.contains(active_sid))))
+                    };
+                    if settled { return false; }
                 }
                 (
-                    PollFastState::Quiet { scope: cached_scope, stamp, active_sid: cached_sid, running_fp },
+                    PollFastState::Quiet { scope: cs, stamp, active_sid: ca, running_fp, live_mode: cm },
                     ClockWake::Idle,
-                ) if cached_scope == scope && rows.polled.is_none() && rows.observed_sec.get().is_none() => {
+                ) if cs == scope && *cm == live_mode && rows.polled.is_none() && rows.observed_sec.get().is_none()
+                    && !calls::has_live_timers_for(rows, scope, active_sid) =>
+                {
                     let matched = match (poll_stamp, *stamp) {
                         (Some(cur), Some(prev)) => cur == prev,
-                        _ => cached_sid == active_sid && *running_fp == running_fingerprint(running),
+                        _ => ca == active_sid && *running_fp == running_fingerprint(running),
                     };
-                    if matched {
-                        return false;
-                    }
+                    if matched { return false; }
                 }
                 _ => {}
             }
         }
     }
     let bar_running = active_is_running_subagent(host);
-    // If no tile read `run_clock`, `polled` is `None`, and the open page is not itself a running
-    // subagent, we can cache the quiet state without calling `host.now_ms()` or walking ancestors.
+    if let Some(mode) = live_mode {
+        return calls::poll_live_mode(host, tx, mode, calls::LivePollCtx { bar_running, poll_stamp, cached_now_ms, now_clock });
+    }
+    if host.agent_rows().has_live_timers() {
+        calls::clear_live_timers_scope(host.agent_rows(), host.server_scope());
+    }
     let (prev_polled, observed_sec) = {
         let rows = host.agent_rows();
         (rows.polled, rows.observed_sec.get())
@@ -652,7 +718,7 @@ pub fn poll(host: &mut dyn AgentRowsHost, tx: &mut Tx) -> bool {
         let fallback = (poll_stamp.is_none() && host.session_info(active_sid).is_some())
             .then(|| (active_sid.to_owned(), running_fingerprint(host.running_sessions())));
         disarm_clock(host, tx);
-        *host.agent_rows().poll_cache.borrow_mut() = quiet_cache(scope, poll_stamp, fallback);
+        *host.agent_rows().poll_cache.borrow_mut() = quiet_cache(scope, poll_stamp, fallback, None);
         return false;
     }
     let (witness, all_loaded) = calls::find_shown_running_subagent(host, active_sid, true);
@@ -661,57 +727,43 @@ pub fn poll(host: &mut dyn AgentRowsHost, tx: &mut Tx) -> bool {
         let fallback = (poll_stamp.is_none() && all_loaded)
             .then(|| (active_sid.to_owned(), running_fingerprint(host.running_sessions())));
         disarm_clock(host, tx);
-        *host.agent_rows().poll_cache.borrow_mut() = all_loaded.then(|| quiet_cache(scope, poll_stamp, fallback)).flatten();
+        *host.agent_rows().poll_cache.borrow_mut() = all_loaded.then(|| quiet_cache(scope, poll_stamp, fallback, None)).flatten();
         return false;
     };
-    let witness_owned = witness.to_owned();
-    let active_owned = active_sid.to_owned();
-    let scope_owned = host.server_scope().to_owned();
+    let (witness_owned, active_owned, scope_owned) = (witness.to_owned(), active_sid.to_owned(), host.server_scope().to_owned());
+    let drawn_running = (prev_polled.is_some() || observed_sec.is_some()) && calls::has_drawn_running_subagent_row(host, &active_owned);
     let now = cached_now_ms.unwrap_or_else(|| host.now_ms());
     let second = now.div_euclid(1000);
     let prev_second = prev_polled.map(|ms| ms.div_euclid(1000));
-    let (ticked, keep_awake) = match (prev_second, observed_sec) {
-        // No rendered subagent tile read `run_clock`: only keep a 1 Hz wake when the open page
-        // itself is a running subagent showing the composer status bar (which reads `NOW_SECOND`).
-        (None, None) => (false, bar_running),
-        // Rendered tile read this whole second while idle: arm the next second boundary without
-        // forcing a redundant commit within the same second.
+    let (ticked, keep_awake) = match (prev_second, observed_sec.filter(|_| drawn_running)) {
+        (None, None) => {
+            if observed_sec.is_some() { host.agent_rows().observed_sec.set(None); }
+            (false, bar_running)
+        }
         (None, Some(read_sec)) if read_sec == second => (false, true),
-        // Same whole second as the last publish: preserve `observed_sec` and keep the wake armed.
         (Some(prev), _) if prev == second => (false, true),
-        // New whole second and a rendered tile read `run_clock`: publish the new whole second and
-        // wait to see whether a rendered tile reads it again during this second.
         (_, Some(_)) => {
             let rows = host.agent_rows_mut();
             rows.polled = Some(now);
             rows.observed_sec.set(None);
             (true, true)
         }
-        // Whole second passed with zero rendered `run_clock` reads (tile scrolled offscreen or
-        // hidden): clear `polled` and disarm wakes unless the active subagent bar still runs.
         (Some(_), None) => {
-            host.agent_rows_mut().polled = None;
+            let rows = host.agent_rows_mut();
+            rows.polled = None;
+            rows.observed_sec.set(None);
             (false, bar_running)
         }
     };
     if !keep_awake {
-        let fallback = poll_stamp
-            .is_none()
-            .then(|| (active_owned, running_fingerprint(host.running_sessions())));
+        let fallback = poll_stamp.is_none().then(|| (active_owned, running_fingerprint(host.running_sessions())));
         disarm_clock(host, tx);
-        *host.agent_rows().poll_cache.borrow_mut() = quiet_cache(scope_owned, poll_stamp, fallback);
+        *host.agent_rows().poll_cache.borrow_mut() = quiet_cache(scope_owned, poll_stamp, fallback, None);
         return false;
     }
-    let next_due_ms = (second + 1) * 1000;
-    let wake_cell = &host.agent_rows().wake;
-    if !matches!(wake_cell.get(), ClockWake::Armed { armed_sec, due_ms, due_clock, .. }
-        if armed_sec == second && due_clock > now_clock + 1e-6 && due_clock - now_clock <= 1.5 && due_ms <= next_due_ms)
-    {
-        let due_clock = now_clock + (next_due_ms - now).max(1) as f64 / 1000.0;
-        wake_cell.set(ClockWake::Armed { armed_at: now_clock, armed_sec: second, due_ms: next_due_ms, due_clock });
-        tx.wake_at_key(AGENT_ROWS_WAKE_KEY, due_clock);
-    }
-    *host.agent_rows().poll_cache.borrow_mut() = Some(PollFastState::Armed { scope: scope_owned, active_sid: active_owned, witness: witness_owned, bar_running });
+    let rows = host.agent_rows();
+    arm_next_second(rows, tx, now, second, now_clock);
+    *rows.poll_cache.borrow_mut() = Some(PollFastState::Armed { scope: scope_owned, active_sid: active_owned, witness: witness_owned, bar_running, live_mode: None });
     ticked
 }
 

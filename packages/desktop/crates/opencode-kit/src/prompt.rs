@@ -1,7 +1,5 @@
 //! What a prompt carries and how it goes on the wire: `POST …/prompt`'s body, or a command's.
 
-use std::fmt::Write as _;
-
 use serde_json::Value;
 use serde::{Deserialize, Serialize};
 
@@ -41,9 +39,6 @@ pub struct Prompt {
     /// to first (`POST …/model`, which takes them together); None leaves them as they are. Also
     /// kept in `metadata.model`.
     pub model: Option<model::ModelRef>,
-    /// Write-only environment secrets attached to this prompt (`metadata.secrets`, names + scopes only).
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub secrets: Vec<model::AttachedSecret>,
 }
 
 /// MIME type used by OpenCode for directory mentions and path-referenced folders
@@ -139,41 +134,13 @@ impl Prompt {
         self.body_with(&|_, i| crate::client::data_url(&i.mime, &i.bytes))
     }
 
-    /// [`Prompt::body`] as the request's bytes. An inline file's `data:` URL is encoded straight
-    /// into them, one pass over its bytes: no string of its own, no copy of it in a JSON value.
+    /// [`Prompt::body`] as the request's bytes. Streams directly into a pre-sized buffer from
+    /// borrowed `Serialize` views and encodes each inline file's `data:` URL in place, avoiding
+    /// intermediate `Value` nodes, cloned text, and sentinel-marker splicing.
     pub fn body_bytes(&self) -> Vec<u8> {
-        let inline: Vec<&Inline> = self.files.iter().filter_map(|f| f.inline.as_ref()).collect();
-        if inline.is_empty() {
-            return self.body().to_string().into_bytes();
-        }
-        // Each inline file's URL is a marker here (control characters, which JSON escapes, so
-        // nothing a user typed can look like one); the bytes go where the markers are.
-        let json = self.body_with(&|n, _| format!("\u{1}inline{n}\u{1}")).to_string();
-        let size = inline.iter().map(|i| i.bytes.len().div_ceil(3) * 4 + i.mime.len() + 16).sum::<usize>();
-        let mut out = Vec::with_capacity(json.len() + size);
-        let mut rest = json.as_str();
-        let mut marker = String::with_capacity(24);
-        for (n, i) in inline.iter().enumerate() {
-            marker.clear();
-            write!(marker, "\\u0001inline{n}\\u0001").ok();
-            let Some(at) = rest.find(marker.as_str()) else { break };
-            out.extend_from_slice(&rest.as_bytes()[..at]);
-            out.extend_from_slice(b"data:");
-            let mime_start = out.len();
-            if serde_json::to_writer(&mut out, &i.mime).is_ok() && out.len() >= mime_start + 2 {
-                // Strip the surrounding quotes written by `serde_json::to_writer` in place.
-                out.pop();
-                out.copy_within(mime_start + 1.., mime_start);
-                out.pop();
-            } else {
-                out.truncate(mime_start);
-            }
-            out.extend_from_slice(b";base64,");
-            crate::client::base64_into(&i.bytes, &mut out);
-            rest = &rest[at + marker.len()..];
-        }
-        out.extend_from_slice(rest.as_bytes());
-        out
+        let mut out = Vec::with_capacity(estimated_body_bytes(self));
+        if write_prompt_body(self, &mut out).is_ok() { return out; }
+        self.body().to_string().into_bytes()
     }
 
     fn body_with(&self, inline: &dyn Fn(usize, &Inline) -> String) -> Value {
@@ -202,14 +169,6 @@ impl Prompt {
                 v["variant"] = m.variant.clone().into();
             }
             metadata.insert("model".into(), v);
-        }
-        if !self.secrets.is_empty() {
-            let list: Vec<Value> = self
-                .secrets
-                .iter()
-                .map(|s| serde_json::json!({ "name": s.name, "scope": s.scope.as_str() }))
-                .collect();
-            metadata.insert("secrets".into(), list.into());
         }
         if !metadata.is_empty() {
             body["metadata"] = Value::Object(metadata);
@@ -286,6 +245,155 @@ impl Prompt {
         }
         body
     }
+}
+
+#[derive(Serialize)]
+struct FileRef<'a> {
+    uri: &'a str, name: &'a str,
+    #[serde(skip_serializing_if = "Option::is_none")] mime: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")] mention: Option<&'a Mention>,
+}
+#[derive(Serialize)] struct AgentRef<'a> { name: &'a str, #[serde(skip_serializing_if = "Option::is_none")] mention: Option<&'a Mention> }
+#[derive(Serialize)] struct SkillRef<'a> { id: &'a str, name: &'a str, #[serde(skip_serializing_if = "Option::is_none")] mention: Option<&'a Mention> }
+#[derive(Serialize)]
+struct ModelWire<'a> {
+    #[serde(rename = "providerID")] provider_id: &'a str, #[serde(rename = "modelID")] model_id: &'a str,
+    #[serde(skip_serializing_if = "Option::is_none")] variant: Option<&'a str>,
+}
+#[derive(Serialize)]
+struct QuoteRef<'a> {
+    #[serde(rename = "type")] kind: &'static str, text: &'a str,
+    #[serde(skip_serializing_if = "Option::is_none")] comment: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")] source: Option<&'a Value>,
+}
+#[derive(Serialize)]
+struct SelectionRef {
+    #[serde(rename = "startLine")] start_line: u32, #[serde(rename = "endLine")] end_line: u32,
+    #[serde(rename = "startChar")] start_char: u32, #[serde(rename = "endChar")] end_char: u32,
+    #[serde(skip_serializing_if = "Option::is_none")] side: Option<crate::quote::DiffSide>,
+    #[serde(rename = "endSide", skip_serializing_if = "Option::is_none")] end_side: Option<crate::quote::DiffSide>,
+}
+#[derive(Serialize)]
+struct FileCommentRef<'a> {
+    path: &'a str, #[serde(skip_serializing_if = "Option::is_none")] selection: Option<SelectionRef>, comment: &'a str,
+    #[serde(skip_serializing_if = "Option::is_none")] preview: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")] origin: Option<crate::quote::CommentOrigin>,
+}
+#[derive(Serialize)]
+struct NoteCommentRef<'a> {
+    #[serde(rename = "type")] kind: &'static str, origin: &'a str, label: &'a str, subject: &'a str, comment: &'a str,
+    #[serde(skip_serializing_if = "Option::is_none")] title: Option<&'a str>, #[serde(skip_serializing_if = "Option::is_none")] subtitle: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")] icon: Option<&'a str>, #[serde(skip_serializing_if = "Option::is_none")] href: Option<&'a str>,
+}
+
+fn estimated_body_bytes(prompt: &Prompt) -> usize {
+    let display = prompt.display_text.as_deref().filter(|&d| d != prompt.text.as_str());
+    let has_text_meta = display.is_some() || !prompt.attachments.is_empty() || !prompt.comments.is_empty();
+    let files_cap = prompt.files.iter().fold(0usize, |acc, f| {
+        let base = acc.saturating_add(f.name.len()).saturating_add(f.mime.as_ref().map_or(0, |m| m.len().saturating_add(10))).saturating_add(32);
+        match &f.inline {
+            Some(i) => base.saturating_add(i.bytes.len().div_ceil(3).saturating_mul(4)).saturating_add(i.mime.len()).saturating_add(24),
+            None => base.saturating_add(f.uri.len()),
+        }
+    });
+    128usize.saturating_add(prompt.text.len()).saturating_add(files_cap)
+        .saturating_add(prompt.id.as_ref().map_or(0, |s| s.len().saturating_add(8)))
+        .saturating_add(if has_text_meta { display.unwrap_or(&prompt.text).len().saturating_add(48) } else { 0 })
+        .saturating_add(prompt.agents.len().saturating_mul(32)).saturating_add(prompt.skills.len().saturating_mul(48))
+        .saturating_add(prompt.attachments.len().saturating_mul(96)).saturating_add(prompt.comments.len().saturating_mul(128))
+        .saturating_add(prompt.agent.as_ref().map_or(0, |s| s.len().saturating_add(12)))
+        .saturating_add(if prompt.model.is_some() { 64 } else { 0 })
+}
+
+fn write_field<T: Serialize + ?Sized>(out: &mut Vec<u8>, prefix: &[u8], value: &T) -> serde_json::Result<()> {
+    out.extend_from_slice(prefix); crate::json::to_writer_dyn(out, value)
+}
+
+fn write_seq<T>(out: &mut Vec<u8>, prefix: &[u8], items: &[T], write: fn(&T, &mut Vec<u8>) -> serde_json::Result<()>) -> serde_json::Result<()> {
+    out.extend_from_slice(prefix);
+    for (idx, item) in items.iter().enumerate() { if idx > 0 { out.push(b','); } write(item, out)?; }
+    out.push(b']');
+    Ok(())
+}
+
+fn write_json_str_contents(value: &str, out: &mut Vec<u8>) -> serde_json::Result<()> {
+    // Matches `serde_json`'s `CompactFormatter` escape table (only `< 0x20`, `"`, and `\`).
+    if value.bytes().all(|b| b >= 0x20 && b != b'"' && b != b'\\') { out.extend_from_slice(value.as_bytes()); return Ok(()); }
+    let start = out.len();
+    crate::json::to_writer_dyn(&mut *out, value)?;
+    if out.len() >= start + 2 { out.pop(); out.copy_within(start + 1.., start); out.pop(); }
+    Ok(())
+}
+
+fn write_file_input(file: &FileInput, out: &mut Vec<u8>) -> serde_json::Result<()> {
+    // Destructure exhaustively so adding a field to `FileInput` updates this serializer.
+    let FileInput { uri, name, mime, mention, inline } = file;
+    let Some(Inline { mime: inline_mime, bytes }) = inline else {
+        return crate::json::to_writer_dyn(out, &FileRef { uri, name, mime: mime.as_deref(), mention: mention.as_ref() });
+    };
+    out.extend_from_slice(b"{\"uri\":\"data:");
+    write_json_str_contents(inline_mime, out)?;
+    out.extend_from_slice(b";base64,");
+    crate::client::base64_into(bytes, out);
+    write_field(out, b"\",\"name\":", name.as_str())?;
+    if let Some(mime) = mime { write_field(out, b",\"mime\":", mime.as_str())?; }
+    if let Some(mention) = mention { write_field(out, b",\"mention\":", mention)?; }
+    out.push(b'}');
+    Ok(())
+}
+
+fn write_comment(comment: &crate::quote::PromptComment, out: &mut Vec<u8>) -> serde_json::Result<()> {
+    use crate::quote::{FileComment, NoteComment, PromptComment, Quote};
+    match comment {
+        PromptComment::Quote(q) => {
+            let Quote { text, comment: _, source } = q;
+            crate::json::to_writer_dyn(out, &QuoteRef { kind: "quote", text, comment: q.comment(), source: source.as_ref() })
+        }
+        PromptComment::File(FileComment { path, lines, side, end_side, comment, preview, origin, id: _ }) => {
+            let selection = lines.map(|(start_line, end_line)| SelectionRef { start_line, end_line, start_char: 0, end_char: 0, side: *side, end_side: *end_side });
+            crate::json::to_writer_dyn(out, &FileCommentRef { path, selection, comment: comment.trim(), preview: preview.as_deref(), origin: *origin })
+        }
+        PromptComment::Note(NoteComment { origin, label, title, subtitle, icon, subject, comment, href, live_subject: _, live_href: _ }) =>
+            crate::json::to_writer_dyn(out, &NoteCommentRef { kind: "note", origin, label, subject, comment: comment.trim(), title: title.as_deref(), subtitle: subtitle.as_deref(), icon: icon.as_deref(), href: href.as_deref() }),
+    }
+}
+
+fn write_prompt_body(prompt: &Prompt, out: &mut Vec<u8>) -> serde_json::Result<()> {
+    // Destructure exhaustively so adding a field to `Prompt` updates this serializer.
+    let Prompt { id, text, files, delivery, agents, skills, display_text, attachments, command: _, comments, agent, model } = prompt;
+    let text = text.as_str();
+    write_field(out, b"{\"text\":", text)?;
+    if !files.is_empty() { write_seq(out, b",\"files\":[", files, write_file_input)?; }
+    if !agents.is_empty() {
+        write_seq(out, b",\"agents\":[", agents, |a: &AgentInput, out: &mut Vec<u8>| { let AgentInput { name, mention } = a; crate::json::to_writer_dyn(out, &AgentRef { name, mention: mention.as_ref() }) })?;
+    }
+    if !skills.is_empty() {
+        write_seq(out, b",\"skills\":[", skills, |s: &SkillInput, out: &mut Vec<u8>| { let SkillInput { id, name, mention } = s; crate::json::to_writer_dyn(out, &SkillRef { id, name, mention: mention.as_ref() }) })?;
+    }
+    if let Some(id) = id { write_field(out, b",\"id\":", id.as_str())?; }
+    let display = display_text.as_deref().filter(|&d| d != text);
+    let has_text_meta = display.is_some() || !attachments.is_empty() || !comments.is_empty();
+    let model_wire = model.as_ref().map(|m| {
+        let model::ModelRef { id, provider, variant } = m;
+        let variant = variant.as_str();
+        ModelWire { provider_id: provider, model_id: id, variant: (!variant.is_empty() && variant != "default").then_some(variant) }
+    });
+    if has_text_meta || agent.is_some() || model_wire.is_some() {
+        out.extend_from_slice(b",\"metadata\":{");
+        let mut sep = false;
+        if has_text_meta {
+            write_field(out, b"\"displayText\":", display.unwrap_or(text))?;
+            write_seq(out, b",\"comments\":[", comments, write_comment)?;
+            write_field(out, b",\"attachments\":", attachments)?;
+            sep = true;
+        }
+        if let Some(agent) = agent { if sep { out.push(b','); } write_field(out, b"\"agent\":", agent.as_str())?; sep = true; }
+        if let Some(m) = model_wire { if sep { out.push(b','); } write_field(out, b"\"model\":", &m)?; }
+        out.push(b'}');
+    }
+    if let Some(d) = *delivery { write_field(out, b",\"delivery\":", d.as_str())?; }
+    out.push(b'}');
+    Ok(())
 }
 
 /// Formats one path-referenced attachment for the model's prompt text

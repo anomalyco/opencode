@@ -2,6 +2,7 @@
 //! guide lines that join a parent to its subagents.
 
 use opencode_ui::palette::Pal;
+use opencode_ui::virtual_key::with_u64_key;
 use rune::{El, el};
 
 use super::design::Design;
@@ -66,6 +67,8 @@ pub(super) fn stem(p: &Pal, nesting: Nesting, depth: usize, top: f32) -> El {
 pub(super) fn guides(p: &Pal, nesting: Nesting, depth: usize, next_depth: usize, trim: f32) -> impl Iterator<Item = El> + '_ {
     (0..depth).map(move |parent| {
         let bottom = if parent < next_depth { 0.0 } else { trim };
-        rail(p, nesting, parent, -super::ROW_GAP, bottom).key(format!("guide-{parent}"))
+        with_u64_key("guide-", parent as u64, |k| {
+            rail(p, nesting, parent, -super::ROW_GAP, bottom).key(k)
+        })
     })
 }

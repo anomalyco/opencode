@@ -3,8 +3,10 @@
 //! kept current by the same events `/api/event` streams.
 
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
+use rustc_hash::FxHashMap;
 use serde_json::Value;
 
 mod assistant;
@@ -27,7 +29,6 @@ mod plugin;
 pub mod preview;
 mod prose;
 mod reasoning;
-pub(crate) mod secret;
 mod session;
 mod tool;
 pub(crate) mod transcript;
@@ -35,7 +36,7 @@ pub mod turn;
 
 pub use assistant::{Assistant, AssistantCold};
 pub use attachment::{Attachment, base64_decode, has_user_files, media_hash, parse_attachment, prompt_extras_generation, retain_user_files_grace_detached, set_user_files, user_file_mentions, user_files, user_files_bytes};
-pub use automation::{AutomationAction, AutomationInfo, AutomationOutcome, AutomationStatus, AutomationTarget, AutomationTime, AutomationTrigger, parse_automation, parse_automations};
+pub use automation::{AutomationAction, AutomationExpiry, AutomationInfo, AutomationOutcome, AutomationStatus, AutomationTarget, AutomationTime, AutomationTrigger, AutomationUpdate, parse_automation, parse_automations};
 pub use background_result::{BackgroundResult, BackgroundResultKind, parse_background_result};
 pub use catalog::{AttachmentInput, FREE_GROUP_KEY, FreeSplit, Model, ModelGroup, ModelGroupName, ModelInputs, ModelPromotion, ModelSpeed, split_free_models};
 pub use cold_chunks::{COLD_CHUNK_TARGET_BYTES, ColdChunk, PackEffect, PackEvent, Packing};
@@ -52,19 +53,19 @@ pub use intern::{
     intern_project, intern_tool_name, interner_table_bytes, prune_interners,
 };
 pub use job::{JobInfo, JobKind, JobKindFilter, JobListQuery, JobListScope, JobLoadPhase, JobProgress, JobStatus, JobTime, JobTracker, JobTrackerEffect, JobTrackerEvent, in_session_tree, is_job_event, merge_job_list, parse_job, parse_job_updated, parse_jobs};
-pub use notice::{Finished, Notice, NoticeKind, Outcome, Retry, StepError, is_notice_event, parse_inbox_notice};
-pub use parse::{MessageStub, MessageStubKind, WireMessagePage, parse_fixture_json, parse_message, parse_messages, parse_projects, parse_session, parse_sessions, parse_wire_page};
+pub use notice::{Finished, Notice, NoticeKind, Outcome, Retry, ShellFinished, StepError, is_notice_event, parse_inbox_notice};
+pub use parse::{MessageStub, MessageStubKind, WireMessagePage, parse_fixture_json, parse_fixture_reader, parse_message, parse_messages, parse_projects, parse_session, parse_sessions, parse_wire_page};
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) use parse::{WIRE_PAGE_PARALLEL_MIN_BYTES, parse_wire_page_shared};
 pub use parts::Parts;
-pub use pending::{Field, FieldKind, FieldOption, Pending, PermissionAutomation, parse_form, parse_permission};
-pub use secret::{AttachedSecret, EnvSecretScope, EnvSecretSummary, SecretRequestMeta, is_valid_secret_name, normalize_secret_name, parse_attached_secrets, parse_secret_command_name, parse_secret_summaries, parse_secret_summary, set_user_secrets, user_secrets};
+pub use pending::{Field, FieldKind, FieldOption, Pending, PermissionAutomation, PermissionInput, parse_form, parse_permission};
 pub use plugin::{PluginFeatures, PluginGuiDescriptor, PluginInfo, PluginSource, PluginState, SkillInfo, parse_plugin, parse_plugin_gui, parse_plugins, parse_skill, parse_skills, plugin_labels};
-pub use prose::{ProseText, ProseTopKind};
+pub use prose::{ProseText, ProseTopKind, content_hash_bytes, md_scan};
 pub use reasoning::{ReasoningText, reasoning_heading};
 pub use session::{BrowserGrant, SessionCold, SessionInfo, SessionOutcome, SessionRare};
-pub use tool::summary::WaitOutput;
 pub use tool::{CODEMODE_LLM_TOOL, CODEMODE_SEARCH_TOOL, CollapsedCallStatus, CollapsedCallSummary, CustomInputSummary, ExecuteGroupFacts, ExecuteScriptCounts, ExecuteSummary, FLATTEN_THRESHOLD, FileChangeStatus, InputScanResult, JobIdField, PreparedToolCalled, PreparedToolFinish, PreparedToolPayload, PreparedToolProgress, ToolDiagnosticSummary, ToolFileSummary, ToolPayload, ToolPayloadBytes, ToolSummary, current_tool_name, is_chainable_patch, normalize_codemode_tool_name, one_line_prefix, release_tls_zstd_contexts, split_tool_namespace, tool_error_metadata};
 pub use transcript::{TextAppendProof, Transcript, UNSEEN, message_created};
-pub use crate::project::{LocationInfo, ProjectMeta, add_project_sandbox, parse_location, parse_managed_worktrees, parse_project, parse_worktrees, project_git, project_meta, project_sandboxes, project_sandboxes_version, set_project_sandboxes};
+pub use crate::project::{LocationInfo, ProjectMeta, add_project_sandbox, parse_location, parse_managed_worktrees, parse_project, parse_worktrees, project_git, project_git_version, project_meta, project_sandboxes, project_sandboxes_version, set_project_sandboxes};
 pub use crate::quote::{CommentOrigin, DiffSide, FileComment, NoteComment, PromptComment, Quote, set_user_comments, user_comments};
 
 #[derive(Clone, Debug)]
@@ -303,23 +304,37 @@ pub(super) fn model_of(v: &Value) -> Option<Arc<ModelRef>> {
     (!m.id.is_empty() || !m.provider.is_empty()).then(|| intern_model(m))
 }
 
-pub(crate) static USER_CREATED_STORE: OnceLock<Mutex<HashMap<String, i64>>> = OnceLock::new();
+/// Per-user-message creation times kept side by side in [`USER_CREATED_STORE`] so `model` and
+/// `mention` share one map and key allocation while preserving each API's exact semantics.
+/// `mention` is strictly positive when present (`0` means unset).
+#[derive(Clone, Copy)]
+pub(crate) struct UserCreated {
+    model: Option<i64>,
+    mention: i64,
+}
+
+pub(crate) static USER_CREATED_STORE: OnceLock<Mutex<FxHashMap<String, UserCreated>>> = OnceLock::new();
+static USER_CREATED_COUNT: AtomicUsize = AtomicUsize::new(0);
+static USER_CREATED_GEN: AtomicU64 = AtomicU64::new(0);
+
+/// Moves whenever a user message's stored send time (`model` or `mention`) is inserted,
+/// updated to a different value, restored, or evicted. Separate from [`prompt_extras_generation`].
+pub fn user_created_generation() -> u64 { USER_CREATED_GEN.load(Ordering::Acquire) }
+
+fn user_created_changed() { USER_CREATED_GEN.fetch_add(1, Ordering::AcqRel); }
 
 /// User messages' creation times, by message id, as [`user_files`] keeps their files.
-fn user_created_store() -> &'static Mutex<HashMap<String, i64>> { USER_CREATED_STORE.get_or_init(Default::default) }
+fn user_created_store() -> &'static Mutex<FxHashMap<String, UserCreated>> { USER_CREATED_STORE.get_or_init(Default::default) }
 
 /// Whether any process-global user-message metadata store (`USER_FILES`, `USER_CREATED_STORE`,
-/// mentions/paths, comments, secrets, or inbox payloads) currently holds entries. Callers may
+/// mentions/paths, comments, or inbox payloads) currently holds entries. Callers may
 /// short-circuit collecting live user message IDs when `false` and call [`prune_interners`]
 /// directly.
 pub fn has_user_message_entries() -> bool {
     attachment::has_user_files()
-        || USER_CREATED_STORE
-            .get()
-            .is_some_and(|l| !l.lock().unwrap_or_else(PoisonError::into_inner).is_empty())
+        || USER_CREATED_COUNT.load(Ordering::Acquire) > 0
         || crate::mention::has_entries()
         || crate::quote::has_entries()
-        || secret::has_entries()
         || inbox::has_payloads()
 }
 
@@ -329,16 +344,22 @@ pub fn retain_user_messages_detached(keep: &dyn Fn(&str) -> bool) -> Vec<Arc<[At
     let keep_live = |id: &str| keep(id) || cold_chunks::is_live_user_id(id);
     let evicted = attachment::retain_user_files_detached(&keep_live);
     let mut dropped = !evicted.is_empty();
-    {
+    if USER_CREATED_COUNT.load(Ordering::Acquire) > 0 {
         let mut created = user_created_store().lock().unwrap_or_else(PoisonError::into_inner);
         let before = created.len();
-        created.retain(|id, _| keep_live(id));
+        let mut dropped_model = false;
+        created.retain(|id, entry| {
+            let live = keep_live(id);
+            dropped_model |= !live && entry.model.is_some();
+            live
+        });
+        USER_CREATED_COUNT.store(created.len(), Ordering::Release);
+        if created.len() != before { user_created_changed(); }
         if created.capacity() > created.len().saturating_mul(2).saturating_add(64) { created.shrink_to_fit(); }
-        dropped |= created.len() != before;
+        dropped |= dropped_model;
     }
     crate::mention::retain_user_messages(&keep_live);
     crate::quote::retain_user_comments(&keep_live);
-    secret::retain_user_secrets(&keep_live);
     dropped |= inbox::retain_inbox_payloads(&keep_live);
     prune_interners();
     if dropped { extras_changed(); }
@@ -351,19 +372,61 @@ pub fn retain_user_messages(keep: &dyn Fn(&str) -> bool) { drop(retain_user_mess
 
 /// When user message `id` was sent (ms), once known: a reply's duration runs from it.
 pub fn user_created(id: &str) -> Option<i64> {
-    user_created_store().lock().unwrap_or_else(PoisonError::into_inner).get(id).copied()
+    if USER_CREATED_COUNT.load(Ordering::Acquire) == 0 { return None; }
+    user_created_store().lock().unwrap_or_else(PoisonError::into_inner).get(id).and_then(|e| e.model)
+}
+
+/// Positive creation time recorded via `mention::set_user_created`, sharing [`USER_CREATED_STORE`].
+pub(crate) fn mention_user_created(id: &str) -> Option<i64> {
+    if USER_CREATED_COUNT.load(Ordering::Acquire) == 0 { return None; }
+    user_created_store()
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .get(id)
+        .and_then(|e| (e.mention > 0).then_some(e.mention))
 }
 
 /// Records when user message `id` was sent (ms).
 pub fn set_user_created(id: &str, at: i64) {
-    user_created_store().lock().unwrap_or_else(PoisonError::into_inner).insert(id.to_owned(), at);
+    set_user_created_pair(id, Some(at), None);
+}
+
+/// Updates the `model` and/or positive `mention` timestamp slots for `id` in one lookup.
+pub(crate) fn set_user_created_pair(id: &str, model: Option<i64>, mention: Option<i64>) {
+    let mention = mention.filter(|&at| at > 0);
+    if model.is_none() && mention.is_none() { return; }
+    let mut store = user_created_store().lock().unwrap_or_else(PoisonError::into_inner);
+    if let Some(slot) = store.get_mut(id) {
+        let mut changed = false;
+        if let Some(at) = model && slot.model != Some(at) {
+            slot.model = Some(at);
+            changed = true;
+        }
+        if let Some(at) = mention && slot.mention != at {
+            slot.mention = at;
+            changed = true;
+        }
+        if changed { user_created_changed(); }
+        return;
+    }
+    store.insert(id.to_owned(), UserCreated { model, mention: mention.unwrap_or(0) });
+    USER_CREATED_COUNT.store(store.len(), Ordering::Release);
+    user_created_changed();
 }
 
 /// Seeds `id`'s send time (ms) from a preview without overwriting an existing entry.
 pub(crate) fn restore_user_created(id: &str, at: i64) {
     let mut store = user_created_store().lock().unwrap_or_else(PoisonError::into_inner);
-    if store.contains_key(id) { return; }
-    store.insert(id.to_owned(), at);
+    if let Some(slot) = store.get_mut(id) {
+        if slot.model.is_none() {
+            slot.model = Some(at);
+            user_created_changed();
+        }
+        return;
+    }
+    store.insert(id.to_owned(), UserCreated { model: Some(at), mention: 0 });
+    USER_CREATED_COUNT.store(store.len(), Ordering::Release);
+    user_created_changed();
 }
 
 #[allow(clippy::large_enum_variant)]

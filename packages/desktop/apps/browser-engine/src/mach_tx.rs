@@ -12,6 +12,8 @@ const MACH_PORT_NULL: MachPort = 0;
 const MACH_PORT_DEAD: MachPort = u32::MAX;
 const MACH_SEND_MSG: i32 = 0x0000_0001;
 const TASK_BOOTSTRAP_PORT: i32 = 4;
+/// Mach message ID (`'CEF3'`) for `FrameSendMsg` carrying a `pool` identifier.
+const FRAME_MSG_ID: i32 = 0x4345_4633;
 
 unsafe extern "C" {
     fn mach_task_self() -> MachPort;
@@ -72,7 +74,12 @@ struct FrameSendMsg {
     frame_id: u64,
     width: u32,
     height: u32,
+    /// Non-zero when the surface belongs to a reusable per-tab popup ring pool whose slot
+    /// is released via `HostMsg::FrameRead { tab_id, pool, frame_id, accepted: false }`.
+    pool: u64,
 }
+
+const _: () = assert!(std::mem::size_of::<FrameSendMsg>() == 72);
 
 #[inline]
 fn is_valid_port(port: MachPort) -> bool {
@@ -136,6 +143,18 @@ pub unsafe fn send_surface(
     height: u32,
     raw: *const c_void,
 ) -> bool {
+    // SAFETY: caller upholds `send_pooled_surface`'s `raw` validity contract.
+    unsafe { send_pooled_surface(remote_port, tab_id, 0, frame_id, (width, height), raw) }
+}
+
+pub unsafe fn send_pooled_surface(
+    remote_port: u32,
+    tab_id: u64,
+    pool: u64,
+    frame_id: u64,
+    size: (u32, u32),
+    raw: *const c_void,
+) -> bool {
     if !is_valid_port(remote_port) || raw.is_null() {
         return false;
     }
@@ -151,7 +170,7 @@ pub unsafe fn send_surface(
             msgh_remote_port: remote_port,
             msgh_local_port: MACH_PORT_NULL,
             msgh_voucher_port: MACH_PORT_NULL,
-            msgh_id: 0x4345_4632,
+            msgh_id: FRAME_MSG_ID,
         },
         body: MachMsgBody { msgh_descriptor_count: 1 },
         port_desc: MachMsgPortDescriptor {
@@ -163,16 +182,20 @@ pub unsafe fn send_surface(
         },
         tab_id,
         frame_id,
-        width,
-        height,
+        width: size.0,
+        height: size.1,
+        pool,
     };
-    // SAFETY: `FrameSendMsg` is `#[repr(C)]` starting with `header`, `msgh_size` matches its
-    // exact size, and `surface_port` is a valid Mach send right copied by the kernel.
+    let send_size = msg.header.msgh_size;
+    let msg_ptr = std::ptr::from_mut(&mut msg).cast::<MachMsgHeader>();
+    // SAFETY: `FrameSendMsg` is `#[repr(C)]` starting with `header`, `msg_ptr` is derived from
+    // the complete `FrameSendMsg` allocation, `send_size` matches its exact size, and
+    // `surface_port` is a valid Mach send right copied by the kernel.
     let kr = unsafe {
         mach_msg(
-            &mut msg.header,
+            msg_ptr,
             MACH_SEND_MSG,
-            msg.header.msgh_size,
+            send_size,
             0,
             MACH_PORT_NULL,
             0,
@@ -180,11 +203,11 @@ pub unsafe fn send_surface(
         )
     };
     if kr != 0 {
-        // SAFETY: `msg.header` starts a live `FrameSendMsg` whose pseudo-receive send failed.
-        // `mach_msg_destroy` releases any rights `mach_msg` left attached to `msg` without
+        // SAFETY: `msg_ptr` is derived from the live `FrameSendMsg` whose pseudo-receive send
+        // failed. `mach_msg_destroy` releases any rights `mach_msg` left attached to `msg` without
         // double-deallocating rights already consumed.
         unsafe {
-            mach_msg_destroy(&mut msg.header);
+            mach_msg_destroy(msg_ptr);
         }
     }
     // `surface_port` drops here and deallocates this task's single send right once; because

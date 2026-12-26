@@ -3,7 +3,7 @@
 use opencode_code_view::KeyMatch;
 use opencode_kit::client::Server;
 use opencode_kit::wire_error::WireError;
-use opencode_ui::keymap::Bind;
+use opencode_ui::keymap::{Bind, is_bare_escape};
 use opencode_ui::popup::Menu;
 use rune::{DragItem, El, KeyEvent, PopupAnchor, Tx};
 use rune_kit::diff::FileStatus;
@@ -18,11 +18,11 @@ pub struct FilesKeyMatch;
 
 impl KeyMatch for FilesKeyMatch {
     fn is_find(&self, ev: &KeyEvent, tx: &Tx) -> bool {
-        Bind::Find.matches_tx(ev, tx)
+        !is_bare_escape(ev, tx) && Bind::Find.matches_tx(ev, tx)
     }
 
     fn is_copy_selection(&self, ev: &KeyEvent, tx: &Tx) -> bool {
-        Bind::CopySelection.matches_tx(ev, tx)
+        !is_bare_escape(ev, tx) && Bind::CopySelection.matches_tx(ev, tx)
     }
 }
 
@@ -74,11 +74,14 @@ pub enum FilesJob {
         directory: String,
         target: String,
     },
-    /// Resolves a clicked relative inline-code path against `/api/fs/find` in `directory`.
+    /// Resolves a clicked relative inline-code path against `directory` (exact folder listing first,
+    /// plus `/api/fs/find` fallback when the entry is missing and the directory is not a home/root
+    /// directory).
     ResolveCodeLink {
         session_id: String,
         server_base: String,
         directory: String,
+        home: String,
         path: String,
         code: String,
         lines: Option<(u32, u32)>,
@@ -361,6 +364,18 @@ pub trait FilesHost: opencode_kernel::AppEnv + opencode_kernel::AppFeedback {
     fn files_tree_shown_session(&self) -> Option<String> {
         None
     }
+    /// Returns whether `sid`'s workspace file tree is currently visible on screen (built-in Files
+    /// panel or any visible third-party plugin `ui.fileTree`).
+    fn files_tree_shown_for(&self, sid: &str) -> bool {
+        self.files_tree_shown_session().as_deref() == Some(sid)
+    }
+    /// Appends every distinct session ID whose workspace file tree is currently visible on screen
+    /// (built-in Files panel and any visible third-party plugin `ui.fileTree`).
+    fn files_tree_shown_sessions(&self, out: &mut Vec<String>) {
+        if let Some(sid) = self.files_tree_shown_session() {
+            out.push(sid);
+        }
+    }
     /// Returns `(opened_tab_ids, active_tab_id)` of concrete `file:` tabs (excluding `file:open`)
     /// in session `sid`'s side panel strip, for the narrow Files view.
     fn session_open_file_tabs(&self, sid: &str) -> (Vec<String>, Option<String>) {
@@ -428,23 +443,17 @@ pub trait FilesHost: opencode_kernel::AppEnv + opencode_kernel::AppFeedback {
         let _ = (p, sid, directory, path);
         None
     }
-    /// Returns the certified `RetainedLayerId` when `(sid, path)` is the window's single
-    /// designated `PoseOnly` Files HTML scroll owner right now (`None` otherwise).
-    fn html_pose_layer_id(&self, p: &Pal, sid: &str, path: &str) -> Option<rune::present::RetainedLayerId> {
+    /// Returns a host-provided live browser preview for HTML file `(sid, path)`, when the host
+    /// lends the Files viewer a real embedded browser. `None` falls back to the inert static HTML
+    /// preview.
+    fn browser_file_viewer(&self, p: &Pal, sid: &str, path: &str) -> Option<El> {
         let _ = (p, sid, path);
         None
     }
-    /// Returns the certified `RetainedLayerId` when the narrow Files view's selected source file
-    /// `(sid, path)` is the window's single designated `PoseOnly` scroll owner right now (`None`
-    /// otherwise, and always for docked or plugin `ui.codeView` tabs).
-    fn code_pose_layer_id(
-        &self,
-        p: &Pal,
-        sid: &str,
-        path: &str,
-    ) -> Option<rune::present::RetainedLayerId> {
-        let _ = (p, sid, path);
-        None
+    /// Returns whether `(sid, path)` is the window's single designated `PoseOnly` Files HTML scroll
+    /// owner right now.
+    fn html_owns_pose(&self, _sid: &str, _path: &str) -> bool {
+        false
     }
     /// Returns the host's inline PDF viewer element for `(sid, path)`, if supported.
     fn pdf_file_viewer(
@@ -471,7 +480,8 @@ pub trait FilesHost: opencode_kernel::AppEnv + opencode_kernel::AppFeedback {
         let _ = sid;
     }
 
-    /// Whether workspace-relative `path` should open as a live page in the embedded browser pane.
+    /// Whether workspace-relative `path` can open as a live page in the embedded browser pane
+    /// through the viewer's explicit Open in browser action.
     fn opens_as_page(&self, path: &str) -> bool {
         let _ = path;
         false

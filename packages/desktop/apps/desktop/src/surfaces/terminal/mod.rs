@@ -8,6 +8,7 @@ pub mod story;
 
 pub(crate) use self::split::{TERMINAL_SURFACE_SPLIT, flush_persisted};
 
+#[cfg(not(target_arch = "wasm32"))]
 use std::path::PathBuf;
 
 use opencode_kernel::{Feature, KernelBuilder, OverlayRegistration, Slot};
@@ -89,7 +90,7 @@ impl TerminalSurfaceHost for App {
     crate::kernel::impl_app_slot_methods!(TERMINAL => get: terminal, untracked: terminal_untracked, mut: terminal_mut -> TerminalPane);
     crate::kernel::delegate_app_host_methods!(
         session_directory, draft_directory, is_story_stage, live_server_ref,
-        is_composer_focused, narrow_width, knobs, read_write_json,
+        is_composer_focused, narrow_width, knobs,
         is_side_focused, close_side_tab,
     );
     crate::kernel::forward_app_methods! {
@@ -202,10 +203,6 @@ impl TerminalSurfaceHost for App {
         narrow.view.shown(sid).starts_with("terminal:")
     }
 
-    fn terminal_font(&self) -> (usize, &str) {
-        (self.settings.terminal_font, &self.settings.terminal_font_name)
-    }
-
     fn terminal_dark_default(&self) -> bool {
         self.settings.scheme == crate::settings::Scheme::Dark
     }
@@ -230,6 +227,7 @@ impl TerminalSurfaceHost for App {
         &self.settings.terminal_marks
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     fn shell_integration_dir(&self) -> Option<PathBuf> {
         crate::dirs::data().map(|d| d.join("shell-integration"))
     }
@@ -239,6 +237,10 @@ impl TerminalSurfaceHost for App {
         for url in crate::TERMINAL_FONTS {
             rune::web::font_url_now(url);
         }
+    }
+
+    fn read_json(&self, ns: &str, key: &str) -> Option<Value> {
+        crate::storage::json(ns, key)
     }
 
     fn load_storage_namespace(&self, ns: &str) {
@@ -342,7 +344,22 @@ impl TerminalSurfaceHost for App {
     }
 
     fn plugin_takes_chord(&self, ev: &KeyEvent, tx: &Tx) -> bool {
-        crate::plugin_host::commands::takes_chord(self, ev, tx)
+        if crate::plugin_host::commands::takes_chord(self, ev, tx) {
+            return true;
+        }
+        let m = ev.mods;
+        if !(m.cmd || m.ctrl || m.alt || m.logo || matches!(ev.key, rune::Key::Function(_))) {
+            return false;
+        }
+        if let Some((id, _)) =
+            crate::keymap::overrides::commands().into_iter().find(|(_, kb)| kb.matches_tx(ev, tx))
+        {
+            return self.kernel.commands.get(&id).is_some_and(|e| e.is_enabled(self));
+        }
+        self.kernel
+            .commands
+            .find_default_key(self, ev, tx, |id| crate::keymap::overrides::command(id).is_some())
+            .is_some()
     }
 
     fn focused_pane_shown_tab(&self) -> Option<String> {
@@ -360,14 +377,32 @@ impl TerminalSurfaceHost for App {
             .is_some_and(|st| st.tab_state.tabs.all.iter().any(|k| k.starts_with("terminal:")))
     }
 
-    fn terminal_pane_estimate(&self) -> (f32, f32) {
-        let w = self.side_width(self.kernel.slots.get(&crate::panels::SIDE).laid_w.get());
-        let h = if self.dock_placement() == DockPlacement::Bottom {
-            self.bottom_height()
+    fn terminal_pane_estimate(&self, session_id: Option<&str>) -> (f32, f32) {
+        let side = self.kernel.slots.get(&crate::panels::SIDE);
+        let laid_w = side.laid_w.get();
+        let in_bottom = session_id
+            .filter(|sid| !sid.is_empty())
+            .map(|sid| self.panel_root(sid))
+            .or_else(|| self.panel_session_id())
+            .and_then(|sid| side.sessions.get(sid))
+            .and_then(|st| {
+                st.tab_state
+                    .tabs
+                    .all
+                    .iter()
+                    .rev()
+                    .find(|k| k.starts_with("terminal:"))
+                    .map(|k| {
+                        crate::panels::tabs::session_tab_pane(&st.tab_state.tabs, k.as_str())
+                            == SessionPane::Bottom
+                    })
+            })
+            .unwrap_or_else(|| self.dock_placement() == DockPlacement::Bottom);
+        if in_bottom {
+            ((laid_w - self.sidebar_shown_w() - 16.0).max(0.0), self.bottom_height())
         } else {
-            744.0 / self.effective_zoom()
-        };
-        (w, h)
+            (self.side_width(laid_w), 744.0 / self.effective_zoom())
+        }
     }
 
     fn focus_side_pane(&mut self, tab: Option<(&str, &str)>) {

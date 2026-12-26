@@ -36,43 +36,84 @@ use crate::palette::{Pal, pal};
 /// The native nodes, for the script's `ui`.
 pub fn nodes() -> Vec<HostNode> {
     vec![
-        ui_nodes::node("diffView", diff::view),
-        ui_nodes::node("codeView", files::view),
-        ui_nodes::node("fileTree", tree::view),
-        ui_nodes::node("panelSidebar", sidebar::view),
-        ui_nodes::node("openInButton", open_in::view),
-        ui_nodes::node("terminalSurface", terminal::view),
-        ui_nodes::node("terminalTabLabel", terminal::label),
+        ui_nodes::node_fn("diffView", diff::view),
+        ui_nodes::node_fn("codeView", files::view),
+        ui_nodes::node_fn("fileTree", tree::view),
+        ui_nodes::node_fn("panelSidebar", sidebar::view),
+        ui_nodes::node_fn("openInButton", open_in::view),
+        ui_nodes::node_fn("terminalSurface", terminal::view),
+        ui_nodes::node_fn("terminalTabLabel", terminal::label),
         #[cfg(not(target_arch = "wasm32"))]
-        ui_nodes::node("browserSurface", browser::view),
+        ui_nodes::node_fn("browserSurface", browser::view),
         #[cfg(not(target_arch = "wasm32"))]
-        ui_nodes::node("embed", embeds::view),
-        ui_nodes::node("perfChart", perf::view),
+        ui_nodes::node_fn("embed", embeds::view),
+        ui_nodes::node_fn("perfChart", perf::view),
     ]
 }
 
-/// IME for the native view that has the keyboard: the terminal's, else the page's.
+/// IME for the main window's embedded web surfaces and open-panel native views.
+///
+/// Plugin `ui.embed` nodes (dialogs, slots, popovers, pills, settings, code blocks) and inline
+/// MCP Apps can mount while no side or bottom panel is open, so they route outside `panels_ime`'s
+/// open-panel gate and ahead of `panels_ime` (`terminal::ime`, `pdf::on_ime`,
+/// `html_preview::on_ime`, and `browser::ime`'s active-tab fallback).
+pub fn on_app_ime(app: &mut App, ime: &rune::Ime) -> bool {
+    if app.composer.focused || app.popup.holds_focus() {
+        return false;
+    }
+    on_embed_ime(app, ime) || app.panels_ime(ime)
+}
+
+fn on_embed_ime(app: &mut App, ime: &rune::Ime) -> bool {
+    if super::field_focused(app) {
+        return false;
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        embeds::on_ime(app, ime) || crate::surfaces::mcp_apps::on_ime(app, ime)
+    }
+    #[cfg(target_arch = "wasm32")]
+    {
+        crate::surfaces::mcp_apps::on_ime(app, ime)
+    }
+}
+
+/// Clears stale composer or plugin `ui.field` focus when an embedded web surface takes focus,
+/// skipping `Tracked` writes when neither is focused.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn blur_composer_and_fields(app: &mut App) {
+    if rune::Tracked::untracked(&app.composer).focused {
+        app.composer.focused = false;
+    }
+    if super::field_focused(app) {
+        super::blur_fields(app);
+    }
+}
+
+/// IME for the panel-hosted native view that has the keyboard: the terminal's, else the page's.
 pub fn on_ime(app: &mut App, ime: &rune::Ime) -> bool {
     #[cfg(not(target_arch = "wasm32"))]
     {
         terminal::ime(app, ime)
-            || embeds::on_ime(app, ime)
             || crate::surfaces::files::pdf::on_ime(app, ime)
-            || crate::surfaces::mcp_apps::on_ime(app, ime)
+            || crate::surfaces::files::html_preview::on_ime(app, ime)
             || browser::ime(app, ime)
     }
     #[cfg(target_arch = "wasm32")]
     {
         terminal::ime(app, ime)
             || crate::surfaces::files::pdf::on_ime(app, ime)
-            || crate::surfaces::mcp_apps::on_ime(app, ime)
+            || crate::surfaces::files::html_preview::on_ime(app, ime)
     }
 }
 
 /// Keys for the native views on screen: the terminal that has the keyboard, the panel sidebar's
 /// toggle, then the review's diff and the open file.
 pub fn on_key(app: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
-    terminal::key(app, ev, tx) || sidebar::key(app, ev, tx) || diff::key(app, ev, tx) || files::key(app, ev, tx)
+    terminal::key(app, ev, tx)
+        || (!crate::keys::is_bare_escape(ev, tx) && sidebar::key(app, ev, tx))
+        || diff::key(app, ev, tx)
+        || files::key(app, ev, tx)
 }
 
 /// Order-independent multiset accumulator combining count, XOR, and `wrapping_add` over

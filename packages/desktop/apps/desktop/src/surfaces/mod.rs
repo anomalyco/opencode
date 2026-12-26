@@ -38,6 +38,7 @@ mod automation_scenes {
         ("automations-long-prompt", story::setup_long),
         ("automations-long-prompt-open", story::setup_long_open),
         ("automations-failed", story::setup_failed),
+        ("automations-edit", story::setup_edit),
         ("session-automations", story::setup_session),
     ]);
 }

@@ -169,7 +169,7 @@ macro_rules! delegate_app_host_methods {
     (@one toast_say) => { fn toast_say(&mut self, title: &str, description: &str) { crate::status_toast::say(self, title, description); } };
     (@one toast_succeed) => { fn toast_succeed(&mut self, title: &str, description: &str) { crate::status_toast::succeed(self, title, description); } };
     (@one write_server) => { fn write_server(&mut self, write: opencode_kit::client::Write) -> bool { crate::App::write(self, write) } };
-    (@one models) => { fn models(&self) -> &[session_view::pickers::Model] { &self.composer_ext.pickers.catalog.models } };
+    (@one models) => { fn models(&self) -> &[opencode_pickers::Model] { &self.composer_ext.pickers.catalog.models } };
     (@one close_side_tab) => { fn close_side_tab(&mut self, key: &str, tx: &mut rune::Tx) { crate::App::close_side_tab(self, key, tx); } };
 }
 pub(crate) use delegate_app_host_methods;
@@ -251,7 +251,6 @@ pub fn build() -> Kernel<App> {
     b.with_feature(&crate::mentions::MentionsFeature);
     b.with_feature(&crate::narrow::NarrowFeature);
     b.with_feature(&crate::view::tab_preview::TabPreviewFeature);
-    #[cfg(not(target_arch = "wasm32"))]
     b.with_feature(&crate::notifications::NotificationsFeature);
     #[cfg(not(target_arch = "wasm32"))]
     b.with_feature(&crate::open_in::OpenInFeature);
@@ -290,10 +289,10 @@ pub fn build() -> Kernel<App> {
             })
         };
     }
-    b.register_overlay(pal_overlay!("overlay.pickers", layer::SURFACE_POPOVER, |s, p| session_view::pickers::view::layer(s, &p)).above("narrow.sheet"));
+    crate::model_picker::register_overlay(&mut b);
     b.register_overlay(
         pal_overlay!("overlay.diagram", layer::MEDIA_LIGHTBOX, |s, p, cx| crate::diagram::view(s, &p, cx))
-            .above("overlay.attachments.viewer")
+            .with_is_open(|s| rune::Tracked::untracked(&s.timeline_fx.diagram).is_open()).above("overlay.attachments.viewer")
             .with_key(crate::diagram::key)
             .after_key("overlay.tool_details"),
     );
@@ -304,14 +303,14 @@ pub fn build() -> Kernel<App> {
     );
     // Visually below `plugin.popover` (PLUGIN_TOP), runs first in `key_band::POPUP` so an
     // open context/dropdown menu takes Escape and navigation keys before every other overlay.
-    b.register_overlay(pal_overlay!("overlay.chip_preview", layer::CHROME_POPUP, |s, p, cx| (!s.popup.is_open()).then(|| session_view::session_chips::preview::view(s, &p, cx)).flatten().into_iter().collect()));
+    b.register_overlay(pal_overlay!("overlay.chip_preview", layer::CHROME_POPUP, |s, p, cx| (!s.popup.is_open()).then(|| session_view::session_chips::preview::view(s, &p, cx)).flatten().into_iter().collect()).with_is_open(|s| !s.popup.is_open() && s.kernel.slots.get(&crate::app::CHIP_PREVIEW).is_open()));
     b.register_overlay(
-        pal_overlay!("overlay.popup", layer::CHROME_POPUP, |s, p| crate::popup::view(s, &p))
+        pal_overlay!("overlay.popup", layer::CHROME_POPUP, |s, p| crate::popup::layer(s, &p))
             .above("overlay.tab_preview")
             .above("overlay.chip_preview")
             .with_key(crate::popup::key),
     );
-    b.register_overlay(pal_overlay!("overlay.status_toast", layer::TOAST, |s, p| crate::status_toast::view(s, &p).into_iter().collect()));
+    b.register_overlay(pal_overlay!("overlay.status_toast", layer::TOAST, |s, p| crate::status_toast::view(s, &p).into_iter().collect()).with_is_open(|s| !s.toast.stack.entries().is_empty()));
     // `KeySequenceHint` (`key-sequence.tsx`): the chord in progress, at the window's foot.
     b.register_overlay(
         pal_overlay!("overlay.key_sequence", layer::TOAST, |s, p| crate::key_sequence::view(s, &p).into_iter().collect())
@@ -321,18 +320,18 @@ pub fn build() -> Kernel<App> {
     // to preserve existing key order (mutually exclusive in practice; swallows all keys while open).
     b.register_overlay(
         pal_overlay!(crate::view::move_recovery::OVERLAY_ID, layer::ELEVATED_DIALOG, |s, p, cx| crate::view::move_recovery::view(s, &p, cx))
-            .with_key(crate::view::move_recovery::key)
+            .with_is_open(crate::view::move_recovery::is_open).with_key(crate::view::move_recovery::key)
             .after_key(crate::mcp::OVERLAY_ID)
             .with_dismiss(crate::view::move_recovery::keep),
     );
     b.register_overlay(
         pal_overlay!(crate::servers::dialog::OVERLAY_ID, layer::ELEVATED_DIALOG, |s, p, cx| crate::servers::dialog::view(s, &p, cx))
-            .above("plugin.dialog")
+            .with_is_open(crate::servers::dialog::is_open).above("plugin.dialog")
             .with_dismiss(crate::servers::dialog::close),
     );
     b.register_overlay(
         pal_overlay!(crate::servers::remove::OVERLAY_ID, layer::ELEVATED_DIALOG, |s, p, cx| crate::servers::remove::view(s, &p, cx))
-            .above(crate::servers::dialog::OVERLAY_ID)
+            .with_is_open(|s| !matches!(s.kernel.slots.get(&crate::servers::remove::REMOVE), crate::servers::remove::State::Closed)).above(crate::servers::dialog::OVERLAY_ID)
             .with_dismiss(crate::servers::remove::cancel),
     );
     b.register_escape_layer(
@@ -360,7 +359,7 @@ pub fn build() -> Kernel<App> {
         crate::app::CODE_WRAP, crate::app::MATH, crate::app::FRAMED,
         crate::app::FIXTURE_SENDS, crate::app::AGENT_HOVER, crate::app::CHIP_PREVIEW, crate::view::sidebar::pins::HEARD,
         crate::session_catalog::CATALOG,
-        crate::session::meta::flags::FLAGS, crate::session::composer::secrets::COMPOSER_SECRETS,
+        crate::session::meta::flags::FLAGS,
         crate::shell::view::sidebar::SIDEBAR_LIVE,
         crate::events::TAIL_CHANGE,
         crate::speech::SPEECH, crate::crash_notice::CRASH_NOTICE, crate::deep_links::LOOKUPS,
@@ -372,7 +371,7 @@ pub fn build() -> Kernel<App> {
         crate::popup::FALLBACK_SEQ, crate::tick::NOW_MINUTE, crate::tick::NOW_SECOND,
         crate::session::pages::HOVER_PREFETCH, crate::view::home::list::HOME_HOVER,
         crate::plugin_host::WINDOW_SLOT_REGIONS, crate::knobs::SAVED_KNOBS,
-        crate::view::splash::SPLASH, crate::view::HEADER_FIT, crate::shell::chrome::forms::DOCK_FACE_CACHE,
+        crate::view::splash::SPLASH, crate::view::HEADER_FIT, crate::view::SESSION_OVERLAY_REGIONS, crate::shell::chrome::forms::DOCK_FACE_CACHE,
     );
     #[cfg(not(target_arch = "wasm32"))]
     b.register_slot(&crate::servers::sidecar::VERSION_NOTICE);
@@ -472,7 +471,7 @@ fn register_core_systems(b: &mut KernelBuilder<App>) {
     // Known: requires `launch.poll` (`INGEST_SERVERS`) for `Source::Live { writes: Some(_) }`;
     // precaution: mutates `settings_open`, `route`, `tabs`, `projects`, and `composer.focused`.
     b.register_overlay(
-        OverlayRegistration::<App>::new(crate::deep_links::DEEP_LINK_OVERLAY_ID)
+        OverlayRegistration::<App>::new(crate::deep_links::DEEP_LINK_OVERLAY_ID).with_is_open(crate::deep_links::asking)
             .with_render(crate::overlays::layer::ACTION_DIALOG, |s, cx| {
                 crate::deep_links::dialog(s, &crate::palette::pal(s.dark(cx)), cx)
             })
@@ -573,7 +572,7 @@ fn register_core_systems(b: &mut KernelBuilder<App>) {
     // An equation finished rendering: this window's rows that drew it build again.
     b.schedule(stage::DERIVE_TIMELINE, "timeline.math", |s, _, _| { let c = session_view::poll_math(s); if c { crate::files::markdown::note_math_changed(); } c });
     b.schedule(stage::DERIVE_TIMELINE, "chip_preview.poll", |s, now, tx| session_view::session_chips::preview::poll(s, now, tx));
-    b.schedule(stage::DERIVE_TIMELINE, "model_picker.hover", |s, now, tx| crate::model_picker::hover::poll(s, now, tx));
+    crate::model_picker::register_systems(b);
 
     // ── Phase 3: React ───────────────────────────────────────────────────────────────────────────
     // Precaution: `browser.poll` fires `Browser.Picked` into plugins; run after review/files/terminal.
@@ -591,6 +590,7 @@ fn register_core_systems(b: &mut KernelBuilder<App>) {
     // `source`/session state before turn diffs start.
     b.schedule(stage::REACT_PANELS, "turn_diffs.poll", |s, _, _| s.poll_turn_diffs()).after("workspace_tools.rune_mcp");
 
+    b.schedule(stage::REACT_STATUS, "key_sequence.focus", crate::key_sequence::poll_focus_scope);
     b.schedule(stage::REACT_STATUS, "reconnect.poll", |s, _, tx| crate::reconnect::poll(s, tx));
     // Known: `reconnect.poll` calls `session_state::reconnected` mutating `services.session_states`.
     b.schedule(stage::REACT_STATUS, "session_state.poll", |s, _, tx| crate::session_state::poll(s, tx))
@@ -692,7 +692,6 @@ struct DockMorphStamp {
     pending: (u64, u64),
     requests: (u64, u64),
     permission_sent: (u64, u64),
-    composer_secrets: (u64, u64),
     settings: u64,
     dock: (u64, u64),
     source: (u64, u64),
@@ -711,7 +710,6 @@ fn dock_morph_stamp(s: &App) -> DockMorphStamp {
         pending: cell_tv(&s.pending),
         requests: cell_tv(&s.requests),
         permission_sent: (sl.cell_id(&crate::permission::PERMISSION_SENT), sl.version(&crate::permission::PERMISSION_SENT)),
-        composer_secrets: (sl.cell_id(&crate::session::composer::secrets::COMPOSER_SECRETS), sl.version(&crate::session::composer::secrets::COMPOSER_SECRETS)),
         settings: Tracked::version(&s.settings),
         dock: (sl.cell_id(&crate::question::QUESTION), sl.version(&crate::question::QUESTION)),
         source: cell_tv(&s.source),

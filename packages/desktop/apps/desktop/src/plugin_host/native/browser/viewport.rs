@@ -232,7 +232,11 @@ pub(super) fn frame(a: &NodeArgs, app: &App, id: u64, surface: El) -> El {
             .pr(GRIP)
             .pb(GRIP)
             .fill(p.layer1)
-            .child(page);
+            .child(page)
+            .on_magnify(|_: &mut App, _: rune::MagnifyEvent, tx: &mut rune::Tx| {
+                tx.live_only();
+                true
+            });
     };
 
     let area = [area_w, area_h];
@@ -271,4 +275,8 @@ pub(super) fn frame(a: &NodeArgs, app: &App, id: u64, surface: El) -> El {
                 .center()
                 .child(page),
         )
+        .on_magnify(|_: &mut App, _: rune::MagnifyEvent, tx: &mut rune::Tx| {
+            tx.live_only();
+            true
+        })
 }

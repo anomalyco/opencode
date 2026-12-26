@@ -32,11 +32,26 @@ const sourceWatches = Effect.fnUntraced(function* () {
 
   let kept: Set<string> | undefined
 
+  const removeMatching = (type: "file" | "directory", target: string, except?: string): Effect.Effect<void> =>
+    Effect.suspend(() => {
+      const base = key(type, target)
+      const prefix = `${base}\0`
+      const matches = Array.from(watches, ([id]) => id).filter(
+        (id) => id !== except && (id === base || id.startsWith(prefix)),
+      )
+      for (const id of matches) kept?.delete(id)
+      if (except === undefined) kept?.delete(base)
+      return Effect.forEach(matches, (id) => FiberMap.remove(watches, id), { discard: true })
+    })
+
   const watch = Effect.fn("ConfigSkillPlugin.watch")(function* (target: string, type: "file" | "directory") {
     const resolved = path.resolve(target)
     const identity = type === "directory" ? yield* Watcher.directoryIdentity(resolved) : undefined
     const id = key(type, resolved, identity)
     kept?.add(id)
+    // Stop and await any stale watch for the same target before opening the replacement so
+    // @parcel/watcher finishes unsubscribing before the new subscription is created.
+    yield* removeMatching(type, resolved, id)
     yield* watcher
       .subscribe(type === "directory" ? { path: resolved, type, ignore: SkillScan.ignore } : { path: resolved, type })
       .pipe(
@@ -48,15 +63,7 @@ const sourceWatches = Effect.fnUntraced(function* () {
   return {
     watch,
     /** Drops a watch for a target that disappeared, so its re-creation is watched again. */
-    forget: (type: "file" | "directory", target: string) =>
-      Effect.suspend(() => {
-        const base = key(type, target)
-        const prefix = `${base}\0`
-        const matches = Array.from(watches, ([id]) => id).filter((id) => id === base || id.startsWith(prefix))
-        for (const id of matches) kept?.delete(id)
-        kept?.delete(base)
-        return Effect.forEach(matches, (id) => FiberMap.remove(watches, id), { discard: true })
-      }),
+    forget: (type: "file" | "directory", target: string) => removeMatching(type, target),
     /** Retains watches recorded during `effect` and drops only stale entries once it completes. */
     sync: <A, E, R>(effect: Effect.Effect<A, E, R>) =>
       Effect.suspend(() => {
@@ -160,7 +167,7 @@ export const Plugin = define({
           add(Skill.UrlSource.make({ type: "url", url: item }))
           continue
         }
-        const expanded = item.startsWith("~/") ? path.join(global.home, item.slice(2)) : item
+        const expanded = FSUtil.expandHome(item, global.home)
         add(
           Skill.DirectorySource.make({
             type: "directory",
@@ -243,7 +250,7 @@ export const Plugin = define({
         }
         return true
       },
-      (effect, ..._args: [file?: string]) => sources.serialized(effect),
+      (effect, _file?: string) => sources.serialized(effect),
     )
 
     // Editor saves arrive as bursts of watcher events; settle before rescanning once.

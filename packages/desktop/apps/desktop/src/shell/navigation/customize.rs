@@ -77,6 +77,7 @@ fn sort_menu(s: &App) -> Menu {
 }
 
 /// Show on row: toggles that stay open. Server only while more than one server is connected.
+/// Session count is the badge on a folded section's header.
 fn row_menu(s: &App) -> Menu {
     let nav = &s.settings.new_navigation;
     let servers = crate::servers::registry::visible(s).len();
@@ -85,13 +86,14 @@ fn row_menu(s: &App) -> Menu {
         .item(Item::new("navv:toggle:time", t!("navigation.layout.item.time")).checked(nav.show_time).keep_open())
         .item(Item::new("navv:toggle:project", t!("rune.navigation.row.project")).checked(nav.show_project).keep_open())
         .items((servers > 1).then(|| Item::new("navv:toggle:server", t!("rune.navigation.row.server")).checked(nav.show_server).keep_open()))
+        .item(Item::new("navv:toggle:count", t!("rune.navigation.row.count")).checked(nav.show_count).keep_open())
 }
 
 /// Actions: the row's hover buttons, toggles that stay open. Hide picks what its button does:
-/// off, always one choice, or ask each time.
-fn actions_menu(s: &App) -> Menu {
+/// off, always one choice, or ask each time; Manual (open tabs) has no Hide.
+fn actions_menu(s: &App, manual: bool) -> Menu {
     let nav = &s.settings.new_navigation;
-    RowAction::ALL.iter().fold(Menu::new(t!("rune.navigation.view.actions")).min_width(160.0), |m, &a| {
+    RowAction::ALL.iter().filter(|&&a| !(manual && a == RowAction::HideUntilReply)).fold(Menu::new(t!("rune.navigation.view.actions")).min_width(160.0), |m, &a| {
         let on = nav.row_actions.contains(&a);
         if a != RowAction::HideUntilReply {
             return m.item(Item::new(format!("navv:action:{}", a.name()), a.label()).checked(on).keep_open());
@@ -119,7 +121,7 @@ fn manual_menu(s: &App) -> Menu {
     sort_menu(s)
         .submenu_value("navv:manualGroupBy", t!("navigation.setting.groupBy.title"), current.label(), group_by)
         .submenu("navv:row", t!("rune.navigation.view.row"), row_menu(s))
-        .submenu("navv:actions", t!("rune.navigation.view.actions"), actions_menu(s))
+        .submenu("navv:actions", t!("rune.navigation.view.actions"), actions_menu(s, true))
 }
 
 fn build_menu(s: &App) -> Menu {
@@ -137,7 +139,7 @@ fn build_menu(s: &App) -> Menu {
     sort_menu(s)
         .submenu_value("navv:groupBy", t!("navigation.setting.groupBy.title"), eff_group.label(), group_by)
         .submenu("navv:row", t!("rune.navigation.view.row"), row_menu(s))
-        .submenu("navv:actions", t!("rune.navigation.view.actions"), actions_menu(s))
+        .submenu("navv:actions", t!("rune.navigation.view.actions"), actions_menu(s, false))
 }
 
 fn handle_pick(s: &mut App, picked: &str, tx: &mut Tx) {
@@ -181,6 +183,7 @@ fn handle_pick(s: &mut App, picked: &str, tx: &mut Tx) {
         "toggle:time" => s.change_settings(|x| x.new_navigation.show_time = !x.new_navigation.show_time),
         "toggle:project" => s.change_settings(|x| x.new_navigation.show_project = !x.new_navigation.show_project),
         "toggle:server" => s.change_settings(|x| x.new_navigation.show_server = !x.new_navigation.show_server),
+        "toggle:count" => s.change_settings(|x| x.new_navigation.show_count = !x.new_navigation.show_count),
         _ => {}
     }
 }

@@ -20,8 +20,10 @@ use rune::machine::Attempt;
 use session_view::composer::attachments::audio;
 
 use super::transfer::{
-    PreparedUpload, UploadSource, attach_path, execute_upload, fail_prepared_upload, prepare_upload,
+    PreparedUpload, UploadSource, execute_upload, fail_prepared_upload, prepare_upload,
 };
+#[cfg(not(target_arch = "wasm32"))]
+use super::transfer::attach_path;
 use super::{
     AttachmentsHost, Copied, FailKind, Failed, MAX_BYTES, mime_for, native_mime, native_mime_for,
 };
@@ -168,7 +170,7 @@ fn canonical_native_mime(raw: &str) -> Option<&'static str> {
 fn native_mime_for_handle(
     name: &str,
     handle: &rune::FileHandle,
-    input: session_view::pickers::AttachmentInput,
+    input: opencode_kit::model::AttachmentInput,
 ) -> Option<&'static str> {
     if let Some(mime) = native_mime_for(Path::new(name), input) {
         return Some(mime);
@@ -302,6 +304,7 @@ pub fn attach_handles(host: &mut dyn AttachmentsHost, handles: Vec<rune::FileHan
     let live_server = host.live_server();
     let mut jobs = Vec::new();
     for handle in handles {
+        #[cfg(not(target_arch = "wasm32"))]
         if let Some(path) = handle.path() {
             attach_path(host, path);
             continue;

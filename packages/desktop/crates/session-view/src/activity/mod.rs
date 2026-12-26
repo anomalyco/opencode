@@ -9,6 +9,7 @@ pub mod label;
 pub mod notice_glyph;
 pub mod rules;
 pub(crate) mod script_notice;
+pub(crate) mod shell_event;
 pub mod tiles;
 
 use rune::{Color, El, TextStyle, row, text};
@@ -28,8 +29,13 @@ pub fn whisper_tint(p: &Pal) -> Color {
 /// Shared borderless whisper-tint timeline micro-badge (`20 pt` height, `5 pt` inline pad,
 /// `4 pt` radius), centered inside its `center_y()` row like `opencode_ui::keycap` and adding a
 /// high-contrast edge only when `p.forced`.
+#[inline]
 pub fn micro_badge(p: &Pal, key: impl Into<String>, fill: Color, forced_ring: Color, child: El) -> El {
-    let key: String = key.into();
+    micro_badge_inner(p, key.into(), fill, forced_ring, child)
+}
+
+#[inline(never)]
+fn micro_badge_inner(p: &Pal, key: String, fill: Color, forced_ring: Color, child: El) -> El {
     let mut b = row()
         .key(key)
         .h(BADGE_H)
@@ -56,5 +62,5 @@ pub fn tag(p: &Pal, label: &str, danger: bool) -> El {
     } else {
         (whisper_tint(p), p.border, p.muted)
     };
-    micro_badge(p, format!("tag-{label}"), fill, ring, text(label.to_owned()).font(TAG).color(ink))
+    micro_badge_inner(p, ["tag-", label].concat(), fill, ring, text(label).font(TAG).color(ink))
 }

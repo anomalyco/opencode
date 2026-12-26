@@ -485,6 +485,18 @@ impl Host for Tui {
         Some(self.reads.revision.get())
     }
 
+    fn read_revisions(&self) -> Option<opencode_plugin::ReadRevisions> {
+        (self.data.revision() == self.reads.noted.get() && !self.sync_held()).then(|| opencode_plugin::ReadRevisions {
+            sessions: self.reads.sessions_revision.get(),
+            tabs: (
+                self.reads.revision.get(),
+                self.reads.tabs_revision.get(),
+                self.tabs.version(),
+                matches!(self.config().tabs.scope, opencode_local::cli_config::TabsScope::Cwd),
+            ),
+        })
+    }
+
     fn router(&self) -> Option<&opencode_plugin::interact::Router> {
         Some(&self.router)
     }
@@ -769,10 +781,21 @@ pub struct Reads {
     watchers: RefCell<Vec<Weak<Push>>>,
     telling: Cell<bool>,
     revision: Rc<Cell<u64>>,
+    /// Store revision reflected in `sessions_revision` and `tabs_revision`.
+    noted: Cell<u64>,
+    sessions_revision: Cell<u64>,
+    tabs_revision: Cell<u64>,
     counting: RefCell<Vec<Disposer>>,
     server: RefCell<(Option<Location>, Vec<PluginInfo>)>,
     /// What the last change batch changed, for the plugins.
     batch: RefCell<abi::Changed>,
+    /// The session whose transcript the reader scrolled up from its last row, where Quiet's live line is: the one
+    /// session view there is.
+    away: RefCell<Option<SessionID>>,
+    /// Settled live action of Quiet's viewed session while running (shared with `quiet::Pill` and `prompt_footer`).
+    quiet_status: RefCell<Option<(SessionID, String, opencode_tui_ui::motion::ActivityState)>>,
+    /// Active child-session strip, woken alongside `prompt::editor` when `Tail` settles a status while scrolled away.
+    quiet_chrome: RefCell<Weak<crate::subagents::chrome::Inner>>,
     pub(super) panel: RefCell<Option<super::panel::Live>>,
     /// The plugin dialog surface on screen, which one of the same key changes in place.
     pub(super) surface: RefCell<Option<Rc<super::panel::Body>>>,
@@ -883,6 +906,7 @@ impl abi::Read for Reader<'_> {
         self.session(id, |state, id| {
             let jobs = state.jobs(id);
             let owned = state.owned_jobs(&jobs);
+            let (scripts, images, videos) = listed_job_counts(&jobs, id);
             abi::Family {
                 members: state
                     .family(id)
@@ -898,7 +922,9 @@ impl abi::Read for Reader<'_> {
                     .collect(),
                 cost: state.cost(id),
                 shells: state.session_shells(id).len(),
-                scripts: jobs.iter().filter(|job| is_script(job, id)).count(),
+                scripts,
+                images,
+                videos,
             }
         })
     }
@@ -1100,6 +1126,45 @@ impl abi::Read for Reader<'_> {
             let color = theme.decrease(&theme.background.raised.base, 1);
             return Some(Value::from(format!("#{:02x}{:02x}{:02x}{:02x}", color.r, color.g, color.b, color.a)));
         }
+        // Quiet, whose live line counts the background work the footer then leaves out; a constant for the same scan.
+        // Only the built-in footer gets it.
+        const QUIET: &str = super::prompt_footer::QUIET;
+        if name == QUIET {
+            if self.built_in != Some(super::prompt_footer::ID) {
+                return None;
+            }
+            return Some(Value::Bool(crate::routes::session::grouping::quiet(&self.tui.settings.info())));
+        }
+        // Whether the reader scrolled a session's transcript up from Quiet's live line, `session.away.<id>`, where the
+        // footer shows its pill again. Only the built-in footer gets it.
+        if let Some(id) = name.strip_prefix(super::prompt_footer::AWAY) {
+            if self.built_in != Some(super::prompt_footer::ID) {
+                return None;
+            }
+            return Some(Value::Bool(self.tui.reads.away.borrow().as_ref().is_some_and(|away| away.as_str() == id)));
+        }
+        // Settled Quiet live label for `prompt_footer`'s width reservation when scrolled away with no background work.
+        if let Some(id) = name.strip_prefix(super::prompt_footer::STATUS) {
+            if self.built_in != Some(super::prompt_footer::ID) {
+                return None;
+            }
+            let session = SessionID(id.to_owned());
+            let label = self
+                .tui
+                .data
+                .read(|state| crate::routes::session::quiet::working_status(self.tui, state, &session))
+                .map(|(label, _)| label);
+            return label.map(Value::String);
+        }
+        // A session's background work, `session.busy.<id>` as `[agents, scripts, shells, images, videos]`, counted as
+        // Quiet's live line counts it. Only the built-in footer gets it.
+        if let Some(id) = name.strip_prefix(super::sidebar_context::BUSY) {
+            if self.built_in != Some(super::prompt_footer::ID) {
+                return None;
+            }
+            let busy = self.session(id, crate::subagents::Busy::read);
+            return Some(Value::from(vec![busy.agents, busy.scripts, busy.shells, busy.images, busy.videos]));
+        }
         // How the footer draws its context ring, resolved to what this terminal can show; a constant for the same scan.
         const CONTEXT_RING: &str = "session.context_ring";
         if name == CONTEXT_RING {
@@ -1239,6 +1304,90 @@ pub(super) fn fallback_shown(tui: &Tui) -> bool {
 /// session tabs, once the current event is handled.
 pub fn local_changed(tui: &Tui) {
     tui.reads.changed(tui);
+}
+
+/// Records the store revision `seen` for cached heavy script reads (`sessions` and `tabs`).
+pub(crate) fn note_changes(tui: &Tui, seen: u64, changes: &Changes, tab_statuses: bool) {
+    if changes.sessions() || changes.any(Touched::INFO | Touched::STATUS) {
+        tui.reads.sessions_revision.set(tui.reads.sessions_revision.get().wrapping_add(1));
+    }
+    if tab_statuses
+        || changes.sessions()
+        || changes.any(Touched::INFO | Touched::STATUS | Touched::PENDING | Touched::PERMISSIONS | Touched::FORMS)
+    {
+        tui.reads.tabs_revision.set(tui.reads.tabs_revision.get().wrapping_add(1));
+    }
+    tui.reads.noted.set(seen);
+}
+
+/// Marks the cached `tabs` snapshot stale when the active route changes.
+pub(crate) fn note_route_changed(tui: &Tui) {
+    tui.reads.tabs_revision.set(tui.reads.tabs_revision.get().wrapping_add(1));
+}
+
+/// Records whether the reader scrolled `session`'s transcript up from its last row, where Quiet's live line is. The
+/// prompt footer reads it as it draws; no other plugin hears of it.
+pub fn scrolled_away(tui: &Tui, session: &SessionID, away: bool) {
+    let mut current = tui.reads.away.borrow_mut();
+    if away {
+        *current = Some(session.clone());
+    } else if current.as_ref() == Some(session) {
+        *current = None;
+    }
+}
+
+/// Whether the reader is currently scrolled away from Quiet's live line in `session`.
+pub fn is_scrolled_away(tui: &Tui, session: &SessionID) -> bool {
+    tui.reads.away.borrow().as_ref() == Some(session)
+}
+
+/// Records the settled Quiet live action for `session`; returns `true` if it changed.
+pub fn set_quiet_status(
+    tui: &Tui,
+    session: &SessionID,
+    status: Option<(String, opencode_tui_ui::motion::ActivityState)>,
+) -> bool {
+    let mut current = tui.reads.quiet_status.borrow_mut();
+    let next = status.map(|(label, state)| (session.clone(), label, state));
+    match next {
+        Some(entry) if current.as_ref() != Some(&entry) => {
+            *current = Some(entry);
+            true
+        }
+        None if current.as_ref().is_some_and(|(id, _, _)| id == session) => {
+            *current = None;
+            true
+        }
+        _ => false,
+    }
+}
+
+/// Returns the settled Quiet live action recorded for `session`, if any.
+pub fn quiet_status(tui: &Tui, session: &SessionID) -> Option<(String, opencode_tui_ui::motion::ActivityState)> {
+    let current = tui.reads.quiet_status.borrow();
+    let (id, label, state) = current.as_ref()?;
+    (id == session).then(|| (label.clone(), *state))
+}
+
+/// Registers the mounted child-session strip for Quiet pill refreshes.
+pub(crate) fn set_quiet_chrome(tui: &Tui, chrome: Weak<crate::subagents::chrome::Inner>) {
+    *tui.reads.quiet_chrome.borrow_mut() = chrome;
+}
+
+/// Clears the mounted child-session strip registration only if it still points at `chrome`.
+pub(crate) fn clear_quiet_chrome(tui: &Tui, chrome: &Weak<crate::subagents::chrome::Inner>) {
+    let mut slot = tui.reads.quiet_chrome.borrow_mut();
+    if Weak::ptr_eq(&slot, chrome) {
+        *slot = Weak::new();
+    }
+}
+
+/// Refreshes the mounted child-session strip's Quiet footer pill after a debounced settle tick.
+pub(crate) fn refresh_quiet_chrome(tui: &Tui) {
+    let chrome = tui.reads.quiet_chrome.borrow().upgrade();
+    if let Some(chrome) = chrome {
+        chrome.tell_footer(tui, &abi::Changed { local: true, ..abi::Changed::default() });
+    }
 }
 
 fn status(status: opencode_store::SessionStatus) -> abi::SessionStatus {
@@ -1810,9 +1959,29 @@ pub fn markdown_in(tui: &Tui, theme: &Theme, renderers: &CodeBlockRenderers) -> 
     opencode_tui_ui::markdown::view(&tui.app, theme, &syntax, renderers, conceal, false)
 }
 
-/// A Code Mode script the session itself runs (the prompt footer's and the Scripts tab's count).
-pub(crate) fn is_script(job: &opencode_api::generated::JobInfo, session: &SessionID) -> bool {
-    matches!(job, opencode_api::generated::JobInfo::Codemode(_)) && job.session_id() == session.0
+/// A background job the session itself runs that appears in the prompt footer and the Jobs tab (TS `listedJobs`).
+pub(crate) fn is_listed_job(job: &opencode_api::generated::JobInfo, session: &SessionID) -> bool {
+    use opencode_api::generated::{JobInfo, JobStatus};
+    job.session_id() == session.0
+        && job.status() == Some(&JobStatus::Running)
+        && matches!(job, JobInfo::Codemode(_) | JobInfo::Image(_) | JobInfo::Video(_))
+}
+
+/// Counts `session`'s own running background jobs matching [`is_listed_job`] as `(scripts, images, videos)`.
+pub(crate) fn listed_job_counts(
+    jobs: &[&opencode_api::generated::JobInfo],
+    session: &SessionID,
+) -> (usize, usize, usize) {
+    let (mut scripts, mut images, mut videos) = (0, 0, 0);
+    for job in jobs.iter().copied().filter(|job| is_listed_job(job, session)) {
+        match job {
+            opencode_api::generated::JobInfo::Codemode(_) => scripts += 1,
+            opencode_api::generated::JobInfo::Image(_) => images += 1,
+            opencode_api::generated::JobInfo::Video(_) => videos += 1,
+            _ => {}
+        }
+    }
+    (scripts, images, videos)
 }
 
 #[cfg(test)]

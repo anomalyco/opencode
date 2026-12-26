@@ -59,8 +59,11 @@ pub(crate) fn apply_worker_cmd(
             return true;
         }
         WorkerCmd::Key(key) => {
-            screen.note_user_input(Instant::now());
-            out_bytes.extend_from_slice(&screen.core.encode_key(&key));
+            let encoded = screen.core.encode_key(&key);
+            if !encoded.is_empty() {
+                screen.note_user_input(Instant::now());
+                out_bytes.extend_from_slice(&encoded);
+            }
             return true;
         }
         WorkerCmd::Mouse(mouse) => {
@@ -140,7 +143,10 @@ pub(crate) fn apply_worker_cmd(
         WorkerCmd::Exit(code) => shared.set_status(SessionStatus::Exited { code }),
         WorkerCmd::Find(needle) => screen.core.find(needle.as_deref()),
         WorkerCmd::FindStep(older) => screen.core.find_step(older),
-        WorkerCmd::ClearScrollback => screen.core.clear_scrollback(),
+        WorkerCmd::ClearScreen => {
+            screen.core.clear_screen();
+            *shared.selected_text.lock() = screen.core.selected_text();
+        }
     }
     dirty.mark_immediate();
     true

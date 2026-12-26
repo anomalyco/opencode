@@ -103,7 +103,9 @@ impl Hex {
 
     pub fn connect_at(file: &Path, source: &str) -> Result<Hex, String> {
         let off = || NOT_RUNNING.to_owned();
-        let v: Value = serde_json::from_slice(&std::fs::read(file).map_err(|_| off())?).map_err(|_| off())?;
+        let bytes = std::fs::read(file).map_err(|_| off())?;
+        let text = std::str::from_utf8(&bytes).map_err(|_| off())?;
+        let v: Value = serde_json::from_str(text).map_err(|_| off())?;
         let (Some(port), Some(token)) = (v["port"].as_u64(), v["token"].as_str()) else { return Err(off()) };
         let base = format!("http://127.0.0.1:{port}");
         let agent = net_trust::build_agent(net_trust::agent_config_for(&base).http_status_as_error(false).build());

@@ -79,7 +79,13 @@ impl Parts {
         }
     }
 
+    #[inline]
     pub(super) fn write_gens(&self, mut f: impl FnMut(u64)) {
+        self.write_gens_in(&mut f);
+    }
+
+    #[inline(never)]
+    fn write_gens_in(&self, f: &mut dyn FnMut(u64)) {
         match &self.gens {
             PartGens::Empty => {}
             PartGens::Uniform(base) => {
@@ -290,7 +296,13 @@ impl Parts {
     }
 
     /// Visits each part mutably; bumps `part_gen` for every slot where `f` returns `true`.
+    #[inline]
     pub fn update_each(&mut self, mut f: impl FnMut(usize, &mut Part) -> bool) -> bool {
+        self.update_each_in(&mut f)
+    }
+
+    #[inline(never)]
+    fn update_each_in(&mut self, f: &mut dyn FnMut(usize, &mut Part) -> bool) -> bool {
         let mut any = false;
         let items_len = self.items.len();
         for (i, item) in self.items.iter_mut().enumerate() {
@@ -302,7 +314,13 @@ impl Parts {
         any
     }
 
+    #[inline]
     pub fn retain(&mut self, mut f: impl FnMut(&Part) -> bool) {
+        self.retain_in(&mut f);
+    }
+
+    #[inline(never)]
+    fn retain_in(&mut self, f: &mut dyn FnMut(&Part) -> bool) {
         if self.items.is_empty() {
             self.gens = PartGens::Empty;
             return;

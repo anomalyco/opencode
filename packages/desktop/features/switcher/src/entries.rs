@@ -1,15 +1,16 @@
 //! Palette entry construction, ranking, filtering, and keyboard list navigation.
 
-use std::collections::HashMap;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::sync::Arc;
 
 use opencode_kit::model::SessionInfo;
 use opencode_kit::servers::ServerKey;
+use opencode_search::case_fold::{LowerQuery, lower_query};
 use opencode_search::file_rank::{file_tab_path, parse_path_and_line};
 use opencode_search::query::{Highlight, cycle};
 use opencode_ui::keymap::Bind;
 use rune::{Chord, Key, KeyEvent, Tx};
+use rustc_hash::FxHashMap;
 
 use crate::{PaletteCommand, SwitcherHost, SwitcherMode, project_or_dir, quick_open, search_index, servers, session_index, shown};
 
@@ -39,8 +40,12 @@ pub enum Action {
     Session(String),
     /// A session on another server (`⇧⌘F` searches them all).
     RemoteSession { server: ServerKey, id: String },
-    /// A project's folder on a server, where Quick Open starts a new session.
-    Project { server: ServerKey, directory: String },
+    /// A project on a server: picking it updates the project filter (`scope::choose`).
+    Project { server: ServerKey, id: String, directory: String },
+    /// Clears the active project filter inside the inline project picker.
+    AllProjects,
+    /// A new session in a project's folder: the first row of the Sessions tab narrowed to it.
+    NewSession { server: ServerKey, directory: String },
     /// A command's id in the host command catalog.
     Command(&'static str),
     /// A workspace file's path, from the session's folder.
@@ -75,6 +80,7 @@ pub struct Entry {
 struct MatchesStamp {
     mode: SwitcherMode,
     is_home: bool,
+    unified: bool,
     locale: &'static str,
     sessions_ver: (u64, u64),
     projects_ver: (u64, u64),
@@ -86,6 +92,8 @@ struct MatchesStamp {
     loaded_len: usize,
     files_settled_rev: u64,
     remotes_hash: u64,
+    filter_hash: u64,
+    picking: bool,
 }
 
 /// Per-switcher cache of ranked [`matches_for`] results and [`crate::order::Order::present`] output,
@@ -127,6 +135,7 @@ fn matches_stamp(host: &dyn SwitcherHost) -> Option<MatchesStamp> {
     Some(MatchesStamp {
         mode: sw.mode,
         is_home: host.is_home(),
+        unified: host.unified_search(),
         locale: opencode_i18n::locale().id(),
         sessions_ver: host.sessions_version(),
         projects_ver: host.projects_version(),
@@ -136,6 +145,12 @@ fn matches_stamp(host: &dyn SwitcherHost) -> Option<MatchesStamp> {
         loaded_len: sw.loaded.len(),
         files_settled_rev: sw.files_settled_rev,
         remotes_hash: rh.finish(),
+        filter_hash: {
+            let mut fh = DefaultHasher::new();
+            sw.filter.hash(&mut fh);
+            fh.finish()
+        },
+        picking: crate::scope::picking(host),
     })
 }
 
@@ -187,38 +202,57 @@ fn subsequence(hay: &str, needle: &str) -> bool {
     needle.chars().all(|c| letters.any(|h| h == c))
 }
 
-/// Case-insensitive subsequence match against an already-lowercased `needle_lower`.
-fn subsequence_fold(hay: &str, needle_lower: &str) -> bool {
-    if hay.is_ascii() && needle_lower.is_ascii() {
-        let mut bytes = hay.bytes();
-        return needle_lower.bytes().all(|n| bytes.any(|h| h.to_ascii_lowercase() == n));
-    }
-    subsequence(&hay.to_lowercase(), needle_lower)
+/// Only `İ` (`U+0130` -> `"i\u{0307}"`) and `K` (`U+212A` -> `"k"`) lowercase from non-ASCII into
+/// ASCII under `str::to_lowercase` (matching `opencode_search::case_fold`).
+#[inline]
+fn ascii_fold_safe(lower_ascii: &str) -> bool {
+    !lower_ascii.bytes().any(|b| matches!(b, b'i' | b'k'))
 }
 
-/// Case-insensitive substring check against an already-lowercased `needle_lower`:
-/// zero-alloc ASCII byte scan when both strings are ASCII, Unicode fallback otherwise.
-pub(crate) fn contains_fold(hay: &str, needle_lower: &str) -> bool {
+/// Case-insensitive subsequence match against an already-lowercased `needle_lower`.
+fn subsequence_fold(hay: &str, needle_lower: &str) -> bool {
     if needle_lower.is_empty() {
         return true;
     }
-    if hay.is_ascii() && needle_lower.is_ascii() {
-        let nb = needle_lower.as_bytes();
-        return hay.as_bytes().windows(nb.len()).any(|w| w.eq_ignore_ascii_case(nb));
+    if needle_lower.is_ascii() {
+        if ascii_fold_safe(needle_lower) || hay.is_ascii() {
+            let mut bytes = hay.bytes();
+            return needle_lower.bytes().all(|n| bytes.any(|h| h.to_ascii_lowercase() == n));
+        }
+    } else if hay.is_ascii() {
+        return false;
+    } else if hay.contains('Σ') {
+        // Contextual final sigma (`Σ` -> `ς` vs `σ`) is the only case where `str::to_lowercase`
+        // differs from streaming `char::to_lowercase`.
+        return subsequence(&hay.to_lowercase(), needle_lower);
     }
-    hay.to_lowercase().contains(needle_lower)
+    let mut letters = hay.chars().flat_map(char::to_lowercase);
+    needle_lower.chars().all(|c| letters.any(|h| h == c))
 }
 
-/// Case-insensitive prefix check against an already-lowercased `needle_lower`:
-/// zero-alloc ASCII byte slice check when both strings are ASCII, Unicode fallback otherwise.
+/// Case-insensitive substring check against an already-lowercased `needle_lower`, delegating to
+/// [`opencode_search::case_fold::contains_fold`].
+#[inline]
+pub(crate) fn contains_fold(hay: &str, needle_lower: &str) -> bool {
+    opencode_search::case_fold::contains_fold(hay, needle_lower)
+}
+
+/// Case-insensitive prefix check against an already-lowercased `needle_lower`.
 fn starts_with_fold(hay: &str, needle_lower: &str) -> bool {
     if needle_lower.is_empty() {
         return true;
     }
-    if hay.is_ascii() && needle_lower.is_ascii() {
-        return hay.as_bytes().get(..needle_lower.len()).is_some_and(|p| p.eq_ignore_ascii_case(needle_lower.as_bytes()));
+    if needle_lower.is_ascii() {
+        if ascii_fold_safe(needle_lower) || hay.is_ascii() {
+            return hay.as_bytes().get(..needle_lower.len()).is_some_and(|p| p.eq_ignore_ascii_case(needle_lower.as_bytes()));
+        }
+    } else if hay.is_ascii() {
+        return false;
+    } else if hay.contains('Σ') {
+        return hay.to_lowercase().starts_with(needle_lower);
     }
-    hay.to_lowercase().starts_with(needle_lower)
+    let mut chars = hay.chars().flat_map(char::to_lowercase);
+    needle_lower.chars().all(|c| chars.next() == Some(c))
 }
 
 fn matches_lower(e: &Entry, q: &str) -> bool {
@@ -229,7 +263,7 @@ fn matches_lower(e: &Entry, q: &str) -> bool {
         Action::Session(id) | Action::RemoteSession { id, .. } => (id.as_str(), ""),
         Action::Command(_) | Action::Setting(_) => ("", e.group),
         Action::File(path) => (path.as_str(), e.group),
-        Action::Project { .. } => ("", ""),
+        Action::Project { .. } | Action::AllProjects | Action::NewSession { .. } => ("", ""),
     };
     if let Some(exact) = crate::parse_session_id(q)
         && id == exact
@@ -244,20 +278,25 @@ fn matches_lower(e: &Entry, q: &str) -> bool {
 /// match every session).
 pub fn matches(e: &Entry, q: &str) -> bool {
     let q = q.trim();
-    q.is_empty() || matches_lower(e, &q.to_lowercase())
+    q.is_empty() || matches_lower(e, &lower_query(q))
 }
 
-/// `rankCommandPaletteEntries`: commands lead, then projects, sessions (open tabs first, then the
-/// newest), settings and files.
-pub fn rank(entries: Vec<Entry>) -> Vec<Entry> {
+/// `rankCommandPaletteEntries`: commands lead, then projects, sessions (those whose title holds
+/// `q` ahead of those only their messages or a looser match found, then open tabs first, then
+/// the newest), settings and files.
+pub fn rank(entries: Vec<Entry>, q: &str) -> Vec<Entry> {
     let kind = |e: &Entry| match e.action {
         Action::Command(_) => 0u8,
-        Action::Project { .. } => 1,
+        Action::Project { .. } | Action::AllProjects | Action::NewSession { .. } => 1,
         Action::Session(_) | Action::RemoteSession { .. } => 2,
         Action::Setting(_) => 3,
         Action::File(_) => 4,
     };
-    let sessions = |a: &Entry, b: &Entry| if kind(a) == 2 && kind(b) == 2 { b.open.cmp(&a.open).then(b.updated.cmp(&a.updated)) } else { std::cmp::Ordering::Equal };
+    let q_lower = lower_query(q.trim());
+    let titled = |e: &Entry| !q_lower.is_empty() && contains_fold(&e.title, &q_lower);
+    let sessions = |a: &Entry, b: &Entry| {
+        if kind(a) == 2 && kind(b) == 2 { titled(b).cmp(&titled(a)).then(b.open.cmp(&a.open)).then(b.updated.cmp(&a.updated)) } else { std::cmp::Ordering::Equal }
+    };
     let mut indexed: Vec<(usize, Entry)> = entries.into_iter().enumerate().collect();
     indexed.sort_unstable_by(|(ia, a), (ib, b)| kind(a).cmp(&kind(b)).then_with(|| sessions(a, b)).then_with(|| ia.cmp(ib)));
     indexed.into_iter().map(|(_, e)| e).collect()
@@ -313,35 +352,42 @@ pub fn project_label(host: &dyn SwitcherHost, s: &SessionInfo) -> String {
     project_or_dir(host.project_for_session(s), &s.directory)
 }
 
-/// Loaded root sessions and `extra` server matches, newest metadata winning, newest first.
-pub fn merged_roots<'a>(sessions: &'a [SessionInfo], extra: &'a [SessionInfo]) -> Vec<&'a SessionInfo> {
-    let mut by_id: HashMap<&str, &SessionInfo> = HashMap::new();
-    // Strictly newer wins so live-updated `sessions` records win equal-timestamp ties over
-    // cached `extra` snapshots (such as Home's selected-project cache).
+/// Deduplicates root sessions in `sessions` plus `extra` (strictly newer `updated` winning so
+/// live `sessions` beat equal-timestamp cached `extra` rows) and sorts once by `active_ms`
+/// descending, then by UTF-16 code units of `id`.
+fn merged_roots_by<'a>(
+    sessions: &'a [SessionInfo],
+    extra: &'a [SessionInfo],
+    active_ms: impl Fn(&SessionInfo) -> i64,
+) -> Vec<&'a SessionInfo> {
+    let cap = sessions.iter().filter(|s| s.parent.is_none()).count().saturating_add(extra.len());
+    let mut by_id: FxHashMap<&'a str, &'a SessionInfo> = FxHashMap::with_capacity_and_hasher(cap, Default::default());
     for s in sessions.iter().filter(|s| s.parent.is_none()).chain(extra) {
         if by_id.get(s.id.as_str()).is_none_or(|old| s.updated > old.updated) {
             by_id.insert(&s.id, s);
         }
     }
-    let mut all: Vec<&SessionInfo> = by_id.into_values().collect();
-    // `compareSessionTime` (`shell/layout/helpers.ts`): newest `updated ?? created` first,
-    // then by id, a code unit at a time.
-    all.sort_unstable_by(|a, b| b.active_ms().cmp(&a.active_ms()).then_with(|| a.id.encode_utf16().cmp(b.id.encode_utf16())));
-    all
+    let mut all: Vec<(i64, &'a SessionInfo)> = by_id.into_values().map(|s| (active_ms(s), s)).collect();
+    // Newest activity first, then by id, a code unit at a time (unique IDs make this a strict total order).
+    all.sort_unstable_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.id.encode_utf16().cmp(b.1.id.encode_utf16())));
+    all.into_iter().map(|(_, s)| s).collect()
+}
+
+/// Loaded root sessions and `extra` server matches, newest metadata winning, newest first.
+pub fn merged_roots<'a>(sessions: &'a [SessionInfo], extra: &'a [SessionInfo]) -> Vec<&'a SessionInfo> {
+    merged_roots_by(sessions, extra, SessionInfo::active_ms)
 }
 
 /// Convenience wrapper over [`merged_roots`] reading the host's loaded sessions and ordering by
 /// the host's recency timestamp (`SwitcherHost::session_active_ms`).
 pub fn merged_roots_for<'a>(host: &'a dyn SwitcherHost, extra: &'a [SessionInfo]) -> Vec<&'a SessionInfo> {
-    let mut all = merged_roots(host.sessions(), extra);
-    all.sort_unstable_by(|a, b| host.session_active_ms(b).cmp(&host.session_active_ms(a)).then_with(|| a.id.encode_utf16().cmp(b.id.encode_utf16())));
-    all
+    merged_roots_by(host.sessions(), extra, |s| host.session_active_ms(s))
 }
 
 /// The session whose folder the palette searches for files: Desktop lists files only where
 /// the palette opens over a session (`DialogCommandPalette`), not on Home.
 pub(crate) fn files_session(host: &dyn SwitcherHost) -> Option<&str> {
-    if host.switcher().mode == SwitcherMode::All { host.active_session_id() } else { None }
+    if host.switcher().mode == SwitcherMode::All && !crate::scope::picking(host) { host.active_session_id() } else { None }
 }
 
 fn cached_matches_with_stamp(host: &dyn SwitcherHost, q: &str, stamp: Option<MatchesStamp>) -> Arc<[Entry]> {
@@ -430,12 +476,15 @@ pub(crate) fn empty(host: &dyn SwitcherHost) -> shown::Empty {
 /// A search for the typed query is still out: the server's sessions (live, after its pause)
 /// or the folder's files.
 pub(crate) fn searching(host: &dyn SwitcherHost) -> bool {
+    if crate::scope::picking(host) {
+        return false;
+    }
     let sw = host.switcher();
     let q = sw.query();
     // A source that hasn't heard the typed query yet is about to search it.
     let sessions = asks_sessions(host, q) && (sw.sessions.query() != Some(q) || sw.sessions.loading());
     // A large list's index is still building for a typed query.
-    let index = sw.mode != SwitcherMode::Commands && !q.trim().is_empty() && search_index::is_building(host);
+    let index = sw.mode != SwitcherMode::Commands && !(sw.mode == SwitcherMode::QuickOpen && host.unified_search()) && !q.trim().is_empty() && search_index::is_building_for_switcher(host);
     let files = files_session(host).is_some() && {
         let clean = parse_path_and_line(q).0;
         !clean.is_empty() && (sw.files.query() != Some(clean.as_str()) || sw.files.loading())
@@ -443,26 +492,52 @@ pub(crate) fn searching(host: &dyn SwitcherHost) -> bool {
     sessions || index || files || servers::remotes_searching(host, q)
 }
 
-/// Whether the server's session search asks about `q`: live, not on commands alone, and
-/// typed or the archived list (archived sessions aren't loaded, so it lists the newest with
-/// no query).
+/// Whether the server's session search asks about `q`: live, not on commands or projects alone,
+/// and typed, the archived list (archived sessions aren't loaded, so it lists the newest with
+/// no query), or narrowed to a project (whose older sessions may not be loaded).
 pub(crate) fn asks_sessions(host: &dyn SwitcherHost, q: &str) -> bool {
     let mode = host.switcher().mode;
-    mode != SwitcherMode::Commands && host.live_server().is_some() && (!q.is_empty() || mode == SwitcherMode::Archived)
+    mode != SwitcherMode::Commands
+        && !(mode == SwitcherMode::QuickOpen && host.unified_search())
+        && !crate::scope::picking(host)
+        && host.live_server().is_some()
+        && (!q.is_empty() || mode == SwitcherMode::Archived || (mode == SwitcherMode::Sessions && host.unified_search()) || crate::scope::active(host).is_some())
 }
 
 /// Everything matching `q`: commands, sessions, settings and files.
 pub(crate) fn matches_for(host: &dyn SwitcherHost, q: &str) -> Vec<Entry> {
+    if let Some(pq) = crate::scope::pick_query(host) {
+        return crate::scope::picker_entries(host, pq);
+    }
     let sw = host.switcher();
     let all = host.palette_commands_arc();
+    let commands_group = opencode_i18n::t!("palette.group.commands");
     let command = |c: &PaletteCommand| Entry {
         hint: c.hint,
         chord: c.chord,
-        ..row(format!("command:{}", c.id), Action::Command(c.id), c.title.clone(), c.description.clone(), opencode_i18n::t!("palette.group.commands"))
+        ..row(format!("command:{}", c.id), Action::Command(c.id), c.title.clone(), c.description.clone(), commands_group)
     };
     if sw.mode == SwitcherMode::Commands {
-        let q_lower = q.trim().to_lowercase();
-        return all.iter().filter(|c| c.id != COMMAND_SEARCH_ID).map(command).filter(|e| matches_lower(e, &q_lower)).collect();
+        let trimmed = q.trim();
+        let query = LowerQuery::new(trimmed);
+        // `Action::Command` has `id = ""` in `matches_lower`, so `parse_session_id` cannot match it.
+        let match_all = trimmed.is_empty() || query.matches(commands_group);
+        return all
+            .iter()
+            .filter(|c| c.id != COMMAND_SEARCH_ID && (match_all || query.matches(&c.title) || query.matches(&c.description)))
+            .map(command)
+            .collect();
+    }
+    // The unified dialog's Projects tab: projects alone, their sessions have a tab of their own.
+    if sw.mode == SwitcherMode::QuickOpen && host.unified_search() {
+        return quick_open::projects(host, q);
+    }
+    if sw.mode == SwitcherMode::Sessions && host.unified_search() {
+        let active_group = if q.is_empty() { opencode_i18n::t!("palette.group.recentSessions") } else { opencode_i18n::t!("home.sessions.search.sessions") };
+        let archived_group = opencode_i18n::t!("sidebar.inbox.section.archived");
+        let active = searched_sessions(host, q, active_group, Listed::Active, session_index::session_matches(host, q, active_group, Listed::Active));
+        let archived = searched_sessions(host, q, archived_group, Listed::Archived, session_index::session_matches(host, q, archived_group, Listed::Archived));
+        return crate::scope::new_session(host, q, active_group).into_iter().chain(active).chain(archived).collect();
     }
     let archived = sw.mode == SwitcherMode::Archived;
     let group = match () {
@@ -474,14 +549,17 @@ pub(crate) fn matches_for(host: &dyn SwitcherHost, q: &str) -> Vec<Entry> {
     // A project's tasks live in its inbox.
     let sessions = session_index::session_matches(host, q, group, listed);
     match sw.mode {
-        // Beyond Desktop, where archived sessions show only once something is typed
-        // (`palette.ts:435-441`): the recent rows end with the way to the archived ones.
-        SwitcherMode::Sessions if q.is_empty() => {
+        // Without the unified dialog (`unified_search`), as before it: the recent rows end with the
+        // way to the archived ones (beyond Desktop, `palette.ts:435-441`), and Quick Open lists
+        // projects ahead of their sessions (`DialogSessionSearch`'s `items`).
+        SwitcherMode::Sessions if q.is_empty() && !host.unified_search() => {
             return searched_sessions(host, q, group, listed, sessions).into_iter().chain(archived_entry(host)).collect();
         }
-        SwitcherMode::Sessions | SwitcherMode::Archived => return searched_sessions(host, q, group, listed, sessions),
-        // Projects ahead of the sessions (`DialogSessionSearch`'s `items`).
         SwitcherMode::QuickOpen => return quick_open::projects(host, q).into_iter().chain(searched_sessions(host, q, group, listed, sessions)).collect(),
+        SwitcherMode::Sessions | SwitcherMode::Archived => {
+            let found = searched_sessions(host, q, group, listed, sessions);
+            return crate::scope::new_session(host, q, group).into_iter().chain(found).collect();
+        }
         SwitcherMode::All | SwitcherMode::Commands => {}
     }
     let all_sessions = if !host.switcher().remotes.is_empty() {
@@ -500,19 +578,24 @@ pub(crate) fn matches_for(host: &dyn SwitcherHost, q: &str) -> Vec<Entry> {
         };
         return common.into_iter().chain(recent_files(host)).chain(all_sessions.into_iter().take(RECENT)).collect();
     }
-    let q_lower = q.trim().to_lowercase();
+    let trimmed = q.trim();
+    let q_lower = lower_query(trimmed);
+    let query = LowerQuery::new(&q_lower);
+    let match_all_commands = trimmed.is_empty() || query.matches(commands_group);
     let found: Vec<Entry> = all
         .iter()
+        .filter(|c| match_all_commands || query.matches(&c.title) || query.matches(&c.description))
         .map(command)
-        .filter(|e| matches_lower(e, &q_lower))
+        .chain(quick_open::projects(host, q).into_iter().take(if host.unified_search() && crate::scope::active(host).is_none() { RECENT } else { 0 }))
         .chain(all_sessions)
         .chain(settings_entries(host, q, &q_lower))
         .chain(found_files(host, q))
         .collect();
-    rank(found)
+    rank(found, q)
 }
 
-/// `sessions` and every other server's matches, newest first; with no query, the newest `limit`.
+/// `sessions` and every other server's matches: those whose title holds `q` first, then newest
+/// first; with no query, the newest `limit`.
 fn every_server(host: &dyn SwitcherHost, q: &str, group: &'static str, listed: Listed, sessions: Vec<Entry>, limit: usize) -> Vec<Entry> {
     let tag = servers::own_tag(host);
     let located = sessions.into_iter().map(|e| Entry { description: servers::located(&e.description, tag.as_deref()), ..e });
@@ -521,7 +604,9 @@ fn every_server(host: &dyn SwitcherHost, q: &str, group: &'static str, listed: L
         rows.select_nth_unstable_by(limit, cmp_updated_desc);
         rows.truncate(limit);
     }
-    rows.sort_unstable_by(cmp_updated_desc);
+    let q_lower = lower_query(q.trim());
+    let titled = |e: &Entry| !q_lower.is_empty() && contains_fold(&e.title, &q_lower);
+    rows.sort_unstable_by(|a, b| titled(&b.1).cmp(&titled(&a.1)).then_with(|| cmp_updated_desc(a, b)));
     rows.into_iter().map(|(_, e)| e).collect()
 }
 
@@ -529,16 +614,24 @@ fn cmp_updated_desc((ia, a): &(usize, Entry), (ib, b): &(usize, Entry)) -> std::
     b.updated.cmp(&a.updated).then_with(|| ia.cmp(ib))
 }
 
-/// The session search's rows: every server's, newest first, or the first few with no query.
+/// The session search's rows: every server's, newest first, or the newest with no query.
 fn searched_sessions(host: &dyn SwitcherHost, q: &str, group: &'static str, listed: Listed, sessions: Vec<Entry>) -> Vec<Entry> {
+    let recent = recent_limit(host);
     if !host.switcher().remotes.is_empty() {
         // Every server's sessions, newest first (`session-search.tsx:73-79`).
-        return every_server(host, q, group, listed, sessions, RECENT_SESSIONS);
+        return every_server(host, q, group, listed, sessions, recent);
     }
     if q.is_empty() {
-        return sessions.into_iter().take(RECENT_SESSIONS).collect();
+        return sessions.into_iter().take(recent).collect();
     }
-    rank(sessions)
+    rank(sessions, q)
+}
+
+/// How many of the newest sessions an empty query lists: the unified dialog's session tabs are
+/// where to look over them; the palette lists a few under its commands.
+pub(crate) fn recent_limit(host: &dyn SwitcherHost) -> usize {
+    let tab = matches!(host.switcher().mode, SwitcherMode::Sessions | SwitcherMode::Archived);
+    if tab && host.unified_search() { MATCHES } else { RECENT_SESSIONS }
 }
 
 /// The "Show archived sessions" command as the empty session search's last row, under Archived.
@@ -598,7 +691,7 @@ fn found_files(host: &dyn SwitcherHost, q: &str) -> Vec<Entry> {
     if found.is_some_and(|f| f.query == clean) {
         return found.into_iter().flat_map(|f| f.items.iter().cloned()).map(file_entry).collect();
     }
-    let needle = clean.to_lowercase();
+    let needle = lower_query(&clean);
     let found = found.into_iter().flat_map(|f| f.items.iter()).filter(|p| subsequence_fold(p, &needle));
     let known = host.local_workspace_files(sid, &clean, MATCHES);
     let mut out: Vec<String> = Vec::new();

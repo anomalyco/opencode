@@ -5,9 +5,10 @@
 
 mod coalesce;
 mod fanout;
+mod filter;
 
 use std::collections::{HashSet, VecDeque};
-use std::sync::atomic::{AtomicU8, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::sync::mpsc::{Receiver, TryRecvError, channel};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
@@ -17,7 +18,8 @@ use crate::async_task::AsyncQueue;
 use rune_core::time::Instant;
 
 pub use self::coalesce::{CoalesceOutcome, try_coalesce_delta, try_coalesce_stream_event};
-use self::coalesce::{is_coalesce_barrier, try_coalesce_stream_event_from};
+pub use self::filter::SseStreamFilter;
+use self::coalesce::{ProgressPrep, is_coalesce_barrier, try_coalesce_stream_event_from};
 use self::fanout::{deliver_batch, deliver_one};
 #[cfg(target_arch = "wasm32")]
 use super::web::{WebStreamHandle, start_events as start_web_events};
@@ -30,6 +32,10 @@ use super::{Incoming, Request, Server, Write};
 const SUB_QUEUE_SHRINK_TRIGGER: usize = 64;
 /// Retained capacity floor after shrinking an oversized subscriber queue.
 const SUB_QUEUE_SHRINK_FLOOR: usize = 16;
+/// Queued-entry and deferred-payload caps that force a wake so obstructed queues stay bounded.
+const DEFERRED_WAKE_MAX_ENTRIES: usize = 256;
+const DEFERRED_WAKE_MAX_BYTES: usize = 512 * 1024;
+const DEFERRED_EVENT_MAX_NODES: usize = 4_096;
 
 /// Lock-free subscriber queue state bits stored in `AtomicU8`.
 const QUEUE_NON_EMPTY: u8 = 1;
@@ -56,6 +62,7 @@ enum Fan {
     Open {
         subs: Vec<Sub>,
         inbox: Receiver<Incoming>,
+        prep: ProgressPrep,
     },
     /// Nowhere: the hub dropped, its inbox closed, and its socket closes on the shared poller.
     Closed,
@@ -64,6 +71,8 @@ enum Fan {
 /// Outcome of pushing a message or batch into one subscriber's coalescing queue.
 enum SendOutcome {
     Sent,
+    /// Coalescable-only delivery queued while `wake_on_coalescable` is `false`; skip wake.
+    Deferred,
     Quiet,
     Closed,
 }
@@ -106,8 +115,10 @@ struct SubQueue {
     /// `barrier_gen` of each queued item (strictly parallel to `items`), preserving coalescing
     /// barriers across all `Incoming` variants.
     item_gens: VecDeque<u64>,
-    /// Non-quiet stream deliveries accumulated since this subscriber last drained empty.
+    /// Waking stream deliveries accumulated since this subscriber last drained empty.
     unpolled_batches: u64,
+    /// Approximate coalescable payload bytes queued since the last wake or drain.
+    deferred_bytes: usize,
     /// Monotonic barrier generation; incremented on every filtered-out barrier regardless of
     /// whether `items` is empty or non-empty.
     barrier_gen: u64,
@@ -138,10 +149,18 @@ impl SubQueue {
         self.current_gen_floor = self.items.len();
     }
 
-    fn push_coalesced(&mut self, m: Incoming, retired: &mut Vec<Incoming>) {
+    fn push_coalesced(&mut self, m: Incoming, track_bytes: bool, retired: &mut Vec<Incoming>) {
+        if track_bytes {
+            self.deferred_bytes = self.deferred_bytes.saturating_add(coalescable_payload_bytes(&m));
+        }
         let floor = self.current_gen_floor;
         match try_coalesce_stream_event_from(&mut self.items, m, floor) {
-            CoalesceOutcome::Coalesced(old) => retired.push(old),
+            CoalesceOutcome::Coalesced(old) => {
+                if track_bytes && is_tool_progress(&old) {
+                    self.deferred_bytes = self.deferred_bytes.saturating_sub(coalescable_payload_bytes(&old));
+                }
+                retired.push(old);
+            }
             CoalesceOutcome::Unchanged(m) => {
                 self.items.push_back(m);
                 self.item_gens.push_back(self.barrier_gen);
@@ -153,6 +172,7 @@ impl SubQueue {
         let m = self.items.pop_front()?;
         let item_gen = self.item_gens.pop_front().unwrap_or(self.barrier_gen);
         self.current_gen_floor = self.current_gen_floor.saturating_sub(1);
+        self.deferred_bytes = 0;
         if self.items.is_empty() {
             self.unpolled_batches = 0;
         }
@@ -179,6 +199,7 @@ impl SubQueue {
 pub struct EventReceiver {
     queue: Arc<Mutex<SubQueue>>,
     state: Arc<AtomicU8>,
+    wake_on_coalescable: Arc<AtomicBool>,
 }
 
 /// Non-blocking draining iterator over queued items in an [`EventReceiver`].
@@ -195,10 +216,20 @@ impl Iterator for EventTryIter<'_> {
 }
 
 impl EventReceiver {
-    /// Lock-free O(1) readiness probe.
+    /// Lock-free O(1) readiness probe (`SeqCst` to pair with [`Self::set_wake_on_coalescable`]
+    /// and `Sub`'s push-path publish in a Dekker store-buffering barrier).
     #[inline]
     pub fn has_pending(&self) -> bool {
-        (self.state.load(Ordering::Acquire) & QUEUE_NON_EMPTY) != 0
+        (self.state.load(Ordering::SeqCst) & QUEUE_NON_EMPTY) != 0
+    }
+
+    /// Controls whether pure coalescable deliveries (`session.text.delta`,
+    /// `session.reasoning.delta`, and `session.tool.progress`) invoke this subscriber's waker.
+    /// Coalescing barriers always wake immediately. After flipping `false -> true`, callers must
+    /// probe [`Self::has_pending`] and wake on `true` to drain any deferred items.
+    #[inline]
+    pub fn set_wake_on_coalescable(&self, enabled: bool) {
+        self.wake_on_coalescable.store(enabled, Ordering::SeqCst);
     }
 
     /// Pops the oldest queued item without blocking, returning [`TryRecvError::Disconnected`]
@@ -280,6 +311,7 @@ impl EventReceiver {
         let more = !q.items.is_empty();
         let cleared_batches = if !more {
             q.unpolled_batches = 0;
+            q.deferred_bytes = 0;
             batches_before
         } else {
             0
@@ -298,6 +330,7 @@ impl EventReceiver {
             q.current_gen_floor = 0;
             q.dst_segment = None;
             q.unpolled_batches = 0;
+            q.deferred_bytes = 0;
             q.item_gens.clear();
             let items = std::mem::take(&mut q.items);
             q.shrink_if_oversized();
@@ -307,7 +340,7 @@ impl EventReceiver {
         drop(drained);
     }
 
-    /// Non-quiet stream deliveries accumulated since this receiver last drained empty.
+    /// Waking stream deliveries accumulated since this receiver last drained empty.
     pub fn unpolled_batches(&self) -> u64 {
         if !self.has_pending() {
             return 0;
@@ -336,6 +369,7 @@ impl Drop for EventReceiver {
             q.current_gen_floor = 0;
             q.dst_segment = None;
             q.unpolled_batches = 0;
+            q.deferred_bytes = 0;
             q.item_gens.clear();
             let items = std::mem::take(&mut q.items);
             self.state.store(q.state_bits(), Ordering::Release);
@@ -350,6 +384,7 @@ impl Drop for EventReceiver {
 struct Sub {
     queue: Arc<Mutex<SubQueue>>,
     state: Arc<AtomicU8>,
+    wake_on_coalescable: Arc<AtomicBool>,
     wake: Waker,
     only: Option<&'static str>,
 }
@@ -387,14 +422,26 @@ impl Sub {
         q.record_barrier();
     }
 
-    fn push_locked(q: &mut SubQueue, state: &AtomicU8, m: Incoming, retired: &mut Vec<Incoming>) {
-        q.push_coalesced(m, retired);
-        state.store(q.state_bits(), Ordering::Release);
+    fn finish_send_locked(&self, q: &mut SubQueue, barrier: bool) -> SendOutcome {
+        // Publish `QUEUE_NON_EMPTY` with `SeqCst` before reading `wake_on_coalescable`
+        // (Dekker pair with `EventReceiver::set_wake_on_coalescable` + `has_pending`).
+        self.state.store(q.state_bits(), Ordering::SeqCst);
+        if barrier
+            || self.wake_on_coalescable.load(Ordering::SeqCst)
+            || q.items.len() >= DEFERRED_WAKE_MAX_ENTRIES
+            || q.deferred_bytes >= DEFERRED_WAKE_MAX_BYTES
+        {
+            q.deferred_bytes = 0;
+            q.unpolled_batches = q.unpolled_batches.saturating_add(1);
+            SendOutcome::Sent
+        } else {
+            SendOutcome::Deferred
+        }
     }
 
-    fn send_one_cloned(&self, m: &Incoming, retired: &mut Vec<Incoming>) -> SendOutcome {
+    fn send_one_cloned(&self, m: &Incoming, barrier: bool, retired: &mut Vec<Incoming>) -> SendOutcome {
         if !self.wants(m) {
-            if self.only.is_some() && is_coalesce_barrier(m) {
+            if self.only.is_some() && barrier {
                 self.note_barrier();
             }
             return SendOutcome::Quiet;
@@ -406,14 +453,13 @@ impl Sub {
             retired.push(cloned);
             return SendOutcome::Closed;
         }
-        q.unpolled_batches = q.unpolled_batches.saturating_add(1);
-        Self::push_locked(&mut q, &self.state, cloned, retired);
-        SendOutcome::Sent
+        q.push_coalesced(cloned, !barrier, retired);
+        self.finish_send_locked(&mut q, barrier)
     }
 
-    fn send_one_owned(&self, m: Incoming, retired: &mut Vec<Incoming>) -> SendOutcome {
+    fn send_one_owned(&self, m: Incoming, barrier: bool, retired: &mut Vec<Incoming>) -> SendOutcome {
         if !self.wants(&m) {
-            if self.only.is_some() && is_coalesce_barrier(&m) {
+            if self.only.is_some() && barrier {
                 self.note_barrier();
             }
             retired.push(m);
@@ -425,9 +471,8 @@ impl Sub {
             retired.push(m);
             return SendOutcome::Closed;
         }
-        q.unpolled_batches = q.unpolled_batches.saturating_add(1);
-        Self::push_locked(&mut q, &self.state, m, retired);
-        SendOutcome::Sent
+        q.push_coalesced(m, !barrier, retired);
+        self.finish_send_locked(&mut q, barrier)
     }
 
     fn send_cloned(&self, batch: &VecDeque<Incoming>, any_barrier: bool, retired: &mut Vec<Incoming>) -> SendOutcome {
@@ -445,11 +490,10 @@ impl Sub {
                 retired.extend(cloned);
                 return SendOutcome::Closed;
             }
-            q.unpolled_batches = q.unpolled_batches.saturating_add(1);
             for m in cloned {
-                Self::push_locked(&mut q, &self.state, m, retired);
+                q.push_coalesced(m, !any_barrier, retired);
             }
-            return SendOutcome::Sent;
+            return self.finish_send_locked(&mut q, any_barrier);
         }
         // Filtered subscriber: preserve exact positions of filtered-out barriers between wanted items.
         let mut steps: Vec<Option<Incoming>> = Vec::new();
@@ -466,17 +510,16 @@ impl Sub {
             retired.extend(steps.into_iter().flatten());
             return SendOutcome::Closed;
         }
-        q.unpolled_batches = q.unpolled_batches.saturating_add(1);
         for step in steps {
             match step {
-                Some(m) => Self::push_locked(&mut q, &self.state, m, retired),
+                Some(m) => q.push_coalesced(m, !any_barrier, retired),
                 None => q.record_barrier(),
             }
         }
-        SendOutcome::Sent
+        self.finish_send_locked(&mut q, any_barrier)
     }
 
-    fn send_owned(&self, batch: VecDeque<Incoming>, retired: &mut Vec<Incoming>) -> SendOutcome {
+    fn send_owned(&self, batch: VecDeque<Incoming>, any_barrier: bool, retired: &mut Vec<Incoming>) -> SendOutcome {
         let mut q = self.queue.lock().unwrap_or_else(|e| e.into_inner());
         if q.rx_closed {
             drop(q);
@@ -486,7 +529,7 @@ impl Sub {
         let mut sent = false;
         for m in batch {
             if self.wants(&m) {
-                Self::push_locked(&mut q, &self.state, m, retired);
+                q.push_coalesced(m, !any_barrier, retired);
                 sent = true;
             } else {
                 if self.only.is_some() && is_coalesce_barrier(&m) {
@@ -496,11 +539,23 @@ impl Sub {
             }
         }
         if sent {
-            q.unpolled_batches = q.unpolled_batches.saturating_add(1);
-            SendOutcome::Sent
+            self.finish_send_locked(&mut q, any_barrier)
         } else {
             SendOutcome::Quiet
         }
+    }
+}
+
+fn is_tool_progress(m: &Incoming) -> bool {
+    matches!(m, Incoming::ToolProgress { .. }) || matches!(m, Incoming::Event { ty, .. } if ty == "session.tool.progress")
+}
+
+fn coalescable_payload_bytes(m: &Incoming) -> usize {
+    match m {
+        Incoming::Delta(d) => d.delta.len(),
+        Incoming::ToolProgress { raw_metadata, prepared, .. } => raw_metadata.as_ref().map_or(0, |r| r.len()).saturating_add(prepared.as_ref().map_or(0, |p| p.heap_bytes())),
+        Incoming::Event { ty, data } => ty.len().saturating_add(crate::json::value_heap_bytes_capped(data, DEFERRED_EVENT_MAX_NODES)),
+        _ => 0,
     }
 }
 
@@ -519,14 +574,23 @@ impl EventHub {
     pub fn start(server: Server, idle: Duration) -> EventHub {
         let (events, inbox) = channel();
         let base = server.base.clone();
-        let fan = Arc::new(Mutex::new(Fan::Open { subs: Vec::new(), inbox }));
+        let fan = Arc::new(Mutex::new(Fan::Open { subs: Vec::new(), inbox, prep: ProgressPrep::default() }));
         let to = fan.clone();
         let wake: Waker = Arc::new(move || drain_fan(&to));
         #[cfg(target_arch = "wasm32")]
         let stream = Some(start_web_events(&server, idle, &events, &wake));
         #[cfg(not(target_arch = "wasm32"))]
         let stream = match start_events(&server, idle, &events, &wake) {
-            Ok(stream) => Some(stream),
+            Ok(stream) => {
+                {
+                    let mut guard = fan.lock().unwrap_or_else(|e| e.into_inner());
+                    if let Fan::Open { prep, .. } = &mut *guard {
+                        prep.attach_filter(&stream.filter);
+                    }
+                }
+                stream.filter.enable_deferred_tool_progress_prep();
+                Some(stream)
+            }
             Err(e) => {
                 use std::io::Write as _;
                 writeln!(std::io::stderr(), "opencode-kit: couldn't start opencode-events task: {e}").ok();
@@ -540,6 +604,13 @@ impl EventHub {
     /// The server whose stream this is.
     pub fn base(&self) -> &str {
         &self.base
+    }
+
+    /// Shared SSE payload-preparation filter controlling raw JSON retention and watched sessions
+    /// on the native stream worker (`None` if the stream failed to start).
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn stream_filter(&self) -> Option<&Arc<SseStreamFilter>> {
+        self.stream.as_ref().map(|s| &s.filter)
     }
 
     /// Everything the stream says from now on, with `wake` called once per batch.
@@ -559,6 +630,7 @@ impl EventHub {
             items: VecDeque::new(),
             item_gens: VecDeque::new(),
             unpolled_batches: 0,
+            deferred_bytes: 0,
             barrier_gen: 0,
             current_gen_floor: 0,
             dst_segment: None,
@@ -566,12 +638,14 @@ impl EventHub {
             tx_closed: false,
         }));
         let state = Arc::new(AtomicU8::new(0));
-        let sub = Sub { queue: Arc::clone(&queue), state: Arc::clone(&state), wake, only };
+        let wake_on_coalescable = Arc::new(AtomicBool::new(true));
+        let sub = Sub { queue: Arc::clone(&queue), state: Arc::clone(&state), wake_on_coalescable: Arc::clone(&wake_on_coalescable), wake, only };
+        let mut retired_raw = Vec::new();
         let (wakes, dead, retired, dropped_sub) = {
             let mut guard = self.fan.lock().unwrap_or_else(|e| e.into_inner());
             match &mut *guard {
-                Fan::Open { subs, inbox } => {
-                    let (wakes, dead, retired) = flush_inbox(subs, inbox);
+                Fan::Open { subs, inbox, prep } => {
+                    let (wakes, dead, retired) = flush_inbox(subs, inbox, prep, false, &mut retired_raw);
                     subs.push(sub);
                     (wakes, dead, retired, None)
                 }
@@ -579,10 +653,11 @@ impl EventHub {
             }
         };
         drop(dropped_sub);
+        drop(retired_raw);
         drop(retired);
         drop(dead);
         wakes.wake_all();
-        EventReceiver { queue, state }
+        EventReceiver { queue, state, wake_on_coalescable }
     }
 }
 
@@ -645,7 +720,13 @@ fn stamp_heard(m: &mut Incoming, heard: u64) {
 /// Drains `inbox` into `subs` under the `fan` mutex; every subscriber uses an in-memory coalescing
 /// queue, so sending never blocks the SSE reader. Returned wakers, removed subscribers, and
 /// superseded payloads are run and dropped only after the caller releases the lock.
-fn flush_inbox(subs: &mut Vec<Sub>, inbox: &Receiver<Incoming>) -> (Wakes, Vec<Sub>, Vec<Incoming>) {
+fn flush_inbox(
+    subs: &mut Vec<Sub>,
+    inbox: &Receiver<Incoming>,
+    prep: &mut ProgressPrep,
+    prepare_on_worker: bool,
+    retired_raw: &mut Vec<Arc<str>>,
+) -> (Wakes, Vec<Sub>, Vec<Incoming>) {
     let Ok(mut first) = inbox.try_recv() else {
         return (Wakes::None, Vec::new(), Vec::new());
     };
@@ -653,13 +734,19 @@ fn flush_inbox(subs: &mut Vec<Sub>, inbox: &Receiver<Incoming>) -> (Wakes, Vec<S
         let mut retired = Vec::new();
         retired.push(first);
         retired.extend(inbox.try_iter());
+        prep.track_dropped(&retired);
         return (Wakes::None, Vec::new(), retired);
     }
+    let prepare_progress = prepare_on_worker
+        && subs.iter().any(|s| s.only.is_none_or(|t| t == "session.tool.progress"));
     let epoch = *EPOCH.get_or_init(Instant::now);
     let heard = epoch.elapsed().as_micros() as u64;
     stamp_heard(&mut first, heard);
     match inbox.try_recv() {
-        Err(_) => deliver_one(subs, first),
+        Err(_) => {
+            prep.finish_one(&mut first, prepare_progress, retired_raw);
+            deliver_one(subs, first)
+        }
         Ok(second) => {
             let mut batch = VecDeque::with_capacity(4);
             let mut retired = Vec::new();
@@ -673,6 +760,7 @@ fn flush_inbox(subs: &mut Vec<Sub>, inbox: &Receiver<Incoming>) -> (Wakes, Vec<S
                     }
                 }
             }
+            prep.finish_batch(&mut batch, prepare_progress, retired_raw);
             deliver_batch(subs, batch, retired)
         }
     }
@@ -681,11 +769,13 @@ fn flush_inbox(subs: &mut Vec<Sub>, inbox: &Receiver<Incoming>) -> (Wakes, Vec<S
 /// Direct delivery hook invoked by `opencode-events`, `opencode-verify`, and browser SSE chunks
 /// after pushing onto the hub's channel.
 fn drain_fan(fan: &Mutex<Fan>) {
+    let mut retired_raw = Vec::new();
     let (wakes, dead, retired) = {
         let mut guard = fan.lock().unwrap_or_else(|e| e.into_inner());
-        let Fan::Open { subs, inbox } = &mut *guard else { return };
-        flush_inbox(subs, inbox)
+        let Fan::Open { subs, inbox, prep } = &mut *guard else { return };
+        flush_inbox(subs, inbox, prep, true, &mut retired_raw)
     };
+    drop(retired_raw);
     drop(retired);
     drop(dead);
     wakes.wake_all();

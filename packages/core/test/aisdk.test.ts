@@ -417,24 +417,6 @@ it.effect("routes AI Gateway model options by upstream prefix", () =>
   }),
 )
 
-it.effect("preserves cache write lifetimes from AI SDK usage for idle compaction", () =>
-  Effect.gen(function* () {
-    const aisdk = yield* AISDK.Service
-    const raw = { cache_creation: { ephemeral_1h_input_tokens: 1, ephemeral_5m_input_tokens: 0 } }
-    yield* aisdk.hook.sdk((event) => {
-      event.sdk = {
-        languageModel: () =>
-          streamModel([{ type: "finish", finishReason: { unified: "stop", raw: "stop" }, usage: { ...usage, raw } }]),
-      }
-    })
-    const resolved = yield* aisdk.model(model("@ai-sdk/anthropic"))
-    const events = yield* ai
-      .stream(ai.request({ model: resolved, prompt: "Hello" }))
-      .pipe(Stream.runCollect, Effect.provide(client))
-    expect(Array.from(events).find((event) => event.type === "finish")?.usage?.native?.anthropic).toEqual(raw)
-  }),
-)
-
 it.effect("closes the open AI SDK reasoning part when the next one starts", () =>
   Effect.gen(function* () {
     // AI SDK OpenAI Responses can start summary part 1 before part 0 ends, then end both at item completion (#50662).
@@ -906,6 +888,38 @@ it.effect("keeps malformed provider-executed AI SDK input terminal", () =>
 
     expect(error).toBeInstanceOf(AIError)
     expect(error.message).toContain("Invalid JSON input for aisdk tool call web_search")
+  }),
+)
+
+it.effect("keeps provider-executed AI SDK string results as text", () =>
+  Effect.gen(function* () {
+    const aisdk = yield* AISDK.Service
+    yield* aisdk.hook.sdk((event) => {
+      event.sdk = {
+        languageModel: () =>
+          streamModel([
+            { type: "tool-call", toolCallId: "text", toolName: "web_search", input: "{}", providerExecuted: true },
+            { type: "tool-result", toolCallId: "text", toolName: "web_search", result: "a\nb" },
+            { type: "tool-call", toolCallId: "json", toolName: "web_search", input: "{}", providerExecuted: true },
+            { type: "tool-result", toolCallId: "json", toolName: "web_search", result: { hits: 1 } },
+            { type: "finish", finishReason: { unified: "stop", raw: "stop" }, usage },
+          ]),
+      }
+    })
+
+    const resolved = yield* aisdk.model(model("hosted-test-ai-sdk"))
+    const events = yield* ai
+      .stream(ai.request({ model: resolved, prompt: "Search" }))
+      .pipe(Stream.runCollect, Effect.provide(client))
+
+    expect(
+      Array.from(events)
+        .filter((event) => event.type === "tool-result")
+        .map((event) => event.result),
+    ).toEqual([
+      { type: "text", value: "a\nb" },
+      { type: "json", value: { hits: 1 } },
+    ])
   }),
 )
 

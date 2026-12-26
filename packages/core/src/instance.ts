@@ -8,7 +8,6 @@ import { Model } from "./model.js"
 import { Provider } from "./provider.js"
 import { Command } from "./command.js"
 import { CodeModeSnapshotSweep } from "./codemode/snapshot-sweep.js"
-import { CodeModeWarmup } from "./codemode/warmup.js"
 import { Config } from "./config.js"
 import { Flag } from "./flag.js"
 import { LayerNode } from "@opencode/util/effect/layer-node"
@@ -46,7 +45,6 @@ import { ShellSelect } from "./shell/select.js"
 import { Reference } from "./reference.js"
 import { Rpc } from "./rpc.js"
 import { WebSearch } from "./websearch.js"
-import { EnvSecretInstructions } from "./env-secret/instructions.js"
 import { ReferenceInstructions } from "./reference/instructions.js"
 import { ServerHandoff } from "./codemode/handoff-signal.js"
 import { SessionRunnerLLM } from "./session/runner/llm.js"
@@ -109,11 +107,9 @@ const nodes = [
   Permission.node,
   Tool.node,
   CodeModeSnapshotSweep.node,
-  CodeModeWarmup.node,
   ToolOutput.node,
   Image.node,
   SkillInstructions.node,
-  EnvSecretInstructions.node,
   ReferenceInstructions.node,
   Form.node,
   Generate.node,

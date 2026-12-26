@@ -325,6 +325,53 @@ fn search_matches_integrations_by_id_as_well_as_name() {
 }
 
 #[test]
+fn search_matches_google_ai_ultra_plan_by_search_terms() {
+    for query in ["agy", "anti", "antigravity"] {
+        let kit = Kit::with(
+            json!([
+                { "id": "acme", "name": "Acme", "methods": [{ "type": "key" }], "connections": [] },
+                { "id": "google", "name": "Gemini API key", "methods": [{ "type": "key" }], "connections": [] },
+                {
+                    "id": "google-ai-plan", "name": "Google AI Ultra plan",
+                    "methods": [{ "type": "oauth", "id": "google", "label": "Sign in with Google (AI Ultra)" }],
+                    "connections": [],
+                },
+            ]),
+            "auto",
+        );
+        kit.connect();
+        kit.wait_for("Acme");
+        kit.app.type_text(query);
+        kit.wait_gone("Acme");
+        kit.wait_for("Google AI Ultra plan");
+        assert!(!kit.app.text().contains("Gemini API key"), "unexpected match for {query}:\n{}", kit.app.text());
+    }
+
+    let kit = Kit::with(
+        json!([
+            { "id": "acme", "name": "Acme", "methods": [{ "type": "key" }], "connections": [] },
+            { "id": "google", "name": "Gemini API key", "methods": [{ "type": "key" }], "connections": [] },
+            {
+                "id": "google-ai-plan", "name": "Google AI Ultra plan",
+                "methods": [{ "type": "oauth", "id": "google", "label": "Sign in with Google (AI Ultra)" }],
+                "connections": [],
+            },
+        ]),
+        "auto",
+    );
+    kit.connect();
+    kit.wait_for("Acme");
+    kit.app.type_text("gemini");
+    kit.wait_gone("Acme");
+    kit.wait_for_all(&["Gemini API key", "Google AI Ultra plan"]);
+    let screen = kit.app.text();
+    assert!(
+        screen.find("Gemini API key") < screen.find("Google AI Ultra plan"),
+        "expected Gemini API key before Google AI Ultra plan:\n{screen}"
+    );
+}
+
+#[test]
 fn wraps_the_full_sign_in_notice_and_keeps_the_paste_prompt_whole() {
     for (width, height) in [(100, 40), (80, 24)] {
         let kit = Kit::sized(google(), "google", width, height);
@@ -852,7 +899,7 @@ fn form_steps_open_a_link_take_an_own_answer_and_a_multiselect() {
 }
 
 #[test]
-fn a_google_ai_plan_sign_in_selects_hydrogen_at_high_instead_of_the_picker() {
+fn a_google_ai_plan_sign_in_selects_helium_at_high_instead_of_the_picker() {
     let with_variants = |id: &str, name: &str| {
         let mut model = support::model("google-ai-plan", id, name);
         model["variants"] = json!([{ "id": "low" }, { "id": "high" }]);
@@ -889,7 +936,8 @@ fn a_google_ai_plan_sign_in_selects_hydrogen_at_high_instead_of_the_picker() {
                 DIRECTORY,
                 json!([
                     with_variants("gemini-4-neon", "Gemini 4 Neon"),
-                    with_variants("gemini-4-hydrogen", "Gemini 4 Hydrogen")
+                    with_variants("gemini-4-hydrogen", "Gemini 4 Hydrogen"),
+                    with_variants("gemini-helium", "Gemini Helium")
                 ]),
             ),
         ),
@@ -912,8 +960,8 @@ fn a_google_ai_plan_sign_in_selects_hydrogen_at_high_instead_of_the_picker() {
     h.wait_for("Submit");
     h.app.type_text("key");
     h.app.press("return");
-    h.wait("Hydrogen is selected", || {
-        local.current().is_some_and(|model| model.model_id == "gemini-4-hydrogen") && local.dialogs.is_empty()
+    h.wait("Helium is selected", || {
+        local.current().is_some_and(|model| model.model_id == "gemini-helium") && local.dialogs.is_empty()
     });
     assert_eq!(local.variant().as_deref(), Some("high"));
     assert!(!h.app.text().contains("Search models"), "{}", h.app.text());

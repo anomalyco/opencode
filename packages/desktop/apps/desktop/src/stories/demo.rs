@@ -136,7 +136,7 @@ pub fn apply(s: &mut App, ty: &str, data: &Value, tx: &mut Tx) {
 /// ⌥⌘R replays from the start, ⌥⌘P pauses or resumes; only once the demo has played.
 pub fn key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
     use crate::keymap::Bind;
-    if s.fixture_run.demo.run == 0 {
+    if s.fixture_run.demo.run == 0 || crate::keys::is_bare_escape(ev, tx) {
         return false;
     }
     if Bind::DemoReplay.matches_tx(ev, tx) {

@@ -13,7 +13,7 @@ use rune::{El, Icon, TextStyle, icon, row, text};
 use rune_theme_opencode::icons as ic;
 use opencode_ui::palette::Pal;
 
-use super::{ProjectSwitcherHost, RowKind, StepMode, SwitcherRow, matches_query};
+use super::{ProjectSwitcherHost, QueryMatcher, RowKind, StepMode, SwitcherRow, same_directory};
 use crate::folder_name;
 
 /// How a server's row and tag mark it (`PromptServer.kind`).
@@ -74,38 +74,62 @@ impl Listed {
     }
 }
 
+pub(super) fn drilled_project(mode: &StepMode) -> Option<&str> {
+    match mode {
+        StepMode::Worktrees { project, .. } | StepMode::Branches { project, .. } => Some(project.as_str()),
+        _ => None,
+    }
+}
+
 /// The ready servers that aren't down, read through the host when more than one is listed
 /// (`controller.ts:48-64`); none with one server.
 pub fn read(host: &mut dyn ProjectSwitcherHost) -> Vec<Listed> {
-    let drilled = match host.project_switcher().mode() {
-        Some(StepMode::Worktrees { project, .. } | StepMode::Branches { project, .. }) => Some(project.clone()),
-        _ => None,
-    };
+    let drilled = host.project_switcher().mode().and_then(drilled_project).map(str::to_owned);
     host.read_listed_servers(drilled.as_deref())
+}
+
+/// Reads listed servers and returns a cached stamp only when the pre- and post-read stamps agree,
+/// so a concurrent update (for example from a background worker) forces the next poll to refresh.
+pub(super) fn read_stamped(host: &mut dyn ProjectSwitcherHost, drilled: Option<&str>, pre: Option<u64>) -> (Vec<Listed>, Option<u64>) {
+    let next = host.read_listed_servers(drilled);
+    let post = host.listed_servers_stamp(drilled);
+    (next, pre.filter(|_| pre == post))
 }
 
 /// Each poll while the dialog is open: what each server lists now.
 pub fn poll(host: &mut dyn ProjectSwitcherHost) -> bool {
-    if !host.project_switcher().is_open() {
+    let drilled = {
+        let Some(open) = host.project_switcher().state.open_state() else {
+            return false;
+        };
+        drilled_project(&open.mode).map(str::to_owned)
+    };
+    let pre = host.listed_servers_stamp(drilled.as_deref());
+    if pre.is_some() && host.project_switcher().state.open_state().is_some_and(|open| open.servers_stamp.get() == pre) {
         return false;
     }
-    let next = read(host);
+    let (next, next_stamp) = read_stamped(host, drilled.as_deref(), pre);
     if next.as_slice() == host.project_switcher().servers() {
+        if let Some(open) = host.project_switcher().state.open_state() {
+            open.servers_stamp.set(next_stamp);
+        }
         return false;
     }
     let Some(open) = host.project_switcher_mut().state.open_state_mut() else {
         return false;
     };
     open.servers = next;
+    open.servers_stamp.set(next_stamp);
     true
 }
 
 /// The server step's rows (`serverEntries`).
 pub fn server_rows(host: &dyn ProjectSwitcherHost, q: &str) -> Vec<SwitcherRow> {
+    let mut matcher = QueryMatcher::new(q);
     host.project_switcher()
         .servers()
         .iter()
-        .filter(|l| matches_query(q, &[&l.name]))
+        .filter(|l| matcher.matches_any(&[&l.name]))
         .map(|l| SwitcherRow {
             key: format!("server:{}", l.key),
             title: l.name.clone(),
@@ -116,8 +140,10 @@ pub fn server_rows(host: &dyn ProjectSwitcherHost, q: &str) -> Vec<SwitcherRow> 
         .collect()
 }
 
-/// The projects step across servers, or the other projects (`projectEntries`).
-pub fn project_rows(host: &dyn ProjectSwitcherHost, q: &str, others: bool) -> Vec<SwitcherRow> {
+/// The projects step across servers: top actions, then every project in one flat list.
+pub fn project_rows(host: &dyn ProjectSwitcherHost, q: &str) -> Vec<SwitcherRow> {
+    let mut matcher = QueryMatcher::new(q);
+    let (home, active) = (host.home_folder(), host.active_server());
     let mut all: Vec<(&Listed, &Project, bool)> = Vec::new();
     for l in host.project_switcher().servers() {
         all.extend(l.used.iter().map(|p| (l, p, true)));
@@ -125,20 +151,18 @@ pub fn project_rows(host: &dyn ProjectSwitcherHost, q: &str, others: bool) -> Ve
     }
     // Used first, then by recent activity (`selector.tsx:60-66`).
     all.sort_by(|a, b| b.2.cmp(&a.2).then(b.1.active.cmp(&a.1.active)));
-    let other_count = all.iter().filter(|(_, _, used)| !used).count();
-    let mut out: Vec<SwitcherRow> = all
-        .into_iter()
-        .filter(|(_, _, used)| if others { !used } else { *used || !q.is_empty() })
-        .filter(|(l, p, _)| matches_query(q, &[&p.name, &p.directory, if l.kind == Kind::Current { "" } else { &l.name }]))
-        .map(|(l, p, used)| {
-            let drillable = opencode_kit::project::with_project_scope(l.key.as_str(), || project_git(&p.id))
-                || l.worktrees.get(&p.id).is_some_and(|w| !w.is_empty());
-            build_project_row(p, format!("project:{}:{}", l.key, p.directory), used, drillable, Some(l.key.clone()))
-        })
-        .collect();
-    if !others {
-        push_project_footer_rows(host, &mut out, q, other_count);
-    }
+    let mut out = Vec::with_capacity(all.len() + 2);
+    push_project_action_rows(host, &mut out, &mut matcher);
+    out.extend(
+        all.into_iter()
+            .filter(|(l, p, _)| l.key != active || !opencode_kit::project::with_project_scope(l.key.as_str(), || shown_as_home(home.as_deref(), p)))
+            .filter(|(l, p, _)| matcher.matches_any(&[&p.name, &p.directory, if l.kind == Kind::Current { "" } else { &l.name }]))
+            .map(|(l, p, used)| {
+                let drillable = opencode_kit::project::with_project_scope(l.key.as_str(), || project_git(&p.id))
+                    || l.worktrees.get(&p.id).is_some_and(|w| !w.is_empty());
+                build_project_row(p, format!("project:{}:{}", l.key, p.directory), used, drillable, Some(l.key.clone()))
+            }),
+    );
     out
 }
 
@@ -147,7 +171,7 @@ pub(super) fn build_project_row(p: &Project, key: String, used: bool, drillable:
         key,
         title: p.name.clone(),
         subtitle: p.directory.clone(),
-        section: if used { "Projects" } else { "Other projects" },
+        section: "Projects",
         kind: RowKind::Project { id: p.id.clone(), directory: p.directory.clone(), used, drillable, server },
     }
 }
@@ -179,26 +203,7 @@ pub(super) fn build_worktree_rows(project: &Project, dirs: impl IntoIterator<Ite
     [main, create].into_iter().chain(worktrees).collect()
 }
 
-pub(super) fn push_project_footer_rows(host: &dyn ProjectSwitcherHost, out: &mut Vec<SwitcherRow>, q: &str, other_count: usize) {
-    if q.is_empty() && other_count > 0 {
-        out.push(SwitcherRow {
-            key: "other".into(),
-            title: t!("session.new.location.otherProjects").into(),
-            subtitle: other_count.to_string(),
-            section: "Projects",
-            kind: RowKind::Other { count: other_count },
-        });
-    }
-    let title = t!("navigation.section.noProject");
-    if host.offers_scratch() && matches_query(q, &[title]) {
-        out.push(SwitcherRow {
-            key: "no-project".into(),
-            title: title.into(),
-            subtitle: String::new(),
-            section: "Projects",
-            kind: RowKind::NoProject,
-        });
-    }
+pub(super) fn push_project_action_rows(host: &dyn ProjectSwitcherHost, out: &mut Vec<SwitcherRow>, matcher: &mut QueryMatcher) {
     out.push(SwitcherRow {
         key: "+add".into(),
         title: t!("session.new.project.add").into(),
@@ -206,6 +211,24 @@ pub(super) fn push_project_footer_rows(host: &dyn ProjectSwitcherHost, out: &mut
         section: "Actions",
         kind: RowKind::Add,
     });
+    if let Some(home) = host.home_folder() && matcher.matches_any(&[t!("rune.location.home"), &home]) {
+        out.push(home_row(home.into_owned()));
+    }
+}
+
+pub(super) fn home_row(directory: String) -> SwitcherRow {
+    SwitcherRow {
+        key: "home".into(),
+        title: t!("rune.location.home").into(),
+        subtitle: directory.clone(),
+        section: "Actions",
+        kind: RowKind::Home { directory },
+    }
+}
+
+/// Whether the pinned home row stands in for `p`. A Git home keeps its own row, for its worktrees.
+pub(super) fn shown_as_home(home: Option<&str>, p: &Project) -> bool {
+    home.is_some_and(|home| same_directory(home, &p.directory)) && !project_git(&p.id)
 }
 
 fn find_server<'a>(host: &'a dyn ProjectSwitcherHost, server: &ServerKey) -> Option<&'a Listed> {

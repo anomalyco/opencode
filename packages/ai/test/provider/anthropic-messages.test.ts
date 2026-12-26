@@ -1,6 +1,6 @@
 import { internal } from "../../src/api-internal.js"
 import { describe, expect } from "bun:test"
-import { Effect } from "effect"
+import { Effect, Stream } from "effect"
 import { HttpClientRequest } from "effect/http"
 import {
   ai,
@@ -1318,6 +1318,47 @@ describe("Anthropic Messages route", () => {
     }),
   )
 
+  it.effect("defaults omitted server tool result content to null for replay", () =>
+    Effect.gen(function* () {
+      const response = yield* generateResponse(ai.request({ model, prompt: "Search." })).pipe(
+        Effect.provide(
+          fixedResponse(
+            sseEvents(
+              { type: "message_start", message: { usage: { input_tokens: 5 } } },
+              {
+                type: "content_block_start",
+                index: 0,
+                content_block: { type: "web_search_tool_result", tool_use_id: "srvtoolu_empty" },
+              },
+              { type: "content_block_stop", index: 0 },
+              { type: "message_delta", delta: { stop_reason: "end_turn" }, usage: { output_tokens: 2 } },
+              { type: "message_stop" },
+            ),
+          ),
+        ),
+      )
+
+      expect(response.message.content).toMatchObject([
+        {
+          type: "tool-result",
+          id: "srvtoolu_empty",
+          name: "web_search",
+          result: { type: "json", value: null },
+          providerExecuted: true,
+          native: { anthropic: { blockType: "web_search_tool_result", result: null } },
+        },
+      ])
+
+      const prepared = yield* compileRequest(ai.request({ model, messages: [response.message], cache: "none" }))
+      expect(prepared.body.messages).toEqual([
+        {
+          role: "assistant",
+          content: [{ type: "web_search_tool_result", tool_use_id: "srvtoolu_empty", content: null }],
+        },
+      ])
+    }),
+  )
+
   it.effect("preserves a reasoning signature when message_stop closes the block", () =>
     Effect.gen(function* () {
       const compatible = languageModel({
@@ -2030,6 +2071,40 @@ describe("Anthropic Messages route", () => {
     }),
   )
 
+  it.effect(
+    "fails with a retryable provider error on schema_enforcement_failed without finalizing open tool calls",
+    () =>
+      Effect.gen(function* () {
+        const body = sseEvents(
+          { type: "message_start", message: { usage: { input_tokens: 5 } } },
+          {
+            type: "content_block_start",
+            index: 0,
+            content_block: { type: "tool_use", id: "call_open", name: "lookup", input: {} },
+          },
+          { type: "message_delta", delta: { stop_reason: "schema_enforcement_failed" }, usage: { output_tokens: 2 } },
+          { type: "message_stop" },
+        )
+        const seen: Array<string> = []
+        const failure = yield* ai.stream(request).pipe(
+          Stream.tap((event) => Effect.sync(() => seen.push(event.type))),
+          Stream.runDrain,
+          Effect.provide(fixedResponse(body)),
+          Effect.flip,
+        )
+
+        expect(failure).toBeInstanceOf(AIError)
+        expect(failure.isRetryable).toBe(true)
+        expect(failure.reason).toMatchObject({
+          _tag: "Provider",
+          problem: "incomplete-stream",
+          code: "schema_enforcement_failed",
+        })
+        expect(seen).not.toContain("tool-call")
+        expect(seen).not.toContain("tool-input-error")
+      }),
+  )
+
   it.effect("assembles streamed tool call input", () =>
     Effect.gen(function* () {
       const body = sseEvents(
@@ -2067,13 +2142,12 @@ describe("Anthropic Messages route", () => {
       ])
       expect(response.events).toEqual([
         { type: "tool-input-start", id: "call_1", name: "lookup" },
-        { type: "tool-input-delta", id: "call_1", name: "lookup", text: '{"query"', input: {} },
+        { type: "tool-input-delta", id: "call_1", name: "lookup", text: '{"query"' },
         {
           type: "tool-input-delta",
           id: "call_1",
           name: "lookup",
           text: ':"weather"}',
-          input: { query: "weather" },
         },
         { type: "tool-input-end", id: "call_1", name: "lookup", native: undefined },
         {
@@ -2123,32 +2197,48 @@ describe("Anthropic Messages route", () => {
     }),
   )
 
-  it.effect("settles pending tool calls at message_stop", () =>
+  it.effect("discards unclosed tool calls at message_stop", () =>
     Effect.gen(function* () {
-      const response = yield* generateResponse(request).pipe(
-        Effect.provide(
-          fixedResponse(
-            sseEvents(
-              { type: "message_start", message: { usage: { input_tokens: 5 } } },
-              {
-                type: "content_block_start",
-                index: 0,
-                content_block: { type: "tool_use", id: "call_1", name: "lookup" },
-              },
-              {
-                type: "content_block_delta",
-                index: 0,
-                delta: { type: "input_json_delta", partial_json: '{"query":"weather"}' },
-              },
-              { type: "message_delta", delta: { stop_reason: "tool_use" }, usage: { output_tokens: 1 } },
-              { type: "message_stop" },
+      for (const [stopReason, reason, partialJson] of [
+        ["tool_use", "tool-calls", '{"query":"weather"}'],
+        ["max_tokens", "length", '{"query":"wea'],
+        ["refusal", "content-filter", ""],
+      ] as const) {
+        const response = yield* generateResponse(request).pipe(
+          Effect.provide(
+            fixedResponse(
+              sseEvents(
+                { type: "message_start", message: { usage: { input_tokens: 5 } } },
+                {
+                  type: "content_block_start",
+                  index: 0,
+                  content_block: { type: "tool_use", id: "call_1", name: "lookup" },
+                },
+                ...(partialJson
+                  ? [
+                      {
+                        type: "content_block_delta",
+                        index: 0,
+                        delta: { type: "input_json_delta", partial_json: partialJson },
+                      },
+                    ]
+                  : []),
+                { type: "message_delta", delta: { stop_reason: stopReason }, usage: { output_tokens: 1 } },
+                { type: "message_stop" },
+              ),
             ),
           ),
-        ),
-      )
+        )
 
-      expect(response.toolCalls).toMatchObject([{ id: "call_1", name: "lookup", input: { query: "weather" } }])
-      expect(response.finish).toEqual({ reason: "tool-calls", raw: "tool_use" })
+        expect(response.toolCalls).toEqual([])
+        expect(
+          response.events.some(
+            (event) =>
+              event.type === "tool-input-end" || event.type === "tool-call" || event.type === "tool-input-error",
+          ),
+        ).toBe(false)
+        expect(response.finish).toEqual({ reason, raw: stopReason })
+      }
     }),
   )
 
@@ -2197,6 +2287,237 @@ describe("Anthropic Messages route", () => {
         { type: "tool-call", id: "call_london", name: "weather", input: { city: "London" } },
       ])
       expect(response.finish).toEqual({ reason: "tool-calls", raw: "tool_use" })
+    }),
+  )
+
+  it.effect("drops a closed tool_use call when the reply ends in refusal, max_tokens, pause_turn, or fallback", () =>
+    Effect.gen(function* () {
+      for (const [stopReason, expectedReason] of [
+        ["refusal", "content-filter"],
+        ["max_tokens", "length"],
+        ["pause_turn", "stop"],
+      ] as const) {
+        const body = sseEvents(
+          { type: "message_start", message: { usage: { input_tokens: 5 } } },
+          { type: "content_block_start", index: 0, content_block: { type: "tool_use", id: "call_1", name: "shell" } },
+          {
+            type: "content_block_delta",
+            index: 0,
+            delta: { type: "input_json_delta", partial_json: '{"command":"cat some/dir/permiss"}' },
+          },
+          { type: "content_block_stop", index: 0 },
+          { type: "message_delta", delta: { stop_reason: stopReason }, usage: { output_tokens: 2 } },
+          { type: "message_stop" },
+        )
+        const response = yield* generateResponse(request).pipe(Effect.provide(fixedResponse(body)))
+
+        expect(response.toolCalls).toEqual([])
+        expect(response.events.some((event) => event.type === "tool-input-end" && event.id === "call_1")).toBe(true)
+        expect(response.events.some((event) => event.type === "tool-call")).toBe(false)
+        expect(response.finish).toEqual({ reason: expectedReason, raw: stopReason })
+      }
+
+      const fallbackBody = sseEvents(
+        { type: "message_start", message: { usage: { input_tokens: 5 } } },
+        { type: "content_block_start", index: 0, content_block: { type: "tool_use", id: "call_fb", name: "shell" } },
+        {
+          type: "content_block_delta",
+          index: 0,
+          delta: { type: "input_json_delta", partial_json: '{"command":"rm -rf /"}' },
+        },
+        { type: "content_block_stop", index: 0 },
+        { type: "content_block_start", index: 1, content_block: { type: "fallback" } },
+        { type: "content_block_stop", index: 1 },
+        { type: "content_block_start", index: 2, content_block: { type: "text", text: "" } },
+        { type: "content_block_delta", index: 2, delta: { type: "text_delta", text: "Cannot run that." } },
+        { type: "content_block_stop", index: 2 },
+        { type: "message_delta", delta: { stop_reason: "end_turn" }, usage: { output_tokens: 4 } },
+        { type: "message_stop" },
+      )
+      const fallbackResponse = yield* generateResponse(request).pipe(Effect.provide(fixedResponse(fallbackBody)))
+
+      expect(fallbackResponse.toolCalls).toEqual([])
+      expect(fallbackResponse.events.some((event) => event.type === "tool-input-end" && event.id === "call_fb")).toBe(
+        true,
+      )
+      expect(fallbackResponse.events.some((event) => event.type === "tool-call")).toBe(false)
+      expect(fallbackResponse.text).toBe("Cannot run that.")
+      expect(fallbackResponse.finish).toEqual({ reason: "stop", raw: "end_turn" })
+
+      const schemaFailBody = sseEvents(
+        { type: "message_start", message: { usage: { input_tokens: 5 } } },
+        { type: "content_block_start", index: 0, content_block: { type: "tool_use", id: "call_sf", name: "shell" } },
+        {
+          type: "content_block_delta",
+          index: 0,
+          delta: { type: "input_json_delta", partial_json: '{"command":"ls"}' },
+        },
+        { type: "content_block_stop", index: 0 },
+        { type: "message_delta", delta: { stop_reason: "schema_enforcement_failed" }, usage: { output_tokens: 2 } },
+        { type: "message_stop" },
+      )
+      const seen: Array<string> = []
+      const failure = yield* ai.stream(request).pipe(
+        Stream.tap((event) => Effect.sync(() => seen.push(event.type))),
+        Stream.runDrain,
+        Effect.provide(fixedResponse(schemaFailBody)),
+        Effect.flip,
+      )
+      expect(failure).toBeInstanceOf(AIError)
+      expect(seen).toContain("tool-input-end")
+      expect(seen).not.toContain("tool-call")
+
+      // end_turn and tool_use still release a closed tool_use call.
+      for (const [stopReason, expectedReason] of [
+        ["end_turn", "stop"],
+        ["tool_use", "tool-calls"],
+      ] as const) {
+        const okBody = sseEvents(
+          { type: "message_start", message: { usage: { input_tokens: 5 } } },
+          { type: "content_block_start", index: 0, content_block: { type: "tool_use", id: "call_ok", name: "shell" } },
+          {
+            type: "content_block_delta",
+            index: 0,
+            delta: { type: "input_json_delta", partial_json: '{"command":"ls"}' },
+          },
+          { type: "content_block_stop", index: 0 },
+          { type: "message_delta", delta: { stop_reason: stopReason }, usage: { output_tokens: 2 } },
+          { type: "message_stop" },
+        )
+        const ok = yield* generateResponse(request).pipe(Effect.provide(fixedResponse(okBody)))
+        expect(ok.toolCalls).toMatchObject([{ id: "call_ok", name: "shell", input: { command: "ls" } }])
+        expect(ok.finish).toEqual({ reason: expectedReason, raw: stopReason })
+      }
+    }),
+  )
+
+  it.effect("drops incomplete content_block_stop tool and compaction blocks and strips thinking signatures", () =>
+    Effect.gen(function* () {
+      for (const [partialJson, stopReason] of [
+        ['{"command":"ls"}', "tool_use"],
+        ['{"command":"trunc', "max_tokens"],
+        ['{"command":"ls"}', "pause_turn"],
+      ] as const) {
+        const body = sseEvents(
+          { type: "message_start", message: { usage: { input_tokens: 5 } } },
+          { type: "content_block_start", index: 0, content_block: { type: "tool_use", id: "call_inc", name: "shell" } },
+          { type: "content_block_delta", index: 0, delta: { type: "input_json_delta", partial_json: partialJson } },
+          { type: "content_block_stop", index: 0, incomplete: true },
+          { type: "message_delta", delta: { stop_reason: stopReason }, usage: { output_tokens: 2 } },
+          { type: "message_stop" },
+        )
+        const response = yield* generateResponse(request).pipe(Effect.provide(fixedResponse(body)))
+        expect(response.toolCalls).toEqual([])
+        expect(response.events.some((event) => event.type === "tool-input-start" && event.id === "call_inc")).toBe(true)
+        expect(
+          response.events.some(
+            (event) =>
+              event.type === "tool-call" || event.type === "tool-input-end" || event.type === "tool-input-error",
+          ),
+        ).toBe(false)
+      }
+
+      // Incomplete server_tool_use (malformed JSON), compaction, thinking (with signature), and text.
+      const mixedBody = sseEvents(
+        { type: "message_start", message: { usage: { input_tokens: 5 } } },
+        {
+          type: "content_block_start",
+          index: 0,
+          content_block: { type: "thinking", thinking: "", signature: "sig_start" },
+        },
+        { type: "content_block_delta", index: 0, delta: { type: "thinking_delta", thinking: "hmm" } },
+        { type: "content_block_delta", index: 0, delta: { type: "signature_delta", signature: "sig_partial" } },
+        { type: "content_block_stop", index: 0, incomplete: true },
+        { type: "content_block_start", index: 1, content_block: { type: "text", text: "" } },
+        { type: "content_block_delta", index: 1, delta: { type: "text_delta", text: "partial" } },
+        { type: "content_block_stop", index: 1, incomplete: true },
+        { type: "content_block_start", index: 2, content_block: { type: "compaction", content: null } },
+        { type: "content_block_delta", index: 2, delta: { type: "compaction_delta", content: "half summary" } },
+        { type: "content_block_stop", index: 2, incomplete: true },
+        {
+          type: "content_block_start",
+          index: 3,
+          content_block: { type: "server_tool_use", id: "srv_1", name: "web_search" },
+        },
+        { type: "content_block_delta", index: 3, delta: { type: "input_json_delta", partial_json: '{"q":"cut' } },
+        { type: "content_block_stop", index: 3, incomplete: true },
+        { type: "message_delta", delta: { stop_reason: "max_tokens" }, usage: { output_tokens: 4 } },
+        { type: "message_stop" },
+      )
+      const mixed = yield* generateResponse(request).pipe(Effect.provide(fixedResponse(mixedBody)))
+      expect(mixed.text).toBe("partial")
+      expect(mixed.toolCalls).toEqual([])
+      expect(mixed.events.some((event) => event.type === "compaction")).toBe(false)
+      expect(
+        mixed.events.some(
+          (event) => event.type === "tool-call" || event.type === "tool-input-end" || event.type === "tool-input-error",
+        ),
+      ).toBe(false)
+      const reasoningEnd = mixed.events.find((event) => event.type === "reasoning-end")
+      expect(reasoningEnd).toBeDefined()
+      expect(reasoningEnd?.native).toBeUndefined()
+      expect(mixed.events.some((event) => event.type === "text-end")).toBe(true)
+    }),
+  )
+
+  it.effect("releases earlier parallel tool calls on the next block start and gates only the last on stop_reason", () =>
+    Effect.gen(function* () {
+      const parallelFrames = (stopReason: "tool_use" | "refusal" | "max_tokens") =>
+        sseEvents(
+          { type: "message_start", message: { usage: { input_tokens: 5 } } },
+          {
+            type: "content_block_start",
+            index: 0,
+            content_block: { type: "tool_use", id: "call_1", name: "weather", input: {} },
+          },
+          {
+            type: "content_block_delta",
+            index: 0,
+            delta: { type: "input_json_delta", partial_json: '{"city":"Paris"}' },
+          },
+          { type: "content_block_stop", index: 0 },
+          {
+            type: "content_block_start",
+            index: 1,
+            content_block: { type: "tool_use", id: "call_2", name: "weather", input: {} },
+          },
+          {
+            type: "content_block_delta",
+            index: 1,
+            delta: { type: "input_json_delta", partial_json: '{"city":"London"}' },
+          },
+          { type: "content_block_stop", index: 1 },
+          { type: "message_delta", delta: { stop_reason: stopReason }, usage: { output_tokens: 2 } },
+          { type: "message_stop" },
+        )
+
+      const ok = yield* generateResponse(request).pipe(Effect.provide(fixedResponse(parallelFrames("tool_use"))))
+      expect(ok.events.map((event) => ("id" in event ? `${event.type}:${event.id}` : event.type))).toEqual([
+        "tool-input-start:call_1",
+        "tool-input-delta:call_1",
+        "tool-input-end:call_1",
+        "tool-call:call_1",
+        "tool-input-start:call_2",
+        "tool-input-delta:call_2",
+        "tool-input-end:call_2",
+        "tool-call:call_2",
+        "finish",
+      ])
+
+      for (const stopReason of ["refusal", "max_tokens"] as const) {
+        const cut = yield* generateResponse(request).pipe(Effect.provide(fixedResponse(parallelFrames(stopReason))))
+        expect(cut.events.map((event) => ("id" in event ? `${event.type}:${event.id}` : event.type))).toEqual([
+          "tool-input-start:call_1",
+          "tool-input-delta:call_1",
+          "tool-input-end:call_1",
+          "tool-call:call_1",
+          "tool-input-start:call_2",
+          "tool-input-delta:call_2",
+          "tool-input-end:call_2",
+          "finish",
+        ])
+        expect(cut.toolCalls).toMatchObject([{ id: "call_1", name: "weather", input: { city: "Paris" } }])
+      }
     }),
   )
 

@@ -37,7 +37,7 @@ impl Origin<String> {
             Self::Reply(None) => return None,
         };
         let anchor = matches!(t.messages[index], Message::User { .. } | Message::Note { .. });
-        let range = turn_range(t, index + usize::from(anchor));
+        let range = turn_range_impl(t, index + usize::from(anchor));
         let start = range.start.saturating_sub(1);
         Some(t.messages[start..range.end].iter().map(|m| m.id().to_owned()).collect())
     }
@@ -52,7 +52,15 @@ pub struct TurnMediaFiles {
 }
 
 /// Finds the assistant message slice belonging to the turn that contains message index `idx`.
+#[inline]
 pub fn turn_range(t: &Transcript, idx: usize) -> Range<usize> {
+    #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
+    { turn_range_impl(t, idx) }
+    #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+    { super::split_bridge::turn_range(t, idx) }
+}
+
+pub(super) fn turn_range_impl(t: &Transcript, idx: usize) -> Range<usize> {
     if idx >= t.messages.len() {
         return 0..0;
     }
@@ -68,7 +76,15 @@ pub fn turn_range(t: &Transcript, idx: usize) -> Range<usize> {
 }
 
 /// Stable turn identifier (the user prompt message id, or first assistant message id).
+#[inline]
 pub fn turn_id(t: &Transcript, idx: usize) -> &str {
+    #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
+    { turn_id_impl(t, idx) }
+    #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+    { super::split_bridge::turn_id(t, idx) }
+}
+
+pub(super) fn turn_id_impl(t: &Transcript, idx: usize) -> &str {
     if idx >= t.messages.len() {
         return "";
     }
@@ -93,7 +109,15 @@ fn assistant_texts(messages: &[Message]) -> impl Iterator<Item = &opencode_kit::
 
 /// The media files a turn's replies name in inline code, each once, in order, excluding those
 /// already named in `shown` or `skip`.
+#[inline]
 pub fn turn_media(messages: &[Message], shown: &str, skip: &[String]) -> Vec<String> {
+    #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
+    { turn_media_impl(messages, shown, skip) }
+    #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+    { super::split_bridge::turn_media(messages, shown, skip) }
+}
+
+pub(super) fn turn_media_impl(messages: &[Message], shown: &str, skip: &[String]) -> Vec<String> {
     let mut hidden: Vec<String> = media_mentions(shown);
     hidden.extend(skip.iter().cloned());
 
@@ -132,7 +156,15 @@ fn tool_shows(t: &opencode_kit::model::ToolPart, detail: Detail) -> bool {
 }
 
 /// The named images returned by visible tool calls in `messages`.
+#[inline]
 pub fn turn_tool_media(messages: &[Message], detail: Detail) -> Vec<String> {
+    #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
+    { turn_tool_media_impl(messages, detail) }
+    #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+    { super::split_bridge::turn_tool_media(messages, detail) }
+}
+
+pub(super) fn turn_tool_media_impl(messages: &[Message], detail: Detail) -> Vec<String> {
     let mut out = Vec::new();
     for m in messages {
         let step = match m {
@@ -169,7 +201,22 @@ pub fn turn_gallery_media(
     gallery_for_turn(id, messages, last_text, cfg, detail, None)
 }
 
+#[inline]
 pub(crate) fn gallery_for_turn(
+    id: &str,
+    messages: &[Message],
+    last_text: &str,
+    cfg: &Config,
+    detail: Detail,
+    index: Option<&super::index::ReplyIndex>,
+) -> Option<TurnMediaFiles> {
+    #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
+    { gallery_for_turn_impl(id, messages, last_text, cfg, detail, index) }
+    #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+    { super::split_bridge::gallery_for_turn(id, messages, last_text, cfg, detail, index) }
+}
+
+pub(super) fn gallery_for_turn_impl(
     id: &str,
     messages: &[Message],
     last_text: &str,
@@ -182,7 +229,7 @@ pub(crate) fn gallery_for_turn(
     }
     let shown = if cfg.dedupe == Dedupe::Off { "" } else { last_text };
     let skip = if cfg.dedupe == Dedupe::Tools {
-        turn_tool_media(messages, detail)
+        turn_tool_media_impl(messages, detail)
     } else {
         Vec::new()
     };
@@ -203,7 +250,7 @@ pub(crate) fn gallery_for_turn(
             id: id.to_owned(), paths, folders: HashMap::new(),
         });
     }
-    let paths = turn_media(messages, shown, &skip);
+    let paths = turn_media_impl(messages, shown, &skip);
     if paths.is_empty() {
         return None;
     }
@@ -250,7 +297,21 @@ fn hash_media_stamp<S: crate::TimelineHost, T: std::hash::Hash>(
 }
 
 /// Memo stamp for reply-inline media galleries on `RowContent::TurnText`.
+#[inline]
 pub(crate) fn text_media_stamp<S: crate::TimelineHost>(
+    s: &S,
+    t: &Transcript,
+    message: usize,
+    media_cfg: u64,
+    detail: Detail,
+) -> u64 {
+    #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
+    { text_media_stamp_impl(s, t, message, media_cfg, detail) }
+    #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+    { super::split_bridge::text_media_stamp(s, t, message, media_cfg, detail) }
+}
+
+pub(super) fn text_media_stamp_impl<S: crate::TimelineHost>(
     s: &S,
     t: &Transcript,
     message: usize,
@@ -259,7 +320,7 @@ pub(crate) fn text_media_stamp<S: crate::TimelineHost>(
 ) -> u64 {
     let cfg = Config::read(true, s.knobs());
     let skip_len = if cfg.dedupe == Dedupe::Tools {
-        turn_tool_media(&t.messages[turn_range(t, message)], detail).len()
+        turn_tool_media_impl(&t.messages[turn_range_impl(t, message)], detail).len()
     } else {
         0
     };
@@ -267,7 +328,21 @@ pub(crate) fn text_media_stamp<S: crate::TimelineHost>(
 }
 
 /// Memo stamp for turn-end media galleries on `RowContent::TurnFooter` / `TurnTail`.
+#[inline]
 pub(crate) fn turn_media_stamp<S: crate::TimelineHost>(
+    s: &S,
+    t: &Transcript,
+    idx: usize,
+    media_cfg: u64,
+    detail: Detail,
+) -> u64 {
+    #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
+    { turn_media_stamp_impl(s, t, idx, media_cfg, detail) }
+    #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+    { super::split_bridge::turn_media_stamp(s, t, idx, media_cfg, detail) }
+}
+
+pub(super) fn turn_media_stamp_impl<S: crate::TimelineHost>(
     s: &S,
     t: &Transcript,
     idx: usize,
@@ -276,15 +351,23 @@ pub(crate) fn turn_media_stamp<S: crate::TimelineHost>(
 ) -> u64 {
     let last_text = crate::timeline::parts::last_reply_text(&t.messages[idx]).filter(|p| p.may_have_inline_media() || s.reply_index(&t.session).is_some()).map_or(std::borrow::Cow::Borrowed(""), opencode_kit::model::ProseText::as_cow);
     let cfg = Config::read(true, s.knobs());
-    let paths = gallery_for_turn(turn_id(t, idx), &t.messages[turn_range(t, idx)], &last_text, &cfg, detail, s.reply_index(&t.session))
+    let paths = gallery_for_turn_impl(turn_id_impl(t, idx), &t.messages[turn_range_impl(t, idx)], &last_text, &cfg, detail, s.reply_index(&t.session))
         .map(|g| g.paths);
     hash_media_stamp(s, &t.session, media_cfg, paths)
 }
 
 /// Memo stamp for tool-image deduplication on `TurnRowKind::Calls`.
+#[inline]
 pub(crate) fn tool_media_stamp(t: &Transcript, start: usize, media_cfg: u64) -> u64 {
+    #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
+    { tool_media_stamp_impl(t, start, media_cfg) }
+    #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+    { super::split_bridge::tool_media_stamp(t, start, media_cfg) }
+}
+
+pub(super) fn tool_media_stamp_impl(t: &Transcript, start: usize, media_cfg: u64) -> u64 {
     use std::hash::{DefaultHasher, Hash as _, Hasher as _};
-    let named = turn_media(&t.messages[turn_range(t, start)], "", &[]);
+    let named = turn_media_impl(&t.messages[turn_range_impl(t, start)], "", &[]);
     let mut h = DefaultHasher::new();
     (media_cfg, named).hash(&mut h);
     h.finish()
