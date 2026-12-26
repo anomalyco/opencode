@@ -19,15 +19,20 @@ export function DialogMessage(props: { messageID: string; sessionID: string }) {
   const renderer = useRenderer()
   const restorePrompt = usePromptRestore()
   const message = createMemo(() => data.session.message.get(props.sessionID, props.messageID))
-  const pendingFiles = () => data.session.get(props.sessionID)?.revert?.files?.length
+  const pendingFiles = () => {
+    const current = data.session.get(props.sessionID)?.revert
+    return Boolean(current?.snapshot && current.files?.length)
+  }
 
-  function revert(dialog: DialogContext, files: boolean) {
+  function revert(dialog: DialogContext, files?: false) {
     const value = message()
     const { sessionID, messageID } = props
     // The composer changes only once the revert is staged, so a failed revert leaves the draft alone.
     void (async () => {
       const restored = value?.type === "user" ? await restorePrompt(value) : undefined
-      await client.api.session.revert.stage({ sessionID, messageID, files })
+      await client.api.session.revert.stage(
+        files === false ? { sessionID, messageID, files: false } : { sessionID, messageID },
+      )
       if (restored) appendToSessionPrompt(sessionID, restored, renderer.widthMethod)
     })().catch((error) => toast.show({ message: errorMessage(error), variant: "error", duration: 5000 }))
     dialog.clear()
@@ -49,7 +54,7 @@ export function DialogMessage(props: { messageID: string; sessionID: string }) {
           title: "Revert",
           value: "session.revert",
           description: "undo messages and file changes",
-          onSelect: (dialog) => revert(dialog, true),
+          onSelect: (dialog) => revert(dialog),
         },
         {
           title: "Revert (keep files)",
@@ -60,7 +65,7 @@ export function DialogMessage(props: { messageID: string; sessionID: string }) {
             dialog.clear()
             toast.show({
               variant: "warning",
-              message: "Replacing the pending revert would restore files. Finish or redo it first.",
+              message: "Replacing the pending revert would restore files. Send a message or run /redo first.",
             })
           },
         },
