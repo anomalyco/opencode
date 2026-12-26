@@ -177,4 +177,60 @@ describe("CancelTool", () => {
       expect(yield* jobs.pendingBackground).toEqual([])
     }),
   )
+  it.effect("reports a settled background job of the caller as already finished", () =>
+    Effect.gen(function* () {
+      const jobs = yield* Job.Service
+      const { service } = makeSessions(new Map())
+      const shell = yield* jobs.start({
+        id: "sh_cancel_settled",
+        type: "shell",
+        recovery: { kind: "shell", sessionID: parent, shellID: "sh_cancel_settled", command: "true" },
+        background: true,
+        run: Effect.succeed("done"),
+      })
+      yield* jobs.wait({ id: shell.id })
+      const captured: { tool?: { execute: (input: unknown, context: unknown) => Effect.Effect<unknown> } } = {}
+      const output = yield* runCancel(captured, service, [shell.id])
+      expect(output).toBe(`${shell.id} had already finished.`)
+    }),
+  )
+
+  it.effect("reports a job whose result waits in the caller's inbox as already finished", () =>
+    Effect.gen(function* () {
+      const pending = new Map<SessionID, SessionInbox.Info[]>([
+        [
+          parent,
+          [
+            {
+              id: SessionMessage.ID.create(),
+              sessionID: parent,
+              type: "synthetic",
+              payload: { text: "<background-result>", metadata: { jobID: "cm_cancel_inboxed" } },
+              delivery: "queue",
+              time: { created: DateTime.makeUnsafe(0) },
+            } as unknown as SessionInbox.Info,
+          ],
+        ],
+      ])
+      const { service } = makeSessions(pending)
+      const captured: { tool?: { execute: (input: unknown, context: unknown) => Effect.Effect<unknown> } } = {}
+      const output = yield* runCancel(captured, service, ["cm_cancel_inboxed"])
+      expect(output).toBe("cm_cancel_inboxed had already finished.")
+    }),
+  )
+
+  it.effect("reports an idle direct child subagent as already idle and an unknown id as missing", () =>
+    Effect.gen(function* () {
+      const { service } = makeSessions(new Map())
+      const captured: { tool?: { execute: (input: unknown, context: unknown) => Effect.Effect<unknown> } } = {}
+      const output = yield* runCancel(captured, service, [grandchild, child, "sh_cancel_unknown"])
+      expect(output).toBe(
+        [
+          `No running background work with id ${grandchild}.`,
+          `${child} is already idle.`,
+          "No running background work with id sh_cancel_unknown.",
+        ].join("\n"),
+      )
+    }),
+  )
 })

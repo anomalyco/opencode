@@ -27,6 +27,7 @@ const description = [
 const lines = {
   cancelled: (id: string) => `Cancelled ${id}.`,
   finished: (id: string) => `${id} had already finished.`,
+  idle: (id: string) => `${id} is already idle.`,
   missing: (id: string) => `No running background work with id ${id}.`,
 }
 
@@ -44,6 +45,13 @@ export const Plugin = {
       // It finished, started reporting or was cancelled by someone else first, so its <background-result> still follows.
       return info?.quiet ? ("cancelled" as const) : ("finished" as const)
     })
+
+    // Whether the caller's inbox holds an admitted <background-result> for this work, delivered after this call.
+    const inboxed = (callerID: Session.ID, key: "childID" | "jobID", id: string) =>
+      sessions.inbox(callerID).pipe(
+        Effect.orElseSucceed(() => []),
+        Effect.map((inbox) => inbox.some((item) => item.type === "synthetic" && item.payload.metadata?.[key] === id)),
+      )
 
     // A subagent is a child session of the caller. Its job entry goes once it reports while its own work still runs, so
     // it's found by session too. Stopping it stops its jobs and subagents, waits until they're idle, and keeps every
@@ -74,14 +82,9 @@ export const Plugin = {
         })).length > 0 ||
         (yield* SessionBackground.outstanding(jobs, lookup, child.id, active)).length > 0
       // A report already admitted waits in the caller's inbox while this call runs, and is delivered after it.
-      const reported = sessions.inbox(callerID).pipe(
-        Effect.orElseSucceed(() => []),
-        Effect.map((inbox) =>
-          inbox.some((item) => item.type === "synthetic" && item.payload.metadata?.childID === child.id),
-        ),
-      )
+      const reported = inboxed(callerID, "childID", child.id)
       // Idle: either its report is still on the way, or nothing is coming, as when it was already cancelled.
-      if (!busy) return (yield* reported) ? ("finished" as const) : ("missing" as const)
+      if (!busy) return (yield* reported) ? ("finished" as const) : ("idle" as const)
       // Stopping marks the tree first, so a report not yet admitted is dropped.
       yield* stopTree(child.id)
       return (yield* reported) ? ("finished" as const) : ("cancelled" as const)
@@ -101,9 +104,15 @@ export const Plugin = {
               // Read per id: an earlier id's stop can take a while, and work finishes meanwhile.
               const outcome = Effect.fnUntraced(function* (id: string) {
                 const job = (yield* jobs.backgroundJobs).find(
-                  (job) => job.id === id && job.sessionID === context.sessionID && job.status === "running",
+                  (job) => job.id === id && job.sessionID === context.sessionID,
                 )
-                if (job && job.kind !== "subagent") return yield* cancelJob(job)
+                if (job && job.kind !== "subagent") {
+                  if (job.status === "running") return yield* cancelJob(job)
+                  // Settled, its <background-result> waiting to be admitted.
+                  if (job.status === "completed" || job.status === "error") return "finished" as const
+                }
+                // Its <background-result> already admitted to the caller's inbox, delivered after this call.
+                if (yield* inboxed(context.sessionID, "jobID", id)) return "finished" as const
                 return yield* stopSubagent(context.sessionID, id)
               })
               const output = yield* Effect.forEach([...new Set(input.ids)], (id) =>
