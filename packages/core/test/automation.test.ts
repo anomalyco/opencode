@@ -530,6 +530,11 @@ describe("Automation", () => {
       expect(yield* at("2026-11-02T09:30:00-05:00")).toBe("2026-11-02T14:30:00.000Z")
       expect(yield* at("2026-11-02T09:30")).toBe("2026-11-02T14:30:00.000Z")
       expect(yield* at("2026-11-02 14:30:00Z")).toBe("2026-11-02T14:30:00.000Z")
+      expect(yield* at("2026-11-02 14:30:00 Z", "America/New_York")).toBe("2026-11-02T14:30:00.000Z")
+      expect(yield* at("Mon, 02 Nov 2026 14:30:00 GMT", "America/New_York")).toBe("2026-11-02T14:30:00.000Z")
+      expect(yield* at("Mon Nov 02 2026 15:30:00 GMT+0100 (Central European Standard Time)", "America/New_York")).toBe(
+        "2026-11-02T14:30:00.000Z",
+      )
       expect(yield* at("2026-11-02T09:30", "Europe/Paris")).toBe("2026-11-02T08:30:00.000Z")
       expect(yield* Effect.flip(at("2026-11-01T11:00:00Z"))).toMatchObject({
         _tag: "Automation.InvalidError",

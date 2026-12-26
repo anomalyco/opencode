@@ -178,7 +178,8 @@ const duration = (value: string) =>
   })
 
 const RELATIVE = /^in\s+(.+)$/i
-const OFFSET = /\d(?:z|[+-]\d{2}:?\d{2})$/i
+// Z, +hh:mm, or a GMT/UTC suffix as from Date#toUTCString or Date#toString ("GMT+0000 (Coordinated Universal Time)").
+const OFFSET = /(?:\d\s*z|\d[+-]\d{2}:?\d{2}|\b(?:gmt|utc)(?:[+-]\d{2}:?\d{2})?(?:\s*\([^)]*\))?)$/i
 
 /** Parses "in 10 minutes", an instant with an offset, or a wall-clock time in `zone`. */
 const parseTime = (raw: string, zone: DateTime.TimeZone, now: number) => {
