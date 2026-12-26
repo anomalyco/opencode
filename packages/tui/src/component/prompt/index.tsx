@@ -59,6 +59,7 @@ import { useRenderer } from "@opentui/solid"
 import { useTerminalDimensions } from "../../util/terminal-dimensions"
 import { Locale } from "../../util/locale"
 import { errorMessage } from "../../util/error"
+import { markTyped } from "../../util/typing-hold"
 import { createColors, createFrames } from "../../ui/spinner"
 import { useDialog } from "../../ui/dialog"
 import { DialogIntegration } from "../dialog-integration"
@@ -2006,6 +2007,7 @@ export function Prompt(props: PromptProps) {
                   e.preventDefault()
                   return
                 }
+                markTyped(renderer)
               }}
               onSubmit={() => {
                 if (disabled()) return
