@@ -641,6 +641,7 @@ impl PluginLifecycleVmHost for App {
                 ui::tooltip::clear_plugin(self, &id);
                 if let Some(eng) = engine::ready(self) {
                     (eng.dnd_clear_plugin)(self, &id);
+                    (eng.frame_layout_clear_plugin)(self, &id);
                     (eng.split_pane_clear_plugin)(self, &id);
                 }
                 cx::cancel_plugin_requests(self, &id, only_prompts);

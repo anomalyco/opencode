@@ -11,7 +11,7 @@ use opencode_ui::palette::{Pal, kit, pal, token};
 use opencode_ui::{keymap, odometer, widgets};
 use rune::{Chord, Color, Direction, DynamicIconId, El, Icon, IconSource, OwnedIcon, Shadow, TextStyle, col, el, icon as rune_icon, row, text};
 use rune_kit::{ButtonSkin, ButtonVariant, Loader};
-use rune_psychoscript::{Data, HostNode, NodeArgs};
+use rune_psychoscript::{Data, HostNode, NodeArgs, Press};
 
 mod controls;
 mod data_display;
@@ -94,6 +94,18 @@ pub fn named_icon(name: &str) -> IconSource {
     icons::resolve(rendering().as_deref().unwrap_or_default(), name)
 }
 
+/// A frame with `onLayout`: `id` names it across redraws of its surface.
+pub struct LayoutObserver {
+    pub plugin: Rc<str>,
+    pub id: String,
+    pub on_layout: Press,
+}
+
+/// App state that can report where a frame is drawn to its `onLayout`.
+pub trait LayoutHost: 'static {
+    fn observe_layout(el: El, observer: LayoutObserver) -> El;
+}
+
 type NodeBuilder = fn(&mut NodeArgs) -> Result<El, String>;
 
 struct StateNodes {
@@ -135,7 +147,7 @@ fn base_nodes_inner(command_strokes: fn(&str) -> Vec<Chord>, state: StateNodes) 
 /// The `App`-independent contract UI nodes. `command_strokes` resolves a command id's active
 /// display strokes (empty when unbound) for `ui.keybind` and `ui.iconButton` tooltips.
 #[inline]
-pub fn base_nodes<S: 'static>(command_strokes: fn(&str) -> Vec<Chord>) -> Vec<HostNode> {
+pub fn base_nodes<S: LayoutHost>(command_strokes: fn(&str) -> Vec<Chord>) -> Vec<HostNode> {
     base_nodes_inner(command_strokes, StateNodes {
         frame: frame::<S>, listbox: listbox::<S>, option: option::<S>,
         collapsible: controls::collapsible::<S>, slider: controls::slider::<S>,
@@ -245,6 +257,11 @@ fn frame_inner(wire: &dyn controls::wire_ops::NodeWireOps, a: &mut NodeArgs) -> 
     if let Some(on_drop) = a.press_later("onFileDrop") {
         out = wire.file_drop(out, on_drop);
     }
+    if let Some(on_layout) = a.press_later("onLayout") {
+        let key = a.string("key").ok_or("onLayout needs a key")?;
+        let plugin = rendering().unwrap_or_default();
+        out = wire.layout(out, LayoutObserver { plugin, id: surface_key(key), on_layout });
+    }
     out = key_handler(wire, a, out);
     Ok(focus(a, out))
 }
@@ -253,7 +270,7 @@ fn frame_inner(wire: &dyn controls::wire_ops::NodeWireOps, a: &mut NodeArgs) -> 
 /// device pixels at every scale the way CSS `box-sizing: border-box` does. Standard `UiBoxProps`
 /// apply automatically via `rune-psychoscript`'s host-node prop pass.
 #[inline]
-fn frame<S: 'static>(a: &mut NodeArgs) -> Result<El, String> {
+fn frame<S: LayoutHost>(a: &mut NodeArgs) -> Result<El, String> {
     frame_inner(&controls::wire_ops::wire::<S>(), a)
 }
 
@@ -269,14 +286,14 @@ fn option_inner(wire: &dyn controls::wire_ops::NodeWireOps, a: &mut NodeArgs) ->
 /// `ui.listbox` (contract 1.12): a [`frame`] with `role("listbox")` set directly in Rust so
 /// `rune-psychoscript`'s prop parser never rejects the role (`site-chooser.tsx:570`).
 #[inline]
-fn listbox<S: 'static>(a: &mut NodeArgs) -> Result<El, String> {
+fn listbox<S: LayoutHost>(a: &mut NodeArgs) -> Result<El, String> {
     Ok(frame_inner(&controls::wire_ops::wire::<S>(), a)?.role("listbox"))
 }
 
 /// `ui.option` (contract 1.12): a [`frame`] with `role("option")` and optional `selected`
 /// (`aria-selected`, `site-chooser.tsx:582-591`).
 #[inline]
-fn option<S: 'static>(a: &mut NodeArgs) -> Result<El, String> {
+fn option<S: LayoutHost>(a: &mut NodeArgs) -> Result<El, String> {
     option_inner(&controls::wire_ops::wire::<S>(), a)
 }
 
@@ -355,7 +372,12 @@ fn metric(a: &mut NodeArgs) -> Result<El, String> {
         return Ok(text(words).font(font).color(color));
     }
     let key = a.string("key").unwrap_or("metric");
-    let odo_key = RENDER_STACK.with_borrow(|s| match s.active() {
+    Ok(odometer::odometer_end(surface_key(key), words.to_owned(), value, font, color))
+}
+
+/// `key` scoped to the rendering plugin, its surface and any routed session.
+fn surface_key(key: &str) -> String {
+    RENDER_STACK.with_borrow(|s| match s.active() {
         Some(c) => {
             let plugin = c.plugin.as_deref().unwrap_or_default();
             if !c.session.is_empty() && !c.surface.split(':').any(|seg| seg == c.session) {
@@ -365,8 +387,7 @@ fn metric(a: &mut NodeArgs) -> Result<El, String> {
             }
         }
         None => format!("js:{key}"),
-    });
-    Ok(odometer::odometer_end(odo_key, words.to_owned(), value, font, color))
+    })
 }
 
 fn keybind(a: &mut NodeArgs, command_strokes: fn(&str) -> Vec<Chord>) -> Result<El, String> {

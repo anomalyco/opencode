@@ -1,4 +1,4 @@
-// OpenCode plugin contract 1.23: TypeScript ambient declarations for Psychoscript JS plugins.
+// OpenCode plugin contract 1.24: TypeScript ambient declarations for Psychoscript JS plugins.
 // Generated from crates/opencode-plugin-spec/contract.json by `cargo run -p opencode-plugin-spec -- --write`. Do not edit.
 // Type-check plugins with `tsc --noEmit -p plugins/tsconfig.json`.
 
@@ -220,7 +220,7 @@ type UpdaterPhase = "disabled" | "idle" | "checking" | "up-to-date" | "downloadi
 type UpdaterStage = "downloading" | "patching" | "unpacking" | "verifying";
 
 /** What a `UiEvent` reports. */
-type UiEventKind = "press" | "middle-press" | "hover" | "submit" | "change" | "select" | "visible-rows" | "pointer-down" | "pointer-move" | "pointer-up" | "scroll" | "key-down" | "key-up" | "drag" | "link";
+type UiEventKind = "press" | "middle-press" | "hover" | "submit" | "change" | "select" | "visible-rows" | "pointer-down" | "pointer-move" | "pointer-up" | "scroll" | "key-down" | "key-up" | "drag" | "link" | "layout";
 
 /** A pointer drag gesture's phase (`onDrag`). */
 type DragPhase = "down" | "move" | "up";
@@ -659,12 +659,12 @@ interface UiEvent {
     /** The platform's command key was held: Ctrl, or Cmd on macOS. */
     mod?: boolean;
     /**
-     * Surface pointer/scroll x in logical element points.
+     * Surface pointer/scroll x in logical element points. A `layout` event: the frame's left edge in window points.
      * @since 1.14
      */
     x?: number;
     /**
-     * Surface pointer/scroll y in logical element points.
+     * Surface pointer/scroll y in logical element points. A `layout` event: the frame's top edge in window points.
      * @since 1.14
      */
     y?: number;
@@ -679,12 +679,12 @@ interface UiEvent {
      */
     ny?: number;
     /**
-     * Surface width in logical points.
+     * Surface width in logical points. A `layout` event: the frame's width.
      * @since 1.14
      */
     width?: number;
     /**
-     * Surface height in logical points.
+     * Surface height in logical points. A `layout` event: the frame's height.
      * @since 1.14
      */
     height?: number;
@@ -1593,6 +1593,11 @@ interface UiFrameProps {
      * @since 1.22
      */
     onFileDrop?: UiHandler;
+    /**
+     * Runs after the frame is first drawn and whenever it moves or changes size, with `{ x, y, width, height }` in logical window points, border and padding included. Runs at most once per redraw, never for an unchanged rect, and stops when the frame leaves. Scrolling moves a frame, so compare `width` and `height` before redrawing if only the size matters. Needs a `key` unique in the surface.
+     * @since 1.24
+     */
+    onLayout?: UiHandler;
 }
 
 /** Text styling: `ui.text`, `ui.rich`, and `ui.shimmer`. */
@@ -4174,6 +4179,11 @@ interface UiListboxProps {
      * @since 1.22
      */
     onFileDrop?: UiHandler;
+    /**
+     * Runs after the frame is first drawn and whenever it moves or changes size, with `{ x, y, width, height }` in logical window points, border and padding included. Runs at most once per redraw, never for an unchanged rect, and stops when the frame leaves. Scrolling moves a frame, so compare `width` and `height` before redrawing if only the size matters. Needs a `key` unique in the surface.
+     * @since 1.24
+     */
+    onLayout?: UiHandler;
 }
 
 /** `ui.option` props: one selectable option row (`role="option"`) inside a `ui.listbox`. */
@@ -4483,6 +4493,11 @@ interface UiOptionProps {
      * @since 1.22
      */
     onFileDrop?: UiHandler;
+    /**
+     * Runs after the frame is first drawn and whenever it moves or changes size, with `{ x, y, width, height }` in logical window points, border and padding included. Runs at most once per redraw, never for an unchanged rect, and stops when the frame leaves. Scrolling moves a frame, so compare `width` and `height` before redrawing if only the size matters. Needs a `key` unique in the surface.
+     * @since 1.24
+     */
+    onLayout?: UiHandler;
 }
 
 /** One option of `ui.select`. */
