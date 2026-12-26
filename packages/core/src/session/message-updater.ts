@@ -1,7 +1,8 @@
 import { castDraft, produce, type WritableDraft } from "immer"
-import { absurd, DateTime, Effect, Schema } from "effect"
+import { absurd, DateTime, Effect, Option, Schema } from "effect"
 import { SessionEvent } from "./event.js"
 import { SessionMessage } from "./message.js"
+import { decodeToolInput } from "./runner/to-llm-message.js"
 
 export interface Adapter {
   readonly getAgent: () => Effect.Effect<SessionMessage.AgentSelected["agent"] | undefined>
@@ -45,6 +46,13 @@ const settleAssistant = (draft: DraftAssistant, completed: DateTime.Utc, error?:
   draft.time.completed = completed
   draft.finish ??= "error"
   draft.error ??= error ?? { type: "aborted", message: "Step interrupted" }
+}
+
+const errorToolInput = (input: string | Record<string, unknown>) => {
+  if (typeof input !== "string") return input
+  const decoded = Option.getOrUndefined(decodeToolInput(input))
+  if (!decoded || typeof decoded !== "object" || Array.isArray(decoded)) return {}
+  return decoded as Record<string, unknown>
 }
 
 const projectTerminalSnapshot = (draft: DraftAssistant, event: SessionEvent.Step.Ended | SessionEvent.Step.Failed) => {
@@ -394,7 +402,7 @@ export function update(adapter: Adapter, event: SessionEvent.DurableEvent): Effe
             SessionMessage.ToolStateError.make({
               status: "error",
               error: event.data.error,
-              input: typeof match.state.input === "string" ? {} : match.state.input,
+              input: errorToolInput(match.state.input),
               ...(event.data.content === undefined ? {} : { content: event.data.content }),
               ...(event.data.metadata === undefined ? {} : { metadata: event.data.metadata }),
             }),

@@ -190,7 +190,7 @@ const userAttachmentContent = (files: readonly FileAttachment[], paths?: Attachm
 /** Internal native marker recording that a hosted tool's text content is encoded JSON for verbatim replay. */
 export const HOSTED_JSON_RESULT_KEY = "$opencodeJsonResult"
 
-const decodeToolInput = Schema.decodeUnknownOption(Schema.fromJsonString(Schema.Unknown))
+export const decodeToolInput = Schema.decodeUnknownOption(Schema.fromJsonString(Schema.Unknown))
 const decodeNativeWindow = Schema.decodeUnknownSync(SessionHistory.NativeWindow)
 
 const stripHostedJsonMarker = (state: Record<string, unknown> | undefined) => {
