@@ -1,0 +1,26 @@
+<!doctype html>
+<!-- The macOS installer window's background, 660x400 pt. render.sh draws it
+     at 1x and 2x for each channel (?app=OpenCode, ?app=OpenCode%20Dev) and
+     joins them into background.tiff and background-dev.tiff. Finder draws the
+     icons and their labels (always black over a background picture) on top,
+     at the positions in layout.py: the app at (170, 178), Applications at
+     (490, 178), 128 pt. -->
+<html><head><meta charset="utf-8"><style>
+  @font-face{font-family:"OpenMono";src:url(../../../packages/desktop/apps/desktop/assets/fonts/OpenMono-Regular.ttf)}
+  html,body{margin:0;width:660px;height:400px;overflow:hidden}
+  body{background:#fbfbfb;position:relative;font-family:"OpenMono",ui-monospace,monospace}
+  svg{position:absolute;inset:0}
+  .line{position:absolute;left:0;right:0;top:314px;text-align:center;font-size:14px;line-height:20px;color:#6e6e6e}
+  .line b{font-weight:400;color:#161616}
+</style></head><body>
+<svg width="660" height="400" viewBox="0 0 660 400">
+  <g fill="none" stroke="#6e6e6e" stroke-width="1.5" stroke-linecap="square">
+    <path d="M268 178 H392"/>
+    <path d="M383 169 L392 178 L383 187"/>
+  </g>
+</svg>
+<div class="line">Drag <b id="app">OpenCode</b> to <b>Applications</b></div>
+<script>
+  document.getElementById("app").textContent = new URLSearchParams(location.search).get("app") ?? "OpenCode"
+</script>
+</body></html>
