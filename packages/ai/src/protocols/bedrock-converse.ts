@@ -274,7 +274,7 @@ const lowerToolCall = (part: ToolCallPart, normalizeID: (id: string) => string):
     toolUseId: normalizeID(part.id),
     // Converse rejects replayed names over 64 characters; flattenRequest already fixed invalid characters.
     name: part.name.slice(0, 64),
-    input: removeEmptyToolInputKeys(part.input),
+    input: part.input === undefined ? {} : removeEmptyToolInputKeys(part.input),
   },
 })
 
