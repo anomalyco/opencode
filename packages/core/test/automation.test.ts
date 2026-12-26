@@ -1769,25 +1769,27 @@ describe("Automation", () => {
         const tools = yield* registry.snapshot(
           PermissionPolicy.fromRules([{ action: "execute", resource: "*", effect: "deny" }]),
         )
-        return yield* Effect.forEach(["automation_pause", "automation_resume", "automation_delete"], (name) =>
-          tools
-            .execute({
-              sessionID: otherID,
-              agent: Agent.defaultID,
-              messageID: SessionMessage.ID.make("msg_other"),
-              call: { type: "tool-call", id: `call-${name}`, name, input: { id } },
-            })
-            .pipe(
-              Effect.flip,
-              Effect.map((error) => error.message),
-            ),
+        return yield* Effect.forEach(
+          ["automation_pause", "automation_resume", "automation_run", "automation_delete"],
+          (name) =>
+            tools
+              .execute({
+                sessionID: otherID,
+                agent: Agent.defaultID,
+                messageID: SessionMessage.ID.make("msg_other"),
+                call: { type: "tool-call", id: `call-${name}`, name, input: { id } },
+              })
+              .pipe(
+                Effect.flip,
+                Effect.map((error) => error.message),
+              ),
         )
       }).pipe(
         Effect.provide(map.get(Location.Ref.make({ directory: AbsolutePath.make(enabledDirectory) }))),
         Effect.provide(localEnvironment),
       )
 
-      expect(errors).toEqual([0, 1, 2].map(() => `Automation not found: ${id}`))
+      expect(errors).toEqual([0, 1, 2, 3].map(() => `Automation not found: ${id}`))
     }),
   )
 
@@ -3226,6 +3228,9 @@ describe("Automation", () => {
         })
         expect(yield* bad("return await tools.automation.create({})")).toMatchObject({
           reason: "Tool automation.create cannot be used inside an automation",
+        })
+        expect(yield* bad("return await tools.automation.run({})")).toMatchObject({
+          reason: "Tool automation.run cannot be used inside an automation",
         })
         expect(
           yield* Effect.flip(
