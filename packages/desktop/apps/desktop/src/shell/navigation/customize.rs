@@ -2,7 +2,7 @@
 //! (`packages/app/src/shell/navigation/view-menu.tsx`, `opencode#68927`): Sort first, then Group by,
 //! Show on row and Actions (sorted by Manual, its own Group by).
 
-use opencode_feature_settings::new_navigation::{GroupBy, HideAction, ManualGroupBy, RowAction, SidebarSort, toggle_row_action};
+use opencode_feature_settings::new_navigation::{GroupBy, HideAction, ManualGroupBy, ProjectSessionLimit, RowAction, SidebarSort, toggle_row_action};
 use opencode_i18n::t;
 use opencode_kit::servers::ServerKey;
 use opencode_ui::focus::FocusExt;
@@ -124,6 +124,14 @@ fn manual_menu(s: &App) -> Menu {
         .submenu("navv:actions", t!("rune.navigation.view.actions"), actions_menu(s, true))
 }
 
+fn project_limit_menu(s: &App) -> Menu {
+    let current = s.settings.new_navigation.project_session_limit;
+    ProjectSessionLimit::ALL.into_iter().fold(
+        Menu::new(t!("navigation.setting.show.title")).min_width(160.0),
+        |m, option| m.item(Item::new(format!("navv:projectLimit:{}", option.name()), option.label()).radio(option == current)),
+    )
+}
+
 fn build_menu(s: &App) -> Menu {
     if s.settings.new_navigation.manual_list() {
         return manual_menu(s);
@@ -136,9 +144,17 @@ fn build_menu(s: &App) -> Menu {
         |m, g| m.item(Item::new(format!("navv:groupBy:{}", g.name()), g.label()).radio(g == eff_group)),
     );
 
-    sort_menu(s)
-        .submenu_value("navv:groupBy", t!("navigation.setting.groupBy.title"), eff_group.label(), group_by)
-        .submenu("navv:row", t!("rune.navigation.view.row"), row_menu(s))
+    let mut menu = sort_menu(s)
+        .submenu_value("navv:groupBy", t!("navigation.setting.groupBy.title"), eff_group.label(), group_by);
+    if nav.recent_list() && eff_group == GroupBy::Project {
+        menu = menu.submenu_value(
+            "navv:projectLimit",
+            t!("navigation.setting.show.title"),
+            nav.project_session_limit.label(),
+            project_limit_menu(s),
+        );
+    }
+    menu.submenu("navv:row", t!("rune.navigation.view.row"), row_menu(s))
         .submenu("navv:actions", t!("rune.navigation.view.actions"), actions_menu(s, false))
 }
 
@@ -157,7 +173,16 @@ fn handle_pick(s: &mut App, picked: &str, tx: &mut Tx) {
     }
     if let Some(v) = rest.strip_prefix("groupBy:") {
         let next = GroupBy::parse(Some(v));
+        super::state_mut(s).project_show_all.clear();
         s.change_settings(|x| x.new_navigation.group_by = next);
+        return;
+    }
+    if let Some(v) = rest.strip_prefix("projectLimit:") {
+        let next = ProjectSessionLimit::parse(Some(v));
+        if next != s.settings.new_navigation.project_session_limit {
+            super::state_mut(s).project_show_all.clear();
+            s.change_settings(|x| x.new_navigation.project_session_limit = next);
+        }
         return;
     }
     if let Some(v) = rest.strip_prefix("hide:") {

@@ -61,6 +61,11 @@ pub(super) fn render_section_header(s: &App, p: &Pal, sec: &Section, options: bo
         (rune::Tracked::id(&s.appearance_state.icons), rune::Tracked::version(&s.appearance_state.icons))
     });
     let has_marks = !sec.unread.is_empty();
+    let show_server = s.settings.new_navigation.show_server && crate::servers::registry::visible(s).len() > 1;
+    let server_label = heading
+        .project_server()
+        .filter(|_| show_server)
+        .map(|srv| crate::servers::registry::label_of(s, srv));
     // Recent can be cleared out in one go: each session comes back on its next reply.
     let hide_all = matches!(heading, SectionHeading::Status(StatusBucket::Idle)) && !(sec.unread.is_empty() && sec.read.is_empty());
     // A project's group, in either sort, has the project's + and menu (`project_head`).
@@ -85,8 +90,9 @@ pub(super) fn render_section_header(s: &App, p: &Pal, sec: &Section, options: bo
             opencode_ui::scroller::device_scale().to_bits(),
             icons_ver,
             (sec.id.as_str(), sec.collapsible, sec.collapsed, sec.running, sec.hidden_mark.map(|m| m as u8)),
-            (sec.hidden_sessions.len(), sec.rows.len()),
+            (sec.hidden_count, sec.rows.len()),
             menu_server.map(ServerKey::as_str),
+            server_label.as_deref(),
             s.settings.new_navigation.show_count,
             session_view::style::hover_none(),
             (options, options && s.popup.open_at(super::super::customize::ANCHOR)),
@@ -146,6 +152,7 @@ pub(super) fn render_section_header(s: &App, p: &Pal, sec: &Section, options: bo
             _ => None,
         };
         let label = title;
+        let a11y_label = server_label.as_deref().map_or_else(|| label.clone(), |server| format!("{label}, {server}"));
         let has_leading = leading.is_some();
         let running_group = tray || matches!(heading, SectionHeading::Status(StatusBucket::Running));
         let title_el = section_head::heading(label.clone(), section_head::heading_ink(p), (sec.collapsible && !tray).then_some(p.muted), has_leading);
@@ -165,11 +172,11 @@ pub(super) fn render_section_header(s: &App, p: &Pal, sec: &Section, options: bo
             Some((server, project)) => crate::view::sidebar::sections::project_end_slot(p, status, server.clone(), project.clone()),
             None => crate::view::sidebar::sections::head_end_slot(p, status, false),
         });
-        let collapsed_count = section_head::folded_count(s, p, sec.collapsible && sec.collapsed, sec.hidden_sessions.len() + sec.rows.len());
+        let collapsed_count = section_head::folded_count(s, p, sec.collapsible && sec.collapsed, sec.hidden_count + sec.rows.len());
         let mut hdr = section_head::motion(
             row()
                 .key(hdr_key)
-                .label(label.clone())
+                .label(a11y_label.clone())
                 .w_full()
                 .h(if tray { 32.0 } else { section_head::H })
                 // The tray spans the sidebar's full width, so its header adds back the sidebar's insets.
@@ -190,7 +197,7 @@ pub(super) fn render_section_header(s: &App, p: &Pal, sec: &Section, options: bo
             let shelf_id = sec.id.clone();
             let target = format!("nav-row-{}", link.first_uid);
             hdr = hdr
-                .label(format!("{label}, {running}"))
+                .label(format!("{a11y_label}, {running}"))
                 .on_press(move |s: &mut App, tx: &mut Tx| {
                     if super::group_drag::take_press(s, &shelf_id) {
                         return;
@@ -202,6 +209,7 @@ pub(super) fn render_section_header(s: &App, p: &Pal, sec: &Section, options: bo
                 })
                 .children(leading)
                 .child(title_el)
+                .children(server_label.as_deref().map(|name| section_head::project_server(name, p)))
                 .child(spacer())
                 .child(text(running).font(section_head::LABEL).color(p.faint))
                 .child(icon(&ic::ARROW_DOWN_TO_LINE, 12.0).color(p.icon_muted));
@@ -221,9 +229,13 @@ pub(super) fn render_section_header(s: &App, p: &Pal, sec: &Section, options: bo
                 });
             }
             hdr = if tray {
-                hdr.child(title_el).child(section_head::count_badge(p, sec.hidden_sessions.len() + sec.rows.len())).child(spacer())
+                hdr.child(title_el).child(section_head::count_badge(p, sec.hidden_count + sec.rows.len())).child(spacer())
             } else {
-                hdr.children(leading).child(title_el).children(collapsed_count).child(spacer())
+                hdr.children(leading)
+                    .child(title_el)
+                    .children(server_label.as_deref().map(|name| section_head::project_server(name, p)))
+                    .children(collapsed_count)
+                    .child(spacer())
             };
             (hdr, hdr_end) = section_head::end(s, p, hdr, end, marked, options && !tray, sec.collapsed);
         }

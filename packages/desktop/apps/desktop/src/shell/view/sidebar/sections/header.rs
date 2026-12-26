@@ -54,8 +54,16 @@ impl HeaderDrag {
     }
 }
 
-fn header_a11y(section: &Section, count: usize) -> String {
-    if section.collapsed { format!("{} ({count})", section.name) } else { section.name.clone() }
+fn header_a11y(section: &Section, count: usize, server: Option<&str>) -> String {
+    let mut label = section.name.clone();
+    if let Some(server) = server {
+        label.push_str(", ");
+        label.push_str(server);
+    }
+    if section.collapsed {
+        label.push_str(&format!(" ({count})"));
+    }
+    label
 }
 
 fn track_header_layout(node: El, id: &str) -> El {
@@ -143,6 +151,7 @@ pub(super) fn preview_header(s: &App, p: &Pal, section: &Section, tabs: &[usize]
     let collapsed = section.collapsed;
     let group = sec::model::is_group(&section.id);
     let label = section_head::label(section.name.clone(), p.muted, group);
+    let server_label = (group && super::look::shown(s).server).then(|| group_server(s, section)).flatten();
     let status = collapsed.then(|| mark(s, tabs)).flatten();
     let project = group_project(s, section, tabs);
     let glyph = if group { group_place(s, tabs, project).map(|_| &ic::PLUS) } else { Some(&ic::XMARK_SMALL) };
@@ -153,7 +162,9 @@ pub(super) fn preview_header(s: &App, p: &Pal, section: &Section, tabs: &[usize]
         (None, status) => end_slot(p, status, false),
     };
     row().key("head").w_full().h(H).pl(section_head::PAD_START).pr(4.0).gap(section_head::GAP).center_y().radius(section_head::RADIUS).fill(p.hover).motion(super::GLIDE)
-        .children(group.then(|| group_avatar(s, p, section, project))).child(label).children(section_head::folded_count(s, p, collapsed, tabs.len())).child(el().grow(1.0))
+        .children(group.then(|| group_avatar(s, p, section, project))).child(label)
+        .children(server_label.as_deref().map(|name| section_head::project_server(name, p)))
+        .children(section_head::folded_count(s, p, collapsed, tabs.len())).child(el().grow(1.0))
         .child(section_head::tail(slot))
 }
 
@@ -174,6 +185,14 @@ pub(super) fn group_project<'a>(s: &'a App, section: &Section, tabs: &[usize]) -
         return None;
     }
     tabs.first().and_then(|&i| s.tabs.get(i)).and_then(|t| crate::view::tab_strip::project_of(s, t))
+}
+
+/// The server a summed project group's tabs belong to, as its display label.
+fn group_server(s: &App, section: &Section) -> Option<String> {
+    let rest = section.id.strip_prefix(sec::model::GROUP)?;
+    let (server, _) = rest.split_once('\0')?;
+    let key = ServerKey::new(server);
+    Some(crate::servers::registry::label_of(s, &key))
 }
 
 /// A project's group's avatar (Group by Project): the project's badge, or a folder for no project.
@@ -201,6 +220,7 @@ fn header_shell(
     p: &Pal,
     section: &Section,
     count: usize,
+    server: Option<&str>,
     hd: &HeaderDrag,
     suppress_hover: bool,
     head_key: &str,
@@ -208,7 +228,7 @@ fn header_shell(
     let focus_head = format!("head:{}", section.id);
     let head_anchor = head_key.to_owned();
     track_header_layout(
-        section_head::motion(row().key(head_anchor.clone()).role("button").label(header_a11y(section, count)).expanded(!section.collapsed)
+        section_head::motion(row().key(head_anchor.clone()).role("button").label(header_a11y(section, count, server)).expanded(!section.collapsed)
             .w_full().h(H).center_y().radius(section_head::RADIUS).focus_inset(p)
             .hover(if suppress_hover { Color::TRANSPARENT } else { p.hover }))
             .offset(0.0, hd.shift).opacity(if hd.dissolving { 0.28 } else { 1.0 })
@@ -225,15 +245,16 @@ pub(super) fn header(s: &App, p: &Pal, section: &Section, tabs: &[usize], hidden
     let count = tabs.len();
     let editing = st.naming.editing().filter(|(id, _)| *id == section.id).map(|(_, field)| field);
     let hd = HeaderDrag::of(st, section);
-    if let Some(field) = editing {
-        return with_prefixed_key("sec-head-", &section.id, |head_key| {
-            header_shell(p, section, count, &hd, true, head_key)
-                .child(name_field(p, field, section_head::PAD_START, section_head::RADIUS))
-        });
-    }
     let group = sec::model::is_group(&section.id);
     let has_badge = group && section.id != sec::model::GROUP;
     let project = has_badge.then(|| group_project(s, section, tabs)).flatten();
+    let server_label = (has_badge && super::look::shown(s).server).then(|| group_server(s, section)).flatten();
+    if let Some(field) = editing {
+        return with_prefixed_key("sec-head-", &section.id, |head_key| {
+            header_shell(p, section, count, server_label.as_deref(), &hd, true, head_key)
+                .child(name_field(p, field, section_head::PAD_START, section_head::RADIUS))
+        });
+    }
     let icons_ver = has_badge.then(|| {
         let _ = &*s.appearance_state.icons;
         (rune::Tracked::id(&s.appearance_state.icons), rune::Tracked::version(&s.appearance_state.icons))
@@ -247,7 +268,7 @@ pub(super) fn header(s: &App, p: &Pal, section: &Section, tabs: &[usize], hidden
     0u8.hash(&mut h);
     hash_env(p, &mut h);
     (
-        (icons_ver, project_key),
+        (icons_ver, project_key, server_label.as_deref()),
         (section.id.as_str(), section.name.as_str(), collapsed, collapsed.then_some(count)),
         (status, hidden_sec, s.settings.new_navigation.show_count),
         (hd.direct, hd.member, hd.dissolving, shift_bits),
@@ -257,7 +278,7 @@ pub(super) fn header(s: &App, p: &Pal, section: &Section, tabs: &[usize], hidden
     let target = hd.direct || hd.member;
     with_prefixed_key("sec-head-", &section.id, |head_key| {
         rune::memo(head_key, ver, || {
-            let head = header_shell(p, section, count, &hd, target || hidden_sec, head_key);
+            let head = header_shell(p, section, count, server_label.as_deref(), &hd, target || hidden_sec, head_key);
             let label = section_head::heading(section.name.clone(), if target { p.text } else { section_head::heading_ink(p) }, (!target).then_some(p.muted), group);
             let action = match group.then(|| group_place(s, tabs, project)).flatten() {
                 Some((server, project)) => Some(project_head::new_button(p, super::row::SLOT, server, project)),
@@ -271,7 +292,9 @@ pub(super) fn header(s: &App, p: &Pal, section: &Section, tabs: &[usize], hidden
             let avatar = group.then(|| group_avatar(s, p, section, project));
             let (wash, ring) = target_tint(p, hd.direct, hd.member).unwrap_or((Color::TRANSPARENT, 0.0));
             let head = head.pl(section_head::PAD_START).pr(section_head::PAD_END).gap(section_head::GAP)
-                .children(avatar).child(label).children(section_head::folded_count(s, p, collapsed, count)).child(el().grow(1.0))
+                .children(avatar).child(label)
+                .children(server_label.as_deref().map(|name| section_head::project_server(name, p)))
+                .children(section_head::folded_count(s, p, collapsed, count)).child(el().grow(1.0))
                 .child(end);
             wire_header_actions(head.fill(wash).box_shadow(Pal::ring_in(p.accent.alpha(ring))), &section.id)
         })

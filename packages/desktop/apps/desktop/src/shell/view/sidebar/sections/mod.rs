@@ -198,7 +198,7 @@ pub(crate) fn list(s: &App, p: &Pal, lead: Option<El>) -> El {
     let place = |uid: &str, over: bool, at: &str| {
         placed.borrow_mut().insert(uid.to_owned(), Box::<str>::from(at));
         let moved = !dragging && was_placed.get(uid).is_some_and(|was| &**was != at);
-        look::Place { over, hidden: tab_hidden(uid), bare: false, moved }
+        look::Place { over, hidden: tab_hidden(uid), moved, ..look::Place::default() }
     };
     let list_header = super::section_head::list_header(s, p);
     let mut items = col().key(sec::ITEMS_KEY).w_full().mt(-REACH).motion(GLIDE).on_layout_tx(|s: &mut App, r: [f32; 4], tx: &mut Tx| {
@@ -224,7 +224,7 @@ pub(crate) fn list(s: &App, p: &Pal, lead: Option<El>) -> El {
         match entry {
             Entry::Tab(i) => {
                 if let Some(t) = s.tabs.get(*i) {
-                    let slot_h = style.slot_h(t.uid_str(), false);
+                    let slot_h = style.slot_h(t.uid_str(), None);
                     let in_band = band.is_none_or(|(lo, hi)| y < hi && y + slot_h > lo);
                     if in_band || n == 0 || n + 1 == entry_count || keep_tab(t, *i) {
                         items = flush_top(items, &mut top_run);
@@ -245,11 +245,12 @@ pub(crate) fn list(s: &App, p: &Pal, lead: Option<El>) -> El {
                     .entries
                     .get(n + 1)
                     .map_or(0.0, |next| style.after(matches!(next, Entry::Tab(_)), trail));
-                let grouped = sec::model::is_group(&section.id);
+                let group = look::Group::from_section(&section.id);
+                let grouped = group.bare();
                 let rows_h: f32 = if section.collapsed {
                     0.0
                 } else {
-                    tabs.iter().filter_map(|&i| s.tabs.get(i)).map(|t| style.slot_h(t.uid_str(), grouped)).sum()
+                    tabs.iter().filter_map(|&i| s.tabs.get(i)).map(|t| style.slot_h(t.uid_str(), Some(&section.id))).sum()
                 };
                 let block_top = y + above;
                 let block_h = HEAD_H + if section.collapsed { 0.0 } else { REACH + rows_h };
@@ -293,12 +294,12 @@ pub(crate) fn list(s: &App, p: &Pal, lead: Option<El>) -> El {
                     };
                     for (j, &i) in tabs.iter().enumerate() {
                         let Some(t) = s.tabs.get(i) else { continue };
-                        let slot_h = style.slot_h(t.uid_str(), grouped);
+                        let slot_h = style.slot_h(t.uid_str(), Some(&section.id));
                         let row_in_band = band.is_none_or(|(lo, hi)| row_y < hi && row_y + slot_h > lo);
                         if row_in_band || keep_tab(t, i) {
                             flush_rows(&mut rows_out, &mut row_run);
                             let uid = t.uid_str();
-                            rows_out.push(row::tab_row(s, p, t, i, &nav_order, row_ctx, look::Place { bare: grouped, ..place(uid, created, &section.id) }));
+                            rows_out.push(row::tab_row(s, p, t, i, &nav_order, row_ctx, look::Place { bare: grouped, under_server: group.under_server(), ..place(uid, created, &section.id) }));
                         } else {
                             let (from, h) = row_run.unwrap_or((j, 0.0));
                             row_run = Some((from, h + slot_h));

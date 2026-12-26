@@ -105,7 +105,7 @@ fn manual_drag(s: &mut App, time: bool, project: bool) {
     manual_rows(s, time, project, false);
     let Some(lead) = s.tabs.get(1).map(crate::tabs::Tab::uid) else { return };
     let end = crate::view::sidebar::sections::look::section_style(s);
-    let row_h = end.row_h(&lead, false);
+    let row_h = end.row_h(&lead, None);
     let spec = drag::TabDragSpec {
         lead: lead.clone(),
         uids: vec![lead],

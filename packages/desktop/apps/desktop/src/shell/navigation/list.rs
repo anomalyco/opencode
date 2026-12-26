@@ -3,6 +3,7 @@
 //! virtualized natively inside `nav-sessions-scroll` via Rune's `El::virtual_rows`.
 
 pub(crate) mod group_drag;
+mod more;
 mod section;
 
 use std::rc::Rc;
@@ -199,6 +200,9 @@ fn push_section_stops(out: &mut Vec<FocusStop>, sec: &Section, shelf: bool) {
                 push(&|| r.vkey(&sec.id), m.element_key(), false);
             }
         }
+    }
+    if let Some(more) = &sec.more {
+        push(&|| more.key.to_string(), more.key.to_string(), false);
     }
 }
 
@@ -408,7 +412,7 @@ pub fn view(s: &App, p: &Pal) -> El {
                     .sections
                     .iter()
                     .filter(|sec| matches!(sec.heading, Some(SectionHeading::Project { .. })))
-                    .map(|sec| sec.hidden_sessions.len() + sec.rows.len())
+                    .map(|sec| sec.hidden_count + sec.rows.len())
                     .sum();
                 let proj_hdr = section_head::motion(
                     row()
@@ -460,14 +464,17 @@ pub fn view(s: &App, p: &Pal) -> El {
             };
             first_block = false;
             let under_project = matches!(section.heading, Some(SectionHeading::Project { .. }));
-            let under_server = matches!(section.heading, Some(SectionHeading::Server { .. }));
+            let under_server = section.heading.as_ref().is_some_and(SectionHeading::names_server);
             let design = Design::of(shown, under_project, under_server);
             let header_h = section_header_height(section);
             if let Some((lo, hi)) = band
                 && !is_first
                 && last_block_line != Some(sec_end - 1)
                 && !editing_section.is_some_and(|eid| matches!(&section.heading, Some(SectionHeading::User { id, .. }) if id.as_str() == eid))
-                && !deferred_focus.as_deref().is_some_and(|k| k.strip_prefix("nav-sec-hdr-") == Some(section.id.as_str()))
+                && !deferred_focus.as_deref().is_some_and(|k| {
+                    k.strip_prefix("nav-sec-hdr-") == Some(section.id.as_str())
+                        || section.more.as_deref().is_some_and(|more| &*more.key == k)
+                })
                 && !section_dragged(groups_drag, &section.id)
             {
                 let sec_top = y + above;
@@ -490,6 +497,11 @@ pub fn view(s: &App, p: &Pal) -> El {
                                 keep_section = true;
                                 break;
                             }
+                        }
+                        NavLine::More { .. } => {
+                            let gap = row_gap(scan_first_row, has_header, under_project);
+                            scan_first_row = false;
+                            sec_h += gap + super::view_model::MORE_H;
                         }
                     }
                     if sec_top < hi && sec_top + sec_h > lo {
@@ -547,6 +559,15 @@ pub fn view(s: &App, p: &Pal) -> El {
                         let row_el = render_row(s, p, r, selected, next_depth, pos as usize, size as usize, shown, &input.servers, under_project, under_server, actions);
                         let slot = el().key(r.vkey(&section.id)).w_full().child(row_el).focus_return("nav-sessions-panes");
                         rows.push(crate::view::sidebar::sections::row_slot(s, slot).mt(gap));
+                    }
+                    NavLine::More { .. } => {
+                        let gap = row_gap(first_row, header.is_some(), under_project);
+                        first_row = false;
+                        y += gap + super::view_model::MORE_H;
+                        if let Some((from, run)) = gap_run.take() {
+                            rows.push(crate::view::sidebar::sections::band_spacer(format!("nav-gap-{}-{from}", section.id), run));
+                        }
+                        rows.push(more::project_more(p, section).mt(gap).focus_return("nav-sessions-panes"));
                     }
                 }
                 i += 1;
@@ -688,7 +709,7 @@ fn project_group_spans(s: &App) -> Vec<(String, [f32; 2])> {
         let above = if first_block { 0.0 } else { section_head::GROUP_GAP };
         first_block = false;
         let under_project = matches!(section.heading, Some(SectionHeading::Project { .. }));
-        let under_server = matches!(section.heading, Some(SectionHeading::Server { .. }));
+        let under_server = section.heading.as_ref().is_some_and(SectionHeading::names_server);
         let design = Design::of(shown, under_project, under_server);
         let header_h = section_header_height(section);
         let sec_top = y + above;
@@ -703,6 +724,10 @@ fn project_group_spans(s: &App) -> Vec<(String, [f32; 2])> {
                 }
                 NavLine::Row { row, .. } => {
                     sec_h += row_gap(first_row, has_header, under_project) + row_height(&section.rows[row as usize], design);
+                    first_row = false;
+                }
+                NavLine::More { .. } => {
+                    sec_h += row_gap(first_row, has_header, under_project) + super::view_model::MORE_H;
                     first_row = false;
                 }
             }
@@ -742,7 +767,7 @@ fn user_header(s: &App, p: &Pal, sec: &Section, id: &str, name: &str) -> El {
         HiddenMark::Unread => TabItemStatus::Unread,
         HiddenMark::Working => TabItemStatus::Busy,
     });
-    let count = sec.hidden_sessions.len() + sec.rows.len();
+    let count = sec.hidden_count + sec.rows.len();
     opencode_ui::virtual_key::with_prefixed_key("nav-sec-hdr-", &sec.id, |key| {
         crate::view::sidebar::sections::recent_header(s, p, key, id, name, sec.collapsed, count, status)
     })

@@ -7,13 +7,14 @@ use opencode_kit::servers::ServerKey;
 use rustc_hash::FxHashMap;
 
 use super::{
-    DateSection, FamilyRequest, HiddenMark, NavSession, Row, Section, SectionHeading, SessionEntry, Spec, SpecEntries,
+    DateSection, FamilyRequest, HiddenMark, NavSession, Row, Section, SectionHeading, SectionMore, SessionEntry, Spec, SpecEntries,
     Status, ViewInput,
 };
 
 pub(super) fn finish(
     item: Spec,
     input: &ViewInput,
+    project_limit: Option<usize>,
     requests: &FxHashMap<usize, FamilyRequest>,
     status_of: &dyn Fn(usize, &NavSession) -> Status,
     make_session_row: &dyn Fn(SessionEntry) -> Row,
@@ -24,11 +25,11 @@ pub(super) fn finish(
     let collapsed = collapsible && input.collapsed.contains(&item.id) != (item.kind == super::SectionKind::Hidden);
     let selected_key = input.selected.as_deref();
     let vhdr_key = format!("nav-vhdr-{}", item.id);
-    let (rows, hidden_mark, hidden_sessions, unread, read, running) = match item.entries {
+    let (rows, more, hidden_mark, hidden_count, unread, read, running) = match item.entries {
         SpecEntries::Drafts(drafts) => {
             let rows = drafts.into_iter().filter(|d| !collapsed || selected_key == Some(d.draft.key.as_ref())).map(Row::Draft).collect();
             let empty_keys: Rc<[(ServerKey, SharedStr)]> = Rc::from([]);
-            (rows, None, Rc::clone(&empty_keys), Rc::clone(&empty_keys), empty_keys, 0)
+            (rows, None, None, 0, Rc::clone(&empty_keys), Rc::clone(&empty_keys), 0)
         }
         SpecEntries::Sessions(entries) => {
             let mut unread: Vec<(ServerKey, SharedStr)> = Vec::new();
@@ -43,36 +44,88 @@ pub(super) fn finish(
                     Status::Approval | Status::Question => {}
                 }
             }
+            let is_project = matches!(item.heading, Some(SectionHeading::Project { .. }));
+            let limit = if is_project { project_limit } else { None };
+            // Expanded All/flat/status sections show every entry: skip preview scans and hidden
+            // bookkeeping entirely for the common default path.
+            if limit.is_none() && !collapsed {
+                return Section {
+                    id: item.id,
+                    vhdr_key,
+                    kind: item.kind,
+                    heading: item.heading,
+                    collapsible,
+                    collapsed,
+                    rows: entries.into_iter().map(make_session_row).collect(),
+                    more: None,
+                    hidden_mark: None,
+                    hidden_count: 0,
+                    unread: Rc::from(unread),
+                    read: Rc::from(read),
+                    running,
+                };
+            }
+            let show_all = limit.is_some() && input.project_show_all.contains(&item.id);
+            let preview = limit.filter(|_| !collapsed && !show_all);
+            // Only a limited expanded group can keep a selected root outside its preview; skip
+            // this scan for collapsed and fully expanded groups.
+            let selected_root = preview.is_some().then(|| {
+                selected_key.and_then(|key| {
+                    let pos = entries.iter().position(|e| input.sessions[e.idx].key.as_ref() == key)?;
+                    Some(entries[..=pos].iter().filter(|e| e.depth == 0).count())
+                })
+            }).flatten();
             // A collapsed section keeps only the selected row, except the Running tray, which folds
-            // away entirely.
+            // away entirely. An expanded limited project keeps its configured root preview; the
+            // selected root stays visible even beyond it so selection never disappears.
             let keep_selected = item.kind != super::SectionKind::Working;
-            let mut rows = Vec::with_capacity(if collapsed { 1 } else { entries.len() });
+            let total = entries.len();
+            let mut rows = Vec::with_capacity(if collapsed { 1 } else { preview.map_or(total, |limit| total.min(limit + 1)) });
             let mut hidden_mark = None;
-            let mut hidden_sessions: Vec<(ServerKey, SharedStr)> = Vec::new();
+            let mut hidden_roots = 0usize;
+            let mut root = 0usize;
             for mut e in entries {
+                let is_root = e.depth == 0;
+                if is_root {
+                    root += 1;
+                }
                 let ses = &input.sessions[e.idx];
-                if !collapsed {
+                if !collapsed
+                    && preview.is_none_or(|limit| root <= limit || selected_root == Some(root))
+                {
                     rows.push(make_session_row(e));
                     continue;
                 }
-                if keep_selected && selected_key == Some(ses.key.as_ref()) {
+                if collapsed && keep_selected && selected_key == Some(ses.key.as_ref()) {
                     e.subagents = None;
                     e.more.clear();
                     rows.push(make_session_row(e));
                     continue;
                 }
-                hidden_sessions.push((ses.server.clone(), ses.id.clone()));
-                let st = status_of(e.idx, ses);
-                if requests.contains_key(&e.idx) {
-                    hidden_mark = Some(HiddenMark::Attention);
-                } else if matches!(st, Status::Unread | Status::Failed) && hidden_mark != Some(HiddenMark::Attention) {
-                    hidden_mark = Some(HiddenMark::Unread);
-                } else if st == Status::Working && hidden_mark.is_none() {
-                    hidden_mark = Some(HiddenMark::Working);
+                if !collapsed && is_root && selected_root != Some(root) {
+                    hidden_roots += 1;
+                }
+                // Roll up only sessions that are not shown. Attention (approval/question) beats
+                // unread/failed, which beat running, matching a collapsed section's header.
+                if hidden_mark != Some(HiddenMark::Attention) {
+                    if requests.contains_key(&e.idx) {
+                        hidden_mark = Some(HiddenMark::Attention);
+                    } else {
+                        match status_of(e.idx, ses) {
+                            Status::Unread | Status::Failed => hidden_mark = Some(HiddenMark::Unread),
+                            Status::Working if hidden_mark.is_none() => hidden_mark = Some(HiddenMark::Working),
+                            _ => {}
+                        }
+                    }
                 }
             }
-            (rows, hidden_mark, Rc::from(hidden_sessions), Rc::from(unread), Rc::from(read), running)
+            let hidden_count = total.saturating_sub(rows.len());
+            let show_less = !collapsed && show_all && limit.is_some_and(|limit| root > limit);
+            let more = (hidden_roots > 0 || show_less).then(|| {
+                Box::new(SectionMore { key: format!("nav-project-more-{}", item.id).into_boxed_str(), hidden: hidden_roots, all: show_all })
+            });
+            (rows, more, hidden_mark, hidden_count, Rc::from(unread), Rc::from(read), running)
         }
     };
-    Section { id: item.id, vhdr_key, kind: item.kind, heading: item.heading, collapsible, collapsed, rows, hidden_mark, hidden_sessions, unread, read, running }
+    Section { id: item.id, vhdr_key, kind: item.kind, heading: item.heading, collapsible, collapsed, rows, more, hidden_mark, hidden_count, unread, read, running }
 }

@@ -53,6 +53,8 @@ pub struct SectionStyle {
     pub loose: Lines,
     /// Rows under a project's group, which leave the project off.
     pub grouped: Lines,
+    /// Rows under the projectless group, whose header doesn't name a server.
+    pub projectless: Lines,
 }
 
 /// How many lines a session's row takes.
@@ -64,17 +66,22 @@ pub enum Lines {
 }
 
 impl SectionStyle {
-    /// The pill height of tab `uid`'s row, `grouped` under a project's group.
-    pub fn row_h(self, uid: &str, grouped: bool) -> f32 {
-        match (if grouped { self.grouped } else { self.loose }, lasting(uid)) {
+    /// The pill height of tab `uid`'s row; `section` is its `Item::Section` id, if it sits in one.
+    pub fn row_h(self, uid: &str, section: Option<&str>) -> f32 {
+        let lines = match section {
+            Some(id) if id == GROUP => self.projectless,
+            Some(id) if is_group(id) => self.grouped,
+            _ => self.loose,
+        };
+        match (lines, lasting(uid)) {
             (Lines::Two, true) => TWO_LINE_H,
             _ => ROW_H,
         }
     }
 
     /// The slot height (pill plus `REACH` above and below) of tab `uid`'s row.
-    pub fn slot_h(self, uid: &str, grouped: bool) -> f32 {
-        self.row_h(uid, grouped) + REACH * 2.0
+    pub fn slot_h(self, uid: &str, section: Option<&str>) -> f32 {
+        self.row_h(uid, section) + REACH * 2.0
     }
 
     /// Top margin above a section block, given how far the preceding entry's box extended past
@@ -599,7 +606,7 @@ pub fn measure(items: &[Item], style: SectionStyle) -> Layout {
         match it {
             Item::Tab(uid) => {
                 let slot_top = y;
-                let pill = [y + REACH, y + REACH + style.row_h(uid, false)];
+                let pill = [y + REACH, y + REACH + style.row_h(uid, None)];
                 y = pill[1] + REACH;
                 below = Some(REACH);
                 blocks.push(BlockPos::Tab(RowPos { uid: uid.clone(), slot_top, pill, grouped: false }));
@@ -615,7 +622,7 @@ pub fn measure(items: &[Item], style: SectionStyle) -> Layout {
                     let grouped = is_group(&sec.id);
                     for m in &sec.members {
                         let slot_top = y;
-                        let pill = [y + REACH, y + REACH + style.row_h(m, grouped)];
+                        let pill = [y + REACH, y + REACH + style.row_h(m, Some(&sec.id))];
                         y = pill[1] + REACH;
                         rows.push(RowPos { uid: m.clone(), slot_top, pill, grouped });
                     }
