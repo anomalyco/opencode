@@ -39,6 +39,38 @@ it.effect("decodes error frames verbatim in shared SSE and WebSocket decoding", 
   }),
 )
 
+it.effect("does not retry an explicit terminal failure without an error detail", () =>
+  Effect.gen(function* () {
+    const frame = { type: "response.failed", response: { id: "resp_failed", status: "failed", error: null } }
+    const body = JSON.stringify(frame)
+    for (const decode of [decodeEvent, OpenResponses.decodeChannelEvent]) {
+      const event = yield* decode(body)
+      const error = OpenResponses.providerFailure(event, "fallback", body)
+      expect(error.isRetryable).toBe(false)
+      expect(error.reason.body).toBe(body)
+    }
+    const model = OpenAI.openai({ apiKey: "fixture" }).model("gpt-5.6-sol")
+    const webSocket = WebSocketTransport.makeDirect(() =>
+      Effect.succeed({ send: () => Effect.void, receive: Stream.make(body), close: Effect.void }),
+    )
+    for (const options of [{ webSocket: session }, {}]) {
+      const error = yield* ai
+        .generate(ai.request({ model, prompt: "Hello" }), options)
+        .pipe(Effect.provideContext(through(webSocket)), Effect.provide(fixedResponse(sseEvents(body))), Effect.flip)
+      expect(error.isRetryable).toBe(false)
+      expect(error.reason.body).toBe(body)
+    }
+    for (const frame of [
+      { type: "response.failed", response: { id: "resp_failed", status: "failed" } },
+      { type: "response.failed", response: { id: "resp_failed", status: "failed", error: { code: "server_error" } } },
+      { type: "error", code: "server_error" },
+    ]) {
+      const event = yield* decodeEvent(JSON.stringify(frame))
+      expect(OpenResponses.providerFailure(event, "fallback", JSON.stringify(frame)).isRetryable).toBe(true)
+    }
+  }),
+)
+
 it.effect("reads untyped error envelopes as error events and ignores other untyped frames", () =>
   Effect.gen(function* () {
     const message = "gRPC error: Response with id=resp_missing not found"
