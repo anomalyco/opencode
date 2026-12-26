@@ -38,7 +38,7 @@ import { SessionRunnerModel } from "@opencode/core/session/runner/model"
 import { SessionStore } from "@opencode/core/session/store"
 import { LayerNode } from "@opencode/util/effect/layer-node"
 import { Global } from "@opencode/util/global"
-import { Context, Effect, Exit, Layer, Ref } from "effect"
+import { Context, Effect, Exit, Layer, Ref, Scope } from "effect"
 import { FetchHttpClient } from "effect/http"
 import { languageModel } from "../../../ai/test/lib/model"
 import { noToolCalls, registerToolPlugin } from "../lib/tool"
@@ -151,7 +151,7 @@ await Effect.runPromise(
     const store = Context.get(context, SessionStore.Service)
     const restart = Context.get(context, SessionRestart.Service)
     const locations = Context.get(context, LocationServiceMap.Service)
-    const run = Effect.runForkWith(yield* Effect.context())
+    const run = Effect.runForkWith(Context.add(yield* Effect.context(), Scope.Scope, yield* Effect.scope))
     process.on("message", (input: { type: string; sessionID: string; generation?: string }) => {
       run(
         Effect.gen(function* () {
@@ -190,11 +190,13 @@ await Effect.runPromise(
           }
           if (input.type === "start-worker") {
             yield* gate.release
-            const parent = yield* sessions.create({
-              location: Location.Ref.make({ directory: AbsolutePath.make(directory) }),
-              model,
-              permissions: [{ action: "*", resource: "*", effect: "allow" }],
-            })
+            const parent = input.sessionID
+              ? yield* sessions.get(sessionID)
+              : yield* sessions.create({
+                  location: Location.Ref.make({ directory: AbsolutePath.make(directory) }),
+                  model,
+                  permissions: [{ action: "*", resource: "*", effect: "allow" }],
+                })
             const worker = yield* Effect.gen(function* () {
               const plugins = yield* Plugin.Service
               yield* plugins.awaitActivation
@@ -219,13 +221,14 @@ await Effect.runPromise(
                 },
               )
             }).pipe(Effect.provide(locations.get(parent.location)))
+            const workerID = Session.ID.make(worker.id)
             yield* worker.ask({ message: "First request" })
-            yield* execution.awaitIdle(worker.id)
-            const child = yield* sessions.create({ parentID: worker.id })
+            yield* execution.awaitIdle(workerID)
+            const child = yield* sessions.create({ parentID: workerID })
             yield* store.claim(child.id)
-            yield* SessionDoorbell.ring(db, worker.id)
+            yield* SessionDoorbell.ring(db, workerID)
             const job = yield* jobs.start({
-              id: "worker-background",
+              id: `worker-background-${workerID}`,
               type: "generate_image",
               background: true,
               recovery: { kind: "image", sessionID: child.id, path: "fixture.png", model: "fixture" },
@@ -233,7 +236,8 @@ await Effect.runPromise(
             })
             send({
               type: "worker-started",
-              sessionID: worker.id,
+              sessionID: workerID,
+              parentID: parent.id,
               childID: child.id,
               notificationID: job.notificationID,
             })

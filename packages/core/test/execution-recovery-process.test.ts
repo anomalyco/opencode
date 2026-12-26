@@ -7,6 +7,7 @@ interface Message {
   readonly type: string
   readonly sessionID?: string
   readonly childID?: string
+  readonly parentID?: string
   readonly notificationID?: string
   readonly restarts?: number
   readonly requests?: number
@@ -154,8 +155,8 @@ test("restart recovery keeps an open Code Mode worker between turns and abandons
   try {
     const owner = await start()
     owner.child.send({ type: "start-worker" })
-    const { sessionID, childID, notificationID } = await owner.next("worker-started")
-    if (!sessionID || !childID || !notificationID) throw new Error("The worker did not start")
+    const { sessionID, parentID, childID, notificationID } = await owner.next("worker-started")
+    if (!sessionID || !parentID || !childID || !notificationID) throw new Error("The worker did not start")
     const peer = await start()
     using db = new Database(databasePath)
     const state = (id: string) => db.query("SELECT doorbell, time_suspended FROM session_v2 WHERE id = ?").get(id)
@@ -174,9 +175,14 @@ test("restart recovery keeps an open Code Mode worker between turns and abandons
     expect(state(childID)).toEqual(child)
     expect(job()).toEqual({ status: "running" })
 
+    peer.child.send({ type: "start-worker", sessionID: parentID })
+    const sibling = await peer.next("worker-started")
+    if (!sibling.sessionID || !sibling.childID || !sibling.notificationID) throw new Error("The sibling did not start")
+    const siblingState = state(sibling.sessionID)
+    const siblingChild = state(sibling.childID)
     owner.child.kill("SIGKILL")
     await owner.child.exited
-    db.run("UPDATE execution_lease SET expires_at = 0")
+    db.run("UPDATE execution_lease SET expires_at = 0 WHERE key = ?", [`worker:${sessionID}`])
     peer.child.send({ type: "recover" })
     await peer.next("recovered")
     expect(state(sessionID)).toEqual({ doorbell: 0, time_suspended: null })
@@ -187,8 +193,13 @@ test("restart recovery keeps an open Code Mode worker between turns and abandons
         .query("SELECT json_extract(metadata, '$.codemodeAgent.closed') AS closed FROM session_v2 WHERE id = ?")
         .get(sessionID),
     ).toEqual({ closed: 1 })
+    expect(state(sibling.sessionID)).toEqual(siblingState)
+    expect(state(sibling.childID)).toEqual(siblingChild)
+    expect(db.query("SELECT status FROM job WHERE notification_id = ?").get(sibling.notificationID)).toEqual({
+      status: "running",
+    })
     peer.child.send({ type: "read", sessionID })
-    expect(await peer.next("history")).toMatchObject({ requests: 0 })
+    expect(await peer.next("history")).toMatchObject({ requests: 1 })
   } finally {
     await close()
   }
