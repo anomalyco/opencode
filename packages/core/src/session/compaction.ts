@@ -77,6 +77,8 @@ export interface Interface extends State.Transformable<Editor> {
     context: Effect.Effect<SessionContext.Loaded, E>,
     estimate?: Estimate,
   ) => Effect.Effect<void, E>
+  /** Stops and drops a background summary still being written, so an interrupted Session sends no more requests. */
+  readonly cancel: (sessionID: SessionContext.Loaded["session"]["id"]) => Effect.Effect<void>
 }
 
 export class Service extends Context.Service<Service, Interface>()("@opencode/SessionCompaction") {}
@@ -432,6 +434,19 @@ export const layer = Layer.effect(
         usage,
         fiber,
       })
+    })
+
+    const cancel = Effect.fnUntraced(function* (sessionID: SessionContext.Loaded["session"]["id"]) {
+      const held = precomputed.get(sessionID)
+      // A finished summary costs nothing to keep, and the next compaction can still use it.
+      if (!held || held.fiber.pollUnsafe() !== undefined) return
+      precomputed.delete(sessionID)
+      yield* Effect.logInfo("background compaction discarded", {
+        sessionID,
+        keepID: held.keepID,
+        reason: "interrupted",
+      })
+      yield* Fiber.interrupt(held.fiber)
     })
 
     /**
@@ -1005,6 +1020,7 @@ export const layer = Layer.effect(
           Effect.ensuring(Effect.sync(() => spent.delete(trigger.context.session.id))),
         ),
       precompute,
+      cancel,
     })
   }),
 )

@@ -620,6 +620,10 @@ const layer = Layer.effect(
     return Service.of({
       drain: (input) =>
         drain(input).pipe(
+          // Stopping the Session stops its background summary too, which would otherwise keep retrying the provider.
+          Effect.onInterrupt(() =>
+            input.interruption?.() === "user" ? compaction.cancel(input.sessionID) : Effect.void,
+          ),
           Effect.ensuring(SessionHistory.evict(db, input.sessionID)),
           Effect.annotateSpans("session.id", input.sessionID),
         ),
