@@ -6,21 +6,8 @@ use serde_json::{Map, Value};
 
 use crate::error::{AiError, Result};
 
-/// Cap an explicit thinking budget at half of `max_tokens` (matching TS `fitThinkingBudget`).
-///
-/// Smaller budgets, non-positive sentinel values, and requests without `max_tokens` pass through
-/// unchanged.
-pub fn fit_thinking_budget(budget: i64, max_tokens: Option<u64>, minimum: i64) -> i64 {
-    let Some(max_tokens) = max_tokens else {
-        return budget;
-    };
-    let half = (max_tokens / 2) as i64;
-    if budget <= half {
-        budget
-    } else {
-        half.max(minimum)
-    }
-}
+#[cfg(feature = "alibaba")]
+pub(crate) use super::shared::fit_thinking_budget;
 
 // =============================================================================
 // Boundary parsers for strict typed dialect options
