@@ -135,6 +135,64 @@ describe("CommandPlugin.Plugin", () => {
     }),
   )
 
+  it.effect("registers /report and its /feedback alias with the report skill attached", () =>
+    Effect.gen(function* () {
+      const command = yield* Command.Service
+      const prompts: { text: string; skills?: readonly { readonly id: string }[]; delivery?: "steer" | "queue" }[] = []
+      yield* CommandPlugin.Plugin.effect(
+        host({
+          command: {
+            list: () => Effect.die("unused command.list"),
+            transform: command.transform,
+            reload: command.reload,
+          },
+          session: {
+            prompt: (input) =>
+              Effect.sync(() => {
+                prompts.push({ text: input.text, skills: input.skills, delivery: input.delivery })
+                return SessionInbox.User.make({
+                  id: SessionMessage.ID.make("msg_test"),
+                  sessionID: input.sessionID,
+                  time: { created: DateTime.makeUnsafe(0) },
+                  type: "user",
+                  payload: { text: input.text },
+                  delivery: input.delivery ?? "steer",
+                })
+              }),
+          },
+        }),
+      ).pipe(
+        Effect.provideService(
+          Location.Service,
+          Location.Service.of(location({ directory }, { projectDirectory: project })),
+        ),
+      )
+
+      expect(yield* command.get("report")).toMatchObject({ name: "report" })
+      expect(yield* command.get("feedback")).toMatchObject({ name: "feedback" })
+      yield* command.execute({
+        name: "report",
+        invocation: {
+          sessionID: Session.ID.make("ses_test"),
+          prompt: { text: "  tui crashes on resize  " },
+          delivery: "steer",
+        },
+      })
+      yield* command.execute({
+        name: "feedback",
+        invocation: { sessionID: Session.ID.make("ses_test"), prompt: { text: "" }, delivery: "queue" },
+      })
+      expect(prompts).toEqual([
+        { text: "tui crashes on resize", skills: [{ id: "report" }], delivery: "steer" },
+        {
+          text: "I want to report an issue or share feedback about opencode.",
+          skills: [{ id: "report" }],
+          delivery: "queue",
+        },
+      ])
+    }),
+  )
+
   it.effect("sends an MCP prompt's embedded text and explains missing or rejected arguments (#55181, #52446)", () =>
     Effect.gen(function* () {
       const command = yield* Command.Service
