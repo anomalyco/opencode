@@ -102,6 +102,8 @@ export const authorize = (input: {
           redirectUrl: redirectUri,
           scope: identity.scope ?? DEFAULT_SCOPE,
           state,
+          // Asking for offline_access must not force a consent screen: Entra and others reject it when consent exists (#58319).
+          skipOfflineAccessConsentPrompt: true,
         }),
       catch: toError,
     })
