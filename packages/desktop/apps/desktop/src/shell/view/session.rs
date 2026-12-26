@@ -3,7 +3,7 @@ pub(crate) mod pose;
 mod regions;
 pub(crate) mod stamps;
 
-pub(crate) use host::CodeWrapState;
+pub(crate) use host::{CodeWrapState, TABLE_VIEW};
 pub(crate) use regions::{
     SESSION_OVERLAY_REGIONS, invalidate_session_header, invalidate_session_jump_controls,
     invalidate_session_jump_controls_for,

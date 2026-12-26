@@ -41,6 +41,8 @@ pub(super) trait Host {
     fn working_state(&self) -> &Working;
     fn line_hold(&self) -> &Hold;
     fn code_wrap_session_stamp(&self, session: &str) -> u64;
+    fn table_session_stamp(&self, session: &str) -> u64;
+    fn table_row_stamp(&self, row_key: &str) -> u64;
     fn transcript_media(&self) -> bool;
     fn reply_media_version(&self, session: &str) -> u64;
     fn user_glow_at(&self, id: &str) -> Option<f64>;
@@ -102,6 +104,12 @@ impl<S: TimelineHost> Host for S {
     }
     fn code_wrap_session_stamp(&self, session: &str) -> u64 {
         <S as TimelineHost>::code_wrap_session_stamp(self, session)
+    }
+    fn table_session_stamp(&self, session: &str) -> u64 {
+        <S as TimelineHost>::table_session_stamp(self, session)
+    }
+    fn table_row_stamp(&self, row_key: &str) -> u64 {
+        <S as TimelineHost>::table_row_stamp(self, row_key)
     }
     fn transcript_media(&self) -> bool {
         <S as TimelineHost>::transcript_media(self)
@@ -287,6 +295,7 @@ pub(super) fn heights_version(
             if has_stable { s.working_state().settling_row_keys_stamp(session) } else { 0 },
             if has_stable { s.line_hold().paced_keys_stamp(session) } else { 0 },
             s.code_wrap_session_stamp(session),
+            s.table_session_stamp(session),
         ),
         s.transcript_media().then(|| s.reply_media_version(session)),
     )
@@ -375,6 +384,7 @@ pub(super) fn shape(
                     .flatten();
                 (
                     s.code_wrap_row_info(&r.key).0,
+                    s.table_row_stamp(&r.key),
                     scan.has_code_block().then(|| s.code_blocks_version()),
                     hidden,
                     scan.has_mermaid()
@@ -559,6 +569,7 @@ pub(super) fn shape(
         .hash(&mut h);
     // Same row-local keys as the Markdown element memo, without sorting/copying strings.
     s.code_wrap_row_info(&r.key).0.hash(&mut h);
+    s.table_row_stamp(&r.key).hash(&mut h);
     // Async media/math can resize text without a transcript edit.
     let math_ver = if body.may_have_math() {
         record_math_read();

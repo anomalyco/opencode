@@ -179,6 +179,7 @@ pub(super) fn build_row_ctx(
 
 pub(super) struct DynamicHashInputs<'a> {
     pub(super) code_wrap_stamp: u64,
+    pub(super) table_stamp: u64,
     pub(super) copied_stamp: u64,
     pub(super) diagram_open_id: Option<u64>,
     pub(super) media_store: &'a crate::images::MediaStore,
@@ -192,6 +193,7 @@ pub(super) struct DynamicHashInputs<'a> {
 pub(super) fn hash_dynamic(inp: DynamicHashInputs<'_>) -> u64 {
     let mut h = DefaultHasher::new();
     inp.code_wrap_stamp.hash(&mut h);
+    inp.table_stamp.hash(&mut h);
     inp.copied_stamp.hash(&mut h);
     (
         crate::diagram::shown_id(),

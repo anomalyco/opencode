@@ -633,6 +633,13 @@ pub(crate) fn on_tab_closed(
         {
             let _ = s.kernel.slots.get_mut(&crate::app::CODE_WRAP).forget_session(sid);
         }
+        if s.kernel
+            .slots
+            .try_untracked(&crate::view::TABLE_VIEW)
+            .is_some_and(|tv| tv.has_prunable_sessions(|id| id != sid.as_str()))
+        {
+            let _ = s.kernel.slots.get_mut(&crate::view::TABLE_VIEW).forget_session(sid);
+        }
         let parent_open = s.ancestors(sid).skip(1).any(|anc| {
             let anc_in_tabs = match &open_tabs {
                 Some(set) => set.contains(anc),

@@ -387,6 +387,13 @@ pub(super) fn prune_side_tables(s: &mut App, kept_ids: &HashSet<String>, kept_sc
     {
         let _ = s.kernel.slots.get_mut(&crate::app::CODE_WRAP).retain_sessions(|id| kept_ids.contains(id));
     }
+    if s.kernel
+        .slots
+        .try_untracked(&crate::view::TABLE_VIEW)
+        .is_some_and(|tv| tv.has_prunable_sessions(|id| kept_ids.contains(id)))
+    {
+        let _ = s.kernel.slots.get_mut(&crate::view::TABLE_VIEW).retain_sessions(|id| kept_ids.contains(id));
+    }
     {
         let starts = Tracked::untracked(&s.queue.starts);
         let keep_lc = |srv: &ServerKey, sid: &str| {

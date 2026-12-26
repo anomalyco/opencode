@@ -653,6 +653,7 @@ mod ops {
         fn reply_link_help_version(&self) -> Option<u64>;
         fn wrap_code_blocks(&self) -> bool;
         fn code_wrap_row_stamp(&self, row_key: &str) -> u64;
+        fn table_row_stamp(&self, row_key: &str) -> u64;
         fn session_directory(&self, session: &str) -> Option<&str>;
         fn code_wrap(&self, row_key: &str) -> CodeWrap;
         fn render_split(&self, p: &Pal, a: SplitRenderArgs<'_>) -> El;
@@ -671,6 +672,7 @@ mod ops {
         fn reply_link_help_version(&self) -> Option<u64> { S::reply_link_help_version() }
         fn wrap_code_blocks(&self) -> bool { <S as TimelineHost>::wrap_code_blocks(self) }
         fn code_wrap_row_stamp(&self, row_key: &str) -> u64 { <S as TimelineHost>::code_wrap_row_info(self, row_key).0 }
+        fn table_row_stamp(&self, row_key: &str) -> u64 { <S as TimelineHost>::table_row_stamp(self, row_key) }
         fn session_directory(&self, session: &str) -> Option<&str> { <S as TimelineHost>::session_directory(self, session) }
         fn code_wrap(&self, row_key: &str) -> CodeWrap { CodeWrap::of(self, row_key) }
         fn render_split(&self, p: &Pal, a: SplitRenderArgs<'_>) -> El {
@@ -746,6 +748,9 @@ fn try_render_split_inner(s: &dyn ops::SplitOps, p: &Pal, a: TrySplitArgs<'_>) -
         if info.settled_fences > 0 {
             (s.copied_stamp(), s.wrap_code_blocks(), s.code_wrap_row_stamp(row_key),
                 rune_kit::syntax::web_ready_generation(), s.code_blocks_version(), (!bool_code_ov).then_some(style)).hash(&mut h);
+        }
+        if info.settled_hints.has_pipe {
+            s.table_row_stamp(row_key).hash(&mut h);
         }
         if info.settled_hints.has_img || info.settled_hints.has_link {
             let m = s.media_store();
