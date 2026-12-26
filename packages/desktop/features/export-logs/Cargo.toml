@@ -17,6 +17,7 @@ browser-pane = { path = "../../crates/browser-pane" }
 harness-log = { path = "../../crates/harness-log" }
 net-trust = { path = "../../crates/net-trust" }
 opencode-i18n = { path = "../../crates/opencode-i18n" }
+opencode-kernel = { path = "../../crates/opencode-kernel" }
 opencode-plugin-spec = { path = "../../crates/opencode-plugin-spec" }
 opencode-servers = { path = "../../crates/opencode-servers" }
 opencode-storage = { path = "../../crates/opencode-storage" }

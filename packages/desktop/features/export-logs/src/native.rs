@@ -209,7 +209,7 @@ pub fn start(host: &mut dyn ExportLogsHost) {
                     let result = write_archive(inputs);
                     match &result {
                         Ok(path) => reveal(path, suppress_reveal),
-                        Err(e) => eprintln!("export logs: {e}"),
+                        Err(e) => opencode_kernel::diag_eprintln!("export logs: {e}"),
                     }
                     drop(tx.send(Outcome {
                         attempt,
@@ -232,7 +232,7 @@ pub fn start(host: &mut dyn ExportLogsHost) {
                     );
                 }
                 Err(e) => {
-                    eprintln!("export logs: {e}");
+                    opencode_kernel::diag_eprintln!("export logs: {e}");
                     host.toast_fail_error(t!("rune.exportLogs.failed"), &e.to_string());
                 }
             }
@@ -291,11 +291,11 @@ fn reveal(file: &Path, suppress_reveal: fn() -> bool) {
         return;
     }
     if suppress_reveal() {
-        eprintln!("export logs: wrote {}", file.display());
+        opencode_kernel::diag_eprintln!("export logs: wrote {}", file.display());
         return;
     }
     if let Err(e) = harness_log::reveal(&path_str) {
-        eprintln!("export logs: shell reveal failed ({e}), trying fallback");
+        opencode_kernel::diag_eprintln!("export logs: shell reveal failed ({e}), trying fallback");
         reveal_fallback(file);
     }
 }
@@ -307,7 +307,7 @@ fn reveal_fallback(file: &Path) {
         use std::os::windows::process::CommandExt;
         let s = file.to_string_lossy();
         if s.contains(['"', '\0', '\r', '\n']) {
-            eprintln!("export logs: reveal fallback refused unsafe path");
+            opencode_kernel::diag_eprintln!("export logs: reveal fallback refused unsafe path");
             return;
         }
         std::process::Command::new("explorer.exe")
@@ -324,6 +324,6 @@ fn reveal_fallback(file: &Path) {
         .arg(file.parent().unwrap_or(file))
         .spawn();
     if let Err(e) = spawned {
-        eprintln!("export logs: reveal: {e}");
+        opencode_kernel::diag_eprintln!("export logs: reveal: {e}");
     }
 }

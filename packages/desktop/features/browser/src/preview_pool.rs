@@ -343,7 +343,7 @@ fn spawn_worker(shared: &SharedPool, id: u64) {
         .stack_size(WORKER_STACK_BYTES)
         .spawn(move || worker_loop(&s))
     {
-        eprintln!("preview-fetch-{id} didn't start: {e}");
+        opencode_kernel::diag_eprintln!("preview-fetch-{id} didn't start: {e}");
         let (notify_all, stranded) = {
             let mut st = shared.0.lock().unwrap_or_else(PoisonError::into_inner);
             match step_worker_pool(&mut st.workers, WorkerPoolEvent::SpawnFailed) {

@@ -448,7 +448,7 @@ mod native {
                 false
             }
             Err(why) => {
-                eprintln!("diagnostic capture encode: {why}");
+                opencode_kernel::diag_eprintln!("diagnostic capture encode: {why}");
                 step_fail(s, Event::EncodeSpawnFailed { fence, why });
                 true
             }
@@ -500,7 +500,7 @@ mod native {
                         Err(WriteFailure::exists_after_extension(dest.into_path()))
                     }
                     Err(WriteError::Io(err)) => {
-                        eprintln!("diagnostic capture save: {err}");
+                        opencode_kernel::diag_eprintln!("diagnostic capture save: {err}");
                         Err(WriteFailure::io(err.to_string()))
                     }
                 };
@@ -513,7 +513,7 @@ mod native {
                 step_dismiss(s, Event::WriteStarted { fence, waiting_toast, rx });
             }
             Err(err) => {
-                eprintln!("diagnostic capture save: {err}");
+                opencode_kernel::diag_eprintln!("diagnostic capture save: {err}");
                 step_fail(s, Event::WriteSpawnFailed { fence, why: err.to_string() });
             }
         }

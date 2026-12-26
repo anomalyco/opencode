@@ -66,7 +66,7 @@ fn sleep_one(
     sleep_window_half(host, i, id, record);
     host.warmth_untracked().note_slept(id, now);
     #[cfg(not(target_arch = "wasm32"))]
-    eprintln!("plugins: {id} sleeps again ({reason})");
+    opencode_kernel::diag_eprintln!("plugins: {id} sleeps again ({reason})");
 }
 
 /// Sleeps bundled plugin `id` right after `boot::start_one_later` finished booting it solely to
@@ -99,7 +99,7 @@ pub fn sleep_recorded(host: &mut dyn PluginDormancyHost, id: &str) -> bool {
     sleep_window_half(host, i, id, record);
     host.run(DormancyAction::ForgetActiveOnly(id));
     #[cfg(not(target_arch = "wasm32"))]
-    eprintln!("plugins: {id} sleeps again (recorded at boot)");
+    opencode_kernel::diag_eprintln!("plugins: {id} sleeps again (recorded at boot)");
     true
 }
 
