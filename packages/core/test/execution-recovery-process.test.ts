@@ -6,6 +6,8 @@ import { tmpdir } from "./fixture/tmpdir"
 interface Message {
   readonly type: string
   readonly sessionID?: string
+  readonly childID?: string
+  readonly parentID?: string
   readonly notificationID?: string
   readonly restarts?: number
   readonly requests?: number
@@ -136,4 +138,61 @@ test("restart recovery leaves a live turn alone and claims a dead owner only onc
     await Promise.all(workers.map((worker) => worker.child.exited))
   }
   // Each process loads the real Core graph. Keep the per-test budget above the cold startup on Windows.
+}, 60_000)
+
+test("restart recovery keeps an open Code Mode worker between turns and abandons it after owner death", async () => {
+  await using root = await tmpdir()
+  await Bun.write(join(root.path, "opencode.json"), JSON.stringify({ experimental: { codemode_agents: true } }))
+  const { databasePath, start, close } = processes(root.path)
+  try {
+    const owner = await start()
+    owner.child.send({ type: "start-worker" })
+    const { sessionID, parentID, childID, notificationID } = await owner.next("worker-started")
+    if (!sessionID || !parentID || !childID || !notificationID) throw new Error("The worker did not start")
+    const peer = await start()
+    using db = new Database(databasePath)
+    const state = (id: string) => db.query("SELECT doorbell, time_suspended FROM session_v2 WHERE id = ?").get(id)
+    const job = () => db.query("SELECT status FROM job WHERE notification_id = ?").get(notificationID)
+    const worker = state(sessionID)
+    const child = state(childID)
+    expect(worker).toEqual({ doorbell: 1, time_suspended: null })
+    expect(child).toMatchObject({ time_suspended: expect.any(Number) })
+    expect(job()).toEqual({ status: "running" })
+
+    // A pending job whose own lease has expired is still protected by the open worker.
+    db.run("UPDATE execution_lease SET expires_at = 0 WHERE key = ?", [`job:${notificationID}`])
+    peer.child.send({ type: "recover" })
+    await peer.next("recovered")
+    expect(state(sessionID)).toEqual(worker)
+    expect(state(childID)).toEqual(child)
+    expect(job()).toEqual({ status: "running" })
+
+    peer.child.send({ type: "start-worker", sessionID: parentID })
+    const sibling = await peer.next("worker-started")
+    if (!sibling.sessionID || !sibling.childID || !sibling.notificationID) throw new Error("The sibling did not start")
+    const siblingState = state(sibling.sessionID)
+    const siblingChild = state(sibling.childID)
+    owner.child.kill("SIGKILL")
+    await owner.child.exited
+    db.run("UPDATE execution_lease SET expires_at = 0 WHERE key = ?", [`worker:${sessionID}`])
+    peer.child.send({ type: "recover" })
+    await peer.next("recovered")
+    expect(state(sessionID)).toEqual({ doorbell: 0, time_suspended: null })
+    expect(state(childID)).toEqual({ doorbell: 0, time_suspended: null })
+    expect(job()).toBeNull()
+    expect(
+      db
+        .query("SELECT json_extract(metadata, '$.codemodeAgent.closed') AS closed FROM session_v2 WHERE id = ?")
+        .get(sessionID),
+    ).toEqual({ closed: 1 })
+    expect(state(sibling.sessionID)).toEqual(siblingState)
+    expect(state(sibling.childID)).toEqual(siblingChild)
+    expect(db.query("SELECT status FROM job WHERE notification_id = ?").get(sibling.notificationID)).toEqual({
+      status: "running",
+    })
+    peer.child.send({ type: "read", sessionID })
+    expect(await peer.next("history")).toMatchObject({ requests: 1 })
+  } finally {
+    await close()
+  }
 }, 60_000)
