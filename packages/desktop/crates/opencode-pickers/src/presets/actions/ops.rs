@@ -136,10 +136,8 @@ fn prepare_apply_preset(pk: &mut Pickers, preset: &Preset, selected: &mut Select
     let Some(m) = pk.catalog.models.find_key(&target_key) else {
         return false;
     };
-    let variant = m
-        .resolve_effort(preset.variant.as_deref())
-        .unwrap_or_default()
-        .to_owned();
+    let variant = m.clamp_effort(preset.variant.as_deref(), false).to_owned();
+    debug_assert!(variant.is_empty() || m.supports_effort(&variant));
     m.provider().clone_into(&mut selected.model.provider);
     m.id().clone_into(&mut selected.model.id);
     pk.prefs.set_speed(&std_key, preset.speed.as_deref());

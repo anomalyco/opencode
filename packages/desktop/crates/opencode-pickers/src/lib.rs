@@ -311,18 +311,15 @@ impl Pickers {
         effort: Effort,
         uses_presets: impl FnOnce() -> bool,
     ) -> &'a str {
-        let mut variant = if effort == Effort::Inherited {
+        let variant = if effort == Effort::Inherited {
             with_model_key(provider, id, |key| self.inherited_effort_ref(agent, key))
         } else {
             variant
         };
-        if opencode_kit::model::is_default_effort(variant)
-            && uses_presets()
-            && let Some(level) = self.catalog.models.find_ref(provider, id).and_then(|m| m.starting_effort())
-        {
-            variant = level;
+        if let Some(m) = self.catalog.models.find_ref(provider, id) {
+            return m.clamp_effort(Some(variant), !uses_presets());
         }
-        variant
+        normalized_variant(variant)
     }
 
     /// Resolves `pick` with its model's inherited effort when none was explicitly chosen.

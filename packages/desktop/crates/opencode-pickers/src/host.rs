@@ -309,16 +309,14 @@ pub trait PickerHost: Sized + 'static {
 
     /// `pick` with the effort its model inherits now, when it chose none: the saved effort
     /// and the configured one may have changed since it was kept (`composer/selection.ts`
-    /// `variant.current`).
+    /// `variant.current`). Any explicit effort is also clamped to levels the model still offers.
     fn with_inherited(&self, pick: Selection) -> Selection {
         let mut pick = self.pickers().resolve_selection(pick);
-        // Only the Model favorites composer turns an implicit effort into a concrete choice.
-        // The classic picker (including provider-filtered opens) keeps its Default entry.
-        if opencode_kit::model::is_default_effort(&pick.model.variant)
-            && self.picker_uses_presets()
-            && let Some(level) = self.pickers().catalog.models.find_key(&pick.model.key()).and_then(|m| m.starting_effort())
-        {
-            level.clone_into(&mut pick.model.variant);
+        if let Some(m) = self.pickers().catalog.models.find_key(&pick.model.key()) {
+            let clamped = m.clamp_effort(Some(&pick.model.variant), !self.picker_uses_presets());
+            if pick.model.variant != clamped {
+                clamped.clone_into(&mut pick.model.variant);
+            }
         }
         pick
     }
@@ -427,10 +425,21 @@ pub trait PickerHost: Sized + 'static {
         let m = pk.catalog.models.find_first_key(key).filter(|m| !m.variants.is_empty())?;
         let s = self.selection();
         let current = s.model.id == m.id() && s.model.provider == m.provider();
+        let carried = crate::normalized_variant(&s.model.variant);
         let effort = pk.staged.get(key).cloned()
             .or_else(|| current.then(|| s.model.variant.clone()))
-            // Any other model's is the one it would inherit (`select-dialog.tsx` `variant`).
-            .unwrap_or_else(|| pk.inherited_effort(&s.agent, &m.key));
+            // Any other model's is the one it would inherit (`select-dialog.tsx` `variant`),
+            // or the carried effort when it has neither a saved effort nor a published default.
+            .unwrap_or_else(|| {
+                let saved = pk.inherited_effort(&s.agent, &m.key);
+                if !saved.is_empty() {
+                    saved
+                } else if m.default_variant().is_none() && !carried.is_empty() && m.supports_effort(carried) {
+                    carried.to_owned()
+                } else {
+                    String::new()
+                }
+            });
         // A session can say "default" for no choice, as the effort trigger reads it.
         Some(if effort == "default" { String::new() } else { effort })
     }

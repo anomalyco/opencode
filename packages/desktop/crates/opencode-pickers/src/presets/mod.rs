@@ -14,15 +14,12 @@ pub mod view;
 
 use std::collections::HashSet;
 
-use opencode_kit::model::{Model, ModelPromotion};
+use opencode_kit::model::{EFFORT_ORDER, Model, ModelPromotion};
 use opencode_search::case_fold::lower_query;
 use rune::Icon;
 
 /// Presets a number key (`Mod+1..9` in the menu, `Alt+1..9` globally) can reach.
 pub const PRESET_SLOTS: usize = 9;
-
-/// Effort levels lowest first. A catalog's other variant names list after these, by name.
-const EFFORT_ORDER: [&str; 9] = ["off", "none", "thinking", "minimal", "low", "medium", "high", "xhigh", "max"];
 
 /// Rune's Inline speed mark. Keep the same solid silhouette even when the toggle is off.
 pub static BOLT: Icon = Icon {
