@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, mock, spyOn, test } from "bun:test"
+import { EOL } from "node:os"
 import {
   ClientError,
   OpenCode,
@@ -114,7 +115,7 @@ function idleMessage(outcome: "succeeded" | "failed" | "interrupted", id = "msg_
 }
 
 // A step that failed and was retried, followed by the step that recovered.
-function recoveredMessages(outcome: "succeeded" | "failed" | "interrupted") {
+function recoveredMessages(outcome: "succeeded" | "failed" | "interrupted", partial = "") {
   return (messageID: string): SessionMessageInfo[] => [
     idleMessage(outcome),
     {
@@ -131,7 +132,7 @@ function recoveredMessages(outcome: "succeeded" | "failed" | "interrupted") {
       type: "assistant",
       agent: "build",
       model: { providerID: "test", id: "test-model" },
-      content: [],
+      content: partial ? [{ type: "text", text: partial }] : [],
       finish: "error",
       error: { type: "provider.transport", message: "Recovered transport error" },
       time: { created: 2, completed: 3 },
@@ -720,6 +721,71 @@ describe("runNonInteractivePrompt", () => {
       error: { message: "Execution failed" },
     })
     expect(lists).toEqual([])
+  })
+
+  test("piped output excludes a retried draft and preserves a terminal partial answer", async () => {
+    const partial: V2Event = {
+      id: "evt_partial",
+      type: "session.text.ended",
+      created: 2,
+      durable: { aggregateID: "ses_1", seq: 2, version: 1 },
+      data: { sessionID: "ses_1", assistantMessageID: "msg_assistant", ordinal: 0, text: "Draft" },
+    }
+    const retry: V2Event = {
+      id: "evt_retry",
+      type: "session.retry.scheduled",
+      created: 4,
+      durable: { aggregateID: "ses_1", seq: 4, version: 1 },
+      data: {
+        sessionID: "ses_1",
+        assistantMessageID: "msg_assistant",
+        attempt: 2,
+        at: 2004,
+        error: { type: "provider.transport", message: "Disconnected" },
+      },
+    }
+    const tty = process.stdout.isTTY
+    try {
+      process.stdout.isTTY = false
+      const recovered = (live: boolean, format: "default" | "json" = "default") =>
+        capture({
+          format,
+          turn: (id) => [
+            prompted(id),
+            stepStarted(),
+            ...(live ? [partial] : []),
+            stepFailed("Disconnected"),
+            retry,
+            settled(),
+          ],
+          messages: recoveredMessages("succeeded", "Draft"),
+        })
+      for (const live of [true, false]) {
+        const output = await recovered(live)
+        expect(output.stdout).toBe("Recovered answer" + EOL)
+        expect(output.stderr).toContain("retrying (attempt 2)")
+        expect(output.exitCode ?? 0).toBe(0)
+      }
+      const events = jsonLines((await recovered(true, "json")).stdout)
+      expect(events.filter((event) => event.type === "text").map((event) => event.part.text)).toEqual([
+        "Draft",
+        "Recovered answer",
+      ])
+      const failed = await capture({
+        turn: (id) => [
+          prompted(id),
+          stepStarted(),
+          partial,
+          stepFailed("Disconnected"),
+          executionFailed("Disconnected"),
+        ],
+        messages: (id) => recoveredMessages("failed", "Draft")(id).filter((message) => message.id !== "msg_recovered"),
+      })
+      expect(failed.stdout).toBe("Draft" + EOL)
+      expect(failed.exitCode).toBe(1)
+    } finally {
+      process.stdout.isTTY = tty
+    }
   })
 
   test("a recovered step failure exits 0, reports its retry once, and still waits for background work", async () => {
