@@ -97,6 +97,7 @@ impl HistoryOverlay {
 pub(crate) enum PendingAction {
     OpenFork { restore_composer: bool },
     ForkFrom { session: String, message_id: String },
+    CloneSession { session: String },
     OpenJump { restore_composer: bool },
     NavigateMessage { offset: i32 },
     UndoLast,
@@ -128,9 +129,9 @@ impl PendingAction {
     }
     fn target_session(&self) -> Option<&str> {
         match self {
-            Self::ForkFrom { session, .. } | Self::RewindTo { session, .. }
-            | Self::ToggleMessageMenu { session, .. } | Self::RecallOnLimit { session, .. }
-            | Self::RecallRecentLimit { session } => Some(session.as_str()),
+            Self::ForkFrom { session, .. } | Self::CloneSession { session }
+            | Self::RewindTo { session, .. } | Self::ToggleMessageMenu { session, .. }
+            | Self::RecallOnLimit { session, .. } | Self::RecallRecentLimit { session } => Some(session.as_str()),
             Self::UndoRewind(undo) => Some(undo.session.as_str()),
             _ => None,
         }
@@ -147,8 +148,14 @@ struct StaleModal { overlay: HistoryOverlay, origin: ActionOrigin }
 #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
 impl PendingRequest {
     fn is_still_valid(&self, s: &App) -> bool {
-        self.origin.matches_foreground(s)
-            && self.action.target_session().is_none_or(|sid| self.origin.matches_target_session(s, sid))
+        let same_origin = if matches!(self.action, PendingAction::CloneSession { .. }) {
+            // A clone from a session menu may finish loading after the route moved on; only the
+            // server and the session it copies need to still be valid.
+            self.origin.matches_server(s)
+        } else {
+            self.origin.matches_foreground(s)
+        };
+        same_origin && self.action.target_session().is_none_or(|sid| self.origin.matches_target_session(s, sid))
     }
 }
 
@@ -158,6 +165,7 @@ pub(crate) struct HistoryModule {
     pub(crate) init_state: fn(&mut App),
     pub(crate) fork_can_session: fn(&App) -> bool,
     pub(crate) fork_from: fn(&mut App, &str, &str, &mut Tx) -> bool,
+    pub(crate) fork_clone: fn(&mut App, &str, &mut Tx) -> bool,
     pub(crate) fork_open: fn(&mut App, &mut Tx) -> bool,
     pub(crate) fork_close: fn(&mut App, bool),
     pub(crate) fork_key: fn(&mut App, &KeyEvent, &mut Tx) -> bool,
@@ -259,6 +267,7 @@ fn build_module() -> HistoryModule {
         init_state: init_state_impl,
         fork_can_session: |s| fork::can_fork_session(s),
         fork_from: |s, sid, mid, tx| fork::fork_from(s, sid, mid, tx),
+        fork_clone: |s, sid, tx| fork::clone_session(s, sid, tx),
         fork_open: |s, tx| fork::open(s, tx),
         fork_close: |s, restore| fork::close(s, restore),
         fork_key: |s, ev, tx| fork::key(s, ev, tx),
@@ -498,6 +507,7 @@ fn replay_pending(s: &mut App, m: HistoryModule, action: PendingAction, tx: &mut
             let _opened = (m.fork_open)(s, tx);
         }
         PendingAction::ForkFrom { session, message_id } => { s.unpack_all_cold(&session); let _started = (m.fork_from)(s, &session, &message_id, tx); }
+        PendingAction::CloneSession { session } => { s.unpack_all_cold(&session); let _started = (m.fork_clone)(s, &session, tx); }
         PendingAction::OpenJump { restore_composer } => {
             if restore_composer && s.has_composer() { s.composer.focused = true; }
             let id = crate::message_nav::displayed_session_id(s).map(str::to_owned);
