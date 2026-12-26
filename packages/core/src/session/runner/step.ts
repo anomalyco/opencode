@@ -139,13 +139,14 @@ export const make = Effect.gen(function* () {
         agent: input.agent,
         messageID: input.assistantMessageID,
         call,
+        called: (value) => publisher.toolCalled(call.id, value),
         progress: (update) => publisher.progress(call.id, update),
         cancel: cancel.effect,
       })
     }
 
     // Provider and tool fibers retain per-source order without a shared writer queue.
-    // A local execution starts only after its Tool.Called publication completes.
+    // A local call publishes Tool.Called with the input its before hooks resolved, then executes.
     // Read to the end, not just the finish event, so the next request can reuse this response.
     // The span covers only the provider stream, so model time separates from tools, which run in this consumer.
     const providerStream = llm.stream(input.prepared.request, input.prepared.options).pipe(

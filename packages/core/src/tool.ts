@@ -170,6 +170,8 @@ export interface Snapshot {
     readonly cancel?: Effect.Effect<void>
     /** Surviving request definitions, keyed by the names advertised after session context hooks. */
     readonly definitions?: ReadonlyMap<string, ToolDefinition>
+    /** Publishes the call with the input its `tool.execute.before` hooks resolved. */
+    readonly called?: (input: unknown) => Effect.Effect<void>
   }) => Effect.Effect<NormalizedResult, Tool.Error>
   /**
    * A restarted server resumes the execute call saved on its running part. None when no snapshot this build can resume
@@ -724,6 +726,7 @@ const layer = Layer.effect(
               if (!requested && input.definitions && (direct.has(event.tool) || codemode?.tool.name === event.tool))
                 return yield* new Tool.Error({ message: `Tool is not available for this request: ${event.tool}` })
               const name = requested?.name ?? event.tool
+              if (input.called) yield* input.called(event.input)
               // A tool this request only offers inside Code Mode, called by the model at the top level or renamed there by
               // a plugin, runs as a Code Mode call when the request offered execute.
               const found =

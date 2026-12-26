@@ -115,10 +115,15 @@ export const createStreamEventPublisher = (bus: Pick<Bus.Interface, "publish">, 
   type ToolState = {
     readonly name: string
     called: boolean
+    /** Whether the durable `Tool.Called` event has been published for this call. */
+    callPublished: boolean
     settled: boolean
     providerExecuted: boolean
     progress?: Tool.Metadata
     input?: InputExcerpt
+    /** The parsed provider input, published once the call's effective input is known. */
+    callInput?: Record<string, unknown>
+    callNative?: SessionMessage.Native
     /** Whether input deltas arrived, so a repeated start is no longer just a relay duplicate. */
     received?: boolean
     malformed?: boolean
@@ -337,6 +342,7 @@ export const createStreamEventPublisher = (bus: Pick<Bus.Interface, "publish">, 
     const tool: ToolState = {
       name: event.name,
       called: false,
+      callPublished: false,
       settled: false,
       providerExecuted: event.providerExecuted === true,
     }
@@ -393,10 +399,25 @@ export const createStreamEventPublisher = (bus: Pick<Bus.Interface, "publish">, 
     }
   })
 
+  const publishCalled = Effect.fnUntraced(function* (id: string, tool: ToolState, value: unknown) {
+    tool.callPublished = true
+    yield* bus.publish(SessionEvent.Tool.Called, {
+      sessionID: input.sessionID,
+      assistantMessageID,
+      id,
+      input: asRecord(value),
+      executed: tool.providerExecuted,
+      native: tool.callNative,
+    })
+  })
+
   const failTool = Effect.fnUntraced(function* (id: string, error: SessionError.Error, metadata?: Tool.Metadata) {
     const tool = tools.get(id)
     if (!tool || tool.settled) return false
     tool.settled = true
+    // A local call can fail before its before hooks resolve the effective input (e.g. while awaiting them).
+    // It is still a running part, so publish the provider's call before its terminal failure.
+    if (tool.called && !tool.callPublished) yield* publishCalled(id, tool, tool.callInput ?? {})
     LiveToolMetadata.clear(assistantMessageID, id)
     yield* bus.publish(SessionEvent.Tool.Failed, {
       sessionID: input.sessionID,
@@ -531,14 +552,11 @@ export const createStreamEventPublisher = (bus: Pick<Bus.Interface, "publish">, 
         if (tool.called) return yield* Effect.die(new Error(`Duplicate tool call: ${event.id}`))
         tool.called = true
         tool.providerExecuted = event.providerExecuted === true
-        yield* bus.publish(SessionEvent.Tool.Called, {
-          sessionID: input.sessionID,
-          assistantMessageID,
-          id: event.id,
-          input: asRecord(event.input),
-          executed: tool.providerExecuted,
-          native: native(event.native),
-        })
+        tool.callInput = asRecord(event.input)
+        tool.callNative = native(event.native)
+        // Provider-hosted calls settle inside the stream. A local call is published once its
+        // `tool.execute.before` hooks resolve the input it will run with.
+        if (tool.providerExecuted) yield* publishCalled(event.id, tool, tool.callInput)
         return
       }
       case "tool-result": {
@@ -603,7 +621,8 @@ export const createStreamEventPublisher = (bus: Pick<Bus.Interface, "publish">, 
 
   const progress = Effect.fnUntraced(function* (id: string, update: Tool.Metadata) {
     const tool = tools.get(id)
-    if (!tool?.called || tool.settled) return yield* Effect.die(new Error(`Tool progress outside running call: ${id}`))
+    if (!tool?.callPublished || tool.settled)
+      return yield* Effect.die(new Error(`Tool progress outside running call: ${id}`))
     tool.progress = update
     LiveToolMetadata.set(assistantMessageID, id, update)
     yield* bus.publish(SessionEvent.Tool.Progress, {
@@ -617,7 +636,7 @@ export const createStreamEventPublisher = (bus: Pick<Bus.Interface, "publish">, 
   /** Publishes one canonical terminal event for a locally executed tool call. */
   const toolExecution = Effect.fnUntraced(function* (id: string, name: string, result: Tool.NormalizedResult) {
     const tool = tools.get(id)
-    if (!tool?.called) return yield* Effect.die(new Error(`Tool execution before call: ${id}`))
+    if (!tool?.callPublished) return yield* Effect.die(new Error(`Tool execution before call: ${id}`))
     if (tool.name !== name)
       return yield* Effect.die(new Error(`Tool execution name changed for ${id}: ${tool.name} -> ${name}`))
     if (tool.settled) return yield* Effect.die(new Error(`Duplicate tool execution: ${id}`))
@@ -635,9 +654,21 @@ export const createStreamEventPublisher = (bus: Pick<Bus.Interface, "publish">, 
     })
   })
 
+  /** Publishes a local call with the input that its `tool.execute.before` hooks resolved. */
+  const toolCalled = Effect.fnUntraced(
+    function* (id: string, value: unknown) {
+      const tool = tools.get(id)
+      if (!tool?.called) return yield* Effect.die(new Error(`Tool call before model call: ${id}`))
+      if (tool.callPublished) return yield* Effect.die(new Error(`Duplicate tool call: ${id}`))
+      yield* publishCalled(id, tool, value)
+    },
+    Effect.uninterruptible,
+  )
+
   return {
     publish: (event: StreamEvent): Effect.Effect<void> => publish(event),
     progress,
+    toolCalled,
     toolExecution,
     flush,
     failAssistant,
