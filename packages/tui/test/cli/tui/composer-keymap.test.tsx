@@ -23,7 +23,12 @@ import { until } from "../../fixture/turn"
 
 const sessions = {
   parent: session("parent", "Parent"),
-  "child-a": session("child-a", "First", "parent"),
+  "child-a": {
+    ...session("child-a", "First", "parent"),
+    model: { id: "deepseek-v4.1-flash", providerID: "opencode-go", variant: "max" },
+    cost: 0.12,
+    tokens: { input: 1000, output: 200, reasoning: 100, cache: { read: 200, write: 0 } },
+  },
   "child-b": session("child-b", "Second", "parent"),
   "child-c": session("child-c", "Third", "parent"),
 }
@@ -49,6 +54,13 @@ async function renderComposer(
   let dispatch!: ReturnType<typeof Keymap.use>["dispatch"]
   let route!: ReturnType<typeof useRoute>
   const calls = createFetch((url, request) => {
+    if (url.pathname === "/api/model")
+      return json({
+        location: { directory },
+        data: [{ id: "deepseek-v4.1-flash", providerID: "opencode-go", name: "DeepSeek V4.1 Flash", variants: [] }],
+      })
+    if (url.pathname === "/api/provider")
+      return json({ location: { directory }, data: [{ id: "opencode-go", name: "OpenCode Go" }] })
     if (url.pathname === "/api/session/active")
       return json({ data: { "child-a": { type: "running" }, "child-b": { type: "running" } } })
     const sessionID = url.pathname.match(/^\/api\/session\/([^/]+)$/)?.[1]
@@ -95,6 +107,8 @@ async function renderComposer(
         data.session.sync("child-b"),
         data.session.sync("child-c"),
         data.shell.sync(),
+        data.location.model.sync({ directory }),
+        data.location.provider.sync({ directory }),
       ])
         .then(() => wait(() => data.session.status("child-a") === "running"))
         .then(() => ready.resolve(), ready.reject)
@@ -156,6 +170,7 @@ async function renderComposer(
   await app.renderOnce()
   return {
     app,
+    events,
     interrupted,
     removed,
     viewed,
@@ -235,6 +250,37 @@ test("a closed composer does not list subagents", async () => {
     setOpen(true)
     await composer.app.renderOnce()
     expect(composer.app.captureCharFrame()).toContain("First")
+  } finally {
+    composer.app.renderer.destroy()
+  }
+})
+
+test("subagent model and tokens update while running and stay visible in its composer", async () => {
+  const composer = await renderComposer("subagents", {})
+  try {
+    expect(composer.app.captureCharFrame()).toContain("1.5K tokens · $0.12 · Running")
+
+    composer.events.emit({
+      id: "evt_usage_child_a",
+      created: 1,
+      type: "session.usage.updated",
+      location: { directory },
+      data: {
+        sessionID: "child-a",
+        cost: 0.5,
+        tokens: { input: 2000, output: 400, reasoning: 100, cache: { read: 0, write: 0 } },
+      },
+    })
+    await composer.app.waitFor(() => composer.app.captureCharFrame().includes("2.5K tokens · $0.50 · Running"))
+
+    composer.dispatch("composer.subagent.select")
+    expect(composer.route()).toMatchObject({ type: "session", sessionID: "child-a" })
+    await composer.app.renderOnce()
+    const header = composer.app
+      .captureCharFrame()
+      .split("\n")
+      .find((line) => line.includes("Subagents"))
+    expect(header).toContain("OpenCode Go/DeepSeek V4.1 Flash (max) · 2.5K tokens · $0.50")
   } finally {
     composer.app.renderer.destroy()
   }
