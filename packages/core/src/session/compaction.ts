@@ -968,12 +968,15 @@ export const layer = Layer.effect(
       }
 
       // Read when the compaction lands, not when its summary was written: a background summary may predate them.
-      const lists = {
-        subagents: yield* SessionCompactionSubagents.collect(store, jobs, sessionID),
-        background: yield* SessionCompactionBackground.collect(jobs, sessionID),
+      const { entries, omittedRunning } = yield* SessionCompactionSubagents.collect(store, jobs, sessionID)
+      const background = yield* SessionCompactionBackground.collect(jobs, sessionID)
+      // A cached count can be stale. Only the built-in list has a known overflow count.
+      const { omittedRunningSubagents: _, ...metadata } = outcome.metadata ?? {}
+      if (entries.length && !("subagents" in metadata)) {
+        metadata.subagents = entries
+        if (omittedRunning) metadata.omittedRunningSubagents = omittedRunning
       }
-      const listed = Object.fromEntries(Object.entries(lists).filter(([, items]) => items.length > 0))
-      const metadata = Object.keys(listed).length > 0 ? { ...listed, ...outcome.metadata } : outcome.metadata
+      if (background.length && !("background" in metadata)) metadata.background = background
 
       yield* bus.publish(
         SessionEvent.Compaction.Ended,
@@ -986,7 +989,7 @@ export const layer = Layer.effect(
           text: outcome.text,
           ...usage,
         },
-        { metadata },
+        { metadata: Object.keys(metadata).length ? metadata : undefined },
       )
       return { status: "completed" }
     })
