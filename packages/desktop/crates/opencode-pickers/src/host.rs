@@ -129,16 +129,18 @@ pub(super) fn drawer_item_visible(pk: &Pickers, item: &Item) -> bool {
     !pk.search.text.trim().is_empty() || !pk.collapsed_providers.contains(&item.group)
 }
 
+/// Whether the open model picker lists `item`: not while its group is folded shut.
+pub(super) fn model_item_visible(pk: &Pickers, item: &Item, in_drawer: bool) -> bool {
+    if in_drawer { drawer_item_visible(pk, item) } else { crate::fold::of(pk, &item.group) != crate::fold::Fold::Shut }
+}
+
 #[inline(never)]
 fn picker_active_ops(s: &dyn ops::HostOps) -> Option<String> {
     let items = s.picker_items();
     let pk = s.pickers();
     if pk.open() == Some(Kind::Model) {
-        if s.picker_uses_drawer(Kind::Model) {
-            pk.active.resolve(items.iter().filter(|i| drawer_item_visible(pk, i)).map(|i| i.key.as_str()))
-        } else {
-            pk.active.resolve(items.iter().map(|i| i.key.as_str()))
-        }
+        let in_drawer = s.picker_uses_drawer(Kind::Model);
+        pk.active.resolve(items.iter().filter(|i| model_item_visible(pk, i, in_drawer)).map(|i| i.key.as_str()))
     } else {
         pk.menu.menu_active().filter(|k| items.iter().any(|i| i.key == *k)).map(str::to_owned)
     }

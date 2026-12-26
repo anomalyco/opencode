@@ -483,6 +483,20 @@ fn toggle_favorite_in_list(
     s.pickers_mut().preset_menu.active = next;
 }
 
+/// Folds an account's models shut, or lists them again.
+#[inline(never)]
+pub(in super::super) fn toggle_fold(s: &mut dyn PresetOps, account: &str, tx: &mut Tx) {
+    tx.instant();
+    let pk = s.pickers_mut();
+    pk.prefs.toggle_collapsed(account);
+    pk.preset_menu.speed_menu.step(SpeedEvent::Close);
+    super::super::details::dismiss(pk);
+    // Folded from its pinned heading, the group's top is above the list.
+    if pk.prefs.is_collapsed(account) {
+        tx.scroll_into_view_in("model-presets-scroll", super::super::view::heading_key(Heading::Account(account)));
+    }
+}
+
 fn favorite_at(s: &mut dyn PresetOps, preset: Preset) {
     let mut list = presets_list(s);
     let pk = s.pickers_mut();

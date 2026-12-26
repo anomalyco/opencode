@@ -9,6 +9,7 @@ use super::state::{
     model_row,
 };
 use super::{Preset, same_preset};
+use crate::fold::{self, Fold};
 use crate::{PickerHost, Pickers};
 
 /// What starts the id of a row in the account groups. A favorite or a recent model has a row
@@ -92,6 +93,8 @@ pub(super) fn entries<'a>(
         out.push(Entry::Section {
             heading: Heading::Favorites,
             label: opencode_i18n::t!("model.presets.view.presets").to_owned(),
+            fold: Fold::Fixed,
+            count: favorites.len(),
             rows: favorites,
         });
     }
@@ -99,6 +102,8 @@ pub(super) fn entries<'a>(
         out.push(Entry::Section {
             heading: Heading::Recent,
             label: opencode_i18n::t!("dialog.model.recent").to_owned(),
+            fold: Fold::Fixed,
+            count: recent.len(),
             rows: recent,
         });
     }
@@ -112,7 +117,17 @@ pub(super) fn entries<'a>(
         .into_iter()
         .map(|model| catalog_row_with_prefix(pk, agent, valid, model, None, CATALOG))
         .collect();
-    out.extend(group_rows(pk, models));
+    let mut accounts = group_rows(pk, models);
+    for entry in &mut accounts {
+        if let Entry::Section { heading: Heading::Account(id), fold, rows, .. } = entry {
+            *fold = fold::of(pk, id);
+            // The keys, the numbers and the highlight only know listed rows.
+            if *fold == Fold::Shut {
+                rows.clear();
+            }
+        }
+    }
+    out.extend(accounts);
 
     out
 }

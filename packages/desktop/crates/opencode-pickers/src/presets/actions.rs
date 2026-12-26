@@ -79,6 +79,12 @@ pub fn toggle_favorite_row<S: PickerHost>(s: &mut S, row_id: &str, tx: &mut Tx) 
     ops::toggle_favorite_row(s, row_id, tx);
 }
 
+/// Folds an account's models shut, or lists them again.
+#[inline]
+pub fn toggle_fold<S: PickerHost>(s: &mut S, account: &str, tx: &mut Tx) {
+    ops::toggle_fold(s, account, tx);
+}
+
 #[inline]
 pub fn reorder_active_preset<S: PickerHost>(s: &mut S, delta: i32, tx: &mut Tx) {
     ops::reorder_active_preset(s, delta, tx);
