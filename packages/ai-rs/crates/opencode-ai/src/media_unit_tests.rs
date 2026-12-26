@@ -2270,6 +2270,40 @@ async fn decision_inline_media_uses_media_io_materialization() {
     assert_eq!(inlined.native.as_ref(), Some(&native));
 }
 
+#[tokio::test]
+async fn materialize_preserves_deserialized_media_type() {
+    // A JSON-deserialized MediaAsset skips `runtime.has_declared_media_type`, so its declared
+    // non-octet-stream mediaType must still survive materialization.
+    let svg_client = Client::builder()
+        .transport(Arc::new(CaptureTransport(|_| {
+            static_http_response(200, &[], Bytes::from_static(b"<svg/>"))
+        })))
+        .build()
+        .unwrap();
+    let deserialized: MediaAsset = serde_json::from_str(
+        r#"{"mediaType":"image/svg+xml","source":{"kind":"url","url":"https://cdn.example/icon.svg"}}"#,
+    )
+    .unwrap();
+    let materialized_svg = svg_client.media().materialize(&deserialized).await.unwrap();
+    assert_eq!(materialized_svg.media_type, "image/svg+xml");
+
+    // An explicit `.media_type("application/octet-stream")` is still preserved over magic-byte sniffing.
+    let png_client = Client::builder()
+        .transport(Arc::new(CaptureTransport(|_| {
+            static_http_response(200, &[], Bytes::from_static(b"\x89PNG\r\n\x1a\n"))
+        })))
+        .build()
+        .unwrap();
+    let explicit_octet =
+        MediaAsset::from_url("https://cdn.example/raw.bin").media_type("application/octet-stream");
+    let materialized_octet = png_client
+        .media()
+        .materialize(&explicit_octet)
+        .await
+        .unwrap();
+    assert_eq!(materialized_octet.media_type, "application/octet-stream");
+}
+
 #[cfg(feature = "decision")]
 #[test]
 fn google_decisions_rejects_credentialed_https_url() {

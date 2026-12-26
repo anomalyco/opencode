@@ -164,10 +164,14 @@ async fn download_and_cache(
 }
 
 fn owned_asset(asset: &MediaAsset, data: Bytes) -> MediaAsset {
-    let declared = asset
-        .runtime
-        .has_declared_media_type
-        .then_some(asset.media_type.as_str());
+    // `runtime.has_declared_media_type` is `#[serde(skip)]`, so also keep a non-empty,
+    // non-octet-stream `media_type` from deserialization or direct field assignment.
+    let has_declared = asset.runtime.has_declared_media_type
+        || (!asset.media_type.is_empty()
+            && !asset
+                .media_type
+                .eq_ignore_ascii_case("application/octet-stream"));
+    let declared = has_declared.then_some(asset.media_type.as_str());
     let mut owned = MediaAsset::bytes_opt(data, declared);
     if let Some(info) = &asset.info {
         owned = owned.with_info((**info).clone());
