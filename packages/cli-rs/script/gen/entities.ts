@@ -1,7 +1,9 @@
+import { scriptPath } from "../path.ts"
+
 // Generates strict HTML named references from the packed trie in `entities`, checking each name against its decoder.
 import { createRequire } from "node:module"
 
-const require = createRequire(new URL("../../../merman/package.json", import.meta.url).pathname)
+const require = createRequire(scriptPath(import.meta.url, "../../../merman/package.json"))
 const entities: {
   htmlDecodeTree: Uint16Array
   decodeHTMLStrict: (value: string) => string
@@ -99,6 +101,6 @@ const lines = [
   "",
 ]
 
-const file = new URL("../../crates/mermaid/src/core/entities.rs", import.meta.url).pathname
+const file = scriptPath(import.meta.url, "../../crates/mermaid/src/core/entities.rs")
 await Bun.write(file, lines.join("\n"))
 console.log(`entities: ${names.length} names`)

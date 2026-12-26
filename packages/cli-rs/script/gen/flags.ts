@@ -1,6 +1,7 @@
 // Writes crates/local/src/generated/flags.rs: the feature flags of packages/schema/src/config/flag.ts, which the
 // clients resolve from their own settings (packages/tui/src/config/flag.ts, crates/local/src/flag.rs).
 import { ConfigFlag } from "../../../schema/src/config/flag"
+import { scriptPath } from "../path.ts"
 
 const list = (name: string, doc: string, values: Iterable<string>) => [
   `/// ${doc}`,
@@ -21,6 +22,6 @@ const lines = [
   ...list("LOCAL_ONLY", "Flags that stay off outside local and dev builds, whatever turns them on.", ConfigFlag.localOnly),
 ]
 
-const file = new URL("../../crates/local/src/generated/flags.rs", import.meta.url).pathname
+const file = scriptPath(import.meta.url, "../../crates/local/src/generated/flags.rs")
 await Bun.write(file, lines.join("\n"))
 console.log(`flags: ${Object.keys(ConfigFlag.registry).length} flags`)

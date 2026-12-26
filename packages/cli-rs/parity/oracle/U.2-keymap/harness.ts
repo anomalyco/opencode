@@ -1,3 +1,4 @@
+import { scriptPath } from "../../../script/path.ts"
 // Runs key sequences through the TypeScript TUI's real Keymap.Provider and records the commands they run.
 // U.2-keymap.ts runs this with OpenTUI's Solid preload from packages/tui. OpenTUI and Solid resolve as packages/tui
 // resolves them, so that this file and the TUI sources share one Solid instance. Writes
@@ -23,7 +24,7 @@ type Scenario = {
   extra?: Step[][]
 }
 
-const tui = new URL("../../../../tui/", import.meta.url).pathname
+const tui = scriptPath(import.meta.url, "../../../../tui/")
 const { TextareaRenderable } = await import(Bun.resolveSync("@opentui/core", tui))
 const keymapSolid = await import(Bun.resolveSync("@opentui/keymap/solid", tui))
 const { testRender } = await import(Bun.resolveSync("@opentui/solid", tui))
@@ -187,7 +188,7 @@ const errors = [
 const results = []
 for (const scenario of scenarios) results.push({ ...scenario, cases: await run(scenario) })
 
-const file = new URL("../../fixtures/U.2/keymap.json", import.meta.url).pathname
+const file = scriptPath(import.meta.url, "../../fixtures/U.2/keymap.json")
 await Bun.write(file, records({ scenarios: results, errors }, ["scenarios[].cases[]", "errors[]"]))
 console.log(
   `keymap: ${results.reduce((total, scenario) => total + scenario.cases.length, 0)} cases, ${errors.length} errors`,

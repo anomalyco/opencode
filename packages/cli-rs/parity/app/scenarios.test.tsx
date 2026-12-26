@@ -1,3 +1,4 @@
+import { scriptPath } from "../../script/path.ts"
 // P-APP, TypeScript side (docs/testing.md): records every parity/scenarios/*/*.app.ts through the whole TS TUI in
 // createAppFixture. Writes parity/fixtures/<step>/<name>.app.json and one cell file per checkpoint.
 // `PARITY_SCENARIO=<step>/<name>` selects one scenario.
@@ -16,7 +17,7 @@ import { installFakePty } from "../lib/pty-socket"
 
 // Session lists group by local date; UTC keeps the recorded cells the same on every machine.
 process.env.TZ = "UTC"
-const parity = new URL("..", import.meta.url).pathname
+const parity = scriptPath(import.meta.url, "..")
 const only = process.env.PARITY_SCENARIO
 const files = Array.from(new Bun.Glob("scenarios/*/*.app.ts").scanSync({ cwd: parity }))
   .sort()
