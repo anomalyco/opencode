@@ -15,6 +15,7 @@ import {
 } from "@opencode/ai/effect"
 import { ChatCompletions, Messages } from "@opencode/ai/apis"
 import { openai } from "@opencode/ai/providers/openai"
+import { AmazonBedrock } from "@opencode/ai/providers/amazon-bedrock"
 import { TestLLM, compileRequest } from "@opencode/ai/testing"
 import type { SessionHooks } from "@opencode/plugin/effect/session"
 import { Database } from "@opencode/core/database/database"
@@ -4373,6 +4374,107 @@ describe("SessionRunnerLLM", () => {
         { role: "user" },
       ],
     })
+  })
+
+  const bedrockModel = (id: string) =>
+    languageModel({
+      id,
+      provider: "amazon-bedrock",
+      api: AmazonBedrock.amazonBedrock({ baseURL: "https://bedrock-runtime.test", apiKey: "test" })
+        .model(id)
+        .api.with({ metadataKey: "bedrock" }),
+    })
+  const redactedReasoning = (redactedData: string, id: string) => [
+    StreamEvent.reasoningStart({ id, native: { bedrock: { redactedData } } }),
+    StreamEvent.reasoningEnd({ id, native: { bedrock: { redactedData } } }),
+  ]
+  const redactedAnswer = (redactedData: string, text: string, id: string) =>
+    TestLLM.stop(
+      ...redactedReasoning(redactedData, `${id}-reasoning`),
+      StreamEvent.textStart({ id: `${id}-text` }),
+      StreamEvent.textDelta({ id: `${id}-text`, text }),
+      StreamEvent.textEnd({ id: `${id}-text` }),
+    )
+  const bedrockRejection = (message = "The model returned the following errors: The provided request is not valid") =>
+    TestLLM.failAfter(new AIError({ reason: new AIError.InvalidRequest({ message }) }))
+  const replayedRedacted = (request: LLMRequest | undefined) =>
+    (request?.messages ?? []).flatMap((message) =>
+      message.role === "assistant"
+        ? message.content.flatMap((part) =>
+            part.type === "reasoning" && typeof part.native?.bedrock?.redactedData === "string"
+              ? [part.native.bedrock.redactedData]
+              : [],
+          )
+        : [],
+    )
+
+  scenario("drops redacted reasoning Bedrock rejected and keeps it out of later steps", function* (s) {
+    s.currentModel = bedrockModel("global.openai.gpt-6.3-astra")
+    yield* s.llm.push(redactedAnswer("b2xk", "First answer", "first"))
+    yield* s.runPrompt("First")
+    yield* s.llm.push(
+      bedrockRejection(),
+      redactedAnswer("bmV3", "Second answer", "second"),
+      TestLLM.text("Third answer", "text-3"),
+    )
+    yield* s.runPrompt("Second")
+    yield* s.runPrompt("Third")
+
+    expect(s.requests.map(replayedRedacted)).toEqual([[], ["b2xk"], [], ["bmV3"]])
+  })
+
+  scenario("drops rejected redacted reasoning within a tool-call turn and keeps the tool call", function* (s) {
+    s.currentModel = bedrockModel("global.openai.gpt-6.3-astra")
+    yield* s.llm.push(
+      TestLLM.toolCalls(
+        ...redactedReasoning("b2xk", "reasoning-1"),
+        StreamEvent.toolCall({ id: "call-echo", name: "echo", input: { text: "hello" } }),
+      ),
+      bedrockRejection(),
+      TestLLM.text("Done", "text-done"),
+    )
+    yield* s.runPrompt("Start")
+
+    expect(s.requests.map(replayedRedacted)).toEqual([[], ["b2xk"], []])
+    expect(s.requests[2]?.messages).toContainEqual(
+      expect.objectContaining({
+        role: "assistant",
+        content: [expect.objectContaining({ type: "tool-call", id: "call-echo" })],
+      }),
+    )
+  })
+
+  scenario("keeps redacted reasoning when the retry without it fails too", function* (s) {
+    s.currentModel = bedrockModel("global.openai.gpt-6.3-astra")
+    yield* s.llm.push(redactedAnswer("b2xk", "First answer", "first"))
+    yield* s.runPrompt("First")
+    yield* s.llm.push(bedrockRejection(), bedrockRejection())
+
+    expect((yield* s.runPrompt("Second").pipe(Effect.flip)).message).toContain("The provided request is not valid")
+    yield* s.llm.push(TestLLM.text("Third answer", "text-3"))
+    yield* s.runPrompt("Third")
+
+    expect(s.requests.map(replayedRedacted)).toEqual([[], ["b2xk"], [], ["b2xk"]])
+  })
+
+  scenario("keeps unrelated Bedrock rejections final", function* (s) {
+    s.currentModel = bedrockModel("global.openai.gpt-6.3-astra")
+    yield* s.llm.push(redactedAnswer("b2xk", "First answer", "first"))
+    yield* s.runPrompt("First")
+    yield* s.llm.push(bedrockRejection("Malformed input request: tool schema is invalid"))
+
+    expect((yield* s.runPrompt("Second").pipe(Effect.flip)).message).toContain("tool schema is invalid")
+    expect(s.requests).toHaveLength(2)
+  })
+
+  scenario("keeps rejected requests final for models other than OpenAI on Bedrock", function* (s) {
+    s.currentModel = bedrockModel("anthropic.claude-test")
+    yield* s.llm.push(redactedAnswer("b2xk", "First answer", "first"))
+    yield* s.runPrompt("First")
+    yield* s.llm.push(bedrockRejection())
+
+    expect((yield* s.runPrompt("Second").pipe(Effect.flip)).message).toContain("The provided request is not valid")
+    expect(s.requests).toHaveLength(2)
   })
 
   scenario("learns a per-route image cap and retries after media-limit without mutating history", function* (s) {

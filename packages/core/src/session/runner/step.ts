@@ -30,6 +30,7 @@ export type Outcome = Data.TaggedEnum<{
   Compacted: {}
   TrimMedia: {}
   RequireSignature: {}
+  DropReplayedReasoning: {}
   OutputLimit: { readonly needsContinuation: boolean }
   EmptyResponse: {}
 }>
@@ -66,6 +67,8 @@ interface Input {
   readonly recoverMedia?: (failure: AIError, request: LLMRequest) => Effect.Effect<boolean>
   /** Records that the route rejects empty thinking signatures, so the retry drops unsigned thinking. */
   readonly recoverSignature: Effect.Effect<boolean>
+  /** Records that the provider rejected replayed redacted reasoning, so the retry leaves it out. */
+  readonly recoverRedactedReasoning?: Effect.Effect<boolean>
 }
 
 const TOOLS_INTERRUPTED = { type: "aborted", message: "Tool execution interrupted" } as const
@@ -285,6 +288,27 @@ export const make = Effect.gen(function* () {
           })
           return Outcome.RequireSignature()
         }
+
+        if (
+          !recorded.outputStarted &&
+          streamFailure instanceof AIError &&
+          (streamFailure.reason._tag === "InvalidReasoning" || streamFailure.reason._tag === "InvalidRequest") &&
+          REDACTED_REASONING_REJECTED.test(streamFailure.message) &&
+          sendsRedactedReasoning(input.prepared.request, metadataKey) &&
+          input.recoverRedactedReasoning !== undefined &&
+          (yield* restore(input.recoverRedactedReasoning))
+        ) {
+          yield* Effect.logWarning(
+            "provider rejected the request with replayed redacted reasoning; retrying without it",
+            {
+              sessionID: input.sessionID,
+              provider: input.model.ref.providerID,
+              model: input.model.ref.id,
+              message: streamFailure.message,
+            },
+          )
+          return Outcome.DropReplayedReasoning()
+        }
         const contentFiltered =
           Exit.isSuccess(stream) && recorded.finish?.finish === "content-filter" ? recorded.failure : undefined
         const unknownFinish =
@@ -448,6 +472,17 @@ const sendsEmptySignature = (request: LLMRequest, key: string) =>
       message.content.some(
         (part) => part.type === "reasoning" && part.text.trim() !== "" && part.native?.[key]?.signature === "",
       ),
+  )
+
+// Bedrock's answers when it refuses OpenAI reasoning it signed earlier, such as after AWS retires the signing key.
+const REDACTED_REASONING_REJECTED = /invalid encrypted view|the provided request is not valid/i
+
+const sendsRedactedReasoning = (request: LLMRequest, key: string) =>
+  request.model.id.includes("openai.") &&
+  request.messages.some(
+    (message) =>
+      message.role === "assistant" &&
+      message.content.some((part) => part.type === "reasoning" && typeof part.native?.[key]?.redactedData === "string"),
   )
 
 const isInterruptedStream = (failure: AIError) => {

@@ -30,6 +30,7 @@ import { SessionMessageTable } from "../sql.js"
 import { SessionTitle } from "../title.js"
 import { MediaLimit } from "../media-limit.js"
 import { ThinkingSignature } from "../thinking-signature.js"
+import { ReasoningReplay } from "../reasoning-replay.js"
 import { toSessionError } from "../to-session-error.js"
 import { DrainResult, reach, Service, type Interface, type Position } from "./index.js"
 import { Snapshot } from "../../snapshot.js"
@@ -82,6 +83,7 @@ const layer = Layer.effect(
     const repl = yield* CodeModeRepl.Service
     const mediaLimits = yield* MediaLimit.Service
     const signatures = yield* ThinkingSignature.Service
+    const reasoningReplay = yield* ReasoningReplay.Service
     // Title generation starts once input is visible and must not delay model execution.
     const titles = yield* FiberMap.make<SessionSchema.ID, void, never>()
 
@@ -318,6 +320,8 @@ const layer = Layer.effect(
       let recoverOverflow = true
       let mediaRecoveries = MAX_MEDIA_RECOVERIES
       let recoverSignature = true
+      let recoverRedactedReasoning = true
+      let droppedReasoning: Set<string> | undefined
       let recoverContinuation = true
       let retryAttempt: number | undefined
       let compactedSinceStep = false
@@ -357,7 +361,10 @@ const layer = Layer.effect(
           model: loaded.model,
           tools: loaded.tools,
           initial: loaded.initial,
-          messages: loaded.messages,
+          messages:
+            droppedReasoning === undefined
+              ? loaded.messages
+              : reasoningReplay.apply(sessionID, loaded.messages, droppedReasoning),
           attachmentPaths: loaded.attachmentPaths,
         })
         const prepared = yield* context.request
@@ -446,11 +453,20 @@ const layer = Layer.effect(
               signatures.reject(loaded.model)
               return true
             }),
+            recoverRedactedReasoning: Effect.sync(() => {
+              if (!recoverRedactedReasoning) return false
+              droppedReasoning = new Set(
+                loaded.messages.flatMap((message) => (message.type === "assistant" ? [message.id] : [])),
+              )
+              return true
+            }),
           })
           .pipe(Effect.provideService(Environment.CurrentWorkingDirectory, activeCwd))
         retryAttempt = undefined
         const completed = yield* SessionStep.Outcome.$match(outcome, {
           Completed: Effect.fnUntraced(function* (outcome) {
+            // Remembered only once the request without that reasoning went through.
+            if (droppedReasoning !== undefined) reasoningReplay.reject(sessionID, droppedReasoning)
             // The Session is about to go idle, which leaves the background summary time to finish.
             if (!outcome.needsContinuation)
               yield* compaction.precompute(
@@ -476,6 +492,7 @@ const layer = Layer.effect(
             if (outcome.freshAssistant) assistantMessageID = SessionMessage.ID.create()
           }),
           OutputLimit: Effect.fn("SessionRunner.continueOutputLimit")(function* (outcome) {
+            if (droppedReasoning !== undefined) reasoningReplay.reject(sessionID, droppedReasoning)
             // The current response is included. User input or any other finish breaks the streak.
             const recent = yield* db
               .select({
@@ -540,6 +557,9 @@ const layer = Layer.effect(
           }),
           RequireSignature: Effect.fnUntraced(function* () {
             recoverSignature = false
+          }),
+          DropReplayedReasoning: Effect.fnUntraced(function* () {
+            recoverRedactedReasoning = false
           }),
           RecoverFull: Effect.fnUntraced(function* () {
             recoverContinuation = false
@@ -632,6 +652,7 @@ export const node = makeLocationNode({
     SessionTitle.node,
     MediaLimit.node,
     ThinkingSignature.node,
+    ReasoningReplay.node,
     Snapshot.node,
     PersistentPty.node,
     ServerHandoff.node,
