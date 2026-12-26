@@ -430,6 +430,9 @@ function makeGit(proc: AppProcess.Interface, env?: Record<string, string>) {
         "--patch",
         "--no-ext-diff",
         "--no-renames",
+        // Clients read file paths from the headers: pin the prefixes over `diff.mnemonicPrefix` and `diff.noprefix`.
+        "--src-prefix=a/",
+        "--dst-prefix=b/",
         `--unified=${options?.context ?? 3}`,
         ...args,
       ],
