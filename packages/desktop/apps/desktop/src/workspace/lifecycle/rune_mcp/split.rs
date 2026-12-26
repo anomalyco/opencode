@@ -145,7 +145,7 @@ impl RuneMcpHost for App {
         self.tabs.get(index).map(|t| {
             let busy = if t.is_draft() {
                 false
-            } else if t.server == *active {
+            } else if crate::servers::runtime::same_peer_key(&t.server, active) {
                 busy_live && self.family_busy(&t.id)
             } else {
                 self.checkout.snap_busy(&t.server, &t.id)
@@ -171,7 +171,7 @@ impl RuneMcpHost for App {
         for t in tabs {
             let busy = if t.is_draft() {
                 false
-            } else if t.server == *active {
+            } else if crate::servers::runtime::same_peer_key(&t.server, active) {
                 busy_roots
                     .as_ref()
                     .is_some_and(|roots| roots.contains(t.id.as_str()))
@@ -206,6 +206,18 @@ impl RuneMcpHost for App {
 
     fn active_server(&self) -> &ServerKey {
         crate::servers::runtime::active(self)
+    }
+
+    fn same_server(&self, a: &ServerKey, b: &ServerKey) -> bool {
+        crate::servers::runtime::same_peer_key(a, b)
+    }
+
+    fn with_routed_server(
+        &mut self,
+        server: &ServerKey,
+        f: &mut dyn FnMut(&mut dyn RuneMcpHost),
+    ) -> bool {
+        crate::servers::runtime::with_resolved_server_no_snap(self, server, |app| f(app)).is_some()
     }
 
     fn browser_mcp_refusal(&self, session_id: &str) -> Option<&'static str> {

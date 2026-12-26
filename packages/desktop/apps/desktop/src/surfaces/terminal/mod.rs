@@ -145,16 +145,7 @@ impl TerminalSurfaceHost for App {
     }
 
     fn is_checked_out_server_routed(&self) -> bool {
-        use crate::servers::runtime::{active, desired, same_peer_key};
-        let current = active(self);
-        match &*self.route {
-            crate::Route::Session { server, .. } => same_peer_key(server, current),
-            crate::Route::Draft(id) => match self.tabs.iter().find(|t| t.id == *id) {
-                Some(tab) => same_peer_key(&tab.server, current),
-                None => same_peer_key(&crate::projects::home::server(self), current),
-            },
-            crate::Route::Home | crate::Route::Automations => same_peer_key(&desired(self), current),
-        }
+        App::is_checked_out_server_routed(self)
     }
 
     fn allows_terminal_input(&self) -> bool {
@@ -422,9 +413,6 @@ impl TerminalSurfaceHost for App {
     }
 
     fn show_side_tab(&mut self, sid: &str, key: &str, target: Option<PaneTarget>) {
-        if !self.is_checked_out_server_routed() {
-            return;
-        }
         App::show_side_tab(self, sid, key, target.map(to_session_pane));
     }
 

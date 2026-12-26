@@ -78,6 +78,10 @@ export type ToolResultContent = McpClient.CallToolContent
 export type ToolResult = McpClient.CallToolResult
 export type Prompt = McpClient.Prompt & { readonly server: ServerName }
 export type PromptResult = McpClient.GetPromptResult
+
+const SESSION_NOT_OPEN_META_KEY = "ai.opencode/sessionNotOpen"
+const isSessionNotOpen = (result: McpClient.CallToolResult) =>
+  result.isError && result.meta?.[SESSION_NOT_OPEN_META_KEY] === true
 /** Experimental: a skill entry a server lists through MCP Skills, a beta extension. */
 export interface Skill {
   readonly server: ServerName
@@ -1452,10 +1456,28 @@ export const layer = (options?: Options) =>
                   }),
             )
           // An attached client owns the tools it lists, even when a configured server shares its name, and
-          // owns its name outright when no configured server has it.
-          const client = attached.get(server)?.at(-1)
-          if (client && (client.tools.some((tool) => tool.name === input.name) || !entries.has(server)))
-            return yield* call(client.client).pipe(failed("client"))
+          // owns its name outright when no configured server has it. When multiple clients are attached
+          // under the same name, try newest-to-oldest only while a client declines routing before
+          // execution via `_meta["ai.opencode/sessionNotOpen"] === true` so side effects never run twice.
+          const stack = attached.get(server)
+          const top = stack?.at(-1)
+          if (stack && top && (top.tools.some((tool) => tool.name === input.name) || !entries.has(server))) {
+            const earlier =
+              input.sessionID === undefined
+                ? []
+                : stack
+                    .slice(0, -1)
+                    .toReversed()
+                    .filter((entry) => entry.tools.some((tool) => tool.name === input.name))
+            let declined: McpClient.CallToolResult | undefined
+            for (const target of [top, ...earlier]) {
+              if (!attached.get(server)?.includes(target)) continue
+              const result = yield* call(target.client).pipe(failed("client"))
+              if (!isSessionNotOpen(result)) return result
+              declined ??= result
+            }
+            if (declined) return declined
+          }
           const target = yield* connected(server)
           if (!target.client)
             return yield* new ToolCallError({

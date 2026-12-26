@@ -31,13 +31,14 @@ pub(super) fn live_review_base_of(source: &crate::Source) -> Option<&str> {
 pub(super) struct ServerOrigin {
     key: Option<opencode_kit::servers::ServerKey>,
     base: Option<String>,
+    token: std::sync::Weak<()>,
 }
 
 impl ServerOrigin {
     pub(super) fn capture(app: &App) -> Self {
         let base = app.live_server_ref().map(|s| s.base.clone());
         let key = base.is_some().then(|| app.checkout.active_untracked().clone());
-        Self { key, base }
+        Self { key, base, token: app.server_jobs_token() }
     }
 
     pub(super) fn matches(&self, app: &App) -> bool {
@@ -54,6 +55,32 @@ impl ServerOrigin {
                     )
             }
             None => true,
+        }
+    }
+
+    /// Runs `f` on the originating server (temporarily checking it out if parked) while its
+    /// connection generation and base URL still match.
+    pub(super) fn run_on_server(self, app: &mut App, tx: &mut rune::Tx, f: impl FnOnce(&mut App, &mut rune::Tx)) {
+        if self.token.upgrade().is_none() {
+            return;
+        }
+        let matches_base = |s: &App| {
+            live_review_base_of(rune::Tracked::untracked(&s.source)).map(|b| b.trim_end_matches('/'))
+                == self.base.as_deref().map(|b| b.trim_end_matches('/'))
+        };
+        match &self.key {
+            Some(key) => {
+                let _ = crate::servers::runtime::with_resolved_server_no_snap(app, key, |s| {
+                    if std::sync::Weak::ptr_eq(&self.token, &s.server_jobs_token()) && matches_base(s) {
+                        f(s, tx);
+                    }
+                });
+            }
+            None => {
+                if std::sync::Weak::ptr_eq(&self.token, &app.server_jobs_token()) && matches_base(app) {
+                    f(app, tx);
+                }
+            }
         }
     }
 }

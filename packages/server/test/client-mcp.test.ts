@@ -347,3 +347,99 @@ it.live(
   20_000,
 )
 
+it.live(
+  "routes tools/call to an earlier attached client when the newest declines sessionNotOpen",
+  () =>
+    Effect.gen(function* () {
+      const server = yield* serve()
+      const seen: string[] = []
+      const first = yield* Effect.acquireRelease(
+        Effect.sync(() =>
+          connectClientMcp({
+            url: server.base,
+            name: "rune",
+            directory: server.directory,
+            headers: { authorization },
+            tools: [
+              {
+                name: "open_file",
+                handler: (_args, ctx) => {
+                  seen.push(`first:${ctx.sessionID}`)
+                  return ctx.sessionID === "ses_a"
+                    ? { content: [{ type: "text", text: "opened-on-first" }] }
+                    : {
+                        content: [{ type: "text", text: "This session isn't open in OpenCode (Rune)" }],
+                        isError: true,
+                        _meta: { "ai.opencode/sessionNotOpen": true },
+                      }
+                },
+              },
+            ],
+          }),
+        ),
+        (conn) => Effect.promise(() => conn.close()),
+      )
+      yield* until(() =>
+        Effect.runPromise(server.inLocation(Mcp.Service.use((mcp) => mcp.tools()))).then((tools) =>
+          tools.some((tool) => tool.server === "rune" && tool.name === "open_file"),
+        ),
+      )
+
+      const second = yield* Effect.acquireRelease(
+        Effect.sync(() =>
+          connectClientMcp({
+            url: server.base,
+            name: "rune",
+            directory: server.directory,
+            headers: { authorization },
+            tools: [
+              {
+                name: "open_file",
+                handler: (_args, ctx) => {
+                  seen.push(`second:${ctx.sessionID}`)
+                  return ctx.sessionID === "ses_b"
+                    ? { content: [{ type: "text", text: "opened-on-second" }] }
+                    : {
+                        content: [{ type: "text", text: "This session isn't open in OpenCode (Rune)" }],
+                        isError: true,
+                        _meta: { "ai.opencode/sessionNotOpen": true },
+                      }
+                },
+              },
+            ],
+          }),
+        ),
+        (conn) => Effect.promise(() => conn.close()),
+      )
+      // Wait until the second client is on top of the stack (handles ses_b directly).
+      yield* until(async () => {
+        const res = await Effect.runPromise(
+          server.inLocation(
+            Mcp.Service.use((mcp) =>
+              mcp.callTool({ server: "rune", name: "open_file", sessionID: Session.ID.make("ses_b") }),
+            ),
+          ),
+        )
+        return !res.isError && res.content[0]?.type === "text" && res.content[0].text === "opened-on-second"
+      })
+
+      seen.length = 0
+      const result = yield* Effect.promise(() =>
+        Effect.runPromise(
+          server.inLocation(
+            Mcp.Service.use((mcp) =>
+              mcp.callTool({ server: "rune", name: "open_file", sessionID: Session.ID.make("ses_a") }),
+            ),
+          ),
+        ),
+      )
+      expect(result.isError).toBe(false)
+      expect(result.content).toEqual([{ type: "text", text: "opened-on-first" }])
+      expect(seen).toEqual(["second:ses_a", "first:ses_a"])
+
+      yield* Effect.promise(() => second.close())
+      yield* Effect.promise(() => first.close())
+    }),
+  20_000,
+)
+

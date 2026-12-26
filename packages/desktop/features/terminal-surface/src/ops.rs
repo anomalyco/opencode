@@ -108,12 +108,60 @@ pub fn ensure_workspace_ready(host: &mut dyn TerminalSurfaceHost, ws_key: &str, 
     }
 }
 
+/// Bounded deferred `open_terminal` request targeting a parked or background session while its
+/// workspace is hydrating/listing, replayed from `calls::listed` without clobbering foreground `asked`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ParkedOpen {
+    pub server: String,
+    pub session: String,
+    pub new_tab: bool,
+}
+
+const MAX_PARKED_OPENS: usize = 16;
+
+fn queue_parked_open(host: &mut dyn TerminalSurfaceHost, server: String, session: String, new_tab: bool) {
+    let list = &mut host.terminal_mut().parked_opens;
+    if let Some(existing) = list.iter_mut().find(|p| p.server == server && p.session == session) {
+        existing.new_tab |= new_tab;
+        return;
+    }
+    if list.len() >= MAX_PARKED_OPENS {
+        list.remove(0);
+    }
+    list.push(ParkedOpen { server, session, new_tab });
+}
+
+pub(crate) fn replay_parked_opens_for_workspace(host: &mut dyn TerminalSurfaceHost, ws_key: &str) {
+    let server = server_id_str(host).to_owned();
+    let mut ready = Vec::new();
+    let mut i = 0;
+    while i < host.terminal_untracked().parked_opens.len() {
+        let matches = host.terminal_untracked().parked_opens[i].server == server;
+        let sid = matches.then(|| host.terminal_untracked().parked_opens[i].session.clone());
+        if let Some(sid) = sid && terminal_workspace_key_for_session(host, &sid) == ws_key {
+            ready.push(host.terminal_mut().parked_opens.remove(i));
+            continue;
+        }
+        i += 1;
+    }
+    for req in ready {
+        drop(open_terminal_for_session(host, &req.session, req.new_tab));
+    }
+}
+
 /// Opens session `sid`'s terminal tab (a new terminal when `new_tab` or it has none), leaving
 /// the keyboard where it was.
 pub fn open_terminal_for_session(host: &mut dyn TerminalSurfaceHost, sid: &str, new_tab: bool) -> Option<String> {
+    let queue_open = |h: &mut dyn TerminalSurfaceHost| {
+        let server = server_id_str(h).to_owned();
+        if h.is_checked_out_server_routed() && h.active_session_id() == Some(sid) {
+            h.terminal_mut().asked = Some(side_ops::Asked::Open { server, session: sid.to_owned(), new_tab });
+        } else {
+            queue_parked_open(h, server, sid.to_owned(), new_tab);
+        }
+    };
     if waits_for_folder(host, sid) {
-        let server = server_id_str(host).to_owned();
-        host.terminal_mut().asked = Some(side_ops::Asked::Open { server, session: sid.to_owned(), new_tab });
+        queue_open(host);
         return None;
     }
     let mut out = None;
@@ -122,8 +170,7 @@ pub fn open_terminal_for_session(host: &mut dyn TerminalSurfaceHost, sid: &str, 
         persist::ensure_terminal_workspace_hydrated(h, &ws_key);
         // Which terminals it has isn't known yet: asked again when the server has listed them.
         if calls::listing(h, &ws_key) {
-            let server = server_id_str(h).to_owned();
-            h.terminal_mut().asked = Some(side_ops::Asked::Open { server, session: sid.to_owned(), new_tab });
+            queue_open(h);
             return;
         }
         // On a live server the new one's tab shows when the server has started it (`calls::After`).

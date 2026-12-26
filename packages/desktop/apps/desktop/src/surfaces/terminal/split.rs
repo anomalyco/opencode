@@ -87,15 +87,8 @@ impl PendingTerminalAction {
         }
     }
 
-    fn is_open_or_show(&self) -> bool {
-        matches!(
-            self,
-            Self::Toggle { .. }
-                | Self::CreateTab { .. }
-                | Self::FirstTerminal { .. }
-                | Self::Select { .. }
-                | Self::OpenAsync { .. }
-        )
+    fn is_foreground_open(&self) -> bool {
+        matches!(self, Self::Toggle { .. } | Self::CreateTab { .. } | Self::FirstTerminal { .. })
     }
 
     #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
@@ -299,14 +292,30 @@ fn retain_pending(s: &mut App, reason: &str, mut keep: impl FnMut(&PendingTermin
     count
 }
 
-/// Cancels all pending terminal open/show/select actions, rejecting queued `OpenAsync` promises.
+/// Cancels pending foreground terminal opens while retaining targeted `OpenAsync` / `Select`
+/// actions whose server checkout is still alive (active or parked).
 pub(crate) fn cancel_pending_opens(s: &mut App, reason: &str) {
-    let _ = retain_pending(s, reason, |a| !a.is_open_or_show());
+    let alive: Vec<bool> = s
+        .kernel
+        .slots
+        .try_untracked(&TERMINAL_SURFACE_SPLIT)
+        .map_or_else(Vec::new, |st| {
+            st.pending
+                .iter()
+                .map(|a| !a.is_foreground_open() && a.origin().is_server_alive(s))
+                .collect()
+        });
+    let mut idx = 0;
+    let _ = retain_pending(s, reason, |_| {
+        let keep = alive.get(idx).copied().unwrap_or(false);
+        idx += 1;
+        keep
+    });
 }
 
-/// Cancels pending opens on Escape when no other overlay/layer consumed it.
+/// Cancels pending foreground opens on Escape when no other overlay/layer consumed it.
 pub(crate) fn cancel_on_escape(s: &mut App) -> bool {
-    retain_pending(s, "Terminal open cancelled", |a| !a.is_open_or_show()) > 0
+    retain_pending(s, "Terminal open cancelled", |a| !a.is_foreground_open()) > 0
 }
 
 /// Cancels all pending terminal actions tied to a removed/replaced server.
@@ -435,23 +444,43 @@ pub(crate) fn poll(s: &mut App, tx: &mut Tx) -> bool {
                 }
                 let drained = !actions.is_empty();
                 for action in actions {
-                    if !action.still_valid(s) {
-                        action.reject_if_async("Terminal request cancelled: session or server changed");
-                        continue;
-                    }
                     match action {
-                        PendingTerminalAction::Toggle { .. } => (m.toggle_terminal)(s, tx),
-                        PendingTerminalAction::CreateTab { pane, .. } => (m.create_terminal_tab)(s, pane, tx),
-                        PendingTerminalAction::FirstTerminal { .. } => (m.first_terminal)(s, tx),
-                        PendingTerminalAction::Select { sid, id, focus, .. } => (m.select_session_terminal)(s, &sid, &id, focus),
-                        PendingTerminalAction::OpenAsync { sid, new_terminal, done, .. } => {
-                            let id = (m.open_terminal_for_session)(s, &sid, new_terminal);
-                            done(Ok((id, s.dock_placement().name().to_owned())));
+                        PendingTerminalAction::OpenAsync { origin, sid, new_terminal, done } => {
+                            let mut done = Some(done);
+                            let ran = origin.run_on_target_session(s, &sid, |s| {
+                                let id = (m.open_terminal_for_session)(s, &sid, new_terminal);
+                                if let Some(done) = done.take() {
+                                    done(Ok((id, s.dock_placement().name().to_owned())));
+                                }
+                            });
+                            if ran.is_none()
+                                && let Some(done) = done.take()
+                            {
+                                done(Err("Terminal request cancelled: session or server changed".to_owned()));
+                            }
                         }
-                        PendingTerminalAction::Adopt { sid, info, .. } => (m.adopt_terminal)(s, &sid, info),
-                        PendingTerminalAction::EnsureWorkspaceReady { ws_key, .. } => (m.ensure_workspace_ready)(s, &ws_key),
-                        PendingTerminalAction::CloseSessionTab { sid, id, .. } => (m.close_session_terminal_tab)(s, &sid, &id, tx),
-                        PendingTerminalAction::CloseTab { ws_key, id, .. } => (m.close_terminal_tab)(s, &ws_key, &id, tx),
+                        PendingTerminalAction::Select { origin, sid, id, focus } => {
+                            let _ = origin.run_on_target_session(s, &sid, |s| {
+                                let focus = focus && s.is_checked_out_server_routed();
+                                (m.select_session_terminal)(s, &sid, &id, focus);
+                            });
+                        }
+                        other => {
+                            if !other.still_valid(s) {
+                                other.reject_if_async("Terminal request cancelled: session or server changed");
+                                continue;
+                            }
+                            match other {
+                                PendingTerminalAction::Toggle { .. } => (m.toggle_terminal)(s, tx),
+                                PendingTerminalAction::CreateTab { pane, .. } => (m.create_terminal_tab)(s, pane, tx),
+                                PendingTerminalAction::FirstTerminal { .. } => (m.first_terminal)(s, tx),
+                                PendingTerminalAction::Adopt { sid, info, .. } => (m.adopt_terminal)(s, &sid, info),
+                                PendingTerminalAction::EnsureWorkspaceReady { ws_key, .. } => (m.ensure_workspace_ready)(s, &ws_key),
+                                PendingTerminalAction::CloseSessionTab { sid, id, .. } => (m.close_session_terminal_tab)(s, &sid, &id, tx),
+                                PendingTerminalAction::CloseTab { ws_key, id, .. } => (m.close_terminal_tab)(s, &ws_key, &id, tx),
+                                PendingTerminalAction::OpenAsync { .. } | PendingTerminalAction::Select { .. } => {}
+                            }
+                        }
                     }
                 }
                 changed || became_ready || drained
@@ -550,7 +579,7 @@ pub(crate) fn terminal_waker(s: &App) -> Waker {
 pub(crate) fn toggle(s: &mut App, tx: &mut Tx) { toggle_with_origin(s, ActionOrigin::capture(s), tx); }
 pub(crate) fn toggle_with_origin(s: &mut App, origin: ActionOrigin, tx: &mut Tx) {
     if let Some(m) = ready_module(s) { (m.toggle_terminal)(s, tx); return; }
-    if retain_pending(s, "Terminal open cancelled", |a| !a.is_open_or_show()) > 0 { return; }
+    if retain_pending(s, "Terminal open cancelled", |a| !a.is_foreground_open()) > 0 { return; }
     request_load_inner(s, Some(PendingTerminalAction::Toggle { origin }), true, Some(tx));
 }
 

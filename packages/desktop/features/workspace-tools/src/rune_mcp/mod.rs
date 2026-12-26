@@ -27,7 +27,7 @@ use std::time::Duration;
 
 use opencode_kit::client::Server;
 use opencode_kit::client_mcp::{
-    ClientMcp, ClientMcpOptions, McpCall, McpResult, RECONNECT_MAX, RECONNECT_MIN, UNSUPPORTED_RETRY,
+    ClientMcp, ClientMcpOptions, McpCall, RECONNECT_MAX, RECONNECT_MIN, UNSUPPORTED_RETRY,
 };
 use router::{RouterState, close_later};
 use opencode_kit::model::SessionInfo;
@@ -37,6 +37,7 @@ use rune::time::Instant;
 use rune::{Tx, Waker};
 use rustc_hash::FxHashSet;
 
+pub use self::router::{finish_poll_calls, poll_calls_only, try_recv_call};
 pub use self::sync::sync_window;
 use self::sync::Registration;
 
@@ -88,7 +89,12 @@ static GLOBAL_HUB: OnceLock<Arc<RuneMcpHub>> = OnceLock::new();
 
 type EndpointKey = (String, u64);
 type FolderKey = (EndpointKey, String);
-type ParkedBusy = HashMap<ServerKey, BTreeMap<String, String>>;
+#[derive(Default)]
+struct ParkedState {
+    folders: BTreeMap<String, String>,
+    open_roots: HashSet<String>,
+}
+type ParkedServers = HashMap<ServerKey, ParkedState>;
 
 fn global_hub() -> Arc<RuneMcpHub> {
     GLOBAL_HUB.get_or_init(RuneMcpHub::new).clone()
@@ -164,6 +170,10 @@ pub trait RuneMcpHost: opencode_kernel::AppEnv {
     fn sessions_version(&self) -> (u64, u64);
     fn root_of<'a>(&'a self, id: &'a str) -> &'a str { id }
     fn active_server(&self) -> &ServerKey;
+    fn same_server(&self, a: &ServerKey, b: &ServerKey) -> bool { a == b }
+    /// Temporarily checks out `server` to execute a parked-server MCP call without disturbing the
+    /// active view. Returns `false` when the window no longer has a checkout half for `server`.
+    fn with_routed_server(&mut self, server: &ServerKey, f: &mut dyn FnMut(&mut dyn RuneMcpHost)) -> bool;
 
     /// Returns `Some(reason)` when local `browser_*` / `browser_cdp` MCP tools must be refused for
     /// `session_id` (remote server without tunnel confinement, or session/server attached via
@@ -180,14 +190,15 @@ pub trait RuneMcpHost: opencode_kernel::AppEnv {
 }
 
 pub struct RoutedCall {
+    pub server: ServerKey,
     pub target_session: String,
     pub call: McpCall,
     pub(super) folder: FolderKey,
 }
 
-/// What one window serves on one server. A window holds one for each server it has tabs on: the
-/// active server routes calls, while parked servers keep `open_roots` empty (never dispatching
-/// cross-server into the active server's host) and keep `folders` only for actively busy tabs.
+/// What one window serves on one server: the active server routes calls directly, while parked
+/// servers keep `open_roots` for open tabs (dispatched via `with_routed_server`) and `folders`
+/// only for actively busy tabs.
 struct WindowEntry {
     /// The server as the window's runtime names it (its tabs' `server`).
     runtime: ServerKey,
@@ -294,21 +305,27 @@ impl RuneMcpHub {
         }
     }
 
-    /// Returns `true` only when `folder` has an open connection that is not in leave grace.
-    pub(super) fn is_connection_active(&self, folder: &FolderKey) -> bool {
-        let inner = lock(&self.inner);
-        inner.connections.get(folder).is_some_and(|entry| entry.left_at.is_none())
+    /// Returns `true` when `folder` has an open connection (active or in leave grace).
+    pub(super) fn has_connection(&self, folder: &FolderKey) -> bool {
+        lock(&self.inner).connections.contains_key(folder)
     }
 
-    /// Revalidates immediately before UI-thread dispatch that `folder` is still actively attached
-    /// (not in leave grace) and still wanted by `window_id`.
     fn is_folder_active_for_window(&self, window_id: u64, folder: &FolderKey) -> bool {
         let inner = lock(&self.inner);
         inner.connections.get(folder).is_some_and(|entry| entry.left_at.is_none())
-            && inner
-                .windows
-                .get(&(window_id, folder.0.clone()))
-                .is_some_and(|win| win.folders.contains_key(&folder.1))
+            && inner.windows.get(&(window_id, folder.0.clone())).is_some_and(|win| win.folders.contains_key(&folder.1))
+    }
+
+    /// Revalidates before UI-thread dispatch that `folder` still has an open connection (active or
+    /// leave grace) and `target_session` is still routed or open in `window_id`.
+    pub(super) fn is_session_open_for_window(&self, window_id: u64, folder: &FolderKey, target_session: &str) -> bool {
+        let inner = lock(&self.inner);
+        inner.connections.contains_key(folder)
+            && inner.windows.get(&(window_id, folder.0.clone())).is_some_and(|win| {
+                win.routed_exact.as_deref() == Some(target_session)
+                    || win.routed_root.as_deref() == Some(target_session)
+                    || win.open_roots.contains(target_session)
+            })
     }
 
     fn is_remote_endpoint(&self, server: &Server) -> bool {
@@ -340,17 +357,16 @@ impl RuneMcpHub {
     }
     #[cfg(target_arch = "wasm32")] fn browser_tools_refusal(&self, server: &Server) -> Option<&'static str> { self.is_remote_endpoint(server).then_some(REMOTE_BROWSER_MCP_ERROR) }
 
-    /// The window shows `entry`'s server now. Entries for parked servers still in `keep` clear
-    /// `routed_*` and `open_roots` (preventing cross-server dispatch into the active server's host)
-    /// and retain `folders` only for actively busy tabs (clearing `folders` on idle parked servers
-    /// so dead `opencode-mcp-rune` connections close); entries outside `keep` are removed along
-    /// with their connections.
+    /// Updates `window_id`'s active server entry; parked servers in `keep` clear `routed_*`,
+    /// keep `open_roots` for open tabs (routed via `with_routed_server`), and keep `folders` only
+    /// for actively busy tabs. Entries outside `keep` are removed along with their connections.
     fn update_window(
         self: &Arc<Self>,
         window_id: u64,
         entry: WindowEntry,
         keep: &HashSet<ServerKey>,
-        parked_busy: &ParkedBusy,
+        parked: &ParkedServers,
+        same_server: impl Fn(&ServerKey, &ServerKey) -> bool,
         retired: Vec<parents::ParentsMap>,
     ) {
         let (to_drop, old_entry, dropped) = {
@@ -363,14 +379,16 @@ impl RuneMcpHub {
                 self.has_rested.store(!inner.rested_windows.is_empty(), Ordering::Release);
             }
             let dropped = take_windows(&mut inner.windows, |w, k, win| {
-                w == window_id && (!keep.contains(&win.runtime) || (win.runtime == entry.runtime && *k != key))
+                w == window_id
+                    && (!keep.iter().any(|s| same_server(s, &win.runtime))
+                        || (same_server(&win.runtime, &entry.runtime) && *k != key))
             });
             let mut superseded: Vec<EndpointKey> = Vec::new();
             for old in &dropped {
                 if let Some(old_ep) = old.server.as_ref().map(Server::endpoint_key) {
                     #[cfg(not(target_arch = "wasm32"))]
                     inner.browser_rpc_attached.remove(&(window_id, old_ep.clone()));
-                    if old.runtime == entry.runtime && old_ep != key {
+                    if same_server(&old.runtime, &entry.runtime) && old_ep != key {
                         superseded.push(old_ep);
                     }
                 }
@@ -379,20 +397,22 @@ impl RuneMcpHub {
             for win in inner.windows.iter_mut().filter_map(|((w, k), win)| (*w == window_id && *k != key).then_some(win)) {
                 win.routed_exact = None;
                 win.routed_root = None;
-                win.open_roots.clear();
-                match parked_busy.get(&win.runtime) {
-                    Some(busy_folders) => {
-                        if win.folders != *busy_folders {
-                            win.folders = busy_folders.clone();
-                            parked_changed = true;
+                let mut next_folders = BTreeMap::new();
+                let mut next_roots = HashSet::new();
+                for (srv, state) in parked {
+                    if same_server(srv, &win.runtime) {
+                        next_roots.extend(state.open_roots.iter().cloned());
+                        for (k, v) in &state.folders {
+                            next_folders.entry(k.clone()).or_insert_with(|| v.clone());
                         }
                     }
-                    None => {
-                        if !win.folders.is_empty() {
-                            win.folders.clear();
-                            parked_changed = true;
-                        }
-                    }
+                }
+                if win.open_roots != next_roots {
+                    win.open_roots = next_roots;
+                }
+                if win.folders != next_folders {
+                    win.folders = next_folders;
+                    parked_changed = true;
                 }
             }
             let now = Instant::now();
@@ -639,7 +659,7 @@ impl WindowMcp {
     pub fn force_enabled(&self) -> bool { self.force_enabled }
     pub fn set_force_enabled(&mut self, enabled: bool) { self.force_enabled = enabled; }
     /// Whether `(endpoint, directory)` is actively attached (not in leave grace) and wanted by
-    /// this window, matching `dispatch_routed`'s pre-dispatch check.
+    /// this window.
     pub fn is_folder_active(&self, endpoint: &(String, u64), directory: &str) -> bool {
         let folder: FolderKey = (endpoint.clone(), folder_key(&clean_dir(directory)));
         self.hub.is_folder_active_for_window(self.window_id, &folder)
@@ -723,66 +743,6 @@ pub fn mark_window_active(host: &dyn RuneMcpHost) {
 #[inline]
 pub fn has_pending_mail(host: &dyn RuneMcpHost) -> bool {
     host.rune_mcp().has_mail.load(Ordering::Acquire)
-}
-
-/// Non-blocking pop of one queued incoming routed MCP call, if any.
-pub fn try_recv_call(host: &dyn RuneMcpHost) -> Option<RoutedCall> {
-    let mcp = host.rune_mcp();
-    if !mcp.has_mail.load(Ordering::Acquire) {
-        return None;
-    }
-    match mcp.rx.try_recv() {
-        Ok(call) => Some(call),
-        Err(_) => {
-            mcp.has_mail.swap(false, Ordering::SeqCst);
-            match mcp.rx.try_recv() {
-                Ok(call) => {
-                    mcp.has_mail.store(true, Ordering::SeqCst);
-                    Some(call)
-                }
-                Err(_) => None,
-            }
-        }
-    }
-}
-
-/// Executes an already-popped routed MCP call (`first`), drains any remaining queued calls, and
-/// expires timed-out plugin calls without re-running `sync_window`.
-fn dispatch_routed(host: &mut dyn RuneMcpHost, routed: RoutedCall, tx: &mut Tx) -> bool {
-    let mcp = host.rune_mcp();
-    if !mcp.hub.is_folder_active_for_window(mcp.window_id, &routed.folder) {
-        routed.call.respond(McpResult::error(SESSION_NOT_OPEN_ERROR));
-        return false;
-    }
-    tools::execute(host, &routed.target_session, routed.call, tx);
-    true
-}
-
-pub fn finish_poll_calls(host: &mut dyn RuneMcpHost, first: Option<RoutedCall>, tx: &mut Tx) -> bool {
-    let mut changed = false;
-    if let Some(routed) = first {
-        changed |= dispatch_routed(host, routed, tx);
-        loop {
-            while let Ok(routed) = host.rune_mcp().rx.try_recv() {
-                changed |= dispatch_routed(host, routed, tx);
-            }
-            host.rune_mcp().has_mail.swap(false, Ordering::SeqCst);
-            match host.rune_mcp().rx.try_recv() {
-                Ok(routed) => {
-                    host.rune_mcp().has_mail.store(true, Ordering::SeqCst);
-                    changed |= dispatch_routed(host, routed, tx);
-                }
-                Err(_) => break,
-            }
-        }
-    }
-    changed | host.expire_plugin_calls(tx)
-}
-
-/// Drains incoming routed MCP calls and expires timed-out plugin calls without re-running `sync_window`.
-pub fn poll_calls_only(host: &mut dyn RuneMcpHost, tx: &mut Tx) -> bool {
-    let first = try_recv_call(host);
-    finish_poll_calls(host, first, tx)
 }
 
 fn take_windows(

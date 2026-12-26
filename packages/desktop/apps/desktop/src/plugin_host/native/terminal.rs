@@ -126,9 +126,10 @@ impl binding::Service for TerminalServiceHost {
         with_app("Terminal.Select", |app| {
             let origin = crate::surfaces::split::ActionOrigin::capture_for_session(app, Some(&session_id));
             app.later(Box::new(move |s: &mut App, _: &mut Tx| {
-                if origin.matches_target_session(s, &session_id) {
-                    crate::terminal::split::select_session_with_origin(s, &session_id, &id, focus, origin);
-                }
+                let _ = origin.run_on_target_session(s, &session_id, |s| {
+                    let focus = focus && s.is_checked_out_server_routed();
+                    crate::terminal::split::select_session_with_origin(s, &session_id, &id, focus, origin.clone());
+                });
             }));
             Ok(())
         })
@@ -144,22 +145,29 @@ impl binding::Service for TerminalServiceHost {
         with_app("Terminal.OpenAsync", |app| {
             let origin = crate::surfaces::split::ActionOrigin::capture_for_session(app, Some(&session_id));
             app.later(Box::new(move |s: &mut App, tx: &mut Tx| {
-                if !origin.matches_target_session(s, &session_id) {
+                let mut done = Some(done);
+                let ran = origin.run_on_target_session(s, &session_id, |s| {
+                    let Some(done) = done.take() else { return };
+                    if s.is_checked_out_server_routed() {
+                        tx.instant();
+                    }
+                    crate::terminal::split::open_async_with_origin(
+                        s,
+                        session_id.clone(),
+                        new_terminal.unwrap_or(false),
+                        origin.clone(),
+                        tx,
+                        Box::new(move |res| match res {
+                            Ok((id, placement)) => done.resolve(spec::TerminalOpened { id, placement }),
+                            Err(err) => done.reject(err),
+                        }),
+                    );
+                });
+                if ran.is_none()
+                    && let Some(done) = done.take()
+                {
                     done.reject("Terminal request cancelled: session or server changed");
-                    return;
                 }
-                tx.instant();
-                crate::terminal::split::open_async_with_origin(
-                    s,
-                    session_id,
-                    new_terminal.unwrap_or(false),
-                    origin,
-                    tx,
-                    Box::new(move |res| match res {
-                        Ok((id, placement)) => done.resolve(spec::TerminalOpened { id, placement }),
-                        Err(err) => done.reject(err),
-                    }),
-                );
             }));
             Ok(())
         })
