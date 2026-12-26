@@ -1,9 +1,13 @@
-import { RGBA, TextAttributes, type BoxRenderable } from "@opentui/core"
+import { RGBA, TextAttributes, type BoxRenderable, type MouseEvent } from "@opentui/core"
+import { useRenderer } from "@opentui/solid"
 import { useTerminalDimensions } from "../../util/terminal-dimensions"
 import { createMemo, createSignal, Show } from "solid-js"
 import { useTheme } from "../../context/theme"
+import { plainClick } from "../../ui/link"
 import { Locale } from "../../util/locale"
 import { stringWidth } from "../../util/string-width"
+
+export type PromptMetadataTarget = "agent" | "model" | "variant"
 
 export function PromptMetadataRow(props: {
   mode: "normal" | "shell"
@@ -19,9 +23,18 @@ export function PromptMetadataRow(props: {
   agentAlpha: number
   modelAlpha: number
   variantAlpha: number
+  onPick?: (target: PromptMetadataTarget) => void
 }) {
   const theme = useTheme()
   const dimensions = useTerminalDimensions()
+  const renderer = useRenderer()
+  // A plain click (see plainClick) opens the matching picker, so drag-to-select over the row keeps working.
+  const pick = (target: PromptMetadataTarget) => (event: MouseEvent) => {
+    if (event.button !== 0) return
+    if (target === "agent" && props.mode !== "normal") return
+    if (!plainClick(renderer, event)) return
+    props.onPick?.(target)
+  }
   // The row's own width once laid out: beside the session tabs the prompt is narrower than the terminal.
   const [measured, setMeasured] = createSignal<number>()
   const layout = createMemo(() => {
@@ -54,7 +67,11 @@ export function PromptMetadataRow(props: {
         fallback={<box height={1} />}
       >
         <Show when={layout().agent}>
-          {(agent) => <text fg={fade(props.highlight, props.agentAlpha)}>{agent()}</text>}
+          {(agent) => (
+            <text fg={fade(props.highlight, props.agentAlpha)} onMouseUp={pick("agent")}>
+              {agent()}
+            </text>
+          )}
         </Show>
         <Show when={props.mode === "normal" && layout().auto}>
           <text fg={fade(theme.text.muted, props.agentAlpha)}>auto</text>
@@ -70,12 +87,13 @@ export function PromptMetadataRow(props: {
               wrapMode="none"
               truncate
               fg={fade(props.muted ? theme.text.muted : theme.text.base, props.modelAlpha)}
+              onMouseUp={pick("model")}
             >
               {layout().model}
             </text>
             <Show when={layout().provider}>
               {(provider) => (
-                <text flexShrink={0} fg={fade(theme.text.muted, props.modelAlpha)}>
+                <text flexShrink={0} fg={fade(theme.text.muted, props.modelAlpha)} onMouseUp={pick("model")}>
                   {provider()}
                 </text>
               )}
@@ -90,6 +108,7 @@ export function PromptMetadataRow(props: {
                     flexShrink={0}
                     fg={fade(theme.text.feedback.warning.base, props.variantAlpha)}
                     attributes={TextAttributes.BOLD}
+                    onMouseUp={pick("variant")}
                   >
                     {variant()}
                   </text>
