@@ -169,7 +169,11 @@ const validateInput = (
   return Effect.gen(function* () {
     const codec = Schema.isSchema(schema) ? schema : codecFor(schema)
     if (codec === undefined) return { value }
-    return yield* Schema.decodeUnknownEffect(codec)(value, { errors: "all" }).pipe(
+    return yield* Schema.decodeUnknownEffect(codec)(value, {
+      errors: "all",
+      onExcessProperty:
+        Schema.isSchema(schema) && Schema.resolveAnnotations(schema)?.strictToolInput === true ? "error" : "ignore",
+    }).pipe(
       Effect.match({
         onFailure: (error) => formatEffectIssues(error.issue),
         onSuccess: (value) => ({ value }),
