@@ -20,8 +20,8 @@ use crate::protocols::anthropic_messages::{
 };
 use crate::protocols::prepare::{fit_thinking_budget, wrap_system_update};
 use crate::protocols::shared::{
-    can_finalize_tools, flatten_tools, json_number_f64, sanitize_tool_name, sum_tokens,
-    tool_call_from_json_text, total_tokens,
+    can_finalize_tools, encode_uri_component, flatten_tools, json_number_f64, sanitize_tool_name,
+    sum_tokens, tool_call_from_json_text, total_tokens,
 };
 use crate::schema::events::{
     EventStream, FinishEvent, RawEvent, ReasoningDeltaEvent, ReasoningEndEvent,
@@ -396,27 +396,6 @@ impl LanguageProtocol for BedrockConverseProtocol {
         );
         EventStream::new(stream)
     }
-}
-
-/// Match JavaScript `encodeURIComponent` for path segments (e.g. `:` -> `%3A`).
-pub fn encode_uri_component(input: &str) -> String {
-    const HEX: &[u8; 16] = b"0123456789ABCDEF";
-    let mut out = String::with_capacity(input.len());
-    for &b in input.as_bytes() {
-        let keep = b.is_ascii_alphanumeric()
-            || matches!(
-                b,
-                b'-' | b'_' | b'.' | b'!' | b'~' | b'*' | b'\'' | b'(' | b')'
-            );
-        if keep {
-            out.push(b as char);
-        } else {
-            out.push('%');
-            out.push(HEX[(b >> 4) as usize] as char);
-            out.push(HEX[(b & 0x0F) as usize] as char);
-        }
-    }
-    out
 }
 
 // =============================================================================

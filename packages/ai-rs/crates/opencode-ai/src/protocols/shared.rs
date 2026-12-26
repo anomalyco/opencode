@@ -855,7 +855,12 @@ pub fn require_inline_media(
 }
 
 /// Return `true` when `url` starts with an ASCII case-insensitive `http://` or `https://` scheme.
-#[cfg(any(feature = "image", feature = "video"))]
+#[cfg(any(
+    proto_anthropic_messages,
+    feature = "google",
+    feature = "embedding",
+    any_queued_media,
+))]
 pub(crate) fn is_http_url(url: &str) -> bool {
     url.get(..7)
         .is_some_and(|p| p.eq_ignore_ascii_case("http://"))
@@ -863,6 +868,50 @@ pub(crate) fn is_http_url(url: &str) -> bool {
             .get(..8)
             .is_some_and(|p| p.eq_ignore_ascii_case("https://"))
 }
+
+/// Percent-encode a string matching JavaScript `encodeURIComponent` (unreserved `A-Za-z0-9-_.!~*'()`,
+/// uppercase `%XX` for all other UTF-8 bytes).
+#[cfg(any(
+    any_media_modality,
+    feature = "experimental",
+    feature = "amazon-bedrock",
+    feature = "cloudflare-ai-gateway",
+    feature = "cloudflare-workers-ai",
+))]
+pub(crate) fn encode_uri_component(input: &str) -> String {
+    const HEX: &[u8; 16] = b"0123456789ABCDEF";
+    let mut out = String::with_capacity(input.len());
+    for &b in input.as_bytes() {
+        let keep = b.is_ascii_alphanumeric()
+            || matches!(
+                b,
+                b'-' | b'_' | b'.' | b'!' | b'~' | b'*' | b'\'' | b'(' | b')'
+            );
+        if keep {
+            out.push(b as char);
+        } else {
+            out.push('%');
+            out.push(HEX[(b >> 4) as usize] as char);
+            out.push(HEX[(b & 0x0F) as usize] as char);
+        }
+    }
+    out
+}
+
+/// Office document MIME types accepted as `document` inputs by Google Interactions routes.
+#[cfg(any(feature = "google", feature = "image", feature = "video"))]
+pub(crate) const OFFICE_DOCUMENT_MIME_TYPES: &[&str] = &[
+    "application/msword",
+    "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+    "application/vnd.openxmlformats-officedocument.wordprocessingml.template",
+    "application/vnd.oasis.opendocument.text",
+    "application/vnd.ms-powerpoint",
+    "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+    "application/vnd.oasis.opendocument.presentation",
+    "application/vnd.ms-excel",
+    "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+    "application/vnd.oasis.opendocument.spreadsheet",
+];
 
 /// Wire string referencing a media asset (inline data URL, remote URL, or provider file ref).
 #[cfg(feature = "decision")]
@@ -1167,7 +1216,12 @@ pub fn openai_responses_default_options(model_id: &str) -> NativeOptions {
 }
 
 /// Extract provider-reported USD billing from `usage.cost` or `frame.copilot_usage.total_nano_aiu`.
-#[cfg(any(test, proto_open_responses, feature = "openai-responses"))]
+#[cfg(any(
+    test,
+    proto_open_responses,
+    feature = "openai-responses",
+    feature = "decision",
+))]
 pub(crate) fn reported_billing(
     usage: &Map<String, Value>,
     frames: &[&Value],
@@ -1510,6 +1564,7 @@ fn plan_tool_updates_with(
 
 /// Meta's Muse models share Meta's Responses quirks directly or through a gateway (OpenCode Zen, OpenRouter). The
 /// model carries no lab or family, and a gateway's base URL isn't Meta's, so the provider and model ID are the signal.
+#[cfg(any(proto_open_responses, feature = "openai-responses"))]
 pub(crate) fn served_by_meta(request: &Request) -> bool {
     if request.model.provider() == "meta" {
         return true;
@@ -1522,6 +1577,7 @@ pub(crate) fn served_by_meta(request: &Request) -> bool {
 /// (it rejects audio with "input[N].output[M] did not match any supported type";
 /// <https://dev.meta.ai/docs/media-understanding>). Moves both to a user message after the complete result batch; the
 /// output keeps its text.
+#[cfg(any(proto_open_responses, feature = "openai-responses"))]
 pub(crate) fn attach_tool_media(items: Vec<Value>) -> Vec<Value> {
     let mut input: Vec<Value> = Vec::with_capacity(items.len());
     let mut media: Vec<Value> = Vec::new();
@@ -1574,6 +1630,7 @@ pub(crate) fn attach_tool_media(items: Vec<Value>) -> Vec<Value> {
     input
 }
 
+#[cfg(any(proto_open_responses, feature = "openai-responses"))]
 fn is_moved_media(part: &Value) -> bool {
     match part.get("type").and_then(Value::as_str) {
         Some("input_video" | "input_audio") => true,

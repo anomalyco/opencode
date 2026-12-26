@@ -24,8 +24,9 @@ use crate::protocols::gemini::{
 };
 use crate::protocols::prepare::fold_tools;
 use crate::protocols::shared::{
-    flatten_tools, is_gemini_content_filtered, json_number_f64, subtract_tokens, sum_tokens,
-    tool_call_from_json_text, tool_file_media, tool_result_text, total_tokens, wrap_system_update,
+    OFFICE_DOCUMENT_MIME_TYPES, flatten_tools, is_gemini_content_filtered, is_http_url,
+    json_number_f64, subtract_tokens, sum_tokens, tool_call_from_json_text, tool_file_media,
+    tool_result_text, total_tokens, wrap_system_update,
 };
 use crate::schema::events::{
     EventStream, FinishEvent, RawEvent, ReasoningDeltaEvent, ReasoningEndEvent,
@@ -51,19 +52,6 @@ pub const ADAPTER: &str = "google-interactions";
 const CONTINUATION: &str = "requires_continuation";
 // Matches Google's GenAI SDKs (Python, JS, and Go).
 const MAX_STREAM_RECONNECTS_WITHOUT_PROGRESS: usize = 3;
-
-const OFFICE_DOCUMENT_MIME_TYPES: &[&str] = &[
-    "application/msword",
-    "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
-    "application/vnd.openxmlformats-officedocument.wordprocessingml.template",
-    "application/vnd.oasis.opendocument.text",
-    "application/vnd.ms-powerpoint",
-    "application/vnd.openxmlformats-officedocument.presentationml.presentation",
-    "application/vnd.oasis.opendocument.presentation",
-    "application/vnd.ms-excel",
-    "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-    "application/vnd.oasis.opendocument.spreadsheet",
-];
 
 /// Typed provider-native options for Google Interactions. Raw JSON wire overrides go through `HttpOptions::body`.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -699,14 +687,6 @@ pub(crate) fn execute_interactions_stream(
 // =============================================================================
 // Request Body Construction
 // =============================================================================
-
-fn is_http_url(url: &str) -> bool {
-    url.get(..7)
-        .is_some_and(|p| p.eq_ignore_ascii_case("http://"))
-        || url
-            .get(..8)
-            .is_some_and(|p| p.eq_ignore_ascii_case("https://"))
-}
 
 pub(crate) fn lower_media_content(asset: &MediaAsset) -> Result<Value> {
     let mime = asset.media_type.as_str();

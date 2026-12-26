@@ -39,7 +39,7 @@ pub struct CloudflareWorkersAiImageOptions {
     /// Best-effort deterministic sampling seed.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub seed: Option<i64>,
-    /// Completed step responses in execution order.
+    /// Number of diffusion steps.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub steps: Option<u32>,
     /// Num steps.

@@ -830,13 +830,8 @@ const EXTENSION_ALIASES: &[(&str, &str)] = &[
     ("audio/webm", "webm"),
     ("audio/wave", "wav"),
     ("audio/x-wav", "wav"),
-    ("audio/wave", "wav"),
-    ("audio/mp3", "mp3"),
-    ("audio/m4a", "m4a"),
-    ("audio/x-m4a", "m4a"),
     ("audio/x-flac", "flac"),
     ("audio/aiff", "aiff"),
-    ("audio/x-flac", "flac"),
 ];
 
 /// Media type of a file's contents: sniffed magic bytes first, then the path's extension.

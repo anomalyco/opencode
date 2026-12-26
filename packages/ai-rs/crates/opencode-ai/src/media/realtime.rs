@@ -17,6 +17,7 @@ use crate::error::{AiError, HttpContext, Result};
 use crate::media::job::Clock;
 use crate::media::multipart::MultipartForm;
 use crate::media::read_executed_body;
+use crate::protocols::shared::encode_uri_component;
 use crate::schema::options::TimeoutConfig;
 use crate::secret::{REDACTED, RedactedHeaders, RedactedUrl, Secret};
 use crate::transport::{BoxFuture, HttpMiddleware, HttpRequest, RequestExecutor};
@@ -831,25 +832,6 @@ fn realtime_websocket_url(base_url: &str, model: &str) -> String {
         to_websocket_url(base_url),
         encode_uri_component(model)
     )
-}
-
-/// JS `encodeURIComponent` encoder matching `@opencode/ai`.
-fn encode_uri_component(input: &str) -> String {
-    let mut out = String::with_capacity(input.len());
-    for byte in input.bytes() {
-        let unreserved = byte.is_ascii_alphanumeric()
-            || matches!(
-                byte,
-                b'-' | b'_' | b'.' | b'!' | b'~' | b'*' | b'\'' | b'(' | b')'
-            );
-        if unreserved {
-            out.push(byte as char);
-        } else {
-            use std::fmt::Write;
-            let _ = write!(out, "%{byte:02X}");
-        }
-    }
-    out
 }
 
 /// Format Unix epoch milliseconds as `YYYY-MM-DDTHH:mm:ss.sssZ` (matching JS `Date::toISOString`)

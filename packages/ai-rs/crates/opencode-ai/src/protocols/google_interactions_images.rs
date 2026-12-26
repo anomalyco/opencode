@@ -17,7 +17,9 @@ use crate::media::protocol::{
     encode_uri_component, inline_required, is_gemini_content_filtered, map_failure, modality_usage,
     ref_id, total_tokens,
 };
-use crate::protocols::shared::{is_http_url, subtract_tokens, sum_tokens};
+use crate::protocols::shared::{
+    OFFICE_DOCUMENT_MIME_TYPES, is_http_url, subtract_tokens, sum_tokens,
+};
 use crate::schema::events::Usage;
 use crate::schema::media::{MediaAsset, MediaKind, MediaSource};
 use crate::schema::options::{NativeMetadata, NativeOptions, deep_merge_json};
@@ -51,19 +53,6 @@ const FAILURES: &[(&str, FailureKind)] = &[
     ("PERMISSION_DENIED", FailureKind::Authentication),
     ("UNAUTHENTICATED", FailureKind::Authentication),
     ("RESOURCE_EXHAUSTED", FailureKind::RateLimit),
-];
-
-const OFFICE_DOCUMENT_MIME_TYPES: &[&str] = &[
-    "application/msword",
-    "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
-    "application/vnd.openxmlformats-officedocument.wordprocessingml.template",
-    "application/vnd.oasis.opendocument.text",
-    "application/vnd.ms-powerpoint",
-    "application/vnd.openxmlformats-officedocument.presentationml.presentation",
-    "application/vnd.oasis.opendocument.presentation",
-    "application/vnd.ms-excel",
-    "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-    "application/vnd.oasis.opendocument.spreadsheet",
 ];
 
 /// Per-image annotation on an Interactions `image` input item (e.g. binary mask editing).
