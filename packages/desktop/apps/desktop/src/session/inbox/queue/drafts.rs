@@ -13,9 +13,10 @@ use opencode_kit::client::PathAttachment;
 #[cfg(feature = "perf-monitor")]
 use opencode_kit::model::Attachment;
 use opencode_kit::servers::ServerKey;
+use opencode_ui::prompt_history::Entry;
 use rustc_hash::FxHashMap;
 
-use super::drafts_merge::{append_shifted_pills, merge_drafts, merge_parked_drafts};
+use super::drafts_merge::{merge_drafts, merge_parked_drafts};
 pub(super) use super::drafts_merge::merge_parked_draft;
 #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
 pub(super) use super::drafts_merge::merge_parked_draft_for;
@@ -330,25 +331,26 @@ pub(super) fn merge_full_draft_into_restore(app: &mut App, server: &ServerKey, k
         app.kernel.slots.get_mut(&crate::add_menu::ADD_MENU).park(key.clone(), session_view::composer::mode::Mode::Shell);
     }
     let r = app.kernel.slots.get_mut(&crate::restore::RESTORE);
-    let current = r.draft_text_owned(&key).unwrap_or_default();
-    let (current_blank, incoming_blank) = (current.trim_end().is_empty(), draft.entry.text.trim().is_empty());
-    let merged = if current_blank { draft.entry.text.clone() } else if incoming_blank { current.clone() } else { machine::merged_text(&current, &draft.entry.text) };
+    let mut entry = Entry {
+        text: r.draft_text_owned(&key).unwrap_or_default(),
+        pills: r.parked.get_mut(&key).map(|p| std::mem::take(&mut p.pills)).unwrap_or_default(),
+    };
+    let current_blank = entry.text.trim_end().is_empty();
+    let incoming_blank = draft.entry.text.trim().is_empty();
+    machine::merge_entry(&mut entry, draft.entry);
     let caret = if current_blank {
-        draft.entry.text.floor_char_boundary(draft.caret.min(draft.entry.text.len()))
-    } else if incoming_blank { current.len() } else { merged.len() };
-    r.set_draft_text(key.clone(), merged.clone());
-    if !key.starts_with("draft_") && r.draft_owner(&key).is_none() { r.set_draft_owner(key.clone(), server.clone()); }
+        entry.text.floor_char_boundary(draft.caret.min(entry.text.len()))
+    } else { entry.text.len() };
     let needs_parked = !draft.files.is_empty() || !dehydrated.is_empty() || !draft.paths.is_empty()
         || !draft.context.is_empty() || !draft.quotes.is_empty()
-        || (!incoming_blank && (!draft.entry.pills.is_empty() || caret != merged.len()))
+        || (!incoming_blank && (!entry.pills.is_empty() || caret != entry.text.len()))
         || r.parked.contains_key(&key);
+    r.set_draft_text(key.clone(), entry.text);
+    if !key.starts_with("draft_") && r.draft_owner(&key).is_none() { r.set_draft_owner(key.clone(), server.clone()); }
     if needs_parked {
         let parked = r.parked.entry(key).or_default();
-        if !incoming_blank {
-            let prefix_len = (!current_blank).then(|| current.trim_end().len());
-            append_shifted_pills(&mut parked.pills, draft.entry.pills, prefix_len, &merged);
-            parked.caret = Some(caret);
-        }
+        parked.pills = entry.pills;
+        if !incoming_blank { parked.caret = Some(caret); }
         let extra = crate::restore::Parked::from_parts_with_dehydrated(Vec::new(), None, draft.files, dehydrated, Vec::new(), Vec::new(), Vec::new());
         parked.files.extend(extra.files);
         parked.paths.extend(draft.paths);

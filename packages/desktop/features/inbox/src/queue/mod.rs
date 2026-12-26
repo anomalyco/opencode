@@ -169,9 +169,9 @@ pub trait QueueHost: opencode_kernel::AppEnv + opencode_kernel::AppFeedback {
     fn set_parked_draft(&mut self, session: &str, draft: machine::Draft) {
         let _ = (session, draft);
     }
-    /// Merges text, attachments, and quotes into the saved/parked draft of a non-shown `session`.
-    fn merge_parked_draft(&mut self, session: &str, text: String, files: Vec<Attachment>, paths: Vec<PathAttachment>, quotes: Vec<opencode_kit::model::PromptComment>) {
-        let _ = (session, text, files, paths, quotes);
+    /// Appends a queued prompt to the saved draft of a non-shown session.
+    fn merge_parked_draft(&mut self, session: &str, draft: machine::Draft) {
+        let _ = (session, draft);
     }
     /// Encodes current composer mentions into wire fields for confirming an edited queued prompt.
     fn edit_wire(&self) -> EditWire;
@@ -402,15 +402,13 @@ pub fn withdraw(host: &mut dyn QueueHost, session: &str, id: &str, tx: &mut Tx) 
 
 /// Withdraws a queued prompt into the composer.
 pub fn undo_queued(host: &mut dyn QueueHost, session: &str, id: &str) {
-    let Some(item) = host.inboxes().get(session).and_then(|i| i.items.iter().find(|i| i.id == id)).cloned() else { return };
+    let Some(item) = host.inboxes().get(session).and_then(|i| i.queued().find(|i| i.id == id)) else { return };
+    // Capture the server payload before cancellation removes it from the inbox.
+    let draft = edit::queued_draft(host, item);
     #[cfg(target_arch = "wasm32")]
-    rewrite_bridge::cancel_for_session(host, session, Some(&item.id));
-    let files = model::user_files(&item.id);
-    let files = if files.is_empty() { item.files } else { files.to_vec() };
-    let paths = opencode_kit::mention::user_path_attachments(&item.id).to_vec();
-    let comments = model::user_comments(&item.id).to_vec();
+    rewrite_bridge::cancel_for_session(host, session, Some(id));
     let (shell, now) = (host.composer_shell(), host.clock());
-    step_queue(host, session, Event::UndoRequested { id: item.id, text: item.text, files, paths, quotes: comments, shell, now });
+    step_queue(host, session, Event::UndoRequested { id: id.to_owned(), draft, shell, now });
 }
 
 /// A row dropped in a new place: the queue is rewritten in `ids`' order (`reorder.requested`).
@@ -465,7 +463,7 @@ pub fn step_queue(host: &mut dyn QueueHost, session: &str, event: Event) {
             ),
             Effect::Reverted => host.toast_say(opencode_i18n::t!("session.queue.reverted").into(), String::new()),
             Effect::UndoShell => host.toast_say(opencode_i18n::t!("session.queue.undoShell").into(), String::new()),
-            Effect::Load(_) | Effect::Park(_) | Effect::Resume(_) | Effect::Restore(_) | Effect::Merge { .. } => {}
+            Effect::Load(_) | Effect::Park(_) | Effect::Resume(_) | Effect::Restore(_) | Effect::Merge(_) => {}
         }
     }
     let now_busy = host.queue_ops().get(session).is_some_and(machine::Queue::busy);
