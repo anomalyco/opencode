@@ -70,9 +70,6 @@ const preview = (data: typeof RawData.Type, match = 0) => {
   return text.length <= MAX_LINE_CHARS ? text : around(text, bytes.subarray(0, match).toString("utf8").length)
 }
 
-// rg matches globs against paths without a leading "./", so "./src/*.ts" would never match src/a.ts.
-const relativeGlob = (pattern: string) => pattern.replace(/^(?:\.\/+)+/, "")
-
 export class Error extends Schema.TaggedError<Error>()("Ripgrep.Error", {
   message: Schema.String,
   cause: Schema.optional(Schema.Defect()),
@@ -132,6 +129,17 @@ const failure = (message: string, cause?: unknown) => new Error({ message, cause
 const normalizePath = (value: string, environment: Environment.Interface) => {
   const path = environment.path.sep === "\\" ? value.replaceAll("\\", "/") : value
   return path.replace(/^(?:\.\/)+/u, "").replace(/^\/+/u, "")
+}
+
+// rg uses gitignore glob rules, so a leading "./" never matches and stripping it to "" would drop root anchoring
+// (or turn "./!foo" into a negation and "./#foo" into a comment). Rewrite it to "/" instead, leaving a bare "./"
+// untouched because rg ignores a lone "/".
+const relativeGlob = (pattern: string) => {
+  const negated = pattern.startsWith("!")
+  const body = negated ? pattern.slice(1) : pattern
+  const stripped = body.replace(/^(?:\.\/+)+/u, "")
+  if (stripped === body || stripped.trim() === "") return pattern
+  return `${negated ? "!" : ""}/${stripped}`
 }
 
 // ripgrep also rejects patterns that parse but cannot be built: a literal newline outside multiline mode, or a
@@ -257,7 +265,7 @@ const layer = Layer.effect(
             ...(input.hidden ? ["--hidden"] : []),
             ...(input.follow ? ["--follow"] : []),
             ...(input.pattern === "*" ? [] : [`--glob=${relativeGlob(input.pattern)}`]),
-            ...(input.exclude ?? []).map((pattern) => `--glob=!${pattern}`),
+            ...(input.exclude ?? []).map((pattern) => `--glob=${relativeGlob(`!${pattern}`)}`),
             "--glob=!**/.git/**",
             ".",
           ],

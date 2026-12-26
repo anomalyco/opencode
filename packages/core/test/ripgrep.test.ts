@@ -113,17 +113,48 @@ describe("Ripgrep", () => {
   it.live("matches globs that start with ./", () =>
     withTempDir((tmp) =>
       Effect.gen(function* () {
-        yield* Effect.promise(() => Bun.write(path.join(tmp.path, "src", "a.ts"), "needle\n"))
+        yield* Effect.promise(() =>
+          Promise.all([
+            Bun.write(path.join(tmp.path, "root.ts"), "needle\n"),
+            Bun.write(path.join(tmp.path, "!bang.ts"), "needle\n"),
+            Bun.write(path.join(tmp.path, "#hash.ts"), "needle\n"),
+            Bun.write(path.join(tmp.path, "src", "a.ts"), "needle\n"),
+            Bun.write(path.join(tmp.path, "src", "root.ts"), "needle\n"),
+            Bun.write(path.join(tmp.path, "other", "src", "c.ts"), "needle\n"),
+          ]),
+        )
         const environment = yield* Environment.Service
         const ripgrep = yield* Ripgrep.Service
-        const input = { environment, cwd: tmp.path, limit: 10 }
-        const file = RelativePath.make("src/a.ts")
-        const files = yield* ripgrep.glob({ ...input, pattern: "./src/**/*.ts" })
-        const entries = yield* ripgrep.find({ ...input, pattern: "./src/**/*.ts" })
-        const matches = yield* ripgrep.grep({ ...input, pattern: "needle", include: "./src/**/*.ts" })
-        expect(files.map((item) => item.path)).toEqual([file])
-        expect(entries.map((item) => item.path)).toEqual([file])
-        expect(matches.map((item) => item.entry.path)).toEqual([file])
+        const input = { environment, cwd: tmp.path, limit: 20 }
+        const paths = (items: ReadonlyArray<{ path: string }>) => items.map((item) => item.path).sort()
+
+        expect(paths(yield* ripgrep.glob({ ...input, pattern: "./src/**/*.ts" }))).toEqual(["src/a.ts", "src/root.ts"])
+        expect(paths(yield* ripgrep.glob({ ...input, pattern: "././src/**/*.ts" }))).toEqual(["src/a.ts", "src/root.ts"])
+        expect(paths(yield* ripgrep.glob({ ...input, pattern: ".//src/**/*.ts" }))).toEqual(["src/a.ts", "src/root.ts"])
+        expect(paths(yield* ripgrep.glob({ ...input, pattern: "./*.ts" }))).toEqual(["!bang.ts", "#hash.ts", "root.ts"])
+        expect(paths(yield* ripgrep.glob({ ...input, pattern: "./root.ts" }))).toEqual(["root.ts"])
+        expect(paths(yield* ripgrep.glob({ ...input, pattern: "./!bang.ts" }))).toEqual(["!bang.ts"])
+        expect(paths(yield* ripgrep.glob({ ...input, pattern: "./#hash.ts" }))).toEqual(["#hash.ts"])
+        expect(paths(yield* ripgrep.glob({ ...input, pattern: "./" }))).toEqual([])
+        expect(paths(yield* ripgrep.glob({ ...input, pattern: "!./src/**" }))).toEqual([
+          "!bang.ts",
+          "#hash.ts",
+          "other/src/c.ts",
+          "root.ts",
+        ])
+
+        expect(paths(yield* ripgrep.find({ ...input, pattern: "./src/**/*.ts" }))).toEqual(["src/a.ts", "src/root.ts"])
+        expect(paths(yield* ripgrep.find({ ...input, pattern: "./*.ts" }))).toEqual(["!bang.ts", "#hash.ts", "root.ts"])
+        expect(paths(yield* ripgrep.find({ ...input, pattern: "*", exclude: ["./src/**", "./root.ts"] }))).toEqual([
+          "!bang.ts",
+          "#hash.ts",
+          "other/src/c.ts",
+        ])
+
+        const matches = yield* ripgrep.grep({ ...input, pattern: "needle", include: "./*.ts" })
+        expect(paths(matches.map((item) => item.entry))).toEqual(["!bang.ts", "#hash.ts", "root.ts"])
+        const nested = yield* ripgrep.grep({ ...input, pattern: "needle", include: "./src/**/*.ts" })
+        expect(paths(nested.map((item) => item.entry))).toEqual(["src/a.ts", "src/root.ts"])
       }),
     ),
   )
