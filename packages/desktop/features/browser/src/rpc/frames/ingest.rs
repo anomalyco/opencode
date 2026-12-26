@@ -121,23 +121,9 @@ impl TabFrameState {
             "Target.detachedFromTarget" => {
                 if let Some(sid) = params.get("sessionId").and_then(Value::as_str) {
                     self.extension_sessions.remove(sid);
-                    let gone_frames: Vec<String> = self
-                        .frame_sessions
-                        .iter()
-                        .filter(|(_, s)| s.as_str() == sid)
-                        .map(|(fid, _)| fid.clone())
-                        .collect();
-                    for fid in gone_frames {
-                        self.frame_sessions.remove(&fid);
-                        self.frame_urls.remove(&fid);
-                        self.frame_parents.remove(&fid);
-                        self.frame_names.remove(&fid);
-                        self.main_contexts.remove(&fid);
+                    for fid in self.remove_session_frames(sid) {
                         self.extension_frames.remove(&fid);
                     }
-                    self.main_contexts.retain(|_, (_, s)| s.as_deref() != Some(sid));
-                    self.overflow_targets.remove(&Some(sid.to_owned()));
-                    self.frame_cap_exceeded = !self.overflow_targets.is_empty();
                 }
             }
             "Page.frameNavigated" => {
@@ -259,6 +245,42 @@ impl TabFrameState {
             _ => {}
         }
         eff
+    }
+
+    /// Drops a cached OOPIF session the engine refused to verify, removing its frames and
+    /// contexts from this routing cache so later refreshes and operations fail closed.
+    pub fn prune_session(&mut self, session_id: &str) {
+        self.remove_session_frames(session_id);
+    }
+
+    /// Removes every frame and context owned by `session_id` and returns the removed frame IDs.
+    fn remove_session_frames(&mut self, session_id: &str) -> Vec<String> {
+        let gone_frames: Vec<String> = {
+            let mut ids: FxHashSet<&str> = self
+                .frame_sessions
+                .iter()
+                .filter(|(_, sid)| sid.as_str() == session_id)
+                .map(|(fid, _)| fid.as_str())
+                .collect();
+            ids.extend(
+                self.frame_urls
+                    .keys()
+                    .filter(|fid| self.session_for(fid).as_deref() == Some(session_id))
+                    .map(String::as_str),
+            );
+            ids.into_iter().map(str::to_owned).collect()
+        };
+        for fid in &gone_frames {
+            self.frame_urls.remove(fid);
+            self.frame_parents.remove(fid);
+            self.frame_names.remove(fid);
+            self.frame_sessions.remove(fid);
+            self.main_contexts.remove(fid);
+        }
+        self.main_contexts.retain(|_, (_, sid)| sid.as_deref() != Some(session_id));
+        self.overflow_targets.remove(&Some(session_id.to_owned()));
+        self.frame_cap_exceeded = !self.overflow_targets.is_empty();
+        gone_frames
     }
 
     /// Rebuilds the tracked frame set for `session_id` (`None` = top-level in-process frames,
