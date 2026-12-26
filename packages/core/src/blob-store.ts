@@ -246,9 +246,24 @@ const layer = Layer.effect(
       return toInfo(row)
     })
 
-    // In one write transaction with the check, so a write of the same bytes can't land between them and lose its file.
+    // Removes the file of bytes no row names any more. In its own write transaction with the check, so a write of the
+    // same bytes can't land between them and lose its file, and only after the delete committed, since a delete that
+    // rolls back must keep its bytes.
+    const drop = (hash: Hash) =>
+      db.transaction((tx) =>
+        Effect.gen(function* () {
+          const named = yield* tx
+            .select({ id: BlobV2Table.id })
+            .from(BlobV2Table)
+            .where(eq(BlobV2Table.hash, hash))
+            .limit(1)
+            .get()
+          if (named === undefined) yield* unlink(file(hash))
+        }),
+      )
+
     const remove = Effect.fn("BlobStore.remove")(function* (id: ID) {
-      yield* db
+      const hash = yield* db
         .transaction((tx) =>
           Effect.gen(function* () {
             const shown = yield* tx
@@ -265,13 +280,7 @@ const layer = Layer.effect(
               .returning({ hash: BlobV2Table.hash })
               .get()
             if (removed === undefined) return yield* missing(id)
-            const shared = yield* tx
-              .select({ id: BlobV2Table.id })
-              .from(BlobV2Table)
-              .where(eq(BlobV2Table.hash, removed.hash))
-              .limit(1)
-              .get()
-            if (shared === undefined) yield* unlink(file(removed.hash))
+            return removed.hash
           }),
         )
         .pipe(
@@ -279,6 +288,8 @@ const layer = Layer.effect(
             error instanceof NotFoundError || error instanceof InUseError ? Effect.fail(error) : Effect.die(error),
           ),
         )
+      // Left for the next reclaim pass when this fails, such as when the database was busy.
+      yield* drop(hash).pipe(Effect.catchCause(() => release([hash])))
     })
 
     const store = Effect.fnUntraced(function* <E>(id: ID, stream: Stream.Stream<Uint8Array, E>, options: WriteOptions) {
@@ -377,20 +388,10 @@ const layer = Layer.effect(
       yield* Effect.forEach(
         hashes,
         (hash) =>
-          db
-            .transaction((tx) =>
-              Effect.gen(function* () {
-                const named = yield* tx
-                  .select({ id: BlobV2Table.id })
-                  .from(BlobV2Table)
-                  .where(eq(BlobV2Table.hash, hash))
-                  .limit(1)
-                  .get()
-                if (named === undefined) yield* unlink(file(hash))
-              }),
-            )
+          drop(hash).pipe(
             // Tried again on the next pass, such as when the database was busy.
-            .pipe(Effect.catchCause(() => Effect.sync(() => released.add(hash)))),
+            Effect.catchCause(() => Effect.sync(() => released.add(hash))),
+          ),
         { discard: true },
       )
     })
