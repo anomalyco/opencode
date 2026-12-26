@@ -1,6 +1,6 @@
 export * as Job from "./job.js"
 
-import { asc, eq, or } from "drizzle-orm"
+import { and, asc, eq, lt, ne, or } from "drizzle-orm"
 import {
   Array,
   Cause,
@@ -977,6 +977,22 @@ export const make = Effect.gen(function* () {
         time_created: report.startedAt ?? now,
         time_updated: now,
       })
+      if (report.startedAt === undefined) return
+      // Only older rows: a replacement generation can start while this report is in flight, and its
+      // row is that live work's only restart marker.
+      yield* db
+        .delete(JobTable)
+        .where(
+          and(
+            eq(JobTable.child_session_id, report.recovery.childSessionID),
+            eq(JobTable.status, "running"),
+            ne(JobTable.notification_id, report.notificationID),
+            lt(JobTable.time_created, report.startedAt),
+            lt(JobTable.time_updated, report.startedAt),
+          ),
+        )
+        .run()
+        .pipe(Effect.orDie)
     },
   )
 

@@ -740,6 +740,55 @@ describe("Job", () => {
     }),
   )
 
+  it.live("keeps the replacement generation's row while the superseded report settles", () =>
+    Effect.gen(function* () {
+      const jobs = yield* Job.Service
+      const latch = yield* Deferred.make<void>()
+      const recovery = {
+        kind: "subagent" as const,
+        parentSessionID: SessionSchema.ID.make("ses_race_parent"),
+        childSessionID: SessionSchema.ID.make("ses_race_child"),
+        agent: "explore",
+        description: "Race work",
+      }
+      const job = yield* jobs.start({
+        id: recovery.childSessionID,
+        type: "subagent",
+        recovery,
+        background: true,
+        run: Deferred.await(latch).pipe(Effect.as("old")),
+      })
+      const prepared = yield* jobs.prepareSubagentReport(job.id)
+      if (prepared.mode !== "background") return yield* Effect.die("background report expected")
+
+      const replacementLatch = yield* Deferred.make<string>()
+      yield* jobs.start({
+        id: job.id,
+        type: "subagent",
+        recovery,
+        background: true,
+        run: Deferred.await(replacementLatch),
+      })
+
+      yield* jobs.recordSubagentReport({
+        notificationID: prepared.notificationID,
+        recovery,
+        status: "completed",
+        output: "old",
+        startedAt: prepared.startedAt,
+      })
+      yield* jobs.completeBackground(prepared.notificationID)
+
+      // The replacement's durable row is the only restart marker for the new generation, so it must
+      // survive the superseded generation's settlement.
+      expect((yield* jobs.pendingBackground).find((row) => row.id === job.id)).toMatchObject({ status: "running" })
+
+      yield* Deferred.succeed(latch, undefined)
+      yield* Deferred.succeed(replacementLatch, "new")
+      expect((yield* jobs.wait({ id: job.id })).info).toMatchObject({ status: "completed", output: "new" })
+    }),
+  )
+
   it.live("matches an external cancel to its busy period through the bound generation", () =>
     Effect.gen(function* () {
       const jobs = yield* Job.Service
@@ -900,6 +949,138 @@ describe("Job", () => {
       expect((yield* jobs.wait({ id: job.id })).info).toMatchObject({ status: "completed", output: "true" })
       expect(yield* jobs.pendingBackground).toMatchObject([{ notificationID, status: "completed", output: "true" }])
       yield* jobs.completeBackground(notificationID)
+    }),
+  )
+
+  it.live("supersedes a running row an earlier process left for the same child", () =>
+    Effect.gen(function* () {
+      const jobs = yield* Job.Service
+      const recovery = {
+        kind: "subagent" as const,
+        parentSessionID: SessionSchema.ID.make("ses_orphan_parent"),
+        childSessionID: SessionSchema.ID.make("ses_orphan_child"),
+        agent: "explore",
+        description: "Orphaned work",
+      }
+      // A row from a process that died before settling it: durable, running, and owned by no live generation.
+      const db = (yield* Database.Service).db
+      const notificationID = SessionMessage.ID.create()
+      const earlier = DateTime.toEpochMillis(yield* DateTime.now)
+      yield* db
+        .insert(JobTable)
+        .values({
+          notification_id: notificationID,
+          id: recovery.childSessionID,
+          session_id: recovery.parentSessionID,
+          child_session_id: recovery.childSessionID,
+          kind: "subagent",
+          title: recovery.description,
+          status: "running",
+          output: null,
+          error: null,
+          recovery,
+          time_created: earlier - 60_000,
+          time_updated: earlier - 60_000,
+        })
+        .run()
+        .pipe(Effect.orDie)
+      const current = yield* jobs.start({
+        id: recovery.childSessionID,
+        type: "subagent",
+        recovery,
+        background: true,
+        run: Effect.never,
+      })
+      if (!current.notificationID) return yield* Effect.die("background marker missing")
+
+      yield* jobs.recordSubagentReport({
+        notificationID: current.notificationID,
+        recovery,
+        status: "completed",
+        output: "reported",
+        startedAt: current.started_at,
+      })
+
+      expect((yield* jobs.pendingBackground).find((row) => row.id === current.id)).toMatchObject({
+        status: "completed",
+      })
+      yield* jobs.completeBackground(current.notificationID)
+    }),
+  )
+
+  it.live("deletes nothing without a generation start time or an older row", () =>
+    Effect.gen(function* () {
+      const jobs = yield* Job.Service
+      const recovery = {
+        kind: "subagent" as const,
+        parentSessionID: SessionSchema.ID.make("ses_bound_parent"),
+        childSessionID: SessionSchema.ID.make("ses_bound_child"),
+        agent: "explore",
+        description: "Bounded work",
+      }
+      const db = (yield* Database.Service).db
+      const insertRow = (notificationID: SessionMessage.ID, time: number) =>
+        db
+          .insert(JobTable)
+          .values({
+            notification_id: notificationID,
+            id: recovery.childSessionID,
+            session_id: recovery.parentSessionID,
+            child_session_id: recovery.childSessionID,
+            kind: "subagent",
+            title: recovery.description,
+            status: "running",
+            output: null,
+            error: null,
+            recovery,
+            time_created: time,
+            time_updated: time,
+          })
+          .run()
+          .pipe(Effect.orDie)
+      const startedAt = DateTime.toEpochMillis(yield* DateTime.now)
+
+      // A report without a start time cannot tell older from newer rows, so it must not delete any.
+      const unbound = SessionMessage.ID.create()
+      yield* insertRow(unbound, startedAt - 60_000)
+      yield* jobs.recordSubagentReport({
+        notificationID: SessionMessage.ID.create(),
+        recovery,
+        status: "completed",
+        output: "unbound",
+      })
+      expect((yield* jobs.pendingBackground).find((row) => row.notificationID === unbound)).toMatchObject({
+        status: "running",
+      })
+
+      // A row in the same millisecond as the report's generation is kept: `lt` is strict.
+      const sameTick = SessionMessage.ID.create()
+      yield* insertRow(sameTick, startedAt)
+      yield* jobs.recordSubagentReport({
+        notificationID: SessionMessage.ID.create(),
+        recovery,
+        status: "completed",
+        output: "same tick",
+        startedAt,
+      })
+      expect((yield* jobs.pendingBackground).find((row) => row.notificationID === sameTick)).toMatchObject({
+        status: "running",
+      })
+
+      // No stale row at all: the report only writes its own row.
+      const own = SessionMessage.ID.create()
+      yield* jobs.recordSubagentReport({
+        notificationID: own,
+        recovery,
+        status: "completed",
+        output: "alone",
+        startedAt,
+      })
+      // The bound report cleared the older unbound row on the way; only the same-tick row remains.
+      expect((yield* jobs.pendingBackground).filter((row) => row.status === "running").map((row) => row.notificationID)).toEqual(
+        [sameTick],
+      )
+      yield* jobs.completeBackground(own)
     }),
   )
 
