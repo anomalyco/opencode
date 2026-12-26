@@ -295,6 +295,7 @@ test("/usage lists the Go allowance above the Console limits once the workspace 
   }
 
   const on = await open(true)
+  expect(on).toContain("Search limits")
   expect(on).toContain("OpenCode Go")
   // The list holds Go windows as well as models, so the search names neither.
   expect(on).toContain("Search limits")
