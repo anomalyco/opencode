@@ -57,6 +57,11 @@ pub(crate) fn on_close(_app: &mut App) {}
 
 pub(crate) fn on_rest(_app: &mut App, _tx: &mut Tx) {}
 
+#[inline]
+pub(crate) fn can_fast_exit(_app: &App, _clock: f64) -> bool {
+    true
+}
+
 pub(crate) fn poll(_app: &mut App, _app_changed: bool, _tx: &mut Tx) -> bool {
     false
 }
@@ -168,6 +173,10 @@ pub(crate) mod spans {
     pub(crate) const POLL_PLUGINS_MEDIA_REQ: HostSpanId = HostSpanId;
     pub(crate) const POLL_PERSIST_TAIL: HostSpanId = HostSpanId;
     pub(crate) const VIEW_PLUGIN_SURFACE: HostSpanId = HostSpanId;
+    pub(crate) const VIEW_SHELL: HostSpanId = HostSpanId;
+    pub(crate) const VIEW_SIDEBAR: HostSpanId = HostSpanId;
+    pub(crate) const VIEW_SESSION_STAMPS: HostSpanId = HostSpanId;
+    pub(crate) const VIEW_TIMELINE: HostSpanId = HostSpanId;
     pub(crate) const INPUT_ON_KEY: HostSpanId = HostSpanId;
     pub(crate) const INPUT_ACTION: HostSpanId = HostSpanId;
 

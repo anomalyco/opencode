@@ -1,4 +1,4 @@
-import { and, asc, desc, eq, gte, inArray, lt, or, sql } from "drizzle-orm"
+import { and, asc, between, desc, eq, gte, inArray, lt, or, sql } from "drizzle-orm"
 import { Message } from "@opencode/ai/effect"
 import { Effect, Option, Schema, SchemaGetter } from "effect"
 import type { Credential } from "@opencode/schema/credential"
@@ -115,6 +115,14 @@ const latestCompaction = Effect.fnUntraced(function* (
                 : and(
                     sql`json_extract(${SessionMessageTable.data}, '$.model.providerID') = ${boundary.ref.providerID}`,
                     sql`json_extract(${SessionMessageTable.data}, '$.model.id') = ${boundary.ref.id}`,
+                    // Matches `sameCredential`, so a window another credential recorded is skipped here instead of
+                    // being read and rejected by `replayable`, which rereads the history once per such window.
+                    boundary.credentialID === undefined
+                      ? undefined
+                      : or(
+                          sql`json_extract(${SessionMessageTable.data}, '$.credentialID') is null`,
+                          sql`json_extract(${SessionMessageTable.data}, '$.credentialID') = ${boundary.credentialID}`,
+                        ),
                   ),
             ),
       ),
@@ -297,6 +305,41 @@ const messageEntries = Effect.fnUntraced(function* (
  * history rebuilds their text from the messages between that one and the compaction, in memory only (see
  * `SessionRecentText.kept`). Compactions written before the reference have none and keep the text they stored.
  */
+export const recentText = Effect.fnUntraced(function* (
+  db: DatabaseService,
+  sessionID: SessionSchema.ID,
+  keepID: SessionMessage.ID,
+  beforeSeq: number,
+  decodeRows: (
+    db: DatabaseService,
+    rows: ReadonlyArray<typeof SessionMessageTable.$inferSelect>,
+  ) => Effect.Effect<ReadonlyArray<SessionMessage.MediaInfo>, MessageDecodeError>,
+) {
+  const start = yield* db
+    .select({ seq: SessionMessageTable.seq })
+    .from(SessionMessageTable)
+    .where(and(eq(SessionMessageTable.session_id, sessionID), eq(SessionMessageTable.id, keepID)))
+    .get()
+    .pipe(Effect.orDie)
+  if (!start) return undefined
+  const rows = yield* db
+    .select()
+    .from(SessionMessageTable)
+    .where(
+      and(
+        eq(SessionMessageTable.session_id, sessionID),
+        gte(SessionMessageTable.seq, start.seq),
+        lt(SessionMessageTable.seq, beforeSeq),
+      ),
+    )
+    .orderBy(asc(SessionMessageTable.seq))
+    .all()
+    .pipe(Effect.orDie)
+  // The recent text names attachments by mime and name only, so their bytes are never read.
+  const kept = yield* decodeRows(db, rows)
+  return kept.map(SessionRecentText.messageToText).filter(Boolean).join("\n\n")
+})
+
 const withRecentText = Effect.fnUntraced(function* (
   db: DatabaseService,
   sessionID: SessionSchema.ID,
@@ -307,29 +350,10 @@ const withRecentText = Effect.fnUntraced(function* (
   if (compaction?.type !== "compaction" || compaction.status !== "completed") return entries
   const keepID = compaction.metadata?.keepID
   if (!Schema.is(SessionMessage.ID)(keepID)) return entries
-  const start = yield* db
-    .select({ seq: SessionMessageTable.seq })
-    .from(SessionMessageTable)
-    .where(and(eq(SessionMessageTable.session_id, sessionID), eq(SessionMessageTable.id, keepID)))
-    .get()
-    .pipe(Effect.orDie)
-  if (!start) return entries
-  const rows = yield* db
-    .select()
-    .from(SessionMessageTable)
-    .where(
-      and(
-        eq(SessionMessageTable.session_id, sessionID),
-        gte(SessionMessageTable.seq, start.seq),
-        lt(SessionMessageTable.seq, first.seq),
-      ),
-    )
-    .orderBy(asc(SessionMessageTable.seq))
-    .all()
-    .pipe(Effect.orDie)
-  // The recent text names attachments by mime and name only, so their bytes are never read.
-  const kept = yield* Effect.forEach(yield* withParts(db, rows), decodeStoredRow, { concurrency: 1 })
-  const recent = kept.map(SessionRecentText.messageToText).filter(Boolean).join("\n\n")
+  const recent = yield* recentText(db, sessionID, keepID, first.seq, (db, rows) =>
+    withParts(db, rows).pipe(Effect.flatMap((rows) => Effect.forEach(rows, decodeStoredRow, { concurrency: 1 }))),
+  )
+  if (recent === undefined) return entries
   return [{ ...first, message: { ...compaction, metadata: { ...compaction.metadata, recent } } }, ...entries.slice(1)]
 })
 
@@ -341,10 +365,75 @@ export const load = Effect.fn("SessionHistory.load")(function* (
   return (yield* messageEntries(db, sessionID, boundary)).map((entry) => entry.message)
 })
 
+export interface TaskInputsCursor {
+  readonly before: number
+  readonly after: number | undefined
+}
+
+/**
+ * The user messages and automation tasks (`metadata.source === "automation"`) `load(db, sessionID, "local")` would
+ * return, newest first in chronological pages of up to `2 * limit - 1` rows. Pass `next` back as `cursor` for the next
+ * page; it carries the resolved local compaction boundary so compaction rows are scanned once. Queries `user` and
+ * `synthetic` separately so both use `session_message_session_type_seq_idx` instead of walking assistant rows.
+ */
+export const taskInputs = Effect.fn("SessionHistory.taskInputs")(function* (
+  db: DatabaseService,
+  sessionID: SessionSchema.ID,
+  limit: number,
+  cursor?: TaskInputsCursor,
+) {
+  const after = cursor === undefined ? (yield* latestCompaction(db, sessionID, "local"))?.seq : cursor.after
+  const before = cursor?.before
+  const users = yield* db
+    .select()
+    .from(SessionMessageTable)
+    .where(
+      and(eq(SessionMessageTable.session_id, sessionID), eq(SessionMessageTable.type, "user"), seqRange(after, before)),
+    )
+    .orderBy(desc(SessionMessageTable.seq))
+    .limit(limit)
+    .all()
+    .pipe(Effect.orDie)
+  // On a full user page, bound synthetics to the oldest user row so non-automation synthetics are not re-scanned later.
+  const oldestUser = users.length === limit ? users.at(-1)?.seq : undefined
+  const synthetics = yield* db
+    .select()
+    .from(SessionMessageTable)
+    .where(
+      and(
+        eq(SessionMessageTable.session_id, sessionID),
+        eq(SessionMessageTable.type, "synthetic"),
+        sql`json_extract(${SessionMessageTable.data}, '$.metadata.source') = 'automation'`,
+        seqRange(oldestUser ?? after, before),
+      ),
+    )
+    .orderBy(desc(SessionMessageTable.seq))
+    .limit(limit)
+    .all()
+    .pipe(Effect.orDie)
+  // A full synthetic page may leave older automation rows above `oldestUser`; stop at `oldestSynth` to leave no gap.
+  const oldestSynth = synthetics.length === limit ? synthetics.at(-1)?.seq : undefined
+  const keptUsers = oldestSynth === undefined ? users : users.filter((row) => row.seq >= oldestSynth)
+  const page = [...keptUsers, ...synthetics].sort((a, b) => a.seq - b.seq)
+  const messages = yield* decodeMessageRows(db, page)
+  const floor = oldestSynth ?? oldestUser
+  return { messages, next: floor === undefined ? undefined : { before: floor, after } }
+})
+
+// Without `sqlite_stat1`, SQLite picks the unique `(session_id, seq)` index for `seq >= ? AND seq < ?` and walks
+// intervening assistant rows; `BETWEEN` keeps both-bounded queries on `session_message_session_type_seq_idx`.
+const seqRange = (after: number | undefined, before: number | undefined) => {
+  if (after !== undefined && before !== undefined) return between(SessionMessageTable.seq, after, before - 1)
+  if (after !== undefined) return gte(SessionMessageTable.seq, after)
+  if (before !== undefined) return lt(SessionMessageTable.seq, before)
+  return undefined
+}
+
+/** Message-only replay skips loading and rendering the instruction baseline. */
 export const entriesForRunner = Effect.fn("SessionHistory.entriesForRunner")(function* (
   db: DatabaseService,
   sessionID: SessionSchema.ID,
-  instructions: Instructions.List,
+  instructions: Instructions.List | undefined,
   boundary: Boundary,
 ) {
   return yield* db
@@ -352,7 +441,7 @@ export const entriesForRunner = Effect.fn("SessionHistory.entriesForRunner")(fun
       Effect.gen(function* () {
         const messages = yield* messageEntries(db, sessionID, boundary)
         return {
-          initial: yield* InstructionState.initial(db, sessionID, instructions),
+          initial: instructions ? yield* InstructionState.initial(db, sessionID, instructions) : [],
           entries: messages,
         }
       }),
@@ -436,6 +525,33 @@ export const incompleteAssistants = Effect.fn("SessionHistory.incompleteAssistan
     .all()
     .pipe(Effect.orDie)
   return yield* decodeMessageRows(db, rows)
+})
+
+/** The latest completed compaction, only if no assistant message has followed it. */
+export const compactionBeforeStep = Effect.fn("SessionHistory.compactionBeforeStep")(function* (
+  db: DatabaseService,
+  sessionID: SessionSchema.ID,
+) {
+  const row = yield* db
+    .select({ id: SessionMessageTable.id, type: SessionMessageTable.type })
+    .from(SessionMessageTable)
+    .where(
+      and(
+        eq(SessionMessageTable.session_id, sessionID),
+        or(
+          eq(SessionMessageTable.type, "assistant"),
+          and(
+            eq(SessionMessageTable.type, "compaction"),
+            sql`json_extract(${SessionMessageTable.data}, '$.status') = 'completed'`,
+          ),
+        ),
+      ),
+    )
+    .orderBy(desc(SessionMessageTable.seq))
+    .limit(1)
+    .get()
+    .pipe(Effect.orDie)
+  return row?.type === "compaction" ? row.id : undefined
 })
 
 /** The id and text of the session's first user message. */

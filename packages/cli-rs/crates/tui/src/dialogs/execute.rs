@@ -15,7 +15,9 @@ use crate::prelude::*;
 pub struct Live {
     part: RefCell<Option<SessionMessageAssistantTool>>,
     /// A body and output given whole, such as an automation's, shown in place of the tool call's.
-    given: Option<Shown>,
+    given: RefCell<Option<Shown>>,
+    /// Overrides the header status when a backgrounded `execute` call is still running.
+    status: Option<&'static str>,
     /// What escape and the close label run in place of closing, to go back to the dialog this one opened from.
     back: Option<Rc<dyn Fn()>>,
     copied: Cell<Option<Copied>>,
@@ -30,19 +32,32 @@ enum Copied {
 
 impl Live {
     pub fn set(&self, part: SessionMessageAssistantTool) {
-        if self.part.borrow().as_ref() == Some(&part) {
+        if self.given.borrow().is_none() && self.part.borrow().as_ref() == Some(&part) {
             return;
         }
+        *self.given.borrow_mut() = None;
         *self.part.borrow_mut() = Some(part);
         self.redraw();
     }
 
+    pub fn set_note(&self, body: &str) {
+        *self.part.borrow_mut() = None;
+        *self.given.borrow_mut() = Some(script_note(body));
+        self.redraw();
+    }
+
     fn shown(&self) -> Shown {
-        match (&self.given, self.part.borrow().as_ref()) {
+        let mut shown = match (self.given.borrow().as_ref(), self.part.borrow().as_ref()) {
             (Some(given), _) => given.clone(),
             (None, Some(part)) => Shown::new(part),
             (None, None) => unreachable!("a dialog holds a tool call or a given body"),
+        };
+        if let Some(status) = self.status {
+            shown.status = status.to_owned();
+            shown.completed = false;
+            shown.failed = false;
         }
+        shown
     }
 
     fn redraw(&self) {
@@ -59,8 +74,38 @@ pub fn show(tui: &Tui, part: SessionMessageAssistantTool) -> Weak<Live> {
         tui,
         Live {
             part: RefCell::new(Some(part)),
-            given: None,
+            given: RefCell::new(None),
+            status: None,
             back: None,
+            copied: Cell::new(None),
+            draw: RefCell::default(),
+        },
+    )
+}
+
+fn script_note(body: &str) -> Shown {
+    Shown::given(Given {
+        title: "execute".to_owned(),
+        status: "Running".to_owned(),
+        label: "Code",
+        filetype: None,
+        body: body.to_owned(),
+        output: None,
+        failed: false,
+    })
+}
+
+/// Opens the dialog for a running background script, showing a loading placeholder when `part` is not yet loaded.
+/// Escape and the close label run `back`.
+pub fn show_script(tui: &Tui, part: Option<SessionMessageAssistantTool>, back: Rc<dyn Fn()>) -> Weak<Live> {
+    let given = part.is_none().then(|| script_note("Loading script…"));
+    open(
+        tui,
+        Live {
+            part: RefCell::new(part),
+            given: RefCell::new(given),
+            status: Some("Running"),
+            back: Some(back),
             copied: Cell::new(None),
             draw: RefCell::default(),
         },
@@ -83,21 +128,10 @@ pub struct Given {
 
 /// Opens the dialog for `given`, such as an automation's script and last output. Escape runs `back`.
 pub fn show_given(tui: &Tui, given: Given, back: Rc<dyn Fn()>) {
-    let text = given.output.filter(|text| !text.trim().is_empty());
-    let shown = Shown {
-        highlighted: text.as_deref().and_then(highlighted),
-        code: Some(given.body).filter(|body| !body.is_empty()),
-        text,
-        failed: given.failed,
-        completed: true,
-        status: given.status,
-        title: given.title,
-        label: given.label,
-        filetype: given.filetype,
-    };
     let live = Live {
         part: RefCell::new(None),
-        given: Some(shown),
+        given: RefCell::new(Some(Shown::given(given))),
+        status: None,
         back: Some(back),
         copied: Cell::new(None),
         draw: RefCell::default(),
@@ -276,6 +310,21 @@ struct Shown {
 }
 
 impl Shown {
+    fn given(given: Given) -> Self {
+        let text = given.output.filter(|text| !text.trim().is_empty());
+        Self {
+            highlighted: text.as_deref().and_then(highlighted),
+            code: Some(given.body).filter(|body| !body.is_empty()),
+            text,
+            failed: given.failed,
+            completed: true,
+            status: given.status,
+            title: given.title,
+            label: given.label,
+            filetype: given.filetype,
+        }
+    }
+
     fn new(part: &SessionMessageAssistantTool) -> Self {
         let state = &part.state;
         let code = ToolInput::of(state).get("code").non_empty().map(str::to_owned);

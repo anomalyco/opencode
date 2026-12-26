@@ -82,9 +82,68 @@ pub enum NoticeKind {
     /// `MAX_JOB_BODY_BYTES`; stays smaller than `Finished` so `size_of::<NoticeKind>()` is unchanged).
     Job { id: String, description: String, script: Option<Outcome>, required: bool, body: Option<Box<str>> },
     Text(String),
-    /// The run ended (an `idle` message): never shown, it closes the turn whose changed files
-    /// Changed files lists.
-    Idle,
+    /// The run ended (an `idle` message): never shown as a notice, it closes the turn whose changed
+    /// files Changed files lists, and carries the structured error on `outcome: "failed"` when the
+    /// turn failed (boxed so `size_of::<NoticeKind>()` and non-failed idles stay unchanged).
+    Idle(Option<Box<(StepError, i64)>>),
+}
+
+impl NoticeKind {
+    #[inline]
+    pub fn is_idle(&self) -> bool {
+        matches!(self, Self::Idle(_))
+    }
+
+    #[inline]
+    pub fn idle_error(&self) -> Option<&StepError> {
+        match self {
+            Self::Idle(Some(pair)) => Some(&pair.0),
+            _ => None,
+        }
+    }
+
+    #[inline]
+    pub fn idle_created_ms(&self) -> i64 {
+        match self {
+            Self::Idle(Some(pair)) => pair.1,
+            _ => 0,
+        }
+    }
+}
+
+impl Notice {
+    #[inline]
+    pub fn is_idle(&self) -> bool {
+        self.kind.is_idle()
+    }
+
+    #[inline]
+    pub fn idle_error(&self) -> Option<&StepError> {
+        self.kind.idle_error()
+    }
+
+    #[inline]
+    pub fn idle_created_ms(&self) -> i64 {
+        self.kind.idle_created_ms()
+    }
+}
+
+fn idle_created(v: &Value) -> i64 {
+    v.as_i64()
+        .or_else(|| v.as_f64().filter(|f| f.is_finite()).map(|f| f as i64))
+        .filter(|&t| t > 0)
+        .unwrap_or(0)
+}
+
+/// Retained output and exit metadata from a finished background shell notice.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct ShellFinished {
+    pub body: Option<Arc<str>>,
+    pub exit: Option<i64>,
+    pub signal: Option<Box<str>>,
+    pub timeout: bool,
+    pub killed: bool,
+    pub truncated: bool,
 }
 
 /// A synthetic message a background shell or subagent sends back when it ends, as Desktop's
@@ -92,7 +151,7 @@ pub enum NoticeKind {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Finished {
     /// The subagent's agent (`explore`); `None` for a shell.
-    pub agent: Option<String>,
+    pub agent: Option<Box<str>>,
     pub subagent: bool,
     pub outcome: Outcome,
     /// Its `description`: the subagent's task, or the command that failed to start.
@@ -102,26 +161,113 @@ pub struct Finished {
     /// The shell (`metadata.shellID`) or child session (`metadata.childID`) it came from.
     pub shell: Option<String>,
     pub child: Option<String>,
+    /// Output and exit metadata retained for a background shell completion notice; `None` for
+    /// subagents or sparse legacy shell notices.
+    pub shell_result: Option<Arc<ShellFinished>>,
 }
 
-/// Hard ceiling on retained background Code Mode script notice output bytes in memory.
+#[cfg(target_pointer_width = "64")]
+const _: () = assert!(std::mem::size_of::<Finished>() == 104);
+
+impl Finished {
+    /// Heap bytes owned by this notice (excluding the inline `Finished` struct itself).
+    pub fn heap_bytes(&self) -> usize {
+        self.agent
+            .as_deref()
+            .map_or(0, str::len)
+            .saturating_add(self.data.as_ref().map_or(0, String::capacity))
+            .saturating_add(self.shell.as_ref().map_or(0, String::capacity))
+            .saturating_add(self.child.as_ref().map_or(0, String::capacity))
+            .saturating_add(self.shell_result.as_deref().map_or(0, |r| {
+                std::mem::size_of_val(r)
+                    .saturating_add(r.body.as_deref().map_or(0, str::len))
+                    .saturating_add(r.signal.as_deref().map_or(0, str::len))
+            }))
+    }
+}
+
+/// Hard ceiling on retained background Code Mode script and shell notice output bytes in memory.
 const MAX_JOB_BODY_BYTES: usize = 256 * 1024;
 const JOB_BODY_ELLIPSIS: &str = "\n\u{2026}";
 
-pub(super) fn cap_job_body(raw: &str) -> Option<Box<str>> {
-    let trimmed = raw.trim();
-    if trimmed.is_empty() || trimmed == "undefined" {
-        return None;
+fn cap_body(raw: &str, trim_all: bool, drop_undefined: bool) -> (Option<Box<str>>, bool) {
+    let body = if trim_all {
+        raw.trim()
+    } else {
+        raw.trim_start_matches(['\r', '\n']).trim_end_matches(['\r', '\n'])
+    };
+    let check = body.trim();
+    if check.is_empty() || (drop_undefined && check == "undefined") {
+        return (None, false);
     }
-    if trimmed.len() <= MAX_JOB_BODY_BYTES {
-        return Some(trimmed.into());
+    if body.len() <= MAX_JOB_BODY_BYTES {
+        return (Some(body.into()), false);
     }
-    let end = trimmed.floor_char_boundary(MAX_JOB_BODY_BYTES - JOB_BODY_ELLIPSIS.len());
-    let prefix = trimmed[..end].trim_end();
+    let end = body.floor_char_boundary(MAX_JOB_BODY_BYTES - JOB_BODY_ELLIPSIS.len());
+    let prefix = body[..end].trim_end();
     let mut capped = String::with_capacity(prefix.len() + JOB_BODY_ELLIPSIS.len());
     capped.push_str(prefix);
     capped.push_str(JOB_BODY_ELLIPSIS);
-    Some(capped.into_boxed_str())
+    (Some(capped.into_boxed_str()), true)
+}
+
+pub(super) fn cap_job_body(raw: &str) -> Option<Box<str>> {
+    cap_body(raw, true, true).0
+}
+
+pub(super) fn cap_shell_body(raw: &str) -> (Option<Arc<str>>, bool) {
+    let (body, truncated) = cap_body(raw, false, false);
+    (body.map(|b| Arc::<str>::from(&*b)), truncated)
+}
+
+fn strip_shell_tail(raw: &str, output_len_utf16: Option<usize>) -> &str {
+    let Some(target) = output_len_utf16 else {
+        return raw;
+    };
+    let mut utf16 = 0usize;
+    for (byte_idx, ch) in raw.char_indices() {
+        if utf16 == target {
+            return if raw[byte_idx..].starts_with("\n\n") { &raw[..byte_idx] } else { raw };
+        }
+        utf16 += ch.len_utf16();
+        if utf16 > target {
+            return raw;
+        }
+    }
+    raw
+}
+
+fn parse_shell_finished(
+    meta: &Value,
+    bg: Option<&super::BackgroundResult>,
+    raw_text: Option<&str>,
+) -> Option<Arc<ShellFinished>> {
+    let exit = meta["exit"].as_i64();
+    let signal: Option<Box<str>> = meta["signal"]
+        .as_str()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(Into::into)
+        .or_else(|| meta["signal"].as_i64().map(|n| n.to_string().into_boxed_str()));
+    let timeout = meta["timeout"].as_bool().unwrap_or(false);
+    let killed = meta["killed"].is_string() || meta["killed"].as_bool().unwrap_or(false);
+    let mut truncated = meta["truncated"].as_bool().unwrap_or(false);
+    let output_len = meta["outputLength"].as_u64().and_then(|n| usize::try_from(n).ok());
+    let raw_body = match bg {
+        Some(b) => Some(b.body.as_str()),
+        None => raw_text.filter(|t| {
+            !matches!(t.trim(), "" | "Shell finished" | "Shell failed" | "Shell cancelled")
+        }),
+    };
+    let body = raw_body.and_then(|raw| {
+        let (capped, did_cap) = cap_shell_body(strip_shell_tail(raw, output_len));
+        truncated |= did_cap;
+        capped
+    });
+    if body.is_none() && exit.is_none() && signal.is_none() && !timeout && !killed && !truncated {
+        return None;
+    }
+    Some(Arc::new(ShellFinished { body, exit, signal, timeout, killed, truncated }))
 }
 
 fn script_notice_body(bg: Option<&super::BackgroundResult>, raw_text: Option<&str>) -> Option<Box<str>> {
@@ -177,14 +323,16 @@ fn finished(m: &Value, description: Option<&str>, subagent: bool, bg: Option<&su
     }
     let outcome = outcome_of(state);
     let id = |k: &str| meta[k].as_str().filter(|v| !v.is_empty()).map(str::to_owned);
+    let shell_result = (!subagent).then(|| parse_shell_finished(meta, bg, m["text"].as_str())).flatten();
     Some(NoticeKind::Finished(Finished {
-        agent: subagent.then(|| id("agent")).flatten(),
+        agent: subagent.then(|| id("agent").map(String::into_boxed_str)).flatten(),
         subagent,
         outcome,
         data,
         required,
         shell: (!subagent).then(|| id("shellID").or_else(|| bg.and_then(|b| b.id.clone()))).flatten(),
         child: subagent.then(|| id("childID").or_else(|| bg.and_then(|b| b.session_id.clone()))).flatten(),
+        shell_result,
     }))
 }
 
@@ -217,7 +365,14 @@ pub(super) fn parse(m: &Value) -> Option<Message> {
 fn kind(ty: &str, m: &Value) -> Option<NoticeKind> {
     let description = m["description"].as_str().map(str::trim).filter(|d| !d.is_empty());
     Some(match ty {
-        "idle" => NoticeKind::Idle,
+        "idle" => NoticeKind::Idle(
+            (m["outcome"].as_str() == Some("failed"))
+                .then(|| {
+                    let err = StepError::parse(&m["error"]).filter(|e| !e.message.trim().is_empty())?;
+                    Some(Box::new((err, idle_created(&m["time"]["created"]))))
+                })
+                .flatten(),
+        ),
         "agent-switched" => NoticeKind::Agent { agent: s(&m["agent"]), previous: m["previous"].as_str().map(str::to_owned) },
         "model-switched" => NoticeKind::Model { model: intern_model(ModelRef::parse(&m["model"])), previous: model_ref(&m["previous"]) },
         "location-switched" => NoticeKind::Moved {
@@ -268,10 +423,11 @@ fn kind(ty: &str, m: &Value) -> Option<NoticeKind> {
             }
             // Image, video, or unknown future `<background-result kind="...">` notices: tolerated
             // without crashing or dropping messages even when metadata/description are sparse.
+            // Only legacy notices without a source infer a job from the body of the message.
             let job_id = m["metadata"]["jobID"]
                 .as_str()
                 .filter(|id| !id.is_empty())
-                .or_else(|| bg.as_ref().and_then(super::BackgroundResult::target_id));
+                .or_else(|| bg.as_ref().filter(|_| source.is_none()).and_then(super::BackgroundResult::target_id));
             let state = m["metadata"]["state"].as_str().or_else(|| bg.as_ref().and_then(|b| b.state.as_deref()));
             let required = state == Some("error");
             if let Some(id) = job_id {
@@ -282,12 +438,110 @@ fn kind(ty: &str, m: &Value) -> Option<NoticeKind> {
                 return Some(NoticeKind::Job { id: id.to_owned(), description: label, script: None, required, body: None });
             }
             let text = description
-                .map(str::to_owned)
+                .map(|d| {
+                    if source == Some("automation")
+                        && let Some(name) = m["metadata"]["automation"]["name"].as_str()
+                        && let Some(full) = expand_automation_name(d, name)
+                    {
+                        return full;
+                    }
+                    d.to_owned()
+                })
                 .or_else(|| bg.as_ref().and_then(super::BackgroundResult::fallback_description))?;
             NoticeKind::Text(text)
         }
         _ => return None,
     })
+}
+
+/// Restores the full automation name in a synthetic wake notice whose `description` was clipped to
+/// 48 UTF-16 code units by `AutomationEvent.description` (`packages/core/src/automation/event.ts`),
+/// preserving any trailing ` · server/event[: summary]` suffix.
+fn expand_automation_name(description: &str, raw_name: &str) -> Option<String> {
+    const PREFIX: &str = "Automation \"";
+    const LIMIT: usize = 48;
+    // Every UTF-8 scalar uses at least as many bytes as UTF-16 code units.
+    if raw_name.len() <= LIMIT {
+        return None;
+    }
+    let rest = description.strip_prefix(PREFIX)?;
+    if !rest.contains("\u{2026}\"") {
+        return None;
+    }
+    let clean = clean_automation_line(raw_name);
+    if rest.strip_prefix(clean.as_str()).is_some_and(|s| s == "\"" || s.starts_with("\" \u{00b7} ")) {
+        return None;
+    }
+    let mut utf16 = 0usize;
+    let mut head_end = 0usize;
+    for (idx, ch) in clean.char_indices() {
+        let next = utf16 + ch.len_utf16();
+        if next < LIMIT {
+            head_end = idx + ch.len_utf8();
+        }
+        utf16 = next;
+        if utf16 > LIMIT {
+            break;
+        }
+    }
+    if utf16 <= LIMIT {
+        return None;
+    }
+    let suffix = rest.strip_prefix(&clean[..head_end])?.strip_prefix("\u{2026}\"")?;
+    if !suffix.is_empty() && !suffix.starts_with(" \u{00b7} ") {
+        return None;
+    }
+    let mut out = String::with_capacity(PREFIX.len() + clean.len() + 1 + suffix.len());
+    out.push_str(PREFIX);
+    out.push_str(&clean);
+    out.push('"');
+    out.push_str(suffix);
+    Some(out)
+}
+
+/// Matches `text.replace(/[\s\p{Cc}\p{Cf}]+/gu, " ").trim()` in `packages/core/src/automation/event.ts`.
+fn clean_automation_line(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut pending_space = false;
+    for ch in text.chars() {
+        if ch.is_whitespace() || ch.is_control() || is_unicode_format(ch) {
+            pending_space = !out.is_empty();
+            continue;
+        }
+        if pending_space {
+            out.push(' ');
+            pending_space = false;
+        }
+        out.push(ch);
+    }
+    out
+}
+
+fn is_unicode_format(ch: char) -> bool {
+    matches!(
+        ch,
+        '\u{00ad}'
+            | '\u{0600}'..='\u{0605}'
+            | '\u{061c}'
+            | '\u{06dd}'
+            | '\u{070f}'
+            | '\u{0890}'..='\u{0891}'
+            | '\u{08e2}'
+            | '\u{180e}'
+            | '\u{200b}'..='\u{200f}'
+            | '\u{202a}'..='\u{202e}'
+            | '\u{2060}'..='\u{2064}'
+            | '\u{2066}'..='\u{206f}'
+            | '\u{feff}'
+            | '\u{fff9}'..='\u{fffb}'
+            | '\u{110bd}'
+            | '\u{110cd}'
+            | '\u{13430}'..='\u{1343f}'
+            | '\u{1bca0}'..='\u{1bca3}'
+            | '\u{1d173}'..='\u{1d17a}'
+            | '\u{e0001}'
+            | '\u{e0020}'..='\u{e007f}'
+    )
 }
 
 /// The notice a `session.*` event appends, under the id its message takes (`evt_` → `msg_`).
@@ -325,7 +579,7 @@ impl Transcript {
     }
 
     /// The run ended (`session.execution.*`): its idle marker, under the id its message takes.
-    pub(super) fn apply_idle(&mut self, d: &Value) -> bool {
+    pub(super) fn apply_idle(&mut self, d: &Value, failed: bool) -> bool {
         let Some(id) = d["executionEventID"]
             .as_str()
             .filter(|e| !e.is_empty())
@@ -337,7 +591,13 @@ impl Transcript {
         if self.contains_id(&id) {
             return false;
         }
-        self.messages.push(Message::Notice(Notice { id, kind: NoticeKind::Idle }));
+        let error = failed
+            .then(|| {
+                let err = StepError::parse(&d["error"]).filter(|e| !e.message.trim().is_empty())?;
+                Some(Box::new((err, idle_created(&d["eventCreated"]))))
+            })
+            .flatten();
+        self.messages.push(Message::Notice(Notice { id, kind: NoticeKind::Idle(error) }));
         true
     }
 

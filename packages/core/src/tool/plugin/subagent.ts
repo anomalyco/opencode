@@ -5,6 +5,7 @@ import type { Context } from "@opencode/plugin/effect/plugin"
 import type { SessionHooks } from "@opencode/plugin/effect/session"
 import { Effect, Predicate, Schema } from "effect"
 import { Agent } from "../../agent.js"
+import { CodeModeAgents } from "../../codemode/agents.js"
 import { Config } from "../../config.js"
 import { Job } from "../../job.js"
 import { Model } from "../../model.js"
@@ -13,20 +14,16 @@ import { Session } from "../../session.js"
 import { SessionSchema } from "../../session/schema.js"
 import { SubagentDepth } from "../../session/subagent-depth.js"
 import { SubagentJob } from "../../session/subagent-job.js"
-import { Flag } from "../../flag.js"
-import { waitOffered } from "../wait-guidance.js"
 
 export const name = "subagent"
 
-export const backgroundResult = (sessionID: SessionSchema.ID, wait: boolean) => ({
+export const backgroundResult = (sessionID: SessionSchema.ID) => ({
   sessionID,
   status: "running" as const,
   output: [
-    `The subagent is working in the background (sessionID: ${sessionID}). You will receive a <background-result kind="subagent"> message when it goes idle, and again after each later round of work.`,
+    `The subagent is working in the background (sessionID: ${sessionID}). You will receive a <background-result kind="subagent"> message when it goes idle.`,
     "DO NOT sleep, poll, proactively check on its progress, or duplicate this subagent's work.",
-    wait
-      ? "Keep working on other tasks, or call `wait` when you have nothing else to do."
-      : "Work on non-overlapping tasks, or briefly tell the user what you launched and end your response.",
+    "Work on non-overlapping tasks, or briefly tell the user what you launched and end your response.",
     "To send it follow-ups or change its instructions while it runs, call subagent again with this sessionID.",
   ].join("\n"),
 })
@@ -52,16 +49,13 @@ export const Output = Schema.Struct({
   status: Schema.Literal("running"),
   output: Schema.String,
 })
-export const description = (wait: boolean) =>
-  [
-    "Spawns an agent in a child session to work on the specified task.",
-    'Subagents always run in the background: the call returns immediately with a sessionID, and you receive a `<background-result kind="subagent">` message each time the child goes idle, including after later work.',
-    wait
-      ? "Keep working on non-overlapping tasks, or call `wait` when you have nothing else to do. Do not sleep, poll, or proactively check on the child's progress."
-      : "Keep working on non-overlapping tasks, or briefly tell the user what you launched and end your response. Do not sleep, poll, or proactively check on the child's progress.",
-    "New child sessions start with fresh context, so include all relevant context and instructions when you don't pass a sessionID.",
-    "Pass the returned sessionID to continue that specific child conversation. A follow-up to a running child joins its current run.",
-  ].join("\n")
+export const description = [
+  "Spawns an agent in a child session to work on the specified task.",
+  'Subagents always run in the background: the call returns immediately with a sessionID, and you receive a `<background-result kind="subagent">` message when the child goes idle.',
+  "Keep working on non-overlapping tasks, or briefly tell the user what you launched and end your response. Do not sleep, poll, or proactively check on the child's progress.",
+  "New child sessions start with fresh context, so include all relevant context and instructions when you don't pass a sessionID.",
+  "Pass the returned sessionID to continue that specific child conversation. A follow-up to a running child joins its current run.",
+].join("\n")
 
 export const Plugin = {
   id: "opencode.tool.subagent",
@@ -70,7 +64,6 @@ export const Plugin = {
     const jobs = yield* Job.Service
     const agents = yield* Agent.Service
     const config = yield* Config.Service
-    const flags = yield* Flag.Service
     const permission = yield* Permission.Service
     const models = yield* Model.Service
     const subagents = yield* SubagentJob.Service
@@ -82,7 +75,7 @@ export const Plugin = {
         editor.add({
           name,
           options: { codemode: false },
-          description: description(waitOffered(flags)),
+          description,
           input: Input,
           output: Output,
           execute: (input, context) =>
@@ -131,6 +124,16 @@ export const Plugin = {
                 return yield* new ToolFailure({
                   message: `Session ${existing.id} is not a child of the current session`,
                 })
+              // A Code Mode agent() child is closed when its call returns and can't be prompted again; refuse it
+              // before switching its agent or model so a closed child is left as it was.
+              if (
+                existing !== undefined &&
+                (CodeModeAgents.isClosedWorker(existing.id, existing.metadata) ||
+                  CodeModeAgents.isStopping(existing.id))
+              )
+                return yield* new ToolFailure({
+                  message: `Session ${existing.id} is a closed Code Mode agent() child and can't be continued. Start a new subagent instead (omit sessionID).`,
+                })
               const override = input.model === undefined ? undefined : yield* resolveModel(input.model)
               // Continuing with a different agent switches the child, mirroring create semantics
               // where an explicit model wins over the agent's configured model, which wins over the inherited one.
@@ -149,7 +152,7 @@ export const Plugin = {
 
               // A subagent is an independent conversation; don't implicitly inherit persistent reasoning.
               const inherited =
-                parent.model?.providerID === "openai" && parent.model.variant === "persistent"
+                parent.model?.variant === "persistent"
                   ? Model.Ref.make({ id: parent.model.id, providerID: parent.model.providerID })
                   : parent.model
               const model = override ?? agent.model ?? inherited
@@ -205,7 +208,7 @@ export const Plugin = {
                 description: input.description,
               }
               yield* subagents.start(recovery)
-              return backgroundResult(child.id, waitOffered(flags))
+              return backgroundResult(child.id)
             }).pipe(
               Effect.map((output) => ({
                 output,

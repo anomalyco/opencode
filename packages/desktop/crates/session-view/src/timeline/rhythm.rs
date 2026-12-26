@@ -20,8 +20,11 @@
 //! settled row above it never grows after the fact; prompts and dividers place their top room on
 //! the row above them so older history loading above never shifts what is on screen ([`space_at`]).
 
-use opencode_kit::model::{Message, Part, Transcript};
+use std::cell::RefCell;
 
+use opencode_kit::model::{Message, Part, ProseText, Transcript};
+
+use super::lru::{SessionLru, ensure_rest_hook};
 use super::{RowContent, RowSpec};
 use crate::turns::{self, Block};
 
@@ -198,20 +201,18 @@ fn line_insets(md: rune::TextStyle) -> (f32, f32) {
     (over / s, (line - text - over) / s)
 }
 
-/// Markdown's half-leading over and under its prose text at 14/22.4 (`line_insets(MD)`).
-/// 2 and 3.4 at 1x; 2.67 and 3.2 at 1.875x.
-pub(crate) fn prose_insets() -> (f32, f32) {
-    line_insets(crate::style::md_font(true))
-}
-
-fn atx_heading(line: &str) -> Option<rune::TextStyle> {
+fn atx_heading_level(line: &str) -> Option<usize> {
     let s = line.trim_start_matches(' ');
     if line.len() - s.len() > 3 { return None; }
     let n = s.bytes().take_while(|&b| b == b'#').count();
     if !(1..=6).contains(&n) { return None; }
     let rest = &s[n..];
     if !rest.is_empty() && !rest.starts_with([' ', '\t']) { return None; }
-    Some(crate::style::md_headings()[(n - 1).min(3)])
+    Some(n)
+}
+
+fn atx_heading(line: &str) -> Option<rune::TextStyle> {
+    atx_heading_level(line).map(|n| crate::style::md_headings()[(n - 1).min(3)])
 }
 
 /// Top half-leading of `body`'s first line in points when it starts with text (rather than a
@@ -223,26 +224,137 @@ pub(crate) fn prose_top_inset(body: &str) -> f32 {
     if first.starts_with("```") || first.starts_with("~~~") { 0.0 } else { line_insets(atx_heading(first).unwrap_or_else(|| crate::style::md_font(true))).0 }
 }
 
-pub(crate) fn prose_bottom_trim(body: &str) -> f32 {
-    super::row_height::reply_facts(body, None).trim
+const REPLY_TAIL_KEPT: usize = 2048;
+
+/// Last-line Markdown classification for bottom half-leading trim, kept free of font metrics and
+/// display scale so settled entries stay valid across readability and DPI changes (matching
+/// [`opencode_kit::model::ProseTopKind`] for the leading edge).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u8)]
+pub(super) enum TailKind {
+    None = 0,
+    Body = 1,
+    H1 = 2,
+    H2 = 3,
+    H3 = 4,
+    H4 = 5,
 }
 
-/// Bottom half-leading for the last nonblank line (timeline-next.css:425-428).
-pub(super) fn bottom_trim(last: &str, open_fence: bool) -> f32 {
-    if open_fence
+#[derive(Clone, Copy)]
+struct CachedReplyTail {
+    code: bool,
+    kind: TailKind,
+}
+
+thread_local! {
+    static REPLY_TAIL_CACHE: RefCell<SessionLru<(u64, usize), CachedReplyTail, REPLY_TAIL_KEPT>> =
+        RefCell::new(SessionLru::new());
+}
+
+pub(super) fn rest_trim() {
+    REPLY_TAIL_CACHE.with(|c| {
+        if let Ok(mut m) = c.try_borrow_mut() {
+            m.trim_to(0);
+        }
+    });
+}
+
+pub(super) fn cache_bytes() -> usize {
+    REPLY_TAIL_CACHE.with(|c| c.try_borrow().map_or(0, |m| m.table_bytes()))
+}
+
+/// Returns `(closed_code_block, bottom_trim_pt)` for `text`, caching settled [`ProseText`] tail
+/// facts by `(content_hash, len)` so hits avoid `ColdStr` decompression and full-body rescans
+/// while evaluating half-leading against the current font and display scale.
+pub(super) fn reply_tail_prose(
+    text: &ProseText,
+    epoch: impl FnOnce() -> Option<u64>,
+) -> (bool, f32) {
+    if text.is_settled() {
+        if text.is_blank() {
+            return (false, 0.0);
+        }
+        let key = (text.content_hash(), text.len());
+        if let Some(cached) = REPLY_TAIL_CACHE.with_borrow_mut(|m| m.get_mut(&key).copied()) {
+            return (cached.code, tail_trim(cached.kind));
+        }
+        let ep = epoch();
+        let tail = text.with_str(|body| {
+            let facts = super::row_height::reply_facts(body, ep);
+            CachedReplyTail {
+                code: facts.code,
+                kind: facts.tail,
+            }
+        });
+        REPLY_TAIL_CACHE.with_borrow_mut(|m| {
+            m.insert_or_evict(key, tail);
+        });
+        ensure_rest_hook();
+        return (tail.code, tail_trim(tail.kind));
+    }
+    let ep = epoch();
+    text.with_str(|body| {
+        let facts = super::row_height::reply_facts(body, ep);
+        (facts.code, facts.trim)
+    })
+}
+
+pub(crate) fn prose_bottom_trim_prose(body: &ProseText) -> f32 {
+    reply_tail_prose(body, || None).1
+}
+
+pub(crate) fn thought_bottom_trim_body(body: &str) -> f32 {
+    super::row_height::thought_facts(body, None).trim
+}
+
+fn is_non_prose_tail(last: &str, open_fence: bool) -> bool {
+    open_fence
         || last.is_empty()
         || last.ends_with("```")
         || last.ends_with("~~~")
         || last.starts_with('|')
         || matches!(last, "---" | "***" | "___")
         || (last.starts_with("![") && last.ends_with(')'))
-    {
-        return 0.0;
-    }
-    line_insets(atx_heading(last).unwrap_or_else(|| crate::style::md_font(true))).1
 }
 
-/// Words. Every prose row trims its own bottom half-leading via `.mb(-prose_bottom_trim(body))`
+pub(super) fn tail_kind(last: &str, open_fence: bool) -> TailKind {
+    if is_non_prose_tail(last, open_fence) {
+        return TailKind::None;
+    }
+    match atx_heading_level(last) {
+        None => TailKind::Body,
+        Some(1) => TailKind::H1,
+        Some(2) => TailKind::H2,
+        Some(3) => TailKind::H3,
+        Some(_) => TailKind::H4,
+    }
+}
+
+/// Bottom half-leading for `kind` (timeline-next.css:425-428).
+pub(super) fn tail_trim(kind: TailKind) -> f32 {
+    let style = match kind {
+        TailKind::None => return 0.0,
+        TailKind::Body => crate::style::md_font(true),
+        TailKind::H1 => crate::style::md_headings()[0],
+        TailKind::H2 => crate::style::md_headings()[1],
+        TailKind::H3 => crate::style::md_headings()[2],
+        TailKind::H4 => crate::style::md_headings()[3],
+    };
+    line_insets(style).1
+}
+
+/// Bottom half-leading for `kind` using `thought_markdown_style` (`THOUGHT` for headings 1–6 —
+/// `heading_font(4, THOUGHT)` cascades to 5–6 — `thought_font()` otherwise).
+pub(super) fn thought_tail_trim(kind: TailKind) -> f32 {
+    let style = match kind {
+        TailKind::None => return 0.0,
+        TailKind::Body => crate::style::thought_font(),
+        TailKind::H1 | TailKind::H2 | TailKind::H3 | TailKind::H4 => crate::style::THOUGHT,
+    };
+    line_insets(style).1
+}
+
+/// Words. Every prose row trims its own bottom half-leading via `.mb(-prose_bottom_trim_prose(body))`
 /// (`timeline-next.css:425-428`, `text-box: trim-both text`), so `whole_rows()` rounds the
 /// trimmed height just as Blink + TanStack Virtual (`virtualizer.tsx:369`) do; the footer under
 /// it moves down by the same trim (`parts::footer_top`), which its tail's room counts.
@@ -306,7 +418,7 @@ pub fn block_edges(b: &Block, tiles: bool) -> Edges {
         }
         // Its 28 pt header sits 6 in like a trigger, and its open answers end 6 over its foot
         // (`question_row::answered`), so the rhythm measures from the words either way.
-        Block::Question { .. } | Block::Secret { .. } => part,
+        Block::Question { .. } => part,
     }
 }
 
@@ -314,7 +426,7 @@ fn is_divider(t: &Transcript, row: &RowContent) -> bool {
     match row {
         RowContent::Notice { message, .. } => matches!(&t.messages[*message as usize], Message::Notice(n) if crate::turn_errors::is_divider(n)),
         RowContent::Compaction { message, piece, .. } => matches!(&t.messages[*message as usize], Message::Compaction(_) if crate::compaction::is_divider(*piece)),
-        RowContent::CompactionQueued(_) | RowContent::TurnDivider(_) => true,
+        RowContent::CompactionQueued(_) | RowContent::TurnDivider(_) | RowContent::ForkOrigin(_) => true,
         _ => false,
     }
 }
@@ -336,7 +448,7 @@ fn edges_of(t: &Transcript, tiles: bool, row: &RowContent) -> Option<Edges> {
                 edges(Who::Event, Item::Prose, 10.0)
             }
         }
-        RowContent::CompactionQueued(_) | RowContent::TurnDivider(_) => edges(Who::Event, Item::Line, 0.0),
+        RowContent::CompactionQueued(_) | RowContent::TurnDivider(_) | RowContent::ForkOrigin(_) => edges(Who::Event, Item::Line, 0.0),
         RowContent::PendingNotice(_, subagent, _) => {
             if tiles {
                 TILE_EDGES

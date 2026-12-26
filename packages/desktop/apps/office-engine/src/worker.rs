@@ -1,13 +1,14 @@
 //! One dedicated worker thread per open Office document (8 MiB stack for Word's recursive
 //! table parser and per-thread measurement font state). Keeps a small cache of translated Vello
-//! scenes per page so zooming re-rasterizes immediately without re-translating display lists.
+//! scenes per page so zooming re-rasterizes immediately without re-translating display lists,
+//! trimming the cache after `IDLE_TRIM_AFTER` so idle documents release retained image blobs.
 
 use std::collections::{HashMap, VecDeque};
 use std::panic::AssertUnwindSafe;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 
 use office_preview::fonts::FontPacks;
 use office_preview::xlsx::Xlsx;
@@ -15,7 +16,7 @@ use office_preview::{Document, Kind as PreviewKind};
 use office_protocol::{CellText, GridMeta, HyperlinkRegion, Kind, Opened, PageInfo, Purpose, Range, Response, SheetLayout};
 use vello::Scene;
 
-use crate::raster::RasterJob;
+use crate::raster::{IDLE_TRIM_AFTER, RasterJob};
 
 const SCENE_CACHE_CAP: usize = 8;
 
@@ -88,7 +89,7 @@ struct CachedPage {
 fn run(
     doc_id: u64,
     kind: Kind,
-    bytes: Vec<u8>,
+    mut bytes: Vec<u8>,
     cjk_dir: Option<PathBuf>,
     now_serial: Option<f64>,
     jobs: &Receiver<DocJob>,
@@ -96,13 +97,30 @@ fn run(
     raster: &Sender<RasterJob>,
     out: &Sender<(Response, Vec<u8>)>,
 ) {
+    bytes.shrink_to_fit();
     let pkind = to_preview_kind(kind);
     let Some(mut document) = open_doc(doc_id, pkind, &bytes, cjk_dir, now_serial, out) else {
         return;
     };
     let mut cache: VecDeque<CachedPage> = VecDeque::new();
 
-    while let Ok(first) = jobs.recv() {
+    loop {
+        let first = if cache.is_empty() {
+            match jobs.recv() {
+                Ok(job) => job,
+                Err(_) => break,
+            }
+        } else {
+            match jobs.recv_timeout(IDLE_TRIM_AFTER) {
+                Ok(job) => job,
+                Err(RecvTimeoutError::Timeout) => {
+                    cache.clear();
+                    cache.shrink_to_fit();
+                    continue;
+                }
+                Err(RecvTimeoutError::Disconnected) => break,
+            }
+        };
         let mut batch = vec![first];
         batch.extend(jobs.try_iter());
         let newest_frame = batch.iter().rev().find_map(|j| if let DocJob::RenderFrame { ticket, .. } = j { Some(*ticket) } else { None });

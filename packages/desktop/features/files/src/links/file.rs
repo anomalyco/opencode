@@ -1,9 +1,10 @@
 //! Opening a file link in the viewer once the file is known to exist, at its lines or heading.
 
+use opencode_kit::path;
 use rune::Tx;
 
 use super::is_bare_word;
-use crate::{FilesHost, LinkOpen, markdown, ops};
+use crate::{FilesHost, LinkOpen, data, html, markdown, ops, pdf, video};
 
 /// Opens `path` (relative to `sid` or absolute) in the viewer once it's known to exist, at
 /// `lines` or `heading`; says so when it doesn't.
@@ -70,7 +71,7 @@ pub(crate) fn finish_file_link(host: &mut dyn FilesHost, sid: &str, path: &str, 
             if let Some(ws) = pane.sessions.get_mut(sid)
                 && link.lines.is_some()
                 && (markdown::is_markdown(path)
-                    || ws.html.contains_key(path)
+                    || html::is_html_path(path)
                     || ws.tables.contains_key(path)
                     || ws.evicted_previews.contains_key(path))
             {
@@ -84,6 +85,9 @@ pub(crate) fn finish_file_link(host: &mut dyn FilesHost, sid: &str, path: &str, 
         host.close_pdf_preview(sid, path);
     }
     if missing {
+        if let Some(target) = outside_symlink_target(host, sid, path) {
+            return open_file_link(host, sid, &target, link.lines, link.heading, tx);
+        }
         tx.instant();
         let title = if is_bare_word(path) {
             opencode_i18n::t!("rune.files.link.nowhere")
@@ -99,4 +103,53 @@ pub(crate) fn finish_file_link(host: &mut dyn FilesHost, sid: &str, path: &str, 
         markdown::scroll_to_heading(host, sid, path, &h, tx);
     }
     ops::open_workspace_file_for_session(host, sid, path, false, link.lines, false, tx);
+}
+
+/// Expands `rel_dir` (and its ancestor folders; `""` opens the workspace root) in the side-panel
+/// file tree without stealing focus, resetting any active filter and fetching unlisted folders on
+/// live servers.
+pub(crate) fn open_workspace_directory(host: &mut dyn FilesHost, sid: &str, rel_dir: &str, tx: &mut Tx) {
+    ops::ensure_workspace_files(host, sid);
+    let is_live = host.is_live();
+    let norm = data::normalize_path(rel_dir);
+    let mut to_fetch = Vec::new();
+    {
+        let pane = host.files_mut();
+        pane.filter = rune::TextEdit::new("");
+        let ws = pane.sessions.entry(sid.to_owned()).or_default();
+        ws.highlighted_filter_path = None;
+        ws.narrow = ws.narrow.step(crate::narrow::NarrowFilesEvent::AllFiles);
+        if !norm.is_empty() {
+            let parts: Vec<&str> = norm.split('/').collect();
+            for i in 0..parts.len() {
+                let prefix = parts[..=i].join("/");
+                ws.expanded_dirs.insert(prefix.clone());
+                if is_live && !ws.listed_dirs.contains(&prefix) {
+                    to_fetch.push(prefix);
+                }
+            }
+        }
+        ws.rebuild_tree();
+    }
+    if !to_fetch.is_empty() && let Some((srv, directory)) = ops::live_server_and_dir(host, sid) {
+        ops::spawn_dir_batch(host, srv, sid.to_owned(), directory, to_fetch, false, 0);
+    }
+    host.open_side_tab(sid, data::OPEN_TAB_KEY, true, false, false, tx);
+    host.set_file_filter("", false);
+}
+
+/// A workspace read returns 404 when a directory symlink leads outside the physical root.
+/// Only retry a clicked link, as an outside file, never a background or plugin document read.
+fn outside_symlink_target(host: &dyn FilesHost, sid: &str, path: &str) -> Option<String> {
+    // Local PDF and video refusals also show as missing. Keep their stricter confinement.
+    if data::is_outside(path) || pdf::is_pdf(path) || video::is_video(path) || !host.live_server()?.is_local() {
+        return None;
+    }
+    let (parent, name) = path.rsplit_once('/')?;
+    let root = host.session_physical_directory(sid)?;
+    let folder = browser_policy::resolve_local_root(&path::absolute(&root, parent)).ok()?;
+    if path::contains(&root, &folder.path) {
+        return None;
+    }
+    browser_policy::verify_within_root(&path::absolute(&folder.path, name), &folder.path, true)
 }

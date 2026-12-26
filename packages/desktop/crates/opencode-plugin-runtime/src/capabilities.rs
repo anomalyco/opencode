@@ -16,7 +16,7 @@ impl CapabilitySet {
     pub const EMPTY: Self = Self(0);
 
     /// Every capability defined by the host contract.
-    pub const ALL: Self = Self((1u16 << 12) - 1);
+    pub const ALL: Self = Self((1u16 << 14) - 1);
 
     const fn bit(cap: Capability) -> u16 {
         match cap {
@@ -32,10 +32,13 @@ impl CapabilitySet {
             Capability::Microphone => 1 << 9,
             Capability::ClipboardRead => 1 << 10,
             Capability::Power => 1 << 11,
+            Capability::ServerRpc => 1 << 12,
+            Capability::Shaders => 1 << 13,
         }
     }
 
     /// Builds a capability set from an iterator of [`Capability`] values.
+    #[allow(clippy::should_implement_trait)]
     pub fn from_iter(caps: impl IntoIterator<Item = Capability>) -> Self {
         let mut set = Self::EMPTY;
         for cap in caps {
@@ -120,6 +123,7 @@ pub const fn is_high_impact(cap: Capability) -> bool {
             | Capability::Terminal
             | Capability::ServerWrite
             | Capability::Secrets
+            | Capability::Shaders
     )
 }
 
@@ -138,6 +142,8 @@ pub const fn i18n_key(cap: Capability) -> &'static str {
         Capability::Microphone => "rune.plugins.trust.capabilities.microphone",
         Capability::ClipboardRead => "rune.plugins.trust.capabilities.clipboardRead",
         Capability::Power => "rune.plugins.trust.capabilities.power",
+        Capability::ServerRpc => "rune.plugins.trust.capabilities.serverRpc",
+        Capability::Shaders => "rune.plugins.trust.capabilities.shaders",
     }
 }
 
@@ -156,6 +162,8 @@ pub const fn label(cap: Capability) -> &'static str {
         Capability::Microphone => "Record audio from your microphone",
         Capability::ClipboardRead => "Read content from your clipboard",
         Capability::Power => "Keep the display or system awake",
+        Capability::ServerRpc => "Call server plugin RPC methods",
+        Capability::Shaders => "Run custom GPU fragment shaders (WGSL)",
     }
 }
 

@@ -1,8 +1,9 @@
 //! Native MCP connection retirement: outbox draining checks, closing finished connections, and
 //! unwind-safe reactor teardown.
 
-use std::collections::HashMap;
 use std::sync::atomic::Ordering;
+
+use rustc_hash::FxHashMap;
 
 use super::dial::{close_polled_gracefully, close_raw_gracefully};
 use super::io::{OutboundDrain, drain_outbound};
@@ -20,7 +21,7 @@ pub(super) fn check_outbox(conn: &mut ActiveConn, idle: &mut McpIdle) -> Option<
     }
 }
 
-pub(super) fn remove_closed(conns: &mut HashMap<usize, ActiveConn>, to_remove: &mut Vec<(usize, ConnExit)>, idle: &mut McpIdle) {
+pub(super) fn remove_closed(conns: &mut FxHashMap<usize, ActiveConn>, to_remove: &mut Vec<(usize, ConnExit)>, idle: &mut McpIdle) {
     for (key, exit) in to_remove.drain(..) {
         if let Some(conn) = conns.remove(&key) {
             mark_worked(idle);
@@ -29,7 +30,7 @@ pub(super) fn remove_closed(conns: &mut HashMap<usize, ActiveConn>, to_remove: &
     }
 }
 
-pub(super) fn teardown_reactor_on_error(conns: &mut HashMap<usize, ActiveConn>) {
+pub(super) fn teardown_reactor_on_error(conns: &mut FxHashMap<usize, ActiveConn>) {
     let stranded: Vec<PendingAttach> = {
         let mut state = lock(reactor_mutex());
         match std::mem::replace(&mut *state, ReactorState::Stopped) {

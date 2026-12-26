@@ -118,79 +118,163 @@ fn collect(seq: &mut Seq, at_ms: i64) -> (DraftGcState, Effects<DraftGcEffect>) 
     (DraftGcState::Collecting { attempt }, Effects::two(DraftGcEffect::CancelTimer, DraftGcEffect::Collect { attempt, at_ms, before_ms: at_ms - BLOB_GRACE_MS }))
 }
 
-/// Extracts all blob IDs referenced in a JSON document or outbox payload (`{ "blob": { "id" |
-/// "ids" } }`, `{ "blob": "<id>" }`, or `"blob:<id>"` URI strings) without concatenating rows.
 #[cfg(target_arch = "wasm32")]
-fn collect_json_blob_refs(v: &serde_json::Value, out: &mut std::collections::HashSet<String>) {
-    use serde_json::Value;
-    match v {
-        Value::Object(map) => {
-            if let Some(blob) = map.get("blob") {
-                match blob {
-                    Value::String(id) if !id.is_empty() => { out.insert(id.clone()); }
-                    Value::Object(b) => {
-                        if let Some(id) = b.get("id").and_then(Value::as_str).filter(|s| !s.is_empty()) {
-                            out.insert(id.to_owned());
-                        }
-                        if let Some(ids) = b.get("ids").and_then(Value::as_array) {
-                            for id in ids.iter().filter_map(Value::as_str).filter(|s| !s.is_empty()) {
-                                out.insert(id.to_owned());
-                            }
-                        }
+macro_rules! strict_scalars {
+    ($lt:lifetime, $ty:ty, $default:expr) => {
+        type Value = $ty;
+        fn expecting(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result { f.write_str("any JSON") }
+        fn visit_bool<E: ::serde::de::Error>(self, _: bool) -> ::std::result::Result<$ty, E> { ::std::result::Result::Ok($default) }
+        fn visit_i64<E: ::serde::de::Error>(self, _: i64) -> ::std::result::Result<$ty, E> { ::std::result::Result::Ok($default) }
+        fn visit_u64<E: ::serde::de::Error>(self, _: u64) -> ::std::result::Result<$ty, E> { ::std::result::Result::Ok($default) }
+        fn visit_f64<E: ::serde::de::Error>(self, _: f64) -> ::std::result::Result<$ty, E> { ::std::result::Result::Ok($default) }
+        fn visit_unit<E: ::serde::de::Error>(self) -> ::std::result::Result<$ty, E> { ::std::result::Result::Ok($default) }
+        fn visit_none<E: ::serde::de::Error>(self) -> ::std::result::Result<$ty, E> { ::std::result::Result::Ok($default) }
+        fn visit_some<D: ::serde::de::Deserializer<$lt>>(self, d: D) -> ::std::result::Result<$ty, D::Error> { d.deserialize_any(self) }
+    };
+}
+#[cfg(target_arch = "wasm32")]
+macro_rules! strict_map {
+    ($lt:lifetime, $ty:ty, $default:expr, |$map:ident| $body:block) => {
+        impl<$lt> ::serde::de::Deserialize<$lt> for $ty {
+            fn deserialize<D: ::serde::de::Deserializer<$lt>>(d: D) -> ::std::result::Result<Self, D::Error> {
+                struct V;
+                impl<$lt> ::serde::de::Visitor<$lt> for V {
+                    crate::machine::draft_gc::strict_scalars!($lt, $ty, $default);
+                    fn visit_str<E: ::serde::de::Error>(self, _: &str) -> ::std::result::Result<$ty, E> { ::std::result::Result::Ok($default) }
+                    fn visit_seq<A: ::serde::de::SeqAccess<$lt>>(self, mut seq: A) -> ::std::result::Result<$ty, A::Error> {
+                        while seq.next_element::<crate::machine::draft_gc::StrictSkip>()?.is_some() {}
+                        ::std::result::Result::Ok($default)
                     }
-                    _ => {}
+                    fn visit_map<A: ::serde::de::MapAccess<$lt>>(self, mut $map: A) -> ::std::result::Result<$ty, A::Error> $body
                 }
-            }
-            for child in map.values() {
-                collect_json_blob_refs(child, out);
+                d.deserialize_any(V)
             }
         }
-        Value::Array(items) => {
-            for item in items {
-                collect_json_blob_refs(item, out);
-            }
-        }
-        Value::String(s) => {
-            if let Some(id) = s.strip_prefix("blob:").filter(|s| !s.is_empty()) {
-                out.insert(id.to_owned());
-            }
-        }
-        _ => {}
-    }
+    };
 }
-
 #[cfg(target_arch = "wasm32")]
-fn extract_uri_blob_refs(raw: &str, out: &mut std::collections::HashSet<String>) {
-    let mut rest = raw;
-    while let Some(idx) = rest.find("blob:") {
-        let after = &rest[idx + 5..];
-        let end = after.bytes().take_while(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_')).count();
-        if end >= 16 {
-            out.insert(after[..end].to_owned());
+pub(crate) use strict_scalars;
+#[cfg(target_arch = "wasm32")]
+pub(crate) use strict_map;
+#[cfg(target_arch = "wasm32")]
+pub(crate) use scan::{KeyStr, StrictSkip, extract_doc_blob_refs, extract_outbox_blob_refs};
+
+/// Shared wasm32 streaming JSON helpers (`opencode-storage` omits `opencode-kit` on `wasm32`) and
+/// zero-DOM blob-reference scanning (`{ "blob": { "id" | "ids" } }`, `{ "blob": "<id>" }`, or
+/// `"blob:<id>"` URI strings).
+#[cfg(target_arch = "wasm32")]
+mod scan {
+    use std::borrow::Cow;
+    use std::collections::{HashMap, HashSet};
+    use std::fmt;
+    use serde::de::{self, Deserialize, DeserializeSeed, Deserializer, MapAccess, SeqAccess, Visitor};
+
+    /// Zero-allocation strict JSON drain: uses `deserialize_any` so skipped values reject lone
+    /// surrogates (`\uD800`) and out-of-range numbers (`1e999`) identically to `serde_json::Value`.
+    pub(crate) struct StrictSkip;
+    strict_map!('de, StrictSkip, StrictSkip, |map| {
+        while map.next_entry::<StrictSkip, StrictSkip>()?.is_some() {}
+        Ok(StrictSkip)
+    });
+
+    /// Zero-copy JSON object key borrowing unescaped keys directly from the input slice.
+    pub(crate) struct KeyStr<'a>(pub(crate) Cow<'a, str>);
+    impl<'de> Deserialize<'de> for KeyStr<'de> {
+        fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+            struct V;
+            impl<'de> Visitor<'de> for V {
+                type Value = KeyStr<'de>;
+                fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result { f.write_str("a string key") }
+                fn visit_borrowed_str<E: de::Error>(self, v: &'de str) -> Result<Self::Value, E> { Ok(KeyStr(Cow::Borrowed(v))) }
+                fn visit_str<E: de::Error>(self, v: &str) -> Result<Self::Value, E> { Ok(KeyStr(Cow::Owned(v.to_owned()))) }
+                fn visit_string<E: de::Error>(self, v: String) -> Result<Self::Value, E> { Ok(KeyStr(Cow::Owned(v))) }
+            }
+            d.deserialize_str(V)
         }
-        rest = &after[end..];
     }
-}
 
-/// Extracts all referenced blob IDs from a single document row into `out`.
-#[cfg(target_arch = "wasm32")]
-pub(crate) fn extract_doc_blob_refs(raw: &str, out: &mut std::collections::HashSet<String>) {
-    extract_uri_blob_refs(raw, out);
-    if let Ok(v) = serde_json::from_str::<serde_json::Value>(raw) {
-        collect_json_blob_refs(&v, out);
+    fn has_blob_hint(raw: &str) -> bool { raw.contains("blob") || raw.contains("\\u") || raw.contains("\\U") }
+    fn push_uri_prefix(s: &str, out: &mut Vec<Option<String>>) {
+        if let Some(id) = s.strip_prefix("blob:").filter(|id| !id.is_empty()) { out.push(Some(id.to_owned())); }
     }
-}
 
-/// Extracts all referenced blob IDs from a single outbox row (including embedded `prompt_json` and
-/// `draft_json` strings) into `out`.
-#[cfg(target_arch = "wasm32")]
-pub(crate) fn extract_outbox_blob_refs(raw: &str, out: &mut std::collections::HashSet<String>) {
-    extract_uri_blob_refs(raw, out);
-    let Ok(v) = serde_json::from_str::<serde_json::Value>(raw) else { return };
-    collect_json_blob_refs(&v, out);
-    for nested in ["prompt_json", "draft_json"] {
-        if let Some(inner) = v.get(nested).and_then(serde_json::Value::as_str) {
-            extract_doc_blob_refs(inner, out);
+    #[derive(Clone, Copy)]
+    enum Scan { Any, Blob, Id, Ids, Outbox, Nested(usize) }
+    #[derive(Default)]
+    struct ScanCtx { staged: Vec<Option<String>>, nested: [Option<String>; 2] }
+    struct ScanSeed<'a>(&'a mut ScanCtx, Scan);
+
+    fn scan_map<'de, A: MapAccess<'de>>(mut map: A, ctx: &mut ScanCtx, mode: Scan) -> Result<(), A::Error> {
+        let (is_blob, is_outbox) = (matches!(mode, Scan::Blob), matches!(mode, Scan::Outbox));
+        let mut emitted: HashMap<String, (usize, usize)> = HashMap::new();
+        while let Some(KeyStr(k)) = map.next_key::<KeyStr<'de>>()? {
+            if !emitted.is_empty() && let Some((a, b)) = emitted.remove(&*k) {
+                for slot in &mut ctx.staged[a..b] { *slot = None; }
+            }
+            let (sub_mode, nest) = match &*k {
+                "blob" => (Scan::Blob, None),
+                "id" if is_blob => (Scan::Id, None),
+                "ids" if is_blob => (Scan::Ids, None),
+                "prompt_json" if is_outbox => (Scan::Nested(0), Some(0)),
+                "draft_json" if is_outbox => (Scan::Nested(1), Some(1)),
+                _ => (Scan::Any, None),
+            };
+            if let Some(i) = nest { ctx.nested[i] = None; }
+            let start = ctx.staged.len();
+            map.next_value_seed(ScanSeed(&mut *ctx, sub_mode))?;
+            if ctx.staged.len() > start { emitted.insert(k.into_owned(), (start, ctx.staged.len())); }
+        }
+        Ok(())
+    }
+
+    impl<'de> DeserializeSeed<'de> for ScanSeed<'_> {
+        type Value = ();
+        fn deserialize<D: Deserializer<'de>>(self, d: D) -> Result<(), D::Error> { d.deserialize_any(self) }
+    }
+    impl<'de> Visitor<'de> for ScanSeed<'_> {
+        strict_scalars!('de, (), ());
+        fn visit_str<E: de::Error>(self, s: &str) -> Result<(), E> {
+            match self.1 {
+                Scan::Blob | Scan::Id if !s.is_empty() => self.0.staged.push(Some(s.to_owned())),
+                Scan::Nested(slot) => self.0.nested[slot] = has_blob_hint(s).then(|| s.to_owned()),
+                _ => {}
+            }
+            push_uri_prefix(s, &mut self.0.staged);
+            Ok(())
+        }
+        fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<(), A::Error> {
+            let elem = if matches!(self.1, Scan::Ids) { Scan::Id } else { Scan::Any };
+            while seq.next_element_seed(ScanSeed(&mut *self.0, elem))?.is_some() {}
+            Ok(())
+        }
+        fn visit_map<A: MapAccess<'de>>(self, map: A) -> Result<(), A::Error> { scan_map(map, self.0, self.1) }
+    }
+
+    fn extract_uri_blob_refs(raw: &str, out: &mut HashSet<String>) {
+        let mut rest = raw;
+        while let Some(idx) = rest.find("blob:") {
+            let after = &rest[idx + 5..];
+            let end = after.bytes().take_while(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_')).count();
+            if end >= 16 { out.insert(after[..end].to_owned()); }
+            rest = &after[end..];
         }
     }
+
+    fn scan_json(raw: &str, mode: Scan, out: &mut HashSet<String>) {
+        extract_uri_blob_refs(raw, out);
+        if !has_blob_hint(raw) { return; }
+        let mut ctx = ScanCtx::default();
+        let mut de = serde_json::Deserializer::from_str(raw);
+        if de.deserialize_any(ScanSeed(&mut ctx, mode)).is_ok() && de.end().is_ok() {
+            out.extend(ctx.staged.into_iter().flatten());
+            for inner in ctx.nested.into_iter().flatten() { extract_doc_blob_refs(&inner, out); }
+        }
+    }
+
+    /// Extracts all referenced blob IDs from a single document row into `out`.
+    pub(crate) fn extract_doc_blob_refs(raw: &str, out: &mut HashSet<String>) { scan_json(raw, Scan::Any, out); }
+
+    /// Extracts all referenced blob IDs from a single outbox row (including embedded `prompt_json`
+    /// and `draft_json` strings) into `out`.
+    pub(crate) fn extract_outbox_blob_refs(raw: &str, out: &mut HashSet<String>) { scan_json(raw, Scan::Outbox, out); }
 }

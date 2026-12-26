@@ -218,6 +218,16 @@ fn says_the_models_are_loading_right_after_a_sign_in() {
     }
 }
 
+/// An integration no provider serves once the window ends, such as a web search key, lists every model (TS #71258).
+#[test]
+fn lists_every_model_once_an_integration_serving_none_had_time_to_discover() {
+    let kit = kit(90, 34);
+    model::show(&kit.local, Some("exa".into()));
+    kit.wait_for("Loading models…");
+    kit.app.advance(Duration::from_secs(10));
+    kit.wait_for("Claude Haiku");
+}
+
 /// Closing frees each dialog's select, which its own handlers reach only while it is open.
 #[test]
 fn closing_the_model_and_usage_dialogs_frees_their_rows() {

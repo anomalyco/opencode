@@ -4,37 +4,30 @@
 pub const FLAGS: &[&str] = &[
     "todo",
     "media_blob",
+    "session_asset",
     "artifacts",
     "console_watches",
     "model_promotions",
     "model_speeds",
     "full_codemode",
-    "codemode_wait",
     "codemode_repl",
-    "codemode_shell_timeout",
     "codemode_agents",
     "machines",
     "home_memory",
     "project_overlay",
     "opencode_api",
-    "compaction_jobs",
-    "session_tools",
     "sqlite_fts",
     "portkey",
     "bifrost",
-    "identity_status",
     "browser_stream_tunnel",
     "rich_media",
     "mcp_apps",
     "sidebar_multi_select",
-    "env_secrets",
 ];
 
 /// Flags only their own name turns on: `all`, `all_flags` and the build default leave them off.
 pub const OPT_IN_ONLY: &[&str] = &[
     "todo",
-    "codemode_wait",
-    "env_secrets",
     "model_speeds",
 ];
 

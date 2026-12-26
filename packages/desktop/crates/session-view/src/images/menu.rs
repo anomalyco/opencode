@@ -61,30 +61,101 @@ pub fn on_message<S: TimelineHost>(e: El, session: &str, message: &str) -> El {
 }
 
 /// A read-only host's menu: the image's items, at the pointer; nothing for a message alone.
-pub fn open_default<S: TimelineHost>(_s: &mut S, at: MenuAt, press: PointerPress, tx: &mut Tx) {
+pub fn open_default<S: TimelineHost>(s: &mut S, at: MenuAt, press: PointerPress, tx: &mut Tx) {
+    #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
+    {
+        open_default_impl(s, at, press, tx);
+    }
+    #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+    {
+        super::markdown::split_bridge::menu_open_default(s, at, press, tx);
+    }
+}
+
+pub(super) fn open_default_impl<S: TimelineHost>(_s: &mut S, at: MenuAt, press: PointerPress, tx: &mut Tx) {
     let Some(d) = at.image else { return };
     let menu = items().into_iter().fold(PopupMenu::new(), |m, (id, title)| m.item(PopupItem::new(id, title)));
     tx.popup_menu(menu, press, move |s: &mut S, picked, tx| {
         if let Some(id) = picked {
-            run(s, &d, id, tx);
+            run_impl(s, &d, id, tx);
         }
     });
 }
 
-/// Runs image item `id` on `d`. False when `id` isn't an image item.
-pub fn run<S: TimelineHost>(s: &mut S, d: &Dragged, id: &str, tx: &mut Tx) -> bool {
-    match id {
-        COPY => copy_image(s, d, tx),
-        SAVE => {
-            let Some((bytes, hint)) = s.media_store().image_bytes(d) else { return true };
-            let options = FileDialogOptions { title: opencode_i18n::t!("rune.image.save").trim_end_matches('\u{2026}').to_owned(), file_name: Some(save_file_name(&hint, &bytes)), ..Default::default() };
+mod ops {
+    use rune::{FileDialogOptions, Tx};
+
+    use super::super::MediaStore;
+    use crate::TimelineHost;
+
+    pub(super) trait MenuOps: 'static {
+        fn media_store(&self) -> &MediaStore;
+        fn save_file(&self, options: FileDialogOptions, bytes: std::sync::Arc<[u8]>, tx: &mut Tx);
+        #[cfg(not(target_arch = "wasm32"))]
+        fn open_file(&mut self, path: std::path::PathBuf);
+    }
+
+    const _: Option<&dyn MenuOps> = None;
+
+    impl<S: TimelineHost> MenuOps for S {
+        fn media_store(&self) -> &MediaStore { <S as TimelineHost>::media_store(self) }
+        #[cfg(not(target_arch = "wasm32"))]
+        fn save_file(&self, options: FileDialogOptions, bytes: std::sync::Arc<[u8]>, tx: &mut Tx) {
             tx.save_file(options, move |_: &mut S, answer, _| {
-                if let Ok(Some(path)) = answer
-                    && let Err(e) = std::fs::write(&path, &bytes)
-                {
-                    eprintln!("save image: {e}");
+                if let Ok(Some(path)) = answer {
+                    super::write_saved_image(&path, &bytes);
                 }
             });
+        }
+        #[cfg(target_arch = "wasm32")]
+        fn save_file(&self, options: FileDialogOptions, _bytes: std::sync::Arc<[u8]>, tx: &mut Tx) {
+            tx.save_file(options, |_: &mut S, _, _| {});
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        fn open_file(&mut self, path: std::path::PathBuf) {
+            <S as TimelineHost>::open_file(self, path);
+        }
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[inline(never)]
+fn write_saved_image(path: &Path, bytes: &[u8]) {
+    if let Err(e) = std::fs::write(path, bytes) {
+        std::io::Write::write_fmt(&mut std::io::stderr(), format_args!("save image: {e}\n")).ok();
+    }
+}
+
+/// Runs image item `id` on `d`. False when `id` isn't an image item.
+#[inline]
+pub fn run<S: TimelineHost>(s: &mut S, d: &Dragged, id: &str, tx: &mut Tx) -> bool {
+    #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
+    {
+        run_impl(s, d, id, tx)
+    }
+    #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+    {
+        super::markdown::split_bridge::menu_run(s, d, id, tx)
+    }
+}
+
+#[inline]
+pub(super) fn run_impl<S: TimelineHost>(s: &mut S, d: &Dragged, id: &str, tx: &mut Tx) -> bool {
+    run_inner(s, d, id, tx)
+}
+
+#[inline(never)]
+fn run_inner(s: &mut dyn ops::MenuOps, d: &Dragged, id: &str, tx: &mut Tx) -> bool {
+    match id {
+        COPY => copy_image(s.media_store(), d, tx),
+        SAVE => {
+            let Some((bytes, hint)) = s.media_store().image_bytes(d) else { return true };
+            let options = FileDialogOptions {
+                title: opencode_i18n::t!("rune.image.save").trim_end_matches('\u{2026}').to_owned(),
+                file_name: Some(save_file_name(&hint, &bytes)),
+                ..Default::default()
+            };
+            s.save_file(options, bytes, tx);
         }
         OPEN => {
             #[cfg(target_arch = "wasm32")]
@@ -103,8 +174,9 @@ pub fn run<S: TimelineHost>(s: &mut S, d: &Dragged, id: &str, tx: &mut Tx) -> bo
     true
 }
 
-fn copy_image<S: TimelineHost>(s: &S, d: &Dragged, tx: &mut Tx) {
-    if let Some(content) = clipboard(s, d) {
+#[inline(never)]
+fn copy_image(store: &super::MediaStore, d: &Dragged, tx: &mut Tx) {
+    if let Some(content) = clipboard_in(store, d) {
         tx.copy_rich(content);
         return;
     }
@@ -115,13 +187,13 @@ fn copy_image<S: TimelineHost>(s: &S, d: &Dragged, tx: &mut Tx) {
         // Clipboard API with a synchronous `ClipboardItem({ 'image/png': promise })` call that
         // preserves browser user activation. SVGs keep `Retention::Fixed` CPU pixels and fall
         // through to `Tx::copy_image`.
-        if let Some((bytes, _)) = s.media_store().image_bytes(d)
+        if let Some((bytes, _)) = store.image_bytes(d)
             && let Some(mime) = safe_raster_mime(&bytes)
             && web::copy_image_bytes_as_png(&bytes, mime)
         {
             return;
         }
-        if let Some(image) = copyable_image(s.media_store(), d) {
+        if let Some(image) = copyable_image(store, d) {
             tx.copy_image(&image);
         }
     }
@@ -129,8 +201,20 @@ fn copy_image<S: TimelineHost>(s: &S, d: &Dragged, tx: &mut Tx) {
 
 /// What Copy Image puts on the clipboard: the picture as PNG (macOS adds TIFF), and its file,
 /// so Messages, Slack and Preview paste the image and Finder pastes the file.
+#[inline]
 pub fn clipboard<S: TimelineHost>(s: &S, d: &Dragged) -> Option<ClipboardContent> {
-    let store = s.media_store();
+    #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
+    {
+        clipboard_in(s.media_store(), d)
+    }
+    #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+    {
+        super::markdown::split_bridge::menu_clipboard(s.media_store(), d)
+    }
+}
+
+#[inline(never)]
+pub(super) fn clipboard_in(store: &super::MediaStore, d: &Dragged) -> Option<ClipboardContent> {
     let (bytes, _) = store.image_bytes(d)?;
     let image = if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
         ClipboardImage::from_png(bytes.to_vec())?
@@ -223,7 +307,7 @@ pub fn reveal_with_system(path: &Path) -> bool {
     match harness_log::reveal(&path.to_string_lossy()) {
         Ok(_) => true,
         Err(e) => {
-            eprintln!("reveal {}: {e}", path.display());
+            std::io::Write::write_fmt(&mut std::io::stderr(), format_args!("reveal {}: {e}\n", path.display())).ok();
             false
         }
     }

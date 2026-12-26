@@ -65,13 +65,6 @@ impl<D> Operation<D> {
             Operation::UndoRewind { prior, .. } => Some(prior.clone()),
         }
     }
-
-    fn rollback(&self) -> Option<&Rollback<D>> {
-        match self {
-            Operation::Withdraw { .. } => None,
-            Operation::Rewind { rollback, .. } | Operation::Redo { rollback } | Operation::UndoRewind { rollback, .. } => Some(rollback),
-        }
-    }
 }
 
 /// An operation whose request failed but which the server may still have taken.
@@ -300,28 +293,25 @@ impl<D: Clone> SessionRevert<D> {
     }
 
     fn succeed(&mut self, attempt: Attempt) -> Effects<Effect<D>> {
-        let State::Running { attempt: a, operation, .. } = &self.state else { return Effects::none() };
+        let State::Running { attempt: a, .. } = &self.state else { return Effects::none() };
         if *a != attempt {
             return Effects::none();
         }
-        match operation.clone() {
-            Operation::Withdraw { message, draft } => {
-                self.state = State::Idle;
-                Effects::one(Effect::RestoreMessage { message, draft })
-            }
+        let State::Running { operation, .. } = std::mem::replace(&mut self.state, State::Idle) else {
+            return Effects::none();
+        };
+        match operation {
+            Operation::Withdraw { message, draft } => Effects::one(Effect::RestoreMessage { message, draft }),
             Operation::Rewind { message, prior, draft, .. } => {
                 self.state = State::Restored { attempt, boundary: message, prior, draft };
                 Effects::none()
             }
-            Operation::Redo { .. } | Operation::UndoRewind { .. } => {
-                self.state = State::Idle;
-                Effects::none()
-            }
+            Operation::Redo { .. } | Operation::UndoRewind { .. } => Effects::none(),
         }
     }
 
     fn fail(&mut self, attempt: Attempt, why: String, now: f64) -> Effects<Effect<D>> {
-        let State::Running { attempt: a, operation, echoed, .. } = &self.state else { return Effects::none() };
+        let State::Running { attempt: a, echoed, .. } = &self.state else { return Effects::none() };
         if *a != attempt {
             return Effects::none();
         }
@@ -330,21 +320,26 @@ impl<D: Clone> SessionRevert<D> {
         if *echoed {
             return self.succeed(attempt);
         }
+        let State::Running { operation, .. } = std::mem::replace(&mut self.state, State::Idle) else {
+            return Effects::none();
+        };
         // A request that failed sends no echo.
-        let operation = operation.clone();
         if let Some(echo) = operation.echo()
             && let Some(at) = self.echoes.iter().rposition(|e| *e == echo)
         {
             self.echoes.remove(at);
         }
-        let rollback = operation.rollback().cloned();
         let due = now + DOUBT_SECS;
-        self.state = match operation {
-            Operation::Rewind { message, prior, draft, restored, .. } => {
-                State::Doubtful { attempt, doubt: Doubt::Rewind { boundary: message, prior, draft, restored }, due }
+        let rollback = match operation {
+            Operation::Rewind { message, prior, draft, restored, rollback } => {
+                self.state = State::Doubtful { attempt, doubt: Doubt::Rewind { boundary: message, prior, draft, restored }, due };
+                Some(rollback)
             }
-            Operation::Withdraw { message, draft } => State::Doubtful { attempt, doubt: Doubt::Withdraw { message, draft }, due },
-            Operation::Redo { .. } | Operation::UndoRewind { .. } => State::Idle,
+            Operation::Withdraw { message, draft } => {
+                self.state = State::Doubtful { attempt, doubt: Doubt::Withdraw { message, draft }, due };
+                None
+            }
+            Operation::Redo { rollback } | Operation::UndoRewind { rollback, .. } => Some(rollback),
         };
         Effects::one(Effect::Undo { rollback, why })
     }

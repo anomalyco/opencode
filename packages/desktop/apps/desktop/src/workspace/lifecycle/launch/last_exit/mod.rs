@@ -25,9 +25,11 @@
 //! Explicit lifecycle machine matching Official's
 //! `packages/desktop/src/main/windows/recovery-machine.ts` (`RecoveryIncident` `terminated`).
 #![cfg_attr(not(target_arch = "wasm32"), allow(unsafe_code))]
-#![cfg_attr(target_arch = "wasm32", allow(dead_code))]
 
+#[cfg(not(target_arch = "wasm32"))]
 mod codec;
+#[cfg(not(target_arch = "wasm32"))]
+mod drill;
 #[cfg(not(target_arch = "wasm32"))]
 mod fault_log;
 #[cfg(not(target_arch = "wasm32"))]
@@ -37,25 +39,38 @@ mod place;
 
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) use codec::{decode_record, encode_record};
-pub use codec::hash_session;
 #[cfg(not(target_arch = "wasm32"))]
-use codec::decode_raw_fields;
+use codec::{decode_raw_fields, hash_session};
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) use fault_log::format_utc_iso;
 
+#[cfg(not(target_arch = "wasm32"))]
 pub(super) const SKIP_MAGIC: u32 = 0x534B_4950; // "SKIP"
+#[cfg(not(target_arch = "wasm32"))]
 pub const RECORD_BYTES: usize = 64;
+#[cfg(not(target_arch = "wasm32"))]
 pub(super) const SKIP_BYTES: usize = 16;
 
+#[cfg(not(target_arch = "wasm32"))]
 pub(super) const TAG_CLEAN: u8 = 0;
+#[cfg(not(target_arch = "wasm32"))]
 pub(super) const TAG_RUNNING: u8 = 1;
+#[cfg(not(target_arch = "wasm32"))]
 pub(super) const TAG_OUT_OF_MEMORY: u8 = 2;
+#[cfg(not(target_arch = "wasm32"))]
 pub(super) const TAG_STACK_OVERFLOW: u8 = 3;
+#[cfg(not(target_arch = "wasm32"))]
 pub(super) const TAG_FATAL: u8 = 4;
 
+#[cfg(not(target_arch = "wasm32"))]
 pub const FLAG_HEAP_ALLOC: u8 = 1;
+#[cfg(not(target_arch = "wasm32"))]
 pub const FLAG_OS_EXCEPTION: u8 = 2;
+#[cfg(not(target_arch = "wasm32"))]
 pub const FLAG_PANIC: u8 = 3;
 
 /// Why the previous process ended, recorded only when that process observed the cause itself.
+#[cfg(not(target_arch = "wasm32"))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Reason {
     OutOfMemory,
@@ -64,12 +79,13 @@ pub enum Reason {
 }
 
 /// What `<data>/last-exit.bin` held from the previous session when this one opened it.
+#[cfg(not(target_arch = "wasm32"))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Previous {
     /// First launch, unreadable record, or the previous session quit cleanly (`tag = 0`).
     Clean,
     /// Previous session left `tag = 1` (`Running`): external kill or power loss; never guessed.
-    Interrupted { pid: u32, seq: u64 },
+    Interrupted { pid: u32, seq: u64, recorded_at_ms: Option<u64> },
     /// Previous session wrote a verified fatal reason before exiting.
     Ended {
         reason: Reason,
@@ -82,10 +98,12 @@ pub enum Previous {
         session_hash: u64,
         consecutive: u32,
         opened_home: bool,
+        recorded_at_ms: Option<u64>,
     },
 }
 
 /// Session lifecycle of the exit record (`packages/desktop/src/main/windows/recovery-machine.ts`).
+#[cfg(not(target_arch = "wasm32"))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum State {
     /// Before Frame 1 presents: no descriptor kept open, zero pre-frame I/O.
@@ -96,6 +114,7 @@ pub enum State {
     Closed { seq: u64 },
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Event {
     Opened { seq: u64, previous: Previous },
@@ -103,12 +122,14 @@ pub enum Event {
     CleanQuit,
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Effect {
     WriteRunning { seq: u64 },
     WriteClean { seq: u64 },
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 pub fn step(state: &mut State, event: Event) -> Option<Effect> {
     match (*state, event) {
         (State::Unopened, Event::Opened { seq, previous }) => {
@@ -132,6 +153,7 @@ pub fn step(state: &mut State, event: Event) -> Option<Effect> {
 }
 
 /// Readiness of `<data>/last-exit.bin` when a window polls for the previous session's outcome.
+#[cfg(not(target_arch = "wasm32"))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PollPrevious {
     /// Post-Frame-1 open on the task pool is still in flight.
@@ -147,8 +169,10 @@ pub enum PollPrevious {
 /// Latches `TERMINAL_RECORDED` only when the main thread actually unwinds due to an uncaught
 /// panic, keeping caught main-thread panics (e.g. `catch_unwind` around GPU device-loss recovery)
 /// tentative so clean exit (`mark_clean`) and later fatal OS signals are never blocked.
+#[cfg(not(target_arch = "wasm32"))]
 pub struct MainUnwindGuard(());
 
+#[cfg(not(target_arch = "wasm32"))]
 impl MainUnwindGuard {
     pub fn arm() -> Self {
         Self(())
@@ -165,21 +189,13 @@ impl Drop for MainUnwindGuard {
 }
 
 #[cfg(target_arch = "wasm32")]
-pub fn init_hooks() {}
-#[cfg(target_arch = "wasm32")]
 pub fn presented() {}
-#[cfg(target_arch = "wasm32")]
-pub fn mark_clean() {}
 #[cfg(target_arch = "wasm32")]
 pub fn note_restoring_session(_id: &str) {}
 #[cfg(target_arch = "wasm32")]
 pub fn take_skip_restore(_id: &str) -> bool { false }
 #[cfg(target_arch = "wasm32")]
 pub fn set_active_session(_id: Option<&str>) {}
-#[cfg(target_arch = "wasm32")]
-pub fn poll_previous() -> PollPrevious { PollPrevious::Taken }
-#[cfg(target_arch = "wasm32")]
-pub fn peek_previous() -> Option<Previous> { None }
 #[cfg(target_arch = "wasm32")]
 pub fn poll_debug_drill() {}
 
@@ -204,16 +220,14 @@ mod imp {
     use core::alloc::{GlobalAlloc, Layout};
     use std::io::Read as _;
     use std::path::Path;
-    #[cfg(debug_assertions)]
-    use std::path::PathBuf;
     use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU32, AtomicU64, AtomicU8, Ordering};
     use std::sync::{Mutex, OnceLock};
     use std::thread::ThreadId;
 
     use super::os::{
         EncodedPaths, LeaseProbe, arm_fault_log, close_raw, commit_short_and_avail,
-        encode_fault_record, install_os_hooks, into_raw_fd, is_valid_raw_fd, open_file,
-        open_raw_emergency, pid_alive, prepare_fault_log_dir, raw_pid, read_raw,
+        encode_fault_record, install_os_hooks, into_raw_fd, is_valid_raw_fd, now_unix_ms,
+        open_file, open_raw_emergency, pid_alive, prepare_fault_log_dir, raw_pid, read_raw,
         reserve_main_stack_guarantee, try_lock_profile_lease, write_raw,
         write_raw_truncate_emergency, write_skip_sentinel,
     };
@@ -416,14 +430,8 @@ mod imp {
     /// Whether this process holds the profile, once the storage has decided (at most 60 s: then
     /// as if it does, as before the lease).
     fn holds_profile_wait() -> bool {
-        let until = std::time::Instant::now() + std::time::Duration::from_secs(60);
-        loop {
-            match opencode_storage::holds_profile() {
-                Some(holds) => return holds,
-                None if std::time::Instant::now() >= until => return true,
-                None => std::thread::sleep(std::time::Duration::from_millis(20)),
-            }
-        }
+        const WAIT_LIMIT: std::time::Duration = std::time::Duration::from_secs(60);
+        opencode_storage::wait_holds_profile(WAIT_LIMIT).unwrap_or(true)
     }
 
     pub fn presented() {
@@ -457,10 +465,10 @@ mod imp {
         let read_all = file.read(&mut raw).ok() == Some(RECORD_BYTES);
         let opened_home = SKIPPED_HASH.load(Ordering::Acquire) != 0;
         let (previous, prev_seq) = if read_all {
-            if let Some((tag, _, _, _, _, _, _, sh, cons)) = decode_raw_fields(&raw) {
-                PREV_TAG.store(tag, Ordering::Release);
-                PREV_HASH.store(sh, Ordering::Release);
-                PREV_CONSECUTIVE.store(cons, Ordering::Release);
+            if let Some(prev) = decode_raw_fields(&raw) {
+                PREV_TAG.store(prev.tag, Ordering::Release);
+                PREV_HASH.store(prev.session_hash, Ordering::Release);
+                PREV_CONSECUTIVE.store(prev.consecutive, Ordering::Release);
             }
             decode_record(&raw, opened_home).unwrap_or((Previous::Clean, 0))
         } else {
@@ -478,7 +486,7 @@ mod imp {
         if let Some(Effect::WriteRunning { seq }) = effect {
             let fd = into_raw_fd(file);
             if !TERMINAL_RECORDED.load(Ordering::Acquire) {
-                let buf = encode_record(TAG_RUNNING, 0, 0, raw_pid(), 0, u64::MAX, seq, 0, 0);
+                let buf = encode_record(TAG_RUNNING, 0, 0, raw_pid(), 0, u64::MAX, seq, 0, 0, now_unix_ms());
                 write_raw(fd, &buf);
             }
             RECORD_FD.store(fd, Ordering::Release);
@@ -487,7 +495,7 @@ mod imp {
                 crate::storage::wake_all();
             }
             #[cfg(debug_assertions)]
-            maybe_start_drill();
+            super::drill::maybe_start_drill();
         }
     }
 
@@ -506,7 +514,7 @@ mod imp {
                 if let Some(paths) = PATHS.get() {
                     std::fs::remove_file(&paths.skip).ok();
                 }
-                let buf = encode_record(TAG_CLEAN, 0, 0, raw_pid(), 0, u64::MAX, seq, 0, 0);
+                let buf = encode_record(TAG_CLEAN, 0, 0, raw_pid(), 0, u64::MAX, seq, 0, 0, now_unix_ms());
                 write_raw(fd, &buf);
             }
         }
@@ -631,22 +639,21 @@ mod imp {
                     opened_temp = true;
                     let mut existing = [0u8; RECORD_BYTES];
                     if read_raw(fd, &mut existing)
-                        && let Some((pt, _, _, ppid, _, _, pseq, psh, pcons)) =
-                            decode_raw_fields(&existing)
+                        && let Some(prev) = decode_raw_fields(&existing)
                     {
                         if holds.is_none()
-                            && pt == TAG_RUNNING
-                            && ppid != 0
-                            && ppid != self_pid
-                            && pid_alive(ppid)
+                            && prev.tag == TAG_RUNNING
+                            && prev.pid != 0
+                            && prev.pid != self_pid
+                            && pid_alive(prev.pid)
                         {
                             close_raw(fd);
                             return;
                         }
-                        prev_tag = pt;
-                        prev_hash = psh;
-                        prev_cons = pcons;
-                        seq = pseq.wrapping_add(1);
+                        prev_tag = prev.tag;
+                        prev_hash = prev.session_hash;
+                        prev_cons = prev.consecutive;
+                        seq = prev.seq.wrapping_add(1);
                     } else {
                         seq = 1;
                     }
@@ -681,6 +688,7 @@ mod imp {
             seq,
             session_hash,
             consecutive,
+            now_unix_ms(),
         );
         if !terminal && TERMINAL_RECORDED.load(Ordering::Acquire) {
             if opened_temp {
@@ -711,8 +719,17 @@ mod imp {
         let prev = std::panic::take_hook();
         std::panic::set_hook(Box::new(move |info| {
             let on_main = MAIN_TID.get().is_some_and(|&tid| tid == std::thread::current().id());
-            if on_main && !is_blocked_by_peer(opencode_storage::holds_profile()) {
-                super::fault_log::write_panic(info);
+            // Only let a worker panic start a fresh `last-fault.txt` when the previous session
+            // exited cleanly so it cannot overwrite an unexported fault log left by an interrupted
+            // (`TAG_RUNNING`) or fatal prior session; once this process has already written
+            // `last-fault.txt`, worker panics may still append.
+            let allow_fault_log = !is_blocked_by_peer(opencode_storage::holds_profile())
+                && (on_main
+                    || super::os::fault_log_written_this_process()
+                    || (PREV_LOADED.load(Ordering::Acquire)
+                        && PREV_TAG.load(Ordering::Acquire) == TAG_CLEAN));
+            if allow_fault_log {
+                super::fault_log::write_panic(info, on_main);
             }
             // Record tentatively even on the main thread so a panic caught by `catch_unwind`
             // (e.g. GPU device-loss recovery) never permanently latches `TERMINAL_RECORDED`.
@@ -723,62 +740,12 @@ mod imp {
         }));
     }
 
-    #[cfg(debug_assertions)]
-    static MAIN_DRILL_PENDING: AtomicU8 = AtomicU8::new(0);
-
-    pub fn poll_debug_drill() {
-        #[cfg(debug_assertions)]
-        if MAIN_DRILL_PENDING.swap(0, Ordering::AcqRel) == 1 {
-            panic!("crash-drill main panic");
-        }
-    }
-
-    /// Proof-only crash drill on a scratch root: triple-gated by `#[cfg(debug_assertions)]`,
-    /// `build_channel() == "local"`, and `dirs::rooted()`.
-    #[cfg(debug_assertions)]
-    fn maybe_start_drill() {
-        if crate::updater::build_channel() != "local" || !crate::dirs::rooted() {
-            return;
-        }
-        #[allow(clippy::disallowed_methods)]
-        let Some(kind) = std::env::var("OPENCODE_RUNE_CRASH_DRILL").ok() else { return };
-        let Some(root) = std::env::var_os("RUNE_DIRS_ROOT").map(PathBuf::from) else { return };
-        let stack_bytes = if kind == "stack-commit" { 8 << 20 } else { 1 << 20 };
-        let go = root.join("drill.go");
-        std::thread::Builder::new().name("crash-drill".into()).stack_size(stack_bytes).spawn(move || {
-            super::os::wait_drill_go(&go);
-            match kind.as_str() {
-                "heap" => {
-                    let mut v = Vec::<u8>::new();
-                    v.reserve_exact(16 << 20);
-                    std::hint::black_box(&mut v);
-                }
-                "stack-commit" | "stack-overflow" => {
-                    #[inline(never)]
-                    fn grow(depth: usize) -> u8 {
-                        let mut page = [depth as u8; 4096];
-                        let inner = if depth == 0 { 0 } else { grow(depth - 1) };
-                        page[depth & 4095] = page[depth & 4095].wrapping_add(inner);
-                        std::hint::black_box(&mut page)[0]
-                    }
-                    std::hint::black_box(grow(4096));
-                }
-                "panic-main" => MAIN_DRILL_PENDING.store(1, Ordering::Release),
-                "access-violation" => super::os::raise_access_violation(),
-                "panic-caught" => {
-                    std::panic::catch_unwind(|| panic!("caught background drill panic")).ok();
-                    std::fs::write(root.join("drill.caught"), "ok").ok();
-                }
-                _ => {}
-            }
-        })
-        .ok();
-    }
 }
 
 #[cfg(not(target_arch = "wasm32"))]
+pub use drill::poll_debug_drill;
+#[cfg(not(target_arch = "wasm32"))]
 pub use imp::{
     OomGuard, alloc_failed, init_hooks, mark_clean, mark_restore_settled, note_restoring_session,
-    peek_previous, poll_debug_drill, poll_previous, presented, set_active_session,
-    take_skip_restore,
+    peek_previous, poll_previous, presented, set_active_session, take_skip_restore,
 };

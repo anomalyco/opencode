@@ -21,18 +21,19 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use serde_json::{Map, Value, json};
 
 use crate::api::{Api, CompactionProtocol, LanguageProtocol, WebSocketProtocolSupport};
-use crate::classify::{ProviderFailureInput, classify_provider_failure, reported_code};
-use crate::error::{
-    AiError, AiErrorReason, NetworkDelivery, NetworkPhase, NetworkRecovery, ProviderProblem,
-    Result, TransportOperation, TransportType,
-};
+use crate::error::{AiError, AiErrorReason, ProviderProblem, Result};
 use crate::protocols::compaction::OpenAiResponsesCompaction;
+use crate::protocols::open_responses_channel::to_ws_response_create;
+pub(crate) use crate::protocols::open_responses_channel::{
+    OpenResponsesContinuationDriver, provider_failure,
+};
 use crate::protocols::openai_freeform::{self, CustomToolSpec};
 use crate::protocols::responses_reasoning::{Channel, ReasoningText};
 use crate::protocols::shared::{
-    adds_tools, apply_openai_request_ttl, effort_update, flatten_tools, json_number_f64,
-    mint_item_id, prompt_cache_key, reported_billing, resolve_effort_updates, subtract_tokens,
-    sum_tokens, tool_call_from_json_text, tool_result_text, tools_update, total_tokens,
+    adds_tools, apply_openai_request_ttl, can_finalize_tools, effort_update, flatten_tools,
+    json_number_f64, mint_item_id, prompt_cache_key, reported_billing, resolve_effort_updates,
+    subtract_tokens, sum_tokens, tool_call_from_json_text, tool_result_text, tools_update,
+    total_tokens,
 };
 use crate::schema::events::{
     EventStream, FinishEvent, RawEvent, ReasoningDeltaEvent, ReasoningEndEvent,
@@ -52,18 +53,13 @@ use crate::schema::tools::{
 };
 use crate::transport::ExecutedResponse;
 use crate::transport::sse::{SseOptions, SseStream};
-use crate::transport::websocket::{
-    ChannelCheckpoint, ChannelCreate, ChannelMode, ChannelObservation, WebSocketChannelDriver,
-    WebSocketChannelExecution,
-};
+use crate::transport::websocket::WebSocketChannelExecution;
 
 pub const OPENAI_RESPONSES_ADAPTER: &str = "openai-responses";
 pub const PATH: &str = "/responses";
 pub const WEBSOCKET_PROTOCOL_HEADER: &str = "responses_websockets=2026-02-06";
 pub const WEBSOCKET_ROTATE_AFTER: Duration = Duration::from_secs(55 * 60);
 const DEFAULT_EFFORT: &str = "medium";
-const WS_CHECKPOINT_PROTOCOL: &str = "open-responses.websocket.v1";
-const WS_CHECKPOINT_VERSION: u64 = 1;
 
 const OPENAI_TOOL_UPDATE_KINDS: &[ToolUpdateKind] = &[
     ToolUpdateKind::Add,
@@ -541,9 +537,41 @@ impl From<OpenAiResponsesOptions> for NativeOptions {
 /// OpenAI Responses protocol (`id = "openai-responses"`, HTTP SSE + WebSocket + compaction).
 pub struct OpenAiResponsesProtocol;
 
-/// Construct the OpenAI Responses [`Api`] handle (used by `providers::openai`, `providers::azure`, and `providers::opencode`).
+/// Construct the OpenAI Responses [`Api`] handle (used by `providers::openai`, `providers::opencode`, and `providers::cloudflare_ai_gateway`).
+#[cfg_attr(
+    not(any(
+        feature = "openai",
+        feature = "opencode",
+        feature = "cloudflare-ai-gateway"
+    )),
+    allow(dead_code)
+)]
 pub fn api() -> Api {
     Api::language("responses", Arc::new(OpenAiResponsesProtocol))
+}
+
+/// Build the base OpenAI Responses WebSocket channel configuration for a host (port of
+/// `OpenAIResponses.channelTransport`), leaving `enabled`, `url`, and `headers` unset.
+pub(crate) fn channel_support(
+    id: &'static str,
+    name: &'static str,
+    rotate_after: Option<Duration>,
+) -> WebSocketProtocolSupport {
+    WebSocketProtocolSupport {
+        rotate_after,
+        enabled: None,
+        url: None,
+        headers: None,
+        make_driver: Box::new(move |body| {
+            let ws_body = to_ws_response_create(body)?;
+            Ok(Box::new(OpenResponsesContinuationDriver::new(
+                id, name, ws_body,
+            )))
+        }),
+        decode_ws_stream: Box::new(|request, execution| {
+            decode_ws_frame_stream(request, execution, true)
+        }),
+    }
 }
 
 impl LanguageProtocol for OpenAiResponsesProtocol {
@@ -576,21 +604,17 @@ impl LanguageProtocol for OpenAiResponsesProtocol {
     }
 
     fn websocket_support(&self) -> Option<WebSocketProtocolSupport> {
-        Some(WebSocketProtocolSupport {
-            rotate_after: Some(WEBSOCKET_ROTATE_AFTER),
-            default_headers: vec![("openai-beta".into(), WEBSOCKET_PROTOCOL_HEADER.to_owned())],
-            make_driver: Box::new(|body| {
-                let ws_body = to_ws_response_create(body)?;
-                Ok(Box::new(OpenResponsesContinuationDriver::new(
-                    OPENAI_RESPONSES_ADAPTER,
-                    "OpenAI Responses",
-                    ws_body,
-                )))
-            }),
-            decode_ws_stream: Box::new(|request, execution| {
-                decode_ws_frame_stream(request, execution, true)
-            }),
-        })
+        let mut support = channel_support(
+            OPENAI_RESPONSES_ADAPTER,
+            "OpenAI Responses",
+            Some(WEBSOCKET_ROTATE_AFTER),
+        );
+        support.headers = Some(Box::new(|headers| {
+            headers
+                .entry("openai-beta".into())
+                .or_insert_with(|| WEBSOCKET_PROTOCOL_HEADER.to_owned());
+        }));
+        Some(support)
     }
 
     fn compaction(&self) -> Option<Arc<dyn CompactionProtocol>> {
@@ -1231,11 +1255,11 @@ fn lower_media(
     let mime = part.media.media_type.to_ascii_lowercase();
     // Inline audio goes as an `input_audio` data URL; headerless PCM also needs its sample rate.
     if mime.starts_with("audio/")
-        && let Some(inline) = part.media.inline()
+        && let Some(data_url) = part.media.inline_data_url()
     {
         let mut obj = Map::new();
         obj.insert("type".into(), Value::String("input_audio".into()));
-        obj.insert("audio_url".into(), Value::String(inline.data_url));
+        obj.insert("audio_url".into(), Value::String(data_url));
         if mime == "audio/pcm" {
             let mut format = Map::new();
             format.insert("type".into(), Value::String("audio/pcm".into()));
@@ -1302,17 +1326,8 @@ fn tool_file_to_media_part(
     mime: &str,
     filename: Option<&str>,
 ) -> MediaPart {
-    let asset = if let Some(u) = uri {
-        if let Some(parsed) = MediaAsset::parse_data_url(u) {
-            parsed
-        } else {
-            MediaAsset::from_url(u).media_type(mime)
-        }
-    } else if let Some(d) = data {
-        MediaAsset::from_base64(d, mime)
-    } else {
-        MediaAsset::from_base64("", mime)
-    };
+    let asset = MediaAsset::from_tool_file(uri, data, mime)
+        .unwrap_or_else(|| MediaAsset::from_base64("", mime));
     let mut part = MediaPart::new(asset);
     if let Some(f) = filename {
         part.filename = Some(f.to_owned());
@@ -2604,7 +2619,6 @@ impl ResponsesParser {
                         name: name.clone(),
                         namespace: namespace.clone(),
                         text: initial_input.clone(),
-                        input: None,
                     }));
                 }
                 self.tool_order.push(item_id.clone());
@@ -2655,7 +2669,6 @@ impl ResponsesParser {
                 name: tool.name.clone(),
                 namespace: tool.namespace.clone(),
                 text: suffix.to_owned(),
-                input: None,
             }));
         } else if let Some(d) = delta
             && !d.is_empty()
@@ -2667,7 +2680,6 @@ impl ResponsesParser {
                 name: tool.name.clone(),
                 namespace: tool.namespace.clone(),
                 text: d.to_owned(),
-                input: None,
             }));
         }
     }
@@ -2706,7 +2718,6 @@ impl ResponsesParser {
             name: tool.name.clone(),
             namespace: tool.namespace.clone(),
             text: suffix.to_owned(),
-            input: None,
         }));
         if let Some(raw_text) = streamed {
             let (parsed_json, header) = openai_freeform::parse(spec, &raw_text);
@@ -2752,12 +2763,15 @@ impl ResponsesParser {
         let (tool_name, input_val): (&str, Value) = match item_type {
             "web_search_call" => (
                 "web_search",
-                item.get("action").cloned().unwrap_or_else(|| json!({})),
+                item.get("action")
+                    .filter(|v| !v.is_null())
+                    .cloned()
+                    .unwrap_or_else(|| json!({})),
             ),
             "file_search_call" => (
                 "file_search",
                 json!({
-                    "queries": item.get("queries").cloned().unwrap_or_else(|| json!([]))
+                    "queries": item.get("queries").filter(|v| !v.is_null()).cloned().unwrap_or_else(|| json!([]))
                 }),
             ),
             "code_interpreter_call" => (
@@ -2777,11 +2791,17 @@ impl ResponsesParser {
             ),
             "web_search_preview_call" if self.is_openai => (
                 "web_search_preview",
-                item.get("action").cloned().unwrap_or_else(|| json!({})),
+                item.get("action")
+                    .filter(|v| !v.is_null())
+                    .cloned()
+                    .unwrap_or_else(|| json!({})),
             ),
             "computer_call" if self.is_openai => (
                 "computer_use",
-                item.get("action").cloned().unwrap_or_else(|| json!({})),
+                item.get("action")
+                    .filter(|v| !v.is_null())
+                    .cloned()
+                    .unwrap_or_else(|| json!({})),
             ),
             "image_generation_call" if self.is_openai => ("image_generation", json!({})),
             // Each `video_read` call and its output arrive as separate items. They're kept whole, frames and
@@ -3144,7 +3164,14 @@ impl ResponsesParser {
         is_completed: bool,
     ) -> Result<()> {
         let response_obj = event_obj.get("response").and_then(Value::as_object);
+        let incomplete_reason = response_obj
+            .and_then(|r| r.get("incomplete_details"))
+            .and_then(|d| d.get("reason"))
+            .and_then(Value::as_str);
         if is_completed {
+            let finalize_tools =
+                can_finalize_tools(map_finish_reason(true, incomplete_reason, false));
+            let had_started = self.started;
             if let Some(Value::Array(output_items)) = response_obj.and_then(|r| r.get("output")) {
                 for (index, raw_item) in output_items.iter().enumerate() {
                     let Some(item_obj) = raw_item.as_object() else {
@@ -3153,7 +3180,7 @@ impl ResponsesParser {
                     let item_id = self.resolve_item_id(item_obj, Some(index as u64))?;
                     let ty = item_obj.get("type").and_then(Value::as_str).unwrap_or("");
                     if ty == "compaction"
-                        && self.started
+                        && had_started
                         && !self.completed_compactions.contains(&item_id)
                     {
                         return Err(self.event_err(
@@ -3162,7 +3189,8 @@ impl ResponsesParser {
                         ));
                     }
                     let recoverable = ty == "compaction"
-                        || ((ty == "function_call" || ty == "custom_tool_call")
+                        || (finalize_tools
+                            && (ty == "function_call" || ty == "custom_tool_call")
                             && self.tools.contains_key(&item_id));
                     if !recoverable {
                         continue;
@@ -3170,13 +3198,15 @@ impl ResponsesParser {
                     self.on_output_item_done(events, item_obj, Some(index as u64))?;
                 }
             }
-            // Flush any remaining pending tool calls when provider omitted output_item.done.
-            let remaining: Vec<String> = self.tool_order.clone();
-            for key in remaining {
-                if self.tools.get(&key).is_some_and(|t| t.is_custom) {
-                    self.close_custom_tool(events, &key, None);
+            if finalize_tools {
+                // Flush any remaining pending tool calls when provider omitted output_item.done.
+                let remaining: Vec<String> = self.tool_order.clone();
+                for key in remaining {
+                    if self.tools.get(&key).is_some_and(|t| t.is_custom) {
+                        self.close_custom_tool(events, &key, None);
+                    }
+                    self.finish_tool(events, &key, None);
                 }
-                self.finish_tool(events, &key, None);
             }
         }
 
@@ -3202,38 +3232,8 @@ impl ResponsesParser {
             }));
         }
 
-        let incomplete_reason = response_obj
-            .and_then(|r| r.get("incomplete_details"))
-            .and_then(|d| d.get("reason"))
-            .and_then(Value::as_str);
-
-        let mut finish_reason = match incomplete_reason {
-            None => {
-                if self.has_function_call {
-                    FinishReason::ToolCalls
-                } else if !is_completed {
-                    FinishReason::Unknown
-                } else {
-                    FinishReason::Stop
-                }
-            }
-            Some("max_output_tokens") => FinishReason::Length,
-            Some("content_filter") => FinishReason::ContentFilter,
-            Some("reasoning_deadline_exceeded") => {
-                if self.has_function_call {
-                    FinishReason::ToolCalls
-                } else {
-                    FinishReason::Stop
-                }
-            }
-            Some(_) => {
-                if self.has_function_call {
-                    FinishReason::ToolCalls
-                } else {
-                    FinishReason::Unknown
-                }
-            }
-        };
+        let mut finish_reason =
+            map_finish_reason(is_completed, incomplete_reason, self.has_function_call);
 
         let mut raw_reason = incomplete_reason.map(str::to_owned);
         if self.refused && finish_reason == FinishReason::Stop {
@@ -3701,6 +3701,40 @@ pub(crate) fn map_usage(
     })
 }
 
+fn map_finish_reason(
+    is_completed: bool,
+    incomplete_reason: Option<&str>,
+    has_function_call: bool,
+) -> FinishReason {
+    match incomplete_reason {
+        None => {
+            if has_function_call {
+                FinishReason::ToolCalls
+            } else if !is_completed {
+                FinishReason::Unknown
+            } else {
+                FinishReason::Stop
+            }
+        }
+        Some("max_output_tokens") => FinishReason::Length,
+        Some("content_filter") => FinishReason::ContentFilter,
+        Some("reasoning_deadline_exceeded") => {
+            if has_function_call {
+                FinishReason::ToolCalls
+            } else {
+                FinishReason::Stop
+            }
+        }
+        Some(_) => {
+            if has_function_call {
+                FinishReason::ToolCalls
+            } else {
+                FinishReason::Unknown
+            }
+        }
+    }
+}
+
 fn content_filter_category(raw: Option<&Value>) -> Option<String> {
     let arr = raw?.as_array()?;
     let blocked: Vec<&Map<String, Value>> = arr
@@ -3742,82 +3776,6 @@ fn content_filter_category(raw: Option<&Value>) -> Option<String> {
         }
     }
     None
-}
-
-fn as_text(v: Option<&Value>) -> Option<String> {
-    match v? {
-        Value::String(s) if !s.is_empty() => Some(s.clone()),
-        Value::Number(n) => Some(n.to_string()),
-        _ => None,
-    }
-}
-
-pub(crate) fn error_detail(obj: &Map<String, Value>) -> (Option<String>, Option<String>) {
-    let raw = obj
-        .get("error")
-        .or_else(|| obj.get("response").and_then(|r| r.get("error")));
-    let nested_msg = match raw {
-        Some(Value::String(s)) if !s.is_empty() => Some(s.clone()),
-        Some(Value::Object(o)) => as_text(o.get("message")),
-        _ => None,
-    };
-    let nested_code = match raw {
-        Some(Value::Object(o)) => as_text(o.get("code")),
-        _ => None,
-    };
-    let message = as_text(obj.get("message")).or(nested_msg);
-    let code = as_text(obj.get("code")).or(nested_code);
-    (message, code)
-}
-
-pub(crate) fn provider_failure(obj: &Map<String, Value>, fallback: &str, body: &str) -> AiError {
-    let (msg, code) = error_detail(obj);
-    let summary = match (&code, &msg) {
-        (Some(c), Some(m)) => Some(format!("{c}: {m}")),
-        (None, Some(m)) => Some(m.clone()),
-        (Some(c), None) => Some(c.clone()),
-        (None, None) => None,
-    };
-    let message = summary.clone().unwrap_or_else(|| {
-        if body.trim() == "{}" {
-            fallback.to_owned()
-        } else {
-            body.to_owned()
-        }
-    });
-    let status = obj
-        .get("status")
-        .and_then(Value::as_u64)
-        .or_else(|| obj.get("status_code").and_then(Value::as_u64))
-        .and_then(|n| u16::try_from(n).ok());
-
-    let is_bare_error = obj.get("type").and_then(Value::as_str) == Some("error")
-        && obj.get("error").is_none()
-        && obj.get("response").is_none()
-        && summary.is_none()
-        && status.is_none();
-
-    if is_bare_error {
-        return AiError::new(
-            AiErrorReason::Provider {
-                problem: ProviderProblem::Internal,
-                retry_after: None,
-            },
-            message,
-        )
-        .with_body(Some(body.to_owned()))
-        .with_code(reported_code(Some(body), None));
-    }
-
-    classify_provider_failure(ProviderFailureInput {
-        message,
-        status,
-        raw_body: Some(body.to_owned()),
-        data: None,
-        http: None,
-        retry_after_ms: None,
-        rate_limit: None,
-    })
 }
 
 fn decode_sse_stream(
@@ -3957,531 +3915,6 @@ pub(crate) fn decode_ws_frame_stream(
     EventStream::new(stream)
 }
 
-// =============================================================================
-// WebSocket Channel & Continuation Driver (`open-responses-channel.ts` & `continuation.ts`)
-// =============================================================================
-
-/// Convert an HTTP `/responses` JSON body into a WebSocket `response.create` payload,
-/// stripping HTTP-only fields (`stream`, `stream_options`, `background`).
-pub(crate) fn to_ws_response_create(body: &Map<String, Value>) -> Result<Map<String, Value>> {
-    let mut out = Map::new();
-    out.insert("type".into(), Value::String("response.create".into()));
-    for (k, v) in body {
-        if matches!(k.as_str(), "stream" | "stream_options" | "background") {
-            continue;
-        }
-        out.insert(k.clone(), v.clone());
-    }
-    Ok(out)
-}
-
-/// WebSocket continuation driver for OpenAI Responses (`open-responses.websocket.v1`).
-pub(crate) struct OpenResponsesContinuationDriver {
-    id: &'static str,
-    name: &'static str,
-    request: Map<String, Value>,
-    response_id: Option<String>,
-    terminal: bool,
-    output: Vec<Value>,
-}
-
-impl OpenResponsesContinuationDriver {
-    pub(crate) fn new(
-        id: &'static str,
-        name: &'static str,
-        mut request: Map<String, Value>,
-    ) -> Self {
-        request.remove("previous_response_id");
-        Self {
-            id,
-            name,
-            request,
-            response_id: None,
-            terminal: false,
-            output: Vec::new(),
-        }
-    }
-
-    fn observe_base(
-        &mut self,
-        frame: &str,
-        obj: &Map<String, Value>,
-    ) -> Result<ChannelObservation> {
-        let event_type = obj.get("type").and_then(Value::as_str).unwrap_or("");
-        if self.terminal {
-            return Err(AiError::invalid_output(
-                self.id,
-                format!("{} emitted {event_type} after a terminal event", self.name),
-                Some(frame.to_owned()),
-            ));
-        }
-        if event_type == "error" {
-            self.terminal = true;
-            return Ok(ChannelObservation::ProviderFailure {
-                error: provider_failure(obj, &format!("{} stream error", self.name), frame),
-            });
-        }
-        if event_type == "response.failed" {
-            self.terminal = true;
-            if let Some(ref current_id) = self.response_id
-                && let Some(ev_id) = obj
-                    .get("response")
-                    .and_then(|r| r.get("id"))
-                    .and_then(Value::as_str)
-                && ev_id != current_id
-            {
-                return Err(AiError::invalid_output(
-                    self.id,
-                    format!("{} response ID changed during execution", self.name),
-                    Some(frame.to_owned()),
-                ));
-            }
-            return Ok(ChannelObservation::ProviderFailure {
-                error: provider_failure(obj, &format!("{} response failed", self.name), frame),
-            });
-        }
-        if event_type == "response.created" {
-            if self.response_id.is_some() {
-                return Err(AiError::invalid_output(
-                    self.id,
-                    format!("{} emitted duplicate response.created", self.name),
-                    Some(frame.to_owned()),
-                ));
-            }
-            let Some(created) = obj
-                .get("response")
-                .and_then(|r| r.get("id"))
-                .and_then(Value::as_str)
-                .filter(|s| !s.is_empty())
-            else {
-                return Err(AiError::invalid_output(
-                    self.id,
-                    format!("{} response.created is missing response.id", self.name),
-                    Some(frame.to_owned()),
-                ));
-            };
-            self.response_id = Some(created.to_owned());
-            return Ok(ChannelObservation::Frame {
-                frame: frame.to_owned(),
-            });
-        }
-        if !event_type.starts_with("response.") {
-            return Ok(ChannelObservation::Frame {
-                frame: frame.to_owned(),
-            });
-        }
-        let Some(ref current_id) = self.response_id else {
-            return Err(AiError::invalid_output(
-                self.id,
-                format!("{} emitted {event_type} before response.created", self.name),
-                Some(frame.to_owned()),
-            ));
-        };
-        if let Some(ev_id) = obj
-            .get("response")
-            .and_then(|r| r.get("id"))
-            .and_then(Value::as_str)
-            && ev_id != current_id
-        {
-            return Err(AiError::invalid_output(
-                self.id,
-                format!("{} response ID changed during execution", self.name),
-                Some(frame.to_owned()),
-            ));
-        }
-        if event_type == "response.completed" {
-            self.terminal = true;
-            return Ok(ChannelObservation::Completed {
-                frame: frame.to_owned(),
-                checkpoint: None,
-            });
-        }
-        if event_type == "response.incomplete" {
-            self.terminal = true;
-            return Ok(ChannelObservation::Incomplete {
-                frame: frame.to_owned(),
-            });
-        }
-        Ok(ChannelObservation::Frame {
-            frame: frame.to_owned(),
-        })
-    }
-}
-
-impl WebSocketChannelDriver for OpenResponsesContinuationDriver {
-    fn create(&mut self, checkpoint: Option<&ChannelCheckpoint>) -> Result<ChannelCreate> {
-        self.output.clear();
-        self.response_id = None;
-        self.terminal = false;
-
-        if let Some(cp) = checkpoint
-            && cp.protocol == WS_CHECKPOINT_PROTOCOL
-            && let Some(prev) = decode_ws_checkpoint(&cp.value)
-            && let Some(delta) = incremental_delta(&self.request, &prev)
-        {
-            let mut msg = self.request.clone();
-            msg.insert("input".into(), Value::Array(delta));
-            msg.insert(
-                "previous_response_id".into(),
-                Value::String(prev.response_id),
-            );
-            let text = serde_json::to_string(&msg).map_err(|e| {
-                AiError::invalid_request(format!("Failed to serialize WS create: {e}"))
-            })?;
-            return Ok(ChannelCreate {
-                message: text,
-                mode: ChannelMode::Incremental,
-            });
-        }
-
-        let text = serde_json::to_string(&self.request)
-            .map_err(|e| AiError::invalid_request(format!("Failed to serialize WS create: {e}")))?;
-        Ok(ChannelCreate {
-            message: text,
-            mode: ChannelMode::Full,
-        })
-    }
-
-    fn observe(&mut self, create: &ChannelCreate, frame: &str) -> Result<ChannelObservation> {
-        // Fast path for high-frequency non-terminal frames (e.g. output_text / reasoning / tool-args
-        // deltas): peek only `type` and optional `response.id` via borrowed deserialization, avoiding
-        // full `serde_json::Value` tree materialization on every WebSocket delta frame.
-        #[derive(Deserialize)]
-        struct WsResponseId<'a> {
-            #[serde(default, borrow)]
-            id: Option<Cow<'a, str>>,
-        }
-        #[derive(Deserialize)]
-        struct WsFramePeek<'a> {
-            #[serde(rename = "type", default, borrow)]
-            event_type: Option<Cow<'a, str>>,
-            #[serde(default)]
-            response: Option<WsResponseId<'a>>,
-        }
-        if let Ok(peek) = serde_json::from_str::<WsFramePeek<'_>>(frame)
-            && let Some(event_type) = peek.event_type.as_deref()
-            && !matches!(
-                event_type,
-                "error"
-                    | "response.created"
-                    | "response.failed"
-                    | "response.completed"
-                    | "response.incomplete"
-                    | "response.output_item.done"
-            )
-        {
-            if self.terminal {
-                return Err(AiError::invalid_output(
-                    self.id,
-                    format!("{} emitted {event_type} after a terminal event", self.name),
-                    Some(frame.to_owned()),
-                ));
-            }
-            if !event_type.starts_with("response.") {
-                return Ok(ChannelObservation::Frame {
-                    frame: frame.to_owned(),
-                });
-            }
-            let Some(ref current_id) = self.response_id else {
-                return Err(AiError::invalid_output(
-                    self.id,
-                    format!("{} emitted {event_type} before response.created", self.name),
-                    Some(frame.to_owned()),
-                ));
-            };
-            if let Some(ev_id) = peek.response.as_ref().and_then(|r| r.id.as_deref())
-                && ev_id != current_id
-            {
-                return Err(AiError::invalid_output(
-                    self.id,
-                    format!("{} response ID changed during execution", self.name),
-                    Some(frame.to_owned()),
-                ));
-            }
-            return Ok(ChannelObservation::Frame {
-                frame: frame.to_owned(),
-            });
-        }
-
-        let parsed: Value = serde_json::from_str(frame).map_err(|err| {
-            AiError::invalid_output(
-                self.id,
-                format!("Invalid {} WebSocket event: {err}", self.name),
-                Some(frame.to_owned()),
-            )
-        })?;
-        let Value::Object(mut obj) = parsed else {
-            return Err(AiError::invalid_output(
-                self.id,
-                format!("Invalid {} WebSocket event: expected object", self.name),
-                Some(frame.to_owned()),
-            ));
-        };
-        if !obj.contains_key("type") {
-            if obj.get("error").is_some_and(|v| !v.is_null()) {
-                obj.insert("type".into(), Value::String("error".into()));
-            } else {
-                obj.insert("type".into(), Value::String("ignored".into()));
-            }
-        }
-        let obs = self.observe_base(frame, &obj)?;
-        if obj.get("type").and_then(Value::as_str) == Some("response.output_item.done")
-            && let Some(item) = obj.get("item").filter(|v| v.is_object())
-        {
-            self.output.push(item.clone());
-        }
-
-        match obs {
-            ChannelObservation::ProviderFailure { error } => {
-                let (_, rejection_code) = error_detail(&obj);
-                if rejection_code.as_deref() == Some("previous_response_not_found") {
-                    return Ok(rejected_observation(error, NetworkRecovery::RetryFull));
-                }
-                if rejection_code.as_deref() == Some("websocket_connection_limit_reached") {
-                    return Ok(rejected_observation(
-                        error,
-                        NetworkRecovery::RotateAndRetryFull,
-                    ));
-                }
-                if create.mode == ChannelMode::Incremental
-                    && matches!(error.reason(), AiErrorReason::InvalidRequest { .. })
-                {
-                    return Ok(rejected_observation(error, NetworkRecovery::RetryFull));
-                }
-                Ok(ChannelObservation::ProviderFailure { error })
-            }
-            ChannelObservation::Completed { frame, .. } => {
-                let has_trigger = self
-                    .request
-                    .get("input")
-                    .and_then(Value::as_array)
-                    .is_some_and(|arr| {
-                        arr.iter().any(|item| {
-                            item.get("type").and_then(Value::as_str) == Some("compaction_trigger")
-                        })
-                    });
-                if has_trigger {
-                    return Ok(ChannelObservation::Completed {
-                        frame,
-                        checkpoint: None,
-                    });
-                }
-                let resp_id = obj
-                    .get("response")
-                    .and_then(|r| r.get("id"))
-                    .and_then(Value::as_str)
-                    .filter(|s| !s.trim().is_empty());
-                let Some(resp_id) = resp_id else {
-                    return Ok(ChannelObservation::Completed {
-                        frame,
-                        checkpoint: None,
-                    });
-                };
-                let cp = ChannelCheckpoint {
-                    protocol: WS_CHECKPOINT_PROTOCOL.to_owned(),
-                    value: json!({
-                        "version": WS_CHECKPOINT_VERSION,
-                        "responseID": resp_id,
-                        "request": Value::Object(self.request.clone()),
-                        "output": Value::Array(self.output.clone()),
-                    }),
-                };
-                Ok(ChannelObservation::Completed {
-                    frame,
-                    checkpoint: Some(cp),
-                })
-            }
-            other => Ok(other),
-        }
-    }
-}
-
-fn rejected_observation(error: AiError, recovery: NetworkRecovery) -> ChannelObservation {
-    let message = error.message().to_owned();
-    let body = error.body().map(str::to_owned);
-    let http = error.http().cloned();
-    ChannelObservation::Rejected {
-        recovery,
-        error: AiError::new(
-            AiErrorReason::Network {
-                transport: TransportType::Websocket,
-                operation: TransportOperation::Read,
-                url: None,
-                phase: Some(NetworkPhase::Receive),
-                delivery: Some(NetworkDelivery::Rejected),
-                recovery: Some(recovery),
-            },
-            message,
-        )
-        .with_body(body)
-        .with_http(http),
-    }
-}
-
-struct WsCheckpointData {
-    response_id: String,
-    request: Map<String, Value>,
-    output: Vec<Value>,
-}
-
-fn decode_ws_checkpoint(val: &Value) -> Option<WsCheckpointData> {
-    let obj = val.as_object()?;
-    if obj.get("version").and_then(Value::as_u64) != Some(WS_CHECKPOINT_VERSION) {
-        return None;
-    }
-    let response_id = obj
-        .get("responseID")
-        .and_then(Value::as_str)
-        .filter(|s| !s.trim().is_empty())?
-        .to_owned();
-    let request = obj.get("request")?.as_object()?.clone();
-    let output = obj.get("output")?.as_array()?.clone();
-    Some(WsCheckpointData {
-        response_id,
-        request,
-        output,
-    })
-}
-
-fn canonical_ws_value(value: &Value) -> String {
-    match value {
-        Value::Array(arr) => {
-            let parts: Vec<String> = arr.iter().map(canonical_ws_value).collect();
-            format!("[{}]", parts.join(","))
-        }
-        Value::Object(map) => {
-            let mut keys: Vec<&String> = map.keys().collect();
-            keys.sort();
-            let parts: Vec<String> = keys
-                .into_iter()
-                .map(|k| {
-                    format!(
-                        "{}:{}",
-                        serde_json::to_string(k).unwrap_or_default(),
-                        canonical_ws_value(&map[k])
-                    )
-                })
-                .collect();
-            format!("{{{}}}", parts.join(","))
-        }
-        other => serde_json::to_string(other).unwrap_or_default(),
-    }
-}
-
-fn comparable_ws_item(value: &Value) -> Value {
-    let Some(obj) = value.as_object() else {
-        return value.clone();
-    };
-    let ty = obj.get("type").and_then(Value::as_str).unwrap_or("");
-    if ty == "message" && obj.get("role").and_then(Value::as_str) == Some("assistant") {
-        let mut out = Map::new();
-        out.insert("role".into(), Value::String("assistant".into()));
-        let content = match obj.get("content") {
-            Some(Value::Array(parts)) => Value::Array(
-                parts
-                    .iter()
-                    .map(|part| {
-                        if let Some(p) = part.as_object()
-                            && p.get("type").and_then(Value::as_str) == Some("output_text")
-                        {
-                            json!({
-                                "type": "output_text",
-                                "text": p.get("text").cloned().unwrap_or(Value::Null),
-                            })
-                        } else {
-                            part.clone()
-                        }
-                    })
-                    .collect(),
-            ),
-            Some(other) => other.clone(),
-            None => Value::Null,
-        };
-        out.insert("content".into(), content);
-        if let Some(phase) = obj.get("phase") {
-            out.insert("phase".into(), phase.clone());
-        }
-        return Value::Object(out);
-    }
-    if ty == "function_call" {
-        let args = match obj.get("arguments") {
-            Some(Value::String(s)) => {
-                serde_json::from_str::<Value>(s).unwrap_or_else(|_| Value::String(s.clone()))
-            }
-            Some(other) => other.clone(),
-            None => Value::Null,
-        };
-        return json!({
-            "type": "function_call",
-            "call_id": obj.get("call_id").cloned().unwrap_or(Value::Null),
-            "name": obj.get("name").cloned().unwrap_or(Value::Null),
-            "arguments": args,
-        });
-    }
-    if ty == "custom_tool_call" {
-        return json!({
-            "type": "custom_tool_call",
-            "call_id": obj.get("call_id").cloned().unwrap_or(Value::Null),
-            "name": obj.get("name").cloned().unwrap_or(Value::Null),
-            "input": obj.get("input").cloned().unwrap_or(Value::Null),
-        });
-    }
-    if ty == "reasoning" {
-        let mut out = Map::new();
-        out.insert("type".into(), Value::String("reasoning".into()));
-        if let Some(sum) = obj.get("summary") {
-            out.insert("summary".into(), sum.clone());
-        }
-        if let Some(enc) = obj.get("encrypted_content") {
-            out.insert("encrypted_content".into(), enc.clone());
-        }
-        return Value::Object(out);
-    }
-    value.clone()
-}
-
-fn ws_invariant(req: &Map<String, Value>) -> Value {
-    let mut rest = Map::new();
-    for (k, v) in req {
-        if matches!(k.as_str(), "type" | "input" | "previous_response_id") {
-            continue;
-        }
-        if k == "max_output_tokens" {
-            rest.insert(k.clone(), Value::Bool(true));
-            continue;
-        }
-        rest.insert(k.clone(), v.clone());
-    }
-    Value::Object(rest)
-}
-
-fn incremental_delta(
-    request: &Map<String, Value>,
-    checkpoint: &WsCheckpointData,
-) -> Option<Vec<Value>> {
-    let input = request.get("input")?.as_array()?;
-    let prev_input = checkpoint.request.get("input")?.as_array()?;
-    if canonical_ws_value(&ws_invariant(request))
-        != canonical_ws_value(&ws_invariant(&checkpoint.request))
-    {
-        return None;
-    }
-    let mut baseline = Vec::with_capacity(prev_input.len() + checkpoint.output.len());
-    baseline.extend(prev_input.iter().cloned());
-    baseline.extend(checkpoint.output.iter().cloned());
-    if input.len() <= baseline.len() {
-        return None;
-    }
-    for (i, base_item) in baseline.iter().enumerate() {
-        if canonical_ws_value(&comparable_ws_item(base_item))
-            != canonical_ws_value(&comparable_ws_item(&input[i]))
-        {
-            return None;
-        }
-    }
-    Some(input[baseline.len()..].to_vec())
-}
-
 #[cfg(all(test, feature = "openai"))]
 mod ws_driver_unit_tests {
     use serde_json::{Map, Value, json};
@@ -4507,7 +3940,7 @@ mod ws_driver_unit_tests {
             "input": [{ "type": "message", "role": "user", "content": [{ "type": "input_text", "text": "hi" }] }],
             "max_output_tokens": 100
         }));
-        let mut driver = (ws_support.make_driver)(&body).unwrap();
+        let mut driver = (ws_support.make_driver)(body.clone()).unwrap();
         let create = driver.create(None).unwrap();
         assert_eq!(create.mode, ChannelMode::Full);
 
@@ -4525,7 +3958,7 @@ mod ws_driver_unit_tests {
         assert!(matches!(err.reason(), AiErrorReason::InvalidOutput { .. }));
 
         // Fresh driver: duplicate response.created rejected.
-        let mut driver2 = (ws_support.make_driver)(&body).unwrap();
+        let mut driver2 = (ws_support.make_driver)(body.clone()).unwrap();
         let c2 = driver2.create(None).unwrap();
         driver2
             .observe(&c2, r#"{"type":"response.created","response":{"id":"r1"}}"#)
@@ -4545,7 +3978,7 @@ mod ws_driver_unit_tests {
         assert!(matches!(err.reason(), AiErrorReason::InvalidOutput { .. }));
 
         // Connection limit reached -> RotateAndRetryFull.
-        let mut driver3 = (ws_support.make_driver)(&body).unwrap();
+        let mut driver3 = (ws_support.make_driver)(body.clone()).unwrap();
         let c3 = driver3.create(None).unwrap();
         let obs = driver3
         .observe(
@@ -4562,7 +3995,7 @@ mod ws_driver_unit_tests {
         ));
 
         // Continuation allows changing `max_output_tokens` value, but removing it forces Full.
-        let mut d4 = (ws_support.make_driver)(&body).unwrap();
+        let mut d4 = (ws_support.make_driver)(body).unwrap();
         let c4 = d4.create(None).unwrap();
         d4.observe(
             &c4,
@@ -4588,7 +4021,7 @@ mod ws_driver_unit_tests {
             ],
             "max_output_tokens": 200
         }));
-        let mut d5 = (ws_support.make_driver)(&body_bigger_budget).unwrap();
+        let mut d5 = (ws_support.make_driver)(body_bigger_budget).unwrap();
         let c5 = d5.create(Some(&cp)).unwrap();
         assert_eq!(c5.mode, ChannelMode::Incremental);
 
@@ -4599,9 +4032,200 @@ mod ws_driver_unit_tests {
                 { "type": "message", "role": "user", "content": [{ "type": "input_text", "text": "next" }] }
             ]
         }));
-        let mut d6 = (ws_support.make_driver)(&body_no_budget).unwrap();
+        let mut d6 = (ws_support.make_driver)(body_no_budget).unwrap();
         let c6 = d6.create(Some(&cp)).unwrap();
         assert_eq!(c6.mode, ChannelMode::Full);
+    }
+
+    #[test]
+    fn comparable_ws_item_eq_and_wire_order_parity() {
+        use crate::protocols::open_responses_channel::{
+            comparable_ws_item_eq, to_ws_response_create, ws_invariant_eq,
+        };
+
+        // Assistant message strips `type`, extra fields, and `output_text` annotations,
+        // and matches a raw object that omitted `type` (without stripping the raw object's extras).
+        let typed = json!({
+            "type": "message",
+            "id": "msg_1",
+            "role": "assistant",
+            "content": [{ "type": "output_text", "text": "hi", "annotations": [] }]
+        });
+        let typed_other = json!({
+            "type": "message",
+            "role": "assistant",
+            "status": "completed",
+            "content": [{ "text": "hi", "type": "output_text" }]
+        });
+        let untyped_clean = json!({
+            "role": "assistant",
+            "content": [{ "type": "output_text", "text": "hi" }]
+        });
+        let untyped_extra = json!({
+            "role": "assistant",
+            "content": [{ "type": "output_text", "text": "hi", "annotations": [] }]
+        });
+        assert!(comparable_ws_item_eq(&typed, &typed_other));
+        assert!(comparable_ws_item_eq(&typed, &untyped_clean));
+        assert!(comparable_ws_item_eq(&untyped_clean, &typed));
+        assert!(!comparable_ws_item_eq(&typed, &untyped_extra));
+
+        // `phase` distinguishes absent from explicit `null`; `content` treats absent as `null`.
+        let with_null_phase = json!({
+            "type": "message",
+            "role": "assistant",
+            "content": null,
+            "phase": null
+        });
+        let without_phase = json!({ "type": "message", "role": "assistant" });
+        let without_phase_null_content = json!({
+            "type": "message",
+            "role": "assistant",
+            "content": null
+        });
+        assert!(!comparable_ws_item_eq(&with_null_phase, &without_phase));
+        assert!(comparable_ws_item_eq(
+            &without_phase,
+            &without_phase_null_content
+        ));
+
+        // `function_call.arguments` parses JSON strings and compares key-order independently.
+        assert!(comparable_ws_item_eq(
+            &json!({ "type": "function_call", "call_id": "c1", "name": "f", "arguments": "{\"b\":2,\"a\":1}", "id": "fc_1" }),
+            &json!({ "type": "function_call", "call_id": "c1", "name": "f", "arguments": "{ \"a\": 1, \"b\": 2 }" }),
+        ));
+        assert!(comparable_ws_item_eq(
+            &json!({ "type": "function_call", "call_id": "c1", "name": "f", "arguments": "null" }),
+            &json!({ "type": "function_call", "call_id": "c1", "name": "f" }),
+        ));
+        assert!(comparable_ws_item_eq(
+            &json!({ "type": "function_call", "call_id": "c1", "name": "f", "arguments": "not-json" }),
+            &json!({ "type": "function_call", "call_id": "c1", "name": "f", "arguments": "\"not-json\"" }),
+        ));
+
+        // `reasoning` distinguishes absent from explicit `null` for `summary` and `encrypted_content`.
+        assert!(comparable_ws_item_eq(
+            &json!({ "type": "reasoning", "id": "rs_1", "summary": [] }),
+            &json!({ "type": "reasoning", "summary": [] }),
+        ));
+        assert!(!comparable_ws_item_eq(
+            &json!({ "type": "reasoning", "summary": null }),
+            &json!({ "type": "reasoning" }),
+        ));
+
+        // Numbers match canonical JSON formatting (`1 != 1.0`, `-0.0 != 0.0`).
+        assert!(!comparable_ws_item_eq(&json!(1), &json!(1.0)));
+        assert!(!comparable_ws_item_eq(&json!(-0.0), &json!(0.0)));
+
+        // `ws_invariant_eq` ignores `type`/`input`/`previous_response_id` and key order,
+        // and treats any present `max_output_tokens` as equal.
+        let inv_a = schema_obj(json!({
+            "type": "response.create",
+            "model": "gpt-5.4",
+            "input": [1],
+            "max_output_tokens": null,
+            "metadata": { "a": 1, "b": 2 }
+        }));
+        let inv_b = schema_obj(json!({
+            "metadata": { "b": 2, "a": 1 },
+            "model": "gpt-5.4",
+            "previous_response_id": "resp_1",
+            "input": [1, 2],
+            "max_output_tokens": 500
+        }));
+        assert!(ws_invariant_eq(&inv_a, &inv_b));
+
+        // `to_ws_response_create` keeps `type` first and strips HTTP-only fields.
+        let ws_body = to_ws_response_create(schema_obj(json!({
+            "model": "gpt-5.4",
+            "stream": true,
+            "stream_options": { "include_obfuscation": false },
+            "background": false,
+            "input": []
+        })))
+        .unwrap();
+        let keys: Vec<&str> = ws_body.keys().map(String::as_str).collect();
+        assert_eq!(keys, vec!["type", "model", "input"]);
+        assert_eq!(ws_body["type"], json!("response.create"));
+    }
+
+    #[test]
+    fn websocket_checkpoint_prefers_completed_output_and_keeps_done_reasoning() {
+        let ws_support = crate::protocols::openai_responses::OpenAiResponsesProtocol
+            .websocket_support()
+            .unwrap();
+        let body = schema_obj(json!({
+            "model": "gpt-5.4",
+            "input": [{ "type": "message", "role": "user", "content": [{ "type": "input_text", "text": "hi" }] }]
+        }));
+
+        // Non-empty response.output wins, except reasoning items with a matching id keep output_item.done.
+        let mut driver = (ws_support.make_driver)(body.clone()).unwrap();
+        let create = driver.create(None).unwrap();
+        driver
+            .observe(
+                &create,
+                r#"{"type":"response.created","response":{"id":"r1"}}"#,
+            )
+            .unwrap();
+        driver
+            .observe(
+                &create,
+                r#"{"type":"response.output_item.done","item":{"type":"reasoning","id":"rs_1","summary":[],"encrypted_content":"enc_done"}}"#,
+            )
+            .unwrap();
+        driver
+            .observe(
+                &create,
+                r#"{"type":"response.output_item.done","item":{"type":"message","id":"msg_1","role":"assistant","content":[{"type":"output_text","text":"streamed"}]}}"#,
+            )
+            .unwrap();
+        let cp = match driver
+            .observe(
+                &create,
+                r#"{"type":"response.completed","response":{"id":"r1","output":[{"type":"reasoning","id":"rs_1","summary":[],"encrypted_content":"enc_reencrypted"},{"type":"reasoning","id":"rs_2","summary":[],"encrypted_content":"enc_new"},{"type":"message","id":"msg_1","role":"assistant","content":[{"type":"output_text","text":"final"}]},{"type":"message","id":"msg_2","role":"assistant","content":[{"type":"output_text","text":"extra"}]}]}}"#,
+            )
+            .unwrap()
+        {
+            ChannelObservation::Completed { checkpoint, .. } => checkpoint.unwrap(),
+            other => panic!("expected Completed, got {other:?}"),
+        };
+        assert_eq!(
+            cp.value["output"],
+            json!([
+                {"type":"reasoning","id":"rs_1","summary":[],"encrypted_content":"enc_done"},
+                {"type":"reasoning","id":"rs_2","summary":[],"encrypted_content":"enc_new"},
+                {"type":"message","id":"msg_1","role":"assistant","content":[{"type":"output_text","text":"final"}]},
+                {"type":"message","id":"msg_2","role":"assistant","content":[{"type":"output_text","text":"extra"}]}
+            ])
+        );
+
+        // Empty response.output falls back to output_item.done.
+        let mut driver2 = (ws_support.make_driver)(body).unwrap();
+        let c2 = driver2.create(None).unwrap();
+        driver2
+            .observe(&c2, r#"{"type":"response.created","response":{"id":"r2"}}"#)
+            .unwrap();
+        driver2
+            .observe(
+                &c2,
+                r#"{"type":"response.output_item.done","item":{"type":"message","id":"msg_1","role":"assistant","content":[{"type":"output_text","text":"done"}]}}"#,
+            )
+            .unwrap();
+        let cp2 = match driver2
+            .observe(
+                &c2,
+                r#"{"type":"response.completed","response":{"id":"r2","output":[]}}"#,
+            )
+            .unwrap()
+        {
+            ChannelObservation::Completed { checkpoint, .. } => checkpoint.unwrap(),
+            other => panic!("expected Completed, got {other:?}"),
+        };
+        assert_eq!(
+            cp2.value["output"],
+            json!([{"type":"message","id":"msg_1","role":"assistant","content":[{"type":"output_text","text":"done"}]}])
+        );
     }
 }
 
@@ -4631,6 +4255,157 @@ mod audio_unit_tests {
                 "type": "input_audio",
                 "audio_url": "data:audio/pcm;base64,AAECAw==",
                 "format": { "type": "audio/pcm", "sample_rate": 16000 }
+            })
+        );
+    }
+
+    #[test]
+    fn hosted_tool_null_action_defaults_to_empty_object() {
+        let model = crate::providers::openai::OpenAi::from_env()
+            .api_key("test")
+            .model("gpt-5.4");
+        let req = crate::Request::prompt(model, "hi");
+        let mut parser = super::ResponsesParser::new(&req, true);
+        for (item_type, expected_name) in [
+            ("web_search_call", "web_search"),
+            ("web_search_preview_call", "web_search_preview"),
+            ("computer_call", "computer_use"),
+        ] {
+            let item = json!({
+                "id": "it_1",
+                "type": item_type,
+                "status": "completed",
+                "action": null
+            });
+            let mut events = Vec::new();
+            assert!(
+                parser
+                    .on_hosted_tool_done(&mut events, item.as_object().unwrap(), "it_1")
+                    .unwrap()
+            );
+            let call = events
+                .iter()
+                .find_map(|ev| match ev {
+                    crate::StreamEvent::ToolCall(tc) => Some(tc),
+                    _ => None,
+                })
+                .unwrap();
+            assert_eq!(call.name, expected_name);
+            assert_eq!(call.input, json!({}));
+        }
+    }
+
+    #[test]
+    fn file_search_call_null_queries_defaults_to_empty_array() {
+        let model = crate::providers::openai::OpenAi::from_env()
+            .api_key("test")
+            .model("gpt-5.4");
+        let req = crate::Request::prompt(model, "hi");
+        let mut parser = super::ResponsesParser::new(&req, true);
+        let item = json!({
+            "id": "fs_1",
+            "type": "file_search_call",
+            "status": "completed",
+            "queries": null
+        });
+        let mut events = Vec::new();
+        assert!(
+            parser
+                .on_hosted_tool_done(&mut events, item.as_object().unwrap(), "fs_1")
+                .unwrap()
+        );
+        let call = events
+            .iter()
+            .find_map(|ev| match ev {
+                crate::StreamEvent::ToolCall(tc) => Some(tc),
+                _ => None,
+            })
+            .unwrap();
+        assert_eq!(call.name, "file_search");
+        assert_eq!(call.input, json!({ "queries": [] }));
+    }
+
+    #[test]
+    fn terminal_compaction_recovery_recovers_multiple_unstreamed_items() {
+        use crate::schema::messages::CompactionPart;
+
+        let model = crate::providers::openai::OpenAi::from_env()
+            .api_key("test")
+            .model("gpt-5.4");
+        let req = crate::Request::prompt(model, "hi");
+        let mut parser = super::ResponsesParser::new(&req, true);
+        let completed = json!({
+            "type": "response.completed",
+            "response": {
+                "id": "resp_1",
+                "output": [
+                    { "type": "compaction", "id": "cmp_1", "encrypted_content": "enc_1" },
+                    { "type": "compaction", "id": "cmp_2", "encrypted_content": "enc_2" }
+                ]
+            }
+        });
+        let recovered: Vec<_> = parser
+            .step_frame(&completed.to_string(), false)
+            .unwrap()
+            .into_iter()
+            .filter_map(|ev| match ev {
+                crate::StreamEvent::Compaction(c) => Some(c),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            recovered,
+            vec![
+                CompactionPart::encrypted("openai", Some("cmp_1".into()), "enc_1"),
+                CompactionPart::encrypted("openai", Some("cmp_2".into()), "enc_2"),
+            ]
+        );
+    }
+
+    #[test]
+    fn tool_file_to_media_part_handles_raw_base64_and_mime_override() {
+        let raw_b64 = super::tool_file_to_media_part(
+            Some("JVBERi0="),
+            None,
+            "application/pdf",
+            Some("doc.pdf"),
+        );
+        assert_eq!(
+            super::lower_media(&raw_b64, "openai", "OpenAI Responses", None).unwrap(),
+            json!({
+                "type": "input_file",
+                "filename": "doc.pdf",
+                "file_data": "data:application/pdf;base64,JVBERi0="
+            })
+        );
+
+        let data_url = super::tool_file_to_media_part(
+            Some("data:application/octet-stream;base64,iVBORw0="),
+            None,
+            "image/png",
+            None,
+        );
+        assert_eq!(
+            super::lower_media(&data_url, "openai", "OpenAI Responses", None).unwrap(),
+            json!({
+                "type": "input_image",
+                "image_url": "data:image/png;base64,iVBORw0=",
+                "detail": "auto"
+            })
+        );
+
+        let upper_url = super::tool_file_to_media_part(
+            Some("HTTPS://example.com/a.png"),
+            None,
+            "image/png",
+            None,
+        );
+        assert_eq!(
+            super::lower_media(&upper_url, "openai", "OpenAI Responses", None).unwrap(),
+            json!({
+                "type": "input_image",
+                "image_url": "HTTPS://example.com/a.png",
+                "detail": "auto"
             })
         );
     }

@@ -1,0 +1,75 @@
+{
+  "events": [
+    {
+      "t": 0.4,
+      "type": "key",
+      "name": "k",
+      "cmd": true
+    },
+    {
+      "t": 0.8,
+      "type": "type",
+      "text": "settings",
+      "every": 0.04
+    },
+    {
+      "t": 1.4,
+      "type": "key",
+      "name": "Escape"
+    },
+    {
+      "t": 1.8,
+      "type": "key",
+      "name": ",",
+      "cmd": true
+    },
+    {
+      "t": 2.4,
+      "type": "key",
+      "name": "Escape"
+    },
+    {
+      "t": 2.8,
+      "type": "tap",
+      "key": "prompt"
+    },
+    {
+      "t": 3,
+      "type": "type",
+      "text": "/mcp",
+      "every": 0.04
+    },
+    {
+      "t": 3.4,
+      "type": "key",
+      "name": "Enter"
+    },
+    {
+      "t": 4,
+      "type": "key",
+      "name": "Escape"
+    },
+    {
+      "t": 4.4,
+      "type": "key",
+      "name": "f",
+      "cmd": true
+    },
+    {
+      "t": 4.8,
+      "type": "type",
+      "text": "reconnect",
+      "every": 0.04
+    },
+    {
+      "t": 5.5,
+      "type": "key",
+      "name": "Escape"
+    },
+    {
+      "t": 6.3,
+      "type": "mark",
+      "name": "end"
+    }
+  ]
+}

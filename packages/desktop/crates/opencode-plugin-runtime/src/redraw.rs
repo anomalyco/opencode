@@ -9,8 +9,7 @@
 //! built-in on the legacy redraw, and `OPENCODE_PLUGIN_REDRAW=explicit:updater,browser` also
 //! moves the named built-ins to their own redraws, for proving a row before it says "live".
 
-use rune_psychoscript::Script;
-
+use crate::machines::LiveVm;
 use crate::sources::Tier;
 
 /// The built-ins whose rows in `apps/desktop/src/plugin_host/redraw-audit.md` say "live" in this platform's column: each was
@@ -48,10 +47,10 @@ fn comparison(_: &str) -> Option<bool> {
 /// A new VM always redraws. A migrated VM (`owns_redraw = true`) redraws on its signal or a
 /// contribution change (`epoch`); a legacy VM additionally redraws on any script execution.
 /// Native reads are tracked apart.
-pub fn surface_version(script: Option<&Script>, epoch: u64, owns_redraw: bool) -> (Option<u64>, u64, u64) {
+pub fn surface_version(script: Option<&dyn LiveVm>, epoch: u64, owns_redraw: bool) -> (Option<u64>, u64, u64) {
     (
-        script.and_then(Script::vm_id),
+        script.and_then(LiveVm::vm_id),
         epoch,
-        if owns_redraw { 0 } else { script.map_or(0, Script::version) },
+        if owns_redraw { 0 } else { script.map_or(0, LiveVm::version) },
     )
 }

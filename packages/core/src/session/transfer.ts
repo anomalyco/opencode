@@ -94,8 +94,11 @@ const layer = Layer.effect(
           if (taken) return yield* new MessageConflictError({ sessionID })
         }
         if (input.data.info.parentID) yield* sessions.get(input.data.info.parentID)
-        const project = yield* projects.resolve(input.location.directory)
-        yield* upsertProject(db, project).pipe(Effect.orDie)
+        const project = yield* projects.resolve(input.location.directory, {
+          local: input.location.workspaceID === undefined,
+          workspaceID: input.location.workspaceID,
+        })
+        yield* upsertProject(db, project, input.location.workspaceID === undefined).pipe(Effect.orDie)
         const importedAt = yield* Clock.currentTimeMillis
         const subpath = RelativePath.make(
           path.relative(project.directory, input.location.directory).replaceAll("\\", "/"),
@@ -170,6 +173,8 @@ const layer = Layer.effect(
                   yield* db
                     .update(SessionTable)
                     .set({
+                      fork_session_id: input.data.info.fork?.sessionID ?? null,
+                      fork_boundary: input.data.info.fork?.boundary ?? null,
                       cost: input.data.info.cost,
                       tokens_input: input.data.info.tokens.input,
                       tokens_output: input.data.info.tokens.output,

@@ -2,8 +2,9 @@
 //! files a filter finds. The file plugin places it (`ui.fileTree`); the narrow Files view
 //! draws it under its own filter.
 
+use std::cell::RefCell;
 use std::collections::HashMap;
-use std::rc::Rc;
+use std::rc::{Rc, Weak};
 
 use opencode_ui::keymap::Bind;
 use opencode_ui::panel_chrome as chrome;
@@ -20,31 +21,11 @@ use crate::{FilesHost, SessionFiles, ops};
 mod filtered;
 mod scroll;
 
-pub use filtered::filtered_files_view;
+pub use filtered::{filtered_files_view, filtered_files_view_with_pick};
 pub use scroll::{attach_tree_width, page_tree, tree_scroll, tree_scroll_tls_bytes, tree_width_bits, tree_width_generation};
 pub(crate) use scroll::retain_tree_state;
 
 const TREE_ROW_H: f32 = chrome::ROW_H;
-
-/// Emits `"{prefix}{body}"` using a 256-byte stack buffer for ordinary paths, falling back to a
-/// single `String` only when `prefix.len() + body.len() > 256`.
-#[inline]
-pub fn emit_prefixed_key(prefix: &str, body: &str, emit: &mut dyn FnMut(&str)) {
-    let total = prefix.len() + body.len();
-    if total <= 256 {
-        let mut buf = [0u8; 256];
-        buf[..prefix.len()].copy_from_slice(prefix.as_bytes());
-        buf[prefix.len()..total].copy_from_slice(body.as_bytes());
-        if let Ok(s) = std::str::from_utf8(&buf[..total]) {
-            emit(s);
-        }
-        return;
-    }
-    let mut owned = String::with_capacity(total);
-    owned.push_str(prefix);
-    owned.push_str(body);
-    emit(&owned);
-}
 
 /// A hash of `tree`'s visible row ids in order (only `rows` of them, when given), as a virtual
 /// list's version (`El::virtual_rows_version`): it changes whenever a row's key can, as folders
@@ -79,41 +60,46 @@ fn on_filter_clear(host: &mut dyn FilesHost, tx: &mut Tx) {
 
 fn on_filter_key(host: &mut dyn FilesHost, ev: &KeyEvent, tx: &mut Tx) -> bool {
     host.side_quiet_clear();
-    [Bind::TabPrev, Bind::TabNext, Bind::PaneTabPrev, Bind::PaneTabNext]
+    ([Bind::TabPrev, Bind::TabNext, Bind::PaneTabPrev, Bind::PaneTabNext]
         .iter()
         .any(|b| b.matches_tx(ev, tx))
-        && host.handle_panels_key(ev, tx)
+        && host.handle_panels_key(ev, tx))
+        || (opencode_ui::popover::nav_step_tx(ev, false, tx).is_some() && crate::key_files(host, ev, tx))
 }
 
-fn on_tree_row_press(host: &mut dyn FilesHost, id: &str, is_dir: bool, tx: &mut Tx) {
+fn on_tree_row_press(host: &mut dyn FilesHost, sid: &str, id: &str, is_dir: bool, tx: &mut Tx) {
     tx.instant();
     if is_dir {
-        ops::toggle_workspace_dir(host, id);
+        ops::toggle_workspace_dir_in(host, sid, id);
     } else {
-        ops::open_workspace_file_or_page(host, id, true, tx);
+        ops::open_workspace_file_or_page_in(host, sid, id, true, tx);
     }
 }
 
 /// Desktop's `OpenInAppMenuItemsV2`: "Open in" over each app with its mark (the current one
-/// checked, from the toolbar), then Copy path.
+/// checked, from the toolbar), then Copy path. When local opening is unavailable (remote servers
+/// or `wasm32`), only Copy path is shown so no local app scan or empty group appears.
 pub(crate) fn open_in_menu(host: &dyn FilesHost, with_current: bool) -> Menu {
+    let copy = Item::new("copy", opencode_i18n::t!("plugin.file.open.copyPath")).weak_icon(&ic::COPY);
+    // menu-v2 content is at least 160 pt wide (`menu.css`).
+    if !host.can_open_in() {
+        return Menu::new(opencode_i18n::t!("plugin.file.view.actions"))
+            .min_width(160.0)
+            .item(copy);
+    }
     let apps = host
         .open_in_menu_options(with_current)
         .into_iter()
         .map(|opt| Item::new(opt.item_id, opt.label).app_icon(opt.icon).checked(opt.checked));
-    // menu-v2 content is at least 160 pt wide (`menu.css`).
     Menu::new(opencode_i18n::t!("plugin.file.open.in"))
         .min_width(160.0)
         .group(opencode_i18n::t!("plugin.file.open.in"))
         .items(apps)
         .separator()
-        .item(Item::new("copy", opencode_i18n::t!("plugin.file.open.copyPath")).weak_icon(&ic::COPY))
+        .item(copy)
 }
 
 fn open_tree_context_menu(host: &mut dyn FilesHost, rel: &str, press: PointerPress, tx: &mut Tx) {
-    if !host.can_open_in() {
-        return;
-    }
     let menu = open_in_menu(host, false);
     let rel = rel.to_owned();
     tx.instant();
@@ -232,16 +218,36 @@ pub fn workspace_tree_view<H: FilesHost + 'static>(
     active_path: Option<&str>,
     kinds: Option<Rc<HashMap<String, String>>>,
 ) -> El {
+    workspace_tree_view_with_pick::<H>(p, session_id, ws, active_path, kinds, None)
+}
+
+struct PreparedTree {
+    visible_indices: Rc<[usize]>,
+    version: u64,
+    sibling_pos: Rc<Vec<(usize, usize)>>,
+}
+
+struct TreeRowCtx<'a> {
+    sid: &'a str,
+    active_path: Option<&'a str>,
+    kinds: Option<&'a HashMap<String, String>>,
+    pal: &'a Pal,
+    sibling_pos: &'a [(usize, usize)],
+}
+
+#[inline(never)]
+fn prepare_tree_view(ws: &SessionFiles) -> PreparedTree {
     // Reuse cached non-placeholder visible row indices & version across redraws.
     let (visible_indices, version) = ws.visible_tree_rows();
-    let count = visible_indices.len();
-    let idx_keys = Rc::clone(&visible_indices);
-    let sid_keys = session_id.to_owned();
-    let sid_rows = session_id.to_owned();
-    let act_owned = active_path.map(str::to_owned);
-    let pal = *p;
+    let sibling_pos = cached_sibling_positions(&visible_indices, version, |idx| {
+        ws.tree.row(idx).map(|(_, row)| row.depth)
+    });
+    PreparedTree { visible_indices, version, sibling_pos }
+}
 
-    let list = col()
+#[inline(never)]
+fn tree_list_shell() -> El {
+    col()
         .key("files-tree-rows")
         .w_full()
         .px(8.0)
@@ -252,57 +258,300 @@ pub fn workspace_tree_view<H: FilesHost + 'static>(
         // One Tab stop; Up and Down move through the rows, Right and Left open and close a folder
         // or step into and out of it, as a native tree does.
         .focus_group()
-        .on_key({
-            let sid = session_id.to_owned();
-            move |s: &mut H, ev: &KeyEvent, tx: &mut Tx| tree_key(s, &sid, ev, tx)
-        })
-        .virtual_rows_key_with(
-            count,
-            TREE_ROW_H,
-            move |s: &H, i, emit| {
-                let raw = idx_keys[i];
-                match s.files().sessions.get(&sid_keys).and_then(|w| w.tree.row(raw)) {
-                    Some((_, tr)) => emit_prefixed_key("ft:", tr.id, emit),
-                    None => emit("ft:empty"),
-                }
-            },
-            move |s: &H, i| {
-                let raw = visible_indices[i];
-                let Some(w) = s.files().sessions.get(&sid_rows) else {
-                    return el().h(TREE_ROW_H);
-                };
-                let Some((node, tr)) = w.tree.row(raw) else {
-                    return el().h(TREE_ROW_H);
-                };
-                let status = match &kinds {
-                    // A folder holding changes shows no letter (Pierre hides its git lane).
-                    Some(k) => k.get(tr.id).filter(|_| !node.dir).and_then(|k| kind_status(k)),
-                    None => s.review_file_status(&sid_rows, tr.id),
-                };
-                let active = act_owned.as_deref() == Some(tr.id);
-                let is_dir = node.dir;
-                let id: Rc<str> = Rc::from(tr.id);
-                let id_click = Rc::clone(&id);
-                let glyph = (!is_dir).then(|| tree_icons::file(&node.name));
-                let expanded = if is_dir { Some(tr.expanded.unwrap_or(false)) } else { None };
-                let mut r = chrome::tree_row_in(&pal, &node.name, tr.depth, expanded, glyph, active, chrome::PIERRE)
-                    .position_in_set(i + 1, count)
-                    .on_press(move |s: &mut H, tx: &mut Tx| on_tree_row_press(s, &id_click, is_dir, tx));
-                if !is_dir {
-                    let id_dbl = Rc::clone(&id);
-                    r = r.on_double_press(move |s: &mut H, tx: &mut Tx| {
-                        ops::open_workspace_file_or_page(s, &id_dbl, false, tx);
-                    });
-                }
-                let r = r.children(status.map(|st| chrome::change_letter(&pal, st).ml(6.0)));
-                attach_open_in_context::<H>(r, id)
-            },
-        )
+        .landmark_entry()
+}
+
+#[inline(never)]
+fn emit_tree_row_key(s: &dyn FilesHost, sid: &str, raw: usize, emit: &mut dyn FnMut(&str)) {
+    match s.files().sessions.get(sid).and_then(|w| w.tree.row(raw)) {
+        Some((_, tr)) => opencode_ui::virtual_key::emit_prefixed_key("ft:", tr.id, emit),
+        None => emit("ft:empty"),
+    }
+}
+
+#[inline(never)]
+fn render_tree_row(
+    s: &dyn FilesHost,
+    ctx: &TreeRowCtx<'_>,
+    i: usize,
+    raw: usize,
+    attach_pick: &dyn Fn(El, Rc<str>, bool) -> El,
+    attach_ctx: fn(El, Rc<str>) -> El,
+) -> El {
+    let Some(w) = s.files().sessions.get(ctx.sid) else {
+        return el().h(TREE_ROW_H);
+    };
+    let Some((node, tr)) = w.tree.row(raw) else {
+        return el().h(TREE_ROW_H);
+    };
+    let status = match ctx.kinds {
+        // A folder holding changes shows no letter (Pierre hides its git lane).
+        Some(k) => k.get(tr.id).filter(|_| !node.dir).and_then(|k| kind_status(k)),
+        None if !node.dir => s.review_file_status(ctx.sid, tr.id),
+        None => None,
+    };
+    let active = ctx.active_path == Some(tr.id);
+    let is_dir = node.dir;
+    let id: Rc<str> = Rc::from(tr.id);
+    let glyph = (!is_dir).then(|| tree_icons::file(&node.name));
+    let expanded = if is_dir { Some(tr.expanded.unwrap_or(false)) } else { None };
+    let (pos, size) = ctx.sibling_pos.get(i).copied().unwrap_or((1, 1));
+    let r = chrome::tree_row_in(
+        ctx.pal,
+        &node.name,
+        tr.depth,
+        expanded,
+        glyph,
+        active,
+        chrome::PIERRE,
+    )
+    .position_in_set(pos, size);
+    let r = match status {
+        Some(st) => r.label(format!("{}, {}", node.name, chrome::status_label(st))),
+        None => r,
+    };
+    let r = attach_pick(r, Rc::clone(&id), is_dir);
+    let r = r.children(status.map(|st| chrome::change_letter(ctx.pal, st).ml(6.0)));
+    attach_ctx(r, id)
+}
+
+struct TreeViewArgs<'a> {
+    ws: &'a SessionFiles,
+    active_path: Option<&'a str>,
+    kinds: Option<Rc<HashMap<String, String>>>,
+    pick: Option<Rc<dyn Fn(El, String) -> El>>,
+}
+
+struct TreeRowState {
+    visible_indices: Rc<[usize]>,
+    sibling_pos: Rc<Vec<(usize, usize)>>,
+    sid: String,
+    active_path: Option<String>,
+    kinds: Option<Rc<HashMap<String, String>>>,
+    pick: Option<Rc<dyn Fn(El, String) -> El>>,
+    pal: Pal,
+}
+
+fn attach_default_tree_pick<H: FilesHost + 'static>(r: El, sid: &str, id: Rc<str>, is_dir: bool) -> El {
+    let sid_press = sid.to_owned();
+    let id_dbl = Rc::clone(&id);
+    let r = r.on_press(move |s: &mut H, tx: &mut Tx| on_tree_row_press(s, &sid_press, &id, is_dir, tx));
+    if is_dir {
+        return r;
+    }
+    let sid_dbl = sid.to_owned();
+    r.on_double_press(move |s: &mut H, tx: &mut Tx| {
+        ops::open_workspace_file_or_page_in(s, &sid_dbl, &id_dbl, false, tx);
+    })
+}
+
+#[inline(never)]
+fn build_tree_row_at(
+    s: &dyn FilesHost,
+    st: &TreeRowState,
+    i: usize,
+    attach_default_pick: fn(El, &str, Rc<str>, bool) -> El,
+    attach_ctx: fn(El, Rc<str>) -> El,
+) -> El {
+    let ctx = TreeRowCtx {
+        sid: &st.sid,
+        active_path: st.active_path.as_deref(),
+        kinds: st.kinds.as_deref(),
+        pal: &st.pal,
+        sibling_pos: &st.sibling_pos,
+    };
+    render_tree_row(
+        s,
+        &ctx,
+        i,
+        st.visible_indices[i],
+        &|r, id, is_dir| {
+            if !is_dir && let Some(attach) = &st.pick {
+                return attach(r, id.to_string());
+            }
+            attach_default_pick(r, &st.sid, id, is_dir)
+        },
+        attach_ctx,
+    )
+}
+
+mod tree_ops {
+    use std::marker::PhantomData;
+    use std::rc::Rc;
+
+    use opencode_ui::palette::Pal;
+    use rune::{El, KeyEvent, Tx};
+
+    use super::{
+        TREE_ROW_H, TreeRowState, attach_default_tree_pick, attach_open_in_context,
+        attach_tree_width, build_tree_row_at, emit_tree_row_key, tree_key, tree_scroll,
+    };
+    use crate::FilesHost;
+
+    pub(super) struct Wire<H>(PhantomData<fn(&mut H)>);
+
+    pub(super) const fn wire<H: FilesHost + 'static>() -> Wire<H> {
+        Wire(PhantomData)
+    }
+
+    pub(super) trait TreeViewOps: 'static {
+        fn wire_list(
+            &self,
+            list: El,
+            sid_key: String,
+            sid_keys: String,
+            idx_keys: Rc<[usize]>,
+            state: TreeRowState,
+        ) -> El;
+        fn wrap_scroll(&self, p: &Pal, session_id: &str, version: u64, list: El) -> El;
+    }
+
+    const _: Option<&dyn TreeViewOps> = None;
+
+    impl<H: FilesHost + 'static> TreeViewOps for Wire<H> {
+        fn wire_list(
+            &self,
+            list: El,
+            sid_key: String,
+            sid_keys: String,
+            idx_keys: Rc<[usize]>,
+            state: TreeRowState,
+        ) -> El {
+            let count = idx_keys.len();
+            list.on_key(move |s: &mut H, ev: &KeyEvent, tx: &mut Tx| tree_key(s, &sid_key, ev, tx))
+                .virtual_rows_key_with(
+                    count,
+                    TREE_ROW_H,
+                    move |s: &H, i, emit| emit_tree_row_key(s, &sid_keys, idx_keys[i], emit),
+                    move |s: &H, i| {
+                        build_tree_row_at(
+                            s,
+                            &state,
+                            i,
+                            attach_default_tree_pick::<H>,
+                            attach_open_in_context::<H>,
+                        )
+                    },
+                )
+        }
+
+        fn wrap_scroll(&self, p: &Pal, session_id: &str, version: u64, list: El) -> El {
+            let list = attach_tree_width::<H>("files-tree", session_id, version, list);
+            tree_scroll::<H>(p, "files-tree", session_id, list)
+        }
+    }
+}
+
+#[inline(never)]
+fn workspace_tree_view_inner(
+    ops: &dyn tree_ops::TreeViewOps,
+    p: &Pal,
+    session_id: &str,
+    args: TreeViewArgs<'_>,
+) -> El {
+    let PreparedTree { visible_indices, version, sibling_pos } = prepare_tree_view(args.ws);
+    let idx_keys = Rc::clone(&visible_indices);
+    let state = TreeRowState {
+        visible_indices,
+        sibling_pos,
+        sid: session_id.to_owned(),
+        active_path: args.active_path.map(str::to_owned),
+        kinds: args.kinds,
+        pick: args.pick,
+        pal: *p,
+    };
+    let list = ops
+        .wire_list(tree_list_shell(), session_id.to_owned(), session_id.to_owned(), idx_keys, state)
         .virtual_rows_version(version);
-    let list = attach_tree_width::<H>("files-tree", session_id, version, list);
     // Desktop's Pierre tree scrolls itself on both axes, with its own bar (`--trees-fg` muted
     // on `bg-base`, `gui-plugins/src/file/pierre-tree.tsx:36-50`).
-    tree_scroll::<H>(p, "files-tree", session_id, list)
+    ops.wrap_scroll(p, session_id, version, list)
+}
+
+/// Like [`workspace_tree_view`], replacing file-row press handlers with `pick` when provided.
+#[inline]
+pub fn workspace_tree_view_with_pick<H: FilesHost + 'static>(
+    p: &Pal,
+    session_id: &str,
+    ws: &SessionFiles,
+    active_path: Option<&str>,
+    kinds: Option<Rc<HashMap<String, String>>>,
+    pick: Option<Rc<dyn Fn(El, String) -> El>>,
+) -> El {
+    workspace_tree_view_inner(
+        &tree_ops::wire::<H>(),
+        p,
+        session_id,
+        TreeViewArgs { ws, active_path, kinds, pick },
+    )
+}
+
+type SiblingPosCache = (Weak<[usize]>, u64, Rc<Vec<(usize, usize)>>);
+
+thread_local! {
+    static SIBLING_POS_CACHE: RefCell<Option<SiblingPosCache>> = const { RefCell::new(None) };
+}
+
+/// Computes and caches 1-based `(position, size)` within each visible row's immediate parent in a
+/// single O(N) pass, using intrusive previous-sibling links inside the output `Vec` so nested
+/// levels allocate no per-group vectors.
+fn cached_sibling_positions<D: Copy + Ord>(
+    visible: &Rc<[usize]>,
+    version: u64,
+    mut depth_at: impl FnMut(usize) -> Option<D>,
+) -> Rc<Vec<(usize, usize)>> {
+    if let Some(cached) = SIBLING_POS_CACHE.with_borrow(|slot| {
+        slot.as_ref()
+            .filter(|(weak, ver, _)| {
+                *ver == version
+                    && weak.strong_count() > 0
+                    && std::ptr::eq(weak.as_ptr(), Rc::as_ptr(visible))
+            })
+            .map(|(_, _, positions)| Rc::clone(positions))
+    }) {
+        return cached;
+    }
+    let mut out = vec![(1usize, 1usize); visible.len()];
+    let mut stack: Vec<(D, usize, usize)> = Vec::new();
+    let finalize = |head: usize, size: usize, out: &mut [(usize, usize)]| {
+        let mut cur = head;
+        loop {
+            let prev = out[cur].1;
+            out[cur].1 = size;
+            if prev == usize::MAX {
+                break;
+            }
+            cur = prev;
+        }
+    };
+    for (i, &raw) in visible.iter().enumerate() {
+        let Some(d) = depth_at(raw) else { continue };
+        while let Some(&(top, _, _)) = stack.last()
+            && top > d
+        {
+            if let Some((_, size, head)) = stack.pop() {
+                finalize(head, size, &mut out);
+            }
+        }
+        if let Some((top, count, head)) = stack.last_mut()
+            && *top == d
+        {
+            *count += 1;
+            out[i] = (*count, *head);
+            *head = i;
+        } else {
+            out[i] = (1, usize::MAX);
+            stack.push((d, 1, i));
+        }
+    }
+    while let Some((_, size, head)) = stack.pop() {
+        finalize(head, size, &mut out);
+    }
+    let positions = Rc::new(out);
+    SIBLING_POS_CACHE.with_borrow_mut(|slot| {
+        *slot = Some((Rc::downgrade(visible), version, Rc::clone(&positions)));
+    });
+    positions
 }
 
 enum TreeAction {
@@ -348,7 +597,7 @@ fn tree_key(host: &mut dyn FilesHost, sid: &str, ev: &KeyEvent, tx: &mut Tx) -> 
         }
     };
     match action {
-        TreeAction::Toggle => ops::toggle_workspace_dir(host, &id),
+        TreeAction::Toggle => ops::toggle_workspace_dir_in(host, sid, &id),
         TreeAction::Focus(key) => tx.focus(key, true),
     }
     true

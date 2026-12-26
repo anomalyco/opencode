@@ -1,7 +1,6 @@
-//! Content-addressed keys, gap spans, row items, and zero-allocation static virtual row key tables
-//! for `tools::diff_cache` and `tools::diff`.
+//! Content-addressed keys, gap spans, row items, and stack-formatted virtual row keys for
+//! `tools::diff_cache` and `tools::diff`.
 
-use std::borrow::Cow;
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
 
@@ -183,113 +182,52 @@ impl DiffKey {
     }
 }
 
-const fn build_prefixed_keys<const N: usize, const BUF: usize>(
-    prefix: u8,
-) -> ([u8; BUF], [(u16, u8); N]) {
-    let mut bytes = [0u8; BUF];
-    let mut ranges = [(0u16, 0u8); N];
-    let mut pos = 0usize;
-    let mut i = 0usize;
-    while i < N {
-        let start = pos;
-        bytes[pos] = prefix;
-        pos += 1;
-        if i >= 1000 {
-            bytes[pos] = b'0' + (i / 1000) as u8;
-            pos += 1;
-        }
-        if i >= 100 {
-            bytes[pos] = b'0' + ((i / 100) % 10) as u8;
-            pos += 1;
-        }
-        if i >= 10 {
-            bytes[pos] = b'0' + ((i / 10) % 10) as u8;
-            pos += 1;
-        }
-        bytes[pos] = b'0' + (i % 10) as u8;
-        pos += 1;
-        ranges[i] = (start as u16, (pos - start) as u8);
-        i += 1;
-    }
-    assert!(pos == BUF);
-    (bytes, ranges)
-}
-
 const LINE_KEY_COUNT: usize = 2048;
-const LINE_KEY_BUF: usize = 10 * 2 + 90 * 3 + 900 * 4 + (LINE_KEY_COUNT - 1000) * 5;
-static LINE_KEY_RANGES: [(u16, u8); LINE_KEY_COUNT] =
-    build_prefixed_keys::<LINE_KEY_COUNT, LINE_KEY_BUF>(b'l').1;
-static LINE_KEY_STR: &str = {
-    const BYTES: [u8; LINE_KEY_BUF] = build_prefixed_keys::<LINE_KEY_COUNT, LINE_KEY_BUF>(b'l').0;
-    match std::str::from_utf8(&BYTES) {
-        Ok(s) => s,
-        Err(_) => panic!("ASCII line keys"),
-    }
-};
-
 const GAPL_KEY_COUNT: usize = 1024;
-const GAPL_KEY_BUF: usize = 10 * 2 + 90 * 3 + 900 * 4 + (GAPL_KEY_COUNT - 1000) * 5;
-static GAPL_KEY_RANGES: [(u16, u8); GAPL_KEY_COUNT] =
-    build_prefixed_keys::<GAPL_KEY_COUNT, GAPL_KEY_BUF>(b'e').1;
-static GAPL_KEY_STR: &str = {
-    const BYTES: [u8; GAPL_KEY_BUF] = build_prefixed_keys::<GAPL_KEY_COUNT, GAPL_KEY_BUF>(b'e').0;
-    match std::str::from_utf8(&BYTES) {
-        Ok(s) => s,
-        Err(_) => panic!("ASCII gap-line keys"),
-    }
-};
-
 const SMALL_KEY_COUNT: usize = 64;
-const SMALL_KEY_BUF: usize = 10 * 2 + (SMALL_KEY_COUNT - 10) * 3;
-static SEP_KEY_RANGES: [(u16, u8); SMALL_KEY_COUNT] =
-    build_prefixed_keys::<SMALL_KEY_COUNT, SMALL_KEY_BUF>(b's').1;
-static SEP_KEY_STR: &str = {
-    const BYTES: [u8; SMALL_KEY_BUF] = build_prefixed_keys::<SMALL_KEY_COUNT, SMALL_KEY_BUF>(b's').0;
-    match std::str::from_utf8(&BYTES) {
-        Ok(s) => s,
-        Err(_) => panic!("ASCII separator keys"),
-    }
-};
-static GAP_KEY_RANGES: [(u16, u8); SMALL_KEY_COUNT] =
-    build_prefixed_keys::<SMALL_KEY_COUNT, SMALL_KEY_BUF>(b'g').1;
-static GAP_KEY_STR: &str = {
-    const BYTES: [u8; SMALL_KEY_BUF] = build_prefixed_keys::<SMALL_KEY_COUNT, SMALL_KEY_BUF>(b'g').0;
-    match std::str::from_utf8(&BYTES) {
-        Ok(s) => s,
-        Err(_) => panic!("ASCII gap keys"),
-    }
-};
-static GAPC_KEY_RANGES: [(u16, u8); SMALL_KEY_COUNT] =
-    build_prefixed_keys::<SMALL_KEY_COUNT, SMALL_KEY_BUF>(b'c').1;
-static GAPC_KEY_STR: &str = {
-    const BYTES: [u8; SMALL_KEY_BUF] = build_prefixed_keys::<SMALL_KEY_COUNT, SMALL_KEY_BUF>(b'c').0;
-    match std::str::from_utf8(&BYTES) {
-        Ok(s) => s,
-        Err(_) => panic!("ASCII gap-collapse keys"),
-    }
-};
 
+/// Formats the short virtual row key for `item` inside `prepared` onto a stack buffer and passes
+/// it to `emit` without heap allocation, covering up to 2,048 hunk lines, 1,024 expanded gap
+/// lines, and 64 hunks/gaps (matching the prior static-table bounds). Returns `false` without
+/// calling `emit` when `item` is outside those bounds so the caller can emit its fallback key.
 #[inline]
-fn lookup_static(str_buf: &'static str, ranges: &[(u16, u8)], idx: usize) -> Option<&'static str> {
-    let &(off, len) = ranges.get(idx)?;
-    let off = off as usize;
-    Some(&str_buf[off..off + len as usize])
-}
-
-/// Returns a borrowed static virtual row key for `item` inside `prepared` (zero heap allocation
-/// for diffs up to 2,048 hunk lines, 1,024 expanded gap lines, and 64 hunks/gaps), or `None` when
-/// the caller should format a fallback key.
-#[inline]
-pub(in super::super) fn static_virtual_row_key(
+pub(in super::super) fn with_virtual_row_key(
     prepared: &super::PreparedDiff,
     item: Item,
-) -> Option<Cow<'static, str>> {
-    let s = match item {
-        Item::Line(hi, li) => lookup_static(LINE_KEY_STR, &LINE_KEY_RANGES, prepared.hunk_line_base(hi).saturating_add(li))?,
-        Item::GapLine(gi, off) => lookup_static(GAPL_KEY_STR, &GAPL_KEY_RANGES, prepared.gap_line_base(gi).saturating_add(off))?,
-        Item::Separator(hi) => lookup_static(SEP_KEY_STR, &SEP_KEY_RANGES, hi)?,
-        Item::Gap(gi) => lookup_static(GAP_KEY_STR, &GAP_KEY_RANGES, gi)?,
-        Item::GapCollapse(gi) => lookup_static(GAPC_KEY_STR, &GAPC_KEY_RANGES, gi)?,
+    emit: &mut (dyn FnMut(&str) + '_),
+) -> bool {
+    let (prefix, idx, limit) = match item {
+        Item::Line(hi, li) => (
+            b'l',
+            prepared.hunk_line_base(hi).saturating_add(li),
+            LINE_KEY_COUNT,
+        ),
+        Item::GapLine(gi, off) => (
+            b'e',
+            prepared.gap_line_base(gi).saturating_add(off),
+            GAPL_KEY_COUNT,
+        ),
+        Item::Separator(hi) => (b's', hi, SMALL_KEY_COUNT),
+        Item::Gap(gi) => (b'g', gi, SMALL_KEY_COUNT),
+        Item::GapCollapse(gi) => (b'c', gi, SMALL_KEY_COUNT),
     };
-    Some(Cow::Borrowed(s))
+    if idx >= limit {
+        return false;
+    }
+    // 1 ASCII prefix byte + at most 20 decimal digits for 64-bit `usize` (<= 21 <= 24).
+    let mut buf = [0u8; 24];
+    let mut pos = buf.len();
+    let mut n = idx;
+    loop {
+        pos -= 1;
+        buf[pos] = b'0' + (n % 10) as u8;
+        n /= 10;
+        if n == 0 {
+            break;
+        }
+    }
+    pos -= 1;
+    buf[pos] = prefix;
+    emit(std::str::from_utf8(&buf[pos..]).unwrap_or(""));
+    true
 }

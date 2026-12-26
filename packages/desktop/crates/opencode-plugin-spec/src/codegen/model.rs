@@ -150,11 +150,46 @@ pub struct Member {
     /// Required rationale when a `rust: false` service method has a signature codegen could bind.
     #[serde(default, rename = "rustReason")]
     pub rust_reason: Option<String>,
+    #[serde(default)]
+    pub capability: Option<String>,
+    #[serde(default)]
+    pub tier: Option<String>,
+    #[serde(default)]
+    pub channels: Vec<String>,
+    #[serde(default)]
+    pub platforms: Vec<String>,
     pub since: Option<String>,
     pub deprecated: Option<String>,
 }
 
+/// Borrowed access-gate metadata shared across services, members, and contributions.
+#[derive(Clone, Copy, Default)]
+pub struct Gate<'a> {
+    pub capability: Option<&'a str>,
+    pub tier: Option<&'a str>,
+    pub channels: &'a [String],
+    pub platforms: &'a [String],
+}
+
+impl Gate<'_> {
+    pub fn is_empty(self) -> bool {
+        self.capability.is_none()
+            && self.tier.is_none()
+            && self.channels.is_empty()
+            && self.platforms.is_empty()
+    }
+}
+
 impl Member {
+    pub fn gate(&self) -> Gate<'_> {
+        Gate {
+            capability: self.capability.as_deref(),
+            tier: self.tier.as_deref(),
+            channels: &self.channels,
+            platforms: &self.platforms,
+        }
+    }
+
     /// Whether this member participates in generated Rust service bindings on a `rust: true` service.
     pub fn is_rust_bound(&self) -> bool {
         self.rust != Some(false)
@@ -177,10 +212,27 @@ pub struct ContributionDef {
     pub returns: Option<String>,
     pub halves: Vec<String>,
     pub doc: String,
+    #[serde(default)]
+    pub capability: Option<String>,
+    #[serde(default)]
+    pub tier: Option<String>,
+    #[serde(default)]
+    pub channels: Vec<String>,
+    #[serde(default)]
+    pub platforms: Vec<String>,
     pub since: Option<String>,
 }
 
 impl ContributionDef {
+    pub fn gate(&self) -> Gate<'_> {
+        Gate {
+            capability: self.capability.as_deref(),
+            tier: self.tier.as_deref(),
+            channels: &self.channels,
+            platforms: &self.platforms,
+        }
+    }
+
     pub fn returns(&self) -> &str {
         self.returns.as_deref().unwrap_or("Contribution")
     }
@@ -198,10 +250,32 @@ pub struct Service {
     pub rust_reason: Option<String>,
     pub doc: String,
     pub members: Vec<Member>,
+    #[serde(default)]
+    pub capability: Option<String>,
+    #[serde(default)]
+    pub tier: Option<String>,
+    #[serde(default)]
+    pub channels: Vec<String>,
+    #[serde(default)]
+    pub platforms: Vec<String>,
     pub since: Option<String>,
 }
 
 impl Service {
+    pub fn gate(&self) -> Gate<'_> {
+        Gate {
+            capability: self.capability.as_deref(),
+            tier: self.tier.as_deref(),
+            channels: &self.channels,
+            platforms: &self.platforms,
+        }
+    }
+
+    /// Whether this service is only compiled and registered on native desktop targets.
+    pub fn is_desktop_only(&self) -> bool {
+        self.platforms.len() == 1 && self.platforms[0] == "desktop"
+    }
+
     pub fn type_name(&self) -> String {
         format!("{}Service", self.name)
     }

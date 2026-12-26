@@ -8,6 +8,7 @@ use std::ops::Deref;
 use std::rc::Rc;
 
 use opencode_plugin_runtime::js::{HostCtx, Val};
+use opencode_ui::virtual_key::format_u64;
 use rune::FrameStage;
 use rune::time::Instant;
 use rune_perf_monitor::ui::{
@@ -198,20 +199,6 @@ fn set_opt_bin(ctx: &mut HostCtx<'_>, o: Val, key: &str, bin: Option<BinMetrics>
     }
 }
 
-#[inline]
-fn fmt_u64_stack(mut n: u64, buf: &mut [u8; 20]) -> &str {
-    let mut i = buf.len();
-    loop {
-        i -= 1;
-        buf[i] = b'0' + (n % 10) as u8;
-        n /= 10;
-        if n == 0 {
-            break;
-        }
-    }
-    std::str::from_utf8(&buf[i..]).unwrap_or("0")
-}
-
 fn group_map_val(ctx: &mut HostCtx<'_>, st: &StageBreakdown) -> Val {
     let count = st.group_ms.iter().filter(|&&(_, v)| v.is_finite() && v > 0.0).count();
     let o = ctx.new_object(count);
@@ -320,7 +307,7 @@ fn latency_obj(ctx: &mut HostCtx<'_>, l: &LatencyMetrics) -> Val {
 
 fn set_seq(ctx: &mut HostCtx<'_>, o: Val, seq: u64) {
     let mut buf = [0u8; 20];
-    let s = ctx.new_str(fmt_u64_stack(seq, &mut buf));
+    let s = ctx.new_str(format_u64(seq, &mut buf));
     ctx.obj_set_str(o, "seq", s);
 }
 

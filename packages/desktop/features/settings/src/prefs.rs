@@ -118,42 +118,6 @@ choice! {
     FollowUp { Queue => "queue", "settings.general.row.followUpBehavior.queue", Steer => "steer", "settings.general.row.followUpBehavior.steer" } default Steer
 }
 
-/// The key that moves a question dock on, or submits it on the last question
-/// (`general.questionSubmitKey`, anomalyco/opencode#66169); the other Enter selects an answer or
-/// starts a new line in the typed one. Saved by its chord, which Settings shows as its label.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
-pub enum QuestionSubmitKey {
-    #[default]
-    Enter,
-    ModEnter,
-}
-
-impl QuestionSubmitKey {
-    pub const ALL: [QuestionSubmitKey; 2] = [QuestionSubmitKey::Enter, QuestionSubmitKey::ModEnter];
-
-    /// The saved name, which is the key's chord too.
-    pub fn name(self) -> &'static str {
-        match self {
-            QuestionSubmitKey::Enter => "enter",
-            QuestionSubmitKey::ModEnter => "mod+enter",
-        }
-    }
-
-    /// Desktop's default when missing or unknown.
-    pub fn parse(name: Option<&str>) -> Self {
-        Self::ALL.into_iter().find(|c| Some(c.name()) == name).unwrap_or_default()
-    }
-
-    /// The Enter that does the other thing, as the row's description names it
-    /// (`settings/general/general.tsx:153-155`).
-    pub fn other(self) -> &'static str {
-        match self {
-            QuestionSubmitKey::Enter => "shift+enter",
-            QuestionSubmitKey::ModEnter => "enter",
-        }
-    }
-}
-
 choice! {
     /// The timeline's column (`general.timelineWidth`).
     TimelineWidth { Focused => "focused", "settings.timeline.row.width.focused", Comfortable => "comfortable", "settings.timeline.row.width.comfortable", Wide => "wide", "settings.timeline.row.width.wide" } default Comfortable
@@ -205,79 +169,7 @@ choice! {
     BackgroundActivity { Off => "off", "settings.timeline.row.backgroundActivity.off", Left => "left", "settings.timeline.row.backgroundActivity.left", Center => "center", "settings.timeline.row.backgroundActivity.center", Right => "right", "settings.timeline.row.backgroundActivity.right" } default Left
 }
 
-choice! {
-    /// How side tabs list sessions (`general.sidebarOrganize`, `settings/model.tsx:141`): one
-    /// list of tabs, Customize's grouped, sorted and filtered sections, Recent's pinned and recent
-    /// sessions in place of tabs, or Consolidated's navigation prototype (pinned sessions & groups,
-    /// and Tabs or List). `Projects` is retired (#64727) and omitted from [`Organize::options`];
-    /// keeping the variant preserves a saved `"projects"` value until the user picks a new option
-    /// (its label, never offered, is Home's `home.projects`: official dropped the old one)
-    /// while [`Organize::effective`] resolves it to Consolidated (local/dev) or Customize.
-    Organize { List => "list", "settings.experimental.sidebarOrganize.list", Projects => "projects", "home.projects", Customize => "customize", "settings.experimental.sidebarOrganize.customize", Recent => "recent", "settings.experimental.sidebarOrganize.recent", Consolidated => "consolidated", "settings.experimental.sidebarOrganize.consolidated" } default List
-}
-
-impl Organize {
-    /// What Settings offers (`sidebarOrganizeOptions`, `settings/model.tsx`): Recent and
-    /// Consolidated only in local and dev desktop builds (`recentSessionsAvailable`). A PR
-    /// build (channel `pr-<n>`) offers what a dev build does: it is an internal build of a
-    /// change on its way to `dev`, and it has to be able to show what that change does there.
-    /// Official has no such channel. This is Settings' own copy of the channel
-    /// (`SettingsConfig`); the updater and the app's folders read theirs and are not asked here.
-    pub fn options() -> &'static [Organize] {
-        let channel = crate::build_channel();
-        if !cfg!(target_arch = "wasm32") && (matches!(channel, "local" | "dev") || channel.starts_with("pr-")) {
-            &[Organize::List, Organize::Customize, Organize::Recent, Organize::Consolidated]
-        } else {
-            &[Organize::List, Organize::Customize]
-        }
-    }
-
-    /// The effective mode (`resolveSidebarOrganize`, `settings/model.tsx`): retired `Projects`
-    /// resolves to Consolidated where offered and Customize elsewhere; any other unsupported value
-    /// falls back to One list while keeping the stored value intact on disk.
-    pub fn effective(self) -> Organize {
-        if self == Organize::Projects {
-            return if Organize::options().contains(&Organize::Consolidated) {
-                Organize::Consolidated
-            } else {
-                Organize::Customize
-            };
-        }
-        if Organize::options().contains(&self) { self } else { Organize::default() }
-    }
-}
-
-choice! {
-    /// The navigation prototype's layout (`appearance.navigation`, Settings › Preferences ›
-    /// Navigation, #64668): keep active sessions as tabs, or see every session in one list.
-    Navigation { Tabs => "tabs", "settings.general.row.navigation.tabs", List => "list", "settings.general.row.navigation.list" } default Tabs
-}
-
-choice! {
-    /// How Consolidated's open tabs are grouped (`appearance.tabGrouping`, Settings > Preferences >
-    /// Group tabs, anomalyco/opencode#66350): not at all, by their project, or by their server.
-    TabGrouping { None => "none", "settings.general.row.tabGrouping.none", Project => "project", "settings.general.row.tabGrouping.project", Server => "server", "settings.general.row.tabGrouping.server" } default None
-}
-
-/// The composer-integrated New question UI is available in every build
-/// (`settings/model.tsx`, `opencode#68047`).
-pub fn question_composer_available() -> bool {
-    true
-}
-
 impl crate::Settings {
-    /// Experimental › New question UI (`general.questionComposer`, `opencode#68047`): offered in
-    /// every build, defaulting to `default` when unset.
-    pub fn question_composer_with_default(&self, default: bool) -> bool {
-        self.question_composer.unwrap_or(default)
-    }
-
-    /// Experimental › New question UI (`general.questionComposer`, `opencode#68047`): on by default
-    /// in every build.
-    pub fn question_composer(&self) -> bool {
-        self.question_composer_with_default(true)
-    }
-
     /// Appearance › Smooth timeline (`smoothTimelineV2`): on by default unless turned off.
     pub fn smooth_timeline(&self) -> bool {
         self.smooth_timeline.unwrap_or(true)
@@ -320,19 +212,6 @@ impl crate::Settings {
         self.transcript_media.unwrap_or(false)
     }
 
-    /// Experimental › Model favorites (`general.modelPresets`, `opencode#69456`): composer preset
-    /// menu replacing the model dialog on wider screens (off by default).
-    pub fn model_presets(&self) -> bool {
-        self.model_presets.unwrap_or(false)
-    }
-
-    /// Experimental › Model favorites in one list (`modelPresetsList`, Rune's own): the preset
-    /// menu without its Favorites and All views. On by default while the design is tried; it
-    /// shows only with Model favorites on.
-    pub fn model_presets_list(&self) -> bool {
-        self.model_presets_list.unwrap_or(true)
-    }
-
     /// Experimental › Model roles (`general.modelRoles`, `opencode#69420`): dedicated Settings ›
     /// Roles page for subagent and background task models (off by default).
     pub fn model_roles(&self) -> bool {
@@ -343,6 +222,29 @@ impl crate::Settings {
     /// and corner status pips for standalone subagent, script, shell, and notice rows (off by default).
     pub fn timeline_tiles(&self) -> bool {
         self.timeline_tiles.unwrap_or(false)
+    }
+
+    /// Experimental › Sources (`sources`): show the pages a reply searched or read (off by default).
+    pub fn sources(&self) -> bool {
+        self.sources.unwrap_or(false)
+    }
+
+    /// Experimental › Find previews (`findPreviews`): hover the match count in Find to preview
+    /// results before jumping (off by default).
+    pub fn find_previews(&self) -> bool {
+        self.find_previews.unwrap_or(false)
+    }
+
+    /// Experimental › Unified search (`unifiedSearch`): one Search dialog with type tabs. On by
+    /// default in dev builds, off in stable and beta until it graduates.
+    pub fn unified_search(&self) -> bool {
+        self.unified_search.unwrap_or(!matches!(option_env!("OPENCODE_RUNE_BUILD_CHANNEL"), Some("stable" | "beta")))
+    }
+
+    /// Experimental › Home folder (`homeFolder`): Home pinned in the project picker and the default
+    /// for new sessions. On by default in dev builds, off in stable and beta until it graduates.
+    pub fn home_folder(&self) -> bool {
+        self.home_folder.unwrap_or(!matches!(option_env!("OPENCODE_RUNE_BUILD_CHANNEL"), Some("stable" | "beta")))
     }
 }
 

@@ -28,5 +28,5 @@
 ["                                                                                                    ",[[0,100]]],
 ["                                                                                              test  ",[[0,94],[1,4],[0,2]]],
 ["                                                                                                    ",[[0,100]]],
-["  p0b: w100 tabs true 0 keys ctrl+p variants 0 pending 0                                            ",[[0,2],[1,54],[0,44]]]
+["  p0b: w100 tabs true 0 keys ctrl+p,ctrl+shift+p,super+k variants 0 pending 0                       ",[[0,2],[1,75],[0,23]]]
 ]}

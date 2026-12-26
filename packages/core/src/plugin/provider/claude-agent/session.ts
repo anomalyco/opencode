@@ -2,8 +2,9 @@ export * as ClaudeSessionHooks from "./session.js"
 
 import { AssistantMessage, ToolMessage } from "@opencode/ai/effect"
 import type { Context } from "@opencode/plugin/effect/plugin"
-import type { SessionRequestMessage } from "@opencode/plugin/effect/session"
+import type { SessionRequest, SessionRequestMessage } from "@opencode/plugin/effect/session"
 import { Effect, Schema } from "effect"
+import { Config } from "../../../config.js"
 import { RequestKind } from "./language-model/request-kind.js"
 import { ClaudeProvider } from "./provider.js"
 
@@ -35,13 +36,25 @@ export const register = Effect.fn("ClaudeSessionHooks.register")(function* (ctx:
       }),
     { providerID: ClaudeProvider.ID },
   )
+
+  const config = yield* Config.Service
+  const omitFallback = (event: SessionRequest) =>
+    Effect.gen(function* () {
+      // The fallback and an explicit limit can both be 32k. Keep the fitted budget only for configured limits.
+      let output = 0
+      for (const entry of yield* config.entries()) {
+        if (entry.type !== "document") continue
+        output = entry.info.providers?.[event.model.providerID]?.models?.[event.model.id]?.limit?.output ?? output
+      }
+      if (output <= 0) delete event.options.maxTokens
+    })
+  for (const kind of ["context", "compaction", "generate"] as const)
+    yield* ctx.session.hook(kind, omitFallback, { providerID: ClaudeProvider.ID })
+
   yield* ctx.session.hook(
     "context",
     (event) =>
       Effect.sync(() => {
-        // Let Claude choose its normal output budget. Later hooks can still set an explicit maxTokens.
-        // Compaction has its own hook, so it keeps OpenCode's summary budget.
-        delete event.options.maxTokens
         // Preserve tool error status before the AI SDK bridge flattens error results to plain text.
         event.messages = event.messages.map((message) => {
           if (message.role === "tool")

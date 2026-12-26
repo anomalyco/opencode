@@ -19,6 +19,13 @@ pub(super) fn has_right_edge(s: &App) -> bool {
 /// Resolves both global edge slots (`window.bottom` and `window.right`) plus the native
 /// `PerfPanel`, reading layout sizes strictly when a running plugin or visible native panel
 /// occupies that edge (zero resize cost while closed/dormant).
+/// Resolves the global `window.top` strip slot without reading layout sizes when dormant/empty.
+pub fn resolve_window_top(s: &App, p: &Pal, cx: &mut Cx<App>, include_route_session: bool) -> WindowSlotRender {
+    let want = crate::plugin_host::has_running_slot(s, SlotName::WindowTop);
+    let dims = want.then(|| cx.layout_size("zoom")).flatten().map(|[w, h]| [w.round(), h.round()]);
+    crate::plugin_host::window_slot(s, p, SlotName::WindowTop, include_route_session, dims, col().key("plugin-window-top").w_full())
+}
+
 pub fn resolve_window_slots(
     s: &App,
     p: &Pal,
@@ -67,8 +74,11 @@ pub fn resolve_window_slots(
         let bottom_h =
             crate::shell::perf::outer_extent(s, SlotEdge::Bottom, bottom_dims, zoom_sz, cx);
         let mut host = col().key("native-perf-bottom").shrink_by(0.0);
-        host = match cx.layout_size("window-column").or(zoom_sz) {
-            Some([w, _]) if w.is_finite() && w > 0.0 => host.w(w),
+        host = match cx
+            .layout_with("window-column", |r| r[2])
+            .or_else(|| zoom_sz.map(|[w, _]| w))
+        {
+            Some(w) if w.is_finite() && w > 0.0 => host.w(w),
             _ => host.w_full(),
         };
         if let Some(h) = bottom_h {

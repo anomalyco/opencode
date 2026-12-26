@@ -13,6 +13,98 @@ use rune_psychoscript::{Data, JsError, JsResult};
 use crate::bindings::{EncodeData, EncodeVal};
 use crate::js::record;
 
+/// Static property keys for `EditorSelection` (zero dynamic key interning).
+pub mod editor_selection {
+    use rune_psychoscript::bridge::Key;
+    pub const KEY_START: Key = Key::new("start");
+    pub const KEY_STOP: Key = Key::new("stop");
+}
+
+impl EncodeVal for spec::EditorSelection {
+    fn encode_val(self, ctx: &mut HostCtx<'_>) -> Val {
+        let v_start = self.start.encode_val(ctx);
+        let v_stop = self.stop.encode_val(ctx);
+        record(ctx, 2, |out| {
+            out.key_val(editor_selection::KEY_START, v_start);
+            out.key_val(editor_selection::KEY_STOP, v_stop);
+        })
+    }
+}
+
+/// Static property keys for `EmbedState` (zero dynamic key interning).
+#[cfg(not(target_arch = "wasm32"))]
+pub mod embed_state {
+    use rune_psychoscript::bridge::Key;
+    pub const KEY_STATUS: Key = Key::new("status");
+    pub const KEY_URL: Key = Key::new("url");
+    pub const KEY_TITLE: Key = Key::new("title");
+    pub const KEY_LOADING: Key = Key::new("loading");
+    pub const KEY_CAN_GO_BACK: Key = Key::new("canGoBack");
+    pub const KEY_CAN_GO_FORWARD: Key = Key::new("canGoForward");
+    pub const KEY_ERROR: Key = Key::new("error");
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl EncodeVal for spec::EmbedState {
+    fn encode_val(self, ctx: &mut HostCtx<'_>) -> Val {
+        let v_status = self.status.encode_val(ctx);
+        let v_url = self.url.encode_val(ctx);
+        let v_title = self.title.encode_val(ctx);
+        let v_loading = self.loading.encode_val(ctx);
+        let v_can_go_back = self.can_go_back.encode_val(ctx);
+        let v_can_go_forward = self.can_go_forward.encode_val(ctx);
+        let v_error = self.error.map(|v| v.encode_val(ctx));
+        record(ctx, 7, |out| {
+            out.key_val(embed_state::KEY_STATUS, v_status);
+            out.key_val(embed_state::KEY_URL, v_url);
+            out.key_val(embed_state::KEY_TITLE, v_title);
+            out.key_val(embed_state::KEY_LOADING, v_loading);
+            out.key_val(embed_state::KEY_CAN_GO_BACK, v_can_go_back);
+            out.key_val(embed_state::KEY_CAN_GO_FORWARD, v_can_go_forward);
+            if let Some(v) = v_error { out.key_val(embed_state::KEY_ERROR, v); }
+        })
+    }
+}
+
+/// Static property keys for `HttpRequest` (zero dynamic key interning).
+pub mod http_request {
+    use rune_psychoscript::bridge::Key;
+    pub const KEY_URL: Key = Key::new("url");
+    pub const KEY_METHOD: Key = Key::new("method");
+    pub const KEY_HEADERS: Key = Key::new("headers");
+    pub const KEY_BODY: Key = Key::new("body");
+    pub const KEY_JSON: Key = Key::new("json");
+    pub const KEY_BASIC_AUTH: Key = Key::new("basicAuth");
+    pub const KEY_TIMEOUT: Key = Key::new("timeout");
+    pub const KEY_BYTES: Key = Key::new("bytes");
+    pub const KEY_RESPONSE_TYPE: Key = Key::new("responseType");
+}
+
+/// Static property keys for `HttpResponse` (zero dynamic key interning).
+pub mod http_response {
+    use rune_psychoscript::bridge::Key;
+    pub const KEY_OK: Key = Key::new("ok");
+    pub const KEY_STATUS: Key = Key::new("status");
+    pub const KEY_HEADERS: Key = Key::new("headers");
+    pub const KEY_TEXT: Key = Key::new("text");
+    pub const KEY_JSON: Key = Key::new("json");
+    pub const KEY_ERROR: Key = Key::new("error");
+    pub const KEY_BYTES: Key = Key::new("bytes");
+}
+
+impl EncodeData for spec::HttpResponse {
+    fn encode_data(self) -> Data {
+        let mut out = BTreeMap::new();
+        out.insert(http_response::KEY_OK.as_str().to_owned(), self.ok.encode_data());
+        out.insert(http_response::KEY_STATUS.as_str().to_owned(), self.status.encode_data());
+        out.insert(http_response::KEY_HEADERS.as_str().to_owned(), self.headers.encode_data());
+        out.insert(http_response::KEY_TEXT.as_str().to_owned(), self.text.encode_data());
+        if let Some(v) = self.json { out.insert(http_response::KEY_JSON.as_str().to_owned(), v.encode_data()); }
+        if let Some(v) = self.error { out.insert(http_response::KEY_ERROR.as_str().to_owned(), v.encode_data()); }
+        Data::Map(out)
+    }
+}
+
 /// Static property keys for `ImageLoadOptions` (zero dynamic key interning).
 pub mod image_load_options {
     use opencode_plugin_spec as spec;
@@ -315,6 +407,8 @@ pub mod process_output {
     pub const KEY_STDERR: Key = Key::new("stderr");
     pub const KEY_ERROR: Key = Key::new("error");
     pub const KEY_TIMED_OUT: Key = Key::new("timedOut");
+    pub const KEY_STDOUT_BYTES: Key = Key::new("stdoutBytes");
+    pub const KEY_STDERR_BYTES: Key = Key::new("stderrBytes");
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -332,7 +426,6 @@ impl EncodeData for spec::ProcessOutput {
 }
 
 /// Static property keys for `QrCode` (zero dynamic key interning).
-#[cfg(not(target_arch = "wasm32"))]
 pub mod qr_code {
     use rune_psychoscript::bridge::Key;
     pub const KEY_SIZE: Key = Key::new("size");
@@ -340,7 +433,6 @@ pub mod qr_code {
     pub const KEY_ICON: Key = Key::new("icon");
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 impl EncodeVal for spec::QrCode {
     fn encode_val(self, ctx: &mut HostCtx<'_>) -> Val {
         let v_size = self.size.encode_val(ctx);
@@ -350,78 +442,6 @@ impl EncodeVal for spec::QrCode {
             out.key_val(qr_code::KEY_SIZE, v_size);
             out.key_val(qr_code::KEY_MODULES, v_modules);
             out.key_val(qr_code::KEY_ICON, v_icon);
-        })
-    }
-}
-
-/// Static property keys for `ReadResult` (zero dynamic key interning).
-pub mod read_result {
-    use rune_psychoscript::bridge::Key;
-    pub const KEY_TEXT: Key = Key::new("text");
-    pub const KEY_ERROR: Key = Key::new("error");
-}
-
-impl EncodeData for spec::ReadResult {
-    fn encode_data(self) -> Data {
-        let mut out = BTreeMap::new();
-        if let Some(v) = self.text { out.insert(read_result::KEY_TEXT.as_str().to_owned(), v.encode_data()); }
-        if let Some(v) = self.error { out.insert(read_result::KEY_ERROR.as_str().to_owned(), v.encode_data()); }
-        Data::Map(out)
-    }
-}
-
-/// Static property keys for `RenameFileOptions` (zero dynamic key interning).
-pub mod rename_file_options {
-    use opencode_plugin_spec as spec;
-    use rune_psychoscript::bridge::{HostCtx, Key, Val};
-    use rune_psychoscript::{JsError, JsResult};
-    pub const KEY_OVERWRITE: Key = Key::new("overwrite");
-
-    /// Reads `RenameFileOptions` directly from a JS object using static keys.
-    #[allow(clippy::field_reassign_with_default)]
-    pub fn decode_fields(ctx: &HostCtx<'_>, obj: Val) -> JsResult<spec::RenameFileOptions> {
-        if !ctx.is_object(obj) {
-            return Err(JsError::runtime("RenameFileOptions: expected object"));
-        }
-        let mut out = spec::RenameFileOptions::default();
-        out.overwrite = ctx.obj_get(obj, KEY_OVERWRITE).and_then(Val::as_bool);
-        Ok(out)
-    }
-}
-
-/// Static property keys for `SaveResult` (zero dynamic key interning).
-pub mod save_result {
-    use rune_psychoscript::bridge::Key;
-    pub const KEY_PATH: Key = Key::new("path");
-    pub const KEY_ERROR: Key = Key::new("error");
-}
-
-impl EncodeData for spec::SaveResult {
-    fn encode_data(self) -> Data {
-        let mut out = BTreeMap::new();
-        if let Some(v) = self.path { out.insert(save_result::KEY_PATH.as_str().to_owned(), v.encode_data()); }
-        if let Some(v) = self.error { out.insert(save_result::KEY_ERROR.as_str().to_owned(), v.encode_data()); }
-        Data::Map(out)
-    }
-}
-
-/// Static property keys for `ServerEndpointInfo` (zero dynamic key interning).
-pub mod server_endpoint_info {
-    use rune_psychoscript::bridge::Key;
-    pub const KEY_KEY: Key = Key::new("key");
-    pub const KEY_URL: Key = Key::new("url");
-    pub const KEY_SAME_MACHINE: Key = Key::new("sameMachine");
-}
-
-impl EncodeVal for spec::ServerEndpointInfo {
-    fn encode_val(self, ctx: &mut HostCtx<'_>) -> Val {
-        let v_key = self.key.encode_val(ctx);
-        let v_url = self.url.encode_val(ctx);
-        let v_same_machine = self.same_machine.encode_val(ctx);
-        record(ctx, 3, |out| {
-            out.key_val(server_endpoint_info::KEY_KEY, v_key);
-            out.key_val(server_endpoint_info::KEY_URL, v_url);
-            out.key_val(server_endpoint_info::KEY_SAME_MACHINE, v_same_machine);
         })
     }
 }

@@ -2,8 +2,9 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 
-use serde_json::{Map, Value, json};
+use serde_json::{Map, Value};
 
+use super::super::json;
 use super::super::legacy::OfficialState;
 use super::{
     GlobalCollected, arr_slice, bounded_str, clean_bool_map, clean_group_list, clean_nonempty_str_array,
@@ -180,7 +181,7 @@ fn collect_model_refs<'a>(
         .take(limit)
         .filter_map(sanitize_model_ref)
         .filter(|pair| seen.insert(*pair))
-        .map(|(p, m)| json!({ "providerID": p, "modelID": m }))
+        .map(|(p, m)| json::str_obj(&[("providerID", p), ("modelID", m)]))
         .collect()
 }
 
@@ -198,9 +199,9 @@ fn sanitize_model(raw: &str) -> Option<String> {
         };
         // Preserve legacy `user[].favorite == true` entries if absent from top-level `favorite`.
         if item.get("favorite").and_then(Value::as_bool) == Some(true) && fav_seen.insert((p, m)) {
-            favorite.push(json!({ "providerID": p, "modelID": m }));
+            favorite.push(json::str_obj(&[("providerID", p), ("modelID", m)]));
         }
-        user.push(json!({ "providerID": p, "modelID": m, "visibility": vis }));
+        user.push(json::str_obj(&[("providerID", p), ("modelID", m), ("visibility", vis)]));
     }
 
     let recent = collect_model_refs(obj, "recent", MAX_MODEL_RECENTS, &mut HashSet::new());
@@ -216,7 +217,12 @@ fn sanitize_model(raw: &str) -> Option<String> {
     if favorite.is_empty() && recent.is_empty() && user.is_empty() && variant.is_empty() && speed.is_empty() {
         return None;
     }
-    let mut out = json!({ "user": user, "recent": recent, "favorite": favorite, "variant": variant });
+    let mut out = json::obj(&mut [
+        ("user", Value::Array(user)),
+        ("recent", Value::Array(recent)),
+        ("favorite", Value::Array(favorite)),
+        ("variant", Value::Object(variant)),
+    ]);
     if !speed.is_empty() {
         out["speed"] = Value::Object(speed);
     }
@@ -247,9 +253,6 @@ fn sanitize_model_presets(raw: &str) -> Option<String> {
             .collect();
         out.insert("items".into(), Value::Array(items));
     }
-    if obj.get("speedsNoted").and_then(Value::as_bool) == Some(true) {
-        out.insert("speedsNoted".into(), Value::Bool(true));
-    }
     (!out.is_empty()).then(|| Value::Object(out).to_string())
 }
 
@@ -276,7 +279,7 @@ fn collect_models_providers(state: &OfficialState<'_>, notes: &mut Vec<String>) 
                 let Some(col) = val.get("collapsed").and_then(Value::as_object) else { continue };
                 let clean = clean_bool_map(col, 512);
                 if !clean.is_empty() {
-                    out.insert(clean_srv, json!({ "collapsed": clean }));
+                    out.insert(clean_srv, json::pair("collapsed", Value::Object(clean)));
                 }
             }
         } else if let Some(clean_srv) = scrub_server_key(&scope)
@@ -284,7 +287,7 @@ fn collect_models_providers(state: &OfficialState<'_>, notes: &mut Vec<String>) 
         {
             let clean = clean_bool_map(col, 512);
             if !clean.is_empty() {
-                out.insert(clean_srv, json!({ "collapsed": clean }));
+                out.insert(clean_srv, json::pair("collapsed", Value::Object(clean)));
             }
         }
     }
@@ -295,7 +298,7 @@ fn sanitize_review_panel(v: &Value) -> Option<String> {
     scrub_object(v, |obj, out| {
         copy_bool_keys(obj, out, &["sidebarOpened"]);
         if let Some(w) = obj.get("sidebarWidth").and_then(Value::as_f64).filter(|n| n.is_finite()) {
-            out.insert("sidebarWidth".into(), json!(w.clamp(200.0, 480.0)));
+            out.insert("sidebarWidth".into(), Value::from(w.clamp(200.0, 480.0)));
         }
         copy_enum_str(obj, out, "sidebarSide", &["start", "end"]);
     })
@@ -373,7 +376,14 @@ fn sanitize_session_preferences(raw: &str) -> Option<String> {
         .filter_map(|(k, uv)| Some((scrub_scoped_pair(k)?, Value::from(as_finite_i64(uv)?))))
         .collect();
     (!hidden.is_empty() || !muted.is_empty() || !until.is_empty())
-        .then(|| json!({ "hidden": hidden, "muted": muted, "hiddenUntilReply": until }).to_string())
+        .then(|| {
+            json::obj(&mut [
+                ("hidden", Value::Array(hidden)),
+                ("muted", Value::Array(muted)),
+                ("hiddenUntilReply", Value::Object(until)),
+            ])
+            .to_string()
+        })
 }
 
 fn scrub_session_ref(val: &Value) -> Option<(String, &str)> {
@@ -387,21 +397,29 @@ fn sanitize_navigation_pins(raw: &str) -> Option<String> {
         .iter()
         .take(MAX_PINS)
         .filter_map(|item| match item.as_object()?.get("type")?.as_str()? {
-            "session" => scrub_session_ref(item).map(|(srv, sid)| json!({ "type": "session", "server": srv, "sessionId": sid })),
+            "session" => scrub_session_ref(item).map(|(srv, sid)| {
+                json::obj(&mut [("type", Value::from("session")), ("server", Value::String(srv)), ("sessionId", Value::from(sid))])
+            }),
             "group" => {
                 let (id, name, color) = group_fields(item)?;
                 let sessions: Vec<Value> = arr_slice(item.get("sessions"))
                     .iter()
                     .take(MAX_PINS)
-                    .filter_map(|s| scrub_session_ref(s).map(|(srv, sid)| json!({ "server": srv, "sessionId": sid })))
+                    .filter_map(|s| scrub_session_ref(s).map(|(srv, sid)| json::obj(&mut [("server", Value::String(srv)), ("sessionId", Value::from(sid))])))
                     .collect();
-                Some(json!({ "type": "group", "id": id, "name": name, "color": color, "sessions": sessions }))
+                Some(json::obj(&mut [
+                    ("type", Value::from("group")),
+                    ("id", Value::from(id)),
+                    ("name", Value::from(name)),
+                    ("color", Value::from(color)),
+                    ("sessions", Value::Array(sessions)),
+                ]))
             }
             _ => None,
         })
         .collect();
     let collapsed = obj.get("collapsed").and_then(Value::as_object).map(|m| clean_bool_map(m, MAX_GROUPS)).unwrap_or_default();
-    (!items.is_empty() || !collapsed.is_empty()).then(|| json!({ "items": items, "collapsed": collapsed }).to_string())
+    (!items.is_empty() || !collapsed.is_empty()).then(|| json::obj(&mut [("items", Value::Array(items)), ("collapsed", Value::Object(collapsed))]).to_string())
 }
 
 fn sanitize_navigation_groups(raw: &str) -> Option<String> {
@@ -414,7 +432,14 @@ fn sanitize_navigation_groups(raw: &str) -> Option<String> {
         .collect();
     let order = clean_nonempty_str_array(obj.get("order"), usize::MAX, MAX_SESSIONS_LIST);
     (!groups.is_empty() || !membership.is_empty() || !order.is_empty())
-        .then(|| json!({ "groups": groups, "membership": membership, "order": order }).to_string())
+        .then(|| {
+            json::obj(&mut [
+                ("groups", Value::Array(groups)),
+                ("membership", Value::Object(membership)),
+                ("order", Value::Array(order)),
+            ])
+            .to_string()
+        })
 }
 
 fn sanitize_list_snapshot(raw: &str) -> Option<String> {
@@ -425,10 +450,10 @@ fn sanitize_list_snapshot(raw: &str) -> Option<String> {
         .iter()
         .take(MAX_PINS)
         .filter_map(|s| {
-            Some(json!({ "server": nonempty_str(s.get("server")?)?, "sessionId": nonempty_str(s.get("sessionId")?)? }))
+            Some(json::str_obj(&[("server", nonempty_str(s.get("server")?)?), ("sessionId", nonempty_str(s.get("sessionId")?)?)]))
         })
         .collect();
-    (!keys.is_empty() || !sessions.is_empty()).then(|| json!({ "keys": keys, "sessions": sessions }).to_string())
+    (!keys.is_empty() || !sessions.is_empty()).then(|| json::obj(&mut [("keys", Value::Array(keys)), ("sessions", Value::Array(sessions))]).to_string())
 }
 
 fn sanitize_recent_view(raw: &str) -> Option<String> {
@@ -448,13 +473,13 @@ fn sanitize_tips_queue(raw: &str) -> Option<String> {
     let obj = v.as_object()?;
     let i64_or_0 = |k: &str| obj.get(k).and_then(as_finite_i64).unwrap_or(0);
     Some(
-        json!({
-            "current": obj.get("current").and_then(Value::as_str).unwrap_or(""),
-            "shownAt": i64_or_0("shownAt"),
-            "dismissed": clean_str_array(arr_slice(obj.get("dismissed")), 64),
-            "dismissedAt": i64_or_0("dismissedAt"),
-            "firstSeen": i64_or_0("firstSeen"),
-        })
+        json::obj(&mut [
+            ("current", Value::from(obj.get("current").and_then(Value::as_str).unwrap_or(""))),
+            ("shownAt", Value::from(i64_or_0("shownAt"))),
+            ("dismissed", Value::Array(clean_str_array(arr_slice(obj.get("dismissed")), 64))),
+            ("dismissedAt", Value::from(i64_or_0("dismissedAt"))),
+            ("firstSeen", Value::from(i64_or_0("firstSeen"))),
+        ])
         .to_string(),
     )
 }
@@ -515,7 +540,5 @@ fn clean_scoped_array(v: Option<&Value>, limit: usize) -> Vec<Value> {
 }
 
 fn single_field_json(key: &str, val: Value) -> String {
-    let mut out = Map::new();
-    out.insert(key.to_owned(), val);
-    Value::Object(out).to_string()
+    json::pair(key, val).to_string()
 }

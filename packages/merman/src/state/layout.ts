@@ -1,6 +1,7 @@
 import { orthogonalPathPoints, translateDiagramBounds, type DiagramPoint } from "../core/geometry.js"
 import { SpatialIndex, spatialPathClaim, spatialRectClaim } from "../core/spatial.js"
 import { diagramTextWidth, measureDiagramTextBox, splitDiagramLines } from "../core/text.js"
+import { DiagramLayoutError } from "../diagnostics.js"
 import type { StateDiagramNoteConnector } from "./note.js"
 import {
   createStateTransitionRenderPlans,
@@ -1086,7 +1087,7 @@ function outsideNotePlacement(
     }
   }
 
-  throw new Error(`State ${note.target} has no exterior note corridor`)
+  throw new DiagramLayoutError(`State ${note.target} has no exterior note corridor`)
 }
 
 export function expandCompositeBoundsForInternalTransitions(

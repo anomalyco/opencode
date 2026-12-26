@@ -59,6 +59,14 @@ describe("MCP tools", () => {
         status: "error",
         error: { message: "search index unavailable" },
       })
+      expect(yield* result({ isError: true, content: [], structuredContent: { code: "CONFLICT" } })).toMatchObject({
+        status: "error",
+        error: { message: '{"code":"CONFLICT"}' },
+      })
+      const failure = { isError: true, content: [text("Conflict")], structuredContent: { code: "CONFLICT" } }
+      expect(yield* result(failure)).toMatchObject({ status: "error", error: { message: "Conflict" } })
+      const code = `try { await tools.fixture.result({ result: ${JSON.stringify(failure)} }) } catch (e) { return e.message }`
+      expect((yield* run(code)).output?.output).toBe('{"code":"CONFLICT"}')
       expect(
         yield* result({
           content: [text("rendered chart"), { type: "image", data: "aGVsbG8=", mimeType: "image/png" }],
@@ -216,7 +224,7 @@ describe("MCP tools", () => {
 
   it.live("list and read resources and events through Code Mode", () =>
     Effect.gen(function* () {
-      const { tools, call, run, asked, place, permission } = yield* setup
+      const { server, tools, call, run, asked, place, permission } = yield* setup
       yield* registerToolPlugin(McpResourceTools.Plugin).pipe(
         Effect.provideService(Tool.Service, tools),
         Effect.provideService(Mcp.Service, place.mcp),
@@ -256,7 +264,37 @@ describe("MCP tools", () => {
       const events = JSON.parse(
         (yield* run('return await tools.opencode.list_mcp_events({ server: "fixture" })')).output?.output,
       )
-      expect(events).toEqual({ events: [{ server: "fixture", event: "job.finished", args: {}, data: {} }] })
+      expect(events).toEqual({
+        events: [
+          { server: "fixture", event: "job.finished", args: {}, data: {} },
+          { server: "fixture", event: "job.polled", args: {}, data: {} },
+        ],
+      })
+      server.intercept((_request, body) => {
+        if (body?.method !== "events/list") return undefined
+        return Response.json({
+          jsonrpc: "2.0",
+          id: body.id,
+          result: {
+            resultType: "complete",
+            events: [
+              {
+                name: "job.finished",
+                title: "Job finished",
+                delivery: ["push"],
+                inputSchema: {},
+                payloadSchema: {},
+              },
+            ],
+          },
+        })
+      })
+      const titled = JSON.parse(
+        (yield* run('return await tools.opencode.list_mcp_events({ server: "fixture" })')).output?.output,
+      )
+      expect(titled).toEqual({
+        events: [{ server: "fixture", event: "job.finished", title: "Job finished", args: {}, data: {} }],
+      })
       yield* place.mcp.disconnect("direct")
       expect(
         (yield* run('return await tools.opencode.list_mcp_events({ server: "direct" })')).output?.output,

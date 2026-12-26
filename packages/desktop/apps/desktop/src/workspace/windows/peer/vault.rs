@@ -7,6 +7,7 @@ use std::collections::{HashMap, HashSet};
 
 use opencode_kit::model::{Inbox, Pending, Project, SessionInfo, Transcript};
 use rune::Tracked;
+use rustc_hash::FxHashSet;
 
 use crate::App;
 
@@ -167,11 +168,7 @@ impl ServerData {
         if self.projects.is_empty() {
             *self.projects = std::mem::take(&mut *from.projects);
         }
-        for info in from.sessions.drain(..) {
-            if !self.sessions.iter().any(|x| x.id == info.id) {
-                self.sessions.push(info);
-            }
-        }
+        absorb_unique(&mut self.sessions, &mut from.sessions, |x| x.id.as_str());
         for (id, transcript) in std::mem::take(&mut *from.transcripts) {
             self.transcripts.entry(id).or_insert(transcript);
         }
@@ -181,11 +178,7 @@ impl ServerData {
             .active_sync
             .absorb(std::mem::take(&mut from.stops.active_sync));
         self.requests.extend(std::mem::take(&mut *from.requests));
-        for p in std::mem::take(&mut *from.pending) {
-            if !self.pending.iter().any(|x| x.id() == p.id()) {
-                self.pending.push(p);
-            }
-        }
+        absorb_unique(&mut self.pending, &mut from.pending, Pending::id);
         for (id, inbox) in std::mem::take(&mut *from.inboxes) {
             match self.inboxes.entry(id) {
                 std::collections::hash_map::Entry::Occupied(mut e) => e.get_mut().absorb_pending_list_reads(&inbox),
@@ -233,13 +226,23 @@ impl ServerData {
             let sessions = Tracked::untracked(&self.sessions);
             let running = Tracked::untracked(&self.running);
             let unsent = Tracked::untracked(&self.unsent);
+            let mut lookup = VaultAncestorLookup {
+                sessions,
+                states,
+                srv: server.as_str(),
+                running,
+                other_shown: &other_shown,
+                multi_release: released.len() > 1,
+                parents: None,
+                other_shown_set: None,
+            };
             let mut removed = false;
             for sid in &released {
                 let drop_entry = Tracked::untracked(&self.inboxes)
                     .get(sid)
                     .is_some_and(|ib| ib.is_empty() && !ib.has_pending_list_read())
                     && !unsent.has_unresolved_for_session(sid)
-                    && !vault_ancestor_kept(sessions, states, server.as_str(), running, &other_shown, sid);
+                    && !lookup.is_kept(sid);
                 if drop_entry {
                     removed |= self.inboxes.remove(sid).is_some();
                 }
@@ -261,31 +264,142 @@ impl ServerData {
     }
 }
 
-fn vault_ancestor_kept<'a>(
+/// Appends entries from `src` whose keys are not already present in `dst` or earlier in `src`,
+/// preserving existing and first-seen order without bumping `dst` when nothing is added.
+fn absorb_unique<T>(dst: &mut Tracked<Vec<T>>, src: &mut Tracked<Vec<T>>, key: fn(&T) -> &str) {
+    if Tracked::untracked(src).is_empty() {
+        return;
+    }
+    let incoming = std::mem::take(&mut **src);
+    let dst_len = Tracked::untracked(dst).len();
+    if let [only] = incoming.as_slice() {
+        let target = key(only);
+        if Tracked::untracked(dst)
+            .iter()
+            .any(|item| key(item) == target)
+        {
+            return;
+        }
+        if dst_len == 0 {
+            **dst = incoming;
+        } else {
+            dst.extend(incoming);
+        }
+        return;
+    }
+    let mut add_count = 0usize;
+    let keep: Vec<bool> = {
+        let mut seen: FxHashSet<&str> = FxHashSet::with_capacity_and_hasher(
+            dst_len.saturating_add(incoming.len()),
+            Default::default(),
+        );
+        for item in Tracked::untracked(dst) {
+            seen.insert(key(item));
+        }
+        incoming
+            .iter()
+            .map(|item| {
+                let fresh = seen.insert(key(item));
+                if fresh {
+                    add_count += 1;
+                }
+                fresh
+            })
+            .collect()
+    };
+    if add_count == 0 {
+        return;
+    }
+    if add_count == incoming.len() {
+        if dst_len == 0 {
+            **dst = incoming;
+        } else {
+            dst.extend(incoming);
+        }
+        return;
+    }
+    let out = &mut **dst;
+    out.reserve(add_count);
+    for (item, take) in incoming.into_iter().zip(keep) {
+        if take {
+            out.push(item);
+        }
+    }
+}
+
+const SESSION_INDEX_THRESHOLD: usize = 16;
+const SHOWN_INDEX_THRESHOLD: usize = 8;
+
+/// Lazy, transient SipHash indexes for parked-vault ancestor walks in `release_list_reads`.
+struct VaultAncestorLookup<'a> {
     sessions: &'a [SessionInfo],
     states: &'a crate::session_state::States,
-    srv: &str,
-    running: &HashSet<String>,
-    other_shown: &[String],
-    sid: &'a str,
-) -> bool {
-    let mut seen = [""; 33];
-    let mut len = 0usize;
-    let mut cur = sid;
-    while len < seen.len() {
-        if running.contains(cur) || other_shown.iter().any(|r| r == cur) {
-            return true;
+    srv: &'a str,
+    running: &'a HashSet<String>,
+    other_shown: &'a [String],
+    multi_release: bool,
+    parents: Option<HashMap<&'a str, Option<&'a str>>>,
+    other_shown_set: Option<HashSet<&'a str>>,
+}
+
+impl<'a> VaultAncestorLookup<'a> {
+    fn is_kept<'b>(&mut self, sid: &'b str) -> bool
+    where
+        'a: 'b,
+    {
+        let mut seen = [""; 33];
+        let mut len = 0usize;
+        let mut cur = sid;
+        while len < seen.len() {
+            if self.running.contains(cur) || self.is_shown_elsewhere(cur, len) {
+                return true;
+            }
+            seen[len] = cur;
+            len += 1;
+            let parent: Option<&'b str> = self.parent_of(cur);
+            let Some(p) = parent.filter(|p| !p.is_empty() && !seen[..len].contains(p)) else {
+                break;
+            };
+            cur = p;
         }
-        seen[len] = cur;
-        len += 1;
-        let parent = match sessions.iter().find(|x| x.id == cur) {
-            Some(info) => info.parent.as_deref(),
-            None => states.parent(srv, cur),
-        };
-        let Some(p) = parent.filter(|p| !p.is_empty() && !seen[..len].contains(p)) else { break };
-        cur = p;
+        false
     }
-    false
+
+    fn is_shown_elsewhere(&mut self, cur: &str, hop: usize) -> bool {
+        if let Some(set) = &self.other_shown_set {
+            return set.contains(cur);
+        }
+        if self.other_shown.len() > SHOWN_INDEX_THRESHOLD && (self.multi_release || hop > 0) {
+            let set: HashSet<&'a str> = self.other_shown.iter().map(String::as_str).collect();
+            let found = set.contains(cur);
+            self.other_shown_set = Some(set);
+            return found;
+        }
+        self.other_shown.iter().any(|r| r == cur)
+    }
+
+    fn parent_of(&mut self, cur: &str) -> Option<&'a str> {
+        let from_sessions = if let Some(index) = &self.parents {
+            index.get(cur).copied()
+        } else if self.multi_release && self.sessions.len() > SESSION_INDEX_THRESHOLD {
+            let mut index = HashMap::with_capacity(self.sessions.len());
+            for info in self.sessions {
+                index.entry(info.id.as_str()).or_insert(info.parent.as_deref());
+            }
+            let found = index.get(cur).copied();
+            self.parents = Some(index);
+            found
+        } else {
+            self.sessions
+                .iter()
+                .find(|x| x.id == cur)
+                .map(|info| info.parent.as_deref())
+        };
+        match from_sessions {
+            Some(parent) => parent,
+            None => self.states.parent(self.srv, cur),
+        }
+    }
 }
 
 /// The peer's half of the copy's trade with the window whose turn it is. A turn trades `data`

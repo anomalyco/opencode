@@ -251,6 +251,12 @@ There are no webhooks, so poll to learn when a batch ends.
 
 ## List batches
 
+In the [Console](https://opencode.ai/console), open **Logs › Batches** to search batches or filter by status and
+provider. Owners and admins see all batches in the workspace. Members see only their own.
+
+Open a batch and choose **Cancel batch** while it's running or **Download results** when they're ready.
+Choose **View request logs** to open **Logs › Requests** filtered to that batch.
+
 `GET /inference/v1/batches` returns the workspace's batches, newest first, without their results.
 
 ```bash
@@ -327,8 +333,8 @@ than was held.
 - [Budgets](/console/budgets) must have room for the estimate when you submit.
 - When the batch ends, the hold is released and each result is charged at its actual usage.
 
-Each charged result appears in **Activity › Logs** with the request ID `<batch id>/<custom_id>`, such as
-`batch_01KBX9Q8H6T2M4N7P3R5S8V0WZ/greeting`. Filter Logs by batch to see one batch's results together.
+Each charged result appears in **Logs › Requests** with the request ID `<batch id>/<custom_id>`, such as
+`batch_01KBX9Q8H6T2M4N7P3R5S8V0WZ/greeting`.
 
 ## Limits
 

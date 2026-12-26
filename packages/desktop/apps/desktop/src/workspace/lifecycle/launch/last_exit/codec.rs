@@ -20,7 +20,7 @@ fn crc32(bytes: &[u8]) -> u32 {
     !crc
 }
 
-pub fn hash_session(id: &str) -> u64 {
+pub(super) fn hash_session(id: &str) -> u64 {
     if id.is_empty() {
         return 0;
     }
@@ -32,6 +32,9 @@ pub fn hash_session(id: &str) -> u64 {
     h | 1
 }
 
+/// Encodes a 64-byte v1 `last-exit.bin` record on the stack (zero allocations, locks, or syscalls;
+/// strictly async-signal-safe). Bytes `52..60` store `recorded_at_ms` (Unix UTC milliseconds, `0`
+/// when unavailable or written by older builds), covered by the trailing CRC32 over `0..60`.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn encode_record(
     tag: u8,
@@ -43,6 +46,7 @@ pub(crate) fn encode_record(
     seq: u64,
     session_hash: u64,
     consecutive: u32,
+    recorded_at_ms: u64,
 ) -> [u8; RECORD_BYTES] {
     let mut buf = [0u8; RECORD_BYTES];
     buf[0..4].copy_from_slice(&MAGIC.to_le_bytes());
@@ -56,12 +60,25 @@ pub(crate) fn encode_record(
     buf[32..40].copy_from_slice(&seq.to_le_bytes());
     buf[40..48].copy_from_slice(&session_hash.to_le_bytes());
     buf[48..52].copy_from_slice(&consecutive.to_le_bytes());
+    buf[52..60].copy_from_slice(&recorded_at_ms.to_le_bytes());
     let sum = crc32(&buf[0..60]);
     buf[60..64].copy_from_slice(&sum.to_le_bytes());
     buf
 }
 
-pub(super) type RawFields = (u8, u8, u32, u32, u64, u64, u64, u64, u32);
+#[derive(Clone, Copy)]
+pub(super) struct RawFields {
+    pub(super) tag: u8,
+    pub(super) flags: u8,
+    pub(super) code: u32,
+    pub(super) pid: u32,
+    pub(super) requested_bytes: u64,
+    pub(super) avail_commit_bytes: u64,
+    pub(super) seq: u64,
+    pub(super) session_hash: u64,
+    pub(super) consecutive: u32,
+    pub(super) recorded_at_ms: u64,
+}
 
 pub(super) fn decode_raw_fields(buf: &[u8; RECORD_BYTES]) -> Option<RawFields> {
     if u32::from_le_bytes(buf[0..4].try_into().ok()?) != MAGIC {
@@ -73,25 +90,28 @@ pub(super) fn decode_raw_fields(buf: &[u8; RECORD_BYTES]) -> Option<RawFields> {
     if u32::from_le_bytes(buf[60..64].try_into().ok()?) != crc32(&buf[0..60]) {
         return None;
     }
-    Some((
-        buf[6],
-        buf[7],
-        u32::from_le_bytes(buf[8..12].try_into().ok()?),
-        u32::from_le_bytes(buf[12..16].try_into().ok()?),
-        u64::from_le_bytes(buf[16..24].try_into().ok()?),
-        u64::from_le_bytes(buf[24..32].try_into().ok()?),
-        u64::from_le_bytes(buf[32..40].try_into().ok()?),
-        u64::from_le_bytes(buf[40..48].try_into().ok()?),
-        u32::from_le_bytes(buf[48..52].try_into().ok()?),
-    ))
+    Some(RawFields {
+        tag: buf[6],
+        flags: buf[7],
+        code: u32::from_le_bytes(buf[8..12].try_into().ok()?),
+        pid: u32::from_le_bytes(buf[12..16].try_into().ok()?),
+        requested_bytes: u64::from_le_bytes(buf[16..24].try_into().ok()?),
+        avail_commit_bytes: u64::from_le_bytes(buf[24..32].try_into().ok()?),
+        seq: u64::from_le_bytes(buf[32..40].try_into().ok()?),
+        session_hash: u64::from_le_bytes(buf[40..48].try_into().ok()?),
+        consecutive: u32::from_le_bytes(buf[48..52].try_into().ok()?),
+        recorded_at_ms: u64::from_le_bytes(buf[52..60].try_into().ok()?),
+    })
 }
 
 pub(crate) fn decode_record(buf: &[u8; RECORD_BYTES], opened_home: bool) -> Option<(Previous, u64)> {
-    let (tag, flags, code, pid, requested_bytes, avail_commit_bytes, seq, session_hash, consecutive) =
-        decode_raw_fields(buf)?;
-    let reason = match tag {
-        TAG_CLEAN => return Some((Previous::Clean, seq)),
-        TAG_RUNNING => return Some((Previous::Interrupted { pid, seq }, seq)),
+    let raw = decode_raw_fields(buf)?;
+    let recorded_at_ms = (raw.recorded_at_ms != 0).then_some(raw.recorded_at_ms);
+    let reason = match raw.tag {
+        TAG_CLEAN => return Some((Previous::Clean, raw.seq)),
+        TAG_RUNNING => {
+            return Some((Previous::Interrupted { pid: raw.pid, seq: raw.seq, recorded_at_ms }, raw.seq));
+        }
         TAG_OUT_OF_MEMORY => Reason::OutOfMemory,
         TAG_STACK_OVERFLOW => Reason::StackOverflow,
         TAG_FATAL => Reason::Fatal,
@@ -100,16 +120,17 @@ pub(crate) fn decode_record(buf: &[u8; RECORD_BYTES], opened_home: bool) -> Opti
     Some((
         Previous::Ended {
             reason,
-            flags,
-            code,
-            pid,
-            requested_bytes,
-            avail_commit_bytes,
-            seq,
-            session_hash,
-            consecutive: consecutive.max(1),
+            flags: raw.flags,
+            code: raw.code,
+            pid: raw.pid,
+            requested_bytes: raw.requested_bytes,
+            avail_commit_bytes: raw.avail_commit_bytes,
+            seq: raw.seq,
+            session_hash: raw.session_hash,
+            consecutive: raw.consecutive.max(1),
             opened_home,
+            recorded_at_ms,
         },
-        seq,
+        raw.seq,
     ))
 }

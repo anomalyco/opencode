@@ -69,20 +69,6 @@ impl State {
         self.log_job(info);
     }
 
-    /// A subagent job runs one busy period of its child, so the child's execution ending ends the job too. A server
-    /// without `experimental.job.updated` lists the job but never says it ended.
-    pub(crate) fn end_subagent_jobs(&mut self, child: &SessionID) {
-        let ended: Vec<String> = self
-            .jobs
-            .values()
-            .filter(|job| matches!(job, JobInfo::Subagent(job) if job.child_session_id == *child))
-            .map(|job| job.id().to_owned())
-            .collect();
-        for id in ended {
-            self.end_job(&id);
-        }
-    }
-
     /// Drops a settled job, also from the list reads in flight.
     fn end_job(&mut self, id: &str) {
         for read in self.sessions.iter_mut().filter_map(|session| session.job_read.as_mut()) {

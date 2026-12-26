@@ -224,7 +224,7 @@ impl TextOutput {
             )));
         };
         Ok(match state {
-            StatusState::Running => GenerationStatus::Running { progress: None },
+            StatusState::Running => GenerationStatus::running(),
             StatusState::Completed => GenerationStatus::Completed,
             StatusState::Failed => GenerationStatus::Failed { error: failed() },
             StatusState::Cancelled => GenerationStatus::Cancelled,
@@ -241,7 +241,7 @@ impl TextOutput {
     ) -> AiError {
         match status {
             GenerationStatus::Failed { error } => error,
-            GenerationStatus::Running { .. } => self.job_incomplete(
+            GenerationStatus::Running(_) => self.job_incomplete(
                 JobIncompleteState::Running,
                 job_id,
                 "has not finished; await it before reading the result",
@@ -307,6 +307,7 @@ pub struct StartedToken {
 pub struct DecodeContext<Req> {
     pub request: Req,
     pub body: MediaBody,
+    pub mode: MediaMode,
     pub clock: Arc<dyn Clock>,
 }
 
@@ -359,6 +360,11 @@ impl PollContext {
             headers,
             middlewares: self.call_middlewares.clone(),
         })
+    }
+
+    /// The absolute URL of `path` on the route's base URL, for results a provider serves at a path it doesn't return.
+    pub fn url(&self, path: &str) -> Result<String> {
+        build_media_url(&self.base_url, path, &BTreeMap::new())
     }
 
     /// Build a URL asset with expiry derived from `clock.now_ms() + retention`.
@@ -802,7 +808,9 @@ pub fn media_reference(
     if let Some(inline) = asset.inline() {
         return Ok(MediaReference::DataUrl(inline.data_url));
     }
-    if let MediaSource::Url { url } = &asset.source {
+    if let MediaSource::Url { url } = &asset.source
+        && !url.is_empty()
+    {
         return Ok(MediaReference::Url(url.clone()));
     }
     if let (Some(expected), MediaSource::Ref { provider: p, id }) = (provider, &asset.source)
@@ -1018,7 +1026,7 @@ pub fn modality_usage(
             .iter()
             .filter(|(m, _)| m.eq_ignore_ascii_case(target))
             .filter_map(|(_, t)| *t)
-            .sum();
+            .fold(0u64, u64::saturating_add);
         (total > 0).then_some(total)
     };
     ModalityUsage {

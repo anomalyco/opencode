@@ -2,16 +2,43 @@
 //! from before that shape was migrated once, as the database took the files in
 //! (`opencode_storage::native::import`, MS-1's `migration::window`).
 
-use std::sync::Arc;
+use std::collections::BTreeMap;
+use std::sync::{Arc, Mutex, PoisonError};
 
-use opencode_kit::json::lenient::{KeyStr, LenientBool, LenientString, drain_map, drain_seq, lenient_arms};
+use opencode_kit::json::lenient::{
+    KeyStr, StrictIgnored, StrictLenientBool, StrictLenientString, lenient_arms, strict_drain_seq,
+};
 use opencode_kit::servers::TabKey;
-use opencode_servers::tabs::{ClosedTab, Tab, TabInfo, WindowDoc};
+use opencode_servers::tabs::{ClosedTab, TabInfo, WindowDoc};
 use opencode_storage::Lookup;
-use serde::de::{self, Deserializer, IgnoredAny, MapAccess, SeqAccess, Visitor};
+use serde::de::{Deserialize, Deserializer, MapAccess, SeqAccess, Visitor};
 use serde_json::{Map, Value};
 
 use crate::RestoreHost;
+
+static PREWARMED_WINDOW_DOC: Mutex<Option<(String, WindowDoc)>> = Mutex::new(None);
+
+/// Stages a pre-decoded [`WindowDoc`] for `window_id` so the immediately following
+/// [`read_window`] call consumes it once without re-reading or re-parsing boot rows.
+pub fn stage_prewarmed_window_doc(window_id: String, doc: WindowDoc) {
+    let mut guard = PREWARMED_WINDOW_DOC.lock().unwrap_or_else(PoisonError::into_inner);
+    *guard = Some((window_id, doc));
+}
+
+/// Drops any unconsumed pre-decoded [`WindowDoc`] after window initialization completes.
+pub fn clear_prewarmed_window_doc() {
+    let mut guard = PREWARMED_WINDOW_DOC.lock().unwrap_or_else(PoisonError::into_inner);
+    *guard = None;
+}
+
+fn take_prewarmed_window_doc(window_id: &str) -> Option<WindowDoc> {
+    let mut guard = PREWARMED_WINDOW_DOC.lock().unwrap_or_else(PoisonError::into_inner);
+    if guard.as_ref().is_some_and(|(id, _)| id == window_id) {
+        guard.take().map(|(_, doc)| doc)
+    } else {
+        None
+    }
+}
 
 /// Lazy window rows loaded once persistent storage is ready (`hydrate_restore`), avoiding a full
 /// namespace DOM re-parse and `WindowDoc::from_json` deep-clone of already-restored rows.
@@ -48,27 +75,28 @@ pub fn load_window_raw(host: &dyn RestoreHost) -> Value {
     Value::Object(doc)
 }
 
-/// Window `host`'s saved tabs, page, shown draft and panes (its closed tabs and other drafts come
-/// in once the storage is ready, [`crate::hydrate_restore`]).
-///
-/// Decodes only the active boot keys directly from `storage_window_rows`, skipping unreferenced
-/// rows (`browser.tabs`, `places`, `tabs.groups`, lazy `*.rest` rows) and moving `side` / shown
-/// draft values in place without `WindowDoc::from_json` deep clones.
-pub fn read_window(host: &dyn RestoreHost) -> WindowDoc {
-    let window_id = host.window_id();
+/// Pure-`Send` decode of a window's active boot rows (`tabs`, `tabs.info`, `tabs.closed`,
+/// `tabs.recent`, `lastActiveUrl`, `side`, and the shown draft). When `"tabs.closed"` is absent
+/// (native stage-A boot packets omit it via `LAZY_KEYS`), `closed` and `unread_closed` stay empty
+/// until [`crate::hydrate_restore`]; when present (for example `wasm32` or hydrated storage), it
+/// streams directly with zero `Value` DOM for known closed tabs.
+pub fn read_window_from_rows(
+    window_id: &str,
+    mut rows: BTreeMap<String, Arc<str>>,
+    read_doc: impl FnOnce(&str) -> Lookup,
+) -> WindowDoc {
     if window_id.is_empty() {
         return WindowDoc::default();
     }
-    let mut rows = host.storage_window_rows(window_id);
     let (tabs, unread_tabs) = rows
         .remove("tabs")
-        .map_or_else(|| (None, Vec::new()), |raw| parse_tabs(&raw));
+        .map_or_else(|| (None, Vec::new()), |raw| opencode_servers::tabs::parse_tabs_str(&raw));
     let info = rows
         .remove("tabs.info")
         .map_or_else(Vec::new, |raw| parse_tab_info_map(&raw));
     let (closed, unread_closed) = rows
         .remove("tabs.closed")
-        .map_or_else(|| (Vec::new(), Vec::new()), |raw| parse_closed_tabs(&raw));
+        .map_or_else(|| (Vec::new(), Vec::new()), |raw| opencode_servers::tabs::parse_closed_tabs_str(&raw));
     let recent = rows
         .remove("tabs.recent")
         .and_then(|raw| parse_recent_key(&raw));
@@ -81,7 +109,7 @@ pub fn read_window(host: &dyn RestoreHost) -> WindowDoc {
         .filter(|s| !s.is_null());
     let mut drafts = Vec::new();
     if let Some(key) = &recent
-        && let Lookup::Ready(Some(text)) = host.storage_doc(&opencode_storage::draft_document(window_id, &key.encode()))
+        && let Lookup::Ready(Some(text)) = read_doc(&opencode_storage::draft_document(window_id, &key.encode()))
         && let Ok(v) = serde_json::from_str::<Value>(&text)
     {
         drafts.push((key.clone(), v));
@@ -100,7 +128,23 @@ pub fn read_window(host: &dyn RestoreHost) -> WindowDoc {
         unread_closed,
     }
 }
-
+/// Window `host`'s saved tabs, page, shown draft and panes (its closed tabs and other drafts come
+/// in once the storage is ready, [`crate::hydrate_restore`]).
+///
+/// Decodes only the active boot keys directly from `storage_window_rows`, skipping unreferenced
+/// rows (`browser.tabs`, `places`, `tabs.groups`, lazy `*.rest` rows) and moving
+/// `side` / shown draft values in place without `WindowDoc::from_json` deep clones.
+pub fn read_window(host: &dyn RestoreHost) -> WindowDoc {
+    let window_id = host.window_id();
+    if window_id.is_empty() {
+        return WindowDoc::default();
+    }
+    if let Some(prewarmed) = take_prewarmed_window_doc(window_id) {
+        return prewarmed;
+    }
+    let rows = host.storage_window_rows(window_id);
+    read_window_from_rows(window_id, rows, |key| host.storage_doc(key))
+}
 /// Reads only the five lazy window rows hydrated after stage-B storage becomes ready.
 pub(crate) fn load_hydration_rows(host: &dyn RestoreHost) -> HydrationRows {
     let window_id = host.window_id();
@@ -117,7 +161,7 @@ pub(crate) fn load_hydration_rows(host: &dyn RestoreHost) -> HydrationRows {
     let mut rows = host.storage_window_rows(window_id);
     let (closed, unread_closed) = rows
         .remove("tabs.closed")
-        .map_or_else(|| (Vec::new(), Vec::new()), |raw| parse_closed_tabs(&raw));
+        .map_or_else(|| (Vec::new(), Vec::new()), |raw| opencode_servers::tabs::parse_closed_tabs_str(&raw));
     let parse_or_null = |raw: Option<Arc<str>>| {
         raw.and_then(|text| serde_json::from_str::<Value>(&text).ok())
             .unwrap_or(Value::Null)
@@ -186,24 +230,24 @@ pub fn save_window_draft(host: &mut dyn RestoreHost, key: &TabKey, draft: Option
 
 struct WireTabInfo(TabInfo);
 
-impl<'de> de::Deserialize<'de> for WireTabInfo {
+impl<'de> Deserialize<'de> for WireTabInfo {
     fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
         struct V;
         impl<'de> Visitor<'de> for V {
             lenient_arms!(WireTabInfo, WireTabInfo(TabInfo::default()));
             fn visit_seq<A: SeqAccess<'de>>(self, seq: A) -> Result<Self::Value, A::Error> {
-                drain_seq(seq)?;
+                strict_drain_seq(seq)?;
                 Ok(WireTabInfo(TabInfo::default()))
             }
             fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
                 let mut info = TabInfo::default();
                 while let Some(KeyStr(key)) = map.next_key::<KeyStr<'de>>()? {
                     match &*key {
-                        "title" => info.title = map.next_value::<LenientString>()?.0,
-                        "directory" => info.directory = map.next_value::<LenientString>()?.0,
-                        "prompted" => info.prompted = map.next_value::<LenientBool>()?.0,
+                        "title" => info.title = map.next_value::<StrictLenientString>()?.0,
+                        "directory" => info.directory = map.next_value::<StrictLenientString>()?.0,
+                        "prompted" => info.prompted = map.next_value::<StrictLenientBool>()?.0,
                         _ => {
-                            map.next_value::<IgnoredAny>()?;
+                            map.next_value::<StrictIgnored>()?;
                         }
                     }
                 }
@@ -219,7 +263,7 @@ fn parse_tab_info_map(raw: &str) -> Vec<(TabKey, TabInfo)> {
     impl<'de> Visitor<'de> for V {
         lenient_arms!(Vec<(TabKey, TabInfo)>, Vec::new());
         fn visit_seq<A: SeqAccess<'de>>(self, seq: A) -> Result<Self::Value, A::Error> {
-            drain_seq(seq)?;
+            strict_drain_seq(seq)?;
             Ok(Vec::new())
         }
         fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
@@ -229,7 +273,7 @@ fn parse_tab_info_map(raw: &str) -> Vec<(TabKey, TabInfo)> {
                     let WireTabInfo(info) = map.next_value::<WireTabInfo>()?;
                     out.push((tab_key, info));
                 } else {
-                    map.next_value::<IgnoredAny>()?;
+                    map.next_value::<StrictIgnored>()?;
                 }
             }
             Ok(out)
@@ -248,7 +292,7 @@ fn parse_recent_key(raw: &str) -> Option<TabKey> {
     impl<'de> Visitor<'de> for V {
         lenient_arms!(Option<TabKey>, None);
         fn visit_seq<A: SeqAccess<'de>>(self, seq: A) -> Result<Self::Value, A::Error> {
-            drain_seq(seq)?;
+            strict_drain_seq(seq)?;
             Ok(None)
         }
         fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
@@ -256,12 +300,12 @@ fn parse_recent_key(raw: &str) -> Option<TabKey> {
             while let Some(KeyStr(key)) = map.next_key::<KeyStr<'de>>()? {
                 if &*key == "key" {
                     recent = map
-                        .next_value::<LenientString>()?
+                        .next_value::<StrictLenientString>()?
                         .0
                         .as_deref()
                         .and_then(TabKey::parse);
                 } else {
-                    map.next_value::<IgnoredAny>()?;
+                    map.next_value::<StrictIgnored>()?;
                 }
             }
             Ok(recent)
@@ -272,61 +316,5 @@ fn parse_recent_key(raw: &str) -> Option<TabKey> {
     match de.deserialize_any(V) {
         Ok(key) if de.end().is_ok() => key,
         _ => None,
-    }
-}
-
-fn parse_tabs(raw: &str) -> (Option<Vec<Tab>>, Vec<Value>) {
-    struct V;
-    impl<'de> Visitor<'de> for V {
-        lenient_arms!((Option<Vec<Tab>>, Vec<Value>), (None, Vec::new()));
-        fn visit_map<A: MapAccess<'de>>(self, map: A) -> Result<Self::Value, A::Error> {
-            drain_map(map)?;
-            Ok((None, Vec::new()))
-        }
-        fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
-            let mut tabs = Vec::with_capacity(seq.size_hint().unwrap_or(0));
-            let mut unread = Vec::new();
-            while let Some(item) = seq.next_element::<Value>()? {
-                match Tab::from_json(&item) {
-                    Some(tab) => tabs.push(tab),
-                    None => unread.push(item),
-                }
-            }
-            Ok((Some(tabs), unread))
-        }
-    }
-
-    let mut de = serde_json::Deserializer::from_str(raw);
-    match de.deserialize_any(V) {
-        Ok(res) if de.end().is_ok() => res,
-        _ => (None, Vec::new()),
-    }
-}
-
-fn parse_closed_tabs(raw: &str) -> (Vec<ClosedTab>, Vec<Value>) {
-    struct V;
-    impl<'de> Visitor<'de> for V {
-        lenient_arms!((Vec<ClosedTab>, Vec<Value>), (Vec::new(), Vec::new()));
-        fn visit_map<A: MapAccess<'de>>(self, map: A) -> Result<Self::Value, A::Error> {
-            drain_map(map)?;
-            Ok((Vec::new(), Vec::new()))
-        }
-        fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
-            let mut closed = Vec::with_capacity(seq.size_hint().unwrap_or(0));
-            let mut unread = Vec::new();
-            while let Some(item) = seq.next_element::<Value>()? {
-                match ClosedTab::from_json(&item) {
-                    Some(tab) => closed.push(tab),
-                    None => unread.push(item),
-                }
-            }
-            Ok((closed, unread))
-        }
-    }
-
-    let mut de = serde_json::Deserializer::from_str(raw);
-    match de.deserialize_any(V) {
-        Ok(res) if de.end().is_ok() => res,
-        _ => (Vec::new(), Vec::new()),
     }
 }

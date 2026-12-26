@@ -3,7 +3,6 @@
 //! untouched and shifted rows keep their memos, computes replaced band ranges for zero-alloc
 //! stack band keys, and colours the visible chunks around the viewport when the edit touched them.
 
-use std::collections::HashMap;
 use std::ops::Range;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -11,23 +10,13 @@ use std::sync::atomic::{AtomicU32, Ordering};
 
 use crate::diff::highlight::DiffSyntaxData;
 use crate::diff::state::{DiffDocState, ExpandMode, SharedFileDiffs};
-use crate::file::state::Slab;
+use crate::file::state::{FileMatch, Slab, collect_file_matches};
 use crate::highlight::{FilePrewarm, SessionLease, next_content_id, next_doc_id, prewarm_file_chunks};
 use crate::{CHUNK_LINES, HighlightChunk, SourceLines, lang_for_path};
 
 pub const BAND_LINES: u32 = 18;
 
 static NEXT_LINE_ID: AtomicU32 = AtomicU32::new(1);
-
-/// Retained as a no-op compatibility hook: band keys are now formatted inline on a 24-byte stack
-/// buffer via `El::virtual_rows_key_with` with zero global table allocation.
-pub fn rest_band_keys() {}
-
-/// Approximate heap bytes retained by global band-key storage (always `0` since band keys are
-/// formatted inline on the stack).
-pub fn band_keys_bytes() -> usize {
-    0
-}
 
 /// Compact monotonic line identities for a [`CodeDocState`](crate::CodeDocState).
 ///
@@ -173,9 +162,47 @@ impl Prior {
 pub(crate) struct PreparedFind {
     pub(crate) query: String,
     pub(crate) slab: opencode_search::SlabFind,
-    pub(crate) matches: Vec<(u32, Range<usize>)>,
-    /// The matches by line, the first one lit (`CodeDocState::by_line_matches`).
-    pub(crate) by_line: HashMap<u32, Vec<(Range<usize>, bool)>>,
+    pub(crate) matches: Vec<FileMatch>,
+}
+
+pub(crate) struct PreparedPrewarm<'a> {
+    pub(crate) doc_id: u64,
+    pub(crate) content_id: u64,
+    pub(crate) lang: &'static str,
+    pub(crate) prior: &'a Prior,
+    pub(crate) source: &'a SourceLines,
+    pub(crate) prefix_content: u32,
+    pub(crate) same_content_len: bool,
+}
+
+pub(crate) type PrewarmChunks = (Vec<(u32, Arc<HighlightChunk>)>, Option<SessionLease>);
+
+pub(crate) fn prewarm_prepared_impl(req: &PreparedPrewarm<'_>) -> PrewarmChunks {
+    let new_content = req.source.len();
+    let lo = req.prior.mounted.0.clamp(1, new_content);
+    let hi = req.prior.mounted.1.max(lo).clamp(1, new_content);
+    let c0 = (lo - 1) / CHUNK_LINES;
+    let c1 = ((hi - 1) / CHUNK_LINES).min(c0 + 5);
+    let need: Vec<u32> = (c0..=c1)
+        .filter(|&c| !chunk_kept(c, new_content, req.prefix_content, req.same_content_len))
+        .collect();
+    prewarm_file_chunks(FilePrewarm {
+        doc_id: req.doc_id,
+        prior_content_id: req.prior.doc_id.map(|_| req.prior.content_id),
+        new_content_id: req.content_id,
+        lang: req.lang,
+        old_src: req.prior.source.text(),
+        new_src: req.source.text(),
+        chunk_indices: &need,
+        total_lines: new_content,
+    })
+}
+
+pub(crate) fn prepare_find_impl(source: &SourceLines, query: String) -> PreparedFind {
+    let slab = Slab::build(source);
+    let mut matches = Vec::new();
+    collect_file_matches(&slab, &query, &mut matches);
+    PreparedFind { query, slab, matches }
 }
 
 /// A file's text made ready on the worker that read it.
@@ -225,41 +252,31 @@ impl Prepared {
         let (mut chunks, session_guard) = if let Some(lang) = prior.lang
             && new_content > 0
         {
-            let lo = prior.mounted.0.clamp(1, new_content);
-            let hi = prior.mounted.1.max(lo).clamp(1, new_content);
-            let c0 = (lo - 1) / CHUNK_LINES;
-            let c1 = ((hi - 1) / CHUNK_LINES).min(c0 + 5);
-            let need: Vec<u32> = (c0..=c1)
-                .filter(|&c| !chunk_kept(c, new_content, prefix_content, same_content_len))
-                .collect();
-            prewarm_file_chunks(FilePrewarm {
+            let req = PreparedPrewarm {
                 doc_id,
-                prior_content_id: prior.doc_id.map(|_| prior.content_id),
-                new_content_id: content_id,
+                content_id,
                 lang,
-                old_src: prior.source.text(),
-                new_src: source.text(),
-                chunk_indices: &need,
-                total_lines: new_content,
-            })
+                prior: &prior,
+                source: &source,
+                prefix_content,
+                same_content_len,
+            };
+            #[cfg(target_arch = "wasm32")]
+            {
+                crate::file::split_bridge::prewarm_prepared(&req)
+            }
+            #[cfg(not(target_arch = "wasm32"))]
+            {
+                prewarm_prepared_impl(&req)
+            }
         } else {
             (Vec::new(), None)
         };
 
-        let find = find.map(|query| {
-            let slab = Slab::build(&source);
-            let mut matches = Vec::new();
-            if !query.is_empty() {
-                slab.find(&query, |m| matches.push((m.row as u32 + 1, m.bytes)));
-            }
-            let mut by_line: HashMap<u32, Vec<(Range<usize>, bool)>> = HashMap::new();
-            for (i, (line, range)) in matches.iter().enumerate() {
-                by_line.entry(*line).or_default().push((range.clone(), i == 0));
-            }
-            crate::shrink_vec_slack(&mut matches, 32);
-            crate::shrink_map_slack(&mut by_line, 16);
-            PreparedFind { query, slab, matches, by_line }
-        });
+        #[cfg(target_arch = "wasm32")]
+        let find = find.and_then(|query| crate::file::split_bridge::prepare_find(&source, query));
+        #[cfg(not(target_arch = "wasm32"))]
+        let find = find.map(|query| prepare_find_impl(&source, query));
         crate::shrink_vec_slack(&mut chunks, 4);
 
         Self {
@@ -402,6 +419,17 @@ pub struct PreparedDiffDoc {
 }
 
 impl PreparedDiffDoc {
+    /// Returns the prepared file diffs in order without cloning.
+    pub fn files(&self) -> &[rune_kit::diff::FileDiff] {
+        self.prepared.files()
+    }
+
+    /// Returns the retained `Side::New` full-file source text for `file` (attached or deferred)
+    /// without promoting or evicting any other cached entry.
+    pub fn source_text(&self, file: usize) -> Option<&Arc<str>> {
+        self.syntax.source_text(file)
+    }
+
     /// Whether `self` carries the same diff files, attached full texts, and view modes as
     /// `current`, so an unchanged live refresh can skip swapping state and bumping `stamp`.
     pub fn matches_state(

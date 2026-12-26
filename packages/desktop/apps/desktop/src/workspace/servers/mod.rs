@@ -5,10 +5,12 @@
 //! keys them, one list every window shares: a server is added to the app, not switched to by a
 //! window. Add server and Edit server are [`dialog`], over [`machine`]; Remove… asks in [`remove`].
 
+mod adapter;
 pub mod connect_screen;
 pub mod dialog;
 mod half;
 pub mod health;
+pub(crate) mod host;
 pub mod indicator;
 pub mod machine;
 pub mod pairing;
@@ -24,13 +26,26 @@ use std::time::Duration;
 
 use serde_json::Value;
 
-use crate::App;
+pub use adapter::{add, remove_offering};
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) use adapter::init_sidecar;
+use host::ServerRuntimeHost;
+
+fn cli_arg(name: &str) -> Option<String> {
+    let args = rune::extra_args();
+    args.iter().position(|x| x == name).and_then(|i| args.get(i + 1).cloned())
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn cli_flag(name: &str) -> bool {
+    rune::extra_args().iter().any(|x| x == name)
+}
 
 /// Whether launch targeted an explicit server (`--server` or `OPENCODE_SERVER_URL`).
 pub fn has_explicit_server() -> bool {
     static EXPLICIT: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *EXPLICIT.get_or_init(|| {
-        if crate::arg("--server").is_some() {
+        if cli_arg("--server").is_some() {
             return true;
         }
         #[cfg(not(target_arch = "wasm32"))]
@@ -64,7 +79,7 @@ fn is_truthy_env(val: &str) -> bool {
 
 #[cfg(not(target_arch = "wasm32"))]
 fn boot_marker_path() -> Option<std::path::PathBuf> {
-    crate::dirs::data().map(|d| d.join(NO_LOCAL_SERVER_MARKER))
+    (adapter::server_env().data_dir)().map(|d| d.join(NO_LOCAL_SERVER_MARKER))
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -87,7 +102,7 @@ pub fn has_local_server_slot() -> bool {
     {
         static HAS_SLOT: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
         *HAS_SLOT.get_or_init(|| {
-            !(has_explicit_server() || crate::arg("--fixture").is_some() || crate::demo::requested())
+            !(has_explicit_server() || cli_arg("--fixture").is_some() || (adapter::server_env().demo_requested)())
         })
     }
 }
@@ -103,7 +118,7 @@ pub fn no_local_server_override() -> bool {
     {
         static NO_LOCAL: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
         *NO_LOCAL.get_or_init(|| {
-            crate::flag("--no-local-server")
+            cli_flag("--no-local-server")
                 || std::env::var_os("OPENCODE_NO_LOCAL_SERVER")
                     .and_then(|v| v.into_string().ok())
                     .is_some_and(|v| is_truthy_env(&v))
@@ -227,11 +242,16 @@ thread_local! {
     static VERSION: Cell<u64> = const { Cell::new(0) };
 }
 
+fn bump_version() {
+    VERSION.set(VERSION.get().wrapping_add(1));
+}
+
 fn with<R>(f: impl FnOnce(&mut Registry) -> R) -> R {
     REGISTRY.with_borrow_mut(|r| {
         if !r.loaded {
             r.loaded = true;
             r.list = load();
+            bump_version();
         }
         f(r)
     })
@@ -239,11 +259,11 @@ fn with<R>(f: impl FnOnce(&mut Registry) -> R) -> R {
 
 /// Something in the registry changed: every window and plugin reading it draws again.
 fn changed() {
-    VERSION.set(VERSION.get().wrapping_add(1));
-    crate::plugin_host::bump();
+    bump_version();
+    (adapter::server_env().bump_plugins)();
 }
 
-/// Changes with every change to the list or a server's health.
+/// Changes when the saved list loads or changes, or local-server availability changes.
 pub fn version() -> u64 {
     VERSION.get()
 }
@@ -267,16 +287,18 @@ pub(super) fn find<R>(url: &str, f: impl FnOnce(&Server) -> R) -> Option<R> {
     })
 }
 
+/// Whether any saved server matches `f` without cloning stored credentials.
+pub(super) fn any(f: impl FnMut(&Server) -> bool) -> bool {
+    with(|r| r.list.iter().any(f))
+}
+
 /// The saved list: Desktop's global `server.list`, each `{type: "http", http: {url, username?, password?}, displayName}`.
 fn load() -> Vec<Server> {
-    let Some(v) = crate::storage::json("opencode.global.dat", "server") else { return Vec::new() };
-    v["list"]
-        .as_array()
+    let Some(raw) = (adapter::server_env().storage_text)("opencode.global.dat", "server") else { return Vec::new() };
+    opencode_servers::registry::parse_server_list_str(&raw)
         .into_iter()
-        .flatten()
-        .filter_map(|s| {
-            let opencode_servers::registry::ServerConn::Http { http, display_name, label, auth_token } =
-                opencode_servers::registry::http_from_json(s)? else { return None };
+        .filter_map(|conn| {
+            let opencode_servers::registry::ServerConn::Http { http, display_name, label, auth_token } = conn else { return None };
             Some(Server { url: http.url, username: http.username, password: http.password, name: display_name.filter(|s| !s.is_empty()), label, auth_token })
         })
         .collect()
@@ -287,36 +309,62 @@ fn save(list: &[Server]) {
         .iter()
         .map(|s| opencode_servers::registry::saved_http_json(&s.url, s.username.as_deref(), s.password.as_deref(), s.name.as_deref(), s.label.as_deref(), s.auth_token))
         .collect();
-    crate::storage::update("opencode.global.dat", "server", |m| {
-        m.insert("list".into(), Value::Array(list));
-    });
+    (adapter::server_env().save_server_list)(list);
 }
 
-/// `checkServerHealth`: `/api/info` with Basic auth (`username` defaulting to `"opencode"`, and
-/// `password`), if any. Healthy only on OpenCode's own answer: a sign-in page a captive portal
-/// redirects to isn't a server. Blocks: off the app's thread only.
-pub fn check(url: &str, username: Option<&str>, password: Option<&str>, timeout: Duration) -> Health {
-    use opencode_kit::servers::probe::{RequestError, info};
-    let mut http = opencode_kit::servers::HttpBase {
+#[cfg_attr(target_arch = "wasm32", inline(never))]
+fn build_check_http(url: &str, username: Option<&str>, password: Option<String>) -> opencode_kit::servers::HttpBase {
+    opencode_kit::servers::HttpBase {
         url: url.to_owned(),
         username: username.map(str::trim).filter(|u| !u.is_empty()).map(str::to_owned),
-        password: password.map(str::to_owned),
-    };
-    let res = info(&http, timeout);
+        password,
+    }
+}
+
+#[cfg_attr(target_arch = "wasm32", inline(never))]
+fn expose_secret_password(password: Option<&machine::SecretString>) -> Option<String> {
+    password.map(|s| s.expose_secret(str::to_owned))
+}
+
+#[cfg_attr(target_arch = "wasm32", inline(never))]
+fn finish_check(
+    mut http: opencode_kit::servers::HttpBase,
+    res: Result<opencode_kit::servers::probe::ServerInfo, opencode_kit::servers::probe::RequestError>,
+) -> Health {
     if let Some(pw) = http.password.as_mut() {
         machine::wipe_string(pw);
     }
     match res {
         Ok(_) => Health::Healthy,
-        Err(RequestError::Status(401 | 403)) => Health::Unauthorized,
+        Err(opencode_kit::servers::probe::RequestError::Status(401 | 403)) => Health::Unauthorized,
         Err(_) => Health::Unreachable,
+    }
+}
+
+/// `checkServerHealth`: `/api/info` with Basic auth (`username` defaulting to `"opencode"`, and
+/// `password`), if any. Healthy only on OpenCode's own answer: a sign-in page a captive portal
+/// redirects to isn't a server. Blocks: off the app's thread only.
+pub async fn check(url: &str, username: Option<&str>, password: Option<&str>, timeout: Duration) -> Health {
+    let http = build_check_http(url, username, password.map(str::to_owned));
+    let res = opencode_kit::servers::probe::info(&http, timeout).await;
+    finish_check(http, res)
+}
+
+pub(super) async fn check_secret(url: &str, username: Option<&str>, password: Option<&machine::SecretString>, timeout: Duration) -> Health {
+    match expose_secret_password(password) {
+        None => check(url, username, None, timeout).await,
+        Some(pw) => {
+            let http = build_check_http(url, username, Some(pw));
+            let res = opencode_kit::servers::probe::info(&http, timeout).await;
+            finish_check(http, res)
+        }
     }
 }
 
 /// `servers.add`: by address, replacing the one saved there; `servers::health` picks up the
 /// version bump and checks it afresh.
-pub fn add(_s: &mut App, server: machine::Saved) {
-    let Some(url) = pairing::normalize(&server.http.url) else { return };
+pub(super) fn add_saved(server: machine::Saved) {
+    let Some(url) = opencode_kit::servers::key::normalize_server_url(&server.http.url) else { return };
     let mut entry = Server {
         url: url.clone(),
         username: server.http.username.as_deref().map(str::trim).filter(|u| !u.is_empty()).map(str::to_owned),
@@ -337,6 +385,7 @@ pub fn add(_s: &mut App, server: machine::Saved) {
             }
             None => r.list.push(entry),
         }
+        bump_version();
         save(&r.list);
     });
     changed();
@@ -347,9 +396,11 @@ pub fn remove(url: &str) -> Option<(Server, usize)> {
     let gone = with(|r| {
         let at = r.list.iter().position(|x| x.url == url)?;
         let server = r.list.remove(at);
+        bump_version();
         save(&r.list);
         Some((server, at))
     });
+    if gone.is_some() && crate::attended() { crate::send_failed::mark_outbox_sidecar_settled(url); }
     changed();
     gone
 }
@@ -360,14 +411,29 @@ pub fn put_back(server: Server, index: usize) {
         r.list.retain(|x| x.url != server.url);
         let at = index.min(r.list.len());
         r.list.insert(at, server);
+        bump_version();
         save(&r.list);
     });
     changed();
 }
 
-/// Removes `url` and offers it back (`crate::undo`).
-pub fn remove_offering(s: &mut App, url: &str) {
+/// Removes `url` and offers it back via [`ServerRuntimeHost::offer_removed_server_undo`].
+pub(super) fn remove_offering_host(host: &mut dyn ServerRuntimeHost, url: &str) {
     if let Some((server, index)) = remove(url) {
-        crate::undo::offer(s, opencode_i18n::t!("rune.undo.serverRemoved"), crate::undo::Undoable::Server { server, index });
+        host.offer_removed_server_undo(server, index);
     }
+}
+
+/// Unpackaged dev fallback loopback server (`DEFAULT_SERVER` plus optional
+/// `OPENCODE_SERVER_PASSWORD`) probed when managed sidecar startup fails without a bundled CLI.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn dev_fallback_server() -> opencode_kit::client::Server {
+    let mut plain = opencode_kit::client::Server::anonymous(opencode_kit::client::DEFAULT_SERVER);
+    if let Some(pw) = std::env::var_os("OPENCODE_SERVER_PASSWORD")
+        .and_then(|v| v.into_string().ok())
+        .filter(|p| !p.is_empty())
+    {
+        plain = plain.with_password(&pw);
+    }
+    plain
 }

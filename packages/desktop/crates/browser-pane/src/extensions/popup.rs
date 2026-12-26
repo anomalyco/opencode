@@ -7,7 +7,7 @@ use rune::{El, PointerButton, el};
 use crate::client::BrowserHost;
 use crate::frame::TabSurface;
 use crate::protocol::{ContextKind, HostMsg};
-use crate::surface::{OsrTarget, wire_osr_pointer_and_keys};
+use crate::surface::{DragSlot, OsrTarget, wire_osr_pointer_and_keys};
 
 /// Chrome's minimum and maximum extension popup dimensions in CSS points (`popup.ts:5-7`).
 pub const POPUP_MIN_W: u32 = 25;
@@ -253,25 +253,51 @@ impl BrowserHost {
         }
     }
 
-    pub fn set_pane_size(&mut self, width: f32, height: f32) {
-        if width.is_finite() && height.is_finite() && width > 0.0 && height > 0.0 {
-            self.extensions.pane_size = Some((width, height));
-        }
-    }
-
-    /// Closes any open extension popup when the host window resizes (`popup.ts:55`).
-    pub fn observe_window_size(&mut self, width: f32, height: f32) -> bool {
+    /// Records the latest finite positive browser pane size, returning `true` when it changed.
+    pub fn set_pane_size(&self, width: f32, height: f32) -> bool {
         if !width.is_finite() || !height.is_finite() || width <= 0.0 || height <= 0.0 {
             return false;
         }
-        let prev = self.extensions.window_size.replace((width, height));
+        if self.extensions.pane_size.get().is_some_and(|(pw, ph)| {
+            pw.to_bits() == width.to_bits() && ph.to_bits() == height.to_bits()
+        }) {
+            return false;
+        }
+        self.extensions.pane_size.set(Some((width, height)));
+        true
+    }
+
+    /// Records the latest finite positive host window size via interior mutability.
+    /// Returns `true` without overwriting the stored size when a `>= 1 pt` change must close an
+    /// open extension popup (`popup.ts:55`), so callers can follow up with
+    /// [`Self::observe_window_size`] under `&mut self` and skip `&mut self` otherwise.
+    pub fn record_window_size(&self, width: f32, height: f32) -> bool {
+        if !width.is_finite() || !height.is_finite() || width <= 0.0 || height <= 0.0 {
+            return false;
+        }
+        let prev = self.extensions.window_size.get();
+        if prev.is_some_and(|(pw, ph)| {
+            pw.to_bits() == width.to_bits() && ph.to_bits() == height.to_bits()
+        }) {
+            return false;
+        }
         if let Some((pw, ph)) = prev
             && ((pw - width).abs() >= 1.0 || (ph - height).abs() >= 1.0)
             && self.popup_tab_id().is_some()
         {
-            return self.close_extension_popup();
+            return true;
         }
+        self.extensions.window_size.set(Some((width, height)));
         false
+    }
+
+    /// Closes any open extension popup when the host window resizes (`popup.ts:55`).
+    pub fn observe_window_size(&mut self, width: f32, height: f32) -> bool {
+        if !self.record_window_size(width, height) {
+            return false;
+        }
+        self.extensions.window_size.set(Some((width, height)));
+        self.close_extension_popup()
     }
 
     /// Active anchored extension popup for layout/rendering, if one is open.
@@ -292,7 +318,7 @@ impl BrowserHost {
         let PopupState::Open { tab_id, size, placement, .. } = &self.extensions.popup else {
             return None;
         };
-        let (w_pt, h_pt) = if let Some((pw, ph)) = self.extensions.pane_size {
+        let (w_pt, h_pt) = if let Some((pw, ph)) = self.extensions.pane_size.get() {
             let content = ((pw - 16.0).max(POPUP_MIN_W as f32), (ph - 12.0).max(POPUP_MIN_H as f32));
             let rect = popup_bounds(*placement, *size, content);
             (rect.width.max(POPUP_MIN_W) as f32, rect.height.max(POPUP_MIN_H) as f32)
@@ -308,6 +334,7 @@ impl BrowserHost {
     pub fn popup_surface_el<S: 'static>(
         &self,
         key: impl Into<String>,
+        surface_id: u64,
         scale: f32,
         view_zoom: f32,
         access: fn(&mut S) -> &mut BrowserHost,
@@ -315,12 +342,13 @@ impl BrowserHost {
         if !matches!(self.extensions.popup, PopupState::Open { .. }) {
             return None;
         }
-        self.popup_surface_el_inner(key.into(), scale, view_zoom, access)
+        self.popup_surface_el_inner(key.into(), surface_id, scale, view_zoom, access)
     }
 
     fn popup_surface_el_inner<S: 'static>(
         &self,
         key: String,
+        surface_id: u64,
         scale: f32,
         view_zoom: f32,
         access: fn(&mut S) -> &mut BrowserHost,
@@ -329,23 +357,32 @@ impl BrowserHost {
             return None;
         };
         let (tab_id, w_pt, h_pt) = self.popup_layout_size()?;
-        let z = view_zoom.max(0.01);
+        let (z, slot) = (view_zoom.max(0.01), DragSlot::Popup(surface_id));
+        self.retarget_surface_drag(slot, tab_id);
         let node = el()
             .key(key)
             .w(w_pt)
             .h(h_pt)
             .focusable(true)
-            .pointer_buttons([PointerButton::Middle]);
+            .pointer_buttons([PointerButton::Middle, PointerButton::Secondary]);
         Some(
-            wire_osr_pointer_and_keys(node, surface, tab_id, z, access, OsrTarget::Popup)
+            wire_osr_pointer_and_keys(node, surface, surface_id, tab_id, z, access, OsrTarget::Popup)
                 .on_focus_change(move |s: &mut S, focused: bool, _tx| {
                     access(s).set_popup_focused(focused);
+                })
+                .on_unmount(move |s: &mut S, tx| {
+                    access(s).release_surface_drag(slot);
+                    tx.live_only();
                 })
                 .on_layout_tx(move |s: &mut S, [_, _, w, h], tx| {
                     let width_pt = (w * z).max(POPUP_MIN_W as f32);
                     let height_pt = (h * z).max(POPUP_MIN_H as f32);
                     access(s).send(HostMsg::Resize { tab_id, width_pt, height_pt, scale: scale.max(1.0) });
                     tx.live_only();
+                })
+                .on_magnify(|_: &mut S, _: rune::MagnifyEvent, tx: &mut rune::Tx| {
+                    tx.live_only();
+                    true
                 }),
         )
     }

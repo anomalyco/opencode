@@ -535,11 +535,13 @@ impl Stream for TypedAwsEventStream {
                 Poll::Ready(Some(Ok(chunk))) => {
                     this.buf.extend_from_slice(&chunk);
                     if let Err(err) = this.drain_frames() {
+                        this.pending.clear();
                         this.phase = EventStreamPhase::Done;
                         return Poll::Ready(Some(Err(err)));
                     }
                 }
                 Poll::Ready(Some(Err(err))) => {
+                    this.pending.clear();
                     this.phase = EventStreamPhase::Done;
                     return Poll::Ready(Some(Err(err)));
                 }
@@ -588,6 +590,7 @@ impl Stream for AwsEventStream {
                 match typed.to_wrapped_json() {
                     Ok(event) => Poll::Ready(Some(Ok(EventStreamFrame { event, raw_body }))),
                     Err(err) => {
+                        this.inner.pending.clear();
                         this.inner.phase = EventStreamPhase::Done;
                         Poll::Ready(Some(Err(this.inner.invalid_output(
                             format!("Failed to parse Bedrock Converse event-stream payload: {err}"),
@@ -742,5 +745,41 @@ mod tests {
         let err = stream.next().await.unwrap().unwrap_err();
         assert!(matches!(err.reason(), AiErrorReason::InvalidOutput { .. }));
         assert!(err.body().is_some());
+    }
+
+    #[tokio::test]
+    async fn stream_does_not_yield_buffered_frames_after_error() {
+        let valid = encode_frame(
+            &[(":message-type", "event"), (":event-type", "messageStart")],
+            br#"{"role":"assistant"}"#,
+        );
+        let err_frame = encode_frame(
+            &[
+                (":message-type", "error"),
+                (":error-code", "BadStream"),
+                (":error-message", "boom"),
+            ],
+            b"",
+        );
+        let mut chunk = valid.clone();
+        chunk.extend_from_slice(&err_frame);
+        let mut typed =
+            TypedAwsEventStream::new(body_from_chunks(vec![chunk]), "bedrock-converse", None);
+        assert!(typed.next().await.unwrap().is_err());
+        assert!(typed.next().await.is_none());
+
+        let bad_json = encode_frame(
+            &[(":message-type", "event"), (":event-type", "messageStart")],
+            br#"{"malformed":"#,
+        );
+        let mut wrapped_chunk = bad_json;
+        wrapped_chunk.extend_from_slice(&valid);
+        let mut wrapped = AwsEventStream::new(
+            body_from_chunks(vec![wrapped_chunk]),
+            "bedrock-converse",
+            None,
+        );
+        assert!(wrapped.next().await.unwrap().is_err());
+        assert!(wrapped.next().await.is_none());
     }
 }

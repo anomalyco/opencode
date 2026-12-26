@@ -2,18 +2,22 @@
 //! more), the UI, Code and Terminal fonts as 220 pt fields in their own faces, Zoom, Reduce
 //! motion, Smooth timeline, Text rendering, and Renderer.
 
+use std::rc::Rc;
+
 use opencode_i18n::{key, t};
 use opencode_ui::palette::Pal;
 use opencode_ui::popup::PopupHost;
 use opencode_ui::terminal_font::{
     ResolveMode, TERMINAL_FALLBACK, is_live_resolvable, resolve_custom,
 };
-use rune::{El, Family, Link, LinkPaint, Span, TextEdit, TextStyle, Tx, col, el, text};
+use rune::{ColorSpan, El, Family, Link, LinkPaint, TextEdit, TextStyle, Tx, col, el, text};
 
 use super::{BODY, header, page, select, select_some, text_field, text_field_with_commit};
 use crate::host::SettingsHost;
 use crate::preferences::{self, ChoiceCurrent, ChoiceWrite, PreferenceKey, PreferencePage, PreferenceRow, RowDescription, map_options};
-use crate::types::{CODE_FONTS, Font, ReduceMotion, Renderer, RendererOverride, Scheme, TERMINAL_FONTS, TextRenderer, UI_FONTS, ZOOM_LEVELS};
+use crate::types::{
+    CODE_FONTS, Font, ReduceMotion, Renderer, RendererOverride, Scheme, ScreenReaderMode, TERMINAL_FONTS, TextRenderer, UI_FONTS, ZOOM_LEVELS, custom_name, font_index, matches_font_name,
+};
 use crate::{Settings, list, setting, setting_with};
 
 /// Desktop's defaults, shown as each field's placeholder (`sansDefault`, `monoDefault`,
@@ -113,29 +117,21 @@ impl Fields {
 
 /// The bundled face a typed name is: matched without case or spaces.
 fn find(names: &[&str], typed: &str) -> Option<usize> {
-    let squash = |s: &str| s.chars().filter(|c| !c.is_whitespace()).collect::<String>().to_lowercase();
-    let typed = squash(typed);
-    names.iter().position(|n| squash(n) == typed)
+    names.iter().position(|n| matches_font_name(n, typed))
 }
 
-fn resolve_bundled_font<'a>(fonts: &[Font], typed: &'a str) -> (usize, &'a str) {
-    let names: Vec<&str> = fonts.iter().map(|f| f.name).collect();
-    match if typed.is_empty() { Some(0) } else { find(&names, typed) } {
-        Some(i) => (i, ""),
-        None => (0, typed),
-    }
+fn resolve_bundled_font(fonts: &[Font], typed: &str) -> (usize, String) {
+    (font_index(fonts, Some(typed)), custom_name(fonts, Some(typed)))
 }
 
 fn ui_changed(s: &mut dyn SettingsHost, tx: &mut Tx) {
-    let typed = s.settings_pages().fonts.ui.text.trim().to_owned();
-    let (index, custom) = resolve_bundled_font(&UI_FONTS, &typed);
-    s.set_ui_font(index, custom, tx);
+    let (index, custom) = resolve_bundled_font(&UI_FONTS, s.settings_pages().fonts.ui.text.trim());
+    s.set_ui_font(index, &custom, tx);
 }
 
 fn code_changed(s: &mut dyn SettingsHost, tx: &mut Tx) {
-    let typed = s.settings_pages().fonts.code.text.trim().to_owned();
-    let (index, custom) = resolve_bundled_font(&CODE_FONTS, &typed);
-    s.set_code_font(index, custom, tx);
+    let (index, custom) = resolve_bundled_font(&CODE_FONTS, s.settings_pages().fonts.code.text.trim());
+    s.set_code_font(index, &custom, tx);
 }
 
 fn terminal_target(typed: &str) -> (usize, &str) {
@@ -223,6 +219,17 @@ const REDUCE_MOTION: PreferenceRow = PreferenceRow::select(
 .keywords("animation accessibility")
 .omit_search_description();
 
+const SCREEN_READER: PreferenceRow = PreferenceRow::select(
+    PreferencePage::Appearance,
+    PreferenceKey::new("settings-screen-reader", "settings-screen-reader-select"),
+    key!("rune.settings.appearance.row.screenReader.title"),
+    RowDescription::Static(key!("rune.settings.appearance.row.screenReader.description")),
+    |_| map_options(&ScreenReaderMode::ALL, ScreenReaderMode::name, ScreenReaderMode::label),
+    ChoiceCurrent::Static(|s| s.screen_reader.name()),
+    ChoiceWrite::Setting(|s, id| s.screen_reader = ScreenReaderMode::parse(Some(id))),
+)
+.keywords("accessibility assistive nvda jaws voiceover narrator orca talkback speech");
+
 const SMOOTH_TIMELINE: PreferenceRow = PreferenceRow::switch(
     PreferencePage::Appearance,
     PreferenceKey::new("settings-smooth-timeline", "smooth-timeline-switch"),
@@ -234,7 +241,7 @@ const SMOOTH_TIMELINE: PreferenceRow = PreferenceRow::switch(
 .read_host(|host| host.settings().effective_smooth_timeline(host.is_settled_software()))
 .keywords("motion animation pending working queue steer tray delivery");
 
-pub(crate) const PREFERENCES: &[PreferenceRow] = &[COLOR_SCHEME, REDUCE_MOTION, SMOOTH_TIMELINE];
+pub(crate) const PREFERENCES: &[PreferenceRow] = &[COLOR_SCHEME, REDUCE_MOTION, SCREEN_READER, SMOOTH_TIMELINE];
 
 fn pick_text_renderer(s: &mut dyn SettingsHost, id: &str, _tx: &mut Tx) {
     s.set_text_renderer(TextRenderer::parse(Some(id)));
@@ -249,7 +256,74 @@ fn restart_to_apply(s: &mut dyn SettingsHost, tx: &mut Tx) {
     s.relaunch(tx);
 }
 
+struct FontFieldSpec<'a> {
+    key: &'a str,
+    label: &'a str,
+    placeholder: &'a str,
+    edit: &'a TextEdit,
+    style: TextStyle,
+    field: fn(&mut super::State) -> &mut TextEdit,
+    change: fn(&mut dyn SettingsHost, &mut Tx),
+    commit: Option<fn(&mut dyn SettingsHost, &mut Tx)>,
+}
+
+struct SelectArgs<'a, O> {
+    key: &'a str,
+    label: &'a str,
+    options: Vec<O>,
+    current: &'a str,
+    pick: fn(&mut dyn SettingsHost, &str, &mut Tx),
+}
+
+trait AppearanceOps {
+    fn wire_theme_link(&self, node: El) -> El;
+    fn pref_row(&self, p: &Pal, row: &PreferenceRow) -> (&'static str, El);
+    fn theme_trigger(&self, p: &Pal, current_id: &str, current_name: &str) -> El;
+    fn font_field(&self, p: &Pal, spec: FontFieldSpec<'_>) -> El;
+    fn select_row(&self, p: &Pal, args: SelectArgs<'_, (String, String)>) -> El;
+    fn select_some_row(&self, p: &Pal, args: SelectArgs<'_, (String, String, bool)>) -> El;
+    fn renderer_about_el(&self, p: &Pal) -> El;
+}
+
+impl<H: SettingsHost + PopupHost + 'static> AppearanceOps for H {
+    fn wire_theme_link(&self, node: El) -> El {
+        node.on_link(|s: &mut H, url: &str, tx: &mut Tx| crate::open_external(s, url, tx))
+    }
+
+    fn pref_row(&self, p: &Pal, row: &PreferenceRow) -> (&'static str, El) {
+        preferences::render_row(self, p, row)
+    }
+
+    fn theme_trigger(&self, p: &Pal, current_id: &str, current_name: &str) -> El {
+        super::theme_picker::trigger(self, p, current_id, current_name)
+    }
+
+    fn font_field(&self, p: &Pal, spec: FontFieldSpec<'_>) -> El {
+        match spec.commit {
+            Some(commit) => text_field_with_commit::<H>(p, spec.key, spec.label, spec.placeholder, spec.edit, spec.style, spec.field, spec.change, commit),
+            None => text_field::<H>(p, spec.key, spec.label, spec.placeholder, spec.edit, spec.style, spec.field, spec.change),
+        }
+    }
+
+    fn select_row(&self, p: &Pal, args: SelectArgs<'_, (String, String)>) -> El {
+        select(self, p, args.key, args.label, args.options, args.current, args.pick)
+    }
+
+    fn select_some_row(&self, p: &Pal, args: SelectArgs<'_, (String, String, bool)>) -> El {
+        select_some(self, p, args.key, args.label, args.options, args.current, args.pick)
+    }
+
+    fn renderer_about_el(&self, p: &Pal) -> El {
+        renderer_about(self, p)
+    }
+}
+
 pub fn view<H: SettingsHost + PopupHost + 'static>(s: &H, p: &Pal) -> El {
+    view_inner(s, s, p)
+}
+
+#[inline(never)]
+fn view_inner(s: &dyn SettingsHost, ops: &dyn AppearanceOps, p: &Pal) -> El {
     let st = s.settings();
     let f = &s.settings_pages().fonts;
     let themes = opencode_ui::themes::all();
@@ -257,14 +331,16 @@ pub fn view<H: SettingsHost + PopupHost + 'static>(s: &H, p: &Pal) -> El {
     let more = t!("common.learnMore");
     let theme_text = format!("{desc} {more}");
     let more_start = desc.len() + 1;
-    let theme_about = text(theme_text)
-        .key("settings-theme-docs")
-        .font(BODY)
-        .color(p.muted)
-        .wrap()
-        .spans(vec![Span::new(more_start, more_start + more.len()).color(p.accent)])
-        .link(Link::new(more_start..more_start + more.len(), "https://opencode.ai/docs/themes").role("link").label(more).hover(LinkPaint::new().color(p.accent_hover)))
-        .on_link(|s: &mut H, url: &str, tx: &mut Tx| crate::open_external(s, url, tx));
+    let more_end = more_start + more.len();
+    let theme_about = text(theme_text).key("settings-theme-docs").font(BODY).color(p.muted).wrap();
+    let theme_about = if let (Ok(start), Ok(end)) = (u32::try_from(more_start), u32::try_from(more_end)) {
+        theme_about.color_spans_shared(Rc::from([ColorSpan::new(start, end, p.accent)]))
+    } else {
+        theme_about
+    };
+    let theme_about = ops.wire_theme_link(
+        theme_about.link(Link::new(more_start..more_end, "https://opencode.ai/docs/themes").role("link").label(more).hover(LinkPaint::new().color(p.accent_hover))),
+    );
     let current_zoom = s.zoom_level();
     let zoom_pct = st.zoom_percent(current_zoom);
     let mut levels: Vec<(String, String)> = ZOOM_LEVELS
@@ -272,7 +348,10 @@ pub fn view<H: SettingsHost + PopupHost + 'static>(s: &H, p: &Pal) -> El {
         .map(|l| (format!("{}", (l * 100.0).round() as i32), opencode_i18n::percent(f64::from(*l))))
         .collect();
     if !levels.iter().any(|(id, _)| *id == zoom_pct) {
-        levels.push((zoom_pct.clone(), opencode_i18n::percent(f64::from(current_zoom))));
+        // Round in f32 like `zoom_percent` and `save_zoom` so halfway values (e.g. 1.1 * 1.05)
+        // never pair a "116" option id with a "115%" label.
+        let rounded = f64::from((current_zoom * 100.0).round()) / 100.0;
+        levels.push((zoom_pct.clone(), opencode_i18n::percent(rounded)));
         levels.sort_by_key(|(id, _)| id.parse::<i32>().unwrap_or(0));
     }
     let (current_theme, current_theme_name) = themes
@@ -284,7 +363,7 @@ pub fn view<H: SettingsHost + PopupHost + 'static>(s: &H, p: &Pal) -> El {
         t
     };
     let rows = vec![
-        preferences::render_row(s, p, &COLOR_SCHEME),
+        ops.pref_row(p, &COLOR_SCHEME),
         (
             "settings-theme",
             setting_with(
@@ -292,7 +371,7 @@ pub fn view<H: SettingsHost + PopupHost + 'static>(s: &H, p: &Pal) -> El {
                 "settings-theme",
                 t!("settings.general.row.theme.title"),
                 theme_about,
-                super::theme_picker::trigger(s, p, current_theme, current_theme_name),
+                ops.theme_trigger(p, current_theme, current_theme_name),
                 true,
             ),
         ),
@@ -303,7 +382,16 @@ pub fn view<H: SettingsHost + PopupHost + 'static>(s: &H, p: &Pal) -> El {
                 "settings-ui-font",
                 t!("settings.general.row.uiFont.title"),
                 t!("settings.general.row.uiFont.description"),
-                text_field::<H>(p, "settings-ui-font-input", t!("settings.general.row.uiFont.title"), UI_DEFAULT, &f.ui, face(Family::Sans), |st| &mut st.fonts.ui, ui_changed),
+                ops.font_field(p, FontFieldSpec {
+                    key: "settings-ui-font-input",
+                    label: t!("settings.general.row.uiFont.title"),
+                    placeholder: UI_DEFAULT,
+                    edit: &f.ui,
+                    style: face(Family::Sans),
+                    field: |st| &mut st.fonts.ui,
+                    change: ui_changed,
+                    commit: None,
+                }),
             ),
         ),
         (
@@ -313,7 +401,16 @@ pub fn view<H: SettingsHost + PopupHost + 'static>(s: &H, p: &Pal) -> El {
                 "settings-code-font",
                 t!("settings.general.row.font.title"),
                 t!("settings.general.row.font.description"),
-                text_field::<H>(p, "settings-code-font-input", t!("settings.general.row.font.title"), CODE_DEFAULT, &f.code, face(Family::Mono), |st| &mut st.fonts.code, code_changed),
+                ops.font_field(p, FontFieldSpec {
+                    key: "settings-code-font-input",
+                    label: t!("settings.general.row.font.title"),
+                    placeholder: CODE_DEFAULT,
+                    edit: &f.code,
+                    style: face(Family::Mono),
+                    field: |st| &mut st.fonts.code,
+                    change: code_changed,
+                    commit: None,
+                }),
             ),
         ),
         (
@@ -323,17 +420,16 @@ pub fn view<H: SettingsHost + PopupHost + 'static>(s: &H, p: &Pal) -> El {
                 "settings-terminal-font",
                 t!("settings.general.row.terminalFont.title"),
                 t!("settings.general.row.terminalFont.description"),
-                text_field_with_commit::<H>(
-                    p,
-                    "settings-terminal-font-input",
-                    t!("settings.general.row.terminalFont.title"),
-                    TERMINAL_DEFAULT,
-                    &f.terminal,
-                    face(terminal_preview_family(st)),
-                    |st| &mut st.fonts.terminal,
-                    terminal_changed,
-                    terminal_commit,
-                ),
+                ops.font_field(p, FontFieldSpec {
+                    key: "settings-terminal-font-input",
+                    label: t!("settings.general.row.terminalFont.title"),
+                    placeholder: TERMINAL_DEFAULT,
+                    edit: &f.terminal,
+                    style: face(terminal_preview_family(st)),
+                    field: |st| &mut st.fonts.terminal,
+                    change: terminal_changed,
+                    commit: Some(terminal_commit),
+                }),
             ),
         ),
         (
@@ -343,11 +439,18 @@ pub fn view<H: SettingsHost + PopupHost + 'static>(s: &H, p: &Pal) -> El {
                 "settings-zoom",
                 t!("settings.appearance.row.zoom.title"),
                 t!("settings.appearance.row.zoom.description"),
-                select(s, p, "settings-zoom-select", t!("settings.appearance.row.zoom.title"), levels, &zoom_pct, pick_zoom),
+                ops.select_row(p, SelectArgs {
+                    key: "settings-zoom-select",
+                    label: t!("settings.appearance.row.zoom.title"),
+                    options: levels,
+                    current: &zoom_pct,
+                    pick: pick_zoom,
+                }),
             ),
         ),
-        preferences::render_row(s, p, &REDUCE_MOTION),
-        preferences::render_row(s, p, &SMOOTH_TIMELINE),
+        ops.pref_row(p, &REDUCE_MOTION),
+        ops.pref_row(p, &SCREEN_READER),
+        ops.pref_row(p, &SMOOTH_TIMELINE),
         (
             "settings-text-renderer",
             setting(
@@ -355,21 +458,19 @@ pub fn view<H: SettingsHost + PopupHost + 'static>(s: &H, p: &Pal) -> El {
                 "settings-text-renderer",
                 t!("rune.textRendering.title"),
                 &text_rendering_note(s),
-                select_some(
-                    s,
-                    p,
-                    "settings-text-renderer-select",
-                    t!("rune.textRendering.title"),
-                    TextRenderer::ALL
+                ops.select_some_row(p, SelectArgs {
+                    key: "settings-text-renderer-select",
+                    label: t!("rune.textRendering.title"),
+                    options: TextRenderer::ALL
                         .iter()
                         .map(|r| match r.support() {
                             rune::SmoothingSupport::No(reason) => (r.name().to_owned(), format!("{} \u{2014} {reason}", r.label()), false),
                             _ => (r.name().to_owned(), r.label().to_owned(), true),
                         })
                         .collect(),
-                    st.text_renderer.name(),
-                    pick_text_renderer,
-                ),
+                    current: st.text_renderer.name(),
+                    pick: pick_text_renderer,
+                }),
             ),
         ),
         (
@@ -378,16 +479,14 @@ pub fn view<H: SettingsHost + PopupHost + 'static>(s: &H, p: &Pal) -> El {
                 p,
                 "settings-renderer",
                 t!("rune.renderer.title"),
-                renderer_about(s, p),
-                select(
-                    s,
-                    p,
-                    "settings-renderer-select",
-                    t!("rune.renderer.title"),
-                    Renderer::ALL.iter().map(|r| (r.name().to_owned(), r.label().to_owned())).collect(),
-                    st.renderer.name(),
-                    pick_renderer,
-                ),
+                ops.renderer_about_el(p),
+                ops.select_row(p, SelectArgs {
+                    key: "settings-renderer-select",
+                    label: t!("rune.renderer.title"),
+                    options: Renderer::ALL.iter().map(|r| (r.name().to_owned(), r.label().to_owned())).collect(),
+                    current: st.renderer.name(),
+                    pick: pick_renderer,
+                }),
                 false,
             ),
         ),

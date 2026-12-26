@@ -4,7 +4,6 @@
   "copy": "复制回答",
   "error": "无法回答该问题",
   "error.empty": "模型的回复中没有任何文本。",
-  "error.timeout": "模型回复超时。",
   "modelVariant": "{{model}}（{{variant}}）",
   "question.required": "请在 /btw 后添加问题",
   "retry": "重试",

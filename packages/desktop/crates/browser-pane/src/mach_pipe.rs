@@ -4,7 +4,7 @@
 use std::collections::HashMap;
 use std::ffi::{CString, c_char, c_void};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError, Weak};
 use std::thread::{self, JoinHandle};
 
 use crate::frame::TabSurface;
@@ -25,6 +25,8 @@ const MACH_PORT_RIGHT_RECEIVE: u32 = 1;
 const MACH_RCV_MSG: i32 = 0x0000_0002;
 const MACH_RCV_TIMEOUT: i32 = 0x0000_0100;
 const TASK_BOOTSTRAP_PORT: i32 = 4;
+/// Mach message ID (`'CEF3'`) matching `opencode-browser-engine`'s `mach_tx::FRAME_MSG_ID`.
+const FRAME_MSG_ID: i32 = 0x4345_4633;
 
 // Mach IPC C FFI bindings.
 #[allow(unsafe_code)]
@@ -109,7 +111,10 @@ struct FrameSendMsg {
     frame_id: u64,
     width: u32,
     height: u32,
+    pool: u64,
 }
+
+const _: () = assert!(std::mem::size_of::<FrameSendMsg>() == 72);
 
 #[repr(C)]
 #[derive(Copy, Clone, Default)]
@@ -238,6 +243,70 @@ fn bootstrap_port() -> Result<OwnedSendPort, String> {
     OwnedSendPort::new(bp).ok_or_else(|| format!("task_get_special_port returned invalid port: {bp}"))
 }
 
+/// Weak, generation-checked sender that releases one pooled `IOSurface` frame slot back to the
+/// exact engine connection that emitted it without keeping `SharedEngine` or its outbox alive
+/// after [`MachReceiver`] drops.
+struct AckTarget {
+    shared: Weak<Mutex<SharedEngine>>,
+    generation: u64,
+}
+
+impl AckTarget {
+    fn release(&self, tab_id: u64, pool: u64, frame_id: u64) {
+        let Some(shared) = self.shared.upgrade() else {
+            return;
+        };
+        let guard = shared.lock().unwrap_or_else(PoisonError::into_inner);
+        if guard.generation == self.generation
+            && let Some(tx) = guard.outbox()
+        {
+            tx.send(HostMsg::FrameRead { tab_id, pool, frame_id, accepted: false }).ok();
+        }
+    }
+}
+
+/// Ensures every received pooled frame (`pool != 0`) sends a release notification once — either
+/// via `PixelBuffer::on_release` after disarming, or immediately on drop if rejected early.
+struct PoolReleaseGuard {
+    target: Option<AckTarget>,
+    tab_id: u64,
+    pool: u64,
+    frame_id: u64,
+}
+
+impl PoolReleaseGuard {
+    fn new(target: Option<AckTarget>, tab_id: u64, pool: u64, frame_id: u64) -> Self {
+        Self { target, tab_id, pool, frame_id }
+    }
+
+    fn disarm(&mut self) -> Option<AckTarget> {
+        self.target.take()
+    }
+}
+
+impl Drop for PoolReleaseGuard {
+    fn drop(&mut self) {
+        if let Some(target) = self.target.take() {
+            target.release(self.tab_id, self.pool, self.frame_id);
+        }
+    }
+}
+
+fn sync_ack_epoch(
+    shared: &Arc<Mutex<SharedEngine>>,
+    probe: &EngineProbe,
+    last_status_seq: &mut u64,
+    last_generation: &mut u64,
+    acked_tabs: &mut HashMap<u64, u64>,
+) {
+    if probe.status_seq() != *last_status_seq {
+        acked_tabs.clear();
+        let guard = shared.lock().unwrap_or_else(PoisonError::into_inner);
+        *last_generation = guard.generation;
+        *last_status_seq = guard.status_seq();
+    }
+}
+
 pub struct MachReceiver {
     pub service_name: String,
     stop: Arc<AtomicBool>,
@@ -289,16 +358,19 @@ impl MachReceiver {
             .name("rune-browser-mach".into())
             .spawn(move || {
                 let mut last_status_seq = u64::MAX;
+                let mut last_generation = 0u64;
                 let mut acked_tabs: HashMap<u64, u64> = HashMap::new();
                 while !stop_flag.load(Ordering::Relaxed) {
                     let mut rmsg = FrameRecvMsg::default();
+                    let rmsg_ptr = std::ptr::from_mut(&mut rmsg).cast::<MachMsgHeader>();
                     // SAFETY: `FrameRecvMsg` is `#[repr(C)]` starting with `msg.header` and
-                    // consists only of integer/byte fields, so `&mut rmsg.msg.header` points to a
-                    // writable `size_of::<FrameRecvMsg>()`-byte buffer; `raw_recv_port` stays live
-                    // until `MachReceiver::drop` joins this thread before `_recv_port` drops.
+                    // consists only of integer/byte fields, so `rmsg_ptr` (derived from the full
+                    // `FrameRecvMsg` allocation) points to a writable `size_of::<FrameRecvMsg>()`-
+                    // byte buffer; `raw_recv_port` stays live until `MachReceiver::drop` joins
+                    // this thread before `_recv_port` drops.
                     let kr = unsafe {
                         mach_msg(
-                            &mut rmsg.msg.header,
+                            rmsg_ptr,
                             MACH_RCV_MSG | MACH_RCV_TIMEOUT,
                             0,
                             std::mem::size_of::<FrameRecvMsg>() as u32,
@@ -311,27 +383,45 @@ impl MachReceiver {
                         continue;
                     }
                     let is_frame = (rmsg.msg.header.msgh_bits & MACH_MSGH_BITS_COMPLEX) != 0
+                        && rmsg.msg.header.msgh_id == FRAME_MSG_ID
                         && rmsg.msg.header.msgh_size >= std::mem::size_of::<FrameSendMsg>() as u32
                         && rmsg.msg.body.msgh_descriptor_count == 1
                         && rmsg.msg.port_desc.type_ == MACH_MSG_PORT_DESCRIPTOR
                         && rmsg.msg.port_desc.disposition == MACH_MSG_TYPE_PORT_SEND
                         && is_valid_port(rmsg.msg.port_desc.name);
                     if !is_frame {
-                        // SAFETY: `mach_msg` returned `KERN_SUCCESS`, so `rmsg.msg.header` starts a
-                        // complete kernel-delivered Mach message inside `rmsg`; `mach_msg_destroy`
-                        // releases any port rights or OOL descriptors in the rejected message.
+                        let destroy_ptr = std::ptr::from_mut(&mut rmsg).cast::<MachMsgHeader>();
+                        // SAFETY: `mach_msg` returned `KERN_SUCCESS`, so `destroy_ptr` (derived from
+                        // the full `FrameRecvMsg` allocation) starts a complete kernel-delivered Mach
+                        // message inside `rmsg`; `mach_msg_destroy` releases any port rights or OOL
+                        // descriptors in the rejected message.
                         unsafe {
-                            mach_msg_destroy(&mut rmsg.msg.header);
+                            mach_msg_destroy(destroy_ptr);
                         }
                         continue;
                     }
+                    let tab_id = rmsg.msg.tab_id;
+                    let frame_id = rmsg.msg.frame_id;
+                    let pool = rmsg.msg.pool;
+                    let release_target = if pool != 0
+                        && let Some((shared, probe)) = &ack_link
+                    {
+                        sync_ack_epoch(shared, probe, &mut last_status_seq, &mut last_generation, &mut acked_tabs);
+                        Some(AckTarget {
+                            shared: Arc::downgrade(shared),
+                            generation: last_generation,
+                        })
+                    } else {
+                        None
+                    };
+                    let mut pool_release = PoolReleaseGuard::new(release_target, tab_id, pool, frame_id);
                     let Some(port) = OwnedSendPort::new(rmsg.msg.port_desc.name) else {
                         continue;
                     };
                     let surface = surfaces
                         .lock()
                         .unwrap_or_else(PoisonError::into_inner)
-                        .get(&rmsg.msg.tab_id)
+                        .get(&tab_id)
                         .cloned();
                     let Some(surface) = surface.filter(|s| s.allows_gpu_frame()) else {
                         continue;
@@ -358,42 +448,43 @@ impl MachReceiver {
                     unsafe {
                         CFRelease(io_surface);
                     }
-                    if let Ok(pb) = pb_res
-                        && surface
-                            .push_gpu_frame(|ns| ns.push(pb, rmsg.msg.frame_id))
+                    if let Ok(pb) = pb_res {
+                        let pb = match pool_release.disarm() {
+                            Some(target) => pb.on_release(move || target.release(tab_id, pool, frame_id)),
+                            None => pb,
+                        };
+                        if surface
+                            .push_gpu_frame(|ns| ns.push(pb, frame_id))
                             .unwrap_or(false)
-                        && let Some((shared, probe)) = &ack_link
-                    {
-                        let seq = probe.status_seq();
-                        if seq != last_status_seq {
-                            acked_tabs.clear();
-                            last_status_seq = seq;
-                        }
-                        let needs_ack = acked_tabs
-                            .get(&rmsg.msg.tab_id)
-                            .is_none_or(|&prev| rmsg.msg.frame_id <= prev);
-                        if needs_ack {
-                            let sent = shared
-                                .lock()
-                                .unwrap_or_else(PoisonError::into_inner)
-                                .outbox()
-                                .is_some_and(|tx| {
-                                    tx.send(HostMsg::FrameRead {
-                                        tab_id: rmsg.msg.tab_id,
-                                        pool: 0,
-                                        frame_id: rmsg.msg.frame_id,
-                                        accepted: true,
-                                    })
-                                    .is_ok()
-                                });
-                            if sent {
-                                if acked_tabs.len() >= 512 {
-                                    acked_tabs.clear();
+                            && let Some((shared, probe)) = &ack_link
+                        {
+                            sync_ack_epoch(shared, probe, &mut last_status_seq, &mut last_generation, &mut acked_tabs);
+                            let needs_ack = acked_tabs
+                                .get(&tab_id)
+                                .is_none_or(|&prev| frame_id <= prev);
+                            if needs_ack {
+                                let sent = shared
+                                    .lock()
+                                    .unwrap_or_else(PoisonError::into_inner)
+                                    .outbox()
+                                    .is_some_and(|tx| {
+                                        tx.send(HostMsg::FrameRead {
+                                            tab_id,
+                                            pool: 0,
+                                            frame_id,
+                                            accepted: true,
+                                        })
+                                        .is_ok()
+                                    });
+                                if sent {
+                                    if acked_tabs.len() >= 512 {
+                                        acked_tabs.clear();
+                                    }
+                                    acked_tabs.insert(tab_id, frame_id);
                                 }
-                                acked_tabs.insert(rmsg.msg.tab_id, rmsg.msg.frame_id);
+                            } else if let Some(prev) = acked_tabs.get_mut(&tab_id) {
+                                *prev = frame_id;
                             }
-                        } else if let Some(prev) = acked_tabs.get_mut(&rmsg.msg.tab_id) {
-                            *prev = rmsg.msg.frame_id;
                         }
                     }
                 }

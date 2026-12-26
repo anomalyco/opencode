@@ -1,9 +1,10 @@
 export * as Host from "./host.js"
 
-import { existsSync, readFileSync, statSync } from "node:fs"
+import { existsSync, readFileSync, realpathSync, statSync } from "node:fs"
 import path from "node:path"
 import { fileURLToPath } from "node:url"
 import { Option, Schema } from "effect"
+import { containsDirectory } from "@opencode/util/path"
 import { importModule, resolveModule } from "@opencode/util/runtime-import"
 
 export interface Target {
@@ -29,7 +30,8 @@ export interface Entrypoints {
   readonly rpc?: string
   /**
    * The `./gui-experimental` GUI entrypoint: either a Psychoscript `plugin.toml` manifest (or `plugin.toml` in a
-   * local directory without `exports`) or a legacy prebuilt CommonJS bundle (`gui-experimental.cjs` / `.js`).
+   * local directory without `exports`, excluding contract `2.x` native TUI manifests) or a legacy prebuilt CommonJS
+   * bundle (`gui-experimental.cjs` / `.js`).
    */
   readonly gui?: GuiEntrypoint
   /** Diagnostic message when a declared `./gui-experimental` export or local GUI entry is invalid or unsupported. */
@@ -46,13 +48,18 @@ const MISSING_CODES = new Set([
 ])
 
 export function resolve(input: Target): Entrypoints {
+  // Canonicalize before calling the runtime resolver so Bun.resolveSync does not cache a symlinked directory's
+  // target for the life of the process and return stale entrypoints after a retarget.
+  const directory = realDirectory(input.directory)
+  if (directory === undefined) return { server: undefined, tui: undefined, rpc: undefined, gui: undefined }
   // A local directory whose package.json names the package and maps `exports` resolves through them, like the
-  // published package; without them it uses the conventional file names at its root.
-  const manifest = packageManifest(input.directory)
-  const target =
-    !input.name && typeof manifest?.name === "string" && manifest.exports !== undefined
-      ? { ...input, name: manifest.name }
-      : input
+  // published package; without them it uses the conventional file names at its root. A named package without
+  // matching self-referencing `exports` keeps its input path so a symlinked `node_modules/<name>` still resolves.
+  const manifest = packageManifest(directory)
+  const selfName = typeof manifest?.name === "string" && manifest.exports != null ? manifest.name : undefined
+  const name = input.name || selfName
+  const target: Target =
+    input.name && selfName !== input.name ? input : { directory, ...(name !== undefined ? { name } : {}) }
   const entry = (subpaths: readonly string[]) => {
     for (const subpath of subpaths) {
       const specifier = target.name
@@ -61,7 +68,7 @@ export function resolve(input: Target): Entrypoints {
       try {
         return resolveModule(specifier, target.directory)
       } catch (error) {
-        if (!(error instanceof Error) || !("code" in error) || !MISSING_CODES.has(String(error.code))) throw error
+        if (!isMissing(error)) throw error
       }
     }
     return undefined
@@ -108,7 +115,7 @@ function resolveGui(
       try {
         file = resolveModule(`${target.name}/gui-experimental`, target.directory)
       } catch (error) {
-        if (declared || !(error instanceof Error) || !("code" in error) || !MISSING_CODES.has(String(error.code))) {
+        if (declared || !isMissing(error)) {
           return { guiError: error instanceof Error ? error.message : String(error) }
         }
         return {}
@@ -116,11 +123,16 @@ function resolveGui(
       const gui = classifyGui(file)
       return gui ? { gui } : { guiError: `Unsupported ./gui-experimental target: ${file}` }
     }
-    const file = entry(["plugin.toml", "gui-experimental.cjs", "gui-experimental.js"])
+    const manifest = entry(["plugin.toml"])
+    const file =
+      manifest && !isNativeTuiManifest(manifest, target.directory)
+        ? manifest
+        : entry(["gui-experimental.cjs", "gui-experimental.js"])
     if (file) {
       const gui = classifyGui(file)
       return gui ? { gui } : { guiError: `Invalid GUI entrypoint: ${file}` }
     }
+    if (manifest) return {}
     const localManifest = path.join(target.directory, "plugin.toml")
     const info = statSync(localManifest, { throwIfNoEntry: false })
     if (info && !info.isFile()) return { guiError: `plugin.toml is not a file: ${localManifest}` }
@@ -148,10 +160,63 @@ function classifyGui(file: string): GuiEntrypoint | undefined {
   return undefined
 }
 
+// Matches `opencode_plugin::source::SOURCES` in packages/cli-rs.
+const MAX_NATIVE_MANIFEST_BYTES = 1024 * 1024
+
+// Mirrors `opencode_plugin::source::carrier` in packages/cli-rs (which leaves 1.x manifests to Desktop):
+// a conventional root `plugin.toml` declaring contract 2.x belongs to the native TUI script carrier, not Desktop GUI.
+function isNativeTuiManifest(file: string, root: string): boolean {
+  try {
+    const pathname = fileURLToPath(file)
+    if (path.basename(pathname) !== "plugin.toml") return false
+    const realManifest = realpathSync(pathname)
+    if (!containsDirectory(realpathSync(root), realManifest)) return false
+    const info = statSync(realManifest, { throwIfNoEntry: false })
+    if (!info?.isFile() || info.size > MAX_NATIVE_MANIFEST_BYTES) return false
+    const contract = manifestValue(readFileSync(realManifest, "utf8"), "contract")
+    return contract !== undefined && /^2\.\d+$/.test(contract)
+  } catch {
+    return false
+  }
+}
+
+// Reads a top-level string key before the first `[table]` header, allowing single or double quotes and a trailing
+// `#` comment. Matches `opencode_plugin::source::manifest_value`.
+function manifestValue(text: string, key: string): string | undefined {
+  for (const raw of text.split("\n")) {
+    const line = raw.trim()
+    if (line.startsWith("#")) continue
+    if (line.startsWith("[")) return undefined
+    const eq = line.indexOf("=")
+    if (eq < 0 || line.slice(0, eq).trim() !== key) continue
+    const value = line.slice(eq + 1).trimStart()
+    const quote = value[0]
+    if (quote !== '"' && quote !== "'") return undefined
+    const end = value.indexOf(quote, 1)
+    if (end < 0) return undefined
+    const rest = value.slice(end + 1).trimStart()
+    return rest === "" || rest.startsWith("#") ? value.slice(1, end) : undefined
+  }
+  return undefined
+}
+
 // A package.json that is not a JSON object counts as missing, so one broken plugin directory never stops the rest
 // from resolving: it falls back to the conventional root file names.
 function packageManifest(directory: string) {
   const file = path.join(directory, "package.json")
   if (!existsSync(file)) return undefined
   return Option.getOrUndefined(Schema.decodeUnknownOption(Manifest)(readFileSync(file, "utf8")))
+}
+
+function realDirectory(directory: string) {
+  try {
+    return realpathSync(directory)
+  } catch (error) {
+    if (isMissing(error)) return undefined
+    throw error
+  }
+}
+
+function isMissing(error: unknown) {
+  return error instanceof Error && "code" in error && MISSING_CODES.has(String(error.code))
 }

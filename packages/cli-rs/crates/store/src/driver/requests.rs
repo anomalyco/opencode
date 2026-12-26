@@ -50,6 +50,9 @@ impl Data {
                 Effect::Permissions(location) => self.refresh(move |data| data.permission_sync(&location)),
                 Effect::Forms(location) => self.refresh(move |data| data.form_sync(&location)),
                 Effect::FormsReplied(location) => drop(self.form_sync(&location)),
+                Effect::Assets(id) if self.live() => drop(self.asset_sync(&id)),
+                Effect::Assets(_) => {}
+                Effect::SettleAssets(id) => self.settle_assets(id),
             }
         }
     }
@@ -626,6 +629,12 @@ async fn load_pages(
             if !all {
                 break;
             }
+            if next.is_some() {
+                let (session, token) = (session.clone(), page.token);
+                if !remote.call(move |data| data.read(|state| state.owns_older(&session, token))).await? {
+                    return Ok(false);
+                }
+            }
         }
         let (session, keep) = (session.clone(), keep.clone());
         let moved = remote.call(move |data| {
@@ -981,7 +990,7 @@ impl Data {
 
     /// Cancels a running job, interrupting the work it started; a finished job stays finished.
     pub fn job_cancel(&self, id: &str) -> impl Future<Output = Result<(), Error>> + Send + 'static {
-        let (client, input) = (self.client().clone(), ExperimentalJobCancelInput { id: id.to_owned() });
+        let (client, input) = (self.client().clone(), ExperimentalJobCancelInput { id: id.to_owned(), quiet: None });
         async move { client.experimental_job_cancel(&input).await.map_err(Error::new) }
     }
 
@@ -989,6 +998,78 @@ impl Data {
     pub fn project_sync(&self) -> Task<()> {
         self.sync(Read::Projects, |_, ticket| Projects { ticket })
     }
+
+    /// Lazily loads or refreshes the indexed visual media assets of `session`. Returns `false` when the endpoint is
+    /// already known unavailable, a read for `session` is in flight, or the store is disposed.
+    pub fn asset_sync(&self, session: &SessionID) -> bool {
+        if self.inner.disposed.get() {
+            return false;
+        }
+        let started = self.write_tasks(|state, tasks| {
+            let (read, timers) = state.begin_asset_read(session)?;
+            for timer in timers.into_iter().flatten().filter_map(|token| tasks.timers.remove(&token)) {
+                timer.abort();
+            }
+            Some(read)
+        });
+        let Some(read) = started else { return false };
+        let remote = self.remote();
+        self.runtime().spawn(async move {
+            let result = fetch_assets(remote.client(), &read.session).await;
+            remote.post(move |data| data.complete(Completion::Assets(read, result), |_| {})).await;
+        });
+        true
+    }
+
+    fn settle_assets(&self, session: SessionID) {
+        if !self.live() {
+            return;
+        }
+        let remote = self.remote();
+        let mut store = self.lock();
+        let (key, token, previous) = store.begin_asset_settle(&session);
+        let handle = self.runtime().spawn(async move {
+            tokio::time::sleep(crate::assets::SETTLE).await;
+            remote
+                .post(move |data| {
+                    data.complete(Completion::AssetsSettled { key, token, session }, |tasks| {
+                        tasks.timers.remove(&token);
+                    })
+                })
+                .await;
+        });
+        store.tasks().timers.insert(token, handle.abort_handle());
+        if let Some(previous) = previous.and_then(|previous| store.tasks().timers.remove(&previous)) {
+            previous.abort();
+        }
+    }
+}
+
+async fn fetch_assets(client: &Client, session: &SessionID) -> Result<Vec<SessionAssetInfo>, Error> {
+    let mut items = Vec::new();
+    let mut cursor = None;
+    for _ in 0..crate::assets::MAX_PAGES {
+        let input = ExperimentalSessionAssetInput {
+            session_id: session.clone(),
+            r#type: Some(vec![SessionAssetType::Image, SessionAssetType::Video]),
+            order: Some(SessionAssetOrder::Asc),
+            distinct: Some(true),
+            limit: Some(crate::assets::PAGE_LIMIT),
+            cursor,
+            ..ExperimentalSessionAssetInput::default()
+        };
+        let call = Client::experimental_session_asset_call(&input).map_err(Error::new)?;
+        // `reply_bytes` preserves the HTTP status on non-JSON/empty unrouted 404/503 responses.
+        let bytes = client.reply_bytes(call).await.map_err(Error::new)?;
+        let page: SessionAssetListResponse = serde_json::from_slice(&bytes)
+            .map_err(|error| Error::new(opencode_api::error::Error::MalformedResponse(error.to_string())))?;
+        items.extend(page.data);
+        match page.cursor.next.flatten() {
+            Some(next) => cursor = Some(next),
+            None => break,
+        }
+    }
+    Ok(items)
 }
 
 /// Drops a form that a reply or a cancel settled; the other forms of its location are read again.

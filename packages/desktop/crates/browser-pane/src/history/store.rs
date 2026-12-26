@@ -7,30 +7,21 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use rune::time::{Instant, SystemTime, UNIX_EPOCH};
-use rusqlite::{Connection, OptionalExtension, params};
+use rusqlite::{CachedStatement, Connection, OptionalExtension, params};
 
 use super::page::{FoundPage, MAX_INDEX_PAGES, MAX_PAGES, PageVisit, page_key, sanitize_page_title, sanitize_url};
-use super::search::{PageIndex, Query, frequency, recency};
+use super::search::{PageIndex, frequency, recency};
+use super::sql::{ColdCutoff, Coverage, data_version, execute_cached, query_row_cached, row_to_visit, scan_cold_rows};
 use super::wal::WalCheckpointer;
 
 const FILE_NAME: &str = "history.sqlite";
 const PRUNE_ROOM: usize = 500;
 /// Extra hot rows buffered before trimming the in-memory `PageIndex` back to [`MAX_INDEX_PAGES`].
 const INDEX_PRUNE_ROOM: usize = 500;
-/// Minimum longest query word length (scalar values) before running a synchronous cold SQLite scan,
-/// so 1-2 character omnibox typing never stalls the UI thread over 40k cold rows.
-const MIN_COLD_QUERY_LEN: usize = 3;
 /// Idle window without an omnibox search after which the in-memory `PageIndex` is released.
 const INDEX_IDLE_TTL: Duration = Duration::from_secs(300);
 /// Cap stored pages per host so a single page cannot flood `pushState` URLs and evict real history.
 const MAX_PER_HOST: usize = 500;
-
-/// Whether the loaded [`PageIndex`] holds every row in `history.sqlite` or only the hot window.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Coverage {
-    Complete,
-    Partial,
-}
 
 /// Explicit lifecycle state for the lazy, bounded in-memory omnibox search index.
 #[derive(Default)]
@@ -49,6 +40,7 @@ enum IndexEvent {
     Touch(Instant),
     MaybeExpire(Instant),
     SetCoverage(Coverage),
+    NoteTrimmed { max_evicted: ColdCutoff, version: Option<i64> },
     Evict,
 }
 
@@ -72,6 +64,15 @@ fn step_index(state: &mut IndexState, event: IndexEvent) {
         IndexEvent::SetCoverage(next) => {
             if let IndexState::Loaded { coverage, .. } = state {
                 *coverage = next;
+            }
+        }
+        IndexEvent::NoteTrimmed { max_evicted, version } => {
+            if let IndexState::Loaded { coverage, .. } = state {
+                *coverage = match (*coverage, version) {
+                    (Coverage::Complete, Some(data_version)) => Coverage::Partial { cold_max: max_evicted, data_version },
+                    (Coverage::Partial { cold_max, data_version }, _) => Coverage::Partial { cold_max: cold_max.max(max_evicted), data_version },
+                    _ => Coverage::PartialUnbounded,
+                };
             }
         }
         IndexEvent::Evict => {
@@ -124,7 +125,8 @@ impl HistoryStore {
             PRAGMA journal_mode = WAL;
             PRAGMA synchronous = NORMAL;
             PRAGMA busy_timeout = 250;
-            PRAGMA wal_autocheckpoint = 256;
+            -- Checkpointing is owned exclusively off-UI by `wal.rs` so writes never fsync on the UI thread.
+            PRAGMA wal_autocheckpoint = 0;
             PRAGMA journal_size_limit = 1048576;
             PRAGMA secure_delete = ON;
             PRAGMA cache_size = -256;
@@ -146,6 +148,8 @@ impl HistoryStore {
             ) WITHOUT ROWID;
         ";
         conn.execute_batch(schema).map_err(|e| format!("init history schema: {e}"))?;
+        // Hold all 22 distinct recurring statements in this store above rusqlite's default of 16.
+        conn.set_prepared_statement_cache_capacity(32);
         let wal = WalCheckpointer::new(&path);
         Ok(Self { conn: Some(conn), path, index: IndexState::Unloaded, visits_since_prune: 0, wal })
     }
@@ -172,6 +176,33 @@ impl HistoryStore {
         self.wal.checkpoint_idle(&self.path);
     }
 
+    /// Runs `f` inside one SQLite savepoint so queued writes (`visit`, `retitle`, `adopt`) share
+    /// a single WAL commit and defer background WAL checkpointing until commit succeeds.
+    /// Nested calls run directly inside the enclosing transaction.
+    pub fn write_batch(&mut self, f: impl FnOnce(&mut Self)) {
+        let started = self
+            .conn
+            .as_ref()
+            .is_some_and(|c| c.is_autocommit() && c.execute_batch("SAVEPOINT history_batch").is_ok());
+        if !started {
+            f(self);
+            return;
+        }
+        self.wal.begin_batch();
+        let mut guard = BatchGuard { store: self, committed: false };
+        f(guard.store);
+        let ok = guard
+            .store
+            .conn
+            .as_ref()
+            .is_some_and(|c| c.execute_batch("RELEASE history_batch").is_ok());
+        guard.committed = ok;
+        drop(guard);
+        if ok {
+            self.wal.commit_batch(&self.path);
+        }
+    }
+
     /// Approximate heap bytes currently held by the loaded omnibox `PageIndex` (`0` when unloaded).
     pub fn index_bytes(&self) -> usize {
         match &self.index {
@@ -180,15 +211,17 @@ impl HistoryStore {
         }
     }
 
+    /// Whether the bounded in-memory omnibox `PageIndex` is currently loaded.
+    pub fn is_index_loaded(&self) -> bool { matches!(self.index, IndexState::Loaded { .. }) }
+
     /// Loads the hot in-memory index (up to [`MAX_INDEX_PAGES`] most recent pages) ahead of the
     /// first search, refreshes its idle deadline, and prunes `history.sqlite` if above [`MAX_PAGES`].
     pub fn prepare(&mut self) {
         let now = Instant::now();
         if matches!(self.index, IndexState::Unloaded) {
-            self.load_index(now);
-            if self.count() > MAX_PAGES {
-                self.prune(PRUNE_ROOM);
-            }
+            let total = self.count();
+            self.load_index(now, total.min(MAX_INDEX_PAGES));
+            if total > MAX_PAGES { self.prune(PRUNE_ROOM); }
         } else {
             step_index(&mut self.index, IndexEvent::Touch(now));
         }
@@ -200,7 +233,7 @@ impl HistoryStore {
             return index.size();
         }
         let Some(conn) = self.conn.as_ref() else { return 0 };
-        conn.query_row("SELECT count(*) FROM pages", [], |r| r.get::<_, i64>(0))
+        query_row_cached(conn, "SELECT count(*) FROM pages", [], |r| r.get::<_, i64>(0))
             .map(|n| n.max(0) as usize)
             .unwrap_or(0)
     }
@@ -215,33 +248,39 @@ impl HistoryStore {
         let Some(conn) = self.conn.as_ref() else {
             return Vec::new();
         };
-        let is_partial = *coverage == Coverage::Partial;
-        idx.find_pages_with_cold(
+        let coverage = *coverage;
+        let mut degraded = false;
+        // Reuse one cached statement across result rows (returned to the connection cache on drop).
+        let mut shown_stmt: Option<CachedStatement<'_>> = None;
+        let found = idx.find_pages_with_cold(
             text,
             limit,
             now,
-            |query, push| {
-                if is_partial {
-                    scan_cold_rows(conn, query, push);
-                }
-            },
+            |query, push| degraded |= scan_cold_rows(conn, coverage, query, push),
             |id| {
-                conn.query_row("SELECT url, title FROM pages WHERE id = ?1", [id], |r| {
-                    Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
-                })
-                .optional()
-                .ok()
-                .flatten()
+                if shown_stmt.is_none() {
+                    shown_stmt = conn.prepare_cached("SELECT url, title FROM pages WHERE id = ?1").ok();
+                }
+                shown_stmt
+                    .as_mut()?
+                    .query_row([id], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))
+                    .optional()
+                    .ok()
+                    .flatten()
             },
             |host| {
-                conn.query_row("SELECT url, title FROM pages WHERE key = ?1", [host], |r| {
+                query_row_cached(conn, "SELECT url, title FROM pages WHERE key = ?1", [host], |r| {
                     Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
                 })
                 .optional()
                 .ok()
                 .flatten()
             },
-        )
+        );
+        if degraded {
+            step_index(&mut self.index, IndexEvent::SetCoverage(Coverage::PartialUnbounded));
+        }
+        found
     }
 
     /// Records a visit to `url`. Non-web/preview/credentialed URLs are silently ignored, and
@@ -254,35 +293,34 @@ impl HistoryStore {
         let typed_inc: i64 = if typed { 1 } else { 0 };
         let now = now_ms();
         let Some(conn) = self.conn.as_ref() else { return };
-        let row = conn
-            .query_row(
-                "INSERT INTO pages (key, url, title, visits, typed, visited) VALUES (?1, ?2, ?3, 1, ?4, ?5)
-                 ON CONFLICT (key) DO UPDATE SET
-                   url = excluded.url,
-                   title = CASE WHEN excluded.title = '' THEN title ELSE excluded.title END,
-                   visits = visits + 1,
-                   typed = typed + excluded.typed,
-                   visited = excluded.visited
-                 RETURNING id, url, title, visits, typed, visited",
-                params![key, clean_url.as_ref(), clean_title, typed_inc, now],
-                row_to_visit,
-            )
-            .ok();
+        let row = query_row_cached(
+            conn,
+            "INSERT INTO pages (key, url, title, visits, typed, visited) VALUES (?1, ?2, ?3, 1, ?4, ?5)
+             ON CONFLICT (key) DO UPDATE SET
+               url = excluded.url,
+               title = CASE WHEN excluded.title = '' THEN title ELSE excluded.title END,
+               visits = visits + 1,
+               typed = typed + excluded.typed,
+               visited = excluded.visited
+             RETURNING id, url, title, visits, typed, visited",
+            params![key, clean_url.as_ref(), clean_title, typed_inc, now],
+            row_to_visit,
+        )
+        .ok();
         if let Some((id, visit)) = row {
-            self.cap_host(&key);
-            let trimmed = if let IndexState::Loaded { index, .. } = &mut self.index {
-                index.set(id, &visit);
-                if index.size() > MAX_INDEX_PAGES + INDEX_PRUNE_ROOM {
-                    index.trim_to(MAX_INDEX_PAGES, now);
-                    true
-                } else {
-                    false
+            // Repeat visits update an existing row and cannot raise the distinct per-host count.
+            let evicted_host = if visit.visits == 1 { self.cap_host(&key) } else { 0 };
+            let evicted = match &mut self.index {
+                IndexState::Loaded { index, .. } => {
+                    index.set(id, &visit);
+                    (index.size() > MAX_INDEX_PAGES + INDEX_PRUNE_ROOM)
+                        .then(|| index.trim_to_returning_max(MAX_INDEX_PAGES, now))
+                        .flatten()
                 }
-            } else {
-                false
+                IndexState::Unloaded => None,
             };
-            if trimmed {
-                step_index(&mut self.index, IndexEvent::SetCoverage(Coverage::Partial));
+            if let Some(max_evicted) = evicted {
+                self.note_trimmed(max_evicted);
             }
             let complete_small = matches!(
                 &self.index,
@@ -297,49 +335,69 @@ impl HistoryStore {
                     }
                 }
             }
-            self.wal.note_write(&self.path, 1);
+            self.wal.note_write(&self.path, 1usize.saturating_add(evicted_host));
+        } else {
+            step_index(&mut self.index, IndexEvent::SetCoverage(Coverage::PartialUnbounded));
         }
     }
 
     /// Keeps at most [`MAX_PER_HOST`] distinct pages for the host of `key`, pruning the oldest
     /// entries for that host first so one page cannot evict the user's browsing history.
-    fn cap_host(&mut self, key: &str) {
+    fn cap_host(&mut self, key: &str) -> usize {
         let host = key.split('/').next().unwrap_or("");
         if host.is_empty() {
-            return;
+            return 0;
         }
-        let Some(conn) = self.conn.as_ref() else { return };
+        let Some(conn) = self.conn.as_mut() else { return 0 };
         let prefix = format!("{host}/");
-        let count: i64 = conn
-            .query_row(
-                "SELECT count(*) FROM pages WHERE key = ?1 OR (key >= ?2 AND key < ?3)",
-                params![host, &prefix, format!("{host}0")],
-                |r| r.get(0),
-            )
-            .unwrap_or(0);
+        let upper = format!("{host}0");
+        let count: i64 = query_row_cached(
+            conn,
+            "SELECT count(*) FROM pages WHERE key = ?1 OR (key >= ?2 AND key < ?3)",
+            params![host, &prefix, &upper],
+            |r| r.get(0),
+        )
+        .unwrap_or(0);
         let over = (count as usize).saturating_sub(MAX_PER_HOST);
         if over == 0 {
-            return;
+            return 0;
         }
         let mut stale: Vec<i64> = Vec::with_capacity(over);
-        if let Ok(mut stmt) = conn.prepare(
+        if let Ok(mut stmt) = conn.prepare_cached(
             "SELECT id FROM pages WHERE key = ?1 OR (key >= ?2 AND key < ?3)
              ORDER BY visited ASC, id ASC LIMIT ?4",
         ) && let Ok(rows) = stmt.query_map(
-            params![host, &prefix, format!("{host}0"), over as i64],
+            params![host, &prefix, &upper, over as i64],
             |r| r.get::<_, i64>(0),
         ) {
             for id in rows.flatten() {
                 stale.push(id);
             }
         }
-        for id in stale {
-            if conn.execute("DELETE FROM pages WHERE id = ?1", [id]).is_ok()
-                && let IndexState::Loaded { index, .. } = &mut self.index
-            {
+        if stale.is_empty() {
+            return 0;
+        }
+        // Group multi-row eviction in one savepoint so `over` deletions share a single commit.
+        let committed = if let Ok(sp) = conn.savepoint() {
+            if let Ok(mut del) = sp.prepare_cached("DELETE FROM pages WHERE id = ?1") {
+                stale.retain(|id| del.execute([id]).is_ok());
+            } else {
+                stale.clear();
+            }
+            sp.commit().is_ok()
+        } else {
+            false
+        };
+        if !committed {
+            return 0;
+        }
+        let deleted = stale.len();
+        if let IndexState::Loaded { index, .. } = &mut self.index {
+            for id in stale {
                 index.remove(id);
             }
         }
+        deleted
     }
 
     /// Updates a stored page's title without incrementing visit counts.
@@ -352,20 +410,20 @@ impl HistoryStore {
             return;
         }
         let Some(conn) = self.conn.as_ref() else { return };
-        let existing = conn
-            .query_row(
-                "SELECT id, url, title, visits, typed, visited FROM pages WHERE key = ?1",
-                [&key],
-                row_to_visit,
-            )
-            .optional()
-            .ok()
-            .flatten();
+        let existing = query_row_cached(
+            conn,
+            "SELECT id, url, title, visits, typed, visited FROM pages WHERE key = ?1",
+            [&key],
+            row_to_visit,
+        )
+        .optional()
+        .ok()
+        .flatten();
         let Some((id, mut visit)) = existing else { return };
         if visit.title == next {
             return;
         }
-        if conn.execute("UPDATE pages SET title = ?1 WHERE id = ?2", params![&next, id]).is_ok() {
+        if execute_cached(conn, "UPDATE pages SET title = ?1 WHERE id = ?2", params![&next, id]).is_ok() {
             visit.title = next;
             if let IndexState::Loaded { index, coverage, .. } = &mut self.index
                 && (*coverage == Coverage::Complete || index.contains(id))
@@ -419,9 +477,10 @@ impl HistoryStore {
         };
         let tx = conn.transaction().map_err(|e| format!("begin import tx: {e}"))?;
         let mut updated: Vec<(i64, PageVisit)> = Vec::with_capacity(imported);
+        let mut any_err = false;
         {
             let mut stmt = tx
-                .prepare(
+                .prepare_cached(
                     "INSERT INTO pages (key, url, title, visits, typed, visited) VALUES (?1, ?2, ?3, ?4, ?5, ?6)
                      ON CONFLICT (key) DO UPDATE SET
                        url = CASE WHEN excluded.visited >= visited THEN excluded.url ELSE url END,
@@ -433,38 +492,17 @@ impl HistoryStore {
                 )
                 .map_err(|e| format!("prepare merge: {e}"))?;
             for (key, page) in distinct {
-                if let Ok(row) = stmt.query_row(
+                match stmt.query_row(
                     params![key, page.url, page.title, page.visits, page.typed, page.visited],
                     row_to_visit,
                 ) {
-                    updated.push(row);
+                    Ok(row) => updated.push(row),
+                    Err(_) => any_err = true,
                 }
             }
         }
         tx.commit().map_err(|e| format!("commit import tx: {e}"))?;
-        let mut shrank = false;
-        let trimmed = match &mut self.index {
-            IndexState::Loaded { .. } if updated.len() > MAX_INDEX_PAGES => {
-                self.evict_index();
-                shrank = true;
-                false
-            }
-            IndexState::Loaded { index, .. } => {
-                for (id, visit) in updated {
-                    index.set(id, &visit);
-                }
-                if index.size() > MAX_INDEX_PAGES {
-                    index.trim_to(MAX_INDEX_PAGES, now);
-                    true
-                } else {
-                    false
-                }
-            }
-            IndexState::Unloaded => false,
-        };
-        if trimmed {
-            step_index(&mut self.index, IndexEvent::SetCoverage(Coverage::Partial));
-        }
+        let mut shrank = self.apply_index_batch(updated, now, any_err);
         if self.count() > MAX_PAGES {
             self.prune(0);
             shrank = true;
@@ -481,8 +519,7 @@ impl HistoryStore {
     /// One-time migration of legacy `plugin.browser/history` JSON visits into `history.sqlite`.
     pub fn adopt(&mut self, legacy: &[(String, String)]) {
         let Some(conn) = self.conn.as_mut() else { return };
-        let done = conn
-            .query_row("SELECT 1 FROM meta WHERE key = 'adopted'", [], |r| r.get::<_, i64>(0))
+        let done = query_row_cached(conn, "SELECT 1 FROM meta WHERE key = 'adopted'", [], |r| r.get::<_, i64>(0))
             .optional()
             .ok()
             .flatten()
@@ -491,24 +528,28 @@ impl HistoryStore {
             return;
         }
         let now = now_ms();
-        let Ok(tx) = conn.transaction() else { return };
+        let Ok(tx) = conn.savepoint() else { return };
         let mut added: Vec<(i64, PageVisit)> = Vec::new();
-        if let Ok(mut stmt) = tx.prepare(
+        let mut any_err = false;
+        if let Ok(mut stmt) = tx.prepare_cached(
             "INSERT INTO pages (key, url, title, visits, typed, visited) VALUES (?1, ?2, ?3, 1, 0, ?4)
              ON CONFLICT (key) DO NOTHING
              RETURNING id, url, title, visits, typed, visited",
         ) {
             for (pos, (url, title)) in legacy.iter().enumerate() {
                 let clean_url = sanitize_url(url);
-                if let Some(key) = page_key(&clean_url)
-                    && let Ok(Some(row)) = stmt
+                if let Some(key) = page_key(&clean_url) {
+                    match stmt
                         .query_row(
                             params![key, clean_url.as_ref(), sanitize_page_title(title, url), now - pos as i64],
                             row_to_visit,
                         )
                         .optional()
-                {
-                    added.push(row);
+                    {
+                        Ok(Some(row)) => added.push(row),
+                        Ok(None) => {}
+                        Err(_) => any_err = true,
+                    }
                 }
             }
         }
@@ -516,27 +557,7 @@ impl HistoryStore {
         step_index(&mut self.index, IndexEvent::MaybeExpire(Instant::now()));
         if tx.commit().is_ok() {
             let added_count = added.len();
-            let trimmed = match &mut self.index {
-                IndexState::Loaded { .. } if added.len() > MAX_INDEX_PAGES => {
-                    self.evict_index();
-                    false
-                }
-                IndexState::Loaded { index, .. } => {
-                    for (id, visit) in added {
-                        index.set(id, &visit);
-                    }
-                    if index.size() > MAX_INDEX_PAGES {
-                        index.trim_to(MAX_INDEX_PAGES, now);
-                        true
-                    } else {
-                        false
-                    }
-                }
-                IndexState::Unloaded => false,
-            };
-            if trimmed {
-                step_index(&mut self.index, IndexEvent::SetCoverage(Coverage::Partial));
-            }
+            let _ = self.apply_index_batch(added, now, any_err);
             self.wal.note_write(&self.path, added_count.max(1));
         }
     }
@@ -547,13 +568,12 @@ impl HistoryStore {
         let clean_url = sanitize_url(url);
         let Some(key) = page_key(&clean_url) else { return false };
         let Some(conn) = self.conn.as_ref() else { return false };
-        let id = conn
-            .query_row("SELECT id FROM pages WHERE key = ?1", [&key], |r| r.get::<_, i64>(0))
+        let id = query_row_cached(conn, "SELECT id FROM pages WHERE key = ?1", [&key], |r| r.get::<_, i64>(0))
             .optional()
             .ok()
             .flatten();
         let Some(id) = id else { return false };
-        if conn.execute("DELETE FROM pages WHERE id = ?1", [id]).is_ok() {
+        if execute_cached(conn, "DELETE FROM pages WHERE id = ?1", [id]).is_ok() {
             if let IndexState::Loaded { index, .. } = &mut self.index {
                 index.remove(id);
             }
@@ -577,14 +597,44 @@ impl HistoryStore {
         Ok(())
     }
 
+    fn note_trimmed(&mut self, max_evicted: ColdCutoff) {
+        let version = matches!(&self.index, IndexState::Loaded { coverage: Coverage::Complete, .. })
+            .then(|| self.conn.as_ref().and_then(data_version))
+            .flatten();
+        step_index(&mut self.index, IndexEvent::NoteTrimmed { max_evicted, version });
+    }
+
+    fn apply_index_batch(&mut self, rows: Vec<(i64, PageVisit)>, now: i64, any_err: bool) -> bool {
+        let mut evicted_index = false;
+        let max_evicted = match &mut self.index {
+            IndexState::Loaded { .. } if rows.len() > MAX_INDEX_PAGES => {
+                self.evict_index();
+                evicted_index = true;
+                None
+            }
+            IndexState::Loaded { index, .. } => {
+                for (id, visit) in rows {
+                    index.set(id, &visit);
+                }
+                (index.size() > MAX_INDEX_PAGES).then(|| index.trim_to_returning_max(MAX_INDEX_PAGES, now)).flatten()
+            }
+            IndexState::Unloaded => None,
+        };
+        if any_err {
+            step_index(&mut self.index, IndexEvent::SetCoverage(Coverage::PartialUnbounded));
+        } else if let Some(cutoff) = max_evicted {
+            self.note_trimmed(cutoff);
+        }
+        evicted_index
+    }
+
     fn reconcile_coverage(&mut self) {
         let loaded_len = match &self.index {
-            IndexState::Loaded { index, coverage: Coverage::Partial, .. } => index.size(),
+            IndexState::Loaded { index, coverage, .. } if *coverage != Coverage::Complete => index.size(),
             _ => return,
         };
         let Some(conn) = self.conn.as_ref() else { return };
-        let db_count = conn
-            .query_row("SELECT count(*) FROM pages", [], |r| r.get::<_, i64>(0))
+        let db_count = query_row_cached(conn, "SELECT count(*) FROM pages", [], |r| r.get::<_, i64>(0))
             .map(|n| n.max(0) as usize)
             .unwrap_or(usize::MAX);
         if db_count == loaded_len {
@@ -595,21 +645,32 @@ impl HistoryStore {
         }
     }
 
-    fn load_index(&mut self, now: Instant) {
-        let mut idx = PageIndex::default();
-        let mut coverage = Coverage::Complete;
+    fn load_index(&mut self, now: Instant, cap: usize) {
+        let mut idx = PageIndex::with_capacity(cap);
+        let mut coverage = Coverage::PartialUnbounded;
         let limit = (MAX_INDEX_PAGES + 1) as i64;
-        if let Some(conn) = self.conn.as_ref()
-            && let Ok(mut stmt) = conn.prepare(
-            "SELECT id, url, title, visits, typed, visited FROM pages ORDER BY visited DESC, id DESC LIMIT ?1",
-        ) && let Ok(rows) = stmt.query_map([limit], row_to_visit)
-        {
-            for (id, visit) in rows.flatten() {
-                if idx.size() >= MAX_INDEX_PAGES {
-                    coverage = Coverage::Partial;
-                    break;
+        if let Some(conn) = self.conn.as_ref() {
+            // Sample `data_version` before reading so a mid-load external commit degrades conservatively.
+            let version = data_version(conn);
+            if let Ok(mut stmt) = conn.prepare_cached(
+                "SELECT id, url, title, visits, typed, visited FROM pages ORDER BY visited DESC, id DESC LIMIT ?1",
+            ) && let Ok(rows) = stmt.query_map([limit], row_to_visit)
+            {
+                let mut skipped = false;
+                let mut overflow: Option<ColdCutoff> = None;
+                for res in rows {
+                    let Ok((id, visit)) = res else { skipped = true; continue };
+                    if idx.size() >= MAX_INDEX_PAGES {
+                        overflow = Some((visit.visited, id));
+                        break;
+                    }
+                    idx.set(id, &visit);
                 }
-                idx.set(id, &visit);
+                coverage = match (skipped, overflow, version) {
+                    (false, Some(cold_max), Some(data_version)) => Coverage::Partial { cold_max, data_version },
+                    (false, None, _) => Coverage::Complete,
+                    _ => Coverage::PartialUnbounded,
+                };
             }
         }
         idx.shrink_to_fit();
@@ -622,7 +683,7 @@ impl HistoryStore {
         let now = now_ms();
         let Some(conn) = self.conn.as_mut() else { return };
         let mut scored: Vec<(i64, f64, i64)> = Vec::new();
-        if let Ok(mut stmt) = conn.prepare("SELECT id, visits, typed, visited FROM pages")
+        if let Ok(mut stmt) = conn.prepare_cached("SELECT id, visits, typed, visited FROM pages")
             && let Ok(rows) = stmt.query_map([], |r| {
                 Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?, r.get::<_, i64>(2)?, r.get::<_, i64>(3)?))
             })
@@ -649,12 +710,12 @@ impl HistoryStore {
             scored.truncate(drop_count);
         }
         scored.sort_unstable_by(cmp);
-        let drop_ids: Vec<i64> = scored.into_iter().map(|(id, _, _)| id).collect();
-        let committed = if let Ok(tx) = conn.transaction() {
-            if let Ok(mut stmt) = tx.prepare("DELETE FROM pages WHERE id = ?1") {
-                for id in &drop_ids {
-                    stmt.execute([id]).ok();
-                }
+        let mut drop_ids: Vec<i64> = scored.into_iter().map(|(id, _, _)| id).collect();
+        let committed = if let Ok(tx) = conn.savepoint() {
+            if let Ok(mut stmt) = tx.prepare_cached("DELETE FROM pages WHERE id = ?1") {
+                drop_ids.retain(|id| stmt.execute([id]).is_ok());
+            } else {
+                drop_ids.clear();
             }
             tx.commit().is_ok()
         } else {
@@ -663,12 +724,15 @@ impl HistoryStore {
         if committed {
             self.visits_since_prune = 0;
             if let IndexState::Loaded { index, .. } = &mut self.index {
-                for id in drop_ids {
+                for &id in &drop_ids {
                     index.remove(id);
                 }
             }
+            if drop_ids.len() != drop_count {
+                step_index(&mut self.index, IndexEvent::SetCoverage(Coverage::PartialUnbounded));
+            }
             self.reconcile_coverage();
-            self.wal.note_write(&self.path, drop_count);
+            self.wal.note_write(&self.path, drop_ids.len());
         }
         self.shrink_sqlite();
     }
@@ -682,48 +746,19 @@ impl Drop for HistoryStore {
     }
 }
 
-fn scan_cold_rows(conn: &Connection, query: &Query, push: &mut dyn FnMut(i64, &PageVisit)) {
-    let max_chars = query.words.iter().map(|w| w.chars().count()).max().unwrap_or(0);
-    if max_chars < MIN_COLD_QUERY_LEN {
-        return;
-    }
-    let ascii_needle = query
-        .words
-        .iter()
-        .filter(|w| w.is_ascii())
-        .map(|w| w.trim_end_matches('/'))
-        .filter(|w| w.len() >= MIN_COLD_QUERY_LEN)
-        .max_by_key(|w| w.len());
-    if let Some(needle) = ascii_needle {
-        // Filter against canonical `key` (strips `http(s)://` and `www.`) so scheme chars never match every row.
-        if let Ok(mut stmt) = conn.prepare(
-            "SELECT id, url, title, visits, typed, visited FROM pages
-             WHERE instr(lower(key), ?1) > 0 OR instr(lower(title), ?1) > 0",
-        ) && let Ok(rows) = stmt.query_map([needle], row_to_visit)
-        {
-            for (id, visit) in rows.flatten() {
-                push(id, &visit);
-            }
-        }
-    } else if let Ok(mut stmt) =
-        conn.prepare("SELECT id, url, title, visits, typed, visited FROM pages")
-        && let Ok(rows) = stmt.query_map([], row_to_visit)
-    {
-        for (id, visit) in rows.flatten() {
-            push(id, &visit);
-        }
-    }
+struct BatchGuard<'a> {
+    store: &'a mut HistoryStore,
+    committed: bool,
 }
 
-fn row_to_visit(row: &rusqlite::Row<'_>) -> rusqlite::Result<(i64, PageVisit)> {
-    Ok((
-        row.get(0)?,
-        PageVisit {
-            url: row.get(1)?,
-            title: row.get(2)?,
-            visits: row.get(3)?,
-            typed: row.get(4)?,
-            visited: row.get(5)?,
-        },
-    ))
+impl Drop for BatchGuard<'_> {
+    fn drop(&mut self) {
+        if !self.committed {
+            if let Some(conn) = self.store.conn.as_ref() {
+                conn.execute_batch("ROLLBACK TO history_batch; RELEASE history_batch").ok();
+            }
+            self.store.wal.rollback_batch();
+            step_index(&mut self.store.index, IndexEvent::Evict);
+        }
+    }
 }

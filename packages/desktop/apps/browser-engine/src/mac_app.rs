@@ -1,13 +1,20 @@
 //! NSApplication subclass implementing CEF's `CrAppProtocol` / `CefAppProtocol` on macOS.
 
 use std::cell::Cell;
-use std::ffi::c_void;
+use std::ffi::{c_short, c_void};
 
 use cef::application_mac::{CefAppProtocol, CrAppControlProtocol, CrAppProtocol};
-use objc2::rc::Retained;
-use objc2::runtime::{Bool, NSObjectProtocol};
+use objc2::rc::{Retained, autoreleasepool};
+use objc2::runtime::{AnyObject, Bool, NSObjectProtocol};
 use objc2::{ClassType, DefinedClass, MainThreadMarker, define_class, extern_methods, msg_send};
-use objc2_app_kit::{NSApp, NSApplication, NSEvent};
+use objc2_app_kit::{NSApp, NSApplication, NSEvent, NSEventModifierFlags, NSEventType};
+use objc2_foundation::{NSInteger, NSPoint, NSProcessInfo};
+
+thread_local! {
+    /// Nesting depth of active host IPC `send_*_event` calls on the main thread that permit
+    /// synthesizing a fresh `NSEvent` from `-[OpenCodeCefApplication currentEvent]`.
+    static SYNTHESIZE_CURRENT_EVENT_DEPTH: Cell<u32> = const { Cell::new(0) };
+}
 
 #[derive(Default)]
 pub struct AppIvars {
@@ -27,6 +34,20 @@ define_class!(
             self.ivars().handling_send_event.set(Bool::YES);
             let _: () = unsafe { msg_send![super(self), sendEvent: event] };
             self.ivars().handling_send_event.set(prev);
+        }
+
+        #[unsafe(method(currentEvent))]
+        unsafe fn current_event(&self) -> *mut NSEvent {
+            if self.ivars().handling_send_event.get() == Bool::NO
+                && SYNTHESIZE_CURRENT_EVENT_DEPTH.with(|depth| depth.get() > 0)
+            {
+                synthetic_current_event()
+            } else {
+                // SAFETY: Delegates directly to `NSApplication::currentEvent` while a real AppKit
+                // `sendEvent:` is in flight or outside a `with_synthetic_current_event` scope; the
+                // returned pointer is non-owning and may be null.
+                unsafe { msg_send![super(self), currentEvent] }
+            }
         }
     }
 
@@ -51,6 +72,75 @@ impl OpenCodeCefApplication {
     extern_methods! {
         #[unsafe(method(sharedApplication))]
         pub fn shared_application() -> Retained<Self>;
+    }
+}
+
+/// Awake-only system uptime in seconds (`mach_absolute_time` domain), matching `NSEvent.timestamp`
+/// and Chromium's `base::TimeTicks::Now()` on macOS (unlike `mach_continuous_time`, which keeps
+/// advancing across system sleep).
+fn mach_uptime_seconds() -> f64 {
+    NSProcessInfo::processInfo().systemUptime()
+}
+
+/// Runs `f` on the main thread with synthetic `-[OpenCodeCefApplication currentEvent]` enabled
+/// (only while no genuine AppKit `sendEvent:` is in flight) inside an autorelease pool so any
+/// synthesized `NSEvent` drains immediately on return.
+///
+/// Scopes synthesis strictly to host IPC `send_*_event` calls so AppKit and Chromium callers
+/// outside those calls (such as native file-picker or print loops) keep receiving the real
+/// `[super currentEvent]` (or `nil`) instead of an `ApplicationDefined` event. A `Drop` guard
+/// restores the previous depth on unwind; off-main-thread callers run `f` unchanged.
+pub(crate) fn with_synthetic_current_event<R>(f: impl FnOnce() -> R) -> R {
+    if MainThreadMarker::new().is_none() {
+        return f();
+    }
+    struct DepthGuard(u32);
+    impl Drop for DepthGuard {
+        fn drop(&mut self) {
+            SYNTHESIZE_CURRENT_EVENT_DEPTH.with(|depth| depth.set(self.0));
+        }
+    }
+    autoreleasepool(|_| {
+        let prev = SYNTHESIZE_CURRENT_EVENT_DEPTH.with(|depth| {
+            let current = depth.get();
+            let next = current
+                .checked_add(1)
+                .expect("synthetic currentEvent nesting overflow");
+            depth.set(next);
+            current
+        });
+        let _guard = DepthGuard(prev);
+        f()
+    })
+}
+
+/// Synthesizes a fresh `NSEventTypeApplicationDefined` event stamped with `mach_absolute_time`
+/// uptime for CEF OSR input translation inside `with_synthetic_current_event` outside AppKit's
+/// `sendEvent:`, preventing `nil` or stale `[NSApp currentEvent]` timestamps.
+///
+/// `+[NSEvent otherEventWithType:...]` follows Objective-C's non-owning (+0) convention and
+/// places the returned event into the autorelease pool established by
+/// `with_synthetic_current_event`, matching `-[NSApplication currentEvent]` without evicting
+/// earlier callers' pointers.
+fn synthetic_current_event() -> *mut NSEvent {
+    let timestamp = mach_uptime_seconds();
+    // SAFETY: `+[NSEvent otherEventWithType:...]` runs on the main thread after
+    // `ensure_ns_application()`; `context` is unused and accepts `nil` per AppKit headers, all
+    // nine argument types match AppKit's Objective-C signature, and the returned pointer is
+    // nullable and autoreleased (+0) in the enclosing autorelease pool.
+    unsafe {
+        msg_send![
+            NSEvent::class(),
+            otherEventWithType: NSEventType::ApplicationDefined,
+            location: NSPoint::ZERO,
+            modifierFlags: NSEventModifierFlags::empty(),
+            timestamp: timestamp,
+            windowNumber: 0 as NSInteger,
+            context: std::ptr::null_mut::<AnyObject>(),
+            subtype: 0 as c_short,
+            data1: 0 as NSInteger,
+            data2: 0 as NSInteger,
+        ]
     }
 }
 

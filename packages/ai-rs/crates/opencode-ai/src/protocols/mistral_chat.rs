@@ -14,8 +14,8 @@ use crate::classify::{ProviderFailureInput, classify_provider_failure, reported_
 use crate::error::{AiError, AiErrorReason, ProviderProblem, Result};
 use crate::protocols::mistral_content;
 use crate::protocols::shared::{
-    flatten_tools, json_number_f64, sends_prompt_cache_key, subtract_tokens, sum_tokens,
-    tool_call_from_json_text, wrapped_system_update,
+    can_finalize_tools, flatten_tools, json_number_f64, sends_prompt_cache_key, subtract_tokens,
+    sum_tokens, tool_call_from_json_text, wrapped_system_update,
 };
 use crate::schema::events::{
     EventStream, FinishEvent, RawEvent, ReasoningDeltaEvent, ReasoningEndEvent,
@@ -217,13 +217,15 @@ impl LanguageProtocol for MistralChatProtocol {
                                     ));
                                 }
                             };
-                            if include_raw {
-                                pending.push_back(StreamEvent::Raw(RawEvent {
-                                    data: raw_json.clone(),
-                                }));
-                            }
                             match state.step(&raw_json, &frame.data) {
-                                Ok(events) => pending.extend(events),
+                                Ok(events) => {
+                                    if include_raw {
+                                        pending.push_back(StreamEvent::Raw(RawEvent {
+                                            data: raw_json,
+                                        }));
+                                    }
+                                    pending.extend(events);
+                                }
                                 Err(err) => {
                                     finished = true;
                                     return Some((
@@ -756,7 +758,6 @@ impl MistralParserState {
                         name: active.name.clone(),
                         namespace: None,
                         text: delta_args,
-                        input: None,
                     }));
                 }
                 continue;
@@ -794,7 +795,6 @@ impl MistralParserState {
                     name: name.to_owned(),
                     namespace: None,
                     text: full_args.clone(),
-                    input: None,
                 }));
             }
             self.tools.insert(
@@ -818,7 +818,14 @@ impl MistralParserState {
             ));
         };
 
-        if let Some(err_obj) = obj.get("error").and_then(Value::as_object) {
+        if let Some(err_val) = obj.get("error").filter(|v| !v.is_null()) {
+            let Some(err_obj) = err_val.as_object() else {
+                return Err(AiError::invalid_output(
+                    ADAPTER,
+                    "Mistral Chat error field is not a JSON object",
+                    Some(raw_str.to_owned()),
+                ));
+            };
             let msg = err_obj
                 .get("message")
                 .and_then(Value::as_str)
@@ -881,6 +888,7 @@ impl MistralParserState {
         if let Some(raw_reason) = choice
             .and_then(|c| c.get("finish_reason"))
             .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
         {
             let reason = map_finish_reason(raw_reason);
             if reason == FinishReason::Error {
@@ -898,15 +906,15 @@ impl MistralParserState {
                 .with_body(Some(raw_str.to_owned()))
                 .with_code(reported_code(Some(raw_str), None)));
             }
-            let incomplete = matches!(reason, FinishReason::Length | FinishReason::ContentFilter);
-            if !incomplete && !self.pending_tools.is_empty() {
+            let finalize_tools = can_finalize_tools(reason);
+            if finalize_tools && !self.pending_tools.is_empty() {
                 return Err(AiError::invalid_output(
                     ADAPTER,
                     "Mistral Chat tool call delta is missing a name",
                     Some(raw_str.to_owned()),
                 ));
             }
-            if !incomplete && !self.tools.is_empty() {
+            if finalize_tools && !self.tools.is_empty() {
                 let tools = std::mem::take(&mut self.tools);
                 for (_, t) in tools {
                     self.completed_tools
@@ -1098,5 +1106,67 @@ mod tests {
             })
             .expect("tool call");
         assert_eq!(id, hash_mistral_tool_id("generated:0"));
+    }
+
+    #[test]
+    fn unrecognized_finish_reason_does_not_finalize_pending_tool_calls() {
+        let mut state = MistralParserState::default();
+        let delta = serde_json::json!({"choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"id":"abc123456","function":{"name":"lookup","arguments":r#"{"q":"a"}"#}}]}}]});
+        let done = serde_json::json!({"choices":[{"index":0,"delta":{},"finish_reason":"paused"}]});
+        let mut events = state.step(&delta, &delta.to_string()).unwrap();
+        events.extend(state.step(&done, &done.to_string()).unwrap());
+        events.extend(state.finalize().unwrap());
+        assert!(!events.iter().any(|e| matches!(e, StreamEvent::ToolCall(_))));
+        assert!(matches!(
+            events.last(),
+            Some(StreamEvent::Finish(f))
+                if f.finish.reason == FinishReason::Unknown && f.finish.raw.as_deref() == Some("paused")
+        ));
+    }
+
+    #[test]
+    fn empty_finish_reason_is_ignored_and_does_not_drop_tool_calls() {
+        let mut state = MistralParserState::default();
+        let delta = serde_json::json!({"choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"id":"abc123456","function":{"name":"lookup","arguments":r#"{"q":"a"}"#}}]},"finish_reason":""}]});
+        let done =
+            serde_json::json!({"choices":[{"index":0,"delta":{},"finish_reason":"tool_calls"}]});
+        let mut events = state.step(&delta, &delta.to_string()).unwrap();
+        events.extend(state.step(&done, &done.to_string()).unwrap());
+        events.extend(state.finalize().unwrap());
+        assert!(events.iter().any(|e| matches!(
+            e,
+            StreamEvent::ToolCall(tc) if tc.id == "abc123456" && tc.name == "lookup"
+        )));
+        assert!(matches!(
+            events.last(),
+            Some(StreamEvent::Finish(f))
+                if f.finish.reason == FinishReason::ToolCalls
+                    && f.finish.raw.as_deref() == Some("tool_calls")
+        ));
+    }
+
+    #[test]
+    fn non_object_error_frame_returns_invalid_output_while_null_is_ignored() {
+        let mut state = MistralParserState::default();
+        let bad = serde_json::json!({ "error": "upstream failure" });
+        let err = state.step(&bad, &bad.to_string()).unwrap_err();
+        assert!(
+            matches!(
+                err.reason(),
+                crate::error::AiErrorReason::InvalidOutput { .. }
+            ),
+            "expected InvalidOutput, got {err:?}"
+        );
+
+        let null_err = serde_json::json!({
+            "error": null,
+            "choices": [{ "index": 0, "delta": { "content": "ok" }, "finish_reason": "stop" }]
+        });
+        let events = state.step(&null_err, &null_err.to_string()).unwrap();
+        assert!(
+            events
+                .iter()
+                .any(|e| matches!(e, StreamEvent::TextDelta(d) if d.text == "ok"))
+        );
     }
 }

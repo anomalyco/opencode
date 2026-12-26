@@ -4,11 +4,15 @@
 //! then `Listed`; a list that isn't complete yet keeps what the host knows about servers it
 //! leaves out, and withdrawing a source forgets its servers.
 
-use std::collections::BTreeMap;
+use std::cell::Cell;
+use std::collections::{BTreeMap, HashSet};
 use std::hash::{Hash, Hasher};
 
 use opencode_plugin_spec::{ServerEntry, ServerState};
 use serde_json::{Value, json};
+
+/// Above this length, exact plugin-name membership checks switch to a SipHash `HashSet`.
+const INDEX_THRESHOLD: usize = 8;
 
 /// One server a server source listed.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -85,11 +89,13 @@ pub struct Inventory {
 pub struct Registry {
     sources: Vec<Sourced>,
     known: Option<BTreeMap<String, Inventory>>,
+    version: Cell<Option<u64>>,
 }
 
 impl Registry {
     /// `AddServerSource`: source `source` of plugin `plugin`, in `order`, nothing listed yet.
     pub fn add(&mut self, plugin: &str, source: &str, order: i64) {
+        self.version.set(None);
         match self.sources.iter_mut().find(|s| s.plugin == plugin && s.id == source) {
             Some(s) => s.order = order,
             None => self.sources.push(Sourced { plugin: plugin.to_owned(), id: source.to_owned(), order, state: Source::Pending { entries: Vec::new() } }),
@@ -122,21 +128,72 @@ impl Registry {
         };
         let s = &mut self.sources[at];
         s.state = std::mem::replace(&mut s.state, Source::Pending { entries: Vec::new() }).step(Event::Set { entries: recs, ready });
+        self.version.set(None);
         self.remember(plugin, load_known)
     }
 
     /// Every listed server as `(plugin, source order, record)`: a plugin with a complete list lists
     /// its sources' servers; one without lists what it has so far, else its last launch's, stopped.
     pub fn all(&mut self, load_known: impl FnOnce() -> Option<Value>) -> Vec<(String, i64, ServerRec)> {
-        let live: Vec<(String, i64, ServerRec)> = self.sources.iter().flat_map(|s| s.state.entries().iter().map(|r| (s.plugin.clone(), s.order, r.clone()))).collect();
-        let listing: Vec<String> = self.sources.iter().filter(|s| s.state.complete() || !s.state.entries().is_empty()).map(|s| s.plugin.clone()).collect();
-        let known = self.ensure_known(load_known);
-        let remembered: Vec<(String, i64, ServerRec)> = known
+        self.ensure_known(load_known);
+        let live = self.sources.iter().flat_map(|s| s.state.entries().iter().map(|r| (s.plugin.clone(), s.order, r.clone())));
+        let Some(known) = self.known.as_ref().filter(|k| !k.is_empty()) else {
+            return live.collect();
+        };
+        let listing: Vec<&str> = self.sources.iter().filter(|s| s.state.complete() || !s.state.entries().is_empty()).map(|s| s.plugin.as_str()).collect();
+        let listing_set: Option<HashSet<&str>> = (listing.len() > INDEX_THRESHOLD).then(|| listing.iter().copied().collect());
+        let remembered = known
             .iter()
-            .filter(|(plugin, _)| !listing.contains(plugin))
-            .flat_map(|(plugin, inv)| inv.servers.iter().map(|r| (plugin.clone(), inv.order, ServerRec { state: ServerState::Stopped, url: String::new(), password: String::new(), ..r.clone() })))
-            .collect();
-        live.into_iter().chain(remembered).collect()
+            .filter(|(plugin, _)| match &listing_set {
+                Some(set) => !set.contains(plugin.as_str()),
+                None => !listing.contains(&plugin.as_str()),
+            })
+            .flat_map(|(plugin, inv)| inv.servers.iter().map(|r| (plugin.clone(), inv.order, ServerRec { state: ServerState::Stopped, url: String::new(), password: String::new(), ..r.clone() })));
+        live.chain(remembered).collect()
+    }
+
+    /// Loads persisted inventories once if not already loaded.
+    pub fn ensure_loaded(&mut self, load_known: impl FnOnce() -> Option<Value>) {
+        self.ensure_known(load_known);
+    }
+
+    /// Returns the first non-`Ready` server record whose `<plugin>:<id>` key equals `server_key`
+    /// at the lowest source `order` (matching [`Self::all`] after a stable sort by `order`). Call
+    /// [`Self::ensure_loaded`] first so remembered stopped inventories are included.
+    pub fn find_non_ready(&self, server_key: &str) -> Option<ServerRec> {
+        let mut best: Option<(i64, &ServerRec, bool)> = None;
+        for s in &self.sources {
+            let Some(rest) = server_key.strip_prefix(s.plugin.as_str()).and_then(|r| r.strip_prefix(':')) else {
+                continue;
+            };
+            for r in s.state.entries() {
+                if r.state != ServerState::Ready && r.id == rest && best.is_none_or(|(best_order, _, _)| s.order < best_order) {
+                    best = Some((s.order, r, false));
+                }
+            }
+        }
+        if let Some(known) = self.known.as_ref() {
+            for (plugin, inv) in known {
+                let Some(rest) = server_key.strip_prefix(plugin.as_str()).and_then(|r| r.strip_prefix(':')) else {
+                    continue;
+                };
+                if self.sources.iter().any(|s| s.plugin == *plugin && (s.state.complete() || !s.state.entries().is_empty())) {
+                    continue;
+                }
+                for r in &inv.servers {
+                    if r.id == rest && best.is_none_or(|(best_order, _, _)| inv.order < best_order) {
+                        best = Some((inv.order, r, true));
+                    }
+                }
+            }
+        }
+        best.map(|(_, r, remembered)| {
+            if remembered {
+                ServerRec { state: ServerState::Stopped, url: String::new(), password: String::new(), ..r.clone() }
+            } else {
+                r.clone()
+            }
+        })
     }
 
     /// `(plugin, source)` pairs whose list isn't complete yet.
@@ -147,19 +204,26 @@ impl Registry {
     /// A hash of every source's list, display order, and remembered inventory, for
     /// `Servers.Changed`, Home sync, and server-list stamp caches.
     pub fn version(&self) -> u64 {
+        if let Some(version) = self.version.get() {
+            return version;
+        }
         let mut h = std::hash::DefaultHasher::new();
         self.sources.iter().for_each(|s| (&s.plugin, &s.id, s.order, &s.state).hash(&mut h));
         self.known.hash(&mut h);
-        h.finish()
+        let version = h.finish();
+        self.version.set(Some(version));
+        version
     }
 
     /// `ServerSource:Withdraw`: forgets source `source` of plugin `plugin` and what it listed.
     pub fn withdraw(&mut self, plugin: &str, source: &str) {
+        self.version.set(None);
         self.sources.retain(|s| !(s.plugin == plugin && s.id == source));
     }
 
     /// Forgets what plugin `plugin`'s sources listed; its last complete list stays, stopped.
     pub fn forget(&mut self, plugin: &str) {
+        self.version.set(None);
         self.sources.retain(|x| x.plugin != plugin);
     }
 
@@ -169,6 +233,9 @@ impl Registry {
     }
 
     fn ensure_known(&mut self, load_known: impl FnOnce() -> Option<Value>) -> &mut BTreeMap<String, Inventory> {
+        if self.known.is_none() {
+            self.version.set(None);
+        }
         self.known.get_or_insert_with(|| load_known().map_or_else(BTreeMap::new, parse_inventory))
     }
 
@@ -186,7 +253,9 @@ impl Registry {
             return None;
         }
         known.insert(plugin.to_owned(), inventory);
-        Some(serialize_inventory(known))
+        let serialized = serialize_inventory(known);
+        self.version.set(None);
+        Some(serialized)
     }
 }
 

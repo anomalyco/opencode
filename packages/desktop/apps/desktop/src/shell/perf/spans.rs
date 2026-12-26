@@ -28,20 +28,27 @@ define_host_spans!(
     POLL_SERVERS_RUNTIME = "poll.servers_runtime" => 0,
     POLL_BG_SERVERS = "poll.bg_servers" => 1,
     POLL_STREAM = "poll.stream" => 2,
-    POLL_PAGES_JOBS = "poll.pages_jobs" => 3,
-    POLL_INGEST_OTHER = "poll.ingest_other" => 4,
-    POLL_DERIVE_TIMELINE = "poll.derive_timeline" => 5,
-    POLL_DERIVE_SEARCH = "poll.derive_search" => 6,
-    POLL_PLUGINS_EVENTS = "poll.plugins.events" => 7,
-    POLL_PLUGINS_VM = "poll.plugins.vm" => 8,
-    POLL_PLUGINS_MEDIA_REQ = "poll.plugins.media_req" => 9,
-    POLL_PANELS_NATIVE = "poll.panels_native" => 10,
-    POLL_REACT_SHELL = "poll.react_shell" => 11,
-    POLL_PERSIST_TAIL = "poll.persist_tail" => 12,
-    VIEW_PLUGIN_SURFACE = "view.plugin_surface" => 13,
-    INPUT_ON_KEY = "input.on_key" => 14,
+    POLL_INGEST_OTHER = "poll.ingest_other" => 3,
+    POLL_DERIVE_TIMELINE = "poll.derive" => 4,
+    POLL_PLUGINS_EVENTS = "poll.plugins.events" => 5,
+    POLL_PLUGINS_VM = "poll.plugins.vm" => 6,
+    POLL_PLUGINS_MEDIA_REQ = "poll.plugins.media_req" => 7,
+    POLL_REACT_SHELL = "poll.react" => 8,
+    POLL_PERSIST_TAIL = "poll.persist_tail" => 9,
+    VIEW_PLUGIN_SURFACE = "view.plugin_surface" => 10,
+    VIEW_SHELL = "view.shell" => 11,
+    VIEW_SIDEBAR = "view.sidebar" => 12,
+    VIEW_SESSION_STAMPS = "view.session_stamps" => 13,
+    VIEW_TIMELINE = "view.timeline" => 14,
     INPUT_ACTION = "input.action" => 15,
 );
+
+/// Aliased into sibling buckets to stay within `rune_perf_monitor::MAX_HOST_SPANS` (16) while
+/// exposing the 4 `view.*` sub-spans; `topSystem` still reports exact per-system/input names.
+pub const POLL_PAGES_JOBS: HostSpanId = POLL_INGEST_OTHER;
+pub const POLL_DERIVE_SEARCH: HostSpanId = POLL_DERIVE_TIMELINE;
+pub const POLL_PANELS_NATIVE: HostSpanId = POLL_REACT_SHELL;
+pub const INPUT_ON_KEY: HostSpanId = INPUT_ACTION;
 
 /// Returns the validated static [`HostSpanTable`] for `WindowMonitor::with_host_span_table`.
 pub fn table() -> HostSpanTable {

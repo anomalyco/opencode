@@ -1,6 +1,7 @@
 //! Index the execute calls whose code can be viewed in a session.
 
 use std::cell::RefCell;
+use std::collections::HashSet;
 
 use opencode_kit::model::ToolStatus;
 
@@ -19,12 +20,12 @@ const VIEWABLE_KEPT: usize = 4;
 const VIEWABLE_MAX_BYTES: usize = 2 << 20;
 
 /// `(source, session)`, transcript version, viewable `execute` call ids (frozen `Box<str>` ids
-/// in an `FxHashSet`; call ids come from the app's own server), and per-entry heap byte count.
+/// in a SipHash `HashSet`), and per-entry heap byte count.
 struct ViewableEntry {
     source: u64,
     session: String,
     version: u64,
-    ids: rustc_hash::FxHashSet<Box<str>>,
+    ids: HashSet<Box<str>>,
     bytes: usize,
 }
 
@@ -104,7 +105,7 @@ struct TransientViewable {
     source: u64,
     session: String,
     version: u64,
-    ids: rustc_hash::FxHashSet<Box<str>>,
+    ids: HashSet<Box<str>>,
 }
 
 /// Scoped guard enabling single-pass reuse of oversized uncached `VIEWABLE` sets; dropping the
@@ -128,7 +129,7 @@ pub(crate) fn enter_viewable_pass() -> ViewablePass {
     ViewablePass
 }
 
-fn entry_bytes(session_cap: usize, ids: &rustc_hash::FxHashSet<Box<str>>) -> usize {
+fn entry_bytes(session_cap: usize, ids: &HashSet<Box<str>>) -> usize {
     // `hashbrown` allocates power-of-two buckets (max load factor 7/8): account for full backing
     // table buckets plus control bytes and boxed call-id strings.
     let buckets = if ids.capacity() == 0 {
@@ -210,22 +211,49 @@ pub(in crate::tools) fn viewable_cache_bytes() -> usize {
     VIEWABLE.with(|cell| cell.try_borrow().map_or(0, |c| c.retained_bytes()))
 }
 
-/// Whether parent `execute` call `id` has finished streaming non-empty code (`canViewExecuteCode`,
-/// `packages/session-ui/src/timeline-next/tools/script.tsx:52-56`, `opencode#67515`).
-/// Indexed once per `(source_id, session, transcript_version)` so groups with dozens of flattened
-/// Code Mode calls pay `O(1)` per lookup instead of `O(calls × messages)`.
-pub(in crate::tools) fn can_view_code<S: TimelineHost>(s: &S, session: &str, id: &str) -> bool {
-    const KEPT: usize = VIEWABLE_KEPT;
+#[inline(never)]
+fn ensure_viewable_rest_hook() {
     VIEWABLE_REST.with(|d| {
         if !d.get() {
             d.set(true);
             rune::register_thread_rest_hook(|| viewable_rest_trim(None));
         }
     });
+}
+
+#[inline(never)]
+fn has_viewable_execute(t: &opencode_kit::model::Transcript, id: &str) -> bool {
+    assistant_parts(t).any(|p| is_viewable_execute(p) == Some(id))
+}
+
+#[inline(never)]
+fn collect_viewable_execute(t: &opencode_kit::model::Transcript) -> HashSet<Box<str>> {
+    assistant_parts(t).filter_map(is_viewable_execute).map(Box::<str>::from).collect()
+}
+
+/// Whether parent `execute` call `id` has finished streaming non-empty code (`canViewExecuteCode`,
+/// `packages/session-ui/src/timeline-next/tools/script.tsx:52-56`, `opencode#67515`).
+/// Indexed once per `(source_id, session, transcript_version)` so groups with dozens of flattened
+/// Code Mode calls pay `O(1)` per lookup instead of `O(calls × messages)`.
+#[inline]
+pub(in crate::tools) fn can_view_code<S: TimelineHost>(s: &S, session: &str, id: &str) -> bool {
+    ensure_viewable_rest_hook();
     let source = s.transcript_source_id();
     let Some(ver) = s.transcript_version(session).filter(|_| source != 0) else {
-        return s.with_transcript(session, |t| assistant_parts(t).any(|p| is_viewable_execute(p) == Some(id))).unwrap_or(false);
+        return s.with_transcript(session, |t| has_viewable_execute(t, id)).unwrap_or(false);
     };
+    can_view_code_cached(source, ver, session, id, &mut || s.with_transcript(session, collect_viewable_execute))
+}
+
+#[inline(never)]
+fn can_view_code_cached(
+    source: u64,
+    ver: u64,
+    session: &str,
+    id: &str,
+    load: &mut dyn FnMut() -> Option<HashSet<Box<str>>>,
+) -> bool {
+    const KEPT: usize = VIEWABLE_KEPT;
     if let Some(hit) = TRANSIENT.with_borrow(|(depth, slot)| {
         if *depth == 0 {
             return None;
@@ -249,9 +277,7 @@ pub(in crate::tools) fn can_view_code<S: TimelineHost>(s: &S, session: &str, id:
     }) {
         return hit;
     }
-    let Some(ids) = s.with_transcript(session, |t| {
-        assistant_parts(t).filter_map(is_viewable_execute).map(Box::<str>::from).collect::<rustc_hash::FxHashSet<_>>()
-    }) else {
+    let Some(ids) = load() else {
         return false;
     };
     let hit = ids.contains(id);

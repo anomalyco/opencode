@@ -1,9 +1,13 @@
 //! How inline code reads as a path: its shape, its line suffix, and the path it names with `.` and
 //! `..` collapsed.
 
-/// Inline code that reads as a path (`inlineCodeKind` `path`): no spaces, URL scheme, code or
-/// glob characters, nor a network share; a folder separator or a dot beside a letter, or a common
-/// file name that has none (`Makefile`).
+/// Inline code that reads as a path (`inlineCodeKind` `path`): no non-space whitespace or outer
+/// spaces, URL scheme, code punctuation, or a network share; a folder separator or a dot beside a
+/// letter, a filesystem root (`/` or `<Drive>:/`), or a common file name that has none
+/// (`Makefile`). Spans with spaces must keep an explicit path separator and avoid prose/CLI
+/// patterns. A bare token with parentheses/brackets (`tools.search(...)`, `foo.bar()`, `items[0]`)
+/// or `::` is code, while route segments with a separator (`app/[id]/page.tsx`) stay paths; a bare
+/// token must be a known file name, a dotfile (`.gitignore`), or `name.ext` with a common extension.
 pub fn reads_as_path(text: &str) -> bool {
     const NAMES: &[&str] = &[
         "CHANGELOG",
@@ -19,10 +23,23 @@ pub fn reads_as_path(text: &str) -> bool {
         "Rakefile",
         "Vagrantfile",
     ];
-    if text.is_empty() || text.contains(char::is_whitespace) || has_scheme(text) {
+    if text.is_empty()
+        || text.trim() != text
+        || text.chars().any(|c| c.is_whitespace() && c != ' ')
+        || has_scheme(text)
+    {
         return false;
     }
-    if text.contains(['{', '}', '<', '>', '"', '\'', '`', ';', '=', '|', '&', '*', ',']) {
+    if text.contains(['{', '}', '<', '>', '"', '\'', '`', ';', '=', '|', '&', '*', ',']) || text.contains("::") {
+        return false;
+    }
+    let has_space = text.contains(' ');
+    if has_space
+        && (text.starts_with("- ")
+            || text.starts_with("$ ")
+            || text.contains(['?', '$'])
+            || [" /", "/ ", " \\", "\\ ", ": ", " -"].iter().any(|&p| text.contains(p)))
+    {
         return false;
     }
     // A network share (`\\host\share`), device path, or remote `file:` URI is never probed.
@@ -30,7 +47,73 @@ pub fn reads_as_path(text: &str) -> bool {
         return false;
     }
     let path = path_line_suffix(text).0;
-    NAMES.contains(&path) || (path.contains(['.', '/', '\\']) && path.contains(|c: char| c.is_ascii_alphabetic()))
+    if path.contains(['(', ')', '[', ']']) && !path.contains(['/', '\\']) {
+        return false;
+    }
+    if has_space {
+        return path.contains(['/', '\\']) && path.contains(|c: char| c.is_ascii_alphabetic());
+    }
+    is_root_path(text)
+        || NAMES.contains(&path)
+        || (path.chars().any(|c| c.is_ascii_alphabetic())
+            && (path.contains(['/', '\\']) || bare_file_name(path)))
+}
+
+// Sorted for binary search. Bare code expressions (console.log, process.env, tools.search)
+// must stay out: only names an editor or tool would resolve as files match here.
+const COMMON_BARE_EXTENSIONS: &[&str] = &[
+    "7z", "adoc", "astro", "avif", "awk", "bash", "bat", "bmp", "bz2", "c",
+    "cc", "cer", "cfg", "cjs", "clj", "cljs", "cmake", "cmd", "conf", "cpp",
+    "crt", "cs", "csproj", "css", "csv", "cts", "cxx", "d", "dart", "db",
+    "diff", "dockerfile", "editorconfig", "eot", "erb", "erl", "eslintrc", "ex", "exs", "fish",
+    "flac", "fs", "fsproj", "fsx", "gif", "gitignore", "glsl", "go", "gql", "gradle",
+    "graphql", "gz", "h", "hcl", "hh", "hlsl", "hpp", "hs", "htm", "html",
+    "ico", "ini", "java", "jpeg", "jpg", "js", "json", "json5", "jsonc", "jsonl",
+    "jsx", "kt", "kts", "less", "lock", "lockb", "lua", "m4a", "markdown", "md",
+    "mdx", "metal", "mjs", "mk", "mkv", "ml", "mli", "mod", "mov", "mp3",
+    "mp4", "mts", "ndjson", "nim", "nix", "npmrc", "nvmrc", "ogg", "otf", "p12",
+    "patch", "pdf", "pem", "pfx", "php", "pl", "plist", "pm", "png", "prettierrc",
+    "prisma", "proto", "ps1", "psm1", "pub", "py", "pyi", "r", "rb", "rs",
+    "rst", "sass", "scala", "scss", "sed", "sh", "sln", "sol", "sql", "sqlite",
+    "sqlite3", "sum", "svelte", "svg", "swift", "tar", "tex", "tf", "tfvars", "tgz",
+    "tiff", "toml", "ts", "tsv", "tsx", "ttf", "txt", "v", "vbproj", "vue",
+    "wasm", "wat", "wav", "webm", "webp", "wgsl", "woff", "woff2", "xml", "xz",
+    "yaml", "yml", "zig", "zip", "zsh", "zst",
+];
+
+/// Whether a bare token with no folder separator names a file: a simple dotfile (`.gitignore`)
+/// or `name.ext` with one of the common file extensions (`codemode.ts`, `font.woff2`). Other
+/// dotted names (`console.log`, `process.env`, `foo.bar`) stay code, and tokens containing `..`
+/// (ranges such as `0..len`) are not bare file names.
+fn bare_file_name(path: &str) -> bool {
+    if path.contains("..") {
+        return false;
+    }
+    if let Some(rest) = path.strip_prefix('.') {
+        return rest.chars().any(|c| c.is_ascii_alphabetic());
+    }
+    let Some((stem, ext)) = path.rsplit_once('.') else { return false };
+    !stem.is_empty() && is_common_extension(ext)
+}
+
+fn is_common_extension(ext: &str) -> bool {
+    let mut lower = [0u8; 16];
+    if ext.is_empty() || ext.len() > lower.len() {
+        return false;
+    }
+    for (dst, src) in lower.iter_mut().zip(ext.bytes()) {
+        *dst = src.to_ascii_lowercase();
+    }
+    COMMON_BARE_EXTENSIONS
+        .binary_search_by(|candidate| candidate.as_bytes().cmp(&lower[..ext.len()]))
+        .is_ok()
+}
+
+/// `/` or a Windows drive root (`C:/`, `C:\`).
+fn is_root_path(path: &str) -> bool {
+    let b = path.as_bytes();
+    path == "/"
+        || (b.len() == 3 && b[0].is_ascii_alphabetic() && b[1] == b':' && matches!(b[2], b'/' | b'\\'))
 }
 
 /// `scheme://` at the start (`/^[a-z][a-z0-9+.-]*:\/\//i`).
@@ -113,11 +196,18 @@ fn range(a: u64, b: u64) -> Option<(u32, u32)> {
 pub(super) fn file_link(code: &str) -> (String, Option<(u32, u32)>) {
     let raw = code.trim().replace('\\', "/");
     let (path, lines) = path_line_suffix(&raw);
-    let path = path.strip_prefix("./").unwrap_or(path).trim_end_matches('/');
+    let path = path.strip_prefix("./").unwrap_or(path);
     let drive = path.len() >= 3
+        && path.as_bytes()[0].is_ascii_alphabetic()
         && path.as_bytes()[1] == b':'
-        && path.as_bytes()[2] == b'/'
-        && path.as_bytes()[0].is_ascii_alphabetic();
+        && path.as_bytes()[2] == b'/';
+    let path = if drive && path[3..].bytes().all(|b| b == b'/') {
+        &path[..3]
+    } else if path == "/" {
+        "/"
+    } else {
+        path.trim_end_matches('/')
+    };
     let (prefix, rest) = match () {
         _ if drive => (&path[..3], &path[3..]),
         _ if path.starts_with("//") => ("//", &path[2..]),
@@ -150,8 +240,9 @@ pub(super) fn file_link(code: &str) -> (String, Option<(u32, u32)>) {
 }
 
 pub(super) fn is_absolute_link(path: &str) -> bool {
+    let b = path.as_bytes();
     path.starts_with('/')
-        || (path.len() >= 3 && path.as_bytes()[0].is_ascii_alphabetic() && &path[1..3] == ":/")
+        || (b.len() >= 3 && b[0].is_ascii_alphabetic() && b[1] == b':' && b[2] == b'/')
 }
 
 pub(super) fn strip_parent_prefix(mut path: &str) -> &str {

@@ -663,8 +663,90 @@ struct TerminalHandle {
     cancel: Mutex<Option<Box<dyn Send>>>,
     /// Pipe only: the child, for `signal`.
     process: Option<Arc<pipe::Process>>,
+    /// Unix PTY only: the unreaped child, for SIGKILL after an ignored SIGHUP.
+    #[cfg(unix)]
+    pty_child: Option<Arc<PtyChild>>,
     info: Arc<RwLock<ProcessInfo>>,
     joins: Mutex<Option<Vec<JoinHandle<()>>>>,
+}
+
+/// How long a PTY child may outlive the SIGHUP of `terminate` before SIGKILL.
+#[cfg(unix)]
+const PTY_KILL_GRACE: Duration = Duration::from_secs(3);
+
+/// A Unix PTY child's PID while it is unreaped. The waiter clears it under the
+/// lock as it reaps, so SIGKILL never reaches a recycled PID.
+#[cfg(unix)]
+struct PtyChild {
+    pid: Mutex<Option<libc::pid_t>>,
+    reaped: std::sync::Condvar,
+}
+
+#[cfg(unix)]
+impl PtyChild {
+    /// Reaps `child`: waits for it to exit without reaping it, then reaps it
+    /// under the lock, so `escalate` sees either the zombie or no PID.
+    fn reap(&self, child: &mut (dyn portable_pty::Child + Send + Sync)) -> io::Result<u32> {
+        let pid = *self
+            .pid
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let exited = pid.is_some_and(|pid| {
+            loop {
+                // SAFETY: waitid only writes to the zeroed siginfo it is given.
+                let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
+                let flags = libc::WEXITED | libc::WNOWAIT;
+                if unsafe { libc::waitid(libc::P_PID, pid as libc::id_t, &mut info, flags) } == 0 {
+                    break true;
+                }
+                if io::Error::last_os_error().kind() != io::ErrorKind::Interrupted {
+                    break false;
+                }
+            }
+        });
+        let mut guard = self
+            .pid
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if !exited {
+            // Without the zombie to hold the PID, stop escalating before a wait
+            // that could free it.
+            guard.take();
+            drop(guard);
+            self.reaped.notify_all();
+            return child.wait().map(|status| status.exit_code());
+        }
+        guard.take();
+        let result = child.wait().map(|status| status.exit_code());
+        drop(guard);
+        self.reaped.notify_all();
+        result
+    }
+
+    /// Kills the child and its process group if it is still running after `grace`.
+    fn escalate(&self, grace: Duration) {
+        let guard = self
+            .pid
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let (guard, _) = self
+            .reaped
+            .wait_timeout_while(guard, grace, |pid| pid.is_some())
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if let Some(pid) = *guard
+            && pid > 0
+            && !pipe::has_exited(pid as u32)
+        {
+            // SAFETY: portable-pty calls setsid in the child before exec, so the
+            // unreaped child keeps both its PID and process group ID reserved
+            // while the lock is held. Signal the child directly too, matching
+            // pipe processes, in case it is no longer in that group.
+            unsafe {
+                libc::killpg(pid, libc::SIGKILL);
+                libc::kill(pid, libc::SIGKILL);
+            }
+        }
+    }
 }
 
 /// The actor thread and the channels other workers share with it.
@@ -736,6 +818,27 @@ fn start_actor(
     }
 }
 
+/// Variables that identify the terminal emulator the daemon was started from.
+fn is_terminal_identity(key: &str) -> bool {
+    // VS Code's git askpass variables (`VSCODE_GIT_*`) are kept: the inherited `GIT_ASKPASS`
+    // needs them, so only its shell-integration markers are removed.
+    const NAMES: [&str; 9] = [
+        "TERM_PROGRAM",
+        "TERM_PROGRAM_VERSION",
+        "LC_TERMINAL",
+        "LC_TERMINAL_VERSION",
+        "WT_SESSION",
+        "VTE_VERSION",
+        "VSCODE_INJECTION",
+        "VSCODE_SHELL_INTEGRATION",
+        "VSCODE_NONCE",
+    ];
+    const PREFIXES: [&str; 6] = [
+        "WARP_", "ITERM_", "KITTY_", "KONSOLE_", "WEZTERM_", "GHOSTTY_",
+    ];
+    NAMES.contains(&key) || PREFIXES.iter().any(|prefix| key.starts_with(prefix))
+}
+
 impl TerminalHandle {
     fn spawn_pty(
         id: TerminalId,
@@ -756,6 +859,12 @@ impl TerminalHandle {
         let mut command = CommandBuilder::new(&request.program);
         command.args(request.args.iter());
         command.cwd(&request.cwd);
+        // The daemon may have been started from another terminal; its identity must not leak
+        // into this PTY, or shell prompts and TUIs emit that terminal's escape sequences.
+        std::env::vars_os()
+            .map(|(key, _)| key)
+            .filter(|key| key.to_str().is_some_and(is_terminal_identity))
+            .for_each(|key| command.env_remove(key));
         for (key, value) in &request.env {
             command.env(key, value);
         }
@@ -871,6 +980,16 @@ impl TerminalHandle {
             })
             .context("failed to spawn terminal reader")?;
 
+        #[cfg(unix)]
+        let pty_child = Arc::new(PtyChild {
+            pid: Mutex::new(
+                pid.and_then(|pid| libc::pid_t::try_from(pid).ok())
+                    .filter(|&pid| pid > 0),
+            ),
+            reaped: std::sync::Condvar::new(),
+        });
+        #[cfg(unix)]
+        let wait_pty_child = Arc::clone(&pty_child);
         let wait_actor_tx = actor.actor_tx.clone();
         let wait_thread = thread::Builder::new()
             .name(format!("opencode-pty-wait-{id}"))
@@ -880,7 +999,7 @@ impl TerminalHandle {
                 #[cfg(unix)]
                 {
                     let mut child = child;
-                    let result = child.wait().map(|status| Some(status.exit_code()));
+                    let result = wait_pty_child.reap(child.as_mut()).map(Some);
                     let _ = wait_actor_tx.send(ActorMessage::ChildExited(
                         result.map_err(|error| error.to_string()),
                     ));
@@ -897,6 +1016,8 @@ impl TerminalHandle {
             killer: Mutex::new(killer),
             cancel: Mutex::new(None),
             process: None,
+            #[cfg(unix)]
+            pty_child: Some(pty_child),
             info,
             joins: Mutex::new(Some(vec![
                 actor.thread,
@@ -980,6 +1101,11 @@ impl TerminalHandle {
             .take();
         if let Ok(mut killer) = self.killer.lock() {
             let _ = killer.kill();
+        }
+        // portable-pty's killer only sends SIGHUP, which a program may ignore.
+        #[cfg(unix)]
+        if let Some(child) = &self.pty_child {
+            child.escalate(PTY_KILL_GRACE);
         }
         self.cancel
             .lock()
@@ -1999,9 +2125,16 @@ fn format_terminal(terminal: &Terminal, format: Format) -> Result<String> {
     if format != Format::Vt {
         return Ok(output);
     }
+    // Ghostty's formatter omits the cursor shape (DECSCUSR); add it when a program set one.
+    // Ghostty keeps the shape per screen, so this is the active screen's shape only: a shape
+    // set on the normal screen is not carried while the alternate screen is active.
+    let shape = match terminal.cursor_shape()? {
+        Some(shape) => format!("\x1b[{shape} q"),
+        None => String::new(),
+    };
     // Ghostty restores tab stops after screen state, moving the cursor in the process.
     Ok(format!(
-        "{output}\x1b[{};{}H",
+        "{output}{shape}\x1b[{};{}H",
         terminal.cursor_y()? + 1,
         terminal.cursor_x()? + 1,
     ))
@@ -2322,6 +2455,8 @@ mod tests {
                 killer: Mutex::new(Box::new(TestKiller)),
                 cancel: Mutex::new(None),
                 process: None,
+                #[cfg(unix)]
+                pty_child: None,
                 info,
                 joins: Mutex::new(Some(vec![
                     actor,
@@ -2960,6 +3095,22 @@ mod tests {
     }
 
     #[test]
+    fn multi_codepoint_emoji_take_two_cells_like_the_desktop_terminal() {
+        for emoji in [
+            "\u{26a0}\u{fe0f}",
+            "\u{1f469}\u{200d}\u{1f4bb}",
+            "\u{1f44d}\u{1f3fd}",
+            "\u{1f1f7}\u{1f1f4}",
+            "\u{1f680}",
+        ] {
+            let terminal = rows_terminal(20, 3, &format!("{emoji}ok"));
+            assert_eq!(terminal.cursor_x().unwrap(), 4, "{emoji:?}");
+            let checkpoint = format_terminal(&terminal, Format::Vt).unwrap();
+            assert!(checkpoint.ends_with("\x1b[1;5H"), "{checkpoint:?}");
+        }
+    }
+
+    #[test]
     fn rows_isolate_alternate_screen_and_restore_primary_history() {
         let mut terminal = rows_terminal(10, 3, "one\r\ntwo\r\nthree\r\nfour\r\nfive");
         let primary = format_rows(&terminal, Some(u16::MAX)).unwrap();
@@ -2987,6 +3138,33 @@ mod tests {
             format_rows(&terminal, Some(3)).unwrap(),
             ["abcd", "efgh", "ij"]
         );
+    }
+
+    #[test]
+    fn checkpoint_keeps_the_cursor_shape_a_program_set() {
+        let terminal = rows_terminal(10, 3, "hi");
+        assert!(
+            !format_terminal(&terminal, Format::Vt)
+                .unwrap()
+                .contains(" q")
+        );
+        for shape in 1..=6 {
+            let mut terminal = rows_terminal(10, 3, &format!("\x1b[{shape} qhi"));
+            let checkpoint = format_terminal(&terminal, Format::Vt).unwrap();
+            assert!(
+                checkpoint.contains(&format!("\x1b[{shape} q")),
+                "{checkpoint:?}"
+            );
+            let mut restored = rows_terminal(10, 3, "");
+            restored.vt_write(checkpoint.as_bytes());
+            assert_eq!(format_terminal(&restored, Format::Vt).unwrap(), checkpoint);
+            terminal.vt_write(b"\x1b[0 q");
+            assert!(
+                !format_terminal(&terminal, Format::Vt)
+                    .unwrap()
+                    .contains(" q")
+            );
+        }
     }
 
     #[test]

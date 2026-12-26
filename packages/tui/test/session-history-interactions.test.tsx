@@ -51,8 +51,9 @@ test.each(modes.map((mode, index) => ({ mode, width: index % 2 === 0 ? 100 : 48 
         id: id(turn, 1),
         agent: "build",
         model: { providerID: "fixture", id: "fixture" },
-        finish: "stop" as const,
-        time: { created: turn * 10 + 1, completed: turn * 10 + 2 },
+        ...(turn === 59 && mode.startsWith("stream")
+          ? { time: { created: turn * 10 + 1 } }
+          : { finish: "stop" as const, time: { created: turn * 10 + 1, completed: turn * 10 + 2 } }),
         content:
           ["group-boundary", "merged-boundary", "disclosure"].includes(mode) && turn >= 30 && turn <= 40
             ? [

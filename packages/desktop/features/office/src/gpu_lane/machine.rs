@@ -166,7 +166,8 @@ impl GpuLaneState {
     /// True when the active/pending/failed entry has not yet bound its initial `DeviceKey`.
     #[cfg(any(target_os = "windows", target_os = "macos"))]
     pub(crate) fn needs_device_bind(&self) -> bool {
-        self.has_caps() && self.bound_luid_device().is_none_or(|(_, dev, _)| dev.is_none())
+        matches!(self, Self::Negotiating(n) if n.pending.is_none())
+            || self.bound_luid_device().is_some_and(|(_, dev, _)| dev.is_none())
     }
 }
 
@@ -205,6 +206,9 @@ pub(crate) enum GpuLaneEvent {
         epoch: u64,
         reason: String,
     },
+    /// A CPU Office compositor is actively presenting or settled on `RenderTier::SoftwareCpu`.
+    #[cfg(any(target_os = "windows", target_os = "macos"))]
+    DisableForCpuConsumer,
     EngineStopped,
 }
 
@@ -495,6 +499,21 @@ pub(crate) fn step(state: &mut GpuLaneState, event: GpuLaneEvent) -> Vec<GpuLane
             } else {
                 Vec::new()
             }
+        }
+        #[cfg(any(target_os = "windows", target_os = "macos"))]
+        GpuLaneEvent::DisableForCpuConsumer => {
+            if matches!(state, GpuLaneState::FallbackBytes(_))
+                || matches!(state, GpuLaneState::Negotiating(n) if n.pending.is_none())
+            {
+                return Vec::new();
+            }
+            let caps = state.caps().cloned();
+            disable_active_or_pending(
+                state,
+                "CPU Office consumer requires RGBA8 bytes".to_owned(),
+                caps,
+                None,
+            )
         }
         GpuLaneEvent::EngineStopped => {
             *state = GpuLaneState::hard_fallback("office engine stopped");

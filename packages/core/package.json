@@ -1,6 +1,6 @@
 {
   "$schema": "https://json.schemastore.org/package.json",
-  "version": "2.5.1",
+  "version": "2.6.7",
   "name": "@opencode/core",
   "type": "module",
   "license": "MIT",
@@ -30,6 +30,7 @@
     "typecheck:tsc": "tsc -b tsconfig.json tsconfig.tests.json"
   },
   "exports": {
+    "./integration/access": null,
     "./*": "./src/*.ts"
   },
   "imports": {
@@ -157,7 +158,6 @@
     "fuzzysort": "3.1.0",
     "gitlab-ai-provider": "6.25.1",
     "gray-matter": "4.0.3",
-    "htmlparser2": "8.0.2",
     "http-proxy-agent": "7.0.2",
     "https-proxy-agent": "7.0.6",
     "immer": "11.1.4",

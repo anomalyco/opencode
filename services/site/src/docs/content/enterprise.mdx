@@ -172,7 +172,8 @@ OpenCode saves the credential once and doesn't run the command again. When the k
 ### Behavior
 
 - The config applies only while the developer is logged in. `opencode auth logout https://ai.company.example` drops
-  it, and it returns at the first successful fetch after they log in again.
+  it, and it returns at the first successful fetch after they log in again. Without an interactive terminal, also pass
+  the account's label or credential ID from `opencode auth list`.
 - OpenCode fetches the remote config after each login, and fetches the manifest and remote config again about every
   10 minutes.
 - If a refresh fails, the last config OpenCode resolved stays in effect.
@@ -339,6 +340,7 @@ without one.
 
 ```jsonc
 {
+  "experimental": { "portkey": true },
   "providers": {
     "portkey": { "identity": "acme", "headers": { "x-portkey-api-key": "{identity:acme}" } },
   },
@@ -366,7 +368,8 @@ Use the app's client ID as `client_id` and `openid profile email offline_access`
 Send OpenCode through your company's AI gateway, and let each developer reach it with their own sign-in. OpenCode
 supports [LiteLLM](/providers#litellm) and [Kong AI Gateway](/providers#kong-ai-gateway) directly, with limits and
 capabilities for their models; LiteLLM also lists the models each person may use. Other OpenAI-compatible gateways
-work as [custom providers](/providers#gateways) that name an identity.
+work as [custom providers](/providers#gateways) that name an identity, and can
+[read their models from the gateway](/providers#gateway-model-discovery).
 
 ### LiteLLM
 
@@ -628,8 +631,8 @@ including OpenCode's.
 
 ### Console workspace
 
-A [Console workspace](/console#policies) can block the browser too. On the workspace's Policies page, add a Tools rule
-for `browser`.
+Owners and admins manage [Console workspace policies](/console#policies) under **Rules**. To restrict built-in tools,
+select **Add rule** and choose **Built-in tools**. For the browser block, use the system policy above.
 
 Keep the system file as the baseline. Disconnecting a workspace clears its policies (see [Console](/policies#console)),
 while the system file stays in place. To allow only your workspace, also deploy
@@ -648,12 +651,16 @@ The Console rule that limits members to approved MCP servers covers only the ser
 
 ## Versions
 
-| Action                                                                         | Requires     |
-| ------------------------------------------------------------------------------ | ------------ |
-| `integration.connect`, `integration.use`, `mcp.use`, `skill.use`, `plugin.use` | 2.2.3        |
-| `websearch.use`                                                                | 2.2.6        |
-| `tool.use` for the built-in browser                                            | 2.4.0        |
-| `experimental.tool.auto`, `experimental.permission.save`                       | 2.4.4        |
-| `experimental.server.pair`                                                     | Next release |
+| Feature                                                                                                                   | Requires     |
+| ------------------------------------------------------------------------------------------------------------------------- | ------------ |
+| `integration.connect`, `integration.use`, `mcp.use`, `skill.use`, `plugin.use`                                            | 2.2.3        |
+| `websearch.use`                                                                                                           | 2.2.6        |
+| `tool.use` for the built-in browser                                                                                       | 2.4.0        |
+| `experimental.tool.auto`, `experimental.permission.save`                                                                  | 2.4.4        |
+| `experimental.server.pair`                                                                                                | 2.4.6        |
+| [Company sign-in](#company-sign-in) with `identities`                                                                     | 2.6.0        |
+| [LiteLLM](#litellm) and [Kong AI Gateway](#kong-ai-gateway)                                                               | 2.6.0        |
+| [Portkey](/providers#portkey) and [Bifrost](/providers#bifrost), behind `experimental.portkey` and `experimental.bifrost` | 2.6.0        |
+| [Gateway model discovery](/providers#gateway-model-discovery) with `discovery`                                            | 2.6.0        |
 
-Older clients ignore these statements.
+Older clients ignore these statements and settings.

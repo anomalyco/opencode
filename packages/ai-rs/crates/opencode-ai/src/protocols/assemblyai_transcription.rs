@@ -23,6 +23,24 @@ use crate::schema::media::{MediaAsset, MediaSource};
 use crate::schema::options::{NativeOptions, deep_merge_json};
 use crate::transport::{BoxFuture, ExecutedResponse};
 
+fn encode_uri_component(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    for byte in input.bytes() {
+        let unreserved = byte.is_ascii_alphanumeric()
+            || matches!(
+                byte,
+                b'-' | b'_' | b'.' | b'!' | b'~' | b'*' | b'\'' | b'(' | b')'
+            );
+        if unreserved {
+            out.push(byte as char);
+        } else {
+            use std::fmt::Write;
+            let _ = write!(&mut out, "%{byte:02X}");
+        }
+    }
+    out
+}
+
 pub const DEFAULT_BASE_URL: &str = "https://api.assemblyai.com";
 pub const PATH: &str = "/v2/transcript";
 pub const UPLOAD_PATH: &str = "/v2/upload";
@@ -115,7 +133,7 @@ fn parse_status(
     http: &HttpContext,
 ) -> Result<JobStatus> {
     match transcript.status.as_str() {
-        "queued" | "processing" => Ok(JobStatus::Running { progress: None }),
+        "queued" | "processing" => Ok(JobStatus::running()),
         "completed" => Ok(JobStatus::Completed),
         "error" => {
             let suffix = transcript
@@ -275,7 +293,7 @@ impl TranscriptionProtocol for AssemblyAiTranscriptionProtocol {
                 "queued" | "processing" | "completed" | "error" => {
                     parse_status(&route_id, &transcript, &raw, &http)?
                 }
-                _ => JobStatus::Running { progress: None },
+                _ => JobStatus::running(),
             };
             Ok(StartedJob {
                 id: transcript.id,
@@ -285,7 +303,7 @@ impl TranscriptionProtocol for AssemblyAiTranscriptionProtocol {
     }
 
     fn status_path(&self, id: &str) -> Result<String> {
-        Ok(format!("{PATH}/{id}"))
+        Ok(format!("{PATH}/{}", encode_uri_component(id)))
     }
 
     fn decode_status(
@@ -310,7 +328,7 @@ impl TranscriptionProtocol for AssemblyAiTranscriptionProtocol {
     }
 
     fn result_path(&self, id: &str) -> Result<String> {
-        Ok(format!("{PATH}/{id}"))
+        Ok(format!("{PATH}/{}", encode_uri_component(id)))
     }
 
     fn decode_result(
@@ -335,7 +353,7 @@ impl TranscriptionProtocol for AssemblyAiTranscriptionProtocol {
             match status {
                 JobStatus::Completed => {}
                 JobStatus::Failed { error } => return Err(error),
-                JobStatus::Running { .. } => {
+                JobStatus::Running(_) => {
                     let msg = format!(
                         "AssemblyAI generation {job_id} has not finished; await it before reading the result"
                     );

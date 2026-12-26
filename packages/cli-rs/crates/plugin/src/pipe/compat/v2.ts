@@ -911,7 +911,8 @@ export function context(base: Base, carrier: Carrier) {
       void carrier.effect({ type: "toast", variant: "error", title: "Plugin", message: `${id} crashed in ${where}: ${message}` })
     }
     const view = (cx: Json) => {
-      if (removed) return { type: "box" }
+      // A hidden root: the slot shows nothing, not even the gap its parent puts before it.
+      if (removed) return { type: "box", visible: false }
       const before = drawing
       drawing = key(cx)
       try {
@@ -1170,9 +1171,10 @@ export function context(base: Base, carrier: Carrier) {
           ? new Response(null, { status: 204 })
           : new Response(JSON.stringify(result.Ok), { status: 200, headers: { "content-type": "application/json" } })
       const error = String(result?.Err ?? "Transport")
-      const status = /^UnexpectedStatus: (\d+)/.exec(error)?.[1]
-      if (error.startsWith("Transport")) throw new Error(error)
-      return new Response(JSON.stringify({ _tag: "Error", message: error }), {
+      // Only hosts with text-only replies need the legacy status fallback.
+      const status = result?.status ?? /^UnexpectedStatus: (\d+)/.exec(error)?.[1]
+      if (status === undefined && error.startsWith("Transport")) throw new Error(error)
+      return new Response(JSON.stringify(result?.body ?? { _tag: "Error", message: error }), {
         status: status ? Number(status) : 500,
         headers: { "content-type": "application/json" },
       })

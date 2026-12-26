@@ -91,6 +91,9 @@ fn toward_trigger(side: Side, align: Align) -> (Vec2, Vec2) {
 
 /// The surface's entrance and exit, for a popover on `side` of its trigger.
 pub fn transition(k: &Knobs, side: Side, align: Align) -> Transition {
+    if crate::style::settled_software() {
+        return Transition::none();
+    }
     let (way, anchor) = toward_trigger(side, align);
     let (scale, d) = (k.get(&SCALE), k.get(&DISTANCE));
     let open = match k.get(&OPEN) as usize {

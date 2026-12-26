@@ -1,12 +1,12 @@
 //! Export-time heap byte attribution for plugin custom diffs, code-field gutter caches,
 //! annotations (`LINE_COMMENTS`, `QUOTE` + `QUOTE_MORE`), inline PDF previews, file-tree scroll
-//! TLS maps, code-view `BAND_KEYS`, and prompt history.
+//! TLS maps, and prompt history.
 //!
 //! Runs strictly on demand inside [`super::collect`] without touching `Tracked` cells, keeping all
 //! rows disjoint from off-allocator rows (`native.storage.sqlite`, `app.office.shared_surfaces`)
 //! and `memory.residency`.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::sync::atomic::AtomicU32;
 
@@ -17,19 +17,24 @@ use super::{data_bytes, sat_sum, string_set_bytes, table_bytes, vec_bytes};
 use crate::App;
 
 /// Appends disjoint, non-zero byte rows for remaining plugin, annotation, Files TLS, and
-/// code-view static caches.
-pub(super) fn collect(app: &App, push: &mut impl FnMut(&'static str, usize)) {
+/// prompt-history static caches.
+#[inline(never)]
+pub(super) fn collect(app: &App, (custom_diff_bytes, tree_tls_bytes): (usize, usize), push: &mut dyn FnMut(&'static str, usize)) {
     let slots = &app.kernel.slots;
+    push("app.session.reply_media", slots.try_untracked(&crate::session::media::INDEX).map_or(0, |s| s.estimated_bytes()));
     push(
         "app.plugins.custom_diffs",
-        slots
-            .try_untracked(&crate::plugin_host::native::custom_diff::CUSTOM_DIFFS)
-            .map_or(0, |s| s.estimated_bytes()),
+        custom_diff_bytes,
     );
     push(
         "app.plugins.code_field_gutter",
         crate::plugin_host::ui::code_field::estimated_bytes(),
     );
+    push(
+        "app.plugins.timeline_turns",
+        crate::plugin_host::services::timeline::estimated_bytes(app),
+    );
+    push("app.plugins.sidecar_staged", crate::plugin_host::runtime::sidecar::staged_bundle_bytes());
     push(
         "app.annotations.line_comments",
         slots
@@ -51,20 +56,28 @@ pub(super) fn collect(app: &App, push: &mut impl FnMut(&'static str, usize)) {
             .try_untracked(&crate::files::pdf::PDF_PREVIEWS)
             .map_or(0, |p| p.estimated_bytes()),
     );
-    push("app.files.tree_tls", crate::files::tree_scroll_tls_bytes());
-    push("app.sidebar.recent_cache", crate::view::sidebar::recent::cache_bytes());
+    #[cfg(not(target_arch = "wasm32"))]
+    push(
+        "app.files.html_previews",
+        slots
+            .try_untracked(&crate::surfaces::files::html_preview::HTML_PREVIEWS)
+            .map_or(0, |p| p.estimated_bytes()),
+    );
+    #[cfg(not(target_arch = "wasm32"))]
+    push(
+        "app.mcp_apps",
+        slots
+            .try_untracked(&crate::surfaces::mcp_apps::MCP_APPS)
+            .map_or(0, |m| m.estimated_bytes()),
+    );
+    push("app.files.tree_tls", tree_tls_bytes);
     let view_tls = crate::view::sidebar::list_stamp::estimated_bytes()
         .saturating_add(crate::view::tab_strip::cache::estimated_bytes())
         .saturating_add(crate::view::stamps::estimated_bytes());
     push("app.shell.view_tls", view_tls);
     push("app.platform.web_fetch", opencode_platform::web_fetch::estimated_bytes());
-    push(
-        "app.sidebar.age_regions",
-        slots
-            .try_untracked(&crate::shell::view::inbox::AGE_REGIONS)
-            .map_or(0, |r| r.estimated_bytes()),
-    );
-    push("app.code_view.band_keys", opencode_code_view::band_keys_bytes());
+    #[cfg(target_os = "windows")]
+    push("app.sounds.decoded", crate::sounds::estimated_decoded_bytes());
     push(
         "app.prompts.history",
         slots
@@ -194,6 +207,22 @@ pub(super) fn half_tables_bytes(
             }
         }
     }
+    if let Ok(defaults) = half.store_defaults.try_borrow() {
+        tables = tables.saturating_add(table_bytes::<
+            u64,
+            HashMap<String, rune_psychoscript::Data>,
+        >(defaults.capacity()));
+        for vm_defaults in defaults.values() {
+            tables = tables.saturating_add(table_bytes::<String, rune_psychoscript::Data>(
+                vm_defaults.capacity(),
+            ));
+            for (name, val) in vm_defaults {
+                tables = tables
+                    .saturating_add(name.capacity())
+                    .saturating_add(data_bytes(val));
+            }
+        }
+    }
     if let Ok(fire) = half.fire.try_borrow() {
         tables = tables.saturating_add(table_bytes::<u64, rune_psychoscript::JsFn>(fire.capacity()));
     }
@@ -270,7 +299,7 @@ pub(super) fn plugin_editors_and_events_bytes(plugins: &crate::plugin_host::Plug
         plugins
             .go_usage
             .len()
-            .saturating_mul(size_of::<(String, (u64, session_view::pickers::GoUsage))>().saturating_mul(2)),
+            .saturating_mul(size_of::<(String, (u64, opencode_pickers::GoUsage))>().saturating_mul(2)),
     );
     for pid in plugins.go_usage.keys() {
         total = total.saturating_add(pid.capacity());
@@ -279,7 +308,7 @@ pub(super) fn plugin_editors_and_events_bytes(plugins: &crate::plugin_host::Plug
 }
 
 fn pending_heap_bytes(p: &opencode_kit::model::Pending) -> usize {
-    use opencode_kit::model::Pending;
+    use opencode_kit::model::{Pending, PermissionInput};
     match p {
         Pending::Permission { id, session, action, resources, message, input, .. } => id
             .capacity()
@@ -288,9 +317,15 @@ fn pending_heap_bytes(p: &opencode_kit::model::Pending) -> usize {
             .saturating_add(vec_bytes(resources))
             .saturating_add(sat_sum(resources.iter().map(String::capacity)))
             .saturating_add(message.capacity())
-            .saturating_add(vec_bytes(input))
-            .saturating_add(sat_sum(input.iter().map(String::capacity))),
-        Pending::Form { id, session, directory, title, fields, secret, kind } => {
+            .saturating_add(input.as_deref().map_or(0, |input| {
+                std::mem::size_of_val(input) + match input {
+                    PermissionInput::Arguments(args) => vec_bytes(args)
+                        + sat_sum(args.iter().map(|(key, val)| key.capacity() + val.capacity())),
+                    PermissionInput::Publish { title, provider, destination, visibility } =>
+                        title.capacity() + provider.capacity() + destination.capacity() + visibility.capacity(),
+                }
+            })),
+        Pending::Form { id, session, directory, title, fields, kind } => {
             let mut total = id
                 .capacity()
                 .saturating_add(session.capacity())
@@ -310,13 +345,6 @@ fn pending_heap_bytes(p: &opencode_kit::model::Pending) -> usize {
                         .saturating_add(o.label.capacity())
                         .saturating_add(o.description.capacity());
                 }
-            }
-            if let Some(s) = secret {
-                total = total
-                    .saturating_add(s.name.capacity())
-                    .saturating_add(s.reason.as_ref().map_or(0, String::capacity))
-                    .saturating_add(s.project_id.as_ref().map_or(0, String::capacity))
-                    .saturating_add(s.call_id.as_ref().map_or(0, String::capacity));
             }
             total
         }
@@ -345,11 +373,10 @@ pub(super) fn server_runtime_state_bytes(
 
 #[cfg(not(target_arch = "wasm32"))]
 pub(super) fn browser_pane_bytes(browser: &crate::browser::BrowserPane) -> usize {
-    use super::string_map_bytes;
     let mut total = browser
         .host
         .estimated_bytes()
-        .saturating_add(string_map_bytes(&browser.session_tabs))
+        .saturating_add(table_bytes::<(opencode_kit::servers::ServerKey, String), Vec<u64>>(browser.session_tabs.capacity()).saturating_add(sat_sum(browser.session_tabs.keys().map(|(_, id)| id.capacity()))))
         .saturating_add(table_bytes::<u64, crate::browser::PendingDevtools>(browser.devtools.capacity()))
         .saturating_add(table_bytes::<u64, crate::browser::preview::PreviewTabBinding>(
             browser.preview_bindings.capacity(),
@@ -457,7 +484,7 @@ fn status_toast_bytes(
 
 /// Estimates heap bytes owned by session menus/preferences/unread (`MENUS`), status toasts
 /// (`app.toast`), navigation/message history (`app.nav`, `MESSAGE_NAV`, `JUMP`), fork/rewind
-/// draft stashes (`FORK`, `REWIND`), and the question/permission/secret dock (`QUESTION`).
+/// draft stashes (`FORK`, `REWIND`), and the question/permission dock (`QUESTION`).
 /// (`turn_errors` retry countdown state lives in `app.timeline_fx.working`, already counted under
 /// `app.timeline.fx`.)
 pub(super) fn menus_and_toasts_bytes(app: &App, seen_bytes: &mut HashSet<usize>) -> usize {

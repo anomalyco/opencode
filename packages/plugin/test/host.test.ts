@@ -1,5 +1,5 @@
 import assert from "node:assert/strict"
-import { mkdir, mkdtemp, realpath, rm, symlink, writeFile } from "node:fs/promises"
+import { mkdir, mkdtemp, realpath, rm, symlink, unlink, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import path from "node:path"
 import { describe, it } from "node:test"
@@ -263,6 +263,50 @@ describe("Host.resolve", () => {
     })
   })
 
+  it("ignores conventional contract 2.x plugin.toml manifests in local directories", async () => {
+    for (const [manifest, expected] of [
+      ['id = "native"\ncontract = "2.0"\n', false],
+      ["id = 'native'\r\ncontract = '2.1' # native\r\n", false],
+      ['id = "desktop"\ncontract = "1.19"\n', true],
+      ['id = "desktop"\ncontract = "1.20" # "2.0"\n', true],
+      ['id = "omitted"\n', true],
+      ['id = "table"\n[meta]\ncontract = "2.0"\n', true],
+      ['id = "bare"\ncontract = "2"\n', true],
+      ['id = "bad"\ncontract = "2.bad"\n', true],
+      ['id = "future"\ncontract = "3.0"\n', true],
+    ] as const) {
+      await using plugin = await fixture({ "plugin.toml": manifest, "init.js": source })
+      const resolved = Host.resolve(plugin.target)
+      assert.equal(resolved.guiError, undefined, manifest)
+      assert.deepEqual(
+        resolved.gui,
+        expected ? { format: "psychoscript", manifest: plugin.url("plugin.toml") } : undefined,
+        manifest,
+      )
+    }
+
+    await using fallback = await fixture({
+      "plugin.toml": 'id = "native"\ncontract = "2.0"\n',
+      "gui-experimental.cjs": source,
+    })
+    assert.deepEqual(Host.resolve(fallback.target).gui, {
+      format: "legacy-cjs",
+      file: fallback.url("gui-experimental.cjs"),
+    })
+
+    await using exported = await fixture({
+      "package.json": JSON.stringify({
+        name: "opencode-explicit-v2",
+        exports: { "./gui-experimental": "./gui/plugin.toml" },
+      }),
+      "gui/plugin.toml": 'id = "explicit"\ncontract = "2.0"\n',
+    })
+    assert.deepEqual(Host.resolve(exported.target).gui, {
+      format: "psychoscript",
+      manifest: exported.url("gui/plugin.toml"),
+    })
+  })
+
   it("rejects TypeScript, ES module, and non-manifest TOML GUI sources", async () => {
     await using local = await fixture({ "index.ts": source, "gui.tsx": source })
     await using mjs = await fixture(
@@ -374,5 +418,86 @@ describe("Host.resolve", () => {
       rpc: undefined,
       gui: undefined,
     })
+  })
+
+  it("resolves fresh entrypoints when a symlinked local directory is retargeted", async () => {
+    const linkType = process.platform === "win32" ? "junction" : "dir"
+    await using root = await fixture({})
+    await using v1 = await fixture({ "index.ts": source, "tui.tsx": source, "plugin.toml": 'id = "demo-v1"\n' })
+    await using v2 = await fixture({ "server.ts": source, "tui.tsx": source, "plugin.toml": 'id = "demo-v2"\n' })
+    const link = path.join(root.target.directory, "demo")
+
+    await symlink(v1.target.directory, link, linkType)
+    assert.deepEqual(Host.resolve({ directory: link }), {
+      server: v1.url("index.ts"),
+      tui: v1.url("tui.tsx"),
+      rpc: undefined,
+      gui: { format: "psychoscript", manifest: v1.url("plugin.toml") },
+    })
+
+    await unlink(link)
+    await symlink(v2.target.directory, link, linkType)
+    await rm(v1.target.directory, { recursive: true, force: true })
+    assert.deepEqual(Host.resolve({ directory: link }), {
+      server: v2.url("server.ts"),
+      tui: v2.url("tui.tsx"),
+      rpc: undefined,
+      gui: { format: "psychoscript", manifest: v2.url("plugin.toml") },
+    })
+  })
+
+  it("resolves fresh package.json exports when a symlinked directory is retargeted", async () => {
+    const linkType = process.platform === "win32" ? "junction" : "dir"
+    await using root = await fixture({})
+    await using v1 = await fixture({
+      "package.json": JSON.stringify({
+        name: "opencode-retarget",
+        exports: { ".": "./dist/v1.js", "./tui": "./dist/tui-v1.js", "./gui-experimental": "./gui/plugin.toml" },
+      }),
+      "dist/v1.js": source,
+      "dist/tui-v1.js": source,
+      "gui/plugin.toml": 'id = "retarget-v1"\n',
+    })
+    await using v2 = await fixture({
+      "package.json": JSON.stringify({
+        name: "opencode-retarget",
+        exports: { ".": "./dist/v2.js", "./tui": "./dist/tui-v2.js", "./gui-experimental": "./gui/plugin.toml" },
+      }),
+      "dist/v2.js": source,
+      "dist/tui-v2.js": source,
+      "gui/plugin.toml": 'id = "retarget-v2"\n',
+    })
+    const link = path.join(root.target.directory, "demo")
+
+    await symlink(v1.target.directory, link, linkType)
+    assert.deepEqual(Host.resolve({ directory: link }), {
+      server: v1.url("dist/v1.js"),
+      tui: v1.url("dist/tui-v1.js"),
+      rpc: undefined,
+      gui: { format: "psychoscript", manifest: v1.url("gui/plugin.toml") },
+    })
+
+    await unlink(link)
+    await symlink(v2.target.directory, link, linkType)
+    assert.deepEqual(Host.resolve({ directory: link }), {
+      server: v2.url("dist/v2.js"),
+      tui: v2.url("dist/tui-v2.js"),
+      rpc: undefined,
+      gui: { format: "psychoscript", manifest: v2.url("gui/plugin.toml") },
+    })
+  })
+
+  it("keeps resolving a symlinked node_modules package without exports", async () => {
+    const linkType = process.platform === "win32" ? "junction" : "dir"
+    await using root = await fixture({})
+    await using plugin = await fixture({
+      "package.json": JSON.stringify({ name, main: "lib/backend.js" }),
+      "lib/backend.js": source,
+    })
+    const link = path.join(root.target.directory, "node_modules", name)
+    await mkdir(path.dirname(link), { recursive: true })
+    await symlink(plugin.target.directory, link, linkType)
+
+    assert.equal(Host.resolve({ directory: link, name }).server, plugin.url("lib/backend.js"))
   })
 })
