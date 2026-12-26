@@ -699,6 +699,24 @@ test("refreshes server session times after terminal events", async () => {
   }
 })
 
+test("mouse interaction acknowledges the viewed session without a key press", async () => {
+  const setup = await renderSessionTabs("first", {
+    home: true,
+    persisted: ["first"],
+    sessionTimes: { first: { idle: 2 } },
+  })
+  try {
+    setup.route.navigate({ type: "session", sessionID: "first" })
+    await wait(() => setup.tabs.current() === "first" && setup.tabs.status("first").unread === "activity")
+    expect(setup.views).toEqual([])
+
+    setup.tabs.interact()
+    await wait(() => setup.views.includes("first"))
+  } finally {
+    await setup.destroy()
+  }
+})
+
 test("views a selected unread session only while focused", async () => {
   const setup = await renderSessionTabs("first", {
     home: true,
