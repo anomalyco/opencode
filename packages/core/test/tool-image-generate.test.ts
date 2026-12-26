@@ -521,7 +521,7 @@ describe("generate_image", () => {
       yield* Effect.promise(() => fs.writeFile(path.join(directory, "in.png"), Buffer.from(PNG, "base64")))
 
       expect(failure(yield* run({ prompt: "x", model: "test/missing" }))).toBe(
-        'Model "test/missing" is not an available image model. Use the models tool with type: "image" to see what is available.',
+        'Model "test/missing" is not an available image model. Choose an available image model.',
       )
       expect(failure(yield* run({ prompt: "x", model: "test/text-only", images: ["in.png"] }))).toBe(
         'Model "test/text-only" does not accept input images. Image models that do: other/editor.',
