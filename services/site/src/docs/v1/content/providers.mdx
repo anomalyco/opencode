@@ -2311,6 +2311,42 @@ The model catalog is provided automatically. A minimal `opencode.json` is all th
 
 ---
 
+### tokspur
+
+Start [tokspur](https://tokspur.com/get-started/) on an Apple silicon Mac. In another terminal, export the key for the model you started.
+
+```sh
+export TOKSPUR_API_KEY="$(tokspur --model qwen4 key)"
+```
+
+Add this entry to the `provider` map in `opencode.json`. Both the provider ID and the model ID are `tokspur`. The server selects the weights when it starts.
+
+```json title="opencode.json"
+{
+  "$schema": "https://opencode.ai/config.json",
+  "provider": {
+    "tokspur": {
+      "npm": "@ai-sdk/openai-compatible",
+      "name": "tokspur",
+      "options": {
+        "baseURL": "http://127.0.0.1:18081/v1",
+        "apiKey": "{env:TOKSPUR_API_KEY}"
+      },
+      "models": {
+        "tokspur": {
+          "name": "tokspur",
+          "limit": { "context": 65536, "output": 8192 }
+        }
+      }
+    }
+  }
+}
+```
+
+Run `opencode --model tokspur/tokspur` from the same terminal. If you change the server port or context length, update `baseURL` or `limit.context` to match.
+
+---
+
 ### Together AI
 
 1. Head over to the [Together AI console](https://api.together.ai), create an account, and click **Add Key**.
