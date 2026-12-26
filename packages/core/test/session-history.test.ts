@@ -474,6 +474,40 @@ describe("SessionHistory cache", () => {
     }),
   )
 
+  dbIt.effect("preview reads without populating the cache, and evict drops cached entries and watch rows", () =>
+    Effect.gen(function* () {
+      const { db } = yield* Database.Service
+      const sessionID = yield* seedSession(db)
+      yield* addUser(db, sessionID, 0, "hello")
+
+      // Evicting an uncached session before any cache setup is a no-op.
+      yield* SessionHistory.evict(db, sessionID)
+
+      // Preview on an idle session does not install the watch table or cache messages.
+      const p1 = yield* SessionHistory.preview(db, sessionID, Instructions.combine([]), "local")
+      const p2 = yield* SessionHistory.preview(db, sessionID, Instructions.combine([]), "local")
+      expect(p2.messages[0]).not.toBe(p1.messages[0])
+      expect(yield* db.all(sql`SELECT name FROM sqlite_temp_master WHERE name = 'session_history_watch'`)).toEqual([])
+
+      // Once a runner read caches the session, preview reuses it, and evict clears it.
+      const cached = yield* loadCached(db, sessionID)
+      expect(yield* watchedIDs(db)).toEqual([sessionID])
+      const p3 = yield* SessionHistory.preview(db, sessionID, Instructions.combine([]), "local")
+      expect(p3.messages[0]).toBe(cached[0])
+
+      // Previewing a second idle session still does not cache it.
+      const other = yield* seedSession(db, "ses_hist_idle")
+      yield* addUser(db, other, 0, "idle")
+      yield* SessionHistory.preview(db, other, Instructions.combine([]), "local")
+      expect(yield* watchedIDs(db)).toEqual([sessionID])
+
+      yield* SessionHistory.evict(db, sessionID)
+      expect(yield* watchedIDs(db)).toEqual([])
+      const after = yield* loadCached(db, sessionID)
+      expect(after[0]).not.toBe(cached[0])
+    }),
+  )
+
   dbIt.effect("evicts least-recently-used sessions and skips oversized sessions", () =>
     Effect.gen(function* () {
       expect(SessionHistory.CACHE_LIMIT).toBe(64 * 1024 * 1024)
@@ -482,13 +516,13 @@ describe("SessionHistory cache", () => {
       const b = yield* seedSession(db, "ses_lru_b")
       const c = yield* seedSession(db, "ses_lru_c")
       const huge = yield* seedSession(db, "ses_lru_huge")
-      const chunk = "x".repeat(700) // ~740 B JSON + 256 B overhead ≈ 1,000 B per session
+      const chunk = "x".repeat(700) // ~740 B JSON + 1,024 B overhead ≈ 1,760 B per session
       yield* addUser(db, a, 0, chunk)
       yield* addUser(db, b, 0, chunk)
       yield* addUser(db, c, 0, chunk)
       yield* addUser(db, huge, 0, "x".repeat(3000))
 
-      const load = (id: Session.ID) => loadCached(db, id).pipe(Effect.provideService(SessionHistory.CacheLimit, 2200))
+      const load = (id: Session.ID) => loadCached(db, id).pipe(Effect.provideService(SessionHistory.CacheLimit, 3800))
 
       const a1 = yield* load(a)
       const b1 = yield* load(b)

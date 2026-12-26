@@ -281,25 +281,27 @@ const messageEntries = Effect.fnUntraced(function* (
   boundary: Boundary,
   before?: number,
   cache?: CacheState,
+  populate = true,
 ): Effect.fn.Return<ReadonlyArray<Entry>, MessageDecodeError> {
   // Query `main` before `PRAGMA data_version` so a deferred transaction locks in its read snapshot first.
   const compaction = yield* latestCompaction(db, sessionID, boundary, before)
   const fromSeq = compaction?.seq
-  if (cache) yield* syncCache(db, cache)
-  const cached = cache?.sessions.get(sessionID)
+  const active = cache && (populate || (cache.installed && cache.sessions.has(sessionID))) ? cache : undefined
+  if (active) yield* syncCache(db, active)
+  const cached = active?.sessions.get(sessionID)
   const watchSeq = cached ? yield* readWatch(db, sessionID) : undefined
   const kept = cached && watchSeq !== undefined && covers(cached, fromSeq) ? sliceKept(cached, fromSeq, watchSeq) : []
   const afterSeq = kept.at(-1)?.seq
-  const loaded = yield* loadWindow(db, sessionID, fromSeq, afterSeq, kept, cache !== undefined)
+  const loaded = yield* loadWindow(db, sessionID, fromSeq, afterSeq, kept, active !== undefined && populate)
   // A window that cannot replay leaves nothing to start from, so read from the compaction before it.
   const start = loaded.decoded[0]
   if (compaction && start && !replayable(start.message, boundary))
-    return yield* messageEntries(db, sessionID, boundary, compaction.seq, cache)
+    return yield* messageEntries(db, sessionID, boundary, compaction.seq, cache, populate)
   const cachedRecent = cached && kept.length > 0 && cached.fromSeq === fromSeq ? cached.recent : undefined
   const withRecent = compaction
     ? yield* withRecentText(db, sessionID, loaded.decoded, cachedRecent)
     : { entries: loaded.decoded, recent: undefined }
-  if (cache) {
+  if (cache && populate) {
     const nextRows = loaded.added.length === 0 ? kept : [...kept, ...loaded.added]
     const keptBytes = cached && kept === cached.rows ? cached.rowBytes : kept.reduce((sum, row) => sum + row.bytes, 0)
     const rowBytes = keptBytes + loaded.addedBytes
@@ -480,7 +482,7 @@ export const entriesForRunner = Effect.fn("SessionHistory.entriesForRunner")(fun
   instructions: Instructions.List | undefined,
   boundary: Boundary,
 ) {
-  return yield* withCache(db, sessionID, (cache) =>
+  return yield* withCache(db, sessionID, true, (cache) =>
     Effect.gen(function* () {
       const messages = yield* messageEntries(db, sessionID, boundary, undefined, cache)
       return {
@@ -498,9 +500,10 @@ export const preview = Effect.fn("SessionHistory.preview")(function* (
   boundary: Boundary,
 ) {
   const observed = yield* Instructions.read(instructions)
-  return yield* withCache(db, sessionID, (cache) =>
+  // Read-only cache access: preview can run on idle sessions (e.g. session.generate), which must not retain history.
+  return yield* withCache(db, sessionID, false, (cache) =>
     Effect.gen(function* () {
-      const messages = yield* messageEntries(db, sessionID, boundary, undefined, cache)
+      const messages = yield* messageEntries(db, sessionID, boundary, undefined, cache, false)
       // An active assistant may contain an unresolved tool call, so only preview the settled prefix.
       const unsettled = messages.findIndex(
         (entry) => entry.message.type === "assistant" && entry.message.time.completed === undefined,
@@ -624,8 +627,18 @@ export const CacheLimit = Context.Reference<number>("@opencode/SessionHistory/Ca
   defaultValue: () => CACHE_LIMIT,
 })
 
-// Rough per-message JS object overhead so many tiny rows still count meaningfully against CACHE_LIMIT.
-const ROW_OVERHEAD = 256
+/** Drops a session's cached decoded history (called when a runner drain exits) so idle sessions retain nothing. */
+export const evict = Effect.fnUntraced(function* (db: DatabaseService, sessionID: SessionSchema.ID) {
+  const cache = caches.get(db.$client)
+  if (!cache || !cache.sessions.has(sessionID)) return
+  dropSession(cache, sessionID)
+  if (!cache.installed) return
+  yield* db.run(sql`DELETE FROM session_history_watch WHERE session_id = ${sessionID}`).pipe(Effect.ignore)
+})
+
+// Rough per-message JS object overhead (measured ~880 B/row for small assistant+tool rows in JSC) so many tiny rows
+// still count meaningfully against CACHE_LIMIT.
+const ROW_OVERHEAD = 1024
 
 type MessageRow = typeof SessionMessageTable.$inferSelect
 type Entry = { readonly seq: number; readonly message: SessionMessage.Info }
@@ -758,11 +771,14 @@ const inTransaction = (db: DatabaseService) =>
 const withCache = Effect.fnUntraced(function* <A, E, R>(
   db: DatabaseService,
   sessionID: SessionSchema.ID,
+  populate: boolean,
   run: (cache: CacheState | undefined) => Effect.Effect<A, E, R>,
 ) {
   const cache =
     !EffectDrizzleSqlite.managesTransactionsNatively(db.$client) && !(yield* inTransaction(db))
-      ? cacheFor(db)
+      ? populate
+        ? cacheFor(db)
+        : caches.get(db.$client)
       : undefined
   let snapshot: { readonly installed: boolean; readonly dataVersion: number | undefined } | undefined
   const rollback = () => {
