@@ -100,6 +100,8 @@
         "@lydell/node-pty-win32-arm64": "1.2.0-beta.12",
         "@lydell/node-pty-win32-x64": "1.2.0-beta.12",
         "@opencode/protocol": "workspace:*",
+        "@opencode/pty-linux-arm64-musl": "0.6.1",
+        "@opencode/pty-linux-x64-musl": "0.6.1",
         "@opencode/script": "workspace:*",
         "@parcel/watcher-darwin-arm64": "2.5.1",
         "@parcel/watcher-linux-arm64-glibc": "2.5.1",
