@@ -58,6 +58,8 @@ pub struct SessionTarget {
 pub enum TargetError {
     /// `--fork` named a session that does not exist.
     SessionNotFound,
+    /// The explicit session ID contains whitespace or control characters.
+    InvalidSessionId,
     /// A create, fork, or environment upload failed. The server may have applied it, so callers
     /// must not retry (`SessionTargetMutationError`).
     Mutation(opencode_api::error::Error),
@@ -71,6 +73,9 @@ impl std::fmt::Display for TargetError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             TargetError::SessionNotFound => f.write_str("Session not found"),
+            TargetError::InvalidSessionId => {
+                f.write_str("Session ID must not contain whitespace or control characters")
+            }
             // `SessionTargetMutationError` and a rethrown client error both read as `errorMessage`.
             TargetError::Mutation(error) | TargetError::Request(error) => f.write_str(&error.error_message()),
             TargetError::Prepare(message) => f.write_str(message),
@@ -79,6 +84,11 @@ impl std::fmt::Display for TargetError {
 }
 
 impl std::error::Error for TargetError {}
+
+// JavaScript's \s includes the byte order mark, unlike Rust's is_whitespace.
+fn has_unsafe_session_id_characters(id: &SessionID) -> bool {
+    id.0.chars().any(|ch| ch.is_whitespace() || ch.is_control() || ch == '\u{feff}')
+}
 
 /// Resolves the session to open (`resolveSessionTarget`). `prepare` runs once the location is
 /// known and before any creation, so it can resolve the model and agent at that location.
@@ -90,6 +100,9 @@ pub async fn resolve_session_target<F>(
 where
     F: Future<Output = Result<Prepared, TargetError>>,
 {
+    if input.session.as_ref().is_some_and(has_unsafe_session_id_characters) {
+        return Err(TargetError::InvalidSessionId);
+    }
     let (selected, location) = select_session(client, &input).await?;
     let location = match location {
         Some(location) => location,
