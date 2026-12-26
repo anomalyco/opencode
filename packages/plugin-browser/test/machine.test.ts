@@ -309,6 +309,21 @@ describe("selectBrowserRule", () => {
   })
 })
 
+describe("selectRule", () => {
+  const rule = (action: string, effect: "allow" | "deny" | "ask", resource = "*") => ({ action, resource, effect })
+  const effect = (rules: ReturnType<typeof rule>[], action: string, resource: string) =>
+    BrowserMachine.selectRule(rules, action, resource)?.effect
+
+  test("matches non-browser actions with wildcard and last-rule-wins precedence", () => {
+    expect(effect([rule("skill", "deny", "browser")], "skill", "browser")).toBe("deny")
+    expect(effect([rule("skill", "deny", "bro*")], "skill", "browser")).toBe("deny")
+    expect(effect([rule("sk*", "deny", "browser")], "skill", "browser")).toBe("deny")
+    expect(effect([rule("*", "deny", "*"), rule("skill", "allow", "browser")], "skill", "browser")).toBe("allow")
+    expect(effect([rule("skill", "allow", "browser"), rule("skill", "deny", "*")], "skill", "browser")).toBe("deny")
+    expect(effect([rule("browser", "deny", "*")], "skill", "browser")).toBeUndefined()
+  })
+})
+
 describe("requests", () => {
   const live = () => {
     const state = attached()
