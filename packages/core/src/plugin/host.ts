@@ -264,8 +264,24 @@ export const makeFactory = Effect.fn("PluginHost.makeFactory")(function* (plugin
         }),
     },
     model: {
-      list: (input) => response(models.available(input?.types)),
-      default: () => response(models.default()),
+      list: (input) => {
+        const ref = locationRef(input)
+        if (ref && !isCurrentLocation(ref))
+          return atLocation(
+            ref,
+            Effect.flatMap(Model.Service, (models) => models.available(input?.types)),
+          )
+        return response(models.available(input?.types))
+      },
+      default: (input) => {
+        const ref = locationRef(input)
+        if (ref && !isCurrentLocation(ref))
+          return atLocation(
+            ref,
+            Effect.flatMap(Model.Service, (models) => models.default()),
+          )
+        return response(models.default())
+      },
       reload: models.reload,
       transform: (callback) =>
         models.transform((editor) =>
