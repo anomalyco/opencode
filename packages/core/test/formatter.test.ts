@@ -249,6 +249,29 @@ describe("Formatter", () => {
     ),
   )
 
+  it.live("replaces every $FILE with the exact path", () =>
+    withFormatter(
+      {
+        paths: {
+          command: [
+            process.execPath,
+            "-e",
+            "const [a, b] = process.argv.at(-1).split('|'); require('fs').appendFileSync(a, a === b ? 'same' : 'different')",
+            "$FILE|$FILE",
+          ],
+          extensions: [".paths"],
+        },
+      },
+      (formatter, directory) =>
+        Effect.gen(function* () {
+          const file = path.join(directory, "a$$b$&c.paths")
+          yield* Effect.promise(() => fs.writeFile(file, "x"))
+          expect(yield* format(formatter, file)).toBe(true)
+          expect(yield* Effect.promise(() => fs.readFile(file, "utf8"))).toBe("xsame")
+        }),
+    ),
+  )
+
   it.live("tries the next matching formatter when the first fails", () =>
     withFormatter(
       {
