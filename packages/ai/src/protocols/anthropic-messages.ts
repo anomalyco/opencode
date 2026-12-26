@@ -454,7 +454,7 @@ interface ParserState {
   readonly metadataKey: string
   readonly tools: ToolStream.State<number>
   // `streamed` once a `signature_delta` arrived: the first replaces the `content_block_start` signature, later ones append.
-  readonly reasoningSignatures: Readonly<Record<number, { readonly signature: string; readonly streamed: boolean }>>
+  readonly reasoningSignatures: Readonly<Record<string, { readonly signature: string; readonly streamed: boolean }>>
   readonly usage?: Usage
   readonly pendingFinish?: FinishDetails & { readonly native?: NativeMetadata }
   // Hold the last completed tool-call until the next non-fallback block starts
@@ -1139,6 +1139,21 @@ const onMessageStart = (state: ParserState, event: AnthropicEvent): StepResult =
   return [usage ? { ...state, usage: mergeUsage(state.usage, usage, state.metadataKey) } : state, NO_EVENTS]
 }
 
+// Gateways can start the next block before stopping the previous one. The
+// session accepts one open fragment per kind. A late stop is then a no-op.
+const closePrevious = (state: ParserState, events: StreamEvent[], kind: "text" | "reasoning", id: string) => {
+  const [previous] = state.lifecycle[kind]
+  if (!previous || previous === id) return state
+  if (kind === "text") return { ...state, lifecycle: Lifecycle.textEnd(state.lifecycle, events, previous) }
+  const { [previous]: current, ...reasoningSignatures } = state.reasoningSignatures
+  const metadata = current && nativeMetadata(state.metadataKey, { signature: current.signature })
+  return {
+    ...state,
+    lifecycle: Lifecycle.reasoningEnd(state.lifecycle, events, previous, metadata),
+    reasoningSignatures,
+  }
+}
+
 const onContentBlockStart = (
   state: ParserState,
   event: AnthropicEvent & { readonly content_block: AnthropicStreamBlock },
@@ -1178,9 +1193,10 @@ const onContentBlockStart = (
   if (block.type === "text" && block.text !== undefined) {
     const events: StreamEvent[] = [...released]
     const id = `text-${event.index ?? 0}`
-    const lifecycle = Lifecycle.textStart(nextState.lifecycle, events, id)
+    const closed = closePrevious(nextState, events, "text", id)
+    const lifecycle = Lifecycle.textStart(closed.lifecycle, events, id)
     return [
-      { ...nextState, lifecycle: block.text ? Lifecycle.textDelta(lifecycle, events, id, block.text) : lifecycle },
+      { ...closed, lifecycle: block.text ? Lifecycle.textDelta(lifecycle, events, id, block.text) : lifecycle },
       events,
     ]
   }
@@ -1190,17 +1206,18 @@ const onContentBlockStart = (
     const id = `reasoning-${event.index ?? 0}`
     const metadata =
       block.signature === undefined ? undefined : nativeMetadata(nextState.metadataKey, { signature: block.signature })
-    const lifecycle = Lifecycle.reasoningStart(nextState.lifecycle, events, id, metadata)
+    const closed = closePrevious(nextState, events, "reasoning", id)
+    const lifecycle = Lifecycle.reasoningStart(closed.lifecycle, events, id, metadata)
     return [
       {
-        ...nextState,
+        ...closed,
         lifecycle: block.thinking
           ? Lifecycle.reasoningDelta(lifecycle, events, id, block.thinking, metadata)
           : lifecycle,
         reasoningSignatures:
           event.index === undefined || block.signature === undefined
-            ? nextState.reasoningSignatures
-            : { ...nextState.reasoningSignatures, [event.index]: { signature: block.signature, streamed: false } },
+            ? closed.reasoningSignatures
+            : { ...closed.reasoningSignatures, [id]: { signature: block.signature, streamed: false } },
       },
       events,
     ]
@@ -1211,13 +1228,15 @@ const onContentBlockStart = (
   // @ai-sdk/anthropic). The existing content_block_stop closes the part.
   if (block.type === "redacted_thinking" && block.data !== undefined) {
     const events: StreamEvent[] = [...released]
+    const id = `reasoning-${event.index ?? 0}`
+    const closed = closePrevious(nextState, events, "reasoning", id)
     return [
       {
-        ...nextState,
+        ...closed,
         lifecycle: Lifecycle.reasoningStart(
-          nextState.lifecycle,
+          closed.lifecycle,
           events,
-          `reasoning-${event.index ?? 0}`,
+          id,
           nativeMetadata(nextState.metadataKey, { redactedData: block.data }),
         ),
       },
@@ -1267,16 +1286,16 @@ const onContentBlockDelta = Effect.fnUntraced(function* (
   }
 
   if (delta.type === "signature_delta" && delta.signature !== undefined) {
-    const index = event.index ?? 0
-    if (!state.lifecycle.reasoning.has(`reasoning-${index}`)) return [state, NO_EVENTS] satisfies StepResult
+    const id = `reasoning-${event.index ?? 0}`
+    if (!state.lifecycle.reasoning.has(id)) return [state, NO_EVENTS] satisfies StepResult
     return [
       {
         ...state,
         reasoningSignatures: {
           ...state.reasoningSignatures,
-          [index]: {
-            signature: state.reasoningSignatures[index]?.streamed
-              ? state.reasoningSignatures[index].signature + delta.signature
+          [id]: {
+            signature: state.reasoningSignatures[id]?.streamed
+              ? state.reasoningSignatures[id].signature + delta.signature
               : delta.signature,
             streamed: true,
           },
@@ -1324,7 +1343,7 @@ const onContentBlockStop = Effect.fnUntraced(function* (state: ParserState, even
       `reasoning-${event.index}`,
     )
     const reasoningSignatures = { ...state.reasoningSignatures }
-    delete reasoningSignatures[event.index]
+    delete reasoningSignatures[`reasoning-${event.index}`]
     return [{ ...state, lifecycle, reasoningSignatures }, events] satisfies StepResult
   }
   if (event.index in state.compactions) {
@@ -1346,18 +1365,19 @@ const onContentBlockStop = Effect.fnUntraced(function* (state: ParserState, even
   const emittedToolEvents = heldCall ? resultEvents.filter((item) => item.type !== "tool-call") : resultEvents
   const releasedPrior = heldCall && state.pendingToolCall ? [state.pendingToolCall] : NO_EVENTS
   const pendingToolCall = heldCall ?? state.pendingToolCall
-  const signature = state.reasoningSignatures[event.index]?.signature
+  const id = `reasoning-${event.index}`
+  const signature = state.reasoningSignatures[id]?.signature
   const lifecycle = resultEvents.length
     ? Lifecycle.start(state.lifecycle)
     : Lifecycle.reasoningEnd(
         Lifecycle.textEnd(state.lifecycle, events, `text-${event.index}`),
         events,
-        `reasoning-${event.index}`,
+        id,
         signature === undefined ? undefined : nativeMetadata(state.metadataKey, { signature }),
       )
   events.push(...releasedPrior, ...emittedToolEvents)
   const reasoningSignatures = { ...state.reasoningSignatures }
-  delete reasoningSignatures[event.index]
+  delete reasoningSignatures[id]
   return [
     { ...state, lifecycle, tools: result.tools, pendingToolCall, reasoningSignatures },
     events,
@@ -1413,11 +1433,11 @@ const onMessageStop = Effect.fnUntraced(function* (state: ParserState) {
     allowsAnthropicToolRelease(finish) && state.pendingToolCall ? [state.pendingToolCall] : []
   const lifecycle = events.length ? Lifecycle.start(state.lifecycle) : state.lifecycle
   const closed = Object.entries(state.reasoningSignatures).reduce(
-    (current, [index, reasoning]) =>
+    (current, [id, reasoning]) =>
       Lifecycle.reasoningEnd(
         current,
         events,
-        `reasoning-${index}`,
+        id,
         nativeMetadata(state.metadataKey, { signature: reasoning.signature }),
       ),
     lifecycle,

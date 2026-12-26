@@ -60,6 +60,7 @@ The last published release is `2.5.1`. Breaking changes since `2.5.1` are marked
 
 ### Fixed
 
+- **Anthropic Messages** now closes overlapping text or thinking blocks in order so gateway tool calls can continue without a `start before end` error.
 - **Anthropic Messages:** a reply now ends at `message_stop`, so a connection that drops or stalls before the response body closes no longer fails the finished reply.
 - **Google Interactions:** unsigned `thought` and `function_call` steps no longer carry `native: { google: { interactionSignature: undefined } }`; `native` is omitted when there is no signature, matching Gemini and Rust.
 - **Gemini continuation:** ignored empty `continuationToken` values, stopped with a retryable `AIError.Provider` (`incomplete-stream`) when a `CONTINUATION` hop repeats its start token, and capped consecutive drop/EOF reconnects without a new token at 3 (matching Google Interactions and resetting on each new token, with no total hop limit).

@@ -1,0 +1,80 @@
+[
+  {
+    "name": "closes a summary before a signature-only thinking block and tool use",
+    "input": [
+      { "type": "content_block_start", "index": 0, "content_block": { "type": "thinking", "thinking": "" } },
+      { "type": "content_block_delta", "index": 0, "delta": { "type": "thinking_delta", "thinking": "Plan" } },
+      { "type": "content_block_delta", "index": 0, "delta": { "type": "signature_delta", "signature": "first" } },
+      { "type": "content_block_start", "index": 1, "content_block": { "type": "thinking", "thinking": "" } },
+      { "type": "content_block_delta", "index": 1, "delta": { "type": "signature_delta", "signature": "second" } },
+      { "type": "content_block_stop", "index": 1 },
+      {
+        "type": "content_block_start",
+        "index": 2,
+        "content_block": { "type": "tool_use", "id": "call", "name": "lookup" }
+      },
+      {
+        "type": "content_block_delta",
+        "index": 2,
+        "delta": { "type": "input_json_delta", "partial_json": "{\"q\":1}" }
+      },
+      { "type": "content_block_stop", "index": 2 },
+      { "type": "content_block_stop", "index": 0 },
+      { "type": "message_delta", "delta": { "stop_reason": "tool_use" } },
+      { "type": "message_stop" }
+    ],
+    "expected": [
+      { "type": "reasoning-start", "id": "reasoning-0" },
+      { "type": "reasoning-delta", "id": "reasoning-0", "text": "Plan" },
+      { "type": "reasoning-end", "id": "reasoning-0", "native": { "anthropic": { "signature": "first" } } },
+      { "type": "reasoning-start", "id": "reasoning-1" },
+      { "type": "reasoning-end", "id": "reasoning-1", "native": { "anthropic": { "signature": "second" } } },
+      { "type": "tool-input-start", "id": "call", "name": "lookup" },
+      { "type": "tool-input-delta", "id": "call", "name": "lookup", "text": "{\"q\":1}" },
+      { "type": "tool-input-end", "id": "call", "name": "lookup" },
+      { "type": "tool-call", "id": "call", "name": "lookup", "input": { "q": 1 } },
+      { "type": "finish", "reason": "tool-calls", "raw": "tool_use" }
+    ],
+    "content": [
+      { "type": "reasoning", "text": "Plan", "native": { "anthropic": { "signature": "first" } } },
+      { "type": "reasoning", "text": "", "native": { "anthropic": { "signature": "second" } } },
+      { "type": "tool-call", "id": "call", "name": "lookup", "input": { "q": 1 } }
+    ]
+  },
+  {
+    "name": "keeps text and redacted thinking independent across repeated starts and late stops",
+    "input": [
+      { "type": "content_block_start", "index": 0, "content_block": { "type": "text", "text": "A" } },
+      { "type": "content_block_start", "index": 1, "content_block": { "type": "thinking", "thinking": "" } },
+      { "type": "content_block_start", "index": 0, "content_block": { "type": "text", "text": "" } },
+      { "type": "content_block_start", "index": 2, "content_block": { "type": "text", "text": "" } },
+      { "type": "content_block_stop", "index": 0 },
+      { "type": "content_block_delta", "index": 2, "delta": { "type": "text_delta", "text": "B" } },
+      { "type": "content_block_start", "index": 3, "content_block": { "type": "redacted_thinking", "data": "opaque" } },
+      { "type": "content_block_stop", "index": 1 },
+      { "type": "content_block_stop", "index": 3 },
+      { "type": "content_block_stop", "index": 2 },
+      { "type": "message_delta", "delta": { "stop_reason": "end_turn" } },
+      { "type": "message_stop" }
+    ],
+    "expected": [
+      { "type": "text-start", "id": "text-0" },
+      { "type": "text-delta", "id": "text-0", "text": "A" },
+      { "type": "reasoning-start", "id": "reasoning-1" },
+      { "type": "text-end", "id": "text-0" },
+      { "type": "text-start", "id": "text-2" },
+      { "type": "text-delta", "id": "text-2", "text": "B" },
+      { "type": "reasoning-end", "id": "reasoning-1" },
+      { "type": "reasoning-start", "id": "reasoning-3", "native": { "anthropic": { "redactedData": "opaque" } } },
+      { "type": "reasoning-end", "id": "reasoning-3" },
+      { "type": "text-end", "id": "text-2" },
+      { "type": "finish", "reason": "stop", "raw": "end_turn" }
+    ],
+    "content": [
+      { "type": "text", "text": "A" },
+      { "type": "reasoning", "text": "" },
+      { "type": "text", "text": "B" },
+      { "type": "reasoning", "text": "", "native": { "anthropic": { "redactedData": "opaque" } } }
+    ]
+  }
+]
