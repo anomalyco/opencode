@@ -26,9 +26,13 @@ export const deletePatch = (file: string, content: string) =>
 export const countPatch = (patch: string) => {
   let additions = 0
   let deletions = 0
+  // Only the position tells a header from a change: deleting `-- note` also produces a line starting with `---`.
+  let inHunk = false
   for (const line of patch.split("\n")) {
-    if (line.startsWith("+") && !line.startsWith("+++")) additions++
-    else if (line.startsWith("-") && !line.startsWith("---")) deletions++
+    if (line.startsWith("diff --git ")) inHunk = false
+    else if (line.startsWith("@@ ")) inHunk = true
+    else if (inHunk && line.startsWith("+")) additions++
+    else if (inHunk && line.startsWith("-")) deletions++
   }
   return { additions, deletions }
 }
