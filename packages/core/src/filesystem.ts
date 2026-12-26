@@ -50,6 +50,22 @@ export class DirectoryAccessDeniedError extends Schema.TaggedError<DirectoryAcce
   }
 }
 
+export function localRoot(fs: FSUtil.Interface, directory: AbsolutePath) {
+  return fs.realPath(directory).pipe(
+    // Linux realpath succeeds on an unreadable directory, so probe readability explicitly.
+    Effect.tap((real) => fs.access(real, { readable: true })),
+    Effect.catchReason(
+      "PlatformError",
+      "NotFound",
+      (_, cause) => Effect.fail(new DirectoryNotFoundError({ directory, cause })),
+      (_, cause) =>
+        FSUtil.isAccessDenied(cause)
+          ? Effect.fail(new DirectoryAccessDeniedError({ directory, cause }))
+          : Effect.die(cause),
+    ),
+  )
+}
+
 export const Content = Schema.Struct({
   uri: Schema.String,
   name: Schema.String.pipe(Schema.optional),
@@ -153,21 +169,7 @@ const baseLayer = Layer.effect(
     // placements keep boot realpath canonicalization and symlink containment;
     // remote reads enforce lexical containment while isolation lives at the
     // remote sandbox or worker boundary.
-    const root = environment.local
-      ? yield* fs.realPath(location.directory).pipe(
-          // Linux realpath succeeds on an unreadable directory, so probe readability explicitly.
-          Effect.tap((real) => fs.access(real, { readable: true })),
-          Effect.catchReason(
-            "PlatformError",
-            "NotFound",
-            (_, cause) => Effect.fail(new DirectoryNotFoundError({ directory: location.directory, cause })),
-            (_, cause) =>
-              FSUtil.isAccessDenied(cause)
-                ? Effect.fail(new DirectoryAccessDeniedError({ directory: location.directory, cause }))
-                : Effect.die(cause),
-          ),
-        )
-      : location.directory
+    const root = environment.local ? yield* localRoot(fs, location.directory) : location.directory
 
     return Service.of({
       find: (input) =>

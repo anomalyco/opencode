@@ -10,6 +10,47 @@ import { startServer } from "./fixture/server"
 import { serveRoutes } from "./fixture/routes"
 import { ServerFetch } from "../src/fetch"
 
+it.live("reads Git branch information without loading a cold location", () =>
+  Effect.gen(function* () {
+    const tmp = yield* Effect.acquireDisposable(Effect.promise(() => tmpdir("opencode-vcs-cold-")))
+    yield* Effect.promise(async () => {
+      await initGit(tmp.path, "-b", "main")
+      await $`git commit --allow-empty -m initial`.cwd(tmp.path).quiet()
+      await $`git checkout -b feature`.cwd(tmp.path).quiet()
+    })
+    const server = yield* serveRoutes({
+      database: { path: ":memory:" },
+      config: { directory: path.join(tmp.path, "config") },
+      fs: { filewatcher: false },
+      models: { fetch: false },
+    })
+
+    const url = new URL("http://opencode.local/api/vcs")
+    url.searchParams.set("location[directory]", tmp.path)
+    const result = yield* Effect.promise(() => server.fetch(url))
+    expect(result.status).toBe(200)
+
+    const loaded = yield* Effect.promise(() => server.fetch("http://opencode.local/api/debug/location"))
+    expect(loaded.status).toBe(200)
+    expect(yield* Effect.promise(() => loaded.json())).toEqual([])
+    expect(yield* Effect.promise(() => result.json())).toMatchObject({
+      location: { directory: tmp.path },
+      data: { provider: "git", branch: { current: "feature", default: "main" } },
+    })
+
+    const missing = path.join(tmp.path, "missing")
+    url.searchParams.delete("location[directory]")
+    const absent = yield* Effect.promise(() =>
+      server.fetch(url, { headers: { "x-opencode-directory": encodeURIComponent(missing) } }),
+    )
+    expect(absent.status).toBe(404)
+    expect(yield* Effect.promise(() => absent.json())).toMatchObject({
+      _tag: "LocationNotFoundError",
+      location: { directory: missing },
+    })
+  }),
+)
+
 it.live(
   "initializes Git in a markerless project and refreshes its location",
   () =>
@@ -111,7 +152,7 @@ it.live(
   15_000,
 )
 
-it.live("returns 501 when a registered VCS provider has no initializer", () =>
+it.live("uses the loaded custom VCS provider and returns 501 when it has no initializer", () =>
   Effect.gen(function* () {
     const tmp = yield* Effect.acquireDisposable(Effect.promise(() => tmpdir("opencode-vcs-no-init-")))
     const server = yield* serveRoutes(
@@ -137,11 +178,12 @@ it.live("returns 501 when a registered VCS provider has no initializer", () =>
                         editor.add({
                           id: "read-only",
                           name: "Read-only VCS",
-                          info: () => Effect.succeed({ branch: {} }),
+                          info: () => Effect.succeed({ branch: { current: "custom" } }),
                           branches: () => Effect.succeed([]),
                           status: () => Effect.succeed([]),
                           diff: () => Effect.succeed([]),
                         })
+                        editor.default.set("read-only")
                       })
                       .pipe(Effect.asVoid),
                 },
@@ -152,8 +194,14 @@ it.live("returns 501 when a registered VCS provider has no initializer", () =>
       ],
     )
     yield* server.pluginsLoaded(tmp.path)
-    const url = new URL("http://opencode.local/api/vcs/init")
+    const url = new URL("http://opencode.local/api/vcs")
     url.searchParams.set("location[directory]", tmp.path)
+    const info = yield* Effect.promise(() => server.fetch(url))
+    expect(info.status).toBe(200)
+    expect(yield* Effect.promise(() => info.json())).toMatchObject({
+      data: { provider: "read-only", branch: { current: "custom" } },
+    })
+    url.pathname = "/api/vcs/init"
     url.searchParams.set("provider", "read-only")
     const response = yield* Effect.promise(() => server.handler(new Request(url, { method: "POST" })))
     expect(response.status).toBe(501)
@@ -168,7 +216,33 @@ it.live("returns 501 when a registered VCS provider has no initializer", () =>
 
 const describeHg = Bun.which("hg") ? describe : describe.skip
 
-describeHg("Mercurial initialization", () => {
+describeHg("Mercurial", () => {
+  it.live("reads Mercurial branch information without loading a cold location", () =>
+    Effect.gen(function* () {
+      const tmp = yield* Effect.acquireDisposable(Effect.promise(() => tmpdir("opencode-vcs-hg-cold-")))
+      yield* Effect.promise(async () => {
+        await $`hg init`.cwd(tmp.path).quiet()
+        await $`hg branch feature`.cwd(tmp.path).quiet()
+      })
+      const server = yield* serveRoutes({
+        database: { path: ":memory:" },
+        config: { directory: path.join(tmp.path, "config") },
+        fs: { filewatcher: false },
+        models: { fetch: false },
+      })
+      const url = new URL("http://opencode.local/api/vcs")
+      url.searchParams.set("location[directory]", tmp.path)
+      const info = yield* Effect.promise(() => server.fetch(url))
+      expect(info.status).toBe(200)
+      expect(yield* Effect.promise(() => info.json())).toMatchObject({
+        location: { directory: tmp.path },
+        data: { provider: "hg", branch: { current: "feature", default: "default" } },
+      })
+      const loaded = yield* Effect.promise(() => server.fetch("http://opencode.local/api/debug/location"))
+      expect(yield* Effect.promise(() => loaded.json())).toEqual([])
+    }),
+  )
+
   it.live("initializes and serves an untracked-file diff through the Hg provider", () =>
     Effect.gen(function* () {
       const tmp = yield* Effect.acquireDisposable(Effect.promise(() => tmpdir("opencode-vcs-hg-init-")))
