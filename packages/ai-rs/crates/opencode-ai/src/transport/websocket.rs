@@ -3109,8 +3109,8 @@ fn attach_body_if_missing(error: AiError, frame: &str) -> AiError {
 #[cfg(feature = "websocket")]
 mod live {
     use std::collections::BTreeMap;
+    use std::sync::Arc;
     use std::sync::atomic::{AtomicBool, Ordering};
-    use std::sync::{Arc, Once};
 
     use bytes::Bytes;
     use futures_util::stream::{SplitSink, SplitStream};
@@ -3133,8 +3133,6 @@ mod live {
         WebSocketHandshake, WebSocketSink, WebSocketStream, WsBoxFuture,
     };
 
-    static CRYPTO_INIT: Once = Once::new();
-
     /// Live WebSocket connector backed by `tokio-tungstenite` + `rustls` (`ring`).
     #[derive(Debug, Clone, Default)]
     pub struct TungsteniteConnector;
@@ -3146,11 +3144,6 @@ mod live {
             handshake: WebSocketHandshake,
         ) -> WsBoxFuture<'_, Result<Box<dyn WebSocketChannel>>> {
             Box::pin(async move {
-                CRYPTO_INIT.call_once(|| {
-                    #[allow(deprecated)]
-                    let _ = rustls::crypto::ring::default_provider().install_default();
-                });
-
                 let mut req = handshake
                     .url
                     .as_str()
@@ -3185,10 +3178,16 @@ mod live {
                 config.max_message_size = Some(MAX_FRAME_BYTES + 1);
                 config.max_frame_size = Some(MAX_FRAME_BYTES + 1);
 
-                let (ws_stream, response) =
-                    tokio_tungstenite::connect_async_with_config(req, Some(config), false)
-                        .await
-                        .map_err(|err| map_connect_error(err, &handshake.url))?;
+                let connector =
+                    tokio_tungstenite::Connector::Rustls(crate::transport::tls_config());
+                let (ws_stream, response) = tokio_tungstenite::connect_async_tls_with_config(
+                    req,
+                    Some(config),
+                    false,
+                    Some(connector),
+                )
+                .await
+                .map_err(|err| map_connect_error(err, &handshake.url))?;
                 let mut headers = BTreeMap::new();
                 for (k, v) in response.headers() {
                     if let Ok(val) = v.to_str() {

@@ -28,9 +28,8 @@ use crate::protocols::open_responses::{
 pub(crate) use crate::protocols::open_responses_channel::OpenResponsesContinuationDriver;
 use crate::protocols::open_responses_channel::to_ws_response_create;
 use crate::protocols::openai_freeform::{self, CustomToolSpec};
-use crate::protocols::shared::{
-    adds_tools, apply_openai_request_ttl, flatten_tools, resolve_effort_updates,
-};
+use crate::protocols::prepare::{adds_tools, resolve_effort_updates};
+use crate::protocols::shared::{apply_openai_request_ttl, flatten_tools};
 use crate::schema::events::EventStream;
 use crate::schema::media::MediaKind;
 use crate::schema::messages::MediaPart;
@@ -1154,26 +1153,19 @@ pub(crate) fn encode_openai_responses_body(request: &Request) -> Result<Map<Stri
         .native
         .get("reasoningContext")
         .and_then(Value::as_str);
-    let (updated_req, resolved_effort) = resolve_effort_updates(
-        request,
-        options
-            .reasoning_effort
-            .as_deref()
-            .map(ReasoningEffort::from),
-    );
+    let (messages, resolved_effort) =
+        resolve_effort_updates(request, options.reasoning_effort.as_deref());
     // Persistent reasoning replaces the effort: OpenAI rejects a request that sets both.
-    options.reasoning_effort = resolved_effort
-        .filter(|_| persistent.is_none())
-        .map(|e| e.as_str().to_owned());
+    options.reasoning_effort = resolved_effort.filter(|_| persistent.is_none());
 
-    let custom = openai_freeform::tools(&updated_req);
+    let custom = openai_freeform::tools(request);
 
     // Leading tool layout: top-level `tools` or leading `additional_tools` item when model adds tools in place.
     let mut head_items: Vec<Value> = Vec::new();
     let mut top_tools: Vec<Value> = Vec::new();
-    if openai_declares_in_place(&updated_req) {
+    if openai_declares_in_place(request) {
         let mut declared_tools = Vec::new();
-        for entry in &updated_req.tools {
+        for entry in &request.tools {
             if is_hosted_tool(entry) {
                 top_tools.push(lower_openai_tool_entry(entry, &custom)?);
             } else {
@@ -1188,7 +1180,7 @@ pub(crate) fn encode_openai_responses_body(request: &Request) -> Result<Map<Stri
             }));
         }
     } else {
-        for entry in &updated_req.tools {
+        for entry in &request.tools {
             top_tools.push(lower_openai_tool_entry(entry, &custom)?);
         }
     }
@@ -1199,7 +1191,8 @@ pub(crate) fn encode_openai_responses_body(request: &Request) -> Result<Map<Stri
         custom: &custom,
     };
     let mut conversation = lower_conversation_with_tool_changes(
-        &updated_req,
+        request,
+        &messages,
         &OpenAiAdapter,
         &custom,
         &mut |changes| tool_changes_state.lower(changes),
@@ -1217,7 +1210,7 @@ pub(crate) fn encode_openai_responses_body(request: &Request) -> Result<Map<Stri
         Value::String(request.model.id().as_str().to_owned()),
     );
     body.insert("input".into(), Value::Array(input));
-    insert_generation_fields(&mut body, &updated_req, &options);
+    insert_generation_fields(&mut body, request, &options);
 
     if (reasoning_mode.is_some() || reasoning_context.is_some() || persistent.is_some())
         && let Value::Object(reasoning) = body
@@ -1242,7 +1235,7 @@ pub(crate) fn encode_openai_responses_body(request: &Request) -> Result<Map<Stri
         top_tools.push(json!({ "type": "clock" }));
     }
 
-    let ttl = updated_req
+    let ttl = request
         .cache
         .as_ref()
         .and_then(CachePolicy::ttl)
@@ -1256,11 +1249,11 @@ pub(crate) fn encode_openai_responses_body(request: &Request) -> Result<Map<Stri
         body.insert("tools".into(), Value::Array(top_tools));
     }
     if let Some(choice) = lower_choice(
-        !updated_req.tools.is_empty() || adds_tools(&updated_req),
-        &updated_req,
+        !request.tools.is_empty() || adds_tools(request),
+        request,
         &options,
         &custom,
-        |c| lower_tool_choice_openai(c, &updated_req.tools, &custom),
+        |c| lower_tool_choice_openai(c, &request.tools, &custom),
     ) {
         body.insert("tool_choice".into(), choice);
     }

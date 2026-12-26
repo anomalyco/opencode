@@ -26,11 +26,10 @@ use crate::protocols::openai_responses::{
     OpenAiAdapter, encode_openai_responses_body, is_persistent_item, lower_openai_tool_entry,
     persistent_reasoning_deadline,
 };
+use crate::protocols::prepare::{plan_tool_updates, strip_effort_updates};
 #[cfg(feature = "openai-responses")]
 use crate::protocols::shared::mint_item_id;
-use crate::protocols::shared::{
-    apply_openai_request_ttl, fold_tool_updates, join_url, prompt_cache_key, strip_effort_updates,
-};
+use crate::protocols::shared::{apply_openai_request_ttl, join_url, prompt_cache_key};
 #[cfg(feature = "openai-responses")]
 use crate::schema::events::CompactionCheckpointResponse;
 use crate::schema::events::CompactionResponse;
@@ -169,7 +168,7 @@ fn build_endpoint_compaction_body(
     lower_tools: impl FnOnce(&Request) -> Result<Vec<Value>>,
 ) -> Result<Map<String, Value>> {
     // Standalone `/compact` rejects effort updates and keeps every tool in top-level `tools`.
-    let folded = fold_tool_updates(strip_effort_updates(request));
+    let folded = plan_tool_updates(strip_effort_updates(request.clone()), None);
     let input = open_responses::lower_conversation_with_adapter(&folded, adapter)?;
     let options = open_responses::resolve_options(&request.native);
     let lowered_tools = if folded.tools.is_empty() {
