@@ -510,10 +510,10 @@ export const { use: useLocal, provider: LocalProvider } = createSimpleContext({
             setPreferences("variant", modelPreferenceKey(m), value ?? "default")
             void repository.saveVariant(m, value).catch(() => undefined)
           },
-          cycle() {
+          cycle(direction: 1 | -1 = 1) {
             const variants = this.list()
             if (variants.length === 0) return
-            this.set(cycleModelVariant(this.current(), variants))
+            this.set(cycleModelVariant(this.current(), variants, direction))
           },
         },
       }

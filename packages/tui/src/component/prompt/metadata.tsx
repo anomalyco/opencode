@@ -1,4 +1,4 @@
-import { RGBA, TextAttributes, type BoxRenderable } from "@opentui/core"
+import { MouseButton, RGBA, TextAttributes, type BoxRenderable } from "@opentui/core"
 import { useTerminalDimensions } from "../../util/terminal-dimensions"
 import { createMemo, createSignal, Show } from "solid-js"
 import { useTheme } from "../../context/theme"
@@ -19,11 +19,21 @@ export function PromptMetadataRow(props: {
   agentAlpha: number
   modelAlpha: number
   variantAlpha: number
+  /** Opens the model picker. */
+  onModelSelect?: () => void
+  /** Cycles the recent models, as the model-cycle keybind does. */
+  onModelCycle?: (direction: 1 | -1) => void
+  /** Opens the variant picker. */
+  onVariantSelect?: () => void
+  /** Cycles the model's variants. */
+  onVariantCycle?: (direction: 1 | -1) => void
 }) {
   const theme = useTheme()
   const dimensions = useTerminalDimensions()
   // The row's own width once laid out: beside the session tabs the prompt is narrower than the terminal.
   const [measured, setMeasured] = createSignal<number>()
+  const [modelHovered, setModelHovered] = createSignal(false)
+  const [variantHovered, setVariantHovered] = createSignal(false)
   const layout = createMemo(() => {
     if (props.mode === "shell") return { agent: props.agent ?? "Shell", model: "" }
     return promptMetadataLayout({
@@ -70,6 +80,18 @@ export function PromptMetadataRow(props: {
               wrapMode="none"
               truncate
               fg={fade(props.muted ? theme.text.muted : theme.text.base, props.modelAlpha)}
+              attributes={modelHovered() ? TextAttributes.UNDERLINE : TextAttributes.NONE}
+              onMouseOver={() => setModelHovered(true)}
+              onMouseOut={() => setModelHovered(false)}
+              onMouseUp={(event) => {
+                event.stopPropagation()
+                if (event.button !== MouseButton.LEFT) return
+                props.onModelSelect?.()
+              }}
+              onMouseScroll={(event) => {
+                event.stopPropagation()
+                props.onModelCycle?.(event.scroll?.direction === "up" ? -1 : 1)
+              }}
             >
               {layout().model}
             </text>
@@ -88,8 +110,25 @@ export function PromptMetadataRow(props: {
                   </text>
                   <text
                     flexShrink={0}
-                    fg={fade(theme.text.feedback.warning.base, props.variantAlpha)}
-                    attributes={TextAttributes.BOLD}
+                    fg={fade(
+                      variant() === "default" ? theme.text.muted : theme.text.feedback.warning.base,
+                      props.variantAlpha,
+                    )}
+                    attributes={
+                      (variant() === "default" ? TextAttributes.NONE : TextAttributes.BOLD) |
+                      (variantHovered() ? TextAttributes.UNDERLINE : TextAttributes.NONE)
+                    }
+                    onMouseOver={() => setVariantHovered(true)}
+                    onMouseOut={() => setVariantHovered(false)}
+                    onMouseUp={(event) => {
+                      event.stopPropagation()
+                      if (event.button !== MouseButton.LEFT) return
+                      props.onVariantSelect?.()
+                    }}
+                    onMouseScroll={(event) => {
+                      event.stopPropagation()
+                      props.onVariantCycle?.(event.scroll?.direction === "up" ? -1 : 1)
+                    }}
                   >
                     {variant()}
                   </text>
