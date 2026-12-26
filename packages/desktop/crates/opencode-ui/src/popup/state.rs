@@ -205,7 +205,7 @@ fn open_boxed<S: PopupHost + 'static>(
         }
         return;
     }
-    open_drawn_inner(s, menu, None, anchor, tx, pick);
+    open_drawn_inner(s, menu, None, anchor, tx, pick, true);
 }
 
 /// [`open`], drawn in the window on every platform.
@@ -216,7 +216,20 @@ pub fn open_drawn<S: PopupHost + 'static>(
     tx: &mut Tx,
     pick: impl FnOnce(&mut S, Option<&str>, &mut Tx) + 'static,
 ) {
-    open_drawn_inner(s, menu, None, anchor.into(), tx, Box::new(pick));
+    open_drawn_inner(s, menu, None, anchor.into(), tx, Box::new(pick), true);
+}
+
+/// [`open_drawn`] without taking keyboard focus: the host's active field keeps focus and, on
+/// touch, the soft keyboard and its selection stay alive while the menu is open. Used for touch
+/// text-field menus, whose picks still reach the field because it was never blurred.
+pub fn open_drawn_passive<S: PopupHost + 'static>(
+    s: &mut S,
+    menu: Menu,
+    anchor: impl Into<PopupAnchor>,
+    tx: &mut Tx,
+    pick: impl FnOnce(&mut S, Option<&str>, &mut Tx) + 'static,
+) {
+    open_drawn_inner(s, menu, None, anchor.into(), tx, Box::new(pick), false);
 }
 
 /// [`open_drawn`] with rows `rows` builds: picking an `Item::keep_open` row runs `toggle` with
@@ -231,7 +244,7 @@ pub fn open_drawn_live<S: PopupHost + 'static>(
     pick: impl FnOnce(&mut S, Option<&str>, &mut Tx) + 'static,
 ) {
     let initial = rows(s);
-    open_drawn_inner(s, initial, None, anchor.into(), tx, Box::new(pick));
+    open_drawn_inner(s, initial, None, anchor.into(), tx, Box::new(pick), true);
     if let Some(shown) = s.popup_mut().shown.as_mut() {
         shown.live = Some(Live { rows: Rc::new(rows), toggle: Rc::new(toggle) });
     }
@@ -266,7 +279,7 @@ pub fn open_searchable<S: PopupHost + 'static>(
         rows: Rc::new(rows),
         field: None,
     };
-    open_drawn_inner(s, initial, Some(search), anchor.into(), tx, Box::new(pick));
+    open_drawn_inner(s, initial, Some(search), anchor.into(), tx, Box::new(pick), true);
 }
 
 /// A drawn menu under a field that edits a value as it's typed rather than filtering its rows,
@@ -313,7 +326,7 @@ fn open_with_field_boxed<S: PopupHost + 'static>(
     tx: &mut Tx,
     pick: PickFn<S>,
 ) {
-    open_drawn_inner(s, initial, Some(search), anchor, tx, pick);
+    open_drawn_inner(s, initial, Some(search), anchor, tx, pick, true);
     s.popup_mut().query = TextEdit::new(value);
 }
 
@@ -325,16 +338,18 @@ fn open_drawn_inner<S: PopupHost + 'static>(
     anchor: PopupAnchor,
     tx: &mut Tx,
     pick: PickFn<S>,
+    takes_focus: bool,
 ) {
     let has_search = search.is_some();
     // An editing field leaves focus to the menu, as Kobalte's menu takes it when it opens.
     let field_takes_keys = search.as_ref().is_some_and(|x| x.field.is_none());
-    let plan = ops::begin_open_drawn(s, menu, has_search, field_takes_keys, &anchor, tx);
+    let plan = ops::begin_open_drawn(s, menu, has_search, field_takes_keys, takes_focus, &anchor, tx);
     s.popup_mut().shown = Some(Shown {
         menu: plan.menu,
         anchor,
         active: plan.active,
         subs: Vec::new(),
+        takes_focus,
         opened: plan.opened,
         search,
         highlight: None,

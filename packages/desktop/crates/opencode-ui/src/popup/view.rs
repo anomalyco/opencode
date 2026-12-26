@@ -41,6 +41,7 @@ mod ops {
         fn over_modal(&self) -> bool;
         fn hairline(&self) -> f32;
         fn holds_focus(&self) -> bool;
+        fn takes_focus(&self) -> bool;
         fn edits(&self) -> bool;
         fn max_width(&self) -> Option<f32>;
         fn search_rows(&self) -> Option<Menu>;
@@ -81,6 +82,9 @@ mod ops {
         }
         fn holds_focus(&self) -> bool {
             self.popup().holds_focus()
+        }
+        fn takes_focus(&self) -> bool {
+            self.popup().takes_focus()
         }
         fn edits(&self) -> bool {
             self.popup().edits()
@@ -136,6 +140,7 @@ struct BuildSpec<'a> {
     level: usize,
     search_placeholder: Option<&'a str>,
     at_point: bool,
+    focusable_rows: bool,
 }
 
 fn surface_handlers<S: PopupHost + 'static>() -> SurfaceHandlers {
@@ -212,6 +217,7 @@ fn view_ops(s: &dyn ops::ViewOps, p: &Pal, h: &ViewHandlers) -> Vec<El> {
             level: 0,
             search_placeholder: shown.search_placeholder,
             at_point,
+            focusable_rows: s.takes_focus(),
         },
         &h.surface,
     );
@@ -242,6 +248,7 @@ fn view_ops(s: &dyn ops::ViewOps, p: &Pal, h: &ViewHandlers) -> Vec<El> {
                 level: k + 1,
                 search_placeholder: None,
                 at_point: false,
+                focusable_rows: s.takes_focus(),
             },
             &h.surface,
         );
@@ -310,7 +317,7 @@ pub(super) fn surface_impl<S: PopupHost + 'static>(p: &Pal, menu: &Menu, active:
         None,
         p,
         menu,
-        BuildSpec { active, open: None, level: 0, search_placeholder: None, at_point: false },
+        BuildSpec { active, open: None, level: 0, search_placeholder: None, at_point: false, focusable_rows: true },
         &surface_handlers::<S>(),
     )
 }
@@ -395,7 +402,7 @@ fn build_ops(
     let search_el = s
         .zip(spec.search_placeholder)
         .map(|(host, placeholder)| host.search_field(p, placeholder));
-    let takes_keys = s.is_some_and(|host| spec.search_placeholder.is_none() || host.holds_focus());
+    let takes_keys = s.is_some_and(|host| host.holds_focus());
     let watch_leave = !nested && s.is_some_and(|host| host.edits());
     let surface = (h.make_surface)(
         p,
@@ -419,6 +426,7 @@ fn build_ops(
             level,
             has_search: spec.search_placeholder.is_some(),
             at_point: spec.at_point,
+            focusable_rows: spec.focusable_rows,
             max_width: s.and_then(|host| host.max_width()),
             search_el,
             surface,

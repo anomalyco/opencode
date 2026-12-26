@@ -33,7 +33,7 @@ mod view;
 pub use keys::key;
 pub use menu::{Indicator, Item, Menu};
 pub use rune::{Align, PopupAnchor, PopupItem, PopupMenu, Side};
-pub use state::{dismiss, dismiss_by_keys, open, open_drawn, open_drawn_live, open_searchable, open_with_field, poll, set_highlight};
+pub use state::{dismiss, dismiss_by_keys, open, open_drawn, open_drawn_live, open_drawn_passive, open_searchable, open_with_field, poll, set_highlight};
 pub use trigger::{MenuButton, dots_menu_button, dots_menu_button_face, menu_button};
 pub use view::{surface, view};
 
@@ -191,6 +191,9 @@ pub(super) struct Shown<S> {
     /// The submenus open beside their rows, outermost first: one opened from the root's row,
     /// then one from a row of that, and so on.
     pub(super) subs: Vec<SubOpen>,
+    /// Whether the menu opened as a focus-taking menu. A passive menu (touch text-field menus)
+    /// stays visible without stealing keyboard focus from the active text field.
+    pub(super) takes_focus: bool,
     /// How it opened and from what: where focus goes as it closes.
     pub(super) opened: focus::Opened,
     /// Live search builder when opened with [`open_searchable`].
@@ -216,8 +219,9 @@ impl<S> Clone for Live<S> {
 impl<S> Shown<S> {
     /// Whether the open menu takes focus, as Kobalte's do: not one whose search field keeps it.
     /// A menu under an editing field takes it as any menu does; the field takes it when pressed.
+    /// A passive menu never takes focus.
     pub(super) fn holds_focus(&self) -> bool {
-        self.search.as_ref().is_none_or(|x| x.field.is_some())
+        self.takes_focus && self.search.as_ref().is_none_or(|x| x.field.is_some())
     }
 
     /// The menu at `level`: the root (0), or the submenu open that deep.
@@ -317,6 +321,11 @@ impl<S> Popup<S> {
     /// A menu showing now holds the keyboard (Kobalte's focus their items, outside every pane).
     pub fn holds_focus(&self) -> bool {
         self.shown.as_ref().is_some_and(Shown::holds_focus)
+    }
+
+    /// Whether the menu showing now opened as a focus-taking menu (not a passive touch menu).
+    pub fn takes_focus(&self) -> bool {
+        self.shown.as_ref().is_some_and(|m| m.takes_focus)
     }
 
     /// The menu showing now is one under an editing field ([`open_with_field`]).

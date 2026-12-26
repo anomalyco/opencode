@@ -95,6 +95,7 @@ pub(super) fn prepare_open_drawn(
     menu: Menu,
     has_search: bool,
     field_takes_keys: bool,
+    takes_focus: bool,
     anchor: &PopupAnchor,
     tx: &mut Tx,
 ) -> OpenDrawnPlan {
@@ -132,15 +133,14 @@ pub(super) fn prepare_open_drawn(
     if let Some(id) = menu.selected.as_deref() {
         tx.scroll_into_view(row_key(id));
     }
-    let remembered = menu
-        .remembers_focus
+    let remembered = (takes_focus && menu.remembers_focus)
         .then(|| {
             tx.focused()
                 .filter(|k| !k.starts_with('#'))
                 .map(str::to_owned)
         })
         .flatten();
-    let focus_target = (!field_takes_keys).then(|| {
+    let focus_target = (takes_focus && !field_takes_keys).then(|| {
         let lit = active
             .filter(|_| modality == focus::Modality::Keyboard)
             .and_then(|n| key_at(&menu, n));
@@ -486,15 +486,18 @@ pub(super) fn begin_open_drawn(
     menu: Menu,
     has_search: bool,
     field_takes_keys: bool,
+    takes_focus: bool,
     anchor: &PopupAnchor,
     tx: &mut Tx,
 ) -> OpenDrawnPlan {
     s.close(None, focus::Reason::Outside, tx);
-    let mut plan = prepare_open_drawn(menu, has_search, field_takes_keys, anchor, tx);
+    let mut plan = prepare_open_drawn(menu, has_search, field_takes_keys, takes_focus, anchor, tx);
     // The search field takes the keys while it's open, as Desktop's does once it opens; any
-    // other menu takes focus itself.
+    // other menu takes focus itself. A passive touch field menu keeps the field's focus.
     s.init_open_fields(field_takes_keys, plan.remembered.take());
-    s.on_focus_taken();
+    if takes_focus {
+        s.on_focus_taken();
+    }
     if let Some((key, ring)) = plan.focus_target.take() {
         tx.focus(key, ring);
     }

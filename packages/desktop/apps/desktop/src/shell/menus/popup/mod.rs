@@ -123,12 +123,19 @@ fn on_rune_field_menu_impl(s: &mut App, req: rune::FieldMenuRequest, tx: &mut ru
     let seq = s.kernel.slots.untracked(&FALLBACK_SEQ).field.wrapping_add(1).max(1);
     s.kernel.slots.get_mut(&FALLBACK_SEQ).field = seq;
     tx.instant();
-    open_drawn(s, menu, anchor, tx, move |s: &mut App, picked: Option<&str>, tx: &mut rune::Tx| {
+    let pick = move |s: &mut App, picked: Option<&str>, tx: &mut rune::Tx| {
         if s.kernel.slots.untracked(&FALLBACK_SEQ).field == seq {
             s.kernel.slots.get_mut(&FALLBACK_SEQ).field = 0;
             tx.resolve_field_menu(picked);
         }
-    });
+    };
+    // On touch the field menu must not take focus from the active field: blurring the hidden
+    // input would dismiss the soft keyboard and cancel the selection that opened the menu.
+    if opencode_ui::style::touch_controls() {
+        open_drawn_passive(s, menu, anchor, tx, pick);
+    } else {
+        open_drawn(s, menu, anchor, tx, pick);
+    }
 }
 
 /// Fills in standard platform shortcut labels on Rune's built-in edit items (`cut`, `copy`,
@@ -173,7 +180,7 @@ fn with_default_edit_shortcuts(popup: &PopupMenu) -> PopupMenu {
 #[allow(unused_imports)]
 pub use opencode_ui::popup::{
     Align, Item, Menu, MenuButton, NATIVE, PRESS_ON_DOWN, PopupAnchor, PopupItem, PopupMenu, Side,
-    dismiss, dismiss_by_keys, key, menu_button, open, open_drawn, open_searchable, open_with_field, poll, view,
+    dismiss, dismiss_by_keys, key, menu_button, open, open_drawn, open_drawn_passive, open_searchable, open_with_field, poll, view,
 };
 
 /// `menu` as a drawn surface, row `active` lit (specialized to [`App`] for storybook previews).
