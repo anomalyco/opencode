@@ -17,6 +17,7 @@ import { SessionRecord } from "../sync/record.js"
 import { Checkpoints } from "../sync/checkpoints.js"
 import { SyncDecision } from "../sync/decide.js"
 import { CatchUp } from "../sync/catch-up.js"
+import { ConvertClaudeStream } from "../language-model/convert-claude-stream.js"
 import { ConvertToClaudeMessage } from "../language-model/convert-to-claude-message.js"
 import { PendingTools } from "../tools/pending.js"
 import { ToolNames } from "../tools/names.js"
@@ -61,6 +62,7 @@ interface Entry {
   requests: number
   process?: LiveProcess
   record?: SessionRecord.Record
+  resumeAt?: string
   configDir?: string
   idle?: Fiber.Fiber<void, never>
   active?: Fiber.Fiber<unknown, unknown>
@@ -203,6 +205,7 @@ export function registry() {
                   pending,
                   persist: request.sessionID !== undefined,
                   resume: entry.record?.claudeSessionID,
+                  resumeAt: entry.resumeAt,
                 }),
               ),
             )
@@ -294,7 +297,7 @@ export function registry() {
         if (
           message.type === "assistant" &&
           message.parent_tool_use_id === null &&
-          !message.error &&
+          !ConvertClaudeStream.isSyntheticAssistant(message) &&
           !seen.has(message.uuid)
         ) {
           seen.add(message.uuid)
@@ -367,6 +370,7 @@ export function registry() {
               })
             : undefined
         entry.record = { claudeSessionID: session.id, history, interrupted: interrupted && !completed }
+        entry.resumeAt = undefined
         yield* records.set(request.sessionID, entry.record, request.connection?.CLAUDE_CONFIG_DIR)
       })
 
@@ -415,6 +419,9 @@ export function registry() {
         claudeMessageID: checkpoint.claudeMessageID ? fork.messages.get(checkpoint.claudeMessageID) : undefined,
       }))
       entry.record = { claudeSessionID: fork.sessionID, history }
+      // Resuming a fork that ends on a user or tool_result entry makes Claude Code append a synthetic
+      // "No response requested." assistant message and send it to the model; slicing at the boundary drops it.
+      entry.resumeAt = boundary.role === "assistant" ? undefined : fork.messages.get(boundary.messageID)
       return boundary.start
     }, Effect.uninterruptible)
 
@@ -449,7 +456,10 @@ export function registry() {
       }
 
       const configDir = request.connection?.CLAUDE_CONFIG_DIR
-      if (entry.configDir !== configDir) entry.record = undefined
+      if (entry.configDir !== configDir) {
+        entry.record = undefined
+        entry.resumeAt = undefined
+      }
       entry.configDir = configDir
       if (!entry.record) entry.record = yield* records.get(request.sessionID, configDir)
       const decision = SyncDecision.decide(request.prompt, entry.record)
@@ -458,6 +468,7 @@ export function registry() {
           yield* stop(entry)
           const previous = entry.record
           entry.record = undefined
+          entry.resumeAt = undefined
           if (decision.kind === "changed") return yield* branch(entry, request, previous)
           if (!previous) return yield* snapshot(entry, request)
           return decision.start
@@ -467,6 +478,7 @@ export function registry() {
         const exists = yield* attempt(() => input.io.sessionExists(sessionID, configDir))
         if (exists) return decision.start
         entry.record = undefined
+        entry.resumeAt = undefined
         return 0
       })
 
@@ -479,6 +491,7 @@ export function registry() {
         if (!result) {
           yield* stop(entry)
           entry.record = undefined
+          entry.resumeAt = undefined
           return { start: 0, continuation: undefined }
         }
         continuation.results.push({ id, result })

@@ -6,7 +6,7 @@ import type { SessionRecord } from "./record.js"
 
 export function decide(prompt: LanguageModelV3Prompt, record?: SessionRecord.Record) {
   const saved = record?.history ?? []
-  const groups = Fingerprint.groups(prompt, record?.interrupted ? saved : undefined)
+  const groups = Fingerprint.groups(prompt, saved)
   if (saved.length === 0) return { kind: "fresh", start: 0 } as const
 
   let matched = 0
@@ -25,7 +25,7 @@ export function decide(prompt: LanguageModelV3Prompt, record?: SessionRecord.Rec
     matched++
   }
   const start = groups[matched]?.start ?? prompt.length
-  if (record?.interrupted && start === prompt.length) return { kind: "changed", start: 0 } as const
+  if (start === prompt.length) return { kind: "changed", start: 0 } as const
   const missed = groups.slice(matched)
   const kind = missed.some((group) => group.role !== "user") ? "catch-up" : "continue"
   return { kind, start } as const
@@ -36,7 +36,14 @@ export function boundary(prompt: LanguageModelV3Prompt, record?: SessionRecord.R
   const groups = Fingerprint.groups(prompt)
   const history = record?.history ?? []
   const pending = new Set<string>()
-  let found: { messageID: string; start: number; history: readonly SessionRecord.Checkpoint[] } | undefined
+  let found:
+    | {
+        messageID: string
+        role: Fingerprint.Group["role"]
+        start: number
+        history: readonly SessionRecord.Checkpoint[]
+      }
+    | undefined
   for (let i = 0; i < groups.length; i++) {
     const group = groups[i]!
     // Undo can resubmit identical input; keep the current user group for the new turn.
@@ -51,7 +58,12 @@ export function boundary(prompt: LanguageModelV3Prompt, record?: SessionRecord.R
       }
     }
     if (checkpoint.claudeMessageID && pending.size === 0) {
-      found = { messageID: checkpoint.claudeMessageID, start: group.end, history: history.slice(0, i + 1) }
+      found = {
+        messageID: checkpoint.claudeMessageID,
+        role: group.role,
+        start: group.end,
+        history: history.slice(0, i + 1),
+      }
     }
   }
   return found

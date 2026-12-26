@@ -123,6 +123,7 @@ export async function session(input: {
   // Side calls run without saving a transcript
   readonly persist: boolean
   readonly resume?: string
+  readonly resumeAt?: string
 }): Promise<Options> {
   const options: Options = {
     ...base(input),
@@ -148,6 +149,7 @@ export async function session(input: {
   }
   if (input.resume !== undefined) {
     options.resume = input.resume
+    if (input.resumeAt !== undefined) options.resumeSessionAt = input.resumeAt
     return options
   }
   options.sessionId = crypto.randomUUID()
