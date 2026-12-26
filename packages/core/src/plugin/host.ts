@@ -123,17 +123,20 @@ export const makeFactory = Effect.fn("PluginHost.makeFactory")(function* (plugin
   }
 
   // Pending permissions live in the Location that owns their Session, like the HTTP routes resolve them.
+  // `idle` answers for a Location that isn't loaded instead of booting it, as the HTTP list route does.
   const sessionPermissions = <A, E>(
     sessionID: string,
     use: (permission: Permission.Interface) => Effect.Effect<A, E>,
+    idle?: () => A,
   ) =>
     Schema.decodeUnknownEffect(Session.ID)(sessionID).pipe(
       Effect.flatMap(sessions.get),
-      Effect.flatMap((session) =>
-        isCurrentLocation(session.location)
-          ? use(permission)
-          : Effect.flatMap(Permission.Service, use).pipe(Effect.provide(locations.get(session.location))),
-      ),
+      Effect.flatMap((session) => {
+        if (isCurrentLocation(session.location)) return use(permission)
+        const owner = Effect.flatMap(Permission.Service, use).pipe(Effect.provide(locations.get(session.location)))
+        if (!idle) return owner
+        return Effect.flatMap(locations.has(session.location), (live) => (live ? owner : Effect.sync(idle)))
+      }),
     )
   const ownedPermission = (permission: Permission.Interface, sessionID: string, requestID: string) =>
     permission
@@ -505,7 +508,13 @@ export const makeFactory = Effect.fn("PluginHost.makeFactory")(function* (plugin
     },
     permission: {
       hook: (name, callback) => hooks.register("permission", name, callback),
-      list: (input) => sessionPermissions(input.sessionID, (permission) => permission.forSession(input.sessionID)),
+      // Pending permissions live in memory, so a Location that isn't loaded has none.
+      list: (input) =>
+        sessionPermissions(
+          input.sessionID,
+          (permission) => permission.forSession(input.sessionID),
+          () => [],
+        ),
       get: sessionPermission,
       reply: (input) =>
         sessionPermissions(input.sessionID, (permission) =>

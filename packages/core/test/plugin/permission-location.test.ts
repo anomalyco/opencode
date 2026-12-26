@@ -60,3 +60,18 @@ it.live("plugins read and reply to pending permissions in the Location that owns
     expect(yield* owner.forSession(session.id)).toEqual([])
   }),
 )
+
+it.live("listing pending permissions does not boot a Location that isn't loaded", () =>
+  Effect.gen(function* () {
+    const plugins = yield* Plugin.Service
+    const locations = yield* LocationServiceMap.Service
+    const ref = Location.Ref.make({ directory: AbsolutePath.make((yield* tmpdirScoped()).path) })
+
+    const host = yield* PluginHost.make(plugins, "test")
+    const session = yield* host.session.create({ title: "Idle location", location: ref })
+    expect(yield* locations.has(ref)).toBe(false)
+
+    expect(yield* host.permission.list({ sessionID: session.id })).toEqual([])
+    expect(yield* locations.has(ref)).toBe(false)
+  }),
+)
