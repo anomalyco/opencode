@@ -1,6 +1,6 @@
 export * as ProviderRefresh from "./refresh.js"
 
-import { Context, Duration, Effect, Equal, Fiber, FiberHandle, Layer, Scope, Semaphore, Stream } from "effect"
+import { Context, Duration, Effect, Equal, Fiber, FiberHandle, Latch, Layer, Scope, Semaphore, Stream } from "effect"
 import { makeLocationNode } from "@opencode/util/effect/app-node"
 import { Bus } from "../../bus.js"
 import { Credential } from "../../credential.js"
@@ -18,6 +18,8 @@ export type Options = { readonly interval?: Duration.Input; readonly force?: boo
  * to load.
  */
 export interface Interface {
+  readonly beginDiscovery: (providerID: string) => Effect.Effect<Effect.Effect<void>, never, Scope.Scope>
+  readonly pendingDiscovery: (providerID: string) => Effect.Effect<Effect.Effect<void> | undefined>
   /** Registers how to reload `integrationID`'s provider config, until the scope closes. */
   readonly register: (integrationID: string, refresh: Effect.Effect<void>) => Effect.Effect<void, never, Scope.Scope>
   /** Runs the registered reload in the background, or does nothing while no plugin has registered one. */
@@ -31,7 +33,21 @@ const layer = Layer.effect(
   Effect.gen(function* () {
     const scope = yield* Effect.scope
     const refreshes = new Map<string, Effect.Effect<void>>()
+    const pending = new Map<string, Latch.Latch>()
     return Service.of({
+      beginDiscovery: (providerID) =>
+        Effect.acquireRelease(
+          Effect.sync(() => {
+            const latch = Latch.makeUnsafe()
+            pending.set(providerID, latch)
+            return Effect.sync(() => {
+              if (pending.get(providerID) === latch) pending.delete(providerID)
+              latch.openUnsafe()
+            })
+          }),
+          (done) => done,
+        ),
+      pendingDiscovery: (providerID) => Effect.sync(() => pending.get(providerID)?.await),
       register: (integrationID, refresh) =>
         Effect.acquireRelease(
           Effect.sync(() => {

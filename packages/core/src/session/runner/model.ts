@@ -3,13 +3,15 @@ export * as SessionRunnerModel from "./model.js"
 import { makeLocationNode } from "@opencode/util/effect/app-node"
 import type { LanguageModel } from "@opencode/ai/effect"
 import { Model } from "@opencode/schema/model"
-import { Context, Effect, Layer, Schema } from "effect"
+import { Context, Effect, Layer, Option, Schema, Stream } from "effect"
 import type { SessionRequestKind } from "@opencode/plugin/effect/session"
 import { Agent } from "../../agent.js"
+import { Bus } from "../../bus.js"
 import { Identity } from "../../identity.js"
 import { Integration } from "../../integration.js"
 import { ModelResolver } from "../../model-resolver.js"
 import { PluginHooks } from "../../plugin/hooks.js"
+import { ProviderRefresh } from "../../plugin/provider/refresh.js"
 import { Provider } from "../../provider.js"
 import { SessionSchema } from "../schema.js"
 import { SessionStore } from "../store.js"
@@ -95,24 +97,40 @@ const layer = Layer.effect(
     const hooks = yield* PluginHooks.Service
     const store = yield* SessionStore.Service
     const providers = yield* Provider.Service
+    const refreshes = yield* ProviderRefresh.Service
+    const bus = yield* Bus.Service
     const identities = yield* Identity.Service
     // Location plugins populate and filter the catalog asynchronously during layer startup.
     const select = Effect.fn("SessionRunnerModel.select")(function* (
       session: SessionSchema.Info,
       available: () => Effect.Effect<ReadonlyArray<Model.Info>>,
+      waitForDiscovery?: boolean,
     ) {
       const find = (ref: Model.Ref) =>
         available().pipe(
           Effect.map((models) => models.find((model) => model.providerID === ref.providerID && model.id === ref.id)),
         )
       if (session.model) {
-        const info = yield* find(session.model)
-        if (info) return { info, variant: session.model.variant }
+        const ref = session.model
+        const pending = waitForDiscovery && (yield* refreshes.pendingDiscovery(ref.providerID))
+        const lookup = Effect.suspend(() => find(ref))
+        const info = yield* lookup
+        if (info) return { info, variant: ref.variant }
+        if (pending) {
+          const discovered = yield* bus.subscribe(Model.Event.Updated).pipe(
+            Stream.mapEffect(() => lookup),
+            Stream.filter((model) => model !== undefined),
+            Stream.runHead,
+            Effect.map(Option.getOrUndefined),
+            Effect.race(pending.pipe(Effect.andThen(lookup))),
+          )
+          if (discovered) return { info: discovered, variant: ref.variant }
+        }
         // A provider that uses an identity has no models while it is signed out, so it asks for the sign-in, as chat does.
-        const named = (yield* providers.get(session.model.providerID))?.experimental?.identity
+        const named = (yield* providers.get(ref.providerID))?.experimental?.identity
         if (named !== undefined)
           yield* identities.token(named).pipe(Effect.mapError((cause) => new Integration.AuthorizationError({ cause })))
-        return yield* new ModelUnavailableError({ providerID: session.model.providerID, modelID: session.model.id })
+        return yield* new ModelUnavailableError({ providerID: ref.providerID, modelID: ref.id })
       }
       const agent = (yield* agents.select(session.agent)).info?.model
       const preferred = agent && (yield* find(agent))
@@ -129,7 +147,7 @@ const layer = Layer.effect(
     return Service.of({
       select,
       resolve: Effect.fn("SessionRunnerModel.resolve")(function* (session, available, request) {
-        const selected = yield* select(session, available)
+        const selected = yield* select(session, available, true)
         const ref = Model.Ref.make({
           providerID: selected.info.providerID,
           id: selected.info.id,
@@ -155,5 +173,14 @@ const layer = Layer.effect(
 export const node = makeLocationNode({
   service: Service,
   layer,
-  deps: [ModelResolver.node, Agent.node, PluginHooks.node, SessionStore.node, Provider.node, Identity.node],
+  deps: [
+    ModelResolver.node,
+    Agent.node,
+    PluginHooks.node,
+    SessionStore.node,
+    Provider.node,
+    Identity.node,
+    ProviderRefresh.node,
+    Bus.node,
+  ],
 })
