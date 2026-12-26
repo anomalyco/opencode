@@ -109,7 +109,7 @@ const transform = (service: Tool.Interface, tools: Readonly<Record<string, Info>
     Object.entries(tools).forEach(([name, tool]) => editor.add({ ...tool, name, options: options ?? tool.options })),
   )
 
-describe("Code Mode path and Bun", () => {
+describe("Code Mode globals", () => {
   const types = Effect.fnUntraced(function* (full: boolean) {
     const tools = yield* Tool.Service
     const snapshot = yield* tools.snapshot(undefined, {
@@ -134,9 +134,9 @@ describe("Code Mode path and Bun", () => {
     }),
   )
 
-  it.effect("are available with full_codemode", () =>
+  it.effect("expose Bun without path under full_codemode", () =>
     Effect.gen(function* () {
-      expect(yield* types(true)).toEqual(["object", "object"])
+      expect(yield* types(true)).toEqual(["undefined", "object"])
     }),
   )
 })

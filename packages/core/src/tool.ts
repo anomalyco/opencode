@@ -100,7 +100,7 @@ export interface Policy {
 export interface SnapshotOptions {
   /** How this request runs Code Mode; plain Code Mode by default. */
   readonly mode?: CodeModeTool.Mode
-  /** The session's Location and file services, which full Code Mode's `path` and `Bun` globals act through. */
+  /** The session's Location and file services, which full Code Mode's `Bun` global acts through. */
   readonly services?: Context.Context<CodeModeTool.Services>
   /** What `opencode://` fetch sends requests through; see the `opencode_api` flag. */
   readonly api?: Context.Context<CodeModeTool.Api>
