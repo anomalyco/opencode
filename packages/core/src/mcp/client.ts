@@ -39,6 +39,7 @@ import {
   Duration,
   Effect,
   Exit,
+  Fiber,
   Option,
   PlatformError,
   Queue,
@@ -338,7 +339,7 @@ export interface Connection {
   readonly skills: Skills | undefined
   readonly onClose: (callback: (reason: string) => void) => void
   readonly onSessionExpired: (callback: () => void) => void
-  readonly onToolsChanged: (callback: () => void) => void
+  readonly onToolsChanged: (callback: () => Fiber.Fiber<void> | void) => void
   readonly onPromptsChanged: (callback: () => void) => void
   readonly onResourcesChanged: (callback: () => void) => void
 }
@@ -425,6 +426,7 @@ export const connect = Effect.fnUntraced(function* (options: ConnectOptions) {
   const timeout: (typeof ConfigMCP.Server.Type)["timeout"] =
     target.type === "attached" ? { execution: ATTACHED_EXECUTION_TIMEOUT } : target.config.timeout
   const protocol = target.type === "attached" ? (target.protocol ?? "legacy") : (target.config.protocol ?? "auto")
+  let toolsRefresh: Fiber.Fiber<void> | void
   // A change announced before its consumer registers (e.g. during the first list) is replayed on registration.
   const missed = new Set<"tools" | "prompts" | "resources">()
   const changed: Record<"tools" | "prompts" | "resources", () => void> = {
@@ -1170,6 +1172,8 @@ export const connect = Effect.fnUntraced(function* (options: ConnectOptions) {
           ),
           Effect.mapError(failure),
           Effect.tapError((error) => Effect.logWarning("failed to call MCP tool", { server, error: error.message })),
+          // Settle tool changes announced before this response so the next step sees the new catalog.
+          Effect.tap(() => (toolsRefresh ? Fiber.await(toolsRefresh) : Effect.void)),
           Effect.map(toCallToolResult),
         )
       },
@@ -1179,7 +1183,10 @@ export const connect = Effect.fnUntraced(function* (options: ConnectOptions) {
       onSessionExpired: (callback) => {
         session.expired = callback
       },
-      onToolsChanged: (callback) => onChanged("tools", callback),
+      onToolsChanged: (callback) =>
+        onChanged("tools", () => {
+          toolsRefresh = callback()
+        }),
       onPromptsChanged: (callback) => onChanged("prompts", callback),
       onResourcesChanged: (callback) => onChanged("resources", callback),
     }

@@ -51,7 +51,9 @@ describe("MCP list-changed listen", () => {
         directory: import.meta.dir,
       })
       const changes = { count: 0 }
-      connection.onToolsChanged(() => changes.count++)
+      connection.onToolsChanged(() => {
+        changes.count++
+      })
       yield* reached(() => listens.length === 1)
 
       yield* Effect.promise(() => reply(listens[0], {}))
@@ -102,10 +104,14 @@ describe("MCP list-changed listen", () => {
       })
       yield* connection.tools()
       const changes = { count: 0 }
-      connection.onToolsChanged(() => changes.count++)
+      connection.onToolsChanged(() => {
+        changes.count++
+      })
       expect(changes.count).toBe(1)
       // Replayed once: registering again does not announce the change a second time.
-      connection.onToolsChanged(() => changes.count++)
+      connection.onToolsChanged(() => {
+        changes.count++
+      })
       expect(changes.count).toBe(1)
     }),
   )
