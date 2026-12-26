@@ -1471,6 +1471,37 @@ Output: &lt;/recent-context
     expect(lower(first, undefined)).toEqual([{ type: "reasoning", text: "Visible thought", native }])
     expect(lower(first, Credential.ID.make("cred_second"))).toEqual([{ type: "reasoning", text: "Visible thought" }])
   })
+
+  test("withholds untagged Copilot items from a stored credential without losing the reply", () => {
+    const ref = Model.Ref.make({ ...model, providerID: Provider.ID.githubCopilot })
+    const current = Credential.ID.make("cred_current")
+    const reply = (credentialID?: Credential.ID) =>
+      SessionMessage.Assistant.make({
+        id: id(credentialID ?? "legacy"),
+        type: "assistant",
+        agent: build,
+        model: ref,
+        credentialID,
+        content: [
+          SessionMessage.AssistantReasoning.make({
+            type: "reasoning",
+            text: "",
+            native: { itemId: "rs_1", reasoningEncryptedContent: "opaque" },
+          }),
+          SessionMessage.AssistantText.make({ type: "text", text: "Done", native: { itemId: "msg_1" } }),
+        ],
+        finish: "stop",
+        time: { created, completed: created },
+      })
+    const messages = toLLMMessages([reply(), reply(current)], ref, "openai", undefined, current)
+    expect(messages[0]?.content).toEqual([{ type: "text", text: "Done" }])
+    expect(messages[1]?.content).toMatchObject([
+      { type: "reasoning", native: { openai: { itemId: "rs_1", reasoningEncryptedContent: "opaque" } } },
+      { type: "text", native: { openai: { itemId: "msg_1" } } },
+    ])
+    expect(toLLMMessages([reply()], ref, "openai")[0]?.content).toEqual(messages[1]?.content)
+  })
+
   test("drops assistant text provider state across model changes, aborts, and provider failures", () => {
     const switched = toLLMMessages(
       [

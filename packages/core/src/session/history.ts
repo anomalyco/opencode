@@ -3,6 +3,7 @@ import { Message } from "@opencode/ai/effect"
 import { Effect, Option, Schema, SchemaGetter } from "effect"
 import type { Credential } from "@opencode/schema/credential"
 import type { Model } from "@opencode/schema/model"
+import { Provider } from "@opencode/schema/provider"
 import { SessionLegacy } from "@opencode/schema/session-legacy"
 import { isRecord } from "@opencode/util/record"
 import { Database } from "../database/database.js"
@@ -34,12 +35,17 @@ export const encodePart = Schema.encodeSync(SessionMessage.AssistantContent)
 export type Boundary = "latest" | "local" | { readonly ref: Model.Ref; readonly credentialID?: Credential.ID }
 
 /**
- * Provider state (item IDs, encrypted reasoning, signatures, native windows) belongs to the account that produced it,
- * so it is withheld only when both credentials are known and differ. A record from before credentials were recorded,
- * and a request served by an environment key or an identity token, replay as they always have.
+ * Copilot rejects items from another connection. A stored Copilot credential cannot claim
+ * untagged state from before the upgrade. Requests without a stored credential still replay as before.
  */
-export const sameCredential = (recorded: Credential.ID | undefined, current: Credential.ID | undefined) =>
-  recorded === undefined || current === undefined || recorded === current
+export const sameCredential = (
+  model: Model.Ref,
+  recorded: Credential.ID | undefined,
+  current: Credential.ID | undefined,
+) =>
+  current === undefined ||
+  recorded === current ||
+  (recorded === undefined && model.providerID !== Provider.ID.githubCopilot)
 
 /** A completed provider compaction, which replays `native.messages` instead of a summary. */
 export const isNativeCompaction = (
@@ -87,7 +93,7 @@ const replayable = (message: SessionMessage.Info, boundary: Boundary) =>
   (boundary !== "local" &&
     message.model?.providerID === boundary.ref.providerID &&
     message.model.id === boundary.ref.id &&
-    sameCredential(message.credentialID, boundary.credentialID) &&
+    sameCredential(boundary.ref, message.credentialID, boundary.credentialID) &&
     decodesWindow(message.native.messages))
 
 const latestCompaction = Effect.fnUntraced(function* (

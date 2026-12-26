@@ -262,7 +262,7 @@ const assistant = (
   const sameProvider = message.model.providerID === model.providerID
   const sameModel = sameProvider && message.model.id === model.id
   // Item IDs, encrypted reasoning and signatures belong to the model and the account that produced them.
-  const canReplay = sameModel && SessionHistory.sameCredential(message.credentialID, credentialID)
+  const canReplay = sameModel && SessionHistory.sameCredential(model, message.credentialID, credentialID)
   // A failed stream is retried from what had already happened: the local calls that ran and everything
   // before them. Cutting after a local call's result keeps the retried request from ending on an assistant
   // reply; hosted calls after it are provider-side reads, so the retry can redo them.
