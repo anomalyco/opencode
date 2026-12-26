@@ -64,6 +64,30 @@ it.live("returns LocationNotFoundError for a missing folder and recovers once it
   }),
 )
 
+it.live("returns LocationNotFoundError for a location directory with a NUL byte", () =>
+  Effect.gen(function* () {
+    const config = yield* Effect.acquireDisposable(Effect.promise(() => tmpdir("opencode-directory-nul-")))
+    const handler = yield* ServerFetch.make({ ...options, config: { directory: config.path } })
+    // The filesystem throws on a NUL byte instead of reporting the folder missing, which used to escape as a 500.
+    const directory = `${config.path}\u0000`
+    const requests = [
+      new Request(`http://opencode.local/api/agent?location%5Bdirectory%5D=${encodeURIComponent(directory)}`),
+      new Request("http://opencode.local/api/agent", {
+        headers: { "x-opencode-directory": encodeURIComponent(directory) },
+      }),
+    ]
+    for (const request of requests) {
+      const response = yield* Effect.promise(() => handler(request))
+      expect(response.status).toBe(404)
+      expect(yield* Effect.promise(() => response.json())).toEqual({
+        _tag: "LocationNotFoundError",
+        location: { directory },
+        message: `Location not found: ${directory}`,
+      })
+    }
+  }),
+)
+
 it.live("manages a session whose directory was deleted", () =>
   Effect.gen(function* () {
     const config = yield* Effect.acquireDisposable(Effect.promise(() => tmpdir("opencode-deleted-directory-")))

@@ -33,6 +33,7 @@ import {
   SessionBusyError,
   SkillNotFoundError,
 } from "@opencode/protocol/errors"
+import { storedAbsolutePath } from "@opencode/core/database/path"
 import { AbsolutePath } from "@opencode/core/schema"
 import { locationErrors } from "../location"
 import { failedMessageDecode, failedSnapshot, missingMessage, missingSession, skillLoadFailed } from "./session-error"
@@ -47,6 +48,19 @@ const promptErrors = {
 
 function missingForm(id: Form.ID) {
   return new FormNotFoundError({ id, message: `Form not found: ${id}` })
+}
+
+// Session and project rows only store absolute directories, and the filesystem throws on a NUL byte, so either
+// would otherwise reach the client as a 500.
+function requireStorableLocation(location: { readonly directory: string } | undefined) {
+  if (location === undefined) return Effect.void
+  if (storedAbsolutePath(location.directory) !== undefined && !location.directory.includes("\u0000")) return Effect.void
+  return Effect.fail(
+    new InvalidRequestError({
+      message: "location.directory must be an absolute path without NUL bytes",
+      field: "location",
+    }),
+  )
 }
 
 export const SessionHandler = HttpApiBuilder.group(Api, "server.session", (handlers) =>
@@ -147,6 +161,7 @@ export const SessionHandler = HttpApiBuilder.group(Api, "server.session", (handl
       .handle(
         "session.create",
         Effect.fnUntraced(function* (ctx) {
+          if (ctx.payload.parentID === undefined) yield* requireStorableLocation(ctx.payload.location)
           return {
             data: yield* session
               .create({
@@ -173,6 +188,7 @@ export const SessionHandler = HttpApiBuilder.group(Api, "server.session", (handl
       .handle(
         "session.import",
         Effect.fnUntraced(function* (ctx) {
+          yield* requireStorableLocation(ctx.payload.location)
           return {
             data: yield* transfer
               .import({
