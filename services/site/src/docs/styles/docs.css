@@ -11,6 +11,7 @@
 @import "../../component/language-picker.css";
 @import "../../component/site/github-link.css";
 @import "../../component/site/tap-targets.css";
+@import "../../component/site/underline-tabs.css";
 @import "../../component/site/docs-lockup.css";
 @import "../../component/site/nav-menus.css";
 @import "../../component/site/on-this-page.css";
@@ -299,14 +300,15 @@
   }
 }
 
-/* Beside the article the nav scrolls under the logo and lockup, and fades out at an edge while items
+/* Beside the article the nav scrolls under the logo row, its scroll area starting 14.5px below it
+   (midway to the first item's ink; the items keep their place), and fades out at an edge while items
    pass under it (client.ts sets data-fade-top and data-fade-bottom). Phones keep hard cuts. */
 @media (min-width: 60.0625rem) {
   [data-site] [data-component="sidebar"] > [data-component="section-nav"] {
     --fade: 2.5rem;
-    /* The nav is cap-trimmed, so it gives back the line above the first item for focus rings. */
-    margin-top: -4px;
-    padding-top: 4px;
+    --docs-sidebar-cut: calc(var(--top) + var(--logo-height) + 14.5px);
+    margin-top: calc(var(--docs-sidebar-cut) - var(--content-top));
+    padding-top: calc(var(--content-top) - var(--docs-sidebar-cut));
 
     &[data-fade-top] {
       mask-image: linear-gradient(to bottom, transparent, black var(--fade));
@@ -763,12 +765,19 @@
 /* The V1 notice (DocsLayout.tsx) sits inline above the article title so it stays clear of the
    fixed docs section links in the header row. */
 [data-site][data-page="docs"] [data-component="docs-version-notice"][data-variant] {
+  /* It scrolls with the page, under the fixed header band (no stacking of its own above it). */
   position: relative;
   top: auto;
+  z-index: auto;
   margin-bottom: 1.5rem;
 
   &::before {
     content: none;
+  }
+
+  /* The sentence keeps no prose margin, so it shares the bar's centre line with the V1 badge. */
+  p {
+    margin: 0;
   }
 
   @media (max-width: 60rem) {

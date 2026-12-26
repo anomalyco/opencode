@@ -364,6 +364,7 @@ export const dict = {
   "docs.version.label": "Doküman sürümü",
   "docs.version.latest": "(güncel)",
   "docs.version.latestDocs": "Güncel dokümanlar",
+  "docs.version.latestName": "En yeni",
   "docs.version.v1Docs": "V1 dokümanları",
   "docs.version.switch": "{{version}}, doküman sürümünü değiştir",
   "docs.version.notice": "Dokümanların önceki bir sürümünü görüntülüyorsunuz.",

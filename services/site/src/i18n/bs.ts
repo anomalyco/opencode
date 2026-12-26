@@ -44,6 +44,7 @@ export const dict = {
   "docs.version.label": "Verzija dokumentacije",
   "docs.version.latest": "(najnovija)",
   "docs.version.latestDocs": "Najnovija dokumentacija",
+  "docs.version.latestName": "Najnovije",
   "docs.version.v1Docs": "V1 dokumentacija",
   "docs.version.switch": "{{version}}, promijeni verziju dokumentacije",
   "docs.version.notice": "Gledate prethodnu verziju dokumentacije.",

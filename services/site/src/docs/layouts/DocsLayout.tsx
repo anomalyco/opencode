@@ -15,12 +15,12 @@ import { useI18n } from "~/context/i18n"
 import type { I18n } from "~/context/i18n-context"
 import { dir, parseLocale, route, tag, type Locale } from "~/lib/language"
 import { ogImage } from "~/lib/og"
-import { latestDocs, type DocsSet } from "../config"
+import { latestDocs, v1Docs, type DocsSet } from "../config"
 import { DocsFooter } from "../components/DocsFooter"
 import { DocsSearchDialog } from "../components/DocsSearchDialog"
 import { DocsNav } from "../components/DocsSidebar"
 import { docsCanonicalHref, docsHref, docsLocaleBase, docsLocaleHref, type DocsSection } from "../lib/navigation"
-import type { V1Locale } from "../lib/v1-navigation"
+import { v1Slug, type V1Locale } from "../lib/v1-navigation"
 import type { DocsHeading } from "../rehype-headings"
 
 /** The URLs of the docs' stylesheet (styles/docs.css) and browser script (client.ts). */
@@ -101,6 +101,22 @@ export function DocsLayout(props: {
     CLI: docsLocaleHref("cli", latestDocs, locale),
     Build: docsLocaleHref("build", latestDocs, locale),
     Console: docsLocaleHref("console", latestDocs, locale),
+  }
+  // On the V1 docs the tabs go to V1's own pages where it has them (its intro and its CLI page, in
+  // the page's language), else the latest docs. A V1 page's tab is the section its latest version is
+  // in (V1's TUI is the CLI's), else Overview.
+  const v1Locale = props.v1?.locale
+  const tabHrefs = v1Locale
+    ? {
+        ...sectionHrefs,
+        Docs: docsHref(v1Slug(v1Locale, "index"), v1Docs),
+        CLI: docsHref(v1Slug(v1Locale, "cli"), v1Docs),
+      }
+    : sectionHrefs
+  const tabSection = () => {
+    if (props.set.id !== "v1") return section.key
+    const latest = props.versions?.latest.slice(latestDocs.base.length).split("/")[0] ?? ""
+    return ["cli", "build", "api", "console"].includes(latest) ? latest : "docs"
   }
   const contents = props.headings
     .filter((heading) => heading.depth === 2 || heading.depth === 3)
@@ -204,10 +220,11 @@ export function DocsLayout(props: {
             <GitHubLink owner="topbar" />
           </header>
           <DocsSectionLinks
-            current={section.key}
+            current={tabSection()}
             v1={props.set.id === "v1"}
             v1Href={props.versions?.v1}
-            hrefs={sectionHrefs}
+            latestHref={props.versions?.latest}
+            hrefs={tabHrefs}
           />
 
           <div data-slot="frame">

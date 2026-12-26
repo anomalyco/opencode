@@ -360,6 +360,7 @@ export const dict = {
   "docs.version.label": "เวอร์ชันเอกสาร",
   "docs.version.latest": "(ล่าสุด)",
   "docs.version.latestDocs": "เอกสารล่าสุด",
+  "docs.version.latestName": "ล่าสุด",
   "docs.version.v1Docs": "เอกสาร V1",
   "docs.version.switch": "{{version}} สลับเวอร์ชันเอกสาร",
   "docs.version.notice": "คุณกำลังดูเอกสารเวอร์ชันก่อนหน้า",
