@@ -302,6 +302,30 @@ pub trait TimelineHost: Sized + 'static {
     fn context_menu(&mut self, at: images::menu::MenuAt, press: rune::PointerPress, tx: &mut Tx) {
         images::menu::open_default(self, at, press, tx);
     }
+    /// Extends Rune's selectable-text menu for message `message` in `session` (touch
+    /// long-press and selection context menu). The base menu already holds Rune's built-in
+    /// items; returning it unchanged keeps them only.
+    fn message_selection_menu(
+        &self,
+        _session: &str,
+        _message: &str,
+        _ctx: &rune::SelectionMenuContext,
+        menu: rune::PopupMenu,
+    ) -> rune::PopupMenu {
+        menu
+    }
+    /// Runs an item added by [`Self::message_selection_menu`]; Rune's built-in items do not
+    /// reach this callback. Returns whether the item was handled.
+    fn run_message_selection_menu_item(
+        &mut self,
+        _session: &str,
+        _message: &str,
+        _id: &str,
+        _ctx: &rune::SelectionMenuContext,
+        _tx: &mut Tx,
+    ) -> bool {
+        false
+    }
     /// Opens the file at `path` in its default app (an image's Open in Preview).
     fn open_file(&mut self, path: std::path::PathBuf) {
         images::menu::open_with_system(&path);

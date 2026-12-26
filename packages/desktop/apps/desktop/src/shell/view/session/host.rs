@@ -458,6 +458,25 @@ impl session_view::TimelineHost for App {
     fn context_menu(&mut self, at: session_view::images::menu::MenuAt, press: rune::PointerPress, tx: &mut Tx) {
         popup::context::open(self, at, press, tx);
     }
+    fn message_selection_menu(
+        &self,
+        session: &str,
+        message: &str,
+        ctx: &rune::SelectionMenuContext,
+        menu: rune::PopupMenu,
+    ) -> rune::PopupMenu {
+        popup::context::selection_menu(self, session, message, ctx, menu)
+    }
+    fn run_message_selection_menu_item(
+        &mut self,
+        session: &str,
+        message: &str,
+        id: &str,
+        ctx: &rune::SelectionMenuContext,
+        tx: &mut Tx,
+    ) -> bool {
+        popup::context::run_selection_menu_item(self, session, message, id, ctx, tx)
+    }
     fn code_links(
         &self,
         session: &str,
