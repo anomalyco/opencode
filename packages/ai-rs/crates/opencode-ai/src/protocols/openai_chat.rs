@@ -23,9 +23,9 @@ use crate::error::{AiError, AiErrorReason, ProviderProblem, Result};
 use crate::protocols::openai_freeform::{self, CustomToolSpec};
 use crate::protocols::prepare::apply_cache_policy;
 use crate::protocols::shared::{
-    CacheControlBudget, apply_openai_request_ttl, can_finalize_tools, flatten_tools, join_text,
-    json_number_f64, prompt_cache_key, subtract_tokens, sum_tokens, tool_call_from_json_text,
-    tool_result_text, wrapped_system_update,
+    CacheControlBudget, apply_openai_request_ttl, can_finalize_tools, flatten_tools,
+    generate_tool_call_id, join_text, json_number_f64, prompt_cache_key, subtract_tokens,
+    sum_tokens, tool_call_from_json_text, tool_result_text, wrapped_system_update,
 };
 use crate::protocols::shared::{places_markers, request_ttl};
 use crate::schema::events::{
@@ -2484,16 +2484,54 @@ impl ParserState {
 
         if let Some(finish) = choice_finish {
             if can_finalize_tools(finish.reason) && self.finish.is_none() {
+                // A gateway that merges frames, or a model that drops identity fields, can leave a call buffered
+                // without ever sending its `id` or `function.name`. A named call still finishes — a stream may omit
+                // ids entirely — while an unnamed one never becomes dispatchable, so it is dropped instead of
+                // failing the turn: nothing was emitted for it while it was buffered, and a tool-calls finish with
+                // no calls reads as an empty response.
                 if self
                     .tools
                     .values()
                     .any(|slot| matches!(slot, ToolSlot::Pending(_)))
                 {
-                    return Err(AiError::invalid_output(
-                        ADAPTER,
-                        "OpenAI Chat tool call delta is missing id or name",
-                        Some(raw_str.to_owned()),
-                    ));
+                    let buffered = std::mem::take(&mut self.tools);
+                    for (index, slot) in buffered {
+                        let pending = match slot {
+                            ToolSlot::Pending(pending) => pending,
+                            active => {
+                                self.tools.insert(index, active);
+                                continue;
+                            }
+                        };
+                        let Some(name) = pending.name else { continue };
+                        let id = pending.id.unwrap_or_else(|| generate_tool_call_id("call_"));
+                        let native = self.tool_native(pending.extra_content.as_ref(), None);
+                        events.push_back(StreamEvent::ToolInputStart(ToolInputStartEvent {
+                            id: id.clone(),
+                            name: name.clone(),
+                            namespace: None,
+                            provider_executed: None,
+                            native,
+                        }));
+                        if !pending.arguments.is_empty() {
+                            events.push_back(StreamEvent::ToolInputDelta(ToolInputDeltaEvent {
+                                id: id.clone(),
+                                name: name.clone(),
+                                namespace: None,
+                                text: pending.arguments.clone(),
+                            }));
+                        }
+                        self.tools.insert(
+                            index,
+                            ToolSlot::Active(ActiveTool {
+                                id,
+                                name,
+                                arguments: pending.arguments,
+                                extra_content: pending.extra_content,
+                                header: None,
+                            }),
+                        );
+                    }
                 }
                 if !self.tools.is_empty() {
                     let flushed = self.flush_tools();
@@ -3356,7 +3394,7 @@ there"));
     }
 
     #[tokio::test]
-    async fn decode_chat_stream_drops_buffered_events_from_failing_chunk() {
+    async fn decode_chat_stream_stops_after_a_failing_chunk() {
         let model = Provider::builder("openai")
             .base_url("https://api.openai.com/v1")
             .api(api())
@@ -3364,8 +3402,10 @@ there"));
             .try_model("gpt-4.1-mini")
             .unwrap();
         let request = Request::prompt(model, "hi");
+        // The failing chunk still carries visible content: nothing may be yielded from it
+        // ahead of the error, and the `[DONE]` frame after it must never be read.
         let payload = concat!(
-            "data: {\"choices\":[{\"delta\":{\"content\":\"partial\",\"tool_calls\":[{\"index\":0,\"id\":\"call_1\",\"function\":{\"arguments\":\"{}\"}}]},\"finish_reason\":\"tool_calls\"}]}\n\n",
+            "data: {\"choices\":[{\"delta\":{\"content\":\"partial\"},\"finish_reason\":\"error\"}]}\n\n",
             "data: [DONE]\n\n",
         );
         let response = ExecutedResponse {
@@ -3378,7 +3418,13 @@ there"));
         };
         let mut stream = decode_chat_stream(&request, response);
         let first = stream.next().await.expect("expected error item");
-        assert!(first.is_err(), "expected Err, got {first:?}");
+        let Err(err) = first else {
+            panic!("expected Err, got {first:?}");
+        };
+        assert!(
+            err.message().contains("finish_reason: error"),
+            "unexpected error: {err:?}"
+        );
         let rest = stream.next().await;
         assert!(
             rest.is_none(),

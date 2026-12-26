@@ -12,9 +12,9 @@ use std::borrow::Cow;
 ))]
 use std::collections::HashSet;
 use std::collections::{BTreeMap, HashMap};
-#[cfg(feature = "google")]
+#[cfg(any(feature = "google", proto_openai_chat))]
 use std::hash::{BuildHasher, Hasher};
-#[cfg(any(feature = "openai-responses", feature = "google"))]
+#[cfg(any(feature = "openai-responses", feature = "google", proto_openai_chat))]
 use std::sync::atomic::{AtomicU64, Ordering};
 
 #[cfg(any(test, any_protocol))]
@@ -1120,12 +1120,13 @@ pub(crate) fn is_gemini_content_filtered(reason: &str) -> bool {
     )
 }
 
-#[cfg(feature = "google")]
+#[cfg(any(feature = "google", proto_openai_chat))]
 static TOOL_ID_COUNTER: AtomicU64 = AtomicU64::new(1);
 
-/// Generate a globally unique fallback tool-call ID (`tool_<hex>`) matching TS `/^tool_[0-9a-zA-Z]+$/`.
-#[cfg(feature = "google")]
-pub(crate) fn generate_tool_call_id() -> String {
+/// Generate a globally unique fallback tool-call ID (`<prefix><hex>`) for a stream that never supplied the call's
+/// identity. Gemini's `tool_` form matches TS `/^tool_[0-9a-zA-Z]+$/`.
+#[cfg(any(feature = "google", proto_openai_chat))]
+pub(crate) fn generate_tool_call_id(prefix: &str) -> String {
     let seq = TOOL_ID_COUNTER.fetch_add(1, Ordering::Relaxed);
     let mut h1 = std::collections::hash_map::RandomState::new().build_hasher();
     h1.write_u64(seq);
@@ -1133,7 +1134,7 @@ pub(crate) fn generate_tool_call_id() -> String {
     let mut h2 = std::collections::hash_map::RandomState::new().build_hasher();
     h2.write_u64(a ^ seq.rotate_left(17));
     let b = h2.finish();
-    format!("tool_{a:016x}{b:016x}")
+    format!("{prefix}{a:016x}{b:016x}")
 }
 
 /// Default OpenAI Responses native options per model ID (`statelessResponses` + `openai_default_options_for`).

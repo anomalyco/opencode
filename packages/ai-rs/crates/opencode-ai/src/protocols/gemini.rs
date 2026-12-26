@@ -1660,7 +1660,7 @@ impl ParserState {
                     }
                     let call_id = match supplied {
                         Some(s) if !duplicate => s.to_owned(),
-                        _ => generate_tool_call_id(),
+                        _ => generate_tool_call_id("tool_"),
                     };
                     self.end_reasoning(&mut events);
                     self.end_text(&mut events);
