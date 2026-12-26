@@ -55,40 +55,60 @@ export const make = Effect.fn("EventFeed.make")(function* (
   const capacity = options?.capacity ?? SubscriberCapacity
   const render = options?.encode ?? frame
   const subscribers = new Map<Queue.Queue<string, Error>, ReadonlySet<string> | undefined>()
+  // Unfiltered and per-type buckets let publish touch only matching subscribers instead of scanning every one.
+  const unfiltered = new Set<Queue.Queue<string, Error>>()
+  const byType = new Map<string, Set<Queue.Queue<string, Error>>>()
+
+  const remove = (subscriber: Queue.Queue<string, Error>) => {
+    const types = subscribers.get(subscriber)
+    subscribers.delete(subscriber)
+    if (types === undefined) {
+      unfiltered.delete(subscriber)
+      return
+    }
+    for (const type of types) {
+      const bucket = byType.get(type)
+      if (!bucket) continue
+      bucket.delete(subscriber)
+      if (bucket.size === 0) byType.delete(type)
+    }
+  }
 
   const fail = (error: Error) =>
     Effect.sync(() => {
       const current = Array.from(subscribers.keys())
       subscribers.clear()
+      unfiltered.clear()
+      byType.clear()
       for (const subscriber of current) Queue.failCauseUnsafe(subscriber, Cause.fail(error))
     })
 
   const offer = (subscriber: Queue.Queue<string, Error>, encoded: string) => {
     if (Queue.offerUnsafe(subscriber, encoded)) return
-    subscribers.delete(subscriber)
+    remove(subscriber)
     Queue.failCauseUnsafe(subscriber, Cause.fail(new SubscriberOverflowError({ capacity })))
   }
 
   const publish = Effect.fnUntraced(function* (event: Event.Payload) {
     if (!isOpenCodeEvent(event)) return
-    let encoded: string | undefined
-    for (const [subscriber, types] of subscribers) {
-      if (types && !types.has(event.type)) continue
-      encoded ??= yield* Effect.try({
-        try: () => render(event),
-        catch: (cause) => new EncodingError({ eventID: event.id, eventType: event.type, cause }),
-      }).pipe(
-        Effect.catch((error) =>
-          Effect.logError("Failed to encode public event", {
-            eventID: error.eventID,
-            eventType: error.eventType,
-            cause: error.cause,
-          }).pipe(Effect.andThen(fail(error)), Effect.as(undefined)),
-        ),
-      )
-      if (encoded === undefined) return
-      offer(subscriber, encoded)
-    }
+    const matching = byType.get(event.type)
+    if (unfiltered.size === 0 && matching === undefined) return
+    const encoded = yield* Effect.try({
+      try: () => render(event),
+      catch: (cause) => new EncodingError({ eventID: event.id, eventType: event.type, cause }),
+    }).pipe(
+      Effect.catch((error) =>
+        Effect.logError("Failed to encode public event", {
+          eventID: error.eventID,
+          eventType: error.eventType,
+          cause: error.cause,
+        }).pipe(Effect.andThen(fail(error)), Effect.as(undefined)),
+      ),
+    )
+    if (encoded === undefined) return
+    for (const subscriber of unfiltered) offer(subscriber, encoded)
+    if (matching === undefined) return
+    for (const subscriber of matching) offer(subscriber, encoded)
   })
 
   const unsubscribe = yield* observe(publish)
@@ -100,11 +120,25 @@ export const make = Effect.fn("EventFeed.make")(function* (
         const queue = yield* Effect.acquireRelease(
           Queue.dropping<string, Error>(capacity).pipe(
             Effect.tap((queue) =>
-              Effect.sync(() => subscribers.set(queue, types?.length ? new Set(types) : undefined)),
+              Effect.sync(() => {
+                const filter = types?.length ? new Set(types) : undefined
+                subscribers.set(queue, filter)
+                if (!filter) {
+                  unfiltered.add(queue)
+                  return
+                }
+                for (const type of filter) {
+                  const bucket = byType.get(type)
+                  if (!bucket) {
+                    byType.set(type, new Set([queue]))
+                    continue
+                  }
+                  bucket.add(queue)
+                }
+              }),
             ),
           ),
-          (queue) =>
-            Effect.sync(() => subscribers.delete(queue)).pipe(Effect.andThen(Queue.shutdown(queue)), Effect.asVoid),
+          (queue) => Effect.sync(() => remove(queue)).pipe(Effect.andThen(Queue.shutdown(queue)), Effect.asVoid),
         )
         const id = crypto.randomUUID()
         // An extension never fails the stream: an event it cannot encode is dropped, and a failed `open` only loses
