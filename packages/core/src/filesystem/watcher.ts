@@ -45,10 +45,16 @@ export const directoryIdentity = (target: string): Effect.Effect<string | undefi
   })
 export type Update = ParcelWatcher.Event
 
+/** Set `sensitive` to omit the watched path and path-bearing errors from watcher logs. */
 export type WatchInput =
-  | { readonly path: string; readonly type: "file" }
-  | { readonly path: string; readonly type: "entries"; readonly names: readonly string[] }
-  | { readonly path: string; readonly type: "directory"; readonly ignore?: readonly string[] }
+  | { readonly path: string; readonly type: "file"; readonly sensitive?: boolean }
+  | { readonly path: string; readonly type: "entries"; readonly names: readonly string[]; readonly sensitive?: boolean }
+  | {
+      readonly path: string
+      readonly type: "directory"
+      readonly ignore?: readonly string[]
+      readonly sensitive?: boolean
+    }
 
 type Subscription = {
   readonly unsubscribe: () => Promise<void>
@@ -59,6 +65,8 @@ type Subscription = {
 type Target = {
   readonly target: string
   readonly ignore: readonly string[]
+  /** Keep paths derived from private prompt references out of watcher logs. */
+  readonly sensitive?: boolean
 } & (
   | { readonly type: "entries"; readonly names: readonly string[] }
   | { readonly type: "file" | "directory"; readonly names?: readonly string[] }
@@ -245,7 +253,10 @@ export const layer = (options?: Options) =>
               Effect.suspend(() => {
                 if (stopLogged) return Effect.void
                 stopLogged = true
-                return Effect.logInfo("watcher stopped", { path: key.target, type: key.type })
+                return Effect.logInfo("watcher stopped", {
+                  ...(key.sensitive ? {} : { path: key.target }),
+                  type: key.type,
+                })
               })
             const stopSubscription = (subscription: Subscription, target: DirectoryHandle): Effect.Effect<void> =>
               Effect.promise(() => startUnsubscribe(subscription, target)).pipe(
@@ -346,7 +357,7 @@ export const layer = (options?: Options) =>
               return makeEntry(true, activeHandle)
             }
             yield* Effect.logInfo("watcher started", {
-              path: key.target,
+              ...(key.sensitive ? {} : { path: key.target }),
               type: key.type,
               backend: subscription.backend,
               ignores: key.ignore.length,
@@ -361,11 +372,11 @@ export const layer = (options?: Options) =>
         const names = [...new Set(input.type === "entries" ? input.names : [])].toSorted()
         const key: Target =
           input.type === "entries"
-            ? { type: "entries", target, ignore, names }
-            : { type: input.type, target, ignore, names }
+            ? { type: "entries", target, ignore, names, ...(input.sensitive ? { sensitive: true } : {}) }
+            : { type: input.type, target, ignore, ...(input.sensitive ? { sensitive: true } : {}) }
         const id = targetId(key)
         yield* Effect.logDebug("watcher subscribe", {
-          path: target,
+          ...(key.sensitive ? {} : { path: target }),
           type: input.type,
           ignores: ignore.length,
         })
@@ -416,15 +427,15 @@ export const testLayer = Layer.effectContext(
     const native = Native.of({
       subscribe: (input) =>
         Effect.sync(() => {
-          subscriptions.push(
+          const subscription: WatchInput =
             input.type === "file"
               ? { path: input.target, type: "file" }
               : input.type === "entries"
                 ? { path: input.target, type: "entries", names: input.names }
                 : input.ignore.length > 0
                   ? { path: input.target, type: "directory", ignore: input.ignore }
-                  : { path: input.target, type: "directory" },
-          )
+                  : { path: input.target, type: "directory" }
+          subscriptions.push(input.sensitive ? { ...subscription, sensitive: true } : subscription)
           // Ignore entries resolve against the target like the parcel wrapper's
           // literal paths. Glob entries resolve to paths nothing lives under, so
           // they are inert here rather than compiled the way parcel compiles them.
@@ -481,7 +492,12 @@ export const nativeLayer = Layer.effect(
           }).pipe(
             Effect.map((subscription): Subscription => {
               subscription.on("error", (error: unknown) =>
-                runFork(Effect.logError("watcher callback failed", { path: directory, error })),
+                runFork(
+                  Effect.logError(
+                    "watcher callback failed",
+                    input.sensitive ? { type: input.type } : { path: directory, error },
+                  ),
+                ),
               )
               return { unsubscribe: () => Promise.resolve(subscription.close()), backend: "node" }
             }),
@@ -489,7 +505,10 @@ export const nativeLayer = Layer.effect(
             Effect.catch((error) =>
               isRecord(error) && error.code === "ENOENT"
                 ? Effect.undefined
-                : Effect.logError("failed to watch directory", { path: directory, error }).pipe(Effect.as(undefined)),
+                : Effect.logError(
+                    "failed to watch directory",
+                    input.sensitive ? { type: input.type } : { path: directory, error },
+                  ).pipe(Effect.as(undefined)),
             ),
           )
         }
@@ -501,6 +520,7 @@ export const nativeLayer = Layer.effect(
           input.publish,
           runFork,
           input.onPendingCleanup,
+          input.sensitive,
         )
       },
     })
@@ -523,14 +543,16 @@ function subscribeDirectory(
   publish: (update: Update) => void,
   runFork: (effect: Effect.Effect<void>) => unknown,
   onPendingCleanup?: (cleanup: Promise<void>) => void,
+  sensitive = false,
 ): Effect.Effect<Subscription | undefined> {
   if (!native || !backend) {
-    return Effect.logError("watcher backend not supported", { directory, platform: process.platform }).pipe(
-      Effect.as(undefined),
-    )
+    return Effect.logError(
+      "watcher backend not supported",
+      sensitive ? { platform: process.platform } : { directory, platform: process.platform },
+    ).pipe(Effect.as(undefined))
   }
   const callback: ParcelWatcher.SubscribeCallback = (error, updates) => {
-    if (error) runFork(Effect.logError("watcher callback failed", { error }))
+    if (error) runFork(Effect.logError("watcher callback failed", sensitive ? {} : { error }))
     for (const update of updates) publish(update)
   }
   return Effect.uninterruptibleMask((restore) =>
@@ -553,10 +575,9 @@ function subscribeDirectory(
   ).pipe(
     Effect.timeout(SUBSCRIBE_TIMEOUT_MS),
     Effect.catchCause((cause) =>
-      Effect.logError("failed to subscribe", {
-        directory,
-        cause: Cause.pretty(cause),
-      }).pipe(Effect.as(undefined)),
+      Effect.logError("failed to subscribe", sensitive ? {} : { directory, cause: Cause.pretty(cause) }).pipe(
+        Effect.as(undefined),
+      ),
     ),
   )
 }

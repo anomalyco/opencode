@@ -20,8 +20,12 @@ type ParseSource =
 type SubstituteInput = ParseSource & {
   text: string
   env?: Record<string, string | undefined>
+  // Text keeps env values verbatim; file values retain V1's JSON-string escaping.
+  format?: "text"
   /** Collects the resolved path of every {file:path} the text reads. */
   references?: Set<string>
+  /** Runs before each file read so consumers can install watches without a read-before-watch gap. */
+  beforeRead?: (path: string) => Effect.Effect<void>
 }
 
 const replaceEnv = (text: string, env: Record<string, string | undefined> | undefined, escape: boolean) =>
@@ -42,10 +46,13 @@ export function substituteEnv(text: string, env?: Record<string, string | undefi
 
 /** Apply {env:VAR} and {file:path} substitutions to config text. */
 export const substitute = Effect.fn("ConfigVariable.substitute")(function* (input: SubstituteInput) {
-  if (!input.text.includes("{file:")) return substituteEnv(input.text, input.env)
+  if (!input.text.includes("{file:"))
+    return input.format === "text" ? replaceEnv(input.text, input.env, false) : substituteEnv(input.text, input.env)
   // Build both env variants in one pass so substituted values cannot introduce new tokens.
   // Escape only when raw values break the JSON (e.g. Windows paths), so configs that parse today keep their meaning.
   const result = yield* substituteTokens(input)
+  // Markdown prompts are not JSON: keep environment values verbatim, as in V1.
+  if (input.format === "text") return result.raw
   const errors: ParseError[] = []
   if (input.text.includes("{env:")) parse(result.raw, errors, { allowTrailingComma: true })
   if (!errors.length) return result.raw
@@ -87,16 +94,18 @@ const substituteTokens = Effect.fnUntraced(function* (input: SubstituteInput) {
     const filePath = replaceEnv(match[1], input.env, false)
     const resolvedPath = path.resolve(configDir, FSUtil.expandHome(filePath, Global.Path.home))
     input.references?.add(resolvedPath)
+    if (input.beforeRead) yield* input.beforeRead(resolvedPath)
     // Like a missing {env:VAR}, a missing or unreadable file substitutes empty so one stale secret
     // reference cannot take down every Location that loads this config.
     const fileContent = yield* fs.readFileString(resolvedPath).pipe(
       Effect.catch((cause) =>
-        Effect.logWarning("config file reference is missing or unreadable", {
-          source: configSource,
-          reference: token,
-          path: resolvedPath,
-          cause,
-        }).pipe(Effect.as("")),
+        // A text prompt's reference may contain an expanded environment value. Never log it or the error path.
+        Effect.logWarning(
+          "config file reference is missing or unreadable",
+          input.format === "text"
+            ? { source: configSource }
+            : { source: configSource, reference: token, path: resolvedPath, cause },
+        ).pipe(Effect.as("")),
       ),
     )
 
