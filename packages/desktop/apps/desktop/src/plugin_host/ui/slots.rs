@@ -1,4 +1,4 @@
-//! Plugin shell slots rendered into Desktop chrome: `window.bottom`, `window.right`, `window.overlay`,
+//! Plugin shell slots rendered into Desktop chrome: `window.bottom`, `window.left`, `window.right`, `window.overlay`,
 //! `session.header`, `session.location.menu`, `session.panel.*`, `home.main`,
 //! `new-session.composer.after`, `session.message.footer`, `session.message.menu`,
 //! `sidebar.section`, `sidebar.header`, and `sidebar.footer`, plus dependency-memoized `titlebar_items` and

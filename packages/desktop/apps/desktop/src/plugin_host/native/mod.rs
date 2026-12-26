@@ -290,6 +290,7 @@ fn visit_visible_diff_sessions(s: &App, mut visit: impl FnMut(&str) -> bool) -> 
             {
                 !settings_open && session_active()
             } else if surface.starts_with("slot:window.bottom:")
+                || surface.starts_with("slot:window.left:")
                 || surface.starts_with("slot:window.right:")
                 || surface.starts_with("slot:window.overlay:")
             {

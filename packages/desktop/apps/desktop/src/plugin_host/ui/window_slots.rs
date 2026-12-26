@@ -1,5 +1,5 @@
-//! Retained reactive boundaries for global window edge plugin slots (`window.bottom` and
-//! `window.right`).
+//! Retained reactive boundaries for global window edge plugin slots (`window.bottom`,
+//! `window.left` and `window.right`).
 //!
 //! Both slots sit as top-level siblings of `window-body` / `window-main` in `view::shell` and
 //! `settings_window::shell` — completely outside the cached page and sidebar `region_with` scopes
@@ -26,7 +26,7 @@ use crate::plugin_host::services::map;
 use crate::plugin_host::{Plugin, Tier, cx, dormant, window_slots_epoch};
 use crate::route::Route;
 
-/// Explicit per-edge lifecycle state machine for `window.bottom` and `window.right`.
+/// Explicit per-edge lifecycle state machine for `window.bottom`, `window.left` and `window.right`.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 enum EdgeState {
     /// No live plugin contributes to this edge, or the edge has not been evaluated yet.
@@ -83,13 +83,16 @@ fn apply_edge(cell: &Cell<EdgeState>, event: EdgeEvent) {
     }
 }
 
-/// Per-window [`RetainedRegion`] owners and explicit [`EdgeState`] machines for `window.bottom`
-/// and `window.right`, stored in [`opencode_kernel::StateSlots`] so `struct App` gains zero fields.
+/// Per-window [`RetainedRegion`] owners and explicit [`EdgeState`] machines for `window.bottom`,
+/// `window.left` and `window.right`, stored in [`opencode_kernel::StateSlots`] so `struct App`
+/// gains zero fields.
 #[derive(Default)]
 pub(crate) struct WindowSlotRegions {
     bottom: RetainedRegion,
+    left: RetainedRegion,
     right: RetainedRegion,
     bottom_state: Cell<EdgeState>,
+    left_state: Cell<EdgeState>,
     right_state: Cell<EdgeState>,
 }
 
@@ -97,6 +100,7 @@ impl WindowSlotRegions {
     fn edge(&self, at: SlotName) -> Option<(&RetainedRegion, &Cell<EdgeState>)> {
         match at {
             SlotName::WindowBottom => Some((&self.bottom, &self.bottom_state)),
+            SlotName::WindowLeft => Some((&self.left, &self.left_state)),
             SlotName::WindowRight => Some((&self.right, &self.right_state)),
             _ => None,
         }
@@ -106,7 +110,7 @@ impl WindowSlotRegions {
 /// Static slot handle registering per-window [`WindowSlotRegions`] in `kernel::build`.
 pub(crate) static WINDOW_SLOT_REGIONS: Slot<WindowSlotRegions> = Slot::new();
 
-/// Output of resolving a global window edge slot (`window.bottom` or `window.right`).
+/// Output of resolving a global window edge slot (`window.bottom`, `window.left` or `window.right`).
 pub struct WindowSlotRender {
     pub elements: Vec<El>,
     /// True strictly when a plugin edge resolved to `Shown` or the native `PerfPanel` occupies
@@ -161,6 +165,7 @@ fn region_key_for(at: SlotName) -> &'static str {
     match at {
         SlotName::WindowTop => "region-window-top",
         SlotName::WindowBottom => "region-window-bottom",
+        SlotName::WindowLeft => "region-window-left",
         SlotName::WindowRight => "region-window-right",
         _ => "region-window-slot",
     }
@@ -242,6 +247,7 @@ fn scan_window_slot(app: &App, at: SlotName) -> SlotScan {
         let tip_prefix = match at {
             SlotName::WindowTop => "slot:window.top:",
             SlotName::WindowBottom => "slot:window.bottom:",
+            SlotName::WindowLeft => "slot:window.left:",
             SlotName::WindowRight => "slot:window.right:",
             _ => "slot:window.",
         };
@@ -451,7 +457,7 @@ pub fn invalidate_perf_window_slots(app: &App, tx: &mut Tx) -> bool {
         }
     };
     let plugins = rune::Tracked::untracked(&app.plugins);
-    let (mut need_bottom, mut need_right) = (false, false);
+    let (mut need_bottom, mut need_left, mut need_right) = (false, false, false);
     for (_, pl) in plugins.running() {
         let reads = pl.half.reads.borrow();
         for (surface, deps) in reads.iter() {
@@ -460,6 +466,8 @@ pub fn invalidate_perf_window_slots(app: &App, tx: &mut Tx) -> bool {
             }
             if surface.starts_with("slot:window.bottom:") {
                 need_bottom = true;
+            } else if surface.starts_with("slot:window.left:") {
+                need_left = true;
             } else if surface.starts_with("slot:window.right:") {
                 need_right = true;
             } else {
@@ -467,14 +475,17 @@ pub fn invalidate_perf_window_slots(app: &App, tx: &mut Tx) -> bool {
             }
         }
     }
-    if !need_bottom && !need_right && native_region.is_none() {
+    if !need_bottom && !need_left && !need_right && native_region.is_none() {
         return false;
     }
-    let regions = if need_bottom || need_right {
+    let regions = if need_bottom || need_left || need_right {
         let Some(r) = app.kernel.slots.try_untracked(&WINDOW_SLOT_REGIONS) else {
             return false;
         };
-        if (need_bottom && !r.bottom.is_mounted()) || (need_right && !r.right.is_mounted()) {
+        if (need_bottom && !r.bottom.is_mounted())
+            || (need_left && !r.left.is_mounted())
+            || (need_right && !r.right.is_mounted())
+        {
             return false;
         }
         Some(r)
@@ -484,6 +495,9 @@ pub fn invalidate_perf_window_slots(app: &App, tx: &mut Tx) -> bool {
     if let Some(r) = regions {
         if need_bottom {
             tx.invalidate_region(r.bottom.token());
+        }
+        if need_left {
+            tx.invalidate_region(r.left.token());
         }
         if need_right {
             tx.invalidate_region(r.right.token());
