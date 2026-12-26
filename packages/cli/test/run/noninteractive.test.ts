@@ -767,6 +767,79 @@ describe("runNonInteractivePrompt", () => {
     expect(lists).toEqual([])
   })
 
+  for (const usage of [false, true])
+    test(`prints only the retried attempt's text, not the failed attempt's partial text${usage ? " when usage updates before the retry" : ""}`, async () => {
+      const tokens = { input: 1, output: 1, reasoning: 0, cache: { read: 0, write: 0 } }
+      const text = (id: string, assistantMessageID: string, value: string): V2Event => ({
+        id,
+        created: 2,
+        type: "session.text.ended",
+        durable: { aggregateID: "ses_1", seq: 2, version: 1 },
+        data: { sessionID: "ses_1", assistantMessageID, ordinal: 0, text: value },
+      })
+      const output = await capture({
+        messages: (messageID) =>
+          recoveredMessages("succeeded")(messageID).map((message) =>
+            message.id === "msg_assistant" && message.type === "assistant"
+              ? { ...message, content: [{ type: "text", text: "Partial dra" }] }
+              : message,
+          ),
+        turn: (id) => [
+          prompted(id),
+          stepStarted(),
+          text("evt_partial", "msg_assistant", "Partial dra"),
+          stepFailed("Recovered transport error"),
+          ...(usage
+            ? [
+                {
+                  id: "evt_usage",
+                  created: 2,
+                  type: "session.usage.updated",
+                  data: { sessionID: "ses_1", cost: 0, tokens },
+                } as V2Event,
+              ]
+            : []),
+          {
+            id: "evt_retry",
+            created: 3,
+            type: "session.retry.scheduled",
+            durable: { aggregateID: "ses_1", seq: 3, version: 1 },
+            data: {
+              sessionID: "ses_1",
+              assistantMessageID: "msg_assistant",
+              at: 2003,
+              attempt: 2,
+              error: { type: "provider.transport", message: "Recovered transport error" },
+            },
+          },
+          {
+            id: "evt_step_started_retry",
+            created: 3,
+            type: "session.step.started",
+            durable: { aggregateID: "ses_1", seq: 3, version: 1 },
+            data: {
+              started: 3,
+              sessionID: "ses_1",
+              assistantMessageID: "msg_recovered",
+              agent: "build",
+              model: { providerID: "test", id: "test-model" },
+            },
+          },
+          text("evt_recovered", "msg_recovered", "Recovered answer"),
+          {
+            id: "evt_step_ended",
+            created: 4,
+            type: "session.step.ended",
+            durable: { aggregateID: "ses_1", seq: 4, version: 1 },
+            data: { sessionID: "ses_1", assistantMessageID: "msg_recovered", finish: "stop", cost: 0, tokens },
+          },
+          settled(),
+        ],
+      })
+      expect(output.stdout + output.stderr).toContain("Recovered answer")
+      expect(output.stdout + output.stderr).not.toContain("Partial dra")
+    })
+
   for (const outcome of ["failed", "interrupted"] as const) {
     test(`a final ${outcome} outcome exits 1 with one error when the live event is dropped`, async () => {
       const output = await capture({
