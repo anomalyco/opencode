@@ -519,7 +519,9 @@ impl Icons {
             Shown::Mark(img, src) => keycap::Body::Mark(img_el(self.adapted_image(AdaptedKey::Raster(img.id()), &src, pal.dark).unwrap_or(img), SurfaceFit::Fit)),
             Shown::Vector(bytes, hash, src) => {
                 let use_img = self.adapted_image(AdaptedKey::Vector(hash), &src, pal.dark).unwrap_or_else(|| self.vector(&bytes, hash, size_pt));
-                keycap::Body::Full(img_el(use_img, SurfaceFit::Fill))
+                // Vector pictograms already have transparent surroundings. Keep their ink
+                // directly on the surface instead of adding a rounded tile behind it.
+                return Some(el().size(size_pt, size_pt).child(img_el(use_img, SurfaceFit::Fit).size(size_pt, size_pt)).a11y_hidden());
             }
         };
         Some(keycap::tile(pal, body, size_pt))

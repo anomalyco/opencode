@@ -2,7 +2,9 @@
 //! (`packages/app/src/shell/navigation/view-menu.tsx`, `opencode#68927`): Sort first, then Group by,
 //! Show on row and Actions (sorted by Manual, its own Group by).
 
-use opencode_feature_settings::new_navigation::{GroupBy, HideAction, ManualGroupBy, RowAction, SidebarSort, toggle_row_action};
+use opencode_feature_settings::new_navigation::{
+    GroupBy, HideAction, ManualGroupBy, ProjectRowAction, RowAction, SidebarSort, toggle_project_action, toggle_row_action,
+};
 use opencode_i18n::t;
 use opencode_kit::servers::ServerKey;
 use opencode_ui::focus::FocusExt;
@@ -111,6 +113,20 @@ fn actions_menu(s: &App, manual: bool) -> Menu {
     })
 }
 
+fn project_actions_menu(s: &App) -> Menu {
+    let nav = &s.settings.new_navigation;
+    ProjectRowAction::ALL.into_iter().fold(
+        Menu::new(t!("home.projects")).min_width(160.0),
+        |menu, action| {
+            menu.item(
+                Item::new(format!("navv:projectAction:{}", action.name()), action.label())
+                    .checked(nav.project_actions.contains(&action))
+                    .keep_open(),
+            )
+        },
+    )
+}
+
 /// The Sidebar sorted by Manual's menu: Sort, Group by (none, or project), Show on row and Actions.
 fn manual_menu(s: &App) -> Menu {
     let current = s.settings.new_navigation.manual_group_by;
@@ -122,6 +138,7 @@ fn manual_menu(s: &App) -> Menu {
         .submenu_value("navv:manualGroupBy", t!("navigation.setting.groupBy.title"), current.label(), group_by)
         .submenu("navv:row", t!("rune.navigation.view.row"), row_menu(s))
         .submenu("navv:actions", t!("rune.navigation.view.actions"), actions_menu(s, true))
+        .submenu("navv:projectActions", t!("home.projects"), project_actions_menu(s))
 }
 
 fn build_menu(s: &App) -> Menu {
@@ -140,6 +157,7 @@ fn build_menu(s: &App) -> Menu {
         .submenu_value("navv:groupBy", t!("navigation.setting.groupBy.title"), eff_group.label(), group_by)
         .submenu("navv:row", t!("rune.navigation.view.row"), row_menu(s))
         .submenu("navv:actions", t!("rune.navigation.view.actions"), actions_menu(s, false))
+        .submenu("navv:projectActions", t!("home.projects"), project_actions_menu(s))
 }
 
 fn handle_pick(s: &mut App, picked: &str, tx: &mut Tx) {
@@ -176,6 +194,13 @@ fn handle_pick(s: &mut App, picked: &str, tx: &mut Tx) {
         s.change_settings(|x| {
             let on = !x.new_navigation.row_actions.contains(&action);
             x.new_navigation.row_actions = toggle_row_action(&x.new_navigation.row_actions, action, on);
+        });
+        return;
+    }
+    if let Some(action) = rest.strip_prefix("projectAction:").and_then(ProjectRowAction::parse) {
+        s.change_settings(|x| {
+            let on = !x.new_navigation.project_actions.contains(&action);
+            x.new_navigation.project_actions = toggle_project_action(&x.new_navigation.project_actions, action, on);
         });
         return;
     }

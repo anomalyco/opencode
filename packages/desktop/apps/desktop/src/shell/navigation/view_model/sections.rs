@@ -24,55 +24,62 @@ pub(super) fn finish(
     let collapsed = collapsible && input.collapsed.contains(&item.id) != (item.kind == super::SectionKind::Hidden);
     let selected_key = input.selected.as_deref();
     let vhdr_key = format!("nav-vhdr-{}", item.id);
-    let (rows, hidden_mark, hidden_sessions, unread, read, running) = match item.entries {
-        SpecEntries::Drafts(drafts) => {
-            let rows = drafts.into_iter().filter(|d| !collapsed || selected_key == Some(d.draft.key.as_ref())).map(Row::Draft).collect();
-            let empty_keys: Rc<[(ServerKey, SharedStr)]> = Rc::from([]);
-            (rows, None, Rc::clone(&empty_keys), Rc::clone(&empty_keys), empty_keys, 0)
-        }
-        SpecEntries::Sessions(entries) => {
-            let mut unread: Vec<(ServerKey, SharedStr)> = Vec::new();
-            let mut read: Vec<(ServerKey, SharedStr)> = Vec::new();
-            let mut running = 0usize;
-            for e in &entries {
-                let s = &input.sessions[e.idx];
-                match status_of(e.idx, s) {
-                    Status::Unread | Status::Failed => unread.push((s.server.clone(), s.id.clone())),
-                    Status::Idle => read.push((s.server.clone(), s.id.clone())),
-                    Status::Working => running += 1,
-                    Status::Approval | Status::Question => {}
-                }
-            }
-            // A collapsed section keeps only the selected row, except the Running tray, which folds
-            // away entirely.
-            let keep_selected = item.kind != super::SectionKind::Working;
-            let mut rows = Vec::with_capacity(if collapsed { 1 } else { entries.len() });
-            let mut hidden_mark = None;
-            let mut hidden_sessions: Vec<(ServerKey, SharedStr)> = Vec::new();
-            for mut e in entries {
-                let ses = &input.sessions[e.idx];
-                if !collapsed {
-                    rows.push(make_session_row(e));
-                    continue;
-                }
-                if keep_selected && selected_key == Some(ses.key.as_ref()) {
-                    e.subagents = None;
-                    e.more.clear();
-                    rows.push(make_session_row(e));
-                    continue;
-                }
-                hidden_sessions.push((ses.server.clone(), ses.id.clone()));
-                let st = status_of(e.idx, ses);
-                if requests.contains_key(&e.idx) {
-                    hidden_mark = Some(HiddenMark::Attention);
-                } else if matches!(st, Status::Unread | Status::Failed) && hidden_mark != Some(HiddenMark::Attention) {
-                    hidden_mark = Some(HiddenMark::Unread);
-                } else if st == Status::Working && hidden_mark.is_none() {
-                    hidden_mark = Some(HiddenMark::Working);
-                }
-            }
-            (rows, hidden_mark, Rc::from(hidden_sessions), Rc::from(unread), Rc::from(read), running)
-        }
+    let (drafts, entries) = match item.entries {
+        SpecEntries::Drafts(drafts) => (drafts, Vec::new()),
+        SpecEntries::Sessions(entries) => (Vec::new(), entries),
+        SpecEntries::DraftsAndSessions { drafts, sessions } => (drafts, sessions),
     };
+    let mut rows: Vec<Row> = drafts
+        .into_iter()
+        .filter(|d| !collapsed || selected_key == Some(d.draft.key.as_ref()))
+        .map(Row::Draft)
+        .collect();
+    let mut unread: Vec<(ServerKey, SharedStr)> = Vec::new();
+    let mut read: Vec<(ServerKey, SharedStr)> = Vec::new();
+    let mut running = 0usize;
+    for e in &entries {
+        let s = &input.sessions[e.idx];
+        match status_of(e.idx, s) {
+            Status::Unread | Status::Failed => unread.push((s.server.clone(), s.id.clone())),
+            Status::Idle => read.push((s.server.clone(), s.id.clone())),
+            Status::Working => running += 1,
+            Status::Approval | Status::Question => {}
+        }
+    }
+    // A collapsed section keeps only the selected row, except the Running tray, which folds
+    // away entirely.
+    let keep_selected = item.kind != super::SectionKind::Working;
+    let mut hidden_mark = None;
+    let mut hidden_sessions: Vec<(ServerKey, SharedStr)> = Vec::new();
+    for mut e in entries {
+        let ses = &input.sessions[e.idx];
+        if !collapsed {
+            rows.push(make_session_row(e));
+            continue;
+        }
+        if keep_selected && selected_key == Some(ses.key.as_ref()) {
+            e.subagents = None;
+            e.more.clear();
+            rows.push(make_session_row(e));
+            continue;
+        }
+        hidden_sessions.push((ses.server.clone(), ses.id.clone()));
+        let st = status_of(e.idx, ses);
+        if requests.contains_key(&e.idx) {
+            hidden_mark = Some(HiddenMark::Attention);
+        } else if matches!(st, Status::Unread | Status::Failed) && hidden_mark != Some(HiddenMark::Attention) {
+            hidden_mark = Some(HiddenMark::Unread);
+        } else if st == Status::Working && hidden_mark.is_none() {
+            hidden_mark = Some(HiddenMark::Working);
+        }
+    }
+    let (rows, hidden_mark, hidden_sessions, unread, read, running) = (
+        rows,
+        hidden_mark,
+        Rc::from(hidden_sessions),
+        Rc::from(unread),
+        Rc::from(read),
+        running,
+    );
     Section { id: item.id, vhdr_key, kind: item.kind, heading: item.heading, collapsible, collapsed, rows, hidden_mark, hidden_sessions, unread, read, running }
 }
