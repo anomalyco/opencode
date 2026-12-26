@@ -7,7 +7,7 @@ import { EventManifest } from "@opencode/schema/event-manifest"
 import type { Event } from "@opencode/schema/event"
 import { ServerConfig } from "@opencode/schema/mcp"
 import { App } from "../app.js"
-import { Clock, Effect, Schema, Stream } from "effect"
+import { Clock, Context, Effect, Schema, Stream } from "effect"
 import { Agent } from "../agent.js"
 import { Artifact } from "../artifact.js"
 import { AISDK } from "../aisdk.js"
@@ -109,10 +109,19 @@ export const makeFactory = Effect.fn("PluginHost.makeFactory")(function* (plugin
     ref.directory === location.directory && ref.workspaceID === location.workspaceID
   const response = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
     effect.pipe(Effect.map((data) => ({ location: locationInfo(), data })))
-  const atLocation = <A, E, R>(ref: Location.Ref, effect: Effect.Effect<A, E, R>) =>
-    Effect.gen(function* () {
-      return { location: locationInfo(yield* Location.Service), data: yield* effect }
+  // Reads a service in the Location the input names, or this plugin's own when it names none.
+  const fromLocation = <I, S, A, E>(
+    input: Parameters<typeof locationRef>[0],
+    service: Context.Key<I, S>,
+    current: S,
+    use: (service: S) => Effect.Effect<A, E>,
+  ) => {
+    const ref = locationRef(input)
+    if (!ref || isCurrentLocation(ref)) return response(use(current))
+    return Effect.gen(function* () {
+      return { location: locationInfo(yield* Location.Service), data: yield* use(yield* service) }
     }).pipe(Effect.provide(locations.get(ref)))
+  }
 
   const sessionPermission = (input: Parameters<Plugin.Context["permission"]["get"]>[0]) =>
     permission
@@ -148,13 +157,6 @@ export const makeFactory = Effect.fn("PluginHost.makeFactory")(function* (plugin
   const decodeWorktree = Schema.decodeUnknownEffect(Worktree.Info)
   const decodeWorktrees = Schema.decodeUnknownEffect(Schema.Array(Worktree.ListEntry))
 
-  const listAgents = Effect.fn("PluginHost.listAgents")((ref: Location.Ref) =>
-    atLocation(
-      ref,
-      Effect.flatMap(Agent.Service, (agents) => agents.list()),
-    ).pipe(Effect.orDie),
-  )
-
   // Keep the instance graph's inferred types independent of Session handles.
   const baseContext: Omit<Plugin.Context, "event" | "storage"> = {
     app,
@@ -162,30 +164,15 @@ export const makeFactory = Effect.fn("PluginHost.makeFactory")(function* (plugin
     options: {},
     rpc: Object.assign(rpc.client, { register: rpc.register }),
     agent: {
-      get: (input) => {
-        const ref = locationRef(input)
-        const output =
-          ref && !isCurrentLocation(ref)
-            ? listAgents(ref).pipe(
-                Effect.map((result) => ({
-                  ...result,
-                  data: result.data.find((agent) => agent.id === input.agentID),
-                })),
-              )
-            : response(agents.get(input.agentID))
-        return output.pipe(
+      get: (input) =>
+        fromLocation(input, Agent.Service, agents, (agents) => agents.get(input.agentID)).pipe(
           Effect.flatMap((result) =>
             result.data
               ? Effect.succeed({ ...result, data: result.data })
               : Effect.fail(new Error(`Agent not found: ${input.agentID}`)),
           ),
-        )
-      },
-      list: (input) => {
-        const ref = locationRef(input)
-        if (ref && !isCurrentLocation(ref)) return listAgents(ref)
-        return response(agents.list())
-      },
+        ),
+      list: (input) => fromLocation(input, Agent.Service, agents, (agents) => agents.list()),
       reload: agents.reload,
       transform: (callback) =>
         agents.transform((editor) => {
@@ -264,24 +251,8 @@ export const makeFactory = Effect.fn("PluginHost.makeFactory")(function* (plugin
         }),
     },
     model: {
-      list: (input) => {
-        const ref = locationRef(input)
-        if (ref && !isCurrentLocation(ref))
-          return atLocation(
-            ref,
-            Effect.flatMap(Model.Service, (models) => models.available(input?.types)),
-          )
-        return response(models.available(input?.types))
-      },
-      default: (input) => {
-        const ref = locationRef(input)
-        if (ref && !isCurrentLocation(ref))
-          return atLocation(
-            ref,
-            Effect.flatMap(Model.Service, (models) => models.default()),
-          )
-        return response(models.default())
-      },
+      list: (input) => fromLocation(input, Model.Service, models, (models) => models.available(input?.types)),
+      default: (input) => fromLocation(input, Model.Service, models, (models) => models.default()),
       reload: models.reload,
       transform: (callback) =>
         models.transform((editor) =>
@@ -482,15 +453,7 @@ export const makeFactory = Effect.fn("PluginHost.makeFactory")(function* (plugin
         }),
     },
     mcp: {
-      list: (input) => {
-        const ref = locationRef(input)
-        if (ref && !isCurrentLocation(ref))
-          return atLocation(
-            ref,
-            Effect.flatMap(Mcp.Service, (mcp) => mcp.servers()),
-          )
-        return response(mcp.servers())
-      },
+      list: (input) => fromLocation(input, Mcp.Service, mcp, (mcp) => mcp.servers()),
       reload: mcp.reload,
       transform: (callback) =>
         mcp.transform((editor) => {
