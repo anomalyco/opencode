@@ -1,7 +1,10 @@
 {
   "address.search.web": "Google 搜索",
   "artifact.missing": "此制品在当前会话的服务器上不可用。",
+  "command.muteAll": "静音所有浏览器标签页",
+  "command.playing": "前往正在播放音频的浏览器标签页",
   "command.toggleToolbar": "切换浏览器工具栏",
+  "command.unmuteAll": "取消静音所有浏览器标签页",
   "download.failed": "无法保存此下载文件。请重试。",
   "extensions.access.activity": "查看你访问的页面",
   "extensions.access.allSites": "读取和更改你访问的所有页面",
@@ -216,6 +219,11 @@
   "settings.sites.restartNote": "对已保存网站权限的更改将在重启浏览器后生效。",
   "settings.sites.setting": "{{site}} 的 {{permission}} 权限",
   "settings.sites.title": "网站权限",
+  "settings.sound.muteAgent.description": "可在对应标签页的扬声器图标上取消静音",
+  "settings.sound.muteAgent.title": "静音智能体打开的页面",
+  "settings.sound.muteHidden.description": "页面会继续无声播放，直到你显示它的标签页",
+  "settings.sound.muteHidden.title": "静音你看不到的标签页",
+  "settings.sound.title": "声音",
   "settings.title": "浏览器",
   "settings.unavailable": "浏览器可在桌面应用中使用。",
   "signins.action": "导入",
@@ -269,6 +277,8 @@
   "sites.selected.shown": "已显示 {{shown}} 项，已选择 {{selected}} 项",
   "sites.unmatched": "没有符合搜索条件的网站。",
   "tab.activity": "智能体使用了此标签页",
+  "tab.mute": "静音标签页",
+  "tab.unmute": "取消静音标签页",
   "video.openInFiles": "在“文件”中播放",
   "video.unsupportedCodec": "内置浏览器不支持 H.264 和 HEVC 视频。",
   "viewport.custom": "自定义",
@@ -308,5 +318,6 @@
   "viewport.width": "视口宽度（CSS 像素）",
   "viewport.zoomExit": "由于页面缩放比例已更改，页面当前使用窗格大小。",
   "viewport.zoomPrompt": "将页面缩放重置为 100% 以设置固定视口。",
-  "zoom.label": "缩放"
+  "zoom.label": "缩放",
+  "zoom.resetHint": "页面缩放 {{percent}}% — 点击重置为 100%"
 }
