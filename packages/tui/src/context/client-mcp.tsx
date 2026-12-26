@@ -7,6 +7,7 @@ import { useLocation } from "./location"
 import { useRoute } from "./route"
 import { useSessionTabs } from "./session-tabs"
 import { useSessionTerminals } from "./session-terminals"
+import { useStorage } from "./storage"
 
 // Serves TUI tools to the server as the client MCP server "tui", so the model sees them as `tui_<tool>`.
 export function ClientMcp() {
@@ -18,6 +19,12 @@ export function ClientMcp() {
   const tabs = useSessionTabs()
   const terminals = useSessionTerminals()
   const state: { key?: string; connection?: ClientMcpConnection } = {}
+  const storage = useStorage()
+  // Terminals this tool created: a shell the user opened is theirs to end, so it is never closed on their behalf.
+  // Kept in stored state rather than memory, because the terminal outlives the TUI that opened it.
+  const [owned, updateOwned] = storage.store<{ sessions: Record<string, string[]> }>("client-mcp-terminals", {
+    initial: { sessions: {} },
+  })
 
   const openTerminal = async (calledBy: string | undefined) => {
     const result = await terminalFor(calledBy)
@@ -33,8 +40,26 @@ export function ClientMcp() {
     return { content: [{ type: "text" as const, text: `Wrote to terminal ${result}` }] }
   }
 
-  // Resolves the terminal open_terminal shows (selected, else newest, else a new one), or a tool failure.
-  const terminalFor = async (calledBy: string | undefined) => {
+  const closeTerminal = async (calledBy: string | undefined) => {
+    const target = await sessionFor(calledBy)
+    if (typeof target !== "string") return target
+    const current = terminals.get(target)
+    if (!current.terminals.length) return failure("No terminal is open for this session")
+    const mine = current.terminals.filter((terminal) => owned.sessions[target]?.includes(terminal.id))
+    const ptyID = mine.find((terminal) => terminal.id === current.selectedTerminalID)?.id ?? mine.at(-1)?.id
+    if (!ptyID) return failure("Only a terminal this tool opened can be closed")
+    await terminals.close(target, ptyID)
+    const remaining = terminals.get(target).terminals.map((terminal) => terminal.id)
+    await updateOwned((draft) => {
+      const rest = (draft.sessions[target] ?? []).filter((id) => remaining.includes(id))
+      if (rest.length) draft.sessions[target] = rest
+      else delete draft.sessions[target]
+    })
+    return { content: [{ type: "text" as const, text: `Closed terminal ${ptyID}` }] }
+  }
+
+  // Resolves the session whose terminal panes are on screen, or a tool failure.
+  const sessionFor = async (calledBy: string | undefined) => {
     if (!calledBy) return failure("Unknown session")
     if (!data.session.get(calledBy)) await data.session.sync(calledBy).catch(() => undefined)
     if (!data.session.get(calledBy)) return failure("Unknown session")
@@ -52,12 +77,24 @@ export function ClientMcp() {
     if (!target) return failure("session not open in this TUI")
     if (!data.session.get(target)) await data.session.sync(target).catch(() => undefined)
     await terminals.refresh(target)
+    return target
+  }
+
+  // Resolves the terminal open_terminal shows (selected, else newest, else a new one), or a tool failure.
+  const terminalFor = async (calledBy: string | undefined) => {
+    const target = await sessionFor(calledBy)
+    if (typeof target !== "string") return target
     // The agent opened it, so don't move the user's keyboard focus into a live shell.
     const current = terminals.get(target)
     const existing = current.selectedTerminalID ?? current.terminals.at(-1)?.id
     if (existing && existing !== current.selectedTerminalID)
       await terminals.selectTerminal(target, existing, { focus: false })
-    return existing ?? (await terminals.newTerminal(target, { focus: false })).id
+    if (existing) return existing
+    const terminal = await terminals.newTerminal(target, { focus: false })
+    await updateOwned((draft) => {
+      draft.sessions[target] = [...(draft.sessions[target] ?? []), terminal.id]
+    })
+    return terminal.id
   }
 
   // Reconnects when the flag flips, the viewed location changes, or the server endpoint changes after a service reconnect.
@@ -97,6 +134,13 @@ export function ClientMcp() {
                     required: ["text"],
                   },
                   handler: (args, ctx) => writeTerminal(ctx.sessionID, args.text),
+                },
+                {
+                  name: "close_terminal",
+                  description:
+                    "Close a terminal this tool opened for the current session in the user's TUI, ending its shell. Leaves a terminal the user opened alone, reports an error when this session has no terminal this tool opened, and never opens one.",
+                  inputSchema: { type: "object" },
+                  handler: (_args, ctx) => closeTerminal(ctx.sessionID),
                 },
               ],
             }),
