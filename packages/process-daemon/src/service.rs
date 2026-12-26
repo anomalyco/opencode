@@ -286,7 +286,7 @@ pub struct CreatePipe {
 
 pub struct TerminalService {
     terminals: Mutex<HashMap<TerminalId, Arc<TerminalHandle>>>,
-    /// Failed-command escalation outlives record deletion. Shutdown waits for it.
+    /// Process group escalation outlives record deletion. Shutdown waits for it.
     #[cfg(unix)]
     escalations: WaitGroup,
     created: AtomicU64,

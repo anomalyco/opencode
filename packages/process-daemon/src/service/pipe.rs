@@ -1,8 +1,8 @@
 //! Non-PTY ("pipe") processes: a command with no terminal, stdin closed and
 //! stdout and stderr sharing one pipe so their bytes keep their order.
 //!
-//! The platform waiters clean up a failed command's tree and release the
-//! child at exit. The actor keeps its record available for late waiters.
+//! The platform waiters report child exit and handle process tree cleanup.
+//! The actor keeps the record available for late waiters.
 //!
 //! - The reader writes every byte to the output file before handing it to the
 //!   actor, which keeps no replay buffer: the file is the only copy of the
