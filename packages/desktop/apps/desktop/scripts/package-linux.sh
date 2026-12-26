@@ -368,6 +368,9 @@ cp -al "$root/usr" "$work/AppDir/"
 # Break the hardlink from $root/usr/$desktop so AppImage keeps a relative Exec while .deb/.rpm keep /usr/bin/$slug.
 rm -f "$work/AppDir/usr/$desktop"
 sed "s|^Exec=/usr/bin/$slug |Exec=$slug |" "$root/usr/$desktop" > "$work/AppDir/usr/$desktop"
+# AppImage managers read X-AppImage-Version from the desktop entry; without it they show
+# "Unknown version". AppImage copy only, so the .deb/.rpm desktop file stays unchanged.
+printf 'X-AppImage-Version=%s\n' "$version" >> "$work/AppDir/usr/$desktop"
 chmod 0644 "$work/AppDir/usr/$desktop"
 ln -s "usr/bin/$slug" "$work/AppDir/AppRun"
 ln -s "usr/$icon" "$work/AppDir/$slug.png"
