@@ -125,23 +125,33 @@ const oauth = (app: App.Info) =>
                   // or malformed lookup must not turn a GitHub hiccup into a denial.
                   Effect.orElseSucceed(() => undefined),
                   Effect.flatMap((user) => {
-                    const denied = user && copilotEntitlementError(user)
-                    if (denied) return Effect.fail(new Error(denied))
                     const apiEndpoint = user?.endpoints?.api?.replace(/\/+$/, "")
-                    return Effect.succeed(
-                      Credential.OAuth.make({
-                        type: "oauth",
-                        methodID,
-                        refresh: access,
-                        access,
-                        expires: 0,
-                        ...((enterprise || apiEndpoint) && {
-                          metadata: {
-                            ...(enterprise ? { enterpriseUrl: domain } : {}),
-                            ...(apiEndpoint ? { apiEndpoint } : {}),
-                          },
-                        }),
+                    const credential = Credential.OAuth.make({
+                      type: "oauth",
+                      methodID,
+                      refresh: access,
+                      access,
+                      expires: 0,
+                      ...((enterprise || apiEndpoint) && {
+                        metadata: {
+                          ...(enterprise ? { enterpriseUrl: domain } : {}),
+                          ...(apiEndpoint ? { apiEndpoint } : {}),
+                        },
                       }),
+                    })
+                    const denied = user && copilotEntitlementError(user)
+                    if (!denied) return Effect.succeed(credential)
+                    // An org-assigned seat can report chat_enabled: false to this
+                    // OAuth app while the same token serves /models (#71212), so
+                    // only keep the denial when the probe also fails.
+                    return copilotModelsAccessible({
+                      baseURL: apiEndpoint ?? baseURL(enterprise ? domain : undefined),
+                      token: access,
+                      app,
+                    }).pipe(
+                      Effect.flatMap((accessible) =>
+                        accessible ? Effect.succeed(credential) : Effect.fail(new Error(denied)),
+                      ),
                     )
                   }),
                 )
@@ -549,6 +559,29 @@ function userURL(enterprise?: string) {
 
 function baseURL(enterprise?: string) {
   return enterprise ? `https://copilot-api.${normalizeDomain(enterprise)}` : "https://api.githubcopilot.com"
+}
+
+// Positive proof the token can use Copilot: /models answers with a non-empty
+// list. Any failure (status, malformed body, network) counts as no proof, so
+// the caller keeps the entitlement denial instead of guessing.
+export function copilotModelsAccessible(input: { baseURL: string; token: string; app: App.Info; fetch?: Fetch }) {
+  const send = input.fetch ?? fetch
+  return Effect.tryPromise({
+    try: async (signal) => {
+      const response = await send(`${input.baseURL.replace(/\/+$/, "")}/models`, {
+        signal,
+        headers: {
+          Authorization: `Bearer ${input.token}`,
+          "User-Agent": App.useragent(input.app),
+          "X-GitHub-Api-Version": apiVersion,
+        },
+      })
+      if (!response.ok) return false
+      const body: unknown = await response.json().catch(() => undefined)
+      return isRecord(body) && Array.isArray(body.data) && body.data.length > 0
+    },
+    catch: (cause) => cause,
+  }).pipe(Effect.orElseSucceed(() => false))
 }
 
 // GitHub reports Copilot access on /copilot_internal/user; OAuth itself succeeds

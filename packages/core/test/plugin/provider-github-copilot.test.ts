@@ -14,6 +14,7 @@ import { PluginHooks } from "@opencode/core/plugin/hooks"
 import {
   copilotBaseURL,
   copilotEntitlementError,
+  copilotModelsAccessible,
   GithubCopilotPlugin,
   utilityTitle,
 } from "@opencode/core/plugin/provider/github-copilot"
@@ -93,6 +94,46 @@ describe("GithubCopilotPlugin", () => {
     expect(copilotEntitlementError({ chat_enabled: true, can_signup_for_limited: true })).toBeUndefined()
     expect(copilotEntitlementError({})).toBeUndefined()
   })
+
+  // Org-assigned seats can report chat_enabled: false to this OAuth app while
+  // /models works with the same token (#71212); the probe is the tie-breaker.
+  const probeInput = (send: (input: string, init?: RequestInit) => Response | Promise<Response>) => ({
+    baseURL: "https://api.business.githubcopilot.com/",
+    token: "token",
+    app: App.make({ name: "test", version: "1.2.3", channel: "beta" }),
+    fetch: async (input: Parameters<typeof fetch>[0], init?: RequestInit) => send(String(input), init),
+  })
+
+  it.live("accepts a denied login when /models answers with models", () =>
+    Effect.gen(function* () {
+      const seen: Array<{ url: string; init?: RequestInit }> = []
+      const accessible = yield* copilotModelsAccessible(
+        probeInput((url, init) => {
+          seen.push({ url, init })
+          return Response.json({ data: [{ id: "gpt-5" }] })
+        }),
+      )
+      expect(accessible).toBe(true)
+      expect(seen[0]?.url).toBe("https://api.business.githubcopilot.com/models")
+      expect(new Headers(seen[0]?.init?.headers).get("authorization")).toBe("Bearer token")
+    }),
+  )
+
+  it.live("keeps the denial when /models does not prove access", () =>
+    Effect.gen(function* () {
+      expect(
+        yield* copilotModelsAccessible(probeInput(() => new Response("forbidden", { status: 403 }))),
+      ).toBe(false)
+      expect(yield* copilotModelsAccessible(probeInput(() => Response.json({ data: [] })))).toBe(false)
+      expect(
+        yield* copilotModelsAccessible(
+          probeInput(() => {
+            throw new Error("network down")
+          }),
+        ),
+      ).toBe(false)
+    }),
+  )
 
   const copilotAPI = (requests: string[], endpoint = "https://api.business.githubcopilot.com/") =>
     HttpClient.make((request) =>
