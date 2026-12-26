@@ -7,7 +7,6 @@
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, HashSet, VecDeque};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
 
 use futures_util::StreamExt;
 use serde_json::{Map, Value, json};
@@ -20,7 +19,7 @@ use crate::protocols::openai_freeform::{self, CustomToolSpec};
 use crate::protocols::prepare::{effort_update, resolve_effort_updates};
 use crate::protocols::responses_reasoning::{Channel, ReasoningText};
 use crate::protocols::shared::{
-    can_finalize_tools, flatten_tools, join_text, json_number_f64, prompt_cache_key,
+    can_finalize_tools, flatten_tools, join_text, json_number_f64, mint_item_id, prompt_cache_key,
     reported_billing, subtract_tokens, sum_tokens, tool_call_from_json_text, tool_result_text,
     total_tokens,
 };
@@ -48,8 +47,6 @@ const ADAPTER: &str = "open-responses";
 const NAME: &str = "Open Responses";
 pub const PATH: &str = "/responses";
 const DEFAULT_EFFORT: &str = "medium";
-
-static ITEM_COUNTER: AtomicU64 = AtomicU64::new(1);
 
 /// Default native options for stateless Responses hosts (`store: false`, `include: ["reasoning.encrypted_content"]`).
 pub fn stateless_responses() -> NativeOptions {
@@ -964,11 +961,7 @@ fn lower_tool_call_item(
         if let Some(ns) = &part.namespace {
             obj.insert("namespace".into(), Value::String(ns.clone()));
         }
-        let args = if part.input.is_null() {
-            "{}".to_owned()
-        } else {
-            serde_json::to_string(&part.input).unwrap_or_else(|_| "{}".into())
-        };
+        let args = serde_json::to_string(&part.input).unwrap_or_else(|_| "{}".into());
         obj.insert("arguments".into(), Value::String(args));
         obj.insert("status".into(), Value::String("completed".into()));
     }
@@ -1362,6 +1355,27 @@ pub struct ParserState {
     finished: bool,
 }
 
+/// Newtype so `Option<BorrowedStr<'a>>` borrows unescaped JSON strings; `serde_derive` only
+/// specializes `#[serde(borrow)]` on a direct `Cow<'a, str>` field, not `Option<Cow<'a, str>>`.
+#[derive(serde::Deserialize)]
+struct BorrowedStr<'a>(#[serde(borrow)] Cow<'a, str>);
+
+#[derive(serde::Deserialize)]
+struct DeltaFrame<'a> {
+    #[serde(rename = "type", borrow)]
+    event_type: Cow<'a, str>,
+    #[serde(default, borrow)]
+    item_id: Option<BorrowedStr<'a>>,
+    #[serde(default)]
+    output_index: Option<u64>,
+    #[serde(default)]
+    summary_index: Option<u64>,
+    #[serde(default)]
+    content_index: Option<u64>,
+    #[serde(default, borrow)]
+    delta: Option<BorrowedStr<'a>>,
+}
+
 fn remove_id(list: &mut Vec<String>, id: &str) -> bool {
     if let Some(pos) = list.iter().position(|x| x == id) {
         list.remove(pos);
@@ -1406,7 +1420,7 @@ impl ParserState {
     }
 
     #[cfg(any(feature = "alibaba", feature = "meta"))]
-    pub(crate) fn normalize_event(&self, event: &mut Map<String, Value>) {
+    pub(crate) fn normalize_event(&self, event: &mut Map<String, Value>) -> Result<()> {
         let output_index = event.get("output_index").and_then(Value::as_u64);
         if event.get("item_id").and_then(Value::as_str).is_some()
             && let Some(idx) = output_index
@@ -1414,11 +1428,11 @@ impl ParserState {
         {
             event.insert("item_id".into(), Value::String(mapped.clone()));
         }
-        if let Some(Value::Object(item)) = event.get_mut("item")
-            && let Ok(resolved_id) = self.resolve_item_id(item, output_index)
-        {
+        if let Some(Value::Object(item)) = event.get_mut("item") {
+            let resolved_id = self.resolve_item_id(item, output_index)?;
             item.insert("id".into(), Value::String(resolved_id));
         }
+        Ok(())
     }
 
     #[cfg(feature = "meta")]
@@ -1517,8 +1531,7 @@ impl ParserState {
             "compaction" => "cmp",
             _ => "item",
         };
-        let seq = ITEM_COUNTER.fetch_add(1, Ordering::Relaxed);
-        Ok(format!("{prefix}_{seq:016x}"))
+        Ok(mint_item_id(prefix))
     }
 
     fn route_item_id(&self, obj: &Map<String, Value>) -> Result<Option<String>> {
@@ -1559,24 +1572,8 @@ impl ParserState {
     /// Fast path for high-frequency token/reasoning/argument delta frames: borrows `Cow<'_, str>`
     /// directly from `trimmed` without materializing a `serde_json::Value` tree.
     fn try_step_delta_fast(&mut self, trimmed: &str) -> Option<Result<Vec<StreamEvent>>> {
-        #[derive(serde::Deserialize)]
-        struct DeltaFrame<'a> {
-            #[serde(rename = "type", borrow)]
-            event_type: Option<Cow<'a, str>>,
-            #[serde(default, borrow)]
-            item_id: Option<Cow<'a, str>>,
-            #[serde(default)]
-            output_index: Option<u64>,
-            #[serde(default)]
-            summary_index: Option<u64>,
-            #[serde(default)]
-            content_index: Option<u64>,
-            #[serde(default, borrow)]
-            delta: Option<Cow<'a, str>>,
-        }
-
         let frame: DeltaFrame<'_> = serde_json::from_str(trimmed).ok()?;
-        let event_type = frame.event_type.as_deref()?;
+        let event_type = frame.event_type.as_ref();
         if !matches!(
             event_type,
             "response.output_text.delta"
@@ -1595,7 +1592,7 @@ impl ParserState {
                 Some(trimmed.to_owned()),
             )));
         }
-        let Some(raw_item_id) = frame.item_id.as_deref() else {
+        let Some(raw_item_id) = frame.item_id.as_ref().map(|s| s.0.as_ref()) else {
             return Some(Err(AiError::invalid_output(
                 self.adapter.id(),
                 format!("{event_type} is missing item_id"),
@@ -1609,11 +1606,12 @@ impl ParserState {
             Some(mapped) if mapped != raw_item_id => Cow::Owned(mapped.clone()),
             _ => Cow::Borrowed(raw_item_id),
         };
+        let delta = frame.delta.map(|s| s.0);
 
         let mut events = Vec::with_capacity(2);
         match event_type {
             "response.output_text.delta" => {
-                if let Some(delta) = frame.delta
+                if let Some(delta) = delta
                     && !delta.is_empty()
                 {
                     self.emit_text_delta_owned(&item_id, delta.into_owned(), &mut events);
@@ -1622,7 +1620,7 @@ impl ParserState {
             "response.reasoning.delta"
             | "response.reasoning_summary_text.delta"
             | "response.reasoning_text.delta" => {
-                if let Some(delta) = frame.delta.as_deref() {
+                if let Some(delta) = delta.as_deref() {
                     let channel = if event_type == "response.reasoning_text.delta" {
                         Channel::Raw(frame.content_index.unwrap_or(0))
                     } else {
@@ -1632,7 +1630,7 @@ impl ParserState {
                 }
             }
             "response.function_call_arguments.delta" => {
-                if let Some(delta) = frame.delta
+                if let Some(delta) = delta
                     && !delta.is_empty()
                     && let Some(tool) = self.tools.get_mut(item_id.as_ref())
                 {
@@ -1646,7 +1644,7 @@ impl ParserState {
                 }
             }
             "response.custom_tool_call_input.delta" => {
-                let raw_delta = frame.delta.as_deref().unwrap_or("");
+                let raw_delta = delta.as_deref().unwrap_or("");
                 let escaped = openai_freeform::stream_delta(raw_delta);
                 if !escaped.is_empty()
                     && let Some(tool) = self.tools.get_mut(item_id.as_ref())
@@ -1689,12 +1687,6 @@ impl ParserState {
             )
         })?;
         if parsed.is_null() {
-            return Ok(Vec::new());
-        }
-        let is_untyped_keepalive = parsed.as_object().is_some_and(|obj| {
-            !obj.contains_key("type") && !obj.get("error").is_some_and(|v| !v.is_null())
-        });
-        if is_untyped_keepalive {
             return Ok(Vec::new());
         }
         let mut events = self.step(&parsed, raw_frame)?;
@@ -2958,12 +2950,15 @@ fn step_frame_with_dialect(
         !obj.contains_key("type") && !obj.get("error").is_some_and(|v| !v.is_null())
     });
     if is_untyped_keepalive {
-        return Ok(Vec::new());
+        return Ok(include_raw
+            .then(|| StreamEvent::Raw(RawEvent { data: raw_json }))
+            .into_iter()
+            .collect());
     }
     let raw_for_event = include_raw.then(|| raw_json.clone());
     let mut events = match raw_json {
         Value::Object(mut obj) => {
-            parser.normalize_event(&mut obj);
+            parser.normalize_event(&mut obj)?;
             match dialect.intercept_event(parser, &mut obj, raw_frame)? {
                 Some(events) => events,
                 None => {
@@ -3757,5 +3752,84 @@ mod tests {
         let body_mismatch = encode_request_inner(&req_mismatch, &BaseAdapter, &|_| None).unwrap();
         assert_eq!(body_mismatch["reasoning"], json!({ "effort": "low" }));
         assert_eq!(body_mismatch["input"].as_array().unwrap().len(), 2);
+    }
+
+    #[test]
+    fn delta_frame_borrows_unescaped_strings() {
+        let plain = r#"{"type":"response.output_text.delta","item_id":"msg_1","delta":"hello"}"#;
+        let parsed: DeltaFrame<'_> = serde_json::from_str(plain).unwrap();
+        assert!(matches!(
+            parsed.event_type,
+            Cow::Borrowed("response.output_text.delta")
+        ));
+        assert!(matches!(
+            parsed.item_id,
+            Some(BorrowedStr(Cow::Borrowed("msg_1")))
+        ));
+        assert!(matches!(
+            parsed.delta,
+            Some(BorrowedStr(Cow::Borrowed("hello")))
+        ));
+
+        let escaped = r#"{"type":"response.output_text.delta","item_id":"msg_1","delta":"a\"b"}"#;
+        let parsed: DeltaFrame<'_> = serde_json::from_str(escaped).unwrap();
+        assert!(matches!(parsed.delta, Some(BorrowedStr(Cow::Owned(ref s))) if s == "a\"b"));
+
+        let nulls = r#"{"type":"response.output_text.delta","item_id":null}"#;
+        let parsed: DeltaFrame<'_> = serde_json::from_str(nulls).unwrap();
+        assert!(parsed.item_id.is_none());
+        assert!(parsed.delta.is_none());
+    }
+
+    #[test]
+    fn untyped_keepalive_emits_raw_when_requested_and_null_is_skipped() {
+        let provider = Provider::builder("fixture").api(api()).build().unwrap();
+        let req = Request::prompt(provider.try_model("model").unwrap(), "hi");
+        let mut parser = ParserState::new(&req, Arc::new(BaseAdapter));
+
+        assert!(parser.step_frame("null", true).unwrap().is_empty());
+        assert!(
+            parser
+                .step_frame(r#"{"keepalive":true}"#, false)
+                .unwrap()
+                .is_empty()
+        );
+        assert_eq!(
+            parser.step_frame(r#"{"keepalive":true}"#, true).unwrap(),
+            vec![StreamEvent::Raw(RawEvent {
+                data: json!({ "keepalive": true }),
+            })]
+        );
+    }
+
+    #[test]
+    fn null_tool_call_input_serializes_as_null() {
+        let call = ToolCallPart {
+            id: "call_1".into(),
+            name: "noop".into(),
+            namespace: None,
+            input: Value::Null,
+            provider_executed: None,
+            cache: None,
+            native: None,
+        };
+        let lowered = lower_tool_call_item(&call, "fixture", None, false);
+        assert_eq!(lowered["arguments"], "null");
+    }
+
+    #[cfg(any(feature = "alibaba", feature = "meta"))]
+    #[test]
+    fn normalize_event_rejects_non_string_item_id() {
+        let provider = Provider::builder("fixture").api(api()).build().unwrap();
+        let req = Request::prompt(provider.try_model("model").unwrap(), "hi");
+        let parser = ParserState::new(&req, Arc::new(BaseAdapter));
+        let mut event = json!({
+            "type": "response.output_item.done",
+            "item": { "type": "web_search_call", "id": 123 }
+        })
+        .as_object()
+        .unwrap()
+        .clone();
+        assert!(parser.normalize_event(&mut event).is_err());
     }
 }
