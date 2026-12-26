@@ -316,6 +316,7 @@ pub fn decode_chat_stream(request: &Request, response: ExecutedResponse) -> Even
                                 }
                             }
                         } else if let Err(err) = state.step_str_into(&frame.data, &mut pending) {
+                            pending.clear();
                             phase = DecodePhase::Done;
                             return Some((Err(err), (sse, state, pending, phase, include_raw)));
                         }
@@ -2553,7 +2554,7 @@ impl ParserState {
         }
 
         self.latest_tool_index = Some(index);
-        self.next_tool_index = self.next_tool_index.max(index + 1);
+        self.next_tool_index = self.next_tool_index.max(index.saturating_add(1));
 
         let name = tc
             .function
@@ -2621,7 +2622,10 @@ impl ParserState {
                 pending.extra_content = extra;
             }
 
-            if let (Some(id), Some(name)) = (pending.id.take(), pending.name.take()) {
+            if pending.id.is_some()
+                && pending.name.is_some()
+                && let (Some(id), Some(name)) = (pending.id.take(), pending.name.take())
+            {
                 let arguments = std::mem::take(&mut pending.arguments);
                 let extra_content = pending.extra_content.take();
                 *slot = ToolSlot::Active(ActiveTool {
@@ -3225,5 +3229,81 @@ there"));
         ]);
         assert_eq!(tool_calls.reason, FinishReason::ToolCalls);
         assert_eq!(tool_calls.raw.as_deref(), Some("tool_calls"));
+    }
+
+    #[test]
+    fn preserves_tool_call_id_and_name_split_across_chunks() {
+        for frames in [
+            [
+                r#"{"choices":[{"delta":{"tool_calls":[{"index":0,"id":"call_1","function":{"arguments":"{\"q\":"}}]}}]}"#,
+                r#"{"choices":[{"delta":{"tool_calls":[{"index":0,"function":{"name":"lookup","arguments":"\"a\"}"}}]}}]}"#,
+                r#"{"choices":[{"delta":{},"finish_reason":"tool_calls"}]}"#,
+            ],
+            [
+                r#"{"choices":[{"delta":{"tool_calls":[{"index":0,"function":{"name":"lookup","arguments":"{\"q\":"}}]}}]}"#,
+                r#"{"choices":[{"delta":{"tool_calls":[{"index":0,"id":"call_1","function":{"arguments":"\"a\"}"}}]}}]}"#,
+                r#"{"choices":[{"delta":{},"finish_reason":"tool_calls"}]}"#,
+            ],
+        ] {
+            let mut state = test_state();
+            let mut out = VecDeque::new();
+            for frame in frames {
+                state.step_str_into(frame, &mut out).unwrap();
+            }
+            out.extend(state.finalize().unwrap());
+            assert!(
+                out.iter().any(|e| matches!(
+                    e,
+                    StreamEvent::ToolCall(tc)
+                        if tc.id == "call_1"
+                            && tc.name == "lookup"
+                            && tc.input == serde_json::json!({ "q": "a" })
+                )),
+                "missing assembled tool call in {out:?}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn decode_chat_stream_drops_buffered_events_from_failing_chunk() {
+        let model = Provider::builder("openai")
+            .base_url("https://api.openai.com/v1")
+            .api(api())
+            .build_builtin()
+            .try_model("gpt-4.1-mini")
+            .unwrap();
+        let request = Request::prompt(model, "hi");
+        let payload = concat!(
+            "data: {\"choices\":[{\"delta\":{\"content\":\"partial\",\"tool_calls\":[{\"index\":0,\"id\":\"call_1\",\"function\":{\"arguments\":\"{}\"}}]},\"finish_reason\":\"tool_calls\"}]}\n\n",
+            "data: [DONE]\n\n",
+        );
+        let response = ExecutedResponse {
+            url: "https://api.openai.com/v1/chat/completions".to_owned(),
+            status: 200,
+            headers: BTreeMap::new(),
+            body: Box::pin(futures_util::stream::iter(vec![Ok(bytes::Bytes::from(
+                payload,
+            ))])),
+        };
+        let mut stream = decode_chat_stream(&request, response);
+        let first = stream.next().await.expect("expected error item");
+        assert!(first.is_err(), "expected Err, got {first:?}");
+        let rest = stream.next().await;
+        assert!(
+            rest.is_none(),
+            "unexpected event yielded after Err: {rest:?}"
+        );
+    }
+
+    #[test]
+    fn tool_call_index_usize_max_does_not_overflow() {
+        let mut state = test_state();
+        let mut out = VecDeque::new();
+        let frame = format!(
+            r#"{{"choices":[{{"delta":{{"tool_calls":[{{"index":{},"id":"call_max","function":{{"name":"lookup","arguments":"{{}}"}}}}]}}}}]}}"#,
+            usize::MAX
+        );
+        state.step_str_into(&frame, &mut out).unwrap();
+        assert_eq!(state.next_tool_index, usize::MAX);
     }
 }
