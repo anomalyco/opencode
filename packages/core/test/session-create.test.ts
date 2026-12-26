@@ -538,8 +538,12 @@ describe("Session.create", () => {
 
       const created = yield* session.create({ location, permissions })
       expect(created.permissions).toEqual(permissions)
-      expect((yield* session.create({ parentID: created.id })).permissions).toEqual(permissions)
-      expect((yield* session.create({ parentID: created.id, permissions: [] })).permissions).toEqual([])
+      const inherited = yield* session.create({ parentID: created.id })
+      const grandchild = yield* session.create({ parentID: inherited.id })
+      const custom = yield* session.create({ parentID: created.id, permissions: [] })
+      expect(inherited.permissions).toEqual(permissions)
+      expect(grandchild.permissions).toEqual(permissions)
+      expect(custom.permissions).toEqual([])
 
       yield* session.prompt({ sessionID: created.id, text: "Fork context", resume: false })
       yield* SessionInbox.promote(db, bus, created.id, "steer")
@@ -549,6 +553,17 @@ describe("Session.create", () => {
       const replaced = [{ action: "shell", resource: "*", effect: "ask" as const }]
       yield* session.setPermissions({ sessionID: created.id, permissions: replaced })
       expect((yield* session.get(created.id)).permissions).toEqual(replaced)
+      expect((yield* session.get(inherited.id)).permissions).toEqual(replaced)
+      expect((yield* session.get(grandchild.id)).permissions).toEqual(replaced)
+      expect((yield* session.get(custom.id)).permissions).toEqual([])
+      expect((yield* session.get(forked.id)).permissions).toEqual(permissions)
+
+      const unconfigured = yield* session.create({ location })
+      const inheritedUnconfigured = yield* session.create({ parentID: unconfigured.id })
+      const explicitEmpty = yield* session.create({ parentID: unconfigured.id, permissions: [] })
+      yield* session.setPermissions({ sessionID: unconfigured.id, permissions: replaced })
+      expect((yield* session.get(inheritedUnconfigured.id)).permissions).toEqual(replaced)
+      expect((yield* session.get(explicitEmpty.id)).permissions).toEqual([])
       expect(
         yield* session.setPermissions({ sessionID: Session.ID.create(), permissions: replaced }).pipe(Effect.flip),
       ).toBeInstanceOf(Session.NotFoundError)
