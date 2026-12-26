@@ -265,21 +265,35 @@ async fn read(client: &Client, cwd: &str) -> Result<Catalog, Failure> {
     let commands = commands.map_err(load)?.data;
     let skills = skills.map_err(load)?.data;
     let providers = providers.map_err(load)?.data;
+    let agents: Vec<_> =
+        agents.into_iter().filter(|agent| agent.mode != AgentInfoMode::Subagent && !agent.hidden).collect();
+    // Core lists its resolved default agent first, the same one a new session runs.
+    let default_agent = agents.first().ok_or(Failure::CatalogNotReady(NotReady::Agents))?;
+    // A new session without a model runs on its agent's model and variant before the server default.
+    let agent_model = default_agent.model.as_ref().and_then(|model| find_model(&models, model));
     // The parallel default read can name a model missing from this list.
-    let default_model = match &preferred {
-        Some(preferred) => find_model(
+    let default_model = match (agent_model, &preferred) {
+        (Some(model), _) => Some(model),
+        (None, Some(preferred)) => find_model(
             &models,
             &ModelRef { id: preferred.id.clone(), provider_id: preferred.provider_id.clone(), variant: None },
         ),
-        None => models.first(),
+        (None, None) => models.first(),
     }
     .ok_or(Failure::CatalogNotReady(NotReady::Models))?;
+    let default_variant =
+        agent_model.and_then(|_| default_agent.model.as_ref().and_then(|model| model.variant.clone())).or_else(|| {
+            default_model.variants.iter().find(|variant| variant.id == "default").map(|variant| variant.id.clone())
+        });
+    let default_model = ModelRef {
+        id: default_model.id.clone(),
+        provider_id: default_model.provider_id.clone(),
+        variant: default_variant,
+    };
     let modes: Vec<Mode> = agents
         .into_iter()
-        .filter(|agent| agent.mode != AgentInfoMode::Subagent && !agent.hidden)
         .map(|agent| Mode { id: agent.id.0, name: agent.name, description: agent.description })
         .collect();
-    // Core lists its resolved default agent first, the same one a new session runs.
     let default_mode_id =
         modes.first().map(|mode| mode.id.clone()).ok_or(Failure::CatalogNotReady(NotReady::Agents))?;
     let commands: Vec<CommandInfo> = commands.into_iter().filter(|command| builtin(&command.name).is_none()).collect();
@@ -289,21 +303,5 @@ async fn read(client: &Client, cwd: &str) -> Result<Catalog, Failure> {
         .filter(|skill| builtin(&skill.id.0).is_none() && !command_names.contains(skill.id.0.as_str()))
         .collect();
     let provider_names = providers.into_iter().map(|provider| (provider.id, provider.name)).collect();
-    Ok(Catalog {
-        default_model: ModelRef {
-            id: default_model.id.clone(),
-            provider_id: default_model.provider_id.clone(),
-            variant: default_model
-                .variants
-                .iter()
-                .find(|variant| variant.id == "default")
-                .map(|variant| variant.id.clone()),
-        },
-        models,
-        modes,
-        default_mode_id,
-        commands,
-        skills,
-        provider_names,
-    })
+    Ok(Catalog { default_model, models, modes, default_mode_id, commands, skills, provider_names })
 }
