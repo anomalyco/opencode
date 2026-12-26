@@ -34,6 +34,11 @@
     "./*": "./src/*.ts"
   },
   "imports": {
+    "#boot-time": {
+      "workerd": "./src/session/boot-time.unavailable.ts",
+      "bun": "./src/session/boot-time.bun.ts",
+      "default": "./src/session/boot-time.unavailable.ts"
+    },
     "#sqlite": {
       "workerd": "./src/database/sqlite.workerd.ts",
       "bun": "./src/database/sqlite.bun.ts",

@@ -274,7 +274,7 @@ impl State {
         self.update_pending(&data.session_id, data.inbox_id.as_str(), &data.delivery);
     }
 
-    pub(crate) fn on_inbox_cancelled(&mut self, data: &SessionInboxDeliveredData) {
+    pub(crate) fn on_inbox_cancelled(&mut self, data: &SessionInboxCancelledData) {
         self.retract_local(&data.session_id, data.inbox_id.as_str());
         self.observe(&data.session_id, data.inbox_id.as_str());
     }
