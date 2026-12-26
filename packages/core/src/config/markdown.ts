@@ -63,7 +63,8 @@ function sanitize(content: string) {
     if (isValidYaml(line)) return [line]
     return [`${entry[1]}: |-`, `  ${value}`]
   })
-  return content.replace(frontmatter, () => result.join("\n"))
+  const open = content.indexOf("\n") + 1
+  return `${content.slice(0, open)}${result.join("\n")}${content.slice(open + frontmatter.length)}`
 }
 
 function isValidYaml(line: string) {
