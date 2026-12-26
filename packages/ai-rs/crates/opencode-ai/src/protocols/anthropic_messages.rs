@@ -2243,6 +2243,7 @@ fn lower_messages(
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum DecodePhase {
     Reading,
+    Complete,
     Done,
 }
 
@@ -2411,8 +2412,15 @@ fn decode_anthropic_stream(
                 if let Some(ev) = pending.pop_front() {
                     return Some((Ok(ev), (sse, state, observer, pending, phase, include_raw)));
                 }
-                if phase == DecodePhase::Done {
-                    return None;
+                match phase {
+                    DecodePhase::Reading => {}
+                    DecodePhase::Complete => {
+                        if let Some(obs) = observer.as_ref() {
+                            obs.complete();
+                        }
+                        return None;
+                    }
+                    DecodePhase::Done => return None,
                 }
                 match sse.next().await {
                     Some(Ok(frame)) => {
@@ -2436,7 +2444,14 @@ fn decode_anthropic_stream(
                             state.step_str(&frame.data)
                         };
                         match step_result {
-                            Ok(events) => pending.extend(events),
+                            Ok(events) => {
+                                pending.extend(events);
+                                // `message_stop` ends the reply: stop reading so a connection that
+                                // drops or stalls before the body closes cannot fail it.
+                                if state.saw_message_stop {
+                                    phase = DecodePhase::Complete;
+                                }
+                            }
                             Err(err) => {
                                 phase = DecodePhase::Done;
                                 return Some((
@@ -2453,14 +2468,7 @@ fn decode_anthropic_stream(
                             (sse, state, observer, pending, phase, include_raw),
                         ));
                     }
-                    None => {
-                        if state.saw_message_stop
-                            && let Some(obs) = observer.as_ref()
-                        {
-                            obs.complete();
-                        }
-                        return None;
-                    }
+                    None => return None,
                 }
             }
         },
@@ -3804,5 +3812,86 @@ mod tests {
         part.native = Some(titled_native);
         let block = lower_media(&part, &req, None).unwrap();
         assert_eq!(block.get("title"), Some(&json!("")));
+    }
+
+    #[test]
+    fn stops_reading_at_message_stop() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::task::Poll;
+
+        use bytes::Bytes;
+        use futures_util::FutureExt;
+
+        use crate::error::{AiErrorReason, TransportOperation, TransportType};
+        use crate::provider::Provider;
+
+        let payload = concat!(
+            "event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"usage\":{\"input_tokens\":5}}}\n\n",
+            "event: content_block_start\ndata: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"text\",\"text\":\"\"}}\n\n",
+            "event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"Hello\"}}\n\n",
+            "event: content_block_stop\ndata: {\"type\":\"content_block_stop\",\"index\":0}\n\n",
+            "event: message_delta\ndata: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"},\"usage\":{\"output_tokens\":1}}\n\n",
+            "event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n",
+        );
+
+        let model = Provider::builder("anthropic")
+            .api(api())
+            .build()
+            .unwrap()
+            .try_model("claude-sonnet-4-5")
+            .unwrap();
+
+        for include_raw in [false, true] {
+            for stall in [false, true] {
+                let polls = Arc::new(AtomicUsize::new(0));
+                let seen = Arc::clone(&polls);
+                let body = futures_util::stream::poll_fn(move |_cx| {
+                    let step = seen.fetch_add(1, Ordering::SeqCst);
+                    if step == 0 {
+                        return Poll::Ready(Some(Ok(Bytes::from_static(payload.as_bytes()))));
+                    }
+                    if stall {
+                        return Poll::Pending;
+                    }
+                    Poll::Ready(Some(Err(AiError::new(
+                        AiErrorReason::Network {
+                            transport: TransportType::Http,
+                            operation: TransportOperation::Read,
+                            url: None,
+                            phase: None,
+                            delivery: None,
+                            recovery: None,
+                        },
+                        "connection reset",
+                    ))))
+                });
+
+                let mut req = Request::prompt(model.clone(), "hi");
+                req.include_raw = include_raw;
+                let response = ExecutedResponse {
+                    url: "https://api.anthropic.test/v1/messages".to_owned(),
+                    status: 200,
+                    headers: BTreeMap::new(),
+                    body: Box::pin(body),
+                };
+
+                let events: Vec<_> = decode_anthropic_stream(&req, response, None)
+                    .collect::<Vec<_>>()
+                    .now_or_never()
+                    .expect("stream must finish without polling past message_stop")
+                    .into_iter()
+                    .collect::<Result<Vec<_>>>()
+                    .expect("post-message_stop error must not fail the reply");
+
+                assert_eq!(polls.load(Ordering::SeqCst), 1);
+                assert!(
+                    matches!(
+                        events.last(),
+                        Some(StreamEvent::Finish(finish)) if finish.finish.reason == FinishReason::Stop
+                    ),
+                    "expected trailing Finish(Stop), got {events:?}"
+                );
+            }
+        }
     }
 }

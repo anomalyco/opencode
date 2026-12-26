@@ -54,6 +54,9 @@ const CONTINUE_AFTER_OUTPUT_LIMIT =
 const CONTINUE_AFTER_EMPTY_RESPONSE =
   "Your previous response had no visible output. Continue and produce a visible response."
 
+const CONTINUE_AFTER_RELOAD =
+  "The location reloaded while you were working. The user did not stop the turn or reject the tool use. Continue from where you left off without repeating completed work."
+
 const hasVisibleAssistantOutput = (message: SessionMessage.Assistant) =>
   message.content.some((part) => part.type === "tool" || (part.type === "text" && part.text.trim() !== ""))
 
@@ -458,6 +461,15 @@ const layer = Layer.effect(
               )
             return outcome.needsContinuation
           }),
+          Reloaded: Effect.fn("SessionRunner.continueReload")(function* () {
+            yield* bus.publish(SessionEvent.Synthetic, {
+              sessionID,
+              text: CONTINUE_AFTER_RELOAD,
+              description: "Continuing after reload",
+              metadata: { notice: "reload" },
+            })
+            return true
+          }),
           Retry: Effect.fnUntraced(function* (outcome) {
             retryAttempt = outcome.decision.attempt
             yield* retry
@@ -606,7 +618,11 @@ const layer = Layer.effect(
     })
 
     return Service.of({
-      drain: (input) => drain(input).pipe(Effect.annotateSpans("session.id", input.sessionID)),
+      drain: (input) =>
+        drain(input).pipe(
+          Effect.ensuring(SessionHistory.evict(db, input.sessionID)),
+          Effect.annotateSpans("session.id", input.sessionID),
+        ),
     })
   }),
 )

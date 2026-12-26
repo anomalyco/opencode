@@ -203,6 +203,7 @@ describe("ClaudeAgentPlugin models", () => {
       const store = yield* storage
       const opus = "us.anthropic.claude-opus-4-6-v1[1m]"
       yield* store.set("models", {
+        stamp: FakeIO.STAMP,
         priceSource: "amazon-bedrock",
         models: [{ id: opus, name: "Opus", efforts: ["high"], contextWindow: 1_000_000, resolvedModel: opus }],
       })
@@ -218,11 +219,38 @@ describe("ClaudeAgentPlugin models", () => {
     }),
   )
 
+  it.live("refreshes a saved list when the claude binary stamp is missing or changed", () =>
+    Effect.gen(function* () {
+      const store = yield* storage
+      yield* connect
+      for (const stamp of [undefined, `${FakeIO.EXECUTABLE}:0`]) {
+        yield* store.set("models", {
+          ...(stamp ? { stamp } : {}),
+          models: [
+            { id: "sonnet", name: "Sonnet 5", efforts: [], contextWindow: 200_000, resolvedModel: "claude-sonnet-5" },
+          ],
+        })
+        const atStart = FakeClaude.expectStartup()
+        const claude = FakeClaude.make([atStart])
+        yield* Effect.scoped(
+          Effect.gen(function* () {
+            yield* addPlugin(FakeIO.make({ claude }))
+            yield* Effect.promise(() => claude.reached(atStart))
+            yield* eventually(claudeModels, (models) => find(models, "sonnet").name === "Claude Sonnet 5.5")
+          }),
+        )
+        expect(yield* store.get("models")).toMatchObject({ stamp: FakeIO.STAMP })
+        claude.check()
+      }
+    }),
+  )
+
   it.live("names a model the way other providers do, and leaves raw IDs and custom names alone", () =>
     Effect.gen(function* () {
       const store = yield* storage
       const bedrock = "us.anthropic.claude-opus-4-6-v1"
       yield* store.set("models", {
+        stamp: FakeIO.STAMP,
         models: [
           { id: "opus", name: "Opus 5.5", efforts: [] },
           { id: "fable", name: "Fable", efforts: [] },
@@ -257,6 +285,7 @@ describe("ClaudeAgentPlugin models", () => {
       })
       const large = { efforts: [], contextWindow: 1_000_000 }
       yield* store.set("models", {
+        stamp: FakeIO.STAMP,
         models: [
           { ...large, id: "opus", name: "Opus" },
           { ...large, id: "sonnet[1m]", name: "Sonnet 4.6" },
@@ -332,7 +361,7 @@ describe("ClaudeAgentPlugin models", () => {
       const fable = { name: "Fable", efforts: [], resolvedModel: "claude-fable-5-1", contextWindow: 200_000 }
       const sonnet = { id: "sonnet", name: "Sonnet", efforts: [], contextWindow: 200_000 }
       const models = [{ ...fable, id: fable.resolvedModel }, { ...fable, id: "fable", hidden: true }, sonnet]
-      yield* store.set("models", { models })
+      yield* store.set("models", { stamp: FakeIO.STAMP, models })
       yield* connect
       const startup = FakeClaude.expectStartup()
       startup.reply.models = startup.reply.models.filter((model) => model.value === "fable" || model.value === "sonnet")
@@ -371,7 +400,9 @@ describe("ClaudeAgentPlugin models", () => {
       const started = yield* eventually(claudeModels, (all) => find(all, "fable").limit.context === 1_000_000)
 
       // Another project refreshed the saved list while this process was running.
+      const nextStamp = `${FakeIO.EXECUTABLE}:2`
       yield* store.set("models", {
+        stamp: nextStamp,
         models: models.map((model) =>
           model.id === "sonnet" ? { ...model, name: "Sonnet updated" } : { ...model, contextWindow: 1_000_000 },
         ),
@@ -382,6 +413,7 @@ describe("ClaudeAgentPlugin models", () => {
       expect(find(started, fable.resolvedModel).limit.context).toBe(1_000_000)
       yield* eventually(claudeModels, (all) => find(all, "sonnet").limit.context === 1_000_000)
       expect(yield* store.get("models")).toMatchObject({
+        stamp: nextStamp,
         models: [
           { contextWindow: 1_000_000 },
           { contextWindow: 1_000_000 },
@@ -396,7 +428,10 @@ describe("ClaudeAgentPlugin models", () => {
   it.live("binds chats to plugin storage, and checks context sizes for models a chat reports without one", () =>
     Effect.gen(function* () {
       const store = yield* storage
-      yield* store.set("models", { models: [{ id: "haiku", name: "Haiku", efforts: [], contextWindow: 123_456 }] })
+      yield* store.set("models", {
+        stamp: FakeIO.STAMP,
+        models: [{ id: "haiku", name: "Haiku", efforts: [], contextWindow: 123_456 }],
+      })
       yield* connect
       const claude = FakeClaude.make(
         [FakeClaude.expectStartup(), FakeClaude.expectTurn(), FakeClaude.expectInterrupt()],

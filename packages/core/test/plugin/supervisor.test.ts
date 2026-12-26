@@ -1,14 +1,17 @@
 import { describe, expect } from "bun:test"
-import { Clock, Deferred, Duration, Effect, Layer, Stream } from "effect"
+import path from "path"
+import { Clock, Deferred, Duration, Effect, Layer, Schema, Stream } from "effect"
 import { TestClock } from "effect/testing"
 import type { LanguageModelV3 } from "@ai-sdk/provider"
 import { define } from "@opencode/plugin/effect/plugin"
+import { Directory, Document, Info } from "@opencode/schema/config"
 import { AppNodeBuilder } from "@opencode/core/effect/app-node-builder"
 import { LayerNode } from "@opencode/util/effect/layer-node"
 import { Global } from "@opencode/util/global"
 import { Npm } from "@opencode/util/npm"
 import { AISDK } from "@opencode/core/aisdk"
 import { Command } from "@opencode/core/command"
+import { Config } from "@opencode/core/config"
 import { ConfigPluginSource } from "@opencode/core/config/plugin/source"
 import { Instance } from "@opencode/core/instance"
 import { LocationServiceMap } from "@opencode/core/location-services"
@@ -19,6 +22,7 @@ import { Provider } from "@opencode/core/provider"
 import { SdkPlugins } from "@opencode/core/plugin/sdk"
 import { PluginUpdate } from "@opencode/core/plugin/update"
 import { AbsolutePath } from "@opencode/core/schema"
+import { Skill } from "@opencode/core/skill"
 import { Database } from "../../src/database/database"
 import { Bus } from "../../src/bus"
 import { tempGlobalLayer } from "../fixture/global"
@@ -57,12 +61,18 @@ const sourceLayer = Layer.succeed(
 // instead of installed.
 const packages = { available: false, delay: Duration.zero, checks: 0, stays: [] as string[], updated: [] as string[] }
 
+const config: { layer: Layer.Layer<Config.Service> | undefined } = { layer: undefined }
+
 const instances = Layer.effect(
   LocationServiceMap.Service,
   Effect.gen(function* () {
     const map = yield* makeLocationServiceMap(
       (ref: Location.Ref) =>
-        Instance.layer(ref, { discovery: false, plugins: [greeter("instance-greet")], replacements: bindings }),
+        Instance.layer(ref, {
+          discovery: false,
+          plugins: [greeter("instance-greet")],
+          replacements: config.layer ? [...bindings, Config.node.replace(config.layer)] : bindings,
+        }),
       { idleTimeToLive: Duration.infinity },
     )
     const bindings: LayerNode.Replacements = [
@@ -483,6 +493,106 @@ describe("PluginSupervisor", () => {
         Effect.provide(locations.get(Location.Ref.make({ directory: AbsolutePath.make(directory.path) }))),
       )
       expect(language).toBe(fakeLanguageModel)
+    }),
+  )
+
+  it.live("runs plugin skill transforms after disk and MCP skills and before policy", () =>
+    Effect.gen(function* () {
+      const directory = yield* tmpdirScoped()
+      const opencode = path.join(directory.path, ".opencode")
+      const agents = path.join(directory.path, ".agents")
+      const pluginFile = path.join(directory.path, "skill-scope.ts")
+      const markdown = (name: string, description: string) =>
+        `---\nname: ${name}\ndescription: ${description}\n---\n# ${name}\n`
+      yield* Effect.promise(() =>
+        Promise.all([
+          Bun.write(path.join(opencode, "skills/disk-skill/SKILL.md"), markdown("disk-skill", "From .opencode")),
+          Bun.write(path.join(opencode, "skills/browser/SKILL.md"), markdown("browser", "Custom browser")),
+          Bun.write(path.join(agents, "skills/compat-skill/SKILL.md"), markdown("compat-skill", "From .agents")),
+          Bun.write(
+            pluginFile,
+            `export default {
+              id: "skill-scope",
+              async setup(ctx) {
+                await ctx.skill.transform((editor) => {
+                  editor.update("disk-skill", (skill) => {
+                    skill.autoinvoke = false
+                  })
+                  editor.update("compat-skill", (skill) => {
+                    skill.autoinvoke = false
+                  })
+                  editor.add({
+                    id: "denied-skill",
+                    name: "Denied",
+                    description: "Blocked by policy",
+                    path: "skill://denied-skill/SKILL.md",
+                    content: "denied",
+                  })
+                })
+              },
+            }`,
+          ),
+        ]),
+      )
+      config.layer = Config.testLayer(
+        [
+          new Directory({ type: "directory", path: AbsolutePath.make(opencode) }),
+          new Document({
+            type: "document",
+            info: Schema.decodeUnknownSync(Info)({
+              policies: [{ action: "skill.use", resource: "denied-skill", effect: "deny" }],
+            }),
+          }),
+        ],
+        { claude: [], agents: [AbsolutePath.make(agents)] },
+      )
+      source.operations = [{ type: "add", target: pluginFile, options: {} }]
+      const locations = yield* LocationServiceMap.Service
+      const result = yield* Effect.gen(function* () {
+        const plugins = yield* Plugin.Service
+        const skills = yield* Skill.Service
+        yield* plugins.awaitActivation
+        const initial = {
+          disk: yield* skills.get(Skill.ID.make("disk-skill")),
+          compat: yield* skills.get(Skill.ID.make("compat-skill")),
+          browser: yield* skills.get(Skill.ID.make("browser")),
+          denied: yield* skills.get(Skill.ID.make("denied-skill")),
+        }
+        yield* skills.reload()
+        return {
+          initial,
+          reloadedDisk: yield* skills.get(Skill.ID.make("disk-skill")),
+          reloadedCompat: yield* skills.get(Skill.ID.make("compat-skill")),
+          order: (yield* plugins.list()).map((plugin) => plugin.id),
+        }
+      }).pipe(
+        Effect.scoped,
+        Effect.provide(locations.get(Location.Ref.make({ directory: AbsolutePath.make(directory.path) }))),
+        Effect.ensuring(
+          Effect.sync(() => {
+            source.operations = []
+            config.layer = undefined
+          }),
+        ),
+      )
+
+      expect(result.initial.disk?.autoinvoke).toBe(false)
+      expect(result.initial.compat?.autoinvoke).toBe(false)
+      expect(result.reloadedDisk?.autoinvoke).toBe(false)
+      expect(result.reloadedCompat?.autoinvoke).toBe(false)
+      expect(result.initial.browser?.description).toBe("Custom browser")
+      expect(result.initial.denied).toBeUndefined()
+
+      const index = (name: string) => result.order.indexOf(Plugin.ID.make(name))
+      expect(index("opencode.skill")).toBeGreaterThanOrEqual(0)
+      expect(index("opencode.skill")).toBeLessThan(index("opencode.config.compatibility"))
+      expect(index("opencode.config.compatibility")).toBeLessThan(index("opencode.config.skill"))
+      expect(index("opencode.config.skill")).toBeLessThan(index("opencode.mcp.skill"))
+      expect(index("opencode.mcp.skill")).toBeLessThan(index(id))
+      expect(index(id)).toBeLessThan(index("skill-scope"))
+      expect(index("skill-scope")).toBeLessThan(index("opencode.config.policy"))
+      expect(index("opencode.config.agent")).toBeGreaterThanOrEqual(0)
+      expect(index("opencode.config.agent")).toBeLessThan(index("opencode.browser"))
     }),
   )
 })
