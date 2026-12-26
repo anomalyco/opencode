@@ -16,7 +16,7 @@ use super::state::{Row, SpeedEvent, SpeedMenu, active_row_in, current_model_inne
 use super::{BOLT, CLOCK, Offer, Speed, bolts_of, maker_of, provider_display_name, speed_name};
 use crate::{Kind, PickerHost, Pickers, menu};
 
-const MENU_W: f32 = 480.0;
+const MENU_W: f32 = 480.0; // dialog-size: ok (a popover's width, not a modal dialog)
 const LIST_MAX_H: f32 = 358.0;
 
 const BUTTON: TextStyle = UI.lh(20.0);
@@ -161,7 +161,7 @@ pub fn trigger<S: PickerHost>(s: &S, p: &Pal, chevron: bool) -> El {
     let sel = s.selection();
     let label = trigger_label(s.pickers(), &sel.model);
     let open = s.pickers().open() == Some(Kind::Model);
-    let button = trigger_inner(p, label, chevron, open, s.picker_uses_drawer(Kind::Model));
+    let button = trigger_inner(p, label, chevron, open);
     button.on_press(|s: &mut S, tx: &mut Tx| {
         let pointer = !tx.by_keys() && !tx.focus_visible() && tx.focused() == Some(Kind::Model.key());
         let gesture = if pointer {
@@ -174,7 +174,7 @@ pub fn trigger<S: PickerHost>(s: &S, p: &Pal, chevron: bool) -> El {
     })
 }
 
-fn trigger_inner(p: &Pal, label: TriggerLabel<'_>, chevron: bool, open: bool, drawer: bool) -> El {
+fn trigger_inner(p: &Pal, label: TriggerLabel<'_>, chevron: bool, open: bool) -> El {
     let TriggerLabel { name, provider, full, go, effort, speed } = label;
     let has_trailing = effort.is_some() || speed.is_some();
     let mut current = crate::view::model_path(full, &name);
@@ -205,11 +205,7 @@ fn trigger_inner(p: &Pal, label: TriggerLabel<'_>, chevron: bool, open: bool, dr
     }
     let button = crate::chrome::ghost_with(p, Kind::Model.key(), words, chevron, open);
     let mut button = crate::view::apply_trigger_label(button, Kind::Model.choose_label(), &current)
-        .has_popup(if drawer {
-            rune::HasPopup::Dialog
-        } else {
-            rune::HasPopup::Menu
-        })
+        .has_popup(rune::HasPopup::Dialog)
         .expanded(open)
         .motion(Spring::NONE)
         .preserve_focus_on_press(true);
@@ -418,7 +414,8 @@ fn layer_inner(
         .wire_surface(
             col()
                 .key("model-presets")
-                .role("menu")
+                // A search field, a listbox and tuning buttons: a non-modal dialog, not a menu.
+                .role("dialog")
                 .label_static(opencode_i18n::t!("model.presets.label"))
                 .w(menu_w)
                 .radius(8.0)

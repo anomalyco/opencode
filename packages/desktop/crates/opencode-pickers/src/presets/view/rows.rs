@@ -167,7 +167,10 @@ fn preset_row_inner(
         p.icon_faint
     };
     let star_btn = (hooks.wire_star)(
+        // Hidden from assistive tech: a button can't live inside a listbox option. The option's
+        // description says what Mod+F does to it instead.
         el().key("preset-star")
+            .a11y_hidden()
             .role("button")
             .label_static(fav_label)
             .help(fav_label)
@@ -269,6 +272,7 @@ fn preset_row_inner(
         line.role("option")
             .label(row_label)
             .position_in_set(d.pos, d.total)
+            .description(format!("{fav_label} ({})", keys_label(&[mod_label(), "F"])))
             .hover_group()
             .checked(d.is_cur)
             .preserve_focus_on_press(true),

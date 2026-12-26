@@ -314,7 +314,7 @@ pub fn popover<S: 'static>(
     let body = popover_rows_body(p, go, now_ms).child(pop::option::<S>(
         p,
         MENU,
-        pop::Opt::new("go-view-all", opencode_i18n::t!("usage.go.viewAll")).active(view_all_active),
+        pop::Opt::new("go-view-all", opencode_i18n::t!("usage.go.viewAll")).role("menuitem").active(view_all_active),
         on_hover_view_all,
         on_view_all,
     ));

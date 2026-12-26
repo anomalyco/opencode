@@ -400,7 +400,7 @@ pub(crate) fn option_hover_tx<S: 'static>(
 }
 
 fn begin_option_row(p: &Pal, look: Look, o: &mut Opt) -> El {
-    row()
+    let r = row()
         .key(std::mem::take(&mut o.key))
         .role(o.role)
         // Rows come and go with a filter in the keystroke, as Desktop's list does.
@@ -413,7 +413,13 @@ fn begin_option_row(p: &Pal, look: Look, o: &mut Opt) -> El {
         .gap(look.gap)
         .center_y()
         .radius(look.row_radius)
-        .fill(lit(p, o.active && !o.slides && !o.disabled))
+        .fill(lit(p, o.active && !o.slides && !o.disabled));
+    // The check icon alone leaves the pick unannounced. Plain `menuitem` action rows must not
+    // carry a checked state (ARIA forbids `aria-checked` there).
+    if o.role == "menuitem" {
+        return r;
+    }
+    r.checked(o.checked)
 }
 
 fn finish_option_row(p: &Pal, look: Look, r: El, o: Opt) -> El {
