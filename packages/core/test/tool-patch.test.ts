@@ -270,6 +270,23 @@ describe("PatchTool", () => {
     ),
   )
 
+  it.live("adds a BOM to an added PowerShell script with non-ASCII text", () =>
+    withTempTool((directory, registry) =>
+      Effect.gen(function* () {
+        const settled = yield* executeTool(
+          registry,
+          call(
+            "*** Begin Patch\n*** Add File: hello.ps1\n+Write-Output 'café'\n*** Add File: plain.ps1\n+Write-Output 'cafe'\n*** End Patch",
+          ),
+        )
+        expect(settled.status).toBe("completed")
+        const bytes = (file: string) => Effect.promise(() => fs.readFile(path.join(directory, file)))
+        expect([...(yield* bytes("hello.ps1")).subarray(0, 3)]).toEqual([0xef, 0xbb, 0xbf])
+        expect((yield* bytes("plain.ps1"))[0]).toBe(0x57)
+      }),
+    ),
+  )
+
   it.live("counts deleted lines with and without a trailing newline", () =>
     withTempTool((directory, registry) =>
       Effect.gen(function* () {
