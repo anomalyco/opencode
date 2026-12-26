@@ -1883,6 +1883,56 @@ describe("ShellTool", () => {
     { timeout: 15_000 },
   )
 
+  productionIt.live("drops the standalone launcher's asset variables from the active shell base environment", () =>
+    withTempDir((tmp) => {
+      reset()
+      const command = isWindows
+        ? '[Console]::Out.Write("$env:OPENCODE_PTY_BIN|$env:OPENCODE_RIPGREP_PATH|$env:OPENCODE_LAUNCHER_ENV|$env:OPENCODE_SESSION_ENV_TEST")'
+        : 'printf %s "$OPENCODE_PTY_BIN|$OPENCODE_RIPGREP_PATH|$OPENCODE_LAUNCHER_ENV|$OPENCODE_SESSION_ENV_TEST"'
+      return Effect.acquireUseRelease(
+        Effect.sync(() => process.env.OPENCODE_LAUNCHER_ENV),
+        () =>
+          withSession(tmp.path, (registry) =>
+            Effect.gen(function* () {
+              const sessions = yield* Session.Service
+              // A non-launcher server still strips launcher variables carried by a client's session environment.
+              delete process.env.OPENCODE_LAUNCHER_ENV
+              yield* sessions.environment({
+                sessionID,
+                variables: {
+                  OPENCODE_PTY_BIN: "/launcher/opencode-pty",
+                  OPENCODE_RIPGREP_PATH: "/launcher/rg",
+                  OPENCODE_LAUNCHER_ENV: "OPENCODE_PTY_BIN,OPENCODE_RIPGREP_PATH",
+                  OPENCODE_SESSION_ENV_TEST: "kept",
+                },
+              })
+              const fromClient = yield* executeTool(registry, call({ command }))
+              expect(fromClient.status).toBe("completed")
+              expect(fromClient.content?.[0]).toEqual({ type: "text", text: "|||kept" })
+
+              // A launcher server keeps a user-set OPENCODE_PTY_BIN from a client's session environment.
+              process.env.OPENCODE_LAUNCHER_ENV = "OPENCODE_PTY_BIN,OPENCODE_RIPGREP_PATH"
+              yield* sessions.environment({
+                sessionID,
+                variables: {
+                  OPENCODE_PTY_BIN: "/custom/opencode-pty",
+                  OPENCODE_SESSION_ENV_TEST: "kept",
+                },
+              })
+              const fromUser = yield* executeTool(registry, call({ command }))
+              expect(fromUser.status).toBe("completed")
+              expect(fromUser.content?.[0]).toEqual({ type: "text", text: "/custom/opencode-pty|||kept" })
+            }),
+          ),
+        (previous) =>
+          Effect.sync(() => {
+            if (previous === undefined) delete process.env.OPENCODE_LAUNCHER_ENV
+            else process.env.OPENCODE_LAUNCHER_ENV = previous
+          }),
+      )
+    }),
+  )
+
   productionIt.live(
     "identifies agent shell commands without inheriting a stale session ID",
     () =>

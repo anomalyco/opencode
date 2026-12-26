@@ -76,9 +76,9 @@ const attachCollecting = Effect.fn("PtySessionTest.attachCollecting")(function* 
   return { attachment, output, ended }
 })
 
-const waitForOutput = (output: Queue.Queue<string>, text: string) =>
+const waitForOutput = (output: Queue.Queue<string>, text: string, initial = "") =>
   Effect.gen(function* () {
-    let received = ""
+    let received = initial
     while (!received.includes(text)) received += yield* Queue.take(output)
     return received
   }).pipe(
@@ -180,6 +180,38 @@ describe("pty", () => {
 
       const leaked = yield* Queue.poll(attachedB.output)
       expect(leaked._tag).toBe("None")
+    }),
+  )
+
+  ptyTest("drops the standalone launcher's asset variables from the terminal environment", () =>
+    Effect.gen(function* () {
+      const previous = {
+        list: process.env.OPENCODE_LAUNCHER_ENV,
+        bin: process.env.OPENCODE_PTY_BIN,
+        kept: process.env.OPENCODE_PTY_ENV_TEST,
+      }
+      yield* Effect.addFinalizer(() =>
+        Effect.sync(() => {
+          for (const [name, value] of [
+            ["OPENCODE_LAUNCHER_ENV", previous.list],
+            ["OPENCODE_PTY_BIN", previous.bin],
+            ["OPENCODE_PTY_ENV_TEST", previous.kept],
+          ] as const) {
+            if (value === undefined) delete process.env[name]
+            else process.env[name] = value
+          }
+        }),
+      )
+      process.env.OPENCODE_LAUNCHER_ENV = "OPENCODE_PTY_BIN"
+      process.env.OPENCODE_PTY_BIN = "/launcher/opencode-pty"
+      process.env.OPENCODE_PTY_ENV_TEST = "kept"
+      const info = yield* createPty("/usr/bin/env", [
+        "sh",
+        "-c",
+        'printf "%s\\n" "env:$OPENCODE_PTY_BIN|$OPENCODE_LAUNCHER_ENV|$OPENCODE_PTY_ENV_TEST:end"; cat',
+      ])
+      const attached = yield* attachCollecting(info.id)
+      expect(yield* waitForOutput(attached.output, ":end", attached.attachment.replay)).toContain("env:||kept:end")
     }),
   )
 

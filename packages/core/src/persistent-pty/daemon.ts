@@ -4,6 +4,7 @@ import net from "node:net"
 import path from "node:path"
 import { Cause, Data, Duration, Effect, Schema, Semaphore } from "effect"
 import type { Handoff } from "@opencode/schema/persistent-pty"
+import { stripLauncherEnv } from "@opencode/util/launcher-env"
 
 const ProtocolVersion = 9
 const MaxFrameBytes = 8 * 1024 * 1024
@@ -276,6 +277,8 @@ export const makeDaemonTransport = Effect.fn("PersistentPty.makeDaemonTransport"
             detached: true,
             windowsHide: true,
             stdio: "ignore",
+            // Keep standalone launcher asset paths out of the daemon and every PTY it spawns.
+            env: stripLauncherEnv(process.env),
           })
           child.once("spawn", () => {
             child.unref()
