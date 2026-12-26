@@ -11,6 +11,7 @@ import { HttpClient, HttpClientRequest, HttpClientResponse } from "effect/http"
 import { ConsoleAccess } from "./console-access.js"
 import type { Credential } from "./credential.js"
 import { Integration } from "./integration.js"
+import { Plugin } from "./plugin.js"
 import { ProviderRefresh } from "./plugin/provider/refresh.js"
 
 export const Info = UsageLimits.Info
@@ -33,6 +34,7 @@ export const layer = Layer.effect(
     const integrations = yield* Integration.Service
     const http = yield* HttpClient.HttpClient
     const refreshes = yield* ProviderRefresh.Service
+    const plugins = yield* Plugin.Service
     // A Console config fetched before the workspace subscribed to Go still lacks its provider, so the first read that
     // reports Go asks the provider plugin to reload. Once a minute per workspace keeps checkout polling, which reads
     // this every few seconds, from re-fetching while Console still lags behind the purchase.
@@ -46,6 +48,9 @@ export const layer = Layer.effect(
     })
 
     const get = Effect.fn("UsageLimits.get")(function* () {
+      // A cold location activates plugins asynchronously. The OAuth refresh method comes from the opencode
+      // provider plugin, so resolving an expiring credential before activation sends a stale token to Console.
+      yield* plugins.awaitActivation
       const connection = yield* integrations.connection.active(Integration.ID.make("opencode"))
       if (!connection) return undefined
       const credential = yield* integrations.connection
@@ -83,7 +88,7 @@ export const layer = Layer.effect(
 export const node = makeLocationNode({
   service: Service,
   layer,
-  deps: [Integration.node, ProviderRefresh.node, httpClient],
+  deps: [Integration.node, ProviderRefresh.node, httpClient, Plugin.node],
 })
 
 // One budget as `GET /api/policies/current-budgets` describes it.
