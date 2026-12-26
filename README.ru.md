@@ -50,7 +50,8 @@
 curl -fsSL https://opencode.ai/v2/install | bash
 
 # Менеджеры пакетов
-npm i -g @opencode/cli@latest      # или bun/pnpm/yarn
+npm i -g @opencode/cli@latest
+bun install -g --trust @opencode/cli
 brew install anomalyco/tap/opencode-v2 # macOS и Linux (рекомендуем, всегда актуально)
 brew install opencode              # macOS и Linux (официальная формула brew, обновляется реже)
 sudo pacman -S opencode            # Arch Linux (Stable)

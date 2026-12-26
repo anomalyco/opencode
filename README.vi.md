@@ -50,7 +50,8 @@
 curl -fsSL https://opencode.ai/v2/install | bash
 
 # Các trình quản lý gói (Package managers)
-npm i -g @opencode/cli@latest      # hoặc bun/pnpm/yarn
+npm i -g @opencode/cli@latest
+bun install -g --trust @opencode/cli
 brew install anomalyco/tap/opencode-v2 # macOS và Linux (khuyên dùng, luôn cập nhật)
 brew install opencode              # macOS và Linux (công thức brew chính thức, ít cập nhật hơn)
 sudo pacman -S opencode            # Arch Linux (Bản ổn định)
