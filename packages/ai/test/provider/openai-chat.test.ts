@@ -2834,16 +2834,42 @@ describe("OpenAI Chat route", () => {
       }),
   )
 
+  it.effect(
+    "lowers DeepSeek mid-conversation system updates as user messages even when systemUpdates is claimed",
+    () =>
+      Effect.gen(function* () {
+        const deepseekModel: LanguageModel = {
+          ...model,
+          id: "deepseek-v4.1-flash",
+          provider: "deepseek",
+          capabilities: { ...model.capabilities, systemUpdates: true },
+        }
+        const step = yield* compileRequest(
+          ai.request({
+            model: deepseekModel,
+            messages: [Message.user("Before."), Message.system("New instructions."), Message.assistant("After.")],
+          }),
+        )
+        expect(step.body.messages).toEqual([
+          {
+            role: "user",
+            content: "Before.\n<system-update>\nNew instructions.\n</system-update>",
+          },
+          { role: "assistant", content: "After.", reasoning_content: "" },
+        ])
+      }),
+  )
+
   it.effect("defers mid-conversation system updates across pending tool calls", () =>
     Effect.gen(function* () {
-      const deepseekModel: LanguageModel = {
+      const quirkModel: LanguageModel = {
         ...model,
-        id: "deepseek-v4.1-flash",
+        id: "quirk-v4",
         capabilities: { ...model.capabilities, systemUpdates: true },
       }
       const toolSeq = yield* compileRequest(
         ai.request({
-          model: deepseekModel,
+          model: quirkModel,
           messages: [
             Message.user("Check file"),
             Message.assistant([ToolCallPart.make({ id: "call_1", name: "read", input: { path: "a.ts" } })]),
