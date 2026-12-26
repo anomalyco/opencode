@@ -110,6 +110,33 @@ describe("Ripgrep", () => {
     ),
   )
 
+  it.live("matches globs that start with ./", () =>
+    withTempDir((tmp) =>
+      Effect.gen(function* () {
+        yield* Effect.promise(() =>
+          Promise.all([
+            Bun.write(path.join(tmp.path, "root.ts"), "needle\n"),
+            Bun.write(path.join(tmp.path, "src", "a.ts"), "needle\n"),
+            Bun.write(path.join(tmp.path, "other", "b.ts"), "needle\n"),
+          ]),
+        )
+        const environment = yield* Environment.Service
+        const ripgrep = yield* Ripgrep.Service
+        const input = { environment, cwd: tmp.path, limit: 20 }
+        const paths = (items: ReadonlyArray<{ path: string }>) => items.map((item) => item.path).sort()
+
+        expect(paths(yield* ripgrep.glob({ ...input, pattern: "./src/**/*.ts" }))).toEqual(["src/a.ts"])
+        const matches = yield* ripgrep.grep({ ...input, pattern: "needle", include: "./src/**/*.ts" })
+        expect(paths(matches.map((item) => item.entry))).toEqual(["src/a.ts"])
+        expect(paths(yield* ripgrep.glob({ ...input, pattern: "./*.ts" }))).toEqual(["root.ts"])
+        expect(paths(yield* ripgrep.find({ ...input, pattern: "*", exclude: ["./src/**"] }))).toEqual([
+          "other/b.ts",
+          "root.ts",
+        ])
+      }),
+    ),
+  )
+
   it.live("greps lines that are not valid UTF-8", () =>
     withTempDir((tmp) =>
       Effect.gen(function* () {

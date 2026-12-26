@@ -22,7 +22,7 @@ import { GoogleVertex } from "../../src/providers/google-vertex.js"
 import { Meta } from "../../src/providers/meta.js"
 import { continuationRequest, nativeAnthropicMessagesContinuation } from "../continuation-scenarios.js"
 import { it } from "../lib/effect.js"
-import { dynamicResponse, fixedResponse } from "../lib/http.js"
+import { dynamicResponse, fixedResponse, truncatedStream } from "../lib/http.js"
 import { sseEvents, sseNamedEvent, sseRaw } from "../lib/sse.js"
 import { generateResponse } from "../lib/response.js"
 import { languageModel } from "../lib/model.js"
@@ -1411,6 +1411,33 @@ describe("Anthropic Messages route", () => {
       expect(prepared.body.messages).toEqual([
         { role: "assistant", content: [{ type: "thinking", thinking: "Reasoning.", signature: "sig_1" }] },
       ])
+    }),
+  )
+
+  it.effect("finishes at message_stop when the connection drops before the body ends", () =>
+    Effect.gen(function* () {
+      const body = sseEvents(
+        { type: "message_start", message: { usage: { input_tokens: 5 } } },
+        { type: "content_block_start", index: 0, content_block: { type: "text", text: "" } },
+        { type: "content_block_delta", index: 0, delta: { type: "text_delta", text: "Hello" } },
+        { type: "content_block_stop", index: 0 },
+        { type: "message_delta", delta: { stop_reason: "end_turn" }, usage: { output_tokens: 1 } },
+        { type: "message_stop" },
+      )
+      const dropped = yield* generateResponse(request).pipe(Effect.provide(truncatedStream([body])))
+      expect(dropped.text).toBe("Hello")
+      expect(dropped.events.at(-1)).toMatchObject({ type: "finish", reason: "stop" })
+
+      const stalled = new ReadableStream<Uint8Array>({
+        start(controller) {
+          controller.enqueue(new TextEncoder().encode(body))
+        },
+      })
+      const open = yield* generateResponse(request).pipe(
+        Effect.provide(fixedResponse(stalled, { headers: { "content-type": "text/event-stream" } })),
+      )
+      expect(open.text).toBe("Hello")
+      expect(open.events.at(-1)).toMatchObject({ type: "finish", reason: "stop" })
     }),
   )
 
