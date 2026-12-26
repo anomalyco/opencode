@@ -5,6 +5,83 @@ import { tmpdir } from "../fixture/tmpdir"
 import { assistantMessage, fileDiff, makeSession, startWire } from "./wire-fixture"
 
 describe("acp session replay over the wire", () => {
+  test("replays only background shell job notices on session/load", async () => {
+    await using acp = await startWire()
+    const sessionId = "ses_replay"
+    acp.server.sessions.set(sessionId, makeSession(sessionId))
+    const shell = { source: "shell", shellID: "sh_bg", state: "completed", exit: 23 }
+    acp.server.messages.set(sessionId, [
+      { id: "msg_job", type: "synthetic", time: { created: 1 }, text: "job", metadata: { ...shell, jobID: "job_bg" } },
+      { id: "msg_user", type: "synthetic", time: { created: 2 }, text: "user shell", metadata: shell },
+      {
+        id: "msg_other",
+        type: "synthetic",
+        time: { created: 3 },
+        text: "report",
+        metadata: { source: "subagent", jobID: "job_other" },
+      },
+    ])
+    await acp.initialize()
+    await acp.request("session/load", { cwd: "/workspace", sessionId, mcpServers: [] })
+
+    expect(acp.updates.filter(({ update }) => update.sessionUpdate !== "available_commands_update")).toEqual([
+      {
+        sessionId,
+        update: {
+          sessionUpdate: "session_info_update",
+          _meta: {
+            "opencode/shell": {
+              shellID: "sh_bg",
+              jobID: "job_bg",
+              state: "completed",
+              exit: 23,
+              notificationID: "msg_job",
+            },
+          },
+        },
+      },
+    ])
+  })
+
+  test("session/load replays missed shell notices exactly once when one delivers and another stays queued", async () => {
+    const sessionId = "ses_busy"
+    const notice = (id: string, shellID: string) => ({
+      id,
+      type: "synthetic" as const,
+      sessionID: sessionId,
+      time: { created: 1 },
+      delivery: "queue",
+      payload: { text: "Shell finished", metadata: { source: "shell", shellID, jobID: `job_${shellID}`, exit: 23 } },
+    })
+    const first = notice("msg_first", "sh_first")
+    const second = notice("msg_second", "sh_second")
+    await using acp = await startWire({
+      fetch(request) {
+        if (request.path !== `/api/session/${sessionId}/inbox`) return
+        const snapshot = Response.json({ data: [first, second, { ...second, id: "msg_user", type: "user" }] })
+        // The first notice moves into history after the inbox snapshot, before history is read.
+        acp.server.messages.set(sessionId, [
+          { id: first.id, type: first.type, time: first.time, ...first.payload },
+          assistantMessage("msg_reaction", { content: [{ type: "text", text: "Saw the first result" }] }),
+        ])
+        return snapshot
+      },
+    })
+    acp.server.sessions.set(sessionId, makeSession(sessionId))
+    acp.server.active.add(sessionId)
+    await acp.initialize()
+    await acp.request("session/load", { cwd: "/workspace", sessionId, mcpServers: [] })
+
+    const updates = acp.updates
+      .map(({ update }) => update)
+      .filter((update) => update.sessionUpdate !== "available_commands_update")
+    expect(updates).toMatchObject([
+      { sessionUpdate: "session_info_update", _meta: { "opencode/shell": { notificationID: first.id, exit: 23 } } },
+      { sessionUpdate: "agent_message_chunk", messageId: "msg_reaction" },
+      { sessionUpdate: "session_info_update", _meta: { "opencode/shell": { notificationID: second.id, exit: 23 } } },
+    ])
+  })
+
   test("replays user, text, reasoning, and tool messages in order on session/load", async () => {
     await using dir = await tmpdir()
     const edited = path.resolve(dir.path, "edited.ts")

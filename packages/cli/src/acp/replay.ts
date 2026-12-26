@@ -9,16 +9,27 @@ import type { ACPConnection } from "./connection"
 import { partsToContentChunks } from "./content"
 import { ACPPermission } from "./permission"
 import type { Attached } from "./sessions"
+import { ACPShell } from "./shell"
 import { ACPTranslate } from "./translate"
 import { completedToolUpdate, errorToolUpdate, pendingToolCall, runningToolUpdate } from "./tool"
 
-export function history(
+export const history = Effect.fnUntraced(function* (
   client: OpenCodeClient,
   connection: ACPConnection.Interface,
   attached: Attached,
   capabilities: Capabilities,
 ) {
-  return Stream.paginate(undefined, (cursor: string | undefined) =>
+  // Read the inbox first so a notice delivered during replay is visible in at least one of the two reads.
+  const inbox = yield* client.session.inbox.list({ sessionID: attached.id }).pipe(Effect.catch(ACPClient.classify))
+  const pending = new Map<SessionMessage.ID, SessionUpdate>()
+  inbox.forEach((item) => {
+    if (item.type !== "synthetic") return
+    const notice = ACPShell.completion(item.id, item.payload.metadata)
+    if (notice) pending.set(item.id, notice.update)
+  })
+
+  const send = (update: SessionUpdate) => connection.sessionUpdate({ sessionId: attached.id, update })
+  yield* Stream.paginate(undefined, (cursor: string | undefined) =>
     (cursor
       ? client.message.list({ sessionID: attached.id, limit: 200, cursor })
       : client.message.list({ sessionID: attached.id, limit: 200, order: "asc" })
@@ -27,18 +38,20 @@ export function history(
       Effect.map((page) => [page.data, Option.fromNullishOr(page.cursor.next)] as const),
     ),
   ).pipe(
-    Stream.runForEach((message) =>
-      Effect.forEach(
+    Stream.runForEach((message) => {
+      pending.delete(message.id)
+      return Effect.forEach(
         updates(message, attached.cwd, capabilities),
         (update) =>
           ACPPermission.withCompletedDiffs(update, completedSource(message, update), attached.cwd).pipe(
-            Effect.flatMap((enriched) => connection.sessionUpdate({ sessionId: attached.id, update: enriched })),
+            Effect.flatMap(send),
           ),
         { discard: true },
-      ),
-    ),
+      )
+    }),
   )
-}
+  yield* Effect.forEach(pending.values(), send, { discard: true })
+})
 
 export function updates(message: SessionMessage.Info, cwd: string, capabilities: Capabilities): SessionUpdate[] {
   if (message.type === "user")
@@ -56,6 +69,10 @@ export function updates(message: SessionMessage.Info, cwd: string, capabilities:
   if (message.type === "compaction") {
     const update = ACPCompaction.replay(message, capabilities.compaction)
     return update ? [update] : []
+  }
+  if (message.type === "synthetic") {
+    const notice = ACPShell.completion(message.id, message.metadata)
+    return notice ? [notice.update] : []
   }
   if (message.type !== "assistant") return []
   // Live reasoning ordinals count only reasoning parts, not the mixed content array.
