@@ -284,7 +284,7 @@ fn split_target(s: &App, id: &str) -> Option<Divider> {
     }
 }
 
-fn available(s: &App) -> bool {
+pub(super) fn available(s: &App) -> bool {
     // Fixtures and servers without a flag response use the desktop channel default.
     let flags = s.kernel.slots.get(&crate::session::meta::flags::FLAGS);
     flags.flags_for(s.checkout.active_untracked(), None)

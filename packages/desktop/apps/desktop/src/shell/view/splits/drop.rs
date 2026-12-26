@@ -19,6 +19,9 @@ pub(crate) struct Gesture {
     target: Option<Target>,
     /// The row whose trailing press ends a drop, so it must not also open the session.
     dropped: Option<String>,
+    /// The chat on screen when a tab was pressed: pressing selects the tab, and the split
+    /// is against the chat the person was looking at.
+    before: Option<Route>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -154,6 +157,57 @@ pub(crate) fn on_drag(s: &mut App, server: &ServerKey, id: &str, title: &str, ui
     let Some(target) = target.filter(|_| !d.cancelled()) else { return false };
     s.kernel.slots.get_mut(&DROP).dropped = Some(uid.to_owned());
     open_at(s, target, server, id, tx);
+    true
+}
+
+/// Called before a press on a tab selects it.
+pub(crate) fn remember(s: &mut App) {
+    let route = (*s.route).clone();
+    s.kernel.slots.get_mut(&DROP).before = Some(route);
+}
+
+/// The dragged tab's session, when splitting by it makes sense.
+fn tab_session(s: &App, id: &str) -> Option<(ServerKey, String)> {
+    let tab = s.tab(id).filter(|t| !t.is_draft())?;
+    let route = Route::Session { id: tab.id.clone(), server: tab.server.clone() };
+    let before = s.kernel.slots.try_untracked(&DROP)?.before.as_ref();
+    // Dragging the chat already on screen onto itself splits nothing.
+    (before != Some(&route)).then(|| (tab.server.clone(), super::super::tab_strip::face(s, tab).title))
+}
+
+/// A tab pulled off the strip. Returns whether the pointer is over a place to drop.
+pub(crate) fn tab_move(s: &mut App, id: &str, torn: bool, point: [f32; 2], tx: &mut Tx) -> bool {
+    let session = tab_session(s, id).filter(|_| torn);
+    let Some((_, title)) = session else {
+        let gesture = s.kernel.slots.get_mut(&DROP);
+        gesture.held = None;
+        gesture.target = None;
+        tx.instant();
+        return false;
+    };
+    // Put the chat being split back on screen as soon as the tab leaves the strip.
+    let before = s.kernel.slots.try_untracked(&DROP).and_then(|g| g.before.clone());
+    if let Some(before) = before && *s.route != before {
+        activate(s, &before, tx);
+    }
+    let target = target_at(s, point);
+    let gesture = s.kernel.slots.get_mut(&DROP);
+    gesture.held = Some((title, point));
+    gesture.target = target;
+    tx.instant();
+    target.is_some()
+}
+
+/// A pulled-off tab let go. Returns whether it split the chat.
+pub(crate) fn tab_release(s: &mut App, id: &str, point: Option<[f32; 2]>, tx: &mut Tx) -> bool {
+    let session = tab_session(s, id);
+    let gesture = s.kernel.slots.get_mut(&DROP);
+    gesture.held = None;
+    gesture.target = None;
+    tx.instant();
+    let (Some((server, _)), Some(point)) = (session, point) else { return false };
+    let Some(target) = target_at(s, point) else { return false };
+    open_at(s, target, &server, id, tx);
     true
 }
 
