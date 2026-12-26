@@ -1,0 +1,169 @@
+---
+title: "Web"
+description: "Εκτελέστε το OpenCode στο πρόγραμμα περιήγησης."
+---
+
+Το OpenCode περιλαμβάνει ένα web UI που εξυπηρετείται από τον ίδιο διακομιστή που τροφοδοτεί το
+TUI. Είναι διαθέσιμο από προεπιλογή και προστατεύεται με κωδικό πρόσβασης.
+
+## Πρόσβαση
+
+```bash
+$ opencode pair
+
+  Open a link to connect. Links work once and expire in 5 minutes.
+
+  http://127.0.0.1:49374/auth/connect/...
+
+  █▀▀▀▀▀█ ...
+```
+
+Ανοίγοντας έναν σύνδεσμο σε ένα πρόγραμμα περιήγησης, πραγματοποιείται είσοδος με ένα cookie συνεδρίας και φορτώνεται το web
+UI. Η σάρωση του κωδικού QR από την εφαρμογή OpenCode, ή η επικόλληση του συνδέσμου στο
+πεδίο διεύθυνσης διακομιστή της, συνδέει την εφαρμογή με τον ίδιο τρόπο. Οι συνεδρίες διαρκούν 30 ημέρες·
+η αλλαγή του κωδικού πρόσβασης του διακομιστή αποσυνδέει κάθε συνεδρία.
+
+### Μέσω SSH
+
+Όταν ο διακομιστής ακούει μόνο στο localhost, προωθήστε τη θύρα του από το μηχάνημά σας
+και ανοίξτε τον εκτυπωμένο σύνδεσμο τοπικά:
+
+```bash
+$ ssh -L 49374:127.0.0.1:49374 my-server
+```
+
+Από προεπιλογή ο διακομιστής ακούει μόνο στο localhost. Η θύρα του εξαρτάται από την
+πλατφόρμα:
+
+| Πλατφόρμα              | Προεπιλεγμένη θύρα |
+| ---------------------- | ------------------ |
+| macOS, Linux, and WSL  | 49374              |
+| Windows                | 28894              |
+
+Τα Windows δεσμεύουν θύρες από το 49152 και πάνω, και η δικτύωση mirrored του WSL δεσμεύει
+ένα άλλο μπλοκ κάτω από αυτό. Εκτυπώστε την τρέχουσα διεύθυνση με
+`opencode service status`:
+
+```bash
+$ opencode service status
+http://127.0.0.1:49374
+```
+
+Μπορείτε να αλλάξετε αυτή τη ρύθμιση με την εντολή `opencode service`.
+
+### Απομακρυσμένη πρόσβαση
+
+Για σύνδεση από οπουδήποτε, πραγματοποιήστε σύζευξη μέσω μιας απομακρυσμένης διεύθυνσης [OpenTunnel](https://github.com/anomalyco/opentunnel):
+
+```bash
+$ opencode pair --remote
+```
+
+Την πρώτη φορά που ενεργοποιεί την απομακρυσμένη πρόσβαση, ρωτά πριν προχωρήσει:
+
+```text
+▲  This will expose your OpenCode server to the internet.
+│  Traffic is end-to-end encrypted, and access requires your server password.
+│  To pair locally instead, run `opencode pair` without the --remote flag.
+│
+◆  Expose your server to the internet?
+│  ● Yes / ○ No
+```
+
+Χωρίς διαδραστικό τερματικό, η εντολή αποτυγχάνει εκτός αν περάσετε `--yes` για
+αποδοχή. Μόλις γίνει αποδοχή, οι επόμενες εκτελέσεις παραλείπουν την ερώτηση, ακόμα και αφού η απομακρυσμένη πρόσβαση
+απενεργοποιηθεί με `opencode service set remote false`.
+
+## Ρύθμιση
+
+Ορίστε οποιαδήποτε επιλογή με `opencode service set`:
+
+```bash
+# Listen on every network interface
+$ opencode service set hostname 0.0.0.0
+
+# Use a fixed port instead of the channel default
+$ opencode service set port 49374
+
+# Replace the generated password
+$ opencode service set password "a-long-secret"
+
+# Allow a web client served from another origin
+$ opencode service set cors https://app.example.com,https://other.example.com
+
+# Pass an environment variable to the server process
+$ opencode service set env OPENCODE_LOG_LEVEL DEBUG
+```
+
+Η αλλαγή μιας ρύθμισης σταματά τον διακομιστή παρασκηνίου. Εκκινήστε τον ξανά για να εφαρμοστεί η νέα ρύθμιση:
+
+```bash
+$ opencode service start
+```
+
+## Αυτόνομη λειτουργία
+
+Το `opencode serve` εκτελεί τον ίδιο διακομιστή στο προσκήνιο αντί μέσω της
+κοινόχρηστης υπηρεσίας παρασκηνίου.
+
+```bash
+$ opencode serve --hostname 0.0.0.0 --port 4096
+server listening on http://0.0.0.0:4096
+server password <password>
+```
+
+Χρησιμοποιήστε το όταν θέλετε να:
+
+- Εκτελέσετε το OpenCode σε έναν κοινόχρηστο, μόνιμα ενεργό ή απομακρυσμένο κεντρικό υπολογιστή (host) και, στη συνέχεια, να συνδέσετε πελάτες με
+  `opencode --server <url>`.
+- Ελέγξετε το hostname, τη θύρα και τα CORS origins για μία μόνο διεργασία.
+- Εκτελέσετε υπό έναν επόπτη (supervisor) όπως systemd, Docker ή άλλο περιβάλλον που αναμένει
+  μια διεργασία προσκηνίου.
+- Διατηρήσετε έναν αποκλειστικό διακομιστή αντί για την κοινόχρηστη υπηρεσία παρασκηνίου.
+
+Συνδέστε έναν πελάτη σε αυτόν με `--server`:
+
+```bash
+$ opencode --server http://127.0.0.1:4096
+```
+
+### Έλεγχος ταυτότητας
+
+Ορίστε `OPENCODE_PASSWORD` για να χρησιμοποιήσετε έναν σταθερό κωδικό πρόσβασης αντί για έναν παραγόμενο. Η
+ίδια μεταβλητή δίνει τον κωδικό πρόσβασης στο `opencode --server`.
+
+```bash
+$ OPENCODE_PASSWORD="a-long-secret" opencode serve --port 4096
+$ OPENCODE_PASSWORD="a-long-secret" opencode --server http://127.0.0.1:4096
+```
+
+Άλλοι πελάτες HTTP χρησιμοποιούν Basic auth. Το όνομα χρήστη είναι πάντα `opencode` και μόνο
+ο κωδικός πρόσβασης μπορεί να αλλάξει.
+
+```bash
+$ curl -u opencode:a-long-secret http://127.0.0.1:4096/api/info
+```
+
+Το `opencode service set password` ισχύει μόνο για τη διαχειριζόμενη υπηρεσία παρασκηνίου. Το `opencode serve` διαβάζει
+το `OPENCODE_PASSWORD` και διαφορετικά παράγει έναν νέο κωδικό πρόσβασης σε κάθε εκκίνηση.
+
+### Docker
+
+Κάθε έκδοση δημοσιεύει μια εικόνα στο `ghcr.io/anomalyco/opencode`, με ετικέτα την έκδοσή της. Το entrypoint της εικόνας είναι
+`opencode`, το οποίο εκκινεί το TUI, οπότε περάστε `serve`. Κάντε bind στο `0.0.0.0`: η προεπιλογή `127.0.0.1` είναι προσβάσιμη μόνο
+μέσα στο κοντέινερ.
+
+```bash
+$ docker run -d --name opencode -p 4096:4096 \
+    -e OPENCODE_PASSWORD="a-long-secret" \
+    -e ANTHROPIC_API_KEY \
+    -v opencode-data:/root/.local/share/opencode \
+    -v opencode-config:/root/.config/opencode \
+    -v "$PWD":/workspace -w /workspace \
+    ghcr.io/anomalyco/opencode:<version> serve --hostname 0.0.0.0 --port 4096
+```
+
+- Ορίστε `OPENCODE_PASSWORD` ώστε ο κωδικός πρόσβασης να παραμένει ο ίδιος μεταξύ των επανεκκινήσεων.
+- Προσαρτήστε (mount) τον κατάλογο δεδομένων, `/root/.local/share/opencode`. Διατηρεί τη βάση δεδομένων με τις συνεδρίες σας, οι οποίες διαφορετικά χάνονται
+  μαζί με το κοντέινερ. Προσαρτήστε τον κατάλογο ρυθμίσεων, `/root/.config/opencode`, για να διατηρήσετε την καθολική σας ρύθμιση.
+- Ελέγξτε την ετοιμότητα με `curl -u opencode:a-long-secret http://127.0.0.1:4096/api/info`.

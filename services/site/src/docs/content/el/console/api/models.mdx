@@ -1,0 +1,207 @@
+---
+title: "API λίστας μοντέλων"
+description: "Λάβετε τη λίστα των μοντέλων που μπορεί να χρησιμοποιήσει ένας χώρος εργασίας, με τα όρια, τις τιμές, τις δυνατότητες και το URL της Console για την κλήση καθενός."
+---
+
+Υπάρχουν δύο είδη λίστας μοντέλων. Η [λίστα Console](#console-model-list) επιστρέφει όσα μπορεί να χρησιμοποιήσει ένας
+χώρος εργασίας, συμπεριλαμβανομένων των παρόχων που συνέδεσε. Οι [λίστες inference](#inference-model-lists) επιστρέφουν
+τους δημόσιους καταλόγους OpenCode Models και Go στη μορφή λίστας της OpenAI.
+
+| Λίστα                                              | Επιστρέφει                                                                                     | Κλειδί      |
+| -------------------------------------------------- | ---------------------------------------------------------------------------------------------- | ----------- |
+| [`/console/api/v1/models`](#console-model-list)    | Κάθε πάροχο και μοντέλο που μπορεί να χρησιμοποιήσει ο καλών, με τις επεξεργασίες του χώρου εργασίας. | Υποχρεωτικό |
+| [`/inference/v1/models`](#inference-model-lists)   | OpenCode Models. Κάθε δημόσιο μοντέλο χωρίς κλειδί· με κλειδί, τα μοντέλα που μπορεί να χρησιμοποιήσει ο χώρος εργασίας του. | Προαιρετικό |
+| [`/inference/go/v1/models`](#inference-model-lists)| Μοντέλα [Go](/console/go), στις ίδιες μορφές.                                                  | Προαιρετικό |
+
+Χρησιμοποιήστε τη λίστα Console όταν ο client σας πρέπει να προσφέρει τα ίδια μοντέλα με το OpenCode, συμπεριλαμβανομένων
+των συνδεδεμένων παρόχων. Χρησιμοποιήστε μια λίστα inference όταν χρειάζεστε μόνο OpenCode Models ή Go, ή όταν δεν έχετε
+ακόμα κλειδί και θέλετε τον δημόσιο κατάλογο.
+
+## Λίστα μοντέλων Console
+
+Το `GET https://opencode.ai/console/api/v1/models` επιστρέφει κάθε πάροχο που μπορεί να χρησιμοποιήσει ο καλών και, κάτω
+από τον καθένα, τα μοντέλα που μπορεί να καλέσει.
+
+```bash
+curl --fail-with-body "https://opencode.ai/console/api/v1/models" \
+  --header "Authorization: Bearer oc_sk_..."
+```
+
+Οποιοδήποτε μέλος του χώρου εργασίας μπορεί να το καλέσει: από μια συνεδρία προγράμματος περιήγησης, μια σύνδεση OpenCode,
+ένα [προσωπικό κλειδί API](/console/api#personal-api-keys) ή ένα [κλειδί λογαριασμού υπηρεσίας](/console/api#service-accounts)
+με **Models › Read**. Χρησιμοποιεί τους ίδιους κανόνες με τη ρύθμιση OpenCode που δημιουργεί η Console, οπότε η λίστα
+αντιστοιχεί σε όσα εμφανίζει το `/models` στο OpenCode. Η απάντηση δεν αποθηκεύεται ποτέ στην cache
+(`Cache-Control: private, no-store`).
+
+### Πάροχοι
+
+Η απάντηση είναι ένα αντικείμενο με κλειδί το provider ID, το οποίο είναι το ID που χρησιμοποιεί το OpenCode.
+
+| Provider ID                 | Πάροχος                                                                                                                         |
+| --------------------------- | ------------------------------------------------------------------------------------------------------------------------------- |
+| `opencode`                  | [OpenCode Models](/console/models), πληρωμένα από την πίστωση του χώρου εργασίας.                                               |
+| `opencode-go`               | Μοντέλα [Go](/console/go). Παρουσιάζεται μόνο με συνδρομή Go.                                                                   |
+| `console-<connection slug>` | Μια [σύνδεση](/console/providers) που πρόσθεσε ο χώρος εργασίας, όπως `console-openai`, `console-anthropic` ή `console-aws-bedrock`. |
+
+Κάθε πάροχος έχει `id`, `name` και `models`. Το `name` είναι το όνομα που εμφανίζει το OpenCode, συνήθως το όνομα του
+χώρου εργασίας ακολουθούμενο από το όνομα του παρόχου. Το `models` είναι ένα αντικείμενο με κλειδί το model ID.
+
+### Παράδειγμα
+
+Περικομμένο σε έναν πάροχο και ένα μοντέλο:
+
+```json
+{
+  "opencode": {
+    "id": "opencode",
+    "name": "Acme Inc. / OpenCode",
+    "models": {
+      "claude-sonnet-5-5": {
+        "type": "chat",
+        "id": "claude-sonnet-5-5",
+        "canonical_id": "anthropic/claude-sonnet-5-5",
+        "name": "Claude Sonnet 5.5",
+        "description": "Fast Claude model for everyday coding, agents, and knowledge work",
+        "family": "claude-sonnet",
+        "open_weights": false,
+        "knowledge": "2026-06",
+        "release_date": "2026-09-28",
+        "last_updated": "2026-09-28",
+        "modalities": {
+          "input": ["text", "image/jpeg", "image/png", "application/pdf"],
+          "output": ["text"]
+        },
+        "capabilities": {
+          "tools": { "supported": true },
+          "reasoning": {
+            "supported": true,
+            "effort": ["low", "medium", "high", "xhigh", "max"]
+          }
+        },
+        "limit": {
+          "context": 1000000,
+          "output": 128000
+        },
+        "cost": {
+          "text": {
+            "input": {
+              "price": 2,
+              "cache": { "read": 0.1, "write": 2.5 }
+            },
+            "output": { "price": 10 }
+          }
+        },
+        "api": {
+          "messages": {
+            "base_url": "https://opencode.ai/inference/anthropic/v1",
+            "sdk": {
+              "aisdk": "@ai-sdk/anthropic",
+              "opencodeai": "@opencode/ai/providers/anthropic"
+            }
+          }
+        }
+      }
+    }
+  }
+}
+```
+
+### Πεδία
+
+Κάθε μοντέλο είναι η καταχώριση v2 του [models.dev](https://models.dev) με εφαρμοσμένες τις επεξεργασίες του χώρου
+εργασίας, οπότε τα πεδία είναι αυτά που [δημοσιεύει το models.dev](https://models.dev/experimental/v2.0/api.json). Τα
+απενεργοποιημένα μοντέλα και τα μοντέλα που το models.dev επισημαίνει ως παρωχημένα παραλείπονται.
+
+| Πεδίο          | Σημασία                                                                                                                                                                                                                                                                          |
+| -------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `type`         | Το είδος του μοντέλου, όπως `chat`, `embedding`, `image` ή `decision`.                                                                                                                                                                                                           |
+| `id`           | Το ID μοντέλου για αποστολή στα αιτήματα. Είναι επίσης το κλειδί στο `models`.                                                                                                                                                                                                   |
+| `name`         | Εμφανιζόμενο όνομα.                                                                                                                                                                                                                                                              |
+| `limit`        | Το `context` είναι το παράθυρο context. Το `input` περιορίζει το input ενός αιτήματος όταν το ορίζει το μοντέλο. Το `output` περιορίζει την απάντηση.                                                                                                                             |
+| `cost`         | Δολάρια ΗΠΑ ανά 1M tokens: `text.input.price`, `text.input.cache.read`, `text.input.cache.write` και `text.output.price`. Το `0` σημαίνει δωρεάν. Η απουσία πεδίων cache σημαίνει ότι το μοντέλο δεν έχει τιμή cache. Ορισμένα μοντέλα προσθέτουν `cost.multipliers`, που αυξάνουν την τιμή στις ώρες που αναφέρουν. |
+| `capabilities` | Τι μπορεί να κάνει το μοντέλο, όπως κλήσεις εργαλείων και reasoning effort.                                                                                                                                                                                                      |
+| `modalities`   | Αποδεκτοί τύποι εισόδου, όπως `text`, `image/png` ή `application/pdf`, και τύποι εξόδου.                                                                                                                                                                                         |
+| `api`          | Το URL της Console και το SDK προς χρήση για αυτό το μοντέλο. Δείτε [Model API](#model-api).                                                                                                                                                                                     |
+
+### Model API
+
+Το `api` έχει μία καταχώριση, με κλειδί το πρωτόκολλο που μιλάει το μοντέλο: `chat-completions` για OpenAI Chat
+Completions, `responses` για OpenAI Responses, `messages` για Anthropic Messages, `generate-content` για Gemini και
+`embeddings` για [OpenAI Embeddings](/console/models#embedding-models). Είναι η καταχώριση του πρωτοκόλλου στο
+models.dev με το URL του προμηθευτή αντικαταστημένο από της Console και τα υπόλοιπα πρωτόκολλα παραλειμμένα.
+
+| Πεδίο            | Σημασία                                                                                                                                                                                                                                            |
+| ---------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `base_url`       | Πού αποστέλλονται τα αιτήματα για αυτό το μοντέλο. Τα OpenCode Models χρησιμοποιούν `https://opencode.ai/inference/...`, το Go χρησιμοποιεί `https://opencode.ai/inference/go/...` και μια σύνδεση χρησιμοποιεί το Console API URL της, `https://opencode.ai/inference/custom/<connection_id>`. |
+| `sdk.aisdk`      | Το πακέτο AI SDK για το πρωτόκολλο, το ίδιο που αναφέρεται στον πίνακα [endpoints μοντέλων](/console/models#endpoints).                                                                                                                            |
+| `sdk.opencodeai` | Η αντίστοιχη μονάδα παρόχου που φορτώνει το OpenCode.                                                                                                                                                                                              |
+
+Ένα μοντέλο σε μια σύνδεση που προσθέσατε μοιάζει κάπως έτσι. Προσθέστε στο τέλος τη διαδρομή του πρωτοκόλλου, όπως
+`/chat/completions` ή `/responses`, όπως περιγράφεται στο [Providers API](/console/api/providers#endpoints).
+
+```json
+"api": {
+  "responses": {
+    "base_url": "https://opencode.ai/inference/custom/conn_...",
+    "sdk": {
+      "aisdk": "@ai-sdk/openai",
+      "opencodeai": "@opencode/ai/providers/openai/responses"
+    }
+  }
+}
+```
+
+## Λίστες μοντέλων inference
+
+Το `GET https://opencode.ai/inference/v1/models` παραθέτει τα OpenCode Models, και το
+`GET https://opencode.ai/inference/go/v1/models` παραθέτει τα μοντέλα Go. Και τα δύο επιστρέφουν τη μορφή λίστας της OpenAI.
+
+```bash
+curl https://opencode.ai/inference/v1/models
+```
+
+Περικομμένο σε ένα μοντέλο και τα κοινά του πεδία:
+
+```json
+{
+  "object": "list",
+  "data": [
+    {
+      "id": "claude-sonnet-5-5",
+      "object": "model",
+      "created": 1795006281,
+      "owned_by": "opencode",
+      "name": "Claude Sonnet 5.5",
+      "type": "chat",
+      "limit": { "context": 1000000, "output": 128000 },
+      "cost": {
+        "text": {
+          "input": { "price": 2, "cache": { "read": 0.1, "write": 2.5 } },
+          "output": { "price": 10 }
+        }
+      }
+    }
+  ]
+}
+```
+
+Χωρίς κλειδί, μια λίστα περιέχει κάθε δημόσιο μοντέλο. Με κλειδί, περιέχει μόνο τα μοντέλα που μπορεί να χρησιμοποιήσει
+ο χώρος εργασίας αυτού του κλειδιού, οπότε ένα κλειδί λογαριασμού υπηρεσίας χρειάζεται **Models › Read**. Στείλτε το
+στο `Authorization: Bearer` ή στο `x-api-key`. Τα ιδιωτικά ή παρωχημένα μοντέλα παραλείπονται.
+
+Κάθε στοιχείο ξεκινά με τα `id`, `object`, `created` και `owned_by` της OpenAI, και έπειτα τα ίδια πεδία models.dev που
+χρησιμοποιεί η [λίστα Console](#fields): `name`, `type`, `limit`, `cost`, `capabilities`, `modalities`, `api`, `family`,
+`release_date` και άλλα. Σε αντίθεση με τη λίστα Console, οι λίστες inference δεν περιλαμβάνουν τις συνδέσεις του χώρου
+εργασίας. Εάν τα δεδομένα του models.dev δεν είναι προσωρινά διαθέσιμα, τα στοιχεία εξακολουθούν να εμφανίζονται μόνο
+με τα πεδία της OpenAI, και το `name` ισούται με το ID.
+
+Κάθε μοντέλο Go έχει επίσης το `go`: το μηνιαίο όριο χρήσης του σε κάθε πρόγραμμα (`monthly_usage`), αν εκπαιδεύεται στα
+αιτήματα (`training`), αν δεν διατηρεί κανένα από τα δεδομένα σας (`zdr`) και αν ορισμένες χώρες εξαιρούνται από αυτό
+(`limited_regions`).
+
+## Σφάλματα
+
+| Κατάσταση | Σημασία                                                                                        |
+| --------- | ---------------------------------------------------------------------------------------------- |
+| `401`     | Χωρίς διαπιστευτήρια ή ληγμένο/ανακληθέν κλειδί.                                               |
+| `403`     | Το κλειδί δεν μπορεί να παραθέσει μοντέλα. Τα κλειδιά λογαριασμών υπηρεσίας και τα περιορισμένα κλειδιά χρειάζονται **Models › Read**. |

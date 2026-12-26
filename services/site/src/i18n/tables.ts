@@ -25,6 +25,7 @@ export const tables: Record<Locale, () => Promise<Table>> = {
   br: () => language(import("./br"), import("./content/br")),
   th: () => language(import("./th"), import("./content/th")),
   tr: () => language(import("./tr"), import("./content/tr")),
+  el: () => language(import("./el"), import("./content/el")),
 }
 
 /** A language's payload from its two source files: the dictionary over the English, and its page copy. */

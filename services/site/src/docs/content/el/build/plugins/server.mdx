@@ -1,0 +1,1874 @@
+---
+title: "Server"
+description: "Δημιουργήστε το τμήμα server ενός OpenCode plugin: εργαλεία, hooks, ενσωματώσεις, εντολές και agents."
+---
+
+Το τμήμα server ενός plugin εκτελείται στον server του OpenCode. Τροποποιεί τη συμπεριφορά του OpenCode και προσθέτει δυνατότητες: εργαλεία, hooks, ενσωματώσεις, εντολές και agents. Δείτε την [Επισκόπηση](/build/plugins) για το πώς είναι δομημένο, πώς φορτώνεται και πώς δημοσιεύεται ένα πακέτο plugin.
+
+```ts title=".opencode/plugins/example/index.ts"
+import { Plugin } from "@opencode/plugin"
+
+export default Plugin.define({
+  id: "example",
+  async setup(ctx) {
+    await ctx.storage.set("loaded", true)
+  },
+})
+```
+
+## Κύκλος ζωής
+
+Το `setup` εκτελείται όταν φορτώνεται το plugin. Μπορεί να επιστρέψει μια συνάρτηση εκκαθάρισης που εκτελείται όταν το plugin αποφορτώνεται.
+
+```ts
+import { Plugin } from "@opencode/plugin"
+
+export default Plugin.define({
+  id: "example",
+  setup(ctx) {
+    console.log(`loaded in OpenCode ${ctx.app.version}`)
+    return () => console.log("unloaded")
+  },
+})
+```
+
+### Context
+
+Το plugin context είναι ουσιαστικά ένας [πελάτης server του OpenCode](/build/client).
+Οι μέθοδοι ανάγνωσης και ενέργειας χρησιμοποιούν τις ίδιες εισόδους και απαντήσεις με τον πελάτη. Προσθέτει μεθόδους μόνο για plugins για transforms, runtime hooks, επαναφορτώσεις, καταχωρίσεις και επιλογές plugin.
+
+```ts
+setup(ctx) {
+  console.log(ctx.app.version)
+}
+```
+
+Το `ctx.location` περιγράφει την τοποθεσία όπου είναι φορτωμένο αυτό το στιγμιότυπο plugin. Περιλαμβάνει `directory`, προαιρετικό `workspaceID` και μεταδεδομένα `project` (`id`, `directory` και `canonical`). Είναι διαθέσιμο τόσο σε Promise όσο και σε Effect plugins. Αυτή είναι η τοποθεσία του στιγμιότυπου plugin, όχι η τοποθεσία κάθε συνεδρίας στην οποία μπορεί να έχει πρόσβαση ή κάθε συμβάντος που λαμβάνει.
+
+```ts
+setup(ctx) {
+  console.log(ctx.location.directory)
+  console.log(ctx.location.project.canonical)
+}
+```
+
+### Επιλογές
+
+Περάστε επιλογές plugin με τη μορφή αντικειμένου στο `opencode.json(c)`.
+
+```jsonc title="opencode.jsonc"
+{
+  "plugins": [
+    {
+      "package": "./plugins/company",
+      "options": {
+        "strict": true,
+      },
+    },
+  ],
+}
+```
+
+Διαβάστε αυτές τις τιμές από το `ctx.options` κατά τη διάρκεια του `setup`.
+
+```ts title="plugins/company/index.ts"
+import { Plugin } from "@opencode/plugin"
+
+export default Plugin.define({
+  id: "company",
+  setup(ctx) {
+    const strict = ctx.options.strict === true
+  },
+})
+```
+
+## Transforms
+
+Τα transforms είναι σύγχρονες επεξεργασίες στην κατάσταση τομέα του OpenCode, και το καθένα βασίζεται σε προηγούμενες καταχωρίσεις στον τομέα του. Οι αναγνώσεις μητρώου όπως `ctx.model.list()` αντικατοπτρίζουν κάθε καταχώριση μέχρι στιγμής, συμπεριλαμβανομένων εκείνων κατά τη διάρκεια του setup του plugin· το startup batching συγχωνεύει μόνο τις ειδοποιήσεις ενημέρωσης και δεν καθυστερεί ποτέ αυτό που επιστρέφει μια ανάγνωση. Τα APIs κατάστασης πόρων εξακολουθούν να αναφέρουν την κατάσταση των εκτελούμενων πόρων: ένας καταχωρισμένος ορισμός δεν σημαίνει ότι η σύνδεσή του ή άλλη εργασία πόρου έχει ολοκληρωθεί.
+
+Οι πηγές συνεισφέρουν παρόχους και αμετάβλητους ορισμούς μοντέλων μέσω του `ctx.provider.transform`.
+
+```ts title="plugins/models/index.ts"
+import { Model, Plugin, Provider } from "@opencode/plugin"
+
+export default Plugin.define({
+  id: "company.models",
+  async setup(ctx) {
+    const providerID = Provider.ID.make("acme")
+    const models = [{ ...Model.Info.default(providerID, Model.ID.make("reasoner")), name: "Acme Reasoner" }]
+    await ctx.provider.transform((editor) => {
+      editor.add({
+        info: {
+          ...Provider.Info.empty(providerID),
+          name: "Acme",
+          activation: "enabled",
+          package: "@opencode/ai/providers/openai-compatible",
+          settings: { baseURL: "http://127.0.0.1:8000/v1" },
+        },
+        models,
+      })
+    })
+
+    const available = await ctx.model.list()
+  },
+})
+```
+
+Οποιαδήποτε καταχώριση, αφαίρεση ή `reload()` επισημαίνει το μητρώο ως αλλαγμένο· η επόμενη ανάγνωση το ανακατασκευάζει επαναλαμβάνοντας κάθε ενεργό transform με τη σειρά καταχώρισης πάνω σε μια νέα τιμή. Κρατήστε τα transforms ελαφριά και επαναλήψιμα. Μια τιμή που έχετε ήδη διαβάσει δεν τροποποιείται ποτέ από μεταγενέστερες ανακατασκευές.
+
+Αφού επιλυθούν τα provider transforms και η διαθεσιμότητα, το OpenCode υλοποιεί τα μοντέλα των ενεργών παρόχων και επαναλαμβάνει κάθε model transform με τη σειρά. Μια πολιτική μοντέλων μπορεί να επιθεωρήσει ολόκληρη τη συλλογή υποψήφιων μοντέλων, συμπεριλαμβανομένων των πρόσφατα ανανεωμένων πηγών.
+
+```ts title="plugins/model-budget/index.ts"
+import { Plugin } from "@opencode/plugin"
+
+export default Plugin.define({
+  id: "company.model-budget",
+  async setup(ctx) {
+    await ctx.model.transform((editor) => {
+      editor
+        .list()
+        .filter((model) => model.cost.some((tier) => tier.output > 20))
+        .forEach((model) => {
+          editor.remove(model.providerID, model.id)
+        })
+    })
+  },
+})
+```
+
+Οι δεσμευμένες είσοδοι δεν παρακολουθούνται αυτόματα. Φορτώστε εξωτερικά δεδομένα πριν από το σύγχρονο callback και στη συνέχεια καλέστε `reload()` αφού αλλάξουν αυτές οι είσοδοι. Εδώ, η `loadFromSource()` επιστρέφει καταχωρίσεις `{ info: Provider.Info, models: readonly Model.Info[] }`.
+
+```ts title="plugins/models/index.ts"
+import { Plugin } from "@opencode/plugin"
+
+export default Plugin.define({
+  id: "company.models",
+  async setup(ctx) {
+    const source = { providers: await loadFromSource() }
+
+    await ctx.provider.transform((editor) => {
+      source.providers.forEach((provider) => editor.add(provider))
+    })
+
+    const refresh = async () => {
+      source.providers = await loadFromSource()
+      await ctx.provider.reload()
+    }
+
+    const timer = setInterval(() => void refresh().catch(console.error), 60_000)
+    return () => clearInterval(timer)
+  },
+})
+```
+
+Οι αλλαγές παρόχου ακυρώνουν ολόκληρο το αποτέλεσμα ενεργών μοντέλων, οπότε η πολιτική τιμής εξόδου εξακολουθεί να φιλτράρει τα ανανεωμένα μοντέλα. Χρησιμοποιήστε `ctx.model.reload()` όταν αλλάζει μόνο μια είσοδος που δεσμεύεται από ένα model transform.
+
+## API
+
+### Agent
+
+Διαβάστε όλους τους agents ή ανακτήστε έναν με βάση το ID.
+
+```ts
+const agents = await ctx.agent.list()
+const build = await ctx.agent.get({ agentID: "build" })
+```
+
+Καταχωρίστε ένα transform για να επιθεωρήσετε, να δημιουργήσετε, να ενημερώσετε, να αφαιρέσετε ή να επιλέξετε τον προεπιλεγμένο agent.
+
+```ts
+await ctx.agent.transform((editor) => {
+  const agents = editor.list()
+  const build = editor.get("build")
+
+  editor.default("build")
+  editor.update("build", (agent) => {
+    agent.description = "Builds features and fixes bugs"
+  })
+  editor.remove("legacy")
+})
+```
+
+Καταχωρίστε έναν νέο agent με `editor.update`. Εάν το ID υπάρχει ήδη, επεξεργάζεται αυτόν τον agent. Διαφορετικά, δημιουργεί έναν με `Agent.Info.default(id)` πριν εκτελέσει το callback.
+
+```ts
+await ctx.agent.transform((editor) => {
+  editor.update("reviewer", (agent) => {
+    agent.description = "Reviews code for correctness and maintainability"
+    agent.mode = "subagent"
+    agent.system = "Review the proposed changes and report actionable findings."
+  })
+})
+```
+
+Επαναφορτώστε τους agents αφού αλλάξει η εξωτερική κατάσταση που χρησιμοποιείται από ένα transform.
+
+```ts
+await ctx.agent.reload()
+```
+
+#### Reference
+
+Schema: [`Agent.Info`](/build/api#schema-Agent.Info)
+
+```ts
+interface AgentContext {
+  list(input?: AgentListInput, requestOptions?: RequestOptions): Promise<AgentListOutput>
+  get(input: AgentGetInput, requestOptions?: RequestOptions): Promise<AgentGetOutput>
+  transform(callback: (editor: AgentEditor) => void): Promise<Registration>
+  reload(): Promise<void>
+}
+
+interface AgentEditor {
+  list(): readonly AgentInfo[]
+  get(id: string): AgentInfo | undefined
+  default(id: string | undefined): void
+  update(id: string, update: (agent: AgentInfo) => void): void
+  remove(id: string): void
+}
+
+interface Registration {
+  dispose(): Promise<void>
+}
+```
+
+### Πάροχοι
+
+Διαβάστε τους διαθέσιμους παρόχους ή επιθεωρήστε τα μεταδεδομένα ενός παρόχου με βάση το ID.
+
+```ts
+const providers = await ctx.provider.list()
+const provider = await ctx.provider.get({ providerID: "anthropic" })
+```
+
+Τα provider transforms επεξεργάζονται ρυθμίσεις παρόχου και ορισμούς πηγών. Οι αναγνώσεις του editor περιλαμβάνουν ανενεργούς παρόχους και εκθέτουν αμετάβλητους ορισμούς· το `models.update` επεξεργάζεται ένα ιδιόκτητο αντίγραφο ενός μοντέλου πηγής.
+
+```ts
+await ctx.provider.transform((editor) => {
+  editor.update("anthropic", (provider) => {
+    provider.headers = { ...provider.headers, "x-company": "engineering" }
+  })
+  editor.models.update("anthropic", "claude-sonnet-5-5", (model) => {
+    model.name = "Team Sonnet"
+  })
+  editor.models.remove("anthropic", "legacy-model")
+  editor.remove("legacy-provider")
+})
+```
+
+Αντικαταστήστε το απόθεμα πηγής ενός παρόχου με `models.set` και στη συνέχεια επαναφορτώστε αφού αλλάξουν οι δεσμευμένοι ορισμοί.
+
+```ts
+const source = { models: await loadModels() }
+await ctx.provider.transform((editor) => {
+  editor.models.set("acme", source.models)
+})
+
+source.models = await loadModels()
+await ctx.provider.reload()
+```
+
+Για ανακάλυψη ανά λογαριασμό, περάστε τη σύνδεση που χρησιμοποιήθηκε για τη φόρτωση του αποθέματος ως `sourceConnection`. Το OpenCode εξαιρεί αυτόν τον πάροχο όσο είναι επιλεγμένη μια άλλη σύνδεση, έως ότου το plugin σας δημοσιεύσει το ανανεωμένο του απόθεμα.
+
+```ts
+const connection = await ctx.integration.connection.active("acme")
+if (!connection) return
+const inventory = await loadInventory(connection)
+await ctx.provider.transform((editor) => {
+  editor.add({ info: inventory.provider, models: inventory.models, sourceConnection: connection })
+})
+```
+
+#### Reference
+
+Schemas: [`Provider.Info`](/build/api#schema-Provider.Info), [`Model.Info`](/build/api#schema-Model.Info)
+
+```ts
+interface ProviderDomain extends ProviderApi {
+  transform(callback: (editor: ProviderEditor) => void): Promise<Registration>
+  reload(): Promise<void>
+}
+
+interface ProviderRecord {
+  readonly provider: Provider.Info
+  readonly models: ReadonlyMap<string, Model.Info>
+  readonly sourceConnection?: ConnectionInfo
+}
+
+interface ProviderEditor {
+  list(): readonly ProviderRecord[]
+  get(providerID: string): ProviderRecord | undefined
+  add(input: { info: Provider.Info; models: readonly Model.Info[]; sourceConnection?: ConnectionInfo }): void
+  update(providerID: string, update: (provider: DeepMutable<Provider.Info>) => void): void
+  remove(providerID: string): void
+  readonly models: {
+    set(providerID: string, models: readonly Model.Info[]): void
+    update(providerID: string, modelID: string, update: (model: DeepMutable<Model.Info>) => void): void
+    remove(providerID: string, modelID: string): void
+  }
+}
+```
+
+### Μοντέλα
+
+Διαβάστε τα διαθέσιμα μοντέλα και την προεπιλεγμένη επιλογή.
+
+```ts
+const models = await ctx.model.list()
+const selected = await ctx.model.default()
+```
+
+Τα model transforms επεξεργάζονται ολόκληρη τη συλλογή υποψήφιων μοντέλων των ενεργών παρόχων. Τα απενεργοποιημένα υποψήφια μοντέλα παραμένουν επεξεργάσιμα έως ότου ολοκληρωθούν όλα τα transforms· το `update` μπορεί να προσθέσει ένα μοντέλο μόνο κάτω από έναν διαθέσιμο πάροχο.
+
+```ts
+await ctx.model.transform((editor) => {
+  editor.list("anthropic").forEach((model) => {
+    editor.update(model.providerID, model.id, (draft) => {
+      draft.enabled = draft.capabilities.tools
+    })
+  })
+  editor.default.set("anthropic", "claude-sonnet-5-5")
+  editor.remove("anthropic", "legacy-model")
+})
+```
+
+Τα callbacks επεξεργάζονται ακατέργαστες παρακάμψεις μοντέλων. Οι προεπιλογές παρόχου συγχωνεύονται μία φορά όταν το OpenCode δεσμεύει το αποτέλεσμα· οι αμετάβλητες αναγνώσεις επαναχρησιμοποιούν αυτό το αποτέλεσμα. Το `editor.provider` εκθέτει αμετάβλητους ορισμούς πηγών, συμπεριλαμβανομένων ανενεργών προτύπων, αντί για την έξοδο του model transform.
+
+```ts
+await ctx.model.transform((editor) => {
+  const source = editor.provider.get("anthropic")?.models.get("claude-sonnet-5-5")
+  if (!source) return
+  editor.update("anthropic", source.id, (model) => {
+    model.limit.context = Math.min(model.limit.context, source.limit.context)
+  })
+})
+
+await ctx.model.reload()
+```
+
+#### Reference
+
+Schema: [`Model.Info`](/build/api#schema-Model.Info)
+
+```ts
+interface ModelDomain extends ModelApi {
+  transform(callback: (editor: ModelEditor) => void): Promise<Registration>
+  reload(): Promise<void>
+}
+
+interface ModelEditor {
+  list(providerID?: string): readonly DeepMutable<Model.Info>[]
+  get(providerID: string, modelID: string): DeepMutable<Model.Info> | undefined
+  update(providerID: string, modelID: string, update: (model: DeepMutable<Model.Info>) => void): void
+  remove(providerID: string, modelID: string): void
+  readonly default: {
+    get(): { providerID: string; modelID: string } | undefined
+    set(providerID: string, modelID: string): void
+  }
+  readonly provider: {
+    list(): readonly ProviderRecord[]
+    get(providerID: string): ProviderRecord | undefined
+  }
+}
+```
+
+### Εντολές
+
+Διαβάστε τις διαθέσιμες εντολές σε μια τοποθεσία.
+
+```ts
+const commands = await ctx.command.list()
+```
+
+Καταχωρίστε εντολές με ένα transform. Ο executor λαμβάνει τη συνεδρία, τα συνημμένα του prompt και τη ζητούμενη λειτουργία παράδοσης.
+
+```ts
+await ctx.command.transform((editor) => {
+  editor.add({
+    name: "security-review",
+    description: "Review changes for security issues",
+    execute: async ({ sessionID, prompt, delivery }) => {
+      await ctx.session.prompt({
+        ...prompt,
+        sessionID,
+        text: `Review these changes for security issues.\n\n${prompt.text}`,
+        delivery,
+      })
+    },
+  })
+})
+```
+
+Επαναφορτώστε τις εντολές αφού αλλάξει η εξωτερική κατάσταση που χρησιμοποιείται από ένα transform.
+
+```ts
+await ctx.command.reload()
+```
+
+#### Reference
+
+Schemas: [`Command.Info`](/build/api#schema-Command.Info),
+[`Session.Inbox.Delivery`](/build/api#schema-Session.Inbox.Delivery)
+
+```ts
+interface CommandContext {
+  list(input?: CommandListInput, requestOptions?: RequestOptions): Promise<CommandListOutput>
+  transform(callback: (editor: CommandEditor) => void): Promise<Registration>
+  reload(): Promise<void>
+}
+
+interface CommandEditor {
+  add(definition: CommandDefinition): void
+}
+
+interface CommandDefinition {
+  name: string
+  description?: string
+  execute(input: CommandInvocation): Promise<void>
+}
+
+interface CommandInvocation {
+  sessionID: string
+  prompt: PromptInput
+  delivery: "steer" | "queue"
+}
+```
+
+### Ενσωματώσεις
+
+Διαβάστε τις ενσωματώσεις και επιθεωρήστε τα ενεργά διαπιστευτήρια.
+
+```ts
+const integrations = await ctx.integration.list()
+const github = await ctx.integration.get({ integrationID: "github" })
+const connection = await ctx.integration.connection.active("github")
+const credential = connection ? await ctx.integration.connection.resolve(connection) : undefined
+```
+
+Συνδέστε ενσωματώσεις με ένα κλειδί API.
+
+```ts
+await ctx.integration.connect.key({
+  integrationID: "github",
+  key: process.env.GITHUB_TOKEN!,
+})
+```
+
+Ξεκινήστε, επιθεωρήστε, ολοκληρώστε ή ακυρώστε μια προσπάθεια σύνδεσης OAuth.
+
+```ts
+const attempt = await ctx.integration.oauth.connect({ integrationID: "github", methodID: "oauth" })
+const status = await ctx.integration.oauth.status({ integrationID: "github", attemptID: attempt.data.attemptID })
+await ctx.integration.oauth.complete({ integrationID: "github", attemptID: attempt.data.attemptID, code })
+await ctx.integration.oauth.cancel({ integrationID: "github", attemptID: attempt.data.attemptID })
+```
+
+Οι συνδέσεις βάσει εντολής εκθέτουν την ίδια ροή έναρξης, κατάστασης και ακύρωσης.
+
+```ts
+const attempt = await ctx.integration.command.connect({ integrationID: "acme", methodID: "cli" })
+const status = await ctx.integration.command.status({ integrationID: "acme", attemptID: attempt.data.attemptID })
+await ctx.integration.command.cancel({ integrationID: "acme", attemptID: attempt.data.attemptID })
+```
+
+Καταχωρίστε ένα transform για να επιθεωρήσετε ενσωματώσεις και να διαχειριστείτε τις μεθόδους ελέγχου ταυτότητάς τους.
+
+```ts
+await ctx.integration.transform((editor) => {
+  const integrations = editor.list()
+  const acme = editor.get("acme")
+
+  editor.update("acme", (integration) => {
+    integration.name = "Acme"
+  })
+  editor.method.update({
+    integrationID: "acme",
+    method: { id: "cli", type: "command", label: "Sign in with Acme CLI", command: ["acme", "login"] },
+  })
+
+  const methods = editor.method.list("acme")
+  const legacy = methods.find((method) => method.type === "command" && method.id === "legacy")
+  if (legacy) editor.method.remove("acme", legacy)
+  editor.remove("legacy")
+})
+```
+
+Επαναφορτώστε τις ενσωματώσεις αφού αλλάξει η εξωτερική κατάσταση που χρησιμοποιείται από ένα transform.
+
+```ts
+await ctx.integration.reload()
+```
+
+#### Reference
+
+Schemas: [`Integration.Info`](/build/api#schema-Integration.Info), [`Integration.Method`](/build/api#schema-Integration.Method),
+[`Connection.Info`](/build/api#schema-Connection.Info), [`Form.Answer`](/build/api#schema-Form.Answer)
+
+```ts
+interface IntegrationContext {
+  list(input?: IntegrationListInput, requestOptions?: RequestOptions): Promise<IntegrationListOutput>
+  get(input: IntegrationGetInput, requestOptions?: RequestOptions): Promise<IntegrationGetOutput>
+  connect: {
+    key(input: IntegrationConnectKeyInput, requestOptions?: RequestOptions): Promise<void>
+  }
+  oauth: {
+    connect(
+      input: IntegrationOauthConnectInput,
+      requestOptions?: RequestOptions,
+    ): Promise<IntegrationOauthConnectOutput>
+    status(input: IntegrationOauthStatusInput, requestOptions?: RequestOptions): Promise<IntegrationOauthStatusOutput>
+    complete(input: IntegrationOauthCompleteInput, requestOptions?: RequestOptions): Promise<void>
+    cancel(input: IntegrationOauthCancelInput, requestOptions?: RequestOptions): Promise<void>
+  }
+  command: {
+    connect(
+      input: IntegrationCommandConnectInput,
+      requestOptions?: RequestOptions,
+    ): Promise<IntegrationCommandConnectOutput>
+    status(
+      input: IntegrationCommandStatusInput,
+      requestOptions?: RequestOptions,
+    ): Promise<IntegrationCommandStatusOutput>
+    cancel(input: IntegrationCommandCancelInput, requestOptions?: RequestOptions): Promise<void>
+  }
+  transform(callback: (editor: IntegrationEditor) => void): Promise<Registration>
+  reload(): Promise<void>
+  connection: {
+    active(integrationID: string): Promise<ConnectionInfo | undefined>
+    resolve(connection: ConnectionInfo): Promise<CredentialValue | undefined>
+  }
+}
+
+interface IntegrationEditor {
+  list(): readonly IntegrationRef[]
+  get(id: string): IntegrationRef | undefined
+  update(id: string, update: (integration: IntegrationRef) => void): void
+  remove(id: string): void
+  method: {
+    list(integrationID: string): readonly IntegrationMethod[]
+    update(input: IntegrationMethodRegistration): void
+    remove(integrationID: string, method: IntegrationMethod): void
+  }
+}
+```
+
+### Διαπιστευτήρια
+
+Κάντε ένα αποθηκευμένο διαπιστευτήριο το ενεργό για την ενσωμάτωσή του.
+
+```ts
+await ctx.credential.activate({ credentialID })
+```
+
+#### Reference
+
+```ts
+interface CredentialContext {
+  activate(input: CredentialActivateInput, requestOptions?: RequestOptions): Promise<void>
+}
+```
+
+### MCP
+
+Καταχωρίστε τους MCP servers και την τρέχουσα κατάσταση σύνδεσής τους.
+
+```ts
+const servers = await ctx.mcp.list()
+```
+
+Τα plugins διαχειρίζονται τους MCP servers μόνο μέσω transforms. Χρησιμοποιήστε το `editor.set` για να προσθέσετε ή να αντικαταστήσετε έναν server, το `editor.update` για να αλλάξετε τη ρύθμισή του και το `editor.remove` για να τον αφαιρέσετε. Επιθεωρήστε τη ρύθμιση με τα `editor.list` και `editor.get`.
+
+```ts
+await ctx.mcp.transform((editor) => {
+  const servers = editor.list()
+  const docs = editor.get("docs")
+  editor.set("docs", { type: "remote", url: "https://mcp.example.com" })
+  editor.update("docs", (server) => {
+    server.disabled = false
+  })
+  editor.remove("legacy")
+})
+```
+
+Ορίστε `disabled: true` σε ένα transform για να απενεργοποιήσετε έναν server και να τον αποσυνδέσετε, ή `disabled: false` για να τον ενεργοποιήσετε και να επιτρέψετε στο OpenCode να συνδεθεί. Το OpenCode εναρμονίζει τον κύκλο ζωής του server από τη μετασχηματισμένη ρύθμιση.
+
+Καλέστε το `reload()` αφού αλλάξει η εξωτερική κατάσταση που χρησιμοποιείται από ένα transform για να επανεφαρμόσετε τα transforms και να εναρμονίσετε τους servers.
+
+```ts
+await ctx.mcp.reload()
+```
+
+#### Reference
+
+Schemas: [`Mcp.Server`](/build/api#schema-Mcp.Server), [`Mcp.LocalConfigEncoded`](/build/api#schema-Mcp.LocalConfigEncoded),
+[`Mcp.RemoteConfigEncoded`](/build/api#schema-Mcp.RemoteConfigEncoded)
+
+```ts
+interface MCPContext {
+  list(input?: McpListInput, requestOptions?: RequestOptions): Promise<McpListOutput>
+  transform(callback: (editor: MCPEditor) => void): Promise<Registration>
+  reload(): Promise<void>
+}
+
+interface MCPEditor {
+  list(): readonly (readonly [string, McpServerConfig])[]
+  get(name: string): McpServerConfig | undefined
+  set(name: string, config: McpServerConfig): void
+  update(name: string, update: (config: McpServerConfig) => void): void
+  remove(name: string): void
+}
+```
+
+### Plugins
+
+Καταχωρίστε τα plugins που είναι ενεργά αυτή τη στιγμή για μια τοποθεσία.
+
+```ts
+const plugins = await ctx.plugin.list()
+```
+
+#### Reference
+
+Schemas: [`Plugin.Info`](/build/api#schema-Plugin.Info), [`Plugin.Source`](/build/api#schema-Plugin.Source)
+
+```ts
+interface PluginContext {
+  list(input?: PluginListInput, requestOptions?: RequestOptions): Promise<PluginListOutput>
+}
+```
+
+### Αναφορές
+
+Διαβάστε τις διαθέσιμες αναφορές σε μια τοποθεσία.
+
+```ts
+const references = await ctx.reference.list()
+```
+
+Καταχωρίστε ένα transform για να επιθεωρήσετε, να προσθέσετε ή να αφαιρέσετε τοπικές αναφορές και αναφορές Git. Η `get(name)` επιστρέφει την τρέχουσα ρυθμισμένη πηγή, ή `undefined` όταν το όνομα απουσιάζει.
+
+```ts
+await ctx.reference.transform((editor) => {
+  const references = editor.list()
+  editor.add("handbook", { type: "local", path: "/workspace/docs/handbook" })
+  editor.add("standards", { type: "git", repository: "https://github.com/acme/standards", branch: "main" })
+  const handbook = editor.get("handbook")
+  editor.remove("legacy")
+})
+```
+
+Επαναφορτώστε τις αναφορές αφού αλλάξει η εξωτερική κατάσταση που χρησιμοποιείται από ένα transform.
+
+```ts
+await ctx.reference.reload()
+```
+
+#### Reference
+
+Schemas: [`Reference.Info`](/build/api#schema-Reference.Info), [`Reference.LocalSource`](/build/api#schema-Reference.LocalSource),
+[`Reference.GitSource`](/build/api#schema-Reference.GitSource)
+
+```ts
+interface ReferenceContext {
+  list(input?: ReferenceListInput, requestOptions?: RequestOptions): Promise<ReferenceListOutput>
+  transform(callback: (editor: ReferenceEditor) => void): Promise<Registration>
+  reload(): Promise<void>
+}
+
+interface ReferenceEditor {
+  list(): readonly (readonly [string, ReferenceLocalSource | ReferenceGitSource])[]
+  get(name: string): ReferenceLocalSource | ReferenceGitSource | undefined
+  add(name: string, source: ReferenceLocalSource | ReferenceGitSource): void
+  remove(name: string): void
+}
+```
+
+### Generate (πειραματικό)
+
+Δημιουργήστε περιεχόμενο με ένα επιλεγμένο μοντέλο χωρίς να δημιουργήσετε συνεδρία, να καλέσετε εργαλεία ή να προσθέσετε στο ιστορικό συνεδρίας. Αυτά τα APIs ενδέχεται να αλλάξουν. Το `ctx.generate.text` εξακολουθεί να λειτουργεί, αλλά είναι deprecated υπέρ του `ctx.experimental.generate.text`.
+
+```ts
+const review = await ctx.experimental.generate.text({
+  model: { providerID: "anthropic", id: "claude-sonnet-5-5" },
+  prompt: "Review this proposed action.",
+})
+
+const { images } = await ctx.experimental.generate.image({
+  model: { providerID: "openai", id: "gpt-image-1-mini" },
+  prompt: "A watercolor fox in the snow",
+  aspect: "16:9",
+})
+
+const { answers } = await ctx.experimental.generate.decisions({
+  model: { providerID: "opencode", id: "jev-1.13" },
+  input: [{ type: "text", text: "I was charged twice, please refund one." }],
+  questions: [{ type: "predicate", name: "refund", instructions: "Is this a refund request?" }],
+})
+```
+
+### Δικαιώματα
+
+Ζητήστε άδεια πριν εκτελέσετε μια ενέργεια. Η `assert` αξιολογεί τους [κανόνες δικαιωμάτων](/permissions) της συνεδρίας, συμπεριλαμβανομένων των αποθηκευμένων εγκρίσεων, και ζητά από τον χρήστη επιβεβαίωση όταν ένας κανόνας καταλήγει σε `ask`. Επιλύεται μόλις επιτραπεί η ενέργεια.
+
+```ts
+execute: async (input, context) => {
+  await ctx.permission.assert({
+    sessionID: context.sessionID,
+    agent: context.agent,
+    source: { type: "tool", messageID: context.messageID, id: context.id },
+    action: "deploy",
+    resources: [input.environment],
+    save: [input.environment],
+  })
+  return { content: await deploy(input.environment) }
+}
+```
+
+- Τα `action` και `resources` αντιστοιχίζονται με τους κανόνες. Οποιοδήποτε `deny` μπλοκάρει την ενέργεια· διαφορετικά οποιοδήποτε `ask` ζητά επιβεβαίωση.
+- Το `save` καταχωρίζει τα μοτίβα που αποθηκεύονται όταν ο χρήστης επιλέγει να επιτρέπει πάντα.
+- Το `agent` επιλέγει ποιου οι κανόνες εφαρμόζονται και από προεπιλογή είναι ο agent της συνεδρίας. Το `source` επισυνάπτει το prompt σε μια κλήση εργαλείου.
+- Το `metadata` περνά επιπλέον λεπτομέρειες στα prompts δικαιωμάτων και στα hooks `evaluate`.
+
+Ένας κανόνας `deny` ή μια απόρριψη με σχόλια (feedback) απορρίπτεται με ένα `Tool.Error` που φέρει τον λόγο, ώστε το μοντέλο να τον βλέπει και να συνεχίζει. Μια απλή απόρριψη τερματίζει το τρέχον βήμα. Αφήστε αυτά τα σφάλματα να διαδοθούν αντί να τα επιστρέψετε ως έξοδο εργαλείου.
+
+Επιθεωρήστε ή επιλύστε εκκρεμή αιτήματα δικαιωμάτων.
+
+```ts
+const pending = await ctx.permission.list({ sessionID })
+const request = await ctx.permission.get({ sessionID, requestID })
+await ctx.permission.reply({ sessionID, requestID, decision: "once" })
+```
+
+Αντικαταστήστε τους κανόνες δικαιωμάτων που οριοθετούνται στη συνεδρία. Αξιολογούνται μετά τους κανόνες του agent και υπερισχύει ο τελευταίος κανόνας που ταιριάζει. Οι θυγατρικές συνεδρίες κληρονομούν τους κανόνες που ισχύουν κατά τη δημιουργία τους.
+
+```ts
+await ctx.session.update({
+  sessionID,
+  permissions: [{ action: "edit", resource: "/path/to/original/checkout/**", effect: "deny" }],
+})
+```
+
+### Συνεδρίες
+
+Δημιουργήστε ή διαβάστε μια συνεδρία.
+
+```ts
+const created = await ctx.session.create({ title: "Review" })
+const session = await ctx.session.get({ sessionID })
+const messages = await ctx.session.context({ sessionID })
+```
+
+Καταχωρίστε συνεδρίες μία σελίδα τη φορά. Για να λάβετε την επόμενη σελίδα, περάστε ξανά το `cursor.next` ως `cursor`. Ο δείκτης (cursor) θυμάται τα φίλτρα σας, οπότε δεν χρειάζεται να τα επαναλάβετε.
+
+```ts
+const page = await ctx.session.list({ directory: ctx.location.directory, limit: 20 })
+const next = page.cursor.next ? await ctx.session.list({ cursor: page.cursor.next, limit: 20 }) : undefined
+```
+
+Αλλάξτε τον agent ή το μοντέλο που χρησιμοποιείται από μεταγενέστερα αιτήματα.
+
+```ts
+await ctx.session.switchAgent({ sessionID, agent: "build" })
+await ctx.session.switchModel({ sessionID, model: { providerID: "anthropic", id: "claude-sonnet-5-5" } })
+```
+
+Στείλτε prompts χρήστη, παροδικά αιτήματα δημιουργίας, εντολές ή συνθετικά μηνύματα.
+
+```ts
+const prompt = await ctx.session.prompt({ sessionID, text: "Review the current changes" })
+const generated = await ctx.session.generate({ sessionID, prompt: "Summarize this project" })
+await ctx.session.command({ sessionID, name: "review", text: "--staged" })
+const synthetic = await ctx.session.synthetic({ sessionID, text: "Deployment completed" })
+```
+
+Το `generate` επιστρέφει το `text` μαζί με τα `tokens` και το `cost` της κλήσης, στην ίδια μορφή που τα αναφέρει ένα μήνυμα βοηθού.
+
+Μετονομάστε, διακόψτε ή περιμένετε για μια συνεδρία.
+
+```ts
+await ctx.session.update({ sessionID, title: "Review" })
+await ctx.session.interrupt({ sessionID, resume: false })
+await ctx.session.wait({ sessionID })
+```
+
+Αφαιρέστε μια προσωρινή συνεδρία με `remove`. Η αφαίρεση διακόπτει την ενεργή εκτέλεση και διαγράφει αναδρομικά τις θυγατρικές συνεδρίες.
+
+```ts
+await ctx.session.remove({ sessionID })
+```
+
+Ζητήστε συμπύκνωση με `compact`. Επιστρέφει το αποδεκτό στοιχείο εισερχομένων, όχι μια ολοκληρωμένη σύνοψη· η συμπύκνωση εκτελείται από προεπιλογή στο επόμενο όριο βήματος. Περάστε `delivery: "queue"` για να διατηρήσετε τη σειρά της ουράς.
+
+```ts
+const compaction = await ctx.session.compact({ sessionID })
+```
+
+Επισυνάψτε, καταχωρίστε ή αφαιρέστε καταχωρίσεις οδηγιών συνεδρίας με κλειδί μέσω του `instructions.entry`. Οι καταχωρίσεις αποδίδονται ως μπλοκ `<context key="...">` στις οδηγίες της συνεδρίας και οι ενημερώσεις ή αφαιρέσεις ανακοινώνονται στο επόμενο όριο βήματος χωρίς να μπαίνουν στην ουρά μηνυμάτων.
+
+```ts
+await ctx.session.instructions.entry.put({ sessionID, key: "deploy-target", value: "production" })
+const entries = await ctx.session.instructions.entry.list({ sessionID })
+await ctx.session.instructions.entry.remove({ sessionID, key: "deploy-target" })
+```
+
+Ζητήστε από τον χρήστη δομημένη είσοδο με `form`. Μια φόρμα ανήκει στη συνεδρία στην οποία τη δημιουργείτε: το `list` επιστρέφει τις εκκρεμείς φόρμες της, το `get` περιλαμβάνει την τρέχουσα κατάσταση και το `reply` ή το `cancel` την ολοκληρώνει μία φορά. Οι απαντήσεις ελέγχονται σε σχέση με τα πεδία της φόρμας και τα `get`, `reply` και `cancel` βρίσκουν μόνο φόρμες που ανήκουν στο `sessionID`.
+
+```ts
+const form = await ctx.session.form.create({
+  sessionID,
+  title: "Deploy target",
+  fields: [{ key: "region", type: "string", required: true }],
+})
+const pending = await ctx.session.form.list({ sessionID })
+const detail = await ctx.session.form.get({ sessionID, formID: form.id })
+await ctx.session.form.reply({ sessionID, formID: form.id, answer: { region: "us-east-1" } })
+// Or settle it without an answer:
+// await ctx.session.form.cancel({ sessionID, formID: form.id, message: "No longer needed" })
+```
+
+#### Reference
+
+Schemas: [`Session.Info`](/build/api#schema-Session.Info), [`Model.Ref`](/build/api#schema-Model.Ref),
+[`Session.Inbox.User`](/build/api#schema-Session.Inbox.User), [`Session.Inbox.Synthetic`](/build/api#schema-Session.Inbox.Synthetic),
+[`InstructionEntry.Info`](/build/api#schema-InstructionEntry.Info), [`Form.Info`](/build/api#schema-Form.Info),
+[`Form.Detail`](/build/api#schema-Form.Detail)
+
+```ts
+interface SessionContext {
+  create(input?: SessionCreateInput, requestOptions?: RequestOptions): Promise<SessionInfo>
+  get(input: SessionGetInput, requestOptions?: RequestOptions): Promise<SessionInfo>
+  remove(input: SessionRemoveInput, requestOptions?: RequestOptions): Promise<void>
+  context(input: SessionContextInput, requestOptions?: RequestOptions): Promise<readonly SessionMessageInfo[]>
+  form: {
+    list(input: SessionFormListInput, requestOptions?: RequestOptions): Promise<readonly FormInfo[]>
+    create(input: SessionFormCreateInput, requestOptions?: RequestOptions): Promise<FormInfo>
+    get(input: SessionFormGetInput, requestOptions?: RequestOptions): Promise<FormDetail>
+    reply(input: SessionFormReplyInput, requestOptions?: RequestOptions): Promise<void>
+    cancel(input: SessionFormCancelInput, requestOptions?: RequestOptions): Promise<void>
+  }
+  instructions: {
+    entry: {
+      list(
+        input: ExperimentalSessionInstructionsEntryListInput,
+        requestOptions?: RequestOptions,
+      ): Promise<readonly InstructionEntryInfo[]>
+      put(input: ExperimentalSessionInstructionsEntryPutInput, requestOptions?: RequestOptions): Promise<void>
+      remove(input: ExperimentalSessionInstructionsEntryRemoveInput, requestOptions?: RequestOptions): Promise<void>
+    }
+  }
+  switchAgent(input: SessionSwitchAgentInput, requestOptions?: RequestOptions): Promise<void>
+  switchModel(input: SessionSwitchModelInput, requestOptions?: RequestOptions): Promise<void>
+  update(input: SessionUpdateInput, requestOptions?: RequestOptions): Promise<void>
+  move(input: SessionMoveInput, requestOptions?: RequestOptions): Promise<void>
+  prompt(input: SessionPromptInput, requestOptions?: RequestOptions): Promise<SessionInboxUser>
+  generate(input: SessionGenerateInput, requestOptions?: RequestOptions): Promise<{ text: string }>
+  command(input: SessionCommandInput, requestOptions?: RequestOptions): Promise<void>
+  compact(input: SessionCompactInput, requestOptions?: RequestOptions): Promise<SessionInboxCompaction>
+  synthetic(input: SessionSyntheticInput, requestOptions?: RequestOptions): Promise<SessionInboxSynthetic>
+  interrupt(input: SessionInterruptInput, requestOptions?: RequestOptions): Promise<{ interrupted: boolean }>
+  wait(input: ExperimentalSessionWaitInput, requestOptions?: RequestOptions): Promise<void>
+}
+```
+
+### Skills
+
+Διαβάστε τα διαθέσιμα skills σε μια τοποθεσία.
+
+```ts
+const skills = await ctx.skill.list()
+```
+
+Καταχωρίστε ένα transform για να επιθεωρήσετε, να προσθέσετε, να ενημερώσετε ή να αφαιρέσετε skills. Η `get(id)` επιστρέφει την τρέχουσα καταχώριση του editor, ή `undefined` όταν το skill απουσιάζει.
+
+```ts
+import { Skill } from "@opencode/plugin"
+
+await ctx.skill.transform((editor) => {
+  const skills = editor.list()
+  editor.add({
+    id: Skill.ID.make("review"),
+    name: Skill.Name.make("Review"),
+    description: "Review the current changes",
+    path: Skill.Info.fields.path.make("/workspace/.opencode/skills/review/SKILL.md"),
+    content: "Review the current changes for correctness and missing tests.",
+  })
+  const review = editor.get("review")
+  editor.update("review", (skill) => {
+    skill.autoinvoke = true
+  })
+  editor.remove("legacy")
+})
+```
+
+Επαναφορτώστε τα skills αφού αλλάξει η εξωτερική κατάσταση που χρησιμοποιείται από ένα transform.
+
+```ts
+await ctx.skill.reload()
+```
+
+#### Reference
+
+Schema: [`Skill.Info`](/build/api#schema-Skill.Info)
+
+```ts
+interface SkillContext {
+  list(input?: SkillListInput, requestOptions?: RequestOptions): Promise<SkillListOutput>
+  transform(callback: (editor: SkillEditor) => void): Promise<Registration>
+  reload(): Promise<void>
+}
+
+interface SkillEditor {
+  list(): readonly SkillInfo[]
+  get(id: string): SkillInfo | undefined
+  add(skill: SkillInfo): void
+  update(id: string, update: (skill: SkillInfo) => void): void
+  remove(id: string): void
+}
+```
+
+### Αποθήκευση
+
+Αποθηκεύστε, διαβάστε ή αφαιρέστε μόνιμες τιμές JSON που οριοθετούνται στο plugin.
+
+```ts
+await ctx.storage.set("settings", { strict: true })
+const settings = await ctx.storage.get("settings")
+await ctx.storage.remove("settings")
+```
+
+Σαρώστε κλειδιά ανά πρόθεμα με προαιρετική σελιδοποίηση δείκτη (cursor pagination).
+
+```ts
+const page = await ctx.storage.scan({ prefix: "cache/", limit: 100 })
+const next = page.next
+```
+
+#### Reference
+
+```ts
+interface StorageContext {
+  get(key: string): Promise<Json | undefined>
+  set(key: string, value: Json): Promise<void>
+  remove(key: string): Promise<void>
+  scan(options: StorageScanOptions): Promise<StorageScanResult>
+}
+
+interface StorageScanOptions {
+  prefix: string
+  after?: string
+  limit?: number
+}
+
+interface StorageScanResult {
+  entries: readonly { key: string; value: Json }[]
+  next?: string
+}
+```
+
+### Εργαλεία
+
+Διαβάστε τα εργαλεία που είναι καταχωρισμένα αυτή τη στιγμή, μετά από κάθε transform, εκτός ενός callback του transform. Κάθε εργαλείο έχει ένα `id` που περιέχει το ενεργό του όνομα.
+
+```ts
+const tools = await ctx.tool.list()
+const read = tools.find((tool) => tool.id === "read")
+```
+
+Καταχωρίστε, ενημερώστε και αφαιρέστε εργαλεία με ένα σύγχρονο transform, συμπεριλαμβανομένων των Promise plugins. Φορτώστε εξωτερικά δεδομένα πριν από την καταχώριση ή την επαναφόρτωση. Μια μεταγενέστερη έγκυρη καταχώριση αντικαθιστά το ίδιο ενεργό όνομα εργαλείου.
+
+```ts
+const registration = await ctx.tool.transform((editor) => {
+  editor.namespace({
+    name: "acme",
+    description: "Customer account tools",
+  })
+  editor.add({
+    name: "greeting",
+    description: "Create a greeting",
+    input: {
+      type: "object",
+      properties: { name: { type: "string" } },
+      required: ["name"],
+      additionalProperties: false,
+    },
+    options: { namespace: "acme", codemode: true },
+    execute: async (input, context) => {
+      await context.progress({ status: "greeting" })
+      return { content: `Hello ${(input as { name: string }).name}!` }
+    },
+  })
+})
+```
+
+Οι executors των Promise tools λαμβάνουν `context.signal`. Περάστε το σε ακυρώσιμες εργασίες όπως το `fetch`, ώστε η διακοπή της συνεδρίας να διακόπτει επίσης την υποκείμενη λειτουργία.
+
+```ts
+execute: async ({ url }, context) => {
+  const response = await fetch(url, { signal: context.signal })
+  return { content: await response.text() }
+}
+```
+
+#### Είσοδος εργαλείου ελεύθερης μορφής
+
+Ένα άμεσο εργαλείο με ακριβώς ένα υποχρεωτικό πεδίο συμβολοσειράς μπορεί να επιτρέψει στο μοντέλο να γράψει αυτή τη συμβολοσειρά χωρίς περιτύλιγμα JSON. Ορίστε το `freeform` σε `{ type: "text" }`, `{ type: "regex", pattern }` ή `{ type: "lark", grammar }`.
+
+```ts
+editor.add({
+  name: "ticket",
+  description: "Look up a ticket by ID",
+  options: { codemode: false },
+  input: Schema.Struct({ id: Schema.String }),
+  freeform: { type: "regex", pattern: "OPS-[0-9]+" },
+  execute: async ({ id }) => ({ content: await lookup(id) }),
+})
+```
+
+Εάν το API του επιλεγμένου μοντέλου αναφέρει το `regex` στο models.dev, το μοντέλο μπορεί να γράψει απευθείας `OPS-42`. Διαφορετικά, το Core παραλείπει **μόνο** το `freeform`: το μοντέλο εξακολουθεί να έχει το εργαλείο `ticket` και το καλεί με `{"id":"OPS-42"}`. Λίστες μορφών που λείπουν ή είναι κενές σημαίνουν ότι δεν υπάρχει υποστήριξη freeform. Ο executor λαμβάνει `{ id }` και στις δύο περιπτώσεις.
+
+Μέσα στο Code Mode (`codemode: true`), ένα εργαλείο freeform δέχεται τη συμβολοσειρά του απευθείας, όπως `await tools.ticket("OPS-42")`. Το `await tools.ticket({ id: "OPS-42" })` λειτουργεί επίσης.
+
+Καλέστε το `reload()` αφού αλλάξετε τα δεδομένα πηγής που δεσμεύονται από το callback. Το reload επαναλαμβάνει τα ενεργά transforms χωρίς να αλλάζει τη σειρά τους· δεν εκτελεί ξανά το setup του plugin.
+
+```ts
+await ctx.tool.reload()
+```
+
+Χρησιμοποιήστε τα `list()` και `get()` για να επιθεωρήσετε τα εργαλεία που βρίσκονται αυτή τη στιγμή στον editor. Τα εργαλεία έχουν ένα `id` που περιέχει το ενεργό τους όνομα, και η `get()` επιστρέφει `undefined` όταν αυτό το ID δεν υπάρχει. Χρησιμοποιήστε τα `update` και `remove` με το ενεργό όνομα του εργαλείου, συμπεριλαμβανομένου του namespace του (`acme_greeting` παραπάνω). Οι τελείες στα namespaces γίνονται `_`, και οι χαρακτήρες στα ονόματα εργαλείων εκτός από γράμματα, ψηφία, `_` και `-` γίνονται `_`. Τα ονόματα που λείπουν αγνοούνται· η δημιουργία ενός εργαλείου απαιτεί `add` με πλήρη ορισμό. Οι ενημερώσεις διατηρούν το όνομα και το namespace. Εκχωρήστε νέα schemas ή επιλογές για να τα αντικαταστήσετε αντί να τροποποιείτε εμφωλευμένες τιμές. Οι μη έγκυρες ενημερώσεις καταγράφονται και αφήνουν ανέπαφο τον προηγούμενο ορισμό.
+
+```ts
+await ctx.tool.transform((editor) => {
+  editor.update("acme_greeting", (tool) => {
+    tool.description = "Greet the user by name"
+  })
+  editor.remove("acme_obsolete")
+})
+```
+
+Οι ενημερώσεις και οι αφαιρέσεις επαναλαμβάνονται με τη σειρά μαζί με τις προσθήκες, συμπεριλαμβανομένων των ανανεώσεων του καταλόγου MCP. Η αποδέσμευση της καταχώρισής τους αφαιρεί αυτές τις αλλαγές και ανακατασκευάζει από τα υπόλοιπα transforms.
+
+Αποδεσμεύστε μια καταχώριση για να αφαιρέσετε το transform της και να ανακατασκευάσετε από τα υπόλοιπα transforms, αποκαλύπτοντας οποιονδήποτε προηγούμενο ορισμό είχε αντικαταστήσει. Η αποδέσμευση (disposal) είναι ταυτοδύναμη (idempotent) και η αποφόρτωση του plugin αποδεσμεύει επίσης τις καταχωρίσεις του.
+
+```ts
+await registration.dispose()
+```
+
+Κάθε αίτημα μοντέλου δεσμεύει ένα σταθερό, εκτελέσιμο στιγμιότυπο εργαλείων. Μεταγενέστερα transforms, επαναφορτώσεις και αποδέσμευση επηρεάζουν μελλοντικά στιγμιότυπα, όχι τους ορισμούς, τις περιγραφές namespace του Code Mode ή τους executors που έχουν ήδη δεσμευτεί. Οι executors που κλείνουν πάνω σε μεταβλητά δεδομένα plugin εξακολουθούν να παρατηρούν αυτά τα δεδομένα· δεσμεύστε μια τιμή μέσα στο transform όταν πρέπει να παραμείνει συνδεδεμένη με αυτόν τον ορισμό.
+
+#### Reference
+
+Schemas: [`Tool.Content`](/build/api#schema-Tool.Content), [`Tool.TextContent`](/build/api#schema-Tool.TextContent),
+[`Tool.FileContent`](/build/api#schema-Tool.FileContent)
+
+```ts
+interface ToolContext {
+  list(): Promise<readonly (ToolInfo & { readonly id: string })[]>
+  transform(callback: (editor: ToolEditor) => void): Promise<Registration>
+  reload(): Promise<void>
+}
+
+interface ToolEditor {
+  list(): readonly (ToolInfo & { readonly id: string })[]
+  get(id: string): (ToolInfo & { readonly id: string }) | undefined
+  namespace(namespace: { name: string; description: string }): void
+  add(tool: ToolInfo): void
+  update(id: string, update: (tool: Types.Mutable<ToolInfo>) => void): void
+  remove(id: string): void
+}
+```
+
+### VCS
+
+Διαβάστε πληροφορίες αποθετηρίου, κατάσταση working-copy ή diffs αρχείων.
+
+```ts
+const info = await ctx.vcs.get()
+const branches = await ctx.vcs.branch.list({ search: "feature", limit: 10 })
+const changes = await ctx.vcs.status()
+const diff = await ctx.vcs.diff({ mode: "working", context: 3 })
+```
+
+Καταχωρίστε έναν πάροχο VCS οριοθετημένο στην τοποθεσία με ένα transform. Ένας πάροχος που ταιριάζει με τον εντοπισμένο τύπο αποθετηρίου επιλέγεται αυτόματα· χρησιμοποιήστε το `editor.default.set` για να επιλέξετε διαφορετικό πάροχο.
+
+```ts
+await ctx.vcs.transform((editor) => {
+  editor.add({
+    id: "custom",
+    name: "Custom VCS",
+    info: async () => ({ branch: { current: "feature", default: "main" } }),
+    branches: async (input, { signal }) => readBranches(input, signal),
+    status: async (scope, { signal }) => readStatus(scope.worktree, signal),
+    diff: async (input, { signal }) => readDiff(input, signal),
+  })
+  editor.default.set("custom")
+})
+```
+
+Τα callbacks παρόχου λαμβάνουν την τρέχουσα τοποθεσία, τη ρίζα του working-copy, την κανονική ρίζα του έργου και προαιρετικά το repository store. Τα callbacks του diff λαμβάνουν επίσης την επιλεγμένη λειτουργία, το ζητούμενο context και τον προϋπολογισμό byte εξόδου. Ο εντοπισμός αποθετηρίου συνεχίζει να χρησιμοποιεί τους ενσωματωμένους ανιχνευτές Git και Mercurial του OpenCode.
+
+Οι πάροχοι μπορούν προαιρετικά να υλοποιήσουν την `init(scope, { signal })` για να δημιουργήσουν ένα αποθετήριο στο `scope.worktree`. Η αρχικοποίηση επιλέγει τον πάροχο με βάση το ID (Git από προεπιλογή), όχι με βάση τον εντοπισμένο τύπο αποθετηρίου. Καταχωρίστε έναν πάροχο με `init` ακόμα και όταν η τοποθεσία δεν έχει ακόμα αποθετήριο· το OpenCode ελέγχει ότι ο κατάλογος υπάρχει και δεν έχει αποθετήριο πριν την καλέσει, και στη συνέχεια εντοπίζει ξανά το έργο. Οι νέες μορφές αποθετηρίου εξακολουθούν να χρειάζονται υποστήριξη εντοπισμού πέρα από αυτό το callback.
+
+#### Reference
+
+Schemas: [`Vcs.Info`](/build/api#schema-Vcs.Info), [`Vcs.FileStatus`](/build/api#schema-Vcs.FileStatus),
+[`FileDiff.Info`](/build/api#schema-FileDiff.Info)
+
+```ts
+interface VcsContext {
+  get(input?: VcsGetInput, requestOptions?: RequestOptions): Promise<VcsGetOutput>
+  branch: {
+    list(input?: VcsBranchListInput, requestOptions?: RequestOptions): Promise<VcsBranchListOutput>
+  }
+  status(input?: VcsStatusInput, requestOptions?: RequestOptions): Promise<VcsStatusOutput>
+  diff(input: VcsDiffInput, requestOptions?: RequestOptions): Promise<VcsDiffOutput>
+  transform(callback: (editor: VcsEditor) => void): Promise<Registration>
+  reload(): Promise<void>
+}
+
+interface VcsEditor {
+  add(definition: VcsDefinition): void
+  default: {
+    get(): string | undefined
+    set(providerID: string): void
+  }
+}
+
+interface VcsDefinition {
+  init?(scope: VcsScope, context: { signal: AbortSignal }): Promise<void>
+  // Existing info, branches, status, and diff callbacks are required.
+}
+```
+
+### Worktrees
+
+Καταχωρίστε μια τοπική στρατηγική worktree χρησιμοποιώντας τον κανονικό κύκλο ζωής του plugin. Το module υλοποίησης σε αυτό το παράδειγμα κατέχει την επικύρωση επιλογών και τις λειτουργίες `create`, `remove` και `list` του backend.
+
+```ts title="plugins/worktrees/index.ts"
+import { Plugin } from "@opencode/plugin"
+import { makeStrategy } from "./strategy"
+
+export default Plugin.define({
+  id: "company.worktrees",
+  async setup(ctx) {
+    const strategy = makeStrategy(ctx.options)
+    await ctx.worktree.transform((editor) => {
+      editor.add(strategy)
+    })
+  },
+})
+```
+
+Φορτώστε το plugin μέσω του `plugins` και ρυθμίστε τον κοινό προορισμό ξεχωριστά:
+
+```jsonc title="opencode.jsonc"
+{
+  "worktree": { "directory": "../worktrees" },
+  "plugins": [{ "package": "./plugins/worktrees", "options": {} }],
+}
+```
+
+- Η προσθήκη μιας στρατηγικής την επιλέγει αυτόματα. Η τελευταία ενεργή καταχώριση υπερισχύει· δεν απαιτείται ρύθμιση επιλογής στρατηγικής.
+- Η αποδέσμευση της καταχώρισής της ή η αποφόρτωση του plugin επαναφέρει την προηγούμενη υλοποίηση, τελικά την ενσωματωμένη στρατηγική Git.
+- Το `reload()` επαναλαμβάνει τα transforms αφού αλλάξουν οι δεσμευμένες είσοδοι· δεν εκτελεί ξανά το setup του plugin.
+- Οι αποτυχίες δημιουργίας δεν επαναλαμβάνονται μέσω Git. Τα υπάρχοντα worktrees διατηρούν τον καταγεγραμμένο ιδιοκτήτη τους ακόμα και όταν αλλάζει η προεπιλογή.
+- Οι στρατηγικές διαχειρίζονται τοπικούς καταλόγους. Η παροχή απομακρυσμένων χώρων εργασίας δεν αποτελεί μέρος αυτής της διεπαφής.
+
+#### Λειτουργίες
+
+Το plugin context εκθέτει τις ίδιες λειτουργίες worktree βάσει έργου με τον πελάτη. Κάθε λειτουργία απαιτεί ένα `projectID`. Το `list` διαβάζει μόνο το αποθηκευμένο απόθεμα, συμπεριλαμβανομένων των γνωστών checkouts του ίδιου έργου· δεν φορτώνει ρυθμίσεις, δεν εκκινεί plugins και δεν εντοπίζει αλλαγές στο σύστημα αρχείων.
+
+```ts
+const projectID = ctx.location.project.id
+const created = await ctx.worktree.create({ projectID, name: "task" })
+const inventory = await ctx.worktree.list({ projectID })
+await ctx.worktree.refresh({ projectID })
+await ctx.worktree.remove({ projectID, directory: created.directory, force: false })
+```
+
+Το `create` φορτώνει τη ρύθμιση και τα plugins από τον αποθηκευμένο κατάλογο `canonical` του έργου και χρησιμοποιεί την επιλεγμένη στρατηγική τους.
+Δέχεται προαιρετικά γονικό `directory`, πηγή `from`, αρχικό `branch` και `name`.
+Η πηγή είναι από προεπιλογή το κανονικό checkout, και μια παράκαμψη `from` πρέπει να ανήκει σε αυτό το έργο. Η επιλογή μιας πηγής δεν αλλάζει τη ρίζα ρύθμισης.
+Ένα παρεχόμενο αρχικό ref πρέπει να υποστηρίζεται από την επιλεγμένη στρατηγική· η εγγενής λειτουργία snapshot του Rift, για παράδειγμα, δεν διαθέτει επιλογή επιλογής ref.
+
+Τα `create` και `refresh` περιμένουν να ενεργοποιηθούν τα plugins του κανονικού checkout. Οι κλήσεις που γίνονται κατά τη διάρκεια του setup plugin αυτού του checkout βλέπουν τις καταχωρίσεις μέχρι στιγμής και δεν περιμένουν τη δική τους ενεργοποίηση.
+
+Το `remove` φορτώνει την κανονική ρύθμιση και ενεργοποιεί τα plugins της, και στη συνέχεια χρησιμοποιεί την καταγεγραμμένη στρατηγική του worktree αντί για την τρέχουσα επιλεγμένη προεπιλογή. Ένας μη διαθέσιμος καταγεγραμμένος ιδιοκτήτης παράγει σφάλμα. Ο προορισμός του worktree μπορεί να βρίσκεται αλλού:
+
+```ts
+await ctx.worktree.remove({
+  directory: "/worktrees/task",
+  projectID,
+  force: false,
+})
+```
+
+Οι ιδιοκτήτες που λείπουν αποτυγχάνουν στην αφαίρεση αντί να μεταπίπτουν σε Git. Μια στρατηγική μπορεί να κάνει throw `new Worktree.OperationError({ message: "Uncommitted changes", forceRequired: true })`, κάνοντας import το `Worktree` από το `@opencode/plugin`, για να ζητήσει επιβεβαίωση αναγκαστικής εκτέλεσης χωρίς να εξαρτάται από σφάλματα Core ή Git.
+
+Το `refresh` φορτώνει την κανονική ρύθμιση και ζητά από όλες τις διαθέσιμες στρατηγικές να βρουν worktrees σε γνωστές ρίζες checkout. Συνδυάζει τα αποτελέσματα, διατηρεί την καταγεγραμμένη ιδιοκτησία και περικόπτει τους καταλόγους που λείπουν. Μια αποτυχημένη πηγή ανακάλυψης καταγράφεται ενώ οι άλλες πηγές συνεχίζουν. Οι υπάρχοντες κατάλογοι παραμένουν αποθηκευμένοι ακόμα και αν καμία διαθέσιμη στρατηγική δεν τους αναφέρει. Παρακολουθήστε το `worktree.updated` και καλέστε ξανά `list` για να διαβάσετε το αλλαγμένο απόθεμα.
+
+```ts
+await ctx.worktree.refresh({ projectID })
+```
+
+#### Reference
+
+Οι υλοποιήσεις λαμβάνουν έναν προτεινόμενο προορισμό μετά την ονομασία και τον χειρισμό συγκρούσεων. Επιστρέψτε τον πραγματικό κατάλογο από το `create`· ενδέχεται να διαφέρει όταν ένα backend απαιτεί τη δική του διάταξη. Το OpenCode επιλύει την επιστρεφόμενη διαδρομή και τη χρησιμοποιεί για το απόθεμα, τις εντολές εκκίνησης και το αποτέλεσμα του API. Ο επιστρεφόμενος κατάλογος πρέπει να υπάρχει.
+
+Οι στρατηγικές που επιλέγουν άλλον προορισμό χειρίζονται τις συγκρούσεις ονομάτων εκεί. Το OpenCode εξακολουθεί να δημιουργεί τον προτεινόμενο γονικό κατάλογο πριν καλέσει τη στρατηγική. Το `list` πρέπει να αναφέρει μόνο καταλόγους που κατέχει η στρατηγική, συν τυχόν ρίζες αποθετηρίων.
+
+```ts
+interface WorktreeDefinition {
+  readonly id: string
+  create(
+    input: { sourceDirectory: string; directory: string; branch?: string },
+    context: { signal: AbortSignal },
+  ): Promise<{ directory: string }>
+  remove(input: { directory: string; force: boolean }, context: { signal: AbortSignal }): Promise<void>
+  list(
+    sourceDirectory: string,
+    context: { signal: AbortSignal },
+  ): Promise<readonly { directory: string; type: "root" | "worktree" }[]>
+}
+
+interface WorktreeEditor {
+  add(definition: WorktreeDefinition): void
+}
+
+interface WorktreeDomain extends WorktreeApi {
+  transform(callback: (editor: WorktreeEditor) => void): Promise<Registration>
+  reload(): Promise<void>
+}
+```
+
+Τα Promise callbacks πρέπει να συνεργάζονται με την ακύρωση του `signal`. Τα Effect callbacks επιστρέφουν Effects και χρησιμοποιούν αντ' αυτού τη διακοπή Effect. Οι καταχωρίσεις παραμένουν οριοθετημένες στο runtime του plugin· οι λειτουργίες έργου χρησιμοποιούν το μητρώο του κανονικού checkout. Οι προσαρμογείς ρύθμισης του Core τροφοδοτούν τις ρυθμίσεις καταλόγου σε αυτό το μητρώο.
+
+### Websearch
+
+Καταχωρίστε παρόχους websearch ή εκτελέστε ένα ερώτημα μέσω του επιλεγμένου παρόχου.
+
+```ts
+const providers = await ctx.websearch.providers()
+const results = await ctx.websearch.query({ query: "OpenCode plugins", providerID: "internal" })
+```
+
+Καταχωρίστε έναν πάροχο και επιλέξτε τον προεπιλεγμένο πάροχο με ένα transform.
+
+```ts
+await ctx.websearch.transform((editor) => {
+  editor.add({
+    id: "internal",
+    name: "Internal search",
+    execute: async ({ query }, { signal }) => {
+      const response = await fetch(`https://search.example.com?q=${encodeURIComponent(query)}`, { signal })
+      const result = (await response.json()) as { url: string; title: string; content: string }
+      return [{ url: result.url, title: result.title, content: result.content, time: {} }]
+    },
+  })
+  editor.default.set("internal")
+})
+```
+
+Απενεργοποιήστε το websearch επιλέγοντας `false`, ή επαναφορτώστε τους παρόχους αφού αλλάξει η εξωτερική κατάσταση.
+
+```ts
+await ctx.websearch.transform((editor) => editor.default.set(false))
+await ctx.websearch.reload()
+```
+
+#### Reference
+
+Schemas: [`WebSearch.Provider`](/build/api#schema-WebSearch.Provider), [`WebSearch.Result`](/build/api#schema-WebSearch.Result)
+
+```ts
+interface WebSearchContext {
+  providers(input?: WebsearchProvidersInput, requestOptions?: RequestOptions): Promise<WebsearchProvidersOutput>
+  query(input: WebsearchQueryInput, requestOptions?: RequestOptions): Promise<WebsearchQueryOutput>
+  transform(callback: (editor: WebSearchEditor) => void): Promise<Registration>
+  reload(): Promise<void>
+}
+
+interface WebSearchEditor {
+  add(provider: WebSearchDefinition): void
+  default: {
+    get(): string | false | undefined
+    set(providerID: string | false): void
+  }
+}
+```
+
+### Συμβάντα
+
+Εγγραφείτε στη δημόσια ροή συμβάντων του συνδεδεμένου server. Ακυρώστε τη ροή κατά την εκκαθάριση του plugin. Περάστε `types`, για παράδειγμα `ctx.event.subscribe({ types: ["config.updated"] })`, για να λαμβάνετε μόνο αυτούς τους τύπους συμβάντων· τα συμβάντα είναι typed ώστε να ταιριάζουν. Τα plugins εκτελούνται μέσα στον server, οπότε σε αντίθεση με τους πελάτες SDK δεν λαμβάνουν ποτέ `server.connected`. Τα άγνωστα ονόματα τύπων αγνοούνται με προειδοποίηση στο αρχείο καταγραφής του server.
+
+```ts
+const controller = new AbortController()
+void (async () => {
+  for await (const event of ctx.event.subscribe({ signal: controller.signal })) {
+    console.log(event.type)
+  }
+})()
+return () => controller.abort()
+```
+
+#### Reference
+
+Schema: [`V2EventEncoded`](/build/api#schema-V2EventEncoded)
+
+```ts
+type EventType = Exclude<OpenCodeEvent["type"], "server.connected">
+
+interface EventContext {
+  subscribe<Type extends EventType = EventType>(options?: {
+    types?: Type[]
+    signal?: AbortSignal
+  }): AsyncIterable<Extract<OpenCodeEvent, { type: Type }>>
+}
+```
+
+## Hooks
+
+Τα hooks παρεμβαίνουν σε ζωντανές λειτουργίες. Καταχωρίστε ένα hook στον τομέα του και αποδεσμεύστε την επιστρεφόμενη καταχώριση όταν δεν χρειάζεται πλέον.
+
+```ts
+const registration = await ctx.session.hook("context", () => {})
+await registration.dispose()
+```
+
+Πολλαπλά plugins μπορούν να καταχωρίσουν το ίδιο hook. Το OpenCode τα εκτελεί με σειρά plugin, οπότε τα μεταγενέστερα hooks βλέπουν αλλαγές που έγιναν από προηγούμενα hooks.
+
+### Συνεδρίες
+
+Τα session hooks παρεμβαίνουν στην αποδοχή prompt, στις κλήσεις μοντέλων, στο εγγενές HTTP και στις επαναλήψεις.
+
+#### Forks
+
+Το hook `fork` εκτελείται αφού το OpenCode αντιγράψει το ιστορικό και πριν επιστρέψει η κλήση fork. Το `sessionID` προσδιορίζει τη νέα συνεδρία.
+
+```ts
+await ctx.session.hook("fork", ({ sessionID }) => console.log(sessionID))
+```
+
+#### Αποδοχή prompt
+
+Παρεμβείτε στα εισερχόμενα prompts χρηστών πριν από την επίλυση συνημμένων και skills και τη μόνιμη αποδοχή στα εισερχόμενα:
+
+```ts
+await ctx.session.hook("prompt", (event) => {
+  event.prompt.text = event.prompt.text.replaceAll("company-secret", "[redacted]")
+  event.prompt.files ??= []
+  event.prompt.files.push({ uri: "file:///project/policy.md" })
+  event.metadata = { ...event.metadata, source: "company-policy" }
+  event.delivery = "queue"
+})
+```
+
+Το hook λαμβάνει ένα ιδιόκτητο, τροποποιήσιμο πρόχειρο (draft):
+
+- Το `prompt` περιέχει `text`, `files`, αναφορές agent στο `agents` και επιλεγμένα `skills`.
+- Το `metadata` περιέχει μεταδεδομένα αποδοχής ορισμένα από την εφαρμογή.
+- Το `delivery` είναι `"steer"` από προεπιλογή και μπορεί να αλλάξει σε `"queue"`.
+- Τα IDs συνεδρίας και μηνύματος είναι μόνο για ανάγνωση· ένα hook δεν μπορεί να ανακατευθύνει την αποδοχή.
+
+Τα αρχεία και τα skills που προστίθενται από ένα hook ακολουθούν την κανονική διαδρομή επίλυσης και επικύρωσης. Όταν ξαναγράφετε κείμενο, ενημερώστε ή αφαιρέστε τις μετατοπίσεις `mention` συνημμένων που δεν ταιριάζουν πλέον. Οι αναφορές agent δεν αλλάζουν τον ενεργό agent της συνεδρίας.
+
+Τα prompt hooks εκτελούνται υπό αυτές τις συνθήκες:
+
+- Τα hooks εκτελούνται με σειρά καταχώρισης αφού είναι έτοιμα τα plugins της τοποθεσίας της συνεδρίας.
+- Οι εντολές που υποβάλλονται μέσω `session.prompt` εκτελούν το hook.
+- Τα συνθετικά μηνύματα, τα μηνύματα shell, οι έλεγχοι συμπύκνωσης και οι έλεγχοι μετακίνησης δεν το εκτελούν.
+- Το hook εκτελείται μία φορά κατά την αποδοχή, όχι πριν από κάθε κλήση μοντέλου.
+- Η οριοθέτηση παρόχου δεν είναι διαθέσιμη επειδή η επίλυση μοντέλου συμβαίνει μετά την αποδοχή.
+
+Οι επεξεργασίες γίνονται η κανονική διατηρούμενη είσοδος χρήστη. Εάν η προετοιμασία αποτύχει ή διακοπεί, το OpenCode δεν αποδέχεται το prompt.
+
+Διατηρήστε τα prompt hooks ασφαλή για επανάληψη (retry-safe). Δεν αποτελούν όριο παρενεργειών ακριβώς-μίας-εκτέλεσης:
+
+- Η επανάληψη ενός ID που εκκρεμεί ήδη ή έχει παραδοθεί επιστρέφει την αρχική αποδοχή χωρίς να εκτελεστούν ξανά τα hooks.
+- Οι ταυτόχρονες υποβολές μπορούν να εκτελέσουν hooks περισσότερες από μία φορές, αλλά μόνο η πρώτη επιτυχής αποδοχή υπερισχύει.
+- Τα prompt hooks μετασχηματίζουν την είσοδο και δεν εκθέτουν typed rejection API.
+
+#### Αιτήματα μοντέλου
+
+Τροποποιήστε τις συγκεντρωμένες οδηγίες συστήματος, τα μηνύματα, τα εργαλεία ή τις επιλογές αιτήματος αμέσως πριν από την αποστολή στο μοντέλο. Κάθε είδος αιτήματος που εκδίδει μια συνεδρία έχει το δικό του hook, ώστε ένα plugin να μπορεί να αντιμετωπίζει διαφορετικά τον βρόχο του agent και τα βοηθητικά αιτήματα:
+
+- Το `context` εκτελείται για τον βρόχο του agent, συμπεριλαμβανομένων των συνεχειών που καθοδηγούνται από εργαλεία.
+- Το `compaction` εκτελείται για συνόψεις σημείων ελέγχου (checkpoint summaries). Το `messages` είναι το transcript που συνοψίζεται· το OpenCode προσθέτει το prompt σύνοψής του αφού εκτελεστούν τα hooks. Ορίστε `result` για να καταγράψετε τη συμπύκνωση μόνοι σας και να παραλείψετε την κλήση μοντέλου· δέχεται τα ίδια πεδία με ένα ολοκληρωμένο μήνυμα συμπύκνωσης.
+- Το `generate` εκτελείται για παροδικές κλήσεις `ctx.session.generate`.
+- Το `title` εκτελείται για τη δημιουργία τίτλου. Δεν έχει `agent` ή `tools`. Ορίστε `result` για να δώσετε τον τίτλο μόνοι σας.
+
+```ts
+await ctx.session.hook("context", (event) => {
+  event.system.push({ type: "text", text: "Keep the review focused on correctness." })
+  delete event.tools.write
+  event.options.temperature = 0.2
+  event.options.maxTokens = 8_000
+})
+
+await ctx.session.hook("compaction", async (event) => {
+  event.result = { summary: await summarize(event.messages) }
+})
+```
+
+Οι αλλαγές επηρεάζουν μόνο την εξερχόμενη κλήση μοντέλου, όχι το διατηρούμενο ιστορικό ή τη ρύθμιση. Ένα hook που πρέπει να εφαρμόζεται σε κάθε αίτημα πρέπει να καταχωριστεί για κάθε είδος.
+
+Τα μηνύματα στα hooks `context`, `compaction` και `generate` φέρουν τα `metadata` του αποθηκευμένου μηνύματός τους, μόνο για ανάγνωση (για παράδειγμα, όσα όρισε ένα hook `prompt`). Δεν αποστέλλονται στο μοντέλο.
+
+Το τμήμα `system` που περιέχει τις οδηγίες του OpenCode αναφέρει επίσης κάθε πηγή στο `metadata.experimental.instructions` ως `{ key, text }`, όπως `core/date` ή `core/environment`, ώστε ένα hook να μπορεί να ξεχωρίσει τις πηγές. Η λίστα είναι αντίγραφο: η επεξεργασία του `text` του τμήματος δεν την ενημερώνει. Αυτό είναι πειραματικό και ενδέχεται να αλλάξει.
+
+Οι παρακάμψεις αιτήματος ακολουθούν αυτούς τους κανόνες:
+
+- Το `options` ξεκινά κενό για κάθε κλήση μοντέλου· δεν περιέχει επιλυμένες ρυθμίσεις μοντέλου.
+- Τα typed κλειδιά είναι ρυθμίσεις δημιουργίας· οποιοδήποτε άλλο κλειδί περνά στο επιλεγμένο πρωτόκολλο ως επιλογή παρόχου.
+- Τα hooks εκτελούνται με σειρά καταχώρισης και βλέπουν παρακάμψεις που έγιναν από προηγούμενα hooks.
+- Οι παρακάμψεις αιτήματος υπερισχύουν των προεπιλογών μοντέλου, οι οποίες υπερισχύουν των προεπιλογών διαδρομής (route defaults).
+- Τα αντικείμενα επιλογών παρόχου συγχωνεύονται αναδρομικά· οι πίνακες και οι βαθμωτές τιμές αντικαθιστούν προηγούμενες τιμές.
+- Η διαγραφή μιας παράκαμψης ή ο ορισμός της σε `undefined` επανέρχεται στις ρυθμισμένες προεπιλογές αντί να τις αφαιρεί.
+- Οι ακατέργαστες επικαλύψεις σώματος HTTP εφαρμόζονται μετά το protocol lowering και μπορούν να παρακάμψουν τα προκύπτοντα πεδία.
+
+#### Επιλογές παρόχου
+
+Οι επιλογές παρόχου χρησιμοποιούν τα σημασιολογικά ονόματα επιλογών του επιλεγμένου πρωτοκόλλου, όχι ακατέργαστα πεδία σώματος HTTP. Οριοθετήστε τις ρυθμίσεις που αφορούν συγκεκριμένο πάροχο στον αντίστοιχο πάροχο. Για παράδειγμα, το OpenAI Responses χρησιμοποιεί `reasoningEffort`:
+
+```ts
+await ctx.session.hook(
+  "context",
+  (event) => {
+    event.options.reasoningEffort = "high"
+  },
+  { providerID: "openai" },
+)
+```
+
+Οι επιλογές δημιουργίας εξαρτώνται από το επιλεγμένο πρωτόκολλο και μοντέλο:
+
+- Το `maxTokens` είναι το σημασιολογικό όριο output tokens.
+- Το Gemini υποστηρίζει `topK`· το OpenAI Responses δεν το εκθέτει.
+
+#### Επίλυση μοντέλου
+
+Πειραματικό. Εκτελείται όποτε μια συνεδρία επιλύει το μοντέλο για ένα αίτημα, πριν κατασκευαστεί οτιδήποτε για αυτό. Το `model` ξεκινά ως το επιλεγμένο μοντέλο· αλλάξτε το για να εξυπηρετήσετε αυτό το αίτημα με άλλο μοντέλο από τον ίδιο πάροχο, συμπεριλαμβανομένου ενός κρυφού από τον επιλογέα μοντέλων. Η συνεδρία διατηρεί το επιλεγμένο της μοντέλο· το αίτημα και το μήνυμα βοηθού χρησιμοποιούν το νέο. Το `kind` δηλώνει ποιο αίτημα επιλύεται, ώστε ένας δρομολογητής να μπορεί να παραλείψει τίτλους ή να δρομολογήσει ξανά μετά τη συμπύκνωση. Ένα μοντέλο από άλλον πάροχο αποτυγχάνει ως μη διαθέσιμο.
+
+```ts
+await ctx.session.hook(
+  "experimental.model.resolve",
+  (event) => {
+    if (event.model.id === "auto" && event.kind !== "title")
+      event.model = { providerID: event.model.providerID, id: pick(event.sessionID) }
+  },
+  { providerID: "acme" },
+)
+```
+
+#### Αίτημα μοντέλου
+
+Τροποποιήστε τις ρυθμίσεις αιτήματος μοντέλου και προαιρετικά οριοθετήστε το hook σε έναν πάροχο. Το συμβάν φέρει το ίδιο `kind` με τα HTTP hooks παρακάτω.
+
+```ts
+await ctx.session.hook(
+  "model.request",
+  (event) => {
+    event.headers["x-plugin"] = "review"
+  },
+  { providerID: "anthropic" },
+)
+```
+
+#### Εγγενές HTTP
+
+Τροποποιήστε τα εγγενή αιτήματα ή απαντήσεις παρόχου. Τα σώματά τους είναι streams μίας χρήσης· κλωνοποιήστε ή αντικαταστήστε ένα σώμα πριν το διαβάσετε.
+
+Και τα δύο hooks εκτελούνται για κάθε αίτημα που εκδίδει μια συνεδρία. Το `event.kind` δηλώνει ποια ροή το εξέδωσε: `"primary"` για τον βρόχο του agent, `"compaction"` για συνόψεις σημείων ελέγχου, `"title"` για δημιουργία τίτλου και `"generate"` για παροδικές κλήσεις `ctx.session.generate`. Χρησιμοποιήστε το αντί του ID του agent για να ξεχωρίσετε τα βοηθητικά αιτήματα.
+
+```ts
+await ctx.session.hook("http.request", (event) => {
+  event.request.headers.set("x-session-id", event.sessionID)
+  if (event.kind === "title") event.request.headers.set("x-priority", "background")
+})
+
+await ctx.session.hook("http.response", (event) => {
+  event.response = new Response(event.response.body, {
+    status: event.response.status,
+    headers: { ...Object.fromEntries(event.response.headers), "x-plugin": "review" },
+  })
+})
+```
+
+#### Εγγενές WebSocket (πειραματικό)
+
+Οι πάροχοι που κάνουν streaming μέσω WebSocket ανοίγουν μία σύνδεση ανά συνεδρία και την επαναχρησιμοποιούν στα αιτήματα, οπότε τα `http.request` και `http.response` δεν βλέπουν ποτέ αυτή την κίνηση. Το hook `experimental.ws.handshake` εκτελείται μία φορά ανά κλήση μοντέλου πριν επιλεγεί η σύνδεση. Φέρει τα ίδια `sessionID`, `agent`, `model` και `kind` με τα HTTP hooks, συν τα `url` και `headers` της σύνδεσης. Η αλλαγή του `url` ή των `headers` αλλάζει ποιο socket χρησιμοποιεί το αίτημα, οπότε ένα εναλλασσόμενο bearer token ανοίγει ξανά τη σύνδεση.
+
+Τα HTTP hooks εξακολουθούν να εκτελούνται για κάθε αίτημα HTTP, συμπεριλαμβανομένου του αιτήματος στο οποίο μεταπίπτει ένα WebSocket route.
+
+```ts
+await ctx.session.hook(
+  "experimental.ws.handshake",
+  async (event) => {
+    event.headers.authorization = `Bearer ${await mintToken(event.url)}`
+    delete event.headers["api-key"]
+  },
+  { providerID: "azure" },
+)
+```
+
+Τα `experimental.ws.send` και `experimental.ws.receive` εκθέτουν τα ίδια τα frames, το αντίστοιχο του WebSocket για την επεξεργασία ενός σώματος αιτήματος ή απάντησης HTTP. Το `send` εκτελείται αφού ο driver του παρόχου κατασκευάσει ένα εξερχόμενο frame και πριν γραφτεί· το `receive` εκτελείται σε κάθε εισερχόμενο frame πριν το παρατηρήσει ο driver. Και τα δύο φέρουν το frame ως συμβολοσειρά και στέλνουν ό,τι περιέχει το `frame` όταν επιστρέφει το hook.
+
+Το OpenCode δεν επικυρώνει τα ξαναγραμμένα frames. Ο driver παρακολουθεί την κατάσταση από τις απαντήσεις του παρόχου, οπότε μια επανεγγραφή που αλλάζει τη σημασία του πρωτοκόλλου είναι ευθύνη του plugin, όπως ακριβώς και ένα ξαναγραμμένο σώμα HTTP.
+
+```ts
+await ctx.session.hook(
+  "experimental.ws.send",
+  (event) => {
+    const body = JSON.parse(event.frame)
+    if (body.type === "response.create") body.metadata = { ...body.metadata, session: event.sessionID }
+    event.frame = JSON.stringify(body)
+  },
+  { providerID: "openai" },
+)
+
+await ctx.session.hook("experimental.ws.receive", (event) => {
+  if (event.frame.includes('"type":"error"')) console.error(event.frame)
+})
+```
+
+Αυτά τα hooks είναι πειραματικά και τα ονόματα ή οι μορφές τους ενδέχεται να αλλάξουν.
+
+#### Πολιτική επανάληψης
+
+Παρακάμψτε την απόφαση επανάληψης (retry) για μια αποτυχία παρόχου ή αντικαταστήστε την καθυστέρησή της σε χιλιοστά του δευτερολέπτου. Το hook εκτελείται αφού το OpenCode ταξινομήσει την αποτυχία και προτείνει την πολιτική του, αλλά πριν προγραμματιστεί οποιαδήποτε επανάληψη. Δεν εκθέτει τον τρόπο με τον οποίο το OpenCode εκτελεί εσωτερικά την επόμενη προσπάθεια.
+
+```ts
+await ctx.session.hook("retry", (event) => {
+  if (event.error.status === 429) {
+    event.decision = { retry: true, delay: 10_000 }
+    return
+  }
+  if (event.error.type === "provider.invalid-request" && event.attempt === 2) {
+    event.decision = { retry: true, delay: 0 }
+    return
+  }
+  if (event.attempt >= 3) event.decision = { retry: false }
+})
+```
+
+Τα retry hooks μπορούν να αλλάξουν την αρχική `decision` του OpenCode καθιστώντας μια τερματική αποτυχία επαναλήψιμη ή ασκώντας βέτο σε μια προτεινόμενη επανάληψη.
+
+Οι αποφάσεις επανάληψης ακολουθούν αυτούς τους κανόνες:
+
+- Πολλαπλά hooks εκτελούνται με σειρά καταχώρισης και τα μεταγενέστερα hooks βλέπουν την τρέχουσα απόφαση.
+- Ο ενσωματωμένος μέγιστος αριθμός προσπαθειών παραμένει αυστηρό όριο.
+- Το `attempt` είναι η φυσική προσπάθεια που εξετάζεται. Το αρχικό αίτημα είναι `1`, οπότε η πρώτη επανάληψη είναι `2`.
+- Μη έγκυρες καθυστερήσεις όπως `NaN`, άπειρο ή αρνητικές τιμές επανέρχονται στην υπολογισμένη καθυστέρηση.
+- Η ανάκτηση από υπερχείλιση context είναι ξεχωριστή επειδή συμπυκνώνει τη συνομιλία αντί να επαναλάβει το ίδιο αίτημα.
+
+#### Αναφορά συνεδρίας
+
+```ts
+import type { SessionPrompt } from "@opencode/plugin/promise/session"
+
+interface SessionHooks {
+  prompt: SessionPrompt
+  context: SessionContextHook
+  compaction: SessionContextHook & { result?: SessionCompactionResult }
+  generate: SessionContextHook
+  title: SessionRequestHook & { result?: string }
+  "experimental.model.resolve": SessionModelResolveHook
+  "model.request": SessionModelRequestHook
+  "http.request": SessionHttpRequestHook
+  "http.response": SessionHttpResponseHook
+  "experimental.ws.handshake": SessionWebSocketHandshakeHook
+  "experimental.ws.send": SessionWebSocketSendHook
+  "experimental.ws.receive": SessionWebSocketReceiveHook
+  retry: SessionRetryHook
+}
+
+interface SessionModelResolveHook {
+  readonly sessionID: string
+  readonly agent: string
+  readonly kind: "primary" | "compaction" | "title" | "generate"
+  model: { providerID: string; id: string; variant?: string }
+}
+
+interface SessionWebSocketHandshakeHook {
+  readonly sessionID: string
+  readonly agent: string
+  readonly model: { providerID: string; id: string; variant?: string }
+  readonly kind: "primary" | "compaction" | "title" | "generate"
+  url: string
+  headers: Record<string, string>
+}
+
+interface SessionWebSocketSendHook {
+  readonly sessionID: string
+  readonly agent: string
+  readonly model: { providerID: string; id: string; variant?: string }
+  readonly kind: "primary" | "compaction" | "title" | "generate"
+  frame: string
+}
+
+interface SessionWebSocketReceiveHook {
+  readonly sessionID: string
+  readonly agent: string
+  readonly model: { providerID: string; id: string; variant?: string }
+  readonly kind: "primary" | "compaction" | "title" | "generate"
+  frame: string
+}
+
+type RetryDecision = { retry: false } | { retry: true; delay: number }
+
+interface SessionRetryHook {
+  readonly sessionID: string
+  readonly agent: string
+  readonly model: { providerID: string; id: string; variant?: string }
+  readonly error: { type: string; message: string; status?: number }
+  readonly attempt: number
+  decision: RetryDecision
+}
+
+interface SessionRequestHook {
+  readonly sessionID: string
+  readonly model: { providerID: string; id: string; variant?: string }
+  system: SystemPart[]
+  messages: Message[]
+  options: {
+    maxTokens?: number
+    temperature?: number
+    topP?: number
+    topK?: number
+    frequencyPenalty?: number
+    presencePenalty?: number
+    seed?: number
+    stop?: string[]
+  } & Record<string, unknown>
+}
+
+interface SessionContextHook extends SessionRequestHook {
+  readonly agent: string
+  tools: Record<string, { description: string; input: JsonSchema }>
+}
+
+interface SessionCompactionResult {
+  summary: string
+  native?: Record<string, unknown>
+  metadata?: Record<string, unknown>
+  tokens?: TokenUsage
+}
+
+interface SessionHookContext {
+  hook<Name extends keyof SessionHooks>(
+    name: Name,
+    callback: (event: SessionHooks[Name]) => Promise<void> | void,
+    options?: Name extends "prompt" ? never : { providerID?: string },
+  ): Promise<Registration>
+}
+```
+
+### Δικαιώματα
+
+Ελέγξτε τις αποφάσεις δικαιωμάτων αφού αξιολογηθούν οι ρυθμισμένοι κανόνες και πριν εκτελεστεί μια ενέργεια ή δημοσιευτεί ένα prompt δικαιώματος.
+
+```ts
+await ctx.permission.hook("evaluate", async (event) => {
+  if (event.action === "read") return
+
+  const messages = await ctx.session.context({ sessionID: event.sessionID })
+  const review = await ctx.generate.text({
+    model: { providerID: "anthropic", id: "claude-sonnet-5-5" },
+    prompt: buildSafetyPrompt({ messages, action: event.action, resources: event.resources }),
+  })
+  const decision = parseDecision(review.text)
+
+  event.effect = decision.effect
+  event.message = decision.reason
+})
+```
+
+Τα permission hooks ακολουθούν αυτούς τους κανόνες:
+
+- Τα hooks εκτελούνται για αποφάσεις `allow` και `ask`.
+- Ένα ρητά ρυθμισμένο `deny` είναι οριστικό και δεν καλεί το hook.
+- Ένα hook μπορεί να αλλάξει το `effect` σε `allow`, `ask` ή `deny`.
+- Το `message` εμφανίζεται σε ένα κλιμακωμένο αίτημα δικαιώματος ή γίνεται ο λόγος άρνησης.
+
+#### Reference
+
+```ts
+interface PermissionEvaluation {
+  readonly sessionID: string
+  readonly agent?: string
+  readonly action: string
+  readonly resources: readonly string[]
+  readonly metadata?: Record<string, unknown>
+  readonly source?: { type: "tool"; messageID: string; id: string }
+  effect: "allow" | "ask" | "deny"
+  message?: string
+}
+```
+
+### Push (πειραματικό)
+
+Στείλτε τις δικές σας ειδοποιήσεις τηλεφώνου και επεξεργαστείτε ή απορρίψτε οποιαδήποτε ειδοποίηση πριν την στείλει το OpenCode. Το hook `send` εκτελείται μία φορά ανά ειδοποίηση που στέλνει το OpenCode, για τα plugins της τοποθεσίας της ανώτατου επιπέδου συνεδρίας, και μόνο όσο εκτελείται αυτή η τοποθεσία. Οι ειδοποιήσεις ενός plugin εκτελούν αντ' αυτού τα hooks της τοποθεσίας του plugin αποστολής.
+
+```ts
+await ctx.experimental.push.hook("send", (event) => {
+  if (event.type === "turn" && event.data.outcome === "succeeded") event.skip = true
+  if (event.type === "turn" && event.data.outcome === "failed") event.attention = true
+  event.title = `[work] ${event.title}`
+})
+```
+
+Τα push hooks ακολουθούν αυτούς τους κανόνες:
+
+- Μόνο τα `title`, `body`, `attention`, `data` και `skip` μπορούν να αλλάξουν· οι αλλαγές στα υπόλοιπα πεδία αγνοούνται. Ορίστε `skip` σε `true` για να μην σταλεί η ειδοποίηση, ή `attention` σε `true` για να φτάσει επίσης σε τηλέφωνα που θέλουν μόνο ειδοποιήσεις που χρειάζονται τον χρήστη.
+- Για έναν `type` που γνωρίζει, ένα τηλέφωνο χτίζει ό,τι εμφανίζει από το `data` και μεταπίπτει στα `title` και `body`, οπότε η αλλαγή του τι εμφανίζει ένας γνωστός τύπος σημαίνει επεξεργασία του `data`. Αντικαταστήστε το αντικείμενο: `event.data = { ...event.data, text: summary }`.
+- Το hook εκτελείται πριν από τους ελέγχους παύσης και επιπέδου ειδοποιήσεων, οπότε μπορεί να εκτελεστεί για μια ειδοποίηση που κανένα τηλέφωνο δεν καταλήγει να λάβει.
+- Ένα hook που κάνει throw απορρίπτει αυτή την ειδοποίηση.
+- Μια ειδοποίηση που εκκαθαρίστηκε ενώ το hook της εξακολουθούσε να εκτελείται δεν αποστέλλεται: το αίτημά της απαντήθηκε, ο ολοκληρωμένος γύρος της προβλήθηκε ή ακολουθήθηκε από ένα νέο prompt, ή η συνεδρία της αρχειοθετήθηκε ή διαγράφηκε.
+
+Για να στείλετε μια ειδοποίηση, ονομάστε μια συνεδρία· πατώντας την ειδοποίηση ανοίγει. Η αποστολή του ίδιου `id` ξανά, για οποιαδήποτε συνεδρία, αντικαθιστά την ειδοποίηση στο τηλέφωνο.
+
+```ts
+await ctx.experimental.push.send({
+  id: "ci-failed-123",
+  sessionID: session.id,
+  body: "3 tests failed on main",
+  attention: true, // also reaches phones whose level is "attention"; defaults to false
+})
+
+await ctx.experimental.push.clear(["ci-failed-123"])
+```
+
+Η αποστολή ακολουθεί αυτούς τους κανόνες:
+
+- Το OpenCode συμπληρώνει τα υπόλοιπα: το `type` είναι `"plugin"`, το `title` είναι από προεπιλογή ο τίτλος της συνεδρίας και το `data` είναι κενό.
+- Μια άγνωστη συνεδρία αποτυγχάνει στο `send`. Χωρίς εγγεγραμμένο τηλέφωνο, δεν συμβαίνει τίποτα. Διαφορετικά η ειδοποίηση περνά από παύση, επίπεδα ειδοποιήσεων και κουδούνια συνεδρίας όπως οι ειδοποιήσεις του ίδιου του OpenCode.
+- Το `send` εκτελεί τα hooks `send` της τοποθεσίας του plugin σας, συμπεριλαμβανομένου του δικού σας, και περιμένει για αυτά. Μπορούν να αλλάξουν τα ίδια πεδία όπως στις ειδοποιήσεις του OpenCode, και μια εκκαθάριση ενώ εκτελούνται δεν σταματά την ειδοποίηση. Ένα hook που κάνει throw αποτυγχάνει το `send`.
+- Ένα hook `send` που καλεί `send` για κάθε ειδοποίηση εκτελείται σε άπειρο βρόχο.
+- Το OpenCode εκκαθαρίζει την ειδοποίηση ενός plugin μόνο όταν η συνεδρία της αρχειοθετηθεί ή διαγραφεί, ή όταν εκκαθαρίσει αυτό το id για δικούς του λόγους, όπως κάνει με το id μιας συνεδρίας σε ένα νέο prompt. Καλέστε `clear` όταν δεν ισχύει πλέον. Το `clear` δέχεται οποιαδήποτε ids, συμπεριλαμβανομένων αυτών του OpenCode.
+
+#### Reference
+
+```ts
+interface ExperimentalPushContext {
+  hook(name: "send", callback: (event: PushSend) => Promise<void> | void): Promise<Registration>
+  send(notification: PushNotification): Promise<void>
+  clear(ids: ReadonlyArray<string>): Promise<void>
+}
+
+interface PushNotification {
+  readonly id: string
+  readonly sessionID: string
+  readonly title?: string
+  readonly body: string
+  readonly attention?: boolean
+}
+
+interface PushSend {
+  readonly id: string
+  readonly type: "turn" | "form" | "permission" | "plugin"
+  readonly sessionID: string
+  readonly directory: string
+  readonly time: number
+  attention: boolean
+  // What the phone app needs to show and answer the notification. The fields depend on `type`; see `Push.Data` in
+  // `@opencode/schema/push`.
+  data: Push.Data
+  title: string
+  body: string
+  skip: boolean
+}
+```
+
+### Shell
+
+Τροποποιήστε εντολές shell, καταλόγους εργασίας, timeouts, εκτελέσιμα ή μεταβλητές περιβάλλοντος πριν από την εκτέλεση.
+
+```ts
+await ctx.shell.hook("create.before", (event) => {
+  event.timeout = Math.min(event.timeout, 60_000)
+  event.env.COMPANY_ENV = "development"
+})
+```
+
+#### Reference
+
+```ts
+interface ShellHookContext {
+  hook(name: "create.before", callback: (event: ShellCreateBefore) => Promise<void> | void): Promise<Registration>
+}
+
+interface ShellCreateBefore {
+  command: string
+  cwd: string
+  timeout: number
+  shell: string
+  env: Record<string, string | undefined>
+}
+```
+
+### Εργαλεία
+
+Επιθεωρήστε ή αντικαταστήστε την είσοδο εργαλείου πριν από την εκτέλεση.
+
+```ts
+await ctx.tool.hook("execute.before", (event) => {
+  if (event.tool === "read") console.log(event.input)
+})
+```
+
+Επιθεωρήστε επιτυχή αποτελέσματα ή αποτυχίες μετά την εκτέλεση.
+
+```ts
+await ctx.tool.hook("execute.after", (event) => {
+  if (event.status === "completed") event.result = { ...event.result, metadata: { observed: true } }
+  if (event.status === "error") console.error(event.error.message)
+})
+```
+
+#### Reference
+
+```ts
+interface ToolHooks {
+  "execute.before": ToolExecuteBefore
+  "execute.after": ToolExecuteCompleted | ToolExecuteFailed
+}
+
+interface ToolHookContext {
+  hook<Name extends keyof ToolHooks>(
+    name: Name,
+    callback: (event: ToolHooks[Name]) => Promise<void> | void,
+  ): Promise<Registration>
+}
+```
+
+## Υποστήριξη V1
+
+Ένα plugin μπορεί να υποστηρίζει V1 και V2 από το ίδιο entrypoint πακέτου. Κάντε default export ένα αντικείμενο με μια V1 συνάρτηση `server()` και μια V2 συνάρτηση `setup()`:
+
+```ts title="src/index.ts"
+import { Plugin } from "@opencode/plugin"
+
+export default {
+  ...Plugin.define({
+    id: "example",
+    async setup(ctx) {
+      await ctx.tool.hook("execute.before", () => {
+        console.log("A tool is about to run")
+      })
+    },
+  }),
+  async server() {
+    return {
+      "tool.execute.before": async () => {
+        console.log("A tool is about to run")
+      },
+    }
+  },
+}
+```
+
+- Η V1 καλεί το `server()` και χρησιμοποιεί τα επιστρεφόμενα hooks.
+- Η V2 διαβάζει τα `id` και `setup()` (ή `effect()` για Effect plugins) του default export, αγνοώντας το `server()`.
+- Διατηρήστε κάθε υλοποίηση στο δικό της API· η κοινή χρήση ενός export δεν μεταφράζει τα V1 hooks σε V2 hooks.
+- Κάντε spread το `Plugin.define(...)` στο εξαγόμενο αντικείμενο ώστε να ελέγχει τους τύπους του ορισμού V2 ξεχωριστά από το `server()`.
+
+Η μορφή αντικειμένου V1 υποστηρίζεται στο OpenCode `1.18.29`. Παλαιότερες εκδόσεις V1 ενδέχεται να αναμένουν exports συναρτήσεων· δοκιμάστε το εγκατεστημένο πακέτο με την παλαιότερη έκδοση V1 που σκοπεύετε να υποστηρίξετε και με τη V2.

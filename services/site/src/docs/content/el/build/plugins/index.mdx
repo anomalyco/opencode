@@ -1,0 +1,106 @@
+---
+title: "Δημιουργία plugins"
+description: "Δημιουργήστε ένα OpenCode plugin: ένα πακέτο με τμήμα server, τμήμα TUI, τμήμα GUI ή οποιονδήποτε συνδυασμό."
+---
+
+Τα plugins τροποποιούν τη συμπεριφορά του OpenCode και προσθέτουν νέες δυνατότητες. Ένα plugin είναι ένα πακέτο με τμήμα server, τμήμα TUI, τμήμα GUI ή οποιονδήποτε συνδυασμό.
+
+```ts title=".opencode/plugins/example/index.ts"
+import { Plugin } from "@opencode/plugin"
+
+export default Plugin.define({
+  id: "example",
+  async setup(ctx) {
+    await ctx.storage.set("loaded", true)
+  },
+})
+```
+
+Μεταφέρετε ένα υπάρχον OpenCode 1 plugin; Ακολουθήστε τον [οδηγό μετάβασης plugin από V1](/build/plugins/migrate-v1).
+
+## Τμήματα
+
+Κάθε τμήμα είναι ένα export του πακέτου. Το SDK κάθε τμήματος προέρχεται από τη μία εξάρτηση `@opencode/plugin`.
+
+```json title="package.json"
+{
+  "name": "opencode-acme-plugin",
+  "version": "1.0.0",
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts",
+    "./tui": "./src/tui.tsx",
+    "./gui-experimental": "./dist/gui-experimental.cjs",
+    "./rpc": "./src/rpc.ts"
+  },
+  "files": ["src", "dist"],
+  "dependencies": {
+    "@opencode/plugin": "latest"
+  }
+}
+```
+
+- **Server** (`.` ή `./server`): εκτελείται στον server του OpenCode με το `@opencode/plugin`. Προσθέτει εργαλεία, hooks, ενσωματώσεις, εντολές και agents. Δείτε [Server](/build/plugins/server) ή [Effect plugins](/build/plugins/effect) για το Effect API.
+- **TUI** (`./tui`): εκτελείται στο terminal UI με το `@opencode/plugin/tui`. Δείτε [TUI](/build/plugins/cli).
+- **GUI** (`./gui-experimental`): εκτελεί το `setup` του σε κάθε παράθυρο του OpenCode Desktop και το `main` του στη main διεργασία της εφαρμογής desktop, με το `@opencode/plugin/gui`. Δείτε [GUI](/build/plugins/gui).
+- **RPC** (`./rpc`): είναι ένα typed συμβόλαιο (contract) που υλοποιεί το τμήμα server και καλούν τα υπόλοιπα τμήματα και οι πελάτες. Δείτε [RPC](/build/plugins/rpc).
+
+Το `id` του plugin προέρχεται από το `Plugin.define` του τμήματος server. Ένα πακέτο με τμήμα GUI χωρίς τμήμα server παίρνει ως `id` το όνομα του πακέτου (ή το όνομα ενός τοπικού καταλόγου). Το τμήμα TUI δηλώνει το δικό του `id`, ενώ το τμήμα GUI δεν δηλώνει κανένα και παίρνει αυτό του plugin.
+
+## Φόρτωση
+
+Τα plugins κάτω από το `.opencode/plugins/` φορτώνονται αυτόματα, όπως το παραπάνω τοπικό παράδειγμα. Για να φορτώσετε δημοσιευμένα πακέτα ή καταλόγους plugin από άλλες τοποθεσίες, προσθέστε τα στο `plugins` στο `opencode.json(c)`:
+
+```jsonc title="opencode.jsonc"
+{
+  "$schema": "https://opencode.ai/config.json",
+  "plugins": [
+    "opencode-acme-plugin",
+    "opencode-acme-plugin@1.2.0",
+    "@acme/opencode-plugin",
+    "./plugins/local",
+    "../shared/plugin",
+    "/absolute/path/plugin",
+    "file:///home/me/plugins/local",
+    {
+      "package": "@acme/opencode-plugin",
+      "options": {
+        "agent": "reviewer",
+        "strict": true,
+      },
+    },
+  ],
+}
+```
+
+- Μία καταχώριση φορτώνει κάθε τμήμα. Το TUI φορτώνει τα τμήματα TUI των plugins που φορτώνει ο server του, και το OpenCode Desktop φορτώνει τα τμήματα GUI των plugins στο καθολικό σας `opencode.json(c)`.
+- Ένα πακέτο που περιέχει μόνο τμήμα TUI μπαίνει στο [`cli.json`](/cli/plugins).
+- Ένας τοπικός κατάλογος plugin με `name` και `exports` στο `package.json` φορτώνει τα τμήματά του μέσω αυτών, όπως το δημοσιευμένο πακέτο. Χωρίς αυτά, χρησιμοποιεί ονόματα αρχείων στη ρίζα του: `server` (αλλιώς `index`), `tui` και `rpc` με κατάληξη `.ts`, `.tsx` ή `.js`, και `gui-experimental.cjs` (ή `.js`).
+- Δείτε [Ρύθμιση plugins](/plugins) για περισσότερες επιλογές φόρτωσης και διαμόρφωσης.
+
+## Δημοσίευση
+
+Ένα δημοσιευμένο plugin είναι ένα πακέτο npm με το παραπάνω `package.json`. Τα τμήματά του χρησιμοποιούν τα ίδια default exports με ένα τοπικό plugin.
+
+```bash
+npm publish
+```
+
+- Κάντε export το `./rpc` όταν άλλα plugins και πελάτες πρέπει να κάνουν import το [συμβόλαιο RPC](/build/plugins/rpc) χωρίς να φορτώνουν την υλοποίησή σας.
+- Κάντε build το bundle του GUI πριν τη δημοσίευση και συμπεριλάβετέ το μέσω του `files`. Δείτε [Δημιουργία του bundle](/build/plugins/gui#build-the-bundle).
+- Χρησιμοποιήστε εκδόσεις συμβατές με την έκδοση του OpenCode που στοχεύετε και δοκιμάστε το εγκατεστημένο πακέτο, όχι μόνο ένα workspace-linked αντίγραφο. Δημοσιεύστε μια συμβατή ενημέρωση του plugin όταν υιοθετείτε ένα νεότερο συμβόλαιο API.
+
+<CardGroup cols={2}>
+  <Card title="Server" href="/build/plugins/server">
+    Προσθέστε εργαλεία, hooks, ενσωματώσεις, εντολές και agents στον server του OpenCode.
+  </Card>
+  <Card title="TUI" href="/build/plugins/cli">
+    Προσθέστε εντολές, routes, slots και Markdown renderers στο terminal UI.
+  </Card>
+  <Card title="GUI" href="/build/plugins/gui">
+    Προσθέστε panels, εντολές, σελίδες ρυθμίσεων και εγγενείς ενσωματώσεις στο OpenCode Desktop.
+  </Card>
+  <Card title="RPC" href="/build/plugins/rpc">
+    Εκθέστε typed μεθόδους και συμβάντα από το τμήμα server στα υπόλοιπα τμήματα και στους πελάτες.
+  </Card>
+</CardGroup>
