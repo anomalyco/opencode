@@ -897,6 +897,25 @@ describe("goal plugin", () => {
     }),
   )
 
+  it.live("treats resume while the goal is already active as a no-op", () =>
+    Effect.gen(function* () {
+      const session = yield* project()
+      const sessions = yield* Session.Service
+      const release = yield* holdReview(session.id, "done")
+      const before = yield* goal(session.id)
+      const messagesBefore = yield* sessions.messages({ sessionID: session.id, order: "asc" })
+      const resumed = yield* sessions
+        .command({ sessionID: session.id, command: "goal", text: "resume" })
+        .pipe(Effect.exit)
+      expect(resumed._tag).toBe("Success")
+      expect(yield* goal(session.id)).toEqual(before)
+      expect(yield* sessions.messages({ sessionID: session.id, order: "asc" })).toEqual(messagesBefore)
+      yield* release
+      yield* sessions.wait(session.id)
+      expect(yield* goal(session.id)).toMatchObject({ status: "complete", reason: "Stale." })
+    }),
+  )
+
   it.live("pauses, resumes and clears a goal through its subcommands", () =>
     Effect.gen(function* () {
       const session = yield* project()

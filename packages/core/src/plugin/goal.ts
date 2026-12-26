@@ -449,6 +449,8 @@ export const Plugin = define({
               })
             }
             if (control === "resume") {
+              // Another client may have resumed between the dialog's last update and the click.
+              if (goal?.status === "active") return
               if (goal?.status !== "paused") return yield* Effect.fail(new Error("No paused goal to resume."))
               const resumed: State = {
                 id: goal.id,
