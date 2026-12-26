@@ -546,6 +546,7 @@ fn build_table_plan<H: MarkdownHost>(
         Vec::new(),
         inherited_dir,
         false,
+        false,
     )
     .table_plan(0, &style)
 }

@@ -654,7 +654,7 @@ mod cold {
     fn configure_slice_hook<H: 'static>(md: Markdown, a: ConfigureSliceCall<'_>) -> Markdown {
         configure_markdown_slice::<H>(
             md, a.p, a.read_w, a.sid, a.path, a.base, a.found,
-            a.highlights, Vec::new(), a.inherited_dir, false,
+            a.highlights, Vec::new(), a.inherited_dir, false, false,
         )
     }
 

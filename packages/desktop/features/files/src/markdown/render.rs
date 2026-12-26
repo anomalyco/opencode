@@ -14,7 +14,7 @@ use rune_kit::{Markdown, MarkdownStyle};
 
 use super::cache::{self, PreparedDoc, VirtualSlot};
 use super::{
-    FilePictures, MdSliceOpts, MdView, PropertiesShown, READ_W, ReadFrame, ReadWidth,
+    FilePictures, MdSliceOpts, MdView, PropertiesShown, ReadFrame, ReadWidth,
     flat_scope_key, heading_key, math_key_version_tracked, scroll_key, shown_diagram,
 };
 use crate::code_paths::CodePaths;
@@ -220,15 +220,10 @@ pub(super) fn rendered_inner(
                 .map(|p| (p.version(), p.viewing_for(sid, path).map(str::to_owned)));
             let diagram_shown = shown_diagram(s, doc.text());
             let a11y_active = opencode_ui::style::a11y_active();
-            let read_w = match frame.width {
-                ReadWidth::Column => READ_W,
-                // No settled-width tracking here as virtualized files have: the scroller's last
-                // laid-out width is close enough to size tables and diagrams.
-                ReadWidth::Full => cache::compute_read_width(
-                    rune::memo::layout_with(&scroll_key(sid, path), |r| r[2]).unwrap_or(0.0),
-                    frame,
-                ),
-            };
+            let read_w = cache::compute_read_width(
+                rune::memo::layout_with(&scroll_key(sid, path), |r| r[2]).unwrap_or(0.0),
+                frame,
+            );
             let body = memo(
                 memo_key,
                 (
