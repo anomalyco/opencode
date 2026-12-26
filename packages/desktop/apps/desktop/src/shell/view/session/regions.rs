@@ -92,6 +92,7 @@ impl Drop for RetainedFrameGuard {
 /// Snapshot passed from `session_body` when mounting the pinned `session-header-overlay`.
 #[derive(Clone, Copy)]
 pub(super) struct HeaderMount<'a> {
+    pub(super) parked: bool,
     pub(super) target: &'a str,
     pub(super) loading: bool,
     pub(super) toggle_in_strip: bool,
@@ -101,6 +102,7 @@ pub(super) struct HeaderMount<'a> {
 /// Snapshot passed from `session_body` when mounting the pinned `session-jump-controls` overlay.
 #[derive(Clone, Copy)]
 pub(super) struct JumpMount<'a> {
+    pub(super) parked: bool,
     pub(super) id: &'a str,
     pub(super) shown: &'a str,
     pub(super) child: bool,
@@ -230,7 +232,8 @@ fn build_header_bar(
 /// rejects the retained container with `RetainedFallbackReason::UnsupportedSubtree`). Falls back
 /// to an inline child when `SESSION_OVERLAY_REGIONS` is not registered (minimal unit-test hosts).
 pub(super) fn mount_header(s: &App, p: &Pal, host: El, mount: HeaderMount<'_>) -> El {
-    let Some(slot) = s.kernel.slots.try_untracked(&SESSION_OVERLAY_REGIONS) else {
+    // Retained overlays follow the active route. Other panes render their own session inline.
+    let Some(slot) = s.kernel.slots.try_untracked(&SESSION_OVERLAY_REGIONS).filter(|_| !mount.parked) else {
         return host.child(build_header_bar(
             s,
             p,
@@ -374,7 +377,7 @@ pub(super) fn mount_jump_controls(s: &App, p: &Pal, mount: JumpMount<'_>) -> El 
     let host = col()
         .key("session-jump-controls")
         .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0));
-    let Some(slot) = s.kernel.slots.try_untracked(&SESSION_OVERLAY_REGIONS) else {
+    let Some(slot) = s.kernel.slots.try_untracked(&SESSION_OVERLAY_REGIONS).filter(|_| !mount.parked) else {
         return host.child(build_jump_inner(
             s,
             p,

@@ -150,6 +150,8 @@ pub trait RestoreHost: opencode_kernel::AppEnv {
     fn swap_composer_mode_draft(&mut self, _from: Option<&str>, _to: Option<&str>) {}
     /// All parked `(draft_key, Mode)` entries (`add.parked`).
     fn parked_composer_modes(&self) -> Vec<(String, Mode)> { Vec::new() }
+    /// Parked documents that still need their attachment thumbnails on screen.
+    fn visible_parked_drafts(&self) -> Vec<String> { Vec::new() }
 
     /// Inline file/image attachments currently in the composer.
     fn attach_files(&self) -> &[Attachment] { &[] }

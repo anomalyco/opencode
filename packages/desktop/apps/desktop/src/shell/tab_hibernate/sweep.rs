@@ -457,6 +457,7 @@ fn collect_protected(
     {
         chain(&mut active, id);
     }
+    for id in crate::view::splits::previews(s, server) { chain(&mut active, id); }
     if let Some((srv, id)) = opening_from
         && srv == server
     {

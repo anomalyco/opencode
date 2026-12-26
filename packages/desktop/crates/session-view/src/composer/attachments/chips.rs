@@ -7,6 +7,7 @@ use rune::{El, Live, ScrollPos, SurfaceFit, Transition, Tx, col, el, icon, row, 
 use rune_theme_opencode::icons as ic;
 
 use super::super::ComposerHost;
+use opencode_kit::{model::Attachment, prompt::PathAttachment};
 use crate::focus::FocusExt;
 use crate::images::{Fetched, Strip, identity, opens};
 use crate::palette::Pal;
@@ -97,13 +98,17 @@ pub fn chips<S: ComposerHost>(s: &S, p: &Pal) -> Option<El> {
 #[inline]
 #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
 pub fn chips<S: ComposerHost>(s: &S, p: &Pal) -> Option<El> {
-    chips_inner(s, p)
+    chips_inner(s, p, None)
+}
+
+pub(crate) fn preview_chips<S: ComposerHost>(s: &S, p: &Pal, files: &[Attachment], paths: &[PathAttachment], cards: Vec<El>) -> Option<El> {
+    chips_inner(s, p, Some((files, paths, cards)))
 }
 
 #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
 #[inline(never)]
 fn chips_impl<S: ComposerHost>(s: &S, p: &Pal) -> Option<El> {
-    chips_inner(s, p)
+    chips_inner(s, p, None)
 }
 
 #[inline]
@@ -113,19 +118,18 @@ fn reset_fades() {
 }
 
 #[inline(never)]
-fn chips_inner(s: &dyn ops::ChipsOps, p: &Pal) -> Option<El> {
-    let quotes = s.quote_chips(p);
-    let files = s.attachments();
-    let paths = s.path_attachments();
-    let uploading = s.uploading();
+fn chips_inner(s: &dyn ops::ChipsOps, p: &Pal, preview: Option<(&[Attachment], &[PathAttachment], Vec<El>)>) -> Option<El> {
+    let live = preview.is_none();
+    let (files, paths, quotes) = preview.unwrap_or_else(|| (s.attachments(), s.path_attachments(), s.quote_chips(p)));
+    let uploading = if live { s.uploading() } else { Vec::new() };
     if quotes.is_empty() && files.is_empty() && paths.is_empty() && uploading.is_empty() {
-        reset_fades();
+        if live { reset_fades(); }
         return None;
     }
-    let active_att = s.active_attachment();
-    let alt_held = s.alt_held();
+    let active_att = live.then(|| s.active_attachment()).flatten();
+    let alt_held = live && s.alt_held();
     let att_epoch = s.attachment_epoch();
-    let queue_card = |card: El, file: &str| match s.queue_card_key(file) {
+    let queue_card = |card: El, file: &str| match live.then(|| s.queue_card_key(file)).flatten() {
         Some(key) => card.matched(key),
         None => card,
     };
@@ -189,6 +193,11 @@ fn chips_inner(s: &dyn ops::ChipsOps, p: &Pal) -> Option<El> {
             cancel.label(opencode_i18n::t!("prompt.toast.uploading.cancelFile", filename = trimmed))
         };
         r = r.child(with_prefixed_key("uploading-", &id, |k| el().key(k)).hover_group_focus().child(upload_card(p, &name, percent)).child(cancel));
+    }
+    if !live {
+        // Only the active strip may publish its scroll position to the editor's fades.
+        return Some(el().w_full().clip_corners([10.0, 10.0, 0.0, 0.0])
+            .child(el().w_full().scroll_x().child(r.instant_entrances())));
     }
     // One row that scrolls sideways with no bar (`editor.tsx:758-910`), and a 24 pt bg-base
     // fade on each side that shows while chips hide under it (`attachments.css`).

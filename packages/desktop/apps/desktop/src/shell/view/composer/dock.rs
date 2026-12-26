@@ -619,6 +619,11 @@ fn hex_u64(dh: u64, buf: &mut [u8; 16]) -> &str {
     std::str::from_utf8(buf).unwrap_or_default()
 }
 
+pub(in crate::shell::view) fn dock_frame() -> El {
+    col().transition(Transition::none()).w_full().center()
+        .px(super::super::DOCK_SIDE).pb(super::super::DOCK_SIDE)
+}
+
 pub(in crate::shell::view) fn composer_dock_with(
     s: &App,
     p: &Pal,
@@ -651,13 +656,7 @@ pub(in crate::shell::view) fn composer_dock_with(
     // isolates reusable above-composer regions from `has_retained`, and keeps `"prompt"` at one
     // fixed node path across session tab switches (avoiding `MountNewPath` and moved-focus churn
     // while `expand_retained` and `input_needs_sync` still reflect swapped draft text).
-    let dock = col()
-        .key("composer-dock")
-        .transition(Transition::none())
-        .w_full()
-        .center()
-        .px(super::super::DOCK_SIDE)
-        .pb(super::super::DOCK_SIDE);
+    let dock = dock_frame().key("composer-dock");
     // Child/subagent sessions hide the prompt composer, queue, and free-limit panel, showing
     // only any active question/permission dock (mb-2) above the quiet `SubagentBar`
     // (`packages/app/src/session/composer/session-composer-region.tsx:41,68-111`).

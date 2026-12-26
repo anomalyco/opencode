@@ -1,4 +1,5 @@
 mod build;
+pub(super) mod preview;
 
 use std::borrow::Cow;
 
@@ -431,8 +432,8 @@ fn prompt_multiline(edit: &TextEdit, scope: &str, min_editor_h: f32) -> bool {
     if edit.text.contains('\n') {
         return true;
     }
-    let tall = scope.is_empty()
-        && rune::memo::layout_with("prompt", move |r| r[3] > min_editor_h + 0.5).unwrap_or(false);
+    let field = if scope.is_empty() { Cow::Borrowed("prompt") } else { Cow::Owned(format!("{scope}-prompt")) };
+    let tall = rune::memo::layout_with(&field, move |r| r[3] > min_editor_h + 0.5).unwrap_or(false);
     !edit.text.is_empty() && tall
 }
 

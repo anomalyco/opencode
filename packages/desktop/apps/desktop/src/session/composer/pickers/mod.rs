@@ -402,6 +402,22 @@ impl App {
             && rune::Tracked::untracked(&self.fixture_run.stage).is_none()
     }
 
+    /// Resolve the displayed draft's own overrides before falling back to its running model.
+    pub(crate) fn parked_selection(&self, key: &str, session: bool) -> (Selection, bool) {
+        let info = session.then(|| self.session_untracked(key)).flatten();
+        let enabled = self.agent_enabled_for(false, info.map(|i| i.agent.as_str()));
+        let pk = self.pickers();
+        let selected = match pk.selections.get(key) {
+            Some(pick) => self.with_inherited(pick.clone()),
+            None => self.durable_for(info.map(|i| Selection {
+                model: i.model.as_deref().cloned().unwrap_or_default(),
+                agent: i.agent.as_str().to_owned(),
+                effort: Effort::Chosen,
+            }), enabled),
+        };
+        (selected, enabled && !pk.catalog.agents.is_empty())
+    }
+
     /// Whether agent switching is enabled for a session or draft: `settings.show_agent`, a
     /// subagent session, or on Rune Web touch when another selectable primary agent is available
     /// (`opencode#62332`: multiple primary agents exist, or the current agent differs from a
