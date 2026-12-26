@@ -23,7 +23,9 @@ use crate::protocols::prepare::{
     adds_tools, effort_update, fit_thinking_budget, reported_billing, resolve_effort_updates,
     tools_update, wrap_system_update,
 };
-use crate::protocols::shared::{can_finalize_tools, flatten_tools, json_number_f64, sum_tokens};
+use crate::protocols::shared::{
+    can_finalize_tools, flatten_tools, is_http_url, json_number_f64, sum_tokens,
+};
 use crate::schema::events::{
     EventStream, FinishEvent, RawEvent, ReasoningDeltaEvent, ReasoningEndEvent,
     ReasoningStartEvent, StreamEvent, TextDeltaEvent, TextEndEvent, TextStartEvent, ToolCallEvent,
@@ -755,7 +757,7 @@ impl LanguageProtocol for AnthropicMessagesProtocol {
         Box::pin(async move {
             let (response, observer) =
                 anthropic_threads::execute(request, compiled, executor, timeouts, options).await?;
-            let http_ctx = crate::api::response_http_context(&response);
+            let http_ctx = response.http_context();
             Ok(crate::api::guard_http_stream(
                 request,
                 decode_anthropic_stream(request, response, observer),
@@ -1610,11 +1612,6 @@ fn tool_file_to_media(uri: Option<&str>, data: Option<&str>, mime: &str) -> Resu
     MediaAsset::from_tool_file(uri, data, mime).ok_or_else(|| {
         AiError::invalid_request("Tool result file item must specify either `uri` or `data`")
     })
-}
-
-fn is_http_url(value: &str) -> bool {
-    let lower = value.trim().to_ascii_lowercase();
-    lower.starts_with("http://") || lower.starts_with("https://")
 }
 
 struct MediaOptions {

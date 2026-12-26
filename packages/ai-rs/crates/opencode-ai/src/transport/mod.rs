@@ -282,7 +282,6 @@ impl ExecutedResponse {
             .map(String::as_str)
     }
 
-    #[cfg(any_media_modality)]
     pub fn http_context(&self) -> HttpContext {
         HttpContext {
             url: self.url.clone(),

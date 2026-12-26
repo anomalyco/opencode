@@ -763,23 +763,7 @@ fn apply_query_overrides(url: &mut url::Url, query: &BTreeMap<String, String>) {
 // Shared media helpers (port of protocols/utils/media-input.ts & protocols/shared.ts)
 // ---------------------------------------------------------------------------
 
-/// RFC 3986 / JS `encodeURIComponent` encoder for path segments (job IDs).
-pub fn encode_uri_component(input: &str) -> String {
-    let mut out = String::with_capacity(input.len());
-    for byte in input.bytes() {
-        let unreserved = byte.is_ascii_alphanumeric()
-            || matches!(
-                byte,
-                b'-' | b'_' | b'.' | b'!' | b'~' | b'*' | b'\'' | b'(' | b')'
-            );
-        if unreserved {
-            out.push(byte as char);
-        } else {
-            out.push_str(&format!("%{byte:02X}"));
-        }
-    }
-    out
-}
+pub(crate) use crate::protocols::shared::encode_uri_component;
 
 /// Resolved media reference for JSON provider payloads.
 #[derive(Debug, Clone, PartialEq, Eq)]

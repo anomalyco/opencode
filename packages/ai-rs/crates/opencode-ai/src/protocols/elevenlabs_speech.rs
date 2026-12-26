@@ -15,7 +15,7 @@ use crate::api::Api;
 use crate::error::{AiError, Result};
 use crate::media::speech::{SpeechEvent, SpeechEventStream, SpeechProtocol, SpeechRequest};
 use crate::media::{LinesStream, MediaBody, MediaMode, SentBodyMeta, read_document};
-use crate::protocols::shared::json_number_f64;
+use crate::protocols::shared::{encode_uri_component, json_number_f64};
 use crate::protocols::speech_common::{
     AudioOutputDesc, PcmEncoding, container, finish_audio, header_plan_credits, pcm,
     pull_raw_audio_stream, timestamps_event,
@@ -141,20 +141,6 @@ struct TimestampedRecord {
     alignment: Option<Alignment>,
 }
 
-fn percent_encode_segment(segment: &str) -> String {
-    let mut out = String::with_capacity(segment.len());
-    for byte in segment.bytes() {
-        let unreserved = byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b'~');
-        if unreserved {
-            out.push(byte as char);
-        } else {
-            use std::fmt::Write;
-            let _ = write!(&mut out, "%{byte:02X}");
-        }
-    }
-    out
-}
-
 impl SpeechProtocol for ElevenLabsSpeechProtocol {
     fn id(&self) -> &'static str {
         "elevenlabs-speech"
@@ -168,7 +154,7 @@ impl SpeechProtocol for ElevenLabsSpeechProtocol {
         let voice = request
             .voice
             .as_ref()
-            .map(|v| percent_encode_segment(v.as_str()))
+            .map(|v| encode_uri_component(v.as_str()))
             .unwrap_or_default();
         let stream_suffix = if mode == MediaMode::Stream {
             "/stream"
