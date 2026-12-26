@@ -51,6 +51,7 @@ it.live("one answer wins across SQLite connections and session deletion removes 
     const a = yield* open
     const b = yield* open
     yield* seed(a)
+    expect(SessionQuestion.owner(a)).not.toBe(SessionQuestion.owner(b))
     expect(yield* SessionQuestion.create(b, { ...form, id: Form.ID.create() }, "msg_1", "call_1")).toBe(false)
     expect(yield* SessionQuestion.list(b, sessionID)).toEqual([form])
     expect(yield* SessionQuestion.list(b, "ses_other")).toEqual([])
@@ -63,7 +64,7 @@ it.live("one answer wins across SQLite connections and session deletion removes 
     expect(yield* SessionQuestion.wait(a, form.id)).toEqual(results[0] ? answered : { status: "cancelled" })
     expect(yield* SessionQuestion.list(b)).toEqual([])
     expect(yield* SessionQuestion.recent(b, 0)).toMatchObject([
-      { form, location: { directory }, settledBy: SessionQuestion.owner() },
+      { form, location: { directory }, settledBy: SessionQuestion.owner(results[0] ? a : b) },
     ])
     yield* b.delete(SessionTable).where(eq(SessionTable.id, sessionID)).run()
     expect(yield* SessionQuestion.wait(a, form.id)).toBeUndefined()
@@ -88,9 +89,74 @@ it.effect("keeps an answer until its original tool and turn complete", () =>
     yield* db.update(SessionTable).set({ time_suspended: 0 }).run()
     expect(yield* SessionQuestion.list(db, sessionID)).toEqual([])
     expect(yield* SessionQuestion.get(db, form.id)).toMatchObject({ state: answered })
-    expect(yield* SessionQuestion.active(db, sessionID)).toEqual({ owner: SessionQuestion.owner(), pid: process.pid })
+    expect(yield* SessionQuestion.active(db, sessionID)).toEqual({ owner: SessionQuestion.owner(db), pid: process.pid })
     yield* db.update(SessionTable).set({ time_suspended: null }).run()
     expect(yield* SessionQuestion.get(db, form.id)).toBeUndefined()
+  }).pipe(Effect.provide(TestDatabase.layer)),
+)
+
+it.live("an open peer rejects a reply after the original server closes in the same process", () =>
+  Effect.gen(function* () {
+    const tmp = yield* tmpdirScoped()
+    const open = () =>
+      Layer.build(Database.layer({ path: path.join(tmp.path, "questions.db") })).pipe(
+        Effect.provideService(Global.Service, Global.make({ data: tmp.path })),
+        Effect.map((services) => Context.get(services, Database.Service).db),
+      )
+    const peer = yield* open()
+    yield* Effect.scoped(
+      Effect.gen(function* () {
+        const original = yield* open()
+        yield* seed(original)
+        yield* original.update(SessionTable).set({ time_suspended: 0 }).run()
+        expect(yield* SessionQuestion.list(peer, sessionID)).toEqual([form])
+        expect(yield* SessionQuestion.active(peer, sessionID)).toBeDefined()
+      }),
+    )
+    expect(yield* SessionQuestion.settle(peer, form.id, answered)).toBe(false)
+    expect(yield* SessionQuestion.active(peer, sessionID)).toBeUndefined()
+    expect(yield* SessionQuestion.list(peer, sessionID)).toEqual([])
+    expect((yield* SessionQuestion.get(peer, form.id))?.state.status).toBe("cancelled")
+  }),
+)
+
+for (const status of ["error", "completed"]) {
+  it.effect(`rejects a late reply when an older server already recorded tool ${status}`, () =>
+    Effect.gen(function* () {
+      const db = (yield* Database.Service).db
+      yield* seed(db)
+      // The form was read before another server's restart recovery closed the original call.
+      expect(yield* SessionQuestion.list(db, sessionID)).toEqual([form])
+      yield* db.run(sql`insert into session_part (message_id, session_id, ordinal, call_id, type, data, time_created, time_updated)
+        values ('msg_1', ${sessionID}, 0, 'call_1', 'tool', ${JSON.stringify({ name: "question", executed: false, state: { status } })}, 0, 0)`)
+      expect(yield* SessionQuestion.settle(db, form.id, answered)).toBe(false)
+      expect(yield* SessionQuestion.recent(db, 0)).toMatchObject([
+        { form, state: { status: "cancelled" }, settled: 0, settledBy: null },
+      ])
+      expect(yield* SessionQuestion.list(db, sessionID)).toEqual([])
+      expect(yield* SessionQuestion.wait(db, form.id)).toEqual({ status: "cancelled" })
+      expect((yield* SessionQuestion.get(db, form.id))?.state.status).toBe("cancelled")
+      yield* TestClock.adjust("11 minutes")
+      expect(yield* SessionQuestion.get(db, form.id)).toBeUndefined()
+    }).pipe(Effect.provide(TestDatabase.layer)),
+  )
+}
+
+it.effect("retains an unanswered call without a claim, ignoring unrelated and provider-executed tools", () =>
+  Effect.gen(function* () {
+    const db = (yield* Database.Service).db
+    yield* seed(db)
+    yield* db.run(sql`insert into session_part (message_id, session_id, ordinal, call_id, type, data, time_created, time_updated)
+      values ('msg_1', ${sessionID}, 0, 'call_2', 'tool', '{"name":"question","state":{"status":"completed"}}', 0, 0),
+             ('msg_2', ${sessionID}, 0, 'call_1', 'tool', '{"name":"question","state":{"status":"error"}}', 0, 0),
+             ('msg_1', ${sessionID}, 1, 'call_1', 'tool', '{"name":"question","executed":true,"state":{"status":"error"}}', 0, 0)`)
+    yield* TestClock.adjust("11 minutes")
+    expect(yield* SessionQuestion.list(db, sessionID)).toEqual([form])
+    yield* db.run(
+      sql`update session_part set data = '{"name":"question","state":{"status":"running"}}' where ordinal = 1`,
+    )
+    expect((yield* SessionQuestion.get(db, form.id))?.state.status).toBe("pending")
+    expect(yield* SessionQuestion.settle(db, form.id, answered)).toBe(true)
   }).pipe(Effect.provide(TestDatabase.layer)),
 )
 

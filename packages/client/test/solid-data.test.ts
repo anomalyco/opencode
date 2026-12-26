@@ -5,6 +5,7 @@ import { unwrap } from "solid-js/store"
 import { createData, type CreateDataInput } from "../src/solid"
 import {
   OpenCode,
+  type FormInfo,
   type ModelInfo,
   type OpenCodeEvent,
   type Project,
@@ -2128,6 +2129,32 @@ test("adds running sessions created while disconnected to their family", async (
     setup.emit({ type: "server.connected", data: {} })
     await wait(() => setup.data.session.family("ses_root").includes("ses_child"))
     expect(setup.data.session.status("ses_child")).toBe("running")
+  } finally {
+    setup.dispose()
+  }
+})
+
+test("a shared question joins a newly created child to an open parent session", async () => {
+  const child = { ...session(0), id: "ses_child", parentID: "ses_root" }
+  const setup = activityFixture(() => Response.json({ data: {} }), [child])
+  try {
+    setup.data.session.remember({ ...session(0), id: child.parentID })
+    const form: FormInfo = {
+      id: "frm_child",
+      sessionID: child.id,
+      title: "Confirm",
+      fields: [{ type: "string", key: "q0" }],
+    }
+    setup.emit({
+      id: "evt_child",
+      created: 1,
+      type: "form.created",
+      metadata: { sharedQuestion: true },
+      location: child.location,
+      data: { form },
+    })
+    await until(() => setup.data.session.family(child.parentID).includes(child.id))
+    expect(setup.data.session.form.list(child.id)).toEqual([form])
   } finally {
     setup.dispose()
   }

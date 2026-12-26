@@ -14,6 +14,24 @@ import { makeGlobalNode } from "@opencode/util/effect/app-node"
 const makeDatabase = EffectDrizzleSqlite.makeWithDefaults()
 type DatabaseShape = Effect.Success<typeof makeDatabase>
 
+// Embedded servers can have independent buses and SQLite connections in one
+// process. Only this worker knows when one of its own connections has closed.
+const connections = new WeakMap<DatabaseShape, string>()
+const opened = new Set<string>()
+let worker: string | undefined
+
+export function connectionID(db: DatabaseShape) {
+  const id = connections.get(db)
+  if (id) return id
+  const next = crypto.randomUUID()
+  connections.set(db, next)
+  return next
+}
+
+export function closed(id: string) {
+  return worker !== undefined && id.startsWith(worker) && !opened.has(id)
+}
+
 export interface Interface {
   db: DatabaseShape
   /** Other local servers may open the same SQLite file. */
@@ -50,6 +68,13 @@ const databaseLayer = (lock: Effect.Effect<Semaphore.Semaphore>, file = false) =
       const semaphore = yield* lock
       yield* semaphore.withPermit(DatabaseMigration.apply(db, { legacyCredentials: file }))
 
+      if (file) {
+        worker ??= crypto.randomUUID() + "/"
+        const id = worker + crypto.randomUUID()
+        connections.set(db, id)
+        opened.add(id)
+        yield* Effect.addFinalizer(() => Effect.sync(() => opened.delete(id)))
+      }
       return { db, file }
     }).pipe(Effect.orDie),
   )

@@ -116,7 +116,7 @@ export const layer = Layer.effect(
     const heldByPeer = Effect.fnUntraced(function* (sessionID: SessionSchema.ID) {
       if (!database.file) return false
       const question = yield* SessionQuestion.active(db, sessionID)
-      return question !== undefined && question.owner !== SessionQuestion.owner()
+      return question !== undefined && question.owner !== SessionQuestion.owner(db)
     })
     const logLifecycle = <A>(sessionID: SessionSchema.ID, effect: Effect.Effect<A>) =>
       effect.pipe(

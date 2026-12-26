@@ -5,31 +5,42 @@ import type { Location } from "@opencode/schema/location"
 import { AbsolutePath } from "@opencode/schema/schema"
 import { and, asc, desc, eq, exists, gte, inArray, isNotNull, isNull, or, sql, type SQL } from "drizzle-orm"
 import { Clock, Effect } from "effect"
-import type { Database } from "../database/database.js"
+import { Database } from "../database/database.js"
 import { SessionQuestionTable, SessionTable } from "./sql.js"
 
 type DB = Database.Interface["db"]
 type Terminal = Exclude<Form.State, { status: "pending" }>
 
-// Workers disallow random values during module initialization.
-let token: string | undefined
-export const owner = () => (token ??= crypto.randomUUID())
+export const owner = Database.connectionID
 const retention = 10 * 60 * 1000
 const table = SessionQuestionTable
 
 // A remote form needs a live tool to consume its answer. A permissions error
 // is not evidence that a process exited.
-function running(pid: number) {
-  if (pid === process.pid) return true
+export function running(row: { pid: number; owner: string }) {
+  if (row.pid === process.pid) return !Database.closed(row.owner)
   try {
-    process.kill(pid, 0)
+    process.kill(row.pid, 0)
     return true
   } catch (error) {
     return !(error instanceof Error && "code" in error && error.code === "ESRCH")
   }
 }
 
+// An older server can finish the tool during restart recovery without knowing about
+// session_question. Only a terminal projection for this direct call proves it is gone.
+const ended = sql<number | null>`case when session_question.time_settled is null then (
+  select case when json_extract(p.data, '$.name') = 'question'
+    and coalesce(json_extract(p.data, '$.executed'), 0) = 0
+    and json_extract(p.data, '$.state.status') in ('completed', 'error') then p.time_updated end
+  from session_part p
+  where p.session_id = session_question.session_id and p.message_id = session_question.message_id
+    and p.call_id = session_question.tool_id and p.type = 'tool'
+  order by p.ordinal desc limit 1
+) end`
+
 const columns = {
+  ended,
   form: table.form,
   state: table.state,
   messageID: table.message_id,
@@ -45,20 +56,29 @@ const columns = {
 // The owner may have exited without settling its tools. Retire the pending
 // form conditionally so we cannot overwrite a concurrent answer.
 function reconcile(db: DB) {
-  return <T extends { form: Form.Info; pid: number; settled: number | null }>(read: Effect.Effect<T[]>) =>
+  return <T extends { form: Form.Info; pid: number; owner: string; settled: number | null; ended: number | null }>(
+    read: Effect.Effect<T[]>,
+  ) =>
     Effect.gen(function* () {
       const rows = yield* read
-      const stale = rows.filter((row) => row.settled === null && !running(row.pid))
-      if (!stale.length) return rows
+      const stale = rows.filter((row) => row.settled === null && (row.ended !== null || !running(row)))
       const now = yield* Clock.currentTimeMillis
       for (const row of stale)
         yield* db
           .update(table)
-          .set({ state: { status: "cancelled" }, time_settled: now })
-          .where(and(eq(table.id, row.form.id), eq(table.pid, row.pid), isNull(table.time_settled)))
+          .set({ state: { status: "cancelled" }, time_settled: row.ended ?? now })
+          .where(
+            and(
+              eq(table.id, row.form.id),
+              eq(table.owner, row.owner),
+              isNull(table.time_settled),
+              row.ended === null ? undefined : isNotNull(ended),
+            ),
+          )
           .run()
           .pipe(Effect.orDie)
-      return yield* read
+      const current = stale.length ? yield* read : rows
+      return current.map(({ ended: _, ...row }) => row)
     })
 }
 
@@ -129,7 +149,7 @@ export function list(db: DB, scope?: string | Form.ID[]) {
       ? undefined
       : eq(table.session_id, scope)
   return db
-    .select({ form: table.form, pid: table.pid, settled: table.time_settled })
+    .select({ form: table.form, owner: table.owner, pid: table.pid, settled: table.time_settled, ended })
     .from(table)
     .where(and(isNull(table.time_settled), filter))
     .orderBy(asc(table.time_created), asc(table.id))
@@ -154,8 +174,8 @@ export const create = Effect.fnUntraced(function* (db: DB, form: Form.Info, mess
       form,
       state: { status: "pending" },
       time_created: now,
-      created_by: owner(),
-      owner: owner(),
+      created_by: owner(db),
+      owner: owner(db),
       pid: process.pid,
     })
     .onConflictDoNothing()
@@ -167,10 +187,13 @@ export const create = Effect.fnUntraced(function* (db: DB, form: Form.Info, mess
 
 export const settle = Effect.fnUntraced(function* (db: DB, id: Form.ID, state: Terminal) {
   const now = yield* Clock.currentTimeMillis
+  // Form replies run this inside BEGIN IMMEDIATE. A peer can exit or finish
+  // the tool while the requester is waiting to acquire the write lock.
+  if ((yield* get(db, id))?.state.status !== "pending") return false
   const updated = yield* db
     .update(table)
-    .set({ state, time_settled: now, settled_by: owner() })
-    .where(and(eq(table.id, id), isNull(table.time_settled)))
+    .set({ state, time_settled: now, settled_by: owner(db) })
+    .where(and(eq(table.id, id), isNull(table.time_settled), isNull(ended)))
     .returning({ id: table.id })
     .get()
     .pipe(Effect.orDie)
@@ -195,7 +218,7 @@ export function active(db: DB, sessionID: string) {
     .get()
     .pipe(
       Effect.orDie,
-      Effect.map((row) => (row && running(row.pid) ? row : undefined)),
+      Effect.map((row) => (row && running(row) ? row : undefined)),
     )
 }
 

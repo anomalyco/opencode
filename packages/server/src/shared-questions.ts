@@ -9,7 +9,10 @@ import { SessionID } from "@opencode/schema/session-id"
 import { Clock, Effect, Schedule } from "effect"
 
 type Phase = "pending" | "settled" | "waiting" | "idle"
-export type Pending = Map<Form.ID, { sessionID: string; location: SessionQuestion.Recent["location"] }>
+export type Pending = Map<
+  Form.ID,
+  { sessionID: string; location: SessionQuestion.Recent["location"]; pid: number; owner: string }
+>
 
 // A local reply or deletion already cleared the UI, even if the row disappears before the next scan.
 export function forget(pending: Pending, event: OpenCodeEvent) {
@@ -21,9 +24,9 @@ export function forget(pending: Pending, event: OpenCodeEvent) {
   for (const [id, row] of pending) if (row.sessionID === event.data.sessionID) pending.delete(id)
 }
 
-function phase(row: SessionQuestion.Recent, opened: number, previous?: Phase) {
+function phase(self: string, row: SessionQuestion.Recent, opened: number, previous?: Phase) {
   if (previous === "idle" || previous === "settled") return previous
-  if (row.owner === SessionQuestion.owner() || row.settled === null) return "settled"
+  if (row.owner === self || row.settled === null || row.settledBy === null) return "settled"
   // Ignore historical questions from unrelated executions, but keep tracking a question we
   // saw live if a new prompt arrived before the scan could see the first idle timestamp.
   if (!previous && row.idle !== null && row.idle >= row.settled && row.idle < opened) return "settled"
@@ -33,8 +36,7 @@ function phase(row: SessionQuestion.Recent, opened: number, previous?: Phase) {
 
 // A new stream hydrates existing questions from form.list. Only send changes made since the
 // stream opened. The creating and settling processes publish their own events through Bus.
-export function changes(opened: number, pending: Pending = new Map()) {
-  const self = SessionQuestion.owner()
+export function changes(self: string, opened: number, pending: Pending = new Map()) {
   let seen: Map<string, Phase> | undefined
   return (rows: readonly SessionQuestion.Recent[], retain?: (settled: number) => void, now = Date.now()) => {
     const events: OpenCodeEvent[] = []
@@ -50,11 +52,18 @@ export function changes(opened: number, pending: Pending = new Map()) {
       // A question can open and close between scans. Preserve that order everywhere
       // except on the answering server, whose bus already sent the settlement.
       if (!previous && created && row.createdBy !== self && row.settledBy !== self)
-        events.push({ id: Event.ID.create(), created: row.created, location, type: "form.created", data: { form } })
+        events.push({
+          id: Event.ID.create(),
+          created: row.created,
+          location,
+          metadata: { sharedQuestion: true },
+          type: "form.created",
+          data: { form },
+        })
       if (state.status === "pending" || row.settled === null) {
         next.set(id, "pending")
         // Only the original Form.ask publishes a cancellation if its row vanishes.
-        if (row.createdBy !== self) pending.set(id, { sessionID, location })
+        if (row.createdBy !== self) pending.set(id, { sessionID, location, pid: row.pid, owner: row.owner })
         continue
       }
       pending.delete(id)
@@ -66,7 +75,7 @@ export function changes(opened: number, pending: Pending = new Map()) {
             : { ...event, type: "form.cancelled", data: { sessionID, id } },
         )
       }
-      const current = phase(row, opened, previous)
+      const current = phase(self, row, opened, previous)
       next.set(id, current)
       if (current === "waiting") retain?.(row.settled)
       if (current !== "idle" || previous === "idle" || row.idle === null || row.idle < opened || idle.has(sessionID))
@@ -107,13 +116,14 @@ export const watch = Effect.fnUntraced(function* (
   pending: Pending,
 ) {
   yield* Effect.addFinalizer(() => Effect.sync(() => pending.clear()))
-  const collect = changes(yield* Clock.currentTimeMillis, pending)
+  const collect = changes(SessionQuestion.owner(db), yield* Clock.currentTimeMillis, pending)
   let version: number | undefined
   let since = 0
   const scan = Effect.gen(function* () {
     const current = yield* db.get<{ data_version: number }>("PRAGMA data_version")
     // A peer can exit without committing another write.
-    if (!current || (version === current.data_version && pending.size === 0)) return
+    if (!current || (version === current.data_version && Array.from(pending.values()).every(SessionQuestion.running)))
+      return
     // The writer timestamps before acquiring SQLite's write lock. Overlap its busy timeout.
     const now = yield* Clock.currentTimeMillis
     let next = now - 5_000

@@ -263,7 +263,7 @@ async function run(input: {
   cancel?: (input: { sessionID: string; formID: string }) => Promise<void>
   renderTool?: (part: SessionMessageAssistantTool) => Promise<void>
   renderToolError?: (part: SessionMessageAssistantTool) => Promise<void>
-  messages?: (inboxID: string) => SessionMessageInfo[]
+  messages?: (inboxID: string, emit: (...events: V2Event[]) => void) => SessionMessageInfo[]
   wait?: () => Promise<void>
   jobs?: () => ExperimentalJobListOutput
   /** `emit` sends further live events, for state that changes as the run reads it. */
@@ -328,7 +328,7 @@ async function run(input: {
   )
   spyOn(sdk.message, "list").mockImplementation(() =>
     ok({
-      data: input.messages?.(promptID) ?? [{ id: promptID, type: "user", text: "hello", time: { created: 1 } }],
+      data: input.messages?.(promptID, emit) ?? [{ id: promptID, type: "user", text: "hello", time: { created: 1 } }],
       cursor: {},
     }),
   )
@@ -425,6 +425,32 @@ describe("runNonInteractivePrompt", () => {
     })
     expect(events[0].part.state.metadata.metadata).toEqual({ matches: 2 })
     expect(events[0].part.state.metadata.result).toBeUndefined()
+  })
+
+  test("a shared question's idle event wakes a run waiting for another server's output", async () => {
+    const idle: V2Event = {
+      id: "evt_idle",
+      type: "session.status",
+      created: 5,
+      metadata: { sharedQuestion: true },
+      data: { sessionID: "ses_1", status: { type: "idle" } },
+    }
+    let reads = 0
+    const output = await capture({
+      format: "json",
+      turn: () => [],
+      wait: () => Promise.resolve(),
+      messages: (id, emit) => {
+        reads += 1
+        if (reads > 1) return recoveredMessages("succeeded")(id)
+        emit(idle, idle)
+        return []
+      },
+    })
+    expect(output.exitCode ?? 0).toBe(0)
+    expect(reads).toBe(2)
+    expect(jsonLines(output.stdout).filter((event) => event.type === "text")).toHaveLength(1)
+    expect(output.stdout).toContain("Recovered answer")
   })
 
   test("uses session.wait then reconciles projected output without a terminal event", async () => {

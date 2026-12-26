@@ -9,7 +9,7 @@ import { Provider } from "@opencode/core/provider"
 import { SessionDoorbell } from "@opencode/core/session/doorbell"
 import { SessionEvent } from "@opencode/core/session/event"
 import { SessionMessage } from "@opencode/core/session/message"
-import { SessionQuestionTable } from "@opencode/core/session/sql"
+import { SessionQuestion } from "@opencode/core/session/question"
 import { Form } from "@opencode/core/form"
 import { LocationServiceMap } from "@opencode/core/location-service-map"
 import { Session } from "@opencode/core/session"
@@ -65,10 +65,11 @@ it.live("lists no forms for a Session whose Location is not live, and pending fo
   }).pipe(Effect.scoped),
 )
 
-it.live("a cold peer sharing the database can answer a tool question but not a lookalike API form", () =>
+const checkPeer = (renamed: boolean) =>
   Effect.gen(function* () {
     const root = yield* tmpdirScoped()
-    const location = Location.Ref.make({ directory: AbsolutePath.make(root.path) })
+    const location = Location.Ref.make({ directory: AbsolutePath.make(path.join(root.path, "project")) })
+    yield* Effect.promise(() => fs.mkdir(location.directory))
     const open = () =>
       serveRoutes({
         app: { version: "test" },
@@ -133,15 +134,28 @@ it.live("a cold peer sharing the database can answer a tool question but not a l
     const list = url(session.id)
     expect(yield* Effect.promise(() => b.fetch(list).then((r) => r.json()))).toEqual({ data: [form] })
     expect(yield* Context.get(b.context, LocationServiceMap.Service).keys).toEqual([])
-    expect((yield* request(`${list}/${local.id}`)).status).toBe(404)
+    const db = Context.get(a.context, Database.Service).db
     const reply = (id: string, answer: Form.Answer) => request(`${url(id)}/${form.id}/reply`, { answer })
+    if (renamed) {
+      yield* Effect.promise(() => fs.rename(location.directory, path.join(root.path, "renamed")))
+      const second = {
+        ...form,
+        id: Form.ID.create(),
+        metadata: { kind: "question", tool: { messageID, id: "call_2" } },
+      }
+      yield* SessionQuestion.create(db, second, messageID, "call_2")
+      expect((yield* request(`${list}/${form.id}`)).status).toBe(200)
+      expect((yield* Effect.promise(() => b.fetch(`${list}/${second.id}`, { method: "DELETE" }))).status).toBe(204)
+      expect(yield* forms.state(second.id)).toEqual({ status: "cancelled" })
+    }
+    expect((yield* request(`${list}/${local.id}`)).status).toBe(404)
     // Client-supplied IDs remain local to a Location, even when a question is shared.
     const elsewhere = yield* tmpdirScoped()
     const separate = yield* sessions.create({
       location: Location.Ref.make({ directory: AbsolutePath.make(elsewhere.path) }),
     })
     const custom = { id: form.id, title: "Separate", fields: input.fields }
-    expect((yield* request(url(other.id), custom)).status).toBe(409)
+    expect((yield* request(url(other.id), custom)).status).toBe(renamed ? 404 : 409)
     expect((yield* request(url(separate.id), custom)).status).toBe(200)
     expect((yield* reply(separate.id, { q0: "unrelated" })).status).toBe(204)
     expect(yield* forms.state(form.id)).toEqual({ status: "pending" })
@@ -151,12 +165,11 @@ it.live("a cold peer sharing the database can answer a tool question but not a l
     expect((yield* reply(session.id, { q0: "no" })).status).toBe(409)
     expect(yield* Fiber.join(result)).toEqual({ status: "answered", answer: { q0: "yes" } })
     expect(yield* forms.list({ sessionID: session.id })).toEqual([local])
+    if (renamed) return
 
     // The owner is still processing the answer. A peer may admit follow-ups without starting another drain.
-    const db = Context.get(a.context, Database.Service).db
     yield* SessionDoorbell.ring(db, session.id)
     yield* SessionDoorbell.claimAndTake(db, session.id, 0)
-    yield* db.update(SessionQuestionTable).set({ owner: "peer" }).run()
     const id = SessionMessage.ID.create()
     const prompt = `http://opencode.local/api/session/${session.id}/prompt`
     expect((yield* request(prompt, { id, text: "Follow up" })).status).toBe(200)
@@ -164,5 +177,9 @@ it.live("a cold peer sharing the database can answer a tool question but not a l
     expect(yield* sessions.inbox(session.id)).toMatchObject([{ id, payload: { text: "Follow up" } }])
     const peer = Context.get(b.context, Session.Service)
     expect((yield* peer.active).has(session.id)).toBe(false)
-  }).pipe(Effect.scoped),
+  }).pipe(Effect.scoped)
+
+it.live("a cold peer sharing the database can answer a tool question but not a lookalike API form", () =>
+  checkPeer(false),
 )
+it.live("a cold peer can answer and dismiss shared questions after the directory moves", () => checkPeer(true))

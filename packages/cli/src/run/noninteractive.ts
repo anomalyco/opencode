@@ -173,7 +173,14 @@ export async function runNonInteractivePrompt(input: Input) {
           state.started.resolve()
           state.started = deferred()
         }
-        if (terminal) {
+        // A peer can finish the prompt after answering a shared question. Its idle
+        // notification wakes the transcript read without inventing a local outcome.
+        if (
+          terminal ||
+          (event.type === "session.status" &&
+            event.metadata?.sharedQuestion === true &&
+            event.data.status.type === "idle")
+        ) {
           state.ended.resolve()
           state.ended = deferred()
         }
