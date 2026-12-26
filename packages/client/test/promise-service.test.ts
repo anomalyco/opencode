@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test"
+import { writeFile } from "node:fs/promises"
 import { Service, type EnsureReason } from "../src/promise/service"
 import {
   expectNotListening,
@@ -9,6 +10,7 @@ import { accelerate } from "./fixture/service-timing"
 
 const ensure = accelerate(Service.ensure)
 const stop = accelerate(Service.stop)
+const serviceStatus = accelerate(Service.status)
 
 test("discovers a registered service", async () => {
   await using fixture = await serviceFixture()
@@ -158,6 +160,39 @@ test("reports a bounded contender stderr tail with native promises", async () =>
   expect(error.message).toContain("actionable startup failure")
   expect(error.message.length).toBeLessThan(9_000)
 }, 10_000)
+
+test("status reports live states with native promises", async () => {
+  await using fixture = await serviceFixture()
+  const registration = fixture.registration
+  const state = { mode: "ready" as "ready" | "waiting" | "failed" | "incompatible" | "hang" }
+  using server = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    fetch(request) {
+      if (new URL(request.url).pathname !== "/api/info") return new Response(null, { status: 404 })
+      if (state.mode === "incompatible") return new Response(null, { status: 404 })
+      if (state.mode === "hang") return new Promise<Response>(() => {})
+      const status = state.mode === "ready" ? 200 : state.mode === "waiting" ? 503 : 500
+      return Response.json({ version: "test", pid: process.pid }, { status })
+    },
+  })
+  const url = server.url.origin
+  await writeFile(registration, JSON.stringify({ version: "test", url, pid: process.pid }))
+
+  expect(await serviceStatus({ file: registration })).toMatchObject({ state: "running", endpoint: { url } })
+  state.mode = "waiting"
+  expect(await serviceStatus({ file: registration })).toEqual({ state: "starting", pid: process.pid })
+  state.mode = "failed"
+  expect(await serviceStatus({ file: registration })).toEqual({ state: "failed", pid: process.pid })
+  state.mode = "incompatible"
+  expect(await serviceStatus({ file: registration })).toEqual({ state: "failed", pid: process.pid })
+  state.mode = "hang"
+  expect(await serviceStatus({ file: registration })).toEqual({ state: "unresponsive", pid: process.pid })
+  await writeFile(registration, JSON.stringify({ version: "test", url, pid: 2_147_483_647 }))
+  expect(await serviceStatus({ file: registration })).toEqual({ state: "stopped" })
+  await writeFile(registration, "{")
+  expect(await serviceStatus({ file: registration })).toEqual({ state: "stopped" })
+})
 
 test("stops the registered service even when terminal handoff fails", async () => {
   await using fixture = await serviceFixture()

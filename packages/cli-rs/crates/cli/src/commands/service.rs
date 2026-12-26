@@ -15,7 +15,7 @@ use opencode_local::registration;
 use opencode_local::service_config::{Edit, ServiceConfig};
 use opencode_service::connect::{self, Env};
 use opencode_service::delegate;
-use opencode_service::discover::{self, Found};
+use opencode_service::discover::{self, Found, Status};
 use opencode_service::probe::{self, Decision};
 use opencode_service::stop::{self, Poll, Pty};
 use opencode_service::ts_command::TsCommand;
@@ -39,8 +39,8 @@ pub fn run(_context: &Context, args: &ServiceArgs) -> error::Result<()> {
             print(&(block_on(local.restart())?? + "\n"))
         }
         ServiceCommand::Status => {
-            let found = block_on(local.discover())?;
-            print(&(found.map_or("stopped".into(), |found| found.service.endpoint.url) + "\n"))
+            let status = block_on(local.status())?;
+            print(&(status.to_string() + "\n"))
         }
         ServiceCommand::Stop => block_on(local.stop())?,
         ServiceCommand::Get(get) => print(&(local.config().get(get.key.as_deref(), get.name.as_deref())? + "\n")),
@@ -97,6 +97,14 @@ impl Local {
     /// The ready service this client would use (`Service.discover` without a version).
     pub async fn discover(&self) -> Option<Found> {
         discover::discover(self.transport.as_ref(), &self.paths, self.env.channel.as_deref()).await.ok()
+    }
+
+    /// The ready service's endpoint, else the live state of this channel's registration (`Service.status`).
+    pub async fn status(&self) -> Status {
+        if let Some(found) = self.discover().await {
+            return Status::Running(found.service.endpoint.url);
+        }
+        discover::status(self.transport.as_ref(), &self.file(), probe::REQUEST_TIMEOUT).await
     }
 
     /// A ready service, started quietly when none runs (`Service.ensure`).

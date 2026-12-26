@@ -14,6 +14,7 @@ import { accelerate } from "./fixture/service-timing"
 
 const ensure = accelerate(Service.ensure)
 const stop = accelerate(Service.stop)
+const serviceStatus = accelerate(Service.status)
 
 test("a concurrent same-version start cannot invalidate a resolved endpoint", async () => {
   await using fixture = await serviceFixture()
@@ -502,6 +503,73 @@ test("replaces an incompatible owner that appears during startup", async () => {
   expect(endpoint.url).toBe(info.url)
   expect(info.version).toBe("test")
   await old.exited
+})
+
+test("status reports ready, waiting, failed, and incompatible services", async () => {
+  await using fixture = await serviceFixture()
+  const registration = fixture.registration
+  const state = { mode: "ready" as "ready" | "waiting" | "failed" | "incompatible" }
+  using server = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    fetch(request) {
+      if (new URL(request.url).pathname !== "/api/info") return new Response(null, { status: 404 })
+      if (state.mode === "incompatible") return new Response(null, { status: 404 })
+      const status = state.mode === "ready" ? 200 : state.mode === "waiting" ? 503 : 500
+      return Response.json({ version: "test", pid: process.pid }, { status })
+    },
+  })
+  const url = server.url.origin
+  await writeFile(registration, JSON.stringify({ version: "test", url, pid: process.pid }))
+
+  expect(await run(serviceStatus({ file: registration }))).toMatchObject({
+    state: "running",
+    endpoint: { url },
+  })
+
+  state.mode = "waiting"
+  expect(await run(serviceStatus({ file: registration }))).toEqual({ state: "starting", pid: process.pid })
+
+  state.mode = "failed"
+  expect(await run(serviceStatus({ file: registration }))).toEqual({ state: "failed", pid: process.pid })
+
+  state.mode = "incompatible"
+  expect(await run(serviceStatus({ file: registration }))).toEqual({ state: "failed", pid: process.pid })
+})
+
+test("status reports an unresponsive live process as unresponsive and a dead one as stopped", async () => {
+  await using fixture = await serviceFixture()
+  const registration = fixture.registration
+  using server = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    fetch(request) {
+      if (new URL(request.url).pathname !== "/api/info") return new Response(null, { status: 404 })
+      return new Promise<Response>(() => {})
+    },
+  })
+  const url = server.url.origin
+  await writeFile(registration, JSON.stringify({ version: "test", url, pid: process.pid }))
+
+  expect(await run(serviceStatus({ file: registration }))).toEqual({ state: "unresponsive", pid: process.pid })
+
+  await writeFile(registration, JSON.stringify({ version: "test", url, pid: 2_147_483_647 }))
+  expect(await run(serviceStatus({ file: registration }))).toEqual({ state: "stopped" })
+})
+
+test("status reports stopped for missing, corrupt, and refused registrations", async () => {
+  await using fixture = await serviceFixture()
+  const registration = fixture.registration
+  expect(await run(serviceStatus({ file: registration }))).toEqual({ state: "stopped" })
+
+  await writeFile(registration, "{")
+  expect(await run(serviceStatus({ file: registration }))).toEqual({ state: "stopped" })
+
+  const closed = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: () => new Response() })
+  const url = closed.url.origin
+  await closed.stop(true)
+  await writeFile(registration, JSON.stringify({ version: "test", url, pid: process.pid }))
+  expect(await run(serviceStatus({ file: registration }))).toEqual({ state: "stopped" })
 })
 
 function run<A, E>(effect: Effect.Effect<A, E, FileSystem.FileSystem>) {

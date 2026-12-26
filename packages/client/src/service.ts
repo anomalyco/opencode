@@ -40,6 +40,45 @@ export const shutdownDeadline = 10_000
 /** Milliseconds a service then takes to flush its logs before it exits. */
 export const shutdownLogFlush = 1_500
 
+/** Options used to inspect the local OpenCode service. */
+export type StatusOptions = {
+  /** Absolute registration file path. Defaults to the XDG state directory. */
+  readonly file?: string
+  /** Milliseconds before an unanswered health probe counts as unresponsive. */
+  readonly requestTimeout?: number
+}
+
+/** State of the registered local OpenCode service. */
+export type Status =
+  | {
+      /** A ready, compatible service that can be used. */
+      readonly state: "running"
+      /** Connection details for the ready service. */
+      readonly endpoint: Endpoint
+    }
+  | {
+      /** The service answered that it is still starting. */
+      readonly state: "starting"
+      /** Registered service process identifier. */
+      readonly pid: number
+    }
+  | {
+      /** The registered process is alive but did not answer its health probe in time. */
+      readonly state: "unresponsive"
+      /** Registered service process identifier. */
+      readonly pid: number
+    }
+  | {
+      /** The service failed to start or uses an incompatible health protocol. */
+      readonly state: "failed"
+      /** Registered service process identifier. */
+      readonly pid: number
+    }
+  | {
+      /** No live service is registered. */
+      readonly state: "stopped"
+    }
+
 /** Options used to stop the local OpenCode service. */
 export type StopOptions = {
   /** Absolute registration file path. Defaults to the XDG state directory. */
