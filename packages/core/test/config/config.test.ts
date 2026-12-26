@@ -2116,6 +2116,26 @@ describe("Config", () => {
     }).pipe(Effect.provide(AppNodeBuilder.build(FSUtil.node))),
   )
 
+  it.live("escapes a Windows path without rewriting other valid environment substitutions", () =>
+    withTempDir((tmp) =>
+      Effect.gen(function* () {
+        const env = { DIR: String.raw`C:\Users\Example`, RAW: '{"k":"v"}', QUOTED: String.raw`a\"b` }
+        const text = '{"dir":"{env:DIR}", "raw":{env:RAW}, "quoted":"{env:QUOTED}"}'
+        const expected = { dir: env.DIR, raw: { k: "v" }, quoted: 'a"b' }
+        expect(JSON.parse(ConfigVariable.substituteEnv(text, env))).toEqual(expected)
+
+        yield* Effect.promise(() => fs.writeFile(path.join(tmp.path, "key.txt"), "{env:DIR}"))
+        const mixed = yield* ConfigVariable.substitute({
+          type: "path",
+          path: path.join(tmp.path, "opencode.jsonc"),
+          text: `{ "config": ${text}, "key": "{file:key.txt}" }`,
+          env,
+        }).pipe(Effect.provide(AppNodeBuilder.build(FSUtil.node)))
+        expect(JSON.parse(mixed)).toEqual({ config: expected, key: "{env:DIR}" })
+      }),
+    ),
+  )
+
   it.live("does not load legacy config.json files", () =>
     Effect.acquireDisposable(Effect.promise(() => tmpdir())).pipe(
       Effect.flatMap((tmp) =>
