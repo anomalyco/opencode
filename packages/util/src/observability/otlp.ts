@@ -5,7 +5,10 @@ import { runID } from "./shared.js"
 
 export interface Options {
   readonly endpoint?: string
-  readonly headers?: string
+  /** `OTEL_EXPORTER_OTLP_HEADERS` text, or already-split headers from managed config. */
+  readonly headers?: string | Readonly<Record<string, string>>
+  /** Resource attributes that override `OTEL_RESOURCE_ATTRIBUTES` entries with the same key. */
+  readonly attributes?: Readonly<Record<string, string>>
 }
 
 export interface App {
@@ -14,7 +17,8 @@ export interface App {
   readonly channel: string
 }
 
-function parseHeaders(value?: string) {
+function parseHeaders(value?: Options["headers"]) {
+  if (typeof value === "object") return { ...value }
   return value
     ? value.split(",").reduce(
         (acc, entry) => {
@@ -43,7 +47,10 @@ function resourceAttributes() {
   }
 }
 
-export function resource(app: App = { client: "opencode", version: "unknown", channel: "local" }): {
+export function resource(
+  app: App = { client: "opencode", version: "unknown", channel: "local" },
+  attributes?: Options["attributes"],
+): {
   serviceName: string
   serviceVersion: string
   attributes: Record<string, string>
@@ -53,6 +60,7 @@ export function resource(app: App = { client: "opencode", version: "unknown", ch
     serviceVersion: app.version,
     attributes: {
       ...resourceAttributes(),
+      ...attributes,
       "deployment.environment.name": app.channel,
       "opencode.client": app.client,
       "opencode.run": runID(),
@@ -66,7 +74,7 @@ export function loggers(options: Options | undefined, app: App) {
   return [
     OtlpLogger.make({
       url: `${options.endpoint}/v1/logs`,
-      resource: resource(app),
+      resource: resource(app, options.attributes),
       headers: parseHeaders(options.headers),
     }),
   ]
@@ -78,7 +86,7 @@ export function tracingLayer(options: Options | undefined, app: App) {
     Tracer.Tracer,
     OtlpTracer.make({
       url: `${options.endpoint}/v1/traces`,
-      resource: resource(app),
+      resource: resource(app, options.attributes),
       headers: parseHeaders(options.headers),
     }),
   ).pipe(
