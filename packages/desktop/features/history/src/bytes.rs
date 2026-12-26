@@ -217,6 +217,7 @@ impl RewindState {
                         draft,
                         restored,
                         rollback,
+                        ..
                     } => {
                         total = total
                             .saturating_add(message.capacity())
@@ -228,7 +229,7 @@ impl RewindState {
                     rewind_m::Operation::Redo { rollback } => {
                         total = total.saturating_add(rollback_bytes(rollback, seen_bytes));
                     }
-                    rewind_m::Operation::UndoRewind { prior, rollback } => {
+                    rewind_m::Operation::UndoRewind { prior, rollback, .. } => {
                         total = total
                             .saturating_add(opt_str_bytes(prior.as_ref()))
                             .saturating_add(rollback_bytes(rollback, seen_bytes));
@@ -251,6 +252,7 @@ impl RewindState {
                         prior,
                         draft,
                         restored,
+                        ..
                     } => {
                         total = total
                             .saturating_add(boundary.capacity())

@@ -314,7 +314,8 @@ pub enum Write {
     OpenProject { directory: String, start_session: bool },
     /// Stages a revert to `message` (`POST /api/session/:id/revert/stage`), settling active work
     /// first (`interrupt` + `wait`) when `settle` is true, as Desktop's `revert.stage` does.
-    RevertStage { session: String, message: String, settle: bool },
+    /// When `files` is false, sends `files: false` to keep working-tree changes.
+    RevertStage { session: String, message: String, settle: bool, files: bool },
     /// Clears a staged revert (`DELETE /api/session/:id/revert`), as Desktop's `revert.redo` and
     /// toast `Undo` do.
     RevertClear(String),

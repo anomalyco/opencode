@@ -175,7 +175,7 @@ pub fn install_session_menu_write_hook() {
 
 #[cfg(target_arch = "wasm32")]
 enum RewindWrite {
-    Stage { session: String, message: String, settle: bool },
+    Stage { session: String, message: String, settle: bool, files: bool },
     Clear(String),
 }
 
@@ -191,11 +191,11 @@ static REWIND_WRITE_HOOK: OnceLock<RewindWriteHook> = OnceLock::new();
 fn run_rewind_write(write: RewindWrite, server: Server) -> BoxFuture<'static, Result<(), WireError>> {
     Box::pin(async move {
         match write {
-            RewindWrite::Stage { session, message, settle } => {
+            RewindWrite::Stage { session, message, settle, files } => {
                 if settle {
-                    server.revert_to(&session, &message).await
+                    server.revert_to(&session, &message, files).await
                 } else {
-                    server.revert_stage(&session, &message).await
+                    server.revert_stage(&session, &message, files).await
                 }
                 .map(|_| ())
             }
@@ -494,14 +494,14 @@ async fn handle_write(w: Write, server: Server, inbox_tx: Sender<Incoming>, wake
             Ok(())
         }
         #[cfg(not(target_arch = "wasm32"))]
-        Write::RevertStage { session, message, settle } => {
-            if settle { server.revert_to(&session, &message).await } else { server.revert_stage(&session, &message).await }.map(|_| ())
+        Write::RevertStage { session, message, settle, files } => {
+            if settle { server.revert_to(&session, &message, files).await } else { server.revert_stage(&session, &message, files).await }.map(|_| ())
         }
         #[cfg(not(target_arch = "wasm32"))]
         Write::RevertClear(session) => server.revert_clear(&session).await,
         #[cfg(target_arch = "wasm32")]
-        Write::RevertStage { session, message, settle } => match REWIND_WRITE_HOOK.get().copied() {
-            Some(run) => run(RewindWrite::Stage { session, message, settle }, server).await,
+        Write::RevertStage { session, message, settle, files } => match REWIND_WRITE_HOOK.get().copied() {
+            Some(run) => run(RewindWrite::Stage { session, message, settle, files }, server).await,
             None => Err("rewind write handler is not loaded".into()),
         },
         #[cfg(target_arch = "wasm32")]

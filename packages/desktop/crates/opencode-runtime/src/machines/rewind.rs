@@ -24,6 +24,8 @@ use crate::draft::SavedDraft;
 #[derive(Clone, Debug, PartialEq)]
 pub struct Rollback<D = SavedDraft> {
     pub revert: Option<String>,
+    /// Whether `revert` held a snapshot and reverted files.
+    pub revert_files: bool,
     /// Runs the rewind stopped, which show again.
     pub stopped: Vec<String>,
     /// What a failure puts back, while the composer still holds `left`.
@@ -37,7 +39,7 @@ pub struct Rollback<D = SavedDraft> {
 
 impl<D> Default for Rollback<D> {
     fn default() -> Self {
-        Self { revert: None, stopped: Vec::new(), draft: None, left: None, toast: None }
+        Self { revert: None, revert_files: false, stopped: Vec::new(), draft: None, left: None, toast: None }
     }
 }
 
@@ -48,11 +50,13 @@ pub enum Operation<D = SavedDraft> {
     /// may drop the prompt before the cancel's answer lands.
     Withdraw { message: String, draft: D },
     /// `draft` is the composer's before the press, `restored` the rewound prompt's words.
-    Rewind { message: String, prior: Option<String>, draft: D, restored: D, rollback: Rollback<D> },
+    /// `files` selects whether the server also restores working-tree files; `prior_files` records
+    /// whether `prior` had reverted files so toast Undo does not revert files that were kept.
+    Rewind { message: String, files: bool, prior: Option<String>, prior_files: bool, draft: D, restored: D, rollback: Rollback<D> },
     Redo { rollback: Rollback<D> },
     /// The Rewound toast's Undo: stage the earlier boundary and put the draft from before the
     /// rewind back.
-    UndoRewind { prior: Option<String>, rollback: Rollback<D> },
+    UndoRewind { prior: Option<String>, prior_files: bool, rollback: Rollback<D> },
 }
 
 impl<D> Operation<D> {
@@ -71,7 +75,7 @@ impl<D> Operation<D> {
 #[derive(Clone, Debug, PartialEq)]
 pub enum Doubt<D = SavedDraft> {
     /// A rewind to `boundary`, rolled back: `draft` is what the rollback put in the composer.
-    Rewind { boundary: String, prior: Option<String>, draft: D, restored: D },
+    Rewind { boundary: String, prior: Option<String>, prior_files: bool, draft: D, restored: D },
     /// A withdrawal of `message`, whose words `draft` are.
     Withdraw { message: String, draft: D },
 }
@@ -83,7 +87,7 @@ pub enum State<D = SavedDraft> {
     /// `echoed`: the stream already reported the boundary its request asks for.
     Running { attempt: Attempt, operation: Operation<D>, due: f64, echoed: bool },
     /// A rewind landed and its toast can undo it.
-    Restored { attempt: Attempt, boundary: String, prior: Option<String>, draft: D },
+    Restored { attempt: Attempt, boundary: String, prior: Option<String>, prior_files: bool, draft: D },
     /// A failed request the server may still act on, until `due`.
     Doubtful { attempt: Attempt, doubt: Doubt<D>, due: f64 },
 }
@@ -195,16 +199,16 @@ impl<D: Clone> SessionRevert<D> {
             // the undo's request follows the rewind's on the one writer, and the rewind's late
             // answer belongs to an attempt no longer current.
             Event::ToastUndo { attempt, now, mut rollback } => {
-                let (prior, draft) = match &self.state {
-                    State::Restored { attempt: a, prior, draft, .. } if *a == attempt => (prior.clone(), draft.clone()),
-                    State::Running { attempt: a, operation: Operation::Rewind { prior, draft, .. }, .. } if *a == attempt => (prior.clone(), draft.clone()),
+                let (prior, prior_files, draft) = match &self.state {
+                    State::Restored { attempt: a, prior, prior_files, draft, .. } if *a == attempt => (prior.clone(), *prior_files, draft.clone()),
+                    State::Running { attempt: a, operation: Operation::Rewind { prior, prior_files, draft, .. }, .. } if *a == attempt => (prior.clone(), *prior_files, draft.clone()),
                     _ => return Effects::none(),
                 };
                 // The undo puts `draft` back before sending its write, so a synchronous failure
                 // rolls back against the restored draft rather than being overwritten after.
                 rollback.left = Some(draft.clone());
                 let mut effects = Effects::one(Effect::RestoreDraft { draft });
-                effects.extend(self.start(Operation::UndoRewind { prior, rollback }, now));
+                effects.extend(self.start(Operation::UndoRewind { prior, prior_files, rollback }, now));
                 effects
             }
             Event::Succeeded { attempt } => self.succeed(attempt),
@@ -262,14 +266,14 @@ impl<D: Clone> SessionRevert<D> {
 
     /// The server reports the boundary a rolled-back rewind asked for: it landed after all.
     fn landed_late(&mut self, boundary: &Option<String>) -> Option<Effects<Effect<D>>> {
-        let State::Doubtful { attempt, doubt: Doubt::Rewind { boundary: b, prior, draft, restored }, .. } = &self.state else {
+        let State::Doubtful { attempt, doubt: Doubt::Rewind { boundary: b, prior, prior_files, draft, restored }, .. } = &self.state else {
             return None;
         };
         if boundary.as_deref() != Some(b.as_str()) {
             return None;
         }
-        let (attempt, boundary, rolled_back, restored) = (*attempt, b.clone(), draft.clone(), restored.clone());
-        self.state = State::Restored { attempt, boundary: boundary.clone(), prior: prior.clone(), draft: rolled_back.clone() };
+        let (attempt, boundary, prior_files, rolled_back, restored) = (*attempt, b.clone(), *prior_files, draft.clone(), restored.clone());
+        self.state = State::Restored { attempt, boundary: boundary.clone(), prior: prior.clone(), prior_files, draft: rolled_back.clone() };
         Some(Effects::one(Effect::Land { attempt, boundary, rolled_back, restored }))
     }
 
@@ -302,8 +306,8 @@ impl<D: Clone> SessionRevert<D> {
         };
         match operation {
             Operation::Withdraw { message, draft } => Effects::one(Effect::RestoreMessage { message, draft }),
-            Operation::Rewind { message, prior, draft, .. } => {
-                self.state = State::Restored { attempt, boundary: message, prior, draft };
+            Operation::Rewind { message, prior, prior_files, draft, .. } => {
+                self.state = State::Restored { attempt, boundary: message, prior, prior_files, draft };
                 Effects::none()
             }
             Operation::Redo { .. } | Operation::UndoRewind { .. } => Effects::none(),
@@ -331,8 +335,8 @@ impl<D: Clone> SessionRevert<D> {
         }
         let due = now + DOUBT_SECS;
         let rollback = match operation {
-            Operation::Rewind { message, prior, draft, restored, rollback } => {
-                self.state = State::Doubtful { attempt, doubt: Doubt::Rewind { boundary: message, prior, draft, restored }, due };
+            Operation::Rewind { message, prior, prior_files, draft, restored, rollback, .. } => {
+                self.state = State::Doubtful { attempt, doubt: Doubt::Rewind { boundary: message, prior, prior_files, draft, restored }, due };
                 Some(rollback)
             }
             Operation::Withdraw { message, draft } => {

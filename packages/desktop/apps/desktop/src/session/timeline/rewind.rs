@@ -129,6 +129,10 @@ impl RewindHost for App {
         if let Some(info) = self.sessions.iter_mut().find(|i| i.id == session) { info.set_revert(revert); }
     }
 
+    fn set_session_revert_files(&mut self, session: &str, has_files: bool) {
+        if let Some(info) = self.sessions.iter_mut().find(|i| i.id == session) { info.set_revert_files(has_files); }
+    }
+
     fn transcript(&self, session: &str) -> Option<&Transcript> { self.transcripts.get(session) }
     fn truncate_transcript(&mut self, session: &str, keep: usize) { self.truncate_transcript_inner(session, keep); }
     fn inbox(&self, session: &str) -> Option<&Inbox> { self.inboxes.get(session) }
@@ -711,12 +715,16 @@ fn unloaded_message_items(s: &App, session: &str, mid: &str, mut menu: Menu) -> 
     if !root { return Some(menu); }
     if pending { return Some(menu.separator().item(Item::new("delete", opencode_i18n::t!("ui.message.deletePending")).icon(&ic::OUTLINE_TRASH).danger(true))); }
     menu = menu.item(Item::new("fork", opencode_i18n::t!("ui.message.forkMessage")).icon(&ic::FORK));
-    let revert = if latest_visible_user_id(s, session) == Some(mid) {
-        Item::new("revert", opencode_i18n::t!("ui.message.undoMessage")).icon(&ic::OUTLINE_UNDO)
+    let (revert_label, keep_label, glyph) = if latest_visible_user_id(s, session) == Some(mid) {
+        (opencode_i18n::t!("ui.message.undoMessage"), opencode_i18n::t!("rune.message.undoKeepFiles"), &ic::OUTLINE_UNDO)
     } else {
-        Item::new("revert", opencode_i18n::t!("ui.message.revertMessage")).icon(&ic::RESET)
+        (opencode_i18n::t!("ui.message.revertMessage"), opencode_i18n::t!("rune.message.revertKeepFiles"), &ic::RESET)
     };
-    Some(menu.separator().item(revert))
+    let mut keep = Item::new("revert-keep-files", keep_label).icon(glyph);
+    if s.session(session).is_some_and(SessionInfo::revert_has_files) {
+        keep = keep.note(opencode_i18n::t!("rune.message.fileRevertPending"));
+    }
+    Some(menu.separator().item(Item::new("revert", revert_label).icon(glyph)).item(keep))
 }
 
 #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
@@ -725,10 +733,10 @@ fn unloaded_run_message_item(s: &mut App, sid: &str, mid: &str, id: &str, tx: &m
         "queue" => App::queue_pending(s, sid, mid, tx),
         "copy" => if let Some(body) = message_body(s, sid, mid).or_else(|| pending_body(s, sid, mid)).or_else(|| reply_body(s, sid, mid)) { tx.copy(body); },
         "fork" => { let _started = App::fork_from(s, sid, mid, tx); }
-        "revert" if is_root_session(s, sid) => {
+        "revert" | "revert-keep-files" if is_root_session(s, sid) => {
             tx.animated();
             let guard = RewindGuard::capture(s, sid, Some(mid), false);
-            split::enqueue_explicit_guarded(s, Some(sid), PendingAction::RewindTo { session: sid.to_owned(), message_id: mid.to_owned() }, Some(guard), tx);
+            split::enqueue_explicit_guarded(s, Some(sid), PendingAction::RewindTo { session: sid.to_owned(), message_id: mid.to_owned(), files: id == "revert" }, Some(guard), tx);
         }
         "delete" => App::withdraw(s, sid, mid, tx),
         _ => {}
