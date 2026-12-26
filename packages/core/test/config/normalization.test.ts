@@ -844,6 +844,89 @@ describe("ConfigNormalize", () => {
     expect(result.encoded.providers).not.toHaveProperty(["untouched", "compatibility"])
   })
 
+  test("migrates nested V2-style cache prices in legacy provider configs", () => {
+    const result = normalized({
+      provider: {
+        gateway: {
+          models: {
+            nested: {
+              cost: {
+                input: 1,
+                output: 2,
+                cache: { read: 0.1, write: 0.2 },
+                context_over_200k: {
+                  input: 3,
+                  output: 4,
+                  cache: { read: 0.3, write: 0.4 },
+                },
+              },
+            },
+          },
+        },
+      },
+    })
+    expect(result.encoded.providers).toMatchObject({
+      gateway: {
+        models: {
+          nested: {
+            cost: [
+              { input: 1, output: 2, cache: { read: 0.1, write: 0.2 } },
+              { tier: { type: "context", size: 200_000 }, input: 3, output: 4, cache: { read: 0.3, write: 0.4 } },
+            ],
+          },
+        },
+      },
+    })
+  })
+
+  test("keeps legacy cache_read/cache_write prices without a nested cache object", () => {
+    const result = normalized({
+      provider: {
+        gateway: {
+          models: {
+            legacy: { cost: { input: 1, output: 2, cache_read: 0.1, cache_write: 0.2 } },
+          },
+        },
+      },
+    })
+    expect(result.encoded.providers).toMatchObject({
+      gateway: {
+        models: {
+          legacy: { cost: [{ input: 1, output: 2, cache: { read: 0.1, write: 0.2 } }] },
+        },
+      },
+    })
+  })
+
+  test("prefers explicit V1 cache prices and preserves explicit zero in legacy configs", () => {
+    const result = normalized({
+      provider: {
+        gateway: {
+          models: {
+            explicit: {
+              cost: {
+                input: 1,
+                output: 2,
+                cache_read: 0,
+                cache_write: 0.5,
+                cache: { read: 0.1, write: 0.2 },
+              },
+            },
+          },
+        },
+      },
+    })
+    expect(result.encoded.providers).toMatchObject({
+      gateway: {
+        models: {
+          explicit: {
+            cost: [{ input: 1, output: 2, cache: { read: 0, write: 0.5 } }],
+          },
+        },
+      },
+    })
+  })
+
   test("drops V1 Copilot enterpriseUrl and variant disabled flags, which aren't provider options", () => {
     const result = normalized({
       provider: {
