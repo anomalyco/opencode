@@ -29,6 +29,7 @@ const REPLAY_CAPACITY: usize = 2 * 1024 * 1024;
 const ACTOR_QUEUE_CAPACITY: usize = 128;
 const WRITER_QUEUE_CAPACITY: usize = 128;
 const SUBSCRIBER_QUEUE_CAPACITY: usize = 1024;
+const OBSERVER_PAYLOAD_LIMIT: usize = 16 * 1024 * 1024;
 const OUTPUT_BATCH_BYTES: usize = 8 * 1024;
 const OUTPUT_BATCH_DELAY: Duration = Duration::from_millis(1);
 const MAX_INPUT_BYTES: usize = 1024 * 1024;
@@ -193,6 +194,24 @@ pub enum StreamEvent {
     ForegroundProcessChanged {
         process: Option<String>,
     },
+}
+
+impl StreamEvent {
+    fn payload_bytes(&self) -> usize {
+        match self {
+            Self::Output { bytes, .. } => bytes.len(),
+            Self::Resized { checkpoint, .. } => checkpoint.len(),
+            Self::Exited(exit) => {
+                exit.signal.as_ref().map_or(0, String::len)
+                    + exit.output_error.as_ref().map_or(0, String::len)
+            }
+            Self::ControllerChanged { attachment_id, .. } => {
+                attachment_id.as_ref().map_or(0, String::len)
+            }
+            Self::TitleChanged { title } => title.len(),
+            Self::ForegroundProcessChanged { process } => process.as_ref().map_or(0, String::len),
+        }
+    }
 }
 
 pub struct TerminalAttachment {
@@ -1252,9 +1271,32 @@ struct Attached {
 
 struct Subscriber {
     events: Sender<StreamEvent>,
+    pending: PendingBytes,
     disconnected: Receiver<()>,
     role: AttachmentRole,
     last_control: u64,
+}
+
+#[derive(Default)]
+struct PendingBytes {
+    sizes: VecDeque<usize>,
+    total: usize,
+}
+
+impl PendingBytes {
+    // The actor is the sole sender. A receiver can only shrink the FIFO between
+    // this sample and the send. Keep one extra charge for the daemon's current
+    // write, and track controllers too because they can become observers.
+    fn retain_pending(&mut self, queued: usize) {
+        while self.sizes.len() > queued + 1 {
+            self.total -= self.sizes.pop_front().unwrap();
+        }
+    }
+
+    fn record(&mut self, bytes: usize) {
+        self.sizes.push_back(bytes);
+        self.total += bytes;
+    }
 }
 
 impl Subscriber {
@@ -1649,6 +1691,7 @@ fn run_actor(config: ActorConfig) -> Result<()> {
                         attachment_id.clone(),
                         Subscriber {
                             events: events_tx.clone(),
+                            pending: PendingBytes::default(),
                             disconnected,
                             role,
                             last_control: if role == AttachmentRole::Controller {
@@ -2212,11 +2255,13 @@ fn broadcast(
     event: StreamEvent,
 ) {
     let mut dropped = Vec::new();
-    for (id, subscriber) in subscribers.iter() {
+    let bytes = event.payload_bytes();
+    for (id, subscriber) in subscribers.iter_mut() {
         if subscriber.is_disconnected() {
             dropped.push(id.clone());
             continue;
         }
+        subscriber.pending.retain_pending(subscriber.events.len());
         let failed = match subscriber.role {
             AttachmentRole::Controller => crossbeam_channel::select_biased! {
                 // Quitting is not a subscriber disconnect: do not promote and
@@ -2225,10 +2270,15 @@ fn broadcast(
                 recv(subscriber.disconnected) -> _ => true,
                 send(subscriber.events, event.clone()) -> result => result.is_err(),
             },
-            AttachmentRole::Observer => subscriber.events.try_send(event.clone()).is_err(),
+            AttachmentRole::Observer => {
+                subscriber.pending.total + bytes > OBSERVER_PAYLOAD_LIMIT
+                    || subscriber.events.try_send(event.clone()).is_err()
+            }
         };
         if failed {
             dropped.push(id.clone());
+        } else {
+            subscriber.pending.record(bytes);
         }
     }
     if matches!(
@@ -2722,6 +2772,7 @@ mod tests {
                 "controller".into(),
                 Subscriber {
                     events: events_tx,
+                    pending: PendingBytes::default(),
                     disconnected,
                     role: AttachmentRole::Controller,
                     last_control: 1,
@@ -2887,6 +2938,7 @@ mod tests {
                 id.to_string(),
                 Subscriber {
                     events,
+                    pending: PendingBytes::default(),
                     disconnected,
                     role: AttachmentRole::Observer,
                     last_control: 1,
@@ -3349,6 +3401,7 @@ mod tests {
             "controller".to_string(),
             Subscriber {
                 events: events_tx,
+                pending: PendingBytes::default(),
                 disconnected,
                 role: AttachmentRole::Controller,
                 last_control: 1,
@@ -3383,6 +3436,51 @@ mod tests {
     }
 
     #[test]
+    fn resize_backlog_evicts_only_the_stalled_observer_by_bytes() {
+        let (_shutdown_tx, shutdown) = bounded(0);
+        let (_disconnect_tx, disconnected) = bounded(0);
+        let mut subscribers = HashMap::new();
+        let mut attach = |id: &str| {
+            let (events, receiver) = bounded(SUBSCRIBER_QUEUE_CAPACITY);
+            subscribers.insert(
+                id.to_string(),
+                Subscriber {
+                    events,
+                    pending: PendingBytes::default(),
+                    disconnected: disconnected.clone(),
+                    role: AttachmentRole::Observer,
+                    last_control: 0,
+                },
+            );
+            receiver
+        };
+        let stalled = attach("stalled");
+        let active = attach("active");
+        let size = OBSERVER_PAYLOAD_LIMIT / 16;
+        for generation in 0..=16 {
+            broadcast(
+                &shutdown,
+                &mut subscribers,
+                &mut None,
+                &mut 0,
+                StreamEvent::Resized {
+                    cols: 120,
+                    rows: 40,
+                    generation,
+                    checkpoint: vec![0; size],
+                },
+            );
+            assert!(matches!(
+                active.try_recv(),
+                Ok(StreamEvent::Resized { generation: seen, .. }) if seen == generation
+            ));
+        }
+        assert!(!subscribers.contains_key("stalled"));
+        assert_eq!(stalled.len(), 16);
+        assert_eq!(subscribers["active"].pending.total, 2 * size);
+    }
+
+    #[test]
     fn slow_observer_is_disconnected() {
         let (_shutdown_tx, shutdown) = bounded(0);
         let (_disconnect_tx, disconnected) = bounded(0);
@@ -3398,6 +3496,7 @@ mod tests {
             "observer".to_string(),
             Subscriber {
                 events: events_tx,
+                pending: PendingBytes::default(),
                 disconnected,
                 role: AttachmentRole::Observer,
                 last_control: 0,
