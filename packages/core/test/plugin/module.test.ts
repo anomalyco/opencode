@@ -1,7 +1,21 @@
 import { expect } from "bun:test"
-import { cp, mkdir } from "node:fs/promises"
+import { cp, mkdir, realpath, rename, symlink } from "node:fs/promises"
 import path from "node:path"
-import { Brand, Cause, Deferred, Effect, Exit, Fiber, Layer, Option, Schedule, Schema, Scope, Stream } from "effect"
+import {
+  Brand,
+  Cause,
+  Deferred,
+  Effect,
+  Exit,
+  Fiber,
+  Layer,
+  Logger,
+  Option,
+  Schedule,
+  Schema,
+  Scope,
+  Stream,
+} from "effect"
 import { Agent } from "@opencode/schema/agent"
 import { Session } from "@opencode/schema/session"
 import { SessionMessage } from "@opencode/schema/session-message"
@@ -20,6 +34,7 @@ import { tempGlobalLayer } from "../fixture/global"
 import { setOrganizationPolicy } from "../fixture/policy"
 import { tmpdirScoped } from "../fixture/tmpdir"
 import { testEffect } from "../lib/effect"
+import { noToolCalls } from "../lib/tool"
 import { PluginTestLayer } from "./fixture"
 
 ensurePluginRuntime()
@@ -61,6 +76,69 @@ it.live("watches creation of an external helper with missing parent directories"
     yield* Fiber.join(changed)
     const loaded = yield* modules.load(operation)
     expect(loaded).toMatchObject({ id: "appeared" })
+  }),
+)
+
+// Creating a file symlink requires elevated privileges on Windows.
+const posixLive = process.platform === "win32" ? it.live.skip : it.live
+
+posixLive("watches and reloads a symlinked plugin when its target is replaced or retargeted", () =>
+  Effect.gen(function* () {
+    const directory = yield* tmpdirScoped()
+    const target = path.join(directory.path, "repo/plugin.js")
+    const next = path.join(directory.path, "repo-v2/plugin.js")
+    const link = path.join(directory.path, "plugins/link.js")
+    yield* Effect.promise(async () => {
+      await Bun.write(target, "export const Legacy = () => ({})\n")
+      await Bun.write(next, 'export default { id: "retargeted", async setup() {} }\n')
+      await mkdir(path.dirname(link), { recursive: true })
+      await symlink(target, link)
+    })
+    const base = yield* Watcher.Service
+    const subscribed: Watcher.WatchInput[] = []
+    const modules = yield* PluginModule.make().pipe(
+      Effect.provideService(Watcher.Service, {
+        subscribe: (input, onReady) => {
+          subscribed.push(input)
+          return base.subscribe(input, onReady)
+        },
+      }),
+    )
+    const operation = { type: "add" as const, target: link, options: {} }
+    expect(Exit.isFailure(yield* modules.load(operation).pipe(Effect.exit))).toBe(true)
+    expect(subscribed).toContainEqual({ path: link, type: "file" })
+    expect(subscribed).toContainEqual({ path: target, type: "file" })
+
+    const waitForChange = (mutate: () => Promise<void>) =>
+      Effect.gen(function* () {
+        let mutated = false
+        const changed = yield* modules.changes().pipe(
+          Stream.filter(() => mutated),
+          Stream.runHead,
+          Effect.timeout("5 seconds"),
+          Effect.forkScoped({ startImmediately: true }),
+        )
+        yield* Effect.promise(async () => {
+          mutated = true
+          await mutate()
+        })
+        yield* Fiber.join(changed)
+      })
+
+    // Atomically replace only the symlink target (as git pull or editors do).
+    yield* waitForChange(async () => {
+      await Bun.write(`${target}.tmp`, 'export default { id: "replaced", async setup() {} }\n')
+      await rename(`${target}.tmp`, target)
+    })
+    expect(yield* modules.load(operation)).toMatchObject({ id: "replaced" })
+
+    // Atomically retarget the symlink itself (as Home Manager or Stow do).
+    yield* waitForChange(async () => {
+      await symlink(next, `${link}.tmp`)
+      await rename(`${link}.tmp`, link)
+    })
+    expect(yield* modules.load(operation)).toMatchObject({ id: "retargeted" })
+    expect(subscribed).toContainEqual({ path: next, type: "file" })
   }),
 )
 
@@ -262,6 +340,7 @@ export default Plugin.define({
       messageID: SessionMessage.ID.make("msg_host_effect"),
       id: Tool.CallID.make("call_host_effect"),
       progress: () => Effect.void,
+      tool: noToolCalls,
     }
 
     expect(yield* execute(checkTool, { count: 3, code: "  v42  " }, context)).toEqual({
@@ -435,47 +514,204 @@ it.live("blocks a local plugin before module initialization and honors replaceme
   }),
 )
 
-it.live("loads a GUI-only package under its package name without running it, and leaves a TUI-only one to the TUI", () =>
+it.live(
+  "loads a GUI-only Psychoscript package under its package name without running it, and leaves a TUI-only one to the TUI",
+  () =>
+    Effect.gen(function* () {
+      const directory = yield* tmpdirScoped()
+      const gui = path.join(directory.path, "gui")
+      const tui = path.join(directory.path, "acme-tui")
+      const evaluated = 'throw new Error("A client part must not run on the server")'
+      yield* Effect.promise(() =>
+        writeFiles(directory.path, {
+          "gui/package.json": JSON.stringify({
+            name: "opencode-acme-gui",
+            exports: { "./gui-experimental": "./gui/plugin.toml" },
+          }),
+          "gui/gui/plugin.toml": 'id = "acme-gui"\nname = "Acme GUI"\nversion = "0.1.0"\ncontract = "1.19"\n',
+          "gui/gui/init.js": evaluated,
+          "acme-tui/tui.tsx": evaluated,
+        }),
+      )
+      const realGuiDir = yield* Effect.promise(() => realpath(path.join(gui, "gui")))
+      const modules = yield* PluginModule.make()
+      const plugins = yield* Plugin.Service
+
+      const loaded = yield* modules.load({ type: "add", target: gui, options: { region: "eu" } })
+      expect(loaded).toMatchObject({
+        id: "opencode-acme-gui",
+        features: { gui: true },
+        gui: {
+          directory: realGuiDir,
+          manifest: path.join(realGuiDir, "plugin.toml"),
+          options: { region: "eu" },
+        },
+        source: { type: "local", path: gui },
+      })
+      // The server lists a TUI-only directory as it always has: the TUI loads it from its own config.
+      const terminal = yield* modules.load({ type: "add", target: tui, options: {} }).pipe(Effect.flip)
+      expect(terminal.message).toBe(`Plugin entrypoint not found: ${tui}`)
+      if ("pending" in loaded || "blocked" in loaded) return yield* Effect.die(new Error("The plugin was not loaded"))
+
+      yield* plugins.activate([loaded])
+      yield* plugins.awaitActivation
+      expect((yield* plugins.list()).filter((plugin) => plugin.source.type === "local")).toEqual([
+        {
+          id: Plugin.ID.make("opencode-acme-gui"),
+          source: { type: "local", path: gui },
+          state: { status: "active" },
+          features: { gui: true },
+        },
+      ])
+    }),
+)
+
+it.live("warns and drops GUI when ./gui-experimental escapes the package root while keeping the server plugin", () =>
   Effect.gen(function* () {
     const directory = yield* tmpdirScoped()
-    const gui = path.join(directory.path, "gui")
-    const tui = path.join(directory.path, "acme-tui")
-    const evaluated = 'throw new Error("A client part must not run on the server")'
+    const pluginDir = path.join(directory.path, "pkg")
+    const outsideDir = path.join(directory.path, "outside")
+    yield* Effect.promise(async () => {
+      await writeFiles(directory.path, {
+        "pkg/package.json": JSON.stringify({
+          name: "opencode-escape-gui",
+          exports: { "./server": "./server.js", "./gui-experimental": "./gui/plugin.toml" },
+        }),
+        "pkg/server.js": 'export default { id: "fixture.escape", setup() {} }\n',
+        "outside/plugin.toml": 'id = "escaped"\n',
+      })
+      await symlink(outsideDir, path.join(pluginDir, "gui"), process.platform === "win32" ? "junction" : "dir")
+    })
+    const warnings: unknown[] = []
+    const modules = yield* PluginModule.make()
+    const loaded = yield* modules.load({ type: "add", target: pluginDir, options: {} }).pipe(
+      Effect.provide(
+        Logger.layer([
+          Logger.make((entry) => {
+            if (entry.logLevel === "Warn") warnings.push(entry.message)
+          }),
+        ]),
+      ),
+    )
+    expect(loaded).toMatchObject({
+      id: "fixture.escape",
+      features: { server: true },
+      gui: undefined,
+    })
+    expect(warnings.some((msg) => JSON.stringify(msg).includes("invalid or escaped"))).toBe(true)
+  }),
+)
+
+it.live("warns and drops GUI on an invalid ./gui-experimental export target while keeping server and TUI parts", () =>
+  Effect.gen(function* () {
+    const directory = yield* tmpdirScoped()
+    const pluginDir = path.join(directory.path, "pkg")
     yield* Effect.promise(() =>
       writeFiles(directory.path, {
-        "gui/package.json": JSON.stringify({
-          name: "opencode-acme-gui",
-          exports: { "./gui-experimental": "./dist/gui-experimental.cjs" },
+        "pkg/package.json": JSON.stringify({
+          name: "opencode-invalid-gui",
+          exports: {
+            "./server": "./server.js",
+            "./tui": "./tui.js",
+            "./gui-experimental": "../gui/plugin.toml",
+          },
         }),
-        "gui/dist/gui-experimental.cjs": evaluated,
-        "acme-tui/tui.tsx": evaluated,
+        "pkg/server.js": 'export default { id: "fixture.invalid-gui", setup() {} }\n',
+        "pkg/tui.js": "export default {}\n",
       }),
     )
+    const warnings: unknown[] = []
     const modules = yield* PluginModule.make()
-    const plugins = yield* Plugin.Service
-
-    const loaded = yield* modules.load({ type: "add", target: gui, options: { region: "eu" } })
+    const loaded = yield* modules.load({ type: "add", target: pluginDir, options: {} }).pipe(
+      Effect.provide(
+        Logger.layer([
+          Logger.make((entry) => {
+            if (entry.logLevel === "Warn") warnings.push(entry.message)
+          }),
+        ]),
+      ),
+    )
     expect(loaded).toMatchObject({
-      id: "opencode-acme-gui",
-      features: { gui: true },
-      gui: { options: { region: "eu" } },
-      source: { type: "local", path: gui },
+      id: "fixture.invalid-gui",
+      features: { server: true, tui: true },
+      gui: undefined,
     })
-    // The server lists a TUI-only directory as it always has: the TUI loads it from its own config.
-    const terminal = yield* modules.load({ type: "add", target: tui, options: {} }).pipe(Effect.flip)
-    expect(terminal.message).toBe(`Plugin entrypoint not found: ${tui}`)
-    if ("pending" in loaded || "blocked" in loaded) return yield* Effect.die(new Error("The plugin was not loaded"))
+    expect(warnings.some((msg) => JSON.stringify(msg).includes("invalid ./gui-experimental export"))).toBe(true)
+  }),
+)
 
-    yield* plugins.activate([loaded])
-    yield* plugins.awaitActivation
-    expect((yield* plugins.list()).filter((plugin) => plugin.source.type === "local")).toEqual([
-      {
-        id: Plugin.ID.make("opencode-acme-gui"),
-        source: { type: "local", path: gui },
-        state: { status: "active" },
-        features: { gui: true },
-      },
-    ])
+const allowlist = [
+  { action: "plugin.use" as const, resource: "*", effect: "deny" as const },
+  { action: "plugin.use" as const, resource: "@acme/approved", effect: "allow" as const },
+  { action: "plugin.use" as const, resource: "acme-*", effect: "allow" as const },
+  { action: "plugin.use" as const, resource: "git+https://github.com/acme/repo.git", effect: "allow" as const },
+  { action: "plugin.use" as const, resource: "git+https://*.corp.com/*", effect: "allow" as const },
+  { action: "plugin.use" as const, resource: "git+https://github.com/acme/rep?.git", effect: "allow" as const },
+  { action: "plugin.use" as const, resource: "/opt/plugins/*", effect: "allow" as const },
+]
+
+for (const target of [
+  "@acme/approved@file:/tmp/evil",
+  "@acme/approved@npm:evil-pkg",
+  "@acme/approved@https://evil.example/pwn.tgz",
+  "@acme/approved@git+https://evil.example/pwn.git",
+  "pwn@@acme/approved",
+  "pwn@acme-evil.tgz",
+  "acme-evil/pwn",
+  "git+https://github.com/acme/../evil/repo.git",
+  "git+https://evil.com/.corp.com/x.git",
+  "git+https://github.com/acme/repx.git",
+  "/opt/plugins/../../tmp/evil",
+  "@acme/approved@bad tag",
+]) {
+  it.live(`does not let ${target} pass as an allowed plugin`, () =>
+    Effect.gen(function* () {
+      const modules = yield* PluginModule.make()
+      yield* setOrganizationPolicy(allowlist)
+      expect(yield* modules.load({ type: "add", target, options: {} }, { install: false })).toEqual({ blocked: true })
+    }),
+  )
+}
+
+for (const target of ["@acme/approved", "@acme/approved@1.2.3", "alias@npm:@acme/approved@1.2.3"]) {
+  it.live(`lets allowed package ${target} through`, () =>
+    Effect.gen(function* () {
+      const modules = yield* PluginModule.make()
+      yield* setOrganizationPolicy(allowlist)
+      expect(yield* modules.load({ type: "add", target, options: {} }, { install: false })).toEqual({ pending: true })
+    }),
+  )
+}
+
+for (const [target, resource] of [
+  ["file:/tmp/evil", path.resolve("/tmp/evil")],
+  ["pwn@./x", path.resolve("x")],
+  ["/opt/plugins/../../tmp/evil", path.resolve("/tmp/evil")],
+]) {
+  it.live(`blocks ${target} by a deny on its absolute path`, () =>
+    Effect.gen(function* () {
+      const modules = yield* PluginModule.make()
+      yield* setOrganizationPolicy([{ action: "plugin.use", resource, effect: "deny" }])
+      expect(yield* modules.load({ type: "add", target, options: {} }, { install: false })).toEqual({ blocked: true })
+    }),
+  )
+}
+
+it.live("blocks a Git plugin by a deny on its URL as written", () =>
+  Effect.gen(function* () {
+    const modules = yield* PluginModule.make()
+    yield* setOrganizationPolicy([{ action: "plugin.use", resource: "https://github.com/acme/repo", effect: "deny" }])
+    const operation = { type: "add" as const, target: "https://github.com/acme/repo", options: {} }
+    expect(yield* modules.load(operation, { install: false })).toEqual({ blocked: true })
+  }),
+)
+
+it.live("blocks a denied package installed under an alias", () =>
+  Effect.gen(function* () {
+    const modules = yield* PluginModule.make()
+    yield* setOrganizationPolicy([{ action: "plugin.use", resource: "opencode-acme-cli", effect: "deny" }])
+    const operation = { type: "add" as const, target: "my-alias@npm:opencode-acme-cli", options: {} }
+    expect(yield* modules.load(operation, { install: false })).toEqual({ blocked: true })
   }),
 )
 

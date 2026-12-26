@@ -14,15 +14,20 @@ use tokio::task::JoinHandle;
 use crate::driver::{Data, Mail, Remote};
 use crate::payload::{Payload, Wanted};
 
-/// The most events [`run`] holds while the store's mailbox is full. Past that it stops reading the connection, whose
-/// own queue then fills, and the connection drops the stream. The batches queued then are dropped, not held: the
-/// offline transition after them invalidates every read, and the next stream's `server.connected` reads it all again.
+/// The most events [`run`] holds while the store's mailbox is full. Past that, or past [`HELD_BYTES`] of their JSON, it
+/// stops reading the connection, whose own queue then fills, and the connection drops the stream. The batches queued
+/// then are dropped, not held: the offline transition after them invalidates every read, and the next stream's
+/// `server.connected` reads it all again.
 pub const HELD: usize = 65_536;
+
+/// The most bytes of JSON the events [`run`] holds were read from: a stall while large tool results stream resyncs
+/// rather than holding them all.
+pub const HELD_BYTES: usize = 32 << 20;
 
 /// Drives the store from a connection: sends its batches to the store's owner, each with whether it is connected.
 /// Returns when the batch receiver closes or the store is gone. While the owner does not drain (the UI thread runs a
 /// foreground program), the store's mailbox fills; this then keeps reading, and holds the batches with each part's
-/// deltas merged, so the stream stays up and no event is lost, up to [`HELD`] events.
+/// deltas merged, so the stream stays up and no event is lost, up to [`HELD`] events or [`HELD_BYTES`].
 pub async fn run(remote: Remote, mut state: watch::Receiver<events::State>, mut batches: mpsc::Receiver<Vec<Payload>>) {
     let mut watching = true;
     let mut held = Held::default();
@@ -41,7 +46,7 @@ pub async fn run(remote: Remote, mut state: watch::Receiver<events::State>, mut 
                 // Apply the final queued batch while still online so disconnect invalidation covers it.
                 if !online {
                     while let Ok(batch) = batches.try_recv() {
-                        if held.events < HELD {
+                        if held.room() {
                             held.push(Mail::Batch(batch, None));
                         }
                     }
@@ -53,7 +58,7 @@ pub async fn run(remote: Remote, mut state: watch::Receiver<events::State>, mut 
                     return;
                 }
             }
-            batch = batches.recv(), if held.events < HELD => {
+            batch = batches.recv(), if held.room() => {
                 let Some(batch) = batch else {
                     for mail in held.mail {
                         if !remote.send(mail).await {
@@ -69,14 +74,20 @@ pub async fn run(remote: Remote, mut state: watch::Receiver<events::State>, mut 
     }
 }
 
-/// The mail [`run`] has not sent yet, in order, and how many events it holds.
+/// The mail [`run`] has not sent yet, in order, how many events it holds, and the bytes they were read from.
 #[derive(Default)]
 struct Held {
     mail: VecDeque<Mail>,
     events: usize,
+    bytes: usize,
 }
 
 impl Held {
+    /// Whether it takes another batch: under [`HELD`] events and [`HELD_BYTES`].
+    fn room(&self) -> bool {
+        self.events < HELD && self.bytes < HELD_BYTES
+    }
+
     /// Holds `mail`. A batch joins a held batch before it when the connection status between them is the same, and
     /// each of its deltas merges into its part's delta in the run of deltas the held batch ends with: appends to
     /// different parts commute, and an event between them keeps its place. A delta that came as JSON is decoded here
@@ -94,19 +105,28 @@ impl Held {
             (Some(Mail::Online(last)), Mail::Online(online)) if *last == online => return,
             (_, mail) => {
                 self.events += mail.events();
+                self.bytes += mail.bytes();
                 self.mail.push_back(mail);
                 return;
             }
         };
         for mut payload in batch {
+            let bytes = payload.1;
+            self.bytes += bytes;
             // Text deltas match by ordinal, as the connection's own merge does: a message has one open text part.
             let merged = match payload.delta() {
-                Some(event) => tail.iter_mut().rev().map_while(Payload::delta).any(|last| last.merge(event)),
-                None => false,
+                Some(event) => (0..tail.len())
+                    .rev()
+                    .map_while(|at| tail[at].delta().map(|last| (at, last.merge(event))))
+                    .find_map(|(at, merged)| merged.then_some(at)),
+                None => None,
             };
-            if !merged {
-                tail.push(payload);
-                self.events += 1;
+            match merged {
+                Some(at) => tail[at].1 += bytes,
+                None => {
+                    tail.push(payload);
+                    self.events += 1;
+                }
             }
         }
     }
@@ -120,9 +140,9 @@ impl Held {
     /// Sends what fits in the mailbox now; false once the store is gone.
     fn send(&mut self, remote: &Remote) -> bool {
         while let Some(mail) = self.mail.pop_front() {
-            let events = mail.events();
+            let (events, bytes) = (mail.events(), mail.bytes());
             match remote.try_send(mail) {
-                Ok(()) => self.events -= events,
+                Ok(()) => (self.events, self.bytes) = (self.events - events, self.bytes - bytes),
                 Err(Some(mail)) => {
                     self.mail.push_front(mail);
                     return true;
@@ -176,4 +196,19 @@ pub fn connect(data: &Data, options: events::Options) -> (Connection, JoinHandle
     let (connection, batches) = events::connect(events, options);
     let task = data.runtime().spawn(run(data.remote(), connection.watch(), batches));
     (connection, task)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A stall while a large result streams stops the reading past [`HELD_BYTES`], as past [`HELD`] events.
+    #[test]
+    fn the_hold_is_bounded_by_bytes() {
+        let data = serde_json::json!({ "text": "x".repeat(HELD_BYTES) });
+        let event = serde_json::json!({ "id": "evt_1", "created": 1, "type": "tui.prompt.append", "data": data });
+        let mut held = Held::default();
+        held.push(Mail::Batch(vec![Payload::read(event.to_string(), &Wanted::default()).unwrap()], Some(true)));
+        assert!(!held.room());
+    }
 }

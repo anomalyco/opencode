@@ -7,6 +7,7 @@ import type { SessionMessageInfo } from "@opencode/client"
 import { createEventStream, createFetch, directory, json } from "./fixture/tui-client"
 import { tmpdir } from "./fixture/fixture"
 import { waitForHighlightedFrame } from "./fixture/frame"
+import { until } from "./fixture/turn"
 
 const session = {
   id: "ses_shell_output",
@@ -66,6 +67,7 @@ test("an expanded background shell keeps its 1 MiB tail on a whole character", a
   }, createEventStream())
   const server = Bun.serve({ port: 0, idleTimeout: 0, fetch: (request) => calls.fetch(request) })
   const { run } = await import("../src/app")
+  const ready = Promise.withResolvers<void>()
   const task = Effect.runPromise(
     run({
       app: { name: "test", version: "test", channel: "test" },
@@ -76,11 +78,12 @@ test("an expanded background shell keeps its 1 MiB tail on a whole character", a
       },
       packages: { prepare: async () => ({ directory: "" }) },
       args: { sessionID: session.id },
-      terminalHandoff: async () => ({ renderer: setup.renderer, mode: "dark", complete: () => {} }),
+      terminalHandoff: async () => ({ renderer: setup.renderer, mode: "dark", complete: ready.resolve }),
       log: () => {},
     }).pipe(Effect.provide(Global.layerWith({ state: state.path })), Effect.provide(FileSystem.layerNoop({}))),
   )
   try {
+    await Promise.race([ready.promise, task])
     await waitForHighlightedFrame(setup, (frame) => frame.includes("Started it"))
     const row = setup
       .captureCharFrame()
@@ -97,13 +100,8 @@ test("an expanded background shell keeps its 1 MiB tail on a whole character", a
 })
 
 async function waitForText(root: Renderable, matches: (text: string) => boolean) {
-  const deadline = Date.now() + 5_000
-  while (Date.now() < deadline) {
-    const found = texts(root).find(matches)
-    if (found !== undefined) return found
-    await Bun.sleep(10)
-  }
-  throw new Error("Timed out waiting for shell output")
+  await until(() => texts(root).some(matches))
+  return texts(root).find(matches)!
 }
 
 function texts(node: Renderable): string[] {

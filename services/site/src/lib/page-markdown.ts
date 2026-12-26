@@ -6,7 +6,7 @@ import { changelogEntryPageMarkdown, changelogMarkdown } from "~/lib/changelog-m
 import { areaKeys, changelogEntryView, changelogView, type ChangelogView } from "~/lib/changelog-notes"
 import { fontMarkdown } from "~/lib/font-content"
 import { homeMarkdown } from "~/lib/home-markdown"
-import { route, type Locale } from "~/lib/language"
+import { consoleRoute, route, type Locale } from "~/lib/language"
 import { legalMarkdown } from "~/lib/legal"
 import { legalHubMarkdown } from "~/lib/legal-documents"
 import { privacyPolicy } from "~/lib/legal/privacy-policy"
@@ -135,7 +135,9 @@ export async function markdownContext(
   const releases = page?.changelog || page?.releases ? (await loadChangelog()).releases : []
   return {
     t: translator(locale),
+    locale,
     route: (path) => route(locale, path),
+    consoleRoute: (path) => consoleRoute(locale, path),
     changelog: page?.changelog?.(releases, query),
     releases: page?.releases ? releases : undefined,
   }

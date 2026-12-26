@@ -1,8 +1,8 @@
 //! Lists commands reachable from the active keymap.
 
-use crate::dialog::{DialogCx, DialogKeymap, DialogOptions, Dialogs};
+use crate::dialog::{DIALOG_LIST_INSET, DialogCx, DialogKeymap, Dialogs};
 use crate::keymap::COMMAND_PALETTE_COMMAND;
-use crate::select::{SelectOption, SelectProps, select};
+use crate::select::{Select, SelectOption, SelectProps, select};
 use opentui::prelude::*;
 use std::rc::Rc;
 
@@ -55,12 +55,31 @@ pub fn command_options(keymap: &Rc<DialogKeymap>, run: Option<&Run>) -> Vec<(Sel
         .collect()
 }
 
-/// Settings rows appear only while filtering.
-pub fn palette(cx: &Rc<DialogCx>, settings: Vec<SelectOption<String>>, run: Option<&Run>) -> View {
+/// Rows a caller finds from the filter itself, shown before the commands while filtering.
+pub trait Lookup {
+    fn options(&self, filter: &str) -> Vec<SelectOption<String>>;
+    fn on_filter(self: Rc<Self>, filter: &str);
+    /// Shown in place of `No results found`.
+    fn no_match(&self) -> &'static str;
+}
+
+/// Settings and `lookup`'s rows appear only while filtering.
+pub fn palette(
+    cx: &Rc<DialogCx>,
+    settings: Vec<SelectOption<String>>,
+    run: Option<&Run>,
+    lookup: Option<Rc<dyn Lookup>>,
+) -> (View, Select<String>) {
     let commands = command_options(&cx.keymap, run);
+    let found = lookup.clone();
     let options = Rc::new(move |filter: &str| {
         if !filter.is_empty() {
-            return commands.iter().map(|(option, _)| option.clone()).chain(settings.iter().cloned()).collect();
+            return found
+                .iter()
+                .flat_map(|lookup| lookup.options(filter))
+                .chain(commands.iter().map(|(option, _)| option.clone()))
+                .chain(settings.iter().cloned())
+                .collect();
         }
         let suggested = commands.iter().filter(|(_, suggested)| *suggested).map(|(option, _)| {
             let mut option = option.clone();
@@ -75,10 +94,18 @@ pub fn palette(cx: &Rc<DialogCx>, settings: Vec<SelectOption<String>>, run: Opti
     props.title_placeholder = Some("Search commands".into());
     props.flat = true;
     props.filter_threshold = 0.7;
-    select(cx, props).0
-}
-
-/// Opens the palette in place of any open dialog.
-pub fn show(dialogs: &Dialogs, settings: Vec<SelectOption<String>>, run: Option<Run>) {
-    dialogs.replace(move |cx| palette(cx, settings.clone(), run.as_ref()), None, DialogOptions::default());
+    if let Some(lookup) = lookup {
+        let (app, theme) = (cx.app.clone(), cx.theme.clone());
+        props.on_filter = Some(Rc::new({
+            let lookup = lookup.clone();
+            move |filter: &str| lookup.clone().on_filter(filter)
+        }));
+        props.no_match_view = Some(Rc::new(move || {
+            View::new(&app)
+                .padding_x(DIALOG_LIST_INSET)
+                .child(&Text::new(&app, lookup.no_match()).fg(theme.text.muted))
+                .as_any()
+        }));
+    }
+    select(cx, props)
 }

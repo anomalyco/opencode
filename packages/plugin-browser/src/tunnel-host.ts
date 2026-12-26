@@ -3,6 +3,7 @@ export * as BrowserTunnelHost from "./tunnel-host.js"
 import type { Location } from "@opencode/schema/location"
 import type { Session } from "@opencode/schema/session"
 import { Context, type Effect } from "effect"
+import type { PinStore } from "./egress-policy.js"
 
 export const STREAM_CAPABILITY = "tunnel.ws.v1" as const
 export const BROWSER_TUNNEL_PATH = "/api/experimental/browser/tunnel" as const
@@ -47,6 +48,8 @@ export interface IssuedTicket {
 export interface Interface {
   readonly enabled: Effect.Effect<boolean>
   readonly reservedLocalPorts: () => ReadonlySet<number>
+  /** Process-wide sticky pin store shared across all Locations (separate public & local capacities). */
+  readonly pinStore?: PinStore
   readonly issueTicket: (binding: TicketBinding) => Effect.Effect<IssuedTicket>
   readonly revokeAttachment: (sessionID: Session.ID, connectionID: string, generation: number) => Effect.Effect<void>
 }

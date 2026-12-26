@@ -10,10 +10,11 @@ import { Environment } from "../environment/index.js"
 import { Location } from "../location.js"
 import { Ripgrep } from "../ripgrep.js"
 import { RelativePath } from "../schema.js"
+import { UnavailableError } from "./error.js"
 import { Protected } from "./protected.js"
 
 export interface Interface {
-  readonly find: (input: FileSystem.FindInput) => Effect.Effect<FileSystem.Entry[]>
+  readonly find: (input: FileSystem.FindInput) => Effect.Effect<FileSystem.Entry[], UnavailableError>
 }
 
 export interface Options {
@@ -36,7 +37,8 @@ function search(index: ReturnType<typeof emptyIndex>, input: FileSystem.FindInpu
       : input.type === "directory"
         ? Array.from(index.directories.values())
         : [...index.files.values(), ...index.directories.values()]
-  const result = fuzzysort.go(input.query, items, { limit: input.limit ?? 50 })
+  // `all` lists entries for an empty query (e.g. a bare `@`), as the fff backend does.
+  const result = fuzzysort.go(input.query, items, { limit: input.limit ?? 50, all: true })
   // Targets are owned by the current location index. The only global fuzzysort
   // state left is its query cache, which must not retain every query forever.
   fuzzysort.cleanup()
@@ -58,7 +60,7 @@ const ripgrepLayer = Layer.effect(
     const ripgrep = yield* Ripgrep.Service
     const scope = yield* Scope.Scope
     const clock = yield* Clock.Clock
-    const sep = (environment.path ?? path).sep
+    const sep = environment.path.sep
     const home = environment.local && Protected.isHome(location.directory)
     let index = emptyIndex()
     let initialized = false
@@ -109,10 +111,12 @@ const ripgrepLayer = Layer.effect(
     })
     return Service.of({
       find: (input) =>
-        Effect.gen(function* () {
-          yield* refresh
-          return search(index, input, sep)
-        }),
+        environment.rg
+          ? Effect.gen(function* () {
+              yield* refresh
+              return search(index, input, sep)
+            })
+          : Effect.fail(new UnavailableError({ message: "Search is not available in this environment" })),
     })
   }),
 )
@@ -212,7 +216,7 @@ export const makeFffLayer = (create: CreatePicker) =>
             return items
               .sort((a, b) => b.score - a.score || a.path.length - b.path.length)
               .map((item) => {
-                const relative = item.path.replaceAll("\\", "/").replace(/\/$/, "")
+                const relative = (path.sep === "\\" ? item.path.replaceAll("\\", "/") : item.path).replace(/\/$/, "")
                 return FileSystem.Entry.make({
                   path: RelativePath.make(relative + (item.type === "directory" ? path.sep : "")),
                   type: item.type,

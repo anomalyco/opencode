@@ -1,5 +1,6 @@
 // Message Actions from the timeline (#65903): the search box sits in the title row, and typing filters the actions;
-// escape closes the dialog.
+// escape closes the dialog. Choosing the prompt jumps to it (#71385); the rows fit the view, so TS only shows "Jump to
+// latest" (O89).
 import { assistant, defineApp, session, user } from "../../lib/app"
 
 export default defineApp({
@@ -26,8 +27,12 @@ export default defineApp({
     { checkpoint: "actions", until: "Search actions" },
     { type: "fork" },
     // The typed query in the title row; the cells show that only Fork stays listed.
-    { checkpoint: "filtered", until: "fork" },
+    { checkpoint: "filtered", until: "fork", deviation: [{ file: "O89-jump-in-short-transcript", cells: 325 }] },
     { keys: ["escape"] },
-    { checkpoint: "closed", until: "drops the last token" },
+    {
+      checkpoint: "closed",
+      until: "drops the last token",
+      deviation: [{ file: "O89-jump-in-short-transcript", cells: 354 }],
+    },
   ],
 })

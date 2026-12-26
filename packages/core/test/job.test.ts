@@ -1,9 +1,17 @@
 import { describe, expect } from "bun:test"
 import { Database } from "@opencode/core/database/database"
+import { DatabaseMigration } from "@opencode/core/database/migration"
 import jobMigration from "@opencode/core/database/migration/20261030054400_job"
+import { CodeModeAgents } from "@opencode/core/codemode/agents"
 import { CodeModeJob } from "@opencode/core/codemode/job"
 import { Flag } from "@opencode/core/flag"
+import { Bus } from "@opencode/core/bus"
 import { Job } from "@opencode/core/job"
+import { JobList } from "@opencode/core/job/list"
+import { RecoverySchema } from "@opencode/core/job/recovery"
+import { VideoID } from "@opencode/schema/generate"
+import { ShellPersistent } from "@opencode/schema/shell-persistent"
+import { Job as JobSchema } from "@opencode/schema/job"
 import type { Tool } from "@opencode/core/tool"
 import { ToolOutput } from "@opencode/core/tool-output"
 import { JobTable } from "@opencode/core/job/sql"
@@ -13,12 +21,16 @@ import { Integration } from "@opencode/core/integration"
 import { LayerNode } from "@opencode/util/effect/layer-node"
 import { Global } from "@opencode/util/global"
 import { eq, like } from "drizzle-orm"
-import { Cause, Deferred, Effect, Exit, Fiber, Scope } from "effect"
+import { Cause, DateTime, Deferred, Effect, Exit, Fiber, Schema, Scope, Stream } from "effect"
 import { SessionMessage } from "@opencode/core/session/message"
 import { SessionSchema } from "@opencode/core/session/schema"
 import { testEffect } from "./lib/effect"
 
-const it = testEffect(AppNodeBuilder.build(LayerNode.group([Job.node, Database.node, Global.node])))
+const it = testEffect(AppNodeBuilder.build(LayerNode.group([Job.node, Bus.node, Database.node, Global.node])))
+const testFlags = {
+  current: () => Flag.resolve({ entries: [], channel: "latest", overrides: "full_codemode" }),
+  enabled: () => Effect.succeed(true),
+} as unknown as Flag.Interface
 
 describe("Job", () => {
   it.live("tracks process-local work through explicit observation", () =>
@@ -163,6 +175,28 @@ describe("Job", () => {
         output: "replacement output",
       })
       expect(yield* Deferred.isDone(finalized)).toBe(true)
+    }),
+  )
+
+  it.live("keeps a same-ID replacement blocked when the cancelled job's waiter exits", () =>
+    Effect.gen(function* () {
+      const jobs = yield* Job.Service
+      const id = "job_reused"
+      const sessionID = SessionSchema.ID.make("ses_parent")
+      yield* jobs.start({ id, type: "original", run: Effect.never })
+
+      // Register first so the replacement can block before the original waiter's cleanup.
+      const replacement = yield* jobs.wait({ id }).pipe(
+        Effect.andThen(jobs.start({ id, type: "replacement", run: Effect.never })),
+        Effect.andThen(jobs.block({ id, sessionID })),
+        Effect.forkChild({ startImmediately: true }),
+      )
+      const original = yield* jobs.block({ id, sessionID }).pipe(Effect.forkChild({ startImmediately: true }))
+      yield* jobs.cancel(id)
+      expect(yield* Fiber.join(original)).toMatchObject({ type: "finished", info: { status: "cancelled" } })
+      expect(yield* jobs.backgroundAll({ sessionID })).toMatchObject([{ id, type: "replacement" }])
+      expect(yield* Fiber.join(replacement)).toMatchObject({ type: "backgrounded" })
+      yield* jobs.cancel(id)
     }),
   )
 
@@ -511,6 +545,29 @@ describe("Job", () => {
       yield* jobs.cancel("shell_cancel_one")
       yield* jobs.cancelSession(SessionSchema.ID.make("ses_cancel_hook"))
       expect(cancelled).toEqual(["shell_cancel_one", "shell_cancel_session"])
+      // A quiet cancel runs the hook too, and its work still sees a caller cancel as it stops (a subagent interrupts its
+      // child on that). The job is marked so no notice follows, and it leaves no outbox row or entry.
+      const seen: boolean[] = []
+      const quiet = yield* jobs.start({
+        id: "shell_cancel_quiet",
+        type: "shell",
+        recovery: {
+          kind: "shell",
+          sessionID: SessionSchema.ID.make("ses_cancel_hook"),
+          shellID: "shell_cancel_quiet",
+          command: "x",
+        },
+        run: Effect.never.pipe(
+          Effect.onInterrupt(() => jobs.isCancelled("shell_cancel_quiet").pipe(Effect.map((c) => void seen.push(c)))),
+        ),
+        cancel: Effect.sync(() => void cancelled.push("shell_cancel_quiet")),
+      })
+      yield* jobs.background(quiet.id)
+      expect(yield* jobs.cancel(quiet.id, { quiet: true })).toMatchObject({ status: "cancelled", quiet: true })
+      expect(cancelled).toContain("shell_cancel_quiet")
+      expect(seen).toEqual([true])
+      expect(yield* jobs.get(quiet.id)).toBeUndefined()
+      expect((yield* jobs.pendingBackground).map((job) => job.id)).not.toContain(quiet.id)
     }),
   )
 
@@ -757,6 +814,63 @@ describe("Job", () => {
     }),
   )
 
+  it.live("publishes generic Job.Progress on experimental.job.updated and backgroundJobs with dedup", () =>
+    Effect.gen(function* () {
+      const jobs = yield* Job.Service
+      const bus = yield* Bus.Service
+      const latch = yield* Deferred.make<void>()
+      const seen: Array<JobSchema.Info> = []
+      yield* bus.subscribe(JobSchema.Event.Updated).pipe(
+        Stream.runForEach((event) =>
+          Effect.sync(() => {
+            seen.push(event.data.info)
+          }),
+        ),
+        Effect.forkScoped({ startImmediately: true }),
+      )
+      const videoID = VideoID.create()
+      const job = yield* jobs.start({
+        id: videoID,
+        type: "generate_video",
+        title: "Ocean waves",
+        background: true,
+        recovery: {
+          kind: "video",
+          sessionID: SessionSchema.ID.make("ses_progress"),
+          path: "/tmp/waves.mp4",
+          videoID,
+        },
+        run: Deferred.await(latch).pipe(Effect.as("done")),
+      })
+
+      const step1: JobSchema.Progress = {
+        progress: 0.4,
+        message: "12s rendered · Window 2/5",
+        phase: "rendering",
+        etaSeconds: 45,
+        previews: ["https://cdn.example/p0.mp4"],
+      }
+      yield* jobs.progress(job.id, step1)
+      // Identical snapshot must not emit a duplicate update.
+      yield* jobs.progress(job.id, { ...step1, previews: ["https://cdn.example/p0.mp4"] })
+      yield* jobs.progress(job.id, { progress: 2, total: 4, message: "Refining 2 of 4", phase: "refining", etaSeconds: 15 })
+
+      const listed = yield* jobs.backgroundJobs
+      expect(listed).toMatchObject([
+        {
+          kind: "video",
+          id: videoID,
+          progress: { progress: 2, total: 4, message: "Refining 2 of 4", phase: "refining", etaSeconds: 15 },
+        },
+      ])
+      yield* Effect.yieldNow
+      expect(seen.filter((item) => item.id === videoID && item.progress !== undefined)).toHaveLength(2)
+
+      yield* Deferred.succeed(latch, undefined)
+      yield* jobs.wait({ id: job.id })
+    }),
+  )
+
   it.live("persists a background marker before forking background work", () =>
     Effect.gen(function* () {
       const jobs = yield* Job.Service
@@ -900,7 +1014,7 @@ describe("Job", () => {
         })
         .run()
 
-      yield* db.transaction((tx) => jobMigration.up(tx))
+      yield* db.transaction((tx) => DatabaseMigration.execute(jobMigration, tx))
 
       expect(yield* db.select().from(KVTable).where(like(KVTable.key, "job.background/%")).all()).toEqual([])
       expect(yield* jobs.pendingBackground).toMatchObject([
@@ -922,7 +1036,7 @@ describe("Job", () => {
       const scope = yield* Scope.Scope
       const sessionID = SessionSchema.ID.make("ses_codemode_background")
       const run = yield* CodeModeJob.make(jobs, () => Effect.die("no notice expected"), scope).pipe(
-        Effect.provideService(Flag.Service, { enabled: () => Effect.succeed(true) } as unknown as Flag.Interface),
+        Effect.provideService(Flag.Service, testFlags),
         Effect.provideService(ToolOutput.Service, {
           truncate: Effect.succeed,
           save: () => Effect.succeed(""),
@@ -964,5 +1078,201 @@ describe("Job", () => {
 
       expect(progress.filter((update) => update.files).map((update) => (update.files as unknown[]).length)).toEqual([1])
     }),
+  )
+
+  it.live("sends no notice for a Code Mode script whose worker closed before it settled", () =>
+    Effect.gen(function* () {
+      const jobs = yield* Job.Service
+      const scope = yield* Scope.Scope
+      const sessionID = SessionSchema.ID.make("ses_codemode_closed_worker")
+      const notices: Array<string> = []
+      const run = yield* CodeModeJob.make(
+        jobs,
+        (input) =>
+          Effect.sync(() => notices.push(input.text)).pipe(
+            Effect.as({
+              type: "synthetic" as const,
+              payload: { text: input.text, description: input.description, metadata: input.metadata },
+              delivery: "queue" as const,
+              id: input.id ?? SessionMessage.ID.create(),
+              sessionID: input.sessionID,
+              time: { created: DateTime.makeUnsafe(0) },
+            }),
+          ),
+        scope,
+      ).pipe(
+        Effect.provideService(Flag.Service, testFlags),
+        Effect.provideService(ToolOutput.Service, {
+          truncate: Effect.succeed,
+          save: () => Effect.succeed(""),
+        } as unknown as ToolOutput.Interface),
+      )
+      if (!run) throw new Error("expected a Code Mode job runner")
+      const gate = yield* Deferred.make<void>()
+      CodeModeAgents.openWorker(sessionID)
+      yield* Effect.addFinalizer(() => Effect.sync(() => CodeModeAgents.releaseWorker(sessionID)))
+      yield* run(
+        { sessionID, progress: () => Effect.void } as unknown as Tool.Context,
+        () =>
+          Deferred.await(gate).pipe(
+            Effect.as({
+              content: [{ type: "text" as const, text: "done" }],
+              output: "done",
+            } as unknown as Tool.NormalizedResult),
+          ),
+        { background: true },
+      )
+      const waiting = yield* CodeModeJob.waitBackground(sessionID).pipe(Effect.forkChild({ startImmediately: true }))
+      CodeModeAgents.releaseWorker(sessionID)
+      yield* Deferred.succeed(gate, undefined)
+      // The delivery ran and settled the job, but a closed worker must not be woken by its notice.
+      expect(yield* Fiber.join(waiting)).toBe(true)
+      expect(notices).toEqual([])
+    }),
+  )
+})
+
+describe("Job quiescence helpers", () => {
+  it.live("tracks unacknowledged background jobs and resolves acknowledged on completeBackground and cancel", () =>
+    Effect.gen(function* () {
+      const jobs = yield* Job.Service
+      const latch = yield* Deferred.make<void>()
+      const recovery = {
+        kind: "shell" as const,
+        sessionID: SessionSchema.ID.make("ses_ack_shell"),
+        shellID: "sh_ack",
+        command: "bun test",
+      }
+      const job = yield* jobs.start({
+        id: recovery.shellID,
+        type: "shell",
+        recovery,
+        background: true,
+        run: Deferred.await(latch).pipe(Effect.as("done")),
+      })
+      if (!job.notificationID) return yield* Effect.die("background marker missing")
+      const acknowledged = yield* jobs.acknowledged(job.id)
+      expect(acknowledged).toBeDefined()
+      expect(yield* jobs.unacknowledgedBackground).toEqual([{ id: job.id, recovery }])
+      yield* jobs.completeBackground(job.notificationID)
+      expect(yield* Deferred.isDone(acknowledged!)).toBe(true)
+      expect(yield* jobs.unacknowledgedBackground).toEqual([])
+      yield* Deferred.succeed(latch, undefined)
+      yield* jobs.wait({ id: job.id })
+
+      const cancelJob = yield* jobs.start({
+        id: "sh_ack_cancel",
+        type: "shell",
+        recovery: { kind: "shell", sessionID: recovery.sessionID, shellID: "sh_ack_cancel", command: "serve" },
+        background: true,
+        run: Effect.never,
+      })
+      const cancelledAck = yield* jobs.acknowledged(cancelJob.id)
+      expect(cancelledAck).toBeDefined()
+      yield* jobs.cancel(cancelJob.id)
+      expect(yield* Deferred.isDone(cancelledAck!)).toBe(true)
+      expect(yield* jobs.unacknowledgedBackground).toEqual([])
+    }),
+  )
+
+  it.live("keeps a held job running when its run completes until its notification is acknowledged", () =>
+    Effect.gen(function* () {
+      const jobs = yield* Job.Service
+      const latch = yield* Deferred.make<void>()
+      const job = yield* jobs.start({
+        id: "sh_held_settle",
+        type: "shell",
+        recovery: {
+          kind: "shell",
+          sessionID: SessionSchema.ID.make("ses_held_settle"),
+          shellID: "sh_held_settle",
+          command: "serve",
+        },
+        background: true,
+        run: Deferred.await(latch).pipe(Effect.as("")),
+      })
+      if (!job.notificationID) return yield* Effect.die("background marker missing")
+      yield* jobs.hold(job.id)
+      yield* Deferred.succeed(latch, undefined)
+      yield* Effect.yieldNow
+      expect((yield* jobs.get(job.id))?.status).toBe("running")
+      yield* jobs.completeBackground(job.notificationID)
+      yield* jobs.wait({ id: job.id })
+      expect(yield* jobs.get(job.id)).toBeUndefined()
+    }),
+  )
+})
+
+describe("Job shell persistent marker", () => {
+  it.live(
+    "round-trips persistent through recovery, Job.Shell, listing and markBackground, and decodes legacy rows",
+    () =>
+      Effect.gen(function* () {
+        const sessionID = SessionSchema.ID.make("ses_persistent_shell")
+        const legacyRecovery = Schema.decodeUnknownSync(RecoverySchema)({
+          kind: "shell",
+          sessionID,
+          shellID: "sh_legacy",
+          command: "serve",
+        })
+        expect(legacyRecovery).toEqual({
+          kind: "shell",
+          sessionID,
+          shellID: "sh_legacy",
+          command: "serve",
+        })
+        expect(ShellPersistent.isMarked(legacyRecovery)).toBe(false)
+        const markedRecovery = Schema.decodeUnknownSync(RecoverySchema)({
+          ...legacyRecovery,
+          persistent: true,
+        })
+        expect(ShellPersistent.isMarked(markedRecovery)).toBe(true)
+
+        const legacyJob = Schema.decodeUnknownSync(JobSchema.Shell)({
+          kind: "shell",
+          id: "sh_legacy",
+          sessionID,
+          status: "running",
+          time: { started: 1 },
+          shellID: "sh_legacy",
+          command: "serve",
+        })
+        expect(legacyJob).not.toHaveProperty("persistent")
+        expect(Schema.decodeUnknownSync(JobSchema.Shell)({ ...legacyJob, persistent: true })).toMatchObject({
+          persistent: true,
+        })
+
+        const info = { id: "sh_legacy", type: "shell", status: "running" as const, started_at: 1 }
+        expect(JobList.item(info, legacyRecovery)).not.toHaveProperty("persistent")
+        expect(JobList.item(info, markedRecovery)).toMatchObject({ kind: "shell", persistent: true })
+
+        const jobs = yield* Job.Service
+        const gate = yield* Deferred.make<void>()
+        const job = yield* jobs.start({
+          id: "sh_persist_background",
+          type: "shell",
+          recovery: {
+            kind: "shell",
+            sessionID,
+            shellID: "sh_persist_background",
+            command: "serve",
+            persistent: true,
+          },
+          run: Deferred.await(gate).pipe(Effect.as("done")),
+        })
+        yield* jobs.background(job.id)
+        expect((yield* jobs.backgroundJobs).find((item) => item.id === job.id)).toMatchObject({
+          kind: "shell",
+          persistent: true,
+        })
+        expect(yield* jobs.pendingBackground).toMatchObject([
+          {
+            id: job.id,
+            recovery: { kind: "shell", shellID: "sh_persist_background", persistent: true },
+          },
+        ])
+        yield* Deferred.succeed(gate, undefined)
+        yield* jobs.wait({ id: job.id })
+      }),
   )
 })

@@ -51,6 +51,11 @@ impl ReadState {
         }
     }
 
+    /// Retires any cached or in-flight load, so a queued replacement does not run and the next caller starts fresh.
+    pub(crate) fn forget(&mut self) {
+        *self = ReadState::Idle;
+    }
+
     pub(crate) fn invalidate(&mut self) {
         match self {
             ReadState::Done => *self = ReadState::Idle,
@@ -70,7 +75,7 @@ impl ReadState {
 
 /// The reads of one session, in its record.
 #[derive(Default)]
-pub(crate) struct SessionReads([ReadState; 7]);
+pub(crate) struct SessionReads([ReadState; 5]);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) enum SessionRead {
@@ -80,8 +85,6 @@ pub(crate) enum SessionRead {
     Pending,
     /// The newest transcript page.
     Messages,
-    Permissions,
-    Forms,
     /// The running jobs of the tree under the session.
     Jobs,
 }
@@ -120,9 +123,13 @@ pub(crate) enum ReadKey {
     Session(SessionKey, SessionRead),
     Location(LocationKey),
     Catalog(Catalog, LocationKey),
-    /// The forms of [`crate::forms::GLOBAL`] at a location.
-    GlobalForms(LocationKey),
+    /// The permission requests that wait at a location.
+    Permissions(LocationKey),
+    /// The forms that wait at a location.
+    Forms(LocationKey),
     Projects,
+    /// Trailing refetch of a session's indexed media assets.
+    Assets(SessionKey),
 }
 
 /// A keyed read named by what it reads, for a caller without its key.
@@ -131,7 +138,8 @@ pub(crate) enum Read<'a> {
     Session(&'a str, SessionRead),
     Location(&'a Location),
     Catalog(Catalog, &'a Location),
-    GlobalForms(&'a Location),
+    Permissions(&'a Location),
+    Forms(&'a Location),
     Projects,
 }
 
@@ -142,7 +150,8 @@ impl State {
             Read::Session(id, read) => ReadKey::Session(self.sessions.entry(id), read),
             Read::Location(at) => ReadKey::Location(self.intern(at)),
             Read::Catalog(catalog, at) => ReadKey::Catalog(catalog, self.intern(at)),
-            Read::GlobalForms(at) => ReadKey::GlobalForms(self.intern(at)),
+            Read::Permissions(at) => ReadKey::Permissions(self.intern(at)),
+            Read::Forms(at) => ReadKey::Forms(self.intern(at)),
             Read::Projects => ReadKey::Projects,
         }
     }
@@ -176,7 +185,8 @@ impl State {
             Read::Session(id, read) => ReadKey::Session(self.sessions.key(id)?, read),
             Read::Location(at) => ReadKey::Location(location(at)?),
             Read::Catalog(catalog, at) => ReadKey::Catalog(catalog, location(at)?),
-            Read::GlobalForms(at) => ReadKey::GlobalForms(location(at)?),
+            Read::Permissions(at) => ReadKey::Permissions(location(at)?),
+            Read::Forms(at) => ReadKey::Forms(location(at)?),
             Read::Projects => ReadKey::Projects,
         })
     }
@@ -212,13 +222,14 @@ impl State {
         }
     }
 
-    /// The queued load `token` of `key` begins: the one it replaced settled.
-    pub(crate) fn resume_read(&mut self, key: ReadKey, token: u64) {
-        if let Some(ReadState::Loading { token: current, phase }) = self.read_state_mut(key)
-            && *current == token
-        {
-            *phase = Phase::Running;
+    /// The queued load `token` of `key` begins: the one it replaced settled. Returns false if the load was retired.
+    pub(crate) fn resume_read(&mut self, key: ReadKey, token: u64) -> bool {
+        let Some(ReadState::Loading { token: current, phase }) = self.read_state_mut(key) else { return false };
+        if *current != token {
+            return false;
         }
+        *phase = Phase::Running;
+        true
     }
 
     /// Settles the load `token` of `key`; see [`ReadState::settle`].
@@ -259,10 +270,11 @@ impl State {
         self.reads.values_mut().for_each(ReadState::invalidate);
     }
 
-    /// Invalidates every catalog read.
-    pub(crate) fn invalidate_catalogs(&mut self) {
+    /// Invalidates the reads a change before the first event stream can have overtaken unheard: the catalogs, and what
+    /// waits at a location.
+    pub(crate) fn invalidate_unheard(&mut self) {
         for (key, state) in &mut self.reads {
-            if matches!(key, ReadKey::Catalog(..)) {
+            if matches!(key, ReadKey::Catalog(..) | ReadKey::Permissions(_) | ReadKey::Forms(_)) {
                 state.invalidate();
             }
         }

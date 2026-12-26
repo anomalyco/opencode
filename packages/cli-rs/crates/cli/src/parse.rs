@@ -5,6 +5,7 @@ use std::collections::HashMap;
 use crate::args::{
     Arg, BUILTINS, Check, Cli, Count, Default, Flag, GlobalArgs, Kind, Param, ROOT, ServerFlags, Shell, Spec,
 };
+use crate::commands::pair::is_loopback;
 
 pub enum Outcome {
     /// `--help`: the help of the selected command.
@@ -701,6 +702,9 @@ fn one(name: &str, kind: Kind, check: Check, what: &str, raw: &str) -> Result<Pa
         (Check::ServerUrl, Parsed::Text(text)) => {
             server_url(text).map(Parsed::Text).map_err(|expected| invalid(raw, expected))
         }
+        (Check::ServerHost, Parsed::Text(text)) => {
+            server_host(text).map(Parsed::Text).map_err(|expected| invalid(raw, expected))
+        }
         _ => Ok(parsed),
     }
 }
@@ -762,6 +766,24 @@ fn server_url(value: &str) -> Result<String, &'static str> {
         return Err(error);
     }
     Ok(url.as_str().trim_end_matches('/').to_string())
+}
+
+// A bare host gets https://, except a loopback one: guessing http:// for a remote host would send the password in
+// cleartext. Looks for "://", as "localhost:4096" parses as a URL with the scheme "localhost".
+fn server_host(value: &str) -> Result<String, &'static str> {
+    let error = "Expected an http(s) server URL or a host such as example.com";
+    let parse = |url: &str| {
+        opencode_api::js::parse_url(url).map_err(|parse| match parse {
+            opencode_api::js::UrlError::NonAsciiHost(_) => opencode_api::js::ASCII_HOST,
+            _ => error,
+        })
+    };
+    if value.contains("://") {
+        return if matches!(parse(value)?.scheme(), "http" | "https") { Ok(value.into()) } else { Err(error) };
+    }
+    let url = parse(&format!("http://{value}"))?;
+    let loopback = is_loopback(url.host_str().unwrap_or_default());
+    Ok(format!("{}://{value}", if loopback { "http" } else { "https" }))
 }
 
 /// `CliError.InvalidValue`'s message.

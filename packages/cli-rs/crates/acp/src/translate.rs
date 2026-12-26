@@ -117,6 +117,8 @@ pub struct TurnState {
     /// Background shells that will wake their session, with the inbox ID of their notice once it is queued.
     pub shells: HashMap<String, Option<String>>,
     pub asks: HashSet<String>,
+    /// Text and reasoning streamed so far per part, so the authoritative `.ended` snapshot only adds what deltas missed.
+    pub streamed: IndexMap<(PartKind, String, i64), String>,
     pub finish: Option<SessionMessageAssistantFinish>,
     pub usage: Option<Usage>,
     pub step_error: Option<SessionStructuredError>,
@@ -170,6 +172,22 @@ struct ToolRef<'a>(&'a str, &'a str);
 impl Equivalent<(SessionID, String)> for ToolRef<'_> {
     fn equivalent(&self, key: &(SessionID, String)) -> bool {
         self.0 == key.0.as_str() && self.1 == key.1
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum PartKind {
+    Text,
+    Reasoning,
+}
+
+/// A streamed part's key borrowed from an event, to avoid allocating on every delta.
+#[derive(Hash)]
+struct PartRef<'a>(PartKind, &'a str, i64);
+
+impl Equivalent<(PartKind, String, i64)> for PartRef<'_> {
+    fn equivalent(&self, key: &(PartKind, String, i64)) -> bool {
+        self.0 == key.0 && self.1 == key.1 && self.2 == key.2
     }
 }
 
@@ -293,6 +311,8 @@ pub fn failure(state: &TurnState) -> Option<Failure> {
             .to_owned(),
         service: Some("session".to_owned()),
         error_name: Some(error.r#type.clone()),
+        status: error.status,
+        retry_after_ms: error.retry_after_ms,
     })
 }
 
@@ -474,12 +494,55 @@ fn session_event<'a>(
         }
         V2Event::SessionTextDelta(delta) => {
             let data = &delta.data;
+            push_streamed(
+                &mut state.streamed,
+                PartKind::Text,
+                data.assistant_message_id.as_str(),
+                data.ordinal,
+                &data.delta,
+            );
             Kind::AgentMessageChunk(chunk(Id::Message(data.assistant_message_id.as_str()), &data.delta)).into()
         }
         V2Event::SessionReasoningDelta(delta) => {
             let data = &delta.data;
+            push_streamed(
+                &mut state.streamed,
+                PartKind::Reasoning,
+                data.assistant_message_id.as_str(),
+                data.ordinal,
+                &data.delta,
+            );
             Kind::AgentThoughtChunk(chunk(Id::Reasoning(data.assistant_message_id.as_str(), data.ordinal), &data.delta))
                 .into()
+        }
+        // The ended snapshot is authoritative: send whatever it adds beyond the streamed deltas.
+        // A snapshot that rewrites streamed text cannot be retracted live, so only a pure extension is sent.
+        V2Event::SessionTextEnded(ended) => {
+            let data = &ended.data;
+            let streamed =
+                state.streamed.swap_remove(&PartRef(PartKind::Text, data.assistant_message_id.as_str(), data.ordinal));
+            match data.text.strip_prefix(streamed.as_deref().unwrap_or("")) {
+                Some(missing) if !missing.is_empty() => {
+                    Kind::AgentMessageChunk(chunk(Id::Message(data.assistant_message_id.as_str()), missing)).into()
+                }
+                _ => return Folded::default(),
+            }
+        }
+        V2Event::SessionReasoningEnded(ended) => {
+            let data = &ended.data;
+            let streamed = state.streamed.swap_remove(&PartRef(
+                PartKind::Reasoning,
+                data.assistant_message_id.as_str(),
+                data.ordinal,
+            ));
+            match data.text.strip_prefix(streamed.as_deref().unwrap_or("")) {
+                Some(missing) if !missing.is_empty() => Kind::AgentThoughtChunk(chunk(
+                    Id::Reasoning(data.assistant_message_id.as_str(), data.ordinal),
+                    missing,
+                ))
+                .into(),
+                _ => return Folded::default(),
+            }
         }
         V2Event::SessionToolInputStarted(started) => {
             let data = &started.data;
@@ -578,7 +641,9 @@ fn session_of(event: &V2Event) -> Option<&str> {
         SessionCompactionEnded,
         SessionCompactionFailed,
         SessionTextDelta,
+        SessionTextEnded,
         SessionReasoningDelta,
+        SessionReasoningEnded,
         SessionToolInputStarted,
         SessionToolCalled,
         SessionToolProgress,
@@ -597,6 +662,20 @@ fn with_diff<'a>(output: Output<'a>, source: &DiffSource) -> Output<'a> {
 
 fn new_tool(name: &str) -> Tool {
     Tool { name: name.to_owned(), input: Arc::default(), metadata: Input::new() }
+}
+
+fn push_streamed(
+    streamed: &mut IndexMap<(PartKind, String, i64), String>,
+    kind: PartKind,
+    message_id: &str,
+    ordinal: i64,
+    delta: &str,
+) {
+    if let Some(text) = streamed.get_mut(&PartRef(kind, message_id, ordinal)) {
+        text.push_str(delta);
+        return;
+    }
+    streamed.insert((kind, message_id.to_owned(), ordinal), delta.to_owned());
 }
 
 /// The tool, started now if its input did not stream.

@@ -4,33 +4,40 @@ import { ToolFailure } from "@opencode/ai/effect"
 import type { Context } from "@opencode/plugin/effect/plugin"
 import { Session } from "@opencode/schema/session"
 import { Effect, Schema } from "effect"
-import { Config } from "../../config.js"
-import { ConfigEntryObserver } from "../../config/plugin/entry-observer.js"
 import { Flag } from "../../flag.js"
 import { SessionMessage } from "../../session/message.js"
 import { SessionSearch } from "../../session/search.js"
 
 export const SearchInput = Schema.Struct({
   query: Schema.optionalKey(Schema.String).annotate({
-    description: "Distinctive keywords, names, numbers or phrases. Omit to list sessions.",
+    description: "Keywords or phrases; omit to list.",
   }),
-  scope: Schema.optionalKey(Schema.Literals(["project", "all"])).annotate({
-    description: 'Which sessions to cover: "project" (default) for this project, "all" for every project.',
+  scope: Schema.optionalKey(Schema.Literals(["all", "project"])).annotate({
+    description: 'Default "all". Ignored when sessionID or directory is set.',
   }),
   sessionID: Schema.optionalKey(Session.ID).annotate({
-    description: "Search only inside this session, in any project.",
+    description: "Limit to one session.",
   }),
   directory: Schema.optionalKey(Schema.String).annotate({
-    description: "Only sessions in this directory or below it.",
+    description: "This directory or below.",
   }),
   subagents: Schema.optionalKey(Schema.Boolean).annotate({
-    description: "When listing, include subagent sessions (default false). Searches include them by default.",
+    description: "Include subagent sessions. Defaults to true when query is set, false when listing.",
+  }),
+  sort: Schema.optionalKey(Schema.Literals(["relevance", "recent"])).annotate({
+    description: 'Search order; default "relevance" ("recent" = newest matching message first).',
+  }),
+  since: Schema.optionalKey(Schema.String).annotate({
+    description: 'At or after UTC ISO 8601, e.g. "2026-11-01" or "2026-11-01T12:00:00Z".',
+  }),
+  until: Schema.optionalKey(Schema.String).annotate({
+    description: "At or before UTC ISO 8601 (date includes full day).",
   }),
   limit: Schema.optionalKey(Schema.Int).annotate({
-    description: "Max sessions. Default 5 when searching (max 20), 20 when listing (max 100).",
+    description: "Default 5 (max 20) when searching, 20 (max 100) when listing.",
   }),
   offset: Schema.optionalKey(Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))).annotate({
-    description: "When listing, skip this many sessions.",
+    description: "List offset.",
   }),
 })
 
@@ -54,12 +61,9 @@ export const ReadInput = Schema.Struct({
 export const Plugin = {
   id: "opencode.tool.session-search",
   effect: Effect.fn("SessionSearchTools.Plugin")(function* (ctx: Context) {
-    const config = yield* Config.Service
     const search = yield* SessionSearch.Service
-    // Internal plugins are not re-run on config changes, so reload the tool transform instead.
-    const loaded = yield* ConfigEntryObserver.observe(config, ctx.event, ctx.tool.reload())
     const flags = yield* Flag.Service
-    const enabled = () => flags.resolve(loaded.entries).sqlite_fts.enabled
+    const enabled = () => flags.current().sqlite_fts.enabled
     const failure = (error: { readonly message: string }) => new ToolFailure({ message: error.message, error })
 
     yield* ctx.tool
@@ -68,13 +72,13 @@ export const Plugin = {
         editor.add({
           name: "search",
           description:
-            'Find the user\'s past sessions, in this project unless scope is "all". With query: full-text search over session titles, user and assistant messages, and compaction summaries. Matches any query word, ranked so messages with more and rarer words come first; supports "exact phrase", prefix*, AND, OR, NOT. Returns the best-matching sessions with up to 3 snippets and messageIDs each. Without query: lists sessions, most recently updated first. Filter either way by directory. Follow up with opencode.session.read({ sessionID, messageID }).',
+            'Search or list past sessions (titles, user and assistant messages, compaction summaries). Matches messages containing all query words; supports "exact phrase" and prefix*. Omit query to list newest first. Read hits with opencode.session.read({ sessionID, messageID }).',
           input: SearchInput,
           output: SessionSearch.SearchOutput,
-          options: { namespace: "opencode.session", codemode: true },
+          options: { namespace: "opencode.session", codemode: { idempotent: true } },
           execute: (input) =>
             search
-              .search({ ...input, projectID: input.scope === "all" ? undefined : ctx.location.project.id })
+              .search({ ...input, projectID: input.scope === "project" ? ctx.location.project.id : undefined })
               .pipe(
                 Effect.map((output) => ({ output })),
                 Effect.mapError(failure),
@@ -86,7 +90,7 @@ export const Plugin = {
             'Read messages from one session, including history from before compaction. With messageID (from opencode.session.search), returns messages around it; direction "before" or "after" reads only one side. Without messageID, reads the newest messages, or the oldest with direction "after". Tool calls are one-line summaries in calls unless full is true. To keep reading, pass older as messageID with direction "before", or newer with direction "after"; pages never repeat.',
           input: ReadInput,
           output: SessionSearch.ReadOutput,
-          options: { namespace: "opencode.session", codemode: true },
+          options: { namespace: "opencode.session", codemode: { idempotent: true } },
           execute: (input) =>
             search.read(input).pipe(
               Effect.map((output) => ({ output })),

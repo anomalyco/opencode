@@ -51,6 +51,8 @@ const AutoRoute = Schema.Struct({
   expires_at: Schema.Number,
   selected_model: Schema.Struct({ id: Schema.String }),
 })
+// `reroute` asks for a new pick on the next request while keeping this one if routing fails.
+type SessionRoute = { model: string; account: string; tier?: string; token?: string; until: number; reroute?: boolean }
 const JsonBody = Schema.fromJsonString(Schema.Unknown)
 const decodeBody = Schema.decodeUnknownOption(JsonBody)
 
@@ -171,8 +173,9 @@ export const GithubCopilotPlugin = define({
     const http = yield* HttpClient.HttpClient
     const outbound = yield* FetchHttpClient.Fetch
     // Each Session keeps the model Copilot's Auto router picked until its token nears expiry, the Session is compacted,
-    // or the account changes. The token unlocks the pick and its Auto discount; Copilot rejects it for any other model.
-    const routes = new Map<Session.ID, { model: string; account: string; token?: string; until: number }>()
+    // its Auto tier changes or the account changes. The token unlocks the pick and its Auto discount; Copilot rejects it
+    // for any other model.
+    const routes = new Map<Session.ID, SessionRoute>()
     // The endpoint saved at login serves requests until the first refresh reads the account's current one, so an
     // Enterprise login doesn't send its token to the public host while that refresh is still running.
     const login = yield* credentialSettings(ctx, "github-copilot", (value) =>
@@ -184,13 +187,16 @@ export const GithubCopilotPlugin = define({
         readonly baseURL?: string
         readonly token?: string
         readonly models?: CopilotModels.Snapshot
+        readonly tiers?: readonly string[]
         readonly connection?: Effect.Success<ReturnType<typeof ctx.integration.connection.active>>
       },
       active: ctx.integration.connection.active("github-copilot"),
       reload: ctx.provider.reload(),
       load: Effect.fn("GithubCopilotPlugin.load")(function* (_, options) {
         const { connection, credential } = yield* activeCredential(ctx, "github-copilot")
-        if (!connection || credential?.type !== "oauth") return { connection, value: {} }
+        const token = copilotToken(credential)
+        if (!connection || !token) return { connection, value: {}, poll: false }
+        const metadata = credential?.type === "oauth" ? credential.metadata : undefined
         // The account's API endpoint changes with its plan, so read it again on every refresh; the one stored at
         // login is the fallback.
         const endpoint = yield* cache
@@ -199,19 +205,19 @@ export const GithubCopilotPlugin = define({
             ...options,
             load: ctx.integration.connection.resolve(connection).pipe(
               Effect.flatMap((current) =>
-                current?.type === "oauth"
+                copilotToken(current)
                   ? HttpClient.filterStatusOk(http)
                       .execute(
                         HttpClientRequest.get(
                           userURL(
-                            typeof current.metadata?.enterpriseUrl === "string"
+                            current?.type === "oauth" && typeof current.metadata?.enterpriseUrl === "string"
                               ? current.metadata.enterpriseUrl
                               : undefined,
                           ),
                         ).pipe(
                           HttpClientRequest.setHeaders({
                             Accept: "application/json",
-                            Authorization: `Bearer ${current.refresh}`,
+                            Authorization: `Bearer ${copilotToken(current)}`,
                             "User-Agent": App.useragent(ctx.app),
                             "X-GitHub-Api-Version": userApiVersion,
                           }),
@@ -222,32 +228,68 @@ export const GithubCopilotPlugin = define({
                         Effect.map((user) => user.endpoints?.api?.replace(/\/+$/, "")),
                         Effect.timeout("5 seconds"),
                       )
-                  : Effect.fail(new Error("GitHub Copilot connection has no OAuth credential")),
+                  : Effect.fail(new Error("GitHub Copilot connection has no token")),
               ),
             ),
           })
           .pipe(Effect.orElseSucceed(() => undefined))
-        const url = endpoint || copilotBaseURL(credential.metadata)
+        const url = endpoint || copilotBaseURL(metadata)
         const headers = (yield* providers.get(Provider.ID.githubCopilot))?.headers ?? {}
-        const models = yield* cache
-          .get({
-            key: modelsKey(connection, url, headers),
-            ...options,
-            load: ctx.integration.connection.resolve(connection).pipe(
-              Effect.flatMap((current) =>
-                current?.type === "oauth"
-                  ? CopilotModels.load(http, url, {
-                      ...headers,
-                      Authorization: `Bearer ${current.refresh}`,
-                      "User-Agent": App.useragent(ctx.app),
-                      "X-GitHub-Api-Version": apiVersion,
-                    })
-                  : Effect.fail(new Error("GitHub Copilot connection has no OAuth credential")),
-              ),
-            ),
-          })
-          .pipe(Effect.orElseSucceed(() => undefined))
-        return { connection, value: { baseURL: url, token: credential.refresh, models, connection } }
+        const key = modelsKey(connection, url, headers)
+        const discovery = yield* Effect.all(
+          {
+            models: cache
+              .get({
+                key,
+                ...options,
+                load: ctx.integration.connection.resolve(connection).pipe(
+                  Effect.map(copilotToken),
+                  Effect.flatMap((current) =>
+                    current
+                      ? CopilotModels.load(http, url, {
+                          ...headers,
+                          Authorization: `Bearer ${current}`,
+                          "User-Agent": App.useragent(ctx.app),
+                          "X-GitHub-Api-Version": apiVersion,
+                        })
+                      : Effect.fail(new Error("GitHub Copilot connection has no token")),
+                  ),
+                ),
+              })
+              .pipe(Effect.orElseSucceed(() => undefined)),
+            tiers: cache
+              .get({
+                key: `${key}:tiers`,
+                ...options,
+                load: ctx.integration.connection.resolve(connection).pipe(
+                  Effect.map(copilotToken),
+                  Effect.flatMap((current) =>
+                    current
+                      ? CopilotModels.loadTiers(http, url, {
+                          ...headers,
+                          Authorization: `Bearer ${current}`,
+                          "User-Agent": App.useragent(ctx.app),
+                          "X-GitHub-Api-Version": apiVersion,
+                        })
+                      : Effect.fail(new Error("GitHub Copilot connection has no token")),
+                  ),
+                  Effect.timeout("5 seconds"),
+                ),
+              })
+              .pipe(Effect.orElseSucceed(() => undefined)),
+          },
+          { concurrency: 2 },
+        )
+        return {
+          connection,
+          value: {
+            baseURL: url,
+            token,
+            models: discovery.models,
+            tiers: discovery.tiers,
+            connection,
+          },
+        }
       }),
     })
 
@@ -266,34 +308,50 @@ export const GithubCopilotPlugin = define({
       if (!item) return
       const loaded = discovered.current
       const url = loaded.baseURL ?? (typeof login.settings.baseURL === "string" ? login.settings.baseURL : baseURL())
+      // Generate.image runs outside a session and skips the `http.request` hook, so image models carry the
+      // same client and API-version headers directly; ModelResolver supplies the bearer token.
+      const imageHeaders = {
+        "User-Agent": App.useragent(ctx.app),
+        "X-GitHub-Api-Version": apiVersion,
+      }
       if (loaded.models) {
-        const router = CopilotModels.autoModel(url, loaded.models)
+        // Until the account's tiers are known, offer the standard ones and let Copilot's router check them.
+        const router = CopilotModels.autoModel(url, loaded.models, loaded.tiers ?? CopilotModels.standardTiers)
+        const derived = Array.from(
+          CopilotModels.derive(url, loaded.models, Array.from(item.models.values())).values(),
+        ).map((model) =>
+          model.type === "image" ? { ...model, headers: Provider.mergeHeaders(imageHeaders, model.headers) } : model,
+        )
         evt.add({
           info: item.provider,
-          models: [
-            ...CopilotModels.derive(url, loaded.models, Array.from(item.models.values())).values(),
-            ...(router ? [router] : []),
-          ],
+          models: [...derived, ...(router ? [router] : [])],
           sourceConnection: loaded.connection,
         })
         return
       }
-      // Without the live model list, the models.dev package says which Copilot API serves
-      // each model: Anthropic means Messages, OpenAI means Responses, and anything else
+      // Without the live model list, the models.dev type and package say which Copilot API serves
+      // each model: image means Images, Anthropic means Messages, OpenAI means Responses, and anything else
       // falls back to the model ID.
       for (const id of item.models.keys()) {
         evt.models.update(item.provider.id, id, (model) => {
           const route = CopilotModels.routeFor(
             model.modelID ?? model.id,
-            model.package === "@opencode/ai/providers/anthropic"
-              ? "messages"
-              : model.package === "@opencode/ai/providers/openai"
-                ? "responses"
-                : undefined,
+            model.type === "image"
+              ? "images"
+              : model.package === "@opencode/ai/providers/anthropic"
+                ? "messages"
+                : model.package === "@opencode/ai/providers/openai"
+                  ? "responses"
+                  : undefined,
             url,
           )
           model.package = route.package
           model.settings = Provider.mergeOverlay(model.settings, { baseURL: route.baseURL })
+          if (route.endpoint === "images") model.headers = Provider.mergeHeaders(imageHeaders, model.headers)
+          // models.dev lists PDF input for Gemini, which Copilot serves only on /chat/completions, and that API
+          // rejects PDF parts.
+          if (route.endpoint === "chat")
+            model.capabilities.input = model.capabilities.input.filter((item) => item !== "pdf")
         })
       }
     })
@@ -322,7 +380,11 @@ export const GithubCopilotPlugin = define({
         }),
       { providerID: Provider.ID.githubCopilot },
     )
-    const route = Effect.fn("GithubCopilotPlugin.route")(function* (sessionID: Session.ID) {
+    const route = Effect.fn("GithubCopilotPlugin.route")(function* (
+      sessionID: Session.ID,
+      tier: string | undefined,
+      previous: SessionRoute | undefined,
+    ) {
       const loaded = discovered.current
       if (!loaded.baseURL || !loaded.token || !loaded.models) return
       const user = yield* ctx.session.context({ sessionID }).pipe(
@@ -342,6 +404,7 @@ export const GithubCopilotPlugin = define({
             HttpClientRequest.bodyJsonUnsafe({
               prompt: user?.text ?? "",
               ...(user?.files?.some((file) => file.mime.startsWith("image/")) ? { has_image: true } : {}),
+              ...(tier ? { tier } : {}),
             }),
           ),
         )
@@ -352,19 +415,33 @@ export const GithubCopilotPlugin = define({
           Effect.option,
         )
       const now = yield* Clock.currentTimeMillis
-      if (Option.isSome(picked) && loaded.models.has(picked.value.selected_model.id))
+      const pickedModel = Option.isSome(picked) ? loaded.models.get(picked.value.selected_model.id) : undefined
+      if (Option.isSome(picked) && pickedModel && CopilotModels.isChat(pickedModel))
         return {
           model: picked.value.selected_model.id,
           account: loaded.token,
+          tier,
           token: picked.value.session_token,
           // Route again before the token can expire mid-request.
           until: picked.value.expires_at * 1000 - 5 * 60_000,
         }
-      const models = Array.from(loaded.models.values())
+      // Keep the last pick while its token is valid, like Copilot's own clients, and try routing again next request.
+      if (previous) return previous
+      if (tier)
+        return yield* Effect.die(
+          new Error(
+            Option.isSome(picked)
+              ? `Copilot Auto tier '${tier}' selected an unavailable model`
+              : `Copilot Auto could not select tier '${tier}'`,
+          ),
+        )
+      const models = Array.from(loaded.models.values()).filter(CopilotModels.isChat)
       const fallback =
         models.find((model) => model.is_chat_fallback) ?? models.find((model) => model.billing?.auto_discount)
+      // An Auto-only model needs the session token from the router, not a direct request.
+      if (!fallback) return yield* Effect.die(new Error("Copilot Auto could not select a model"))
       // Retry routing soon when the router fails or picks a model this client cannot serve.
-      return fallback && { model: fallback.id, account: loaded.token, until: now + 5 * 60_000 }
+      return { model: fallback.id, account: loaded.token, until: now + 5 * 60_000 }
     })
     yield* ctx.session.hook(
       "experimental.model.resolve",
@@ -372,12 +449,17 @@ export const GithubCopilotPlugin = define({
         Effect.gen(function* () {
           // Titles use Copilot's utility model, so they never route.
           if (evt.model.id !== CopilotModels.auto || evt.kind === "title") return
+          const tier = evt.model.variant === "default" ? undefined : evt.model.variant
+          // An unknown tier list leaves the tier to Copilot's router, which routes tiers it doesn't know untiered.
+          if (tier && discovered.current.tiers && !discovered.current.tiers.includes(tier))
+            return yield* Effect.die(new Error(`Copilot Auto tier '${tier}' is not enabled for this account`))
           const now = yield* Clock.currentTimeMillis
           const cached = routes.get(evt.sessionID)
-          const current =
-            cached && cached.until > now && cached.account === discovered.current.token
+          const usable =
+            cached && cached.until > now && cached.account === discovered.current.token && cached.tier === tier
               ? cached
-              : yield* route(evt.sessionID)
+              : undefined
+          const current = usable && !usable.reroute ? usable : yield* route(evt.sessionID, tier, usable)
           if (!current) return
           for (const [id, route] of routes) if (route.until <= now) routes.delete(id)
           routes.set(evt.sessionID, current)
@@ -392,7 +474,7 @@ export const GithubCopilotPlugin = define({
       (evt) =>
         Effect.sync(() => {
           const route = routes.get(evt.sessionID)
-          if (route) route.until = 0
+          if (route) route.reroute = true
         }),
       { providerID: Provider.ID.githubCopilot },
     )
@@ -409,7 +491,10 @@ export const GithubCopilotPlugin = define({
             .get({ agentID: Agent.ID.make("title") })
             .pipe(Effect.orElseSucceed(() => undefined))
           if (agent?.data.model) return
-          const model = utilityTitleModels.find((id) => loaded.models?.has(id))
+          const model = utilityTitleModels.find((id) => {
+            const candidate = loaded.models?.get(id)
+            return candidate !== undefined && CopilotModels.isChat(candidate)
+          })
           if (!model) return
           evt.result = yield* utilityTitle(
             { baseURL: loaded.baseURL, token: loaded.token, model, app: ctx.app, fetch: outbound },
@@ -475,6 +560,12 @@ export function copilotEntitlementError(user: { chat_enabled?: boolean; can_sign
   return "This GitHub account does not have GitHub Copilot access. It needs an active Copilot subscription or a seat assigned by an organization."
 }
 
+// A /connect login keeps its token as `refresh`; COPILOT_GITHUB_TOKEN arrives as a key.
+function copilotToken(credential: Credential.Value | undefined) {
+  if (credential?.type === "oauth") return credential.refresh
+  if (credential?.type === "key") return credential.key
+}
+
 export function copilotBaseURL(metadata?: Readonly<Record<string, unknown>>) {
   const endpoint = metadata?.apiEndpoint
   if (typeof endpoint === "string" && endpoint) return endpoint
@@ -505,7 +596,7 @@ type Fetch = (input: Parameters<typeof fetch>[0], init?: RequestInit) => Promise
 
 // Matches the Copilot client: gpt-4o-mini is the "small utility" model; when an account
 // lacks it the request falls through to the regular title path instead of another guess.
-export const utilityTitleModels = ["gpt-4o-mini"]
+const utilityTitleModels = ["gpt-4o-mini"]
 
 const UtilityCompletion = Schema.Struct({
   choices: Schema.Array(Schema.Struct({ message: Schema.Struct({ content: Schema.NullOr(Schema.String) }) })),
@@ -585,7 +676,7 @@ function applyHeaders(headers: Headers, token: string | undefined, app: App.Info
 
 // Mirrors the Copilot client's X-Interaction-Type vocabulary: the agent loop is the default,
 // nested sessions are subagents, and title/compaction are the two utility overrides.
-export function interactionType(kind: SessionRequestKind, child: boolean) {
+function interactionType(kind: SessionRequestKind, child: boolean) {
   if (kind === "title") return "conversation-background"
   if (kind === "compaction") return "conversation-compaction"
   if (child) return "conversation-subagent"

@@ -27,6 +27,7 @@ const sample = (path: string) =>
 // lumps it in with "www-other" by accident.
 const surfaces: Record<string, string | undefined> = {
   "/": "www-home",
+  "/ai": "www-ai",
   "/brand": "www-brand",
   "/changelog": "www-changelog",
   "/changelog/v1.14.40": "www-changelog",
@@ -102,10 +103,15 @@ describe("funnel config", () => {
       target: "cli",
       properties: { file: "opencode-linux-x64.tar.gz", channel: "beta", os_match: expect.any(Boolean) },
     })
-    expect(downloadOf(new URL("https://testflight.apple.com/join/M9eFEE1q"))).toEqual({
+    expect(downloadOf(new URL("https://apps.apple.com/us/app/opencode/id6788226734"))).toEqual({
       target: "mobile",
-      properties: { file: "testflight.apple.com" },
+      properties: { file: "apps.apple.com" },
     })
+    expect(downloadOf(new URL("https://apps.apple.com/app/hex-voice-dictation-keyboard/id6836837368"))).toEqual({
+      target: "hex",
+      properties: { file: "apps.apple.com" },
+    })
+    expect(downloadOf(new URL("https://apps.apple.com/app/id1"))?.target).toBe("mobile")
     expect(downloadOf(new URL("https://marketplace.visualstudio.com/items?itemName=sst-dev.opencode"))?.target).toBe(
       "ide",
     )

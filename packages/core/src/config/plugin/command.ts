@@ -8,6 +8,7 @@ import path from "path"
 import { Effect, Result, SchemaIssue, SchemaParser } from "effect"
 import { ChildProcess } from "effect/process"
 import { Agent } from "../../agent.js"
+import { Command } from "../../command.js"
 import { Config } from "../../config.js"
 import { Location } from "../../location.js"
 import { Session } from "../../session.js"
@@ -115,13 +116,13 @@ export const Plugin = define({
   }),
 })
 
-// Keep in sync with the loadDirectory scan pattern and the name-strip regex in decode.
-const sourceDirectories = ["command", "commands"] as const
+const commandSources = ConfigMarkdown.sources("command")
+const sourceDirectories = commandSources.directories
 
 function loadDirectory(fs: FSUtil.Interface, directory: string) {
   return Effect.gen(function* () {
     const files = yield* fs
-      .scan("{command,commands}/**/*.md", { cwd: directory, absolute: true, dot: true, symlink: true })
+      .scan(commandSources.pattern, { cwd: directory, absolute: true, dot: true, symlink: true })
       .pipe(Effect.orElseSucceed(() => [] as string[]))
     return yield* Effect.forEach(files.toSorted(), (filepath) =>
       fs.readFileStringSafe(filepath).pipe(
@@ -158,7 +159,7 @@ const decode = Effect.fnUntraced(function* (directory: string, filepath: string,
     name: path
       .relative(directory, filepath)
       .replaceAll("\\", "/")
-      .replace(/^(command|commands)\//, "")
+      .replace(new RegExp(`^(${sourceDirectories.join("|")})/`), "")
       .replace(/\.md$/, ""),
     info: info.success,
   }
@@ -174,56 +175,58 @@ function evaluateTemplate(
   },
 ) {
   return Effect.gen(function* () {
-    const args = parseArguments(input)
+    const args = Command.parseArguments(input)
     const placeholders = template.match(placeholderRegex) ?? []
     const last = Math.max(0, ...placeholders.map((item) => Number(item.slice(1))))
-    const withArguments = template.replaceAll(argumentRegex, (match, index) => {
-      if (match === "$ARGUMENTS") return input
-      const position = Number(index)
-      const argIndex = position - 1
-      if (argIndex >= args.length) return ""
-      if (position === last) return args.slice(argIndex).join(" ")
-      return args[argIndex]
-    })
-    const text =
-      placeholders.length === 0 && !template.includes("$ARGUMENTS") && input.trim()
-        ? `${withArguments}\n\n${input}`.trim()
-        : withArguments.trim()
-    const matches = Array.from(text.matchAll(shellRegex))
-    if (matches.length === 0) return text
-    const shell = yield* services.shell.resolve({ priority: "config" })
-    const outputs = yield* Effect.forEach(
-      matches,
-      (match) => {
-        const source = match[1] ?? ""
-        return services.processes
-          .run(
-            ChildProcess.make(shell, ShellSelect.args(shell, source), {
-              cwd: services.location.directory,
-              stdin: "ignore",
-            }),
-            { combineOutput: true },
-          )
-          .pipe(
-            Effect.map((result) => (result.output ?? Buffer.concat([result.stdout, result.stderr])).toString("utf8")),
-            Effect.mapError(
-              (error) => new Error(`Shell interpolation failed for ${JSON.stringify(source)}: ${error.message}`),
-            ),
-          )
-      },
-      { concurrency: 2 },
-    )
-    const iterator = outputs[Symbol.iterator]()
-    return text.replace(shellRegex, () => iterator.next().value ?? "")
+    const substitute = (value: string) =>
+      value.replaceAll(argumentRegex, (match, index) => {
+        if (match === "$ARGUMENTS") return input
+        const position = Number(index)
+        const argIndex = position - 1
+        if (argIndex >= args.length) return ""
+        if (position === last) return args.slice(argIndex).join(" ")
+        return args[argIndex]
+      })
+    // Shell blocks come only from the template as written. Arguments are substituted into each part after the
+    // blocks are found, so argument text can never form a block of its own.
+    const sources = Array.from(template.matchAll(shellRegex), (match) => substitute(match[1] ?? ""))
+    const outputs =
+      sources.length === 0
+        ? []
+        : yield* Effect.gen(function* () {
+            const shell = yield* services.shell.resolve({ priority: "config" })
+            return yield* Effect.forEach(
+              sources,
+              (source) =>
+                services.processes
+                  .run(
+                    ChildProcess.make(shell, ShellSelect.args(shell, source), {
+                      cwd: services.location.directory,
+                      stdin: "ignore",
+                    }),
+                    { combineOutput: true },
+                  )
+                  .pipe(
+                    Effect.map((result) =>
+                      (result.output ?? Buffer.concat([result.stdout, result.stderr])).toString("utf8"),
+                    ),
+                    Effect.mapError(
+                      (error) => new Error(`Shell interpolation failed for ${JSON.stringify(source)}: ${error.message}`),
+                    ),
+                  ),
+              { concurrency: 2 },
+            )
+          })
+    const parts = template.split(shellRegex)
+    const withArguments = parts
+      .map((part, index) => (index % 2 === 1 ? (outputs[(index - 1) / 2] ?? "") : substitute(part)))
+      .join("")
+    return placeholders.length === 0 && !template.includes("$ARGUMENTS") && input.trim()
+      ? `${withArguments}\n\n${input}`.trim()
+      : withArguments.trim()
   })
 }
 
-function parseArguments(input: string) {
-  return (input.match(argsRegex) ?? []).map((arg) => arg.replace(quoteTrimRegex, ""))
-}
-
-const argsRegex = /(?:\[Image\s+\d+\]|"[^"]*"|'[^']*'|[^\s"']+)/gi
 const placeholderRegex = /\$([1-9]\d*)/g
 const argumentRegex = /\$(?:ARGUMENTS|([1-9]\d*))/g
-const quoteTrimRegex = /^["']|["']$/g
 const shellRegex = /!`([^`]+)`/g

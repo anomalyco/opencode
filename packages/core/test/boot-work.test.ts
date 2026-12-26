@@ -7,8 +7,7 @@ import path from "path"
 import whichPkg from "which"
 import { Effect, Layer } from "effect"
 import { ChildProcessSpawner } from "effect/process"
-import { LanguageModel } from "@opencode/ai/effect"
-import { OpenAIChat } from "@opencode/ai/protocols/openai-chat"
+import { ChatCompletions } from "@opencode/ai/apis"
 import { TestLLM } from "@opencode/ai/testing"
 import { Agent } from "@opencode/core/agent"
 import { AppNodeBuilder } from "@opencode/core/effect/app-node-builder"
@@ -30,6 +29,7 @@ import { initRepo } from "./fixture/git"
 import { offlineModels } from "./fixture/models"
 import { tmpdirScoped } from "./fixture/tmpdir"
 import { testEffect } from "./lib/effect"
+import { languageModel } from "../../ai/test/lib/model"
 
 const counters = { catalogLookups: 0, azureModelEdits: 0, gitSpawns: [] as string[], gitLookups: 0 }
 
@@ -110,7 +110,7 @@ const countingGitLookups = Effect.acquireRelease(
   (sync) => Effect.sync(() => void (whichPkg.sync = sync)),
 )
 
-const llmLayer = TestLLM.testLayer({ fallback: TestLLM.text("Done", "done") })
+const llmLayer = TestLLM.layer({ fallback: TestLLM.text("Done", "done") })
 const it = testEffect(
   Layer.merge(
     llmLayer,
@@ -118,14 +118,18 @@ const it = testEffect(
       Global.node.replace(tempGlobalLayer),
       offlineModels,
       Watcher.node.replace(Watcher.configured({ enabled: false })),
-      LayerNodePlatform.llmClient.replace(llmLayer),
+      LayerNodePlatform.aiClient.replace(llmLayer),
       SessionRunnerModel.node.replace(
         Layer.succeed(SessionRunnerModel.Service, {
           select: (session) => Effect.fail(new SessionRunnerModel.ModelNotSelectedError({ sessionID: session.id })),
           resolve: () =>
             Effect.succeed(
               SessionRunnerModel.resolved(
-                LanguageModel.make({ id: "boot", provider: "test", route: OpenAIChat.route }),
+                languageModel({
+                  id: "boot",
+                  provider: "test",
+                  api: ChatCompletions.with({ baseURL: "https://api.openai.com/v1", metadataKey: "openai" }),
+                }),
                 {
                   capabilities: { tools: true, input: ["text"], output: ["text"] },
                   cost: [],
@@ -152,8 +156,8 @@ const expected = {
   "boot + turn: git spawns not using the resolved executable": 0,
   // One step resolves the prompt hook model once, shared by the context, compaction and generate hooks.
   "turn: catalog lookups per step": 1,
-  // Azure is enabled without a resource name, so its model transform has nothing to rewrite.
-  "model rebuild: Azure model edits": 0,
+  // The context cap plugins update Azure's 16 large Claude models and 14 GPT models with long-context pricing.
+  "model rebuild: Azure model edits": 30,
 }
 
 describe("boot work", () => {

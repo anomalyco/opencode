@@ -4,7 +4,7 @@ const nativeEncode: (() => string) | undefined = Uint8Array.prototype.toBase64
 const nativeDecode: ((value: string) => Uint8Array) | undefined = Uint8Array.fromBase64
 
 /** Encodes bytes as standard base64. */
-export function bytesToBase64(bytes: Uint8Array) {
+export function bytesToBase64(bytes: Uint8Array<ArrayBufferLike>) {
   if (nativeEncode) return bytes.toBase64()
 
   const parts: string[] = []

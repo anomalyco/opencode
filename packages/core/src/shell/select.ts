@@ -146,7 +146,9 @@ function fallback(bin?: string) {
 }
 
 export function name(file: string) {
-  if (process.platform === "win32") return path.win32.parse(FSUtil.windowsPath(file)).name.toLowerCase()
+  // A Windows machine names its shell the Windows way (`C:\…\pwsh.exe`) whatever this server runs on.
+  if (process.platform === "win32" || /^[A-Za-z]:[\\/]|\\|\.exe$/i.test(file))
+    return path.win32.parse(FSUtil.windowsPath(file)).name.toLowerCase()
   return path.basename(file).toLowerCase()
 }
 
@@ -177,28 +179,39 @@ export function args(file: string, command: string) {
   return ["-c", command]
 }
 
-// Resolve afresh so removing a shell does not leave terminals using a stale cached path.
 export function environment(bin?: string, filter?: { compatible?: boolean }) {
   return select(process.env.SHELL, undefined, filter, bin)
 }
 
-let defaultConfigured: { bin?: string; value: string } | undefined
-let defaultCompatible: { bin?: string; value: string } | undefined
+type Cached = {
+  readonly bin?: string
+  readonly shell?: string
+  readonly comspec?: string
+  readonly value: string
+}
 
+let defaultConfigured: Cached | undefined
+let defaultCompatible: Cached | undefined
+
+function exists(file: string, bin?: string) {
+  if (rooted(file)) return isAppExecutionAlias(file) || Boolean(stat(file)?.isFile())
+  return Boolean(findExecutable(file, bin))
+}
+
+// Re-check that the resolved binary still exists so removing a shell drops the cached path without re-probing PATH/git on Windows.
 export function resolve(input: ResolveInput, configShell?: string, options?: Options, bin?: string) {
   const filter = input.priority === "compat" ? { compatible: true } : undefined
   if (configShell) return select(configShell, options, filter, bin)
-  if (options?.gitbash) return select(process.env.SHELL, options, filter, bin)
+  const shell = process.env.SHELL
+  const comspec = process.platform === "win32" ? process.env.COMSPEC : undefined
+  if (options?.gitbash) return select(shell, options, filter, bin)
   const cached = input.priority === "compat" ? defaultCompatible : defaultConfigured
-  if (cached && cached.bin === bin) return cached.value
+  if (cached && cached.bin === bin && cached.shell === shell && cached.comspec === comspec && exists(cached.value, bin))
+    return cached.value
   const value = environment(bin, filter)
-  if (input.priority === "compat") defaultCompatible = { bin, value }
-  if (input.priority === "config") defaultConfigured = { bin, value }
+  if (input.priority === "compat") defaultCompatible = { bin, shell, comspec, value }
+  if (input.priority === "config") defaultConfigured = { bin, shell, comspec, value }
   return value
-}
-resolve.reset = () => {
-  defaultConfigured = undefined
-  defaultCompatible = undefined
 }
 
 export async function list(options?: Options, bin?: string): Promise<Item[]> {

@@ -2,15 +2,21 @@ import { describe, expect } from "bun:test"
 import fs from "fs/promises"
 import path from "path"
 import { Effect } from "effect"
+import { Environment } from "@opencode/core/environment/index"
 import { FileAccess } from "@opencode/core/file-access"
+import { Flag } from "@opencode/core/flag"
 import { Location } from "@opencode/core/location"
+import { Machines } from "@opencode/core/machine/machines"
 import { Permission } from "@opencode/core/permission"
 import { Session } from "@opencode/core/session"
 import { Tool } from "@opencode/core/tool"
 import { AbsolutePath } from "@opencode/core/schema"
 import { AppNodeBuilder } from "@opencode/core/effect/app-node-builder"
+import { Global } from "@opencode/util/global"
 import { LayerNode } from "@opencode/util/effect/layer-node"
+import { tempGlobalLayer } from "./fixture/global"
 import { tempLocationLayer } from "./fixture/location"
+import { makeWorker } from "./fixture/machine-worker"
 import { tmpdirScoped } from "./fixture/tmpdir"
 import { it } from "./lib/effect"
 import { permissionLayer } from "./lib/permission"
@@ -175,4 +181,61 @@ describe("FileAccess.authorizeRead", () => {
       expect(Object.hasOwn(requests[1], "metadata")).toBe(false)
     }).pipe(provide(requests))
   })
+})
+
+describe("FileAccess.resolve", () => {
+  it.live("skips remote stat RPCs when resolving inside a paired machine's working directory", () =>
+    Effect.gen(function* () {
+      const machines = yield* Machines.Service
+      const id = yield* machines.add("gpu")
+      const worker = yield* makeWorker({ connect: (connection) => machines.connect(id, connection) })
+      yield* worker.restore
+      const machine = yield* machines.get(id)
+      yield* machine.files.mkdir("/work/app")
+      yield* machine.files.mkdir("/work/outside")
+      yield* machine.files.write("/work/app/inside.txt", new Uint8Array([1]))
+      worker.received.length = 0
+
+      const access = yield* FileAccess.Service
+      const withCwd = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
+        effect.pipe(
+          Effect.provideService(Environment.CurrentWorkingDirectory, {
+            absolute: AbsolutePath.make("/work/app"),
+            environment: machine,
+          }),
+        )
+
+      const relative = yield* withCwd(access.resolve({ path: "inside.txt" }))
+      expect(relative.externalDirectory).toBeUndefined()
+      expect(relative.resource).toBe("gpu:/work/app/inside.txt")
+
+      const prefixed = yield* withCwd(access.resolve({ path: "gpu:/work/app/sub/new.txt" }))
+      expect(prefixed.externalDirectory).toBeUndefined()
+      expect(prefixed.resource).toBe("gpu:/work/app/sub/new.txt")
+      expect(worker.received.filter((message) => message.type === "fs")).toEqual([])
+
+      const outside = yield* withCwd(access.resolve({ path: "gpu:/work/outside" }))
+      expect(outside.externalDirectory).toMatchObject({
+        action: "external_directory",
+        directory: "/work/outside",
+        resource: "gpu:/work/outside/*",
+        save: "gpu:/work/outside/*",
+      })
+      expect(
+        worker.received.flatMap((message) => {
+          if (message.type !== "fs") return []
+          return [message.call === "move" ? [message.call, message.from, message.to] : [message.call, message.path]]
+        }),
+      ).toEqual([["stat", "/work/outside"]])
+    }).pipe(
+      Effect.provide(
+        AppNodeBuilder.build(LayerNode.group([FileAccess.node, Machines.node]), [
+          Location.node.replace(tempLocationLayer),
+          Permission.node.replace(permissionLayer()),
+          Global.node.replace(tempGlobalLayer),
+          Flag.node.replace(Flag.testLayer([], { overrides: "machines" })),
+        ]),
+      ),
+    ),
+  )
 })

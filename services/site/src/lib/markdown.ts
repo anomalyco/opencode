@@ -2,6 +2,7 @@ import { config } from "~/config"
 import type { Translate } from "~/i18n"
 import type { ChangelogRelease } from "~/lib/changelog"
 import type { ChangelogView } from "~/lib/changelog-notes"
+import type { Locale } from "~/lib/language"
 
 /** A run of page copy: plain text, inline code or a link. Pages render it as HTML, the Markdown versions as Markdown. */
 export type Inline = string | { code: string } | { text: string; href: string; external?: boolean }
@@ -10,7 +11,9 @@ export type RichText = Inline[]
 /** What a page's Markdown version reads: the page copy's translations, its localized links and, on pages that list releases, the changelog view the page shows. */
 export type MarkdownContext = {
   t: Translate
+  locale?: Locale
   route: (path: string) => string
+  consoleRoute: (path: string) => string
   changelog?: ChangelogView
   /** The releases as they come from GitHub, for pages that read them directly (the press kit). */
   releases?: ChangelogRelease[]

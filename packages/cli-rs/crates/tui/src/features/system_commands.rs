@@ -1,4 +1,4 @@
-//! System commands and settings toggles. Restart is unavailable because the client shares its background service.
+//! System commands and settings toggles.
 
 use opencode_local::cli_config::{CursorStyle, DiffWrap, Info, PromptPaste, Resolved};
 use opentui::native::{Control, MouseTracking};
@@ -13,7 +13,7 @@ pub fn install(tui: &Rc<Tui>) -> Vec<Disposer> {
     let command = |id: &str, title: &str, run: fn(&Tui)| {
         TuiCommand::new(id, bind!(tui, |tui, _, _| run(&tui))).bind(Bind::Off).title(title).group("System")
     };
-    let commands = vec![
+    let mut commands = vec![
         command("location.reload", "Reload configuration", reload).palette().slash("reload"),
         command("docs.open", "Open docs", |tui| {
             let _ = crate::features::links::open_url(DOCS);
@@ -58,6 +58,9 @@ pub fn install(tui: &Rc<Tui>) -> Vec<Disposer> {
             write(tui, &["prompt", "paste"], Value::from(next));
         }),
     ];
+    if tui.startup.args.managed {
+        commands.insert(0, command("service.restart", "Restart service", restart).palette().slash("restart"));
+    }
     let ids: Vec<String> = commands.iter().filter_map(|c| c.id.clone()).filter(|id| id != "terminal.suspend").collect();
     let layers = [
         KeymapLayer::global(commands),
@@ -87,22 +90,26 @@ pub fn cursor(config: &Resolved) -> (opentui::native::CursorStyle, bool) {
     (style, config.cursor_blinking)
 }
 
-/// Retain screenshot payloads only while transcript previews are enabled; live events carry inline base64.
-pub(crate) fn image_preview(info: &Info) -> bool {
-    info.session.as_ref().and_then(|session| session.image_preview) == Some(true)
-}
-
 /// Apply live mouse, title, and transcript preview settings.
 fn install_effects(tui: &Rc<Tui>) {
     let mouse = Rc::new(Cell::new(tui.config().mouse));
     let title = Rc::new(Cell::new(title_enabled(&tui.config().info)));
-    let preview = Rc::new(Cell::new(image_preview(&tui.config().info)));
+    // Live tool events carry screenshots as inline base64, so the store keeps them only while the transcript shows them.
+    let preview = Rc::new(Cell::new(tui.transcript_media()));
     tui.settings.on_change(move |tui| {
         let info = tui.settings.info();
         if !title.replace(title_enabled(&info)) && title.get() {
             crate::features::title::route_changed(tui);
         }
-        let next = image_preview(&info);
+        crate::media::sync_transport(tui);
+        // Turning rich media off closes the viewer and stops the playing tile.
+        if !tui.rich_media() {
+            crate::media::viewer::close(tui);
+            crate::media::pip::close(tui);
+            crate::media::set_active(tui, None);
+            crate::media::scan::pause(tui);
+        }
+        let next = tui.transcript_media();
         if preview.replace(next) != next {
             tui.data.set_omit_tool_file_data(!next);
             // Reload screenshots discarded while previews are off.
@@ -120,6 +127,16 @@ fn install_effects(tui: &Rc<Tui>) {
         if let Err(error) = tui.app.session().control(Control::Mouse(tracking)) {
             log::debug!("mouse mode not applied: {error}");
         }
+    });
+}
+
+fn restart(tui: &Tui) {
+    tui.dialogs.clear();
+    tui.toasts
+        .show(ToastOptions::new(Variant::Info, "Restarting service…").duration(std::time::Duration::from_secs(30)));
+    let transport = tui.data.client().transport().clone();
+    tui.request(async move { transport.restart().await }, |tui, ()| {
+        tui.toasts.show(ToastOptions::new(Variant::Success, "Service restarted"));
     });
 }
 

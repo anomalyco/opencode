@@ -3,11 +3,12 @@ import {
   getStatsLabData,
   getStatsModelData,
   getStatsModelsComparisonData,
+  RANKING_PRODUCT,
   type MarketDay,
   type NewModelCandidate,
   type TokenCostEntry,
 } from "@opencode/data-core/domain/home"
-import { STEALTH_MODELS, statModel } from "@opencode/data-core/domain/model-normalization"
+import { HY4_FLASH_SPLIT, STEALTH_MODELS, statModel } from "@opencode/data-core/domain/model-normalization"
 import { runStatsEffect } from "../stats-runtime"
 import {
   catalogSlug,
@@ -16,9 +17,12 @@ import {
   loadModelCatalog,
   modelPagePath,
   type ModelCatalog,
+  type ModelCatalogLab,
 } from "../routes/model-catalog"
 import { resolveComparisonFamily } from "./comparison-pages"
+import { buildBenchmarkSeries } from "./benchmarks"
 import { estimateUsersSinceLaunch } from "./estimate-users"
+import { modelNameOverride } from "./model-name"
 
 const DAY_MS = 86_400_000
 const NEW_MODEL_DAYS = 30
@@ -37,17 +41,38 @@ async function loadDatabaseHomePage() {
   const link = <T extends { model: string; provider: string }>(entry: T) => ({
     ...entry,
     path: modelPagePath(catalog, entry.provider, entry.model),
-    name: findModelCatalogEntry(catalog, entry.model, entry.provider)?.name ?? entry.model,
+    name:
+      modelNameOverride(entry.model) ??
+      findModelCatalogEntry(catalog, entry.model, entry.provider)?.name ??
+      entry.model,
   })
   return {
     updatedAt: stats.updatedAt,
-    usage: { daily: stats.usage.Go["2M"], weekly: stats.weekly.usage },
-    users: { daily: stats.users.Go["2M"], weekly: stats.weekly.users },
-    leaderboard: { daily: stats.leaderboard.Go["1D"].map(link), weekly: stats.leaderboard.Go["1W"].map(link) },
+    usage: { daily: stats.usage[RANKING_PRODUCT]["2M"], weekly: stats.weekly.usage },
+    users: { daily: stats.users["All Users"]["2M"], weekly: stats.weekly.users },
+    leaderboard: {
+      daily: stats.leaderboard[RANKING_PRODUCT]["1D"].map(link),
+      weekly: stats.leaderboard[RANKING_PRODUCT]["1W"].map(link),
+    },
+    comparisonModels: stats.leaderboard["All Users"]["1W"].slice(0, 4).map(link),
     market: { daily: stats.market["2M"], weekly: stats.weekly.market },
-    tokenCost: priceTokenCostFromCatalog(stats.tokenCost.Go, catalog),
-    cacheRatio: stats.cacheRatio.Go,
-    sessionCost: stats.sessionCost.Go,
+    tokenCost: priceTokenCostFromCatalog(stats.tokenCost["All Users"], catalog),
+    cacheRatio: stats.cacheRatio["All Users"],
+    sessionCost: stats.sessionCost["All Users"],
+    benchmarks: buildBenchmarkSeries(catalog),
+    speed: stats.speed.flatMap((entry) => {
+      if (STEALTH_MODELS.has(entry.model)) return []
+      const catalogEntry = findModelCatalogEntry(catalog, entry.model, entry.provider)
+      if (!catalogEntry) return []
+      return [
+        {
+          ...entry,
+          path: modelPagePath(catalog, entry.provider, entry.model),
+          name: catalogEntry.name,
+          openWeights: catalogEntry.openWeights,
+        },
+      ]
+    }),
     retention: stats.retention.map(link),
     country: stats.country,
     newModels: newModelsFromCatalog(stats.newModels, catalog).map(link),
@@ -60,22 +85,44 @@ export type HomePageData = Awaited<ReturnType<typeof loadDatabaseHomePage>>
 
 export async function loadLabPage(labParam: string) {
   const [catalog, home] = await Promise.all([loadModelCatalog(), runStatsEffect(getStatsHomeData())])
-  const lab = findModelCatalogLab(catalog, labParam) ?? null
+  const catalogLab = findModelCatalogLab(catalog, labParam) ?? null
+  const stats = catalogLab ? await runStatsEffect(getStatsLabData(catalogLab.id)) : null
+  const lab = catalogLab ? { ...catalogLab, models: labModelsWithHy41Flash(catalogLab, stats?.models ?? []) } : null
   return {
     lab,
     labs: catalog.labs.map((entry) => ({
       id: entry.id,
       name: entry.name,
       description: entry.description,
-      models: entry.models.map((model) => ({ name: model.name })),
+      models: entry.models.map((model) => ({ name: modelNameOverride(model.slug) ?? model.name })),
     })),
     market: home.market["2M"],
-    stats: lab ? await runStatsEffect(getStatsLabData(lab.id)) : null,
+    stats,
     // Alias entries such as dated snapshots resolve to another model's page, so link to that page directly.
     modelPaths: Object.fromEntries(
       (lab?.models ?? []).map((model) => [model.id, modelPagePath(catalog, model.lab, model.slug)] as const),
     ),
   }
+}
+
+function labModelsWithHy41Flash(lab: ModelCatalogLab, models: readonly { model: string; slug: string }[]) {
+  const catalogModels = lab.models.map((model) => ({
+    ...model,
+    name: modelNameOverride(model.slug) ?? model.name,
+  }))
+  const hy41 = models.find((model) => model.model === HY4_FLASH_SPLIT.to)
+  if (!hy41 || catalogModels.some((model) => model.slug === hy41.slug)) return catalogModels
+  const base = catalogModels.find((model) => model.slug === HY4_FLASH_SPLIT.from)
+  if (!base) return catalogModels
+  return [
+    ...catalogModels,
+    {
+      ...base,
+      id: `${lab.id}/${HY4_FLASH_SPLIT.to}`,
+      slug: hy41.slug,
+      name: modelNameOverride(HY4_FLASH_SPLIT.to) ?? HY4_FLASH_SPLIT.to,
+    },
+  ]
 }
 
 export type LabPageData = Awaited<ReturnType<typeof loadLabPage>>
@@ -86,21 +133,27 @@ export async function loadModelPage(labParam: string, modelParam: string) {
   const lab = entry?.lab ?? labParam
   const model = entry?.slug ?? modelParam
   const stats = lab && model ? await runStatsEffect(getStatsModelData(model, lab)) : null
+  const stealthKey = statModel(stats?.model ?? modelParam, undefined)
+  const catalogLab = catalog.labs.find((item) => item.id === (entry?.lab ?? catalogSlug(labParam)))
+  const labModels = catalogLab
+    ? labModelsWithHy41Flash(catalogLab, stats ? [{ model: stats.model, slug: stats.slug }] : [])
+    : []
   return {
     catalog: {
       entry,
-      stealthSpecs: entry ? null : (catalog.stealthSpecs[statModel(stats?.model ?? modelParam, undefined)] ?? null),
+      stealthSpecs: entry
+        ? null
+        : Object.hasOwn(catalog.stealthSpecs, stealthKey)
+          ? catalog.stealthSpecs[stealthKey]
+          : null,
       labs: catalog.labs.map((item) => ({ id: item.id, name: item.name })),
-      labModels:
-        catalog.labs
-          .find((item) => item.id === (entry?.lab ?? catalogSlug(labParam)))
-          ?.models.map((item) => ({
-            id: item.id,
-            lab: item.lab,
-            slug: item.slug,
-            name: item.name,
-            path: modelPagePath(catalog, item.lab, item.slug),
-          })) ?? [],
+      labModels: labModels.map((item) => ({
+        id: item.id,
+        lab: item.lab,
+        slug: item.slug,
+        name: item.name,
+        path: modelPagePath(catalog, item.lab, item.slug),
+      })),
     },
     stats: stats && {
       ...stats,

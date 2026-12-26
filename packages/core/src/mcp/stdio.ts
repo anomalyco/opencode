@@ -6,6 +6,7 @@ import { ChildProcess } from "effect/process"
 import type { ChildProcessHandle } from "effect/process/ChildProcessSpawner"
 import { Environment } from "../environment/index.js"
 import { FileAccess } from "../file-access.js"
+import { toError } from "./errors.js"
 
 /** Mirrors StdioClientTransport: wait this long for a graceful exit after stdin closes. */
 const CLOSE_GRACE = Duration.seconds(2)
@@ -54,11 +55,12 @@ export const resolveCwd = (directory: string, cwd: string | undefined) =>
 export const make = Effect.fnUntraced(function* (options: Options) {
   const environment = yield* Environment.Service
   const scope = yield* Effect.scope
+  // SDK transport methods run outside any fiber; keep the caller's logger, log level, and clock.
+  const runPromise = Effect.runPromiseWith(yield* Effect.context())
   // Outgoing frames are queued rather than written to `handle.stdin` directly: the sink closes the
   // stream it is run with, and stdin must stay open across the whole session.
   const outgoing = yield* Queue.bounded<string, Cause.Done>(OUTGOING_CAPACITY)
   const state: { phase: "ready" | "starting" | "open" | "closed"; handle?: ChildProcessHandle } = { phase: "ready" }
-  let startup: Promise<void> | undefined
   let closing: Promise<void> | undefined
   // Bytes of the unterminated line, kept as chunk views and joined once its newline arrives.
   let pending: Array<Uint8Array> = []
@@ -73,13 +75,14 @@ export const make = Effect.fnUntraced(function* (options: Options) {
   }, Effect.ignore())
 
   const close = () =>
-    (closing ??= Effect.runPromise(
+    (closing ??= runPromise(
       Effect.gen(function* () {
         state.phase = "closed"
         pending = []
         pendingBytes = 0
         Queue.endUnsafe(outgoing)
-        if (startup) yield* Effect.promise(() => startup!.catch(() => undefined))
+        // A spawn still in flight is not awaited, since a stuck spawner would hang close forever; start
+        // stops the process itself if the spawn finishes after this.
         const handle = state.handle
         if (!handle) return
         state.handle = undefined
@@ -98,7 +101,7 @@ export const make = Effect.fnUntraced(function* (options: Options) {
     start: () => {
       if (state.phase !== "ready") return Promise.reject(new Error("Stdio transport already started"))
       state.phase = "starting"
-      startup = Effect.runPromise(
+      return runPromise(
         Effect.gen(function* () {
           const handle = yield* environment.spawner.spawn(
             ChildProcess.make(options.command, [...options.args], {
@@ -120,12 +123,11 @@ export const make = Effect.fnUntraced(function* (options: Options) {
           yield* startOutput(handle)
         }).pipe(Scope.provide(scope)),
       )
-      return startup
     },
     send: (message: JSONRPCMessage) =>
       state.phase !== "open"
         ? Promise.reject(new Error("Not connected"))
-        : Effect.runPromise(
+        : runPromise(
             Queue.offer(outgoing, serializeMessage(message)).pipe(
               Effect.flatMap((offered) => (offered ? Effect.void : Effect.fail(new Error("Not connected")))),
             ),
@@ -193,7 +195,7 @@ export const make = Effect.fnUntraced(function* (options: Options) {
           Effect.tapCause((cause) =>
             Effect.sync(() => {
               const error = Cause.squash(cause)
-              transport.onerror?.(error instanceof Error ? error : new Error(String(error)))
+              transport.onerror?.(toError(error))
             }),
           ),
           Effect.ignore,

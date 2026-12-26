@@ -1,21 +1,26 @@
 //! Session route: transcript, docks, prompts, and sidebar.
 
 pub mod actions;
+pub mod find;
+pub mod find_view;
 pub mod form;
 pub mod grouping;
+pub mod history;
 pub mod messages;
 pub mod navigation;
 pub mod permission;
 pub mod queued;
+pub mod quiet;
 pub mod scroll;
 pub mod sidebar;
 pub mod tools;
 
 use opencode_api::generated::SessionMessageAssistantContentItem;
 use opencode_store::Task;
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashSet};
 
 use super::RouteView;
+use messages::list::TAIL_ROWS;
 
 use crate::prelude::*;
 
@@ -25,17 +30,26 @@ pub struct Session {
     sidebar: sidebar::Sidebar,
     transcript: messages::list::Transcript,
     scroll: scroll::Controls,
+    find: find_view::Find,
     _actions: actions::Actions,
     queued: queued::Queued,
     slot: RefCell<opencode_plugin::SlotMount>,
     composer_top: View,
-    composer: crate::composer::Composer,
+    /// `↓`, the footer's counts and `<leader>down` open the session popup.
+    _launcher: crate::subagents::popup::Launcher,
     permission: permission::Permission,
     form: form::SessionForms,
     location: crate::routes::location_missing::LocationMissing,
     prompt: crate::prompt::editor::Prompt,
+    /// A child's breadcrumb header and quiet bottom strip, in place of a prompt.
+    chrome: crate::subagents::chrome::Chrome,
+    /// The session is a read-only child: its prompt stays hidden, whatever closes over it.
+    child: Rc<Cell<bool>>,
+    blocked_by_request: Rc<Cell<bool>>,
     /// The grammars of the first page are still to prewarm, once its read settles.
     prewarm: Cell<bool>,
+    /// The working children whose own children were listed, once each, so the footer counts every agent below.
+    discovered: RefCell<HashSet<SessionID>>,
 }
 
 impl Session {
@@ -43,12 +57,37 @@ impl Session {
         let app = &tui.app;
         let transcript = messages::list::Transcript::new(tui);
         let scroll = scroll::Controls::new(tui, &transcript);
-        let actions = actions::Actions::new(tui, &id, &scroll);
         let permission = permission::Permission::new(tui, &id);
         let form = form::SessionForms::new(tui, &id);
         let location = crate::routes::location_missing::LocationMissing::new(tui, &id);
         let prompt = crate::prompt::editor::mount(tui, Some(&id));
+        let blocked_by_request = Rc::new(Cell::new(false));
+        let child = Rc::new(Cell::new(false));
+        let chrome = crate::subagents::chrome::Chrome::new(tui, &id);
+        let find = find_view::Find::new(tui, &transcript, &scroll, {
+            let (prompt_root, textarea) = (prompt.root().clone(), prompt.textarea().clone());
+            let (req, child) = (blocked_by_request.clone(), child.clone());
+            move |tui: &Tui, open: bool| {
+                if open {
+                    prompt_root.visible(false);
+                } else if !req.get() && !child.get() {
+                    prompt_root.visible(true);
+                    if tui.dialogs.is_open() {
+                        tui.dialogs.refocus(&textarea);
+                    } else {
+                        tui.app.focus(&textarea);
+                    }
+                }
+            }
+        });
+        // Find works on a child too; only a request that holds the input stops it.
+        let prompt_available = {
+            let req = blocked_by_request.clone();
+            move || !req.get()
+        };
+        let actions = actions::Actions::new(tui, &id, &scroll, &find, prompt_available);
         scroll.follow_submits(&prompt);
+        scroll.follow_chrome(&chrome);
         let queued = queued::Queued::new(tui, &id, prompt.weak());
         let rest = View::new(app)
             .column()
@@ -56,25 +95,9 @@ impl Session {
             .child(permission.root())
             .child(form.root())
             .child(location.root())
+            .child(find.root())
             .child(prompt.root());
-        let composer = crate::composer::Composer::new(tui, &id, {
-            let (rest, textarea) = (rest.clone(), prompt.textarea().clone());
-            let prompt_root = prompt.root().clone();
-            Rc::new(move |tui: &Tui, open: bool| {
-                rest.visible(!open);
-                if open {
-                    if tui.app.focused().is_some_and(|widget| widget.id() == textarea.id()) {
-                        tui.app.blur();
-                    }
-                } else if prompt_root.is_visible() {
-                    if tui.dialogs.is_open() {
-                        tui.dialogs.refocus(&textarea);
-                    } else {
-                        tui.app.focus(&textarea);
-                    }
-                }
-            })
-        });
+        let launcher = crate::subagents::popup::Launcher::new(tui, &id);
         let composer_top = View::new(app).column().shrink(0.0);
         let slot = composer_slot(tui, &composer_top, &id);
         let column = View::new(app)
@@ -84,17 +107,17 @@ impl Session {
             .min_width(0)
             .padding_edge(Edge::Left, 2)
             .padding_edge(Edge::Right, 2)
-            .padding_edge(Edge::Bottom, 1)
+            .child(chrome.header())
             .child(transcript.root())
             .child(queued.root())
             .child(&composer_top)
-            .child(composer.root())
-            .child(&rest);
+            .child(&rest)
+            .child(chrome.strip());
         let frame = crate::frame::SessionFrame::new(tui, &id, &column);
         let sidebar = sidebar::mount(tui, &frame.root(), &id);
         let synced = (tui.data.session_sync(&id, true), tui.data.message_sync(&id));
         missing(tui, &id, synced.0.clone());
-        // Once the session is read, the running jobs of its tree, for the composer and the prompt footer.
+        // Once the session is read, the running jobs of its tree, for the popup and the prompt footer.
         let read = id.clone();
         tui.app.spawn(
             synced.0.clone(),
@@ -122,16 +145,21 @@ impl Session {
             sidebar,
             transcript,
             scroll,
+            find,
             _actions: actions,
             queued,
             slot: RefCell::new(slot),
             composer_top,
-            composer,
+            _launcher: launcher,
             permission,
             form,
             location,
             prompt,
+            chrome,
+            child,
+            blocked_by_request,
             prewarm: Cell::new(true),
+            discovered: RefCell::default(),
         }
     }
 }
@@ -147,6 +175,11 @@ impl RouteView for Session {
             form::quiet(tui, tui.data.session_sync(&self.id, true));
             form::quiet(tui, tui.data.message_sync(&self.id));
             form::quiet(tui, tui.data.pending_sync(&self.id));
+            // The children may have started others while the events were missed.
+            self.discovered.borrow_mut().clear();
+        }
+        if changes.all() || changes.any(Touched::INFO | Touched::STATUS | Touched::JOBS) {
+            crate::subagents::discover_working(tui, &self.id, &self.discovered);
         }
         if changes.has(&self.id, Touched::INFO) {
             crate::features::location::session(tui, &self.id);
@@ -156,23 +189,42 @@ impl RouteView for Session {
             prewarm(tui, &self.id);
         }
         self.transcript.sync(tui, &self.id, changes);
+        if self.find.is_open()
+            && (changes.has(&self.id, Touched::SHAPE | Touched::CONTENT | Touched::PENDING | Touched::INFO)
+                || changes.any(Touched::INFO))
+        {
+            self.find.sync(tui, changes.any(Touched::INFO));
+        }
         let prompting = self.permission.active() || self.form.active() || self.location.active();
         self.permission.sync(tui, changes);
         self.form.sync(tui, changes, self.permission.active());
         self.location.sync(tui);
-        // Before the composer follows: a composer that closes as a request shows must not focus the prompt it hides,
-        // and one that opens as the last request goes takes the keys from the prompt shown here.
-        if (self.permission.active() || self.form.active() || self.location.active()) != prompting {
-            self.prompt.root().visible(prompting);
+        let next_blocked = self.permission.active() || self.form.active() || self.location.active();
+        self.blocked_by_request.set(next_blocked);
+        if next_blocked && self.find.is_open() {
+            self.find.close(tui, false);
+        }
+        let dock = self.permission.active() || self.form.active();
+        self.chrome.sync(tui, changes, dock);
+        let child = self.chrome.child();
+        self.child.set(child);
+        self.prompt.set_disabled(next_blocked || child);
+        if child {
+            // A read-only child has no prompt; its strip stands where the prompt's footer would.
+            self.prompt.root().visible(false);
+            if tui.app.focused().is_some_and(|widget| widget.id() == self.prompt.textarea().id()) {
+                tui.app.blur();
+            }
+        } else if next_blocked != prompting {
+            // A request that shows hides the prompt; the last one going shows it again and gives it the keys.
+            self.prompt.root().visible(prompting && !self.find.is_open());
             if prompting && tui.dialogs.is_open() {
                 tui.dialogs.refocus(self.prompt.textarea());
-            } else if prompting && !self.composer.open() {
+            } else if prompting && !self.find.is_open() {
                 self.prompt.focus(tui);
             }
         }
-        self.composer.sync(tui, self.form.active(), self.permission.active(), !self.frame.session_active());
-        let blocked = self.permission.active() || self.form.active() || self.composer.open();
-        self.queued.sync(tui, changes, blocked);
+        self.queued.sync(tui, changes, dock);
         crate::plugins::host::changed(tui, changes, |changed| self.slot.borrow().sync(tui, changed));
         self.prompt.sync(tui, changes);
         self.sidebar.sync(tui, changes);
@@ -181,17 +233,18 @@ impl RouteView for Session {
     fn restyle(&self, tui: &Tui) -> bool {
         self.transcript.restyle(tui);
         self.scroll.restyle(tui);
+        self.find.restyle(tui);
         self.queued.restyle(tui);
         // Plugin claims take the theme when they render, so the slot renders them again where they are.
         self.composer_top.clear();
         *self.slot.borrow_mut() = composer_slot(tui, &self.composer_top, &self.id);
-        self.composer.restyle(tui);
         self.permission.restyle(tui);
         self.form.restyle();
         self.location.restyle(tui);
         self.prompt.restyle(tui);
         self.frame.restyle(tui);
         self.sidebar.restyle(tui);
+        self.chrome.restyle(tui);
         true
     }
 
@@ -199,7 +252,12 @@ impl RouteView for Session {
         if self.form.active() {
             return self.form.editor().map(|textarea| textarea.as_any());
         }
-        (!self.permission.active() && !self.location.active() && !self.composer.open())
+        if self.find.is_open()
+            && let Some(input) = self.find.input()
+        {
+            return Some(input.as_any());
+        }
+        (!self.permission.active() && !self.location.active() && !self.chrome.child())
             .then(|| self.prompt.textarea().as_any())
     }
 }
@@ -210,7 +268,6 @@ fn composer_slot(tui: &Tui, parent: &View, id: &SessionID) -> opencode_plugin::S
         parent,
         opencode_plugin::slot::SESSION_COMPOSER_TOP,
         &opencode_plugin::slot::SlotInput { session_id: Some(id.0.clone()), ..Default::default() },
-        |_| {},
     )
 }
 
@@ -218,7 +275,7 @@ fn composer_slot(tui: &Tui, parent: &View, id: &SessionID) -> opencode_plugin::S
 fn load(tui: &Tui, task: Task<()>) {
     tui.app.spawn(
         task,
-        opencode_ui::bind!(tui, |tui, _, result| {
+        opencode_tui_ui::bind!(tui, |tui, _, result| {
             if let Err(error) = result {
                 tui.toasts.error(error.tui_message());
             }
@@ -227,10 +284,11 @@ fn load(tui: &Tui, task: Task<()>) {
 }
 
 /// Once the page lands, compiles the grammars its code fences name on workers before the transcript builds its rows,
-/// so the first frame waits for less of each compile.
+/// so the first frame waits for less of each compile. It reads the newest [`TAIL_ROWS`] messages, about what the first
+/// rows show, however many more the store holds.
 fn prewarm(tui: &Tui, id: &SessionID) {
     let state = tui.data.state();
-    let texts = state.messages(id).iter().flat_map(|message| match message {
+    let texts = state.messages(id).iter().rev().take(TAIL_ROWS).flat_map(|message| match message {
         SessionMessageInfo::Assistant(assistant) => assistant.content.as_slice(),
         _ => &[],
     });
@@ -240,9 +298,9 @@ fn prewarm(tui: &Tui, id: &SessionID) {
             SessionMessageAssistantContentItem::Reasoning(reasoning) => Some(reasoning.text.as_str()),
             _ => None,
         })
-        .flat_map(opencode_ui::grammars::fence_languages)
+        .flat_map(opencode_tui_ui::grammars::fence_languages)
         .collect();
-    opencode_ui::grammars::prewarm(languages);
+    opencode_tui_ui::grammars::prewarm(languages);
 }
 
 /// Load the session. A missing session closes its tab, or returns home when tabs are off.
@@ -250,7 +308,7 @@ fn missing(tui: &Tui, id: &SessionID, task: Task<()>) {
     let id = id.clone();
     tui.app.spawn(
         task,
-        opencode_ui::bind!(tui, |tui, _, result| {
+        opencode_tui_ui::bind!(tui, |tui, _, result| {
             let message = match result {
                 Err(error) => {
                     tui.toasts.error(error.tui_message());

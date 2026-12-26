@@ -32,6 +32,9 @@ export const makeDurableObjectStorage = () => {
       },
     },
     transaction<T>(closure: (txn: { rollback(): void }) => Promise<T>): Promise<T> {
+      // Durable Object SQLite commits any implicit turn transaction before opening storage.transaction(...),
+      // which resets transaction-scoped PRAGMA defer_foreign_keys back to 0.
+      native.run("PRAGMA defer_foreign_keys = OFF")
       native.run("BEGIN")
       let rolledBack = false
       return closure({ rollback: () => (rolledBack = true) }).then(
@@ -50,6 +53,9 @@ export const makeDurableObjectStorage = () => {
     },
     async setAlarm(scheduledTime: number | Date): Promise<void> {
       alarmAt = scheduledTime instanceof Date ? scheduledTime.getTime() : scheduledTime
+    },
+    async deleteAlarm(): Promise<void> {
+      alarmAt = null
     },
     async getAlarm(): Promise<number | null> {
       return alarmAt

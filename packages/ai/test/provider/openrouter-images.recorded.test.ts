@@ -1,11 +1,11 @@
 import { describe, expect } from "bun:test"
 import { Effect } from "effect"
 import { ai, Media } from "../../src/effect.js"
-import { OpenRouter } from "../../src/providers.js"
+import { OpenRouter } from "../../src/providers/openrouter.js"
 import { dimensions } from "../lib/image.js"
 import { recordedTests } from "../recorded-test.js"
 
-const openrouter = OpenRouter.configure({ apiKey: process.env.OPENROUTER_API_KEY ?? "fixture" })
+const openrouter = OpenRouter.openrouter({ apiKey: process.env.OPENROUTER_API_KEY ?? "fixture" })
 
 const recorded = recordedTests({
   prefix: "openrouter-images",
@@ -22,13 +22,13 @@ describe("OpenRouter Images recorded", () => {
     () =>
       Effect.gen(function* () {
         const response = yield* ai.image.generate({
-          model: openrouter.image("google/gemini-3.1-flash-image"),
+          model: openrouter.image("google/gemini-3.1-flash-image", { api: "openai-images" }),
           prompt: "A simple flat black circle centered on a plain white background.",
           aspect: "16:9",
           resolution: "2K",
         })
 
-        expect(dimensions(yield* response.images[0].bytes())).toEqual({ width: 2752, height: 1536 })
+        expect(dimensions(yield* ai.bytes(response.images[0]))).toEqual({ width: 2752, height: 1536 })
       }),
     { timeout: 120_000 },
   )
@@ -38,13 +38,13 @@ describe("OpenRouter Images recorded", () => {
     () =>
       Effect.gen(function* () {
         const response = yield* ai.image.generate({
-          model: openrouter.image("black-forest-labs/flux-3-image-klein"),
+          model: openrouter.image("black-forest-labs/flux-3-image-klein", { api: "openai-images" }),
           prompt: "A simple flat black circle centered on a plain white background.",
           aspect: "16:9",
           resolution: "1K",
         })
 
-        expect(dimensions(yield* response.images[0].bytes())).toEqual({ width: 1360, height: 768 })
+        expect(dimensions(yield* ai.bytes(response.images[0]))).toEqual({ width: 1360, height: 768 })
       }),
     { timeout: 120_000 },
   )
@@ -55,7 +55,7 @@ describe("OpenRouter Images recorded", () => {
     () =>
       Effect.gen(function* () {
         const response = yield* ai.image.generate({
-          model: openrouter.image("openai/gpt-image-1-mini"),
+          model: openrouter.image("openai/gpt-image-1-mini", { api: "openai-images" }),
           prompt: "Keep the simple shape and change it from black to bright green.",
           images: [
             Media.bytes(
@@ -65,11 +65,11 @@ describe("OpenRouter Images recorded", () => {
           ],
           aspect: "1:1",
           resolution: "1K",
-          providerOptions: { outputFormat: "jpeg", quality: "low", outputCompression: 10 },
+          native: { outputFormat: "jpeg", quality: "low", outputCompression: 10 },
         })
 
         expect(response.images[0].mediaType).toBe("image/jpeg")
-        expect(dimensions(yield* response.images[0].bytes())).toEqual({ width: 1024, height: 1024 })
+        expect(dimensions(yield* ai.bytes(response.images[0]))).toEqual({ width: 1024, height: 1024 })
       }),
     { timeout: 120_000 },
   )

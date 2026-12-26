@@ -1,0 +1,44 @@
+name: check-desktop
+
+# Runs OpenCode (Rune)'s cheap repository guardrails for packages/desktop. Pull requests run it only when they touch
+# packages/desktop (or this workflow). Pushes to dev that touch packages/protocol or packages/schema also run it so
+# shared contract changes stay visible without blocking unrelated TypeScript pull requests.
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+    paths:
+      - packages/desktop/**
+      - .github/workflows/check-desktop.yml
+  push:
+    branches: [dev]
+    paths:
+      - packages/desktop/**
+      - packages/protocol/**
+      - packages/schema/**
+      - .github/workflows/check-desktop.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  guardrails:
+    if: ${{ !github.event.pull_request.draft }}
+    runs-on: blacksmith-4vcpu-ubuntu-2404
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: packages/desktop
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version-file: package.json
+      - name: Install Rust toolchain
+        run: rustup toolchain install
+      - name: Run Rune guardrails
+        run: bash scripts/guardrails.sh

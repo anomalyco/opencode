@@ -5,7 +5,9 @@ import { Effect, Fiber, Schema, Stream } from "effect"
 import { Agent } from "@opencode/core/agent"
 import { Bus } from "@opencode/core/bus"
 import { Config } from "@opencode/core/config"
+import { ConfigIntegration } from "@opencode/core/config/integration"
 import { Directory, Document, Event, Info } from "@opencode/schema/config"
+import { Integration } from "@opencode/schema/integration"
 import { Model } from "@opencode/schema/model"
 import { ConfigAgentPlugin } from "@opencode/core/config/plugin/agent"
 import { AppNodeBuilder } from "@opencode/core/effect/app-node-builder"
@@ -17,12 +19,17 @@ import { AgentPlugin } from "@opencode/core/plugin/agent"
 import { AbsolutePath } from "@opencode/core/schema"
 import { ConfigNormalize } from "@opencode/core/config/normalize"
 import { ConfigAgentV1 } from "@opencode/core/v1/config/agent"
+import { Flag } from "@opencode/core/flag"
 import { advance, drain } from "../lib/clock"
 import { tmpdir, tmpdirScoped } from "../fixture/tmpdir"
 import { testEffect } from "../lib/effect"
 import { agentHost, host } from "../plugin/host"
 
-const it = testEffect(AppNodeBuilder.build(LayerNode.group([Agent.node, Bus.node, FSUtil.node, Global.node])))
+const it = testEffect(
+  AppNodeBuilder.build(LayerNode.group([Agent.node, Bus.node, FSUtil.node, Global.node, Flag.node]), [
+    Flag.node.replace(Flag.testLayer()),
+  ]),
+)
 const decode = Schema.decodeUnknownSync(Info)
 
 function migrateV1(input: unknown) {
@@ -166,22 +173,57 @@ permissions: [{ action: edit, resource: "*", effect: deny }]`,
       expect(permissions).toContainEqual({ action: "shell", resource: "$HOME/private/**", effect: "deny" })
       expect(permissions).not.toContainEqual({ action: "shell", resource: "/home/test/private/**", effect: "deny" })
       expect(Permission.evaluate("shell", "$HOME/private/key", permissions).effect).toBe("deny")
+      // A POSIX home leaves `~\` literal so it is not treated as a directory separator.
+      expect(permissions).toContainEqual({ action: "external_directory", resource: "~\\private\\*", effect: "deny" })
+      expect(Permission.evaluate("read", "/home/test/secret/a.txt", permissions).effect).toBe("allow")
     }),
   )
 
   it.effect("matches Windows paths against home-relative permissions", () =>
     Effect.gen(function* () {
       const permissions = yield* loadHomePermissions("C:\\Users\\test")
+      const withAllowExternal: Permission.Ruleset = [
+        { action: "external_directory", resource: "*", effect: "allow" },
+        ...permissions,
+      ]
       expect(permissions).toContainEqual({
         action: "external_directory",
         resource: "C:\\Users\\test\\p\\**",
         effect: "allow",
+      })
+      expect(permissions).toContainEqual({
+        action: "external_directory",
+        resource: "C:\\Users\\test\\private\\*",
+        effect: "deny",
+      })
+      expect(permissions).toContainEqual({
+        action: "external_directory",
+        resource: "~other\\*",
+        effect: "deny",
       })
       expect(
         Permission.evaluate("external_directory", "C:\\Users\\test\\p\\opencode\\src\\*", permissions).effect,
       ).toBe("allow")
       expect(Permission.evaluate("external_directory", "C:\\Users\\test\\cache\\files\\*", permissions).effect).toBe(
         "deny",
+      )
+      expect(Permission.evaluate("external_directory", "C:\\Users\\test\\envback\\a.txt", withAllowExternal).effect).toBe(
+        "deny",
+      )
+      for (const target of ["C:\\Users\\test\\private\\a.txt", "C:/Users/test/private/a.txt"]) {
+        expect(Permission.evaluate("external_directory", target, withAllowExternal).effect).toBe("deny")
+      }
+      for (const target of ["C:\\Users\\test\\secret\\a.txt", "C:/Users/test/secret/a.txt"]) {
+        expect(Permission.evaluate("read", target, permissions).effect).toBe("deny")
+      }
+      for (const target of ["C:\\Users\\test\\locked\\a.txt", "C:/Users/test/locked/a.txt"]) {
+        expect(Permission.evaluate("edit", target, permissions).effect).toBe("deny")
+      }
+      expect(Permission.evaluate("external_directory", "C:\\Users\\test\\other\\a.txt", withAllowExternal).effect).toBe(
+        "allow",
+      )
+      expect(Permission.evaluate("external_directory", "C:\\Users\\other\\a.txt", withAllowExternal).effect).toBe(
+        "allow",
       )
     }),
   )
@@ -428,6 +470,64 @@ permissions: [{ action: edit, resource: "*", effect: deny }]`,
     }),
   )
 
+  it.effect("applies an integration's agents below user and project config", () =>
+    Effect.gen(function* () {
+      const agents = yield* Agent.Service
+      const build = Agent.ID.make("build")
+      yield* agents.transform((editor) => editor.update(build, (agent) => (agent.system = "Built-in.")))
+
+      const entries = [
+        ConfigIntegration.make({
+          integrationID: Integration.ID.make("opencode"),
+          connection: { type: "env", name: "OPENCODE_API_KEY" },
+          info: Schema.decodeUnknownSync(ConfigIntegration.Remote)({
+            providers: { console: { models: { chat: {} } } },
+            agents: {
+              build: { model: "console/chat", system: "Console build." },
+              reviewer: {
+                model: "console/chat",
+                description: "Console reviewer",
+                mode: "subagent",
+                request: { headers: { "x-console": "1" } },
+                permissions: [
+                  { action: "edit", resource: "*", effect: "allow" },
+                  { action: "shell", resource: "*", effect: "deny" },
+                  { action: "webfetch", resource: "*", effect: "ask" },
+                ],
+              },
+            },
+          }),
+        }),
+        new Document({
+          type: "document",
+          info: decode({
+            agents: { build: { model: "anthropic/claude-sonnet" }, reviewer: { description: "My reviewer" } },
+          }),
+        }),
+      ]
+
+      yield* ConfigAgentPlugin.Plugin.effect(host({ agent: agentHost(agents) })).pipe(
+        Effect.provide(Config.testLayer(entries)),
+      )
+
+      expect(yield* agents.get(build)).toMatchObject({
+        system: "Console build.",
+        model: { providerID: "anthropic", id: "claude-sonnet" },
+      })
+      const reviewer = yield* agents.get(Agent.ID.make("reviewer"))
+      if (!reviewer) throw new Error("expected Console's reviewer agent")
+      expect(reviewer).toMatchObject({
+        description: "My reviewer",
+        mode: "subagent",
+        model: { providerID: "console", id: "chat" },
+      })
+      expect(reviewer.request.headers).toEqual({})
+      expect(reviewer.permissions).not.toContainEqual({ action: "edit", resource: "*", effect: "allow" })
+      expect(Permission.evaluate("shell", "ls", reviewer.permissions).effect).toBe("deny")
+      expect(Permission.evaluate("webfetch", "*", reviewer.permissions).effect).toBe("ask")
+    }),
+  )
+
   it.effect("removes a built-in agent disabled by configuration", () =>
     Effect.gen(function* () {
       const agents = yield* Agent.Service
@@ -542,7 +642,7 @@ Use native v2 fields.`,
           yield* Effect.promise(async () => {
             await fs.mkdir(path.join(tmp.path, "agents"), { recursive: true })
             await fs.writeFile(
-              path.join(tmp.path, "agents", "named.md"),
+              path.join(tmp.path, "agents", "reviewer.md"),
               `---
 name: named
 description: Named reviewer
@@ -814,8 +914,18 @@ function loadHomePermissions(home: string) {
             permission: {
               external_directory: {
                 "~/p/**": "allow",
+                "~\\private\\*": "deny",
+                "~other\\*": "deny",
                 "/some/~/path": "deny",
                 "$HOMELESS/**": "deny",
+              },
+              read: {
+                "*": "allow",
+                "~\\secret\\*": "deny",
+              },
+              edit: {
+                "*": "allow",
+                "~\\locked\\*": "deny",
               },
               bash: {
                 "$HOME/private/**": "deny",
@@ -826,6 +936,7 @@ function loadHomePermissions(home: string) {
                 permission: {
                   external_directory: {
                     "$HOME/cache/**": "deny",
+                    "$HOME\\envback\\*": "deny",
                   },
                 },
               },

@@ -53,7 +53,9 @@ function useMarkdownContext(data: MarkdownData) {
   const language = useLanguage()
   return (): MarkdownContext => ({
     t: i18n.t,
+    locale: language.locale(),
     route: language.route,
+    consoleRoute: language.consoleRoute,
     changelog: data.changelog?.(),
     releases: data.releases?.(),
   })

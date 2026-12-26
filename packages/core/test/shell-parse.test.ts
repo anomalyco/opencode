@@ -18,6 +18,23 @@ describe("ShellParse", () => {
     })
   })
 
+  test("scopes opencode api saved prefixes to the method or subcommand", async () => {
+    const result = await Effect.runPromise(
+      ShellParse.scan(
+        "opencode api get /api/info && opencode api post /api/session && opencode api session.list && opencode api --help && opencode api get",
+        "/bin/bash",
+        "/workspace",
+      ),
+    )
+    expect(result.commands).toEqual([
+      { resource: "opencode api get /api/info", save: "opencode api get *" },
+      { resource: "opencode api post /api/session", save: "opencode api post *" },
+      { resource: "opencode api session.list", save: "opencode api session.list *" },
+      { resource: "opencode api --help", save: "opencode api --help *" },
+      { resource: "opencode api get", save: "opencode api get *" },
+    ])
+  })
+
   test("rejects malformed syntax with an explicit scanner error", async () => {
     const malformed = await Effect.runPromiseExit(ShellParse.scan('echo "', "/bin/bash", "/workspace"))
     expect(malformed).toMatchObject({
@@ -133,7 +150,7 @@ describe("ShellParse", () => {
   test("extracts static directory targets across escapes, end-of-options, literal dollars, and precommands", async () => {
     const escaped = await Effect.runPromise(
       ShellParse.scan(
-        'cd .\\./outside && cd escaped\\ space && cd \'../$literal\' && cd "../\\$literal2" && cd before\\\nafter',
+        "cd .\\./outside && cd escaped\\ space && cd '../$literal' && cd \"../\\$literal2\" && cd before\\\nafter",
         "/bin/bash",
         "/workspace",
       ),
@@ -192,9 +209,7 @@ describe("ShellParse", () => {
         { resource: "cd $'\\x2e'[.]", save: "cd *" },
       ])
 
-      const nobodyHome = await Effect.runPromise(
-        ShellParse.scan("cd ~nobody", "/bin/bash", "/workspace"),
-      )
+      const nobodyHome = await Effect.runPromise(ShellParse.scan("cd ~nobody", "/bin/bash", "/workspace"))
       expect(nobodyHome.directories).toHaveLength(1)
       expect(nobodyHome.directories[0]).not.toBe(
         path.join(process.platform === "darwin" ? "/Users" : "/home", "nobody"),
@@ -239,13 +254,31 @@ describe("ShellParse", () => {
     expect(bash.directories).toEqual([path.join(os.homedir(), "src")])
 
     const backslash = await Effect.runPromise(ShellParse.scan("cd '~\\src'", "/bin/bash", "/workspace"))
-    expect(backslash.directories).toEqual(
-      process.platform === "win32" ? [path.join(os.homedir(), "src")] : ["~\\src"],
-    )
+    expect(backslash.directories).toEqual(process.platform === "win32" ? [path.join(os.homedir(), "src")] : ["~\\src"])
 
     const powershell = await Effect.runPromise(
       ShellParse.scan('Set-Location "$PWD/src"; Set-Location $PSHOME', "/usr/local/bin/pwsh", "/workspace"),
     )
     expect(powershell.directories).toEqual(["/workspace/src", "/usr/local/bin"])
+  })
+
+  test("does not leak host home or host path rules when home is null", async () => {
+    const posix = await Effect.runPromise(
+      ShellParse.scan("cd ~/src && cd '~'", "sh", "/workspace", { home: null, path: path.posix }),
+    )
+    expect(posix.directories).toEqual(["~/src", "./~"])
+
+    const ps = await Effect.runPromise(
+      ShellParse.scan(
+        'Set-Location "$PWD/sub"; Set-Location $HOME; Set-Location $env:USERPROFILE',
+        "pwsh",
+        "C:\\work",
+        {
+          home: null,
+          path: path.win32,
+        },
+      ),
+    )
+    expect(ps.directories).toEqual(["C:\\work/sub"])
   })
 })

@@ -1,24 +1,46 @@
 import { Schema } from "effect"
+import { withStatics } from "@opencode/schema/schema"
 
 /** Stable string identifier for a protocol implementation. */
 export const ProtocolID = Schema.String
-export type ProtocolID = Schema.Schema.Type<typeof ProtocolID>
+export type ProtocolID = string
 
 /** Stable string identifier for the runnable route. */
 export const RouteID = Schema.String
-export type RouteID = Schema.Schema.Type<typeof RouteID>
+export type RouteID = string
 
-export const ModelID = Schema.String.pipe(Schema.brand("AI.ModelID"))
-export type ModelID = typeof ModelID.Type
+type BrandedStringSchema<B extends string> = Schema.Codec<B, string> & {
+  readonly "~type.make.in": B
+  readonly "~type.make": B
+  readonly Iso: B
+  readonly make: (value: string) => B
+}
 
-export const ProviderID = Schema.String.pipe(Schema.brand("AI.ProviderID"))
-export type ProviderID = typeof ProviderID.Type
+export type ModelID = string & { readonly "~brand": "AI.ModelID" }
+export const ModelID: BrandedStringSchema<ModelID> = withStatics(
+  Schema.String as unknown as Schema.Codec<ModelID, string> & {
+    readonly "~type.make.in": ModelID
+    readonly "~type.make": ModelID
+    readonly Iso: ModelID
+  },
+  { make: (value: string) => Schema.decodeUnknownSync(Schema.String)(value) as ModelID },
+)
+
+export type ProviderID = string & { readonly "~brand": "AI.ProviderID" }
+export const ProviderID: BrandedStringSchema<ProviderID> = withStatics(
+  Schema.String as unknown as Schema.Codec<ProviderID, string> & {
+    readonly "~type.make.in": ProviderID
+    readonly "~type.make": ProviderID
+    readonly Iso: ProviderID
+  },
+  { make: (value: string) => Schema.decodeUnknownSync(Schema.String)(value) as ProviderID },
+)
 
 export const ResponseID = Schema.String
-export type ResponseID = Schema.Schema.Type<typeof ResponseID>
+export type ResponseID = string
 
 export const ContentBlockID = Schema.String
-export type ContentBlockID = Schema.Schema.Type<typeof ContentBlockID>
+export type ContentBlockID = string
 
 export const ToolCallID = Schema.String
-export type ToolCallID = Schema.Schema.Type<typeof ToolCallID>
+export type ToolCallID = string

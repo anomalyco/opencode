@@ -29,7 +29,7 @@ import {
   type Accessor,
   type ParentProps,
 } from "solid-js"
-import { createStore, produce } from "solid-js/store"
+import { createStore } from "solid-js/store"
 import { createSimpleContext } from "./helper"
 import { useConfig, useNewDesigns } from "../config"
 import { useStorageOptional } from "./storage"
@@ -118,12 +118,6 @@ type ThemeContextValue = {
   readonly ready: boolean
 }
 
-const [store, setStore] = createStore<State>({
-  mode: "dark",
-  lock: undefined,
-  active: "opencode",
-  ready: false,
-})
 const [themeSources, setThemeSources] = createSignal(allThemes())
 
 subscribeThemes(setThemeSources)
@@ -138,16 +132,15 @@ const themeContext = createSimpleContext({
     const themes = props.source
     const cache = useStorageOptional()?.store<{ colors?: TerminalColors }>("system-theme", { initial: {} })
 
-    setStore(
-      produce((draft) => {
-        const lock = config.theme?.mode === "dark" || config.theme?.mode === "light" ? config.theme.mode : undefined
-        const mode = lock ?? renderer.themeMode ?? props.mode
-        draft.mode = mode
-        draft.lock = lock
-        draft.active = config.theme?.name || "opencode"
-        draft.ready = false
-      }),
-    )
+    // Per-provider store so mounting a second ThemeProvider in the same process does not reset `ready` and unmount
+    // an already-mounted app's tree (which also flushes its prompt into the shared draft stash).
+    const lock = config.theme?.mode === "dark" || config.theme?.mode === "light" ? config.theme.mode : undefined
+    const [store, setStore] = createStore<State>({
+      mode: lock ?? renderer.themeMode ?? props.mode,
+      lock,
+      active: config.theme?.name || "opencode",
+      ready: false,
+    })
 
     createEffect(
       on(
@@ -333,6 +326,7 @@ const themeContext = createSimpleContext({
     const current = createComponentTheme(tokens)
 
     createEffect(() => renderer.setBackgroundColor(tokens().background.base))
+    createEffect(() => renderer.setSelectionColors(tokens().background.selection, tokens().text.selection))
 
     const currentSyntax = createSyntaxStyleMemo(() => generateSyntax(tokens(), renderer.nativeScene))
     const service: Themes = {

@@ -108,6 +108,10 @@ pub enum Step {
         #[serde(rename = "rightClick")]
         right_click: [u16; 2],
     },
+    /// Moves the pointer to `[x, y]`.
+    Hover {
+        hover: [u16; 2],
+    },
     Event {
         event: Value,
     },

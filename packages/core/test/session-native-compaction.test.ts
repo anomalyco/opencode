@@ -1,11 +1,11 @@
 import { expect, test } from "bun:test"
-import { LLMClient, LanguageModel, Message, ToolDefinition } from "@opencode/ai/effect"
-import { OpenAI } from "@opencode/ai/providers"
+import { AI, ToolDefinition, TextPart } from "@opencode/ai/effect"
+import { azure, openai } from "@opencode/ai/providers"
 import { Agent } from "@opencode/core/agent"
 import { Bus } from "@opencode/core/bus"
 import { Database } from "@opencode/core/database/database"
 import { AppNodeBuilder } from "@opencode/core/effect/app-node-builder"
-import { llmClient } from "@opencode/core/effect/app-node-platform"
+import { aiClient } from "@opencode/core/effect/app-node-platform"
 import { Instructions } from "@opencode/core/instructions/index"
 import { PluginHooks } from "@opencode/core/plugin/hooks"
 import { Location } from "@opencode/core/location"
@@ -24,7 +24,10 @@ import { SessionRunnerModel } from "@opencode/core/session/runner/model"
 import { SessionSchema } from "@opencode/core/session/schema"
 import { SessionStore } from "@opencode/core/session/store"
 import { LayerNode } from "@opencode/util/effect/layer-node"
-import { DateTime, Deferred, Effect, Fiber, Schema } from "effect"
+import { SqliteClient } from "@effect/sql-sqlite-bun"
+import { DateTime, Deferred, Effect, Fiber, Layer, Schema } from "effect"
+import { SqlClient } from "effect/sql"
+import { tempGlobalLayer } from "./fixture/global"
 import { testEffect } from "./lib/effect"
 
 const decode = (checkpoint: { readonly native: { readonly messages: unknown } }) =>
@@ -41,7 +44,7 @@ const it = testEffect(
       SessionCompaction.node,
       SessionModelRequest.node,
       PluginHooks.node,
-      llmClient,
+      aiClient,
     ]),
     [
       Bus.node.replace(Bus.configured({ persist: true })),
@@ -139,20 +142,15 @@ const setup = Effect.fnUntraced(function* (options: { endpoint?: boolean } = {})
         void server.stop(true)
       }),
   )
-  const native = OpenAI.configure({ apiKey: "fixture", baseURL: server.url.toString() }).responses("gpt-5.4-mini")
-  const model = SessionRunnerModel.resolved(
-    endpoint
-      ? LanguageModel.update(native, {
-          route: native.route.with({ compact: { endpoint: native.route.compact.endpoint } }),
-        })
-      : native,
-    {
-      capabilities: { tools: true, input: ["text", "image"], output: ["text"] },
-      cost: [],
-      limit: { context: 200_000, output: 32_000 },
-      compaction: { type: "native" },
-    },
-  )
+  // Azure serves OpenAI Responses with the compact endpoint and no in-band trigger.
+  const settings = { apiKey: "fixture", baseURL: server.url.toString() }
+  const native = endpoint ? azure(settings).model("gpt-5.4-mini") : openai(settings).model("gpt-5.4-mini")
+  const model = SessionRunnerModel.resolved(native, {
+    capabilities: { tools: true, input: ["text", "image"], output: ["text"] },
+    cost: [],
+    limit: { context: 200_000, output: 32_000 },
+    compaction: { type: "native" },
+  })
   const sessionID = SessionSchema.ID.create()
   yield* db
     .insert(ProjectTable)
@@ -182,17 +180,19 @@ const setup = Effect.fnUntraced(function* (options: { endpoint?: boolean } = {})
   yield* hooks.register("session", "http.request", (event) =>
     Effect.sync(() => event.request.headers.set("x-http-hook", event.kind)),
   )
-  const prompt = Effect.fnUntraced(function* (text: string, synthetic = false) {
+  const prompt = Effect.fnUntraced(function* (text: string, source?: string) {
     const id = SessionMessage.ID.create()
     yield* inbox.admit({
       id,
       sessionID,
-      item: { type: synthetic ? "synthetic" : "user", payload: { text }, delivery: "steer" },
+      item: source
+        ? { type: "synthetic", payload: { text, metadata: { source } }, delivery: "steer" }
+        : { type: "user", payload: { text }, delivery: "steer" },
     })
     yield* bus.publish(SessionEvent.InboxDelivered, { sessionID, inboxID: id })
   })
   const load = Effect.gen(function* () {
-    const history = yield* SessionHistory.preview(db, sessionID, instructions, model.ref)
+    const history = yield* SessionHistory.preview(db, sessionID, instructions, model)
     return {
       session,
       model,
@@ -242,8 +242,21 @@ const setup = Effect.fnUntraced(function* (options: { endpoint?: boolean } = {})
     hooks,
     model,
     compaction,
+    db,
   }
 })
+
+it.live("native compaction retains the task in an automation-only run", () =>
+  Effect.gen(function* () {
+    const fixture = yield* setup()
+    yield* fixture.prompt("Review the build", "automation")
+    expect(yield* fixture.compact).toEqual({ status: "completed" })
+    expect(decode(yield* fixture.checkpoint)).toMatchObject([
+      { role: "user", content: [TextPart.make("Review the build")] },
+      { role: "assistant" },
+    ])
+  }),
+)
 
 it.live(
   "manual trigger persists and continues, retains earlier users repeatedly, and preserves context on failure/cancellation",
@@ -251,7 +264,7 @@ it.live(
     Effect.gen(function* () {
       const fixture = yield* setup()
       yield* fixture.prompt("First real user request")
-      yield* fixture.prompt("Synthetic context, not a user request", true)
+      yield* fixture.prompt("Synthetic context, not a user request", "shell")
       expect(yield* fixture.compact).toEqual({ status: "completed" })
       const first = yield* fixture.checkpoint
       expect(decode(first).map((message) => message.role)).toEqual(["user", "assistant"])
@@ -272,7 +285,7 @@ it.live(
         tools: context.tools,
         ...SessionModelRequest.baseTranscript({ ...context, agent: context.agent.info }),
       })
-      const client = yield* LLMClient.Service
+      const client = yield* AI.Service
       yield* client.generate(prepared.request, prepared.options)
       expect(JSON.stringify(fixture.bodies[1])).toContain("encrypted_1")
       expect(JSON.stringify(fixture.bodies[1])).toContain("Current instructions")
@@ -283,7 +296,7 @@ it.live(
         decode(second)
           .filter((message) => message.role === "user")
           .map((message) => message.content),
-      ).toEqual([[Message.text("First real user request")], [Message.text("Second real user request")]])
+      ).toEqual([[TextPart.make("First real user request")], [TextPart.make("Second real user request")]])
       expect(JSON.stringify(second.native.messages)).not.toContain("encrypted_1")
       expect(yield* fixture.store.get(fixture.sessionID)).toMatchObject({ tokens: { input: 40, output: 8 } })
       // Nothing new since the checkpoint is not compactable, exactly like a fresh local summary.
@@ -325,6 +338,139 @@ it.live(
   15000,
 )
 
+it.live("trigger compaction retains earlier users across pages of history in order", () =>
+  Effect.gen(function* () {
+    const fixture = yield* setup()
+    const texts = Array.from({ length: 120 }, (_, index) => `Request ${index}`)
+    yield* Effect.forEach(texts, (text, index) =>
+      index === 60
+        ? Effect.andThen(fixture.prompt("Synthetic context", "shell"), fixture.prompt(text))
+        : fixture.prompt(text),
+    )
+    expect(yield* fixture.compact).toEqual({ status: "completed" })
+    expect(
+      decode(yield* fixture.checkpoint)
+        .filter((message) => message.role === "user")
+        .map((message) => message.content),
+    ).toEqual(texts.map((text) => [TextPart.make(text)]))
+  }),
+)
+
+it.live("trigger compaction stops paging at keep without decoding older, assistant, or non-automation rows", () =>
+  Effect.gen(function* () {
+    const fixture = yield* setup()
+    const insertCorrupt = (type: string, seq: number, data: string) =>
+      fixture.db.$client.unsafe(
+        "INSERT INTO session_message (id, session_id, type, seq, time_created, time_updated, data) VALUES (?, ?, ?, ?, 0, 0, ?)",
+        [SessionMessage.ID.create(), fixture.sessionID, type, seq, data],
+      )
+    // 26 prompts of 40 chars (10 tokens each): page 1 (8 = 80) fits `keep: 100`, page 2 (16, total 24 = 240) stops.
+    const texts = Array.from({ length: 26 }, (_, index) => `req-${String(index).padStart(2, "0")}-`.padEnd(40, "x"))
+    yield* Effect.forEach(texts.slice(0, 20), (text) => fixture.prompt(text))
+    yield* fixture.prompt("subagent report", "subagent")
+    // Place a native checkpoint after the first 20 prompts so `fixture.load` ignores the corrupt rows below,
+    // while reading the full "local" history or decoding non-automation synthetics would fail.
+    expect(yield* fixture.compact).toEqual({ status: "completed" })
+    yield* insertCorrupt("user", -3, "{}")
+    yield* insertCorrupt("assistant", -2, "{}")
+    yield* insertCorrupt("synthetic", -1, '{"metadata":{"source":"shell"}}')
+    // Corrupt the non-automation synthetic inside the scanned range (between the 20th and 21st user prompts).
+    yield* fixture.db.$client.unsafe(
+      "UPDATE session_message SET data = ? WHERE session_id = ? AND type = 'synthetic'",
+      ['{"metadata":{"source":"subagent"}}', fixture.sessionID],
+    )
+
+    yield* Effect.forEach(texts.slice(20), (text) => fixture.prompt(text))
+    yield* fixture.compaction.transform((editor) => editor.configure({ keep: 100 }))
+    expect(yield* fixture.compact).toEqual({ status: "completed" })
+    expect(
+      decode(yield* fixture.checkpoint)
+        .filter((message) => message.role === "user")
+        .map((message) => message.content),
+    ).toEqual(texts.slice(-10).map((text) => [TextPart.make(text)]))
+
+    // `keep: 0` retains nothing, even when a 1-character prompt estimates to 0 tokens.
+    yield* fixture.prompt("a")
+    yield* fixture.compaction.transform((editor) => editor.configure({ keep: 0 }))
+    expect(yield* fixture.compact).toEqual({ status: "completed" })
+    expect(decode(yield* fixture.checkpoint).filter((message) => message.role === "user")).toEqual([])
+  }),
+)
+
+const sqlIt = testEffect(
+  Database.layerFromClient.pipe(
+    Layer.provideMerge(SqliteClient.layer({ filename: ":memory:", disableWAL: true })),
+    Layer.provide(tempGlobalLayer),
+  ),
+)
+
+sqlIt.effect("taskInputs pages users and automation in order and stops at a local summary", () =>
+  Effect.gen(function* () {
+    const db = (yield* Database.Service).db
+    const client = yield* SqlClient.SqlClient
+    const sessionID = SessionSchema.ID.create()
+    yield* db
+      .insert(ProjectTable)
+      .values({ id: Project.ID.global, worktree: AbsolutePath.make("/project"), sandboxes: [] })
+      .run()
+    yield* client.unsafe(
+      "INSERT INTO session_v2 (id, project_id, directory, slug, title, version, time_created, time_updated) VALUES (?, ?, '/project', 's', 's', 'test', 0, 0)",
+      [sessionID, Project.ID.global],
+    )
+    const insert = (seq: number, type: string, data: Record<string, unknown>) =>
+      client.unsafe(
+        "INSERT INTO session_message (id, session_id, type, seq, time_created, time_updated, data) VALUES (?, ?, ?, ?, 0, 0, ?)",
+        [SessionMessage.ID.create(), sessionID, type, seq, JSON.stringify(data)],
+      )
+    const user = (seq: number, text: string) => insert(seq, "user", { text, time: { created: 0 } })
+    const synth = (seq: number, text: string, source: string) =>
+      insert(seq, "synthetic", { text, metadata: { source }, time: { created: 0 } })
+    const native = (seq: number) =>
+      insert(seq, "compaction", {
+        status: "completed",
+        reason: "auto",
+        summary: "",
+        native: { messages: [] },
+        time: { created: 0 },
+      })
+    const drain = Effect.fnUntraced(function* () {
+      let all: ReadonlyArray<SessionMessage.Info> = []
+      let cursor: SessionHistory.TaskInputsCursor | undefined
+      for (;;) {
+        const page = yield* SessionHistory.taskInputs(db, sessionID, 2, cursor)
+        all = [...page.messages, ...all]
+        if (page.next === undefined) return all.map((message) => ("text" in message ? message.text : ""))
+        cursor = page.next
+      }
+    })
+
+    // With limit 2 these rows hit every mix of full and partial user and automation pages.
+    yield* user(0, "u0")
+    yield* synth(1, "a1", "automation")
+    yield* synth(2, "a2", "automation")
+    yield* synth(3, "a3", "automation")
+    yield* insert(4, "assistant", {})
+    yield* native(5)
+    yield* synth(7, "skip-shell", "shell")
+    yield* synth(8, "a8", "automation")
+    yield* user(9, "u9")
+    yield* synth(10, "a10", "automation")
+    yield* user(11, "u11")
+    yield* user(12, "u12")
+    yield* synth(13, "skip-subagent", "subagent")
+    yield* native(14)
+    expect(yield* drain()).toEqual(["u0", "a1", "a2", "a3", "a8", "u9", "a10", "u11", "u12"])
+
+    // A local summary compaction bounds the read, unlike native compactions.
+    yield* insert(15, "compaction", { status: "completed", reason: "manual", summary: "sum", time: { created: 0 } })
+    yield* user(16, "u16")
+    yield* synth(17, "a17", "automation")
+    yield* user(18, "u18")
+    yield* user(19, "u19")
+    expect(yield* drain()).toEqual(["u16", "a17", "u18", "u19"])
+  }),
+)
+
 it.live("manual and automatic endpoint compaction keep the provider replacement unchanged", () =>
   Effect.gen(function* () {
     const fixture = yield* setup({ endpoint: true })
@@ -333,7 +479,7 @@ it.live("manual and automatic endpoint compaction keep the provider replacement 
     yield* fixture.prompt("Later user")
     expect(yield* fixture.overflow).toEqual({ status: "completed" })
     const replacement = decode(yield* fixture.checkpoint)
-    expect(replacement[0]?.content).toEqual([Message.text("endpoint retained")])
+    expect(replacement[0]?.content).toEqual([TextPart.make("endpoint retained")])
     expect(JSON.stringify(replacement)).not.toContain("Original user")
     expect(fixture.state.calls).toBe(2)
     expect(fixture.headers[0]?.get("x-http-hook")).toBe("compaction")
@@ -402,7 +548,7 @@ it.live("compaction hooks supply the summary instead of provider compaction", ()
 )
 
 test("retained user budget counts attachments and drops whole oldest messages", () => {
-  const model = SessionRunnerModel.resolved(OpenAI.responses("gpt-5.4-mini"), {
+  const model = SessionRunnerModel.resolved(openai().model("gpt-5.4-mini"), {
     capabilities: { tools: true, input: ["text", "image"], output: ["text"] },
     cost: [],
     limit: { context: 200_000, output: 32_000 },

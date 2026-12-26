@@ -1,3 +1,4 @@
+import * as SessionTurn from "@opencode/util/session-turn"
 import type {
   EventSubscribeOutput,
   FormInfo,
@@ -145,6 +146,9 @@ type State = {
   finishedTools: Set<string>
   toolMessages: Set<string>
   quietText: Map<string, Array<{ partID: string; text: string }>>
+  // Replies whose text already rendered with tools hidden. Settlement and the live terminal event can both reach a
+  // reply, in either order; only the first renders it.
+  quietRendered: Set<string>
   skillMessages: Set<string>
   shellCommands: Map<string, string>
   shellStarted: Set<string>
@@ -163,6 +167,9 @@ type State = {
   admitted: Set<string>
   stepModel: RunInput["model"]
   activeCompaction?: string
+  sessionCost?: number
+  fallbackCost?: number
+  lastUsage?: { tokens: number; percent?: number; cacheHitPercent?: number }
 }
 
 export function formatUnknownError(error: unknown): string {
@@ -392,6 +399,9 @@ const catalogEvents = new Set([
   "reference.updated",
 ])
 
+// Bookkeeping rows (idle, switches, system) render nothing, so they don't count toward the replay limit.
+const replayedTypes = new Set<SessionMessageInfo["type"]>(["user", "assistant", "compaction", "skill", "shell"])
+
 // session.shell resolves after the command settled server-side; the matching
 // live shell.ended event usually lands within the same tick, but hold the turn
 // briefly so the output commit renders inside it.
@@ -498,6 +508,7 @@ export async function createSessionTransport(input: StreamInput): Promise<Sessio
     finishedTools: new Set(),
     toolMessages: new Set(),
     quietText: new Map(),
+    quietRendered: new Set(),
     skillMessages: new Set(),
     shellCommands: new Map(),
     shellStarted: new Set(),
@@ -702,7 +713,8 @@ export async function createSessionTransport(input: StreamInput): Promise<Sessio
   const flushQuietText = (messageID: string) => {
     const parts = state.quietText.get(messageID)
     state.quietText.delete(messageID)
-    if (!parts || state.toolMessages.has(messageID)) return
+    if (!parts || state.toolMessages.has(messageID) || state.quietRendered.has(messageID)) return
+    state.quietRendered.add(messageID)
     write(
       parts
         .filter((part) => part.text)
@@ -845,6 +857,10 @@ export async function createSessionTransport(input: StreamInput): Promise<Sessio
     state.messageIDs.add(message.id)
     const hasTools = message.content.some((item) => item.type === "tool")
     if (hasTools) rememberToolMessage(message.id)
+    // With tools hidden, live text was buffered rather than rendered, so a finished reply renders whole, once, and
+    // drops its buffer. A running one is left to the live terminal event.
+    const quiet = !showTools() && !hasTools && render
+    const quietWhole = quiet && message.time.completed !== undefined && !state.quietRendered.has(message.id)
     let textOrdinal = 0
     let reasoningOrdinal = 0
     for (const item of message.content) {
@@ -852,12 +868,13 @@ export async function createSessionTransport(input: StreamInput): Promise<Sessio
         const fragment = fragmentRef(message.id, "text", textOrdinal++)
         const visible = render && (showTools() || !hasTools)
         const update = state.fragments.project(fragment, item.text, visible)
-        if (visible && item.text.length > update.previous.length)
+        const text = !quiet ? item.text.slice(update.previous.length) : quietWhole ? item.text : ""
+        if (visible && text)
           write([
             {
               kind: "assistant",
               source: "assistant",
-              text: item.text.slice(update.previous.length),
+              text,
               phase: "progress",
               messageID: message.id,
               partID: fragment.partID,
@@ -883,6 +900,10 @@ export async function createSessionTransport(input: StreamInput): Promise<Sessio
       }
       renderTool(message.id, item, render)
     }
+    if (quietWhole) {
+      state.quietRendered.add(message.id)
+      state.quietText.delete(message.id)
+    }
     if (message.error && !state.errors.has(message.id)) {
       state.errors.add(message.id)
       if (!render) return
@@ -899,13 +920,23 @@ export async function createSessionTransport(input: StreamInput): Promise<Sessio
     }
   }
 
-  const projectedMessages = async (client: OpenCodeClient, signal: AbortSignal) =>
-    (
-      await client.message.list(
-        { sessionID: input.sessionID, limit: input.replayLimit ?? 200, order: "desc" },
+  const projectedMessages = async (client: OpenCodeClient, signal: AbortSignal) => {
+    const limit = input.replayLimit ?? 200
+    const listed: SessionMessageInfo[] = []
+    let cursor: string | undefined
+    while (true) {
+      const size = Math.min(limit - listed.length, 200)
+      const page = await client.message.list(
+        cursor
+          ? { sessionID: input.sessionID, limit: size, cursor }
+          : { sessionID: input.sessionID, limit: size, order: "desc" },
         { signal },
       )
-    ).data.toReversed()
+      listed.push(...page.data.filter((message) => replayedTypes.has(message.type)))
+      if (listed.length >= limit || page.data.length < size || !page.cursor.next) return listed.toReversed()
+      cursor = page.cursor.next
+    }
+  }
 
   const waitForSession = async (initial: OpenCodeClient) => {
     let client = initial
@@ -1026,8 +1057,7 @@ export async function createSessionTransport(input: StreamInput): Promise<Sessio
     if (!current(attempt)) return
     const client = attempt.client
     if (catalogEvents.has(event.type)) {
-      if (input.location && event.location && event.location.directory !== input.location.directory)
-        return
+      if (input.location && event.location && event.location.directory !== input.location.directory) return
       void refreshCatalog(attempt)
       return
     }
@@ -1376,6 +1406,23 @@ export async function createSessionTransport(input: StreamInput): Promise<Sessio
       syncBlockers()
       return
     }
+    if (event.type === "session.usage.updated") {
+      if (event.data.sessionID !== input.sessionID) return
+      state.sessionCost = event.data.cost > 0 ? event.data.cost : undefined
+      if (state.lastUsage || state.sessionCost) {
+        write([], {
+          usage: {
+            tokens: state.lastUsage?.tokens ?? 0,
+            ...(state.lastUsage?.percent !== undefined ? { percent: state.lastUsage.percent } : {}),
+            ...(state.lastUsage?.cacheHitPercent !== undefined
+              ? { cacheHitPercent: state.lastUsage.cacheHitPercent }
+              : {}),
+            ...(state.sessionCost !== undefined ? { cost: state.sessionCost } : {}),
+          },
+        })
+      }
+      return
+    }
     if (event.type === "session.step.ended") {
       const total =
         event.data.tokens.input +
@@ -1383,16 +1430,33 @@ export async function createSessionTransport(input: StreamInput): Promise<Sessio
         event.data.tokens.reasoning +
         event.data.tokens.cache.read +
         event.data.tokens.cache.write
+      const cacheHitPercent =
+        event.data.tokens.cache.read > 0 ? SessionTurn.cacheHitPercent(event.data.tokens) : undefined
       const limit = state.stepModel ? input.contextLimit?.(state.stepModel) : undefined
       state.stepModel = undefined
       if (!showTools()) flushQuietText(event.data.assistantMessageID)
+      const stepUsage =
+        total > 0
+          ? {
+              tokens: total,
+              percent: limit ? Math.round((total / limit) * 100) : undefined,
+              cacheHitPercent,
+            }
+          : undefined
+      if (stepUsage) state.lastUsage = stepUsage
+      if (event.data.cost > 0) state.fallbackCost = (state.fallbackCost ?? 0) + event.data.cost
+      // Never add step cost onto authoritative sessionCost (avoids double-counting when usage.updated arrives before step.ended).
+      const nextCost =
+        state.sessionCost !== undefined ? Math.max(state.sessionCost, state.fallbackCost ?? 0) : state.fallbackCost
+      if (!stepUsage) state.lastUsage = undefined
       write([], {
         usage:
-          total > 0 || event.data.cost
+          stepUsage || (nextCost !== undefined && nextCost > 0)
             ? {
-                tokens: total,
-                percent: limit ? Math.round((total / limit) * 100) : undefined,
-                cost: event.data.cost || undefined,
+                tokens: stepUsage?.tokens ?? 0,
+                ...(stepUsage?.percent !== undefined ? { percent: stepUsage.percent } : {}),
+                ...(stepUsage?.cacheHitPercent !== undefined ? { cacheHitPercent: stepUsage.cacheHitPercent } : {}),
+                ...(nextCost !== undefined && nextCost > 0 ? { cost: nextCost } : {}),
               }
             : undefined,
       })
@@ -1682,6 +1746,7 @@ export async function createSessionTransport(input: StreamInput): Promise<Sessio
       state.finishedTools.clear()
       state.toolMessages.clear()
       state.quietText.clear()
+      state.quietRendered.clear()
       state.skillMessages.clear()
       state.shellCommands.clear()
       state.shellStarted.clear()

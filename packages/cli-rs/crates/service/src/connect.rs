@@ -15,6 +15,7 @@ use crate::discover;
 use crate::ensure;
 use crate::probe::Endpoint;
 use crate::standalone;
+use crate::stop;
 use crate::ts_command::TsCommand;
 
 pub use crate::ensure::Reason;
@@ -31,8 +32,8 @@ pub struct Options {
     /// Use a standalone server instead of starting the service when none runs (`autostart: false`,
     /// which `run` uses so a one-off run leaves no service behind).
     pub standalone_fallback: bool,
-    /// Restart a mismatched service in the client's own channel using the resolved TypeScript binary. Otherwise
-    /// accept any version.
+    /// Restart a service older than the resolved TypeScript binary, in the client's own channel. Otherwise accept any
+    /// version.
     pub replace: bool,
     /// Runs once before the service is started or restarted, for "Starting background server..." and "Restarting
     /// background server (version mismatch)...".
@@ -78,7 +79,7 @@ impl Env {
         }
     }
 
-    fn ts(&self) -> TsCommand {
+    fn ts(&self) -> Result<TsCommand, crate::ts_command::Error> {
         self.ts_with(|name| std::env::var_os(name), cfg!(windows), opencode_util::bundle::server())
     }
 
@@ -89,11 +90,12 @@ impl Env {
         var: impl Fn(&str) -> Option<std::ffi::OsString>,
         windows: bool,
         bundled: Option<PathBuf>,
-    ) -> TsCommand {
+    ) -> Result<TsCommand, crate::ts_command::Error> {
         TsCommand::resolve(
             |name| if name == TsCommand::VAR { self.ts_bin.clone().map(Into::into) } else { var(name) },
             windows,
             bundled,
+            opencode_util::bundle::executable(),
         )
     }
 }
@@ -138,11 +140,22 @@ impl Connection {
 #[error("{message}")]
 pub struct Error {
     pub message: String,
+    /// Set for tagged upstream errors such as `ServiceConfig.InvalidError` so the CLI prints their tag.
+    pub tag: Option<&'static str>,
 }
 
 impl Error {
     fn new(message: impl Into<String>) -> Self {
-        Self { message: message.into() }
+        Self { message: message.into(), tag: None }
+    }
+
+    fn config(error: service_config::Error) -> Self {
+        match &error {
+            service_config::Error::InvalidConfig { .. } => {
+                Self { message: error.to_string(), tag: Some(service_config::INVALID_ERROR_TAG) }
+            }
+            _ => Self::new(format!("Failed to read the service config: {error}")),
+        }
     }
 }
 
@@ -159,20 +172,21 @@ pub async fn resolve(
     if let Some(url) = &options.server {
         let endpoint = Endpoint::new(url, env.password.clone());
         let version = server_version(transport, &endpoint).await?;
-        let warning = mismatch(&endpoint, &version, options);
+        let warning = mismatch(env, &endpoint, &version, options);
         if let Some(warning) = &warning {
             eprintln!("{warning}");
         }
         return Ok(Connection { endpoint, version, source: Source::Server, warning });
     }
+    if options.standalone {
+        return start_standalone(env).await;
+    }
     let channels = Channels::from_vars(|name| match name {
         "OPENCODE_CHANNEL" => env.channel.clone().map(Into::into),
         _ => None,
     });
-    let config = ServiceConfig::new(paths, &channels.channel)
-        .read()
-        .map_err(|error| Error::new(format!("Failed to read the service config: {error}")))?;
-    if options.standalone || config.disabled == Some(true) {
+    let config = ServiceConfig::new(paths, &channels.channel).read().map_err(Error::config)?;
+    if config.disabled == Some(true) {
         return start_standalone(env).await;
     }
     let own = registration::Files::new(paths, &channels.channel).file;
@@ -180,7 +194,7 @@ pub async fn resolve(
         transport.as_ref(),
         paths,
         env.channel.as_deref(),
-        &discover::Owner::new(env.ts()),
+        &discover::Owner::optional(env.ts().ok()),
     )
     .await
     {
@@ -193,14 +207,16 @@ pub async fn resolve(
     // TS's `local` build registers in channel `local`, so it never restarts the shared service. This client's channel
     // defaults to `latest`, and no TS binary there reports `local`: a `local` build restarts only in channel `local`.
     let local = options.client_version == "local" && channels.channel != "local";
-    let found =
-        match options.replace && !local && found.file == own && restarts(env, &found, &options.client_version).await {
-            true => {
-                let version = Some(options.client_version.clone());
-                run_ensure(transport, paths, env, &config, found.file, version, options.on_start).await?
-            }
-            false => found,
-        };
+    let newer = match options.replace && !local && found.file == own {
+        true => newer_binary(env, &found).await,
+        false => None,
+    };
+    let found = match newer {
+        Some(version) => {
+            run_ensure(transport, paths, env, &config, found.file, Some(version), options.on_start).await?
+        }
+        None => found,
+    };
     log::info!(
         "service connected channel={} file={} url={}",
         found.channel,
@@ -208,7 +224,7 @@ pub async fn resolve(
         found.service.endpoint.url
     );
     let version = found.service.version.clone().unwrap_or_default();
-    if let Some(warning) = mismatch(&found.service.endpoint, &version, options) {
+    if let Some(warning) = mismatch(env, &found.service.endpoint, &version, options) {
         log::warn!("{warning}");
     }
     let pid = found.service.registration.pid;
@@ -222,8 +238,13 @@ pub async fn resolve(
 
 /// Rediscovers the registered service after disconnecting, starting one quietly if necessary.
 pub async fn reconnect(transport: Arc<dyn Transport>, paths: &Paths, env: &Env) -> Result<discover::Found, Error> {
-    match discover::discover_with(transport.as_ref(), paths, env.channel.as_deref(), &discover::Owner::new(env.ts()))
-        .await
+    match discover::discover_with(
+        transport.as_ref(),
+        paths,
+        env.channel.as_deref(),
+        &discover::Owner::optional(env.ts().ok()),
+    )
+    .await
     {
         Ok(found) => Ok(found),
         Err(missing) => {
@@ -232,11 +253,30 @@ pub async fn reconnect(transport: Arc<dyn Transport>, paths: &Paths, env: &Env) 
                 _ => None,
             })
             .channel;
-            let config = ServiceConfig::new(paths, &channel).read().unwrap_or_default();
+            let config = ServiceConfig::new(paths, &channel).read().map_err(Error::config)?;
             let file = registration::Files::new(paths, &channel).file;
             ensure_missing(transport, paths, env, &config, file, None, missing).await
         }
     }
+}
+
+/// Stops the service registered in `file` with a PTY handoff and starts a replacement without a version check.
+pub async fn restart(
+    transport: Arc<dyn Transport>,
+    paths: &Paths,
+    env: &Env,
+    file: &std::path::Path,
+) -> Result<discover::Found, Error> {
+    let channel = Channels::from_vars(|name| match name {
+        "OPENCODE_CHANNEL" => env.channel.clone().map(Into::into),
+        _ => None,
+    })
+    .channel;
+    let config = ServiceConfig::new(paths, &channel).read().map_err(Error::config)?;
+    stop::stop(transport.clone(), file, stop::Pty::Handoff, stop::Poll::default())
+        .await
+        .map_err(|error| Error::new(error.to_string()))?;
+    run_ensure(transport, paths, env, &config, file.to_path_buf(), None, None).await
 }
 
 // Never start a second service beside one that is starting or unresponsive.
@@ -257,33 +297,22 @@ async fn ensure_missing(
     run_ensure(transport, paths, env, config, missing.pending.unwrap_or(file), None, on_start).await
 }
 
-// A development client and its server binary can have different versions. A restart that cannot fix the mismatch
-// would restart the service on every launch: never restart through the binary the service already runs, or through
-// one that reports the service's version. Try the binary if its version probe times out.
-async fn restarts(env: &Env, found: &discover::Found, client_version: &str) -> bool {
-    let running = found.service.version.as_deref();
-    if running == Some(client_version) {
-        return false;
-    }
-    let ts = env.ts();
+// The version of the resolved binary when the service is older than it, and so is restarted on it. The client's own
+// version says nothing here: a release ships a published server under that server's version. A service of the same
+// version is the user's own install, and a newer one may have moved the database past what this binary knows, so both
+// are used as they are, as is any service when either version is unknown.
+async fn newer_binary(env: &Env, found: &discover::Found) -> Option<String> {
+    let ts = env.ts().ok()?;
+    let running = found.service.version.as_deref()?;
     if discover::runs(&ts, found.service.registration.pid) {
-        log::info!(
-            "background service version={} differs from this client's {client_version}, but it runs {:?}, which a restart would start again; not restarted",
-            running.unwrap_or_default(),
-            ts.program
-        );
-        return false;
+        return None;
     }
-    let binary = discover::binary_version(&ts).await;
-    if binary.is_some() && binary.as_deref() == running {
-        log::info!(
-            "background service version={} differs from this client's {client_version}, but {:?} starts the same version; not restarted",
-            running.unwrap_or_default(),
-            ts.program
-        );
-        return false;
+    let binary = discover::binary_version(&ts).await?;
+    if discover::older(running, &binary) {
+        return Some(binary);
     }
-    true
+    log::info!("background service version={running} is not older than {binary} of {:?}; not restarted", ts.program);
+    None
 }
 
 // `ensure` on `file` with the service config's environment, requiring `version` of the service registered there.
@@ -296,7 +325,8 @@ async fn run_ensure(
     version: Option<String>,
     on_start: Option<fn(&ensure::Reason)>,
 ) -> Result<discover::Found, Error> {
-    let mut ensure_options = ensure::Options::new(file, paths.state.clone(), &env.ts());
+    let ts = env.ts().map_err(|error| Error::new(error.to_string()))?;
+    let mut ensure_options = ensure::Options::new(file, paths.state.clone(), &ts);
     ensure_options.env = service_config::process_env(config.env.as_ref()).unwrap_or_default().into_iter().collect();
     ensure_options.version = version;
     let ensured = ensure::ensure(transport, &ensure_options, &mut |reason| {
@@ -309,7 +339,16 @@ async fn run_ensure(
     Ok(discover::Found { channel: discover::channel_of(&ensured.file), service: ensured.service, file: ensured.file })
 }
 
-fn mismatch(endpoint: &Endpoint, version: &str, options: &Options) -> Option<String> {
+// A release knows the server it ships with, and warns of an older one. Any other build has the server's own version.
+fn mismatch(env: &Env, endpoint: &Endpoint, version: &str, options: &Options) -> Option<String> {
+    if let Some(shipped) = env.ts().ok().as_ref().and_then(discover::shipped_version) {
+        return discover::older(version, &shipped).then(|| {
+            format!(
+                "Warning: Server at {} has version {version}; this client comes with {shipped}. Continuing anyway.",
+                endpoint.url
+            )
+        });
+    }
     (version != options.client_version).then(|| {
         format!(
             "Warning: Server at {} has version {version}; this client is {}. Continuing anyway.",
@@ -345,9 +384,9 @@ fn connect_error(endpoint: &Endpoint, error: &ApiError) -> Error {
 async fn start_standalone(env: &Env) -> Result<Connection, Error> {
     let directory = std::env::current_dir()
         .map_err(|error| Error::new(format!("Failed to read the working directory: {error}")))?;
-    let server = standalone::start(&env.ts().standalone(), &directory, env.print_logs)
-        .await
-        .map_err(|error| Error::new(error.0))?;
+    let ts = env.ts().map_err(|error| Error::new(error.to_string()))?;
+    let server =
+        standalone::start(&ts.standalone(), &directory, env.print_logs).await.map_err(|error| Error::new(error.0))?;
     Ok(Connection {
         endpoint: server.endpoint.clone(),
         // The child is the TS binary this client runs; its version is not asked for.
@@ -480,9 +519,17 @@ mod tests {
         );
         assert_eq!(connection.warning, None);
         let endpoint = Endpoint::new(URL, None);
-        assert!(mismatch(&endpoint, "2.0.0", &options(None)).is_some());
+        assert!(mismatch(&Env::default(), &endpoint, "2.0.0", &options(None)).is_some());
         let same = Options { client_version: "2.0.0".to_owned(), ..options(None) };
-        assert_eq!(mismatch(&endpoint, "2.0.0", &same), None);
+        assert_eq!(mismatch(&Env::default(), &endpoint, "2.0.0", &same), None);
+
+        // A release's server has its own version: only an older one is worth a warning.
+        std::fs::write(dir.path().join("opencode.version"), "2.4.5\n").unwrap();
+        let release =
+            Env { ts_bin: Some(dir.path().join("opencode").to_string_lossy().into_owned()), ..Env::default() };
+        for (version, warns) in [("2.4.4", true), ("2.4.5", false), ("2.5.0", false), ("0.0.0-dev-1413", false)] {
+            assert_eq!(mismatch(&release, &endpoint, version, &options(None)).is_some(), warns, "{version}");
+        }
     }
 
     // Never the real `opencode`: the child would inherit this process's real state directories.
@@ -521,16 +568,16 @@ mod tests {
             "PATHEXT" => Some(".COM;.EXE;.BAT;.CMD;.VBS;.VBE;.JS;.JSE;.WSF;.WSH;.MSC;.CPL".into()),
             _ => None,
         };
-        let ts = |env: &Env| env.ts_with(var, true, None).program;
+        let ts = |env: &Env| env.ts_with(var, true, None).unwrap().program;
         assert_eq!(ts(&Env::default()), exe.as_os_str());
         std::fs::remove_file(&exe).unwrap();
         assert_eq!(ts(&Env::default()), prefix.join("opencode.cmd").as_os_str());
         assert_eq!(ts(&missing_ts()), "/nonexistent/opencode-ts");
-        assert_eq!(Env::default().ts_with(var, false, None).program, "opencode");
+        assert_eq!(Env::default().ts_with(var, false, None).unwrap_err(), crate::ts_command::Error::NotFound);
         // Expected (the bundled layout): the binary beside the client wins over the shim on `PATH`, not over the variable.
         let bundled = || Some(PathBuf::from("C:\\oc\\opencode.exe"));
-        assert_eq!(Env::default().ts_with(var, true, bundled()).program, "C:\\oc\\opencode.exe");
-        assert_eq!(missing_ts().ts_with(var, true, bundled()).program, "/nonexistent/opencode-ts");
+        assert_eq!(Env::default().ts_with(var, true, bundled()).unwrap().program, "C:\\oc\\opencode.exe");
+        assert_eq!(missing_ts().ts_with(var, true, bundled()).unwrap().program, "/nonexistent/opencode-ts");
     }
 
     const OTHER: &str = "http://127.0.0.1:4097/api/info";
@@ -607,5 +654,28 @@ mod tests {
         let fallback = Options { standalone_fallback: true, ..options(None) };
         let (result, _) = run(Server::default(), missing_ts(), fallback).await;
         assert!(message(result).starts_with("Failed to start standalone server: "));
+    }
+
+    #[tokio::test]
+    async fn invalid_service_config_fails_resolve_while_server_and_standalone_ignore_it() {
+        let dir = opencode_util::temp::tempdir().unwrap();
+        let paths = paths(dir.path());
+        let file = paths.config.join(opencode_local::channel::filename(opencode_local::channel::DEFAULT));
+        let raw = r#"{"port":"4096"}"#;
+        std::fs::write(&file, raw).unwrap();
+
+        let server: Arc<dyn Transport> = Arc::new(Server::default().reply(INFO, Reply::json(200, HEALTH)));
+        let err = resolve(server.clone(), &paths, &missing_ts(), &options(None)).await.unwrap_err();
+        assert_eq!(err.tag, Some(service_config::INVALID_ERROR_TAG));
+        assert!(err.message.contains(&format!("Invalid service config at {}", file.display())), "{}", err.message);
+        assert!(err.message.contains(r#"["port"]"#), "{}", err.message);
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), raw);
+
+        // `--server` and `--standalone` do not read `service.json`.
+        resolve(server.clone(), &paths, &missing_ts(), &options(Some(URL))).await.unwrap();
+        let standalone = Options { standalone: true, ..options(None) };
+        let err = resolve(server, &paths, &missing_ts(), &standalone).await.unwrap_err();
+        assert_eq!(err.tag, None);
+        assert!(err.message.starts_with("Failed to start standalone server: "), "{}", err.message);
     }
 }
