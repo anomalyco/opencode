@@ -46,7 +46,6 @@ import {
   useTuiApp,
   useTuiPaths,
   useTuiStartup,
-  useTuiTerminalEnvironment,
   type TuiApp,
 } from "./context/runtime"
 import { DialogProvider, useDialog } from "./ui/dialog"
@@ -519,7 +518,6 @@ function App() {
   const promptRef = usePromptRef()
   const plugins = usePlugin()
   const clipboard = useClipboard()
-  const terminalEnvironment = useTuiTerminalEnvironment()
   let paletteTimer: ReturnType<typeof setTimeout> | undefined
   let disposed = false
   // OpenTUI draws Markdown prose natively, so the first thought or code fence would start the tree-sitter worker
@@ -545,17 +543,6 @@ function App() {
     disposed = true
     renderer.off(CliRenderEvents.FRAME, afterFrame)
     if (paletteTimer) clearTimeout(paletteTimer)
-  })
-  createEffect(() => {
-    if (client.connection.status() !== "connected") return
-    if (route.data.type !== "session") return
-    const session = data.session.get(route.data.sessionID)
-    if (!session) return
-    if (data.session.creating(session.id)) return
-    if (terminalEnvironment.variables === undefined) return
-    void client.api.session
-      .environment({ sessionID: session.id, variables: terminalEnvironment.variables })
-      .catch(toast.error)
   })
   const [layout, updateLayout] = useStorage().store<{ verticalTabsWidth?: number }>("layout", {
     initial: { verticalTabsWidth: SESSION_SIDEBAR_WIDTH },
