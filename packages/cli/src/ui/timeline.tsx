@@ -1,6 +1,7 @@
 /** @jsxImportSource @opentui/solid */
 import { createCliRenderer, RGBA, type CliRenderer, type ColorInput, type ScrollbackWriter } from "@opentui/core"
 import { createScrollbackWriter, render, useKeyboard } from "@opentui/solid"
+import { resolveFps } from "@opencode/tui/config"
 import "@opencode/tui/component/spinner-renderable"
 import { Show, createSignal } from "solid-js"
 
@@ -165,8 +166,11 @@ export async function createTimelineHost(): Promise<TimelineHost> {
     // Start on a fresh row so delayed SSH cursor reports cannot make
     // split-footer overwrite the shell command.
     process.stdout.write("\n")
+    const fps = resolveFps(undefined, process.env.OPENCODE_FPS)
     renderer = await createCliRenderer({
       stdin: process.stdin,
+      targetFps: fps,
+      maxFps: fps,
       useMouse: false,
       autoFocus: false,
       openConsoleOnError: false,

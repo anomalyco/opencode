@@ -258,7 +258,8 @@ export const run = Effect.fn("Tui.run")(function* (input: TuiInput) {
     Effect.gen(function* () {
       const options = {
         externalOutputMode: "passthrough",
-        targetFps: 60,
+        targetFps: config.terminal.fps,
+        maxFps: config.terminal.fps,
         gatherStats: false,
         exitOnCtrlC: false,
         useKittyKeyboard: {},
