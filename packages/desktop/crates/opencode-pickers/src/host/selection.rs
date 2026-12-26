@@ -34,6 +34,7 @@ fn apply_ops(host: &mut dyn ops::HostOps, kind: Kind, key: &str) -> bool {
             m.id().clone_into(&mut selected.model.id);
             m.provider().clone_into(&mut selected.model.provider);
             let staged = pk.staged.get(key).cloned();
+            let saved = pk.inherited_effort(&selected.agent, &m.key);
             enum ModelEffort {
                 Set(String),
                 Inherited,
@@ -42,7 +43,10 @@ fn apply_ops(host: &mut dyn ops::HostOps, kind: Kind, key: &str) -> bool {
             let plan = match staged {
                 Some(staged) => ModelEffort::Set(m.clamp_effort(Some(&staged), !uses_presets).to_owned()),
                 None if same => ModelEffort::Keep,
-                None if !carried.is_empty() && m.supports_effort(&carried) => ModelEffort::Set(carried),
+                None if !saved.is_empty() => ModelEffort::Inherited,
+                None if m.default_variant().is_none() && !carried.is_empty() && m.supports_effort(&carried) => {
+                    ModelEffort::Set(carried)
+                }
                 None => ModelEffort::Inherited,
             };
             pk.prefs.picked(&std_key);

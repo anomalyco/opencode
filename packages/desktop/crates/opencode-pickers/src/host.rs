@@ -428,9 +428,18 @@ pub trait PickerHost: Sized + 'static {
         let carried = crate::normalized_variant(&s.model.variant);
         let effort = pk.staged.get(key).cloned()
             .or_else(|| current.then(|| s.model.variant.clone()))
-            .or_else(|| (!carried.is_empty() && m.supports_effort(carried)).then(|| carried.to_owned()))
-            // Any other model's is the one it would inherit (`select-dialog.tsx` `variant`).
-            .unwrap_or_else(|| pk.inherited_effort(&s.agent, &m.key));
+            // Any other model's is the one it would inherit (`select-dialog.tsx` `variant`),
+            // or the carried effort when it has neither a saved effort nor a published default.
+            .unwrap_or_else(|| {
+                let saved = pk.inherited_effort(&s.agent, &m.key);
+                if !saved.is_empty() {
+                    saved
+                } else if m.default_variant().is_none() && !carried.is_empty() && m.supports_effort(carried) {
+                    carried.to_owned()
+                } else {
+                    String::new()
+                }
+            });
         // A session can say "default" for no choice, as the effort trigger reads it.
         Some(if effort == "default" { String::new() } else { effort })
     }
