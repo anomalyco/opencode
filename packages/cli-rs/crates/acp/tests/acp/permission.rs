@@ -107,7 +107,7 @@ async fn forwards_allow_once_and_allow_always_selections_to_the_server() {
         &json!({
             "sessionId": acp.session_id,
             "toolCall": {
-                "toolCallId": "call_always", "status": "pending", "title": "/workspace/file.ts", "kind": "read",
+                "toolCallId": "call_always", "status": "pending", "title": "read /workspace/file.ts", "kind": "read",
                 "locations": [{ "path": "/workspace/file.ts" }], "rawInput": { "path": "/workspace/file.ts" },
             },
         }),

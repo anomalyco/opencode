@@ -57,8 +57,11 @@ pub async fn prepare(catalog: &Catalog, content: &[Value]) -> Result<Prepared, F
         .join("\n");
     let slash = detect_slash_command(&text);
     let id = opencode_api::id::message();
+    let command =
+        slash.as_ref().and_then(|slash| catalog.commands.iter().find(|command| command.name == slash.name).cloned());
     let kind = match slash.as_ref().and_then(|slash| builtin(&slash.name)) {
         Some(Start::Compaction) => StartKind::Compaction,
+        None if command.is_some() => StartKind::Command,
         None => StartKind::Input,
     };
     Ok(Prepared {
@@ -77,9 +80,7 @@ pub async fn prepare(catalog: &Catalog, content: &[Value]) -> Result<Prepared, F
                 _ => None,
             })
             .collect(),
-        command: slash
-            .as_ref()
-            .and_then(|slash| catalog.commands.iter().find(|command| command.name == slash.name).cloned()),
+        command,
         skills: catalog
             .skills
             .iter()

@@ -6,10 +6,10 @@ use serde_json::{Value, json};
 use tokio_util::sync::CancellationToken;
 
 use crate::wire::{
-    Hook, PromptCall, Wire, WireOptions, assert_matches, delivered, durable_event, ephemeral_event, events, failed,
-    file_diff, interrupted, json_response, lock, make_session, reasoning_delta, review_command, start_session,
-    start_wire, step_ended, succeeded, text_delta, tokens, tool_called, tool_failed, tool_progress, tool_started,
-    tool_succeeded, trimmed, turn, usage,
+    Hook, PromptCall, Wire, WireOptions, assert_matches, command_events, delivered, durable_event, ephemeral_event,
+    events, failed, file_diff, interrupted, json_response, lock, make_session, reasoning_delta, review_command,
+    shell_notice, start_session, start_wire, step_ended, succeeded, text_delta, tokens, tool_called, tool_failed,
+    tool_progress, tool_started, tool_succeeded, trimmed, turn, usage,
 };
 
 fn lost() -> Value {
@@ -185,7 +185,16 @@ async fn streams_an_admitted_turn_and_resolves_with_usage_after_its_terminal_eve
 
 #[tokio::test]
 async fn routes_slash_commands_and_compact_through_their_session_endpoints() {
-    let acp = start_wire(WireOptions::default()).await;
+    let acp = start_wire(WireOptions {
+        // The command's expanded prompt runs through the inbox; supply its delivery and terminal so the
+        // prompt can complete, as a real server would.
+        on_command: Some(command_events(|call| {
+            let session = call.session_id.clone();
+            vec![delivered(&session, "msg_command_expanded"), succeeded(&session)]
+        })),
+        ..WireOptions::default()
+    })
+    .await;
     acp.server.state().commands = vec![review_command(), json!({ "name": "compact", "description": "Server compact" })];
     acp.initialize(json!({})).await;
     let session = acp.new_session("/workspace", json!([])).await.unwrap();
@@ -218,6 +227,83 @@ async fn routes_slash_commands_and_compact_through_their_session_endpoints() {
             ],
         })
     );
+}
+
+#[tokio::test]
+async fn a_command_prompt_stays_open_until_its_response_turn_completes() {
+    let acp = start_session(
+        WireOptions {
+            on_command: Some(command_events(|call| {
+                let session = call.session_id.as_str();
+                // A background shell completes first: its notice delivery, wake output, and terminal must not
+                // start or finish the command turn. The expanded prompt runs under the server's own inbox id.
+                vec![
+                    shell_notice(session, "inbox_notice", "shell_wake", true),
+                    delivered(session, "inbox_notice"),
+                    text_delta(session, "msg_wake", "wake output", 0),
+                    succeeded(session),
+                    delivered(session, "msg_command_expanded"),
+                    text_delta(session, "msg_review", &format!("{} saw {}", call.name, call.text), 0),
+                    step_ended(session, "msg_review", "stop", tokens(1)),
+                ]
+            })),
+            ..WireOptions::default()
+        },
+        json!({}),
+    )
+    .await;
+
+    let prompt = tokio::spawn(acp.begin_prompt("/review the diff"));
+    acp.wait_for_update("agent_message_chunk", |item| item["update"]["sessionUpdate"] == "agent_message_chunk").await;
+    assert!(!prompt.is_finished());
+    acp.server.send(&[succeeded(&acp.session_id)]);
+
+    assert_eq!(
+        prompt.await.unwrap().unwrap(),
+        json!({
+            "stopReason": "end_turn",
+            "usage": { "inputTokens": 1, "outputTokens": 1, "totalTokens": 2 },
+            "_meta": {},
+        })
+    );
+    assert_matches(
+        &acp.server.state().submissions[0],
+        &json!({
+            "kind": "command", "sessionID": acp.session_id, "name": "review",
+            "text": "the diff", "files": [], "delivery": "steer",
+        }),
+    );
+    let chunks: Vec<Value> = acp
+        .turn_updates()
+        .into_iter()
+        .filter(|item| item["update"]["sessionUpdate"] == "agent_message_chunk")
+        .collect();
+    assert_eq!(chunks.len(), 1);
+}
+
+#[tokio::test]
+async fn a_command_prompt_interrupt_still_cancels_the_turn() {
+    let acp = start_session(
+        WireOptions {
+            on_command: Some(command_events(|call| {
+                let session = call.session_id.as_str();
+                // A long command: the response turn started but never completes on its own.
+                vec![delivered(session, "msg_command_expanded"), text_delta(session, "msg_review", "working", 0)]
+            })),
+            on_interrupt: Some(Arc::new(|session: String| Box::pin(async move { vec![interrupted(&session)] }))),
+            ..WireOptions::default()
+        },
+        json!({}),
+    )
+    .await;
+
+    let prompt = tokio::spawn(acp.begin_prompt("/review the diff"));
+    acp.wait_for_update("agent_message_chunk", |item| item["update"]["sessionUpdate"] == "agent_message_chunk").await;
+    acp.notify("session/cancel", json!({ "sessionId": acp.session_id }));
+
+    assert_matches(&prompt.await.unwrap().unwrap(), &json!({ "stopReason": "cancelled" }));
+    assert_eq!(acp.server.state().interrupts, vec![acp.session_id.clone()]);
+    assert_eq!(acp.prompt(&acp.session_id, "again").await.unwrap()["stopReason"], "end_turn");
 }
 
 fn file_url(path: &std::path::Path) -> String {

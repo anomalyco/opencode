@@ -28,6 +28,7 @@ const RETRY_META: &str = "opencode/retry";
 pub enum StartKind {
     Input,
     Compaction,
+    Command,
 }
 
 /// The inbox item that starts the turn.
@@ -257,10 +258,19 @@ pub fn fold<'a>(state: &mut TurnState, incoming: &'a Event, ctx: &'a TurnContext
         V2Event::SessionInboxDelivered(SessionInboxDelivered { data, .. })
         | V2Event::SessionInboxCancelled(SessionInboxCancelled { data, .. }) => {
             let inbox = data.inbox_id.as_str();
+            // A background shell's notice delivery wakes the session; it is not the turn's own prompt.
+            let shell = matches!(event, V2Event::SessionInboxDelivered(_))
+                && state.shells.values().any(|notice| notice.as_deref() == Some(inbox));
             state.shells.retain(|_, notice| notice.as_deref() != Some(inbox));
+            // A command's expanded prompt is enqueued under a server-generated inbox id, so any delivery to
+            // the session starts a command turn — except a shell wake, which is not the command's response.
+            // A plain prompt waits for its own inbox item.
             if session_id == ctx.session_id
                 && matches!(event, V2Event::SessionInboxDelivered(_))
-                && ctx.start.as_ref().is_none_or(|start| inbox == start.id)
+                && ctx
+                    .start
+                    .as_ref()
+                    .is_none_or(|start| (start.kind == StartKind::Command && !shell) || inbox == start.id)
             {
                 state.started = true;
             }
@@ -422,6 +432,10 @@ fn root_event<'a>(state: &mut TurnState, incoming: &'a Event, ctx: &'a TurnConte
 }
 
 fn terminal<'a>(state: &mut TurnState, ctx: &TurnContext, terminal: Terminal) -> Folded<'a> {
+    // A command turn waits for its own delivery; a background wake's completion is not its terminal.
+    if ctx.start.as_ref().is_some_and(|start| start.kind == StartKind::Command) && !state.started {
+        return Folded::default();
+    }
     state.started = ctx.start.is_some();
     Folded { outputs: Vec::new(), terminal: Some(terminal) }
 }
@@ -547,7 +561,7 @@ fn session_event<'a>(
         V2Event::SessionToolInputStarted(started) => {
             let data = &started.data;
             let tool = new_tool(&data.name);
-            let update = tools::pending_tool_call(Cow::Borrowed(&data.id), &data.name, &tool.input, None, cwd);
+            let update = tools::pending_tool_call(Cow::Borrowed(&data.id), &data.name, &tool.input, None, None, cwd);
             state.tools.insert((data.session_id.clone(), data.id.clone()), tool);
             Kind::ToolCall(update).into()
         }
@@ -555,8 +569,8 @@ fn session_event<'a>(
             let data = &called.data;
             let tool = tool_mut(&mut state.tools, &data.session_id, &data.id);
             tool.input = Arc::new(data.input.clone());
-            Kind::ToolCallUpdate(tools::running_tool_update(Cow::Borrowed(&data.id), &tool.name, &tool.input, cwd))
-                .into()
+            let update = tools::running_tool_update(Cow::Borrowed(&data.id), &tool.name, &tool.input, None, cwd);
+            Kind::ToolCallUpdate(update).into()
         }
         V2Event::SessionToolProgress(progress) => {
             let data = &progress.data;
@@ -564,8 +578,9 @@ fn session_event<'a>(
                 return Folded::default();
             };
             tool.metadata = data.metadata.clone();
-            Kind::ToolCallUpdate(tools::running_tool_update(Cow::Borrowed(&data.id), &tool.name, &tool.input, cwd))
-                .into()
+            let id = Cow::Borrowed(data.id.as_str());
+            let update = tools::running_tool_update(id, &tool.name, &tool.input, Some(&tool.metadata), cwd);
+            Kind::ToolCallUpdate(update).into()
         }
         V2Event::SessionToolSuccess(success) => {
             let data = &success.data;
