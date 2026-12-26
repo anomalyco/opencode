@@ -460,6 +460,33 @@ test("keeps each visited session open", async () => {
   }
 })
 
+test("moves back and forward through visited session tabs", async () => {
+  const setup = await renderSessionTabs("first", { persisted: ["first"] })
+
+  try {
+    await wait(() => setup.tabs.tabs().length === 1)
+    setup.route.navigate({ type: "session", sessionID: "second" })
+    await wait(() => setup.tabs.tabs().some((tab) => tab.sessionID === "second"))
+    setup.route.navigate({ type: "session", sessionID: "third" })
+    await wait(() => setup.tabs.tabs().some((tab) => tab.sessionID === "third"))
+
+    setup.tabs.history(-1)
+    await wait(() => setup.tabs.current() === "second")
+    setup.tabs.history(-1)
+    await wait(() => setup.tabs.current() === "first")
+    setup.tabs.history(-1)
+    expect(setup.tabs.current()).toBe("first")
+    setup.tabs.history(1)
+    await wait(() => setup.tabs.current() === "second")
+    setup.tabs.history(1)
+    await wait(() => setup.tabs.current() === "third")
+    setup.tabs.history(1)
+    expect(setup.tabs.current()).toBe("third")
+  } finally {
+    await setup.destroy()
+  }
+})
+
 test("lists closed tabs newest first and reopens a selected entry", async () => {
   const setup = await renderSessionTabs("first", { persisted: ["first", "second", "third"] })
   try {

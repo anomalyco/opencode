@@ -512,6 +512,12 @@ export const { use: useSessionTabs, provider: SessionTabsProvider } = createSimp
         const tab = cycleSessionTab(state().tabs, current(), direction)
         if (tab) route.navigate({ type: "session", sessionID: tab.sessionID })
       },
+      history(direction: 1 | -1) {
+        if (!enabled()) return
+        const result = moveSessionTabHistory(history, state().tabs, current(), direction)
+        history = result.history
+        if (result.sessionID) route.navigate({ type: "session", sessionID: result.sessionID })
+      },
       cycleUnread(direction: 1 | -1) {
         if (!enabled()) return
         const tab = cycleSessionTab(state().tabs, current(), direction, (tab) =>
