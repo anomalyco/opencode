@@ -666,6 +666,7 @@ impl MediaAsset {
     #[cfg(any(
         test,
         fuzzing,
+        proto_anthropic_messages,
         proto_openai_chat,
         proto_open_responses,
         feature = "openai-responses",
