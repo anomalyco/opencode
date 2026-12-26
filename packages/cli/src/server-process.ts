@@ -81,7 +81,7 @@ const processEffect = Effect.fnUntraced(function* (options: Options) {
       Object.assign(process.env, ServiceConfig.processEnv(config.env))
       // Keep a package-manager or curl install replaceable while the service runs; Desktop updates its own copy.
       if (options.mode === "service" && process.platform === "win32" && RetainedImage.installed(global.home))
-        yield* RetainedImage.retain(global.cache, "service")
+        yield* RetainedImage.retain(global.cache, "service", [global.tmp])
       const { start } = yield* Effect.promise(() => import("@opencode/server/process"))
       const environmentPassword = yield* Env.password
       // Keep the lease credential out of the environment inherited by tools.

@@ -119,7 +119,7 @@ export interface Interface {
   readonly upgrade: (method: Method, version: string) => Effect.Effect<void, Error>
   readonly removal: (
     method: Method,
-  ) => { readonly command: ReadonlyArray<string>; readonly run: Effect.Effect<void, Error> } | undefined
+  ) => { readonly command: ReadonlyArray<string>; readonly run: Effect.Effect<string | undefined, Error> } | undefined
 }
 
 export class Service extends Context.Service<Service, Interface>()("@opencode/cli/Updater") {}
@@ -307,13 +307,25 @@ const make = Effect.gen(function* () {
     if (!command) return undefined
     return {
       command,
-      run: retaining(
-        method,
-        exec(command, "5 minutes").pipe(
-          Effect.flatMap((result) => (result.code === 0 ? Effect.void : Effect.fail(new Error(resultDetail(result))))),
-        ),
-        global.tmp,
-      ),
+      run: Effect.gen(function* () {
+        const outcome = yield* withRetained(
+          method,
+          exec(command, "5 minutes").pipe(
+            Effect.flatMap((result) =>
+              result.code === 0 ? Effect.void : Effect.fail(new Error(resultDetail(result))),
+            ),
+          ),
+          global.tmp,
+        )
+        if (!outcome.retained) return undefined
+        const directory = path.dirname(outcome.retained)
+        const same =
+          process.platform === "win32"
+            ? path.resolve(directory).toLowerCase() === path.resolve(global.tmp).toLowerCase()
+            : path.resolve(directory) === path.resolve(global.tmp)
+        if (same) return undefined
+        return (yield* fs.exists(outcome.retained).pipe(Effect.orElseSucceed(() => false))) ? directory : undefined
+      }),
     }
   }
 
@@ -435,17 +447,26 @@ const make = Effect.gen(function* () {
 
   // On Windows the installer must delete or replace the running binary, which only works
   // while another link to it exists (see RetainedImage). Upgrades keep that link in the
-  // cache; uninstall has already removed the cache, so it uses the temporary directory.
-  const retaining = <A, E, R>(method: Method, effect: Effect.Effect<A, E, R>, directory = global.cache) => {
-    if (process.platform !== "win32" || method === "brew") return effect
+  // cache (falling back to tmp or the install root); uninstall uses the temporary directory.
+  const withRetained = <A, E, R>(method: Method, effect: Effect.Effect<A, E, R>, directory = global.cache) => {
+    if (process.platform !== "win32" || method === "brew")
+      return effect.pipe(Effect.map((result) => ({ result, retained: undefined as string | undefined })))
     // Only the installed binary is at stake; source checkouts run inside bun or node.
     const owned =
       method === "curl" ? installedCurl : method === "winget" ? installedWinget : installedPackage !== undefined
-    if (!owned) return effect
-    return Effect.scoped(RetainedImage.retain(directory, "upgrade").pipe(Effect.andThen(effect))).pipe(
-      Effect.provideService(FileSystem.FileSystem, fs),
-    )
+    if (!owned) return effect.pipe(Effect.map((result) => ({ result, retained: undefined as string | undefined })))
+    const fallbacks = directory === global.cache ? [global.tmp] : []
+    return Effect.scoped(
+      Effect.gen(function* () {
+        const retained = yield* RetainedImage.retain(directory, "upgrade", fallbacks)
+        const result = yield* effect
+        return { result, retained }
+      }),
+    ).pipe(Effect.provideService(FileSystem.FileSystem, fs))
   }
+
+  const retaining = <A, E, R>(method: Method, effect: Effect.Effect<A, E, R>, directory = global.cache) =>
+    withRetained(method, effect, directory).pipe(Effect.map((outcome) => outcome.result))
 
   const runUpgrade = (input: {
     readonly method: Method
