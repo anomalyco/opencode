@@ -4,6 +4,7 @@ import { SystemPart } from "@opencode/ai/effect"
 import { define } from "@opencode/plugin/effect/plugin"
 import type { SessionHooks } from "@opencode/plugin/effect/session"
 import { Model } from "@opencode/schema/model"
+import { Provider } from "@opencode/schema/provider"
 import { Effect } from "effect"
 import { OptimizePlugin } from "./optimize.js"
 
@@ -21,6 +22,8 @@ export const Plugin = define({
   effect: Effect.fn("IdentityPlugin")(function* (ctx) {
     const hook = (event: SessionHooks["context"]) =>
       Effect.gen(function* () {
+        // Claude Code writes its own model identity, and changing the system prompt restarts it instead of switching models in place.
+        if (event.model.providerID === Provider.ID.claudeAgent) return
         const model = yield* OptimizePlugin.resolveModel(ctx, event)
         event.system.splice(1, 0, SystemPart.make(identity({ name: model.name, ref: event.model })))
       }).pipe(Effect.catch(() => Effect.void))
