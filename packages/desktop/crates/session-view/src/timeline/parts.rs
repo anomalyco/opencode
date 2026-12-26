@@ -299,6 +299,7 @@ mod ops {
         fn view_scanned(&self, p: &Pal, a: MdBubbleArgs<'_>) -> El;
         fn large_user_words(&self, p: &Pal, id: &str, body: &str, pending: bool, ink: Color, find: (u64, Vec<TextHighlight>)) -> El;
         fn bubble_badges(&self, p: &Pal, id: &str, body: &str, ink: Color) -> BubbleBadges;
+        fn plain_url_badges(&self, display: &str, body: &str, ink: Color) -> BubbleBadges;
         fn find_row_version(&self, key: &str) -> u64;
         fn find_text_highlights(&self, p: &Pal, key: &str) -> Vec<TextHighlight>;
         fn attach_link_handlers(&self, words: El, session: &str, id: &str) -> El;
@@ -340,6 +341,7 @@ mod ops {
             super::super::user_large::view::<S>(p, id, body, pending, ink, find)
         }
         fn bubble_badges(&self, p: &Pal, id: &str, body: &str, ink: Color) -> BubbleBadges { crate::user_parts::bubble_badges(self, p, id, body, ink) }
+        fn plain_url_badges(&self, display: &str, body: &str, ink: Color) -> BubbleBadges { crate::user_parts::plain_url_badges(display, body, ink, <S as TimelineHost>::reply_link_help) }
         fn find_row_version(&self, key: &str) -> u64 { <S as TimelineHost>::find_row_version(self, key) }
         fn find_text_highlights(&self, p: &Pal, key: &str) -> Vec<TextHighlight> { <S as TimelineHost>::find_text_highlights(self, p, key) }
         fn attach_link_handlers(&self, words: El, session: &str, id: &str) -> El {
@@ -422,7 +424,11 @@ fn user_bubble_inner(s: &dyn ops::BubbleOps, p: &Pal, a: UserBubbleArgs<'_>) -> 
         (s.large_user_words(p, id, body, pending, ink, find), None, default_fold())
     } else {
         let parts = if crate::user_markdown::skips_bubble_badges(body.len(), false) {
-            (display.to_owned(), Vec::new(), Vec::new(), Vec::new(), Vec::new())
+            if truncated {
+                s.plain_url_badges(display, body, ink)
+            } else {
+                (display.to_owned(), Vec::new(), Vec::new(), Vec::new(), Vec::new())
+            }
         } else {
             s.bubble_badges(p, id, display, ink)
         };
