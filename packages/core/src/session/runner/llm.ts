@@ -515,7 +515,9 @@ const layer = Layer.effect(
               recent.length === 3 &&
               recent.every(
                 (message) =>
-                  message.type === "assistant" && message.finish === "stop" && !hasVisibleAssistantOutput(message),
+                  message.type === "assistant" &&
+                  (message.finish === "stop" || message.finish === "tool-calls") &&
+                  !hasVisibleAssistantOutput(message),
               )
             if (exhausted)
               return yield* new StepFailedError({
@@ -604,7 +606,11 @@ const layer = Layer.effect(
     })
 
     return Service.of({
-      drain: (input) => drain(input).pipe(Effect.annotateSpans("session.id", input.sessionID)),
+      drain: (input) =>
+        drain(input).pipe(
+          Effect.ensuring(SessionHistory.evict(db, input.sessionID)),
+          Effect.annotateSpans("session.id", input.sessionID),
+        ),
     })
   }),
 )

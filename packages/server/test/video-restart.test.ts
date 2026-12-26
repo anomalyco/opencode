@@ -123,7 +123,14 @@ it.live("resumes a running video job in ServerProcess.start with the route servi
     )
 
     const server = yield* ServerProcess.start<never, never>(
-      { ...options, hostname: "127.0.0.1", port: 0, password: "secret" },
+      {
+        ...options,
+        hostname: "127.0.0.1",
+        port: 0,
+        password: "secret",
+        // The notice wakes the session, so its model request needs an answer that stays off the network.
+        fetch: () => Promise.resolve(new Response(null, { status: 400 })),
+      },
       { onListen: () => Effect.succeed(Effect.void) },
     )
     const api = OpenCode.make({
@@ -131,16 +138,18 @@ it.live("resumes a running video job in ServerProcess.start with the route servi
       headers: { authorization: `Basic ${btoa("opencode:secret")}` },
     })
 
-    const inbox = yield* eventually(
-      Effect.promise(() => api.session.inbox.list({ sessionID: seeded.sessionID })),
-      (items) => items.length > 0,
+    // The woken session moves the notice from its inbox into its messages, usually before a poll can see it there.
+    const notices = yield* eventually(
+      Effect.promise(async () =>
+        (await api.message.list({ sessionID: seeded.sessionID })).data.filter(
+          (message) => message.type === "synthetic",
+        ),
+      ),
+      (messages) => messages.length > 0,
     )
-    expect(inbox).toMatchObject([
+    expect(notices).toMatchObject([
       {
-        type: "synthetic",
-        payload: {
-          text: `<background-result kind="video" id="${seeded.videoID}" state="completed">\nVideo request finished. Saved video: ${file}.\n</background-result>`,
-        },
+        text: `<background-result kind="video" id="${seeded.videoID}" state="completed">\nVideo request finished. Saved video: ${file}.\n</background-result>`,
       },
     ])
     expect(yield* Effect.promise(() => fs.readFile(file))).toEqual(Buffer.from(video))
