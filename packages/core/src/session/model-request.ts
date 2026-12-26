@@ -255,8 +255,18 @@ const mapChanged = <T>(items: ReadonlyArray<T>, map: (item: T) => T): ReadonlyAr
   return out ?? items
 }
 
-/** Replaces media with text or a repaired MIME type; messages without changes are returned unchanged. */
-const replaceMedia = (
+// Providers can reject a whole replay for one NUL in shell output. Keep delimited fields
+// distinct in the prompt without changing the saved output or emptying NUL-only parts.
+const promptText = (text: string) => (text.includes("\0") ? text.replaceAll("\0", "␀") : text)
+
+const textPart = <T extends { readonly text?: string | null }>(part: T) => {
+  if (part.text == null) return part
+  const text = promptText(part.text)
+  return text === part.text ? part : { ...part, text }
+}
+
+/** Normalize prompt text and media, sharing unchanged messages with the original history. */
+const normalizeParts = (
   messages: LLMRequest["messages"],
   replace: (media: {
     mime: string
@@ -288,15 +298,19 @@ const replaceMedia = (
             : undefined,
     })
     if (update === undefined) return part
-    if (typeof update === "string") return TextPart.make(update)
+    if (typeof update === "string") return TextPart.make(promptText(update))
     if (source.type !== "base64" && source.type !== "bytes") return part
     return { ...part, media: Media.from({ ...source, mediaType: update.mime }, part.media) }
   }
   const toolResult = (part: ToolResultPart) => {
-    if (part.result.type !== "content") return part
     const result = part.result
+    if (result.type !== "content") {
+      if (result.type === "json" || typeof result.value !== "string") return part
+      const value = promptText(result.value)
+      return value === result.value ? part : { ...part, result: { ...result, value } }
+    }
     const value = mapChanged(result.value, (item): Content => {
-      if (item.type !== "file") return item
+      if (item.type === "text") return textPart(item)
       const base64 = /^data:[^,]*;base64,/i.test(item.uri) ? item.uri.slice(item.uri.indexOf(",") + 1) : undefined
       const update = replace({
         mime: item.mime,
@@ -305,7 +319,7 @@ const replaceMedia = (
         data: () => (base64 === undefined ? undefined : Buffer.from(base64, "base64")),
       })
       if (update === undefined) return item
-      if (typeof update === "string") return { type: "text", text: update }
+      if (typeof update === "string") return { type: "text", text: promptText(update) }
       if (base64 === undefined) return { ...item, mime: update.mime }
       return { ...item, mime: update.mime, uri: `data:${update.mime};base64,${base64}` }
     })
@@ -313,15 +327,18 @@ const replaceMedia = (
   }
   return mapChanged(messages, (message) => {
     switch (message.role) {
-      case "system":
-        return message
+      case "system": {
+        const content = mapChanged(message.content, (part) => (part.type === "text" ? textPart(part) : part))
+        return content === message.content ? message : Message.make({ ...message, content })
+      }
       case "user": {
-        const content = mapChanged(message.content, (part) => (part.type === "media" ? media(part) : part))
+        const content = mapChanged(message.content, (part) => (part.type === "media" ? media(part) : textPart(part)))
         return content === message.content ? message : new UserMessage({ ...message, content })
       }
       case "assistant": {
         const content = mapChanged(message.content, (part) => {
           if (part.type === "media") return media(part)
+          if (part.type === "text" || part.type === "reasoning" || part.type === "compaction") return textPart(part)
           return part.type === "tool-result" ? toolResult(part) : part
         })
         return content === message.content ? message : new AssistantMessage({ ...message, content })
@@ -339,7 +356,7 @@ export const unsupportedParts = (
   capabilities: Model.Capabilities,
   provider?: string,
   api?: string,
-) => replaceMedia(messages, (media) => unsupportedMedia(media, capabilities, provider, api))
+) => normalizeParts(messages, (media) => unsupportedMedia(media, capabilities, provider, api))
 
 const mediaKind = (mime: string): MediaLimit.MediaKind | undefined => mimeToModality(Mime.essence(mime))
 
@@ -440,7 +457,7 @@ const bound = (
   if (cut === 0) return messages
 
   let index = 0
-  return replaceMedia(messages, (media) => {
+  return normalizeParts(messages, (media) => {
     if (!matches(media.mime)) return
     const position = index++
     if (position >= cut) return
@@ -559,7 +576,7 @@ export const layer = Layer.effect(
         // TODO: Persist cache lineage so nested forks reuse the root session's cache key.
         affinity: /^ses_[0-9a-f]{64}$/.test(affinity) ? affinity.slice(4) : affinity,
         cache: model.cache?.ttl === undefined ? undefined : { ttl: model.cache.ttl },
-        system,
+        system: mapChanged(system, textPart),
         messages: boundMedia(
           unsupportedParts(
             // Strip the stored metadata hooks could read, so it never reaches the provider.
