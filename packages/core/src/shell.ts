@@ -23,6 +23,7 @@ import { produce } from "immer"
 import { Shell } from "@opencode/schema/shell"
 import { AppProcess } from "@opencode/util/process"
 import { CrossSpawnSpawner } from "@opencode/util/cross-spawn-spawner"
+import { stripLauncherEnv } from "@opencode/util/launcher-env"
 import { makeGlobalNode, makeLocationNode } from "@opencode/util/effect/app-node"
 import { FSUtil } from "@opencode/util/fs-util"
 import { Global } from "@opencode/util/global"
@@ -934,17 +935,15 @@ const layer = () =>
         const baseEnv = target.local
           ? ((Schema.is(SessionSchema.ID)(sessionID) ? yield* environments.get(sessionID) : undefined) ?? process.env)
           : undefined
-        // The standalone Node launcher points these at its own extracted assets; another opencode started from a
-        // command must not inherit them. The session environment's client may be a launcher build too.
-        const launcherEnv = new Set(["OPENCODE_LAUNCHER_ENV", ...(process.env.OPENCODE_LAUNCHER_ENV ?? "").split(",")])
         const cwdBase = workingDirectory.environment.id === target.id ? workingDirectory.absolute : location.directory
         const invocation: ShellCreateBefore = {
           command: input.command,
           cwd: input.cwd ?? cwdBase,
           timeout: input.timeout ?? 0,
           shell: target.shell ?? input.shell ?? (yield* shell.resolve({ priority: "config" })),
+          // Strip launcher asset paths using baseEnv's own marker so a client's user-set override is preserved.
           env: {
-            ...(baseEnv && Object.fromEntries(Object.entries(baseEnv).filter(([name]) => !launcherEnv.has(name)))),
+            ...(baseEnv && stripLauncherEnv(baseEnv)),
             ...NON_INTERACTIVE_ENV,
           },
         }

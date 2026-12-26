@@ -236,10 +236,11 @@ if (__ocIsSea()) {
 }
 // Every variable set here is listed in OPENCODE_LAUNCHER_ENV so agent shell commands and session environments can
 // drop them: another opencode started from such a shell must use its own assets, not this build's.
-const __ocLauncherEnv = new Set((process.env.OPENCODE_LAUNCHER_ENV ?? "").split(",").filter(Boolean))
+const __ocNormEnv = (__ocName) => (process.platform === "win32" ? __ocName.toUpperCase() : __ocName)
+const __ocLauncherEnv = new Set((process.env.OPENCODE_LAUNCHER_ENV ?? "").split(",").filter(Boolean).map(__ocNormEnv))
 const __ocSetEnv = (__ocName, __ocValue) => {
   process.env[__ocName] = __ocValue
-  __ocLauncherEnv.add(__ocName)
+  __ocLauncherEnv.add(__ocNormEnv(__ocName))
 }
 __ocSetEnv("OPENCODE_NODE_ASSETS_DIR", __ocAssetRoot)
 __ocSetEnv("OTUI_ASSET_ROOT", __ocAssetRoot)

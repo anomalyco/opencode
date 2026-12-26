@@ -76,9 +76,9 @@ const attachCollecting = Effect.fn("PtySessionTest.attachCollecting")(function* 
   return { attachment, output, ended }
 })
 
-const waitForOutput = (output: Queue.Queue<string>, text: string) =>
+const waitForOutput = (output: Queue.Queue<string>, text: string, initial = "") =>
   Effect.gen(function* () {
-    let received = ""
+    let received = initial
     while (!received.includes(text)) received += yield* Queue.take(output)
     return received
   }).pipe(
@@ -211,7 +211,7 @@ describe("pty", () => {
         'printf "%s\\n" "env:$OPENCODE_PTY_BIN|$OPENCODE_LAUNCHER_ENV|$OPENCODE_PTY_ENV_TEST:end"; cat',
       ])
       const attached = yield* attachCollecting(info.id)
-      expect(yield* waitForOutput(attached.output, ":end")).toContain("env:||kept:end")
+      expect(yield* waitForOutput(attached.output, ":end", attached.attachment.replay)).toContain("env:||kept:end")
     }),
   )
 
