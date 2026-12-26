@@ -18,6 +18,7 @@ import { SessionUsage } from "../usage.js"
 import { SessionRunnerModel } from "./model.js"
 import { createStreamEventPublisher } from "./publish-stream-event.js"
 import { SessionRunnerRetry } from "./retry.js"
+import { SessionCompaction } from "../compaction.js"
 
 export type Outcome = Data.TaggedEnum<{
   Completed: { readonly needsContinuation: boolean }
@@ -66,6 +67,8 @@ interface Input {
   readonly recoverMedia?: (failure: AIError, request: LLMRequest) => Effect.Effect<boolean>
   /** Records that the route rejects empty thinking signatures, so the retry drops unsigned thinking. */
   readonly recoverSignature: Effect.Effect<boolean>
+  /** Runs when the provider rejects this request with `concurrency_limit`, before the step retries it. */
+  readonly rejectedConcurrent?: Effect.Effect<void>
 }
 
 const TOOLS_INTERRUPTED = { type: "aborted", message: "Tool execution interrupted" } as const
@@ -328,6 +331,8 @@ export const make = Effect.gen(function* () {
           !recorded.outputStarted
         )
           return Outcome.RecoverFull()
+        if (llmFailure && SessionCompaction.isConcurrencyLimit(llmFailure))
+          yield* input.rejectedConcurrent ?? Effect.void
         const retry =
           llmFailure &&
           llmError &&

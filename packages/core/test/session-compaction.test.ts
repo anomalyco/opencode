@@ -51,6 +51,8 @@ let requests: LLMRequest[] = []
 /** Runs before a request's response streams; tests hold it back to keep a background summary in flight. */
 let beforeResponse: Effect.Effect<void> = Effect.void
 let reject: ((request: LLMRequest) => boolean) | undefined
+/** Rejects a request the way llama-swap does with `concurrencyLimit: 1`. */
+let rejectConcurrent: ((request: LLMRequest) => boolean) | undefined
 const model = languageModel({
   id: "summary-model",
   provider: "test",
@@ -69,6 +71,17 @@ const cost = [
 const client = TestAI.layer({
   stream: (request: LLMRequest) => {
     requests.push(request)
+    if (rejectConcurrent?.(request)) {
+      return Stream.fail(
+        new AIError({
+          reason: new AIError.RateLimit({
+            message: "Too many requests",
+            code: "concurrency_limit",
+            body: '{"src":"llama-swap","error":{"message":"Too many requests","type":"rate_limit_error","param":null,"code":"concurrency_limit"}}',
+          }),
+        }),
+      )
+    }
     if (reject?.(request)) {
       return Stream.fail(
         new AIError({
@@ -1993,4 +2006,99 @@ it.effect("a fork drops the subagents and background jobs its parent's checkpoin
     expect(forked?.metadata).not.toHaveProperty("subagents")
     expect(forked?.metadata).not.toHaveProperty("background")
   }),
+)
+
+const resetConcurrency = () =>
+  Effect.sync(() => {
+    beforeResponse = Effect.void
+    rejectConcurrent = undefined
+  })
+
+it.effect(
+  "a background summary still starts beside a foreground request until the endpoint rejects one with concurrency_limit",
+  () =>
+    Effect.gen(function* () {
+      requests = []
+      const compaction = yield* SessionCompaction.Service
+      const session = yield* insertSession(Session.ID.make("ses_slot_unknown"))
+      const history = precomputeHistory()
+      const release = yield* compaction.foreground(session.id, resolved, "own")
+      yield* compaction.precompute(Effect.succeed(loaded(session, history.near)))
+      yield* Effect.yieldNow
+      expect(requests).toHaveLength(1)
+      yield* release
+    }),
+)
+
+it.effect(
+  "once an endpoint rejected a concurrent request, a background summary waits for the foreground request to end",
+  () =>
+    Effect.gen(function* () {
+      requests = []
+      const compaction = yield* SessionCompaction.Service
+      const session = yield* insertSession(Session.ID.make("ses_slot_defer"))
+      const history = precomputeHistory()
+      yield* compaction.rejectedConcurrent(resolved)
+
+      const release = yield* compaction.foreground(session.id, resolved, "own")
+      yield* compaction.precompute(Effect.succeed(loaded(session, history.near)))
+      yield* Effect.yieldNow
+      expect(requests).toHaveLength(0)
+
+      yield* release
+      yield* Effect.yieldNow
+      expect(requests).toHaveLength(1)
+      expect(JSON.stringify(requests[0].messages)).toContain("Second question")
+    }),
+)
+
+it.effect(
+  "a step on an endpoint that rejected a concurrent request stops a background summary still being written",
+  () =>
+    Effect.gen(function* () {
+      requests = []
+      const started = yield* Deferred.make<void>()
+      beforeResponse = Deferred.succeed(started, undefined).pipe(Effect.andThen(Effect.never))
+      const compaction = yield* SessionCompaction.Service
+      const session = yield* insertSession(Session.ID.make("ses_slot_yield"))
+      const history = precomputeHistory()
+      yield* compaction.rejectedConcurrent(resolved)
+
+      // Written while idle, then a new step begins.
+      yield* compaction.precompute(Effect.succeed(loaded(session, history.near)))
+      yield* Deferred.await(started)
+      expect(requests).toHaveLength(1)
+      const release = yield* compaction.foreground(session.id, resolved, "own")
+      yield* compaction.yieldToStep(resolved)
+
+      // The stopped summary is written again once the step ends, from the same response.
+      beforeResponse = Effect.void
+      yield* release
+      yield* compaction.precompute(Effect.succeed(loaded(session, history.near)))
+      yield* Effect.yieldNow
+      expect(requests).toHaveLength(2)
+    }).pipe(Effect.ensuring(Effect.suspend(resetConcurrency))),
+)
+
+it.effect(
+  "a background summary rejected with concurrency_limit is not resent, and is written again after the foreground request",
+  () =>
+    Effect.gen(function* () {
+      requests = []
+      rejectConcurrent = () => requests.length === 1
+      const compaction = yield* SessionCompaction.Service
+      const session = yield* insertSession(Session.ID.make("ses_slot_rejected"))
+      const history = precomputeHistory()
+
+      const release = yield* compaction.foreground(session.id, resolved, "own")
+      yield* compaction.precompute(Effect.succeed(loaded(session, history.near)))
+      yield* Effect.yieldNow
+      yield* TestClock.adjust("2 minutes")
+      // One rejection, and no retry that would compete with the foreground request again.
+      expect(requests).toHaveLength(1)
+
+      yield* release
+      yield* Effect.yieldNow
+      expect(requests).toHaveLength(2)
+    }).pipe(Effect.ensuring(Effect.suspend(resetConcurrency))),
 )

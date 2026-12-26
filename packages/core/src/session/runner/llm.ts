@@ -169,18 +169,22 @@ const layer = Layer.effect(
                     })
                     // Preview updates without admitting them after the already-delivered compaction marker.
                     const history = yield* SessionHistory.preview(db, sessionID, selected.instructions, model)
-                    const result = yield* compaction.compact({
-                      reason: "manual",
-                      inputID,
-                      context: {
-                        session: selected.session,
-                        agent: selected.agent,
-                        tools: selected.tools,
-                        model,
-                        initial: history.initial,
-                        messages: history.messages,
-                      },
-                    })
+                    // A manual compaction is foreground work too: on a single-slot endpoint it gets the slot first.
+                    const release = yield* compaction.foreground(sessionID, model, "own")
+                    const result = yield* compaction
+                      .compact({
+                        reason: "manual",
+                        inputID,
+                        context: {
+                          session: selected.session,
+                          agent: selected.agent,
+                          tools: selected.tools,
+                          model,
+                          initial: history.initial,
+                          messages: history.messages,
+                        },
+                      })
+                      .pipe(Effect.ensuring(release))
                     if (result.status === "completed") mediaLimits.clearSession(sessionID)
                     return result
                   }).pipe(
@@ -305,7 +309,8 @@ const layer = Layer.effect(
     })
 
     /** Owns logical Step policy; each attempt owns its streaming, tools, and durable settlement. */
-    const runStep = Effect.fn("SessionRunner.runStep")(function* (
+    const stepBody = Effect.fn("SessionRunner.runStep")(function* (
+      releaseForeground: { current?: Effect.Effect<void> },
       first: SessionContext.Loaded,
       step: number,
       interruption: DrainInput["interruption"],
@@ -321,6 +326,15 @@ const layer = Layer.effect(
       let recoverContinuation = true
       let retryAttempt: number | undefined
       let compactedSinceStep = false
+      // Reserved until this step ends, retries included, so a background summary on a single-slot endpoint waits
+      // for the user's step instead of competing with it. Released before the idle background summary starts.
+      const release = Effect.suspend(() => releaseForeground.current ?? Effect.void).pipe(
+        Effect.andThen(
+          Effect.sync(() => {
+            releaseForeground.current = undefined
+          }),
+        ),
+      )
       while (true) {
         // Reuse boundary preparation once; retries refresh context without delivering more input.
         const checked =
@@ -330,6 +344,8 @@ const layer = Layer.effect(
           ))
         initial = undefined
         const checkedEstimate = SessionCompaction.estimatePrompt(checked)
+        // The reservation covers automatic compaction too, which may swap in this session's own background summary.
+        releaseForeground.current ??= yield* compaction.foreground(sessionID, checked.model, "own")
         const compacted = yield* compaction.compact({ reason: "auto", context: checked, estimate: checkedEstimate })
         if (compacted.status === "failed") return yield* new StepFailedError({ error: compacted.error })
         if (compacted.status === "completed") {
@@ -345,6 +361,8 @@ const layer = Layer.effect(
             : checked
         compactedSinceStep = false
         const estimate = loaded === checked ? checkedEstimate : SessionCompaction.estimatePrompt(loaded)
+        // The step's own request comes next, so a background summary still being written gives up the slot.
+        yield* compaction.yieldToStep(loaded.model)
         yield* compaction.precompute(Effect.succeed(loaded), estimate)
         const stepLimitReached = loaded.agent.info.steps !== undefined && step >= loaded.agent.info.steps
         const endsTurnTool =
@@ -446,16 +464,19 @@ const layer = Layer.effect(
               signatures.reject(loaded.model)
               return true
             }),
+            rejectedConcurrent: compaction.rejectedConcurrent(loaded.model),
           })
           .pipe(Effect.provideService(Environment.CurrentWorkingDirectory, activeCwd))
         retryAttempt = undefined
         const completed = yield* SessionStep.Outcome.$match(outcome, {
           Completed: Effect.fnUntraced(function* (outcome) {
             // The Session is about to go idle, which leaves the background summary time to finish.
-            if (!outcome.needsContinuation)
+            if (!outcome.needsContinuation) {
+              yield* release
               yield* compaction.precompute(
                 store.context(sessionID).pipe(Effect.map((messages) => ({ ...loaded, messages }))),
               )
+            }
             return outcome.needsContinuation
           }),
           Retry: Effect.fnUntraced(function* (outcome) {
@@ -548,6 +569,18 @@ const layer = Layer.effect(
         if (completed !== undefined) return completed
       }
     })
+
+    const runStep = (
+      first: SessionContext.Loaded,
+      step: number,
+      interruption: DrainInput["interruption"],
+      stopReason: DrainInput["stopReason"],
+    ) => {
+      const releaseForeground: { current?: Effect.Effect<void> } = {}
+      return stepBody(releaseForeground, first, step, interruption, stopReason).pipe(
+        Effect.ensuring(Effect.suspend(() => releaseForeground.current ?? Effect.void)),
+      )
+    }
 
     const settleStaleCompactions = Effect.fn("SessionRunner.settleStaleCompactions")(function* (
       sessionID: SessionSchema.ID,
