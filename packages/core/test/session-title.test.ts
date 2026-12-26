@@ -36,6 +36,8 @@ let requests: LLMRequest[] = []
 let selectedSmall: Model.Info | undefined
 let selectedPrimary: Model.Info | undefined
 let selections: Array<Session.Info["model"]> = []
+let primaryCost: Model.Info["cost"] = []
+let smallOptions: Array<{ readonly free?: boolean } | undefined> = []
 const model = languageModel({
   id: "title-model",
   provider: "test",
@@ -88,7 +90,7 @@ const models = Layer.mock(SessionRunnerModel.Service)({
     return Effect.succeed(
       SessionRunnerModel.resolved(session.model?.id === "title-small" ? smallModel : model, {
         capabilities: { tools: true, input: ["text", "image"], output: ["text"] },
-        cost,
+        cost: session.model?.id === "title-small" ? cost : primaryCost,
         limit: { context: 200_000, output: 32_000 },
         variant: session.model?.variant,
       }),
@@ -96,7 +98,10 @@ const models = Layer.mock(SessionRunnerModel.Service)({
   },
 })
 const smallModels = Layer.mock(Model.Service, {
-  small: () => Effect.succeed(selectedSmall),
+  small: (_providerID, options) => {
+    smallOptions.push(options)
+    return Effect.succeed(selectedSmall)
+  },
   get: (_providerID, modelID) => Effect.succeed(modelID === selectedPrimary?.id ? selectedPrimary : undefined),
 })
 const it = testEffect(
@@ -181,6 +186,8 @@ beforeEach(() => {
   selectedSmall = undefined
   selectedPrimary = undefined
   selections = []
+  primaryCost = cost
+  smallOptions = []
   titleStream = successfulTitle
 })
 
@@ -352,6 +359,22 @@ it.effect("uses a small model from the primary provider", () =>
     expect((yield* store.get(sessionID))?.title).toBe("Generated Title")
   }),
 )
+
+for (const free of [false, true])
+  it.effect(`requests a ${free ? "free" : "priced"} small model for a ${free ? "free" : "priced"} session`, () =>
+    Effect.gen(function* () {
+      primaryCost = free ? [] : cost
+      yield* enableTitleAgent
+      const sessionID = Session.ID.make(`ses_title_small_free_${free}`)
+      yield* insertSession(sessionID)
+      yield* prompt(sessionID, "Name this session")
+
+      const title = yield* SessionTitle.Service
+      yield* title.generate(sessionID)
+
+      expect(smallOptions).toEqual([{ free }])
+    }),
+  )
 
 it.effect("falls back to the primary model when the small model fails", () =>
   Effect.gen(function* () {
