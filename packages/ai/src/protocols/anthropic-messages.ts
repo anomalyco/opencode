@@ -1604,7 +1604,6 @@ export const protocol = Protocol.make({
       lifecycle: Lifecycle.initial(),
     }),
     step,
-    terminal: (event) => event.type === "message_stop",
   },
   supportsEffortUpdates,
   toolUpdates,

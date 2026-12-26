@@ -1,7 +1,7 @@
 //! Editing a queued prompt in the composer, as Desktop's queue does (`queue.ts:70-121, 430-479`,
 //! `composer/model.ts:540-560`, `editor/interaction.ts:535-540`, `editor/editor.tsx:358-362`).
 
-use opencode_kit::client::rewrite::{edited_admission, is_composer_file, queued_text};
+use opencode_kit::client::rewrite::{edited_admission, is_composer_file, queued_comments, queued_text};
 use opencode_kit::client::{PathAttachment, Prompt, message_id};
 use opencode_kit::model::{self, Attachment, Delivery, PromptComment};
 use opencode_runtime::ContextFile;
@@ -26,9 +26,9 @@ pub struct Draft {
 }
 
 impl Draft {
-    /// Nothing to send: no words, files or paths.
+    /// Nothing to send: no words, files, paths or quotes.
     pub fn is_empty(&self) -> bool {
-        self.entry.text.trim().is_empty() && self.files.is_empty() && self.paths.is_empty()
+        self.entry.text.trim().is_empty() && self.files.is_empty() && self.paths.is_empty() && self.quotes.is_empty()
     }
 }
 
@@ -49,6 +49,11 @@ pub(super) fn merge(into: &mut Draft, prompt: Draft) {
     into.caret = into.entry.text.len();
     into.files.extend(prompt.files);
     into.paths.extend(prompt.paths);
+    for q in prompt.quotes {
+        if !into.quotes.contains(&q) {
+            into.quotes.push(q);
+        }
+    }
 }
 
 /// `appendPrompt`: a paragraph break between two prompts with words; a prompt of only files adds
@@ -156,13 +161,16 @@ pub(super) fn edit_queued_impl(host: &mut dyn QueueHost, session: &str, id: &str
                 }
             }
             pills.sort_by_key(|(r, _)| r.start);
-            Draft { caret: text.len(), entry: Entry { text, pills }, files, paths, ..Default::default() }
+            let quotes = queued_comments(&payload);
+            let quotes = if quotes.is_empty() { model::user_comments(id).to_vec() } else { quotes };
+            Draft { caret: text.len(), entry: Entry { text, pills }, files, paths, quotes, ..Default::default() }
         }
         None => {
             let files = model::user_files(id);
             let files = if files.is_empty() { item.files.clone() } else { files.to_vec() };
             let paths = opencode_kit::mention::user_path_attachments(id).to_vec();
-            Draft { caret: item.text.len(), entry: Entry { text: item.text.clone(), pills: Vec::new() }, files, paths, ..Default::default() }
+            let quotes = model::user_comments(id).to_vec();
+            Draft { caret: item.text.len(), entry: Entry { text: item.text.clone(), pills: Vec::new() }, files, paths, quotes, ..Default::default() }
         }
     };
     let event = Event::EditStart { id: id.to_owned(), reverted: host.has_staged_revert(session), draft: super::core_ops::composer_draft(host), loaded };
@@ -216,13 +224,17 @@ pub(super) fn confirm_edit_impl(host: &mut dyn QueueHost, alternate: bool) -> Co
             .unwrap_or_default();
     }
     let inline = opencode_kit::prompt::attachment_inputs_with_mentions(host.composer_files(), &wire.attachment_mentions);
+    let draft = super::core_ops::composer_draft(host);
+    let was_empty = draft.is_empty();
+    let body = opencode_kit::prompt::path_lines(&wire.text, &refs);
     let prompt = Prompt {
-        text: opencode_kit::prompt::path_lines(&wire.text, &refs),
+        text: opencode_kit::quote::model_text(&body, &draft.quotes),
         files: wire.files.into_iter().chain(inline).collect(),
         agents: wire.agents,
         skills: wire.skills,
         display_text: Some(wire.display),
         attachments: refs,
+        comments: draft.quotes.clone(),
         ..Default::default()
     };
     let payload = model::inbox_payload(&original).unwrap_or_else(|| {
@@ -234,8 +246,6 @@ pub(super) fn confirm_edit_impl(host: &mut dyn QueueHost, alternate: bool) -> Co
         .map(|_| message_id())
         .collect();
     let first_new_id = ids.first().cloned();
-    let draft = super::core_ops::composer_draft(host);
-    let was_empty = draft.is_empty();
     let event = Event::EditConfirm {
         delivery: if alternate { Delivery::Steer } else { Delivery::Queue },
         reverted: host.has_staged_revert(&session),
@@ -388,16 +398,23 @@ fn restored_draft(stash: Draft, current: Draft, keep: Option<Draft>) -> Draft {
         current.entry.text.trim() != k.entry.text.trim()
             || current.files != k.files
             || current.paths != k.paths
+            || current.quotes != k.quotes
     });
     if changed {
         let text = merged_text(&stash.entry.text, &current.entry.text);
+        let mut quotes = stash.quotes;
+        for q in current.quotes {
+            if !quotes.contains(&q) {
+                quotes.push(q);
+            }
+        }
         Draft {
             caret: text.len(),
             entry: Entry { text, pills: Vec::new() },
             files: [stash.files, current.files].concat(),
             paths: [stash.paths, current.paths].concat(),
             context: stash.context,
-            quotes: stash.quotes,
+            quotes,
             shell: stash.shell,
         }
     } else {
@@ -425,7 +442,7 @@ pub(super) fn apply_draft_effect(host: &mut dyn QueueHost, session: &str, effect
         Effect::Restore(r) => {
             host.set_parked_draft(session, restored_draft(r.stash, r.edited, r.keep));
         }
-        Effect::Merge { text, files, paths } if shown => {
+        Effect::Merge { text, files, paths, quotes } if shown => {
             let merged = merged_text(&host.composer().text, &text);
             let caret = merged.len();
             let composer = host.composer_mut();
@@ -435,9 +452,18 @@ pub(super) fn apply_draft_effect(host: &mut dyn QueueHost, session: &str, effect
                 composer.focused = true;
             }
             host.extend_composer_attachments(files, paths);
+            if !quotes.is_empty() {
+                let mut existing = host.composer_quotes();
+                for q in quotes {
+                    if !existing.contains(&q) {
+                        existing.push(q);
+                    }
+                }
+                host.set_composer_quotes(existing);
+            }
         }
-        Effect::Merge { text, files, paths } => {
-            host.merge_parked_draft(session, text, files, paths);
+        Effect::Merge { text, files, paths, quotes } => {
+            host.merge_parked_draft(session, text, files, paths, quotes);
         }
         Effect::Load(_) | Effect::Park(_) | Effect::Resume(_) => {}
         other => return Some(other),
