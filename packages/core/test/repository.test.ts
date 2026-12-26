@@ -38,6 +38,18 @@ describe("Repository", () => {
       remote: "git@github.com:owner/repo.git",
       label: "owner/repo",
     })
+    expect(Repository.parseRemote("ssh://git@github.com/owner/repo.git")).toMatchObject({
+      host: "github.com",
+      path: "owner/repo",
+      remote: "ssh://git@github.com/owner/repo.git",
+      label: "owner/repo",
+    })
+    expect(Repository.parseRemote("http://github.com/owner/repo")).toMatchObject({
+      remote: "https://github.com/owner/repo.git",
+    })
+    expect(Repository.parseRemote("git://github.com/owner/repo.git")).toMatchObject({
+      remote: "https://github.com/owner/repo.git",
+    })
   })
 
   test("caches a host with a port under a directory per host part", () => {
