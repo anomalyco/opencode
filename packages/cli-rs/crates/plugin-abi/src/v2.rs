@@ -389,8 +389,8 @@ pub struct SurfaceInput {
     /// host then keeps the mount as it is, with no work. A claim's view always hears `all`.
     #[serde(default, skip_serializing_if = "is_unchanged")]
     pub changed: Changed,
-    /// A slot surface's input, including the session and the prompt state; `None` elsewhere. Its size is
-    /// [`Self::width`] and [`Self::height`].
+    /// A slot surface's input, including the session and the prompt state; a panel surface's, naming the session it
+    /// shows beside; `None` elsewhere. Its size is [`Self::width`] and [`Self::height`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub slot: Option<SlotInput>,
 }
