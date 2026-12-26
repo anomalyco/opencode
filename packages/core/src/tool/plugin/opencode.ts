@@ -106,11 +106,9 @@ export const Plugin = {
       Effect.sync(() => {
         if (!environment.local) return
         const text =
-          "execute" in event.tools
-            ? "When you create a worktree outside the current working directory and intend to use it as your primary working directory, consider using `execute` to call `tools.opencode.session.move` and make the worktree the session's working directory."
-            : "opencode_session_move" in event.tools
-              ? "When you create a worktree outside the current working directory and intend to use it as your primary working directory, consider calling `opencode_session_move` to make the worktree the session's working directory."
-              : undefined
+          "opencode_session_move" in event.tools
+            ? "When you create a worktree outside the current working directory and intend to use it as your primary working directory, consider calling `opencode_session_move` to make the worktree the session's working directory."
+            : undefined
         if (text) event.system.push(SystemPart.make(text))
       })
     yield* ctx.session.hook("context", hook)
@@ -146,13 +144,20 @@ export const Plugin = {
         // Worktrees and directory-based session moves require the server's local host filesystem,
         // so non-local environments (workspace sandboxes and bare runtimes) never register them.
         if (environment.local) {
+          const moveDescription =
+            "Move a session to another directory, or omit sessionID to move the current session. The current session moves at the next safe boundary; do not run destination-dependent tools in the same execute call."
           draft.add({
             name: "move",
-            description:
-              "Move a session to another directory, or omit sessionID to move the current session. The current session moves at the next safe boundary; do not run destination-dependent tools in the same execute call.",
+            description: moveDescription,
             input: MoveInput,
             output: MoveOutput,
-            options: { namespace: "opencode.session", codemode: { pinned: true } },
+            options: {
+              namespace: "opencode.session",
+              codemode: {
+                pinned: true,
+                description: `${moveDescription} When you create a worktree outside the current working directory and intend to use it as your primary working directory, consider calling this tool to make the worktree the session's working directory.`,
+              },
+            },
             execute: (input, context) =>
               Effect.gen(function* () {
                 const sessionID = input.sessionID ?? context.sessionID
