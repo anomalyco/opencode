@@ -15,6 +15,7 @@ import { Provider } from "../../provider.js"
 import { SharedCache } from "../../shared-cache.js"
 import type { PluginInternal } from "../internal.js"
 import { configuredAPIKey, foldProvider } from "./configured.js"
+import { ProviderRefresh } from "./refresh.js"
 import {
   applyDiscoveredModels,
   catalogModel,
@@ -196,6 +197,13 @@ export const GatewayDiscoveryPlugin = define({
       return found.filter((target) => target !== undefined)
     })
 
+    const pending = new Map<Provider.ID, Effect.Effect<void>>()
+    const finish = Effect.fnUntraced(function* (id: Provider.ID) {
+      const done = pending.get(id)
+      if (!done) return
+      yield* done
+      pending.delete(id)
+    })
     const refresh = Effect.fn("GatewayDiscovery.refresh")(function* () {
       const prepared = yield* Effect.forEach(
         yield* targets(),
@@ -240,9 +248,11 @@ export const GatewayDiscoveryPlugin = define({
       states.current = current
       if (removed) yield* ctx.provider.reload()
 
-      yield* Effect.forEach(
-        prepared,
-        Effect.fnUntraced(function* (item) {
+      for (const id of pending.keys()) {
+        if (!prepared.some((item) => item.target.providerID === id)) yield* finish(id)
+      }
+      const load = Effect.fnUntraced(
+        function* (item: (typeof prepared)[number]) {
           const auth = item.auth
           if (!item.key || !auth) return
           // A refused key isn't hidden behind its last list. An identity's token can't be renewed on demand yet, so its
@@ -277,15 +287,17 @@ export const GatewayDiscoveryPlugin = define({
           }
           // A refused key's models go until a new one works.
           if (refused && !named && current.delete(id)) yield* ctx.provider.reload()
-        }),
-        { concurrency: "unbounded", discard: true },
+        },
+        (effect, item) =>
+          effect.pipe(Effect.tap(() => (current === states.current ? finish(item.target.providerID) : Effect.void))),
       )
+      yield* Effect.forEach(prepared, load, { concurrency: "unbounded", discard: true })
     })
 
     // What decides each provider's list, without secrets, to tell a change that needs a new load from any other event.
-    const inputs = Effect.fnUntraced(function* () {
+    const inputs = Effect.fnUntraced(function* (list: readonly Target[]) {
       return JSON.stringify(
-        yield* Effect.forEach(yield* targets(), (target) =>
+        yield* Effect.forEach(list, (target) =>
           ctx.integration.connection
             .active(target.integrationID)
             .pipe(
@@ -306,11 +318,14 @@ export const GatewayDiscoveryPlugin = define({
     })
 
     const loading = yield* FiberHandle.make<void, never>()
-    const watched = { inputs: yield* inputs() }
+    const refreshes = yield* ProviderRefresh.Service
+    const initial = yield* targets()
+    for (const target of initial) pending.set(target.providerID, yield* refreshes.beginDiscovery(target.providerID))
+    const watched = { inputs: yield* inputs(initial) }
     yield* ctx.event.subscribe({ types: ["config.updated", "provider.updated", "integration.updated"] }).pipe(
       Stream.runForEach(() =>
         Effect.gen(function* () {
-          const next = yield* inputs()
+          const next = yield* inputs(yield* targets())
           if (next === watched.inputs) return
           watched.inputs = next
           yield* FiberHandle.run(loading, refresh())

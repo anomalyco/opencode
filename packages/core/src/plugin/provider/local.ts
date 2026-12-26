@@ -1,6 +1,6 @@
 import { define } from "@opencode/plugin/effect/plugin"
 import type { Entry } from "@opencode/schema/config"
-import { Duration, Effect, FiberHandle, FiberSet, Option, Schedule, type Schema, Semaphore, Stream } from "effect"
+import { Duration, Effect, FiberHandle, FiberSet, Option, type Schema, Semaphore, Stream } from "effect"
 import { HttpClient, HttpClientRequest, HttpClientResponse } from "effect/http"
 import { Config } from "../../config.js"
 import { Environment } from "../../environment/index.js"
@@ -150,20 +150,17 @@ export function createLocalProviderPlugin<Discovered>(input: {
             }),
           )
         })
+        const refreshes = yield* ProviderRefresh.Service
+        const ready = source.current.endpoint ? yield* refreshes.beginDiscovery(input.providerID) : Effect.void
         const polling = yield* FiberHandle.make<void, never>()
-        const syncPolling = (immediate: boolean) =>
+        const repeat = Effect.sleep(interval).pipe(Effect.andThen(attempt), Effect.forever)
+        const syncPolling = (poll = repeat) =>
           Effect.suspend(() =>
             source.current.endpoint
-              ? FiberHandle.run(
-                  polling,
-                  immediate
-                    ? attempt.pipe(Effect.repeat(Schedule.spaced(interval)))
-                    : Effect.sleep(interval).pipe(Effect.andThen(attempt), Effect.forever),
-                  { onlyIfMissing: true },
-                )
+              ? FiberHandle.run(polling, poll, { onlyIfMissing: true })
               : FiberHandle.clear(polling),
           )
-        yield* syncPolling(true)
+        yield* syncPolling(attempt.pipe(Effect.ensuring(ready), Effect.andThen(repeat)))
         // Event handlers start discovery without waiting on it, so a slow endpoint doesn't hold up the next event.
         const background = yield* FiberSet.make()
         yield* ProviderRefresh.onSwitch(input.providerID, FiberSet.run(background, attempt))
@@ -183,7 +180,7 @@ export function createLocalProviderPlugin<Discovered>(input: {
           yield* ctx.integration.reload()
           yield* ctx.provider.reload()
           if (source.current.endpoint) yield* FiberSet.run(background, attempt)
-          yield* syncPolling(false)
+          yield* syncPolling()
         })
         yield* ctx.event
           .subscribe({ types: ["config.updated"] })
