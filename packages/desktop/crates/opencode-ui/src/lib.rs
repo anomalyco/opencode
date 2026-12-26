@@ -19,6 +19,7 @@ pub mod go_meter;
 pub mod inline;
 pub mod keycap;
 pub mod keymap;
+pub mod markdown_tokens;
 pub mod metrics_cache;
 pub mod model_paint;
 pub mod odometer;
