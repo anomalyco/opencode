@@ -75,9 +75,18 @@ pub fn format(style: Style, at: Moment) -> String {
     format_in(I18N.locale(), style, at)
 }
 
+/// `at` in the current locale, with 24-hour time even when the locale defaults to 12-hour time.
+pub fn format_24_hour(style: Style, at: Moment) -> String {
+    format_with_clock(I18N.locale(), style, at, true)
+}
+
 /// `at` in `style` in the locale at index `locale` (`crate::locales`), whatever the chosen one:
 /// `format_in(crate::system_locale(), …)` is Desktop's `toLocaleTimeString(undefined, …)`.
 pub fn format_in(locale: usize, style: Style, at: Moment) -> String {
+    format_with_clock(locale, style, at, false)
+}
+
+fn format_with_clock(locale: usize, style: Style, at: Moment, force_24_hour: bool) -> String {
     // The system's locale need not be the one the app shows: its messages may still be in the bundle.
     #[cfg(bundle_assets)]
     crate::bundle::load(locale);
@@ -96,6 +105,13 @@ pub fn format_in(locale: usize, style: Style, at: Moment) -> String {
         let twelve = match at.hour % 12 { 0 => 12, h => h };
         match token {
             "month" => out.push_str(months.map_or("", |k| nth(text(k), month))),
+            "dayPeriod" if force_24_hour => {
+                if rest.is_empty() {
+                    out.truncate(out.trim_end().len());
+                } else {
+                    rest = rest.trim_start();
+                }
+            }
             "dayPeriod" => out.push_str(periods.map_or("", |k| nth(text(k), at.hour + 1))),
             "zone" => out.push_str(&zone_in(locale, at.offset, table)),
             "y" => push_i32(&mut out, year, table),
@@ -103,6 +119,7 @@ pub fn format_in(locale: usize, style: Style, at: Moment) -> String {
             "dd" => push_u32(&mut out, day, 2, table),
             "m" => push_u32(&mut out, at.minute, 1, table),
             "mm" => push_u32(&mut out, at.minute, 2, table),
+            "h" | "hh" | "K" | "KK" if force_24_hour => push_u32(&mut out, at.hour, 2, table),
             "h" => push_u32(&mut out, twelve, 1, table),
             "hh" => push_u32(&mut out, twelve, 2, table),
             "K" => push_u32(&mut out, at.hour % 12, 1, table),
