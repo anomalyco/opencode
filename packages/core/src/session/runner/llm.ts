@@ -1,6 +1,7 @@
 export * as SessionRunnerLLM from "./llm.js"
 
 import { Message } from "@opencode/ai/effect"
+import { Form } from "@opencode/schema/form"
 import { and, desc, eq, inArray, sql } from "drizzle-orm"
 import { Cause, Effect, Exit, FiberMap, Layer } from "effect"
 import { Database } from "../../database/database.js"
@@ -24,6 +25,7 @@ import { SessionHistory } from "../history.js"
 import { SessionModelRequest } from "../model-request.js"
 import { SessionModelTransport } from "../model-transport.js"
 import { SessionMessage } from "../message.js"
+import { SessionQuestion } from "../question.js"
 import { SessionSchema } from "../schema.js"
 import { SessionStore } from "../store.js"
 import { SessionMessageTable } from "../sql.js"
@@ -36,6 +38,7 @@ import { Snapshot } from "../../snapshot.js"
 import { makeLocationNode } from "@opencode/util/effect/app-node"
 import { aiClient } from "../../effect/app-node-platform.js"
 import { StepFailedError } from "../error.js"
+import { questionResult } from "./question.js"
 import { SessionRunnerRetry } from "./retry.js"
 import { SessionStep } from "./step.js"
 import { PersistentPty } from "../../persistent-pty/index.js"
@@ -79,6 +82,7 @@ const layer = Layer.effect(
     const jobs = yield* Job.Service
     const title = yield* SessionTitle.Service
     const steps = yield* SessionStep.make
+    const output = yield* ToolOutput.Service
     const cwd = yield* SessionCwd.make
     const pty = yield* PersistentPty.Service
     const handoff = yield* ServerHandoff.Service
@@ -401,6 +405,15 @@ const layer = Layer.effect(
             isLocationClosed: lifecycle.isClosed,
             interruption,
             stopReason,
+            interruptQuestion: (id) =>
+              Effect.gen(function* () {
+                const question = yield* SessionQuestion.find(db, sessionID, assistantMessageID, id)
+                if (!question) return
+                if (yield* cancelQuestion(question.form)) return
+                // An answer can commit between the last poll and a sibling stopping this call.
+                const settled = yield* SessionQuestion.get(db, question.form.id)
+                if (settled) return yield* questionResult(settled.form, settled.state, output)
+              }),
             // Flag off sees exactly the daemon ticket, as on dev.
             handoffPrepared: () => pty.handoffPrepared() || (flags.current().full_codemode.enabled && handoff.active()),
             sessionID,
@@ -589,6 +602,12 @@ const layer = Layer.effect(
           error: { type: "compaction.interrupted", message: "Compaction was interrupted" },
         })
       }
+    })
+
+    const cancelQuestion = Effect.fnUntraced(function* (form: Form.Info) {
+      if (!(yield* SessionQuestion.settle(db, form.id, { status: "cancelled" }))) return false
+      yield* bus.publish(Form.Event.Cancelled, { id: form.id, sessionID: form.sessionID })
+      return true
     })
 
     const settleStaleToolCalls = Effect.fn("SessionRunner.settleStaleToolCalls")(function* (

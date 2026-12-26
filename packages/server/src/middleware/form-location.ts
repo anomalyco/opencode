@@ -1,4 +1,6 @@
 import { Instance } from "@opencode/core/instance/service"
+import { Database } from "@opencode/core/database/database"
+import { SessionQuestion } from "@opencode/core/session/question"
 import { LocationServiceMap } from "@opencode/core/location-service-map"
 import { Session } from "@opencode/core/session"
 import { LocationNotFoundError, InvalidRequestError, SessionNotFoundError } from "@opencode/protocol/errors"
@@ -18,6 +20,7 @@ export const formLocationLayer = Layer.effect(
   FormLocationMiddleware,
   Effect.gen(function* () {
     const sessions = yield* Session.Service
+    const database = yield* Database.Service
     const instances = yield* Instance.Service
     const locations = yield* LocationServiceMap.Service
 
@@ -33,10 +36,12 @@ export const formLocationLayer = Layer.effect(
         }
 
         const session = yield* sessionInfo(sessions, route.params.sessionID)
-        // Forms live in memory, so a Session without live capabilities has none pending. Listing must
-        // not boot its Location: clients poll whole subagent trees, including deleted worktrees.
+        // A cold Location can still have a pending question on another server. Listing must not
+        // boot the Location: clients poll whole subagent trees, including deleted worktrees.
         if (options.endpoint.identifier === "session.form.list" && instances.live && !(yield* instances.live(session)))
-          return HttpServerResponse.jsonUnsafe({ data: [] })
+          return HttpServerResponse.jsonUnsafe({
+            data: database.file ? yield* SessionQuestion.list(database.db, session.id) : [],
+          })
         return yield* effect.pipe(instances.provide(session), locationErrors)
       }),
     )

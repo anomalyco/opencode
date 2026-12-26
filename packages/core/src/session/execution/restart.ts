@@ -36,6 +36,7 @@ import { SessionExecution } from "../execution.js"
 import { SessionHistory } from "../history.js"
 import { SessionInbox } from "../inbox.js"
 import { SessionMessage } from "../message.js"
+import { SessionQuestion } from "../question.js"
 import { SessionSchema } from "../schema.js"
 import { SessionStore } from "../store.js"
 import { SessionPartTable } from "../sql.js"
@@ -139,7 +140,8 @@ export const layer = (options?: Options) =>
       const instances = yield* Instance.Service
       const snapshots = yield* CodeModeSnapshots.Service
       const repl = yield* CodeModeRepl.Service
-      const db = (yield* Database.Service).db
+      const database = yield* Database.Service
+      const db = database.db
       const scope = yield* Effect.scope
       const maxAttempts = options?.maxAttempts ?? DEFAULT_MAX_ATTEMPTS
 
@@ -155,11 +157,16 @@ export const layer = (options?: Options) =>
         )
       })
 
-      const prepareResume = Effect.fnUntraced(function* (sessionID: SessionSchema.ID) {
+      const prepareResume = Effect.fnUntraced(function* (
+        sessionID: SessionSchema.ID,
+      ): Effect.fn.Return<"skip" | "exhausted" | "resume"> {
+        // A new daemon can see a live standalone server's execution claim.
+        if (database.file && (yield* SessionQuestion.active(db, sessionID))) return "skip"
         // Durable before the resume runs, so a crash inside the resumed turn is
         // counted by the next sweep and the budget cannot be dodged.
         const attempts = yield* store.countResume(sessionID)
-        if (attempts === undefined) return false
+        // A child deleted since the lookup still owes its parent a terminal report.
+        if (attempts === undefined) return "exhausted"
         if (attempts > maxAttempts) {
           // Terminalize instead: the release hook clears the claim, resets the counter and
           // silences the doorbell atomically with the terminal event.
@@ -170,7 +177,7 @@ export const layer = (options?: Options) =>
               commit: () => store.release(sessionID).pipe(Effect.andThen(SessionDoorbell.silence(db, sessionID))),
             },
           )
-          return false
+          return "exhausted"
         }
         yield* bus.publish(SessionEvent.Synthetic, {
           sessionID,
@@ -178,7 +185,7 @@ export const layer = (options?: Options) =>
           description: "Continuing after restart",
           metadata: { notice: "restart" },
         })
-        return true
+        return "resume"
       })
 
       // Upgrade → downgrade → re-upgrade: older binaries still mark restarts with wake_on_restart and ignore
@@ -1041,7 +1048,9 @@ export const layer = (options?: Options) =>
         if (!suspendedClaims.has(recovery.childSessionID)) return "held" as const
         // prepareResume publishes Execution.Failed directly on the bus outside the
         // coordinator, so the settle hook never reports an exhausted child.
-        if (!(yield* prepareResume(recovery.childSessionID))) {
+        const decision = yield* prepareResume(recovery.childSessionID)
+        if (decision === "skip") return "none"
+        if (decision === "exhausted") {
           unaccounted.delete(recovery.childSessionID)
           yield* deliverSubagentSafe(notices, background.notificationID, recovery, {
             status: "error",
@@ -1553,7 +1562,7 @@ export const layer = (options?: Options) =>
                   if (!keptAgentChild(session)) yield* SessionDoorbell.abandon(db, sessionID)
                   return false
                 }
-                return yield* prepareResume(sessionID)
+                return (yield* prepareResume(sessionID)) === "resume"
               }),
             )
             yield* Effect.forEach(
