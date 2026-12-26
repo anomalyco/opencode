@@ -1,5 +1,6 @@
 import { ClientError } from "@opencode/client/effect"
 import {
+  AgentNotFoundError,
   CommandExecutionError,
   CommandNotFoundError,
   InvalidCursorError,
@@ -24,6 +25,8 @@ export function classify(error: unknown): Effect.Effect<never, ACPError.Error> {
     return Effect.fail(new ACPError.SessionNotFoundError({ sessionId: error.sessionID }))
   if (error instanceof InvalidRequestError)
     return Effect.fail(new ACPError.InvalidRequestError({ message: error.message, field: error.field }))
+  if (error instanceof AgentNotFoundError)
+    return Effect.fail(new ACPError.InvalidRequestError({ message: error.message, field: "agent" }))
   if (error instanceof InvalidCursorError)
     return Effect.fail(new ACPError.InvalidRequestError({ message: error.message, field: "cursor" }))
   if (error instanceof CommandNotFoundError)

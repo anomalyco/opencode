@@ -2365,6 +2365,25 @@ describe("SessionRunnerLLM", () => {
       expect(updates[0]).toContain("Orchestrator rules")
     })
 
+    scenario("allows switching to a hidden primary agent", function* (s) {
+      yield* defineAgents()
+      const agent = yield* Agent.Service
+      yield* agent.transform((editor) =>
+        editor.update(Agent.ID.make("secret"), (item) => {
+          item.name = Agent.Name.make("Secret")
+          item.mode = "primary"
+          item.hidden = true
+          item.instructions = "Secret rules"
+        }),
+      )
+      yield* select(s, plan)
+      yield* s.runPrompt("First")
+      yield* select(s, Agent.ID.make("secret"))
+      yield* s.runPrompt("Second")
+
+      expect([...texts(s.requests[1]!), ...systemTexts(s.requests[1]!)].join("\n")).toContain("Secret rules")
+    })
+
     scenario("sends changed instructions when a plugin edits the selected agent", function* (s) {
       yield* defineAgents()
       yield* select(s, plan)

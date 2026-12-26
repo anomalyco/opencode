@@ -21,7 +21,7 @@ import { SessionMessageTable } from "./session/sql.js"
 import { SessionBlob } from "./session/blob.js"
 import { SessionSchema } from "./session/schema.js"
 import { RelativePath } from "./schema.js"
-import { Agent } from "@opencode/schema/agent"
+import { Agent } from "./agent.js"
 import type { Permission } from "@opencode/schema/permission"
 import { App } from "./app.js"
 import { Slug } from "./util/slug.js"
@@ -30,6 +30,7 @@ import { SessionRunner } from "./session/runner/index.js"
 import { SessionStore } from "./session/store.js"
 import { SessionExecution } from "./session/execution.js"
 import {
+  AgentNotFoundError,
   AttachmentError,
   BusyError,
   ClosedError,
@@ -114,6 +115,7 @@ type ForkInput = {
 }
 
 export {
+  AgentNotFoundError,
   AttachmentError,
   BusyError,
   ClosedError,
@@ -207,7 +209,10 @@ export interface Interface {
     after?: number
     follow?: boolean
   }) => Stream.Stream<SessionEvent.DurableEvent | EventLog.Synced, NotFoundError>
-  readonly switchAgent: (input: { sessionID: SessionSchema.ID; agent: Agent.ID }) => Effect.Effect<void, NotFoundError>
+  readonly switchAgent: (input: {
+    sessionID: SessionSchema.ID
+    agent: Agent.ID
+  }) => Effect.Effect<void, NotFoundError | AgentNotFoundError>
   readonly switchModel: (input: { sessionID: SessionSchema.ID; model: Model.Ref }) => Effect.Effect<void, NotFoundError>
   readonly rename: (input: { sessionID: SessionSchema.ID; title: string }) => Effect.Effect<void, NotFoundError>
   readonly archive: (sessionID: SessionSchema.ID) => Effect.Effect<void, NotFoundError>
@@ -555,7 +560,30 @@ const layer = Layer.effect(
       }),
       shell: (input) => sessions.operations.shell(input.sessionID, input),
       skill: (input) => sessions.operations.skill(input.sessionID, input),
-      switchAgent: (input) => sessions.operations.switchAgent(input.sessionID, input),
+      switchAgent: Effect.fn("Session.switchAgent")(function* (input: {
+        sessionID: SessionSchema.ID
+        agent: Agent.ID
+      }) {
+        const session = yield* result.get(input.sessionID)
+        // Reject unknown agents here against the Location's already-cached registry, instead of
+        // storing an agent the next step cannot run. Never acquires a Location: owned handles
+        // and cold callers stay side-effect-free, and step-time selection still reports an
+        // unknown agent. Existence is the only gate at this layer: the HTTP boundary also
+        // rejects hidden agents, while internal callers (commands) may switch to them.
+        const lookup = yield* Effect.gen(function* () {
+          const cached = yield* locations.contextEffectOption(session.location)
+          if (Option.isNone(cached)) return Option.none()
+          const agents = Context.getOption(cached.value, Agent.Service)
+          if (Option.isNone(agents)) return Option.none()
+          return Option.some(Option.fromNullishOr(yield* agents.value.get(input.agent)))
+        }).pipe(
+          Effect.scoped,
+          Effect.catchTag("FileSystem.DirectoryNotFoundError", () => Effect.succeed(Option.none())),
+        )
+        if (Option.isSome(lookup) && Option.isNone(lookup.value))
+          return yield* new AgentNotFoundError({ sessionID: input.sessionID, agent: input.agent })
+        return yield* sessions.operations.switchAgent(input.sessionID, input)
+      }),
       switchModel: (input) => sessions.operations.switchModel(input.sessionID, input),
       rename: (input) => sessions.operations.rename(input.sessionID, input),
       archive: sessions.operations.archive,
