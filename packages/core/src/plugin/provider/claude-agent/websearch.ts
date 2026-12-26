@@ -2,6 +2,7 @@ export * as ClaudeWebSearchProvider from "./websearch.js"
 
 import type { Context } from "@opencode/plugin/effect/plugin"
 import { Effect, Option, Stream } from "effect"
+import { Credential } from "../../../credential.js"
 import { ClaudeAccounts } from "./claude/accounts.js"
 import type { ClaudeIO } from "./claude/io.js"
 import { ClaudeQueryOptions } from "./claude/query-options.js"
@@ -11,6 +12,7 @@ import { ClaudeProvider } from "./provider.js"
 // Never made the default: users pick it in their config
 export const register = Effect.fn("ClaudeWebSearchProvider.register")(function* (ctx: Context, io: ClaudeIO.Interface) {
   const claude = yield* ClaudeWebSearch.Service
+  const credentials = yield* Credential.Service
   const state = { connected: (yield* ctx.integration.connection.active(ClaudeProvider.ID)) !== undefined }
 
   yield* ctx.websearch.transform((editor) => {
@@ -18,7 +20,8 @@ export const register = Effect.fn("ClaudeWebSearchProvider.register")(function* 
     editor.add({
       id: ClaudeProvider.ID,
       name: "Claude Agent",
-      execute: (input) => search(ctx, io, claude, input.query),
+      execute: (input) =>
+        search(ctx, io, claude, input.query).pipe(Effect.provideService(Credential.Service, credentials)),
     })
   })
 
@@ -43,11 +46,8 @@ const search = Effect.fn("ClaudeWebSearchProvider.search")(function* (
   const executable = io.which()
   if (!executable) return yield* Effect.fail(new Error("Install Claude Code and run `claude auth login` first"))
   const provider = Option.getOrUndefined(yield* ctx.provider.get({ providerID: ClaudeProvider.ID }).pipe(Effect.option))
-  const connection = ClaudeQueryOptions.connectionEnv({
-    settings: provider?.data.settings,
-    headers: provider?.data.headers,
-    body: provider?.data.body,
-  })
+  // Includes the active account's folder when no `settings.configDir` is set, so a search runs on the chats' account
+  const connection = yield* ClaudeProvider.connection(ctx)
   // Chats move to the next account folder when a plan limit refuses them, and the search follows them there
   const last = yield* ctx.storage.get(ClaudeAccounts.LAST)
   const dir = ClaudeQueryOptions.configDirs(provider?.data.settings?.configDir).find((dir) => dir === last)
