@@ -599,21 +599,24 @@ pub(super) fn configure_markdown_slice<H: MarkdownHost>(
     block_keys: Vec<(usize, String)>,
     inherited_dir: Option<Direction>,
     full_width: bool,
+    scroll_wide: bool,
 ) -> Markdown {
     let (sid_link, path_link) = (sid.to_owned(), path.to_owned());
-    let style = markdown_style(p, p.text, read_w).selection(p.selection).table_fade(0.0);
+    let style = markdown_style(p, p.text, read_w).selection(p.selection);
+    // Split tall tables (`scroll_wide == false`) have no horizontal viewport, so disable unused fade.
+    let style = if scroll_wide { style } else { style.table_fade(0.0) };
     // A non-positive width clears the prose cap.
     let style = if full_width { style.prose_width(0.0) } else { style };
     let mut md = md
         .dialect(DIALECT)
         // Broken or still-loading Markdown images stay plain alt text without a zoom-in cursor.
         .missing_image(rune_kit::markdown::MissingImage::AltText)
-        // Outside the timeline, so not its selection colour (`quote-highlight.css`); Files
-        // Markdown renders with `scroll_wide == false`, so disable unused horizontal table fade.
+        // Outside the timeline, so not its selection colour (`quote-highlight.css`).
         .style(style)
         .highlights(highlights)
         .block_keys(block_keys)
         .selectable(true)
+        .scroll_wide(scroll_wide)
         // Official Markdown sets `overflow-wrap: break-word` (`packages/session-ui/src/components/markdown.css:54`).
         .wrap_anywhere(true)
         .on_link_key((sid, path))
@@ -658,7 +661,7 @@ pub(super) fn build_markdown_slice<H: MarkdownHost>(
 ) -> El {
     let md = configure_markdown_slice::<H>(
         Markdown::borrowed(), p, read_w, sid, path, base, found,
-        opts.highlights, opts.block_keys, opts.inherited_dir, opts.full_width,
+        opts.highlights, opts.block_keys, opts.inherited_dir, opts.full_width, true,
     );
     let (pal, row, diagram_shown, pane) = (*p, opts.row, opts.diagram_shown, index::pane_tag(sid, path));
     let md = match opts.pictures {
