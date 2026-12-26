@@ -31,6 +31,7 @@ fn as_text(v: Option<&Value>) -> Option<String> {
 pub(crate) fn error_detail(obj: &Map<String, Value>) -> (Option<String>, Option<String>) {
     let raw = obj
         .get("error")
+        .filter(|v| !v.is_null())
         .or_else(|| obj.get("response").and_then(|r| r.get("error")));
     let nested_msg = match raw {
         Some(Value::String(s)) if !s.is_empty() => Some(s.clone()),
@@ -102,7 +103,10 @@ pub(crate) fn to_ws_response_create(body: Map<String, Value>) -> Result<Map<Stri
     let mut out = Map::with_capacity(body.len() + 1);
     out.insert("type".into(), Value::String("response.create".into()));
     for (k, v) in body {
-        if matches!(k.as_str(), "stream" | "stream_options" | "background") {
+        if matches!(
+            k.as_str(),
+            "type" | "stream" | "stream_options" | "background"
+        ) {
             continue;
         }
         out.insert(k, v);
@@ -751,4 +755,51 @@ fn incremental_delta(
         return None;
     }
     Some(input[baseline_len..].to_vec())
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::*;
+
+    #[test]
+    fn error_detail_ignores_null_top_level_error() {
+        let frame = json!({
+            "type": "response.failed",
+            "error": null,
+            "response": {
+                "error": {
+                    "code": "previous_response_not_found",
+                    "message": "Response expired"
+                }
+            }
+        });
+        assert_eq!(
+            error_detail(frame.as_object().unwrap()),
+            (
+                Some("Response expired".to_owned()),
+                Some("previous_response_not_found".to_owned()),
+            )
+        );
+    }
+
+    #[test]
+    fn to_ws_response_create_preserves_type_over_body() {
+        let body = json!({
+            "type": "custom.override",
+            "model": "gpt-5.4",
+            "stream": true,
+            "stream_options": { "include_obfuscation": false },
+            "background": false
+        });
+        let out = to_ws_response_create(body.as_object().unwrap().clone()).unwrap();
+        assert_eq!(
+            Value::Object(out),
+            json!({
+                "type": "response.create",
+                "model": "gpt-5.4"
+            })
+        );
+    }
 }

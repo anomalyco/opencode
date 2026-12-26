@@ -330,36 +330,33 @@ test("execute rejects filesystem fetches", async () => {
 
 describe("path", () => {
   const directory = path.resolve("/session/dir")
-  const withPath = () => createCodeMode(new Map(), allowAll, codeModeServices(directory))
-  const run = async (code: string, codeMode = withPath()) =>
-    JSON.parse((await Effect.runPromise(codeMode.execute({ code }, context))).output.output)
 
-  test("without the experimental flag there is no path", async () => {
-    expect(await run("return [typeof path]", createCodeMode(new Map()))).toEqual(["undefined"])
+  test("is not a host global and can be declared at top level in full Code Mode", async () => {
+    const codeMode = createCodeMode(new Map(), allowAll, codeModeServices(directory))
+    const run = async (code: string) =>
+      JSON.parse((await Effect.runPromise(codeMode.execute({ code }, context))).output.output)
+
+    expect(await run("return [typeof path]")).toEqual(["undefined"])
+    expect(await run('const path = "x"; return [path]')).toEqual(["x"])
   })
 
-  test("path is the host's path module, resolving against the session's directory", async () => {
-    expect(
-      await run(
-        `return [path.resolve("a", "b"), path.relative("a", "c"), path.join("out", "..", "x.txt"), path.basename("/a/b.ts", ".ts"), path.posix.join("a", "b"), path.win32.join("a", "b"), path.sep]`,
-      ),
-    ).toEqual([path.resolve(directory, "a", "b"), path.join("..", "c"), "x.txt", "b", "a/b", "a\\b", path.sep])
-  })
-
-  test("the other platform's flavour resolves from its own root, not the server's working directory", async () => {
-    const other = path.sep === "/" ? "win32" : "posix"
-    const [resolved] = await run(`return [path.${other}.resolve("a")]`)
-    expect(resolved).toBe(path[other].resolve(path[other].sep, "a"))
-    expect(resolved).not.toContain(process.cwd())
-  })
-
-  test("path is importable by its Node module names", async () => {
-    expect(
-      await run(`import { join } from "node:path"
-        const posix = require("path").posix
-        return [join("a", "b"), posix.dirname("a/b")]`),
-    ).toEqual([path.join("a", "b"), "a"])
-  })
+  it.effect("can be declared at top level in the full Code Mode REPL", () =>
+    Effect.gen(function* () {
+      const repl = yield* CodeModeRepl.make
+      const tool = CodeModeTool.create({
+        inventory: { tools: new Map() },
+        mode: { full: true, agents: false, repl: true },
+        executeTool: () => Effect.die("The program calls no tools."),
+        permission: allowAll,
+        services: codeModeServices(directory),
+        repl,
+      })
+      expect((yield* tool.execute({ code: "typeof path" }, context)).output.output).toBe("undefined")
+      const declared = yield* tool.execute({ code: 'const path = "x"; path' }, context)
+      expect(declared.output.error).toBeUndefined()
+      expect(declared.output.output).toBe("x")
+    }).pipe(Effect.scoped),
+  )
 })
 
 describe("Bun", () => {
