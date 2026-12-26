@@ -17,7 +17,7 @@ use portable_pty::{ChildKiller, CommandBuilder, MasterPty, PtySize, native_pty_s
 use serde::{Deserialize, Serialize};
 
 use crate::ghostty::{Format, Terminal, TerminalOptions};
-use crate::protocol::AttachmentRole;
+use crate::protocol::{AttachmentRole, MAX_FRAME_BYTES};
 
 mod pipe;
 #[cfg(windows)]
@@ -33,6 +33,8 @@ const OUTPUT_BATCH_BYTES: usize = 8 * 1024;
 const OUTPUT_BATCH_DELAY: Duration = Duration::from_millis(1);
 const MAX_INPUT_BYTES: usize = 1024 * 1024;
 const MAX_ROWS_BYTES: usize = 1024 * 1024;
+/// Room in a frame for the JSON around a checkpoint: field names, sizes, and cursor.
+const FRAME_ENVELOPE_BYTES: usize = 1024;
 
 pub type TerminalId = u64;
 
@@ -1473,7 +1475,7 @@ fn run_actor(config: ActorConfig) -> Result<()> {
                         pty.rows = rows;
                     }
                     let generation = controller_generation;
-                    let checkpoint = format_terminal(terminal, Format::Vt)?.into_bytes();
+                    let checkpoint = make_checkpoint(terminal)?;
                     broadcast(
                         &shutdown,
                         &mut subscribers,
@@ -1552,7 +1554,7 @@ fn run_actor(config: ActorConfig) -> Result<()> {
                             pty.rows = rows;
                         }
                         let generation = controller_generation;
-                        let checkpoint = format_terminal(terminal, Format::Vt)?.into_bytes();
+                        let checkpoint = make_checkpoint(terminal)?;
                         broadcast(
                             &shutdown,
                             &mut subscribers,
@@ -2072,19 +2074,76 @@ fn refresh_title(
 }
 
 fn make_snapshot(terminal: &Terminal, info: &Arc<RwLock<ProcessInfo>>) -> Result<TerminalSnapshot> {
-    let text = format_terminal(terminal, Format::Plain)?;
-    let checkpoint = format_terminal(terminal, Format::Vt)?.into_bytes();
     let info = info
         .read()
         .map_err(|_| anyhow!("terminal info lock poisoned"))?
         .clone();
+    let limit =
+        (MAX_FRAME_BYTES - FRAME_ENVELOPE_BYTES).saturating_sub(serde_json::to_vec(&info)?.len());
+    let (text, checkpoint) =
+        format_within(limit, terminal.total_rows()?, terminal.rows()?, |row| {
+            Ok((
+                format_terminal(terminal, Format::Plain, row)?,
+                format_terminal(terminal, Format::Vt, row)?,
+            ))
+        })?;
     Ok(TerminalSnapshot {
         info,
         text,
-        checkpoint,
+        checkpoint: checkpoint.into_bytes(),
         cursor_x: terminal.cursor_x()?,
         cursor_y: terminal.cursor_y()?,
     })
+}
+
+fn make_checkpoint(terminal: &Terminal) -> Result<Vec<u8>> {
+    let limit = MAX_FRAME_BYTES - FRAME_ENVELOPE_BYTES;
+    let (_, checkpoint) = format_within(limit, terminal.total_rows()?, terminal.rows()?, |row| {
+        Ok((String::new(), format_terminal(terminal, Format::Vt, row)?))
+    })?;
+    Ok(checkpoint.into_bytes())
+}
+
+/// Formats text and a checkpoint, leaving out the oldest history rows until both
+/// fit in `limit` bytes of JSON. The visible screen is never cut, even if it is
+/// larger than that on its own.
+fn format_within(
+    limit: usize,
+    total_rows: usize,
+    screen_rows: u16,
+    format: impl Fn(usize) -> Result<(String, String)>,
+) -> Result<(String, String)> {
+    let screen = total_rows.saturating_sub(usize::from(screen_rows));
+    let mut first_row = 0;
+    loop {
+        let (text, checkpoint) = format(first_row)?;
+        let size = json_len(&text)? + base64_len(checkpoint.len())?;
+        if size <= limit || first_row >= screen {
+            return Ok((text, checkpoint));
+        }
+        // Both formats put each row on its own line, so the lines say how many rows to
+        // drop. The spare room is for the modes Ghostty prints ahead of the first row.
+        let mut excess = size - limit + FRAME_ENVELOPE_BYTES;
+        let mut text = text.split_inclusive('\n');
+        for line in checkpoint.split_inclusive('\n') {
+            first_row += 1;
+            let dropped = json_len(text.next().unwrap_or_default())? + line.len() * 4 / 3;
+            if dropped >= excess {
+                break;
+            }
+            excess -= dropped;
+        }
+        first_row = first_row.min(screen);
+    }
+}
+
+/// Bytes a string takes inside JSON, without its quotes.
+fn json_len(value: &str) -> Result<usize> {
+    Ok(serde_json::to_vec(value)?.len() - 2)
+}
+
+fn base64_len(bytes: usize) -> Result<usize> {
+    base64::encoded_len(bytes, true).context("checkpoint length overflow")
 }
 
 fn format_rows(terminal: &Terminal, rows: Option<u16>) -> Result<Vec<String>> {
@@ -2119,8 +2178,8 @@ fn format_rows(terminal: &Terminal, rows: Option<u16>) -> Result<Vec<String>> {
     Ok(lines)
 }
 
-fn format_terminal(terminal: &Terminal, format: Format) -> Result<String> {
-    let bytes = terminal.format(format)?;
+fn format_terminal(terminal: &Terminal, format: Format, first_row: usize) -> Result<String> {
+    let bytes = terminal.format(format, first_row)?;
     let output = String::from_utf8_lossy(bytes.as_ref()).into_owned();
     if format != Format::Vt {
         return Ok(output);
@@ -3147,23 +3206,26 @@ mod tests {
     fn checkpoint_keeps_the_cursor_shape_a_program_set() {
         let terminal = rows_terminal(10, 3, "hi");
         assert!(
-            !format_terminal(&terminal, Format::Vt)
+            !format_terminal(&terminal, Format::Vt, 0)
                 .unwrap()
                 .contains(" q")
         );
         for shape in 1..=6 {
             let mut terminal = rows_terminal(10, 3, &format!("\x1b[{shape} qhi"));
-            let checkpoint = format_terminal(&terminal, Format::Vt).unwrap();
+            let checkpoint = format_terminal(&terminal, Format::Vt, 0).unwrap();
             assert!(
                 checkpoint.contains(&format!("\x1b[{shape} q")),
                 "{checkpoint:?}"
             );
             let mut restored = rows_terminal(10, 3, "");
             restored.vt_write(checkpoint.as_bytes());
-            assert_eq!(format_terminal(&restored, Format::Vt).unwrap(), checkpoint);
+            assert_eq!(
+                format_terminal(&restored, Format::Vt, 0).unwrap(),
+                checkpoint
+            );
             terminal.vt_write(b"\x1b[0 q");
             assert!(
-                !format_terminal(&terminal, Format::Vt)
+                !format_terminal(&terminal, Format::Vt, 0)
                     .unwrap()
                     .contains(" q")
             );
@@ -3176,13 +3238,16 @@ mod tests {
         terminal.scroll_to_top();
         terminal.set_selection((0, 0), (2, 0)).unwrap();
         let viewport = terminal.viewport_row().unwrap();
-        let checkpoint = format_terminal(&terminal, Format::Vt).unwrap();
+        let checkpoint = format_terminal(&terminal, Format::Vt, 0).unwrap();
         let cursor = (terminal.cursor_x().unwrap(), terminal.cursor_y().unwrap());
         assert_eq!(
             format_rows(&terminal, None).unwrap(),
             ["three", "four", "five"]
         );
-        assert_eq!(format_terminal(&terminal, Format::Vt).unwrap(), checkpoint);
+        assert_eq!(
+            format_terminal(&terminal, Format::Vt, 0).unwrap(),
+            checkpoint
+        );
         assert_eq!(
             (terminal.cursor_x().unwrap(), terminal.cursor_y().unwrap()),
             cursor
@@ -3242,7 +3307,7 @@ mod tests {
                 .unwrap();
                 source.vt_write(input.as_bytes());
                 source.resize(cols, rows).unwrap();
-                let checkpoint = format_terminal(&source, Format::Vt).unwrap();
+                let checkpoint = format_terminal(&source, Format::Vt, 0).unwrap();
                 let mut restored = Terminal::new(TerminalOptions {
                     cols,
                     rows,
@@ -3254,15 +3319,15 @@ mod tests {
                 assert_eq!(restored.cursor_x().unwrap(), source.cursor_x().unwrap());
                 assert_eq!(restored.cursor_y().unwrap(), source.cursor_y().unwrap());
                 assert_eq!(
-                    format_terminal(&restored, Format::Plain).unwrap(),
-                    format_terminal(&source, Format::Plain).unwrap(),
+                    format_terminal(&restored, Format::Plain, 0).unwrap(),
+                    format_terminal(&source, Format::Plain, 0).unwrap(),
                 );
 
                 source.vt_write(b"\tcontinued");
                 restored.vt_write(b"\tcontinued");
                 assert_eq!(
-                    format_terminal(&restored, Format::Plain).unwrap(),
-                    format_terminal(&source, Format::Plain).unwrap(),
+                    format_terminal(&restored, Format::Plain, 0).unwrap(),
+                    format_terminal(&source, Format::Plain, 0).unwrap(),
                 );
             }
         }
@@ -3276,7 +3341,7 @@ mod tests {
             max_scrollback: 0,
         };
         let source = Terminal::new(options).unwrap();
-        let checkpoint = format_terminal(&source, Format::Vt).unwrap();
+        let checkpoint = format_terminal(&source, Format::Vt, 0).unwrap();
         let mut restored = Terminal::new(TerminalOptions {
             cols: 80,
             rows: 24,
@@ -3293,10 +3358,88 @@ mod tests {
         );
 
         assert_eq!(
-            format_terminal(&restored, Format::Plain).unwrap(),
+            format_terminal(&restored, Format::Plain, 0).unwrap(),
             "prompt%"
         );
         assert_eq!(restored.cursor_y().unwrap(), 0);
+    }
+
+    /// Lines of 200 two-color half blocks, with a blank row after every tenth line.
+    fn dense_picture(rows: usize) -> String {
+        let mut input = String::new();
+        for y in 0..rows {
+            input.push_str(&format!("{y:05}"));
+            for x in 5..200 {
+                let c = (x * 7 + y * 13) % 256;
+                let d = 255 - c;
+                input.push_str(&format!("\x1b[38;2;{c};{d};200;48;2;{d};100;{c}m\u{2580}"));
+            }
+            input.push_str("\x1b[0m\r\n");
+            if y % 10 == 9 {
+                input.push_str("\r\n");
+            }
+        }
+        input
+    }
+
+    #[test]
+    fn dense_checkpoint_drops_only_the_oldest_rows() {
+        let mut source = rows_terminal(200, 50, &dense_picture(1500));
+        source.vt_write(b"the end\x1b[?2004h\x1b[3g\x1b[1;9H\x1bH");
+        source.vt_write(b"\x1b[4;20r\x1b[7;11H\x1b[31m");
+        let full = format_terminal(&source, Format::Vt, 0).unwrap();
+        assert!(base64_len(full.len()).unwrap() > MAX_FRAME_BYTES);
+
+        let checkpoint = make_checkpoint(&source).unwrap();
+        let encoded = base64_len(checkpoint.len()).unwrap();
+        assert!(encoded <= MAX_FRAME_BYTES - FRAME_ENVELOPE_BYTES);
+        // No more than a few rows of room are left unused.
+        assert!(encoded > MAX_FRAME_BYTES - 64 * 1024, "{encoded}");
+
+        let mut restored = rows_terminal(200, 50, std::str::from_utf8(&checkpoint).unwrap());
+        assert!(checkpoint.windows(8).any(|bytes| bytes == b"\x1b[?2004h"));
+        assert_eq!(restored.cursor_x().unwrap(), source.cursor_x().unwrap());
+        assert_eq!(restored.cursor_y().unwrap(), source.cursor_y().unwrap());
+        assert_eq!(
+            format_rows(&restored, None).unwrap(),
+            format_rows(&source, None).unwrap(),
+        );
+        let all = format_terminal(&source, Format::Plain, 0).unwrap();
+        let kept = format_terminal(&restored, Format::Plain, 0).unwrap();
+        assert!(all.ends_with(&kept));
+
+        for terminal in [&mut source, &mut restored] {
+            terminal.vt_write(b"\tcontinued\x1b[20;1H\r\nscrolled");
+        }
+        assert_eq!(
+            format_rows(&restored, None).unwrap(),
+            format_rows(&source, None).unwrap(),
+        );
+    }
+
+    #[test]
+    fn small_history_is_not_cut() {
+        let terminal = rows_terminal(20, 3, &"line\r\n".repeat(200));
+        let full = format_terminal(&terminal, Format::Vt, 0).unwrap();
+        assert_eq!(make_checkpoint(&terminal).unwrap(), full.into_bytes());
+    }
+
+    #[test]
+    fn format_within_counts_json_and_keeps_the_screen() {
+        // Each row costs 4 bytes of text (an escaped quote and an escaped newline)
+        // and 4 bytes of base64 for the 3-byte checkpoint line.
+        let rows = |first: usize| Ok(("\"\n".repeat(1000 - first), "a\r\n".repeat(1000 - first)));
+        let limit = 5000;
+        let (text, checkpoint) = format_within(limit, 1000, 10, rows).unwrap();
+        let kept = text.lines().count();
+        assert_eq!(checkpoint.lines().count(), kept);
+        assert!(kept * 8 <= limit);
+        assert!((kept + 2) * 8 + FRAME_ENVELOPE_BYTES > limit, "{kept}");
+
+        let (text, _) = format_within(1, 1000, 10, rows).unwrap();
+        assert_eq!(text.lines().count(), 10);
+        let (text, _) = format_within(8000, 1000, 10, rows).unwrap();
+        assert_eq!(text.lines().count(), 1000);
     }
 
     #[test]
