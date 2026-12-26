@@ -575,6 +575,7 @@ impl App {
         let (id, server) = (tab.id.clone(), tab.server.clone());
         match tab.kind {
             TabKind::Session => {
+                crate::view::splits::drop::forget_closed(self, &id);
                 // Its history goes where its server's sessions are known: the window's own fields
                 // while it works against that server.
                 crate::servers::runtime::with_server(self, &server, |s| s.forget_history(|s, x| s.root_of(x) == id));

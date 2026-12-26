@@ -9,6 +9,9 @@ const INSET: f32 = 8.0;
 
 pub(crate) static DROP: Slot<Gesture> = Slot::new();
 
+/// A pane closed with its tab: the session, and where to put it back.
+pub(super) type Closed = (String, Position, Edge);
+
 #[derive(Default)]
 pub(crate) struct Gesture {
     /// The chat area in window points, from its last layout.
@@ -17,15 +20,18 @@ pub(crate) struct Gesture {
     target: Option<Target>,
     /// The row whose trailing press ends a drop, so it must not also open the session.
     dropped: Option<String>,
-    /// The chat on screen when a tab was pressed: pressing selects the tab, and the split
-    /// is against the chat the person was looking at.
-    before: Option<Route>,
+    /// The last tab selected on the strip, the chat it replaced, and the route's version after
+    /// that select. Pressing a tab selects it, but the split is against the chat that was on screen;
+    /// any later navigation changes the version and voids this.
+    before: Option<(String, Route, u64)>,
+    /// The dragged tab's own page, while the chat it replaced is back on screen for the drop.
+    switched: Option<Route>,
     /// Where each pane closed with its tab was, so reopening the tab puts it back.
-    closed: Vec<(String, Position, Edge)>,
+    closed: Vec<Closed>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
-enum Edge { Left, Right, Top, Bottom }
+pub(super) enum Edge { Left, Right, Top, Bottom }
 
 #[derive(Clone, Copy, PartialEq)]
 struct Target {
@@ -112,6 +118,7 @@ fn shade([x, _, w, _]: [f32; 4], h: f32, top: f32, edge: Edge) -> [f32; 4] {
 
 fn target_at(s: &App, [px, py]: [f32; 2], route: &Route) -> Option<Target> {
     if !enabled(s) { return None; }
+    if matches!(route, Route::Session { server, .. } if server != crate::servers::runtime::active(s)) { return None; }
     let [ax, ay, w, h] = s.kernel.slots.try_untracked(&DROP)?.area.get();
     let (x, y) = (px - ax, py - ay);
     let (pane, rect) = pane_rects(s, w, h)
@@ -161,7 +168,6 @@ fn session_route(server: &ServerKey, id: &str) -> Route {
 }
 
 fn open_at(s: &mut App, target: Target, server: &ServerKey, id: &str, tx: &mut Tx) {
-    if server != crate::servers::runtime::active(s) { return; }
     let route = session_route(server, id);
     sync(s, tx);
     ensure_grid(s);
@@ -172,10 +178,10 @@ fn open_at(s: &mut App, target: Target, server: &ServerKey, id: &str, tx: &mut T
     keep_places(s, tx);
 }
 
-/// Notes the focused pane's place, as a side of the neighbour that outlives it.
-pub(super) fn remember_closed(s: &mut App) {
-    let Some(g) = grid(s) else { return };
-    let Route::Session { id, .. } = g.focused() else { return };
+/// The focused pane's session and its place, as a side of the neighbour that outlives it.
+pub(super) fn focused_place(s: &App) -> Option<Closed> {
+    let g = grid(s)?;
+    let Route::Session { id, .. } = g.focused() else { return None };
     let Position(i, j) = g.focus;
     let (at, edge) = if g.columns[i].rows.len() == 2 {
         (Position(i, 0), if j == 0 { Edge::Top } else { Edge::Bottom })
@@ -184,8 +190,18 @@ pub(super) fn remember_closed(s: &mut App) {
     } else {
         (Position(0, 0), Edge::Left)
     };
-    let id = id.clone();
-    s.kernel.slots.get_mut(&DROP).closed.push((id, at, edge));
+    Some((id.clone(), at, edge))
+}
+
+pub(super) fn remember_closed(s: &mut App, closed: Closed) {
+    s.kernel.slots.get_mut(&DROP).closed.push(closed);
+}
+
+/// A session's tab is closing: the place its pane had before no longer describes it.
+pub(crate) fn forget_closed(s: &mut App, id: &str) {
+    if s.kernel.slots.try_untracked(&DROP).is_some_and(|g| g.closed.iter().any(|(closed, ..)| closed == id)) {
+        s.kernel.slots.get_mut(&DROP).closed.retain(|(closed, ..)| closed != id);
+    }
 }
 
 /// The reopen-tab shortcut: a tab that was closed with its pane gets the pane back.
@@ -198,11 +214,21 @@ pub(crate) fn reopen(s: &mut App, tx: &mut Tx) {
     let Some(n) = closed else { return };
     let (_, Position(i, j), edge) = s.kernel.slots.get_mut(&DROP).closed.remove(n);
     if !enabled(s) || *s.route == before { return; }
+    let rows: Vec<usize> = grid(s).map_or_else(|| vec![1], |g| g.columns.iter().map(|c| c.rows.len()).collect());
+    let pane = Position(i.min(rows.len() - 1), j.min(rows[i.min(rows.len() - 1)] - 1));
+    // The old side may be taken by now; a new column is the next best. With no room at all the
+    // reopened tab just shows, as a picked tab does.
+    let Some(edge) = [edge, Edge::Right].into_iter().find(|&edge| plan(&rows, None, pane, edge).is_some()) else { return };
     // The other chat goes back where it was before the reopened one is placed beside it.
     activate(s, &before, tx);
-    let last = grid(s).map_or(0, |g| g.columns.len() - 1);
-    let target = Target { pane: Position(i.min(last), j), edge, highlight: [0.0; 4] };
-    open_at(s, target, &server, &id, tx);
+    open_at(s, Target { pane, edge, highlight: [0.0; 4] }, &server, &id, tx);
+}
+
+/// A drag that ended on the chat gets no press on its row, so drop the mark on the next tick.
+pub(crate) fn poll(s: &mut App) -> bool {
+    if s.kernel.slots.try_untracked(&DROP).is_none_or(|g| g.dropped.is_none()) { return false; }
+    s.kernel.slots.get_mut(&DROP).dropped = None;
+    true
 }
 
 /// A sidebar row's `on_drag`. Returns whether the pointer is over a place to drop.
@@ -230,13 +256,15 @@ pub(crate) fn on_drag(s: &mut App, server: &ServerKey, id: &str, title: &str, ui
     let Some(target) = target.filter(|_| !d.cancelled()) else { return false };
     s.kernel.slots.get_mut(&DROP).dropped = Some(uid.to_owned());
     open_at(s, target, server, id, tx);
+    // Wake the next tick to clear the mark, after any same-frame press had its chance.
+    tx.wake_after(std::time::Duration::ZERO);
     true
 }
 
-/// Called before a press on a tab selects it.
-pub(crate) fn remember(s: &mut App) {
-    let route = (*s.route).clone();
-    s.kernel.slots.get_mut(&DROP).before = Some(route);
+/// Called after a press on tab `id` selected it, with the chat it replaced.
+pub(crate) fn remember(s: &mut App, id: &str, before: Route) {
+    let version = rune::Tracked::version(&s.route);
+    s.kernel.slots.get_mut(&DROP).before = Some((id.to_owned(), before, version));
 }
 
 fn tab_session(s: &App, id: &str) -> Option<(ServerKey, String)> {
@@ -244,21 +272,39 @@ fn tab_session(s: &App, id: &str) -> Option<(ServerKey, String)> {
     Some((tab.server.clone(), super::super::tab_strip::face(s, tab).title))
 }
 
+/// Puts the chat being split back on screen as soon as the tab leaves the strip.
+fn show_replaced_chat(s: &mut App, id: &str, tx: &mut Tx) {
+    let version = rune::Tracked::version(&s.route);
+    let before = s.kernel.slots.try_untracked(&DROP)
+        .and_then(|g| g.before.as_ref())
+        .filter(|(tab, before, at)| tab == id && *at == version && *before != *s.route)
+        .map(|(_, before, _)| before.clone());
+    let Some(before) = before.filter(|_| enabled(s)) else { return };
+    s.kernel.slots.get_mut(&DROP).switched = Some((*s.route).clone());
+    activate(s, &before, tx);
+}
+
+/// The tab came back to the strip: it is the selected one again, and may be pulled off again.
+fn show_dragged_tab(s: &mut App, tx: &mut Tx) {
+    if s.kernel.slots.try_untracked(&DROP).is_none_or(|g| g.switched.is_none()) { return; }
+    let Some(route) = s.kernel.slots.get_mut(&DROP).switched.take() else { return };
+    activate(s, &route, tx);
+    let version = rune::Tracked::version(&s.route);
+    if let Some(before) = s.kernel.slots.get_mut(&DROP).before.as_mut() { before.2 = version; }
+}
+
 /// A tab pulled off the strip. Returns whether the pointer is over a place to drop.
 pub(crate) fn tab_move(s: &mut App, id: &str, torn: bool, point: [f32; 2], tx: &mut Tx) -> bool {
     let session = tab_session(s, id).filter(|_| torn);
     let Some((server, title)) = session else {
+        show_dragged_tab(s, tx);
         let gesture = s.kernel.slots.get_mut(&DROP);
         gesture.held = None;
         gesture.target = None;
         tx.instant();
         return false;
     };
-    // Put the chat being split back on screen as soon as the tab leaves the strip.
-    let before = s.kernel.slots.try_untracked(&DROP).and_then(|g| g.before.clone());
-    if let Some(before) = before && *s.route != before {
-        activate(s, &before, tx);
-    }
+    show_replaced_chat(s, id, tx);
     let target = target_at(s, point, &session_route(&server, id));
     let gesture = s.kernel.slots.get_mut(&DROP);
     gesture.held = Some((title, point));
@@ -269,13 +315,20 @@ pub(crate) fn tab_move(s: &mut App, id: &str, torn: bool, point: [f32; 2], tx: &
 
 /// A pulled-off tab let go. Returns whether it split the chat.
 pub(crate) fn tab_release(s: &mut App, id: &str, point: Option<[f32; 2]>, tx: &mut Tx) -> bool {
-    let session = tab_session(s, id);
+    let session = tab_session(s, id).zip(point);
+    let split = session.and_then(|((server, _), point)| {
+        let target = target_at(s, point, &session_route(&server, id))?;
+        Some((server, target))
+    });
+    // A tab that lands anywhere else leaves as the selected tab, as it was pressed.
+    if split.is_none() { show_dragged_tab(s, tx); }
     let gesture = s.kernel.slots.get_mut(&DROP);
     gesture.held = None;
     gesture.target = None;
+    gesture.before = None;
+    gesture.switched = None;
     tx.instant();
-    let (Some((server, _)), Some(point)) = (session, point) else { return false };
-    let Some(target) = target_at(s, point, &session_route(&server, id)) else { return false };
+    let Some((server, target)) = split else { return false };
     open_at(s, target, &server, id, tx);
     true
 }

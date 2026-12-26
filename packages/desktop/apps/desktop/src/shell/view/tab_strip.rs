@@ -495,8 +495,9 @@ fn strip(
                 if vertical && super::sidebar::selection::handle_press(s, &format!("tab:{id}"), tx) {
                     return;
                 }
-                super::splits::drop::remember(s);
+                let before = (*s.route).clone();
                 s.select_tab_from_tablist(id, tx);
+                super::splits::drop::remember(s, id, before);
             })
             .on_close(|s: &mut App, id, tx| s.close_tab_animated(id, tx))
             .on_double_click(|s: &mut App, id, tx| {

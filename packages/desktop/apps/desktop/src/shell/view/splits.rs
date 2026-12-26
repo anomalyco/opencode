@@ -342,11 +342,13 @@ fn close_pane(s: &mut App, tx: &mut Tx) -> Option<Route> {
 /// its session's tab.
 pub(crate) fn close_focused(s: &mut App, tx: &mut Tx) {
     sync(s, tx);
-    drop::remember_closed(s);
+    let place = drop::focused_place(s);
     if let Some(Route::Session { id, .. }) = close_pane(s, tx) {
         let tab = s.tab(&id).map(crate::tabs::Tab::uid);
         if let Some(tab) = tab { s.close_tab(&tab, tx); }
     }
+    // After the close, which forgets older places of the same session.
+    if let Some(place) = place { drop::remember_closed(s, place); }
 }
 
 pub(crate) fn pick(s: &mut App, id: &str, tx: &mut Tx) -> bool {

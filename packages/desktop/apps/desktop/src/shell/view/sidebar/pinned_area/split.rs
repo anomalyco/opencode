@@ -357,6 +357,9 @@ fn vertical_session(s: &App, p: &Pal, r: &PinRef, nav_order: &[&str], ctx: Verti
             .fill(if highlighted { p.pressed } else if marked { p.hover } else { Color::TRANSPARENT })
             .hover(if highlighted || marked { Color::TRANSPARENT } else { p.hover })
             .on_press(move |s: &mut App, tx: &mut Tx| {
+                if crate::view::splits::drop::take_press(s, &pin_click.uid()) {
+                    return;
+                }
                 if not_editing && pin_drag::dropped(s) && pin_drag::take_press(s, &pin_click.uid()) {
                     return;
                 }
@@ -383,7 +386,7 @@ fn vertical_session(s: &App, p: &Pal, r: &PinRef, nav_order: &[&str], ctx: Verti
         });
         let item = details.lay_out(p, item, title, draft, mark, highlighted, pin_actions.as_ref());
         match drag_uid {
-            Some(uid) => pin_drag::attach_area(item, uid, drag_offset, drag_lifted),
+            Some(_) => pin_drag::attach_area(item, r, &d.title, drag_offset, drag_lifted),
             None => item,
         }
     };
