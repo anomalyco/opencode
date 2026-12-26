@@ -444,6 +444,23 @@ impl Model {
         self.0.base_url.as_deref().or_else(|| self.0.api.base_url())
     }
 
+    pub(crate) fn missing_base_url(&self) -> AiError {
+        AiError::new(
+            AiErrorReason::ProviderConfiguration {
+                provider: self.provider().to_owned(),
+            },
+            format!(
+                "Provider `{}` needs a base_url for API `{}`",
+                self.provider(),
+                self.api().name()
+            ),
+        )
+    }
+
+    pub(crate) fn require_base_url(&self) -> Result<&str> {
+        self.base_url().ok_or_else(|| self.missing_base_url())
+    }
+
     /// Return auth.
     pub fn auth(&self) -> &AuthSource {
         &self.0.auth

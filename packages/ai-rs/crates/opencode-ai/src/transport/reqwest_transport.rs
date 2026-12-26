@@ -2,17 +2,9 @@
 //! following `packages/cli-rs/crates/api/src/transport.rs`.
 
 use std::collections::BTreeMap;
-#[cfg(feature = "rustls-ring")]
-use std::sync::OnceLock;
-use std::sync::{Arc, LazyLock};
+use std::sync::LazyLock;
 
 use futures_util::StreamExt;
-#[cfg(feature = "rustls-ring")]
-use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
-#[cfg(feature = "rustls-ring")]
-use rustls::pki_types::{CertificateDer, ServerName, UnixTime};
-#[cfg(feature = "rustls-ring")]
-use rustls::{DigitallySignedStruct, SignatureScheme};
 
 use crate::transport::{
     BoxFuture, HttpRequest, HttpResponse, RedirectMode, Transport, TransportError,
@@ -63,7 +55,8 @@ impl ReqwestTransport {
 fn client_builder() -> reqwest::ClientBuilder {
     let builder = reqwest::Client::builder().pool_max_idle_per_host(IDLE_CONNECTIONS_PER_HOST);
     #[cfg(feature = "rustls-ring")]
-    let builder = builder.tls_backend_preconfigured(rustls::ClientConfig::clone(&tls_config()));
+    let builder =
+        builder.tls_backend_preconfigured(rustls::ClientConfig::clone(&super::tls_config()));
     builder
 }
 
@@ -151,82 +144,6 @@ fn describe_error(error: &dyn std::error::Error) -> String {
     match std::iter::successors(error.source(), |source| source.source()).last() {
         Some(root) => format!("{error}: {root}"),
         None => error.to_string(),
-    }
-}
-
-#[cfg(feature = "rustls-ring")]
-fn tls_config() -> Arc<rustls::ClientConfig> {
-    static CONFIG: LazyLock<Arc<rustls::ClientConfig>> = LazyLock::new(|| {
-        // Match packages/cli-rs: ring avoids CMake/NASM build requirements of aws-lc-sys.
-        #[allow(deprecated)]
-        let provider = Arc::new(rustls::crypto::ring::default_provider());
-        let config = rustls::ClientConfig::builder_with_provider(provider.clone())
-            .with_safe_default_protocol_versions()
-            .expect("ring supports default TLS versions")
-            .dangerous()
-            .with_custom_certificate_verifier(Arc::new(PlatformVerifier {
-                provider,
-                verifier: OnceLock::new(),
-            }))
-            .with_no_client_auth();
-        Arc::new(config)
-    });
-    CONFIG.clone()
-}
-
-#[cfg(feature = "rustls-ring")]
-#[derive(Debug)]
-struct PlatformVerifier {
-    provider: Arc<rustls::crypto::CryptoProvider>,
-    verifier: OnceLock<std::result::Result<rustls_platform_verifier::Verifier, rustls::Error>>,
-}
-
-#[cfg(feature = "rustls-ring")]
-impl PlatformVerifier {
-    fn get(&self) -> std::result::Result<&rustls_platform_verifier::Verifier, rustls::Error> {
-        self.verifier
-            .get_or_init(|| rustls_platform_verifier::Verifier::new(self.provider.clone()))
-            .as_ref()
-            .map_err(Clone::clone)
-    }
-}
-
-#[cfg(feature = "rustls-ring")]
-impl ServerCertVerifier for PlatformVerifier {
-    fn verify_server_cert(
-        &self,
-        end_entity: &CertificateDer<'_>,
-        intermediates: &[CertificateDer<'_>],
-        server_name: &ServerName<'_>,
-        ocsp_response: &[u8],
-        now: UnixTime,
-    ) -> std::result::Result<ServerCertVerified, rustls::Error> {
-        self.get()?
-            .verify_server_cert(end_entity, intermediates, server_name, ocsp_response, now)
-    }
-
-    fn verify_tls12_signature(
-        &self,
-        message: &[u8],
-        cert: &CertificateDer<'_>,
-        dss: &DigitallySignedStruct,
-    ) -> std::result::Result<HandshakeSignatureValid, rustls::Error> {
-        self.get()?.verify_tls12_signature(message, cert, dss)
-    }
-
-    fn verify_tls13_signature(
-        &self,
-        message: &[u8],
-        cert: &CertificateDer<'_>,
-        dss: &DigitallySignedStruct,
-    ) -> std::result::Result<HandshakeSignatureValid, rustls::Error> {
-        self.get()?.verify_tls13_signature(message, cert, dss)
-    }
-
-    fn supported_verify_schemes(&self) -> Vec<SignatureScheme> {
-        self.provider
-            .signature_verification_algorithms
-            .supported_schemes()
     }
 }
 

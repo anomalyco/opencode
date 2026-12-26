@@ -207,9 +207,7 @@ impl TranscriptionProtocol for DeepgramTranscriptionProtocol {
         if let Some(url) = request.audio.remote_url() {
             let mut body = Map::new();
             body.insert("url".into(), Value::String(url.to_owned()));
-            if let Some(overlay) = request.http.body_object()? {
-                deep_merge_json(&mut body, overlay.clone());
-            }
+            request.http.merge_body_into(&mut body)?;
             return Ok(MediaBody::json_with_query(body, query));
         }
 

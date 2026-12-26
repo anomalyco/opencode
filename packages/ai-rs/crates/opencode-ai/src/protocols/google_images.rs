@@ -187,9 +187,7 @@ impl ImageRouteProtocol for GoogleImagesProtocol {
             "generationConfig".into(),
             Value::Object(build_generation_config(request)),
         );
-        if let Some(overlay) = request.http.body_object()? {
-            deep_merge_json(&mut body, overlay.clone());
-        }
+        request.http.merge_body_into(&mut body)?;
         Ok(MediaBody::json(body))
     }
 

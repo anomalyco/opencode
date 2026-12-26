@@ -360,13 +360,7 @@ pub fn path(model_id: &str, mode: MediaMode) -> String {
 pub fn media_part(route_id: &str, asset: &MediaAsset) -> Result<Value> {
     let file_uri = match &asset.source {
         MediaSource::Url { url }
-            if asset.kind() == MediaKind::Video
-                && (url
-                    .get(..7)
-                    .is_some_and(|p| p.eq_ignore_ascii_case("http://"))
-                    || url
-                        .get(..8)
-                        .is_some_and(|p| p.eq_ignore_ascii_case("https://"))) =>
+            if asset.kind() == MediaKind::Video && crate::protocols::shared::is_http_url(url) =>
         {
             Some(url.clone())
         }
