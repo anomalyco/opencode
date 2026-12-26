@@ -310,9 +310,12 @@ pub fn open(s: &mut App, url: &str, tx: &mut Tx) {
         return;
     }
     if let Some(id) = console_return(url, scheme) {
-        match crate::windows::handle(&id) {
-            Some(w) => w.focus(),
-            None => rune_notify::bring_to_front(),
+        if id == s.window.id {
+            s.activate_window(None);
+        } else if let Some(app) = crate::windows::app_handle_of(&id) {
+            app.update(|win, _| win.activate_window(None));
+        } else {
+            activate_main(s);
         }
         return;
     }
@@ -349,13 +352,22 @@ fn redact_for_log(url: &str) -> &str {
     url.trim().split(['?', '#']).next().unwrap_or("")
 }
 
+/// Reveals and focuses the most recently focused main window, or `s` when none other is open.
+#[cfg(not(target_arch = "wasm32"))]
+fn activate_main(s: &mut App) {
+    if let Some((id, _, app)) = crate::windows::focused_main()
+        && id != s.window.id
+    {
+        app.update(|win, _| win.activate_window(None));
+        return;
+    }
+    s.activate_window(None);
+}
+
 /// Opens a new session in window `s` and brings it to the front.
 #[cfg(not(target_arch = "wasm32"))]
 pub(super) fn run_new_session_here(s: &mut App, tx: &mut Tx) {
-    rune_notify::bring_to_front();
-    if let Some(handle) = crate::windows::handle(&s.window.id) {
-        handle.focus();
-    }
+    s.activate_window(None);
     s.close_settings();
     s.new_session(tx);
 }
@@ -435,7 +447,7 @@ fn run(s: &mut App, effects: Effects<DeepLinkEffect>, tx: &mut Tx) -> bool {
     let mut changed = false;
     for effect in effects {
         match effect {
-            DeepLinkEffect::Focus if s.live() => rune_notify::bring_to_front(),
+            DeepLinkEffect::Focus if s.live() => s.activate_window(None),
             DeepLinkEffect::Focus => {}
             DeepLinkEffect::Open { server, dir, prompt } => {
                 let key = opencode_kit::servers::ServerKey::new(&server);

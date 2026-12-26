@@ -11,7 +11,7 @@ use std::time::Duration;
 use rune::{LaunchArgs, Tx};
 
 use super::parse::Jump;
-use super::{run_jump, run_new_session_here};
+use super::{activate_main, run_jump, run_new_session_here};
 use crate::App;
 
 const FLAG: &str = "--opencode-task=";
@@ -173,6 +173,7 @@ pub(crate) fn open_args(s: &mut App, launch: LaunchArgs, tx: &mut Tx) {
                     if ready_here(win, Task::NewSession) {
                         run_new_session_here(win, tx);
                     } else {
+                        win.activate_window(None);
                         request_default_dir_if_needed(win);
                         enqueue(Task::NewSession);
                         tx.wake_after(Duration::from_millis(100));
@@ -183,12 +184,13 @@ pub(crate) fn open_args(s: &mut App, launch: LaunchArgs, tx: &mut Tx) {
             if ready_here(s, Task::NewSession) {
                 run_new_session_here(s, tx);
             } else {
+                s.activate_window(None);
                 request_default_dir_if_needed(s);
                 enqueue(Task::NewSession);
                 tx.wake_after(Duration::from_millis(100));
             }
         }
         None if has_own_scheme_arg(&launch) => {}
-        None => rune_notify::bring_to_front(),
+        None => activate_main(s),
     }
 }
