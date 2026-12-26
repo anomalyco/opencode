@@ -212,24 +212,30 @@ mod native {
 
         /// Whether `url` clicked in session `sid` may be handed to the local OS default browser:
         /// refuses non-HTTP(S), credentialed URLs, and any local/loopback URL on a remote server.
+        /// A WSL server on Windows isn't remote: WSL forwards its `localhost` to the host.
         pub fn external_url_allowed_for_session(&self, sid: Option<&str>, url: &str) -> bool {
             let Some(clean) = external_url(url) else { return false };
-            let remote = !crate::servers::runtime::is_local_sidecar(&self.browser_server_for_session(sid));
+            let server = self.browser_server_for_session(sid);
+            let remote = !crate::servers::runtime::is_local_sidecar(&server)
+                && !crate::servers::runtime::is_host_wsl(server.as_str());
             !(remote && is_local_or_loopback_http_url(clean))
         }
 
         /// Whether `url` shown in tab `id` may be handed to the local OS default browser:
         /// refuses non-HTTP(S), credentialed URLs, and any local/loopback URL from remote-server tabs.
+        /// A WSL server on Windows isn't remote: WSL forwards its `localhost` to the host.
         pub fn external_url_allowed_for_tab(&self, id: u64, url: &str) -> bool {
             let Some(clean) = external_url(url) else { return false };
             let owner_srv = self.browser_tab_owner(id).map_or_else(|| crate::servers::runtime::active(self), |(k, _)| k);
-            let remote = self
-                .workspace_panes
-                .browser
-                .host
-                .tab(id)
-                .is_some_and(|t| matches!(t.context, browser_pane::ContextKind::RemoteServer { .. }))
-                || !crate::servers::runtime::is_local_sidecar(owner_srv);
+            let remote = match self.workspace_panes.browser.host.tab(id).map(|t| &t.context) {
+                Some(browser_pane::ContextKind::RemoteServer { server_id, .. }) => {
+                    !crate::servers::runtime::is_host_wsl(server_id.trim())
+                }
+                _ => {
+                    !crate::servers::runtime::is_local_sidecar(owner_srv)
+                        && !crate::servers::runtime::is_host_wsl(owner_srv.as_str())
+                }
+            };
             !(remote && is_local_or_loopback_http_url(clean))
         }
 

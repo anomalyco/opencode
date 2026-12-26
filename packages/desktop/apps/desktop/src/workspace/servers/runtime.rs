@@ -207,6 +207,11 @@ pub fn is_local_sidecar(key: &ServerKey) -> bool {
         && RUNTIME.with_borrow(|r| r.sidecar.as_ref().is_none_or(Server::is_local))
 }
 
+/// Whether `key` is a WSL server on this Windows machine, whose `localhost` WSL forwards here.
+pub fn is_host_wsl(key: &str) -> bool {
+    cfg!(target_os = "windows") && key.starts_with("wsl:")
+}
+
 /// The listed servers, the app's own first.
 pub fn listed() -> Vec<Listed> { RUNTIME.with_borrow(|r| r.listed.clone()) }
 /// Changes whenever the listed servers do.
