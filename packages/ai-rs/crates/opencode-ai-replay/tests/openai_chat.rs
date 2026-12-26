@@ -272,18 +272,41 @@ async fn passes_unknown_native_options_and_applies_http_body_overlay() {
 
 #[tokio::test]
 async fn text_rejects_non_stop_finish_with_incomplete_and_partial_and_runs_middleware() {
-    let transport = CassetteTransport::load(
-        "openai-compatible-chat/togetherai-streams-tool-call",
-        ReplayOptions::default(),
-    )
-    .unwrap();
+    use std::collections::BTreeMap;
+
+    use bytes::Bytes;
+    use futures_util::future::BoxFuture;
+    use opencode_ai::{HttpRequest, HttpResponse, Transport, TransportError};
+
+    struct LengthTransport;
+    impl Transport for LengthTransport {
+        fn send(&self, _req: HttpRequest) -> BoxFuture<'_, Result<HttpResponse, TransportError>> {
+            Box::pin(async {
+                let sse = concat!(
+                    "data: {\"id\":\"c1\",\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\",\"content\":\"partial\"},\"finish_reason\":null}]}\n\n",
+                    "data: {\"id\":\"c1\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"length\"}]}\n\n",
+                    "data: [DONE]\n\n",
+                );
+                let mut headers = BTreeMap::new();
+                headers.insert("content-type".into(), "text/event-stream".into());
+                Ok(HttpResponse {
+                    status: 200,
+                    headers,
+                    body: Box::pin(futures_util::stream::iter([Ok(Bytes::from_static(
+                        sse.as_bytes(),
+                    ))])),
+                })
+            })
+        }
+    }
+
     let client_hits = Arc::new(AtomicUsize::new(0));
     let call_hits = Arc::new(AtomicUsize::new(0));
     let c1 = client_hits.clone();
     let c2 = call_hits.clone();
 
     let client = Client::builder()
-        .transport(Arc::new(transport.clone()))
+        .transport(Arc::new(LengthTransport))
         .middleware(middleware_fn(move |req, next| {
             let c1 = c1.clone();
             async move {
@@ -299,11 +322,8 @@ async fn text_rejects_non_stop_finish_with_incomplete_and_partial_and_runs_middl
             .api_key("fixture")
             .model("meta-llama/Llama-3.3-70B-Instruct-Turbo");
 
-    let req = Request::prompt(model, "Call get_weather with city exactly Paris.")
-        .system("Call tools exactly as requested.")
-        .tools([weather_tool()])
-        .tool_choice(ToolChoice::tool("get_weather"))
-        .max_tokens(80)
+    let req = Request::prompt(model, "Write a long story.")
+        .max_tokens(10)
         .temperature(0.0);
 
     let opts = RunOptions::new().middleware(middleware_fn(move |req, next| {
@@ -318,10 +338,9 @@ async fn text_rejects_non_stop_finish_with_incomplete_and_partial_and_runs_middl
     assert_eq!(client_hits.load(Ordering::SeqCst), 1);
     assert_eq!(call_hits.load(Ordering::SeqCst), 1);
     assert!(
-        matches!(err.reason(), AiErrorReason::Incomplete { finish, .. } if finish.reason == FinishReason::ToolCalls)
+        matches!(err.reason(), AiErrorReason::Incomplete { finish, .. } if finish.reason == FinishReason::Length)
     );
     assert!(err.partial().is_some());
-    transport.assert_exhausted();
 }
 
 #[tokio::test]

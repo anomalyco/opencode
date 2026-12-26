@@ -1116,17 +1116,17 @@ const isServerToolResultType = (type: string): type is AnthropicServerToolResult
 
 const serverToolResultEvent = (block: AnthropicStreamBlock, metadataKey: string): StreamEvent | undefined => {
   if (!block.type || !isServerToolResultType(block.type)) return undefined
-  const errorPayload =
-    ProviderShared.isRecord(block.content) && "type" in block.content ? String(block.content.type) : ""
+  const content = block.content ?? null
+  const errorPayload = ProviderShared.isRecord(content) && "type" in content ? String(content.type) : ""
   const isError = errorPayload.endsWith("_tool_result_error")
   return StreamEvent.toolResult({
     id: block.tool_use_id ?? "",
     name: SERVER_TOOL_RESULT_NAMES[block.type],
-    result: isError ? { type: "error", value: block.content } : { type: "json", value: block.content },
+    result: isError ? { type: "error", value: content } : { type: "json", value: content },
     providerExecuted: true,
     // The complete payload is irreducible provider replay state: subsequent
     // stateless requests must round-trip the typed result block verbatim.
-    native: nativeMetadata(metadataKey, { blockType: block.type, result: block.content }),
+    native: nativeMetadata(metadataKey, { blockType: block.type, result: content }),
   })
 }
 
@@ -1584,6 +1584,7 @@ export const protocol = Protocol.make({
       lifecycle: Lifecycle.initial(),
     }),
     step,
+    terminal: (event) => event.type === "message_stop",
   },
   supportsEffortUpdates,
   toolUpdates,

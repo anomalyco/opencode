@@ -310,13 +310,14 @@ test.skipIf(reservedPort === undefined)("port owner names the range Windows rese
   const port = reservedPort ?? 0
   const run = <A>(effect: Effect.Effect<A, never, AppProcess.Service>) =>
     Effect.runPromise(effect.pipe(Effect.provide(LayerNode.compile(AppProcess.node))))
-  const range = await run(PortOwner.reserved(port, "127.0.0.1"))
+  // `netsh` can exceed the 1 s default on loaded Windows CI runners.
+  const range = await run(PortOwner.reserved(port, "127.0.0.1", "10 seconds"))
   expect(range).toBeDefined()
   const [start, end = start] = (range ?? "").split("-").map(Number)
   expect(start).toBeLessThanOrEqual(port)
   expect(end).toBeGreaterThanOrEqual(port)
   using listener = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: () => new Response() })
-  expect(await run(PortOwner.reserved(listener.port ?? 0, "127.0.0.1"))).toBeUndefined()
+  expect(await run(PortOwner.reserved(listener.port ?? 0, "127.0.0.1", "10 seconds"))).toBeUndefined()
 })
 
 test.skipIf(process.platform !== "win32")("port owner remedy names the OpenCode process to end on Windows", () => {

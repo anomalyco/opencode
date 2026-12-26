@@ -28,6 +28,7 @@ import type { IncomingMessage, ServerResponse } from "node:http"
 import { Credential } from "../credential.js"
 import type { Identity } from "../identity.js"
 import { OauthLoopback } from "../oauth/loopback.js"
+import { toError } from "./errors.js"
 import { OauthCallbackPage } from "../oauth/page.js"
 import { OauthRedirect } from "../oauth/redirect.js"
 import type { Integration } from "../integration.js"
@@ -37,8 +38,14 @@ import { McpTarget } from "./target.js"
 /** Client ID Metadata Document: servers that support CIMD accept this URL as the client_id without registration. */
 export const CLIENT_METADATA_URL = "https://opencode.ai/oauth/opencode/client.json"
 
-// The authorization server refused the refresh token or the client: only a new login helps.
-class RefreshRejected extends Data.TaggedError("McpOAuth.RefreshRejected")<{ readonly message: string }> {}
+// The authorization server refused the refresh token or the client: only a new login helps. `client` says it refused
+// the client itself, so the next login must not reuse it.
+class RefreshRejected extends Data.TaggedError("McpOAuth.RefreshRejected")<{
+  readonly message: string
+  readonly client?: boolean
+}> {}
+
+const clientRejections = new Set<string>([OAuthErrorCode.InvalidClient, OAuthErrorCode.UnauthorizedClient])
 
 // Discovery named another authorization server than the one that issued the credential. Its tokens are not sent
 // there; the credential stays for its own server, and a new login is needed meanwhile.
@@ -333,6 +340,12 @@ const metadataOf = (credential: Credential.OAuth): typeof Metadata.Type =>
 
 export const clientFromCredential = (credential: Credential.OAuth) => metadataOf(credential).client
 
+// A client the authorization server rejected is forgotten, so the next login registers a new one.
+const withoutClient = (credential: Credential.OAuth): Credential.OAuth => {
+  const { client: _, ...metadata } = credential.metadata ?? {}
+  return { ...credential, metadata }
+}
+
 // A client without registered redirect URIs (a client ID metadata document) is not tied to one port.
 const coversRedirects = (client: typeof Client.Type, registered: ReadonlyArray<string>) =>
   client.redirect_uris === undefined || registered.every((uri) => client.redirect_uris?.includes(uri))
@@ -402,7 +415,9 @@ export const connectProvider = Effect.fnUntraced(function* (input: {
           Effect.catch((error) =>
             options.signOut && error instanceof RefreshRejected
               ? Effect.logWarning("mcp oauth credential invalidated", { credentialID: id, reason: error.message }).pipe(
-                  Effect.as(Credential.invalidated(current)),
+                  Effect.as(
+                    error.client ? withoutClient(Credential.invalidated(current)) : Credential.invalidated(current),
+                  ),
                 )
               : Effect.fail(error),
           ),
@@ -597,7 +612,7 @@ const exchange = (input: {
       error instanceof RefreshRejected || error instanceof IssuerChanged
         ? error
         : error instanceof OAuthError && rejections.has(error.code)
-          ? new RefreshRejected({ message: error.message })
+          ? new RefreshRejected({ message: error.message, client: clientRejections.has(error.code) })
           : error,
   }).pipe(Effect.flatMap((fields) => Effect.map(Clock.currentTimeMillis, (now) => toCredential({ ...fields, now }))))
 
@@ -716,7 +731,7 @@ export const authorize = (input: {
       try: async () =>
         (await configuredDiscovery({ target: input.target, fetchFn })) ??
         discover(input.target.url, { resourceMetadataUrl, fetchFn }),
-      catch: (error) => (error instanceof Error ? error : new Error(String(error))),
+      catch: toError,
     })
     const cimd =
       !oauth?.client_id &&
@@ -781,7 +796,7 @@ export const authorize = (input: {
 
     yield* Effect.tryPromise({
       try: () => auth(oauthProvider, { serverUrl: input.target.url, scope: oauth?.scope ?? challenge.scope, fetchFn }),
-      catch: (error) => (error instanceof Error ? error : new Error(String(error))),
+      catch: toError,
     })
 
     if (!authorizationUrl)
@@ -801,7 +816,7 @@ export const authorize = (input: {
               scope: oauth?.scope ?? challenge.scope,
               fetchFn,
             }),
-          catch: (error) => (error instanceof Error ? error : new Error(String(error))),
+          catch: toError,
         }).pipe(
           Effect.flatMap(() => finalize),
           Effect.tap(() => respond()),

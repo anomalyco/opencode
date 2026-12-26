@@ -15,6 +15,7 @@ use crate::api::{Api, LanguageProtocol};
 use crate::classify::{ProviderFailureInput, classify_provider_failure, reported_code};
 use crate::error::{AiError, AiErrorReason, ProviderProblem, Result};
 use crate::protocols::openai_freeform::{self, CustomToolSpec};
+use crate::protocols::prepare::{effort_update, resolve_effort_updates};
 use crate::protocols::responses_reasoning::{Channel, ReasoningText};
 use crate::protocols::shared::{
     can_finalize_tools, flatten_tools, join_text, json_number_f64, prompt_cache_key,
@@ -26,12 +27,13 @@ use crate::schema::events::{
     ToolInputDeltaEvent, ToolInputEndEvent, ToolInputStartEvent, ToolResultEvent, Usage,
 };
 use crate::schema::finish::{FinishDetails, FinishReason};
+use crate::schema::ids::ProviderId;
 use crate::schema::media::MediaAsset;
 use crate::schema::messages::{
-    AssistantContentPart, MediaPart, Message, ReasoningPart, TextPart, ToolCallPart,
-    ToolResultPart, UserContentPart,
+    AssistantContentPart, CompactionPart, MediaPart, Message, ReasoningPart, TextPart,
+    ToolCallPart, ToolResultPart, UserContentPart,
 };
-use crate::schema::options::{NativeMetadata, NativeOptions};
+use crate::schema::options::{NativeMetadata, NativeOptions, ReasoningEffort};
 use crate::schema::request::Request;
 use crate::schema::tools::{ToolChoice, ToolDefinition, ToolResultContentPart, ToolResultValue};
 use crate::transport::ExecutedResponse;
@@ -40,6 +42,7 @@ use crate::transport::sse::{SseOptions, SseStream};
 const ADAPTER: &str = "open-responses";
 const NAME: &str = "Open Responses";
 pub const PATH: &str = "/responses";
+const DEFAULT_EFFORT: &str = "medium";
 
 static ITEM_COUNTER: AtomicU64 = AtomicU64::new(1);
 
@@ -73,7 +76,7 @@ pub fn common_hosted_tool(item_type: &str) -> Option<HostedToolDef> {
             name: "file_search",
             input: |item| {
                 json!({
-                    "queries": item.get("queries").cloned().unwrap_or_else(|| json!([]))
+                    "queries": item.get("queries").filter(|v| !v.is_null()).cloned().unwrap_or_else(|| json!([]))
                 })
             },
         }),
@@ -249,7 +252,7 @@ impl LanguageProtocol for OpenResponsesProtocol {
     }
 
     fn supports_effort_updates(&self, request: &Request) -> bool {
-        request.model.capabilities().reasoning_updates == Some(true)
+        request.model.capabilities().reasoning_updates() == Some(true)
     }
 
     fn encode_request(&self, request: &Request) -> Result<Map<String, Value>> {
@@ -395,15 +398,36 @@ pub(crate) fn encode_request_with_dialect(
     encode_request_inner(request, dialect, &|tool| dialect.lower_native_tool(tool))
 }
 
-fn encode_request_inner(
+/// Lower a request's system prompt and message history into Open Responses `input` items.
+#[cfg(feature = "xai")]
+pub(crate) fn lower_conversation_with_adapter(
     request: &Request,
     adapter: &dyn ProviderAdapter,
-    lower_native_tool: &dyn Fn(&ToolDefinition) -> Option<Result<Value>>,
-) -> Result<Map<String, Value>> {
-    let definitions = flatten_tools(&request.tools);
-    let options = resolve_options(&request.native);
+) -> Result<Vec<Value>> {
     let custom = openai_freeform::tools(request);
+    lower_conversation_inner(request, &request.messages, adapter, &custom)
+}
 
+/// Flatten and lower a request's tools using the Open Responses baseline and `adapter`.
+#[cfg(feature = "xai")]
+pub(crate) fn lower_tools_with_adapter(
+    request: &Request,
+    adapter: &dyn ProviderAdapter,
+) -> Result<Vec<Value>> {
+    let definitions = flatten_tools(&request.tools);
+    let custom = openai_freeform::tools(request);
+    definitions
+        .iter()
+        .map(|def| lower_tool(def, adapter, custom.get(&def.name), &|_| None))
+        .collect()
+}
+
+fn lower_conversation_inner(
+    request: &Request,
+    messages: &[Message],
+    adapter: &dyn ProviderAdapter,
+    custom: &BTreeMap<String, CustomToolSpec>,
+) -> Result<Vec<Value>> {
     let mut input = Vec::new();
     let system_text = join_text(request.system.iter().map(|p| p.text.as_str()));
     if !system_text.is_empty() {
@@ -413,10 +437,25 @@ fn encode_request_inner(
             "content": system_text,
         }));
     }
-    lower_messages(request, adapter, &custom, &mut input)?;
+    lower_messages(request, messages, adapter, custom, &mut input)?;
     if crate::protocols::shared::served_by_meta(request) {
         input = crate::protocols::shared::attach_tool_media(input);
     }
+    Ok(input)
+}
+
+fn encode_request_inner(
+    request: &Request,
+    adapter: &dyn ProviderAdapter,
+    lower_native_tool: &dyn Fn(&ToolDefinition) -> Option<Result<Value>>,
+) -> Result<Map<String, Value>> {
+    let definitions = flatten_tools(&request.tools);
+    let mut options = resolve_options(&request.native);
+    let custom = openai_freeform::tools(request);
+    let (messages, resolved_effort) =
+        resolve_effort_updates(request, options.reasoning_effort.as_deref());
+    options.reasoning_effort = resolved_effort;
+    let input = lower_conversation_inner(request, &messages, adapter, &custom)?;
 
     let mut body = Map::new();
     body.insert(
@@ -608,6 +647,48 @@ fn valid_phase(value: Option<&Value>) -> Option<Option<&str>> {
         Value::String(s) if s == "commentary" || s == "final_answer" => Some(Some(s.as_str())),
         _ => None,
     }
+}
+
+#[derive(Default)]
+struct DecodedMessageMetadata<'a> {
+    item_id: Option<&'a str>,
+    status: Option<&'a str>,
+    phase: Option<Option<&'a str>>,
+}
+
+fn decode_message_metadata<'a>(
+    native: Option<&'a NativeMetadata>,
+    key: &str,
+) -> Result<DecodedMessageMetadata<'a>> {
+    let Some(map) = native.and_then(|m| m.get(key)) else {
+        return Ok(DecodedMessageMetadata::default());
+    };
+    let mut out = DecodedMessageMetadata::default();
+    if let Some(v) = map.get("itemId") {
+        let Some(s) = v.as_str() else {
+            return Err(AiError::invalid_request(
+                "Invalid message metadata: `itemId` must be a string",
+            ));
+        };
+        out.item_id = Some(s);
+    }
+    if let Some(v) = map.get("status") {
+        let Some(s) = v.as_str() else {
+            return Err(AiError::invalid_request(
+                "Invalid message metadata: `status` must be a string",
+            ));
+        };
+        out.status = Some(s);
+    }
+    if let Some(v) = map.get("phase") {
+        let Some(phase) = valid_phase(Some(v)) else {
+            return Err(AiError::invalid_request(format!(
+                "Invalid assistant message phase `{v}`: expected \"commentary\", \"final_answer\", or null"
+            )));
+        };
+        out.phase = Some(phase);
+    }
+    Ok(out)
 }
 
 fn is_common_hosted_tool_item(value: &Value) -> bool {
@@ -806,6 +887,7 @@ fn lower_tool_call_item(part: &ToolCallPart, key: &str, custom: Option<&CustomTo
 
 fn lower_messages(
     request: &Request,
+    messages: &[Message],
     adapter: &dyn ProviderAdapter,
     custom: &BTreeMap<String, CustomToolSpec>,
     input: &mut Vec<Value>,
@@ -813,9 +895,30 @@ fn lower_messages(
     let key = request.model.metadata_key();
     let rejects_pending_commentary = crate::protocols::shared::served_by_meta(request);
 
-    for message in &request.messages {
+    for message in messages {
         match message {
             Message::System(sys) => {
+                if let Some(eff) = effort_update(message) {
+                    // Consecutive updates are rejected, so a newer one replaces its predecessor.
+                    if input
+                        .last()
+                        .and_then(|v| v.get("type"))
+                        .and_then(Value::as_str)
+                        == Some("configuration_update")
+                    {
+                        input.pop();
+                    }
+                    let effort_str = eff
+                        .effort
+                        .as_ref()
+                        .map(ReasoningEffort::as_str)
+                        .unwrap_or(DEFAULT_EFFORT);
+                    input.push(json!({
+                        "type": "configuration_update",
+                        "reasoning": { "effort": effort_str },
+                    }));
+                    continue;
+                }
                 let text = join_text(sys.content.iter().map(|p| p.text.as_str()));
                 input.push(json!({
                     "type": "message",
@@ -824,6 +927,7 @@ fn lower_messages(
                 }));
             }
             Message::User(user) => {
+                let meta = decode_message_metadata(user.native.as_ref(), key)?;
                 let mut content = Vec::with_capacity(user.content.len());
                 for part in &user.content {
                     match part {
@@ -836,14 +940,21 @@ fn lower_messages(
                     }
                 }
                 if !content.is_empty() {
-                    input.push(json!({
-                        "type": "message",
-                        "role": "user",
-                        "content": content,
-                    }));
+                    let mut obj = Map::new();
+                    obj.insert("type".into(), Value::String("message".into()));
+                    obj.insert("role".into(), Value::String("user".into()));
+                    obj.insert("content".into(), Value::Array(content));
+                    if let Some(id) = meta.item_id {
+                        obj.insert("id".into(), Value::String(id.to_owned()));
+                    }
+                    if let Some(status) = meta.status {
+                        obj.insert("status".into(), Value::String(status.to_owned()));
+                    }
+                    input.push(Value::Object(obj));
                 }
             }
             Message::Assistant(assistant) => {
+                let meta = decode_message_metadata(assistant.native.as_ref(), key)?;
                 let mut text_buf: Vec<&TextPart> = Vec::new();
                 let mut reasoning_indices: BTreeMap<String, usize> = BTreeMap::new();
                 let mut hosted_seen: BTreeSet<String> = BTreeSet::new();
@@ -860,12 +971,13 @@ fn lower_messages(
                     }
                     let mut groups: Vec<Group<'_>> = Vec::new();
                     for part in buf.drain(..) {
-                        let id = valid_item_id(part.native.as_ref(), key);
+                        let id = valid_item_id(part.native.as_ref(), key).or(meta.item_id);
                         let declared = part
                             .native
                             .as_ref()
                             .and_then(|m| m.get(key))
-                            .and_then(|m| valid_phase(m.get("phase")));
+                            .and_then(|m| valid_phase(m.get("phase")))
+                            .or(meta.phase);
                         let phase = if called
                             && declared == Some(Some("commentary"))
                             && rejects_pending_commentary
@@ -1039,13 +1151,21 @@ fn lower_messages(
                         }
                         AssistantContentPart::Compaction(c) => {
                             flush_text(&mut text_buf, input, called_tool);
-                            let Some(encrypted) = c.encrypted_data() else {
+                            let provider_matches = c
+                                .provider
+                                .as_deref()
+                                .is_some_and(|p| p == request.model.provider());
+                            let Some(encrypted) = c.encrypted_data().filter(|_| provider_matches)
+                            else {
                                 return Err(AiError::invalid_request(
-                                    "Compaction state must include encrypted content",
+                                    "Compaction state must be replayed to its originating provider and API",
                                 ));
                             };
                             let mut obj = Map::new();
                             obj.insert("type".into(), Value::String("compaction".into()));
+                            if let Some(id) = &c.id {
+                                obj.insert("id".into(), Value::String(id.clone()));
+                            }
                             obj.insert(
                                 "encrypted_content".into(),
                                 Value::String(encrypted.to_owned()),
@@ -1118,9 +1238,11 @@ struct ActiveMessage {
 
 pub struct ParserState {
     adapter: Arc<dyn ProviderAdapter>,
+    provider: ProviderId,
     metadata_key: String,
     custom_tools: BTreeMap<String, CustomToolSpec>,
     output_items: BTreeMap<usize, String>,
+    completed_compactions: BTreeSet<String>,
     #[cfg(feature = "meta")]
     pub(crate) completed_items: BTreeSet<String>,
     active_message: Option<ActiveMessage>,
@@ -1130,6 +1252,7 @@ pub struct ParserState {
     tools: BTreeMap<String, OpenTool>,
     has_function_call: bool,
     refused: bool,
+    started: bool,
     finished: bool,
 }
 
@@ -1137,9 +1260,11 @@ impl ParserState {
     fn new(request: &Request, adapter: Arc<dyn ProviderAdapter>) -> Self {
         Self {
             adapter,
+            provider: request.model.provider().to_owned(),
             metadata_key: request.model.metadata_key().to_owned(),
             custom_tools: openai_freeform::tools(request),
             output_items: BTreeMap::new(),
+            completed_compactions: BTreeSet::new(),
             #[cfg(feature = "meta")]
             completed_items: BTreeSet::new(),
             active_message: None,
@@ -1149,6 +1274,7 @@ impl ParserState {
             tools: BTreeMap::new(),
             has_function_call: false,
             refused: false,
+            started: false,
             finished: false,
         }
     }
@@ -1198,6 +1324,9 @@ impl ParserState {
     ) -> Result<Vec<StreamEvent>> {
         let mut events = Vec::new();
         self.on_output_item_done(item, item_id, &mut events)?;
+        if !events.is_empty() {
+            self.started = true;
+        }
         Ok(events)
     }
 
@@ -1332,7 +1461,6 @@ impl ParserState {
                     name: tool.name.clone(),
                     namespace: tool.namespace.clone(),
                     text: delta.into_owned(),
-                    input: None,
                 })]))
             }
             _ => None,
@@ -1538,7 +1666,6 @@ impl ParserState {
                         name: tool.name.clone(),
                         namespace: tool.namespace.clone(),
                         text: escaped,
-                        input: None,
                     }));
                 }
             }
@@ -1573,6 +1700,9 @@ impl ParserState {
                 ));
             }
             _ => {}
+        }
+        if !events.is_empty() && !self.finished {
+            self.started = true;
         }
         Ok(events)
     }
@@ -1712,7 +1842,6 @@ impl ParserState {
                         name: name.clone(),
                         namespace: namespace.clone(),
                         text: opened.clone(),
-                        input: None,
                     }));
                     opened
                 } else {
@@ -1847,7 +1976,6 @@ impl ParserState {
                     name: tool.name.clone(),
                     namespace: tool.namespace.clone(),
                     text: suffix.to_owned(),
-                    input: None,
                 }));
             }
         } else if let Some(delta) = obj.get("delta").and_then(Value::as_str)
@@ -1859,7 +1987,6 @@ impl ParserState {
                 name: tool.name.clone(),
                 namespace: tool.namespace.clone(),
                 text: delta.to_owned(),
-                input: None,
             }));
         }
     }
@@ -1894,7 +2021,6 @@ impl ParserState {
                     name: tool.name.clone(),
                     namespace: tool.namespace.clone(),
                     text: openai_freeform::STREAM_END.to_owned(),
-                    input: None,
                 }));
                 if let Some(raw) = streamed {
                     let (parsed, parsed_header) = openai_freeform::parse(spec, &raw);
@@ -1982,6 +2108,24 @@ impl ParserState {
         }
 
         match item_type {
+            "compaction" => {
+                let Some(encrypted) = item.get("encrypted_content").and_then(Value::as_str) else {
+                    return Err(AiError::invalid_output(
+                        self.adapter.id(),
+                        "Compaction output is missing its encrypted content",
+                        None,
+                    ));
+                };
+                if !self.completed_compactions.insert(item_id.to_owned()) {
+                    return Ok(());
+                }
+                self.started = true;
+                events.push(StreamEvent::Compaction(CompactionPart::encrypted(
+                    self.provider.clone(),
+                    Some(item_id.to_owned()),
+                    encrypted,
+                )));
+            }
             "message" => {
                 let active = self
                     .active_message
@@ -2191,7 +2335,10 @@ impl ParserState {
             .and_then(Value::as_object)
             .and_then(|d| d.get("reason"))
             .and_then(Value::as_str);
-        if is_completed && can_finalize_tools(map_finish_reason(true, incomplete_reason, false)) {
+        if is_completed {
+            let finalize_tools =
+                can_finalize_tools(map_finish_reason(true, incomplete_reason, false));
+            let had_started = self.started;
             if let Some(outputs) = resp_obj
                 .and_then(|r| r.get("output"))
                 .and_then(Value::as_array)
@@ -2202,16 +2349,30 @@ impl ParserState {
                     };
                     let item_id = self.resolve_item_id(item, Some(index));
                     let item_type = item.get("type").and_then(Value::as_str).unwrap_or("");
-                    if matches!(item_type, "function_call" | "custom_tool_call")
-                        && self.tools.contains_key(&item_id)
+                    if item_type == "compaction"
+                        && had_started
+                        && !self.completed_compactions.contains(&item_id)
                     {
+                        return Err(AiError::invalid_output(
+                            self.adapter.id(),
+                            "Cannot recover a compaction checkpoint after output has been emitted",
+                            None,
+                        ));
+                    }
+                    let recoverable = item_type == "compaction"
+                        || (finalize_tools
+                            && matches!(item_type, "function_call" | "custom_tool_call")
+                            && self.tools.contains_key(&item_id));
+                    if recoverable {
                         self.on_output_item_done(item, &item_id, events)?;
                     }
                 }
             }
-            let remaining_ids: Vec<String> = self.tools.keys().cloned().collect();
-            for id in remaining_ids {
-                self.finish_open_tool(&id, None, events);
+            if finalize_tools {
+                let remaining_ids: Vec<String> = self.tools.keys().cloned().collect();
+                for id in remaining_ids {
+                    self.finish_open_tool(&id, None, events);
+                }
             }
         }
 
@@ -2239,25 +2400,26 @@ impl ParserState {
             }));
         }
 
-        let reason = if self.refused {
-            FinishReason::ContentFilter
+        let mapped_reason =
+            map_finish_reason(is_completed, incomplete_reason, self.has_function_call);
+        let detail = (mapped_reason == FinishReason::ContentFilter)
+            .then(|| {
+                resp_obj
+                    .and_then(|r| r.get("content_filters"))
+                    .and_then(extract_content_filter_detail)
+            })
+            .flatten();
+        let (reason, raw_reason) = if self.refused && mapped_reason == FinishReason::Stop {
+            (FinishReason::ContentFilter, Some("refusal"))
         } else {
-            map_finish_reason(is_completed, incomplete_reason, self.has_function_call)
+            (mapped_reason, incomplete_reason)
         };
 
         let mut finish = FinishDetails::new(reason);
-        if let Some(raw_r) = incomplete_reason {
+        if let Some(raw_r) = raw_reason {
             finish = finish.with_raw(raw_r);
-        } else if self.refused {
-            finish = finish.with_raw("refusal");
         }
-        if reason == FinishReason::ContentFilter
-            && let Some(detail) = resp_obj
-                .and_then(|r| r.get("content_filters"))
-                .and_then(extract_content_filter_detail)
-        {
-            finish.detail = Some(detail);
-        }
+        finish.detail = detail;
 
         let resp_val = obj.get("response");
         let usage = resp_obj
@@ -2299,6 +2461,7 @@ impl ParserState {
         };
         let nested_val = obj
             .get("error")
+            .filter(|v| !v.is_null())
             .or_else(|| obj.get("response").and_then(|r| r.get("error")));
         let nested_msg = match nested_val {
             Some(Value::String(s)) if !s.is_empty() => Some(s.clone()),
@@ -2319,8 +2482,8 @@ impl ParserState {
         };
         let status = obj
             .get("status")
-            .or_else(|| obj.get("status_code"))
             .and_then(Value::as_u64)
+            .or_else(|| obj.get("status_code").and_then(Value::as_u64))
             .and_then(|n| u16::try_from(n).ok());
         let message = summary.clone().unwrap_or_else(|| {
             if raw_str == "{}" {
@@ -2452,6 +2615,129 @@ fn map_usage(
         native: Some(native),
         ..Usage::default()
     })
+}
+
+/// Map a standalone `/responses/compact` `usage` object (no surrounding SSE/response frames).
+#[cfg(feature = "xai")]
+pub(crate) fn map_compaction_usage(value: Option<&Value>, metadata_key: &str) -> Option<Usage> {
+    map_usage(value?, metadata_key, &Value::Null, None)
+}
+
+/// Decode an Open Responses WebSocket frame stream using `adapter`, committing the channel
+/// checkpoint only after protocol parsing reaches a terminal finish event.
+#[cfg(feature = "xai")]
+pub(crate) fn decode_ws_stream_with_adapter(
+    request: &Request,
+    mut execution: crate::transport::websocket::WebSocketChannelExecution,
+    adapter: Arc<dyn ProviderAdapter>,
+) -> EventStream {
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    enum StreamPhase {
+        Reading,
+        Done,
+    }
+
+    struct WsDecodeState {
+        frames: crate::transport::websocket::FrameStream,
+        parser: ParserState,
+        pending: VecDeque<StreamEvent>,
+        commit: Option<Box<dyn FnOnce() + Send>>,
+        phase: StreamPhase,
+        include_raw: bool,
+    }
+
+    let initial = WsDecodeState {
+        commit: execution.take_commit(),
+        frames: execution.frames,
+        parser: ParserState::new(request, adapter),
+        pending: VecDeque::new(),
+        phase: StreamPhase::Reading,
+        include_raw: request.include_raw,
+    };
+
+    let stream = futures_util::stream::unfold(initial, |mut st| async move {
+        loop {
+            if let Some(ev) = st.pending.pop_front() {
+                return Some((Ok(ev), st));
+            }
+            if st.phase == StreamPhase::Done {
+                return None;
+            }
+            match st.frames.next().await {
+                Some(Ok(frame)) => {
+                    let step_result = if !st.include_raw
+                        && let Some(fast) = st.parser.try_step_hot_delta(&frame)
+                    {
+                        fast
+                    } else {
+                        match serde_json::from_str::<Value>(&frame) {
+                            Ok(raw_json) => {
+                                let raw_for_event = st.include_raw.then(|| raw_json.clone());
+                                let res = st.parser.step(&raw_json, &frame);
+                                if let Some(raw_data) = raw_for_event
+                                    && res.is_ok()
+                                {
+                                    st.pending
+                                        .push_back(StreamEvent::Raw(RawEvent { data: raw_data }));
+                                }
+                                res
+                            }
+                            Err(err) => Err(AiError::invalid_output(
+                                st.parser.adapter.id(),
+                                format!("Invalid JSON in Open Responses WebSocket frame: {err}"),
+                                Some(frame),
+                            )),
+                        }
+                    };
+                    match step_result {
+                        Ok(events) => {
+                            st.pending.extend(events);
+                            if st.parser.finished {
+                                st.phase = StreamPhase::Done;
+                                if let Some(commit) = st.commit.take() {
+                                    commit();
+                                }
+                            }
+                        }
+                        Err(err) => {
+                            st.phase = StreamPhase::Done;
+                            st.commit.take();
+                            return Some((Err(err), st));
+                        }
+                    }
+                }
+                Some(Err(err)) => {
+                    st.phase = StreamPhase::Done;
+                    st.commit.take();
+                    return Some((Err(err), st));
+                }
+                None => {
+                    st.phase = StreamPhase::Done;
+                    if !st.parser.finished {
+                        st.commit.take();
+                        return Some((
+                            Err(AiError::new(
+                                AiErrorReason::Provider {
+                                    problem: ProviderProblem::IncompleteStream,
+                                    retry_after: None,
+                                },
+                                format!(
+                                    "{} stream ended without response.completed",
+                                    st.parser.adapter.name()
+                                ),
+                            )),
+                            st,
+                        ));
+                    }
+                    if let Some(commit) = st.commit.take() {
+                        commit();
+                    }
+                }
+            }
+        }
+    });
+
+    EventStream::new(stream)
 }
 
 pub fn decode_stream_with_adapter(
@@ -2596,6 +2882,9 @@ fn decode_stream_inner(
                     };
                     match step_result {
                         Ok(events) => {
+                            if !events.is_empty() && !st.parser.finished {
+                                st.parser.started = true;
+                            }
                             st.pending.extend(events);
                             if st.parser.finished {
                                 st.phase = StreamPhase::Done;
@@ -2897,5 +3186,417 @@ mod tests {
             null_reason.last(),
             Some(StreamEvent::Finish(f)) if f.finish.reason == FinishReason::ToolCalls
         ));
+    }
+
+    #[test]
+    fn refusal_only_rewrites_stop_finish_reason() {
+        let run = |extra: &[Value], terminal: Value| -> FinishDetails {
+            let provider = Provider::builder("fixture").api(api()).build().unwrap();
+            let request = Request::prompt(provider.try_model("model").unwrap(), "Hi");
+            let mut parser = ParserState::new(&request, Arc::new(BaseAdapter));
+            let refusal = json!({
+                "type": "response.output_item.done",
+                "item": {
+                    "type": "message",
+                    "id": "msg_1",
+                    "role": "assistant",
+                    "content": [{ "type": "refusal", "refusal": "Cannot comply." }]
+                }
+            });
+            let mut out = Vec::new();
+            for frame in std::iter::once(&refusal).chain(extra).chain([&terminal]) {
+                let raw = frame.to_string();
+                out.extend(parser.step(frame, &raw).unwrap());
+            }
+            match out.pop() {
+                Some(StreamEvent::Finish(f)) => f.finish,
+                other => panic!("expected Finish event, got {other:?}"),
+            }
+        };
+
+        let content_filters = json!([{
+            "blocked": true,
+            "source_type": "completion",
+            "content_filter_raw": [{"action": "BLOCK", "result": true, "label": "hate"}]
+        }]);
+        let stop = run(
+            &[],
+            json!({
+                "type": "response.completed",
+                "response": {"id": "resp_1", "content_filters": content_filters}
+            }),
+        );
+        assert_eq!(stop.reason, FinishReason::ContentFilter);
+        assert_eq!(stop.raw.as_deref(), Some("refusal"));
+        assert_eq!(stop.detail, None);
+
+        let filtered = run(
+            &[],
+            json!({
+                "type": "response.incomplete",
+                "response": {
+                    "id": "resp_1b",
+                    "incomplete_details": {"reason": "content_filter"},
+                    "content_filters": content_filters
+                }
+            }),
+        );
+        assert_eq!(filtered.reason, FinishReason::ContentFilter);
+        assert_eq!(filtered.detail.as_deref(), Some("hate"));
+
+        let length = run(
+            &[],
+            json!({
+                "type": "response.incomplete",
+                "response": {"id": "resp_2", "incomplete_details": {"reason": "max_output_tokens"}}
+            }),
+        );
+        assert_eq!(length.reason, FinishReason::Length);
+        assert_eq!(length.raw.as_deref(), Some("max_output_tokens"));
+
+        let tool_call = json!({
+            "type": "response.output_item.done",
+            "item": {
+                "type": "function_call",
+                "id": "fc_1",
+                "call_id": "call_1",
+                "name": "lookup",
+                "arguments": "{}"
+            }
+        });
+        let tools = run(
+            &[tool_call],
+            json!({"type": "response.completed", "response": {"id": "resp_3"}}),
+        );
+        assert_eq!(tools.reason, FinishReason::ToolCalls);
+        assert_eq!(tools.raw, None);
+
+        let unknown = run(
+            &[],
+            json!({"type": "response.incomplete", "response": {"id": "resp_4"}}),
+        );
+        assert_eq!(unknown.reason, FinishReason::Unknown);
+        assert_eq!(unknown.raw, None);
+    }
+
+    #[test]
+    fn replays_message_level_native_metadata_and_validates_types() {
+        use crate::schema::messages::{UserContentPart, UserMessage};
+
+        let provider = Provider::builder("fixture").api(api()).build().unwrap();
+        let model = provider.try_model("model").unwrap();
+        let native = |val: Value| -> NativeMetadata {
+            let mut m = NativeMetadata::new();
+            m.insert("fixture".into(), val.as_object().cloned().unwrap());
+            m
+        };
+
+        let user = UserMessage::new(vec![UserContentPart::Text(TextPart::new("hi"))])
+            .native(native(json!({ "itemId": "msg_u1", "status": "completed" })));
+
+        let mut overridden = TextPart::new("second");
+        overridden.native = Some(native(json!({ "itemId": "msg_p2", "phase": null })));
+        let assistant = AssistantMessage::new(vec![
+            AssistantContentPart::Text(TextPart::new("first")),
+            AssistantContentPart::Text(overridden),
+        ])
+        .native(native(json!({ "itemId": "msg_a1", "phase": "commentary" })));
+
+        let req = Request::messages(
+            model.clone(),
+            [Message::User(user), Message::Assistant(assistant)],
+        );
+        let body = encode_request_inner(&req, &BaseAdapter, &|_| None).unwrap();
+        assert_eq!(
+            body["input"],
+            json!([
+                {
+                    "type": "message",
+                    "role": "user",
+                    "content": [{ "type": "input_text", "text": "hi" }],
+                    "id": "msg_u1",
+                    "status": "completed"
+                },
+                {
+                    "type": "message",
+                    "id": "msg_a1",
+                    "role": "assistant",
+                    "status": "completed",
+                    "content": [{ "type": "output_text", "text": "first" }],
+                    "phase": "commentary"
+                },
+                {
+                    "type": "message",
+                    "id": "msg_p2",
+                    "role": "assistant",
+                    "status": "completed",
+                    "content": [{ "type": "output_text", "text": "second" }],
+                    "phase": null
+                }
+            ])
+        );
+
+        let bad_phase = AssistantMessage::new(vec![AssistantContentPart::Text(TextPart::new("x"))])
+            .native(native(json!({ "phase": "bogus" })));
+        let err = encode_request_inner(
+            &Request::messages(model, [Message::Assistant(bad_phase)]),
+            &BaseAdapter,
+            &|_| None,
+        )
+        .unwrap_err();
+        assert!(matches!(err.reason(), AiErrorReason::InvalidRequest { .. }));
+    }
+
+    #[test]
+    fn file_search_call_null_queries_defaults_to_empty_array() {
+        let def = common_hosted_tool("file_search_call").unwrap();
+        let item = json!({
+            "id": "fs_1",
+            "type": "file_search_call",
+            "queries": null
+        });
+        assert_eq!(
+            (def.input)(item.as_object().unwrap()),
+            json!({ "queries": [] })
+        );
+    }
+
+    #[test]
+    fn compaction_replay_checks_provider_and_preserves_id() {
+        use crate::schema::messages::CompactionPart;
+
+        let provider = Provider::builder("fixture").api(api()).build().unwrap();
+        let model = provider.try_model("model").unwrap();
+
+        let ok_msg = AssistantMessage::new(vec![AssistantContentPart::Compaction(
+            CompactionPart::encrypted("fixture", Some("cmp_1".into()), "enc_1"),
+        )]);
+        let body = encode_request_inner(
+            &Request::messages(model.clone(), [Message::Assistant(ok_msg)]),
+            &BaseAdapter,
+            &|_| None,
+        )
+        .unwrap();
+        assert_eq!(
+            body["input"],
+            json!([{ "type": "compaction", "id": "cmp_1", "encrypted_content": "enc_1" }])
+        );
+
+        let wrong_provider = AssistantMessage::new(vec![AssistantContentPart::Compaction(
+            CompactionPart::encrypted("other", Some("cmp_1".into()), "enc_1"),
+        )]);
+        let err = encode_request_inner(
+            &Request::messages(model.clone(), [Message::Assistant(wrong_provider)]),
+            &BaseAdapter,
+            &|_| None,
+        )
+        .unwrap_err();
+        assert!(matches!(err.reason(), AiErrorReason::InvalidRequest { .. }));
+
+        let summary_only = AssistantMessage::new(vec![AssistantContentPart::Compaction(
+            CompactionPart::summary("fixture", None, Some("sum".into())),
+        )]);
+        let err = encode_request_inner(
+            &Request::messages(model, [Message::Assistant(summary_only)]),
+            &BaseAdapter,
+            &|_| None,
+        )
+        .unwrap_err();
+        assert!(matches!(err.reason(), AiErrorReason::InvalidRequest { .. }));
+    }
+
+    #[test]
+    fn compaction_stream_and_terminal_recovery() {
+        use crate::schema::messages::CompactionPart;
+
+        let provider = Provider::builder("fixture").api(api()).build().unwrap();
+        let req = Request::prompt(provider.try_model("model").unwrap(), "hi");
+
+        // Streamed compaction emits once and is deduped on repeat and on response.completed.
+        let mut parser = ParserState::new(&req, Arc::new(BaseAdapter));
+        let done = json!({
+            "type": "response.output_item.done",
+            "output_index": 0,
+            "item": { "type": "compaction", "id": "cmp_1", "encrypted_content": "enc_1" }
+        });
+        let emitted = parser.step(&done, &done.to_string()).unwrap();
+        assert_eq!(
+            emitted,
+            vec![StreamEvent::Compaction(CompactionPart::encrypted(
+                "fixture",
+                Some("cmp_1".into()),
+                "enc_1",
+            ))]
+        );
+        assert!(parser.step(&done, &done.to_string()).unwrap().is_empty());
+        let completed = json!({
+            "type": "response.completed",
+            "response": {
+                "id": "resp_1",
+                "output": [{ "type": "compaction", "id": "cmp_1", "encrypted_content": "enc_1" }]
+            }
+        });
+        let finish_events = parser.step(&completed, &completed.to_string()).unwrap();
+        assert!(
+            !finish_events
+                .iter()
+                .any(|e| matches!(e, StreamEvent::Compaction(_)))
+        );
+
+        // Missing encrypted_content fails with InvalidOutput.
+        let mut parser = ParserState::new(&req, Arc::new(BaseAdapter));
+        let bad = json!({
+            "type": "response.output_item.done",
+            "item": { "type": "compaction", "id": "cmp_bad" }
+        });
+        let err = parser.step(&bad, &bad.to_string()).unwrap_err();
+        assert!(matches!(err.reason(), AiErrorReason::InvalidOutput { .. }));
+
+        // Terminal recovery emits multiple unstreamed compaction items when no output started.
+        let mut parser = ParserState::new(&req, Arc::new(BaseAdapter));
+        let completed_two = json!({
+            "type": "response.completed",
+            "response": {
+                "id": "resp_2",
+                "output": [
+                    { "type": "compaction", "id": "cmp_1", "encrypted_content": "enc_1" },
+                    { "type": "compaction", "id": "cmp_2", "encrypted_content": "enc_2" }
+                ]
+            }
+        });
+        let recovered: Vec<_> = parser
+            .step(&completed_two, &completed_two.to_string())
+            .unwrap()
+            .into_iter()
+            .filter_map(|e| match e {
+                StreamEvent::Compaction(c) => Some(c),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            recovered,
+            vec![
+                CompactionPart::encrypted("fixture", Some("cmp_1".into()), "enc_1"),
+                CompactionPart::encrypted("fixture", Some("cmp_2".into()), "enc_2"),
+            ]
+        );
+
+        // Terminal recovery rejects an unstreamed compaction item after output has started.
+        let mut parser = ParserState::new(&req, Arc::new(BaseAdapter));
+        let added = json!({
+            "type": "response.output_item.added",
+            "output_index": 0,
+            "item": { "type": "message", "id": "msg_1", "role": "assistant", "content": [] }
+        });
+        parser.step(&added, &added.to_string()).unwrap();
+        let delta = json!({
+            "type": "response.output_text.delta",
+            "item_id": "msg_1",
+            "delta": "hello"
+        });
+        assert!(!parser.step(&delta, &delta.to_string()).unwrap().is_empty());
+        let err = parser.step(&completed, &completed.to_string()).unwrap_err();
+        assert!(matches!(err.reason(), AiErrorReason::InvalidOutput { .. }));
+    }
+
+    #[test]
+    fn provider_failure_ignores_null_error_and_non_numeric_status() {
+        let provider = Provider::builder("fixture").api(api()).build().unwrap();
+        let req = Request::prompt(provider.try_model("model").unwrap(), "hi");
+        let parser = ParserState::new(&req, Arc::new(BaseAdapter));
+
+        let frame = json!({
+            "type": "response.failed",
+            "error": null,
+            "status": "failed",
+            "status_code": 429,
+            "response": {
+                "error": { "code": "rate_limit_exceeded", "message": "Slow down" }
+            }
+        });
+        let raw = frame.to_string();
+        let err = parser.provider_failure(frame.as_object().unwrap(), &raw, "fallback");
+        assert_eq!(err.message(), "rate_limit_exceeded: Slow down");
+        assert!(err.is_rate_limit());
+
+        let null_status = json!({
+            "type": "response.failed",
+            "status": null,
+            "status_code": 401,
+            "message": "nope"
+        });
+        let raw = null_status.to_string();
+        let err = parser.provider_failure(null_status.as_object().unwrap(), &raw, "fallback");
+        assert!(err.is_auth());
+    }
+
+    #[test]
+    fn effort_updates_respect_nested_capability_and_lower_configuration_update() {
+        use crate::provider::ModelDefinition;
+        use crate::schema::options::{Capabilities, ReasoningCapabilities, ReasoningEffort};
+
+        let provider = Provider::builder("fixture").api(api()).build().unwrap();
+        let def = ModelDefinition::default().capabilities(Capabilities {
+            reasoning: Some(ReasoningCapabilities {
+                updates: Some(true),
+                ..Default::default()
+            }),
+            ..Default::default()
+        });
+        let model = provider.try_model_with("model", def).unwrap();
+        assert!(
+            OpenResponsesProtocol.supports_effort_updates(&Request::prompt(model.clone(), "hi"))
+        );
+
+        // Matching final effort keeps markers, collapses consecutive ones, and uses first `previous`.
+        let mut req = Request::messages(
+            model.clone(),
+            [
+                Message::user("one"),
+                Message::effort(Some(ReasoningEffort::Medium), Some(ReasoningEffort::Low)),
+                Message::effort(Some(ReasoningEffort::High), Some(ReasoningEffort::Medium)),
+                Message::user("two"),
+            ],
+        );
+        req.native.insert("reasoningEffort".into(), json!("high"));
+        let body = encode_request_inner(&req, &BaseAdapter, &|_| None).unwrap();
+        assert_eq!(body["reasoning"], json!({ "effort": "low" }));
+        let items = body["input"].as_array().unwrap();
+        assert_eq!(items.len(), 3);
+        assert_eq!(
+            items[1],
+            json!({ "type": "configuration_update", "reasoning": { "effort": "high" } })
+        );
+
+        // `None` effort defaults to "medium" when matching an unset top-level effort.
+        let req_default = Request::messages(
+            model.clone(),
+            [
+                Message::user("one"),
+                Message::effort(None, Some(ReasoningEffort::High)),
+            ],
+        );
+        let body_default = encode_request_inner(&req_default, &BaseAdapter, &|_| None).unwrap();
+        assert_eq!(body_default["reasoning"], json!({ "effort": "high" }));
+        assert_eq!(
+            body_default["input"][1],
+            json!({ "type": "configuration_update", "reasoning": { "effort": "medium" } })
+        );
+
+        // Mismatching final effort strips markers and preserves the requested top-level effort.
+        let mut req_mismatch = Request::messages(
+            model,
+            [
+                Message::user("one"),
+                Message::effort(Some(ReasoningEffort::High), Some(ReasoningEffort::Low)),
+                Message::user("two"),
+            ],
+        );
+        req_mismatch
+            .native
+            .insert("reasoningEffort".into(), json!("low"));
+        let body_mismatch = encode_request_inner(&req_mismatch, &BaseAdapter, &|_| None).unwrap();
+        assert_eq!(body_mismatch["reasoning"], json!({ "effort": "low" }));
+        assert_eq!(body_mismatch["input"].as_array().unwrap().len(), 2);
     }
 }

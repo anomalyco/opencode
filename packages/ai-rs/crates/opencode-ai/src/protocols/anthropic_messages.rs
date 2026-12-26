@@ -20,8 +20,8 @@ use crate::client::RunOptions;
 use crate::error::{AiError, AiErrorReason, HttpContext, ProviderProblem, Result};
 use crate::protocols::anthropic_threads::{self, ThreadObserver};
 use crate::protocols::prepare::{
-    adds_tools, effort_update, fit_thinking_budget, parse_partial_json, reported_billing,
-    resolve_effort_updates, tools_update, wrap_system_update,
+    adds_tools, effort_update, fit_thinking_budget, reported_billing, resolve_effort_updates,
+    tools_update, wrap_system_update,
 };
 use crate::protocols::shared::{can_finalize_tools, flatten_tools, json_number_f64, sum_tokens};
 use crate::schema::events::{
@@ -521,7 +521,7 @@ fn parse_claude_version_at(rest: &str) -> Option<ClaudeVersion> {
 }
 
 pub fn supports_thinking_block_binding(request: &Request) -> bool {
-    if let Some(override_val) = request.model.capabilities().reasoning_block_binding {
+    if let Some(override_val) = request.model.capabilities().reasoning_block_binding() {
         return override_val;
     }
     claude_version(request.model.id())
@@ -563,10 +563,15 @@ pub fn api() -> Api {
 }
 
 /// Plain HTTP/SSE Messages API without Anthropic-only beta headers or message threads,
-/// used by compatible hosts (Moonshot, MiniMax).
-#[cfg(any(feature = "minimax", feature = "moonshot"))]
+/// used by compatible hosts (Moonshot, MiniMax, Vercel AI Gateway).
+#[cfg(any(
+    feature = "minimax",
+    feature = "moonshot",
+    feature = "vercel-ai-gateway"
+))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum VersionHeader {
+    #[cfg_attr(not(feature = "minimax"), allow(dead_code))]
     Send,
     Omit,
 }
@@ -582,12 +587,20 @@ pub(crate) fn api_plain(version_header: VersionHeader) -> Api {
     })
 }
 
-#[cfg(any(feature = "minimax", feature = "moonshot"))]
-struct PlainAnthropicMessagesProtocol {
-    version_header: VersionHeader,
+#[cfg(any(
+    feature = "minimax",
+    feature = "moonshot",
+    feature = "vercel-ai-gateway"
+))]
+pub(crate) struct PlainAnthropicMessagesProtocol {
+    pub(crate) version_header: VersionHeader,
 }
 
-#[cfg(any(feature = "minimax", feature = "moonshot"))]
+#[cfg(any(
+    feature = "minimax",
+    feature = "moonshot",
+    feature = "vercel-ai-gateway"
+))]
 impl LanguageProtocol for PlainAnthropicMessagesProtocol {
     fn id(&self) -> &'static str {
         ADAPTER
@@ -689,7 +702,7 @@ impl LanguageProtocol for AnthropicMessagesProtocol {
         if is_thinking_off_value(request.native.get("thinking")) {
             return false;
         }
-        if let Some(override_val) = request.model.capabilities().reasoning_updates {
+        if let Some(override_val) = request.model.capabilities().reasoning_updates() {
             return override_val;
         }
         let Some(v) = claude_version(request.model.id()) else {
@@ -742,7 +755,12 @@ impl LanguageProtocol for AnthropicMessagesProtocol {
         Box::pin(async move {
             let (response, observer) =
                 anthropic_threads::execute(request, compiled, executor, timeouts, options).await?;
-            Ok(decode_anthropic_stream(request, response, observer))
+            let http_ctx = crate::api::response_http_context(&response);
+            Ok(crate::api::guard_http_stream(
+                request,
+                decode_anthropic_stream(request, response, observer),
+                http_ctx,
+            ))
         })
     }
 }
@@ -1532,6 +1550,7 @@ fn lower_server_tool_result(part: &ToolResultPart, metadata_key: &str) -> Result
         .as_ref()
         .and_then(|m| m.get(metadata_key))
         .and_then(|m| m.get("result"))
+        .filter(|v| !v.is_null())
         .cloned()
         .unwrap_or_else(|| match &part.result {
             ToolResultValue::Json { value } => value.clone(),
@@ -1588,19 +1607,9 @@ fn lower_tool_result_content(part: &ToolResultPart, request: &Request) -> Result
 }
 
 fn tool_file_to_media(uri: Option<&str>, data: Option<&str>, mime: &str) -> Result<MediaAsset> {
-    if let Some(u) = uri {
-        if let Some(mut parsed) = MediaAsset::parse_data_url(u) {
-            parsed.media_type = mime.to_owned();
-            return Ok(parsed);
-        }
-        return Ok(MediaAsset::from_url(u).media_type(mime));
-    }
-    if let Some(b64) = data {
-        return Ok(MediaAsset::from_base64(b64, mime));
-    }
-    Err(AiError::invalid_request(
-        "Tool result file item must specify either `uri` or `data`",
-    ))
+    MediaAsset::from_tool_file(uri, data, mime).ok_or_else(|| {
+        AiError::invalid_request("Tool result file item must specify either `uri` or `data`")
+    })
 }
 
 fn is_http_url(value: &str) -> bool {
@@ -1733,7 +1742,11 @@ fn lower_media(
         if let Some(cc) = &cache_ctrl {
             obj.insert("cache_control".into(), cc.clone());
         }
-        if let Some(title) = options.title.as_deref().or(part.filename.as_deref()) {
+        if let Some(title) = options
+            .title
+            .as_deref()
+            .or_else(|| part.filename.as_deref().filter(|s| !s.is_empty()))
+        {
             obj.insert("title".into(), Value::String(title.to_owned()));
         }
         if let Some(ctx) = &options.context {
@@ -1745,7 +1758,7 @@ fn lower_media(
         Value::Object(obj)
     };
 
-    if let Some(file_id) = &options.file_id {
+    if let Some(file_id) = options.file_id.as_deref().filter(|s| !s.is_empty()) {
         let source = json!({ "type": "file", "file_id": file_id });
         return Ok(if mime.starts_with("image/") {
             build_image(source)
@@ -1802,7 +1815,7 @@ fn lower_media(
 
     Ok(build_image(json!({
         "type": "base64",
-        "media_type": part.media.media_type,
+        "media_type": mime,
         "data": b64,
     })))
 }
@@ -2230,6 +2243,7 @@ fn lower_messages(
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum DecodePhase {
     Reading,
+    Complete,
     Done,
 }
 
@@ -2398,8 +2412,15 @@ fn decode_anthropic_stream(
                 if let Some(ev) = pending.pop_front() {
                     return Some((Ok(ev), (sse, state, observer, pending, phase, include_raw)));
                 }
-                if phase == DecodePhase::Done {
-                    return None;
+                match phase {
+                    DecodePhase::Reading => {}
+                    DecodePhase::Complete => {
+                        if let Some(obs) = observer.as_ref() {
+                            obs.complete();
+                        }
+                        return None;
+                    }
+                    DecodePhase::Done => return None,
                 }
                 match sse.next().await {
                     Some(Ok(frame)) => {
@@ -2409,12 +2430,13 @@ fn decode_anthropic_stream(
                                     if let Some(obs) = observer.as_mut() {
                                         obs.observe(&raw_json);
                                     }
-                                    if include_raw {
+                                    let res = state.step_value(&raw_json, &frame.data);
+                                    if include_raw && res.is_ok() {
                                         pending.push_back(StreamEvent::Raw(RawEvent {
-                                            data: raw_json.clone(),
+                                            data: raw_json,
                                         }));
                                     }
-                                    state.step_value(&raw_json, &frame.data)
+                                    res
                                 }
                                 Err(_) => Err(state.invalid_event_raw(&frame.data)),
                             }
@@ -2422,7 +2444,14 @@ fn decode_anthropic_stream(
                             state.step_str(&frame.data)
                         };
                         match step_result {
-                            Ok(events) => pending.extend(events),
+                            Ok(events) => {
+                                pending.extend(events);
+                                // `message_stop` ends the reply: stop reading so a connection that
+                                // drops or stalls before the body closes cannot fail it.
+                                if state.saw_message_stop {
+                                    phase = DecodePhase::Complete;
+                                }
+                            }
                             Err(err) => {
                                 phase = DecodePhase::Done;
                                 return Some((
@@ -2439,14 +2468,7 @@ fn decode_anthropic_stream(
                             (sse, state, observer, pending, phase, include_raw),
                         ));
                     }
-                    None => {
-                        if state.saw_message_stop
-                            && let Some(obs) = observer.as_ref()
-                        {
-                            obs.complete();
-                        }
-                        return None;
-                    }
+                    None => return None,
                 }
             }
         },
@@ -2938,13 +2960,11 @@ impl ParserState {
                     && let Some(OpenBlock::Tool(tool)) = self.blocks.get_mut(&idx)
                 {
                     tool.input.push_str(&partial);
-                    let parsed = parse_partial_json(&tool.input);
                     events.push(StreamEvent::ToolInputDelta(ToolInputDeltaEvent {
                         id: tool.id.clone(),
                         name: tool.name.clone(),
                         namespace: None,
                         text: partial.into_owned(),
-                        input: Some(parsed),
                     }));
                 }
             }
@@ -3701,5 +3721,177 @@ mod tests {
             })
         );
         assert_eq!(claude_version("gpt-5"), None);
+    }
+
+    fn test_request() -> Request {
+        let model = crate::provider::Provider::builder("anthropic")
+            .base_url("https://api.anthropic.com/v1")
+            .api(api())
+            .build_builtin()
+            .try_model("claude-sonnet-4-6")
+            .unwrap();
+        Request::prompt(model, "hi")
+    }
+
+    #[test]
+    fn tool_file_to_media_treats_bare_base64_uri_as_inline() {
+        let req = test_request();
+        let img = tool_file_to_media(Some("AQID"), None, "image/png").unwrap();
+        let img_block = lower_media(&MediaPart::new(img), &req, None).unwrap();
+        assert_eq!(
+            img_block["source"],
+            json!({ "type": "base64", "media_type": "image/png", "data": "AQID" })
+        );
+
+        let vid = tool_file_to_media(Some("AQID"), None, "video/mp4").unwrap();
+        let vid_block = lower_media(&MediaPart::new(vid), &req, None).unwrap();
+        assert_eq!(
+            vid_block["source"],
+            json!({ "type": "base64", "media_type": "video/mp4", "data": "AQID" })
+        );
+
+        let url = tool_file_to_media(Some("https://example.com/a.png"), None, "image/png").unwrap();
+        assert!(matches!(url.source, MediaSource::Url { .. }));
+    }
+
+    #[test]
+    fn lower_media_lowercases_inline_image_media_type() {
+        let req = test_request();
+        let part = MediaPart::new(MediaAsset::from_base64("AQID", "image/PNG"));
+        let block = lower_media(&part, &req, None).unwrap();
+        assert_eq!(
+            block["source"],
+            json!({ "type": "base64", "media_type": "image/png", "data": "AQID" })
+        );
+    }
+
+    #[test]
+    fn lower_server_tool_result_falls_back_when_native_result_is_null() {
+        let mut inner = Map::new();
+        inner.insert("result".into(), Value::Null);
+        let mut native = NativeMetadata::new();
+        native.insert("anthropic".into(), inner);
+        let part = ToolResultPart::new(
+            "srvtoolu_1",
+            "web_search",
+            ToolResultValue::Json {
+                value: json!([{ "type": "web_search_result", "url": "https://example.com" }]),
+            },
+        )
+        .provider_executed(true)
+        .native(native);
+        let block = lower_server_tool_result(&part, "anthropic").unwrap();
+        assert_eq!(
+            block["content"],
+            json!([{ "type": "web_search_result", "url": "https://example.com" }])
+        );
+    }
+
+    #[test]
+    fn lower_media_ignores_empty_filename_and_file_id() {
+        let req = test_request();
+        let mut inner = Map::new();
+        inner.insert("file_id".into(), Value::String(String::new()));
+        let mut native = NativeMetadata::new();
+        native.insert("anthropic".into(), inner);
+
+        let mut part = MediaPart::new(MediaAsset::from_base64("JVBERi0=", "application/pdf"));
+        part.filename = Some(String::new());
+        part.native = Some(native);
+        let block = lower_media(&part, &req, None).unwrap();
+        assert_eq!(block.get("title"), None);
+        assert_eq!(
+            block["source"],
+            json!({ "type": "base64", "media_type": "application/pdf", "data": "JVBERi0=" })
+        );
+
+        let mut titled = Map::new();
+        titled.insert("title".into(), Value::String(String::new()));
+        let mut titled_native = NativeMetadata::new();
+        titled_native.insert("anthropic".into(), titled);
+        part.native = Some(titled_native);
+        let block = lower_media(&part, &req, None).unwrap();
+        assert_eq!(block.get("title"), Some(&json!("")));
+    }
+
+    #[test]
+    fn stops_reading_at_message_stop() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::task::Poll;
+
+        use bytes::Bytes;
+        use futures_util::FutureExt;
+
+        use crate::error::{AiErrorReason, TransportOperation, TransportType};
+        use crate::provider::Provider;
+
+        let payload = concat!(
+            "event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"usage\":{\"input_tokens\":5}}}\n\n",
+            "event: content_block_start\ndata: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"text\",\"text\":\"\"}}\n\n",
+            "event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"Hello\"}}\n\n",
+            "event: content_block_stop\ndata: {\"type\":\"content_block_stop\",\"index\":0}\n\n",
+            "event: message_delta\ndata: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"},\"usage\":{\"output_tokens\":1}}\n\n",
+            "event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n",
+        );
+
+        let model = Provider::builder("anthropic")
+            .api(api())
+            .build()
+            .unwrap()
+            .try_model("claude-sonnet-4-5")
+            .unwrap();
+
+        for include_raw in [false, true] {
+            for stall in [false, true] {
+                let polls = Arc::new(AtomicUsize::new(0));
+                let seen = Arc::clone(&polls);
+                let body = futures_util::stream::poll_fn(move |_cx| {
+                    let step = seen.fetch_add(1, Ordering::SeqCst);
+                    if step == 0 {
+                        return Poll::Ready(Some(Ok(Bytes::from_static(payload.as_bytes()))));
+                    }
+                    if stall {
+                        return Poll::Pending;
+                    }
+                    Poll::Ready(Some(Err(AiError::new(
+                        AiErrorReason::Network {
+                            transport: TransportType::Http,
+                            operation: TransportOperation::Read,
+                            url: None,
+                            phase: None,
+                            delivery: None,
+                            recovery: None,
+                        },
+                        "connection reset",
+                    ))))
+                });
+
+                let mut req = Request::prompt(model.clone(), "hi");
+                req.include_raw = include_raw;
+                let response = ExecutedResponse {
+                    url: "https://api.anthropic.test/v1/messages".to_owned(),
+                    status: 200,
+                    headers: BTreeMap::new(),
+                    body: Box::pin(body),
+                };
+
+                let events: Vec<_> = decode_anthropic_stream(&req, response, None)
+                    .collect::<Vec<_>>()
+                    .now_or_never()
+                    .expect("stream must finish without polling past message_stop")
+                    .into_iter()
+                    .collect::<Result<Vec<_>>>()
+                    .expect("post-message_stop error must not fail the reply");
+
+                assert_eq!(polls.load(Ordering::SeqCst), 1);
+                assert!(
+                    matches!(
+                        events.last(),
+                        Some(StreamEvent::Finish(finish)) if finish.finish.reason == FinishReason::Stop
+                    ),
+                    "expected trailing Finish(Stop), got {events:?}"
+                );
+            }
+        }
     }
 }

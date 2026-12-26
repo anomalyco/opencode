@@ -29,7 +29,7 @@ const layer = (ref: Ref) =>
       // Location.node builds alongside FileSystem.node, so avoid creating or unarchiving
       // a Project row for a local path that FileSystem.node is about to reject.
       const persist = ref.workspaceID !== undefined || (local && (yield* fs.isDir(ref.directory)))
-      const resolved = yield* project.resolve(ref.directory, { persist, local })
+      const resolved = yield* project.resolve(ref.directory, { persist, local, workspaceID: ref.workspaceID })
       return Service.of({
         directory: ref.directory,
         workspaceID: ref.workspaceID,

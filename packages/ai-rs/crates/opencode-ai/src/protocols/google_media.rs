@@ -55,9 +55,9 @@ pub struct GeminiUsageMetadata {
     #[serde(rename = "totalTokenCount")]
     pub total_token_count: Option<u64>,
     #[serde(rename = "promptTokensDetails", default)]
-    pub prompt_tokens_details: Option<Vec<Value>>,
+    pub prompt_tokens_details: Option<Value>,
     #[serde(rename = "candidatesTokensDetails", default)]
-    pub candidates_tokens_details: Option<Vec<Value>>,
+    pub candidates_tokens_details: Option<Value>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -177,8 +177,20 @@ impl GeminiMetadata {
                 source: UsageCostSource::Provider,
             });
 
-        let prompt_details = parse_modality_details(parsed.prompt_tokens_details.as_deref());
-        let cand_details = parse_modality_details(parsed.candidates_tokens_details.as_deref());
+        let prompt_details = parse_modality_details(
+            parsed
+                .prompt_tokens_details
+                .as_ref()
+                .and_then(Value::as_array)
+                .map(Vec::as_slice),
+        );
+        let cand_details = parse_modality_details(
+            parsed
+                .candidates_tokens_details
+                .as_ref()
+                .and_then(Value::as_array)
+                .map(Vec::as_slice),
+        );
 
         let native = raw
             .as_object()
@@ -349,7 +361,12 @@ pub fn media_part(route_id: &str, asset: &MediaAsset) -> Result<Value> {
     let file_uri = match &asset.source {
         MediaSource::Url { url }
             if asset.kind() == MediaKind::Video
-                && (url.starts_with("http://") || url.starts_with("https://")) =>
+                && (url
+                    .get(..7)
+                    .is_some_and(|p| p.eq_ignore_ascii_case("http://"))
+                    || url
+                        .get(..8)
+                        .is_some_and(|p| p.eq_ignore_ascii_case("https://"))) =>
         {
             Some(url.clone())
         }
@@ -369,4 +386,42 @@ pub fn media_part(route_id: &str, asset: &MediaAsset) -> Result<Value> {
     Ok(serde_json::json!({
         "inlineData": { "mimeType": asset.media_type.to_ascii_lowercase(), "data": b64 }
     }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn malformed_token_details_do_not_drop_usage() {
+        let meta = GeminiMetadata {
+            usage: Some(serde_json::json!({
+                "promptTokenCount": 12,
+                "candidatesTokenCount": 5,
+                "totalTokenCount": 17,
+                "promptTokensDetails": "not-an-array",
+                "candidatesTokensDetails": { "modality": "AUDIO" }
+            })),
+            ..GeminiMetadata::default()
+        };
+        let usage = meta.to_usage("google").expect("usage preserved");
+        assert_eq!(usage.input_tokens, Some(12));
+        assert_eq!(usage.output_tokens, Some(5));
+        assert_eq!(usage.total_tokens, Some(17));
+        assert!(usage.audio.is_none());
+    }
+
+    #[cfg(feature = "transcription")]
+    #[test]
+    fn media_part_accepts_case_insensitive_http_video_urls_and_multibyte_safely() {
+        let asset = MediaAsset::from_url("HTTPS://example.com/clip.mp4").media_type("video/mp4");
+        let part = media_part("google/transcription", &asset).expect("fileData");
+        assert_eq!(
+            part["fileData"]["fileUri"].as_str(),
+            Some("HTTPS://example.com/clip.mp4")
+        );
+
+        let non_ascii = MediaAsset::from_url("éééééééé").media_type("video/mp4");
+        assert!(media_part("google/transcription", &non_ascii).is_err());
+    }
 }

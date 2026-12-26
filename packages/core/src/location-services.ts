@@ -3,7 +3,6 @@ import {
   Deferred,
   Duration,
   Effect,
-  Equal,
   Exit,
   Fiber,
   Layer,
@@ -227,13 +226,12 @@ export function buildLocationServiceMap(
         contextEffectOption: (ref) =>
           Effect.suspend(() => (reentrant() ? Effect.die(reentrantError()) : inner.contextEffectOption(at(ref)))),
         cachedContexts: (ref) => {
-          const target = LocationServiceMap.canonical(ref)
           return Effect.suspend(() =>
             reentrant()
               ? Effect.die(reentrantError())
               : Effect.flatMap(cached, (keys) =>
                   Effect.forEach(
-                    keys.filter((key) => Equal.equals(key.ref, target)),
+                    keys.filter((key) => LocationServiceMap.equal(key.ref, ref)),
                     // Isolate failures/defects per key so one broken sibling never kills a sweep or hides a healthy one.
                     (key) =>
                       inner.contextEffectOption(key).pipe(Effect.catchCause(() => Effect.succeed(Option.none()))),
@@ -242,20 +240,15 @@ export function buildLocationServiceMap(
                 ),
           )
         },
-        invalidate: (ref) => {
-          const target = LocationServiceMap.canonical(ref)
-          return Effect.flatMap(cached, (keys) => evictAll(keys.filter((key) => Equal.equals(key.ref, target))))
-        },
+        invalidate: (ref) =>
+          Effect.flatMap(cached, (keys) => evictAll(keys.filter((key) => LocationServiceMap.equal(key.ref, ref)))),
         reload: Effect.gen(function* () {
           const keys = yield* cached
           yield* evictAll(keys)
           yield* LocationServiceMap.settle(keys.map(contextEffect))
         }),
         keys: Effect.map(cached, (keys) => Array.from(MutableHashSet.fromIterable(keys.map((key) => key.ref)))),
-        has: (ref) => {
-          const target = LocationServiceMap.canonical(ref)
-          return Effect.map(cached, (keys) => keys.some((key) => Equal.equals(key.ref, target)))
-        },
+        has: (ref) => Effect.map(cached, (keys) => keys.some((key) => LocationServiceMap.equal(key.ref, ref))),
         instances: (build) =>
           Effect.sync(() => {
             const owner = privateBuilds.push(build) - 1

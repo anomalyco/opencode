@@ -7,7 +7,9 @@ import { AIError, withContext, decodeTimeout, parseTimeouts, timeoutConfig } fro
 import type { LLMRequest } from "../../schema/index.js"
 import type {
   ChannelCheckpoint,
+  ChannelCreate,
   ChannelObservation,
+  WebSocketChannelDriver,
   WebSocketChannelExchange,
   WebSocketChannelExecution,
   WebSocketChannelExecutor,
@@ -293,6 +295,121 @@ export const make = Effect.fn("WebSocketPool.make")(function* (settings: Setting
 
   const fallback = (exchange: WebSocketChannelExchange) => ({ frames: exchange.fallback(), complete: Effect.void })
 
+  // Built outside `start`'s generator so stream closures and the scope finalizer do not retain
+  // `start`'s frame (the serialized outbound `create.message`, `message`, or `exchange`).
+  const receive = (
+    owner: State,
+    socket: Connection,
+    active: Active,
+    url: string,
+    driver: WebSocketChannelDriver,
+    request: LLMRequest | undefined,
+    observed: ChannelCreate,
+    idleTimeout: Duration.Duration,
+    onFallback: (() => Stream.Stream<string, AIError>) | undefined,
+  ) => {
+    let terminal: ChannelObservation | undefined
+    let settled = false
+    const token = {}
+    // Runs when the frames end, or when the call stops before reading them, so the socket is never left half-used.
+    const settle = Effect.suspend(() => {
+      if (settled) return Effect.void
+      settled = true
+      return Effect.gen(function* () {
+        if (socket.active === active) socket.active = undefined
+        const pending = yield* Queue.size(active.queue)
+        yield* Queue.shutdown(active.queue)
+        if (terminal && pending === 0) {
+          owner.streamFailures = 0
+          yield* emit(owner, "terminal", { type: terminal.type })
+          if (terminal.type === "rejected") yield* emit(owner, "rejection", { recovery: terminal.recovery })
+          // The Codex backend stops serving a connection after any error frame: the next request is never answered
+          // and the socket dies with 1006. Drop the socket after every error so retries never race that.
+          if (terminal.type !== "completed" && terminal.type !== "incomplete") yield* retire(owner, socket)
+          return
+        }
+        yield* emit(owner, "cancellation")
+        socket.checkpoint = socket.pending = undefined
+        yield* retire(
+          owner,
+          socket,
+          terminal
+            ? readError("WebSocket data arrived after the terminal event", "idle-data", url, "accepted")
+            : readError(
+                "Session WebSocket exchange did not reach a terminal event",
+                "incomplete",
+                url,
+                active.delivery === "provider-observed" ? "accepted" : "ambiguous",
+              ),
+        )
+      })
+    })
+    const frames = Stream.fromQueue(active.queue).pipe(
+      Stream.timeoutOrElse({
+        duration: idleTimeout,
+        orElse: () =>
+          Stream.fail(
+            readError(
+              "Timed out waiting for WebSocket data",
+              "idle-timeout",
+              url,
+              active.delivery === "provider-observed" ? "accepted" : "ambiguous",
+            ),
+          ),
+      }),
+      Stream.mapEffect((frame) => {
+        // Once a frame arrives, the reader has moved delivery past "send-attempted", so a 1009 close is never "rejected".
+        onFallback = undefined
+        return settings.onReceive?.({ session: owner.session, request, frame }) ?? Effect.succeed(frame)
+      }),
+      Stream.mapEffect((frame) => driver.observe(observed, frame)),
+      Stream.tap((observation) =>
+        Effect.sync(() => {
+          if (observation.type === "frame") return
+          terminal = observation
+          active.delivery = "terminal"
+          const staged = observation.type === "completed" ? observation.checkpoint : undefined
+          if (staged) {
+            socket.pending = { token, checkpoint: staged }
+            return
+          }
+          socket.checkpoint = undefined
+        }),
+      ),
+      Stream.takeUntil((observation) => observation.type !== "frame"),
+      Stream.mapEffect((observation) =>
+        "frame" in observation ? Effect.succeed(observation.frame) : Effect.fail(observation.error),
+      ),
+      Stream.ensuring(settle),
+      Stream.catch((error) => {
+        const runFallback = onFallback
+        onFallback = undefined
+        if (
+          !runFallback ||
+          error.reason._tag !== "Network" ||
+          error.reason.code !== "1009" ||
+          error.reason.delivery !== "rejected"
+        )
+          return Stream.fail(error)
+        if (fallbackMode === "sticky") owner.httpFallback = true
+        return Stream.unwrap(
+          Effect.logWarning("session websocket request too large; using http", {
+            sessionTransport: "websocket",
+            phase: "close",
+            delivery: "rejected",
+            code: error.reason.code,
+          }).pipe(Effect.andThen(emit(owner, "fallback", { reason: "message-too-large" })), Effect.as(runFallback())),
+        )
+      }),
+    )
+    const complete = Effect.sync(() => {
+      if (owner.socket !== socket || socket.pending?.token !== token) return
+      socket.checkpoint = socket.pending.checkpoint
+      socket.pending = undefined
+    })
+    return { frames, complete, finalizer: () => settle }
+  }
+
   const start = Effect.fn("WebSocketPool.start")(function* (
     owner: State,
     input: WebSocketChannelExchange,
@@ -388,47 +505,6 @@ export const make = Effect.fn("WebSocketPool.make")(function* (settings: Setting
     })
     const active: Active = { queue: yield* Queue.unbounded<string, AIError>(), delivery: "send-attempted" }
     socket.active = active
-    let terminal: ChannelObservation | undefined
-    let settled = false
-    const token = {}
-    // Runs when the frames end, or when the call stops before reading them, so the socket is never left half-used.
-    const settle = Effect.suspend(() => {
-      if (settled) return Effect.void
-      settled = true
-      return Effect.gen(function* () {
-        if (socket.active === active) socket.active = undefined
-        const pending = yield* Queue.size(active.queue)
-        yield* Queue.shutdown(active.queue)
-        if (terminal && pending === 0) {
-          owner.streamFailures = 0
-          yield* emit(owner, "terminal", { type: terminal.type })
-          if (terminal.type === "rejected") yield* emit(owner, "rejection", { recovery: terminal.recovery })
-          // The Codex backend stops serving a connection after any error frame: the next request is never answered
-          // and the socket dies with 1006. Drop the socket after every error so retries never race that.
-          if (terminal.type !== "completed" && terminal.type !== "incomplete") yield* retire(owner, socket)
-          return
-        }
-        yield* emit(owner, "cancellation")
-        socket.checkpoint = socket.pending = undefined
-        yield* retire(
-          owner,
-          socket,
-          terminal
-            ? readError(
-                "WebSocket data arrived after the terminal event",
-                "idle-data",
-                exchange.connect.url,
-                "accepted",
-              )
-            : readError(
-                "Session WebSocket exchange did not reach a terminal event",
-                "incomplete",
-                exchange.connect.url,
-                active.delivery === "provider-observed" ? "accepted" : "ambiguous",
-              ),
-        )
-      })
-    })
     const sent = yield* socket.channel.send(message).pipe(
       Effect.withSpan("WebSocketPool.send"),
       Effect.onInterrupt(() => retire(owner, socket)),
@@ -449,73 +525,24 @@ export const make = Effect.fn("WebSocketPool.make")(function* (settings: Setting
       yield* streamFailure(owner)
       return yield* annotateTransportError(failure, { phase: "send", delivery: "ambiguous" })
     }
-    yield* Effect.addFinalizer(() => settle)
-    yield* emit(owner, "send")
-
     // The request's chunk timeout; reasoning models can stream nothing for several minutes while still working.
     const idleTimeout =
       idleLimit ?? (timeoutConfig(requestTimeout).chunk === undefined ? IDLE_TIMEOUT : parsedTimeouts.chunk)
-    const frames = Stream.fromQueue(active.queue).pipe(
-      Stream.timeoutOrElse({
-        duration: idleTimeout,
-        orElse: () =>
-          Stream.fail(
-            readError(
-              "Timed out waiting for WebSocket data",
-              "idle-timeout",
-              exchange.connect.url,
-              active.delivery === "provider-observed" ? "accepted" : "ambiguous",
-            ),
-          ),
-      }),
-      Stream.mapEffect(
-        (frame) =>
-          settings.onReceive?.({ session: owner.session, request: exchange.request, frame }) ?? Effect.succeed(frame),
-      ),
-      Stream.mapEffect((frame) => exchange.driver.observe(create, frame)),
-      Stream.tap((observation) =>
-        Effect.sync(() => {
-          if (observation.type === "frame") return
-          terminal = observation
-          active.delivery = "terminal"
-          const staged = observation.type === "completed" ? observation.checkpoint : undefined
-          if (staged) socket.pending = { token, checkpoint: staged }
-          else socket.checkpoint = undefined
-        }),
-      ),
-      Stream.takeUntil((observation) => observation.type !== "frame"),
-      Stream.mapEffect((observation) =>
-        "frame" in observation ? Effect.succeed(observation.frame) : Effect.fail(observation.error),
-      ),
-      Stream.ensuring(settle),
-      Stream.catch((error) => {
-        if (
-          fallbackMode === "never" ||
-          error.reason._tag !== "Network" ||
-          error.reason.code !== "1009" ||
-          error.reason.delivery !== "rejected"
-        )
-          return Stream.fail(error)
-        if (fallbackMode === "sticky") owner.httpFallback = true
-        return Stream.unwrap(
-          Effect.logWarning("session websocket request too large; using http", {
-            sessionTransport: "websocket",
-            phase: "close",
-            delivery: "rejected",
-            code: error.reason.code,
-          }).pipe(
-            Effect.andThen(emit(owner, "fallback", { reason: "message-too-large" })),
-            Effect.as(exchange.fallback()),
-          ),
-        )
-      }),
+    const execution = receive(
+      owner,
+      socket,
+      active,
+      exchange.connect.url,
+      exchange.driver,
+      settings.onReceive ? exchange.request : undefined,
+      // Drivers only inspect `mode` when observing frames; drop the serialized payload after send.
+      { message: "", mode: create.mode },
+      idleTimeout,
+      fallbackMode === "never" ? undefined : exchange.fallback,
     )
-    const complete = Effect.sync(() => {
-      if (owner.socket !== socket || socket.pending?.token !== token) return
-      socket.checkpoint = socket.pending.checkpoint
-      socket.pending = undefined
-    })
-    return { frames, complete, http: socket.channel.http }
+    yield* Effect.addFinalizer(execution.finalizer)
+    yield* emit(owner, "send")
+    return { frames: execution.frames, complete: execution.complete, http: socket.channel.http }
   })
 
   const bind = (options: Options): WebSocketChannelExecutor => {

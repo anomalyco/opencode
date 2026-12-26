@@ -43,32 +43,19 @@ use super::row_motion::fold;
 /// Side tab arriving (⇧⌘T reopen, a pin, a section) or leaving: fades in or out where it is
 /// (`row_motion::fade`) while its slot folds in lockstep with siblings gliding, or instant under
 /// Reduce Motion.
-fn tab_transition(reduced_motion: bool) -> rune::Transition {
+pub(super) fn tab_transition(reduced_motion: bool) -> rune::Transition {
     super::row_motion::fade(reduced_motion).hold_layout()
 }
 
-/// Applies a row's presence transition. Inside a scroll-virtualized band (`virtual_band`), mounts
-/// its subtree whole and retires immediately without holding flex layout, matching `TabStrip`.
-fn apply_row_transition(row: El, reduced_motion: bool, virtual_band: bool) -> El {
-    if virtual_band {
-        row.mount_whole().transition(rune::Transition::none())
-    } else {
-        row.transition(tab_transition(reduced_motion))
-    }
-}
-
-/// A row in a section, in either sort: glides on `GLIDE` and fades in or out where it is
-/// (or mounts whole and retires immediately when `virtual_band` is active).
-pub(crate) fn row_slot(s: &App, row: El, virtual_band: bool) -> El {
-    apply_row_transition(row.motion(GLIDE), *s.appearance_state.reduced_motion, virtual_band)
+/// A row in a section, in either sort: glides on `GLIDE` and fades in or out where it is.
+pub(crate) fn row_slot(s: &App, row: El) -> El {
+    row.motion(GLIDE).transition(tab_transition(*s.appearance_state.reduced_motion))
 }
 
 /// A section's block, in either sort: its header over its rows' group, gliding on `GLIDE`.
 /// `rows` is `None` while folded, so the group wipes shut as one and the blocks below glide up.
 /// When `rail` is `Some(color)`, rows indent to the leading-icon header's text spine with a 1 pt
-/// vertical guide rail centered under the 16 pt icon. When `virtual_band` is active, the block
-/// mounts whole and retires immediately without holding flex layout, while user-toggled folds on a
-/// mounted block keep `fold`.
+/// vertical guide rail centered under the 16 pt icon.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn section_block(
     s: &App,
@@ -79,16 +66,15 @@ pub(crate) fn section_block(
     created: bool,
     rows_top: f32,
     rail: Option<Color>,
-    virtual_band: bool,
 ) -> El {
     let reduced_motion = *s.appearance_state.reduced_motion;
-    let block = with_prefixed_key("sec-block-", id, |k| col().key(k)).w_full().mt(above).radius(6.0).motion(GLIDE);
-    let block = if virtual_band {
-        block.mount_whole().transition(rune::Transition::none())
-    } else {
-        block.transition(block_transition(reduced_motion))
-    }
-    .children(header);
+    let block = with_prefixed_key("sec-block-", id, |k| col().key(k))
+        .w_full()
+        .mt(above)
+        .radius(6.0)
+        .motion(GLIDE)
+        .transition(block_transition(reduced_motion))
+        .children(header);
     let Some(rows) = rows else { return block };
     block.child(
         with_prefixed_key("sec-rows-", id, |k| rows_column(rows_top, rail).key(k))
@@ -181,10 +167,9 @@ pub(crate) fn list(s: &App, p: &Pal, lead: Option<El>) -> El {
         && (laid.entries.len() > rune_kit::shell::BAND_PAST
             || total_visible_tabs > rune_kit::shell::BAND_PAST))
         .then(|| visible_band(live));
-    let virtual_band = band.is_some();
-    live.banded.set(virtual_band);
-    let row_ctx = row::RowCtx::new(s, p, show_hints, virtual_band);
-    if virtual_band {
+    live.banded.set(band.is_some());
+    let row_ctx = row::RowCtx::new(s, p, show_hints);
+    if band.is_some() {
         let _ = s.kernel.slots.get(&sec::BAND_FOCUS);
     }
     let menus = s.kernel.slots.get(&crate::session_menu::MENUS);
@@ -324,7 +309,7 @@ pub(crate) fn list(s: &App, p: &Pal, lead: Option<El>) -> El {
                     rows = Some(rows_out);
                 }
                 let rail = grouped.then_some(p.border_muted);
-                let mut block = section_block(s, &section.id, above, Some(header), rows, created, REACH, rail, virtual_band);
+                let mut block = section_block(s, &section.id, above, Some(header), rows, created, REACH, rail);
                 // Vertical spacing matches `model::measure` so overlay drag stays locked.
                 if after > 0.0 {
                     block = block.mb(after);

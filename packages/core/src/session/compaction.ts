@@ -28,6 +28,7 @@ import type { SessionContext } from "./context.js"
 import { SessionEvent } from "./event.js"
 import { SessionHistory } from "./history.js"
 import type { SessionMessage } from "./message.js"
+import type { SessionSchema } from "./schema.js"
 import { SessionModelRequest } from "./model-request.js"
 import { SessionRunnerModel } from "./runner/model.js"
 import { SessionRunnerRetry } from "./runner/retry.js"
@@ -619,8 +620,7 @@ export const layer = Layer.effect(
       const send = (request: LLMRequest) => {
         if (ai.canCompact(request, { mechanism: "trigger" })) {
           return Effect.gen(function* () {
-            const history = yield* SessionHistory.load(db, context.session.id, "local").pipe(Effect.orDie)
-            const retained = recentUserMessages(history, context.model, keep)
+            const retained = yield* retainedUserMessages(db, context.session.id, context.model, keep)
             const response = yield* llm
               .compact(request, { ...prepared.options, mechanism: "trigger" })
               .pipe(Effect.provideContext(prepared.context ?? Context.empty()))
@@ -889,7 +889,8 @@ export const layer = Layer.effect(
      * The output limit leaves room for `budget`, the most `deliver` sends. The request prepared here can be larger
      * when the conversation overshot the threshold, and is only shrunk to fit after hooks have seen it, so sizing the
      * output to it would leave next to no room. A prompt the estimate undersells is rejected and shrunk like any
-     * other.
+     * other. A buffer under `RESERVE_MIN` still leaves `RESERVE_MIN` for the summary, as `calculateCeiling` does by
+     * default, so a small buffer does not become the summary's output limit.
      */
     const prepare = (
       context: SessionContext.Loaded,
@@ -906,7 +907,7 @@ export const layer = Layer.effect(
         system: base.system,
         messages: base.messages,
         webSocket,
-        inputTokens: { measured: budget, estimated: 0 },
+        inputTokens: { measured: Math.min(budget, summaryRoom(context.model.limit)), estimated: 0 },
       })
     }
 
@@ -1173,16 +1174,48 @@ export const recentUserMessages = (
   model: Pick<SessionContext.Loaded["model"], "ref" | "capabilities" | "model">,
   keep: number,
 ) => {
-  const users = messages.filter(isTaskInput).map((message) => ({ ...message, skills: undefined }))
-  const sendable = SessionModelRequest.boundMedia(
-    SessionModelRequest.unsupportedParts(
-      toLLMMessages(users, model.ref),
-      model.capabilities,
-      model.model.provider,
-      model.model.api.name,
-    ),
-  )
+  if (keep <= 0) return []
+  const sendable = SessionModelRequest.boundMedia(taskInputMessages(messages, model))
   return sendable.slice(oldestToDrop(sendable, estimateMessage, keep))
+}
+
+/**
+ * {@link recentUserMessages} over the session's original transcript, read newest first only until older messages
+ * would fall outside `keep`, so a long session is not loaded whole.
+ */
+const retainedUserMessages = Effect.fnUntraced(function* (
+  db: Database.Interface["db"],
+  sessionID: SessionSchema.ID,
+  model: Pick<SessionContext.Loaded["model"], "ref" | "capabilities" | "model">,
+  keep: number,
+) {
+  if (keep <= 0) return []
+  let converted: ReadonlyArray<Message> = []
+  let cursor: SessionHistory.TaskInputsCursor | undefined
+  // Pages double, so a few large messages read little and many small ones take few queries;
+  // capping at 128 limits how many extra attachments one page hydrates before `keep` is checked.
+  for (let limit = 8; ; limit = Math.min(limit * 2, 128)) {
+    const page = yield* SessionHistory.taskInputs(db, sessionID, limit, cursor).pipe(Effect.orDie)
+    // `toLLMMessages` and `unsupportedParts` are per-message, so convert only the new page before bounding media.
+    converted = [...taskInputMessages(page.messages, model), ...converted]
+    const sendable = SessionModelRequest.boundMedia(converted)
+    const start = oldestToDrop(sendable, estimateMessage, keep)
+    if (start > 0 || page.next === undefined) return sendable.slice(start)
+    cursor = page.next
+  }
+})
+
+const taskInputMessages = (
+  messages: ReadonlyArray<SessionMessage.Info>,
+  model: Pick<SessionContext.Loaded["model"], "ref" | "capabilities" | "model">,
+) => {
+  const users = messages.filter(isTaskInput).map((message) => ({ ...message, skills: undefined }))
+  return SessionModelRequest.unsupportedParts(
+    toLLMMessages(users, model.ref),
+    model.capabilities,
+    model.model.provider,
+    model.model.api.name,
+  )
 }
 
 const total = (estimate: Estimate) => estimate.measured + estimate.estimated

@@ -2,6 +2,7 @@
 import { CliRenderEvents, RGBA, type TerminalColors } from "@opentui/core"
 import { testRender } from "@opentui/solid"
 import { expect, test } from "bun:test"
+import { onCleanup } from "solid-js"
 import { resolveThemeDocument } from "@opencode/theme/tui"
 import { ConfigProvider, useConfig, type Info } from "../../src/config"
 import { ThemeProvider, useTheme, useThemes } from "../../src/context/theme"
@@ -179,5 +180,67 @@ test("removing theme or theme.name from config reverts to opencode", async () =>
     expect(theme.background.base.equals(opencodeLight)).toBeTrue()
   } finally {
     app.renderer.destroy()
+  }
+})
+
+test("mounting a second ThemeProvider does not unmount or overwrite the first", async () => {
+  await using firstDir = await tmpdir()
+  await using secondDir = await tmpdir()
+  const firstSettings: Info = { theme: { name: "gruvbox", mode: "light" } }
+  const secondSettings: Info = { theme: { name: "opencode", mode: "dark" } }
+  const pending = Promise.withResolvers<Record<string, never>>()
+  let firstThemes!: ReturnType<typeof useThemes>
+  let cleanups = 0
+  function FirstProbe() {
+    firstThemes = useThemes()
+    onCleanup(() => {
+      cleanups++
+    })
+    return null
+  }
+  const first = await testRender(
+    () => (
+      <TestTuiContexts paths={{ state: firstDir.path }}>
+        <ConfigProvider
+          config={createTuiResolvedConfig(firstSettings)}
+          service={{ get: async () => firstSettings, update: async () => firstSettings }}
+        >
+          <ThemeProvider mode="light" source={emptyThemeSource}>
+            <FirstProbe />
+          </ThemeProvider>
+        </ConfigProvider>
+      </TestTuiContexts>
+    ),
+    { width: 20, height: 2 },
+  )
+  let second: Awaited<ReturnType<typeof testRender>> | undefined
+  try {
+    await first.renderOnce()
+    expect(firstThemes.selected).toBe("gruvbox")
+    expect(firstThemes.mode()).toBe("light")
+
+    second = await testRender(
+      () => (
+        <TestTuiContexts paths={{ state: secondDir.path }}>
+          <ConfigProvider
+            config={createTuiResolvedConfig(secondSettings)}
+            service={{ get: async () => secondSettings, update: async () => secondSettings }}
+          >
+            <ThemeProvider mode="dark" source={{ discover: () => pending.promise }}>
+              <box />
+            </ThemeProvider>
+          </ConfigProvider>
+        </TestTuiContexts>
+      ),
+      { width: 20, height: 2 },
+    )
+    expect(cleanups).toBe(0)
+    expect(firstThemes.ready).toBeTrue()
+    expect(firstThemes.selected).toBe("gruvbox")
+    expect(firstThemes.mode()).toBe("light")
+  } finally {
+    pending.resolve({})
+    second?.renderer.destroy()
+    first.renderer.destroy()
   }
 })

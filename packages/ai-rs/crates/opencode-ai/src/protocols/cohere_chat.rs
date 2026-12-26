@@ -346,12 +346,13 @@ impl LanguageProtocol for CohereChatProtocol {
                             } else {
                                 match serde_json::from_str::<Value>(&frame.data) {
                                     Ok(raw_json) => {
-                                        if include_raw {
+                                        let res = state.step(&raw_json, &frame.data);
+                                        if include_raw && res.is_ok() {
                                             pending.push_back(StreamEvent::Raw(RawEvent {
-                                                data: raw_json.clone(),
+                                                data: raw_json,
                                             }));
                                         }
-                                        state.step(&raw_json, &frame.data)
+                                        res
                                     }
                                     Err(err) => Err(AiError::invalid_output(
                                         ADAPTER,
@@ -430,7 +431,7 @@ fn parse_thinking_option(value: Option<&Value>, max_tokens: Option<u64>) -> Resu
                     "Cohere Chat `thinking.tokenBudget` must be a positive integer",
                 ));
             };
-            Some(fit_thinking_budget(n as i64, max_tokens, 1) as u64)
+            Some(fit_thinking_budget(i64::try_from(n).unwrap_or(i64::MAX), max_tokens, 1) as u64)
         }
     };
     let mut out = Map::new();
@@ -659,7 +660,6 @@ impl CohereStreamState {
                             name: existing.name.clone(),
                             namespace: None,
                             text: args.to_owned(),
-                            input: None,
                         }));
                     }
                 } else {
@@ -700,7 +700,6 @@ impl CohereStreamState {
                             name: name.clone(),
                             namespace: None,
                             text: args.to_owned(),
-                            input: None,
                         }));
                     }
                     self.tools.insert(
@@ -931,5 +930,21 @@ mod tests {
                 if f.finish.reason == FinishReason::Length
                     && f.finish.raw.as_deref() == Some("MAX_TOKENS")
         )));
+    }
+
+    #[test]
+    fn thinking_token_budget_does_not_wrap_above_i64_max() {
+        let capped = parse_thinking_option(Some(&json!({ "tokenBudget": u64::MAX })), Some(1000))
+            .unwrap()
+            .unwrap();
+        assert_eq!(capped, json!({ "type": "enabled", "token_budget": 500 }));
+
+        let uncapped = parse_thinking_option(Some(&json!({ "tokenBudget": u64::MAX })), None)
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            uncapped,
+            json!({ "type": "enabled", "token_budget": i64::MAX as u64 })
+        );
     }
 }

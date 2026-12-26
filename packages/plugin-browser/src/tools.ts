@@ -196,7 +196,10 @@ export const register = Effect.fn("BrowserTools.register")(function* (
     return yield* modelResult(output, response.files, saved)
   })
 
-  yield* ctx.skill.transform((editor) => editor.add(BrowserSkill.info))
+  // BrowserPlugin stays in the post phase after ConfigAgentPlugin, so preserve an earlier disk or plugin override.
+  yield* ctx.skill.transform((editor) => {
+    if (!editor.get(BrowserSkill.id)) editor.add(BrowserSkill.info)
+  })
   yield* ctx.tool
     .transform((editor) => {
       editor.namespace({

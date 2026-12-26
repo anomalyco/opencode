@@ -21,6 +21,7 @@ use opencode_store::State;
 use opencode_store::location::{Catalog, Location, LocationData};
 use opencode_tui_ui::dialog::DialogKeymap;
 use opencode_tui_ui::markdown::CodeBlockRenderers;
+use opencode_util::path::Flavor;
 
 use crate::features::attention::focus::When;
 use crate::features::attention::notify::{self, Request, Sound};
@@ -485,6 +486,18 @@ impl Host for Tui {
         Some(self.reads.revision.get())
     }
 
+    fn read_revisions(&self) -> Option<opencode_plugin::ReadRevisions> {
+        (self.data.revision() == self.reads.noted.get() && !self.sync_held()).then(|| opencode_plugin::ReadRevisions {
+            sessions: self.reads.sessions_revision.get(),
+            tabs: (
+                self.reads.revision.get(),
+                self.reads.tabs_revision.get(),
+                self.tabs.version(),
+                matches!(self.config().tabs.scope, opencode_local::cli_config::TabsScope::Cwd),
+            ),
+        })
+    }
+
     fn router(&self) -> Option<&opencode_plugin::interact::Router> {
         Some(&self.router)
     }
@@ -769,6 +782,10 @@ pub struct Reads {
     watchers: RefCell<Vec<Weak<Push>>>,
     telling: Cell<bool>,
     revision: Rc<Cell<u64>>,
+    /// Store revision reflected in `sessions_revision` and `tabs_revision`.
+    noted: Cell<u64>,
+    sessions_revision: Cell<u64>,
+    tabs_revision: Cell<u64>,
     counting: RefCell<Vec<Disposer>>,
     server: RefCell<(Option<Location>, Vec<PluginInfo>)>,
     /// What the last change batch changed, for the plugins.
@@ -1290,6 +1307,25 @@ pub fn local_changed(tui: &Tui) {
     tui.reads.changed(tui);
 }
 
+/// Records the store revision `seen` for cached heavy script reads (`sessions` and `tabs`).
+pub(crate) fn note_changes(tui: &Tui, seen: u64, changes: &Changes, tab_statuses: bool) {
+    if changes.sessions() || changes.any(Touched::INFO | Touched::STATUS) {
+        tui.reads.sessions_revision.set(tui.reads.sessions_revision.get().wrapping_add(1));
+    }
+    if tab_statuses
+        || changes.sessions()
+        || changes.any(Touched::INFO | Touched::STATUS | Touched::PENDING | Touched::PERMISSIONS | Touched::FORMS)
+    {
+        tui.reads.tabs_revision.set(tui.reads.tabs_revision.get().wrapping_add(1));
+    }
+    tui.reads.noted.set(seen);
+}
+
+/// Marks the cached `tabs` snapshot stale when the active route changes.
+pub(crate) fn note_route_changed(tui: &Tui) {
+    tui.reads.tabs_revision.set(tui.reads.tabs_revision.get().wrapping_add(1));
+}
+
 /// Records whether the reader scrolled `session`'s transcript up from its last row, where Quiet's live line is. The
 /// prompt footer reads it as it draws; no other plugin hears of it.
 pub fn scrolled_away(tui: &Tui, session: &SessionID, away: bool) {
@@ -1594,6 +1630,7 @@ fn same_machine(local: bool, url: &url::Url) -> bool {
 
 /// Apply global config entries and removals in configuration order.
 fn user_plugins(tui: &Tui, config_dir: &Path) -> Vec<String> {
+    let home = tui.home_dir().map_or_else(opencode_local::paths::home, |home| home.to_string_lossy().into_owned());
     let global = ["opencode.json", "opencode.jsonc"]
         .iter()
         .filter_map(|name| std::fs::read_to_string(config_dir.join(name)).ok())
@@ -1606,12 +1643,35 @@ fn user_plugins(tui: &Tui, config_dir: &Path) -> Vec<String> {
             Value::String(spec) => Some(spec),
             Value::Object(entry) => entry.get("package").and_then(Value::as_str).map(str::to_owned),
             _ => None,
-        });
+        })
+        .map(|spec| expand_home(spec, &home));
     let cli = tui.config().info.plugins.clone().unwrap_or_default().into_iter().map(|plugin| match plugin {
         opencode_local::cli_config::Plugin::Name(name) => name,
         opencode_local::cli_config::Plugin::Package { package, .. } => package,
     });
     global.chain(cli).collect()
+}
+
+/// `FSUtil.expandHome` for global `opencode.json` plugin targets, matching `ConfigPluginSource.scan` (#75948).
+fn expand_home(input: String, home: &str) -> String {
+    if home.is_empty() {
+        return input;
+    }
+    if input == "~" {
+        return home.to_owned();
+    }
+    let flavor = if Flavor::Posix.is_absolute(home) {
+        Flavor::Posix
+    } else if Flavor::Windows.is_absolute(home) {
+        Flavor::Windows
+    } else {
+        Flavor::NATIVE
+    };
+    let rest = input.strip_prefix("~/").or_else(|| (flavor == Flavor::Windows).then(|| input.strip_prefix("~\\"))?);
+    match rest {
+        Some(rest) => flavor.join(&[home, rest]),
+        None => input,
+    }
 }
 
 fn server_failed(plugins: &[PluginInfo]) -> usize {
@@ -1986,5 +2046,23 @@ mod tests {
         let fresh = unwatched(&mut watches, vec![a.clone()]);
         assert_eq!(fresh.iter().map(|(dir, _)| dir).collect::<Vec<_>>(), [&a]);
         assert!(watches.is_empty());
+    }
+
+    #[test]
+    fn global_plugin_paths_expand_home() {
+        for (input, home, expected) in [
+            ("~/rel/p", "/home/u", "/home/u/rel/p"),
+            ("~", "/home/u", "/home/u"),
+            ("~other/p", "/home/u", "~other/p"),
+            ("~\\rel\\p", "/home/u", "~\\rel\\p"),
+            ("-~/rel/p", "/home/u", "-~/rel/p"),
+            ("~/rel/p", "", "~/rel/p"),
+            ("~\\rel\\p", "C:\\Users\\u", "C:\\Users\\u\\rel\\p"),
+            ("~/rel/p", "C:\\Users\\u", "C:\\Users\\u\\rel\\p"),
+            ("~", "C:\\Users\\u", "C:\\Users\\u"),
+            ("~other\\p", "C:\\Users\\u", "~other\\p"),
+        ] {
+            assert_eq!(expand_home(input.to_owned(), home), expected, "{input:?} in {home:?}");
+        }
     }
 }

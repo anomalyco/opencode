@@ -274,13 +274,20 @@ fn collect_server<'a>(
         FxHashMap::with_capacity_and_hasher(snap.running.len(), Default::default());
     let mut busy_ids: FxHashSet<&str> =
         FxHashSet::with_capacity_and_hasher(snap.running.len().saturating_mul(2).saturating_add(4), Default::default());
-    let starts = crate::session::meta::status::working_starts(working_jobs, |id| index.root_of(id));
+    let mut starts = crate::session::meta::status::working_starts(working_jobs, |id| index.root_of(id));
     busy_ids.extend(starts.keys().copied());
     for rid in snap.running {
+        let root = index.root_of(rid);
         busy_ids.insert(rid.as_str());
-        busy_ids.insert(index.root_of(rid));
-        if let Some(p) = index.get(rid).and_then(|i| i.parent.as_deref()) {
-            *running_by_parent.entry(p).or_default() += 1;
+        busy_ids.insert(root);
+        if let Some(child) = index.get(rid) {
+            if let Some(p) = child.parent.as_deref() {
+                *running_by_parent.entry(p).or_default() += 1;
+            }
+            if root != rid.as_str() && let Some(started) = crate::inbox_model::working_since(child) {
+                let slot = starts.entry(root).or_insert(None);
+                *slot = Some(slot.map_or(started, |prev| prev.min(started)));
+            }
         }
     }
     for (iid, inbox) in snap.inboxes {
@@ -409,14 +416,18 @@ fn collect_server<'a>(
         };
 
         let request_since = matches!(st, Status::Approval | Status::Question).then_some(info.updated);
-        // Running sorts by when the run started (`time.busy`), so a row keeps its place until it
-        // stops and starts again. Never `updated`: that moves with every change and would reorder.
-        let run_since = (st == Status::Working).then(|| {
-            crate::inbox_model::working_since(info)
-                .or_else(|| starts.get(info.id.as_str()).copied().flatten())
-                .or_else(|| info.busy.get())
-                .unwrap_or(info.created)
-        });
+        // Running sorts by when the run started (`time.busy`), oldest first, so a row keeps its
+        // place until it stops and starts again. Never `updated` (reorders on every change) and
+        // never a stale `busy` from an ended run or `created`: before `session.execution.started`
+        // arrives (e.g. optimistic `run_expected` or queued inbox), leaving `None` lets
+        // `cmp_started` (`unwrap_or(i64::MAX)`) place it at the bottom instead of jumping from the
+        // top once the server start lands.
+        let run_since = (st == Status::Working)
+            .then(|| {
+                crate::inbox_model::working_since(info)
+                    .or_else(|| starts.get(info.id.as_str()).copied().flatten())
+            })
+            .flatten();
         let activity = snap.recent_page.time(info);
         let archived = info.is_archived();
         // A timed hide holds until `hide::show_expired` clears it, so the row comes back on the

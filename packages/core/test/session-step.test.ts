@@ -768,9 +768,12 @@ for (const closed of [false, true]) {
 
   it.live(`continues a cancelled permission only after reload (location closed: ${closed})`, () =>
     Effect.gen(function* () {
-      const { exit, stops } = yield* failTools(closed, new Permission.CancelledError())
+      const { exit, stops, data } = yield* failTools(closed, new Permission.CancelledError())
       expect(stops).toEqual([])
-      if (closed) return expect(exit).toMatchObject({ value: { _tag: "Completed", needsContinuation: true } })
+      expect(data).toMatchObject({
+        content: [{ state: { error: { type: closed ? "tool.interrupted" : "aborted" } } }],
+      })
+      if (closed) return expect(exit).toMatchObject({ value: { _tag: "Reloaded" } })
       expect(Exit.hasInterrupts(exit)).toBe(true)
     }),
   )
@@ -783,7 +786,9 @@ for (const closed of [false, true]) {
       const message = closed
         ? "Interaction cancelled because the location shut down"
         : "The user dismissed this question"
-      expect(data).toMatchObject({ content: [{ state: { error: { message } } }] })
+      expect(data).toMatchObject({
+        content: [{ state: { error: { type: closed ? "tool.interrupted" : "aborted", message } } }],
+      })
     }),
   )
 }
@@ -799,8 +804,8 @@ it.live("a user rejection takes precedence over a sibling cancelled by reload", 
     expect(stops).toEqual(["user"])
     expect(data).toMatchObject({
       content: [
-        { state: { error: { message: expect.stringContaining("location shut down") } } },
-        { state: { error: { message: "The user declined this tool call" } } },
+        { state: { error: { type: "aborted", message: expect.stringContaining("location shut down") } } },
+        { state: { error: { type: "aborted", message: "The user declined this tool call" } } },
       ],
     })
   }),
@@ -923,7 +928,7 @@ for (const finish of ["stop", "content-filter"] as const) {
 
 }
 
-it.effect("returns Outcome.EmptyResponse for a stop response without visible text or tool calls", () =>
+it.effect("returns Outcome.EmptyResponse for a stop or tool-calls response without visible text or tool calls", () =>
   Effect.gen(function* () {
     const db = (yield* Database.Service).db
     const llm = yield* TestLLM.Test
@@ -994,6 +999,8 @@ it.effect("returns Outcome.EmptyResponse for a stop response without visible tex
         ),
       ),
     ).toMatchObject({ _tag: "EmptyResponse" })
+
+    expect(yield* runAttempt(TestLLM.toolCalls())).toMatchObject({ _tag: "EmptyResponse" })
 
     expect(
       yield* runAttempt(

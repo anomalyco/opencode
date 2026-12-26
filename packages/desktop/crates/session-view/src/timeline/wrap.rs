@@ -211,6 +211,11 @@ fn wrap_row_shell(spec: &RowSpec, cx: &WrapContext<'_>, heading: Option<El>, el:
     // collapsible rows clip cleanly at their own bottom edge without overhanging padding.
     let row = col().w_full().max_w(cx.max_w);
     let row = if cx.pl > 0.0 { row.pl(cx.pl) } else { row };
+    // Reserve child index 0 on reply-head rows so toggling `assistive` keeps unkeyed row bodies
+    // at `#1` instead of re-pathing `#0 <-> #1` and dropping windowed Markdown `vblocks` state.
+    let heading = heading.or_else(|| {
+        spec.is_reply_head().then(|| rune::el().key("reply-heading").hidden(true).a11y_hidden())
+    });
     let row = row.children(heading).child(el);
     if cx.software_decorative_reduced {
         return if cx.streaming {
