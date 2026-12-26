@@ -521,7 +521,7 @@ fn parse_claude_version_at(rest: &str) -> Option<ClaudeVersion> {
 }
 
 pub fn supports_thinking_block_binding(request: &Request) -> bool {
-    if let Some(override_val) = request.model.capabilities().reasoning_block_binding {
+    if let Some(override_val) = request.model.capabilities().reasoning_block_binding() {
         return override_val;
     }
     claude_version(request.model.id())
@@ -702,7 +702,7 @@ impl LanguageProtocol for AnthropicMessagesProtocol {
         if is_thinking_off_value(request.native.get("thinking")) {
             return false;
         }
-        if let Some(override_val) = request.model.capabilities().reasoning_updates {
+        if let Some(override_val) = request.model.capabilities().reasoning_updates() {
             return override_val;
         }
         let Some(v) = claude_version(request.model.id()) else {
@@ -755,7 +755,12 @@ impl LanguageProtocol for AnthropicMessagesProtocol {
         Box::pin(async move {
             let (response, observer) =
                 anthropic_threads::execute(request, compiled, executor, timeouts, options).await?;
-            Ok(decode_anthropic_stream(request, response, observer))
+            let http_ctx = crate::api::response_http_context(&response);
+            Ok(crate::api::guard_http_stream(
+                request,
+                decode_anthropic_stream(request, response, observer),
+                http_ctx,
+            ))
         })
     }
 }

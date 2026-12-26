@@ -238,7 +238,15 @@ impl Client {
             let Some(handler) = &test.stream else {
                 return Err(crate::testing::TestBackend::not_implemented("stream"));
             };
-            return handler(request.clone()).await;
+            let route = format!(
+                "{}/{}",
+                request.model.provider(),
+                request.model.api().name()
+            );
+            return Ok(require_terminal_event(
+                handler(request.clone()).await?,
+                route,
+            ));
         }
         #[allow(irrefutable_let_patterns)]
         let ClientBackend::Live {
@@ -287,6 +295,11 @@ impl Client {
                 apply_request_auth(&resolved, &merged_http, &mut compiled.http_request).await?;
                 let timeouts = merged_http.timeout.unwrap_or_default();
                 let pricing = PricingContext::from_request(&resolved, Some(&compiled.body));
+                let route = format!(
+                    "{}/{}",
+                    resolved.model.provider(),
+                    resolved.model.api().name()
+                );
 
                 if let Some(ws_options) = options.websocket.as_ref() {
                     let Some(ws_source) = websocket.as_ref() else {
@@ -330,14 +343,14 @@ impl Client {
                         };
                         let execution = ws_source.execute(ws_options, exchange).await?;
                         let stream = (ws_support.decode_ws_stream)(&resolved, execution);
-                        return Ok(price_stream(stream, pricing));
+                        return Ok(price_stream(require_terminal_event(stream, route), pricing));
                     }
                 }
 
                 let stream = protocol
                     .execute_stream(&resolved, compiled, executor, timeouts, &options)
                     .await?;
-                Ok(price_stream(stream, pricing))
+                Ok(price_stream(require_terminal_event(stream, route), pricing))
             }
             #[cfg(any(
                 feature = "embedding",
@@ -405,7 +418,14 @@ impl Client {
                 return handler(request).await;
             }
             if let Some(stream_handler) = &test.stream {
-                return stream_handler(request).await?.collect_response().await;
+                let route = format!(
+                    "{}/{}",
+                    request.model.provider(),
+                    request.model.api().name()
+                );
+                return require_terminal_event(stream_handler(request).await?, route)
+                    .collect_response()
+                    .await;
             }
             return Err(crate::testing::TestBackend::not_implemented("generate"));
         }
@@ -428,6 +448,7 @@ impl Client {
     }
 
     pub(crate) async fn run_text(&self, request: Request, options: RunOptions) -> Result<String> {
+        validate_plain_text_request(&request)?;
         let response = self.run_generate(request, options).await?;
         if let Some(err) = incomplete_answer_error(&response) {
             return Err(err);
@@ -1461,9 +1482,31 @@ enum TerminalGuardPhase {
     Done,
 }
 
+fn validate_plain_text_request(request: &Request) -> Result<()> {
+    let detail = if !request.tools.is_empty() {
+        Some("takes plain input without `tools`")
+    } else if request.tool_choice.is_some() {
+        Some("takes plain input without `tool_choice`")
+    } else if request
+        .messages
+        .iter()
+        .any(|m| tools_update(m).is_some_and(|u| !u.add.is_empty()))
+    {
+        Some("cannot declare tools in `messages` (`Message::tools`)")
+    } else {
+        None
+    };
+    match detail {
+        Some(detail) => Err(AiError::invalid_request(format!(
+            "Client::text {detail}; use `generate`, `stream`, or `agent_loop` instead"
+        ))),
+        None => Ok(()),
+    }
+}
+
 // Mirror `@opencode/ai`'s `requireTerminalEvent`: fail with `IncompleteStream` if a stream ends
 // before `Finish`, and reject any non-`Raw` event emitted after `Finish`.
-fn require_terminal_event(stream: EventStream, route: String) -> EventStream {
+pub(crate) fn require_terminal_event(stream: EventStream, route: String) -> EventStream {
     let initial = (TerminalGuardPhase::Streaming(stream), route);
     EventStream::new(futures_util::stream::unfold(
         initial,
@@ -2660,5 +2703,252 @@ mod tests {
             count += 1;
         }
         assert_eq!(count, 3);
+    }
+
+    #[tokio::test]
+    async fn language_api_enforces_terminal_guard_and_attaches_http_context() {
+        use std::collections::BTreeMap;
+
+        use serde_json::{Map, Value};
+
+        use crate::error::{HttpContext, ProviderProblem};
+        use crate::transport::{BoxFuture, ExecutedResponse, HttpResponse, TransportError};
+
+        enum Mode {
+            Truncated,
+            TrailingNonRaw,
+            TrailingRaw,
+            MidStreamErrorNoHttp,
+            MidStreamErrorWithHttp,
+        }
+
+        struct StubProtocol(Mode);
+        impl LanguageProtocol for StubProtocol {
+            fn id(&self) -> &'static str {
+                "stub-lang"
+            }
+            fn path(&self) -> &'static str {
+                "/messages"
+            }
+            fn encode_request(&self, _request: &Request) -> Result<Map<String, Value>> {
+                Ok(Map::new())
+            }
+            fn decode_stream(
+                &self,
+                _request: &Request,
+                _response: ExecutedResponse,
+            ) -> EventStream {
+                let items: Vec<Result<StreamEvent>> = match self.0 {
+                    Mode::Truncated => vec![Ok(StreamEvent::TextDelta(TextDeltaEvent {
+                        id: "t1".into(),
+                        text: "hi".into(),
+                        native: None,
+                    }))],
+                    Mode::TrailingNonRaw => vec![
+                        Ok(finish_event()),
+                        Ok(StreamEvent::TextDelta(TextDeltaEvent {
+                            id: "t1".into(),
+                            text: "late".into(),
+                            native: None,
+                        })),
+                    ],
+                    Mode::TrailingRaw => vec![
+                        Ok(finish_event()),
+                        Ok(StreamEvent::Raw(RawEvent {
+                            data: serde_json::json!("[DONE]"),
+                        })),
+                    ],
+                    Mode::MidStreamErrorNoHttp => vec![Err(AiError::new(
+                        AiErrorReason::Provider {
+                            problem: ProviderProblem::Internal,
+                            retry_after: None,
+                        },
+                        "boom",
+                    ))],
+                    Mode::MidStreamErrorWithHttp => vec![Err(AiError::new(
+                        AiErrorReason::Provider {
+                            problem: ProviderProblem::Internal,
+                            retry_after: None,
+                        },
+                        "hop boom",
+                    )
+                    .with_http(Some(HttpContext {
+                        status: 503,
+                        url: "https://hop2.example/messages".into(),
+                        headers: BTreeMap::new(),
+                    })))],
+                };
+                EventStream::new(futures_util::stream::iter(items))
+            }
+        }
+
+        struct OkTransport;
+        impl Transport for OkTransport {
+            fn send(
+                &self,
+                _req: HttpRequest,
+            ) -> BoxFuture<'_, std::result::Result<HttpResponse, TransportError>> {
+                Box::pin(async {
+                    let mut headers = BTreeMap::new();
+                    headers.insert("x-request-id".into(), "req-42".into());
+                    Ok(HttpResponse {
+                        status: 200,
+                        headers,
+                        body: Box::pin(futures_util::stream::empty()),
+                    })
+                })
+            }
+        }
+
+        let make_model = |mode: Mode| {
+            let api = Api::language("messages", Arc::new(StubProtocol(mode))).with(|o| {
+                o.base_url = Some("https://example.test/v1".into());
+            });
+            Provider::builder("stub")
+                .api(api)
+                .build()
+                .unwrap()
+                .try_model("m")
+                .unwrap()
+        };
+
+        let client = Client::builder()
+            .transport(Arc::new(OkTransport))
+            .build()
+            .unwrap();
+
+        // Truncated raw stream fails with IncompleteStream and carries HttpContext.
+        let mut raw = client
+            .raw_stream_with(
+                &Request::prompt(make_model(Mode::Truncated), "hi"),
+                RunOptions::default(),
+            )
+            .await
+            .unwrap();
+        assert!(raw.next().await.unwrap().is_ok());
+        let err = raw
+            .next()
+            .await
+            .expect("expected terminal error")
+            .expect_err("expected IncompleteStream");
+        assert!(matches!(
+            err.reason(),
+            AiErrorReason::Provider {
+                problem: ProviderProblem::IncompleteStream,
+                ..
+            }
+        ));
+        assert_eq!(err.status(), Some(200));
+        assert_eq!(
+            err.http()
+                .and_then(|h| h.headers.get("x-request-id"))
+                .map(String::as_str),
+            Some("req-42")
+        );
+
+        // Trailing non-Raw event fails with InvalidOutput in generate and agent_loop.
+        let err = client
+            .generate(Request::prompt(make_model(Mode::TrailingNonRaw), "hi"))
+            .await
+            .expect_err("expected InvalidOutput in generate");
+        assert!(matches!(err.reason(), AiErrorReason::InvalidOutput { .. }));
+        assert_eq!(err.status(), Some(200));
+
+        let err = client
+            .agent_loop(Request::prompt(make_model(Mode::TrailingNonRaw), "hi"))
+            .collect()
+            .await
+            .expect_err("expected InvalidOutput in agent_loop");
+        assert!(matches!(err.reason(), AiErrorReason::InvalidOutput { .. }));
+
+        // Trailing Raw event remains allowed.
+        client
+            .generate(Request::prompt(make_model(Mode::TrailingRaw), "hi"))
+            .await
+            .expect("trailing raw event should succeed");
+
+        // Mid-stream error without HttpContext gets response HttpContext attached.
+        let err = client
+            .generate(Request::prompt(
+                make_model(Mode::MidStreamErrorNoHttp),
+                "hi",
+            ))
+            .await
+            .expect_err("expected mid-stream error");
+        assert_eq!(err.status(), Some(200));
+
+        // Mid-stream error that already carries HttpContext keeps its own.
+        let err = client
+            .generate(Request::prompt(
+                make_model(Mode::MidStreamErrorWithHttp),
+                "hi",
+            ))
+            .await
+            .expect_err("expected mid-stream error");
+        assert_eq!(err.status(), Some(503));
+    }
+
+    #[tokio::test]
+    async fn text_rejects_tools_before_sending() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        use crate::schema::tools::{ToolChanges, ToolDefinition};
+
+        let calls = Arc::new(AtomicUsize::new(0));
+        let calls_clone = calls.clone();
+        let api = Api::custom_language("stub", move |_| {
+            calls_clone.fetch_add(1, Ordering::SeqCst);
+            Ok(EventStream::new(futures_util::stream::iter([Ok(
+                finish_event(),
+            )])))
+        });
+        let model = Provider::builder("stub")
+            .api(api)
+            .build()
+            .unwrap()
+            .try_model("m")
+            .unwrap();
+        let client = Client::default();
+        let def = ToolDefinition::new("ping", "ping", serde_json::json!({"type": "object"}));
+
+        let err = client
+            .text(Request::prompt(model.clone(), "hi").tool(def.clone()))
+            .await
+            .expect_err("tools must be rejected");
+        assert!(matches!(err.reason(), AiErrorReason::InvalidRequest { .. }));
+
+        let err = client
+            .text(Request::prompt(model.clone(), "hi").tool_choice(ToolChoice::auto()))
+            .await
+            .expect_err("tool_choice must be rejected");
+        assert!(matches!(err.reason(), AiErrorReason::InvalidRequest { .. }));
+
+        let err = client
+            .text(Request::messages(
+                model.clone(),
+                vec![
+                    Message::tools(ToolChanges::new().add([def])),
+                    Message::user("hi"),
+                ],
+            ))
+            .await
+            .expect_err("Message::tools with add must be rejected");
+        assert!(matches!(err.reason(), AiErrorReason::InvalidRequest { .. }));
+
+        assert_eq!(calls.load(Ordering::SeqCst), 0);
+
+        // Remove-only Message::tools does not declare new tools and is allowed.
+        let out = client
+            .text(Request::messages(
+                model,
+                vec![
+                    Message::tools(ToolChanges::new().remove(["ping"])),
+                    Message::user("hi"),
+                ],
+            ))
+            .await
+            .expect("remove-only Message::tools should succeed");
+        assert_eq!(out, "");
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
     }
 }
