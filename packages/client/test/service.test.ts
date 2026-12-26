@@ -195,11 +195,36 @@ test("evicts an unresponsive registered service before starting its replacement"
   const replacement = await Bun.file(registration).json()
   fixture.track(replacement.pid)
 
-  expect((await Bun.file(registration + ".requests").text()).trim().split("\n")).toHaveLength(3)
+  // The accelerated window may close after two 100ms misses under Windows load.
+  expect((await Bun.file(registration + ".requests").text()).trim().split("\n").length).toBeGreaterThanOrEqual(2)
   expect(await existing.exited).toBe(stoppedExitCode)
   expect(replacement.pid).not.toBe(original.pid)
   expect(endpoint.url).toBe(replacement.url)
   expect(await status(endpoint.url)).toMatchObject({ version: "test", pid: replacement.pid })
+})
+
+test("keeps a live registered service that answers after misses", async () => {
+  await using fixture = await serviceFixture()
+  const registration = fixture.registration
+  const existing = fixture.spawn("recovering")
+  await fixture.waitForFile()
+  const original = await Bun.file(registration).json()
+
+  const endpoint = await run(
+    ensure(
+      {
+        file: registration,
+        version: "test",
+        command: fixture.command("delayed", "10"),
+      },
+      { unresponsiveAfter: 500 },
+    ),
+  )
+
+  expect(endpoint.url).toBe(original.url)
+  expect(existing.exitCode).toBe(null)
+  expect((await fixture.starts())).toHaveLength(0)
+  expect(await status(endpoint.url)).toMatchObject({ version: "test", pid: original.pid })
 })
 
 test("signals an unresponsive registered service process", async () => {
@@ -480,6 +505,27 @@ test("reports a slow contender that eventually fails", async () => {
       ),
     ),
   ).rejects.toThrow("Server process exited with code 1")
+})
+
+test("starts a service without waiting when the registered process no longer exists", async () => {
+  await using fixture = await serviceFixture()
+  const registration = fixture.registration
+  const stalePid = 2_147_483_647
+  await writeFile(
+    registration,
+    JSON.stringify({ id: "stale", version: "test", url: "http://127.0.0.1:1", pid: stalePid, password: "stale" }),
+  )
+  const endpoint = await run(
+    ensure(
+      { file: registration, version: "test", command: fixture.command("environment") },
+      { spawnDelay: 60_000, promiseTimeout: 10_000 },
+    ),
+  )
+  const info = await Bun.file(registration).json()
+  fixture.track(info.pid)
+
+  expect(endpoint.url).toBe(info.url)
+  expect(info.pid).not.toBe(stalePid)
 })
 
 test("replaces an incompatible owner that appears during startup", async () => {

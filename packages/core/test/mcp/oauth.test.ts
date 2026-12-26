@@ -1226,6 +1226,29 @@ describe("loggedFetch", () => {
     expect(warnings.some((message) => Array.isArray(message) && message.includes("mcp http request failed"))).toBe(true)
   })
 
+  test("normalizes 406 from an optional SSE GET as unsupported", async () => {
+    const normalizedFetch: typeof fetch = Object.assign(
+      async (url: string | URL | Request, init?: RequestInit) => {
+        expect(String(url)).toBe("https://mcp.example.com/mcp")
+        expect(init?.method).toBe("GET")
+        expect(new Headers(init?.headers).get("accept")).toBe("text/event-stream")
+        return new Response(null, { status: 406 })
+      },
+      { preconnect: () => {} },
+    )
+    const request = await Effect.runPromise(
+      McpOAuth.loggedFetch({ server: "demo" }).pipe(
+        Effect.provide(Layer.succeed(FetchHttpClient.Fetch, normalizedFetch)),
+      ),
+    )
+
+    const response = await request("https://mcp.example.com/mcp", {
+      method: "GET",
+      headers: { accept: "text/event-stream" },
+    })
+    expect(response.status).toBe(405)
+  })
+
   test("sends the server's configured headers only to its own origin", async () => {
     const sent: { url: string; headers: Headers }[] = []
     const recordingFetch: typeof fetch = Object.assign(
