@@ -129,12 +129,13 @@ async fn execute(
     .await?;
     let session = target.session.id.0.clone();
     let failed = |error: String| Failure { message: error, session: Some(session.clone()) };
+    let created = args.fork || !target.resume;
     let title = match &args.title {
-        Some(title) if !target.resume => Some(if title.is_empty() { default_title(&message) } else { title.clone() }),
+        Some(title) if created => Some(if title.is_empty() { default_title(&message) } else { title.clone() }),
         _ => None,
     };
     // Archive before the first prompt is admitted, so the run never reaches an inbox as working or finished.
-    let archived = args.archived && (!target.resume || args.fork);
+    let archived = args.archived && created;
     if title.is_some() || archived {
         client
             .session_update(&SessionUpdateInput {
