@@ -17,6 +17,7 @@ export async function createAppFixture(
     state?: string
     config?: Config.Info
     args?: TuiInput["args"]
+    onProgramResume?: TestRendererSetup["renderer"]["setProgramResume"]
     fetch?: FetchHandler
     // A renderer whose owner already set up its terminal, such as the simulation renderer.
     setup?: TestRendererSetup
@@ -34,6 +35,7 @@ export async function createAppFixture(
       ...(input.maxFps === undefined ? {} : { maxFps: input.maxFps }),
     }))
   if (!input.setup) await setup.renderer.setupTerminal()
+  if (input.onProgramResume) setup.renderer.setProgramResume = input.onProgramResume
   setup.renderer.start()
   const ready = Promise.withResolvers<void>()
   const events = createEventStream()
@@ -64,6 +66,9 @@ export async function createAppFixture(
       packages: { prepare: async () => ({ directory: "" }) },
       terminalHandoff: async () => ({ renderer: setup.renderer, mode: "dark", complete: ready.resolve }),
       args: input.args ?? {},
+      programResume: input.onProgramResume
+        ? { command: "opencode", standalone: false, token: "dummy-token-replace-me" }
+        : undefined,
       reconnectDelay: input.reconnectDelay,
       log: () => {},
     }).pipe(
