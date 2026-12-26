@@ -11,14 +11,16 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::fmt;
 use std::sync::Arc;
 
-use futures_util::StreamExt;
+use futures_util::{StreamExt, TryStreamExt, stream};
 use serde::de::{
     self, Deserialize, DeserializeSeed, Deserializer, IgnoredAny, MapAccess, SeqAccess, Visitor,
 };
 use serde_json::{Map, Value, json};
 
 use crate::api::{Api, LanguageProtocol};
-use crate::classify::{ProviderFailureInput, classify_provider_failure, reported_code};
+use crate::classify::{
+    ProviderFailureInput, classify_provider_failure, provider_error_message, reported_code,
+};
 use crate::error::{AiError, AiErrorReason, ProviderProblem, Result};
 use crate::protocols::openai_freeform::{self, CustomToolSpec};
 use crate::protocols::prepare::apply_cache_policy;
@@ -43,7 +45,7 @@ use crate::schema::options::{ExplicitCacheCapability, MaxTokensField, NativeMeta
 use crate::schema::request::Request;
 use crate::schema::tools::{ToolChoice, ToolDefinition, ToolResultContentPart, ToolResultValue};
 use crate::transport::ExecutedResponse;
-use crate::transport::sse::{SseOptions, SseStream};
+use crate::transport::sse::{SseEvent, SseOptions, SseStream};
 
 const ADAPTER: &str = "openai-chat";
 const RESERVED_REASONING_FIELDS: &[&str] = &["role", "content", "refusal", "tool_calls"];
@@ -243,19 +245,56 @@ enum DecodePhase {
     Done,
 }
 
-/// Decode an OpenAI Chat SSE stream using the shared [`ParserState`].
-pub fn decode_chat_stream(request: &Request, response: ExecutedResponse) -> EventStream {
-    let include_raw = request.include_raw;
-    let state = ParserState::from_request(request);
-    let sse = SseStream::new(
-        response.body,
+// Gateways can answer a streaming request with a JSON error and HTTP 200.
+// Inspect only the first non-whitespace byte so SSE stays incremental.
+async fn chat_frames(
+    response: ExecutedResponse,
+) -> Result<impl futures_core::Stream<Item = Result<SseEvent>>> {
+    let mut body = response.body.fuse();
+    let mut first = None;
+    while let Some(chunk) = body.try_next().await? {
+        let Some(byte) = chunk.iter().find(|b| !b.is_ascii_whitespace()) else {
+            continue;
+        };
+        if *byte != b'{' {
+            first = Some(Ok(chunk));
+            break;
+        }
+
+        let mut bytes = chunk.to_vec();
+        while let Some(chunk) = body.try_next().await? {
+            bytes.extend_from_slice(&chunk);
+        }
+        let body = String::from_utf8_lossy(&bytes);
+        if let Some(message) = provider_error_message(&body) {
+            return Err(classify_provider_failure(ProviderFailureInput {
+                message,
+                raw_body: Some(body.into_owned()),
+                status: None,
+                data: None,
+                http: None,
+                retry_after_ms: None,
+                rate_limit: None,
+            }));
+        }
+        break;
+    }
+    Ok(SseStream::new(
+        stream::iter(first).chain(body),
         SseOptions {
             include_done: true,
             allowed_events: None,
         },
-    );
+    ))
+}
 
-    let stream = futures_util::stream::unfold(
+/// Decode an OpenAI Chat SSE stream using the shared [`ParserState`].
+pub fn decode_chat_stream(request: &Request, response: ExecutedResponse) -> EventStream {
+    let include_raw = request.include_raw;
+    let state = ParserState::from_request(request);
+    let sse = stream::once(chat_frames(response)).try_flatten().boxed();
+
+    let stream = stream::unfold(
         (
             sse,
             state,
@@ -2999,14 +3038,18 @@ mod tests {
     use super::*;
     use crate::provider::Provider;
 
-    fn test_state() -> ParserState {
+    fn test_request() -> Request {
         let model = Provider::builder("openai")
             .base_url("https://api.openai.com/v1")
             .api(api())
             .build_builtin()
             .try_model("gpt-4.1-mini")
             .unwrap();
-        ParserState::from_request(&Request::prompt(model, "hi"))
+        Request::prompt(model, "hi")
+    }
+
+    fn test_state() -> ParserState {
+        ParserState::from_request(&test_request())
     }
 
     #[test]
@@ -3269,14 +3312,34 @@ there"));
     }
 
     #[tokio::test]
+    async fn surfaces_json_error_in_successful_chat_response() {
+        let response = ExecutedResponse {
+            url: "https://api.openai.com/v1/chat/completions".to_owned(),
+            status: 200,
+            headers: BTreeMap::from([(
+                "content-type".into(),
+                "application/json; charset=utf-8".into(),
+            )]),
+            body: Box::pin(futures_util::stream::iter([
+                Ok(bytes::Bytes::from_static(
+                    br#"{"error":{"message":"Request payload too large for this model.","#,
+                )),
+                Ok(bytes::Bytes::from_static(
+                    br#""type":"invalid_request_error","code":"request_too_large"}}"#,
+                )),
+            ])),
+        };
+        let mut stream = decode_chat_stream(&test_request(), response);
+        let error = stream.next().await.unwrap().unwrap_err();
+        assert_eq!(error.message(), "Request payload too large for this model.");
+        assert!(matches!(error.reason(), AiErrorReason::PayloadTooLarge));
+        assert!(!error.is_retryable());
+        assert!(stream.next().await.is_none());
+    }
+
+    #[tokio::test]
     async fn decode_chat_stream_drops_buffered_events_from_failing_chunk() {
-        let model = Provider::builder("openai")
-            .base_url("https://api.openai.com/v1")
-            .api(api())
-            .build_builtin()
-            .try_model("gpt-4.1-mini")
-            .unwrap();
-        let request = Request::prompt(model, "hi");
+        let request = test_request();
         let payload = concat!(
             "data: {\"choices\":[{\"delta\":{\"content\":\"partial\",\"tool_calls\":[{\"index\":0,\"id\":\"call_1\",\"function\":{\"arguments\":\"{}\"}}]},\"finish_reason\":\"tool_calls\"}]}\n\n",
             "data: [DONE]\n\n",
