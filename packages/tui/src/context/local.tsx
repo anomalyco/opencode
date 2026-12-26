@@ -46,6 +46,9 @@ export const { use: useLocal, provider: LocalProvider } = createSimpleContext({
 
     const models = () => data.location.model.list(location.ref)
     const providers = () => data.location.provider.list(location.ref)
+    const primaryAgents = createMemo(() =>
+      (data.location.agent.list(location.ref) ?? []).filter((agent) => agent.mode !== "subagent"),
+    )
 
     // Indexed because the model picker looks up every model, and catalogs such as OpenRouter's hold thousands.
     const modelIndex = createMemo(
@@ -71,9 +74,6 @@ export const { use: useLocal, provider: LocalProvider } = createSimpleContext({
     }
 
     function createAgent() {
-      const primaryAgents = createMemo(() =>
-        (data.location.agent.list(location.ref) ?? []).filter((agent) => agent.mode !== "subagent"),
-      )
       const agents = createMemo(() => primaryAgents().filter((agent) => !agent.hidden))
       const visibleAgents = createMemo(() =>
         (data.location.agent.list(location.ref) ?? []).filter((agent) => !agent.hidden),
@@ -123,7 +123,7 @@ export const { use: useLocal, provider: LocalProvider } = createSimpleContext({
             })
           batch(() => {
             const changed = this.current()?.id !== id
-            if (changed) model.remember()
+            if (changed) model.remember(id)
             setAgentStore("current", id)
             if (route.data.type === "session") setAgentStore("draftBySession", route.data.sessionID, { agent: id })
             // Retain both selections while agent and model commits arrive separately.
@@ -164,12 +164,24 @@ export const { use: useLocal, provider: LocalProvider } = createSimpleContext({
         variant: {},
       })
       const [selectionState, setSelectionState] = createStore<{
+        newSessionModelByLocation: Record<string, ModelPreferenceModel | undefined>
         newSessionModelByLocationAgent: Record<string, ModelPreferenceModel | undefined>
+        selectionBySession: Record<string, ModelSelection | undefined>
         selectionBySessionAgent: Record<string, Record<string, ModelSelection | undefined> | undefined>
       }>({
+        newSessionModelByLocation: {},
         newSessionModelByLocationAgent: {},
+        selectionBySession: {},
         selectionBySessionAgent: {},
       })
+
+      const isSharedAgent = (target?: { model?: unknown }) =>
+        config.session.agent_model === "shared" && !target?.model
+
+      function ownsDurable(session: { agent?: string } | undefined, current: { id: string; model?: unknown }) {
+        if (!session?.agent || session.agent === current.id) return true
+        return isSharedAgent(current) && !primaryAgents().find((item) => item.id === session.agent)?.model
+      }
 
       const repository = createModelPreferenceRepository(path.join(paths.state, "model.json"))
       const pendingSelectionCommits = new Map<string, { agentID: string; selection: string }>()
@@ -229,7 +241,11 @@ export const { use: useLocal, provider: LocalProvider } = createSimpleContext({
       const newSessionModel = createMemo(() => {
         const a = agent.current()
         return getFirstValidModel(
-          () => a && selectionState.newSessionModelByLocationAgent[locationAgentKey(a.id)],
+          () =>
+            a &&
+            (isSharedAgent(a)
+              ? selectionState.newSessionModelByLocation[locationKey()]
+              : selectionState.newSessionModelByLocationAgent[locationAgentKey(a.id)]),
           () => a?.model && { providerID: a.model.providerID, modelID: a.model.id },
           fallbackModel,
         )
@@ -248,9 +264,13 @@ export const { use: useLocal, provider: LocalProvider } = createSimpleContext({
         return { providerID: selection.providerID, modelID: selection.modelID }
       })
 
-      function locationAgentKey(agentID: string) {
+      function locationKey() {
         const ref = location.ref ?? data.location.default()
-        return `${JSON.stringify([ref.directory, ref.workspaceID])}:${agentID}`
+        return JSON.stringify([ref.directory, ref.workspaceID])
+      }
+
+      function locationAgentKey(agentID: string) {
+        return `${locationKey()}:${agentID}`
       }
 
       function preferredSelection(model: ModelPreferenceModel): ModelSelection {
@@ -284,9 +304,10 @@ export const { use: useLocal, provider: LocalProvider } = createSimpleContext({
         const current = agent.current()
         if (!current) return
         const session = data.session.get(sessionID)
-        const selected =
-          selectionState.selectionBySessionAgent[sessionID]?.[current.id] ??
-          (!session?.agent || session.agent === current.id ? durableSelection(sessionID) : undefined)
+        const draft = isSharedAgent(current)
+          ? selectionState.selectionBySession[sessionID]
+          : selectionState.selectionBySessionAgent[sessionID]?.[current.id]
+        const selected = draft ?? (ownsDurable(session, current) ? durableSelection(sessionID) : undefined)
         if (selected) {
           const info = models()?.find((item) => item.providerID === selected.providerID && item.id === selected.modelID)
           return {
@@ -311,15 +332,15 @@ export const { use: useLocal, provider: LocalProvider } = createSimpleContext({
         if (!current) return
         const durable = durableSelection(sessionID)
         const session = data.session.get(sessionID)
-        setSessionSelection(
-          sessionID,
-          current.id,
-          (!session?.agent || session.agent === current.id) &&
-            durable &&
-            selectionKey(durable) === selectionKey(selection)
+        const next =
+          ownsDurable(session, current) && durable && selectionKey(durable) === selectionKey(selection)
             ? undefined
-            : selection,
-        )
+            : selection
+        if (isSharedAgent(current)) {
+          setSelectionState("selectionBySession", sessionID, next)
+          return
+        }
+        setSessionSelection(sessionID, current.id, next)
       }
 
       function selectModel(model: ModelPreferenceModel) {
@@ -336,6 +357,10 @@ export const { use: useLocal, provider: LocalProvider } = createSimpleContext({
         }
         const current = agent.current()
         if (!current) return false
+        if (isSharedAgent(current)) {
+          setSelectionState("newSessionModelByLocation", locationKey(), model)
+          return true
+        }
         setSelectionState("newSessionModelByLocationAgent", locationAgentKey(current.id), model)
         return true
       }
@@ -347,12 +372,16 @@ export const { use: useLocal, provider: LocalProvider } = createSimpleContext({
         if (selectionKey(durable) !== expected.selection) return
         pendingSelectionCommits.delete(sessionID)
         // Inactive agents keep their remembered choices after another agent commits.
-        if (
-          route.data.type !== "session" ||
-          route.data.sessionID !== sessionID ||
-          agent.current()?.id !== expected.agentID
-        )
+        if (route.data.type !== "session" || route.data.sessionID !== sessionID) return
+        const expectedShared = isSharedAgent(primaryAgents().find((item) => item.id === expected.agentID))
+        if (expectedShared) {
+          if (!isSharedAgent(agent.current())) return
+          const draft = selectionState.selectionBySession[sessionID]
+          if (draft && selectionKey(draft) === expected.selection)
+            setSelectionState("selectionBySession", sessionID, undefined)
           return
+        }
+        if (agent.current()?.id !== expected.agentID) return
         const draft = selectionState.selectionBySessionAgent[sessionID]?.[expected.agentID]
         if (draft && selectionKey(draft) === expected.selection)
           setSessionSelection(sessionID, expected.agentID, undefined)
@@ -364,6 +393,7 @@ export const { use: useLocal, provider: LocalProvider } = createSimpleContext({
       onCleanup(
         event.on("session.deleted", (evt) => {
           pendingSelectionCommits.delete(evt.data.sessionID)
+          setSelectionState("selectionBySession", evt.data.sessionID, undefined)
           setSelectionState("selectionBySessionAgent", evt.data.sessionID, undefined)
         }),
       )
@@ -371,10 +401,15 @@ export const { use: useLocal, provider: LocalProvider } = createSimpleContext({
       return {
         current: currentModel,
         selection: currentSelection,
-        remember() {
+        remember(nextID?: string) {
           const current = agent.current()
           const selection = currentSelection()
           if (route.data.type !== "session" || !current || !selection) return
+          if (isSharedAgent(current)) {
+            if (nextID && isSharedAgent(primaryAgents().find((item) => item.id === nextID))) return
+            setSelectionState("selectionBySession", route.data.sessionID, { ...selection })
+            return
+          }
           setSessionSelection(route.data.sessionID, current.id, { ...selection })
         },
         available(model = currentModel()) {
