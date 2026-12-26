@@ -235,7 +235,7 @@ export const { use: useEditorContext, provider: EditorContextProvider } = create
 
         const selection = message.method === "selection_changed" ? decodeEditorSelection(message.params) : Option.none()
         if (Option.isSome(selection)) {
-          setSelection({ ...selection.value, source: "websocket" })
+          setSelection({ ...oneBasedEditorSelection(selection.value), source: "websocket" })
           return
         }
 
@@ -371,6 +371,21 @@ function resolveEditorConnection(
   }
 
   return discover?.(directory)
+}
+
+/** Claude-Code IDE bridges count lines from 0, while the TUI and Zed count from 1. */
+export function oneBasedEditorSelection(selection: EditorSelection): EditorSelection {
+  return {
+    ...selection,
+    ranges: selection.ranges.map((range) => ({
+      ...range,
+      selection: {
+        ...range.selection,
+        start: { ...range.selection.start, line: range.selection.start.line + 1 },
+        end: { ...range.selection.end, line: range.selection.end.line + 1 },
+      },
+    })),
+  }
 }
 
 export function editorSelectionKey(selection: EditorSelection | undefined) {
