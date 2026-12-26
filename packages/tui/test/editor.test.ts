@@ -1,5 +1,5 @@
 import { afterEach, expect, test } from "bun:test"
-import { writeFile } from "node:fs/promises"
+import { mkdir, writeFile } from "node:fs/promises"
 import path from "node:path"
 import { normalizePromptContent, openEditor } from "../src/editor"
 import { tmpdir } from "./fixture/fixture"
@@ -40,6 +40,24 @@ test.skipIf(process.platform === "win32")("returns the edited prompt and resumes
 
   expect(await openEditor({ value: "original ", renderer: renderer(events) as never })).toBe("original edited")
   expect(events).toEqual(["suspend", "resume"])
+})
+
+test.skipIf(process.platform !== "win32")("opens a file in a Windows temp folder with a space in its path", async () => {
+  await using tmp = await tmpdir()
+  const temp = path.join(tmp.path, "Jane Doe")
+  const script = path.join(tmp.path, "editor.cmd")
+  await mkdir(temp)
+  await writeFile(script, "@>>%1 echo edited\r\n")
+  delete process.env.VISUAL
+  process.env.EDITOR = script
+  const previous = { TEMP: process.env.TEMP, TMP: process.env.TMP }
+  process.env.TEMP = process.env.TMP = temp
+
+  try {
+    expect(await openEditor({ value: "original ", renderer: renderer() as never })).toBe("original edited\r\n")
+  } finally {
+    Object.assign(process.env, previous)
+  }
 })
 
 test("says which variable to set when no external editor is configured", async () => {
