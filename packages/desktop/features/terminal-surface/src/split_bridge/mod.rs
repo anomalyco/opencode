@@ -65,9 +65,10 @@ pub(crate) fn menu_open(
     wk: &str,
     tid: &str,
     press: PointerPress,
+    selecting_word: bool,
     tx: &mut Tx,
 ) {
-    menu::open_impl(host, wk, tid, press, tx);
+    menu::open_impl(host, wk, tid, press, selecting_word, tx);
 }
 
 #[inline]

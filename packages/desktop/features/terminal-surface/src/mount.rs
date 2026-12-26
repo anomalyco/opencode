@@ -143,6 +143,9 @@ pub enum Fit {
 pub enum TextDrag {
     #[default]
     Idle,
+    /// A single finger can still tap, hold for the menu, swipe up/down, or select sideways.
+    TouchPending { anchor: (u16, u32) },
+    Scrolling,
     /// `anchor` is (column, row from the top of the scrollback), so it stays on its text while
     /// the view scrolls under the drag.
     Selecting { anchor: (u16, u32) },

@@ -54,18 +54,18 @@ fn dispatch_action(host: &mut dyn TerminalSurfaceHost, wk: &str, tid: &str, acti
     action_core(host, wk, tid, action, tx);
 }
 
-pub fn open(host: &mut dyn TerminalSurfaceHost, wk: &str, tid: &str, press: PointerPress, tx: &mut Tx) {
+pub fn open(host: &mut dyn TerminalSurfaceHost, wk: &str, tid: &str, press: PointerPress, selecting_word: bool, tx: &mut Tx) {
     #[cfg(target_arch = "wasm32")]
     {
-        crate::split_bridge::menu_open(host, wk, tid, press, tx);
+        crate::split_bridge::menu_open(host, wk, tid, press, selecting_word, tx);
     }
     #[cfg(not(target_arch = "wasm32"))]
     {
-        open_impl(host, wk, tid, press, tx);
+        open_impl(host, wk, tid, press, selecting_word, tx);
     }
 }
 
-pub(crate) fn open_impl(host: &mut dyn TerminalSurfaceHost, wk: &str, tid: &str, press: PointerPress, tx: &mut Tx) {
+pub(crate) fn open_impl(host: &mut dyn TerminalSurfaceHost, wk: &str, tid: &str, press: PointerPress, selecting_word: bool, tx: &mut Tx) {
     tx.instant();
     #[cfg(target_arch = "wasm32")]
     let Some(state) = core_ops::menu_selection(host, wk, tid) else {
@@ -83,7 +83,8 @@ pub(crate) fn open_impl(host: &mut dyn TerminalSurfaceHost, wk: &str, tid: &str,
     let spec = ContextMenuSpec {
         label: t!("plugin.terminal.tab.title"),
         entries: vec![
-            ContextMenuEntry::Item { id: "copy", label: t!("desktop.menu.copy"), enabled: selected.is_some() },
+            // The worker applies a long press's word selection asynchronously. Copy reads it at pick time.
+            ContextMenuEntry::Item { id: "copy", label: t!("desktop.menu.copy"), enabled: selecting_word || selected.is_some() },
             ContextMenuEntry::Item { id: "paste", label: t!("desktop.menu.paste"), enabled: true },
             ContextMenuEntry::Item { id: "select-all", label: t!("desktop.menu.selectAll"), enabled: true },
             ContextMenuEntry::Separator,
@@ -98,24 +99,31 @@ pub(crate) fn open_impl(host: &mut dyn TerminalSurfaceHost, wk: &str, tid: &str,
         spec,
         press,
         tx,
-        Box::new(move |host, pick, tx| match pick {
-            Some("copy") => dispatch_action(host, &wk, &tid, MenuCoreAction::Copy, tx),
-            Some("paste") => host.read_clipboard_for_paste(wk, tid, tx),
-            Some("select-all") => dispatch_action(host, &wk, &tid, MenuCoreAction::SelectAll, tx),
-            Some("find") => find::open_impl(host, &wk, &tid),
-            Some("quote") => {
-                #[cfg(target_arch = "wasm32")]
-                let taken = core_ops::take_selection_quote(host, &wk, &tid, QuoteSourceMode::Preserve);
-                #[cfg(not(target_arch = "wasm32"))]
-                let taken = crate::grid::quote::take_selection(host, &wk, &tid, QuoteSourceMode::Preserve);
-                if let Some((text, _)) = taken {
-                    host.quote_terminal_selection(&text, None, tx);
-                }
+        Box::new(move |host, pick, tx| {
+            // A click in the viewport padding has the side panel as its focus target.
+            // Return terminal actions and Escape to the screen, leaving outside clicks alone.
+            if matches!(pick, Some("copy" | "paste" | "select-all" | "clear")) || (pick.is_none() && tx.by_keys()) {
+                tx.focus(crate::grid::SCREEN_KEY, tx.by_keys());
             }
-            // Clear the visible primary screen (keeping the active prompt row) and scrollback;
-            // disabled and ignored on the alternate screen so full-screen programs stay intact.
-            Some("clear") => dispatch_action(host, &wk, &tid, MenuCoreAction::ClearScreen, tx),
-            _ => {}
+            match pick {
+                Some("copy") => dispatch_action(host, &wk, &tid, MenuCoreAction::Copy, tx),
+                Some("paste") => host.read_clipboard_for_paste(wk, tid, tx),
+                Some("select-all") => dispatch_action(host, &wk, &tid, MenuCoreAction::SelectAll, tx),
+                Some("find") => find::open_impl(host, &wk, &tid),
+                Some("quote") => {
+                    #[cfg(target_arch = "wasm32")]
+                    let taken = core_ops::take_selection_quote(host, &wk, &tid, QuoteSourceMode::Preserve);
+                    #[cfg(not(target_arch = "wasm32"))]
+                    let taken = crate::grid::quote::take_selection(host, &wk, &tid, QuoteSourceMode::Preserve);
+                    if let Some((text, _)) = taken {
+                        host.quote_terminal_selection(&text, None, tx);
+                    }
+                }
+                // Clear the visible primary screen (keeping the active prompt row) and scrollback;
+                // disabled and ignored on the alternate screen so full-screen programs stay intact.
+                Some("clear") => dispatch_action(host, &wk, &tid, MenuCoreAction::ClearScreen, tx),
+                _ => {}
+            }
         }),
     );
 }
