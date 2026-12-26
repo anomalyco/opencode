@@ -10,7 +10,7 @@ export interface DiagramTextLine {
 }
 
 export function parseDiagramTextLines(value: string): DiagramTextLine[] {
-  return value.split(/<br\s*\/?>/i).map((line) => {
+  return value.split(/<br\s*\/?>|\\n|\r\n?|\n/i).map((line) => {
     const runs: DiagramTextRun[] = []
     const source = line.trim()
     const tag = /<(\/?)(i|em|b|strong)\s*>/gi
