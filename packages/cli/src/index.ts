@@ -3,6 +3,7 @@
 import { ensurePluginRuntime } from "@opencode/plugin/runtime"
 import { NodeRuntime, NodeServices } from "@effect/platform-node"
 import { Cause, Effect } from "effect"
+import { CliError } from "effect/cli"
 import { defaultTeardown, getErrorReported } from "effect/Runtime"
 import { Commands } from "./commands/commands"
 import { Runtime } from "./framework/runtime"
@@ -148,7 +149,11 @@ Effect.gen(function* () {
 }).pipe(
   Effect.catchCause((cause) =>
     Effect.logError("cli process failed", {
-      cause,
+      cause: Cause.map(cause, (error) => {
+        // ShowHelp carries the parse error after Effect prints it. Keep service credentials out of the log.
+        if (set !== -1 || !CliError.isCliError(error) || error._tag !== "ShowHelp") return error
+        return error.errors.find((detail) => detail._tag === "InvalidValue" && detail.kind === "flag") ?? error
+      }),
       args: loggedArgs,
     }).pipe(Effect.andThen(Effect.failCause(cause))),
   ),
