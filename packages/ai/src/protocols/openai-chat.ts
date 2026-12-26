@@ -700,7 +700,14 @@ const lowerMessages = Effect.fnUntraced(function* (
       modelID.includes("deepseek"))
   const reasoningField = request.model.compatibility?.reasoningField
   const mistral = ["mistral", "devstral", "codestral", "pixtral", "mixtral"].some((family) => modelID.includes(family))
-  const nativeMidTurnSystem = request.model.capabilities?.systemUpdates === true
+  // DeepSeek's Chat Completions API re-keys its prompt cache after a standalone `role: "system"` message in the
+  // middle of a conversation, so an update re-bills the whole context. The user-role wrapper keeps the cached prefix
+  // intact, so it stays the lowering for DeepSeek even when the catalog claims the capability.
+  const nativeMidTurnSystem =
+    request.model.capabilities?.systemUpdates === true &&
+    !(request.model.provider === "deepseek" ||
+      request.model.api.baseURL?.toLowerCase().includes("deepseek.com") ||
+      modelID.includes("deepseek"))
   const lowering = {
     ...options,
     metadataKey: request.model.api.metadataKey ?? request.model.provider,
