@@ -5,6 +5,9 @@ import { chmod, mkdir, readdir, rm, symlink } from "fs/promises"
 import { Cause, Context, Deferred, Duration, Effect, Exit, Fiber, Layer, LayerMap, Queue } from "effect"
 import { Worktree } from "@opencode/schema/worktree"
 import { Workspace } from "@opencode/schema/workspace"
+import { asc } from "drizzle-orm"
+import { Automation } from "@opencode/schema/automation"
+import { AutomationTable } from "@opencode/core/automation/sql"
 import { Bus } from "@opencode/core/bus"
 import { Config } from "@opencode/core/config"
 import { Database } from "@opencode/core/database/database"
@@ -684,6 +687,65 @@ describe("Session.move", () => {
             location: { directory: destination },
             subpath: undefined,
           })
+        }),
+      ),
+    ),
+  )
+
+  it.effect("moves the session's automations to its new project", () =>
+    tmpdirScoped().pipe(
+      Effect.flatMap((tmp) =>
+        Effect.gen(function* () {
+          const session = yield* Session.Service
+          const bus = yield* Bus.Service
+          const { db } = yield* Database.Service
+          const source = AbsolutePath.make(path.join(tmp.path, "source"))
+          const created = yield* session.create({ location: Location.Ref.make({ directory: source }) })
+          const other = yield* session.create({ location: Location.Ref.make({ directory: source }) })
+          const automation = (id: string, sessionID: Session.ID, action: Automation.Action) => ({
+            id: Automation.ID.make(id),
+            // Automations have no project foreign key, so a stand-in for the session's former project is enough.
+            project_id: Project.ID.make("previous"),
+            session_id: sessionID,
+            directory: source,
+            name: id,
+            trigger: { type: "at" as const, at: "2030-01-01T00:00:00Z" },
+            tz: "UTC",
+            action,
+          })
+          const code = { type: "code" as const, code: "return" }
+          yield* db
+            .insert(AutomationTable)
+            .values([
+              automation("aut_code", created.id, code),
+              automation("aut_other", other.id, code),
+              automation("aut_self", created.id, { type: "prompt", prompt: "Run", to: { session: created.id } }),
+              // A prompt to another session runs in that session's project, so the creator moving does not move it.
+              automation("aut_target", created.id, { type: "prompt", prompt: "Run", to: { session: other.id } }),
+            ])
+            .run()
+            .pipe(Effect.orDie)
+
+          const destination = Project.ID.global
+          yield* bus.publish(SessionEvent.Moved, {
+            sessionID: created.id,
+            location: Location.Ref.make({ directory: AbsolutePath.make(path.join(tmp.path, "destination")) }),
+            projectID: destination,
+          })
+
+          expect(
+            yield* db
+              .select({ id: AutomationTable.id, projectID: AutomationTable.project_id })
+              .from(AutomationTable)
+              .orderBy(asc(AutomationTable.id))
+              .all()
+              .pipe(Effect.orDie),
+          ).toEqual([
+            { id: Automation.ID.make("aut_code"), projectID: destination },
+            { id: Automation.ID.make("aut_other"), projectID: Project.ID.make("previous") },
+            { id: Automation.ID.make("aut_self"), projectID: destination },
+            { id: Automation.ID.make("aut_target"), projectID: Project.ID.make("previous") },
+          ])
         }),
       ),
     ),
