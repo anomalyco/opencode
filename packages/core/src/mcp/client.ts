@@ -663,7 +663,7 @@ export const connect = Effect.fnUntraced(function* (options: ConnectOptions) {
       )
     }
     const { McpOAuth } = yield* Effect.promise(() => import("./oauth.js"))
-    const fetch = yield* McpOAuth.loggedFetch({ server, directory: options.directory })
+    const fetch = yield* McpOAuth.loggedFetch({ server, directory: options.directory, target })
     const dialed = McpTarget.dialUrl(target.url, target.config.codemode)
     const open = Effect.fnUntraced(function* (url: URL, protocol: ConfigMCP.Protocol, startup?: number) {
       session.transport = new StreamableHTTPClientTransport(url, {

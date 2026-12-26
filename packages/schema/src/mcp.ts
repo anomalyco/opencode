@@ -23,6 +23,14 @@ export const Protocol = Schema.Literals(["legacy", "auto", "2026-07-28"]).annota
     'MCP protocol negotiation. "auto" (default) probes for the 2026-07-28 revision and falls back to legacy when the server does not support it. "legacy" opens with the initialize handshake and speaks protocol revisions up to 2025-11-25. "2026-07-28" requires that revision and fails otherwise.',
 })
 
+/** Client certificate for remote MCP servers whose endpoint requires mutual TLS. Values are PEM text; use `{file:...}` to read a file. */
+export const Tls = Schema.Struct({
+  cert: Schema.String.annotate({ description: "PEM client certificate, usually `{file:/path/to/client.pem}`" }),
+  key: Schema.String.annotate({ description: "PEM private key, usually `{file:/path/to/client.key}`" }),
+  passphrase: Schema.String.pipe(optional).annotate({ description: "Passphrase for an encrypted private key" }),
+}).annotate({ identifier: "Mcp.Tls" })
+export type Tls = typeof Tls.Type
+
 export class LocalConfig extends Schema.Class<LocalConfig>("Mcp.LocalConfig")({
   type: Schema.Literal("local"),
   command: Schema.String.pipe(Schema.Array),
@@ -58,6 +66,9 @@ export class RemoteConfig extends Schema.Class<RemoteConfig>("Mcp.RemoteConfig")
   type: Schema.Literal("remote"),
   url: Schema.String,
   headers: Schema.Record(Schema.String, Schema.String).pipe(optional),
+  tls: Tls.pipe(optional).annotate({
+    description: "Client certificate for remote endpoints that require mutual TLS.",
+  }),
   oauth: Schema.Union([OAuthConfig, Schema.Literal(false)]).pipe(optional),
   identity: Schema.String.pipe(optional).annotate({
     description:
