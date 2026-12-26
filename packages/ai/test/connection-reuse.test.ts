@@ -1,7 +1,7 @@
 import { expect } from "bun:test"
-import { Effect, Stream } from "effect"
+import { Effect, Queue, Stream } from "effect"
 import { FetchHttpClient } from "effect/http"
-import { ai } from "../src/effect.js"
+import { ai, WebSocket } from "../src/effect.js"
 import { OpenAI } from "../src/providers/openai.js"
 import { testEffect } from "./lib/effect.js"
 import { runtimeLayer } from "./lib/http.js"
@@ -11,8 +11,9 @@ import { sseEvents, sseRaw } from "./lib/sse.js"
 const it = testEffect(runtimeLayer(FetchHttpClient.layer))
 const encoder = new TextEncoder()
 
-// Sends a whole reply, then closes the body after `closeAfter`, as providers do when the last bytes arrive separately.
-const serve = (closeAfter: number) =>
+// Sends a whole reply, then `trailing`, and closes the body after `closeAfter`, as providers do when the last bytes
+// arrive separately.
+const serve = (closeAfter: number, trailing?: string) =>
   Effect.acquireRelease(
     Effect.sync(() => {
       const connections = new Set<number | undefined>()
@@ -25,6 +26,10 @@ const serve = (closeAfter: number) =>
             new ReadableStream({
               async start(controller) {
                 controller.enqueue(encoder.encode(sseEvents(deltaChunk({ content: "Hi" }), finishChunk("stop"))))
+                if (trailing !== undefined) {
+                  await Bun.sleep(closeAfter)
+                  if (!request.signal.aborted) controller.enqueue(encoder.encode(trailing))
+                }
                 await Bun.sleep(closeAfter)
                 if (!request.signal.aborted) controller.close()
               },
@@ -50,6 +55,47 @@ it.live("reuses the connection when the body closes after the terminal event", (
       ai.stream({ model, prompt: "Hello" }).pipe(Stream.runDrain, Effect.andThen(Effect.sleep("100 millis"))),
     )
     expect(connections.size).toBe(1)
+  }),
+)
+
+it.live("reuses the connection when an invalid event follows the terminal event", () =>
+  Effect.gen(function* () {
+    const { connections, model } = yield* serve(10, sseRaw("data: {not-json"))
+    yield* Effect.forEach([1, 2, 3, 4], () =>
+      ai.stream({ model, prompt: "Hello" }).pipe(Stream.runDrain, Effect.andThen(Effect.sleep("100 millis"))),
+    )
+    expect(connections.size).toBe(1)
+  }),
+)
+
+it.live("settles a WebSocket exchange before the call returns", () =>
+  Effect.gen(function* () {
+    const events: string[] = []
+    const pool = yield* WebSocket.pool({
+      connector: {
+        connect: () =>
+          Effect.gen(function* () {
+            const messages = yield* Queue.unbounded<string>()
+            return {
+              send: () =>
+                Effect.sync(() => {
+                  for (const type of ["response.created", "response.completed"])
+                    Queue.offerUnsafe(messages, JSON.stringify({ type, response: { id: "resp_1" } }))
+                }),
+              receive: Stream.fromQueue(messages),
+              close: Queue.shutdown(messages),
+            }
+          }),
+      },
+      onEvent: (event) => Effect.sync(() => events.push(event.type)),
+    })
+    const model = OpenAI.openai({ apiKey: "test" }).model("gpt-5.3-codex")
+    yield* ai
+      .generate({ model, prompt: "Hello" }, { webSocket: { session: "chat" } })
+      .pipe(Effect.provideService(WebSocket.Service, pool))
+    expect(events).toEqual(["connect", "send", "terminal"])
+    yield* pool.close("chat")
+    expect(events).toEqual(["connect", "send", "terminal", "close"])
   }),
 )
 

@@ -1,6 +1,6 @@
 import { incompleteStreamError } from "./executor-service.js"
 import { httpApi, internal, isCustom } from "../api-internal.js"
-import { Cause, Effect, Option, Schema, Scope, Stream } from "effect"
+import { Effect, Option, Schema, Scope, Stream } from "effect"
 import { Api } from "../api.js"
 import { resolve } from "./credential.js"
 import { Endpoint } from "./endpoint.js"
@@ -225,20 +225,19 @@ const isProviderFrame = (frame: unknown) =>
 export const label = (model: LanguageModel) => `${model.provider}/${model.api.name}`
 
 /**
- * Ends the stream at the first `terminal` element and reads the rest of the body in the background. Closing a response
- * that hasn't finished aborts it, and `fetch` then discards the connection, so the next step has to open a new one.
- * Bounded, because a provider may keep the body open.
+ * Reads the rest of the body in the background when the stream closes after `ended`. Closing a response that hasn't
+ * finished aborts it, and `fetch` then discards the connection, so the next step has to open a new one. Bounded,
+ * because a provider may keep the body open.
  */
-const endAt =
-  <A>(terminal: (element: A) => boolean) =>
-  <E, R>(stream: Stream.Stream<A, E, R>) =>
+const drainAfter =
+  (ended: () => boolean) =>
+  <A, E, R>(stream: Stream.Stream<A, E, R>) =>
     Stream.unwrap(
       Effect.gen(function* () {
         const scope = yield* Scope.make()
         const pull = yield* Stream.toPull(stream).pipe(Scope.provide(scope))
-        let ended = false
         yield* Effect.addFinalizer((exit) =>
-          ended
+          ended()
             ? Effect.forever(pull).pipe(
                 Effect.timeoutOption("1 second"),
                 Effect.exit,
@@ -247,20 +246,7 @@ const endAt =
               )
             : Scope.close(scope, exit),
         )
-        return Stream.fromPull(
-          Effect.succeed(
-            Effect.suspend(() =>
-              ended
-                ? Cause.done()
-                : Effect.map(pull, (elements) => {
-                    const index = elements.findIndex(terminal)
-                    if (index === -1) return elements
-                    ended = true
-                    return [elements[0], ...elements.slice(1, index + 1)] as const
-                  }),
-            ),
-          ),
-        )
+        return Stream.fromPull(Effect.succeed(pull))
       }),
     )
 
@@ -323,7 +309,11 @@ export const streamPrepared = (
                       (typeof frame === "string" ? frame : ProviderShared.encodeJson(frame))),
               }),
             })
-        const events = execution.frames.pipe(
+        let ended = false
+        // Drains raw frames, so an invalid one after the terminal event doesn't stop it. A WebSocket call, which has
+        // `complete`, must settle before it returns instead.
+        const frames = execution.complete ? execution.frames : execution.frames.pipe(drainAfter(() => ended))
+        const events = frames.pipe(
           Stream.mapEffect((frame) =>
             decodeEvent(frame).pipe(
               Effect.mapError((cause) =>
@@ -338,7 +328,7 @@ export const streamPrepared = (
               Effect.mapError(frameError(frame)),
             ),
           ),
-          terminal ? endAt(({ event }) => terminal(event)) : (stream) => stream,
+          terminal ? Stream.takeUntil(({ event }) => (ended = terminal(event))) : (stream) => stream,
         )
         const stream = Stream.suspend(() => {
           let state = protocol.stream.initial(request)
