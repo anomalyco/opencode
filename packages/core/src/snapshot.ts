@@ -1,6 +1,7 @@
 export * as Snapshot from "./snapshot.js"
 
 import { makeLocationNode } from "@opencode/util/effect/app-node"
+import os from "os"
 import path from "path"
 import { Clock, Context, Effect, Fiber, Layer, Schema, Scope } from "effect"
 import { FileDiff } from "@opencode/schema/file-diff"
@@ -79,6 +80,20 @@ const noop: Interface = {
   restore: () => Effect.void,
 }
 
+// Snapshots mirror the discovered Git worktree. A repository rooted at HOME or a filesystem root would stage the
+// whole home drive on every turn, so skip before creating or refreshing a snapshot index there. Compare real paths:
+// the discovered worktree can be reached through a symlink, and Windows paths are case-insensitive.
+function broadWorktree(directory: string) {
+  const resolved = path.resolve(directory)
+  const same = (other: string) => {
+    const candidate = path.resolve(other)
+    return process.platform === "win32"
+      ? candidate.toLowerCase() === resolved.toLowerCase()
+      : candidate === resolved
+  }
+  return same(process.env.HOME || os.homedir()) || same(path.parse(resolved).root)
+}
+
 const layer = Layer.effect(
   Service,
   Effect.gen(function* () {
@@ -104,6 +119,8 @@ const layer = Layer.effect(
         const source = yield* git.repo.discover(location.project.directory)
         if (!source) return yield* new Error({ operation: "capture", message: "Project is not a Git repository" })
         const worktree = AbsolutePath.make(yield* fs.realPath(source.worktree).pipe(Effect.orDie))
+        if (broadWorktree(worktree))
+          return yield* new Error({ operation: "capture", message: "Skipped snapshots for a HOME or root worktree" })
         const gitDirectory = AbsolutePath.make(
           path.join(global.data, "snapshot", location.project.id, Hash.fast(worktree)),
         )
