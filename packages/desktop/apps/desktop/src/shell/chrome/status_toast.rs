@@ -26,6 +26,7 @@ use crate::rewind::UndoRewind;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum NativeButton {
     OpenSkippedSession,
+    OpenAppearanceSettings,
     ExportLogs,
 }
 
@@ -194,6 +195,10 @@ impl ToastHost for App {
             }
             DesktopToastAction::Native(button) => match button {
                 NativeButton::OpenSkippedSession => crate::crash_notice::open_anyway(self, id, tx),
+                NativeButton::OpenAppearanceSettings => {
+                    dismiss_id(self, id);
+                    self.open_settings_page(crate::settings::pages::Page::Appearance, tx);
+                }
                 NativeButton::ExportLogs => self.export_logs(),
             },
             DesktopToastAction::Updater(button) => crate::updater::toast_pressed(self, id, button, tx),
@@ -280,6 +285,7 @@ pub fn crash_notice(
         .map(|(i, b)| {
             let (key, label) = match b {
                 NativeButton::OpenSkippedSession => ("toast-open-anyway", opencode_i18n::t!("rune.crash.openAnyway")),
+                NativeButton::OpenAppearanceSettings => ("toast-open-appearance-settings", opencode_i18n::t!("command.settings.open")),
                 NativeButton::ExportLogs => ("toast-export-logs", opencode_i18n::t!("command.logs.export")),
             };
             let btn = if i > 0 {
