@@ -366,34 +366,13 @@ fn add_cost(left: Option<&UsageCost>, right: Option<&UsageCost>) -> Option<Usage
 /// `Message::tools` markers in message order so tools removed mid-conversation aren't dispatched
 /// and tools added mid-conversation are available when registered on `options`.
 pub(crate) fn runnable_tools(request: &Request, extra: &[Tool]) -> Vec<Tool> {
-    let mut replaced_or_removed = std::collections::HashSet::new();
-    let active_entries = request.messages.iter().filter_map(tools_update).fold(
-        request.tools.clone(),
-        |current, changes| {
-            let mut path = Vec::new();
-            for name in &changes.remove {
-                replaced_or_removed.insert(name.clone());
-                if let Some(existing) = current.iter().find(|e| e.name() == name) {
-                    collect_qualified_names(
-                        std::slice::from_ref(existing),
-                        &mut path,
-                        &mut replaced_or_removed,
-                    );
-                }
-            }
-            for entry in &changes.add {
-                if let Some(existing) = current.iter().find(|e| e.name() == entry.name()) {
-                    collect_qualified_names(
-                        std::slice::from_ref(existing),
-                        &mut path,
-                        &mut replaced_or_removed,
-                    );
-                }
-            }
-            collect_qualified_names(&changes.add, &mut path, &mut replaced_or_removed);
+    let active_entries = request
+        .messages
+        .iter()
+        .filter_map(tools_update)
+        .fold(request.tools.clone(), |current, changes| {
             fold_tools(&current, &changes.add, &changes.remove)
-        },
-    );
+        });
 
     let mut qualified_names = std::collections::HashSet::new();
     let mut path = Vec::new();
@@ -402,7 +381,6 @@ pub(crate) fn runnable_tools(request: &Request, extra: &[Tool]) -> Vec<Tool> {
     request
         .tool_handlers()
         .iter()
-        .filter(|tool| !replaced_or_removed.contains(tool.name()))
         .chain(extra.iter())
         .filter(|tool| qualified_names.contains(tool.name()))
         .fold(BTreeMap::new(), |mut handlers, tool| {
@@ -989,22 +967,8 @@ pub(crate) fn drive_loop(
 #[cfg(test)]
 mod parity_tests {
     use super::*;
-    use crate::api::Api;
-    use crate::provider::Provider;
     use crate::schema::events::{RawEvent, StepFinishEvent, ToolResultEvent};
-    use crate::schema::tools::{ToolChanges, ToolDefinition, ToolResultValue};
-
-    fn stub_model() -> crate::provider::Model {
-        let api = Api::custom_language("stub", |_| {
-            Ok(EventStream::new(futures_util::stream::empty()))
-        });
-        Provider::builder("stub")
-            .api(api)
-            .build()
-            .unwrap()
-            .try_model("m")
-            .unwrap()
-    }
+    use crate::schema::tools::ToolResultValue;
 
     #[tokio::test]
     async fn collect_stream_stays_between_steps_on_raw() {
@@ -1045,36 +1009,6 @@ mod parity_tests {
         assert_eq!(collected.steps.len(), 1);
         assert_eq!(collected.messages.len(), 2);
         assert!(matches!(collected.messages[1], Message::Tool(_)));
-    }
-
-    #[test]
-    fn runnable_tools_drops_stale_handler_replaced_by_wire_only_definition() {
-        let schema = serde_json::json!({"type": "object"});
-        let read_v1 = Tool::raw("read", "v1", schema.clone())
-            .execute(|_, _| async { Ok(Value::String("v1".into())) });
-        let keep = Tool::raw("keep", "k", schema.clone())
-            .execute(|_, _| async { Ok(Value::String("k".into())) });
-        let read_v2_def = ToolDefinition::new("read", "v2", schema.clone());
-
-        let req = Request::messages(
-            stub_model(),
-            vec![
-                Message::user("hi"),
-                Message::tools(ToolChanges::new().add([read_v2_def])),
-            ],
-        )
-        .tools([read_v1, keep]);
-
-        let active = runnable_tools(&req, &[]);
-        let names: Vec<&str> = active.iter().map(Tool::name).collect();
-        assert_eq!(names, vec!["keep"]);
-
-        // An explicit replacement registered via LoopOptions::tool remains runnable.
-        let read_v2 = Tool::raw("read", "v2", schema)
-            .execute(|_, _| async { Ok(Value::String("v2".into())) });
-        let active_with_extra = runnable_tools(&req, &[read_v2]);
-        let names: Vec<&str> = active_with_extra.iter().map(Tool::name).collect();
-        assert_eq!(names, vec!["keep", "read"]);
     }
 
     #[test]

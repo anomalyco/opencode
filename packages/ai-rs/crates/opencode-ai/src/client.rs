@@ -342,8 +342,15 @@ impl Client {
                             request: Some(resolved.clone()),
                         };
                         let execution = ws_source.execute(ws_options, exchange).await?;
+                        let ws_http = execution.http_context();
                         let stream = (ws_support.decode_ws_stream)(&resolved, execution);
-                        return Ok(price_stream(require_terminal_event(stream, route), pricing));
+                        let guarded = match ws_http {
+                            Some(http_ctx) => {
+                                crate::api::guard_http_stream(&resolved, stream, http_ctx)
+                            }
+                            None => require_terminal_event(stream, route),
+                        };
+                        return Ok(price_stream(guarded, pricing));
                     }
                 }
 

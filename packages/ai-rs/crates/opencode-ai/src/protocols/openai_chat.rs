@@ -151,7 +151,7 @@ pub fn encode_request_with_hooks(
     let custom_tools = openai_freeform::tools(request);
 
     let mut cache_budget = (hooks.enable_cache_control
-        || request.model.capabilities().explicit_cache.is_some())
+        || request.model.capabilities().explicit_cache().is_some())
     .then(|| CacheControlBudget::new(4));
 
     let messages = lower_messages(
@@ -512,7 +512,11 @@ fn lower_native_options(
             .unwrap_or(false);
         body.insert("store".into(), Value::Bool(store));
     }
-    if request.model.capabilities().affinity.unwrap_or(false)
+    if request
+        .model
+        .capabilities()
+        .accepts_affinity()
+        .unwrap_or(false)
         && let Some(key) = prompt_cache_key(request)
     {
         body.insert("prompt_cache_key".into(), Value::String(key));
@@ -3305,5 +3309,73 @@ there"));
         );
         state.step_str_into(&frame, &mut out).unwrap();
         assert_eq!(state.next_tool_index, usize::MAX);
+    }
+
+    #[test]
+    fn encodes_cache_control_and_affinity_from_cache_capabilities() {
+        use crate::provider::ModelDefinition;
+        use crate::schema::messages::SystemPart;
+        use crate::schema::options::{
+            CacheCapabilities, CacheHint, CacheTarget, CacheTierConfig, Capabilities,
+            ExplicitCacheCapability,
+        };
+
+        let provider = Provider::builder("custom")
+            .base_url("https://api.example.test/v1")
+            .api(api())
+            .build_builtin();
+
+        // cache.explicit enables cache_control and cache.affinity enables prompt_cache_key.
+        let enabled = provider
+            .try_model_with(
+                "m",
+                ModelDefinition::default().capabilities(Capabilities {
+                    cache: Some(CacheCapabilities::Detailed {
+                        implicit: None,
+                        explicit: Some(CacheTierConfig::Detailed {
+                            ttl: None,
+                            max_breakpoints: Some(4),
+                            targets: Some(vec![CacheTarget::System]),
+                            min_tokens: None,
+                        }),
+                        affinity: Some(true),
+                    }),
+                    ..Capabilities::default()
+                }),
+            )
+            .unwrap();
+        let req = apply_cache_policy(
+            Request::prompt(enabled, "hi")
+                .system("sys")
+                .affinity("sess-1"),
+        );
+        let body = encode_request_with_hooks(&req, &LoweringHooks::default()).unwrap();
+        assert_eq!(body.get("prompt_cache_key"), Some(&json!("sess-1")));
+        let serialized = serde_json::to_string(&body).unwrap();
+        assert!(
+            serialized.contains("\"cache_control\""),
+            "expected cache_control in {serialized}"
+        );
+
+        // cache: false suppresses manual cache_control even when explicit_cache is Some(All).
+        let disabled = provider
+            .try_model_with(
+                "m",
+                ModelDefinition::default().capabilities(Capabilities {
+                    explicit_cache: Some(ExplicitCacheCapability::All),
+                    cache: Some(CacheCapabilities::Enabled(false)),
+                    ..Capabilities::default()
+                }),
+            )
+            .unwrap();
+        let mut part = SystemPart::new("sys");
+        part.cache = Some(CacheHint::ephemeral());
+        let req = Request::prompt(disabled, "hi").system_parts([part]);
+        let body = encode_request_with_hooks(&req, &LoweringHooks::default()).unwrap();
+        let serialized = serde_json::to_string(&body).unwrap();
+        assert!(
+            !serialized.contains("\"cache_control\""),
+            "unexpected cache_control in {serialized}"
+        );
     }
 }
