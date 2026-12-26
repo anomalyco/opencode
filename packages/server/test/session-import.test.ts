@@ -138,6 +138,43 @@ it.live("rejects an exported session imported under a new ID whose messages alre
   }).pipe(Effect.scoped),
 )
 
+it.live("keeps the staged revert boundary of an imported session", () =>
+  Effect.gen(function* () {
+    const request = yield* setup
+    const template = Schema.decodeUnknownSync(SessionResponse)(yield* request("/api/session", {}))
+    const id = Session.ID.create()
+    const imported = Schema.decodeUnknownSync(SessionResponse)(
+      yield* request("/api/experimental/session/import", {
+        info: { ...template.data, id, revert: { messageID: "msg_undone", snapshot: "source-tree", files: [] } },
+        messages: [
+          { id: "msg_kept", type: "user", text: "Keep me", time: { created: 1 } },
+          { id: "msg_undone", type: "user", text: "Undo me", time: { created: 2 } },
+        ],
+      }),
+    )
+    const read = Schema.decodeUnknownSync(SessionResponse)(yield* request(`/api/session/${id}`))
+    // Only the boundary carries over: the snapshot and file diffs belong to the source workspace.
+    expect({ imported: imported.data.revert, read: read.data.revert }).toEqual({
+      imported: { messageID: "msg_undone" },
+      read: { messageID: "msg_undone" },
+    })
+  }).pipe(Effect.scoped),
+)
+
+it.live("drops a staged revert whose boundary is not among the imported messages", () =>
+  Effect.gen(function* () {
+    const request = yield* setup
+    const template = Schema.decodeUnknownSync(SessionResponse)(yield* request("/api/session", {}))
+    const id = Session.ID.create()
+    yield* request("/api/experimental/session/import", {
+      info: { ...template.data, id, revert: { messageID: "msg_missing" } },
+      messages: [{ id: "msg_kept", type: "user", text: "Keep me", time: { created: 1 } }],
+    })
+    const read = Schema.decodeUnknownSync(SessionResponse)(yield* request(`/api/session/${id}`))
+    expect(read.data.revert).toBeUndefined()
+  }).pipe(Effect.scoped),
+)
+
 it.live("rejects an import whose message IDs repeat without creating the session", () =>
   Effect.gen(function* () {
     const request = yield* setup
