@@ -2,6 +2,7 @@ import { Instance } from "@opencode/core/instance/service"
 import { Location } from "@opencode/core/location"
 import { Permission } from "@opencode/core/permission"
 import { PermissionSaved } from "@opencode/core/permission/saved"
+import { Plugin } from "@opencode/core/plugin"
 import { Session } from "@opencode/core/session"
 import { Effect } from "effect"
 import { HttpApiBuilder, HttpApiSchema } from "effect/http-api"
@@ -39,6 +40,9 @@ export const PermissionHandler = HttpApiBuilder.group(Api, "server.permission", 
       .handle(
         "session.permission.create",
         Effect.fnUntraced(function* (ctx) {
+          // Plugins shape the verdict (evaluate hooks, agent permissions from config), and a fresh or reloaded
+          // Location activates them asynchronously: evaluating before then would skip their denies.
+          yield* Plugin.awaitActivation
           const permission = yield* Permission.Service
           return {
             data: yield* permission
