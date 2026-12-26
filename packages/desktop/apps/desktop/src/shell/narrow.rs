@@ -389,7 +389,7 @@ impl NarrowHost for App {
     }
 
     fn sync_narrow_review_wrap(&mut self) {
-        if let Some(m) = crate::files::split::ready_module(self) {
+        if let Some(m) = crate::files::split::ready_review_module(self) {
             (m.sync_narrow_review_wrap)(self);
         }
     }

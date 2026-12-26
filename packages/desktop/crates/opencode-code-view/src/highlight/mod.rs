@@ -29,7 +29,7 @@ pub use pool::{
 };
 pub use queue::register_syntax_waker;
 #[cfg(target_arch = "wasm32")]
-pub use worker::step_wasm_slice;
+pub use crate::core_ops::step_wasm_slice;
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) use pool::{remove_diff_doc, remove_file_doc, remove_if_content, remove_session};
 #[cfg(not(target_arch = "wasm32"))]
@@ -95,7 +95,7 @@ pub(crate) mod raw {
         has_any_diff_job, has_job_for, queue_has_capacity, settled_epoch, worker_available,
     };
     pub(crate) use super::worker::{
-        prewarm_file_chunks, request_recovery, request_settle, try_refresh_chunk,
+        prewarm_file_chunks, request_recovery, request_settle, step_wasm_slice, try_refresh_chunk,
     };
 
     pub(crate) fn chunk_empty(line_count: usize, pending: bool) -> Arc<HighlightChunk> {

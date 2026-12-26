@@ -15,7 +15,6 @@ use opencode_plugin_runtime::js::{HostCtx, JsError, JsResult, Val, arg_str, meth
 use rune::{Color, El, GrowthSpec, Tx, col, el, icon, row, text};
 use rune_kit::diff::FileStatus;
 use rune_psychoscript::{Data, NodeArgs};
-use rune_theme_opencode::tree_icons;
 
 use super::super::cx::{self, Dep};
 use super::super::services::with_app;
@@ -277,7 +276,7 @@ pub(super) fn make_model(ctx: &mut HostCtx<'_>, kind: TreeKind, root: Option<&st
             })?,
             TreeKind::Diff { sid } => with_app("FileTreeModel.Find", |app| {
                 cx::read(Dep::DiffTree(sid.clone()));
-                Ok(crate::files::split::ready_module(app)
+                Ok(crate::files::split::ready_review_module(app)
                     .map_or_else(Vec::new, |m| (m.diff_filtered_paths)(app, sid, &query)))
             })?,
         };
@@ -467,7 +466,6 @@ pub fn view(a: &mut NodeArgs) -> Result<El, String> {
         });
         let args = crate::files::split::FileTreeArgs {
             sid: sid.clone(),
-            workspace: is_workspace,
             narrow,
             width,
             kinds,
@@ -476,9 +474,13 @@ pub fn view(a: &mut NodeArgs) -> Result<El, String> {
             filter,
             pick,
         };
-        crate::files::split::request_load_from_render(app, false);
-        let key = if is_workspace { format!("files-tree-split-{sid}") } else { format!("review-tree-split-{sid}") };
-        Ok(crate::files::split::render_lazy(app, &pal, &key, "Files", true, |m| (m.tree_view)(app, &pal, args)))
+        if is_workspace {
+            crate::files::split::request_load_from_render(app, false);
+            Ok(crate::files::split::render_lazy(app, &pal, &format!("files-tree-split-{sid}"), "Files", true, |m| (m.tree_view)(app, &pal, args)))
+        } else {
+            crate::files::split::request_review_load_from_render(app, false);
+            Ok(crate::files::split::render_lazy_review(app, &pal, &format!("review-tree-split-{sid}"), "Review", true, |m| (m.tree_view_review)(app, &pal, args)))
+        }
     })
     .ok_or_else(|| "ui.fileTree draws only in a render".to_owned())?
 }
@@ -489,28 +491,23 @@ pub(crate) fn expand_workspace_impl(s: &mut App, sid: &str, path: &str, open: bo
     }
 }
 
-pub(crate) fn reveal_impl(s: &mut App, sid: &str, path: &str, workspace: bool, tx: &mut Tx) {
-    if workspace {
-        if let Some(w) = s.kernel.slots.get_mut(&crate::files::FILES).sessions.get_mut(sid) {
-            let parts: Vec<&str> = path.split('/').collect();
-            (1..parts.len()).for_each(|i| { w.expanded_dirs.insert(parts[..i].join("/")); });
-            w.rebuild_tree();
-            w.tree.select(path);
-        }
-    } else {
-        with_review_mut(s, sid, |sr| { sr.reveal_in_tree(path, tx); sr.stamp += 1; });
+pub(crate) fn reveal_impl(s: &mut App, sid: &str, path: &str) {
+    if let Some(w) = s.kernel.slots.get_mut(&crate::files::FILES).sessions.get_mut(sid) {
+        let parts: Vec<&str> = path.split('/').collect();
+        (1..parts.len()).for_each(|i| { w.expanded_dirs.insert(parts[..i].join("/")); });
+        w.rebuild_tree();
+        w.tree.select(path);
     }
 }
-
+pub(crate) fn reveal_review_impl(s: &mut App, sid: &str, path: &str, tx: &mut Tx) {
+    with_review_mut(s, sid, |sr| { sr.reveal_in_tree(path, tx); sr.stamp += 1; });
+}
 pub(crate) fn view_impl(app: &App, p: &Pal, args: crate::files::split::FileTreeArgs) -> El {
-    if args.workspace {
-        return workspace(app, p, &args.sid, args.narrow, args.width, args.kinds, args.selected, &args.filter, args.pick);
-    }
-    if args.filter.is_empty() {
-        change_tree(app, p, &args.sid, args.kinds, args.selected, args.pick)
-    } else {
-        filtered(app, p, &args.sid, &args.filter, args.kinds, args.selected, args.highlighted, args.pick)
-    }
+    workspace(app, p, &args.sid, args.narrow, args.width, args.kinds, args.selected, &args.filter, args.pick)
+}
+pub(crate) fn view_review_impl(app: &App, p: &Pal, args: crate::files::split::FileTreeArgs) -> El {
+    if args.filter.is_empty() { change_tree(app, p, &args.sid, args.kinds, args.selected, args.pick) }
+    else { filtered(app, p, &args.sid, &args.filter, args.kinds, args.selected, args.highlighted, args.pick) }
 }
 
 fn queue_clear_deferred(app: &App, sid: &str, expected: &str) {
@@ -656,17 +653,14 @@ fn change_tree(app: &App, p: &Pal, sid: &str, kinds: Rc<HashMap<String, String>>
                 let Some(sr) = session_review(s, &sid_rows) else { return el().h(ROW_H) };
                 let Some((node, tr)) = sr.tree.row(i) else { return el().h(ROW_H) };
                 let (id, dir) = (tr.id.to_owned(), node.dir);
-                let glyph = (!dir).then(|| tree_icons::file(node.name.as_str()));
                 let on = selected.as_deref() == Some(tr.id);
-                // Review uses the same `@pierre/trees` component (`12px`, weight `500`) as Files
-                // (`packages/gui-plugins/src/review/panel.tsx:473`, `file/pierre-tree.tsx:37, 79`).
                 let status = (!dir).then(|| kinds.get(tr.id).and_then(|k| kind_status(k))).flatten();
-                let mut row = chrome::tree_row_in(&pal, node.name.as_str(), tr.depth, dir.then(|| sr.tree.is_expanded(tr.id)), glyph, on, chrome::PIERRE)
+                let mut row = crate::files::split::review_tree_row(&pal, node.name.as_str(), tr.depth, dir.then(|| sr.tree.is_expanded(tr.id)), on)
                     .position_in_set(i + 1, count)
-                    .children(status.map(|st| chrome::change_letter(&pal, st).ml(6.0)))
+                    .children(status.map(|st| crate::files::split::review_change_letter(&pal, st).ml(6.0)))
                     .children(sr.folder_label(tr.id).map(|label| text(label).font(MONO_COUNT).color(pal.faint).ml(6.0)));
                 if let Some(st) = status {
-                    row = row.label(format!("{}, {}", node.name, chrome::status_label(st)));
+                    row = row.label(format!("{}, {}", node.name, crate::files::split::review_status_label(st)));
                 }
                 let row = if dir {
                     let sid = sid_rows.clone();
@@ -683,10 +677,8 @@ fn change_tree(app: &App, p: &Pal, sid: &str, kinds: Rc<HashMap<String, String>>
             },
         )
         .virtual_rows_version(version);
-    let list = crate::files::view::attach_tree_width::<App>("review-tree", sid, version, list);
-    // Desktop's Pierre tree scrolls itself on both axes, with its own bar (`session-review-v2.css:213-220`;
-    // `--trees-fg` muted on `bg-base`, `gui-plugins/src/file/pierre-tree.tsx:36-50`).
-    crate::files::view::tree_scroll::<App>(p, "review-tree", sid, list)
+    let list = crate::files::split::review_attach_tree_width("review-tree", sid, version, list);
+    crate::files::split::review_tree_scroll(p, "review-tree", sid, list)
 }
 
 /// The change tree's Right, Left, PageUp and PageDown, as the Files tree's (`files::view::tree_key`).
@@ -695,7 +687,7 @@ fn change_tree_key(s: &mut App, sid: &str, ev: &rune::KeyEvent, tx: &mut Tx) -> 
     if matches!(ev.key, rune::Key::PageUp | rune::Key::PageDown)
         && tx.focused().is_some_and(|k| k.starts_with("rt:"))
     {
-        crate::files::view::page_tree(tx, "review-tree", sid, if ev.key == rune::Key::PageDown { 1 } else { -1 });
+        crate::files::split::review_page_tree(tx, "review-tree", sid, if ev.key == rune::Key::PageDown { 1 } else { -1 });
         return true;
     }
     let right = matches!(ev.key, rune::Key::Right);
@@ -745,7 +737,7 @@ fn filtered(app: &App, p: &Pal, sid: &str, query: &str, _kinds: Rc<HashMap<Strin
             let is_highlighted = effective_highlight.as_deref().map_or(i == 0, |h| h == path);
             let on = selected.as_deref() == Some(path.as_str()) || is_highlighted;
             let (dir, name) = (Some(opencode_kit::path::parent(path)).filter(|d| !d.is_empty()), opencode_kit::path::basename(path));
-            let t = tree_icons::file(name);
+
             let mut r = row()
                 .w_full()
                 .h(LIST_ROW_H)
@@ -759,7 +751,7 @@ fn filtered(app: &App, p: &Pal, sid: &str, query: &str, _kinds: Rc<HashMap<Strin
                 .checked(is_highlighted)
                 .focus_selected(is_highlighted)
                 .position_in_set(i + 1, found.len())
-                .child(icon(t.icon(), 16.0).color(if on { t.color(pal.dark) } else { pal.icon_muted }))
+                .child(crate::files::split::review_tree_file_icon(&pal, name, on))
                 .child(text(opencode_ui::one_line::one_line(name).into_owned()).font(UI_SMALL).color(pal.text).shrink().min_w(0.0).truncate_fade());
             r = match dir {
                 Some(d) => r.child(text(opencode_ui::one_line::one_line(d).into_owned()).font(UI_SMALL).color(pal.faint).grow(1.0).shrink().min_w(0.0).truncate_fade()),
@@ -772,7 +764,7 @@ fn filtered(app: &App, p: &Pal, sid: &str, query: &str, _kinds: Rc<HashMap<Strin
         },
     ).virtual_rows_version(version);
     // The filter's rows in the same Pierre tree as the folders, with its bar.
-    crate::files::view::tree_scroll::<App>(p, "review-filter-scroll", sid, list)
+    crate::files::split::review_tree_scroll(p, "review-filter-scroll", sid, list)
 }
 
 fn counts(p: &Pal, adds: u32, dels: u32) -> El {

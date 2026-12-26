@@ -178,7 +178,7 @@ impl App {
     }
 
     pub fn note_review_event(&mut self, ty: &str, data: &Value) -> bool {
-        crate::files::split::ready_module(self).is_some_and(|m| (m.note_review_event)(self, ty, data))
+        crate::files::split::ready_review_module(self).is_some_and(|m| (m.note_review_event)(self, ty, data))
     }
 
     pub fn ensure_session_review(&mut self, session_id: &str) {
@@ -186,7 +186,7 @@ impl App {
     }
 
     pub fn prefetch_review_vcs(&mut self, directory: &str) {
-        if let Some(m) = crate::files::split::ready_module(self) { (m.prefetch_review_vcs)(self, directory); }
+        if let Some(m) = crate::files::split::ready_review_module(self) { (m.prefetch_review_vcs)(self, directory); }
     }
 
     pub fn refresh_review_on_open(&mut self, session_id: &str) {
@@ -194,12 +194,12 @@ impl App {
     }
 
     pub fn note_review_branch_updated(&mut self, directory: &str, branch: Option<String>) {
-        if let Some(m) = crate::files::split::ready_module(self) { (m.note_review_branch_updated)(self, directory, branch); }
+        if let Some(m) = crate::files::split::ready_review_module(self) { (m.note_review_branch_updated)(self, directory, branch); }
     }
 
     /// Compares `mode` in the routed session's review.
     pub fn set_review_change_mode(&mut self, mode: ChangeMode) {
-        if let Some(m) = crate::files::split::ready_module(self) { (m.set_review_change_mode)(self, mode); }
+        if let Some(m) = crate::files::split::ready_review_module(self) { (m.set_review_change_mode)(self, mode); }
     }
 
     pub fn set_session_change_mode(&mut self, sid: &str, mode: ChangeMode) {
@@ -239,19 +239,19 @@ impl App {
     }
 
     pub fn set_review_pane_width(&mut self, sid: &str, width: f32) -> bool {
-        crate::files::split::ready_module(self).is_some_and(|m| (m.set_review_pane_width)(self, sid, width))
+        crate::files::split::ready_review_module(self).is_some_and(|m| (m.set_review_pane_width)(self, sid, width))
     }
 
     pub(crate) fn seed_review_pane_width(&mut self, sid: &str, width: f32) -> bool {
-        crate::files::split::ready_module(self).is_some_and(|m| (m.seed_review_pane_width)(self, sid, width))
+        crate::files::split::ready_review_module(self).is_some_and(|m| (m.seed_review_pane_width)(self, sid, width))
     }
 
     pub(crate) fn clear_deferred_review_pane_widths(&self) {
-        if let Some(m) = crate::files::split::ready_module(self) { (m.clear_deferred_review_pane_widths)(self); }
+        if let Some(m) = crate::files::split::ready_review_module(self) { (m.clear_deferred_review_pane_widths)(self); }
     }
 
     pub(crate) fn sync_settled_review_pane_widths(&mut self) -> bool {
-        crate::files::split::ready_module(self).is_some_and(|m| (m.sync_settled_review_pane_widths)(self))
+        crate::files::split::ready_review_module(self).is_some_and(|m| (m.sync_settled_review_pane_widths)(self))
     }
 
     /// Known settled diff-pane width for the built-in wide Review panel, derived from the
@@ -286,7 +286,7 @@ impl App {
     }
 
     pub fn request_review_file_text(&mut self, f: usize) {
-        if let Some(m) = crate::files::split::ready_module(self) { (m.request_review_file_text)(self, f); }
+        if let Some(m) = crate::files::split::ready_review_module(self) { (m.request_review_file_text)(self, f); }
     }
 
     pub fn route_supports_review(&self) -> bool {
@@ -388,7 +388,7 @@ impl Feature<App> for ReviewFeature {
         // Precaution: `panels.poll` reconciles side tabs and `files.split` drains the chunk first.
         builder
             .schedule(crate::tick::stage::REACT_PANELS, "review.poll", |s, _, tx| {
-                crate::files::split::ready_module(s).is_some_and(|m| (m.poll_review)(s, tx))
+                crate::files::split::ready_review_module(s).is_some_and(|m| (m.poll_review)(s, tx))
             })
             .after("files.split");
     }

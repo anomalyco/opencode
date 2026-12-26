@@ -435,8 +435,10 @@ impl FilterTarget {
     }
 
     fn candidates(self, app: &App, sid: &str, query: &str) -> (Vec<String>, Option<String>) {
-        let is_files = matches!(self, Self::Files);
-        crate::files::split::ready_module(app).map_or_else(|| (Vec::new(), None), |m| (m.filter_candidates)(app, is_files, sid, query))
+        match self {
+            Self::Files => crate::files::split::ready_module(app).map_or_else(|| (Vec::new(), None), |m| (m.filter_candidates)(app, sid, query)),
+            Self::Review => crate::files::split::ready_review_module(app).map_or_else(|| (Vec::new(), None), |m| (m.filter_candidates)(app, sid, query)),
+        }
     }
 
     fn open_match(self, app: &mut App, sid: &str, path: &str, tx: &mut Tx) {
@@ -447,18 +449,20 @@ impl FilterTarget {
     }
 
     fn set_highlight(self, app: &mut App, sid: &str, path: Option<String>, tx: Option<&mut Tx>) {
-        if let Some(m) = crate::files::split::ready_module(app) {
-            (m.filter_set_highlight)(app, matches!(self, Self::Files), sid, path, tx);
+        match self {
+            Self::Files => if let Some(m) = crate::files::split::ready_module(app) { (m.filter_set_highlight)(app, sid, path, tx); },
+            Self::Review => if let Some(m) = crate::files::split::ready_review_module(app) { (m.filter_set_highlight)(app, sid, path, tx); },
         }
     }
 }
 
-pub(crate) fn filter_candidates_impl(app: &App, is_files: bool, sid: &str, query: &str) -> (Vec<String>, Option<String>) {
-    if is_files {
-        let list = app.filtered_files(sid, query);
-        let cur = app.kernel.slots.get(&crate::files::FILES).sessions.get(sid).and_then(|w| w.highlighted_filter_path.clone());
-        return (list, cur);
-    }
+pub(crate) fn filter_candidates_impl(app: &App, sid: &str, query: &str) -> (Vec<String>, Option<String>) {
+    let list = app.filtered_files(sid, query);
+    let cur = app.kernel.slots.get(&crate::files::FILES).sessions.get(sid).and_then(|w| w.highlighted_filter_path.clone());
+    (list, cur)
+}
+
+pub(crate) fn filter_review_candidates_impl(app: &App, sid: &str, query: &str) -> (Vec<String>, Option<String>) {
     let sr = native::diff::session_review(app, sid);
     (sr.map(|r| r.filtered_paths_cached(query).0.to_vec()).unwrap_or_default(), sr.and_then(|r| r.highlighted_filter_path.clone()))
 }
@@ -469,21 +473,21 @@ pub(crate) fn filter_open_review_impl(app: &mut App, sid: &str, path: &str, tx: 
     if matched { crate::review::request_missing_file_texts(app, sid); }
 }
 
-pub(crate) fn filter_set_highlight_impl(app: &mut App, is_files: bool, sid: &str, path: Option<String>, tx: Option<&mut Tx>) {
-    if is_files {
-        if app
-            .kernel
-            .slots
-            .try_untracked(&crate::files::FILES)
-            .and_then(|f| f.sessions.get(sid))
-            .is_some_and(|ws| ws.highlighted_filter_path != path)
-            && let Some(ws) = app.kernel.slots.get_mut(&crate::files::FILES).sessions.get_mut(sid)
-        {
-            ws.highlighted_filter_path.clone_from(&path);
-        }
-        if let (Some(next), Some(tx)) = (path, tx) { tx.scroll_into_view(format!("ff:{next}")); }
-        return;
+pub(crate) fn filter_set_highlight_impl(app: &mut App, sid: &str, path: Option<String>, tx: Option<&mut Tx>) {
+    if app
+        .kernel
+        .slots
+        .try_untracked(&crate::files::FILES)
+        .and_then(|f| f.sessions.get(sid))
+        .is_some_and(|ws| ws.highlighted_filter_path != path)
+        && let Some(ws) = app.kernel.slots.get_mut(&crate::files::FILES).sessions.get_mut(sid)
+    {
+        ws.highlighted_filter_path.clone_from(&path);
     }
+    if let (Some(next), Some(tx)) = (path, tx) { tx.scroll_into_view(format!("ff:{next}")); }
+}
+
+pub(crate) fn filter_review_set_highlight_impl(app: &mut App, sid: &str, path: Option<String>, tx: Option<&mut Tx>) {
     native::diff::with_review_mut(app, sid, |sr| { sr.highlighted_filter_path.clone_from(&path); sr.stamp += 1; });
     if let (Some(next), Some(tx)) = (path, tx) { tx.scroll_into_view(format!("rf:{next}")); }
 }

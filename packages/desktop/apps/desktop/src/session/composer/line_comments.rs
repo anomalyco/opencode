@@ -267,14 +267,20 @@ impl LineCommentsHost for App {
 
     fn view_selection_on_other_file(&self, spot: &Spot) -> bool {
         spot.surface == Surface::Review && self.spot_on_active_server(spot)
-            && crate::files::split::ready_module(self).is_some_and(|m| (m.lc_other_file)(self, spot))
+            && crate::files::split::ready_review_module(self).is_some_and(|m| (m.lc_other_file)(self, spot))
     }
     fn view_selection(&self, spot: &Spot) -> Option<Range> {
-        self.spot_on_active_server(spot).then(|| crate::files::split::ready_module(self).and_then(|m| (m.lc_view_selection)(self, spot))).flatten()
+        if !self.spot_on_active_server(spot) { return None; }
+        match spot.surface {
+            Surface::Files => crate::files::split::ready_module(self).and_then(|m| (m.lc_view_selection)(self, spot)),
+            Surface::Review | Surface::Narrow => crate::files::split::ready_review_module(self).and_then(|m| (m.lc_view_selection)(self, spot)),
+        }
     }
     fn set_view_selection(&mut self, spot: &Spot, range: Option<Range>) {
-        if self.spot_on_active_server(spot) && let Some(m) = crate::files::split::ready_module(self) {
-            (m.lc_set_view_selection)(self, spot, range);
+        if !self.spot_on_active_server(spot) { return; }
+        match spot.surface {
+            Surface::Files => if let Some(m) = crate::files::split::ready_module(self) { (m.lc_set_view_selection)(self, spot, range); },
+            Surface::Review | Surface::Narrow => if let Some(m) = crate::files::split::ready_review_module(self) { (m.lc_set_view_selection)(self, spot, range); },
         }
     }
     fn selection_resync_stamp(&self) -> u64 {
@@ -284,18 +290,24 @@ impl LineCommentsHost for App {
         { split::selection_resync_stamp(self) }
     }
     fn line_preview(&self, spot: &Spot, range: Range) -> Option<String> {
-        self.spot_on_active_server(spot).then(|| crate::files::split::ready_module(self).and_then(|m| (m.lc_line_preview)(self, spot, range))).flatten()
+        if !self.spot_on_active_server(spot) { return None; }
+        match spot.surface {
+            Surface::Files => crate::files::split::ready_module(self).and_then(|m| (m.lc_line_preview)(self, spot, range)),
+            Surface::Review | Surface::Narrow => crate::files::split::ready_review_module(self).and_then(|m| (m.lc_line_preview)(self, spot, range)),
+        }
     }
     fn showing_surface(&self, server: &ServerKey, sid: &str, path: &str) -> Option<Surface> {
         if !self.is_active_comment_server(server) { return None; }
         if self.active_file_tab().is_some_and(|(session, p)| session == sid && p.as_deref() == Some(path)) {
             return Some(Surface::Files);
         }
-        crate::files::split::ready_module(self).and_then(|m| (m.lc_showing_review)(self, sid, path))
+        crate::files::split::ready_review_module(self).and_then(|m| (m.lc_showing_review)(self, sid, path))
     }
     fn scroll_to_lines(&mut self, spot: &Spot, range: Range, tx: &mut Tx) {
-        if self.spot_on_active_server(spot) && let Some(m) = crate::files::split::ready_module(self) {
-            (m.lc_scroll_to_lines)(self, spot, range, tx);
+        if !self.spot_on_active_server(spot) { return; }
+        match spot.surface {
+            Surface::Files => if let Some(m) = crate::files::split::ready_module(self) { (m.lc_scroll_to_lines)(self, spot, range, tx); },
+            Surface::Review | Surface::Narrow => if let Some(m) = crate::files::split::ready_review_module(self) { (m.lc_scroll_to_lines)(self, spot, range, tx); },
         }
     }
 
@@ -549,52 +561,47 @@ pub(crate) fn other_file_impl(s: &App, spot: &Spot) -> bool {
 }
 
 pub(crate) fn view_selection_impl(s: &App, spot: &Spot) -> Option<Range> {
-    match spot.surface {
-        Surface::Files => s.kernel.slots.get(&crate::files::FILES).sessions.get(&spot.session)?.docs.get(&spot.path).and_then(code_doc_selection),
-        Surface::Review | Surface::Narrow => {
-            let sr = s.kernel.slots.get(&crate::review::REVIEW).sessions.get(&spot.session)?;
-            let diffs = if spot.surface == Surface::Review { &sr.diffs } else { sr.narrow.diff(&spot.path)? };
-            diff_doc_file_selection(diffs, &spot.path)
-        }
-    }
+    s.kernel.slots.get(&crate::files::FILES).sessions.get(&spot.session)?.docs.get(&spot.path).and_then(code_doc_selection)
+}
+
+pub(crate) fn review_view_selection_impl(s: &App, spot: &Spot) -> Option<Range> {
+    let sr = s.kernel.slots.get(&crate::review::REVIEW).sessions.get(&spot.session)?;
+    let diffs = if spot.surface == Surface::Review { &sr.diffs } else { sr.narrow.diff(&spot.path)? };
+    diff_doc_file_selection(diffs, &spot.path)
 }
 
 pub(crate) fn set_view_selection_impl(s: &mut App, spot: &Spot, range: Option<Range>) {
-    match spot.surface {
-        Surface::Files => {
-            let want = range.map(|r| Range { start: r.start, end: r.end, side: None, end_side: None });
-            let unchanged = s.kernel.slots.untracked(&crate::files::FILES).sessions.get(&spot.session)
-                .and_then(|w| w.docs.get(&spot.path)).is_none_or(|d| code_doc_selection(d) == want);
-            if !unchanged && let Some(d) = s.kernel.slots.get_mut(&crate::files::FILES).sessions.get_mut(&spot.session).and_then(|w| w.docs.get_mut(&spot.path)) {
-                set_code_doc_selection(d, range);
-            }
-        }
-        Surface::Review | Surface::Narrow => {
-            let want = range.map(|r| {
-                let side = r.side.unwrap_or(Side::New);
-                let end_side = r.end_side.unwrap_or(side);
-                Range { start: r.start, end: r.end, side: Some(side), end_side: (end_side != side).then_some(end_side) }
-            });
-            let unchanged = s.kernel.slots.untracked(&crate::review::REVIEW).sessions.get(&spot.session)
-                .and_then(|sr| if spot.surface == Surface::Review { Some(&sr.diffs) } else { sr.narrow.diff(&spot.path) })
-                .is_none_or(|diffs| diffs.file_index(&spot.path).is_none() || diff_doc_file_selection(diffs, &spot.path) == want);
-            if unchanged { return; }
-            let Some(sr) = s.kernel.slots.get_mut(&crate::review::REVIEW).sessions.get_mut(&spot.session) else { return };
-            let diffs = if spot.surface == Surface::Review { Some(&mut sr.diffs) } else { sr.narrow.diff_mut(&spot.path) };
-            if let Some(diffs) = diffs { set_diff_doc_selection(diffs, &spot.path, range); }
-        }
+    let want = range.map(|r| Range { start: r.start, end: r.end, side: None, end_side: None });
+    let unchanged = s.kernel.slots.untracked(&crate::files::FILES).sessions.get(&spot.session)
+        .and_then(|w| w.docs.get(&spot.path)).is_none_or(|d| code_doc_selection(d) == want);
+    if !unchanged && let Some(d) = s.kernel.slots.get_mut(&crate::files::FILES).sessions.get_mut(&spot.session).and_then(|w| w.docs.get_mut(&spot.path)) {
+        set_code_doc_selection(d, range);
     }
 }
 
+pub(crate) fn review_set_view_selection_impl(s: &mut App, spot: &Spot, range: Option<Range>) {
+    let want = range.map(|r| {
+        let side = r.side.unwrap_or(Side::New);
+        let end_side = r.end_side.unwrap_or(side);
+        Range { start: r.start, end: r.end, side: Some(side), end_side: (end_side != side).then_some(end_side) }
+    });
+    let unchanged = s.kernel.slots.untracked(&crate::review::REVIEW).sessions.get(&spot.session)
+        .and_then(|sr| if spot.surface == Surface::Review { Some(&sr.diffs) } else { sr.narrow.diff(&spot.path) })
+        .is_none_or(|diffs| diffs.file_index(&spot.path).is_none() || diff_doc_file_selection(diffs, &spot.path) == want);
+    if unchanged { return; }
+    let Some(sr) = s.kernel.slots.get_mut(&crate::review::REVIEW).sessions.get_mut(&spot.session) else { return };
+    let diffs = if spot.surface == Surface::Review { Some(&mut sr.diffs) } else { sr.narrow.diff_mut(&spot.path) };
+    if let Some(diffs) = diffs { set_diff_doc_selection(diffs, &spot.path, range); }
+}
+
 pub(crate) fn line_preview_impl(s: &App, spot: &Spot, range: Range) -> Option<String> {
-    match spot.surface {
-        Surface::Files => code_doc_preview(s.kernel.slots.get(&crate::files::FILES).sessions.get(&spot.session)?.docs.get(&spot.path)?, range),
-        Surface::Review | Surface::Narrow => {
-            let sr = s.kernel.slots.get(&crate::review::REVIEW).sessions.get(&spot.session)?;
-            let diffs = if spot.surface == Surface::Review { &sr.diffs } else { sr.narrow.diff(&spot.path)? };
-            diff_doc_preview(diffs, &spot.path, range)
-        }
-    }
+    code_doc_preview(s.kernel.slots.get(&crate::files::FILES).sessions.get(&spot.session)?.docs.get(&spot.path)?, range)
+}
+
+pub(crate) fn review_line_preview_impl(s: &App, spot: &Spot, range: Range) -> Option<String> {
+    let sr = s.kernel.slots.get(&crate::review::REVIEW).sessions.get(&spot.session)?;
+    let diffs = if spot.surface == Surface::Review { &sr.diffs } else { sr.narrow.diff(&spot.path)? };
+    diff_doc_preview(diffs, &spot.path, range)
 }
 
 pub(crate) fn showing_review_impl(s: &App, sid: &str, path: &str) -> Option<Surface> {
@@ -604,17 +611,13 @@ pub(crate) fn showing_review_impl(s: &App, sid: &str, path: &str) -> Option<Surf
 }
 
 pub(crate) fn scroll_to_lines_impl(s: &mut App, spot: &Spot, range: Range, tx: &mut Tx) {
-    match spot.surface {
-        Surface::Files => {
-            if let Some(d) = s.kernel.slots.get_mut(&crate::files::FILES).sessions.get_mut(&spot.session).and_then(|w| w.docs.get_mut(&spot.path)) {
-                scroll_code_doc(d, &spot.session, &spot.path, range, tx);
-            }
-        }
-        Surface::Review => {
-            if let Some(sr) = s.kernel.slots.get_mut(&crate::review::REVIEW).sessions.get_mut(&spot.session) {
-                scroll_diff_doc(&mut sr.diffs, &spot.path, range, tx);
-            }
-        }
-        Surface::Narrow => {}
+    if let Some(d) = s.kernel.slots.get_mut(&crate::files::FILES).sessions.get_mut(&spot.session).and_then(|w| w.docs.get_mut(&spot.path)) {
+        scroll_code_doc(d, &spot.session, &spot.path, range, tx);
+    }
+}
+
+pub(crate) fn review_scroll_to_lines_impl(s: &mut App, spot: &Spot, range: Range, tx: &mut Tx) {
+    if spot.surface == Surface::Review && let Some(sr) = s.kernel.slots.get_mut(&crate::review::REVIEW).sessions.get_mut(&spot.session) {
+        scroll_diff_doc(&mut sr.diffs, &spot.path, range, tx);
     }
 }

@@ -226,7 +226,7 @@ pub(crate) fn create_impl(
     let parsed_bytes: usize = file_diffs.iter().fold(0usize, |acc, f| acc.saturating_add(estimate_file_diff_bytes(f)));
     let approx_bytes = input_bytes.max(parsed_bytes).max(256);
     enforce_pending_caps(app, &plugin, approx_bytes).map_err(|e| e.to_string())?;
-    let mode = app.kernel.slots.get(&crate::review::REVIEW).diff_mode;
+    let mode = crate::files::split::diff_mode(app);
     let active_path = file_diffs.first().map(|f| f.path().to_owned());
     let mut diffs = DiffDocState::new(file_diffs);
     diffs.set_mode(mode);

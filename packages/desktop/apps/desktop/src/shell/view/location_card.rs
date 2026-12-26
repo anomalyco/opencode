@@ -585,7 +585,7 @@ fn changes_row(s: &App, server: &ServerKey, dir: &str, sid: &str) -> Item {
         };
     }
     use crate::files::split::ReviewFixtureSummary as S;
-    match crate::files::split::ready_module(s).map_or(S::Loading, |m| (m.review_fixture_summary)(s, sid)) {
+    match crate::files::split::ready_review_module(s).map_or(S::Loading, |m| (m.review_fixture_summary)(s, sid)) {
         S::Empty => item(t!("plugin.details.noChanges")),
         S::Ready { count, added, removed } => item(&opencode_i18n::plural!("ui.sessionTurn.diffs.changed", count)).diff(added, removed),
         S::Loading => item(t!("plugin.details.loadingChanges")),

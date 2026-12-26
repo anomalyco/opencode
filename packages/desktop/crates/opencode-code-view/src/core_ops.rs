@@ -103,6 +103,7 @@ pub(crate) struct CodeViewCoreOps {
     queue_has_capacity: fn() -> bool,
     settled_epoch: fn() -> u64,
     worker_available: fn() -> bool,
+    step_wasm_slice: fn() -> bool,
     ui_chunk: UiChunkFn,
     try_refresh_chunk: TryRefreshChunkFn,
     request_settle: RequestStepFn,
@@ -164,6 +165,7 @@ fn build() -> CodeViewCoreOps {
         queue_has_capacity: highlight::raw::queue_has_capacity,
         settled_epoch: highlight::raw::settled_epoch,
         worker_available: highlight::raw::worker_available,
+        step_wasm_slice: highlight::raw::step_wasm_slice,
         ui_chunk: highlight::raw::ui_chunk,
         try_refresh_chunk: highlight::raw::try_refresh_chunk,
         request_settle: highlight::raw::request_settle,
@@ -346,6 +348,10 @@ pub(crate) fn settled_epoch() -> u64 {
 
 pub(crate) fn worker_available() -> bool {
     CORE_OPS.get().is_some_and(|ops| (ops.worker_available)())
+}
+
+pub fn step_wasm_slice() -> bool {
+    CORE_OPS.get().is_some_and(|ops| (ops.step_wasm_slice)())
 }
 
 pub(crate) fn ui_chunk(
