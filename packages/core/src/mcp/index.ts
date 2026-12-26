@@ -115,6 +115,9 @@ type ServerEntry = {
   phase: McpLifecycle.Phase
   readonly startup: Latch.Latch
   readonly connection: McpConnection.Connection
+  // A lazy Location (issue #37844) creates this entry and its saved tools at boot but starts no
+  // connection; the first real use starts it and clears this. An eager Location never sets it.
+  lazy?: boolean
   // The connection's tool list tagged for this server, rebuilt only when the connection lists again.
   tagged?: { readonly source: ReadonlyArray<McpClient.Tool>; readonly tools: ReadonlyArray<Tool> }
   // Set when a remote server is registered as an OAuth integration; the credential lives in the global store, under
@@ -354,6 +357,11 @@ export const Options = Schema.Struct({
     }),
   ),
   reopen: Schema.optional(Schema.DurationFromString),
+  /**
+   * Starts every configured server when the Location boots, as it did before issue #37844, instead of
+   * waiting for the server's first real use. Overrides `OPENCODE_MCP_EAGER`; default false (lazy).
+   */
+  eager: Schema.optional(Schema.Boolean),
 })
 export type Options = typeof Options.Type
 
@@ -446,6 +454,10 @@ export const layer = (options?: Options) =>
         options?.reopen === undefined
           ? undefined
           : Schedule.min([Schedule.exponential(options.reopen), Schedule.spaced("30 seconds")]).pipe(Schedule.jittered)
+      // Lazy by default (issue #37844): a host boots one Location per workspace, so eagerly starting each
+      // Location's full stdio server set exhausts threads before the first answer. `eager` (or
+      // `OPENCODE_MCP_EAGER`) restores the boot-time start for a Location that wants it.
+      const eager = resolveEager(options?.eager, process.env.OPENCODE_MCP_EAGER)
       const environment = yield* Environment.Service
       const apps = yield* Flag.enabled("mcp_apps")
       const bus = yield* Bus.Service
@@ -470,6 +482,9 @@ export const layer = (options?: Options) =>
 
       const entries = new Map<ServerName, ServerEntry>()
       const attached = new Map<ServerName, AttachedEntry[]>()
+      // Bounds how many MCP servers one Location starts at once (issue #37844): a workspace with many
+      // servers, or a host booting many Locations, must not spawn every stdio server in one burst.
+      const starts = Semaphore.makeUnsafe(BOOT_CONCURRENCY)
       // Serializes lifecycle operations per server. Anything taking this lock from a connection
       // callback must stay forked: lifecycle operations close scopes while holding it, firing onClose.
       const locks = KeyedMutex.makeUnsafe<ServerName>()
@@ -658,8 +673,24 @@ export const layer = (options?: Options) =>
           yield* transition(reauthenticate(name, entry).pipe(locks.withLock(name)))
       })
 
+      // A lazy Location (issue #37844) creates a server's entry and its saved tools at boot but starts no
+      // connection. Its first real use calls this to start it, forked into the layer so a caller dropping
+      // its request does not cancel the connect, and serialized by the server lock. The startup window is
+      // re-anchored now, so `awaitStartup` on this step waits for a server with nothing retained (a window
+      // anchored at boot would already have lapsed). Idempotent once started.
+      const beginStart = Effect.fnUntraced(function* (name: ServerName, entry: ServerEntry) {
+        if (!entry.lazy) return
+        entry.lazy = false
+        const attempt = McpLifecycle.starting(entry.phase)
+        // An explicit connect()/disconnect() (or a credential switch) moved the entry: it owns the start now.
+        if (!attempt) return
+        entry.phase = { ...attempt, started: yield* Clock.currentTimeMillis }
+        fork(entry.connection.start.pipe(starts.withPermits(1), locks.withLock(name)))
+      })
+
       const connected = Effect.fnUntraced(function* (name: ServerName) {
         const entry = yield* requireServer(name)
+        yield* beginStart(name, entry)
         yield* entry.startup.await
         yield* ensureReady(name, entry)
         return { entry, client: entry.connection.client }
@@ -796,6 +827,8 @@ export const layer = (options?: Options) =>
           : { _tag: "Failed", error: failure.error, retained, retry }
 
       const restart = Effect.fnUntraced(function* (entry: ServerEntry) {
+        // An explicit connect() owns the start from here on, so a lazy first use must not start it again.
+        entry.lazy = false
         advance(entry, { _tag: "Reset", retained: snapshotOf(entry) })
         yield* entry.connection.stop
         yield* entry.connection.start
@@ -804,6 +837,7 @@ export const layer = (options?: Options) =>
       // Runs under the server lock. Another account's tools never carry over, even when the new start ends in
       // needs_auth; swap directly to a listing saved for the new credential (or none) in one step.
       const switchCredential = Effect.fnUntraced(function* (name: ServerName, entry: ServerEntry) {
+        entry.lazy = false
         yield* entry.connection.stop
         const previous = McpLifecycle.retained(entry.phase)
         const saved = yield* readSaved(name, entry)
@@ -1260,14 +1294,23 @@ export const layer = (options?: Options) =>
           for (const [name, server] of servers) {
             entries.set(name, makeEntry(name, server, started))
           }
-          yield* Effect.forEach(entries, ([name, entry]) => register(name, entry), { discard: true })
+          yield* Effect.forEach(entries, ([name, entry]) => register(name, entry), {
+            concurrency: BOOT_CONCURRENCY,
+            discard: true,
+          })
           // Saved tools are available before any connection starts, so the first step need not wait for them.
           yield* Effect.forEach(entries, ([name, entry]) => load(name, entry), {
-            concurrency: "unbounded",
+            concurrency: BOOT_CONCURRENCY,
             discard: true,
           })
 
-          // Initial connections stay asynchronous so one slow server does not block Location startup.
+          // Connections (issue #37844). A lazy Location (the default) creates every entry and its saved
+          // tools above but starts no connection: a host boots one Location per workspace, so eagerly
+          // starting each Location's stdio servers exhausts threads. A server starts on its first real use
+          // (`awaitStartup`/`connected`), so the active Location still connects on its first turn. `eager`
+          // restores the old boot-time start. Initial connections stay asynchronous so one slow server does
+          // not block Location startup, and are bounded by `starts` so a Location with many servers does
+          // not fan its spawns out without limit.
           for (const [name, entry] of entries) {
             if (entry.config.disabled) {
               advance(entry, { _tag: "Disabled" })
@@ -1275,12 +1318,16 @@ export const layer = (options?: Options) =>
               yield* bus.publish(McpEvent.StatusChanged, { server: name })
               continue
             }
+            if (!eager) {
+              entry.lazy = true
+              continue
+            }
             fork(
               Effect.gen(function* () {
                 // connect() or disconnect() may have settled the server while this startup waited to run.
                 if (!McpLifecycle.starting(entry.phase)) return yield* entry.startup.open
                 yield* entry.connection.start
-              }).pipe(locks.withLock(name)),
+              }).pipe(starts.withPermits(1), locks.withLock(name)),
             )
           }
           return
@@ -1385,6 +1432,8 @@ export const layer = (options?: Options) =>
           yield* transition(
             Effect.gen(function* () {
               const entry = yield* requireServer(name)
+              // An explicit disconnect() stays disconnected: a later first use must not start it again.
+              entry.lazy = false
               yield* entry.connection.stop
               const toolsChanged = advance(entry, { _tag: "Disabled" })
               if (toolsChanged) yield* retainedChanged(name)
@@ -1417,7 +1466,13 @@ export const layer = (options?: Options) =>
         awaitStartup: Effect.fn("MCP.awaitStartup")(function* () {
           const now = yield* Clock.currentTimeMillis
           // Servers without retained tools have nothing a call could revive, so a due cold-start retry runs here.
+          // A lazy Location also starts its not-yet-used servers here (issue #37844): the step that uses the
+          // Location connects them, while a Location that is only opened to list a workspace does not.
           for (const [name, entry] of entries) {
+            if (entry.lazy) {
+              if (!entry.config.disabled) yield* beginStart(name, entry)
+              continue
+            }
             const retry = McpLifecycle.retry(entry.phase)
             if (!McpLifecycle.retained(entry.phase) && retry && now >= retry.retryAt)
               fork(revive(entry).pipe(locks.withLock(name)))
@@ -1719,3 +1774,22 @@ function toElicitationField(key: string, property: ElicitationProperty, required
 }
 
 type ElicitationProperty = McpClient.ElicitationFormParams["requestedSchema"]["properties"][string]
+
+/**
+ * How many MCP servers one Location starts at once (issue #37844). A Location with many servers, or a
+ * host booting many Locations, must not spawn every stdio server in one burst and exhaust threads.
+ */
+const BOOT_CONCURRENCY = 4
+
+/** `1`, `true`, `on`, `yes` and `eager` switch a Location back to starting servers at boot. */
+const EAGER_ON = new Set(["1", "true", "on", "yes", "eager"])
+
+/**
+ * Resolves whether a Location starts every MCP server at boot (issue #37844). An explicit option wins
+ * over `OPENCODE_MCP_EAGER`; the default is lazy, so only a Location that opts in starts eagerly.
+ */
+function resolveEager(override: boolean | undefined, raw: string | undefined): boolean {
+  if (override !== undefined) return override
+  const value = raw?.trim().toLowerCase()
+  return value !== undefined && EAGER_ON.has(value)
+}
