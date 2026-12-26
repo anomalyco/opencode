@@ -1100,6 +1100,8 @@
   "settings.providers.account.remove.finalDescription": "Это ваш единственный аккаунт {{provider}}, поэтому {{provider}} будет отключён.",
   "settings.providers.account.remove.identityDescription": "Это ваша авторизация {{identity}}, поэтому будет выполнен выход для каждого провайдера и сервера MCP, использующего {{identity}}.",
   "settings.providers.account.remove.title": "Удалить {{account}}?",
+  "settings.providers.disconnect.consoleDescription.few": "Ваша авторизация будет удалена, и {{count}} провайдера из {{workspace}} больше не будут доступны.",
+  "settings.providers.disconnect.consoleDescription.many": "Ваша авторизация будет удалена, и {{count}} провайдеров из {{workspace}} больше не будут доступны.",
   "settings.providers.disconnect.consoleDescription.one": "Ваша авторизация будет удалена, и {{count}} провайдер из {{workspace}} больше не будет доступен.",
   "settings.providers.disconnect.consoleDescription.other": "Ваша авторизация будет удалена, и {{count}} провайдеров из {{workspace}} больше не будут доступны.",
   "settings.providers.disconnect.description": "Его сохранённые учётные данные будут удалены, а модели больше не будут доступны.",
