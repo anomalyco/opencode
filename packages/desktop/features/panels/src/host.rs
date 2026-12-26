@@ -89,10 +89,9 @@ pub trait PanelsHost: opencode_kernel::AppEnv {
     fn panel_chrome(&self) -> PanelChrome {
         PanelChrome { top: 8.0, foot: 0.0, stamp: 0 }
     }
-    /// Whether the top-level `Side` panel tab strip acts as a window drag surface (only when the
-    /// host renders no main top titlebar row, such as macOS/Linux vertical tabs).
-    fn panel_header_window_drag(&self) -> bool {
-        false
+    /// The host's drag behavior when this header doubles as its titlebar.
+    fn panel_header_window_drag(&self) -> Option<fn(El) -> El> {
+        None
     }
     /// Live look-and-feel knobs (used for popover placement and motion).
     fn knobs(&self) -> &Knobs;

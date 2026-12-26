@@ -410,7 +410,7 @@ fn header_in_with_toggle(
             opencode_i18n::locale().id(),
             rune::text::font_epoch(),
             session_view::scroller::device_scale().to_bits(),
-            (fit.collapse(), launch, info_hash),
+            (fit.collapse(), launch, info_hash, chrome().sidebar_header()),
             (proj.as_deref(), worktree.as_deref(), s.checkout.active_untracked().as_str()),
             project_key,
         );
@@ -463,7 +463,7 @@ fn header_in_with_toggle(
         .child(crumbs)
         .child(actions)
         .children(scope.is_empty().then(|| el().key(ANCHOR).size(0.0, 28.0).pin(None, Some(10.0), Some(inset_end), None)));
-    let bar = if super::chrome::chrome().sidebar_header() { bar.window_drag_thresholded() } else { bar };
+    let bar = if super::chrome::chrome().sidebar_header() { bar.titlebar_drag() } else { bar };
     // Mounted as a pinned top overlay sibling of `timeline-area` (while non-sticky `header-spacer`
     // holds 48 pt clearance inside `scroll-{id}`; clamped sticky headers carry their own backdrop).
     bar
@@ -725,6 +725,10 @@ fn header_title(s: &App, p: &Pal, info: &SessionInfo, launch: bool, beat: usize)
                 tx.instant();
                 s.begin_rename(&action);
             });
+            // A click still renames. Crossing the same click slop as the
+            // button lets a drag start on the title as well as beside it.
+            #[cfg(target_os = "macos")]
+            let b = if chrome().sidebar_header() && manual_titlebar_drag() { b.on_drag(drag_titlebar) } else { b };
             // Keep the entrance on a stable layer when a server rename replaces
             // the words mid-flight. The button and its hit area stay in place.
             let words = if s.kernel.slots.get(&crate::session_menu::MENUS).generating(s.checkout.active_untracked(), &info.id) {

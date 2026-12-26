@@ -686,7 +686,7 @@ fn shell(s: &App, p: &Pal, cx: &mut Cx<App>, zoom: f32) -> El {
         // edges so LTR right-edge and RTL mirrored left-edge controls are never overlapped.
         .child({
             let (left, right) = chrome().physical_chrome_insets();
-            el().key("drag-inset").pin(Some(left), Some(0.0), Some(right), None).h(chrome().chrome_top()).window_drag_thresholded().unmirrored()
+            el().key("drag-inset").pin(Some(left), Some(0.0), Some(right), None).h(chrome().chrome_top()).titlebar_drag().unmirrored()
         })
         // The titlebar row before the page, as in Desktop's DOM, so Tab reaches it first.
         .children(band)

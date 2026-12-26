@@ -425,7 +425,7 @@ pub(super) fn prepare_open_side_body<'a>(
             geom_known,
         ),
         (body_w.to_bits(), split_key, col_h_key, scale.to_bits()),
-        (host.panel_tabs_stamp(), pose_chrome, reg_stamp, host.panel_header_window_drag()),
+        (host.panel_tabs_stamp(), pose_chrome, reg_stamp, host.panel_header_window_drag().is_some()),
         host.plugin_surfaces_version(),
         host.plugin_tooltip_version(),
         (composer_dims_strip, opencode_ui::style::a11y_active()),

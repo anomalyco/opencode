@@ -235,6 +235,10 @@ impl WindowChrome {
         self.row_h == 0.0
     }
 
+    pub(crate) fn sidebar_drag(&self) -> Option<fn(rune::El) -> rune::El> {
+        self.sidebar_header().then_some(TitlebarDrag::titlebar_drag)
+    }
+
     /// The room a header at the panel's top-left keeps for the collapsed sidebar toggle,
     /// counted from the shell inset plus the header's padding (18): past the traffic lights and
     /// their 10pt gap (`macTrafficLightsGap`), or just the toggle and its gap (32). None while
@@ -267,4 +271,58 @@ impl WindowChrome {
 /// (relative luminance 0.179 is where they tie).
 pub(crate) fn caption_color(bg: Color) -> Color {
     if bg.luminance() < 0.179 { Color::WHITE } else { Color::BLACK }
+}
+
+/// Attach the same window gesture to the shell and feature-owned header rows.
+pub(super) trait TitlebarDrag {
+    fn titlebar_drag(self) -> Self;
+}
+
+impl TitlebarDrag for rune::El {
+    fn titlebar_drag(self) -> Self {
+        #[cfg(target_os = "macos")]
+        if manual_titlebar_drag() { return self.on_drag(drag_titlebar); }
+        self.window_drag_thresholded()
+    }
+}
+
+// On macOS 27.2 AppKit can end performWindowDragWithEvent: without
+// starting a move (#76456). Keep the native path on earlier releases.
+#[cfg(target_os = "macos")]
+pub(super) fn manual_titlebar_drag() -> bool {
+    static MANUAL: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| {
+        let os = rune_objc::foundation::NSProcessInfo::process_info().operating_system_version();
+        (os.majorVersion, os.minorVersion) >= (27, 2)
+    });
+    *MANUAL
+}
+
+#[cfg(target_os = "macos")]
+pub(super) fn drag_titlebar(s: &mut crate::App, d: &mut rune::Drag, tx: &mut rune::Tx) {
+    use rune::Phase;
+    use rune_host::window::chrome;
+
+    if d.cancelled { return; }
+    match d.phase {
+        // Rune cancels the paired on_press after four points on either axis.
+        Phase::Down if d.clicks != 2 => { d.data = 4.0; return; }
+        Phase::Move if d.clicks == 2 || d.dx.abs().max(d.dy.abs()) <= d.data => return,
+        Phase::Up => return,
+        Phase::Down | Phase::Move => {}
+    }
+    let Some(window) = crate::windows::handle(&s.window.id).and_then(|h| h.native_window()) else { return };
+    if chrome::mac::style_mask_full_screen(&window) { return; }
+    if d.phase == Phase::Down {
+        chrome::titlebar_double_click(&window);
+        return;
+    }
+    d.data = 0.0;
+    let Some(win) = rune_host::platform::macos::ns_window(&window) else { return };
+    // Travel is relative to the grab point in the moving window. Apply just
+    // that difference to the live frame, in AppKit points with Y increasing up.
+    let zoom = f64::from(tx.scale()) / win.backing_scale_factor();
+    let mut frame = win.frame();
+    frame.origin.x += f64::from(d.dx) * zoom;
+    frame.origin.y -= f64::from(d.dy) * zoom;
+    win.set_frame(frame, false);
 }

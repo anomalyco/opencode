@@ -175,6 +175,8 @@ browser-pane = { path = "../../crates/browser-pane", features = ["engine"] }
 # (which AVPlayer can't play; Rune decodes them), and `wgpu-metal-fallback` so
 # `RUNE_GPU_BACKEND=wgpu` stays available without a rebuild.
 rune = { workspace = true, features = ["metal-backend", "metal-wgsl-compiler", "ogg-audio", "wgpu-metal-fallback"] }
+rune-host.workspace = true
+rune-objc.workspace = true
 libc = "0.2"
 
 [target.'cfg(target_os = "linux")'.dependencies]

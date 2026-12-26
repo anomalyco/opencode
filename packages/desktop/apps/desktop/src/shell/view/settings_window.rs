@@ -7,7 +7,7 @@ use rune::{Cx, El, TextStyle, col, row, text};
 
 use crate::App;
 use crate::palette::{Elevate as _, pal};
-use super::{chrome, titlebar_height};
+use super::{TitlebarDrag as _, chrome, titlebar_height};
 
 /// `settingsMacTitlebarHeight` (`shell.tsx:45`).
 const MAC_TITLEBAR_H: f32 = 42.0;
@@ -39,7 +39,7 @@ pub(super) fn shell(s: &App, cx: &mut Cx<App>) -> El {
                 .px(96.0)
                 .center()
                 .fill(p.bg_deep)
-                .window_drag_thresholded()
+                .titlebar_drag()
                 .child(label)
         } else {
             let h = titlebar_height(zoom) / zoom;
@@ -52,7 +52,7 @@ pub(super) fn shell(s: &App, cx: &mut Cx<App>) -> El {
                 .pr(chrome().caption_w)
                 .center_y()
                 .fill(p.bg_deep)
-                .window_drag_thresholded()
+                .titlebar_drag()
                 .child(label)
         }
     });
