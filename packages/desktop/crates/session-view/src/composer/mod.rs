@@ -322,8 +322,12 @@ fn land_inner(s: &mut dyn ops::LandOps, session: &str, local: &str, from: &str, 
     let at_end = s.ends().at_end(session);
     let smooth = s.smooth_timeline() && !s.reduced_motion();
     let smooth_scroll = s.smooth_scroll() && !s.reduced_motion();
-    if !at_end {
-        let target = format!("scroll-{session}");
+    let target = format!("scroll-{session}");
+    if at_end {
+        // Selecting text releases the viewport where it stands (`release_selection_stick_bottom`),
+        // which `Ends` still reads as following. Pin it again; one still pinned doesn't move.
+        tx.scroll_to_bottom(target);
+    } else {
         s.return_to_end(session);
         if smooth_scroll {
             s.watch_glide(session, tx);
