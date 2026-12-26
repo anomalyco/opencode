@@ -21,6 +21,7 @@ const methodID = Integration.MethodID.make("browser")
 
 const clientID = "b1a6c5158156caac821fd1b30253ca8acb52454a48fa744420e41889cb589f82"
 const authorizeEndpoint = "https://cloud.digitalocean.com/v1/oauth/authorize"
+const revokeEndpoint = "https://cloud.digitalocean.com/v1/oauth/revoke"
 const routersEndpoint = "https://api.digitalocean.com/v2/gen-ai/models/routers"
 const callbackPort = 1456
 const callbackPath = "/auth/callback"
@@ -162,7 +163,23 @@ export const DigitalOceanPlugin = define({
     })
 
     yield* ctx.integration.transform((draft) => {
-      draft.method.update(oauth)
+      draft.method.update({
+        ...oauth,
+        // Implicit-flow sign-ins have no refresh token, so the access token is what gets revoked.
+        revoke: (value) =>
+          http
+            .execute(
+              HttpClientRequest.post(revokeEndpoint).pipe(
+                HttpClientRequest.bearerToken(value.access),
+                HttpClientRequest.bodyUrlParams({ token: value.access }),
+              ),
+            )
+            .pipe(
+              Effect.mapError((cause) => new Error("DigitalOcean revocation failed", { cause })),
+              // Removal waits on this, so give up quickly; an unrevoked token just expires unused.
+              Effect.timeout("5 seconds"),
+            ),
+      })
     })
     yield* ctx.provider.transform((evt) => {
       if (!evt.get(providerID)) return

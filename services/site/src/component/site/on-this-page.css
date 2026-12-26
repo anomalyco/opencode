@@ -337,8 +337,11 @@
       padding-inline-start: calc(var(--edge) + 1rem);
     }
   }
+}
 
-  @media print {
+/* Flat: Safari 18 drops nested rules under @media print when it prints. */
+@media print {
+  [data-site] [data-component="contents-menu"] {
     display: none;
   }
 }

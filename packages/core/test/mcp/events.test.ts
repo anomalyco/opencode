@@ -1,18 +1,28 @@
+import fs from "node:fs/promises"
+import path from "node:path"
 import { describe, expect, spyOn } from "bun:test"
 import { InMemoryTransport, type JSONRPCMessage } from "@modelcontextprotocol/client"
 import { McpClient } from "@opencode/core/mcp/client"
 import { Cause, Clock, Effect, Exit, Fiber, Layer, Queue, Stream } from "effect"
 import { TestClock } from "effect/testing"
 import { hostEnvironmentLayer } from "../fixture/environment"
+import { tmpdirScoped } from "../fixture/tmpdir"
 import { testEffect } from "../lib/effect"
 import { serve } from "./fixture/http"
-import { remote, until, world } from "./harness"
+import { remote, stdio, until, world } from "./harness"
 
 const it = testEffect(hostEnvironmentLayer)
 
 /** A 2026-07-28 MCP server speaking raw JSON-RPC that offers two pages of event types and records the streams opened on it. */
 const eventServer = Effect.fnUntraced(function* (
-  input: { offers?: boolean; declares?: boolean; protocol?: "legacy" } = {},
+  input: {
+    offers?: boolean
+    declares?: boolean
+    protocol?: "legacy"
+    poll?: (params: Record<string, unknown>, count: number) => Record<string, unknown>
+    pollError?: { code: number; message: string }
+    delivery?: (name: string) => string[]
+  } = {},
 ) {
   const [client, server] = InMemoryTransport.createLinkedPair()
   type Request = { readonly id: string | number; readonly params: unknown }
@@ -20,9 +30,10 @@ const eventServer = Effect.fnUntraced(function* (
     capabilities: unknown
     lists: unknown[]
     streams: Request[]
+    polls: Request[]
     listens: Request[]
     cancelled: unknown[]
-  } = { capabilities: undefined, lists: [], streams: [], listens: [], cancelled: [] }
+  } = { capabilities: undefined, lists: [], streams: [], polls: [], listens: [], cancelled: [] }
   const reply = (id: string | number, result: Record<string, unknown>) =>
     server.send({ jsonrpc: "2.0", id, result: { resultType: "complete", ...result } })
   const capabilities =
@@ -57,6 +68,13 @@ const eventServer = Effect.fnUntraced(function* (
           ? {
               events: [
                 { name: "job.failed", delivery: ["push", "future"], inputSchema: {}, payloadSchema: {} },
+                {
+                  name: "job.polled",
+                  delivery: input.delivery?.("job.polled") ?? ["poll"],
+                  inputSchema: {},
+                  payloadSchema: {},
+                },
+                { name: "job.webhook", delivery: ["webhook"], inputSchema: {}, payloadSchema: {} },
                 // Malformed: no payloadSchema. Skipped without hiding the others.
                 { name: "job.broken", delivery: ["push"], inputSchema: {} },
               ],
@@ -76,6 +94,13 @@ const eventServer = Effect.fnUntraced(function* (
       )
     }
     if (message.method === "events/stream") state.streams.push({ id: message.id, params })
+    if (message.method === "events/poll") {
+      state.polls.push({ id: message.id, params })
+      if (input.pollError)
+        void server.send({ jsonrpc: "2.0", id: message.id, error: input.pollError })
+      const result = input.poll?.(params, state.polls.length)
+      if (!input.pollError && result) void reply(message.id, result)
+    }
     if (message.method === "subscriptions/listen") {
       state.listens.push({ id: message.id, params })
       void server.send({
@@ -147,6 +172,8 @@ describe("MCP events client", () => {
           payloadSchema: { type: "object" },
         },
         { name: "job.failed", delivery: ["push", "future"], inputSchema: {}, payloadSchema: {} },
+        { name: "job.polled", delivery: ["poll"], inputSchema: {}, payloadSchema: {} },
+        { name: "job.webhook", delivery: ["webhook"], inputSchema: {}, payloadSchema: {} },
       ])
       expect(server.state.lists.slice(0, 2)).toEqual([{}, { cursor: "page-2" }])
       // It listens for event list changes and relists once the listen opens, again on a change, and again after a
@@ -164,6 +191,215 @@ describe("MCP events client", () => {
     }),
   )
 
+  it.effect("polls from now, drains a backlog immediately and observes the poll interval floor", () =>
+    Effect.gen(function* () {
+      const server = yield* eventServer({
+        poll: (_params, count) => {
+          if (count === 1)
+            return { events: [], cursor: "c0", truncated: false, hasMore: false, nextPollMs: 0 }
+          if (count === 2)
+            return {
+              events: [
+                {
+                  eventId: "e1",
+                  name: "job.polled",
+                  timestamp: "2026-11-10T00:00:00Z",
+                  data: { eventId: "e1" },
+                },
+                {
+                  eventId: "e2",
+                  name: "job.polled",
+                  timestamp: "2026-11-10T00:00:01Z",
+                  data: { eventId: "e2" },
+                },
+              ],
+              cursor: "c2",
+              truncated: true,
+              hasMore: true,
+              nextPollMs: 60_000,
+            }
+          return { events: [], cursor: "c2", truncated: false, hasMore: false, nextPollMs: 5_000 }
+        },
+      })
+      const collected = yield* required(server.events)
+        .stream({ name: "job.polled" })
+        .pipe(Stream.take(7), Stream.runCollect, Effect.forkChild({ startImmediately: true }))
+      yield* reached(() => server.state.polls.length === 1)
+      expect(server.state.polls[0].params).toEqual({ name: "job.polled", cursor: null })
+      yield* TestClock.adjust("2999 millis")
+      yield* Effect.yieldNow
+      expect(server.state.polls).toHaveLength(1)
+      yield* TestClock.adjust("1 millis")
+      yield* reached(() => server.state.polls.length === 3)
+      expect(server.state.polls.slice(1).map((request) => request.params)).toEqual([
+        { name: "job.polled", cursor: "c0" },
+        { name: "job.polled", cursor: "c2" },
+      ])
+      expect(yield* Fiber.join(collected)).toEqual([
+        { type: "active", cursor: "c0", truncated: false },
+        { type: "heartbeat", cursor: "c0" },
+        { type: "active", cursor: "c0", truncated: true },
+        {
+          type: "event",
+          eventId: "e1",
+          name: "job.polled",
+          timestamp: "2026-11-10T00:00:00Z",
+          data: { eventId: "e1" },
+          cursor: "c0",
+        },
+        {
+          type: "event",
+          eventId: "e2",
+          name: "job.polled",
+          timestamp: "2026-11-10T00:00:01Z",
+          data: { eventId: "e2" },
+          cursor: "c2",
+        },
+        { type: "heartbeat", cursor: "c2" },
+        { type: "heartbeat", cursor: "c2" },
+      ])
+    }),
+  )
+
+  it.effect("checkpoints a poll batch when its final event is filtered out", () =>
+    Effect.gen(function* () {
+      const server = yield* eventServer({
+        poll: () => ({
+          events: [
+            {
+              eventId: "valid",
+              name: "job.polled",
+              timestamp: "2026-11-10T00:00:00Z",
+              data: { eventId: "valid" },
+            },
+            {
+              eventId: "invalid",
+              name: "job.other",
+              timestamp: "2026-11-10T00:00:01Z",
+              data: { eventId: "invalid" },
+            },
+          ],
+          cursor: "c2",
+          truncated: false,
+          hasMore: false,
+          nextPollMs: 60_000,
+        }),
+      })
+      expect(
+        yield* required(server.events)
+          .stream({ name: "job.polled", cursor: "c0" })
+          .pipe(Stream.take(3), Stream.runCollect),
+      ).toEqual([
+        { type: "active", cursor: "c0", truncated: false },
+        {
+          type: "event",
+          eventId: "valid",
+          name: "job.polled",
+          timestamp: "2026-11-10T00:00:00Z",
+          data: { eventId: "valid" },
+          cursor: "c0",
+        },
+        { type: "heartbeat", cursor: "c2" },
+      ])
+    }),
+  )
+
+  it.effect("rechecks delivery after a header mismatch", () =>
+    Effect.gen(function* () {
+      const push = { current: ["poll"] }
+      const server = yield* eventServer({
+        delivery: () => push.current,
+        pollError: { code: -32020, message: "Header mismatch" },
+        poll: () => {
+          push.current = ["push"]
+          return {}
+        },
+      })
+      expect(yield* Stream.runCollect(required(server.events).stream({ name: "job.polled" }))).toEqual([])
+      expect(server.state.polls).toHaveLength(1)
+      expect(server.state.streams).toEqual([])
+
+      const removed = { current: ["poll"] }
+      const rejected = yield* eventServer({
+        delivery: () => removed.current,
+        pollError: { code: -32020, message: "Header mismatch" },
+        poll: () => {
+          removed.current = ["webhook"]
+          return {}
+        },
+      })
+      expect(yield* Effect.flip(Stream.runHead(required(rejected.events).stream({ name: "job.polled" })))).toMatchObject({
+        _tag: "MCP.EventStreamRejectedError",
+        code: -32023,
+        message: expect.stringContaining("No push or poll event"),
+      })
+    }),
+  )
+
+  it.effect("waits when hasMore returns no events and does not advance the cursor", () =>
+    Effect.gen(function* () {
+      const server = yield* eventServer({
+        poll: (_params, count) => ({
+          events: [],
+          cursor: "c0",
+          truncated: false,
+          hasMore: count === 1,
+          nextPollMs: count === 1 ? 0 : 60_000,
+        }),
+      })
+      const running = yield* Stream.runCollect(
+        required(server.events).stream({ name: "job.polled", cursor: "c0" }),
+      ).pipe(Effect.forkChild({ startImmediately: true }))
+      yield* reached(() => server.state.polls.length === 1)
+      yield* TestClock.adjust("2999 millis")
+      yield* Effect.yieldNow
+      expect(server.state.polls).toHaveLength(1)
+      yield* TestClock.adjust("1 millis")
+      yield* reached(() => server.state.polls.length === 2)
+      yield* Fiber.interrupt(running)
+    }),
+  )
+
+  it.effect("limits replay age only on the initial poll resume", () =>
+    Effect.gen(function* () {
+      const server = yield* eventServer({
+        poll: (_params, count) => ({
+          events: [],
+          cursor: "c1",
+          truncated: false,
+          hasMore: count === 1,
+          nextPollMs: 60_000,
+        }),
+      })
+      const collected = yield* required(server.events)
+        .stream({ name: "job.polled", cursor: "saved", maxAgeMs: 123 })
+        .pipe(Stream.take(3), Stream.runCollect, Effect.forkChild({ startImmediately: true }))
+      yield* Fiber.join(collected)
+      expect(server.state.polls.map((request) => request.params)).toEqual([
+        { name: "job.polled", cursor: "saved", maxAgeMs: 123 },
+        { name: "job.polled", cursor: "c1" },
+      ])
+    }),
+  )
+
+  it.effect("rejects webhook-only events and maps poll refusals", () =>
+    Effect.gen(function* () {
+      const server = yield* eventServer({ pollError: { code: -32024, message: "Forbidden" } })
+      const events = required(server.events)
+      expect(yield* Effect.flip(Stream.runHead(events.stream({ name: "job.polled" })))).toMatchObject({
+        _tag: "MCP.EventStreamRejectedError",
+        server: "jobs",
+        code: -32024,
+        message: "Forbidden",
+      })
+      expect(yield* Effect.flip(events.check({ name: "job.webhook" }))).toMatchObject({
+        code: -32023,
+        message: expect.stringContaining("No push or poll event"),
+      })
+      expect(server.state.polls).toHaveLength(1)
+    }),
+  )
+
   it.live("delivers every message of a stream in order and ends when the server closes it", () =>
     Effect.gen(function* () {
       const server = yield* eventServer()
@@ -171,6 +407,7 @@ describe("MCP events client", () => {
         required(server.events).stream({ name: "job.finished", arguments: { job: "j1" }, cursor: "c0" }),
       ).pipe(Effect.forkChild({ startImmediately: true }))
       yield* reached(() => server.state.streams.length === 1)
+      expect(server.state.polls).toEqual([])
       const stream = server.state.streams[0]
       // Resuming from a cursor replays at most an hour.
       expect(stream.params).toEqual({
@@ -457,5 +694,87 @@ describe("MCP event subscriptions", () => {
         yield* server.opened
         expect(streams).toEqual([null, "j1"])
       }),
+  )
+
+  testEffect(Layer.empty).live("mirror poll headers and relist once after a header mismatch", () =>
+    Effect.gen(function* () {
+      const server = yield* serve({ era: "modern", events: true })
+      const polls: Array<string | null> = []
+      server.intercept((request, body) => {
+        if (body?.method === "events/list")
+          return Response.json({
+            jsonrpc: "2.0",
+            id: body.id,
+            result: {
+              resultType: "complete",
+              events: [
+                {
+                  name: "job.finished",
+                  delivery: ["poll"],
+                  inputSchema: {
+                    type: "object",
+                    properties: {
+                      job: {
+                        type: "string",
+                        ...(server.seen.methods.filter((method) => method === "events/list").length > 1
+                          ? { "x-mcp-header": "Job" }
+                          : {}),
+                      },
+                    },
+                  },
+                  payloadSchema: { type: "object" },
+                },
+              ],
+            },
+          })
+        if (body?.method !== "events/poll") return undefined
+        expect(request.headers.get("mcp-name")).toBe("job.finished")
+        polls.push(request.headers.get("mcp-param-job"))
+        if (request.headers.get("mcp-param-job") === null)
+          return Response.json(
+            { jsonrpc: "2.0", id: body.id, error: { code: -32020, message: "Header mismatch" } },
+            { status: 400 },
+          )
+        return Response.json({
+          jsonrpc: "2.0",
+          id: body.id,
+          result: {
+            resultType: "complete",
+            events: [],
+            cursor: "c0",
+            truncated: false,
+            hasMore: false,
+            nextPollMs: 60_000,
+          },
+        })
+      })
+      const place = yield* (yield* world).open({ servers: { fixture: remote(server.url) } })
+      yield* place.settled("fixture")
+      const events = yield* place.mcp.events("fixture")
+      if (!events) throw new Error("expected MCP events")
+      expect(yield* Stream.runHead(events.stream({ name: "job.finished", arguments: { job: "j1" } }))).toMatchObject({
+        value: { type: "active", cursor: "c0" },
+      })
+      expect(polls).toEqual([null, "j1"])
+    }),
+  )
+
+  testEffect(Layer.empty).live("revive a dropped server when they open", () =>
+    Effect.gen(function* () {
+      const pids = path.join((yield* tmpdirScoped()).path, "pids")
+      const started = Effect.promise(() => fs.readFile(pids, "utf8")).pipe(
+        Effect.map((text) => text.trim().split("\n").map(Number)),
+      )
+      const place = yield* (yield* world).open({
+        servers: { fixture: stdio({ era: "modern", events: true }, { pids }) },
+      })
+      yield* place.settled("fixture")
+      for (const pid of yield* started) process.kill(pid, "SIGKILL")
+      yield* until("the dropped connection", place.status("fixture"), (status) => status?.status === "failed")
+
+      yield* place.mcp.subscribe("fixture", { name: "job.finished" })
+      yield* until("the revived connection", place.status("fixture"), (status) => status?.status === "connected")
+      expect(yield* started).toHaveLength(2)
+    }),
   )
 })

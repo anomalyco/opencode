@@ -71,11 +71,6 @@ export class NotFoundError extends Schema.TaggedError<NotFoundError>()("Persiste
   ptyID: Pty.ID,
 }) {}
 
-export class ProcessNotFoundError extends Schema.TaggedError<ProcessNotFoundError>()(
-  "PersistentPty.ProcessNotFoundError",
-  { processID: Schema.Number },
-) {}
-
 export class InvalidCwdError extends Schema.TaggedError<InvalidCwdError>()("PersistentPty.InvalidCwdError", {
   cwd: Schema.String,
   message: Schema.String,
@@ -175,8 +170,6 @@ export interface Interface {
   readonly createPipe: (input: CreatePipeInput) => Effect.Effect<PipeInfo, UnavailableError | RequestError>
   /** Resolves when the process exits, on its own connection with no timeout; interrupting closes it. */
   readonly waitPipe: (id: number) => Effect.Effect<PipeExit, UnavailableError | RequestError>
-  /** `ProcessNotFoundError` for an unknown id, a PTY, or when no daemon is running. */
-  readonly getPipe: (id: number) => Effect.Effect<PipeInfo, ProcessNotFoundError | UnavailableError>
   /** Signals the process group without forgetting the process; `waitPipe` then reports the signal. */
   readonly signalPipe: (id: number, signal: Signal) => Effect.Effect<void, UnavailableError | RequestError>
   /** Replaces the stored metadata. */
@@ -210,6 +203,9 @@ const makeLayer = (options: Options = {}) =>
       const removing = new Set<Pty.ID>()
       // Controller activity selects a terminal; observer reads and pane visibility do not.
       const current = new Map<Session.ID, Pty.ID>()
+      // A terminal's session never changes, so commands such as typed input need not look it up each time:
+      // on Linux the daemon answers `get` by scanning /proc for the foreground process.
+      const sessions = new Map<Pty.ID, Session.ID>()
 
       const list = Effect.fn("PersistentPty.list")(function* (sessionID?: Session.ID) {
         const response = yield* optionalRequest(daemon, { op: "list", mode: "pty" })
@@ -220,13 +216,18 @@ const makeLayer = (options: Options = {}) =>
           .filter((terminal) => sessionID === undefined || terminal.sessionID === sessionID)
       })
 
-      const get = Effect.fn("PersistentPty.get")(function* (id: Pty.ID) {
+      const get = Effect.fnUntraced(function* (id: Pty.ID) {
         // Any ID that is not one of ours names no terminal; every other method looks the terminal up here first.
         const parsed = parseID(id)
         const found =
           parsed === undefined ? undefined : yield* lookup(daemon, parsed).pipe(Effect.mapError(unavailable))
-        if (found?.mode !== "pty") return yield* new NotFoundError({ ptyID: id })
-        return toInfo(found)
+        if (found?.mode !== "pty") {
+          sessions.delete(id)
+          return yield* new NotFoundError({ ptyID: id })
+        }
+        const info = toInfo(found)
+        sessions.set(id, info.sessionID)
+        return info
       })
 
       const create = Effect.fn("PersistentPty.create")(function* (
@@ -259,6 +260,7 @@ const makeLayer = (options: Options = {}) =>
         )
         if (response.type !== "created") return yield* unexpected(response)
         const terminal = toInfo(response.process)
+        sessions.set(terminal.id, terminal.sessionID)
         yield* bus.publish(Added, { sessionID, terminal })
         return terminal
       })
@@ -266,31 +268,31 @@ const makeLayer = (options: Options = {}) =>
       // Sends a terminal command that answers "ok" and marks the terminal as its session's current one.
       const command = (id: Pty.ID, op: string, body: object) =>
         Effect.gen(function* () {
-          const terminal = yield* get(id)
-          const response = yield* request(daemon, { op, id: fromID(id), ...body })
+          const known = sessions.get(id)
+          const sessionID = known ?? (yield* get(id)).sessionID
+          const response = yield* request(daemon, { op, id: fromID(id), ...body }).pipe(
+            // The daemon refuses a terminal it no longer has; look it up so that surfaces as NotFoundError.
+            Effect.catchTag("PersistentPty.UnavailableError", (error) =>
+              known === undefined ? Effect.fail(error) : get(id).pipe(Effect.andThen(Effect.fail(error))),
+            ),
+          )
           if (response.type !== "ok") return yield* unexpected(response)
-          current.set(terminal.sessionID, id)
+          current.set(sessionID, id)
         })
 
-      const resize = Effect.fn("PersistentPty.resize")(
-        (id: Pty.ID, cols: number, rows: number, attachmentID?: string) =>
-          command(id, "resize", { attachment_id: attachmentID ?? null, cols, rows }),
-      )
+      const resize = (id: Pty.ID, cols: number, rows: number, attachmentID?: string) =>
+        command(id, "resize", { attachment_id: attachmentID ?? null, cols, rows })
 
-      const control = Effect.fn("PersistentPty.control")(
-        (id: Pty.ID, attachmentID: string, cols: number, rows: number) =>
-          command(id, "control", { attachment_id: attachmentID, cols, rows }),
-      )
+      const control = (id: Pty.ID, attachmentID: string, cols: number, rows: number) =>
+        command(id, "control", { attachment_id: attachmentID, cols, rows })
 
-      const input = Effect.fn("PersistentPty.input")(
-        (id: Pty.ID, attachmentID: string, cols: number, rows: number, data: Uint8Array) =>
-          command(id, "input", {
-            attachment_id: attachmentID,
-            cols,
-            rows,
-            data_base64: Buffer.from(data).toString("base64"),
-          }),
-      )
+      const input = (id: Pty.ID, attachmentID: string, cols: number, rows: number, data: Uint8Array) =>
+        command(id, "input", {
+          attachment_id: attachmentID,
+          cols,
+          rows,
+          data_base64: Buffer.from(data).toString("base64"),
+        })
 
       const rename = Effect.fn("PersistentPty.rename")(function* (id: Pty.ID, title: string | null) {
         const terminal = yield* get(id)
@@ -301,7 +303,7 @@ const makeLayer = (options: Options = {}) =>
         return renamed
       })
 
-      const snapshot = Effect.fn("PersistentPty.snapshot")(function* (id: Pty.ID) {
+      const snapshot = Effect.fnUntraced(function* (id: Pty.ID) {
         yield* get(id)
         const response = yield* request(daemon, { op: "snapshot", id: fromID(id) })
         if (response.type !== "snapshot") return yield* unexpected(response)
@@ -313,7 +315,7 @@ const makeLayer = (options: Options = {}) =>
         }
       })
 
-      const read = Effect.fn("PersistentPty.read")(function* (sessionID: Session.ID, lines?: number) {
+      const read = Effect.fnUntraced(function* (sessionID: Session.ID, lines?: number) {
         if (lines !== undefined && !Schema.is(ReadLines)(lines))
           return yield* new UnavailableError({ message: "lines must be an integer between 1 and 65535" })
         const id = current.get(sessionID)
@@ -346,6 +348,7 @@ const makeLayer = (options: Options = {}) =>
         const response = yield* request(daemon, { op: "terminate", id: fromID(id) })
         if (response.type !== "ok") return yield* unexpected(response)
         if (current.get(terminal.sessionID) === id) current.delete(terminal.sessionID)
+        sessions.delete(id)
         yield* bus.publish(Removed, { sessionID: terminal.sessionID, ptyID: id })
         return undefined
       })
@@ -357,6 +360,7 @@ const makeLayer = (options: Options = {}) =>
         handoffExpiresAt = 0
         const response = yield* daemon.shutdown.pipe(Effect.mapError(unavailable))
         current.clear()
+        sessions.clear()
         if (!response) return
         if (response.type !== "ok") return yield* unexpected(response)
       })
@@ -464,12 +468,6 @@ const makeLayer = (options: Options = {}) =>
         return toPipeExit(yield* daemon.wait(id).pipe(Effect.mapError(pipeError)))
       })
 
-      const getPipe = Effect.fn("PersistentPty.getPipe")(function* (id: number) {
-        const found = yield* lookup(daemon, id).pipe(Effect.mapError(unavailable))
-        if (found?.mode !== "pipe") return yield* new ProcessNotFoundError({ processID: id })
-        return toPipeInfo(found)
-      })
-
       const pipeCommand = (value: object) =>
         Effect.gen(function* () {
           const response = yield* daemon.request(value).pipe(Effect.mapError(pipeError))
@@ -512,7 +510,6 @@ const makeLayer = (options: Options = {}) =>
         attach,
         createPipe,
         waitPipe,
-        getPipe,
         signalPipe,
         setPipeMetadata,
         terminatePipe,

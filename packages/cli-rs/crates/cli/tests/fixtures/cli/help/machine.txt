@@ -18,3 +18,4 @@
   [36madd[0m       Add a machine and print a one-time join string
   [36mlist[0m      List machines
   [36mremove[0m    Remove a machine
+  [36mupdate[0m    Update a machine's worker

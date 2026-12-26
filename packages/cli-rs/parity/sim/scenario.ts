@@ -33,6 +33,13 @@ export type Step =
       deviation?: Deviation[]
     }
 
+// A screen is drawn only once TS's plugins are ready, but TS keeps "Finishing startup…" over the footer for three
+// seconds after that. A checkpoint taken then compares a row Rust never draws (E.8/navigate). `ready` is the text
+// the scenario waits for first; both clients are past startup once the notice is gone.
+export function started(ready: string): Step[] {
+  return [{ until: ready }, { gone: "Finishing startup" }]
+}
+
 export type SimScenario = {
   width?: number
   height?: number

@@ -5,7 +5,7 @@ import { Effect, Layer } from "effect"
 import { Database } from "@opencode/core/database/database"
 import { AppNodeBuilder } from "@opencode/core/effect/app-node-builder"
 import { Environment } from "@opencode/core/environment/index"
-import { Environments } from "@opencode/core/environment/environments"
+import { Environments } from "@opencode/core/environments"
 import { WorkspaceConnector } from "@opencode/core/environment/workspace-connector"
 import { Workspace } from "@opencode/core/workspace"
 import { WorkspaceDriver } from "@opencode/core/workspace/driver"
@@ -152,6 +152,7 @@ describe("SessionCwdInstructions", () => {
           "</env>",
         ].join("\n"),
       )
+      expect(loaded.values["core/temp-dir"]).toBeUndefined()
       expect(loaded.text).toContain("Instructions from: gpu:/work/app/AGENTS.md\nUse pnpm.")
     }),
   )

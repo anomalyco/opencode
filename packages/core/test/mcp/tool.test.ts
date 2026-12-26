@@ -3,6 +3,7 @@ import fs from "node:fs/promises"
 import { Mcp } from "@opencode/core/mcp/index"
 import { Permission } from "@opencode/core/permission"
 import { Session } from "@opencode/core/session"
+import { Skill } from "@opencode/core/skill"
 import { Tool } from "@opencode/core/tool"
 import { McpTool } from "@opencode/core/tool/mcp"
 import { McpEventTools } from "@opencode/core/tool/plugin/mcp-events"
@@ -21,7 +22,7 @@ const SESSION = Session.ID.make("ses_mcp_tool")
 // What the model sees from MCP tools, through the tool registry of a Location connected to the fixture both directly
 // (`direct`, Code Mode off) and through Code Mode (`fixture`). Permission decisions come from `decide`.
 const setup = Effect.gen(function* () {
-  const server = yield* serve({ era: "modern", events: true })
+  const server = yield* serve({ era: "modern", events: true, apps: true })
   const asked: Permission.AssertInput[] = []
   const decision: { current: Effect.Effect<void, Permission.Error> } = { current: Effect.void }
   const places = yield* world
@@ -58,6 +59,14 @@ describe("MCP tools", () => {
         status: "error",
         error: { message: "search index unavailable" },
       })
+      expect(yield* result({ isError: true, content: [], structuredContent: { code: "CONFLICT" } })).toMatchObject({
+        status: "error",
+        error: { message: '{"code":"CONFLICT"}' },
+      })
+      const failure = { isError: true, content: [text("Conflict")], structuredContent: { code: "CONFLICT" } }
+      expect(yield* result(failure)).toMatchObject({ status: "error", error: { message: "Conflict" } })
+      const code = `try { await tools.fixture.result({ result: ${JSON.stringify(failure)} }) } catch (e) { return e.message }`
+      expect((yield* run(code)).output?.output).toBe('{"code":"CONFLICT"}')
       expect(
         yield* result({
           content: [text("rendered chart"), { type: "image", data: "aGVsbG8=", mimeType: "image/png" }],
@@ -65,6 +74,19 @@ describe("MCP tools", () => {
       ).toMatchObject({
         output: "rendered chart",
         content: [text("rendered chart"), { type: "file", mime: "image/png", uri: "data:image/png;base64,aGVsbG8=" }],
+      })
+      // Media type parameters are dropped: request lowering only recognizes the bare type.
+      expect(
+        yield* result({
+          content: [
+            {
+              type: "resource",
+              resource: { uri: "docs://report", mimeType: "application/pdf;name=Report.PDF", blob: "JVBERg==" },
+            },
+          ],
+        }),
+      ).toMatchObject({
+        content: [{ type: "file", mime: "application/pdf", uri: "data:application/pdf;base64,JVBERg==" }],
       })
       // JSON text from a tool without an output schema is parsed for the model's output; the content keeps the text.
       expect(yield* result({ content: [text('{"issues":[{"id":1}]}')] })).toMatchObject({
@@ -122,6 +144,19 @@ describe("MCP tools", () => {
     }),
   )
 
+  it.live("mark read-only and idempotent tools as idempotent in Code Mode", () =>
+    Effect.gen(function* () {
+      const { tools } = yield* setup
+      const listed = yield* tools.list()
+      const codemode = (namespace: string, name: string) =>
+        listed.find((tool) => tool.options?.namespace === namespace && tool.name === name)?.options?.codemode
+      expect(codemode("fixture", "echo")).toEqual({ idempotent: true })
+      expect(codemode("fixture", "typed")).toEqual({ idempotent: true })
+      expect(codemode("fixture", "result")).toBe(true)
+      expect(codemode("direct", "echo")).toBe(false)
+    }),
+  )
+
   it.live("ask permission before calling, and call nothing when it is refused", () =>
     Effect.gen(function* () {
       const { server, call, run, asked, decision } = yield* setup
@@ -152,7 +187,7 @@ describe("MCP tools", () => {
           reason: "Search is disabled",
         }),
       )
-      expect((yield* run("return await tools.fixture.echo({})")).content).toEqual([text("Search is disabled")])
+      expect((yield* run("return await tools.fixture.echo({})")).content).toEqual([text("Error: Search is disabled\n    at <program>:1:14")])
       expect(yield* call("direct_echo")).toEqual({
         status: "error",
         error: { type: "permission.rejected", message: "Search is disabled" },
@@ -189,10 +224,11 @@ describe("MCP tools", () => {
 
   it.live("list and read resources and events through Code Mode", () =>
     Effect.gen(function* () {
-      const { tools, run, asked, place, permission } = yield* setup
+      const { server, tools, call, run, asked, place, permission } = yield* setup
       yield* registerToolPlugin(McpResourceTools.Plugin).pipe(
         Effect.provideService(Tool.Service, tools),
         Effect.provideService(Mcp.Service, place.mcp),
+        Effect.provideService(Skill.Service, place.skills),
         Effect.provide(permission),
       )
       yield* registerToolPlugin(McpEventTools.Plugin).pipe(
@@ -204,6 +240,7 @@ describe("MCP tools", () => {
       const listed = JSON.parse(
         (yield* run('return await tools.opencode.list_mcp_resources({ server: "fixture" })')).output?.output,
       )
+      // The fixture's MCP App view (`ui://`) is left out.
       expect(listed.resources).toEqual([{ server: "fixture", name: "Readme", uri: README.uri }])
       const read = yield* run(
         'const resource = await tools.opencode.read_mcp_resource({ server: "fixture", uri: "docs://readme" }); return resource.contents[0].text',
@@ -213,6 +250,12 @@ describe("MCP tools", () => {
         { type: "file", uri: "data:image/png;base64,aGVsbG8=", mime: "image/png" },
       ])
       expect(asked.at(-1)).toMatchObject({ action: "opencode_read_mcp_resource", resources: ["fixture:docs://readme"] })
+      // Called directly, the model reads only `content`, so the text parts come along with the image.
+      expect((yield* call("opencode_read_mcp_resource", { server: "fixture", uri: README.uri })).content).toEqual([
+        text("[Resource docs://readme]\nhello"),
+        text("[Resource docs://logo (image/png)]"),
+        { type: "file", uri: "data:image/png;base64,aGVsbG8=", mime: "image/png" },
+      ])
       const missing = yield* run(
         'return await tools.opencode.read_mcp_resource({ server: "missing", uri: "docs://readme" })',
       )
@@ -221,7 +264,37 @@ describe("MCP tools", () => {
       const events = JSON.parse(
         (yield* run('return await tools.opencode.list_mcp_events({ server: "fixture" })')).output?.output,
       )
-      expect(events).toEqual({ events: [{ server: "fixture", event: "job.finished", args: {}, data: {} }] })
+      expect(events).toEqual({
+        events: [
+          { server: "fixture", event: "job.finished", args: {}, data: {} },
+          { server: "fixture", event: "job.polled", args: {}, data: {} },
+        ],
+      })
+      server.intercept((_request, body) => {
+        if (body?.method !== "events/list") return undefined
+        return Response.json({
+          jsonrpc: "2.0",
+          id: body.id,
+          result: {
+            resultType: "complete",
+            events: [
+              {
+                name: "job.finished",
+                title: "Job finished",
+                delivery: ["push"],
+                inputSchema: {},
+                payloadSchema: {},
+              },
+            ],
+          },
+        })
+      })
+      const titled = JSON.parse(
+        (yield* run('return await tools.opencode.list_mcp_events({ server: "fixture" })')).output?.output,
+      )
+      expect(titled).toEqual({
+        events: [{ server: "fixture", event: "job.finished", title: "Job finished", args: {}, data: {} }],
+      })
       yield* place.mcp.disconnect("direct")
       expect(
         (yield* run('return await tools.opencode.list_mcp_events({ server: "direct" })')).output?.output,

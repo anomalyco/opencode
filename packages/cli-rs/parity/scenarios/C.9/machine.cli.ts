@@ -54,6 +54,14 @@ export default defineCli({
               id: "pro",
               status: { type: "incompatible", reason: { type: "protocol-mismatch", worker: 2, server: 3 } },
             },
+            {
+              id: "newer",
+              status: { type: "incompatible", reason: { type: "protocol-mismatch", worker: 4, server: 3 } },
+            },
+            {
+              id: "bad",
+              status: { type: "incompatible", reason: { type: "protocol-error" } },
+            },
           ],
         },
       },

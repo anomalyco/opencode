@@ -2,15 +2,16 @@ import { Effect, Schema, Stream } from "effect"
 import { Headers } from "effect/http"
 import { Framing } from "../route/framing.js"
 import type { AIError, HttpContext } from "../schema/index.js"
-import {
-  HttpTransport,
-  WebSocketTransport,
-  type ChannelCreate,
-  type ChannelObservation,
-  type Transport,
-  type WebSocketChannelDriver,
-  type WebSocketChannelExchange,
+import { Send } from "../route/send.js"
+import { HttpTransport } from "../route/transport/http.js"
+import type {
+  ChannelCreate,
+  ChannelObservation,
+  Transport,
+  WebSocketChannelDriver,
+  WebSocketChannelExchange,
 } from "../route/transport/index.js"
+import { WebSocketTransport } from "../route/transport/websocket.js"
 import * as ProviderShared from "./shared.js"
 import { OpenResponses } from "./open-responses.js"
 import { OpenResponsesContinuation } from "./open-responses-continuation.js"
@@ -31,7 +32,7 @@ export interface Options {
 }
 
 export interface Prepared {
-  readonly http: HttpTransport.HttpPrepared<string>
+  readonly http: Effect.Effect<HttpTransport.HttpPrepared<string>>
   readonly channel?: {
     readonly url: string
     readonly headers: Headers.Headers
@@ -123,7 +124,7 @@ export const transport = <Body>(options: Options): Transport<Body, Prepared, str
     id: http.id,
     prepare: (input) =>
       Effect.gen(function* () {
-        const parts = yield* HttpTransport.jsonRequestParts(input)
+        const parts = yield* Send.jsonParts(input, { deferBody: input.webSocket !== undefined })
         const headers = Headers.remove(options.headers?.(parts.headers) ?? parts.headers, "content-length")
         const channel =
           input.webSocket && (options.enabled?.(parts.url) ?? true)
@@ -147,27 +148,31 @@ export const transport = <Body>(options: Options): Transport<Body, Prepared, str
           yield* Effect.logWarning(`${options.name} does not offer WebSocket for this endpoint; using HTTP`, {
             url: parts.url,
           })
-        const request = yield* ProviderShared.jsonPostEffect({
-          url: parts.url,
-          body: parts.bodyText,
-          headers: parts.headers,
-          encoding: input.request.http?.encoding,
-        })
-        return {
-          http: {
-            request,
-            framing: Framing.sse,
-            middleware: input.middleware,
-          },
-          channel,
-        }
+        // Capture only the fields the fallback needs so the lazy closure does not retain `input`.
+        const encoding = input.request.http?.encoding
+        const middleware = input.middleware
+        const buildHttp = () =>
+          ProviderShared.jsonPostEffect({
+            url: parts.url,
+            body: parts.bodyText(),
+            headers: parts.headers,
+            encoding,
+          }).pipe(
+            Effect.map((request) => ({
+              request,
+              framing: Framing.sse,
+              middleware,
+            })),
+          )
+        if (!channel) return { http: Effect.succeed(yield* buildHttp()), channel }
+        return { http: lazyHttp(buildHttp), channel }
       }),
     execute: (prepared, request, runtime, executeOptions) =>
       Effect.gen(function* () {
-        if (!executeOptions?.webSocket || !prepared.channel) return yield* http.execute(prepared.http, request, runtime)
+        if (!executeOptions?.webSocket || !prepared.channel)
+          return yield* http.execute(yield* prepared.http, request, runtime)
         let fallbackHttp: HttpContext | undefined
         const exchange: WebSocketChannelExchange = {
-          id: request.id ?? "request",
           connect: {
             url: prepared.channel.url,
             headers: prepared.channel.headers,
@@ -175,7 +180,8 @@ export const transport = <Body>(options: Options): Transport<Body, Prepared, str
           },
           fallback: () =>
             Stream.unwrap(
-              http.execute(prepared.http, request, runtime).pipe(
+              prepared.http.pipe(
+                Effect.flatMap((built) => http.execute(built, request, runtime)),
                 Effect.map((execution) => {
                   fallbackHttp = execution.http
                   return execution.frames
@@ -183,6 +189,7 @@ export const transport = <Body>(options: Options): Transport<Body, Prepared, str
               ),
             ),
           driver: prepared.channel.driver,
+          request,
         }
         const execution = yield* executeOptions.webSocket.execute(exchange)
         return {
@@ -194,6 +201,23 @@ export const transport = <Body>(options: Options): Transport<Body, Prepared, str
         }
       }),
   }
+}
+
+// Separate scope so clearing `state.build` releases `prepare`'s lexical environment (including `parts.bodyText`
+// and its cached uncompressed JSON string) once the fallback request is built.
+const lazyHttp = (build: () => Effect.Effect<HttpTransport.HttpPrepared<string>>) => {
+  let state:
+    | { readonly ready: false; readonly build: () => Effect.Effect<HttpTransport.HttpPrepared<string>> }
+    | { readonly ready: true; readonly value: HttpTransport.HttpPrepared<string> } = { ready: false, build }
+  return Effect.suspend(() => {
+    if (state.ready) return Effect.succeed(state.value)
+    return state.build().pipe(
+      Effect.map((value) => {
+        state = { ready: true, value }
+        return value
+      }),
+    )
+  })
 }
 
 export const OpenResponsesChannel = { transport } as const

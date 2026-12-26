@@ -1,0 +1,5 @@
+# Matches packages/cli-rs/rust-toolchain.toml so the repository shares one pinned Rust toolchain.
+[toolchain]
+channel = "1.99.1"
+profile = "minimal"
+components = ["rustfmt", "clippy"]

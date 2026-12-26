@@ -663,7 +663,7 @@
         },
         "api": {
           "chat-completions": {
-            "base_url": "",
+            "base_url": "${AICORE_DEPLOYMENT_URL}",
             "sdk": {
               "aisdk": "@jerome-benoit/sap-ai-provider-v2"
             }
@@ -696,9 +696,9 @@
         },
         "api": {
           "chat-completions": {
-            "base_url": "",
+            "base_url": "${AICORE_DEPLOYMENT_URL}",
             "sdk": {
-              "aisdk": "@jerome-benoit/sap-ai-provider-v2"
+              "aisdk": "@jerome-benoit/sap-ai-provider"
             }
           }
         }

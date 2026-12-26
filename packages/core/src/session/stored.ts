@@ -5,6 +5,7 @@ import { FileAttachment, MediaRef } from "@opencode/schema/prompt"
 import { optional } from "@opencode/schema/schema"
 import { SessionInbox } from "@opencode/schema/session-inbox"
 import { Tool } from "@opencode/schema/tool"
+import { BlobStore } from "../blob-store.js"
 import { SessionMessage } from "./message.js"
 
 /**
@@ -15,10 +16,10 @@ export const Ref = MediaRef
 export type Ref = MediaRef
 
 /** The `blob` hash a {@link Ref} names. */
-export const refHash = (ref: Ref) => ref.slice("media:".length)
+export const refHash = (ref: Ref) => BlobStore.Hash.make(ref.slice("media:".length))
 
 /** The {@link Ref} naming a `blob` hash. */
-export const ref = (hash: string): Ref => `media:${hash}`
+export const ref = (hash: BlobStore.Hash): Ref => `media:${hash}`
 
 const { data: _, ...attachment } = FileAttachment.fields
 

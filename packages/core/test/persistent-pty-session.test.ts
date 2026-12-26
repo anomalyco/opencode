@@ -1,6 +1,6 @@
 import { describe, expect } from "bun:test"
 import path from "node:path"
-import { Effect, Fiber, Layer, Option, Stream } from "effect"
+import { Context, Effect, Fiber, Layer, Option, Stream } from "effect"
 import { AppNodeBuilder } from "@opencode/core/effect/app-node-builder"
 import { LayerNode } from "@opencode/util/effect/layer-node"
 import { Database } from "@opencode/core/database/database"
@@ -28,7 +28,7 @@ import { tmpdirScoped } from "./fixture/tmpdir"
 const transport = Layer.succeed(
   SessionModelTransport.Service,
   SessionModelTransport.Service.of({
-    bind: () => ({ execute: () => Effect.die("Unexpected WebSocket execution") }),
+    context: () => Context.empty(),
     close: () => Effect.void,
     closeAll: Effect.void,
   }),
@@ -111,6 +111,49 @@ describe("PersistentPty rename", () => {
   )
 })
 
+describe("PersistentPty input", () => {
+  it.live("sends typed input without looking the terminal up each time", () =>
+    Effect.gen(function* () {
+      const daemon = yield* fakeDaemon()
+      yield* Effect.gen(function* () {
+        const pty = yield* PersistentPty.Service
+        const directory = yield* tmpdirScoped()
+        const sessionID = Session.ID.make("ses_input")
+        const terminal = yield* pty.create(sessionID, { args: [], cwd: directory.path, title: "test", env: {} })
+        daemon.ops.length = 0
+
+        for (const key of ["a", "b", "c"]) yield* pty.input(terminal.id, "att", 80, 24, Buffer.from(key))
+
+        expect(daemon.ops).toEqual(["input", "input", "input"])
+        // Input still selects the terminal: the fake daemon rejects read_rows, so read fails instead of returning null.
+        expect(yield* pty.read(sessionID).pipe(Effect.flip)).toBeInstanceOf(PersistentPty.UnavailableError)
+      }).pipe(Effect.provide(layer(daemon)))
+    }),
+  )
+
+  it.live("reports a terminal the daemon no longer has as not found", () =>
+    Effect.gen(function* () {
+      const daemon = yield* fakeDaemon()
+      yield* Effect.gen(function* () {
+        const pty = yield* PersistentPty.Service
+        const directory = yield* tmpdirScoped()
+        const terminal = yield* pty.create(Session.ID.make("ses_gone"), {
+          args: [],
+          cwd: directory.path,
+          title: "test",
+          env: {},
+        })
+        yield* pty.input(terminal.id, "att", 80, 24, Buffer.from("a"))
+        daemon.processes.length = 0
+
+        const error = yield* pty.input(terminal.id, "att", 80, 24, Buffer.from("b")).pipe(Effect.flip)
+
+        expect(error).toBeInstanceOf(PersistentPty.NotFoundError)
+      }).pipe(Effect.provide(layer(daemon)))
+    }),
+  )
+})
+
 const pipeInput = (cwd: string) => ({
   program: process.execPath,
   args: ["--version"],
@@ -176,24 +219,22 @@ describe("PersistentPty pipe processes", () => {
         })
 
         yield* pty.setPipeMetadata(created.id, { id: "sh_test", status: "killed" })
-        expect((yield* pty.getPipe(created.id)).metadata).toEqual({ id: "sh_test", status: "killed" })
-        expect((yield* pty.listPipes()).map((item) => item.id)).toEqual([created.id])
+        expect(yield* pty.listPipes()).toEqual([
+          expect.objectContaining({ id: created.id, metadata: { id: "sh_test", status: "killed" } }),
+        ])
 
         const waiting = yield* pty.waitPipe(created.id).pipe(Effect.forkScoped({ startImmediately: true }))
         yield* pty.signalPipe(created.id, "SIGTERM")
         expect(yield* Fiber.join(waiting)).toMatchObject({ exitCode: undefined, signal: "SIGTERM", outputLines: 0 })
         // A finished process answers a later wait at once and keeps its record until it is terminated.
         expect((yield* pty.waitPipe(created.id)).signal).toBe("SIGTERM")
-        expect((yield* pty.getPipe(created.id)).lifecycle).toEqual({
+        expect((yield* pty.listPipes())[0]?.lifecycle).toEqual({
           status: "exited",
           exitCode: undefined,
           signal: "SIGTERM",
         })
 
         yield* pty.terminatePipe(created.id)
-        expect(yield* Effect.flip(pty.getPipe(created.id))).toEqual(
-          new PersistentPty.ProcessNotFoundError({ processID: created.id }),
-        )
         expect(yield* pty.listPipes()).toEqual([])
       }).pipe(Effect.provide(layer(daemon)))
     }),

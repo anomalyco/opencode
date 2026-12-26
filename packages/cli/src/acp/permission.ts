@@ -51,6 +51,13 @@ export const ask = Effect.fnUntraced(function* (input: Input) {
     Effect.orElseSucceed((): Preview[] => []),
   )
   const title = permissionTitle(toolName, toolInput, previews)
+  // A plugin's permission hook can explain why it asks; show that reason above any previews.
+  const content = [
+    ...(input.event.data.message
+      ? [{ type: "content" as const, content: { type: "text" as const, text: input.event.data.message } }]
+      : []),
+    ...previews,
+  ]
   const toolCall = pendingToolCall({
     toolCallId: ACPChild.toolCallID(input.child, input.tool?.id ?? input.event.data.id),
     toolName,
@@ -64,10 +71,10 @@ export const ask = Effect.fnUntraced(function* (input: Input) {
       name: input.tool?.name,
       rawInput: input.tool ? toolCall.rawInput : undefined,
       locations: permissionLocations(toolName, toolInput, input.event.data, input.cwd),
-      ...(previews.length > 0 ? { content: previews } : {}),
+      ...(content.length > 0 ? { content } : {}),
       ...(input.child ? { _meta: ACPChild.meta(input.child) } : {}),
     },
-    options,
+    options: input.event.data.save?.length ? options : options.filter((o) => o.kind !== "allow_always"),
   })
   const selected = result.outcome.outcome === "selected" ? result.outcome.optionId : undefined
   return selected === "once" || selected === "always" ? selected : "reject"

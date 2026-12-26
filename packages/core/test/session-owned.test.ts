@@ -33,6 +33,7 @@ import { SessionRunCoordinator } from "../src/session/run-coordinator.js"
 import { SessionSchema } from "../src/session/schema.js"
 import { Session } from "../src/session/session.js"
 import { SessionTable } from "../src/session/sql.js"
+import { CodeModeRepl } from "@opencode/core/codemode/repl"
 import { SessionStore } from "../src/session/store.js"
 import { Shell } from "../src/shell.js"
 import { Skill } from "../src/skill.js"
@@ -49,6 +50,7 @@ const it = testEffect(
       SessionProjector.node,
       SessionStore.node,
       SessionInbox.node,
+      CodeModeRepl.node,
       FSUtil.node,
     ]),
     {
@@ -121,6 +123,22 @@ const setup = Effect.fnUntraced(function* (options?: {
           .pipe(Effect.orDie)
         wakes.push({ sessionID: id, pending: pending.map((item) => item.id), enqueued: events.length })
       }),
+    poke: (id) =>
+      Effect.gen(function* () {
+        const pending = yield* SessionInbox.list(database.db, id)
+        const events = yield* database.db
+          .select({ id: EventTable.id })
+          .from(EventTable)
+          .where(
+            and(
+              eq(EventTable.aggregate_id, id),
+              eq(EventTable.type, Bus.versionedType(SessionEvent.InboxEnqueued.type, 1)),
+            ),
+          )
+          .all()
+          .pipe(Effect.orDie)
+        wakes.push({ sessionID: id, pending: pending.map((item) => item.id), enqueued: events.length })
+      }),
   })
   const services = Layer.mergeAll(
     Layer.succeed(PluginHooks.Service, hooks),
@@ -158,6 +176,7 @@ const setup = Effect.fnUntraced(function* (options?: {
       | Instance.Service
       | SessionExecution.Service
       | SessionInbox.Service
+      | CodeModeRepl.Service
       | Scope.Scope
     >(),
     Effect.provideService(Instance.Service, instances),
@@ -640,6 +659,8 @@ describe("Session-owned handles", () => {
               yield* coordinator.run(id)
             }),
           wake: coordinator.wake,
+          // The in-memory doorbell never hears SQLite rings, so a poke rings it.
+          poke: (sessionID) => coordinator.wake(sessionID),
           awaitIdle: coordinator.awaitIdle,
           interrupt: (id, options) =>
             Effect.sync(() => void interrupts.push({ sessionID: id, options })).pipe(
@@ -725,7 +746,7 @@ describe("Session-owned handles", () => {
       const handle = fixture.sessions.forSession(sessionID)
       const boundary = yield* handle.synthetic({ text: "Revert boundary", resume: false })
       yield* SessionInbox.promote(fixture.db, fixture.bus, sessionID, "steer")
-      yield* handle.revert.stage({ messageID: boundary.id, files: false })
+      yield* handle.revert.stage({ messageID: boundary.id })
       const destination = Location.Ref.make({ directory: AbsolutePath.make("/project/moved") })
       yield* fixture.bus.publish(SessionEvent.Moved, {
         sessionID,
@@ -734,7 +755,7 @@ describe("Session-owned handles", () => {
         subpath: RelativePath.make("moved"),
       })
 
-      yield* handle.revert.stage({ messageID: boundary.id, files: false })
+      yield* handle.revert.stage({ messageID: boundary.id })
       yield* handle.revert.clear()
 
       expect(captures).toEqual([source, destination])
@@ -798,7 +819,7 @@ describe("SessionRevert operations", () => {
       yield* SessionInbox.promote(fixture.db, fixture.bus, sessionID, "steer")
       expect(calls).toEqual([])
       const session = yield* handle.get()
-      yield* SessionRevert.stage({ session, messageID: boundary.id, files: false }).pipe(
+      yield* SessionRevert.stage({ session, messageID: boundary.id }).pipe(
         Effect.provideService(Instance.Service, fixture.instances),
       )
       expect(calls).toEqual(["capture", "capture", "diff"])
@@ -810,6 +831,68 @@ describe("SessionRevert operations", () => {
       expect(cleared.revert).toBeUndefined()
       yield* SessionRevert.clear(cleared).pipe(Effect.provideService(Instance.Service, fixture.instances))
       expect(calls).toEqual(["capture", "capture", "diff", "restore"])
+    }),
+  )
+
+  it.live("skips snapshot capture and diff when staging with files: false", () =>
+    Effect.gen(function* () {
+      const calls: string[] = []
+      const restored: Array<Array<[RelativePath, Snapshot.ID]>> = []
+      const fixture = yield* setup({
+        snapshot: () =>
+          Layer.mock(Snapshot.Service, {
+            capture: () =>
+              Effect.sync(() => {
+                calls.push("capture")
+                return Snapshot.ID.make("captured-tree")
+              }),
+            diff: () =>
+              Effect.sync(() => {
+                calls.push("diff")
+                return []
+              }),
+            restore: (input) =>
+              Effect.sync(() => {
+                calls.push("restore")
+                restored.push(Array.from(input.files.entries()))
+              }),
+          }),
+      })
+      const handle = fixture.sessions.forSession(sessionID)
+      const boundary = yield* handle.synthetic({ text: "Revert boundary", resume: false })
+      yield* SessionInbox.promote(fixture.db, fixture.bus, sessionID, "steer")
+      const session = yield* handle.get()
+
+      const reverted = yield* SessionRevert.stage({ session, messageID: boundary.id, files: false }).pipe(
+        Effect.provideService(Instance.Service, fixture.instances),
+      )
+      expect(calls).toEqual([])
+      expect(reverted).toEqual({ messageID: boundary.id, snapshot: undefined, files: [] })
+
+      const staged = yield* handle.get()
+      expect(staged.revert?.snapshot).toBeUndefined()
+      expect(staged.revert?.files).toEqual([])
+      yield* SessionRevert.clear(staged).pipe(Effect.provideService(Instance.Service, fixture.instances))
+      expect(calls).toEqual([])
+
+      // Re-staging with files: false over an existing file revert restores those files without capturing a new snapshot.
+      const prior = Snapshot.ID.make("prior-tree")
+      const restaged = yield* SessionRevert.stage({
+        session: {
+          ...session,
+          revert: {
+            messageID: boundary.id,
+            snapshot: prior,
+            files: [{ file: "a.txt", status: "modified", additions: 1, deletions: 1, patch: "" }],
+          },
+        },
+        messageID: boundary.id,
+        files: false,
+      }).pipe(Effect.provideService(Instance.Service, fixture.instances))
+      expect(calls).toEqual(["restore"])
+      expect(restored).toEqual([[[RelativePath.make("a.txt"), prior]]])
+      expect(restaged).toEqual({ messageID: boundary.id, snapshot: undefined, files: [] })
+      expect((yield* handle.get()).revert?.snapshot).toBeUndefined()
     }),
   )
 })
@@ -887,7 +970,7 @@ describe("SessionInbox command contracts", () => {
         })
         .pipe(
           Effect.satisfiesSuccessType<SessionInbox.User>(),
-          Effect.satisfiesErrorType<SessionInbox.LifecycleConflict>(),
+          Effect.satisfiesErrorType<SessionInbox.LifecycleConflict | NotFoundError>(),
         )
       const synthetic = yield* admission
         .admit({

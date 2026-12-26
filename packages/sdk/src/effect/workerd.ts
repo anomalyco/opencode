@@ -6,11 +6,13 @@ import { EffectSdk } from "../internal/effect"
 import { WorkerdProfile } from "../internal/workerd"
 import { OpenCode } from "./opencode"
 
-export type Configuration = WorkerdProfile.Configuration
-export type ImageLimits = WorkerdProfile.ImageLimits
-export type ImageResizerInput = WorkerdProfile.ImageResizerInput
-export type ImageResizerOutput = WorkerdProfile.ImageResizerOutput
-export type ImageResizer = WorkerdProfile.ImageResizer
+export type {
+  Configuration,
+  ImageLimits,
+  ImageResizer,
+  ImageResizerInput,
+  ImageResizerOutput,
+} from "../internal/workerd"
 
 export interface CreateOptions<R = never> extends WorkerdProfile.Options {
   readonly log?: OpenCode.CreateOptions["log"]
@@ -43,29 +45,29 @@ export type Interface = OpenCode.Interface &
 export const create = <R = never>(
   options: CreateOptions<R>,
 ): Effect.Effect<Interface, Config.ConfigError | Error, Scope.Scope | R> =>
-  Effect.suspend(() => {
-    const profile = WorkerdProfile.make(options)
-    return EffectSdk.createWithHost(
-      {
-        log: options.log,
-        plugins: options.plugins,
-        workspaceProviders: options.workspaceProviders,
-        instances: options.instances,
-      },
-      { profile },
-    ).pipe(
-      Effect.map((created) => ({
-        ...created.sdk,
-        ...profile.hibernation,
-        fetch: created.host.handler,
-        alarm: Effect.asVoid(created.sdk.workspace.suspendIdle()),
-      })),
-    )
-  })
+  EffectSdk.createWithHost(
+    {
+      log: options.log,
+      plugins: options.plugins,
+      workspaceProviders: options.workspaceProviders,
+      instances: options.instances,
+    },
+    { profile: WorkerdProfile.make(options) },
+  ).pipe(
+    Effect.map((created) => ({
+      ...created.sdk,
+      webSocketMessage: created.host.served.webSocketMessage,
+      webSocketClose: created.host.served.webSocketClose,
+      webSocketError: created.host.served.webSocketError,
+      fetch: created.host.handler,
+      alarm: Effect.asVoid(created.sdk.workspace.suspendIdle()),
+    })),
+  )
 
 export const layer = <R = never>(
   options: CreateOptions<R>,
 ): Layer.Layer<OpenCode.Service, Config.ConfigError | Error, Exclude<R, Scope.Scope>> =>
   Layer.effect(OpenCode.Service, create(options))
 
+/** @deprecated Use `Scope.Scope` from `effect`. Removed in the next minor. */
 export type Requirements = Scope.Scope

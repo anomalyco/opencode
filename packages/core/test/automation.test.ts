@@ -1,8 +1,8 @@
 import { describe, expect } from "bun:test"
 import { FileSystem } from "@opencode/core/filesystem"
-import { Clock, DateTime, Effect, Fiber, Latch, Layer, Queue, Schema, Stream } from "effect"
+import { Clock, DateTime, Deferred, Effect, Fiber, Latch, Layer, Option, Queue, Schedule, Schema, Stream } from "effect"
 import { TestClock } from "effect/testing"
-import { eq } from "drizzle-orm"
+import { eq, sql } from "drizzle-orm"
 import { Agent } from "@opencode/core/agent"
 import { App } from "@opencode/core/app"
 import { Automation } from "@opencode/core/automation"
@@ -10,14 +10,20 @@ import { AutomationTable } from "@opencode/core/automation/sql"
 import { Database } from "@opencode/core/database/database"
 import { AppNodeBuilder } from "@opencode/core/effect/app-node-builder"
 import { Environment } from "@opencode/core/environment/index"
+import { Environments } from "@opencode/core/environments"
 import { Flag } from "@opencode/core/flag"
 import { Image } from "@opencode/core/image"
 import { Instance } from "@opencode/core/instance/service"
 import { KVTable } from "@opencode/core/kv/sql"
 import { LayerNode } from "@opencode/util/effect/layer-node"
 import { makeGlobalNode } from "@opencode/util/effect/app-node"
+import { filesystem } from "@opencode/util/effect/app-node-platform"
+import { FSUtil } from "@opencode/util/fs-util"
 import { Bus } from "@opencode/core/bus"
 import { Location } from "@opencode/core/location"
+import { Machines } from "@opencode/core/machine/machines"
+import { Model } from "@opencode/core/model"
+import { Provider } from "@opencode/core/provider"
 import { Permission } from "@opencode/core/permission"
 import { PermissionPolicy } from "@opencode/core/permission/policy"
 import { PermissionSaved } from "@opencode/core/permission/saved"
@@ -43,8 +49,13 @@ import { PluginHooks } from "@opencode/core/plugin/hooks"
 import { Skill } from "@opencode/core/skill"
 import { Config } from "@opencode/core/config"
 import { Workspace } from "@opencode/core/workspace"
+import path from "node:path"
 import { Document, Info } from "@opencode/schema/config"
+import type { ConfigPolicy } from "@opencode/schema/config/policy"
 import { testEffect } from "./lib/effect"
+import { CodeModeAgents } from "@opencode/core/codemode/agents"
+import { CodeModeSnapshotFile } from "@opencode/core/codemode/snapshot-file"
+import { CodeModeSnapshots } from "@opencode/core/codemode/snapshots"
 import { imagePassthrough } from "./lib/image"
 import { registerToolPlugin } from "./lib/tool"
 
@@ -54,6 +65,8 @@ const toggleDirectory = "/toggle"
 const missingDirectory = "/missing"
 
 const wakes: Session.ID[] = []
+/** Sessions whose doorbell was rung, rather than only poked. */
+const rings: Session.ID[] = []
 /** Runs inside the next wake, which happens while an automation is running. */
 let duringWake: Effect.Effect<void> = Effect.void
 const execution = Layer.succeed(
@@ -64,6 +77,14 @@ const execution = Layer.succeed(
     resume: () => Effect.void,
     interrupt: () => Effect.succeed(false),
     wake: (sessionID) =>
+      Effect.suspend(() => {
+        rings.push(sessionID)
+        wakes.push(sessionID)
+        const effect = duringWake
+        duringWake = Effect.void
+        return effect
+      }),
+    poke: (sessionID) =>
       Effect.suspend(() => {
         wakes.push(sessionID)
         const effect = duringWake
@@ -89,7 +110,20 @@ const disabledEntries = [
     }),
   }),
 ]
-const enabled = Config.testLayer(enabledEntries)
+let extraPolicies: ConfigPolicy.Info[] = []
+const enabled = Layer.succeed(
+  Config.Service,
+  Config.Service.of({
+    entries: () =>
+      Effect.sync(() =>
+        extraPolicies.length
+          ? [...enabledEntries, new Document({ type: "document", info: new Info({ policies: extraPolicies }) })]
+          : enabledEntries,
+      ),
+    compatibility: () => Effect.succeed({ claude: [], agents: [] }),
+    changes: () => Stream.empty,
+  }),
+)
 const disabled = Config.testLayer(disabledEntries)
 /** A location whose config the test changes, counting every config read. */
 const toggle = { on: false, reads: 0 }
@@ -104,11 +138,16 @@ const toggled = Layer.succeed(
     changes: () => Stream.empty,
   }),
 )
-const folders = { missingNow: false }
+const virtualDirectories = new Set([enabledDirectory, disabledDirectory, toggleDirectory, missingDirectory])
+const remoteDisabledWorkspace = Workspace.ID.make("wrk_remote_disabled")
+const folders = { missingNow: false, missingLookups: 0, privateOnlyMissing: false, remoteLookups: 0 }
 const slack = { replies: 0, reads: 0, posts: [] as string[], failing: false, messageIDs: [] as SessionMessage.ID[] }
 let agentRules: Permission.Ruleset = [{ action: "*", resource: "*", effect: "allow" }]
+let availableModels: Model.Info[] = []
 let activationGate: Effect.Effect<void> = Effect.void
+let readGate: Effect.Effect<void> = Effect.void
 let helperGone = false
+let helperModel: Model.Ref | undefined = undefined
 let threadGone = false
 
 const configureAgent = Layer.effectDiscard(
@@ -122,6 +161,7 @@ const configureAgent = Layer.effectDiscard(
       })
       editor.update(Agent.ID.make("helper"), (agent) => {
         agent.mode = "subagent"
+        agent.model = helperModel
       })
       editor.update(Agent.ID.make("internal"), (agent) => {
         agent.mode = "subagent"
@@ -146,6 +186,7 @@ const configureAgent = Layer.effectDiscard(
             })
             .pipe(
               Effect.orDie,
+              Effect.andThen(Effect.suspend(() => readGate)),
               Effect.flatMap(() => {
                 if (slack.failing) return Effect.fail(new Tool.Error({ message: "Slack is down" }))
                 slack.reads++
@@ -188,6 +229,12 @@ const configureAgent = Layer.effectDiscard(
   }),
 )
 
+/** The server's own environment, which the location layers here do not expose directly. */
+const localEnvironment = Layer.succeed(
+  Environment.Service,
+  Environment.make(Environment.localID, Environment.makeMemoryDriver(), { local: true }),
+)
+
 const locations = makeGlobalNode({
   service: LocationServiceMap.Service,
   layer: Layer.effect(
@@ -207,11 +254,13 @@ const locations = makeGlobalNode({
             .pipe(Effect.map((project) => [dir, project] as const)),
         ),
       )
-      return yield* makeLocationServiceMap(
+      const map = yield* makeLocationServiceMap(
         (ref: Location.Ref): Layer.Layer<LocationServices, FileSystem.DirectoryNotFoundError> => {
           const project = places.get(ref.directory)
           if (!project) throw new Error(`Unknown test location: ${ref.directory}`)
-          if (ref.directory === missingDirectory && folders.missingNow) {
+          if (ref.workspaceID === remoteDisabledWorkspace) folders.remoteLookups++
+          if (ref.directory === missingDirectory && ref.workspaceID === undefined && folders.missingNow) {
+            folders.missingLookups++
             return Layer.effectDiscard(
               Effect.fail(
                 new FileSystem.DirectoryNotFoundError({ directory: ref.directory, cause: new Error("missing") }),
@@ -239,21 +288,45 @@ const locations = makeGlobalNode({
                       App.node.replace(Layer.succeed(App.Service, app)),
                       Bus.node.replace(Layer.succeed(Bus.Service, bus)),
                       Config.node.replace(
-                        ref.directory === enabledDirectory || ref.directory === missingDirectory
-                          ? enabled
-                          : ref.directory === toggleDirectory
-                            ? toggled
-                            : disabled,
+                        ref.workspaceID === remoteDisabledWorkspace
+                          ? disabled
+                          : ref.directory === enabledDirectory || ref.directory === missingDirectory
+                            ? enabled
+                            : ref.directory === toggleDirectory
+                              ? toggled
+                              : disabled,
                       ),
+                      Environment.node.replace(
+                        ref.workspaceID
+                          ? Layer.succeed(
+                              Environment.Service,
+                              Environment.workspace(ref.workspaceID, Environment.makeMemoryDriver()),
+                            )
+                          : localEnvironment,
+                      ),
+                      Machines.node.mock({
+                        caseInsensitive: () => undefined,
+                        configureRelays: () => {},
+                        transferPolicy: () => ({
+                          relayed: () => false,
+                          chunkBytes: () => Machines.relayPolicy(false, "public").chunkBytes,
+                          gateRead: (effect) => effect,
+                          gateWrite: (effect) => effect,
+                        }),
+                      }),
                       SessionStore.node.replace(Layer.succeed(SessionStore.Service, store)),
                       PermissionSaved.node.replace(Layer.succeed(PermissionSaved.Service, saved)),
                       Location.node.replace(Layer.succeed(Location.Service, { ...ref, project })),
                       Image.node.replace(imagePassthrough),
+                      CodeModeSnapshotFile.node.replace(CodeModeSnapshots.memoryLayer),
                     ],
                   },
                 ),
               ),
             ),
+            Layer.mock(Model.Service, {
+              available: () => Effect.sync(() => availableModels),
+            }),
             Layer.mock(McpTool.Service, { flush: Effect.void }),
             Layer.mock(Plugin.Service, {
               awaitActivation: Effect.suspend(() => activationGate),
@@ -261,36 +334,59 @@ const locations = makeGlobalNode({
           ).pipe(Layer.fresh) as unknown as Layer.Layer<LocationServices, FileSystem.DirectoryNotFoundError>
         },
       )
+      return {
+        ...map,
+        has: (ref) =>
+          folders.privateOnlyMissing && ref.directory === missingDirectory && ref.workspaceID === undefined
+            ? Effect.succeed(true)
+            : map.has(ref),
+      }
     }),
   ),
   deps: [App.node, Bus.node, SessionStore.node, PermissionSaved.node, Project.node],
 })
-const it = testEffect(
-  AppNodeBuilder.build(
-    LayerNode.group([
-      Database.node,
-      Bus.node,
-      SessionProjector.node,
-      SessionStore.node,
-      SessionInbox.node,
-      Session.node,
-      Automation.node,
-      Instance.node,
-      LocationServiceMap.node,
-    ]),
-    [
-      Bus.node.replace(Bus.configured({ persist: true })),
-      SessionExecution.node.replace(execution),
-      LocationServiceMap.node.replace(locations),
-    ],
-  ),
+const automationLayer = AppNodeBuilder.build(
+  LayerNode.group([
+    Database.node,
+    Bus.node,
+    SessionProjector.node,
+    SessionStore.node,
+    SessionInbox.node,
+    Session.node,
+    Automation.node,
+    Instance.node,
+    LocationServiceMap.node,
+  ]),
+  [
+    Bus.node.replace(Bus.configured({ persist: true })),
+    SessionExecution.node.replace(execution),
+    LocationServiceMap.node.replace(locations),
+    // Virtual directories have nothing to check on disk.
+    FSUtil.node.replace(
+      makeGlobalNode({
+        service: FSUtil.Service,
+        layer: Layer.effect(
+          FSUtil.Service,
+          Effect.map(FSUtil.Service, (real) =>
+            FSUtil.Service.of({
+              ...real,
+              isDir: (target) =>
+                virtualDirectories.has(target)
+                  ? Effect.sync(() => target !== missingDirectory || !folders.missingNow)
+                  : real.isDir(target),
+            }),
+          ),
+        ).pipe(Layer.provide(FSUtil.layer)),
+        deps: [filesystem],
+      }),
+    ),
+    Environments.node.replace(
+      Layer.mock(Environments.Service, { availability: () => Effect.succeed({ _tag: "Cold" }) }),
+    ),
+  ],
 )
-
-/** The server's own environment, which the location layers here do not build. */
-const localEnvironment = Layer.succeed(
-  Environment.Service,
-  Environment.make(Environment.localID, Environment.makeMemoryDriver(), { local: true }),
-)
+const it = testEffect(automationLayer)
+// Input blocks are a full Code Mode feature.
 
 const sessionID = Session.ID.make("ses_automation_test")
 const otherID = Session.ID.make("ses_automation_other")
@@ -310,18 +406,26 @@ const setup = (directory = enabledDirectory) =>
   Effect.gen(function* () {
     yield* insertSession(sessionID, directory)
     wakes.length = 0
+    rings.length = 0
     duringWake = Effect.void
     toggle.on = false
     toggle.reads = 0
     folders.missingNow = false
+    folders.missingLookups = 0
+    folders.privateOnlyMissing = false
+    folders.remoteLookups = 0
     slack.replies = 0
     slack.reads = 0
     slack.messageIDs = []
     slack.posts = []
     slack.failing = false
+    extraPolicies = []
     agentRules = [{ action: "*", resource: "*", effect: "allow" }]
+    availableModels = []
     activationGate = Effect.void
+    readGate = Effect.void
     helperGone = false
+    helperModel = undefined
     threadGone = false
     return yield* Automation.Service
   })
@@ -343,6 +447,8 @@ const pending = Database.Service.use(({ db }) =>
   db
     .select({ id: SessionInboxTable.id, sessionID: SessionInboxTable.session_id })
     .from(SessionInboxTable)
+    // Run IDs distinguish handoffs from pause notices, which are also synthetic.
+    .where(sql`${SessionInboxTable.id} glob 'msg_aut_*'`)
     .all()
     .pipe(Effect.orDie),
 )
@@ -388,9 +494,16 @@ describe("Automation", () => {
       expect(wakes).toEqual([sessionID])
       const { db } = yield* Database.Service
       expect(yield* SessionInbox.find(db, messageID(automation, 1))).toMatchObject({
-        type: "user",
+        type: "synthetic",
         delivery: "steer",
-        payload: { text: "check the build", metadata: { automation: { id: automation.id, name: "build", run: 1 } } },
+        payload: {
+          description: 'Automation "build"',
+          text: "check the build",
+          metadata: {
+            source: "automation",
+            automation: { trigger: "schedule", id: automation.id, name: "build", run: 1, dueAt: 300_000, late: false },
+          },
+        },
       })
       expect(yield* automations.get(automation.id)).toMatchObject({
         status: "done",
@@ -426,6 +539,23 @@ describe("Automation", () => {
     }),
   )
 
+  it.effect("rejects schedule times outside the DateTime range", () =>
+    Effect.gen(function* () {
+      const automations = yield* setup()
+      for (const [input, reason] of [
+        [{ trigger: { type: "at", at: "in Infinity" } }, "Invalid time: in Infinity"],
+        [{ trigger: every("Infinity") }, "Invalid duration: Infinity"],
+        [{ trigger: every("1000000000000000 hours") }, "Invalid duration: 1000000000000000 hours"],
+        [{ trigger: every("1 minute"), expires: "in Infinity" }, "Invalid time: in Infinity"],
+      ] as const)
+        expect(
+          yield* Effect.flip(
+            automations.create({ sessionID, name: "out of range", action: prompt("out of range"), ...input }),
+          ),
+        ).toMatchObject({ _tag: "Automation.InvalidError", reason })
+    }),
+  )
+
   it.effect("creates, lists, pauses, resumes and deletes", () =>
     Effect.gen(function* () {
       const automations = yield* setup()
@@ -446,12 +576,60 @@ describe("Automation", () => {
       yield* TestClock.adjust("150 seconds")
       yield* automations.tick
       expect(yield* pendingIDs).toEqual([])
+      expect(wakes).toEqual([])
 
       const resumed = yield* automations.resume(automation.id)
       expect(resumed.status).toBe("active")
       expect(iso(resumed.nextDueAt)).toBe(new Date(180_000).toISOString())
       yield* automations.remove(automation.id)
       expect(yield* Effect.flip(automations.get(automation.id))).toMatchObject({ _tag: "Automation.NotFoundError" })
+    }),
+  )
+
+  it.effect("runs an active automation now without moving its schedule", () =>
+    Effect.gen(function* () {
+      const automations = yield* setup()
+      const automation = yield* automations.create({
+        sessionID,
+        name: "poll",
+        trigger: every("1 hour"),
+        action: prompt("poll"),
+      })
+
+      const ran = yield* automations.runNow(automation.id)
+      expect(ran).toMatchObject({ status: "active", runCount: 1, lastOutcome: "fired" })
+      expect(iso(ran.nextDueAt)).toBe(iso(automation.nextDueAt))
+      const { db } = yield* Database.Service
+      expect(yield* SessionInbox.find(db, messageID(automation, 1))).toMatchObject({
+        payload: { metadata: { automation: { trigger: "manual" } } },
+      })
+      expect(yield* pendingIDs).toEqual([messageID(automation, 1)])
+
+      yield* automations.pause(automation.id)
+      expect(yield* Effect.flip(automations.runNow(automation.id))).toMatchObject({ _tag: "Automation.InvalidError" })
+
+      // Updates are validated like create, and a failed one changes nothing.
+      for (const [changes, reason] of [
+        [{ trigger: every("30 seconds") }, "every must be at least 1 minute"],
+        [{ trigger: { ...every("1 hour"), tz: "Mars/Olympus" } }, "Unknown time zone: Mars/Olympus"],
+        [{ expires: "in 30 minutes" }, "The automation expires before it first runs"],
+        [{ timeout: "5 minutes" }, "timeout is only allowed for code and shell actions"],
+        [{ action: code("tools.automation.update({})") }, "Tool automation.update cannot be used inside an automation"],
+      ] as const)
+        expect(yield* Effect.flip(automations.update({ id: automation.id, ...changes }))).toMatchObject({
+          _tag: "Automation.InvalidError",
+          reason,
+        })
+      expect(
+        yield* Effect.flip(automations.update({ id: Automation.ID.make("aut_missing"), name: "x" })),
+      ).toMatchObject({ _tag: "Automation.NotFoundError" })
+      // A paused automation stays paused, keeping its run count while its schedule moves.
+      const renamed = yield* automations.update({ id: automation.id, name: "poll daily", trigger: every("1 day") })
+      expect(renamed).toMatchObject({ id: automation.id, name: "poll daily", status: "paused", runCount: 1 })
+      expect(iso(renamed.nextDueAt)).toBe(new Date(24 * 60 * 60_000).toISOString())
+      // false removes an expiry.
+      expect((yield* automations.update({ id: automation.id, expires: "in 2 days" })).expires).toBeDefined()
+      expect((yield* automations.update({ id: automation.id, expires: false })).expires).toBeUndefined()
     }),
   )
 
@@ -470,6 +648,27 @@ describe("Automation", () => {
         })
       }
       expect(yield* automations.list()).toEqual([])
+    }),
+  )
+
+  it.effect("rejects tool updates to a kept action after the session switched agents", () =>
+    Effect.gen(function* () {
+      const automations = yield* setup()
+      const sessions = yield* Session.Service
+      const automation = yield* automations.create(
+        { sessionID, name: "code", trigger: every("1 minute"), action: code("return") },
+        invocation,
+      )
+      yield* sessions.switchAgent({ sessionID, agent: Agent.ID.make("helper") })
+      expect(
+        yield* Effect.flip(automations.update({ id: automation.id, state: { step: 1 } }, invocation)),
+      ).toMatchObject({
+        _tag: "Automation.InvalidError",
+        reason: "Use the session's current agent for the automation",
+      })
+      expect(yield* automations.update({ id: automation.id, state: { step: 1 } })).toMatchObject({
+        state: { step: 1 },
+      })
     }),
   )
 
@@ -510,15 +709,32 @@ describe("Automation", () => {
           }),
         ),
       ).toMatchObject({ reason: `Session ${otherID} is in another project` })
+      // An unchanged prompt still validates its target.
+      expect(yield* Effect.flip(automations.update({ id: automation.id, name: "nudge again" }))).toMatchObject({
+        reason: `Session ${otherID} is in another project`,
+      })
 
       // A target that moves away after creation pauses the automation rather than prompting outside the project.
+      const reason = `Target session ${otherID} moved to another project`
       yield* TestClock.adjust("1 minute")
       yield* automations.tick
       expect(yield* automations.get(automation.id)).toMatchObject({
         status: "paused",
         runCount: 1,
-        lastOutput: `Target session ${otherID} moved to another project`,
+        lastOutput: reason,
       })
+      yield* TestClock.adjust("1 minute")
+      yield* automations.tick
+      const sessions = yield* Session.Service
+      expect(yield* sessions.inbox(sessionID)).toMatchObject([
+        {
+          type: "synthetic",
+          payload: {
+            text: `Automation "nudge" (${automation.id}) paused: ${reason}`,
+          },
+        },
+      ])
+      expect(wakes).toEqual([otherID, sessionID])
     }),
   )
 
@@ -559,26 +775,238 @@ describe("Automation", () => {
     }),
   )
 
+  it.effect("validates a retained subagent prompt without asking for its permission again", () =>
+    Effect.gen(function* () {
+      const automations = yield* setup()
+      const helper = Agent.ID.make("helper")
+      const automation = yield* automations.create({
+        sessionID,
+        name: "triage",
+        trigger: every("1 minute"),
+        action: { type: "prompt", prompt: "triage the inbox", to: { subagent: helper } },
+      })
+      const map = yield* LocationServiceMap.Service
+      const ref = Location.Ref.make({ directory: AbsolutePath.make(enabledDirectory) })
+
+      // A new ask rule does not prompt again for the unchanged subagent target.
+      agentRules = [
+        { action: "*", resource: "*", effect: "allow" },
+        { action: "subagent", resource: helper, effect: "ask" },
+      ]
+      yield* map.invalidate(ref)
+      expect(yield* automations.update({ id: automation.id, name: "renamed" })).toMatchObject({ name: "renamed" })
+
+      // The subagent is still validated.
+      helperGone = true
+      yield* map.invalidate(ref)
+      expect(yield* Effect.flip(automations.update({ id: automation.id, name: "still checking" }))).toMatchObject({
+        _tag: "Automation.InvalidError",
+        reason: `Unknown subagent: ${helper}`,
+      })
+    }),
+  )
+
+  it.effect("starts a prompt subagent on the model the automation names", () =>
+    Effect.gen(function* () {
+      const automations = yield* setup()
+      const sessions = yield* Session.Service
+      const helper = Agent.ID.make("helper")
+      helperModel = Model.Ref.make({ providerID: Provider.ID.make("test"), id: Model.ID.make("agent-default") })
+      yield* sessions.switchModel({
+        sessionID,
+        model: Model.Ref.make({ providerID: Provider.ID.make("test"), id: Model.ID.make("parent") }),
+      })
+      availableModels = [
+        {
+          ...Model.Info.default(Provider.ID.make("test"), Model.ID.make("subagent")),
+          variants: [{ id: Model.VariantID.make("low") }],
+        },
+      ]
+      const automation = yield* automations.create({
+        sessionID,
+        name: "triage",
+        trigger: every("1 minute"),
+        action: { type: "prompt", prompt: "triage the inbox", to: { subagent: helper, model: "test/subagent#low" } },
+      })
+      const inherited = yield* automations.create({
+        sessionID,
+        name: "triage without a model",
+        trigger: every("1 minute"),
+        action: { type: "prompt", prompt: "triage the inbox", to: { subagent: helper } },
+      })
+      expect(automation.action).toEqual({
+        type: "prompt",
+        prompt: "triage the inbox",
+        to: { subagent: helper, model: "test/subagent#low" },
+      })
+      yield* TestClock.adjust("1 minute")
+      yield* automations.tick
+      // to.model wins over both the agent's model and the creating Session's.
+      expect(yield* sessions.get(Session.ID.make(`ses_${automation.id}_1`))).toMatchObject({
+        agent: helper,
+        model: { providerID: "test", id: "subagent", variant: "low" },
+      })
+      // Without to.model the agent's model wins over the creating Session's.
+      expect(yield* sessions.get(Session.ID.make(`ses_${inherited.id}_1`))).toMatchObject({
+        agent: helper,
+        model: { providerID: "test", id: "agent-default" },
+      })
+
+      // A model that goes away before the next run pauses the automation without starting another child.
+      yield* automations.pause(inherited.id)
+      availableModels = []
+      yield* TestClock.adjust("1 minute")
+      yield* automations.tick
+      expect(yield* automations.get(automation.id)).toMatchObject({
+        status: "paused",
+        runCount: 1,
+        lastOutcome: "failed",
+        lastOutput: expect.stringContaining('Model "test/subagent" is not available'),
+      })
+      const children = (yield* sessions.list({ parentID: sessionID })).data.map((session) => session.id)
+      expect(children).toHaveLength(2)
+      expect(children).not.toContain(Session.ID.make(`ses_${automation.id}_2`))
+    }),
+  )
+
+  it.effect("starts a code handoff's child on the model it names", () =>
+    Effect.gen(function* () {
+      const automations = yield* setup()
+      const sessions = yield* Session.Service
+      helperModel = Model.Ref.make({ providerID: Provider.ID.make("test"), id: Model.ID.make("agent-default") })
+      yield* sessions.switchModel({
+        sessionID,
+        model: Model.Ref.make({ providerID: Provider.ID.make("test"), id: Model.ID.make("parent") }),
+      })
+      availableModels = [Model.Info.default(Provider.ID.make("test"), Model.ID.make("subagent"))]
+      const automation = yield* automations.create({
+        sessionID,
+        name: "triage",
+        trigger: every("1 minute"),
+        action: code(
+          `return { done: true, send: { to: { subagent: "helper", model: "test/subagent" }, prompt: "triage" } }`,
+        ),
+      })
+      yield* TestClock.adjust("1 minute")
+      yield* automations.tick
+      const child = Session.ID.make(`ses_${automation.id}_1`)
+      expect(yield* sessions.get(child)).toMatchObject({
+        agent: "helper",
+        model: { providerID: "test", id: "subagent" },
+      })
+      expect(yield* automations.get(automation.id)).toMatchObject({ lastOutput: `Started subagent ${child}` })
+    }),
+  )
+
+  it.effect("keeps inheriting the creating Session's model when a subagent target names none", () =>
+    Effect.gen(function* () {
+      const automations = yield* setup()
+      const sessions = yield* Session.Service
+      const inherited = Model.Ref.make({ providerID: Provider.ID.make("test"), id: Model.ID.make("parent") })
+      yield* sessions.switchModel({ sessionID, model: inherited })
+      const automation = yield* automations.create({
+        sessionID,
+        name: "triage",
+        trigger: every("1 minute"),
+        action: { type: "prompt", prompt: "triage the inbox", to: { subagent: Agent.ID.make("helper") } },
+      })
+      yield* TestClock.adjust("1 minute")
+      yield* automations.tick
+      expect(yield* sessions.get(Session.ID.make(`ses_${automation.id}_1`))).toMatchObject({ model: inherited })
+    }),
+  )
+
+  it.effect("rejects an unavailable model when the automation is created", () =>
+    Effect.gen(function* () {
+      const automations = yield* setup()
+      expect(
+        yield* Effect.flip(
+          automations.create({
+            sessionID,
+            name: "triage",
+            trigger: every("1 minute"),
+            action: {
+              type: "prompt",
+              prompt: "triage",
+              to: { subagent: Agent.ID.make("helper"), model: "missing/model" },
+            },
+          }),
+        ),
+      ).toMatchObject({
+        _tag: "Automation.InvalidError",
+        reason: expect.stringContaining('Model "missing/model" is not available'),
+      })
+    }),
+  )
+
   it.effect("adopts the child a crashed run already started", () =>
     Effect.gen(function* () {
       const automations = yield* setup()
       const sessions = yield* Session.Service
+      const model = Model.Ref.make({ providerID: Provider.ID.make("test"), id: Model.ID.make("subagent") })
+      availableModels = [Model.Info.default(model.providerID, model.id)]
       const automation = yield* automations.create({
         sessionID,
         name: "triage",
         trigger: { type: "at", at: "in 1 minute" },
-        action: { type: "prompt", prompt: "once", to: { subagent: Agent.ID.make("helper") } },
+        action: {
+          type: "prompt",
+          prompt: "once",
+          to: { subagent: Agent.ID.make("helper"), model: "test/subagent" },
+        },
       })
       yield* TestClock.adjust("1 minute")
-      // The previous process started run 1's child, admitted its prompt, and died before advancing the row.
+      // The previous process started run 1's child on the same model, admitted its prompt, and died before advancing
+      // the row. The child's stored model variant defaults, which must match a target without one.
       const child = Session.ID.make(`ses_${automation.id}_1`)
-      yield* sessions.create({ id: child, parentID: sessionID, agent: Agent.ID.make("helper"), title: "triage" })
-      yield* sessions.prompt({ sessionID: child, id: messageID(automation, 1), text: "once", resume: false })
+      yield* sessions.create({
+        id: child,
+        parentID: sessionID,
+        agent: Agent.ID.make("helper"),
+        model,
+        title: "triage",
+      })
+      yield* sessions.synthetic({ sessionID: child, id: messageID(automation, 1), text: "once", resume: false })
 
       yield* automations.tick
       expect(yield* pending).toEqual([{ id: messageID(automation, 1), sessionID: child }])
       expect((yield* sessions.list({ parentID: sessionID })).data.map((session) => session.id)).toEqual([child])
       expect(yield* automations.get(automation.id)).toMatchObject({ status: "done", runCount: 1 })
+    }),
+  )
+
+  it.effect("refuses to adopt a crashed run's child that is on another model", () =>
+    Effect.gen(function* () {
+      const automations = yield* setup()
+      const sessions = yield* Session.Service
+      availableModels = [Model.Info.default(Provider.ID.make("test"), Model.ID.make("subagent"))]
+      const automation = yield* automations.create({
+        sessionID,
+        name: "triage",
+        trigger: { type: "at", at: "in 1 minute" },
+        action: {
+          type: "prompt",
+          prompt: "once",
+          to: { subagent: Agent.ID.make("helper"), model: "test/subagent" },
+        },
+      })
+      yield* TestClock.adjust("1 minute")
+      // The child a crashed run left behind is on a different model, so the retry must not prompt it.
+      yield* sessions.create({
+        id: Session.ID.make(`ses_${automation.id}_1`),
+        parentID: sessionID,
+        agent: Agent.ID.make("helper"),
+        model: Model.Ref.make({ providerID: Provider.ID.make("test"), id: Model.ID.make("other") }),
+        title: "triage",
+      })
+
+      yield* automations.tick
+      expect(yield* automations.get(automation.id)).toMatchObject({
+        status: "paused",
+        lastOutcome: "failed",
+        lastOutput: expect.stringContaining("has a different parent, agent, model or project"),
+      })
+      expect(yield* pending).toEqual([])
     }),
   )
 
@@ -716,7 +1144,9 @@ describe("Automation", () => {
               action,
             }),
           ),
-        ).toMatchObject({ reason: "Create an automation from a local session, not one in a workspace environment" })
+        ).toMatchObject({
+          reason: "Create or update an automation from a local session, not one in a workspace environment",
+        })
       expect(yield* automations.list()).toEqual([])
     }),
   )
@@ -784,6 +1214,234 @@ describe("Automation", () => {
     }),
   )
 
+  it.effect("runs a slot once when its state, action or expiry changes during the run", () =>
+    Effect.gen(function* () {
+      yield* setTime("2026-10-26T12:00:00Z")
+      const automations = yield* setup()
+      const poll = yield* automations.create({
+        sessionID,
+        name: "poll",
+        trigger: every("10 minutes"),
+        action: prompt("poll"),
+      })
+      yield* TestClock.adjust("10 minutes")
+      duringWake = automations.update({ id: poll.id, state: { updated: true } }).pipe(Effect.orDie, Effect.asVoid)
+      yield* automations.tick
+      yield* deliver
+      // The same tick time finds nothing due: the run advanced the schedule and kept the new state.
+      yield* automations.tick
+      const updated = yield* automations.get(poll.id)
+      expect(updated).toMatchObject({ status: "active", runCount: 1, state: { updated: true } })
+      expect(iso(updated.nextDueAt)).toBe("2026-10-26T12:20:00.000Z")
+      yield* automations.remove(poll.id)
+
+      const once = yield* automations.create({
+        sessionID,
+        name: "once",
+        trigger: { type: "at", at: "in 10 minutes" },
+        action: prompt("once"),
+      })
+      yield* TestClock.adjust("10 minutes")
+      duringWake = automations.update({ id: once.id, action: prompt("once more") }).pipe(Effect.orDie, Effect.asVoid)
+      yield* automations.tick
+      yield* deliver
+      yield* automations.tick
+      expect(yield* automations.get(once.id)).toMatchObject({
+        status: "done",
+        runCount: 1,
+        nextDueAt: undefined,
+        action: { prompt: "once more" },
+      })
+      yield* automations.remove(once.id)
+
+      // The last slot before the old expiry goes on to the next one under the new expiry.
+      const last = yield* automations.create({
+        sessionID,
+        name: "last",
+        trigger: every("10 minutes"),
+        expires: "in 15 minutes",
+        action: prompt("last"),
+      })
+      yield* TestClock.adjust("10 minutes")
+      duringWake = automations.update({ id: last.id, expires: "in 1 hour" }).pipe(Effect.orDie, Effect.asVoid)
+      yield* automations.tick
+      yield* deliver
+      yield* automations.tick
+      const extended = yield* automations.get(last.id)
+      expect(extended).toMatchObject({ status: "active", runCount: 1 })
+      expect(iso(extended.nextDueAt)).toBe("2026-10-26T12:40:00.000Z")
+
+      // An expiry shortened during a run ends the automation when its next slot comes after it.
+      yield* TestClock.adjust("10 minutes")
+      duringWake = automations.update({ id: last.id, expires: "in 5 minutes" }).pipe(Effect.orDie, Effect.asVoid)
+      yield* automations.tick
+      yield* deliver
+      yield* TestClock.adjust("10 minutes")
+      yield* automations.tick
+      expect(yield* automations.get(last.id)).toMatchObject({ status: "done", runCount: 2, nextDueAt: undefined })
+    }),
+  )
+
+  it.effect("restarts a finished repeating automation when its expiry is removed", () =>
+    Effect.gen(function* () {
+      yield* setTime("2026-10-26T12:00:00Z")
+      const automations = yield* setup()
+      const automation = yield* automations.create({
+        sessionID,
+        name: "poll",
+        trigger: every("10 minutes"),
+        expires: "2026-10-26T12:15:00Z",
+        action: prompt("poll"),
+      })
+      yield* TestClock.adjust("10 minutes")
+      yield* automations.tick
+      yield* deliver
+      expect(yield* automations.get(automation.id)).toMatchObject({ status: "done", runCount: 1, nextDueAt: undefined })
+
+      const restarted = yield* automations.update({ id: automation.id, expires: false })
+      expect(restarted).toMatchObject({ status: "active", runCount: 1, expires: undefined })
+      expect(iso(restarted.nextDueAt)).toBe("2026-10-26T12:20:00.000Z")
+      yield* TestClock.adjust("10 minutes")
+      yield* automations.tick
+      expect(yield* automations.get(automation.id)).toMatchObject({ status: "active", runCount: 2 })
+    }),
+  )
+
+  it.effect("keeps what a run or pause recorded while an update waited for approval", () =>
+    Effect.gen(function* () {
+      yield* setTime("2026-10-26T12:00:00Z")
+      const automations = yield* setup()
+      // The update's subagent check waits here, as it would on a permission ask, until the test lets it go on.
+      const blocked = Effect.fnUntraced(function* (update: Automation.UpdateInput) {
+        const waiting = yield* Deferred.make<void>()
+        const approved = yield* Deferred.make<void>()
+        activationGate = Effect.suspend(() => {
+          activationGate = Effect.void
+          return Deferred.succeed(waiting, undefined).pipe(Effect.andThen(Deferred.await(approved)))
+        })
+        const fiber = yield* automations.update(update).pipe(Effect.forkChild({ startImmediately: true }))
+        yield* Deferred.await(waiting)
+        return Deferred.succeed(approved, undefined).pipe(Effect.andThen(Fiber.join(fiber)))
+      })
+      const helper = { type: "prompt" as const, prompt: "poll", to: { subagent: Agent.ID.make("helper") } }
+
+      const poll = yield* automations.create({
+        sessionID,
+        name: "poll",
+        trigger: every("10 minutes"),
+        action: prompt("poll"),
+      })
+      yield* TestClock.adjust("10 minutes")
+      const approve = yield* blocked({ id: poll.id, action: helper })
+      yield* automations.tick
+      yield* deliver
+      yield* approve
+      // The same tick time finds nothing due: the update kept the slot the run moved on from.
+      yield* automations.tick
+      const updated = yield* automations.get(poll.id)
+      expect(updated).toMatchObject({ status: "active", runCount: 1, action: helper })
+      expect(iso(updated.nextDueAt)).toBe("2026-10-26T12:20:00.000Z")
+      yield* automations.remove(poll.id)
+
+      const once = yield* automations.create({
+        sessionID,
+        name: "once",
+        trigger: { type: "at", at: "in 10 minutes" },
+        action: prompt("once"),
+      })
+      yield* TestClock.adjust("10 minutes")
+      const finish = yield* blocked({ id: once.id, action: helper })
+      yield* automations.tick
+      yield* deliver
+      yield* finish
+      yield* automations.tick
+      expect(yield* automations.get(once.id)).toMatchObject({ status: "done", runCount: 1, nextDueAt: undefined })
+      yield* automations.remove(once.id)
+
+      const paused = yield* automations.create({
+        sessionID,
+        name: "paused",
+        trigger: every("10 minutes"),
+        action: prompt("paused"),
+      })
+      const resume = yield* blocked({ id: paused.id, action: helper })
+      yield* automations.pause(paused.id)
+      yield* resume
+      expect(yield* automations.get(paused.id)).toMatchObject({ status: "paused", action: helper })
+    }),
+  )
+
+  it.effect("reads rows as older builds wrote them", () =>
+    Effect.gen(function* () {
+      const automations = yield* setup()
+      const { db } = yield* Database.Service
+      const now = yield* Clock.currentTimeMillis
+      const projectID = (yield* creator).projectID
+      const agent = Agent.ID.make("build")
+      const watch = { type: "event" as const, server: "ci", event: "build.changed" }
+      const row = (id: string, values: Partial<typeof AutomationTable.$inferInsert>) => ({
+        id: Automation.ID.make(id),
+        project_id: projectID,
+        session_id: sessionID,
+        directory: enabledDirectory,
+        name: id,
+        trigger: every("1 hour"),
+        tz: "UTC",
+        action: { type: "prompt" as const, prompt: "Run", to: { session: sessionID } },
+        time_created: now,
+        time_updated: now,
+        ...values,
+      })
+      yield* db
+        .insert(AutomationTable)
+        .values([
+          row("aut_timer", { next_due_at: now + 1 }),
+          row("aut_done", { status: "done" }),
+          // A watch before its first open, and one from the first build, whose position also had an `id`.
+          row("aut_watch", { trigger: watch, status: "paused", event_position: { agent } }),
+          row("aut_first_watch", {
+            trigger: watch,
+            status: "done",
+            event_position: { agent, cursor: null, id: "evt" } as { agent: Agent.ID },
+          }),
+        ])
+        .run()
+        .pipe(Effect.orDie)
+      expect((yield* automations.list()).map((item) => `${item.id} ${item.status}`)).toEqual([
+        "aut_done done",
+        "aut_first_watch done",
+        "aut_timer active",
+        "aut_watch paused",
+      ])
+    }),
+  )
+
+  it.effect("a run in flight leaves alone a trigger an older build replaced", () =>
+    Effect.gen(function* () {
+      yield* setTime("2026-10-26T12:00:00Z")
+      const automations = yield* setup()
+      const { db } = yield* Database.Service
+      const poll = yield* automations.create({
+        sessionID,
+        name: "poll",
+        trigger: every("10 minutes"),
+        action: prompt("poll"),
+      })
+      yield* TestClock.adjust("10 minutes")
+      const later = Date.parse("2026-10-26T14:00:00Z")
+      // An older build's update writes the new trigger and its first slot.
+      duringWake = db
+        .update(AutomationTable)
+        .set({ trigger: { type: "at", at: new Date(later).toISOString() }, next_due_at: later })
+        .where(eq(AutomationTable.id, poll.id))
+        .run()
+        .pipe(Effect.orDie, Effect.asVoid)
+      yield* automations.tick
+      const updated = yield* automations.get(poll.id)
+      expect(updated).toMatchObject({ status: "active", runCount: 1 })
+      expect(iso(updated.nextDueAt)).toBe("2026-10-26T14:00:00.000Z")
+    }),
+  )
   it.effect("never runs a slot that only comes up after expires, after downtime or on resume", () =>
     Effect.gen(function* () {
       yield* setTime("2026-10-26T12:00:00Z")
@@ -880,6 +1538,60 @@ describe("Automation", () => {
     }),
   )
 
+  it.effect("does not admit a timer into a worker closed after scheduling", () =>
+    Effect.gen(function* () {
+      const automations = yield* setup()
+      const sessions = yield* Session.Service
+      const timer = yield* automations.create({
+        sessionID,
+        name: "check",
+        trigger: every("1 minute"),
+        action: prompt("check"),
+      })
+      yield* sessions.setMetadata({ sessionID, metadata: CodeModeAgents.closedMetadata(sessionID, undefined) })
+      yield* TestClock.adjust("1 minute")
+      yield* automations.tick
+      expect(yield* sessions.inbox(sessionID)).toEqual([])
+      expect(wakes).toEqual([])
+      expect(yield* automations.get(timer.id)).toMatchObject({
+        runCount: 0,
+        lastOutcome: "failed",
+        lastOutput: expect.stringContaining("closed and read-only"),
+      })
+    }),
+  )
+
+  it.effect("keeps a timer notice behind a staged revert, including on coalesce and leader takeover", () =>
+    Effect.gen(function* () {
+      const automations = yield* setup()
+      const sessions = yield* Session.Service
+      const bus = yield* Bus.Service
+      const boundary = yield* sessions.prompt({ sessionID, text: "boundary", resume: false })
+      yield* deliver
+      yield* bus.publish(SessionEvent.RevertEvent.Staged, {
+        sessionID,
+        revert: { messageID: boundary.id, files: [] },
+      })
+      const timer = yield* automations.create({
+        sessionID,
+        name: "poll",
+        trigger: every("1 minute"),
+        action: prompt("poll"),
+      })
+      yield* TestClock.adjust("1 minute")
+      yield* automations.tick
+      yield* TestClock.adjust("1 minute")
+      yield* automations.tick
+      expect(yield* automations.get(timer.id)).toMatchObject({ runCount: 1, lastOutcome: "skipped" })
+      const runner = yield* Effect.forkChild(automations.run, { startImmediately: true })
+      yield* TestClock.adjust("1 second")
+      yield* Fiber.interrupt(runner)
+      expect(wakes).toEqual([])
+      expect((yield* sessions.get(sessionID)).revert?.messageID).toBe(boundary.id)
+      expect(yield* pendingIDs).toEqual([messageID(timer, 1)])
+    }),
+  )
+
   it.effect("does not duplicate a prompt admitted before a crash", () =>
     Effect.gen(function* () {
       const automations = yield* setup()
@@ -892,7 +1604,7 @@ describe("Automation", () => {
       })
       yield* TestClock.adjust("1 minute")
       // The previous process admitted run 1 and died before advancing the row.
-      yield* sessions.prompt({ sessionID, id: messageID(automation, 1), text: "once", resume: false })
+      yield* sessions.synthetic({ sessionID, id: messageID(automation, 1), text: "once", resume: false })
 
       yield* automations.tick
       expect(yield* pendingIDs).toEqual([messageID(automation, 1)])
@@ -956,6 +1668,20 @@ describe("Automation", () => {
         runCount: 0,
         lastOutput: "The session that authorized this automation's tools no longer exists",
       })
+      const sessions = yield* Session.Service
+      const notices = yield* sessions.inbox(otherID)
+      expect(notices.find((item) => item.id === messageID(elsewhere, 1))).toMatchObject({
+        type: "synthetic",
+        payload: { text: "go", description: 'Automation "elsewhere"' },
+      })
+      expect(notices.filter((item) => item.id !== messageID(elsewhere, 1))).toMatchObject([
+        {
+          type: "synthetic",
+          payload: {
+            text: `Automation "targeted" (${targeted.id}) paused: Target session ${sessionID} no longer exists`,
+          },
+        },
+      ])
     }),
   )
 
@@ -1087,6 +1813,15 @@ describe("Automation", () => {
       expect(yield* Effect.flip(automations.get(id))).toMatchObject({ _tag: "Automation.DisabledError" })
       expect(yield* automations.list()).toEqual([])
       expect(yield* pendingIDs).toEqual([])
+
+      // A process with automations off leaves the lease free for one that has them on.
+      const runner = yield* Effect.forkChild(automations.run)
+      yield* Effect.repeat(Effect.yieldNow, { times: 5 })
+      expect(
+        yield* db.select().from(KVTable).where(eq(KVTable.key, "automation:leader")).get().pipe(Effect.orDie),
+      ).toBeUndefined()
+      yield* Fiber.interrupt(runner)
+
       const reads = toggle.reads
       expect(reads).toBeGreaterThan(before)
 
@@ -1109,7 +1844,7 @@ describe("Automation", () => {
     }),
   )
 
-  it.effect("keeps the run count when paused while a prompt is being admitted", () =>
+  it.effect("keeps the run count when paused or updated while a prompt is being admitted", () =>
     Effect.gen(function* () {
       const automations = yield* setup()
       const automation = yield* automations.create({
@@ -1128,6 +1863,19 @@ describe("Automation", () => {
       yield* TestClock.adjust("1 minute")
       yield* automations.tick
       expect(yield* pendingIDs).toEqual([messageID(automation, 2)])
+      yield* deliver
+
+      // The run in progress finishes as it was; the next one follows the new trigger and prompt.
+      yield* TestClock.adjust("1 minute")
+      duringWake = automations
+        .update({ id: automation.id, trigger: every("1 hour"), action: prompt("poll hourly") })
+        .pipe(Effect.orDie, Effect.asVoid)
+      yield* automations.tick
+      const updated = yield* automations.get(automation.id)
+      expect(updated).toMatchObject({ status: "active", runCount: 3, action: { prompt: "poll hourly" } })
+      expect(iso(updated.nextDueAt)).toBe(new Date(3 * 60_000 + 60 * 60_000).toISOString())
+      const { db } = yield* Database.Service
+      expect(yield* SessionInbox.find(db, messageID(automation, 3))).toMatchObject({ payload: { text: "poll" } })
     }),
   )
 
@@ -1194,6 +1942,69 @@ describe("Automation", () => {
       expect(
         yield* Effect.flip(automations.create({ sessionID, name: "x", trigger: every("1 hour"), action: prompt("x") })),
       ).toMatchObject({ reason: `Directory does not exist: ${missingDirectory}` })
+    }),
+  )
+
+  it.effect("lists and inspects automations for a missing directory without booting its location", () =>
+    Effect.gen(function* () {
+      const automations = yield* setup(missingDirectory)
+      const automation = yield* automations.create({
+        sessionID,
+        name: "poll",
+        trigger: every("1 minute"),
+        action: prompt("poll"),
+      })
+      folders.missingNow = true
+      const map = yield* LocationServiceMap.Service
+      yield* map.invalidate(Location.Ref.make({ directory: AbsolutePath.make(missingDirectory) }))
+      folders.missingLookups = 0
+
+      expect((yield* automations.list()).map((item) => item.id)).toEqual([automation.id])
+      expect((yield* automations.get(automation.id)).id).toBe(automation.id)
+      expect(folders.missingLookups).toBe(0)
+    }),
+  )
+
+  it.effect("does not boot the missing default location when only a private instance is cached", () =>
+    Effect.gen(function* () {
+      const automations = yield* setup(missingDirectory)
+      const automation = yield* automations.create({
+        sessionID,
+        name: "poll",
+        trigger: every("1 minute"),
+        action: prompt("poll"),
+      })
+      const ref = Location.Ref.make({ directory: AbsolutePath.make(missingDirectory) })
+      const map = yield* LocationServiceMap.Service
+      folders.missingNow = true
+      yield* map.invalidate(ref)
+      folders.privateOnlyMissing = true
+      folders.missingLookups = 0
+
+      expect(yield* map.has(ref)).toBe(true)
+      expect(Option.isNone(yield* Effect.scoped(map.contextEffectOption(ref)))).toBe(true)
+      expect((yield* automations.list()).map((item) => item.id)).toEqual([automation.id])
+      expect((yield* automations.get(automation.id)).id).toBe(automation.id)
+      expect(folders.missingLookups).toBe(0)
+    }),
+  )
+
+  it.effect("does not skip visibility lookup for a remote workspace session whose path is absent on the host", () =>
+    Effect.gen(function* () {
+      const automations = yield* setup()
+      const sessions = yield* Session.Service
+      folders.missingNow = true
+      const remote = yield* sessions.create({
+        location: {
+          directory: AbsolutePath.make(missingDirectory),
+          workspaceID: remoteDisabledWorkspace,
+        },
+      })
+      expect(yield* Effect.flip(automations.list({ sessionID: remote.id }))).toMatchObject({
+        _tag: "Automation.DisabledError",
+      })
+      expect(folders.remoteLookups).toBeGreaterThan(0)
+      expect(folders.missingLookups).toBe(0)
     }),
   )
 
@@ -1264,6 +2075,55 @@ describe("Automation", () => {
       yield* automations.tick
       expect(wakes).toEqual([sessionID])
       expect(yield* automations.get(automation.id)).toMatchObject({ status: "done", runCount: 1, lastOutcome: "late" })
+
+      // A run that never ends holds only its own automation: the loop keeps leading and running the others.
+      const stuck = yield* automations.create({
+        sessionID,
+        name: "stuck",
+        trigger: { type: "at", at: "in 1 minute" },
+        action: code("return"),
+      })
+      const other = yield* automations.create({
+        sessionID,
+        name: "other",
+        trigger: { type: "at", at: "in 2 minutes" },
+        action: prompt("other"),
+      })
+      const entered = yield* Latch.make()
+      activationGate = entered.open.pipe(Effect.andThen(Effect.never))
+      const runner = yield* Effect.forkChild(automations.run)
+      yield* TestClock.adjust("1 minute")
+      yield* entered.await.pipe(Effect.timeout("5 seconds"), TestClock.withLive)
+      // Startup re-wakes the earlier run's pending prompt.
+      wakes.length = 0
+      activationGate = Effect.void
+      expect(yield* Effect.flip(automations.runNow(stuck.id))).toMatchObject({
+        reason: "The automation is already running",
+      })
+
+      yield* TestClock.adjust("2 minutes")
+      yield* automations
+        .get(other.id)
+        .pipe(
+          Effect.repeat({ until: (row) => row.status === "done", schedule: Schedule.spaced("10 millis") }),
+          Effect.timeout("5 seconds"),
+          TestClock.withLive,
+        )
+      expect(wakes).toEqual([sessionID])
+      expect(yield* automations.get(stuck.id)).toMatchObject({ status: "active", runCount: 0, running: true })
+      const { db } = yield* Database.Service
+      const lease = yield* db
+        .select()
+        .from(KVTable)
+        .where(eq(KVTable.key, "automation:leader"))
+        .get()
+        .pipe(Effect.orDie)
+      expect((lease?.value as { until: number } | undefined)?.until).toBeGreaterThan(yield* Clock.currentTimeMillis)
+
+      // Deleting the stuck automation stops its run, so nothing is left running here.
+      yield* automations.remove(stuck.id)
+      expect(yield* automations.list()).toSatisfy((rows) => rows.every((row) => row.running === undefined))
+      yield* Fiber.interrupt(runner)
     }),
   )
 
@@ -1286,6 +2146,20 @@ describe("Automation", () => {
       const fixed = yield* cron(automations, "30 1 * * *")
       yield* setTime("2026-11-01T05:30:00Z")
       yield* automations.tick
+      const sessions = yield* Session.Service
+      expect(yield* sessions.inbox(sessionID)).toMatchObject([
+        {
+          id: messageID(fixed, 1),
+          type: "synthetic",
+          delivery: "steer",
+          payload: {
+            text: "30 1 * * *",
+            description: 'Automation "30 1 * * *"',
+            metadata: { automation: { trigger: "schedule" } },
+          },
+        },
+      ])
+      expect(wakes).toEqual([sessionID])
       expect(iso((yield* automations.get(fixed.id)).nextDueAt)).toBe("2026-11-02T06:30:00.000Z")
       expect(yield* Effect.flip(cron(automations, "0 0 31 2 *"))).toMatchObject({ _tag: "Automation.InvalidError" })
     }),
@@ -1352,6 +2226,39 @@ describe("Automation", () => {
     }),
   )
 
+  it.effect("keeps scheduling after a storage failure in the loop's own queries", () =>
+    Effect.gen(function* () {
+      const automations = yield* setup()
+      const { db } = yield* Database.Service
+      // Fail the lease claim, as a full disk or a lock held past busy_timeout would.
+      yield* db
+        .run(
+          "CREATE TRIGGER fail_lease BEFORE INSERT ON kv WHEN NEW.key = 'automation:leader' BEGIN SELECT RAISE(ABORT, 'database or disk is full'); END",
+        )
+        .pipe(Effect.orDie)
+      const automation = yield* automations.create({
+        sessionID,
+        name: "after the failure",
+        trigger: { type: "at", at: "in 10 seconds" },
+        action: prompt("still scheduled"),
+      })
+      const runner = yield* Effect.forkChild(automations.run)
+      yield* Effect.repeat(Effect.yieldNow, { times: 5 })
+      expect(runner.pollUnsafe()).toBeUndefined()
+
+      // The database recovers, but the loop waits out its MAX_SLEEP backoff instead of retrying at once.
+      yield* db.run("DROP TRIGGER fail_lease").pipe(Effect.orDie)
+      yield* TestClock.adjust("10 seconds")
+      yield* Effect.repeat(Effect.yieldNow, { times: 5 })
+      expect(yield* automations.get(automation.id)).toMatchObject({ status: "active", runCount: 0 })
+
+      yield* TestClock.adjust("20 seconds")
+      yield* Effect.repeat(Effect.yieldNow, { times: 5 })
+      yield* Fiber.interrupt(runner)
+      expect(yield* automations.get(automation.id)).toMatchObject({ status: "done", runCount: 1 })
+    }),
+  )
+
   describe("code actions", () => {
     /** Approves every permission ask "once", as a person at the creating Session would, and records them. */
     const answerAsks = Effect.gen(function* () {
@@ -1386,7 +2293,7 @@ describe("Automation", () => {
       return { state: { replies: thread.replies, runs } }
     `
 
-    it.effect("keeps state across runs, stays quiet without a return, and stops when done", () =>
+    it.effect("keeps state across runs, stays quiet without a return, stops when done, and restarts on update", () =>
       Effect.gen(function* () {
         const automations = yield* setup()
         slack.replies = 3
@@ -1395,6 +2302,7 @@ describe("Automation", () => {
           name: "thread",
           trigger: every("1 minute"),
           action: code(watchThread, { channel: "#ops" }),
+          state: { replies: 2 },
         })
         // Nothing runs at creation.
         expect(slack.reads).toBe(0)
@@ -1408,12 +2316,12 @@ describe("Automation", () => {
           lastOutput: "replies: 3",
           state: { replies: 3, runs: 0 },
         })
-        expect(slack.posts).toEqual([])
+        expect(slack.posts).toEqual(["#ops: 3"])
 
         slack.replies = 4
         yield* TestClock.adjust("1 minute")
         yield* automations.tick
-        expect(slack.posts).toEqual(["#ops: 4"])
+        expect(slack.posts).toEqual(["#ops: 3", "#ops: 4"])
         expect(yield* automations.get(automation.id)).toMatchObject({ runCount: 2, state: { replies: 4, runs: 1 } })
         // No send was returned.
         expect(yield* pendingIDs).toEqual([])
@@ -1428,6 +2336,35 @@ describe("Automation", () => {
           nextDueAt: undefined,
           state: { replies: 4, runs: 1 },
         })
+
+        // A new trigger restarts a finished automation, keeping its id and run count, with the state it is given.
+        const updated = yield* automations.update({
+          id: automation.id,
+          trigger: every("2 minutes"),
+          state: { replies: 9 },
+          timeout: "1 minute",
+        })
+        expect(updated).toMatchObject({
+          id: automation.id,
+          name: "thread",
+          status: "active",
+          runCount: 3,
+          state: { replies: 9 },
+          timeout: "1 minute",
+          action: { args: { channel: "#ops" } },
+        })
+        expect(iso(updated.nextDueAt)).toBe(new Date(5 * 60_000).toISOString())
+        yield* TestClock.adjust("2 minutes")
+        yield* automations.tick
+        expect(slack.posts).toEqual(["#ops: 3", "#ops: 4", "#ops: 10", "#ops: 10"])
+        expect(yield* automations.get(automation.id)).toMatchObject({ status: "done", runCount: 4 })
+        // A prompt action takes no timeout, so switching to one removes it explicitly.
+        expect(yield* Effect.flip(automations.update({ id: automation.id, action: prompt("check") }))).toMatchObject({
+          reason: "timeout is only allowed for code and shell actions; pass timeout: false when switching to prompt",
+        })
+        const switched = yield* automations.update({ id: automation.id, action: prompt("check"), timeout: false })
+        expect(switched).toMatchObject({ action: { type: "prompt" }, runCount: 4 })
+        expect(switched.timeout).toBeUndefined()
       }),
     )
 
@@ -1470,6 +2407,49 @@ describe("Automation", () => {
       }),
     )
 
+    // Creation and every run see the same program, so a block body is never approved or run as code.
+    it.effect("reads input blocks, and rejects broken ones at creation", () =>
+      Effect.gen(function* () {
+        const automations = yield* setup()
+        const bad = (text: string) =>
+          Effect.flip(automations.create({ sessionID, name: "bad", trigger: every("1 minute"), action: code(text) }))
+        expect(yield* bad("// @input: x <<'EOF'\nunterminated")).toMatchObject({
+          reason: 'SyntaxError: input block "x" has no closing EOF line\n    at <program>:1:1',
+        })
+        expect(yield* bad("// @input: x <<'EOF'\ncat <<EOF\nEOF\necho done\nEOF\nreturn")).toMatchObject({
+          reason:
+            "SyntaxError: Unexpected identifier 'done'. Code must be plain JavaScript written as a program body. Line 5 equals the tag of the input block opened at line 1; if the block ended early before line 5, pick a tag the text doesn't contain.\n    at <program>:4:6\n\n  3 | \n> 4 | echo done\n    |      ^",
+        })
+        // A tool call that would need approval, as text in a block: only running the program is asked for, once, and
+        // the body never runs.
+        agentRules = [{ action: "*", resource: "*", effect: "ask" }]
+        const { asked, answerLoop } = yield* answerAsks
+        const body = "await tools.slack.post({ text: `${state}` })"
+        const automation = yield* automations.create(
+          {
+            sessionID,
+            name: "note",
+            trigger: every("1 minute"),
+            action: code(
+              ["// @input: note <<'EOF'", body, "EOF", "return { state: { sessionID, note: inputs.note } }"].join("\n"),
+            ),
+          },
+          invocation,
+        )
+        yield* Fiber.interrupt(answerLoop)
+        expect(asked.map((request) => request.action)).toEqual(["execute"])
+        expect(asked[0]).toMatchObject({ metadata: { tools: [] } })
+        yield* TestClock.adjust("1 minute")
+        yield* automations.tick
+        expect(asked).toHaveLength(1)
+        expect(yield* automations.get(automation.id)).toMatchObject({
+          lastOutcome: "fired",
+          state: { sessionID, note: body },
+        })
+        expect(slack.posts).toEqual([])
+      }),
+    )
+
     it.effect("keeps state and its schedule on failed runs, never pauses, and runs again once it works", () =>
       Effect.gen(function* () {
         const automations = yield* setup()
@@ -1494,7 +2474,7 @@ describe("Automation", () => {
             status: "active",
             runCount: 1,
             lastOutcome: "failed",
-            lastOutput: "Slack is down",
+            lastOutput: "Error: Slack is down\n    at <program>:1:17",
             state: { replies: 2 },
           })
           expect(iso(failed.nextDueAt)).toBe(new Date(minute * 60_000).toISOString())
@@ -1525,6 +2505,12 @@ describe("Automation", () => {
             `const t = await tools.slack.read_thread({}); return t.replies > 0 ? { state: t.replies } : "not-a-result"`,
           ),
         })
+        const oversized = yield* automations.create({
+          sessionID,
+          name: "oversized",
+          trigger: every("1 minute"),
+          action: code(`return { state: "x".repeat(40_000) }`),
+        })
         yield* TestClock.adjust("1 minute")
         yield* automations.tick
         const failed = yield* automations.get(automation.id)
@@ -1533,6 +2519,12 @@ describe("Automation", () => {
           runCount: 0,
           lastOutcome: "failed",
           lastOutput: expect.stringContaining("must return nothing or { state?, done?, send? }"),
+        })
+        expect(yield* automations.get(oversized.id)).toMatchObject({
+          status: "active",
+          runCount: 0,
+          lastOutcome: "failed",
+          lastOutput: expect.stringContaining("return value exceeded the 32768-byte output limit"),
         })
         expect(iso(failed.nextDueAt)).toBe(new Date(2 * 60_000).toISOString())
 
@@ -1628,9 +2620,13 @@ describe("Automation", () => {
         expect(wakes).toEqual([sessionID, sessionID])
         const { db } = yield* Database.Service
         expect(yield* SessionInbox.find(db, messageID(automation, 3))).toMatchObject({
-          type: "user",
+          type: "synthetic",
           delivery: "steer",
-          payload: { text: "All checks passed", metadata: { automation: { id: automation.id, run: 3 } } },
+          payload: {
+            text: "All checks passed",
+            description: 'Automation "checks"',
+            metadata: { source: "automation", automation: { trigger: "schedule", id: automation.id, run: 3 } },
+          },
         })
         expect(yield* automations.get(automation.id)).toMatchObject({
           status: "done",
@@ -1712,13 +2708,16 @@ describe("Automation", () => {
         const automations = yield* setup()
         const sessions = yield* Session.Service
         agentRules = [...agentRules, { action: "subagent", resource: "helper", effect: "ask" }]
-        const nested = yield* sessions.create({ parentID: sessionID })
+        const middle = yield* sessions.create({ parentID: sessionID })
+        const nested = yield* sessions.create({ parentID: middle.id })
         const targets: Schema.Json[] = [
           { session: otherID },
           { subagent: "internal" },
           { subagent: Agent.defaultID },
           { subagent: "missing" },
           { subagent: "helper" },
+          { subagent: "helper", model: "not-a-ref" },
+          { subagent: "helper", model: "missing/model" },
         ]
         const create = (id: Session.ID, to: Schema.Json) =>
           automations.create({
@@ -1752,28 +2751,39 @@ describe("Automation", () => {
           runCount: 1,
           state: "before",
         })
-        for (const row of [...rows.slice(1), deep, blocked])
+        // A malformed send model fails to decode, which is a failed run, not a bad target.
+        expect(yield* automations.get(rows[5]!.id)).toMatchObject({
+          status: "active",
+          lastOutcome: "failed",
+          lastOutput: expect.stringContaining("must return nothing or"),
+          runCount: 1,
+          state: "before",
+        })
+        for (const row of [...rows.slice(1, 5), rows[6]!, deep, blocked])
           expect(yield* automations.get(row.id)).toMatchObject({
             status: "paused",
             lastOutcome: "failed",
             runCount: 1,
             state: "before",
           })
-        expect((yield* automations.get(deep.id)).lastOutput).toBe("Subagent depth limit reached (1)")
+        expect((yield* automations.get(deep.id)).lastOutput).toBe("Subagent depth limit reached (2)")
         expect((yield* automations.get(blocked.id)).lastOutput).toBe(
           "Cannot start subagent helper: Permission denied: subagent",
         )
         expect(
-          (yield* Effect.forEach(rows.slice(1), (row) => automations.get(row.id))).map((row) => row.lastOutput),
+          (yield* Effect.forEach(rows.slice(1, 5), (row) => automations.get(row.id))).map((row) => row.lastOutput),
         ).toEqual([
           "Subagent internal is hidden",
           `Agent ${Agent.defaultID} is primary-only`,
           "Unknown subagent: missing",
           expect.stringContaining("subagent helper: Permission subagent needs approval"),
         ])
+        expect((yield* automations.get(rows[6]!.id)).lastOutput).toContain('Model "missing/model" is not available')
         expect(yield* pending).toEqual([])
-        expect(wakes).toEqual([])
-        expect((yield* sessions.list({ parentID: sessionID })).data.map((session) => session.id)).toEqual([nested.id])
+        expect(wakes.toSorted()).toEqual(
+          [sessionID, sessionID, sessionID, sessionID, sessionID, nested.id, denied.id].toSorted(),
+        )
+        expect((yield* sessions.list({ parentID: sessionID })).data.map((session) => session.id)).toEqual([middle.id])
         expect((yield* sessions.list({ parentID: nested.id })).data).toEqual([])
         expect((yield* sessions.list({ parentID: denied.id })).data).toEqual([])
       }),
@@ -1844,7 +2854,7 @@ describe("Automation", () => {
         yield* tick(automations)
         expect(slack.posts).toEqual(["checked"])
         expect(yield* pending).toEqual([])
-        expect(wakes).toEqual([])
+        expect(wakes).toEqual([sessionID])
       }),
     )
 
@@ -1870,6 +2880,30 @@ describe("Automation", () => {
       }),
     )
 
+    it.effect("rewakes a recorded child on restart without ringing over a user stop", () =>
+      Effect.gen(function* () {
+        const automations = yield* setup()
+        const automation = yield* automations.create({
+          sessionID,
+          name: "checks",
+          trigger: every("1 minute"),
+          action: code(`return { done: true, send: { prompt: "Check", to: { subagent: "helper" } } }`),
+        })
+        yield* tick(automations)
+        const child = Session.ID.make(`ses_${automation.id}_1`)
+        expect(wakes).toEqual([child])
+        wakes.length = 0
+        rings.length = 0
+        // Admission already rang the durable doorbell; a user stop since silenced it. The restart only pokes, so
+        // the silenced doorbell keeps the child stopped.
+        const fiber = yield* Effect.forkChild(automations.run)
+        yield* Effect.yieldNow
+        expect(wakes).toContain(child)
+        expect(rings).toEqual([])
+        yield* Fiber.interrupt(fiber)
+      }),
+    )
+
     it.effect("does not use an inbox ID to override changed authority when retrying an admitted child prompt", () =>
       Effect.gen(function* () {
         const automations = yield* setup()
@@ -1891,7 +2925,7 @@ describe("Automation", () => {
         wakes.length = 0
         yield* TestClock.adjust("5 minutes")
         yield* automations.tick
-        expect(wakes).toEqual([])
+        expect(wakes).toEqual([sessionID])
         expect(yield* pending).toEqual(item)
         expect(yield* automations.get(automation.id)).toMatchObject({
           status: "paused",
@@ -1917,7 +2951,7 @@ describe("Automation", () => {
         const child = Session.ID.make(`ses_${automation.id}_1`)
         // The first admission was consumed but the scheduler never recorded the run.
         yield* sessions.create({ id: child, parentID: sessionID, agent: Agent.ID.make("helper") })
-        yield* sessions.prompt({
+        yield* sessions.synthetic({
           sessionID: child,
           id: messageID(automation, 1),
           text: "Triage the failure",
@@ -1929,6 +2963,128 @@ describe("Automation", () => {
         expect(wakes).toEqual([child])
         expect((yield* sessions.list({ parentID: sessionID })).data.map((item) => item.id)).toEqual([child])
         expect(yield* automations.get(automation.id)).toMatchObject({ runCount: 1, status: "done" })
+      }),
+    )
+
+    it.effect("authorizes changed actions and triggers, not updates that keep them", () =>
+      Effect.gen(function* () {
+        const automations = yield* setup()
+        agentRules = [
+          { action: "*", resource: "*", effect: "allow" },
+          { action: "read", resource: "*.env", effect: "ask" },
+          { action: "read", resource: "*.env.*", effect: "ask" },
+          { action: "read", resource: "*.env.example", effect: "allow" },
+        ]
+        const read = code(`const file = Bun.file("generated.png"); return { state: { size: file.size } }`, {
+          kind: "png",
+        })
+        const { asked, answerLoop } = yield* answerAsks
+        const automation = yield* automations.create(
+          { sessionID, name: "png", trigger: every("1 minute"), action: read, state: { step: 0 } },
+          invocation,
+        )
+        expect(asked.map((request) => request.action)).toEqual(["read"])
+        expect(asked[0]).toMatchObject({ resources: ["*", "*.env", "*.env.*"] })
+
+        // State, name and limits do not change the approved definition, so nobody is asked again.
+        const updated = yield* automations
+          .update({
+            id: automation.id,
+            state: { step: 1 },
+            name: "png renamed",
+            timeout: "1 minute",
+            expires: "in 2 days",
+          })
+          .pipe(Effect.provideService(Permission.Unattended, []))
+        expect(updated).toMatchObject({
+          name: "png renamed",
+          state: { step: 1 },
+          timeout: "1 minute",
+        })
+        expect(updated.expires).toBeDefined()
+        expect(updated.action).toEqual(automation.action)
+        expect(updated.trigger).toStrictEqual(automation.trigger)
+
+        // Resubmitting the same action and trigger with changed metadata also needs no reapproval.
+        const resubmitted = yield* automations.update(
+          {
+            id: automation.id,
+            name: "png again",
+            trigger: { ...every("1 minute"), tz: undefined },
+            action: read,
+            state: { step: 2 },
+          },
+          invocation,
+        )
+        expect(asked).toHaveLength(1)
+        expect(resubmitted.name).toBe("png again")
+        expect(resubmitted.state).toEqual({ step: 2 })
+        expect(resubmitted.trigger).toStrictEqual(automation.trigger)
+        expect(iso(resubmitted.nextDueAt)).toBe(iso(automation.nextDueAt))
+
+        // Changing the action still authorizes it, as create did.
+        const next = code(`const file = Bun.file("generated.png"); return { state: { size: file.size, step: 3 } }`, {
+          kind: "png",
+        })
+        yield* automations.update({ id: automation.id, action: next }, invocation)
+        expect(asked).toHaveLength(2)
+        expect(asked[1]?.action).toBe("read")
+        expect(yield* automations.get(automation.id)).toMatchObject({
+          name: "png again",
+          action: { type: "code", code: next.code },
+          state: { step: 2 },
+        })
+
+        // Changing only the trigger still authorizes the definition again.
+        yield* automations.update({ id: automation.id, trigger: every("2 minutes") }, invocation)
+        expect(asked).toHaveLength(3)
+        expect(asked[2]?.action).toBe("read")
+        yield* Fiber.interrupt(answerLoop)
+      }),
+    )
+
+    it.effect("keeps scoped read patterns verbatim when evaluating automation creation", () =>
+      Effect.gen(function* () {
+        const automations = yield* setup()
+        const root = path.resolve(enabledDirectory).replaceAll("\\", "/")
+        const read = code(`const file = Bun.file("/outside/generated.png"); return { state: { size: file.size } }`, {
+          kind: "png",
+        })
+
+        // A Location-scoped tool.use deny does not treat default `*.env` ask patterns as files inside that Location.
+        agentRules = [
+          { action: "*", resource: "*", effect: "allow" },
+          { action: "read", resource: "*.env", effect: "ask" },
+          { action: "read", resource: "*.env.*", effect: "ask" },
+        ]
+        extraPolicies = [{ action: "tool.use", resource: `read:${root}/*`, effect: "deny" }]
+        const firstLoop = yield* answerAsks
+        yield* automations.create(
+          { sessionID, name: "read-deny", trigger: every("1 minute"), action: read, state: { step: 0 } },
+          invocation,
+        )
+        expect(firstLoop.asked.map((request) => [request.action, request.resources])).toEqual([
+          ["read", ["*", "*.env", "*.env.*"]],
+        ])
+        yield* Fiber.interrupt(firstLoop.answerLoop)
+
+        // A trailing Location-scoped allow does not suppress the creation-time ask for `*.env` / `*.env.*`.
+        extraPolicies = []
+        agentRules = [
+          { action: "*", resource: "*", effect: "allow" },
+          { action: "read", resource: "*.env", effect: "ask" },
+          { action: "read", resource: "*.env.*", effect: "ask" },
+          { action: "read", resource: `${root}/*`, effect: "allow" },
+        ]
+        const secondLoop = yield* answerAsks
+        yield* automations.create(
+          { sessionID, name: "read-allow", trigger: every("1 minute"), action: read, state: { step: 0 } },
+          invocation,
+        )
+        expect(secondLoop.asked.map((request) => [request.action, request.resources])).toEqual([
+          ["read", ["*", "*.env", "*.env.*"]],
+        ])
+        yield* Fiber.interrupt(secondLoop.answerLoop)
       }),
     )
 
@@ -1964,6 +3120,22 @@ describe("Automation", () => {
         expect(asked).toHaveLength(2)
         expect(slack.posts).toEqual(["#ops: 2"])
         expect(yield* automations.get(automation.id)).toMatchObject({ runCount: 2, lastOutcome: "fired" })
+
+        // Only the owning session can approve it again.
+        const other = { ...invocation, sessionID: otherID }
+        expect(yield* Effect.flip(automations.update({ id: automation.id, name: "renamed" }, other))).toMatchObject({
+          _tag: "Automation.InvalidError",
+          reason: `Update this automation from its owning session (${sessionID}) to approve the action or trigger`,
+        })
+        // An update is authorized again, as create was.
+        const again = yield* answerAsks
+        yield* automations.update({ id: automation.id, action: code(watchThread, { channel: "#dev" }) }, invocation)
+        yield* Fiber.interrupt(again.answerLoop)
+        expect(again.asked.map((request) => request.action)).toEqual(["slack_read_thread", "slack_post"])
+        expect(yield* automations.get(automation.id)).toMatchObject({
+          runCount: 2,
+          action: { args: { channel: "#dev" } },
+        })
       }),
     )
 
@@ -2060,6 +3232,41 @@ describe("Automation", () => {
             automations.create({ sessionID, name: "fast", trigger: every("10 seconds"), action: code("return") }),
           ),
         ).toMatchObject({ reason: "every must be at least 15 seconds" })
+        expect(
+          yield* Effect.flip(
+            automations.create({
+              sessionID,
+              name: "limit",
+              trigger: every("1 minute"),
+              action: code("return"),
+              timeout: "soon",
+            }),
+          ),
+        ).toMatchObject({
+          reason: 'Invalid timeout: soon. Use a positive duration like "10 minutes", or omit for no limit.',
+        })
+        expect(
+          yield* Effect.flip(
+            automations.create({
+              sessionID,
+              name: "limit",
+              trigger: every("1 minute"),
+              action: code("return"),
+              timeout: false as never,
+            }),
+          ),
+        ).toMatchObject({ _tag: "Automation.InvalidError" })
+        expect(
+          yield* Effect.flip(
+            automations.create({
+              sessionID,
+              name: "limit",
+              trigger: every("1 minute"),
+              action: prompt("check"),
+              timeout: "5 minutes",
+            }),
+          ),
+        ).toMatchObject({ reason: "timeout is only allowed for code and shell actions" })
 
         agentRules = [{ action: "slack_post", resource: "*", effect: "deny" }]
         const map = yield* LocationServiceMap.Service
@@ -2069,7 +3276,7 @@ describe("Automation", () => {
       }),
     )
 
-    it.effect("waits for plugins when authorizing, but counts activation against the run timeout", () =>
+    it.effect("waits for plugins when authorizing and runs, limiting only the program's own time", () =>
       Effect.gen(function* () {
         const automations = yield* setup()
         const gate = yield* Latch.make()
@@ -2079,7 +3286,7 @@ describe("Automation", () => {
             sessionID,
             name: "thread",
             trigger: every("1 minute"),
-            action: code(`await tools.slack.read_thread({})`),
+            action: code(`await tools.slack.read_thread({}); return`),
           }),
         )
         yield* Effect.repeat(Effect.yieldNow, { times: 5 })
@@ -2088,15 +3295,41 @@ describe("Automation", () => {
         const automation = yield* Fiber.join(creating)
         expect(automation.status).toBe("active")
 
+        const limited = yield* automations.create({
+          sessionID,
+          name: "limited",
+          trigger: every("1 minute"),
+          action: code(`await tools.slack.read_thread({}); return`),
+          timeout: "3 seconds",
+        })
+        expect(limited.timeout).toBe("3 seconds")
+
+        // Plugin activation doesn't count toward the limit, however long it takes.
         yield* gate.close
+        const reading = yield* Latch.make()
+        readGate = reading.await
         yield* TestClock.adjust("1 minute")
         const running = yield* Effect.forkChild(automations.tick, { startImmediately: true })
-        yield* TestClock.adjust("30 seconds")
-        yield* Fiber.join(running)
-        expect(yield* automations.get(automation.id)).toMatchObject({
+        yield* TestClock.adjust("1 hour")
+        for (const id of [automation.id, limited.id])
+          expect(yield* automations.get(id)).toMatchObject({ runCount: 0, running: true })
+        yield* gate.open
+
+        // The program itself stops at its timeout; without one it runs as long as it takes.
+        yield* Effect.repeat(Effect.yieldNow, { times: 20 })
+        yield* TestClock.adjust("3 seconds")
+        expect(yield* automations.get(limited.id)).toMatchObject({
+          status: "active",
           runCount: 0,
-          lastOutput: "Timed out after 30000ms",
+          lastOutcome: "failed",
+          lastOutput: "Timed out after 3 seconds",
         })
+        expect((yield* automations.get(limited.id)).running).toBeUndefined()
+        yield* TestClock.adjust("1 hour")
+        expect(yield* automations.get(automation.id)).toMatchObject({ runCount: 0, running: true })
+        yield* reading.open
+        yield* Fiber.join(running)
+        expect(yield* automations.get(automation.id)).toMatchObject({ runCount: 1, lastOutcome: "fired" })
       }),
     )
   })

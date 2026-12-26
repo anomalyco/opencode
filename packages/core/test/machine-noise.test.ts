@@ -510,4 +510,19 @@ describe("Noise", () => {
     expect(ok(receiver.receive.decrypt(sealed))).toEqual(text("final"))
     expect(receiver.snapshot()).toEqual(Result.fail("WrongStep"))
   })
+
+  test("encrypt and decrypt return plain Uint8Arrays across empty, small, and max-size payloads", () => {
+    const sides = transport()
+    for (const size of [0, 1, 1024, 65_519]) {
+      const payload = new Uint8Array(size).map((_, index) => index & 0xff)
+      const sealed = ok(sides.initiator.send.encrypt(payload))
+      expect(sealed instanceof Uint8Array).toBe(true)
+      expect(Buffer.isBuffer(sealed)).toBe(false)
+      expect(sealed).toHaveLength(size + 16)
+      const opened = ok(sides.responder.receive.decrypt(sealed))
+      expect(opened instanceof Uint8Array).toBe(true)
+      expect(Buffer.isBuffer(opened)).toBe(false)
+      expect(opened).toEqual(payload)
+    }
+  })
 })

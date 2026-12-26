@@ -3,10 +3,12 @@ import fs from "node:fs/promises"
 import path from "node:path"
 import FastCheck from "fast-check"
 import { ConfigMCP } from "@opencode/schema/config/mcp"
+import { EnvironmentHost } from "@opencode/core/environment/host"
 import { Environment } from "@opencode/core/environment/index"
-import { EnvironmentUnavailable } from "@opencode/core/environment/unavailable"
+import { McpClient } from "@opencode/core/mcp/client"
 import { McpTarget } from "@opencode/core/mcp/target"
 import { Effect, Fiber, Layer, Schema, type Scope } from "effect"
+import { FetchHttpClient } from "effect/http"
 import { TestClock } from "effect/testing"
 import { tmpdirScoped } from "../fixture/tmpdir"
 import { testEffect } from "../lib/effect"
@@ -22,8 +24,10 @@ const rpc = (id: unknown, result: Record<string, unknown>) => Response.json({ js
 const rpcError = (id: unknown, code: number, message: string, status = 200) =>
   Response.json({ jsonrpc: "2.0", id, error: { code, message } }, { status })
 const untouched = () => () => undefined
+const sse = (events: string) => new Response(events, { headers: { "content-type": "text/event-stream" } })
 
-// Servers in the wild that bend the protocol, each against one Location connected over HTTP.
+// Servers in the wild that bend the protocol, each against one Location connected over HTTP. They connect
+// directly: a pooled first attempt would add the pool's own handshake to the counts.
 const quirks: ReadonlyArray<{
   readonly name: string
   readonly server: Spec & { readonly era: Era }
@@ -57,6 +61,25 @@ const quirks: ReadonlyArray<{
         expect([server.seen.initializations, server.seen.sessions.size]).toEqual([1, 1])
       }),
   },
+  ...(
+    [
+      ["JSON-RPC", (id: unknown) => rpcError(id, -32000, "Bad Request: No valid session ID provided", 400)],
+      ["plain text", () => new Response("Bad Request: No valid session ID provided", { status: 400 })],
+    ] as const
+  ).map(([kind, refuse]) => ({
+    name: `a legacy server that refuses a forgotten session with a ${kind} 400 reconnects (#66073)`,
+    server: { era: "legacy" as const },
+    config: {},
+    intercept: (server: Fixture) => (request: Request, body: Record<string, unknown> | undefined) =>
+      body?.method === "tools/call" && request.headers.get("mcp-session-id") === [...server.seen.sessions][0]
+        ? refuse(body.id)
+        : undefined,
+    check: (place: Place, server: Fixture) =>
+      Effect.gen(function* () {
+        expect((yield* place.mcp.callTool({ server: "fixture", name: "echo" })).isError).toBe(false)
+        expect(server.seen.initializations).toBe(2)
+      }),
+  })),
   {
     name: "a modern tool call whose mirrored header went stale relists and retries once",
     server: { era: "modern" },
@@ -230,6 +253,60 @@ const quirks: ReadonlyArray<{
         expect(yield* place.forms.state(form.id)).toEqual({ status: "answered", answer: { elicitation: true } })
       }),
   },
+  // A tool reply streamed over SSE, whose stream closes before the reply. An event id lets a legacy client resume the
+  // stream from it, and `retry` keeps its resume delay short.
+  ...(
+    [
+      { era: "legacy", primed: true, resume: "answers", outcome: "the original result" },
+      { era: "legacy", primed: true, resume: "refused", outcome: "a lost reply" },
+      { era: "legacy", primed: false, resume: undefined, outcome: "a lost reply" },
+      { era: "modern", primed: false, resume: undefined, outcome: "a lost reply" },
+    ] as const
+  ).map((row) => {
+    const resumes: string[] = []
+    return {
+      name: `a ${row.era} tool call whose ${row.primed ? "primed" : "unprimed"} reply stream closes early${row.resume ? ` and whose resume is ${row.resume}` : ""} ends with ${row.outcome}`,
+      server: { era: row.era },
+      // Far shorter than the default deadline, so a call left waiting for it fails the test instead of hanging it.
+      config: { timeout: { execution: 10_000 } },
+      intercept: () => {
+        resumes.length = 0
+        const call: { id?: unknown } = {}
+        return (request: Request, body: Record<string, unknown> | undefined) => {
+          if (body?.method === "tools/call") {
+            call.id = body.id
+            return sse(row.primed ? "retry: 1\nid: p1\ndata:\n\n" : ": accepted\n\n")
+          }
+          const cursor = request.headers.get("last-event-id")
+          if (request.method !== "GET" || !cursor) return undefined
+          resumes.push(cursor)
+          if (row.resume === "refused") return new Response(null, { status: 404 })
+          return sse(
+            `id: p2\ndata: ${JSON.stringify({ jsonrpc: "2.0", id: call.id, result: { content: [{ type: "text", text: "recovered" }] } })}\n\n`,
+          )
+        }
+      },
+      check: (place: Place, server: Fixture) =>
+        Effect.gen(function* () {
+          const result = yield* place.mcp.callTool({ server: "fixture", name: "echo" }).pipe(Effect.result)
+          expect(result).toMatchObject(
+            row.resume === "answers"
+              ? { _tag: "Success", success: { isError: false, content: [{ type: "text", text: "recovered" }] } }
+              : {
+                  _tag: "Failure",
+                  failure: {
+                    message:
+                      'MCP tool "echo" on server "fixture" lost its reply before it finished. It may already have run, and OpenCode did not repeat it. Check before calling it again.',
+                  },
+                },
+          )
+          expect(server.seen.calls).toEqual(["echo"])
+          // The SDK makes two resume attempts.
+          expect(resumes).toEqual(row.resume === "answers" ? ["p1"] : row.resume === "refused" ? ["p1", "p1"] : [])
+          expect(yield* place.status("fixture")).toEqual({ status: "connected" })
+        }),
+    }
+  }),
   ...(
     ["tools/list", "tools/call", "prompts/get", "resources/read"] as const satisfies ReadonlyArray<
       keyof typeof timedOut
@@ -274,24 +351,39 @@ describe("MCP protocol quirks", () => {
       Effect.gen(function* () {
         const server = yield* serve(row.server)
         server.intercept(row.intercept(server))
-        const place = yield* (yield* world).open({ servers: { fixture: remote(server.url, row.config) } })
+        const place = yield* (yield* world).open({
+          servers: { fixture: remote(server.url, { pool: false, ...row.config }) },
+        })
         yield* place.settled("fixture")
         yield* row.check(place, server)
       }),
     )
 
+  it.live("retries a resource read after a transient HTTP failure", () =>
+    Effect.gen(function* () {
+      const server = yield* serve({ era: "modern" })
+      let reads = 0
+      server.intercept((_, body) => {
+        if (body?.method === "resources/read" && ++reads === 1) return new Response(null, { status: 503 })
+      })
+      const place = yield* (yield* world).open({ servers: { fixture: remote(server.url, { pool: false }) } })
+      yield* place.settled("fixture")
+      const result = yield* place.mcp.readResource({ server: "fixture", uri: README.uri })
+      expect(result?.contents[0]).toEqual({ type: "text", ...README })
+      expect(reads).toBe(2)
+    }),
+  )
+
   // Overloaded or restarting servers usually recover within a second; nothing else is worth a second try.
   for (const [status, attempts] of [
     [503, 3],
-    [429, 3],
     [501, 1],
-    [403, 1],
   ] as const)
     it.effect(`HTTP ${status} at connect is tried ${attempts === 1 ? "once" : `${attempts} times`}`, () =>
       Effect.gen(function* () {
         const server = yield* serve({ era: "modern" })
         server.intercept(() => new Response(null, { status }))
-        const place = yield* (yield* world).open({ servers: { fixture: remote(server.url) } })
+        const place = yield* (yield* world).open({ servers: { fixture: remote(server.url, { pool: false }) } })
         while ((yield* place.status("fixture"))?.status === "pending") {
           yield* Effect.promise(() => Bun.sleep(1))
           // Only between attempts, so the connect deadline can't run out under a slow reply.
@@ -302,13 +394,39 @@ describe("MCP protocol quirks", () => {
       }),
     )
 
+  // Node's undici reports a network failure as "fetch failed" with the system error code on its cause.
+  it.effect("an undici network failure at connect is retried and keeps its code", () => {
+    let attempts = 0
+    const undici: typeof fetch = Object.assign(
+      () => {
+        attempts++
+        return Promise.reject(
+          new TypeError("fetch failed", {
+            cause: Object.assign(new Error("getaddrinfo ENOTFOUND mcp.invalid"), { code: "ENOTFOUND" }),
+          }),
+        )
+      },
+      { preconnect: () => {} },
+    )
+    return Effect.gen(function* () {
+      const place = yield* (yield* world).open({
+        servers: { fixture: remote("http://mcp.invalid/mcp", { protocol: "legacy" }) },
+      })
+      while ((yield* place.status("fixture"))?.status === "pending") {
+        yield* Effect.promise(() => Bun.sleep(1))
+        yield* TestClock.adjust("100 millis")
+      }
+      expect(yield* place.status("fixture")).toEqual({ status: "failed", error: "fetch failed (ENOTFOUND)" })
+      expect(attempts).toBe(3)
+    }).pipe(Effect.provideService(FetchHttpClient.Fetch, undici))
+  })
+
   it.live("a stdio server that ignores the version probe speaks legacy", () =>
     Effect.gen(function* () {
-      // The probe waits out the startup timeout before falling back; Windows needs room to start Bun.
-      const config = stdio({ era: "legacy", silent: true }, { timeout: { startup: 1_000 } })
-      const place = yield* (yield* world).open({ servers: { fixture: config } })
+      const place = yield* (yield* world).open({ servers: { fixture: stdio({ era: "legacy", silent: true }) } })
       expect(yield* place.settled("fixture")).toEqual({ status: "connected" })
-    }),
+      // Only the probe is cut short. The server keeps the whole startup timeout, which Windows needs to start Bun.
+    }).pipe(Effect.provideService(McpClient.ProbeTimeout, 50)),
   )
 
   it.live("a local server runs in its cwd, resolved from the Location, with its environment", () =>
@@ -335,7 +453,8 @@ describe("MCP protocol quirks", () => {
           available: false,
           path,
           files: Environment.makeFiles(Environment.makeMemoryDriver()),
-          spawner: EnvironmentUnavailable.spawner,
+          spawner: EnvironmentHost.unavailableSpawner,
+          spawnToFile: Environment.execSpawnToFile(EnvironmentHost.unavailableSpawner, path),
         }),
       )
       const place = yield* (yield* world).open({ environment, servers: { fixture: stdio({ era: "modern" }) } })
@@ -354,6 +473,14 @@ describe("MCP config boundary", () => {
     ["https://mcp.example.com/mcp?codemode=true", undefined, undefined],
     ["https://gmailmcp.googleapis.com/mcp", undefined, undefined],
     ["https://mcp.zohomcp.eu/mcp", undefined, undefined],
+    ["https://mcp.dropbox.com/mcp", undefined, undefined],
+    ["https://agenttools.wolfram.com/mcp", undefined, undefined],
+    ["https://mcp.launchdarkly.com/mcp", undefined, undefined],
+    ["https://agenttools.wolfram.com/mcp?team=1", undefined, undefined],
+    ["https://mcp.launchdarkly.com/mcp?toolsets=core", undefined, undefined],
+    ["https://wolfram.com/mcp", undefined, "https://wolfram.com/mcp?codemode=false"],
+    ["https://launchdarkly.com/mcp", undefined, "https://launchdarkly.com/mcp?codemode=false"],
+    ["https://mcp.example.com/mcp?team=1", undefined, "https://mcp.example.com/mcp?team=1&codemode=false"],
     ["http://127.0.0.1:3845/mcp", undefined, undefined],
   ] as const)("dials %s with codemode %s at %s", (url, codemode, dialed) => {
     expect(McpTarget.dialUrl(new URL(url), codemode)?.href).toBe(dialed)

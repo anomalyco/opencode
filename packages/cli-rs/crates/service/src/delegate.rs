@@ -10,15 +10,16 @@ use opencode_local::paths::Paths;
 
 use crate::ts_command::TsCommand;
 
-/// The TypeScript binary could not be started.
+/// The TypeScript binary could not be resolved or started.
 #[derive(Debug, thiserror::Error)]
-#[error(
-    "Failed to start {program}: {source}. Install opencode or set {var} to the TypeScript opencode binary.",
-    var = TsCommand::VAR
-)]
-pub struct StartError {
-    program: String,
-    source: io::Error,
+pub enum StartError {
+    #[error(transparent)]
+    Resolve(#[from] crate::ts_command::Error),
+    #[error(
+        "Failed to start {program}: {source}. Install opencode or set {var} to the TypeScript opencode binary.",
+        var = TsCommand::VAR
+    )]
+    Spawn { program: String, source: io::Error },
 }
 
 /// Runs `command` with `args` in place of this process and returns only when it cannot start.
@@ -49,7 +50,10 @@ pub fn exec(command: &TsCommand, args: impl IntoIterator<Item = OsString>) -> St
 /// Runs the TypeScript binary from the environment with this process's arguments, as [`exec`] does:
 /// a delegated command gets exactly what the user typed, global flags included.
 pub fn forward() -> StartError {
-    exec(&TsCommand::from_env(), std::env::args_os().skip(1))
+    match TsCommand::from_env() {
+        Ok(command) => exec(&command, std::env::args_os().skip(1)),
+        Err(error) => StartError::Resolve(error),
+    }
 }
 
 /// Starts `command` with `args` as a child that shares this process's stdio. The caller waits for it, so
@@ -103,7 +107,7 @@ fn build(command: &TsCommand, args: impl IntoIterator<Item = OsString>) -> Comma
 }
 
 fn start_error(command: &TsCommand, source: io::Error) -> StartError {
-    StartError { program: command.program.to_string_lossy().into_owned(), source }
+    StartError::Spawn { program: command.program.to_string_lossy().into_owned(), source }
 }
 
 fn read_optional(path: &Path) -> io::Result<Option<String>> {

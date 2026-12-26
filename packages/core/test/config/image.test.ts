@@ -1,12 +1,14 @@
 import { describe, expect } from "bun:test"
 import { Bus } from "@opencode/core/bus"
 import { Config } from "@opencode/core/config"
+import { ConfigIntegration } from "@opencode/core/config/integration"
 import { AppNodeBuilder } from "@opencode/core/effect/app-node-builder"
 import { Image } from "@opencode/core/image"
 import { Plugin } from "@opencode/core/plugin"
 import { PluginHost } from "@opencode/core/plugin/host"
 import { ConfigObservers } from "@opencode/core/config/plugin/observers"
 import { Document, Event, Info, type Entry } from "@opencode/schema/config"
+import { Integration } from "@opencode/schema/integration"
 import { Effect, Layer, Schema, Stream } from "effect"
 import { waitUntil } from "../lib/eventually"
 import { testEffect } from "../lib/effect"
@@ -22,6 +24,25 @@ const content = {
 }
 
 describe("ConfigObservers.image", () => {
+  it.effect("local image limits replace Console's media settings", () =>
+    Effect.gen(function* () {
+      const config = yield* Config.Test
+      const image = yield* Image.Service
+      const plugins = yield* Plugin.Service
+      yield* config.setEntries([
+        ConfigIntegration.make({
+          integrationID: Integration.ID.make("opencode"),
+          connection: { type: "env", name: "TEST_KEY" },
+          info: Schema.decodeUnknownSync(ConfigIntegration.Remote)({ media: { image: { max_width: 512 } } }),
+        }),
+        document({ auto_resize: false, max_height: 900, max_base64_bytes: 1 }),
+      ])
+      yield* ConfigObservers.image.effect(yield* PluginHost.make(plugins, "test"))
+
+      expect(yield* limits(image)).toEqual({ maxWidth: 2_000, maxHeight: 900, maxBytes: 1 })
+    }),
+  )
+
   it.live("merges image limits and reloads changed config", () =>
     Effect.gen(function* () {
       const image = yield* Image.Service

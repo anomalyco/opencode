@@ -44,13 +44,13 @@ const scenarioInput = (input: ScenarioInput) => (typeof input === "string" ? { i
 const defaultPrefix = (target: TargetInput) => {
   if (target.prefix) return target.prefix
   const transport = target.transport === "websocket" ? "-websocket" : ""
-  return `${target.model.provider}-${target.protocol ?? target.model.route.id}${transport}`
+  return `${target.model.provider}-${target.protocol ?? target.model.api.name}${transport}`
 }
 
 const metadata = (target: TargetInput) => ({
   provider: target.model.provider,
   ...(target.protocol ? { protocol: target.protocol } : {}),
-  route: target.model.route.id,
+  route: target.model.api.name,
   transport: target.transport ?? "http",
   model: target.model.id,
   ...target.metadata,
@@ -86,7 +86,6 @@ const runTarget = (target: TargetInput) => {
         () =>
           Effect.gen(function* () {
             yield* runGoldenScenario(input.id, {
-              id: `recorded_${kebab(target.name).replaceAll("-", "_")}_${input.id.replaceAll("-", "_")}`,
               model: target.model,
               prompt: input.prompt,
               maxTokens: input.maxTokens,

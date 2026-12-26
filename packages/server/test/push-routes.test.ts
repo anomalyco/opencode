@@ -8,7 +8,7 @@ import { ServerProcess } from "../src/process"
 
 const authorization = `Basic ${btoa("opencode:secret")}`
 const id = "12345678-1234-1234-1234-123456789abc"
-const relay = "https://opencode-notify-relay.anomalyco.workers.dev"
+const relay = "https://relay.example.com"
 
 const start = Effect.fnUntraced(function* () {
   const directory = (yield* tmpdirScoped("opencode-push-routes-")).path
@@ -71,7 +71,7 @@ it.live("registers, lists and removes a phone", () =>
 
     const badURL = yield* request(`/api/experimental/push/device/${id}`, {
       method: "PUT",
-      body: register(phoneKey(), "https://relay.example.com/v2/notify/sealed"),
+      body: register(phoneKey(), "http://relay.example.com/v2/notify/sealed"),
     })
     expect(badURL.status).toBe(400)
     const badID = yield* request("/api/experimental/push/device/NOT-A-UUID", {

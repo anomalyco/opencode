@@ -647,8 +647,9 @@ export const dict = {
   "site.hexPromo.label": "Hex، إملاء صوتي",
   "site.hexPromo.titleComputer": "تحدّث إلى حاسوبك",
   "site.hexPromo.titleDevice": "تحدّث إلى جهازك",
-  "site.hexPromo.body": "Hex تطبيق إملاء صوتي مجاني ومفتوح المصدر لأنظمة Mac وWindows وLinux.",
+  "site.hexPromo.body": "Hex إملاء صوتي مجاني ومفتوح المصدر لأنظمة Mac وWindows وLinux والجوال.",
   "site.hexPromo.get": "احصل على Hex",
+  "site.hexPromo.appStoreLabel": "تنزيل Hex من App Store",
   "site.hexPromo.later": "ربما لاحقًا",
   "site.action.learnMoreAbout": "اعرف المزيد عن {{name}}",
   "home.console.body":

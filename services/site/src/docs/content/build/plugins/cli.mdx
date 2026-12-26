@@ -278,6 +278,12 @@ const unregister = context.markdown.registerCodeBlockRenderer("acme", (_token, r
 return unregister
 ```
 
+Register an inline math renderer to draw `$…$` and `\(…\)` in rendered Markdown. It gets the TeX without its delimiters and returns one row of text, or `undefined` to show the TeX as typed. With one registered, `$$…$$` and `\[…\]` reach the `math` code-block renderer. The last plugin to register wins.
+
+```ts
+context.markdown.registerInlineMathRenderer((tex) => (tex === "\\pi" ? "π" : undefined))
+```
+
 ## Commands and keymaps
 
 Register palette, slash, and keyboard commands in a reactive keymap layer.

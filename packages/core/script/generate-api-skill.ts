@@ -6,6 +6,7 @@
 
 import fs from "node:fs/promises"
 import path from "node:path"
+import { CodeModeApi } from "../src/codemode/api.js"
 
 type Schema = {
   readonly $ref?: string
@@ -54,61 +55,16 @@ type Endpoint = {
   readonly operation: Operation
 }
 
-// Endpoints the reference documents, as `METHOD /path` with `*` matching anything. Anything not listed, including new
-// routes, stays out until it's added here.
-const SHOWN = [
-  // Sessions: hand work to other sessions, follow it and answer what they ask.
-  "GET /api/session",
-  "POST /api/session",
-  "GET /api/session/active",
-  "GET /api/session/{sessionID}",
-  "PATCH /api/session/{sessionID}",
-  "POST /api/session/{sessionID}/fork",
-  "POST /api/session/{sessionID}/agent",
-  "POST /api/session/{sessionID}/model",
-  "POST /api/session/{sessionID}/prompt",
-  "POST /api/session/{sessionID}/command",
-  "POST /api/session/{sessionID}/synthetic",
-  "POST /api/session/{sessionID}/compact",
-  "POST /api/session/{sessionID}/interrupt",
-  "POST /api/session/{sessionID}/generate",
-  "POST /api/experimental/session/{sessionID}/wait",
-  "GET /api/session/{sessionID}/context",
-  "GET /api/session/{sessionID}/diff",
-  "* /api/session/{sessionID}/inbox*",
-  "GET /api/session/{sessionID}/message*",
-  "GET /api/session/{sessionID}/form*",
-  "POST /api/session/{sessionID}/form/{formID}/reply",
-  "GET /api/session/{sessionID}/permission*",
-  "GET /api/form",
-  "GET /api/permission/request",
-  // Scheduling.
-  "* /api/experimental/automation*",
-  // Where the session is: location, projects, worktrees and version control.
-  "* /api/location*",
-  "* /api/project*",
-  "* /api/worktree*",
-  "* /api/vcs*",
-  // What's available.
-  "GET /api/info",
-  "GET /api/agent*",
-  "GET /api/command",
-  "GET /api/skill",
-  "GET /api/model*",
-  "GET /api/provider*",
-  // Generation, and the stored blobs it returns.
-  "* /api/experimental/generate*",
-  "GET /api/experimental/blob/*",
-]
-
 const INDEX_HEADER = [
   "# OpenCode HTTP API",
   "",
   'Call any endpoint below from Code Mode with `fetch("opencode:///api/...")`. Each group\'s file lists its parameters, bodies and responses.',
   "",
-  "- `current` in place of a session ID names the calling session, as in `opencode:///api/session/current`.",
+  "- Use the `sessionID` global for the calling session's ID in paths and request bodies.",
   "- Requests use the session's directory unless the `location[directory]` query or `x-opencode-directory` header sets one.",
   "- Failed requests return a non-2xx status with `{ _tag, message }`.",
+  "- `opencode:///` resolves to the current server and is already authenticated, so requests need no host, port, or `Authorization` header.",
+  "- `opencode:///` only exposes this curated subset of the API (use built-in tools or the `opencode api` CLI for anything else), and string request bodies default to `Content-Type: application/json`.",
   "",
 ]
 
@@ -129,12 +85,7 @@ export async function render(): Promise<Record<string, string>> {
       METHODS.flatMap((method) => {
         const operation = methods[method]
         const experimental = route.startsWith("/api/experimental/")
-        if (
-          !operation ||
-          operation.deprecated ||
-          !SHOWN.some((pattern) => matches(pattern, `${method.toUpperCase()} ${route}`))
-        )
-          return []
+        if (!operation || operation.deprecated || !CodeModeApi.allowsRoute(method.toUpperCase(), route)) return []
         return [
           {
             method: method.toUpperCase(),
@@ -254,19 +205,6 @@ function renderGroup(name: string, endpoints: ReadonlyArray<Endpoint>, schemas: 
   ].join("\n")
 }
 
-function matches(pattern: string, value: string) {
-  const parts = pattern.split("*")
-  if (parts.length === 1) return pattern === value
-  if (!value.startsWith(parts[0]!) || !value.endsWith(parts.at(-1)!)) return false
-  return (
-    parts.slice(1, -1).reduce<number | undefined>((at, part) => {
-      if (at === undefined) return undefined
-      const found = value.indexOf(part, at)
-      return found === -1 ? undefined : found + part.length
-    }, parts[0]!.length) !== undefined
-  )
-}
-
 function heading(endpoint: Endpoint) {
   return `${endpoint.method} ${endpoint.path}${endpoint.experimental ? " (experimental)" : ""}`
 }
@@ -274,6 +212,8 @@ function heading(endpoint: Endpoint) {
 function item(name: string, required: boolean, type: string, description: string | undefined) {
   return `- \`${name}${required ? "" : "?"}: ${type}\`${description ? ` ${description}` : ""}`
 }
+
+const annotationKeys = new Set(["title", "description", "default", "examples"])
 
 // Aliases of a primitive, such as Session.ID for a string, read better as the primitive.
 function alias(schema: Schema) {
@@ -359,7 +299,12 @@ function formatSchema(
           .map((branch) => formatSchema(branch, schemas, types, depth)),
       ),
     ).join(" | ")
-  if (schema.allOf) return schema.allOf.map((branch) => formatSchema(branch, schemas, types, depth)).join(" & ")
+  if (schema.allOf) {
+    // A branch with only a description (a field's description on a shared type) adds no type.
+    const typed = schema.allOf.filter((branch) => Object.keys(branch).some((key) => !annotationKeys.has(key)))
+    if (typed.length === 0) return "unknown"
+    return typed.map((branch) => formatSchema(branch, schemas, types, depth)).join(" & ")
+  }
   if (Array.isArray(schema.type)) return schema.type.filter((type) => type !== "null").join(" | ")
   if (schema.type === "array") {
     const inner = formatSchema(schema.items, schemas, types, Math.max(0, depth - 1))

@@ -8,10 +8,10 @@ import type { CreateOptions, Interface } from "../opencode"
 import { EmbeddedHost } from "./host"
 
 /** `OpenCode.create` with the host hooks a runtime profile (such as workerd) needs, returning the host too. */
-export async function createWithHost(
+export async function createWithHost<H extends EmbeddedHost.RequestHandler = EmbeddedHost.RequestHandler>(
   options: CreateOptions = {},
-  embed: EmbeddedHost.EmbedOptions = {},
-): Promise<{ readonly sdk: Interface; readonly host: EmbeddedHost.Interface }> {
+  embed: EmbeddedHost.EmbedOptions<H> = {},
+): Promise<{ readonly sdk: Interface; readonly host: EmbeddedHost.Interface<H> }> {
   const { plugins, instances, ...hostOptions } = options
   const host = await Effect.runPromise(
     EmbeddedHost.create(

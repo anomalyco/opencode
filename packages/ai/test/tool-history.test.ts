@@ -65,12 +65,14 @@ describe("tool history normalization", () => {
         toolCall("text"),
         toolCall("content"),
         toolCall("error"),
+        toolCall("undefined"),
         toolCall("mixed"),
         toolCall("whitespace"),
       ]),
       toolResult("text", "", "text", "text"),
       toolResult("content", [], "content", "content"),
       toolResult("error", "", "error", "error"),
+      toolResult("undefined", undefined, "undefined"),
       toolResult("mixed", [{ type: "text", text: "" }, media], "mixed", "content"),
       toolResult("whitespace", "   ", "whitespace", "text"),
     ])
@@ -79,6 +81,7 @@ describe("tool history normalization", () => {
       { type: "tool-result", id: "text", name: "text", result: { type: "text", value: "(no tool output)" } },
       { type: "tool-result", id: "content", name: "content", result: { type: "text", value: "(no tool output)" } },
       { type: "tool-result", id: "error", name: "error", result: { type: "error", value: "(no tool output)" } },
+      { type: "tool-result", id: "undefined", name: "undefined", result: { type: "text", value: "(no tool output)" } },
       { type: "tool-result", id: "mixed", name: "mixed", result: { type: "content", value: [media] } },
       { type: "tool-result", id: "whitespace", name: "whitespace", result: { type: "text", value: "   " } },
     ])

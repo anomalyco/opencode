@@ -500,13 +500,14 @@ async fn bulk_history(mode: &str) {
     data.message_sync(&session).await.unwrap();
     let load = {
         let (data, session) = (data.clone(), session.clone());
-        let options = if join { LoadMore::default() } else { LoadMore { all: true, cancel: Some(cancel.clone()) } };
+        let options =
+            if join { LoadMore::default() } else { LoadMore { all: true, cancel: Some(cancel.clone()), keep: None } };
         tokio::spawn(data.message_load_more(&session, options))
     };
     tokio::task::yield_now().await;
     let joined = {
         let (data, session, cancel) = (data.clone(), session.clone(), cancel.clone());
-        tokio::spawn(data.message_load_more(&session, LoadMore { all: true, cancel: Some(cancel) }))
+        tokio::spawn(data.message_load_more(&session, LoadMore { all: true, cancel: Some(cancel), keep: None }))
     };
     let limit =
         |query: &Vec<(String, String)>| query.iter().find(|(key, _)| key == "limit").map(|(_, value)| value.clone());
@@ -538,7 +539,7 @@ async fn bulk_history(mode: &str) {
         "cancel-retry" | "cancel-page" => {
             let (data, session) = (data.clone(), session.clone());
             let all = mode == "cancel-retry";
-            Some(tokio::spawn(data.message_load_more(&session, LoadMore { all, cancel: None })))
+            Some(tokio::spawn(data.message_load_more(&session, LoadMore { all, cancel: None, keep: None })))
         }
         _ => None,
     };
@@ -668,6 +669,33 @@ async fn late_snapshots_preserve_live_activity() {
         "session.deleted",
     ] {
         preserves_activity(case).await;
+    }
+}
+
+#[tokio::test(flavor = "local")]
+async fn terminal_or_new_step_clears_a_completed_assistants_retry() {
+    for terminal in ["session.execution.interrupted", "session.step.started"] {
+        let data = data(handler(|_: Req| async { ok(json!({ "data": [] })) }), Options::default());
+        let step = |msg| {
+            json!({ "sessionID": SESSION, "assistantMessageID": msg, "started": 1,
+            "agent": "build", "model": {"providerID": "p", "id": "m"} })
+        };
+        let error = json!({ "type": "provider.transport", "message": "Disconnected" });
+        let failed = json!({ "sessionID": SESSION, "assistantMessageID": "msg_a", "error": error });
+        let mut retry = failed.clone();
+        retry["attempt"] = 2.into();
+        retry["at"] = 2000.into();
+        emit(&data, durable("session.step.started", "evt_1", 1, step("msg_a")));
+        emit(&data, durable("session.step.failed", "evt_2", 2, failed));
+        emit(&data, durable("session.retry.scheduled", "evt_3", 3, retry));
+        assert_eq!(message(&data, SESSION, "msg_a")["retry"]["attempt"], 2);
+        let payload = if terminal == "session.step.started" {
+            step("msg_b")
+        } else {
+            json!({"sessionID": SESSION,"reason":"user"})
+        };
+        emit(&data, durable(terminal, "evt_4", 4, payload));
+        assert!(message(&data, SESSION, "msg_a")["retry"].is_null(), "{terminal}");
     }
 }
 
@@ -894,6 +922,42 @@ async fn change_tracking_reports_sessions_messages_and_parts_by_revision() {
         ),
     );
     assert_eq!(data.revision(), third);
+}
+
+#[tokio::test(flavor = "local")]
+async fn empty_parts_read_midstream_wait_for_their_full_text() {
+    for kind in ["text", "reasoning"] {
+        let row = json!({
+            "id": "msg_a", "type": "assistant", "agent": "build", "model": { "id": "m", "providerID": "p" },
+            "time": { "created": 1 }, "content": [{ "type": kind, "text": "" }],
+        });
+        let data = data(
+            handler(move |_: Req| {
+                let page = json!({ "data": [row], "cursor": {} });
+                async move { ok(page) }
+            }),
+            Options::default(),
+        );
+        let send = |name, ordinal, extra: Value| {
+            let mut fields = json!({ "sessionID": SESSION, "assistantMessageID": "msg_a", "ordinal": ordinal });
+            fields.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+            emit(&data, durable(&format!("session.{kind}.{name}"), "evt", 1, fields));
+        };
+        let text = || message(&data, SESSION, "msg_a")["content"].as_array().unwrap().last().unwrap()["text"].clone();
+        send("started", 0, json!({}));
+        data.message_sync(&id(SESSION)).await.unwrap();
+        send("delta", 0, json!({ "delta": "lo" }));
+        assert_eq!(text(), "", "{kind}: missing prefix");
+        send("ended", 0, json!({ "text": "Hello" }));
+        assert_eq!(text(), "Hello");
+        send("started", 1, json!({}));
+        send("delta", 1, json!({ "delta": "Hi" }));
+        assert_eq!(text(), "Hi");
+        data.message_invalidate(&id(SESSION));
+        data.message_sync(&id(SESSION)).await.unwrap();
+        send("delta", 1, json!({ "delta": "lo" }));
+        assert_eq!(text(), "", "{kind}: reloaded");
+    }
 }
 
 /// A part start applied again (a replay over a snapshot that already holds it) adds no second part, while a start

@@ -22,13 +22,18 @@ export interface SyntheticSession<E = never> {
   }) => Effect.Effect<unknown, E>
 }
 
-export function text(message: SessionMessage.Info | undefined) {
-  if (message?.type !== "assistant") return NO_TEXT
+/** Joins the text of one or more assistant messages in order with a blank line, or NO_TEXT when none has text. */
+export function texts(messages: ReadonlyArray<SessionMessage.Info>) {
   return (
-    message.content
-      .filter((part) => part.type === "text")
-      .map((part) => part.text)
-      .filter((text) => text.length > 0)
+    messages
+      .flatMap((message) =>
+        message.type === "assistant"
+          ? message.content
+              .filter((part) => part.type === "text")
+              .map((part) => part.text)
+              .filter((text) => text.length > 0)
+          : [],
+      )
       .join("\n\n") || NO_TEXT
   )
 }
@@ -40,17 +45,6 @@ export const clean = (value: string) => value.replace(/\s+/g, " ").trim()
 export const truncate = (value: string, max: number) => {
   const chars = Array.from(value)
   return chars.length <= max ? value : `${chars.slice(0, max - 1).join("")}…`
-}
-
-const STILL_RUNNING = "\n\nBackground work still running:\n"
-
-export function formatBody(
-  body: string,
-  childSessionID: SessionSchema.ID,
-  background?: ReadonlyArray<RunningBackgroundItem>,
-): string {
-  if (!background || background.length === 0) return body
-  return `${body}${STILL_RUNNING}${background.map((item) => line(item, childSessionID)).join("\n")}`
 }
 
 /** One running background item as a list line, naming the session it runs in when that is not `owner`. */
@@ -78,16 +72,13 @@ export const deliver = Effect.fnUntraced(function* <E>(
       : input.status === "error"
         ? (input.error ?? "Subagent failed")
         : (input.output ?? input.error ?? "Subagent cancelled")
-  // Older rows lack the snapshot. Replay their recorded job status and preserve the full report body.
-  const state = input.status === "completed" && recovery.outstanding?.length ? "running" : input.status
-  const formatted = formatBody(body, recovery.childSessionID, recovery.outstanding)
   yield* sessions.synthetic({
     ...(input.notificationID ? { id: input.notificationID } : {}),
     sessionID: recovery.parentSessionID,
     description: recovery.description,
     text: BackgroundResult.render(
-      `kind="subagent" sessionID="${recovery.childSessionID}" state="${state}" description="${recovery.description}"`,
-      formatted,
+      `kind="subagent" sessionID="${recovery.childSessionID}" state="${input.status}" description="${recovery.description}"`,
+      body,
     ),
     metadata: { source: "subagent", childID: recovery.childSessionID, agent: recovery.agent, state: input.status },
   })

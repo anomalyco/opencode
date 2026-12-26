@@ -1,7 +1,6 @@
 import { Effect } from "effect"
 import { define } from "@opencode/plugin/effect/plugin"
 import { Integration } from "../../integration.js"
-import { Model } from "../../model.js"
 import type { Provider } from "../../provider.js"
 
 const referer = { "HTTP-Referer": "https://opencode.ai/", "X-Title": "opencode" }
@@ -17,8 +16,6 @@ interface Attribution {
   /** Stamps only a provider with a configured integration, and only while it is active. */
   readonly configuredOnly?: boolean
   readonly activeOnly?: boolean
-  /** Aliases the provider's generic path cannot serve, so it hides them. */
-  readonly disabledModels?: ReadonlyArray<string>
 }
 
 /**
@@ -55,14 +52,6 @@ const attribution = {
     configuredOnly: true,
     activeOnly: true,
   },
-  openrouter: {
-    id: "opencode.provider.openrouter",
-    match: { package: "@opencode/ai/providers/openrouter" },
-    headers: referer,
-    // These are OpenRouter-specific OpenAI chat aliases that do not work on the generic path. Keep custom providers
-    // with matching IDs untouched.
-    disabledModels: ["gpt-5-chat-latest", "openai/gpt-5-chat"],
-  },
 } satisfies Record<string, Attribution>
 
 const plugin = (rule: Attribution) =>
@@ -76,19 +65,6 @@ const plugin = (rule: Attribution) =>
           evt.update(item.provider.id, (provider) => {
             provider.headers = stamp(rule, provider.headers)
           })
-        }
-      })
-      const disabled = rule.disabledModels?.map((id) => Model.ID.make(id))
-      if (!disabled) return
-      yield* ctx.model.transform((models) => {
-        for (const item of models.provider.list()) {
-          if (!matches(item.provider, rule, configured)) continue
-          for (const modelID of disabled) {
-            if (!models.get(item.provider.id, modelID)) continue
-            models.update(item.provider.id, modelID, (model) => {
-              model.enabled = false
-            })
-          }
         }
       })
     }),
@@ -120,5 +96,4 @@ export const CerebrasPlugin = plugin(attribution.cerebras)
 export const KiloPlugin = plugin(attribution.kilo)
 export const LLMGatewayPlugin = plugin(attribution.llmgateway)
 export const NvidiaPlugin = plugin(attribution.nvidia)
-export const OpenRouterPlugin = plugin(attribution.openrouter)
 export const ZenmuxPlugin = plugin(attribution.zenmux)

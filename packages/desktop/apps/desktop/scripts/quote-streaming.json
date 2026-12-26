@@ -1,0 +1,8 @@
+{
+  "events": [
+    { "t": 3.0, "type": "drag", "x": 588, "y": 124, "dx": 180, "dy": 0, "dur": 0.4 },
+    { "t": 4.0, "type": "tap", "key": "quote-add" },
+    { "t": 4.4, "type": "type", "text": "Why does this retry twice before giving up?", "every": 0.06 },
+    { "t": 14.0, "type": "mark", "name": "end" }
+  ]
+}

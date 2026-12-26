@@ -53,12 +53,13 @@ export const ModelsInput = Schema.Struct({
   provider: Schema.optionalKey(Schema.String).annotate({
     description: "Provider ID or name to filter by. Try your own provider first.",
   }),
-  type: Schema.optionalKey(Schema.Literals(["chat", "image", "video"])).annotate({
+  type: Schema.optionalKey(Schema.Literals(["chat", "image", "video", "decision"])).annotate({
     description: [
       'Which kind of model to list. Defaults to "chat".',
       '"chat": a language model (LLM). Powers sessions, agents and subagents, and can call tools.',
       '"image": generates or edits images from a prompt. It can\'t chat or call tools.',
       '"video": generates videos from a prompt. It can\'t chat or call tools.',
+      '"decision": a classifier that answers questions with probabilities, for the classify tool. It can\'t chat or call tools.',
     ].join("\n"),
   }),
   all: Schema.optionalKey(Schema.Boolean).annotate({
@@ -203,12 +204,15 @@ export const Plugin = {
             description: "List a repository's worktrees.",
             input: Schema.Struct({}),
             output: Schema.Struct({ worktrees: Worktree.List }),
-            options: { namespace: "opencode", codemode: { pinned: true } },
-            execute: () =>
-              ctx.worktree.list({ projectID: ctx.location.project.id }).pipe(
+            options: { namespace: "opencode", codemode: { pinned: true, idempotent: true } },
+            execute: () => {
+              const projectID = ctx.location.project.id
+              return ctx.worktree.refresh({ projectID }).pipe(
+                Effect.flatMap(() => ctx.worktree.list({ projectID })),
                 Effect.map((worktrees) => ({ output: { worktrees } })),
                 Effect.mapError((error) => new ToolFailure({ message: "Unable to list worktrees", error })),
-              ),
+              )
+            },
           })
           draft.add({
             name: "worktree_remove",
@@ -221,12 +225,15 @@ export const Plugin = {
               Effect.gen(function* () {
                 // Removing a worktree deletes files, so it requires the same approval as editing them.
                 const target = yield* access.resolve({ path: input.directory, kind: "directory" })
-                yield* permission.assert({
-                  action: "edit",
-                  resources: [target.resource],
-                  save: [FileAccess.always(target)],
-                  ...Permission.invocation(context),
-                })
+                yield* permission.assert(
+                  {
+                    action: "edit",
+                    resources: [target.resource],
+                    save: [FileAccess.always(target)],
+                    ...Permission.invocation(context),
+                  },
+                  { aliases: FileAccess.aliases([target]) },
+                )
                 yield* ctx.worktree
                   .remove({
                     projectID: ctx.location.project.id,
@@ -247,7 +254,7 @@ export const Plugin = {
             "Search the models available to use. Use this to turn a model name the user mentions into an exact reference for a tool that takes a model. Check your own provider first. Prefer the standard offering unless the user explicitly requests another tier. Use the listed pricing to compare costs when available; missing pricing does not mean free.",
           input: ModelsInput,
           output: ModelsOutput,
-          options: { namespace: "opencode", codemode: true },
+          options: { namespace: "opencode", codemode: { idempotent: true } },
           execute: (input, context) =>
             Effect.gen(function* () {
               const offset = input.offset ?? 0

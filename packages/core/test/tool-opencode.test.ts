@@ -1,3 +1,4 @@
+import { $ } from "bun"
 import { expect } from "bun:test"
 import fs from "fs/promises"
 import path from "path"
@@ -228,7 +229,7 @@ worktreeIt.live("creates, lists, and removes worktrees for the plugin's project"
       content: [
         {
           type: "text",
-          text: `Unable to remove ${location.directory}: it is not a worktree of this project. Use worktree_list to see the project's worktrees.`,
+          text: `Error: Unable to remove ${location.directory}: it is not a worktree of this project. Use worktree_list to see the project's worktrees.\n    at <program>:1:14`,
         },
       ],
       metadata: { error: true },
@@ -238,7 +239,12 @@ worktreeIt.live("creates, lists, and removes worktrees for the plugin's project"
     // A dirty worktree is kept, and the failure leaves the choice to force removal to the model.
     yield* Effect.promise(() => fs.writeFile(path.join(directory, "draft.txt"), "draft"))
     expect(yield* call("worktree_remove", { directory })).toMatchObject({
-      content: [{ type: "text", text: `Unable to remove worktree ${directory}: it has modified or untracked files.` }],
+      content: [
+        {
+          type: "text",
+          text: `Error: Unable to remove worktree ${directory}: it has modified or untracked files.\n    at <program>:1:14`,
+        },
+      ],
     })
     expect(yield* Effect.promise(() => Bun.file(path.join(directory, "draft.txt")).exists())).toBe(true)
     yield* Effect.promise(() => fs.rm(path.join(directory, "draft.txt")))
@@ -248,7 +254,7 @@ worktreeIt.live("creates, lists, and removes worktrees for the plugin's project"
     approvals.assertions.length = 0
     approvals.rejectEdit = true
     expect(yield* call("worktree_remove", { directory })).toMatchObject({
-      content: [{ type: "text", text: "Keep this worktree" }],
+      content: [{ type: "text", text: "Error: Keep this worktree\n    at <program>:1:14" }],
       metadata: { error: true },
     })
     expect(
@@ -273,6 +279,14 @@ worktreeIt.live("creates, lists, and removes worktrees for the plugin's project"
       { action: "edit", resources: [resource], save: ["*"], sessionID: session.id },
     ])
     expect((yield* run("worktree_list", {})).worktrees).not.toContainEqual({ directory, strategy: "git" })
+
+    // External git worktree changes are reconciled on list in both directions.
+    const external = path.join(parent.path, "external")
+    yield* Effect.promise(() => $`git worktree add --detach ${external} HEAD`.cwd(location.directory).quiet())
+    expect((yield* run("worktree_list", {})).worktrees).toContainEqual({ directory: external, strategy: "git" })
+    yield* Effect.promise(() => $`git worktree remove ${external}`.cwd(location.directory).quiet())
+    yield* Effect.promise(() => $`git worktree prune`.cwd(location.directory).quiet())
+    expect((yield* run("worktree_list", {})).worktrees).toEqual([{ directory: location.directory }])
   }),
 )
 
@@ -389,7 +403,7 @@ it.effect("refuses to move a session that belongs to a workspace environment", (
       content: [
         {
           type: "text",
-          text: `Unable to move session ${sandboxed.id}: a session in a workspace environment cannot change directories.`,
+          text: `Error: Unable to move session ${sandboxed.id}: a session in a workspace environment cannot change directories.\n    at <program>:1:14`,
         },
       ],
       metadata: { error: true },

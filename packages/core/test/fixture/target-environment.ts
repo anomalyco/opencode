@@ -48,7 +48,14 @@ export const elsewhere = (
       const session = yield* FileAccess.Service
       return FileAccess.Service.of({
         ...session,
-        resolve: (input) => session.resolve(input).pipe(Effect.map(placed)),
+        resolve: (input) =>
+          session
+            .resolve(
+              input.base?.environment.id === environment.id
+                ? { ...input, base: { ...input.base, environment: { id: Environment.localID } } }
+                : input,
+            )
+            .pipe(Effect.map(placed)),
         authorizeRead: (input, context, options) =>
           session.authorizeRead(input, context, options).pipe(Effect.map(placed)),
       })

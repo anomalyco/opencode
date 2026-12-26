@@ -1,6 +1,8 @@
 export * as PhotonNormalize from "./photon-normalize.js"
 
+import { base64ToBytes } from "@opencode/util/base64"
 import photonWasm from "#photon-wasm"
+import type { PhotonImage, resize, SamplingFilter } from "@silvia-odwyer/photon-node"
 import path from "node:path"
 import { fileURLToPath } from "node:url"
 import type { FileSystem } from "../filesystem.js"
@@ -9,22 +11,26 @@ import type { Limits } from "../image.js"
 // Plain data on purpose: this module runs on the server thread and inside the
 // photon worker, and its results cross postMessage.
 
-export type Photon = typeof import("@silvia-odwyer/photon-node")
-export type Content = FileSystem.Content & { readonly encoding: "base64" }
-export type Size = {
-  readonly width: number
-  readonly height: number
-  readonly bytes: number
-  readonly maxWidth: number
-  readonly maxHeight: number
-  readonly maxBytes: number
+export interface Photon {
+  readonly PhotonImage: typeof PhotonImage
+  readonly SamplingFilter: typeof SamplingFilter
+  readonly resize: typeof resize
 }
+export type Content = FileSystem.Content & { readonly encoding: "base64" }
 // Unchanged lets the worker skip copying the caller's base64 back.
 export type Result =
   | { readonly _tag: "Unchanged" }
   | { readonly _tag: "Content"; readonly content: Content }
   | { readonly _tag: "DecodeError" }
-  | ({ readonly _tag: "SizeError" } & Size)
+  | {
+      readonly _tag: "SizeError"
+      readonly width: number
+      readonly height: number
+      readonly bytes: number
+      readonly maxWidth: number
+      readonly maxHeight: number
+      readonly maxBytes: number
+    }
 
 const PNG_PASSTHROUGH_MAX_BASE64_BYTES = 384 * 1024
 const SMALL_PNG_MAX_PIXELS = 256 * 256
@@ -62,7 +68,9 @@ function hasTransparency(pixels: Uint8Array, width: number, height: number) {
 export function normalize(photon: Photon, content: Content, limits: Readonly<Limits>): Result {
   let decoded: InstanceType<Photon["PhotonImage"]>
   try {
-    decoded = photon.PhotonImage.new_from_byteslice(Buffer.from(content.content, "base64"))
+    const raw = base64ToBytes(content.content)
+    if (raw.length === 0) return { _tag: "DecodeError" }
+    decoded = photon.PhotonImage.new_from_byteslice(raw)
   } catch {
     return { _tag: "DecodeError" }
   }
