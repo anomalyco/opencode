@@ -677,3 +677,143 @@ describe("State notification boundaries", () => {
     }),
   )
 })
+
+describe("State.stage", () => {
+  const make = (notes?: string[][]) =>
+    State.create({
+      initial: () => ({ values: [] as string[] }),
+      editor: (data) => data,
+      notify: notes ? (value) => Effect.sync(() => void notes.push([...value.values])) : undefined,
+    })
+  const add = (state: ReturnType<typeof make>, value: string) => state.transform((e) => e.values.push(value))
+  const gate = () => Effect.all({ entered: Deferred.make<void>(), release: Deferred.make<void>() })
+  const pause = (g: { entered: Deferred.Deferred<void>; release: Deferred.Deferred<void> }) =>
+    Deferred.succeed(g.entered, undefined).pipe(Effect.andThen(Deferred.await(g.release)))
+  const open = (g: { release: Deferred.Deferred<void> }) => Deferred.succeed(g.release, undefined)
+  const fork = Effect.forkChild({ startImmediately: true })
+
+  for (const outcome of ["commit", "failure", "interruption"] as const) {
+    it.effect(`keeps prior value and revision visible outside until ${outcome}`, () =>
+      Effect.gen(function* () {
+        const notes: string[][] = []
+        const state = make(notes)
+        const first = yield* add(state, "first")
+        const before = { value: state.get(), rev: state.revision() }
+        notes.length = 0
+        const paused = yield* gate()
+        let inside = { values: [] as string[], rev: 0 }
+        const writer = yield* State.stage(
+          Effect.gen(function* () {
+            yield* first.dispose
+            yield* State.batch(add(state, "second"))
+            yield* State.stage(add(state, "third"))
+            inside = { values: [...state.get().values], rev: state.revision() }
+            yield* pause(paused)
+            if (outcome === "failure") return yield* Effect.fail("boom")
+          }),
+        ).pipe(fork)
+        yield* Deferred.await(paused.entered)
+        expect(state.get()).toBe(before.value)
+        expect([state.revision(), inside.values, notes]).toEqual([before.rev, ["second", "third"], []])
+        expect(inside.rev).toBeGreaterThan(before.rev)
+        if (outcome === "interruption") yield* Fiber.interrupt(writer)
+        if (outcome !== "interruption") {
+          yield* open(paused)
+          expect(Exit.isFailure(yield* Fiber.await(writer))).toBe(outcome === "failure")
+          expect(notes).toEqual([["second", "third"]])
+        }
+        expect([state.get().values, state.revision() > before.rev]).toEqual([["second", "third"], true])
+      }),
+    )
+  }
+
+  it.effect("defers outside writes until the staged batch exits", () =>
+    Effect.gen(function* () {
+      const notes: string[][] = []
+      const state = make(notes)
+      const first = yield* add(state, "first")
+      notes.length = 0
+      const paused = yield* gate()
+      const writer = yield* State.stage(
+        first.dispose.pipe(Effect.andThen(pause(paused)), Effect.andThen(add(state, "next"))),
+      ).pipe(fork)
+      yield* Deferred.await(paused.entered)
+      yield* add(state, "outside")
+      yield* State.batch(add(state, "batched"))
+      expect([state.get().values, notes]).toEqual([["first"], []])
+      yield* open(paused)
+      yield* Fiber.join(writer)
+      expect(notes).toEqual([["outside", "batched", "next"]])
+    }),
+  )
+
+  it.effect("skips staging already-dirty state and forwards nested batch notifications", () =>
+    Effect.gen(function* () {
+      let source = "v1"
+      let rebuilds = 0
+      const notes: string[][] = []
+      const tracked = State.create({
+        initial: () => ({ source, values: [] as string[], build: ++rebuilds }),
+        editor: (data) => data,
+      })
+      const first = yield* tracked.transform((e) => e.values.push("a"))
+      const dirty = make(notes)
+      const clean = make(notes)
+      yield* add(dirty, "init")
+      source = "v2"
+      tracked.invalidate()
+      notes.length = 0
+      rebuilds = 0
+      const inner = yield* gate()
+      const outer = yield* gate()
+      let revs = [0, 0]
+      const stageBody = Effect.gen(function* () {
+        yield* first.dispose
+        dirty.invalidate()
+        expect(rebuilds).toBe(0)
+        expect(tracked.get()).toMatchObject({ source: "v2", values: [] })
+        // Later invalidation after an in-batch read must not snapshot half-torn-down state.
+        yield* tracked.transform((e) => e.values.push("b"))
+        yield* add(clean, "staged")
+        revs = [tracked.revision(), dirty.revision()]
+        yield* pause(inner)
+      })
+      const writer = yield* State.batch(
+        add(dirty, "batch").pipe(Effect.andThen(State.stage(stageBody)), Effect.andThen(pause(outer))),
+      ).pipe(fork)
+      yield* Deferred.await(inner.entered)
+      expect(tracked.get()).toMatchObject({ source: "v2", values: ["b"] })
+      expect([dirty.get().values, clean.get().values, notes]).toEqual([["init", "batch"], [], []])
+      expect([tracked.revision(), dirty.revision()]).toEqual(revs)
+      yield* open(inner)
+      yield* Deferred.await(outer.entered)
+      expect([clean.get().values, notes]).toEqual([["staged"], []])
+      yield* open(outer)
+      yield* Fiber.join(writer)
+      expect(notes).toEqual([["init", "batch"], ["staged"]])
+    }),
+  )
+
+  it.effect("handles State.shutdown inside State.stage for clean and dirty states", () =>
+    Effect.gen(function* () {
+      const notes: string[][] = []
+      const closing = make(notes)
+      const dirty = make(notes)
+      const live = make(notes)
+      const scope = yield* Scope.make()
+      yield* Effect.all([add(closing, "before"), add(dirty, "before")]).pipe(Scope.provide(scope))
+      dirty.invalidate()
+      notes.length = 0
+      yield* State.stage(
+        Effect.gen(function* () {
+          yield* Effect.all([add(closing, "staged"), add(dirty, "staged")]).pipe(Scope.provide(scope))
+          expect(closing.get().values).toEqual(["before", "staged"])
+          yield* add(live, "updated")
+          yield* State.shutdown(Scope.close(scope, Exit.void))
+        }),
+      )
+      expect([closing, dirty, live].map((s) => s.get().values)).toEqual([["before"], ["before"], ["updated"]])
+      expect(notes).toEqual([["updated"]])
+    }),
+  )
+})

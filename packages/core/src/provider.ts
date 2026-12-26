@@ -329,7 +329,8 @@ const layer = Layer.effect(
     // Registrations may outlive a borrowed service layer; their later disposal must
     // not query dependencies that have already closed.
     yield* Effect.addFinalizer(() => State.shutdown(state.reload()))
-    let cached: { records: Snapshot["records"]; value: Snapshot } | undefined
+    // Key by records so staged outside reads and live in-batch reads do not evict each other's snapshot.
+    const cached = new WeakMap<Snapshot["records"], Snapshot>()
     const snapshot = Effect.fn("Provider.snapshot")(function* () {
       while (true) {
         const revision = integrations.revision()
@@ -363,17 +364,17 @@ const layer = Layer.effect(
           return name ? { ...record.provider, name } : record.provider
         })
         // A credential change that leaves the same definitions available is not a catalog change.
+        const previous = cached.get(records)
         if (
-          cached?.records === records &&
-          cached.value.available.length === available.length &&
-          cached.value.available.every(
-            (record, index) =>
-              record === available[index] && cached?.value.providers[index]?.name === providers[index]?.name,
+          previous &&
+          previous.available.length === available.length &&
+          previous.available.every(
+            (record, index) => record === available[index] && previous.providers[index]?.name === providers[index]?.name,
           )
         )
-          return cached.value
+          return previous
         const value = freeze({ records, available, providers }, true)
-        cached = { records, value }
+        cached.set(records, value)
         return value
       }
     })
