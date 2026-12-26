@@ -3,13 +3,39 @@ import path from "node:path"
 import { isolatedEnv } from "../fixture/environment"
 import { tmpdir } from "../fixture/tmpdir"
 
-test("run --archived archives the new session before subscribing to its prompt", async () => {
+const cases = [
+  { name: "archives a new session", args: ["--archived"], id: "ses_new", body: { archived: true } },
+  {
+    name: "titles the fork without archiving it",
+    args: ["--session", "ses_old", "--fork", "--title", "Review"],
+    id: "ses_fork",
+    body: { title: "Review" },
+  },
+  {
+    name: "titles and archives the fork in one update",
+    args: ["--session", "ses_old", "--fork", "--title", "Review", "--archived"],
+    id: "ses_fork",
+    body: { title: "Review", archived: true },
+  },
+]
+
+test.each(cases)("run $name before subscribing to its prompt", check, 30_000)
+
+async function check(input: (typeof cases)[number]) {
   await using directory = await tmpdir()
   const requests: { method: string; path: string; body?: unknown }[] = []
   const location = {
     directory: directory.path,
     project: { id: "project", directory: directory.path, canonical: directory.path },
   }
+  const session = (id: string) => ({
+    id,
+    projectID: "project",
+    location: { directory: directory.path },
+    cost: 0,
+    tokens: { input: 0, output: 0, reasoning: 0, cache: { read: 0, write: 0 } },
+    time: { created: 1, updated: 1 },
+  })
   const server = Bun.serve({
     hostname: "127.0.0.1",
     port: 0,
@@ -21,17 +47,12 @@ test("run --archived archives the new session before subscribing to its prompt",
         return Response.json({ version: "test", pid: 0, urls: [], paths: { tmp: directory.path } })
       if (request.method === "GET" && url.pathname === "/api/location") return Response.json(location)
       if (request.method === "POST" && url.pathname === "/api/session")
-        return Response.json({
-          data: {
-            id: "ses_archived",
-            projectID: "project",
-            location: { directory: directory.path },
-            cost: 0,
-            tokens: { input: 0, output: 0, reasoning: 0, cache: { read: 0, write: 0 } },
-            time: { created: 1, updated: 1 },
-          },
-        })
-      if (request.method === "PATCH" && url.pathname === "/api/session/ses_archived")
+        return Response.json({ data: session("ses_new") })
+      if (request.method === "GET" && url.pathname === "/api/session/ses_old")
+        return Response.json({ data: session("ses_old") })
+      if (request.method === "POST" && url.pathname === "/api/session/ses_old/fork")
+        return Response.json({ data: session("ses_fork") })
+      if (request.method === "PATCH" && url.pathname === `/api/session/${input.id}`)
         return new Response(null, { status: 204 })
       // Fail the event stream so the run stops before admitting its prompt.
       return new Response(null, { status: 503 })
@@ -46,7 +67,7 @@ test("run --archived archives the new session before subscribing to its prompt",
       "run",
       "--server",
       server.url.toString(),
-      "--archived",
+      ...input.args,
       "--format",
       "json",
       "review this diff",
@@ -66,16 +87,14 @@ test("run --archived archives the new session before subscribing to its prompt",
       new Response(child.stderr).text(),
       child.exited,
     ])
-    const update = requests.findIndex((item) => item.method === "PATCH")
+    const updates = requests.filter((item) => item.method === "PATCH")
     const subscribe = requests.findIndex((item) => item.path === "/api/event")
-    expect({ update: requests[update], stdout, stderr }).toMatchObject({
-      update: { path: "/api/session/ses_archived", body: { archived: true } },
-    })
-    expect(subscribe).toBeGreaterThan(update)
+    expect(updates, stdout + stderr).toEqual([{ method: "PATCH", path: `/api/session/${input.id}`, body: input.body }])
+    expect(subscribe).toBeGreaterThan(requests.indexOf(updates[0]))
     expect(requests.some((item) => item.path.endsWith("/prompt"))).toBe(false)
   } finally {
     child.kill()
     await child.exited
     await server.stop(true)
   }
-}, 30_000)
+}
