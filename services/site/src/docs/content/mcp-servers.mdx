@@ -189,6 +189,40 @@ Use `oauth: false` only when the server exclusively uses an API key or another h
 }
 ```
 
+To use Jira and Confluence tools, add the [Atlassian Rovo MCP server](https://support.atlassian.com/atlassian-ai-gateway/docs/get-started-with-the-atlassian-remote-mcp-server/) to your config.
+
+```jsonc title="opencode.jsonc"
+{
+  "$schema": "https://opencode.ai/config.json",
+  "mcp": {
+    "servers": {
+      "atlassian": {
+        "type": "remote",
+        "url": "https://mcp.atlassian.com/v2/mcp",
+      },
+    },
+  },
+}
+```
+
+Start sign-in from the CLI and finish it in your browser. Then check the connection.
+
+```sh
+opencode mcp auth atlassian
+opencode mcp list
+```
+
+If your organization admin has enabled API token authentication, you can use a [scoped personal API token](https://developer.atlassian.com/cloud/rovo-mcp/guides/configuring-authentication-via-api-token/). Set `ATLASSIAN_MCP_BASIC_AUTH` in the OpenCode server's environment to the Base64 encoding of `email:api_token` using your Atlassian account email. Replace the `atlassian` entry under `mcp.servers` with this configuration.
+
+```jsonc
+{
+  "type": "remote",
+  "url": "https://mcp.atlassian.com/v2/mcp",
+  "oauth": false,
+  "headers": { "Authorization": "Basic {env:ATLASSIAN_MCP_BASIC_AUTH}" },
+}
+```
+
 ## OAuth
 
 OAuth is enabled for remote servers unless `oauth` is `false`. OpenCode discovers the authorization server, signs in with PKCE, and refreshes tokens. Credentials are stored outside project configuration.
