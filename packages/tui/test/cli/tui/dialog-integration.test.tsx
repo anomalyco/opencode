@@ -1,6 +1,7 @@
 /** @jsxImportSource @opentui/solid */
 import { InputRenderable, TextareaRenderable } from "@opentui/core"
-import type { FormFields, LocationRef } from "@opencode/client"
+import { ManualClock } from "@opentui/core/testing"
+import type { FormFields, LocationRef, ModelInfo } from "@opencode/client"
 import { testRender } from "@opentui/solid"
 import { expect, test } from "bun:test"
 import { onMount } from "solid-js"
@@ -14,6 +15,7 @@ import { ThemeProvider } from "../../../src/context/theme"
 import { DialogProvider, useDialog } from "../../../src/ui/dialog"
 import { Toast, ToastProvider } from "../../../src/ui/toast"
 import { emptyThemeSource } from "../../fixture/fixture"
+import { model } from "../../fixture/local"
 import { createApi, createEventStream, createFetch, json } from "../../fixture/tui-client"
 import { TestTuiContexts } from "../../fixture/tui-environment"
 import { createTuiResolvedConfig } from "../../fixture/tui-runtime"
@@ -781,9 +783,9 @@ const cancelled = { method: "DELETE", path: "/api/integration/opensend/connect/o
 const statusChecks = (requests: Array<{ method: string; path: string }>) =>
   requests.filter((request) => request.method === "GET").length
 
-async function until(predicate: () => boolean) {
+async function until(predicate: () => boolean | Promise<boolean>) {
   const deadline = Date.now() + 2_000
-  while (!predicate()) {
+  while (!(await predicate())) {
     if (Date.now() > deadline) throw new Error("Timed out waiting for the predicate")
     await Bun.sleep(10)
   }
@@ -981,4 +983,416 @@ test("caps the long Google authorize link at two rows while the prompt stays who
       expect(frame).toMatch(/submit/i)
     }
   }
+})
+
+type ClaudeAccount = {
+  readonly type: "credential"
+  readonly method: "external"
+  readonly id: string
+  readonly label: string
+  readonly status?: { readonly status: "needs_auth"; readonly message: string; readonly url?: string }
+}
+
+async function renderClaudeAgent(
+  input: {
+    newDesigns?: boolean
+    accounts?: ClaudeAccount[]
+    models?: ModelInfo[]
+    width?: number
+    height?: number
+    clock?: ManualClock
+    onIntegrationRead?: (accounts: ClaudeAccount[]) => void
+  } = {},
+) {
+  const directory = process.cwd()
+  const location = { directory, project: { id: "proj_test", directory, canonical: directory } }
+  const events = createEventStream()
+  const requests: Array<{ method: string; path: string; body?: unknown }> = []
+  const copied: string[] = []
+  const connectedIDs: Array<string | undefined> = []
+  let nextID = 1
+  let accounts: ClaudeAccount[] = input.accounts ? [...input.accounts] : []
+  let models: ModelInfo[] = input.models ? [...input.models] : []
+  let eventSeq = 0
+  let syncedAfterConnect = 0
+  let connectedCount = 0
+
+  const calls = createFetch(async (url, request) => {
+    if (url.pathname === "/api/integration") {
+      input.onIntegrationRead?.(accounts)
+      if (connectedCount > 0) syncedAfterConnect++
+      return json({
+        location,
+        data: [
+          { id: "anthropic", name: "Anthropic", methods: [{ type: "key", label: "API key" }], connections: [] },
+          {
+            id: "claude-agent",
+            name: "Claude Agent",
+            methods: [{ type: "external", id: "claude-login", label: "Claude Agent" }],
+            connections: accounts,
+          },
+        ],
+      })
+    }
+    if (url.pathname === "/api/model") return json({ location, data: models })
+    if (url.pathname === "/api/provider") return json({ location, data: [] })
+    if (request.method === "POST" && url.pathname === "/api/integration/claude-agent/connect/external") {
+      const body = (await request.json()) as { methodID: string; label?: string }
+      requests.push({ method: request.method, path: url.pathname, body })
+      const id = `cred_claude_${nextID++}`
+      const label = body.label ?? (accounts.length === 0 ? "Claude Agent" : `Claude Agent ${accounts.length + 1}`)
+      accounts = [{ type: "credential", method: "external", id, label }, ...accounts]
+      connectedCount++
+      return new Response(null, { status: 204 })
+    }
+    if (request.method === "DELETE" && /^\/api\/credential\/[^/]+$/.test(url.pathname)) {
+      const id = url.pathname.split("/")[3]
+      requests.push({ method: request.method, path: url.pathname })
+      accounts = accounts.filter((account) => account.id !== id)
+      return new Response(null, { status: 204 })
+    }
+    return undefined
+  }, events)
+
+  function Probe() {
+    const data = useData()
+    const dialog = useDialog()
+    onMount(() => {
+      void data.location.integration
+        .sync()
+        .then(() =>
+          dialog.replace(() => (
+            <DialogIntegration
+              integrationID="anthropic"
+              autoConnect
+              onConnected={(integrationID) => connectedIDs.push(integrationID)}
+            />
+          )),
+        )
+    })
+    return null
+  }
+
+  const app = await testRender(
+    () => (
+      <TestTuiContexts
+        clipboard={{
+          async read() {
+            return undefined
+          },
+          async write(text) {
+            copied.push(text)
+          },
+        }}
+      >
+        <ConfigProvider
+          config={createTuiResolvedConfig({
+            animations: false,
+            experimental: { "new-designs": input.newDesigns ?? true },
+          })}
+        >
+          <Keymap.Provider>
+            <ToastProvider>
+              <ClientProvider api={createApi(calls.fetch)}>
+                <DataProvider directory={directory}>
+                  <LocationProvider>
+                    <ThemeProvider mode="dark" source={emptyThemeSource}>
+                      <DialogProvider>
+                        <Probe />
+                      </DialogProvider>
+                      <Toast />
+                    </ThemeProvider>
+                  </LocationProvider>
+                </DataProvider>
+              </ClientProvider>
+            </ToastProvider>
+          </Keymap.Provider>
+        </ConfigProvider>
+      </TestTuiContexts>
+    ),
+    {
+      width: input.width ?? 100,
+      height: input.height ?? 30,
+      kittyKeyboard: true,
+      targetFps: 60,
+      ...(input.clock ? { clock: input.clock } : {}),
+    },
+  )
+
+  if (input.clock) {
+    app.renderer.pause()
+  }
+  if (!input.clock) {
+    app.renderer.start()
+  }
+
+  const waitForText = async (matches: (frame: string) => boolean) => {
+    let last = ""
+    await until(async () => {
+      if (input.clock) await app.renderOnce()
+      last = app.captureCharFrame()
+      return matches(last)
+    }).catch(() => {
+      throw new Error(`Timed out waiting for frame:\n${last}`)
+    })
+    return last
+  }
+
+  const emit = (type: "integration.updated" | "model.updated") => {
+    events.emit({
+      id: `evt_claude_${++eventSeq}`,
+      created: Date.now(),
+      type,
+      location: { directory },
+      data: {},
+    })
+  }
+
+  return {
+    app,
+    requests,
+    copied,
+    connectedIDs,
+    waitForText,
+    emit,
+    get accounts() {
+      return accounts
+    },
+    get syncedAfterConnect() {
+      return syncedAfterConnect
+    },
+    setStatus(status: ClaudeAccount["status"]) {
+      const first = accounts[0]
+      if (!first) return
+      accounts = [{ ...first, ...(status ? { status } : { status: undefined }) }, ...accounts.slice(1)]
+    },
+    setModels(next: ModelInfo[]) {
+      models = next
+    },
+    [Symbol.asyncDispose]: async () => app.renderer.destroy(),
+  }
+}
+
+test.each([true, false])("shows the Claude Agent setup step without a link (newDesigns=%s)", async (newDesigns) => {
+  await using fixture = await renderClaudeAgent({ newDesigns })
+  await fixture.waitForText(
+    (frame) =>
+      frame.includes("Connect Anthropic") &&
+      frame.includes("Claude Agent") &&
+      (newDesigns || fixture.app.renderer.currentFocusedRenderable instanceof InputRenderable),
+  )
+
+  fixture.app.mockInput.pressEnter()
+  const frame = await fixture.waitForText(
+    (frame) => frame.includes("Connect Claude Agent") && frame.includes("claude auth login"),
+  )
+
+  expect(frame).toContain("Use your Claude plan or another Claude Code login.")
+  expect(frame).toContain("Sign-in command")
+  expect(frame).toContain("connect enter")
+  expect(frame).toContain(newDesigns ? "copy command c" : "copy c")
+  expect(frame).not.toContain("code.claude.com")
+  expect(frame).not.toContain("https://")
+  expect(frame).not.toContain("install guide")
+  expect(frame).not.toContain("Connected Claude Agent")
+  expect(fixture.requests).toEqual([])
+  expect(fixture.connectedIDs).toEqual([])
+
+  fixture.app.mockInput.pressKey("c")
+  await fixture.waitForText((frame) => frame.includes("Copied to clipboard"))
+  expect(fixture.copied).toEqual(["claude auth login"])
+})
+
+test("waits for the Claude Code check and shows missing-binary errors without rendering the URL", async () => {
+  await using fixture = await renderClaudeAgent()
+  await fixture.waitForText((frame) => frame.includes("Connect Anthropic") && frame.includes("Claude Agent"))
+  fixture.app.mockInput.pressEnter()
+  await fixture.waitForText((frame) => frame.includes("Connect Claude Agent"))
+
+  fixture.app.mockInput.pressEnter()
+  const checking = await fixture.waitForText(
+    (frame) => frame.includes("Checking Claude Code") && fixture.syncedAfterConnect >= 1,
+  )
+  expect(checking).not.toContain("Connected Claude Agent")
+  expect(fixture.connectedIDs).toEqual([])
+  expect(fixture.requests).toEqual([
+    { method: "POST", path: "/api/integration/claude-agent/connect/external", body: { methodID: "claude-login" } },
+  ])
+
+  fixture.setStatus({
+    status: "needs_auth",
+    message: "Claude Code is not installed. Install it, then run `claude auth login`.",
+    url: "https://code.claude.com/docs/en/setup",
+  })
+  fixture.emit("integration.updated")
+
+  const failed = await fixture.waitForText(
+    (frame) => frame.includes("Claude Code is not installed.") && frame.includes("check again enter"),
+  )
+  expect(failed).not.toContain("Checking Claude Code")
+  expect(failed).not.toContain("Connected Claude Agent")
+  expect(failed).not.toContain("code.claude.com")
+  expect(failed).not.toContain("https://")
+  expect(fixture.connectedIDs).toEqual([])
+})
+
+test.each([
+  {
+    name: "not installed",
+    message: "Claude Code is not installed. Install it, then run `claude auth login`.",
+    expected: "Claude Code is not installed.",
+    url: "https://code.claude.com/docs/en/setup",
+  },
+  {
+    name: "not logged in",
+    message: "Claude Code is not logged in. Run `claude auth login` in a terminal.",
+    expected: "Claude Code is not logged in.",
+  },
+  {
+    name: "too old",
+    message: "Claude Code 2.1.247 is too old; 2.1.248 or later is required. Run `claude update`.",
+    expected: "Claude Code 2.1.247 is too old",
+  },
+])("opens Claude Agent setup from a Sign in required row when $name", async (scenario) => {
+  await using fixture = await renderClaudeAgent({
+    accounts: [
+      {
+        type: "credential",
+        method: "external",
+        id: "cred_existing",
+        label: "Claude Agent",
+        status: {
+          status: "needs_auth",
+          message: scenario.message,
+          ...(scenario.url ? { url: scenario.url } : {}),
+        },
+      },
+    ],
+  })
+  await fixture.waitForText(
+    (frame) =>
+      frame.includes("Connected accounts") &&
+      frame.includes("Sign in required →") &&
+      fixture.app.renderer.currentFocusedRenderable instanceof InputRenderable,
+  )
+
+  fixture.app.mockInput.pressArrow("down")
+  fixture.app.mockInput.pressEnter()
+  const frame = await fixture.waitForText(
+    (frame) => frame.includes("Connect Claude Agent") && frame.includes(scenario.expected),
+  )
+  expect(frame).toContain("check again enter")
+  expect(frame).not.toContain("code.claude.com")
+  expect(frame).not.toContain("https://")
+  expect(fixture.requests).toEqual([])
+})
+
+test("replaces the old Claude Agent credential with its label and confirms before reporting connected", async () => {
+  const haiku: ModelInfo = { ...model("haiku"), providerID: "claude-agent", name: "Claude Haiku 5.5" }
+  let failConfirm = false
+  await using fixture = await renderClaudeAgent({
+    accounts: [
+      {
+        type: "credential",
+        method: "external",
+        id: "cred_old",
+        label: "Work",
+        status: {
+          status: "needs_auth",
+          message: "Claude Code is not logged in. Run `claude auth login` in a terminal.",
+        },
+      },
+    ],
+    onIntegrationRead: (accounts) => {
+      if (!failConfirm || !accounts[0]) return
+      failConfirm = false
+      accounts[0] = {
+        ...accounts[0],
+        status: {
+          status: "needs_auth",
+          message: "Claude Code is not logged in. Run `claude auth login` in a terminal.",
+        },
+      }
+    },
+  })
+  await fixture.waitForText(
+    (frame) =>
+      frame.includes("Connected accounts") &&
+      frame.includes("Work") &&
+      fixture.app.renderer.currentFocusedRenderable instanceof InputRenderable,
+  )
+
+  fixture.app.mockInput.pressArrow("down")
+  fixture.app.mockInput.pressEnter()
+  await fixture.waitForText((frame) => frame.includes("Connect Claude Agent"))
+
+  // First retry: models appear, but the confirming integration read reports needs_auth.
+  fixture.app.mockInput.pressEnter()
+  await fixture.waitForText((frame) => frame.includes("Checking Claude Code") && fixture.syncedAfterConnect >= 1)
+  expect(fixture.requests).toEqual([
+    {
+      method: "POST",
+      path: "/api/integration/claude-agent/connect/external",
+      body: { methodID: "claude-login", label: "Work" },
+    },
+    { method: "DELETE", path: "/api/credential/cred_old" },
+  ])
+
+  failConfirm = true
+  fixture.setModels([haiku])
+  fixture.emit("model.updated")
+  const rejected = await fixture.waitForText(
+    (frame) => frame.includes("Claude Code is not logged in.") && !frame.includes("Checking Claude Code"),
+  )
+  expect(rejected).not.toContain("Connected Claude Agent")
+  expect(fixture.connectedIDs).toEqual([])
+
+  // Second retry: models appear after the probe clears with no status problem.
+  fixture.setModels([])
+  const before = fixture.syncedAfterConnect
+  fixture.app.mockInput.pressEnter()
+  await fixture.waitForText((frame) => frame.includes("Checking Claude Code") && fixture.syncedAfterConnect > before)
+  expect(fixture.requests.slice(2)).toEqual([
+    {
+      method: "POST",
+      path: "/api/integration/claude-agent/connect/external",
+      body: { methodID: "claude-login", label: "Work" },
+    },
+    { method: "DELETE", path: "/api/credential/cred_claude_1" },
+  ])
+
+  fixture.setModels([haiku])
+  fixture.emit("model.updated")
+  await fixture.waitForText((frame) => frame.includes("Connected Claude Agent as Work"))
+  expect(fixture.connectedIDs).toEqual(["claude-agent"])
+  expect(fixture.accounts.map((account) => account.label)).toEqual(["Work"])
+})
+
+test("times out a stalled Claude Code check and still settles on a late status update", async () => {
+  const clock = new ManualClock()
+  await using fixture = await renderClaudeAgent({ clock, width: 60, height: 20 })
+  await fixture.waitForText((frame) => frame.includes("Connect Anthropic") && frame.includes("Claude Agent"))
+  fixture.app.mockInput.pressEnter()
+  await fixture.waitForText((frame) => frame.includes("Connect Claude Agent"))
+
+  fixture.app.mockInput.pressEnter()
+  await until(async () => {
+    await fixture.app.renderOnce()
+    return fixture.syncedAfterConnect >= 1 && clock.pendingTimerCount > 0
+  })
+
+  clock.advance(65_000)
+  const timedOut = await fixture.waitForText((frame) => frame.includes("Couldn't confirm that Claude Code is ready."))
+  expect(timedOut).toContain("check again enter")
+  expect(timedOut).not.toContain("code.claude.com")
+  expect(fixture.connectedIDs).toEqual([])
+
+  fixture.setStatus({
+    status: "needs_auth",
+    message: "Claude Code is not logged in. Run `claude auth login` in a terminal.",
+  })
+  fixture.emit("integration.updated")
+  const settled = await fixture.waitForText((frame) => frame.includes("Claude Code is not logged in."))
+  expect(settled).not.toContain("Couldn't confirm that Claude Code is ready.")
+  expect(fixture.connectedIDs).toEqual([])
 })

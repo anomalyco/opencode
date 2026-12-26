@@ -3,10 +3,11 @@ export * as ClaudeProvider from "./provider.js"
 import type { AccountInfo } from "@anthropic-ai/claude-agent-sdk"
 import type { Context } from "@opencode/plugin/effect/plugin"
 import { Effect, Option, Schema, Stream } from "effect"
+import { IntegrationConnection } from "../../../integration/connection.js"
 import { Model } from "../../../model.js"
 import { Provider } from "../../../provider.js"
 import type { ClaudeIO } from "./claude/io.js"
-import type { ClaudeProbe } from "./claude/probe.js"
+import { ClaudeProbe } from "./claude/probe.js"
 import { ClaudeQueryOptions } from "./claude/query-options.js"
 import type { ClaudeStatus } from "./claude/status.js"
 
@@ -48,7 +49,12 @@ export const register = Effect.fn("ClaudeProvider.register")(function* (
   io: ClaudeIO.Interface,
 ) {
   const saved = Schema.decodeUnknownOption(Catalog)(yield* ctx.storage.get(CATALOG_KEY))
-  const current = { catalog: Option.getOrElse(saved, (): Catalog => ({ models: [] })) }
+  const current = {
+    catalog: Option.getOrElse(saved, (): Catalog => ({ models: [] })),
+    // Bind the catalog to the connection that was active at startup or last passed a check, so a
+    // reconnect ("Check again") does not expose stale models before its own probe finishes.
+    connection: yield* ctx.integration.connection.active(ID),
+  }
 
   yield* ctx.provider.transform((editor) => {
     const source = current.catalog.priceSource
@@ -61,7 +67,8 @@ export const register = Effect.fn("ClaudeProvider.register")(function* (
         activation: "auto",
         package: Provider.aisdk(PACKAGE),
       },
-      models: current.catalog.models.map((model) => toModel(model, catalog, !!source)),
+      models: current.connection ? current.catalog.models.map((model) => toModel(model, catalog, !!source)) : [],
+      sourceConnection: current.connection,
     })
   })
 
@@ -69,6 +76,13 @@ export const register = Effect.fn("ClaudeProvider.register")(function* (
   yield* status.updates.pipe(
     Stream.runForEach((state) =>
       Effect.gen(function* () {
+        // A logged-out or too-old Claude Code still returns models on startup; skip them so they
+        // neither race with `needs_auth` during connect nor suppress the re-check on next startup.
+        if (
+          state.type === "ready" &&
+          (ClaudeProbe.versionError(state.probe.version) || !ClaudeProbe.isLoggedIn(state.probe.account))
+        )
+          return
         // Another project folder may have saved IDs since this one loaded
         const stored = Schema.decodeUnknownOption(Catalog)(yield* ctx.storage.get(CATALOG_KEY))
         const previous = Option.getOrElse(stored, () => current.catalog)
@@ -96,9 +110,13 @@ export const register = Effect.fn("ClaudeProvider.register")(function* (
           for (const model of unknown) checked.add(model.id)
           yield* status.refresh().pipe(Effect.forkScoped)
         }
-        if (JSON.stringify(next) === JSON.stringify(current.catalog)) return
+        const active = state.type === "ready" ? yield* ctx.integration.connection.active(ID) : current.connection
+        const catalogChanged = JSON.stringify(next) !== JSON.stringify(current.catalog)
+        const connectionChanged = IntegrationConnection.key(active) !== IntegrationConnection.key(current.connection)
+        if (!catalogChanged && !connectionChanged) return
         current.catalog = next
-        yield* ctx.storage.set(CATALOG_KEY, current.catalog)
+        current.connection = active
+        if (catalogChanged) yield* ctx.storage.set(CATALOG_KEY, current.catalog)
         yield* ctx.provider.reload()
       }),
     ),
@@ -106,7 +124,7 @@ export const register = Effect.fn("ClaudeProvider.register")(function* (
   )
 
   // Without a saved list there is no model to pick, so the first message that would fill it can never be sent.
-  if (current.catalog.models.length === 0 && (yield* ctx.integration.connection.active(ID))) {
+  if (current.catalog.models.length === 0 && current.connection) {
     yield* status.refresh().pipe(Effect.forkScoped)
   }
 })
