@@ -17,6 +17,7 @@ import { extension } from "mime-types"
 import path from "path"
 import { fileURLToPath } from "url"
 import { Mime } from "../../mime.js"
+import { isLegacyPlanReminder } from "../../instructions/legacy-plan.js"
 import { SessionMessage } from "../message.js"
 import { SessionCompactionBackground } from "../compaction-background.js"
 import { SessionCompactionSubagents } from "../compaction-subagents.js"
@@ -394,7 +395,9 @@ function toLLMMessage(
         }),
       ]
     case "synthetic":
-      return [Message.make({ id: message.id, role: "user", content: message.text })]
+      return isLegacyPlanReminder(message.text)
+        ? []
+        : [Message.make({ id: message.id, role: "user", content: message.text })]
     case "skill":
       return [Message.make({ id: message.id, role: "user", content: message.text })]
     case "system":

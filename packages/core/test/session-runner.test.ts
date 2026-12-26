@@ -48,6 +48,7 @@ import { SessionRunner } from "@opencode/core/session/runner/index"
 import { SessionRunnerLLM } from "@opencode/core/session/runner/llm"
 import { SessionRunnerModel } from "@opencode/core/session/runner/model"
 import { SessionUsage } from "@opencode/core/session/usage"
+import { SessionRecentText } from "@opencode/core/session/recent-text"
 import { PluginSupervisor } from "@opencode/core/plugin/supervisor"
 import { Plugin } from "@opencode/core/plugin"
 import { PluginHooks } from "@opencode/core/plugin/hooks"
@@ -2308,6 +2309,54 @@ describe("SessionRunnerLLM", () => {
         message.content.flatMap((part) => (part.type === "text" ? [part.text] : [])),
       )
     const prompt = (request: LLMRequest | undefined) => request?.system.map((part) => part.text).join("\n") ?? ""
+
+    for (const tag of ["system-reminder", "system-update"]) {
+      const directory = tag === "system-reminder" ? "/old-home/.opencode/plan" : "C:\\old-home\\.opencode\\plan"
+      const legacyEnter = `<${tag}>
+You are in Plan mode. Discuss the plan with the user directly in the conversation. Do not create or update plan files unless the user explicitly asks you to; when they do, write them only in:
+${directory}
+
+Do not modify any other files or ask a subagent to do so.
+
+You remain in Plan mode until the user switches agents. If the user asks you to implement changes, do not do so. Tell them they need to switch agents.
+</${tag}>`
+      const legacyLeave = `<${tag}>
+You are NO LONGER in Plan mode. The previous Plan restrictions no longer apply. Any Plan mode instructions from earlier in this conversation are no longer active.
+</${tag}>`
+
+      scenario(`resumes a legacy Plan session in Build (${tag})`, function* (s) {
+        yield* defineAgents()
+        yield* select(s, plan)
+        yield* s.bus.publish(SessionEvent.Synthetic, { sessionID, text: legacyEnter })
+        yield* select(s, build)
+        const unrelated = `<${tag}>\nYou are in Plan mode for this example.\n</${tag}>`
+        yield* s.bus.publish(SessionEvent.Synthetic, { sessionID, text: unrelated })
+        yield* s.runPrompt("Create a file")
+
+        const request = s.requests.at(-1)!
+        expect(prompt(request)).not.toContain("Plan rules")
+        expect(texts(request)).toEqual([unrelated, "Create a file"])
+        const context = yield* s.context
+        expect(context).toContainEqual(expect.objectContaining({ type: "synthetic", text: legacyEnter }))
+        expect(context.map(SessionRecentText.messageToText).join("\n")).not.toContain(legacyEnter)
+      })
+
+      scenario(`resumes a legacy Build session in Plan (${tag})`, function* (s) {
+        yield* defineAgents()
+        yield* s.bus.publish(SessionEvent.Synthetic, { sessionID, text: legacyLeave })
+        yield* select(s, plan)
+        // Identical text from the user is ordinary conversation, even when it resembles the old notice.
+        yield* s.runPrompt(legacyLeave)
+
+        const request = s.requests.at(-1)!
+        expect(prompt(request)).toContain(enteredPlan)
+        expect(texts(request)).toEqual([legacyLeave])
+        const context = yield* s.context
+        expect(context).toContainEqual(expect.objectContaining({ type: "synthetic", text: legacyLeave }))
+        expect(context.map(SessionRecentText.messageToText)).toContain(`[User]: ${legacyLeave}`)
+        expect(context.map(SessionRecentText.messageToText)).not.toContain(`[Synthetic context]: ${legacyLeave}`)
+      })
+    }
 
     scenario("puts a starting agent's instructions in the system prompt", function* (s) {
       yield* defineAgents()
