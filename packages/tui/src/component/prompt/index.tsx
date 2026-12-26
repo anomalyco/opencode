@@ -6,9 +6,9 @@ import {
   PasteEvent,
   decodePasteBytes,
   measureEditText,
-  stripAnsiSequences,
   type KeyEvent,
 } from "@opentui/core"
+import { stripPasteSequences } from "../../util/paste"
 import { createEffect, createMemo, onMount, createSignal, onCleanup, on, Show, Switch, Match, For } from "solid-js"
 import path from "path"
 import { useLocal } from "../../context/local"
@@ -1642,7 +1642,7 @@ export function Prompt(props: PromptProps) {
   }
 
   async function pasteInputText(text: string, changed: () => boolean) {
-    const normalizedText = stripAnsiSequences(text).replace(/\r\n?/g, "\n")
+    const normalizedText = stripPasteSequences(text).replace(/\r\n?/g, "\n")
     const pastedContent = normalizedText.trim()
     const attachments = await resolvePastedAttachments(pastedContent, terminalEnvironment.platform, richMedia())
     const oversized =
