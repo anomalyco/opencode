@@ -182,7 +182,7 @@ describe("Google Interactions", () => {
       )
 
       expect(response.message.content.map((part) => part.type)).toEqual(["reasoning", "tool-call"])
-      for (const part of response.message.content) expect("native" in part ? part.native : undefined).toBeUndefined()
+      for (const part of response.message.content) expect(Object.hasOwn(part, "native")).toBe(false)
     }),
   )
 
