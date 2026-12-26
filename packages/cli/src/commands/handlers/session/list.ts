@@ -1,6 +1,7 @@
 import { OpenCode, type SessionInfo } from "@opencode/client"
 import { Service } from "@opencode/client/effect/service"
 import { Effect, Option, Stream } from "effect"
+import path from "node:path"
 import { EOL } from "node:os"
 import { Commands } from "../../commands"
 import { Runtime } from "../../../framework/runtime"
@@ -61,11 +62,12 @@ const handler = Effect.fn("cli.session.list")(function* (
   const { ChildProcess } = yield* Effect.promise(() => import("effect/process"))
   yield* Effect.gen(function* () {
     const processService = yield* AppProcess.Service
-    const pager = yield* processService
+    const pager = pagerCommand(process.platform, process.env.SystemRoot)
+    const child = yield* processService
       .spawn(
         ChildProcess.make(
-          process.platform === "win32" ? "cmd" : "less",
-          process.platform === "win32" ? ["/c", "more"] : ["-R", "-S"],
+          pager.command,
+          pager.args,
           {
             stdin: Stream.make(new TextEncoder().encode(output)),
             stdout: "inherit",
@@ -74,11 +76,11 @@ const handler = Effect.fn("cli.session.list")(function* (
         ),
       )
       .pipe(Effect.option)
-    if (Option.isNone(pager)) {
+    if (Option.isNone(child)) {
       yield* write
       return
     }
-    yield* pager.value.exitCode
+    yield* child.value.exitCode
   }).pipe(Effect.provide(LayerNode.compile(AppProcess.node)))
 })
 
@@ -103,4 +105,17 @@ function formatList(sessions: ReadonlyArray<SessionInfo>) {
       ].join("\t"),
     )
     .join(EOL)
+}
+
+export function pagerCommand(
+  platform: NodeJS.Platform,
+  systemRoot: string | undefined,
+): { command: string; args: string[] } {
+  if (platform === "win32") {
+    return {
+      command: path.win32.join(systemRoot ?? "C:\\Windows", "System32", "more.com"),
+      args: [],
+    }
+  }
+  return { command: "less", args: ["-R", "-S"] }
 }
