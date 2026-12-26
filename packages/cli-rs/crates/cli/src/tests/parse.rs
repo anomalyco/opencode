@@ -266,6 +266,10 @@ fn only_the_first_word_names_a_subcommand() {
         args.command,
         Some(SessionCommand::List(list)) if list.max_count == Some(3)
     )));
+    assert!(command!(&["session", "list", "--all"], Command::Session(args) => matches!(
+        args.command,
+        Some(SessionCommand::List(list)) if list.all
+    )));
 }
 
 #[test]
