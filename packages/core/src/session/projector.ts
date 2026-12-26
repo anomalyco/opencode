@@ -29,6 +29,7 @@ import { Worktree } from "@opencode/schema/worktree"
 import { Project } from "@opencode/schema/project"
 import { AbsolutePath, RelativePath } from "../schema.js"
 import type { SessionSchema } from "./schema.js"
+import { SessionRevert } from "./revert.js"
 import { SessionHistory } from "./history.js"
 import { CodeModeRepl } from "../codemode/repl.js"
 import { ProjectTable } from "../project/sql.js"
@@ -843,6 +844,21 @@ type Terminal = {
   time: number
 }
 
+const takingBack = Effect.fnUntraced(function* (
+  db: DatabaseService,
+  sessionID: SessionSchema.ID,
+  to?: SessionMessage.ID,
+) {
+  const row = yield* db
+    .select({ revert: SessionTable.revert })
+    .from(SessionTable)
+    .where(eq(SessionTable.id, sessionID))
+    .get()
+    .pipe(Effect.orDie)
+  if (!row?.revert || row.revert.snapshot || (to && row.revert.messageID !== to)) return false
+  return yield* SessionRevert.unanswered(db, sessionID, row.revert.messageID)
+})
+
 /** The newest terminal message, which owns the session summary. */
 function latestTerminal(db: DatabaseService, sessionID: SessionSchema.ID) {
   return db
@@ -1188,11 +1204,17 @@ function projectSession(
         yield* InstructionState.advanceEpoch(db, event.data.sessionID, event.durable.seq)
       })
     case SessionEvent.RevertEvent.Staged.type:
-      repl.forget(event.data.sessionID)
-      return setSession(db, event.data.sessionID, { revert: event.data.revert, time_updated: event.created })
+      return Effect.gen(function* () {
+        const { sessionID, revert } = event.data
+        if (revert.snapshot || !(yield* SessionRevert.unanswered(db, sessionID, revert.messageID)))
+          repl.forget(sessionID)
+        yield* setSession(db, sessionID, { revert, time_updated: event.created })
+      })
     case SessionEvent.RevertEvent.Cleared.type:
-      repl.forget(event.data.sessionID)
-      return setSession(db, event.data.sessionID, { revert: null, time_updated: event.created })
+      return Effect.gen(function* () {
+        if (!(yield* takingBack(db, event.data.sessionID))) repl.forget(event.data.sessionID)
+        yield* setSession(db, event.data.sessionID, { revert: null, time_updated: event.created })
+      })
     case SessionEvent.RevertEvent.Committed.type:
       return Effect.gen(function* () {
         const boundary = yield* db
@@ -1204,6 +1226,7 @@ function projectSession(
           .get()
           .pipe(Effect.orDie)
         if (!boundary) return yield* Effect.die(new Error(`Revert boundary message not found: ${event.data.to}`))
+        const takeBack = yield* takingBack(db, event.data.sessionID, event.data.to)
         yield* db
           .delete(SessionMessageTable)
           .where(
@@ -1217,22 +1240,42 @@ function projectSession(
             and(
               eq(SessionInboxTable.session_id, event.data.sessionID),
               gte(SessionInboxTable.enqueued_seq, boundary.seq),
+              // A script in the kept history can finish between stage and commit.
+              takeBack
+                ? sql`not (
+                ${SessionInboxTable.type} = 'synthetic'
+                and json_extract(${SessionInboxTable.payload}, '$.metadata.source') is 'codemode'
+                and exists (
+                  select 1 from ${SessionPartTable}
+                  where ${SessionPartTable.session_id} = ${event.data.sessionID}
+                    and ${SessionPartTable.type} = 'tool'
+                    and json_extract(${SessionPartTable.data}, '$.name') = 'execute'
+                    and json_extract(${SessionPartTable.data}, '$.state.metadata.jobID') =
+                        json_extract(${SessionInboxTable.payload}, '$.metadata.jobID')
+                )
+              )`
+                : undefined,
             ),
           )
           .run()
           .pipe(Effect.orDie)
         // The boundary took the terminal messages with it, so the summary follows the newest one left.
         const terminal = yield* latestTerminal(db, event.data.sessionID)
-        // The discarded history takes its owed drains with it; new work rings again.
         yield* setSession(db, event.data.sessionID, {
           ...terminalSummary(terminal, false),
           revert: null,
-          doorbell: false,
+          doorbell: takeBack
+            ? sql`${SessionTable.doorbell} and exists (
+            select 1 from ${SessionInboxTable}
+            where ${SessionInboxTable.session_id} = ${event.data.sessionID}
+              and ${SessionInboxTable.enqueued_seq} >= ${boundary.seq}
+          )`
+            : false,
           time_updated: event.created,
         })
         yield* InstructionState.rewind(db, event.data.sessionID, boundary.seq)
         yield* SessionBlob.releaseFrom(db, event.data.sessionID, boundary.seq)
-        yield* repl.releaseFrom(db, event.data.sessionID, boundary.seq)
+        if (!takeBack) yield* repl.releaseFrom(db, event.data.sessionID, boundary.seq)
       })
     case SessionEvent.MessageContentUpdated.type:
     case SessionEvent.Synthetic.type:

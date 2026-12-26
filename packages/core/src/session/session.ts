@@ -21,6 +21,7 @@ import {
   PromptConflictError,
   ShellStartError,
 } from "./error.js"
+import { SessionDoorbell } from "./doorbell.js"
 import { SessionEvent } from "./event.js"
 import { SessionExecution } from "./execution.js"
 import { SessionInbox } from "./inbox.js"
@@ -326,13 +327,17 @@ export const make = Effect.fn("Session.make")(function* () {
   ) {
     const session = yield* get(sessionID)
     if (yield* execution.isActive(sessionID)) return yield* new BusyError({ sessionID })
+    const keep =
+      input.files === false &&
+      !session.revert?.snapshot &&
+      (yield* SessionRevert.unanswered(database.db, sessionID, input.messageID))
     return yield* SessionRevert.stage({
       session,
       messageID: input.messageID,
       files: input.files,
-      beforeRestore: (input.beforeRestore ?? Effect.void).pipe(
-        Effect.andThen(Effect.sync(() => repl.forget(sessionID))),
-      ),
+      beforeRestore: keep
+        ? Effect.void
+        : (input.beforeRestore ?? Effect.void).pipe(Effect.andThen(Effect.sync(() => repl.forget(sessionID)))),
     }).pipe(
       Effect.provideService(Instance.Service, instances),
       Effect.provideService(Database.Service, database),
@@ -352,7 +357,8 @@ export const make = Effect.fn("Session.make")(function* () {
   const commit = Effect.fn("Session.revert.commit")(function* (sessionID: SessionSchema.ID) {
     const session = yield* get(sessionID)
     if (yield* execution.isActive(sessionID)) return yield* new BusyError({ sessionID })
-    return yield* SessionRevert.commit(bus, session)
+    yield* SessionRevert.commit(bus, session)
+    if (session.revert && (yield* SessionDoorbell.peek(database.db, sessionID))) yield* execution.poke(sessionID)
   })
   const revert = { stage, clear, commit }
   const operations = {
