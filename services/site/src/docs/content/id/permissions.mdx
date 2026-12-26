@@ -1,0 +1,281 @@
+---
+title: "Izin"
+description: "Kendalikan apa yang dapat dilakukan agen OpenCode dengan aturan allow, deny, dan ask berurutan yang mencocokkan aksi dan sumber daya seperti jalur dan perintah."
+---
+
+Izin mengontrol apakah agen boleh melakukan suatu aksi pada sumber daya.
+
+## Konfigurasi
+
+Pengaturan umum adalah bertanya sebelum menjalankan perintah shell, mengizinkan inspeksi Git rutin, dan selalu memblokir push. Tambahkan aturan berurutan ini ke `opencode.jsonc`:
+
+```jsonc
+{
+  "$schema": "https://opencode.ai/config.json",
+  "permissions": [
+    { "action": "shell", "resource": "*", "effect": "ask" },
+    { "action": "shell", "resource": "git status *", "effect": "allow" },
+    { "action": "shell", "resource": "git diff *", "effect": "allow" },
+    { "action": "shell", "resource": "git push *", "effect": "deny" },
+  ],
+}
+```
+
+Aturan yang cocok terakhir yang menang, jadi pengecualian spesifik mengikuti aturan yang luas.
+
+<Callout type="warning">
+  V1 menggunakan nama field dan aksi yang berbeda. Di V2, gunakan `permissions`, `shell`, dan `subagent` alih-alih `permission`,
+  `bash`, dan `task`.
+</Callout>
+
+## Aturan
+
+Setiap aturan memerlukan tiga field string:
+
+| Field      | Arti                                                                    |
+| ---------- | -------------------------------------------------------------------------- |
+| `action`   | Aksi izin alat                                                     |
+| `resource` | Nilai yang digunakan, seperti jalur, perintah, URL, kueri, ID keahlian, atau ID agen |
+| `effect`   | `allow`, `deny`, atau `ask`                                                   |
+
+```jsonc
+{
+  "permissions": [
+    { "action": "read", "resource": "*", "effect": "allow" },
+    { "action": "read", "resource": "*.env", "effect": "deny" },
+  ],
+}
+```
+
+| Effect  | Hasil                              |
+| ------- | ----------------------------------- |
+| `allow` | Lanjutkan tanpa bertanya          |
+| `deny`  | Blokir operasi                 |
+| `ask`   | Tunggu keputusan dari klien |
+
+Jika tidak ada aturan yang cocok, OpenCode menggunakan `ask`.
+
+## Pencocokan
+
+Aksi dan sumber daya menggunakan wildcard nilai penuh yang sederhana:
+
+| Pola | Cocok dengan                                      |
+| ------- | ------------------------------------------ |
+| `*`     | Nol atau lebih karakter, termasuk `/`    |
+| `?`     | Tepat satu karakter                     |
+| Lainnya   | Karakter literal                     |
+
+```jsonc
+{
+  "permissions": [
+    { "action": "edit", "resource": "packages/docs/*.mdx", "effect": "allow" },
+  ],
+}
+```
+
+Pola ini mencocokkan seluruh jalur yang dinormalisasi. Garis miring terbalik dinormalisasi menjadi garis miring, dan pencocokan tidak membedakan huruf besar-kecil di Windows.
+
+Pola shell yang diakhiri dengan ` *` juga cocok dengan perintah tanpa argumen:
+
+```jsonc
+{ "action": "shell", "resource": "git status *", "effect": "allow" }
+```
+
+Ini cocok dengan `git status` dan `git status --short`.
+
+OpenCode menggabungkan aturan secara berurutan dan menggunakan kecocokan terakhir. Konfigurasi berprioritas lebih rendah dimuat lebih dulu, aturan global ditambahkan berikutnya, dan aturan agen ditambahkan terakhir.
+
+```jsonc
+{
+  "permissions": [
+    { "action": "read", "resource": "*", "effect": "allow" },
+    { "action": "read", "resource": "secrets/*", "effect": "deny" },
+  ],
+}
+```
+
+Operasi dapat memeriksa beberapa sumber daya, seperti patch yang menyentuh beberapa berkas. `deny` mana pun menolak operasi; jika tidak, `ask` mana pun akan bertanya; jika tidak, operasi diizinkan.
+
+## Aksi
+
+Nama aksi V2 adalah string, jadi plugin dapat mendefinisikan aksi lain. Alat bawaan saat ini menggunakan aksi dan sumber daya berikut:
+
+| Aksi               | Sumber daya                                                                    |
+| -------------------- | --------------------------------------------------------------------------- |
+| `read`               | Jalur internal relatif terhadap Location atau jalur eksternal absolut kanonis         |
+| `edit`               | Jalur target untuk `edit`, `write`, dan `patch`                                |
+| `glob`               | Pola glob yang diminta                                                      |
+| `grep`               | Ekspresi reguler yang diminta, bukan jalur pencarian                           |
+| `shell`              | String perintah yang dihasilkan pemindai; perintah gabungan dapat menghasilkan beberapa      |
+| `subagent`           | ID agen target                                                             |
+| `skill`              | ID keahlian                                                                    |
+| `question`           | `*`                                                                         |
+| `webfetch`           | URL yang diminta                                                               |
+| `websearch`          | Kueri pencarian                                                                |
+| `generate_image` | Model gambar terpilih sebagai `providerID/modelID`, ditambah `#variant` saat ditetapkan |
+| `external_directory` | Batas direktori eksternal kanonis, biasanya diakhiri `/*`              |
+| `<server>_<tool>`    | `*` untuk alat MCP; kedua nama mempertahankan huruf, digit, `_` dan `-`, dan karakter lain menjadi `_` |
+| `opencode_list_mcp_resources` | Nama server MCP                                                    |
+| `opencode_read_mcp_resource`  | `<server>:<uri>`                                                   |
+| `execute`            | `*`; deny menghapus Code Mode dan mendaftar alatnya secara langsung, sementara alat bersarang menegakkan aturannya |
+
+Aksi MCP mempertahankan tanda hubung, jadi alat dari server bernama `mcp-atlassian` cocok dengan `mcp-atlassian_*`, bukan `mcp_atlassian_*`.
+
+Contohnya, izinkan satu keahlian dan tolak semua keahlian lain:
+
+```jsonc
+{
+  "permissions": [
+    { "action": "skill", "resource": "*", "effect": "deny" },
+    { "action": "skill", "resource": "effect", "effect": "allow" },
+  ],
+}
+```
+
+`doom_loop` dan `lsp` bukan aksi izin V2 Core saat ini.
+
+## Direktori
+
+Jalur di luar Location aktif dan worktree proyek non-root-nya diperiksa terhadap `external_directory` sebelum aturan `read` atau `edit`-nya. Kebijakan default mengizinkan `external_directory`, jadi jalur eksternal tidak meminta persetujuan kecuali Anda menambahkan aturan. Agar dimintai persetujuan sebelum akses apa pun di luar proyek:
+
+```jsonc
+{
+  "$schema": "https://opencode.ai/config.json",
+  "permissions": [
+    { "action": "external_directory", "resource": "*", "effect": "ask" },
+  ],
+}
+```
+
+Aturan yang lebih sempit setelahnya dapat mengizinkan atau menolak direktori tertentu:
+
+```jsonc
+{
+  "$schema": "https://opencode.ai/config.json",
+  "permissions": [
+    { "action": "external_directory", "resource": "~/projects/reference/*", "effect": "allow" },
+    { "action": "read", "resource": "~/projects/reference/*", "effect": "allow" },
+    { "action": "edit", "resource": "~/projects/reference/*", "effect": "deny" },
+  ],
+}
+```
+
+Ini berlaku untuk jalur eksternal yang digunakan oleh `read`, `edit`, `write`, dan `patch`. Shell memeriksa direktori kerja eksternalnya dan direktori yang disimpulkan pemindainya sebelum memeriksa sumber daya `shell`.
+
+Untuk `external_directory`, `read`, dan `edit`, `~`, `~/`, `$HOME`, atau `$HOME/` di awal akan diperluas saat konfigurasi dimuat:
+
+```jsonc
+{ "action": "read", "resource": "$HOME/reference/*", "effect": "allow" }
+```
+
+Sumber daya shell tetap berupa teks perintah mentah dan tidak diperluas dengan home.
+
+<Callout type="warning">
+  `shell` berjalan dengan otorisasi sistem berkas, proses, dan jaringan pengguna host. Inferensi direktori dari teks perintah bersifat upaya terbaik, jadi utamakan daftar izin shell yang sempit alih-alih pola yang dimaksudkan untuk mengenali setiap perintah berbahaya.
+</Callout>
+
+Jalur mutasi relatif dapat keluar dari Location aktif meskipun tetap berada di dalam worktree proyeknya. Jalur eksternal eksplisit dikanonisasi sebelum pencocokan, jadi otorisasi hanya batas direktori yang tepercaya.
+
+## Scanner
+
+Pemeriksaan izin shell menggunakan pemindai shell bawaan OpenCode di Bash, Zsh, POSIX `sh`, dan PowerShell. Beberapa perintah tidak dapat dianalisis dengan aman, seperti sintaks yang cacat atau evaluasi dinamis seperti `eval`. Jika ada aturan deny `shell` yang berlaku, perintah semacam itu gagal dengan galat pemindai, karena subperintahnya tidak dapat diperiksa terhadap aturan deny tersebut. Jika tidak, perintah tersebut memerlukan persetujuan untuk seluruh perintah sebagai satu sumber daya `shell` dan untuk `external_directory` `*`. Hanya aturan yang mengizinkan setiap direktori, atau pengguna, yang dapat memberikan persetujuan kedua, dan tidak ada persetujuan yang disimpan sebagai pola.
+
+```jsonc
+{
+  "$schema": "https://opencode.ai/config.json",
+  "policies": [
+    {
+      "permissions": [
+        { "action": "shell", "resource": "git status *", "effect": "allow" },
+        { "action": "shell", "resource": "rm *", "effect": "deny" },
+      ],
+    },
+  ],
+}
+```
+
+Aturan izin, pola persetujuan tersimpan, dan inferensi direktori upaya terbaik berlaku untuk setiap subperintah yang diekstrak dan target `cd`. Tidak ada mode persetujuan tambahan atau pembatasan menyeluruh untuk direktori yang tidak dikenal.
+
+## Default
+
+Setiap agen, termasuk agen kustom, dimulai dengan kebijakan dasar berurutan ini:
+
+```jsonc
+[
+  { "action": "*", "resource": "*", "effect": "allow" },
+  { "action": "read", "resource": "*.env", "effect": "ask" },
+  { "action": "read", "resource": "*.env.*", "effect": "ask" },
+  { "action": "read", "resource": "*.env.example", "effect": "allow" },
+]
+```
+
+Agen bawaan menambahkan kebijakan berikut:
+
+| Agen        | Kebijakan tambahan                                                              |
+| ------------ | ------------------------------------------------------------------------------ |
+| `build`      | Mengizinkan pertanyaan                                                               |
+| `plan`       | Mengizinkan pertanyaan; menolak pengeditan kecuali berkas di bawah `~/.opencode/plan`           |
+| `general`    | Menolak pertanyaan dan menjalankan subagen                                       |
+| `explore`    | Menolak semuanya kecuali shell, pembacaan, glob, grep, pengambilan web, pencarian web, dan direktori eksternal; meminta persetujuan untuk pembacaan `.env` |
+| `title`      | Menolak semua aksi                                                              |
+| `summary`    | Menolak semua aksi                                                              |
+| `compaction` | Mempertahankan kebijakan dasar                                                          |
+
+Karena tidak ada aturan default yang meminta `external_directory`, pembacaan dan pengeditan di luar Location dan worktree berjalan tanpa permintaan persetujuan. Tambahkan aturan `external_directory` `ask` atau `deny`, seperti yang ditunjukkan di [Directories](#directories), untuk memulihkan permintaan persetujuan atau memblokir akses luar. Aturan global dan agen yang ditambahkan belakangan menggantikan default ini.
+
+## Agen
+
+Letakkan aturan bersama di tingkat atas dan aturan yang lebih sempit di bawah `agents.<id>.permissions`:
+
+```jsonc
+{
+  "$schema": "https://opencode.ai/config.json",
+  "permissions": [
+    { "action": "shell", "resource": "*", "effect": "ask" },
+    { "action": "shell", "resource": "git status *", "effect": "allow" },
+  ],
+  "agents": {
+    "reviewer": {
+      "description": "Review code without changing it",
+      "mode": "subagent",
+      "permissions": [
+        { "action": "edit", "resource": "*", "effect": "deny" },
+      ],
+    },
+  },
+}
+```
+
+Aturan agen ditambahkan setelah aturan global; aturan tersebut tidak menggantikan array global. Subagen kustom menggunakan izinnya sendiri, bukan subset dari izin induknya.
+
+## Persetujuan
+
+Saat aturan menghasilkan `ask`, klien dapat membalas dengan:
+
+| Pilihan       | Balasan      | Hasil                                                               |
+| ------------ | ---------- | -------------------------------------------------------------------- |
+| Allow once   | `once`     | Setujui hanya permintaan yang tertunda                                     |
+| Allow always | `always`   | Setujui permintaan tersebut dan simpan pola yang diusulkan alat untuk proyek     |
+| Reject       | `reject`   | Tolak permintaan tersebut dan setiap permintaan izin tertunda lainnya di sesi itu |
+
+Misalnya, memilih **Allow always** untuk `git status --short` dapat menyimpan prefiks shell yang mencakup perintah `git status` berikutnya:
+
+```text
+shell: git status * → allow
+```
+
+Persetujuan tersimpan adalah aturan `allow` yang tahan lama dan terbatas pada proyek. Aturan tersebut tidak pernah menggantikan `deny` yang dikonfigurasi. Alat memilih pola tersimpan yang diusulkan: beberapa mengusulkan `*`, shell mengusulkan prefiks perintah, pengambilan web mengusulkan situs URL (seperti `https://opencode.ai/*`), dan keahlian serta subagen mengusulkan ID mereka. Tinjau persetujuan yang luas dan hapus yang tidak lagi diperlukan.
+
+Klien dapat melampirkan umpan balik saat menolak. Klien non-interaktif harus memutuskan cara menangani permintaan persetujuan; aturan `deny` yang dikonfigurasi selalu tetap berlaku.
+
+## Kebijakan
+
+Sebuah [kebijakan](/policies) dapat menolak secara keras pemeriksaan izin setelah aturan ini dan persetujuan tersimpan berjalan. Kebijakan tersebut mengubah `allow` atau `ask` menjadi `deny` dan tidak pernah memberikan akses.
+
+```jsonc
+{
+  "policies": [{ "action": "tool.use", "resource": "shell:sudo *", "effect": "deny" }],
+}
+```
+
+Kebijakan global dan yang dikelola Console menggantikan konfigurasi proyek, yang merupakan cara organisasi memblokir perintah yang akan diizinkan repositori.

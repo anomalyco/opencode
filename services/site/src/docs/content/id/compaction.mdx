@@ -1,0 +1,241 @@
+---
+title: "Perangkuman"
+description: "Perangkuman meringkas percakapan lama, secara otomatis atau atas permintaan, agar sesi OpenCode dapat terus berjalan melewati batas konteks model."
+---
+
+Perangkuman menyediakan ruang dalam sesi panjang dengan mengganti percakapan lama dengan ringkasan, sehingga sesi dapat terus berjalan melewati batas konteks model.
+
+## Cara kerjanya
+
+Saat sesi mendekati batas konteks model, OpenCode merangkum seluruh percakapan saat ini. OpenCode juga mempertahankan percakapan terbaru, sekitar 15,000 token secara default, di samping ringkasan agar detail terbaru yang tepat tetap tersedia.
+
+```text
+before   [ system prompt ][ older conversation ............ ][ recent 15k ][ pending work ]
+request  [ system prompt ][ older conversation ............ ][ recent 15k ][ summary instructions ]
+after    [ system prompt ][ summary of older + recent ][ recent 15k ][ pending work ]
+```
+
+Mengirim percakapan lengkap memungkinkan permintaan ringkasan memakai ulang cache prompt permintaan normal saat penyedia mendukungnya. Perangkuman berikutnya memperbarui ringkasan yang ada dengan percakapan sejak titik pemeriksaan itu.
+
+## Memulai
+
+Perangkuman otomatis aktif secara default:
+
+```jsonc title="opencode.jsonc"
+{
+  "$schema": "https://opencode.ai/config.json",
+  "compaction": {
+    "auto": true,
+    "keep": { "tokens": 15000 },
+  },
+}
+```
+
+Perangkuman dapat menghilangkan sebagian detail. Naikkan `keep.tokens` saat detail terbaru yang tepat penting, atau minta perangkuman sendiri sebelum perangkuman otomatis.
+
+## Manual
+
+Minta perangkuman kapan saja, bahkan untuk riwayat pendek:
+
+```sh
+opencode api post /api/session/ses_example/compact --data '{}'
+```
+
+Perintah `api` menemukan dan mengautentikasi ke layanan latar belakang. Responsnya memastikan permintaan diterima; perintah ini tidak menunggu ringkasan. Ikuti event `session.compaction.*` untuk mengetahui kapan selesai. Lihat [referensi API](/build/api) untuk operasi lengkapnya.
+
+| Aturan | Perilaku |
+| --- | --- |
+| Waktu | Berjalan pada titik aman berikutnya, sebelum prompt yang masih menunggu. |
+| Pengulangan | Permintaan yang dibuat saat satu perangkuman masih tertunda digabung ke dalamnya. |
+| Otomatisasi | Berfungsi saat `compaction.auto` bernilai `false`. |
+
+Teruskan `id` agar percobaan ulang yang sama bersifat idempoten. Memakai ulang ID itu untuk permintaan berbeda mengembalikan konflik.
+
+```sh
+opencode api post /api/session/ses_example/compact --data '{"id":"msg_compact_once"}'
+```
+
+## Pengaturan
+
+Tambahkan `compaction` ke [berkas konfigurasi OpenCode](/config) mana pun:
+
+```jsonc title="opencode.jsonc"
+{
+  "$schema": "https://opencode.ai/config.json",
+  "compaction": {
+    "auto": false,
+    "keep": { "tokens": 24000 },
+    "buffer": "20%",
+  },
+}
+```
+
+| Bidang | Default | Perilaku |
+| --- | ---: | --- |
+| `auto` | `true` | Merangkum otomatis saat mendekati batas konteks, dan pulih sekali saat penyedia menolak permintaan karena terlalu panjang. Perangkuman manual selalu berfungsi. |
+| `background` | `true` | Menulis ringkasan lebih awal agar perangkuman otomatis tidak menunggunya. Lihat [Perangkuman latar belakang](#background-compaction). |
+| `keep.tokens` | `15000` | Perkiraan percakapan terbaru yang dipertahankan di samping ringkasan. Nilai lebih besar mempertahankan lebih banyak detail tetapi menyisakan lebih sedikit ruang untuk pekerjaan baru. |
+| `buffer` | `"15%"`, setidaknya 16k | Porsi jendela konteks model yang dibiarkan kosong. Perangkuman otomatis dimulai setelah percakapan mencapai sisanya. Nilai lebih besar melakukan perangkuman lebih awal. |
+
+`keep.tokens` menerima bilangan bulat non-negatif.
+
+### Buffer
+
+`buffer` adalah persentase jendela setiap model, jadi satu pengaturan berlaku untuk semua model:
+
+| Jendela model | `"buffer": "20%"` melakukan perangkuman pada |
+| ---: | ---: |
+| 128k | ~102k |
+| 1M | 800k |
+
+- Ini adalah ruang yang dibiarkan kosong, bukan titik mulai perangkuman: `"20%"` melakukan perangkuman saat 80% penuh.
+- Menerima `"1%"` hingga `"99%"`, termasuk desimal seperti `"12.5%"`.
+- Jumlah token seperti `20000` juga berfungsi. Jumlah yang sama merupakan porsi besar dari jendela kecil dan porsi kecil dari jendela besar.
+- Jumlah token yang setidaknya sebesar jendela model diabaikan dan default yang berlaku.
+
+### Jendela
+
+Jendela adalah batas input model (`limit.input`), dibatasi oleh batas konteksnya (`limit.context`). Model yang hanya memiliki salah satunya memakai nilai itu. Model yang tidak memiliki keduanya tidak memiliki perangkuman otomatis; OpenCode melakukan perangkuman sekali saat penyedia menolak permintaan karena terlalu panjang.
+
+Penimpaan batas dalam konfigurasi mengganti satu bidang setiap kali. Saat katalog menetapkan kedua batas, menaikkan `limit.context` saja membiarkan jendela pada batas input katalog, jadi atur `limit.input` juga:
+
+```jsonc title="opencode.jsonc"
+{
+  "providers": {
+    "openai": {
+      "models": {
+        "gpt-6.1-sol": {
+          "limit": { "context": 1050000, "input": 1000000 },
+        },
+      },
+    },
+  },
+}
+```
+
+## Model
+
+Secara default, OpenCode menulis ringkasan sendiri menggunakan model sesi. Atur `agents.compaction.model` untuk memakai model lain bagi ringkasan:
+
+```jsonc title="opencode.jsonc"
+{
+  "$schema": "https://opencode.ai/config.json",
+  "agents": {
+    "compaction": { "model": "anthropic/claude-sonnet-5-5" },
+  },
+}
+```
+
+Jika model itu tidak dapat diselesaikan, OpenCode kembali ke model sesi.
+
+## Perangkuman latar belakang
+
+OpenCode menulis ringkasan lebih awal, saat sesi terus berjalan, lalu menukarnya saat perangkuman tiba waktunya. Perangkuman otomatis dengan demikian tidak menjeda sesi untuk menulis ringkasan:
+
+```text
+60k tokens before the threshold   summary of the conversation so far starts in the background
+                                  the session keeps going; the summary is held, not applied
+threshold                         the held summary is swapped in; everything since it is kept as is
+```
+
+Pada jendela konteks kecil, penulisan ringkasan dimulai paling lambat di tengah antara respons pertama setelah perangkuman terakhir dan ambang.
+
+| Aturan | Perilaku |
+| --- | --- |
+| Biaya | Permintaan ringkasan memakai ulang cache prompt. Ringkasan yang tidak pernah dipakai, misalnya karena sesi berakhir sebelum ambang, tetap memakai token. |
+| Penantian | Jika ringkasan masih ditulis saat perangkuman tiba waktunya, sesi menunggu sampai selesai. |
+| Kembali | Perangkuman berjalan seperti biasa jika percakapan sejak ringkasan yang ditahan bertambah melewati sekitar 40% ambang, atau jika awal percakapan berubah. |
+| Dilewati | Tidak dipakai untuk perangkuman native. Tepat setelah berganti model, atau setelah jeda lebih lama dari masa hidup cache prompt, perangkuman dimulai dari respons berikutnya. |
+| Penyimpanan | Ringkasan yang ditahan berada di memori dan hilang saat mulai ulang. |
+
+Matikan untuk menulis ringkasan hanya saat perangkuman tiba waktunya:
+
+```jsonc title="opencode.jsonc"
+{
+  "$schema": "https://opencode.ai/config.json",
+  "compaction": {
+    "background": false,
+  },
+}
+```
+
+## Penyedia
+
+Sebagian penyedia dapat melakukan perangkuman percakapan di sisi mereka. Aktifkan per penyedia atau model dengan `settings.compaction`:
+
+```jsonc title="opencode.jsonc"
+{
+  "$schema": "https://opencode.ai/config.json",
+  "providers": {
+    "openai": {
+      "settings": { "compaction": { "type": "native" } },
+      "models": {
+        "gpt-6.1-sol": { "settings": { "compaction": { "type": "summary" } } },
+      },
+    },
+  },
+}
+```
+
+Pengaturan model menimpa pengaturan penyedia. `native` memakai perangkuman penyedia; `summary` memakai perangkuman OpenCode sendiri.
+
+Dengan perangkuman native, OpenCode mengirim percakapan ke endpoint perangkuman penyedia. Penyedia mengembalikan item terenkripsi yang buram sebagai pengganti percakapan lama. Pesan dan lampiran terbaru Anda, hingga `keep.tokens`, dipertahankan di sampingnya:
+
+```text
+before   [ older conversation ........................ ][ recent user messages ]
+after    [ encrypted checkpoint + recent user messages ]
+```
+
+| Topik | Perilaku |
+| --- | --- |
+| Dukungan | Model OpenAI Responses. Dukungan bergantung pada deployment dan model. |
+| Ambang | Pengaturan `auto` dan `buffer` yang sama dengan perangkuman ringkasan. Permintaan manual juga berfungsi. |
+| Portabilitas | Titik pemeriksaan terenkripsi hanya berfungsi dengan penyedia dan model yang sama. Jika Anda berganti model, sesi berlanjut dari percakapan asli. |
+| Terlalu panjang | Jika penyedia menolak perangkuman karena terlalu panjang, OpenCode mencobanya lagi dengan permintaan lebih kecil. OpenCode tidak beralih ke ringkasan. |
+
+## Ringkasan
+
+Ringkasan disusun terstruktur agar agen lain dapat melanjutkan pekerjaan darinya:
+
+```md
+## Objective
+Finish the authentication migration.
+
+## Next Move
+- Update the callback handler.
+- Verify the login flow.
+```
+
+Ringkasan mencakup tujuan dan persyaratan, keputusan, pekerjaan yang selesai dan aktif, penghambat dan langkah berikutnya, serta berkas terkait. Dalam percakapan terbaru yang dipertahankan di sampingnya, output alat yang panjang dipersingkat dan data lampiran diganti dengan deskripsi singkat.
+
+Setelah perangkuman, versi terkini berkas instruksi Anda menjadi dasar sesi; lihat [Instruksi](/instructions).
+
+## Batasan
+
+| Batasan | Hasil |
+| --- | --- |
+| Model | Perangkuman ringkasan mematuhi `agents.compaction.model`; jika tidak, memakai model sesi. Perangkuman native selalu memakai model sesi. |
+| Riwayat | Perangkuman memerlukan percakapan lama untuk diganti. Perangkuman tidak dapat membuat ruang saat permintaan sebagian besar berupa instruksi tetap dan skema alat. |
+| Ukuran | Jika percakapan yang akan dirangkum sendiri terlalu panjang, OpenCode mengirim versi teks yang dipersingkat dan mungkin menghilangkan pertukaran paling lama. |
+| Pemulihan | Permintaan yang ditolak karena terlalu panjang dirangkum lalu dicoba lagi sekali. Penolakan kedua dikembalikan sebagai error. |
+| Penyimpanan | Pesan sebelumnya tetap disimpan meskipun tidak lagi dikirim ke model. |
+
+Misalnya, perangkuman tidak dapat membantu di sini:
+
+```text
+128k context = 120k fixed instructions and tools + 8k conversation
+```
+
+## Migrasi
+
+V1 memakai perilaku tail-turn dan pruning. V2 memakai ringkasan dan `compaction.keep.tokens`:
+
+```jsonc
+{
+  "compaction": {
+    "keep": { "tokens": 15000 }
+  }
+}
+```
+
+Pengaturan dan perilaku di halaman ini berlaku untuk V2.

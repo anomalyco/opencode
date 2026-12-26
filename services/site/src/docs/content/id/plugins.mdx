@@ -1,0 +1,176 @@
+---
+title: "Plugin"
+description: "Tambahkan paket npm atau direktori plugin lokal ke OpenCode di opencode.json, dan aktifkan atau nonaktifkan plugin berdasarkan ID atau wildcard."
+---
+
+Tambahkan paket terbitan, paket berversi, paket scoped, atau direktori plugin lokal ke `opencode.json(c)`.
+
+## Konfigurasi
+
+```jsonc title="opencode.jsonc"
+{
+  "$schema": "https://opencode.ai/config.json",
+  "plugins": [
+    "opencode-acme-plugin",
+    "opencode-acme-plugin@1.2.0",
+    "@acme/opencode-plugin",
+    "./plugins/local",
+    "../shared/plugin",
+    "/absolute/path/plugin",
+    "file:///home/me/plugins/local",
+    {
+      "package": "@acme/opencode-plugin",
+      "options": {
+        "agent": "reviewer",
+        "strict": true,
+      },
+    },
+  ],
+}
+```
+
+Jalur relatif diselesaikan dari berkas konfigurasi yang berisi entri tersebut.
+
+Jalur lokal yang dikonfigurasi harus berupa direktori. Jalur ke satu berkas akan dilewati. Lihat
+[Pemuatan](/build/plugins#load) untuk cara OpenCode menemukan setiap bagian dalam direktori.
+
+Array plugin dari berkas konfigurasi yang berlaku diterapkan dari prioritas terendah ke tertinggi, bukan saling
+menggantikan.
+
+```text
+~/.config/opencode/opencode.jsonc
+./opencode.jsonc
+./.opencode/opencode.jsonc
+```
+
+## Penemuan
+
+OpenCode juga memuat berkas `.ts` dan `.js` langsung serta direktori paket plugin yang berada tepat di dalam setiap
+direktori `.opencode/plugins/` yang ditemukan.
+
+```text
+.opencode/
+└── plugins/
+    ├── concise.ts
+    ├── reviewer.js
+    └── acme-package/
+```
+
+Plugin global menggunakan tata letak penemuan yang sama di bawah direktori konfigurasi OpenCode.
+
+```text
+~/.config/opencode/plugins/
+```
+
+Direktori `plugins/` di samping `opencode.json(c)` akar proyek tidak ditemukan secara otomatis; konfigurasikan
+direktori plugin-nya secara eksplisit atau pindahkan ke bawah `.opencode/`.
+
+```jsonc title="opencode.jsonc"
+{
+  "plugins": ["./plugins/local"]
+}
+```
+
+## Kontrol
+
+Entri plugin diproses secara berurutan. Awali ID atau wildcard dengan `-` untuk menonaktifkannya, gunakan `*` untuk
+semua plugin, dan gunakan `.*` untuk mencocokkan prefiks ID. ID yang muncul kemudian mengaktifkan kembali sebuah
+plugin.
+
+```jsonc title="opencode.jsonc"
+{
+  "plugins": ["*", "-opencode.provider.*", "opencode.provider.openai", "-acme.reviewer"]
+}
+```
+
+Untuk menonaktifkan pemberitahuan yang ditambahkan ke fork baru, tambahkan `"-opencode.fork-notice"` ke `plugins`.
+
+Dua plugin bawaan mengabaikan penghapusan agar repositori tidak dapat menonaktifkan penegakan
+[kebijakan](/policies): `opencode.config.policy` dan
+`opencode.provider.opencode`, koneksi Console yang mengirimkan kebijakan
+organisasi.
+
+## Kelola
+
+Instal, daftar, periksa, perbarui, atau hapus plugin paket global dengan CLI.
+
+```sh
+opencode plugin add opencode-acme-plugin@1.2.0
+opencode plugin list
+opencode plugin list --builtin
+opencode plugin check
+opencode plugin update
+opencode plugin update opencode-acme-plugin
+opencode plugin remove opencode-acme-plugin@1.2.0
+```
+
+`plugin check` memeriksa pembaruan untuk plugin paket server, khusus GUI, dan khusus TUI. `plugin update` memperbarui
+setiap paket yang tidak mutakhir; berikan target paket yang dikonfigurasi untuk memeriksa atau memperbarui hanya paket
+tersebut. Plugin lokal dan revisi paket persis dilewati.
+
+Paket memperbarui dirinya sendiri saat menentukan sumber yang diikuti: `name@latest`, rentang versi seperti
+`name@^1.2.0`, `name@~1.2.0`, `name@1.x` atau `name@>=1.2.0 <2`, cabang Git seperti `github:acme/plugin#main`, atau
+rentang `semver:` Git. OpenCode memeriksanya saat mulai dan setiap 24 jam, menginstal versi yang lebih baru, lalu
+memuat ulangnya. Rentang hanya berpindah ke versi di dalamnya. Jika versi baru gagal dimuat, versi sebelumnya terus
+berjalan dan tetap terinstal.
+
+Nama polos (`name`) atau repositori (`github:acme/plugin`) tetap pada versi yang diinstalnya. Hal yang sama berlaku
+untuk tag npm lain seperti `name@next` dan tag Git. `plugin check` tetap melaporkan pembaruannya dan `plugin update`
+menginstalnya. Versi persis dan hash commit dipatok.
+
+Instalasi paket menerima nama npm dengan versi, tag, atau rentang, serta spesifikasi paket Git yang kompatibel dengan
+npm. Repositori Git dapat menggunakan pintasan hosting, HTTPS, atau SSH, termasuk repositori privat yang tersedia
+melalui kredensial Git Anda yang sudah ada.
+
+```sh
+opencode plugin add @acme/opencode-plugin@latest
+opencode plugin add github:acme/opencode-plugin
+opencode plugin add git+ssh://git@github.com/acme/opencode-plugin.git#main
+opencode plugin add 'github:acme/plugins#main::path:packages/opencode-plugin'
+```
+
+Cabang, tag, hash commit lengkap, dan selektor subdirektori repositori `::path:` milik npm didukung. Konfigurasikan
+jalur lokal secara langsung; target tarball dan alias npm tidak diterima oleh `plugin add`.
+
+## Muat ulang
+
+Perubahan di direktori konfigurasi yang dipantau dimuat ulang secara otomatis. Saat mulai, server langsung memuat
+plugin paket yang di-cache, menginstal paket yang hilang di latar belakang, dan memeriksa pembaruan plugin npm serta
+Git yang tidak dipatok. Versi npm persis dan hash commit Git lengkap tetap dipatok. Perubahan pada dependensi lokal
+yang tidak dipantau mungkin masih memerlukan memulai ulang OpenCode.
+
+```sh
+touch .opencode/plugins/concise/index.ts
+opencode service restart
+```
+
+## Desktop
+
+Plugin yang mengekspor `./gui-experimental` yang menunjuk ke `plugin.toml` juga menambahkan panel, perintah, atau
+pengaturan ke OpenCode Desktop. Aplikasi memuat plugin GUI dari `opencode.json(c)` global Anda, dari berkas
+`opencode.json(c)` proyek lokal yang aktif setelah Anda menyetujuinya, dan dari folder lokal seperti
+`~/.config/opencode/plugins`.
+
+```jsonc title="~/.config/opencode/opencode.jsonc"
+{
+  "plugins": ["opencode-acme-plugin"],
+}
+```
+
+**Settings > Extensions > Plugins** mencantumkannya saat server milik aplikasi dipilih. Sakelar plugin hanya
+menonaktifkan UI desktop-nya, dan **Reload** memuatnya kembali setelah kegagalan. Untuk menonaktifkan seluruh plugin,
+tambahkan `-` dan ID-nya ke `plugins`, misalnya `"-acme"`.
+
+## Terminal
+
+Plugin khusus TUI dikonfigurasi secara terpisah dan tetap aktif saat terhubung ke server jarak jauh.
+
+```json title="cli.json"
+{
+  "plugins": ["opencode-acme-cli"]
+}
+```
+
+<Card title="Build a plugin" href="/build/plugins">
+  Buat plugin yang menambahkan alat, hook, integrasi, perintah, agen, dan perilaku lainnya.
+</Card>
