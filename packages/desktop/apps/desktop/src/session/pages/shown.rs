@@ -506,6 +506,11 @@ impl crate::App {
         changed
     }
 
+    /// Pages the session's server transcript one step older for the ↑ history window.
+    pub(crate) fn history_request_older(&mut self, id: &str, tx: &mut rune::Tx) -> bool {
+        self.step_history(id, HistoryEvent::NearTop { now: Instant::now() }, tx)
+    }
+
     /// Adopts a sole-owner `OwnedPage` delivered from `pool.results` with zero-clone move,
     /// preserving full `open_now` initialization when a restored/imported routed session lands its
     /// first page before `read_shown_session` runs, and upgrading speculative prefetches.

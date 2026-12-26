@@ -44,6 +44,16 @@ pub trait SuggestionsHost {
     /// Sent prompt history store used by ↑/↓ recall and Shift+↑ history search.
     fn prompts(&self) -> &PromptHistory;
 
+    /// The session whose sent prompts ↑/↓ recall and the history list shows; `None` off a
+    /// session page, which recalls nothing.
+    fn prompt_scope(&self) -> Option<String> {
+        None
+    }
+
+    /// Requests the next older transcript page for the session when the ↑ walk nears its
+    /// window's end; hosts without server history ignore it.
+    fn request_older_history(&mut self, _tx: &mut Tx) {}
+
     /// Whether the composer is currently in shell (`!`) mode.
     fn shell_mode(&self) -> bool {
         false
@@ -246,7 +256,8 @@ fn apply_suggestion(host: &mut dyn SuggestionsHost, effect: Effect, tx: &mut Tx)
         }
         Effect::Preview(id) => {
             let shell = host.shell_mode();
-            if let Some(entry) = history_index(&id).and_then(|i| host.prompts().entries(shell).get(i).cloned()) {
+            let scope = host.prompt_scope();
+            if let Some(entry) = history_index(&id).and_then(|i| host.prompts().entries(scope.as_deref(), shell).get(i).cloned()) {
                 put_end(&entry, host.composer_mut());
                 // Show the beginning of each previewed prompt (`editor.tsx:125-133`).
                 tx.scroll_to_instant("editor-scroll", 0.0, 0.0);
@@ -254,7 +265,8 @@ fn apply_suggestion(host: &mut dyn SuggestionsHost, effect: Effect, tx: &mut Tx)
         }
         Effect::Apply { index, caret } => {
             let shell = host.shell_mode();
-            if let Some(entry) = host.prompts().entries(shell).get(index).cloned() {
+            let scope = host.prompt_scope();
+            if let Some(entry) = host.prompts().entries(scope.as_deref(), shell).get(index).cloned() {
                 let caret = caret.unwrap_or(entry.text.len());
                 entry.put(host.composer_mut(), caret);
                 tx.follow_edge();
@@ -576,7 +588,18 @@ fn history_key_in(
     if !session_view::composer::history::can_step(up, len, caret, browsing) {
         return false;
     }
-    let entries = host.prompts().entries(host.shell_mode()).len();
+    let scope = host.prompt_scope();
+    let entries = host.prompts().entries(scope.as_deref(), host.shell_mode()).len();
+    let want_older = up
+        && !host.shell_mode()
+        && match &host.suggest().state {
+            Popover::Browsing { index, .. } => *index + 1 == 40 || *index + 1 >= entries,
+            Popover::Closed => entries == 0,
+            _ => false,
+        };
+    if want_older {
+        host.request_older_history(tx);
+    }
     let draft = {
         let composer = host.composer();
         Saved { entry: Entry::of(composer), caret }
@@ -599,7 +622,8 @@ pub fn history_key<H: SuggestionsHost + 'static>(host: &mut H, ev: &KeyEvent, tx
 
 /// Shift+↑: the history list over an empty draft, its newest entry previewed.
 fn open_history(host: &dyn SuggestionsHost, tx: &mut Tx, schedule: fn(&mut Tx)) -> bool {
-    if host.suggest().state.is_open() || host.prompts().entries(host.shell_mode()).is_empty() || !host.composer().text.is_empty() {
+    let scope = host.prompt_scope();
+    if host.suggest().state.is_open() || host.prompts().entries(scope.as_deref(), host.shell_mode()).is_empty() || !host.composer().text.is_empty() {
         return false;
     }
     // Hold the empty editor's height while previewing a prompt. Read it

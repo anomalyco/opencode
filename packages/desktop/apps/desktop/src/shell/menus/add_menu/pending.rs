@@ -107,6 +107,8 @@ impl App {
                 .shown_server()
                 .is_none_or(|sv| crate::servers::runtime::same_peer_key(sv, &active));
         self.tabs[idx] = crate::tabs::Tab::session_on(session, active, "", directory);
+        // File any command-send prompts stashed while the draft had no session id yet.
+        self.kernel.slots.get_mut(&crate::prompt_history::PROMPTS).drain_pending_into(session);
         if was_shown {
             crate::view::sidebar::rows::start_at_top(self, tx);
         }

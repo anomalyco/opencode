@@ -202,7 +202,8 @@ pub(crate) fn history_key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
         return false;
     }
     let shell = shell_mode(s, true);
-    let has_entries = !s.kernel.slots.get(&crate::prompt_history::PROMPTS).entries(shell).is_empty();
+    let scope = s.active_session_id().map(str::to_owned);
+    let has_entries = !s.kernel.slots.get(&crate::prompt_history::PROMPTS).entries(scope.as_deref(), shell).is_empty();
     let (open, browsing) = {
         let st = &s.kernel.slots.get(&SUGGEST).state;
         (st.is_open(), matches!(st, machine::Popover::Browsing { .. }))
