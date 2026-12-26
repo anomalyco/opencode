@@ -260,9 +260,7 @@ impl SpeechProtocol for XaiSpeechProtocol {
         if !native.is_empty() {
             deep_merge_json(&mut body, native);
         }
-        if let Some(overlay) = request.http.body_object()? {
-            deep_merge_json(&mut body, overlay.clone());
-        }
+        request.http.merge_body_into(&mut body)?;
         Ok(MediaBody::json(body))
     }
 
@@ -305,14 +303,13 @@ impl SpeechProtocol for XaiSpeechProtocol {
                             };
                             match decoded {
                                 Ok((audio, events)) => {
-                                    let finish = finish_audio(
-                                        &route_id,
-                                        vec![audio],
-                                        desc,
-                                        None,
-                                        None,
-                                        None,
-                                    );
+                                    let chunks = if audio.is_empty() {
+                                        Vec::new()
+                                    } else {
+                                        vec![audio]
+                                    };
+                                    let finish =
+                                        finish_audio(&route_id, chunks, desc, None, None, None);
                                     let mut pending: VecDeque<SpeechEvent> = events.into();
                                     match pending.pop_front() {
                                         Some(first) => {

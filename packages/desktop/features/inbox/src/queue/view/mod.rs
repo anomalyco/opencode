@@ -26,7 +26,7 @@ use rune::{El, Key, KeyEvent, Tx, col, el, row as hrow, text};
 use super::QueueHost;
 use super::drag;
 use super::machine::Queue;
-pub(crate) use label::row_label;
+pub(crate) use label::{row_label, row_label_from_parts};
 use label::{QueueRow, format_counts};
 pub use label::{Preview, Row, RowLabel, pending_label};
 pub use reveal::RowReveals;

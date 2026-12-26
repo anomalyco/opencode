@@ -8,11 +8,14 @@ use crate::provider::{AuthSource, Provider};
 pub(crate) const DEFAULT_CHAT_BASE_URL: &str = "https://opencode.ai/inference/openai/v1";
 pub(crate) const DEFAULT_MESSAGES_BASE_URL: &str = "https://opencode.ai/inference/anthropic/v1";
 pub(crate) const DEFAULT_GOOGLE_BASE_URL: &str = "https://opencode.ai/inference/google/v1beta";
+#[cfg(any(feature = "image", feature = "video"))]
 pub(crate) const DEFAULT_XAI_BASE_URL: &str = "https://opencode.ai/inference/xai/v1";
+#[cfg(feature = "video")]
 pub(crate) const DEFAULT_MINIMAX_VIDEO_BASE_URL: &str = "https://opencode.ai/inference/minimax";
 #[cfg(feature = "video")]
 pub(crate) const DEFAULT_BYTEPLUS_VIDEO_BASE_URL: &str =
     "https://opencode.ai/inference/byteplus/api/v3";
+#[cfg(feature = "decision")]
 pub(crate) const DEFAULT_SYSTEM_ONE_BASE_URL: &str = "https://opencode.ai/inference/systemone/v1";
 
 define_provider_handle! {

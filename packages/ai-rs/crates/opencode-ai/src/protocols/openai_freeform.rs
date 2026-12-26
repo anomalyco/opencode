@@ -5,6 +5,7 @@ use std::collections::BTreeMap;
 
 use serde_json::{Map, Value};
 
+use crate::protocols::prepare::tools_update;
 use crate::protocols::shared::flatten_tools;
 use crate::schema::options::{FreeformFormat, NativeMetadata};
 use crate::schema::request::Request;
@@ -86,7 +87,7 @@ pub fn resolve(tool: &ToolDefinition, formats: &[FreeformFormat]) -> Option<Cust
         .iter()
         .filter_map(|f| value_rule(&f.schema))
         .collect();
-    if rules.len() != fields.len() || (!lark && !matches!(freeform, Freeform::Text)) {
+    if rules.len() != fields.len() || (!lark && !matches!(freeform, Freeform::Text { .. })) {
         return None;
     }
 
@@ -103,7 +104,7 @@ pub fn resolve(tool: &ToolDefinition, formats: &[FreeformFormat]) -> Option<Cust
     })
 }
 
-/// Resolve all custom tools in `request`, keyed by flattened tool name.
+/// Resolve all custom tools in `request`, including ones added mid-conversation, keyed by flattened tool name.
 pub fn tools(request: &Request) -> BTreeMap<String, CustomToolSpec> {
     let caps = request.model.capabilities();
     let formats = caps
@@ -115,8 +116,19 @@ pub fn tools(request: &Request) -> BTreeMap<String, CustomToolSpec> {
     if formats.is_empty() {
         return BTreeMap::new();
     }
-    flatten_tools(&request.tools)
-        .into_iter()
+    let mut added = request
+        .messages
+        .iter()
+        .filter_map(tools_update)
+        .flat_map(|changes| changes.add.iter())
+        .peekable();
+    let flat = if added.peek().is_none() {
+        flatten_tools(&request.tools)
+    } else {
+        let entries: Vec<_> = request.tools.iter().chain(added).cloned().collect();
+        flatten_tools(&entries)
+    };
+    flat.into_iter()
         .filter_map(|tool| resolve(&tool, formats).map(|spec| (tool.name, spec)))
         .collect()
 }
@@ -130,12 +142,12 @@ pub fn grammar(custom: &CustomToolSpec) -> Option<CustomGrammar> {
         });
     }
     match &custom.format {
-        Freeform::Text => None,
-        Freeform::Regex { pattern } => Some(CustomGrammar {
+        Freeform::Text { .. } => None,
+        Freeform::Regex { pattern, .. } => Some(CustomGrammar {
             syntax: "regex",
             definition: pattern.clone(),
         }),
-        Freeform::Lark { grammar } => Some(CustomGrammar {
+        Freeform::Lark { grammar, .. } => Some(CustomGrammar {
             syntax: "lark",
             definition: grammar.clone(),
         }),
@@ -271,7 +283,7 @@ fn value_rule(schema: &Map<String, Value>) -> Option<String> {
         Some("boolean") => Some("(\"true\" | \"false\")".into()),
         Some("number") => Some("/-?(?:0|[1-9][0-9]*)(?:\\.[0-9]+)?(?:[eE][+-]?[0-9]+)?/".into()),
         Some("string") => {
-            Some("/\"(?:[^\"\\\\\\x00-\\x1f]|\\\\[\"\\\\/bfnrt]|\\\\u[0-9a-fA-F]{4})*\"/".into())
+            Some("/\"(?:[^\"\\\\\\x00-\\x1f]|\\\\[\"\\\\\\/bfnrt]|\\\\u[0-9a-fA-F]{4})*\"/".into())
         }
         Some("integer") => {
             let low = minimum(schema);
@@ -378,11 +390,11 @@ fn describe(field: &str, fields: &[OptionField]) -> String {
 
 fn line_grammar(fields: &[OptionField], rules: &[String], format: &Freeform) -> String {
     let body = match format {
-        Freeform::Text => "ff_body",
+        Freeform::Text { .. } => "ff_body",
         Freeform::Regex { .. } | Freeform::Lark { .. } => "fb_start",
     };
     let plain = match format {
-        Freeform::Text => "ff_plain",
+        Freeform::Text { .. } => "ff_plain",
         Freeform::Regex { .. } | Freeform::Lark { .. } => body,
     };
     let has_req = fields.iter().any(|f| f.required);
@@ -410,17 +422,15 @@ fn line_grammar(fields: &[OptionField], rules: &[String], format: &Freeform) -> 
         format!("ff_pair: {}", pairs.join(" | ")),
     ];
     match format {
-        Freeform::Text => {
+        Freeform::Text { .. } => {
             lines.push("ff_body: /[\\s\\S]+/".into());
             lines.push(format!("ff_plain: /{}/", not_starting_with(PREFIX)));
         }
-        Freeform::Regex { pattern } => {
-            let escaped = pattern.replace('/', "\\/");
-            lines.push(format!("fb_start: /{escaped}/"));
+        Freeform::Regex { pattern, .. } => {
+            lines.push(format!("fb_start: /{}/", escape_lark_regex(pattern)));
         }
-        Freeform::Lark { grammar } => {
-            let renamed = grammar.replacen("start:", "fb_start:", 1);
-            lines.push(renamed);
+        Freeform::Lark { grammar, .. } => {
+            lines.push(rename_lark_start(grammar));
         }
     }
     lines.join("\n")
@@ -453,9 +463,159 @@ fn escape_regex(c: char) -> String {
 }
 
 fn escape_class(c: char) -> String {
-    if "\\]^-".contains(c) {
+    if "\\]^-/".contains(c) {
         format!("\\{c}")
     } else {
         c.to_string()
+    }
+}
+
+fn escape_lark_regex(pattern: &str) -> String {
+    let mut out = String::with_capacity(pattern.len());
+    let mut prev_backslash = false;
+    for ch in pattern.chars() {
+        if ch == '/' && !prev_backslash {
+            out.push('\\');
+        }
+        out.push(ch);
+        prev_backslash = ch == '\\';
+    }
+    out
+}
+
+fn rename_lark_start(grammar: &str) -> String {
+    let mut offset = 0;
+    for line in grammar.split_inclusive('\n') {
+        let trimmed = line.trim_start_matches([' ', '\t']);
+        let indent_len = line.len() - trimmed.len();
+        if let Some(after_start) = trimmed.strip_prefix("start")
+            && after_start.trim_start_matches([' ', '\t']).starts_with(':')
+        {
+            let insert_at = offset + indent_len;
+            let mut out = String::with_capacity(grammar.len() + 3);
+            out.push_str(&grammar[..insert_at]);
+            out.push_str("fb_");
+            out.push_str(&grammar[insert_at..]);
+            return out;
+        }
+        offset += line.len();
+    }
+    grammar.to_owned()
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::*;
+    use crate::api::Api;
+    use crate::provider::Provider;
+    use crate::schema::messages::{Message, SystemMessage};
+    use crate::schema::options::Capabilities;
+    use crate::schema::tools::ToolChanges;
+
+    const ALL_FORMATS: &[FreeformFormat] = &[
+        FreeformFormat::Text,
+        FreeformFormat::Lark,
+        FreeformFormat::Regex,
+    ];
+
+    fn tool_with_options(format: Freeform) -> ToolDefinition {
+        ToolDefinition::new(
+            "run",
+            "Run code",
+            json!({
+                "type": "object",
+                "properties": {
+                    "code": { "type": "string" },
+                    "cwd": { "type": "string" }
+                },
+                "required": ["code"]
+            }),
+        )
+        .freeform(format.field("code"))
+    }
+
+    #[test]
+    fn escapes_slashes_in_plain_prefix_and_string_option_rule() {
+        let spec = resolve(&tool_with_options(Freeform::text()), ALL_FORMATS).unwrap();
+        let grammar = spec.options.unwrap().grammar.unwrap();
+        assert!(
+            grammar.contains(r#"/"(?:[^"\\\x00-\x1f]|\\["\\\/bfnrt]|\\u[0-9a-fA-F]{4})*"/"#),
+            "unexpected string option rule in:\n{grammar}"
+        );
+        assert!(
+            grammar.contains(
+                r"ff_plain: /(?:[^\/]|\/[^\/]|\/\/[^ ]|\/\/ [^@]|\/\/ @[^o]|\/\/ @o[^p]|\/\/ @op[^t]|\/\/ @opt[^i]|\/\/ @opti[^o]|\/\/ @optio[^n]|\/\/ @option[^s]|\/\/ @options[^:])[\s\S]*|\/|\/\/|\/\/ |\/\/ @|\/\/ @o|\/\/ @op|\/\/ @opt|\/\/ @opti|\/\/ @optio|\/\/ @option|\/\/ @options/"
+            ),
+            "unexpected ff_plain rule in:\n{grammar}"
+        );
+    }
+
+    #[test]
+    fn regex_body_does_not_double_escape_slashes() {
+        let spec = resolve(
+            &tool_with_options(Freeform::regex(r"a/b\/c\\/d")),
+            ALL_FORMATS,
+        )
+        .unwrap();
+        let grammar = spec.options.unwrap().grammar.unwrap();
+        assert_eq!(grammar.lines().last(), Some(r"fb_start: /a\/b\/c\\/d/"));
+    }
+
+    #[test]
+    fn lark_body_renames_only_first_line_start_rule() {
+        let body = "restart: \"x\"\nstarter: \"y\"\n  \tstart \t: restart\nstart: starter";
+        let spec = resolve(&tool_with_options(Freeform::lark(body)), ALL_FORMATS).unwrap();
+        let grammar = spec.options.unwrap().grammar.unwrap();
+        let tail: Vec<_> = grammar.lines().skip(3).collect();
+        assert_eq!(
+            tail,
+            [
+                "restart: \"x\"",
+                "starter: \"y\"",
+                "  \tfb_start \t: restart",
+                "start: starter",
+            ]
+        );
+    }
+
+    #[test]
+    fn tools_includes_mid_conversation_additions_and_overrides() {
+        let model = Provider::builder("test")
+            .base_url("https://example.invalid")
+            .api(Api::custom_language("test", |_| unreachable!()))
+            .capabilities(Capabilities {
+                freeform_tools: Some(ALL_FORMATS.to_vec()),
+                ..Capabilities::default()
+            })
+            .build_builtin()
+            .try_model("test-model")
+            .unwrap();
+
+        let schema = json!({
+            "type": "object",
+            "properties": { "code": { "type": "string" } },
+            "required": ["code"]
+        });
+        let initial = ToolDefinition::new("run", "Run", schema.clone()).freeform(Freeform::text());
+        let added =
+            ToolDefinition::new("patch", "Patch", schema.clone()).freeform(Freeform::text());
+        let replaced = ToolDefinition::new("run", "Run JSON", schema);
+
+        let mut request = Request::prompt(model, "hi");
+        request.tools = vec![initial.into()];
+        request.messages.push(Message::System(SystemMessage {
+            content: Vec::new(),
+            effort: None,
+            tools: Some(ToolChanges {
+                add: vec![added.into(), replaced.into()],
+                remove: Vec::new(),
+            }),
+        }));
+
+        let resolved = tools(&request);
+        let names: Vec<&str> = resolved.keys().map(String::as_str).collect();
+        assert_eq!(names, ["patch"]);
     }
 }

@@ -1,5 +1,5 @@
 //! Bundled models.dev provider catalogs (`catalog/openai.json`, `catalog/opencode.json`,
-//! `catalog/anthropic.json`) synchronized via `packages/ai-rs/script/sync-catalog.ts`.
+//! `catalog/anthropic.json`) synchronized via `bun run --cwd packages/ai catalog`.
 
 use std::collections::BTreeMap;
 

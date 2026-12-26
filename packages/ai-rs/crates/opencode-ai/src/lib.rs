@@ -68,21 +68,7 @@ mod websocket_pool_unit_tests;
 
 /// Reusable public wire API constructors matching `@opencode/ai/apis`.
 pub mod apis {
-    #[cfg(any(
-        feature = "alibaba",
-        feature = "amazon-bedrock",
-        feature = "anthropic",
-        feature = "anthropic-compatible",
-        feature = "azure",
-        feature = "cloudflare-ai-gateway",
-        feature = "google-vertex",
-        feature = "meta",
-        feature = "minimax",
-        feature = "moonshot",
-        feature = "opencode",
-        feature = "vercel-ai-gateway",
-        feature = "zai-coding-plan"
-    ))]
+    #[cfg(proto_anthropic_messages)]
     pub use crate::protocols::anthropic_messages::api as messages;
     #[cfg(feature = "amazon-bedrock")]
     pub use crate::protocols::bedrock_converse::api as converse;
@@ -92,53 +78,11 @@ pub mod apis {
     pub use crate::protocols::gemini::api as gemini;
     #[cfg(feature = "google")]
     pub use crate::protocols::google_interactions::api as google_interactions;
-    #[cfg(feature = "mistral")]
+    #[cfg(any(feature = "mistral", feature = "google-vertex"))]
     pub use crate::protocols::mistral_chat::api as mistral_chat;
-    #[cfg(any(
-        feature = "alibaba",
-        feature = "amazon-bedrock",
-        feature = "cloudflare-ai-gateway",
-        feature = "digitalocean",
-        feature = "meta",
-        feature = "minimax",
-        feature = "moonshot",
-        feature = "openai-compatible",
-        feature = "openrouter",
-        feature = "venice",
-        feature = "vercel-ai-gateway",
-        feature = "xai",
-        feature = "zai-coding-plan"
-    ))]
+    #[cfg(proto_open_responses)]
     pub use crate::protocols::open_responses::api as responses;
-    #[cfg(any(
-        feature = "alibaba",
-        feature = "amazon-bedrock",
-        feature = "azure",
-        feature = "baseten",
-        feature = "cerebras",
-        feature = "cloudflare-ai-gateway",
-        feature = "cloudflare-workers-ai",
-        feature = "cohere",
-        feature = "deepinfra",
-        feature = "deepseek",
-        feature = "digitalocean",
-        feature = "fireworks",
-        feature = "google-vertex",
-        feature = "groq",
-        feature = "meta",
-        feature = "minimax",
-        feature = "moonshot",
-        feature = "openai",
-        feature = "openai-compatible",
-        feature = "opencode",
-        feature = "openrouter",
-        feature = "togetherai",
-        feature = "venice",
-        feature = "vercel-ai-gateway",
-        feature = "xai",
-        feature = "zai",
-        feature = "zai-coding-plan"
-    ))]
+    #[cfg(proto_openai_chat)]
     pub use crate::protocols::openai_chat::api as chat_completions;
     #[cfg(feature = "embedding")]
     pub use crate::protocols::openai_embeddings::api as openai_embeddings;

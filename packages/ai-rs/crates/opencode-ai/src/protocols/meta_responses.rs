@@ -225,7 +225,7 @@ impl DialectAdapter for MetaResponsesAdapter {
                 );
                 synth.insert("output_index".into(), Value::Number((index as u64).into()));
                 synth.insert("item".into(), Value::Object(item_obj.clone()));
-                state.normalize_event(&mut synth);
+                state.normalize_event(&mut synth)?;
                 let Some(norm_item) = synth.get("item").and_then(Value::as_object) else {
                     continue;
                 };

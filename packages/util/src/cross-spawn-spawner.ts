@@ -709,6 +709,15 @@ export const CaptureDeadline = Context.Reference<Duration.Input>("@opencode/Cros
   defaultValue: () => "1 second",
 })
 
+/** Spawns a process through `cross-spawn` for callers that need a raw `ChildProcess` (such as Windows `.cmd`/`.bat` launchers). */
+export function spawn(
+  command: string,
+  args: readonly string[],
+  options: NodeChildProcess.SpawnOptions,
+): NodeChildProcess.ChildProcess {
+  return launch(command, args, options)
+}
+
 export const node = makeGlobalNode({ service: ChildProcessSpawner, layer, deps: [filesystem, path] })
 
 export * as CrossSpawnSpawner from "./cross-spawn-spawner.js"

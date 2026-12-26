@@ -8,11 +8,11 @@ use std::borrow::Cow;
 use serde::Deserialize;
 use serde_json::{Map, Value};
 
-use crate::classify::{ProviderFailureInput, classify_provider_failure, reported_code};
 use crate::error::{
-    AiError, AiErrorReason, NetworkDelivery, NetworkPhase, NetworkRecovery, ProviderProblem,
-    Result, TransportOperation, TransportType,
+    AiError, AiErrorReason, NetworkDelivery, NetworkPhase, NetworkRecovery, Result,
+    TransportOperation, TransportType,
 };
+use crate::protocols::open_responses::{error_detail, provider_failure};
 use crate::transport::websocket::{
     ChannelCheckpoint, ChannelCreate, ChannelMode, ChannelObservation, WebSocketChannelDriver,
 };
@@ -20,89 +20,16 @@ use crate::transport::websocket::{
 const WS_CHECKPOINT_PROTOCOL: &str = "open-responses.websocket.v1";
 const WS_CHECKPOINT_VERSION: u64 = 1;
 
-fn as_text(v: Option<&Value>) -> Option<String> {
-    match v? {
-        Value::String(s) if !s.is_empty() => Some(s.clone()),
-        Value::Number(n) => Some(n.to_string()),
-        _ => None,
-    }
-}
-
-pub(crate) fn error_detail(obj: &Map<String, Value>) -> (Option<String>, Option<String>) {
-    let raw = obj
-        .get("error")
-        .or_else(|| obj.get("response").and_then(|r| r.get("error")));
-    let nested_msg = match raw {
-        Some(Value::String(s)) if !s.is_empty() => Some(s.clone()),
-        Some(Value::Object(o)) => as_text(o.get("message")),
-        _ => None,
-    };
-    let nested_code = match raw {
-        Some(Value::Object(o)) => as_text(o.get("code")),
-        _ => None,
-    };
-    let message = as_text(obj.get("message")).or(nested_msg);
-    let code = as_text(obj.get("code")).or(nested_code);
-    (message, code)
-}
-
-pub(crate) fn provider_failure(obj: &Map<String, Value>, fallback: &str, body: &str) -> AiError {
-    let (msg, code) = error_detail(obj);
-    let summary = match (&code, &msg) {
-        (Some(c), Some(m)) => Some(format!("{c}: {m}")),
-        (None, Some(m)) => Some(m.clone()),
-        (Some(c), None) => Some(c.clone()),
-        (None, None) => None,
-    };
-    let message = summary.clone().unwrap_or_else(|| {
-        if body.trim() == "{}" {
-            fallback.to_owned()
-        } else {
-            body.to_owned()
-        }
-    });
-    let status = obj
-        .get("status")
-        .and_then(Value::as_u64)
-        .or_else(|| obj.get("status_code").and_then(Value::as_u64))
-        .and_then(|n| u16::try_from(n).ok());
-
-    let is_bare_error = obj.get("type").and_then(Value::as_str) == Some("error")
-        && obj.get("error").is_none()
-        && obj.get("response").is_none()
-        && summary.is_none()
-        && status.is_none();
-
-    if is_bare_error {
-        return AiError::new(
-            AiErrorReason::Provider {
-                problem: ProviderProblem::Internal,
-                retry_after: None,
-            },
-            message,
-        )
-        .with_body(Some(body.to_owned()))
-        .with_code(reported_code(Some(body), None));
-    }
-
-    classify_provider_failure(ProviderFailureInput {
-        message,
-        status,
-        raw_body: Some(body.to_owned()),
-        data: None,
-        http: None,
-        retry_after_ms: None,
-        rate_limit: None,
-    })
-}
-
 /// Convert an HTTP `/responses` JSON body into a WebSocket `response.create` payload,
 /// stripping HTTP-only fields (`stream`, `stream_options`, `background`).
 pub(crate) fn to_ws_response_create(body: Map<String, Value>) -> Result<Map<String, Value>> {
     let mut out = Map::with_capacity(body.len() + 1);
     out.insert("type".into(), Value::String("response.create".into()));
     for (k, v) in body {
-        if matches!(k.as_str(), "stream" | "stream_options" | "background") {
+        if matches!(
+            k.as_str(),
+            "type" | "stream" | "stream_options" | "background"
+        ) {
             continue;
         }
         out.insert(k, v);
@@ -751,4 +678,51 @@ fn incremental_delta(
         return None;
     }
     Some(input[baseline_len..].to_vec())
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::*;
+
+    #[test]
+    fn error_detail_ignores_null_top_level_error() {
+        let frame = json!({
+            "type": "response.failed",
+            "error": null,
+            "response": {
+                "error": {
+                    "code": "previous_response_not_found",
+                    "message": "Response expired"
+                }
+            }
+        });
+        assert_eq!(
+            error_detail(frame.as_object().unwrap()),
+            (
+                Some("Response expired".to_owned()),
+                Some("previous_response_not_found".to_owned()),
+            )
+        );
+    }
+
+    #[test]
+    fn to_ws_response_create_preserves_type_over_body() {
+        let body = json!({
+            "type": "custom.override",
+            "model": "gpt-5.4",
+            "stream": true,
+            "stream_options": { "include_obfuscation": false },
+            "background": false
+        });
+        let out = to_ws_response_create(body.as_object().unwrap().clone()).unwrap();
+        assert_eq!(
+            Value::Object(out),
+            json!({
+                "type": "response.create",
+                "model": "gpt-5.4"
+            })
+        );
+    }
 }

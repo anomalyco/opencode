@@ -18,7 +18,7 @@ pub use super::view::Row;
 use super::view::RowLabel;
 pub use types::{
     Active, AdmittedPose, EditOp, Effect, Event, GONE_SECS, MUTATION_TIMEOUT_SECS, Operation,
-    ReorderKind, RestoreEdit, Stage, State, UNDO_DOUBT_SECS, Undone,
+    ReorderKind, RestoreEdit, Stage, State, UNDO_DOUBT_SECS, UndoPayload, Undone,
 };
 
 #[derive(Clone, Debug, Default)]
@@ -207,20 +207,7 @@ impl Queue {
                 let edit = edits.iter().rev().find(|e| e.original == id || e.moved.iter().any(|(o, n)| *o == e.original && n == id));
                 let l = edit.map_or_else(
                     || label(item),
-                    |e| {
-                        let base = label(item);
-                        let quotes = if e.text.is_empty() {
-                            0
-                        } else {
-                            base.quotes + usize::from(matches!(base.preview, Some(super::view::Preview::Quote { .. } | super::view::Preview::Note { .. })))
-                        };
-                        let file_comments = if e.text.is_empty() {
-                            0
-                        } else {
-                            base.file_comments + usize::from(matches!(base.preview, Some(super::view::Preview::File { .. })))
-                        };
-                        RowLabel { text: e.text.clone(), preview: None, quotes, file_comments, files: e.files, comments: base.comments }
-                    },
+                    |e| super::view::row_label_from_parts(&e.text, &e.prompt.quotes, e.files),
                 );
                 let pending = moves.iter().any(|(old, next)| old == id || next == id)
                     || operations.iter().any(|o| matches!(o, Operation::Steer { id: sid } if sid == id));
@@ -299,7 +286,7 @@ impl Queue {
                 if let Some(d) = self.doubt.take_if(|d| !ids.contains(&d.id))
                     && !delivered
                 {
-                    effects.push(Effect::Merge { text: d.text, files: d.files, paths: Vec::new() });
+                    effects.push(Effect::Merge { text: d.text, files: d.files, paths: d.paths, quotes: d.quotes });
                 }
                 effects
             }
@@ -328,12 +315,12 @@ impl Queue {
             }
             Event::SteerFirstRequested { now } => self.steer_first(rows, base_rows, now),
             Event::Requested { operation, now } => self.request(operation, rows, base_rows, now),
-            Event::UndoRequested { id, text, files, shell, now } => {
+            Event::UndoRequested { id, text, files, paths, quotes, shell, now } => {
                 if !matches!(self.state, State::Idle) || !row_ready(rows, &id) {
                     return Effects::none();
                 }
                 if shell { return Effects::one(Effect::UndoShell); }
-                self.enqueue(Operation::Undo { id, text, files }, base_rows, now)
+                self.enqueue(Operation::Undo { id, payload: Box::new(UndoPayload { text, files, paths, quotes }) }, base_rows, now)
             }
             Event::Moved { attempt, moved } => {
                 match self.current_mut(attempt) {
@@ -448,7 +435,7 @@ impl Queue {
         let mut effects = Effects::one(Effect::restore(edit.clone(), true, None));
         if prompt.is_empty() { return effects; }
         fn pills(e: &Entry) -> Vec<(&str, &str)> { e.pills.iter().filter(|(_, id)| id.starts_with("attachment:")).filter_map(|(r, id)| Some((id.as_str(), e.text.get(r.clone())?))).collect() }
-        let pristine = prompt.entry.text.trim() == edit.loaded.entry.text.trim() && prompt.files == edit.loaded.files && prompt.paths == edit.loaded.paths && pills(&prompt.entry) == pills(&edit.loaded.entry);
+        let pristine = prompt.entry.text.trim() == edit.loaded.entry.text.trim() && prompt.files == edit.loaded.files && prompt.paths == edit.loaded.paths && prompt.quotes == edit.loaded.quotes && pills(&prompt.entry) == pills(&edit.loaded.entry);
         if pristine && delivery == Delivery::Queue { return effects; }
         if pristine {
             effects.extend(self.enqueue(Operation::Steer { id: edit.id }, base_rows, now));
@@ -541,8 +528,8 @@ impl Queue {
         let moved = active.operation.moved().to_vec();
         self.moved.extend(moved.iter().cloned());
         let mut effects = self.advance(&moved, base_rows, now);
-        if let Operation::Undo { text, files, .. } = active.operation {
-            effects.push(Effect::Merge { text, files, paths: Vec::new() });
+        if let Operation::Undo { payload, .. } = active.operation {
+            effects.push(Effect::Merge { text: payload.text, files: payload.files, paths: payload.paths, quotes: payload.quotes });
         }
         effects
     }
@@ -559,15 +546,15 @@ impl Queue {
         effects.push(Effect::Failed(why));
         let returned = match active.operation {
             Operation::Edit(e) if !e.admitted => Some(e.prompt),
-            Operation::Undo { id, text, files } => {
-                self.doubt = Some(Undone { id, text, files, expiry: now + UNDO_DOUBT_SECS });
+            Operation::Undo { id, payload } => {
+                self.doubt = Some(Undone { id, text: payload.text, files: payload.files, paths: payload.paths, quotes: payload.quotes, expiry: now + UNDO_DOUBT_SECS });
                 None
             }
             _ => None,
         };
         match (returned, &mut self.state) {
             (Some(prompt), State::EditingWhileMutating { edit, .. }) => merge(&mut edit.stash, prompt),
-            (Some(prompt), _) => effects.push(Effect::Merge { text: prompt.entry.text, files: prompt.files, paths: prompt.paths }),
+            (Some(prompt), _) => effects.push(Effect::Merge { text: prompt.entry.text, files: prompt.files, paths: prompt.paths, quotes: prompt.quotes }),
             (None, _) => {}
         }
         effects.extend(self.advance(&[], base_rows, now));
