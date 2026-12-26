@@ -11,7 +11,7 @@ use std::collections::HashSet;
 use std::collections::{BTreeMap, HashMap};
 #[cfg(feature = "google")]
 use std::hash::{BuildHasher, Hasher};
-#[cfg(any(feature = "openai-responses", feature = "google"))]
+#[cfg(any(proto_open_responses, feature = "google"))]
 use std::sync::atomic::{AtomicU64, Ordering};
 
 #[cfg(any(test, any_protocol))]
@@ -54,11 +54,11 @@ use crate::schema::request::Request;
 use crate::schema::tools::ToolResultValue;
 use crate::schema::tools::{ToolDefinition, ToolEntry};
 
-#[cfg(feature = "openai-responses")]
+#[cfg(proto_open_responses)]
 static MINTED_ID_COUNTER: AtomicU64 = AtomicU64::new(1);
 
 /// Mint a deterministic-format unique item ID (`<prefix>_<hex>`) without external crates.
-#[cfg(feature = "openai-responses")]
+#[cfg(proto_open_responses)]
 pub fn mint_item_id(prefix: &str) -> String {
     let seq = MINTED_ID_COUNTER.fetch_add(1, Ordering::Relaxed);
     format!("{prefix}_{seq:016x}")
@@ -1369,7 +1369,7 @@ pub(crate) fn apply_openai_request_ttl(ttl: Option<&str>, body: &mut Map<String,
 // =============================================================================
 
 #[cfg(feature = "openai-responses")]
-pub(crate) use super::prepare::{adds_tools, effort_update, tools_update};
+pub(crate) use super::prepare::adds_tools;
 
 /// Remove all reasoning-effort markers from `request.messages`.
 #[cfg(any(test, feature = "openai-responses", feature = "xai"))]
