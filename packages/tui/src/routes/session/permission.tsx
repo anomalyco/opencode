@@ -8,7 +8,12 @@ import type { PermissionReply, PermissionRequest } from "@opencode/client"
 import { SplitBorder } from "../../ui/border"
 import { useData } from "../../context/data"
 import { filetype } from "../../util/filetype"
-import { permissionAlwaysLines, permissionOptionLabel, permissionPresentation } from "../../util/permission"
+import {
+  permissionAlwaysLines,
+  permissionChipColors,
+  permissionOptionLabel,
+  permissionPresentation,
+} from "../../util/permission"
 import { getScrollAcceleration } from "../../util/scroll"
 import { useConfig, useCursorStyle } from "../../config"
 import { Keymap } from "../../context/keymap"
@@ -497,6 +502,13 @@ export function SessionQuestion<const T extends Record<string, string>>(props: {
   }))
 
   const hint = createMemo(() => (store.expanded ? "minimize" : "fullscreen"))
+  const chip = createMemo(() =>
+    permissionChipColors({
+      background: theme.background.action.primary.focused,
+      foreground: theme.text.action.primary.focused,
+      bar: theme.decrease(theme.background.raised.base),
+    }),
+  )
   useRenderer()
 
   const content = () => (
@@ -577,9 +589,7 @@ export function SessionQuestion<const T extends Record<string, string>>(props: {
                 paddingLeft={1}
                 paddingRight={1}
                 backgroundColor={
-                  option === store.selected
-                    ? theme.background.action.primary.focused
-                    : theme.background.action.primary.base
+                  option === store.selected ? chip().background : theme.background.action.primary.base
                 }
                 onMouseMove={() => setStore("selected", option)}
                 onMouseUp={() => {
@@ -587,9 +597,7 @@ export function SessionQuestion<const T extends Record<string, string>>(props: {
                   props.onSelect(option)
                 }}
               >
-                <text
-                  fg={option === store.selected ? theme.text.action.primary.focused : theme.text.action.primary.base}
-                >
+                <text fg={option === store.selected ? chip().foreground : theme.text.action.primary.base}>
                   {props.options[option]}
                 </text>
               </box>

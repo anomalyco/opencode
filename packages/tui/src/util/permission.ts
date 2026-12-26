@@ -1,3 +1,5 @@
+import type { RGBA } from "@opentui/core"
+import { contrast } from "@opencode/theme/tui"
 import { Locale } from "./locale"
 import { canonicalToolName, finiteNumber, webSearchProviderLabel } from "./tool-display"
 
@@ -165,6 +167,15 @@ export function permissionAlwaysLines(input: { action: string; save?: ReadonlyAr
     return [`This will always allow ${input.action} for this project.`]
   }
   return ["This will always allow the following patterns for this project.", ...save.map((item) => `- ${item}`)]
+}
+
+// Migrated V1 themes generate the focused step at the bar's lightness (~1.1:1), so the selected
+// chip disappears into the bar. Swapping the pair keeps its contrast while making the chip stand out.
+export function permissionChipColors(input: { background: RGBA; foreground: RGBA; bar: RGBA }) {
+  const colors = { background: input.background, foreground: input.foreground }
+  if ([input.background, input.foreground, input.bar].some((color) => color.toInts()[3] !== 255)) return colors
+  if (contrast(input.background, input.bar) >= 1.3) return colors
+  return { background: input.foreground, foreground: input.background }
 }
 
 export function permissionOptionLabel(option: "once" | "always" | "reject" | "confirm" | "cancel") {
