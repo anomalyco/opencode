@@ -65,6 +65,8 @@ pub enum Bind {
     TabClose,
     TabCloseSession,
     TabReopen,
+    SplitRight,
+    SplitDown,
     TabClosedSearch,
     TabPrev,
     TabNext,
@@ -288,6 +290,8 @@ fn table() -> Vec<Binding> {
         // `titlebar.tsx:480-486`: the session tab, even while a pane's tab would take Ctrl+W.
         row(TabCloseSession, "tab.closeSession", key!("command.tab.closeSession"), General, on("mod+alt+w")),
         row(TabReopen, "tab.reopenClosed", key!("command.tab.reopenClosed"), General, on("mod+shift+t")),
+        row(SplitRight, "session.split.right", key!("rune.session.splitHorizontal"), Session, on("mod+d")),
+        row(SplitDown, "session.split.down", key!("rune.session.splitVertical"), Session, on("mod+shift+e")),
         // Search recently closed tabs (opencode#66196): Ctrl+H off macOS; unbound on macOS
         // to avoid Cmd+H (system Hide) and Cocoa Ctrl+H (deleteBackward).
         row(TabClosedSearch, "tab.closedSearch", key!("session.tabs.closed.search"), General, on("ctrl+h").on(Mac, "none")),
@@ -593,6 +597,8 @@ impl Bind {
             | Self::TabClose
             | Self::TabCloseSession
             | Self::TabReopen
+            | Self::SplitRight
+            | Self::SplitDown
             | Self::TabClosedSearch
             | Self::TabPrev
             | Self::TabNext

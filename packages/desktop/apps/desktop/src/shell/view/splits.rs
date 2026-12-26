@@ -17,8 +17,8 @@ pub(crate) mod drop;
 pub(crate) static SPLITS: Slot<State> = Slot::new();
 const MAX_COLUMNS: usize = 5;
 const HANDLE: f32 = 6.0;
-const ACROSS: &str = "chat-split-across";
-const BELOW: &str = "chat-split-below";
+pub(crate) const ACROSS: &str = "chat-split-across";
+pub(crate) const BELOW: &str = "chat-split-below";
 const CLOSE: &str = "chat-close-pane";
 
 pub(crate) enum State {
@@ -158,7 +158,7 @@ fn grid(s: &App) -> Option<&Grid> {
     }
 }
 
-pub(super) fn shown(s: &App) -> bool {
+pub(crate) fn shown(s: &App) -> bool {
     matches!(s.kernel.slots.get(&SPLITS), State::Split(g) if g.server == *s.checkout.active_untracked()) && enabled(s)
 }
 
@@ -292,7 +292,7 @@ pub(super) fn available(s: &App) -> bool {
         .unwrap_or_else(|| matches!(crate::updater::build_channel(), "local" | "dev"))
 }
 
-fn enabled(s: &App) -> bool {
+pub(crate) fn enabled(s: &App) -> bool {
     available(s) && !s.narrow() && !s.settings_open()
         && matches!(*s.route, Route::Session { .. } | Route::Draft(_))
 }
@@ -326,19 +326,36 @@ fn ensure_grid(s: &mut App) {
     }
 }
 
+/// Closes the focused pane and returns what it showed.
+fn close_pane(s: &mut App, tx: &mut Tx) -> Option<Route> {
+    let g = grid(s)?;
+    let closed = g.focused().clone();
+    if let Some(next) = step(s, Event::Close(g.focus)) { activate(s, &next, tx); }
+    keep_places(s, tx);
+    // Switching first parks any unsent content, including attachments, on the old tab.
+    if let Route::Draft(id) = &closed && !s.draft_has_content(id) {
+        s.close_tab(id, tx);
+    }
+    Some(closed)
+}
+
+/// The close-tab shortcut on a split view, as in a browser: the focused pane goes and so does
+/// its session's tab.
+pub(crate) fn close_focused(s: &mut App, tx: &mut Tx) {
+    sync(s, tx);
+    drop::remember_closed(s);
+    if let Some(Route::Session { id, .. }) = close_pane(s, tx) {
+        let tab = s.tab(&id).map(crate::tabs::Tab::uid);
+        if let Some(tab) = tab { s.close_tab(&tab, tx); }
+    }
+}
+
 pub(crate) fn pick(s: &mut App, id: &str, tx: &mut Tx) -> bool {
     if !matches!(id, ACROSS | BELOW | CLOSE) { return false; }
     if !enabled(s) { return true; }
     sync(s, tx);
     if id == CLOSE {
-        let Some(g) = grid(s) else { return true };
-        let closed = g.focused().clone();
-        if let Some(next) = step(s, Event::Close(g.focus)) { activate(s, &next, tx); }
-        keep_places(s, tx);
-        // Switching first parks any unsent content, including attachments, on the old tab.
-        if let Route::Draft(id) = closed && !s.draft_has_content(&id) {
-            s.close_tab(&id, tx);
-        }
+        close_pane(s, tx);
         return true;
     }
     let Some(axis) = split_target(s, id) else { return true };
@@ -456,8 +473,11 @@ pub(super) fn page(s: &App, p: &Pal, size: (f32, f32), covered: bool) -> El {
                 // Only the focused pane owns a file drop target and overlay.
                 #[cfg(not(target_arch = "wasm32"))]
                 let content = crate::dropzone::page(content);
+                // The ring says which pane typing and ⌘W go to.
+                let ring = el().pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
+                    .radius(10.0).border(1.5, p.v2.icon_accent).paint_order(3);
                 cell = crate::dropzone::screen(cell, covered).child(content)
-                    .child(crate::dropzone::overlay(s, p, (w, h)));
+                    .child(crate::dropzone::overlay(s, p, (w, h))).child(ring);
             } else {
                 cell = activate_on_press(cell, route).child(content);
             }

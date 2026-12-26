@@ -389,9 +389,23 @@ pub fn register_shell_commands(b: &mut KernelBuilder<App>) {
     );
     b.add_command(
         CommandEntry::<App>::from_key("reopen-tab", opencode_i18n::key!("command.tab.reopenClosed"), order::REOPEN_TAB, |s, tx| {
-            s.reopen_tab(tx);
+            crate::view::splits::drop::reopen(s, tx);
         })
         .bind_id(Bind::TabReopen.id()),
+    );
+    b.add_command(
+        CommandEntry::<App>::from_key("split-right", opencode_i18n::key!("rune.session.splitHorizontal"), order::SPLIT_RIGHT, |s, tx| {
+            crate::view::splits::pick(s, crate::view::splits::ACROSS, tx);
+        })
+        .bind_id(Bind::SplitRight.id())
+        .when(crate::view::splits::enabled),
+    );
+    b.add_command(
+        CommandEntry::<App>::from_key("split-down", opencode_i18n::key!("rune.session.splitVertical"), order::SPLIT_DOWN, |s, tx| {
+            crate::view::splits::pick(s, crate::view::splits::BELOW, tx);
+        })
+        .bind_id(Bind::SplitDown.id())
+        .when(crate::view::splits::enabled),
     );
     b.add_command(
         CommandEntry::<App>::from_key(

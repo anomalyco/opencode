@@ -22,6 +22,8 @@ pub(crate) struct Gesture {
     /// The chat on screen when a tab was pressed: pressing selects the tab, and the split
     /// is against the chat the person was looking at.
     before: Option<Route>,
+    /// Where each pane closed with its tab was, so reopening the tab puts it back.
+    closed: Vec<(String, Position, Edge)>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -31,7 +33,7 @@ enum Edge { Left, Right, Top, Bottom }
 struct Target {
     pane: Position,
     edge: Edge,
-    /// The half of the pane the new one will take, relative to the chat area.
+    /// What to shade while hovering, relative to the chat area.
     highlight: [f32; 4],
 }
 
@@ -42,15 +44,6 @@ fn nearest_edge(rect: [f32; 4], x: f32, y: f32) -> Edge {
         .into_iter()
         .min_by(|a, b| a.0.total_cmp(&b.0))
         .map_or(Edge::Right, |(_, edge)| edge)
-}
-
-fn half([x, y, w, h]: [f32; 4], edge: Edge) -> [f32; 4] {
-    match edge {
-        Edge::Left => [x, y, w / 2.0, h],
-        Edge::Right => [x + w / 2.0, y, w / 2.0, h],
-        Edge::Top => [x, y, w, h / 2.0],
-        Edge::Bottom => [x, y + h / 2.0, w, h / 2.0],
-    }
 }
 
 /// Every pane's rect, relative to the chat area. Mirrors the layout in `page`.
@@ -73,15 +66,55 @@ fn pane_rects(s: &App, w: f32, h: f32) -> Vec<(Position, [f32; 4])> {
     rects
 }
 
-/// The grid holds up to `MAX_COLUMNS` columns of one or two rows.
-fn fits(s: &App, pane: Position, edge: Edge) -> bool {
-    match edge {
-        Edge::Left | Edge::Right => grid(s).is_none_or(|g| g.columns.len() < MAX_COLUMNS),
-        Edge::Top | Edge::Bottom => grid(s).is_none_or(|g| g.columns[pane.0].rows.len() == 1),
+/// Where a pane lands: a new full-height column, or a row inside a column.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Spot { Column(usize), Row(usize, usize) }
+
+/// Plans a drop on the `edge` side of `at`. `rows` is how many panes each column has, and `from`
+/// is where the dragged session already sits, so dropping it moves it. Returns the place it takes
+/// once it is lifted out, or `None` when nothing would change
+/// or the grid (up to `MAX_COLUMNS` columns of one or two rows) has no room.
+fn plan(rows: &[usize], from: Option<Position>, at: Position, edge: Edge) -> Option<Spot> {
+    if from == Some(at) { return None; }
+    let mut left = rows.to_vec();
+    let Position(mut i, mut j) = at;
+    if let Some(Position(x, y)) = from {
+        left[x] -= 1;
+        if left[x] == 0 {
+            left.remove(x);
+            if x < i { i -= 1; }
+        } else if x == i && y < j {
+            j -= 1;
+        }
+    }
+    let spot = match edge {
+        Edge::Left | Edge::Right if left.len() < MAX_COLUMNS => Spot::Column(i + usize::from(edge == Edge::Right)),
+        Edge::Top | Edge::Bottom if left[i] == 1 => Spot::Row(i, j + usize::from(edge == Edge::Bottom)),
+        _ => return None,
+    };
+    Some(spot)
+}
+
+fn position(s: &App, route: &Route) -> Option<Position> {
+    match grid(s) {
+        Some(g) => g.panes().find_map(|(pos, r)| (r == route).then_some(pos)),
+        None => (*s.route == *route).then_some(Position(0, 0)),
     }
 }
 
-fn target_at(s: &App, [px, py]: [f32; 2]) -> Option<Target> {
+/// The half of the hovered column the drop fills: it never spills onto a neighbour, and left
+/// or right runs the full height because the new pane is a whole column.
+fn shade([x, _, w, _]: [f32; 4], h: f32, top: f32, edge: Edge) -> [f32; 4] {
+    let upper = (h - HANDLE) * top;
+    match edge {
+        Edge::Left => [x, 0.0, w / 2.0, h],
+        Edge::Right => [x + w / 2.0, 0.0, w / 2.0, h],
+        Edge::Top => [x, 0.0, w, upper],
+        Edge::Bottom => [x, upper + HANDLE, w, h - HANDLE - upper],
+    }
+}
+
+fn target_at(s: &App, [px, py]: [f32; 2], route: &Route) -> Option<Target> {
     if !enabled(s) { return None; }
     let [ax, ay, w, h] = s.kernel.slots.try_untracked(&DROP)?.area.get();
     let (x, y) = (px - ax, py - ay);
@@ -89,47 +122,91 @@ fn target_at(s: &App, [px, py]: [f32; 2]) -> Option<Target> {
         .into_iter()
         .find(|(_, r)| x >= r[0] && x < r[0] + r[2] && y >= r[1] && y < r[1] + r[3])?;
     let edge = nearest_edge(rect, x, y);
-    fits(s, pane, edge).then(|| Target { pane, edge, highlight: half(rect, edge) })
+    let rows: Vec<usize> = grid(s).map_or_else(|| vec![1], |g| g.columns.iter().map(|c| c.rows.len()).collect());
+    plan(&rows, position(s, route), pane, edge)?;
+    Some(Target { pane, edge, highlight: shade(rect, h, grid(s).map_or(0.5, |g| g.top), edge) })
 }
 
 impl Grid {
-    /// Puts `route` in a new pane on the `edge` side of `at`, and focuses it.
+    /// Puts `route` in a pane on the `edge` side of `at`, moving it there if it is already on
+    /// screen, and focuses it.
     fn place(&mut self, at: Position, edge: Edge, route: Route) {
-        let Position(i, j) = at;
+        let from = self.panes().find_map(|(pos, r)| (*r == route).then_some(pos));
+        let rows: Vec<usize> = self.columns.iter().map(|c| c.rows.len()).collect();
+        let Some(spot) = plan(&rows, from, at, edge) else { return };
         self.drag = SplitDragState::Idle;
-        match edge {
-            Edge::Left | Edge::Right => {
-                let i = if edge == Edge::Left { i } else { i + 1 };
-                self.columns.insert(i, Column { width: 1.0, rows: vec![Pane::new(route)] });
+        let pane = match from {
+            Some(Position(x, y)) => {
+                let pane = self.columns[x].rows.remove(y);
+                if self.columns[x].rows.is_empty() {
+                    self.columns.remove(x);
+                    self.equalize();
+                }
+                pane
+            }
+            None => Pane::new(route),
+        };
+        match spot {
+            Spot::Column(i) => {
+                self.columns.insert(i, Column { width: 1.0, rows: vec![pane] });
                 self.equalize();
                 self.focus = Position(i, 0);
             }
-            Edge::Top | Edge::Bottom => {
-                let j = if edge == Edge::Top { j } else { j + 1 };
-                self.columns[i].rows.insert(j, Pane::new(route));
+            Spot::Row(i, j) => {
+                self.columns[i].rows.insert(j, pane);
                 self.focus = Position(i, j);
             }
         }
     }
 }
 
+fn session_route(server: &ServerKey, id: &str) -> Route {
+    Route::Session { id: id.to_owned(), server: server.clone() }
+}
+
 fn open_at(s: &mut App, target: Target, server: &ServerKey, id: &str, tx: &mut Tx) {
     if server != crate::servers::runtime::active(s) { return; }
-    let route = Route::Session { id: id.to_owned(), server: server.clone() };
+    let route = session_route(server, id);
     sync(s, tx);
-    let shown = match grid(s) {
-        Some(g) => g.panes().any(|(_, r)| *r == route),
-        None => *s.route == route,
-    };
-    // A session already on screen is focused, not opened twice.
-    if !shown {
-        ensure_grid(s);
-        if let State::Split(g) = s.kernel.slots.get_mut(&SPLITS) {
-            g.place(target.pane, target.edge, route.clone());
-        }
+    ensure_grid(s);
+    if let State::Split(g) = s.kernel.slots.get_mut(&SPLITS) {
+        g.place(target.pane, target.edge, route.clone());
     }
     activate(s, &route, tx);
     keep_places(s, tx);
+}
+
+/// Notes the focused pane's place, as a side of the neighbour that outlives it.
+pub(super) fn remember_closed(s: &mut App) {
+    let Some(g) = grid(s) else { return };
+    let Route::Session { id, .. } = g.focused() else { return };
+    let Position(i, j) = g.focus;
+    let (at, edge) = if g.columns[i].rows.len() == 2 {
+        (Position(i, 0), if j == 0 { Edge::Top } else { Edge::Bottom })
+    } else if i > 0 {
+        (Position(i - 1, 0), Edge::Right)
+    } else {
+        (Position(0, 0), Edge::Left)
+    };
+    let id = id.clone();
+    s.kernel.slots.get_mut(&DROP).closed.push((id, at, edge));
+}
+
+/// The reopen-tab shortcut: a tab that was closed with its pane gets the pane back.
+pub(crate) fn reopen(s: &mut App, tx: &mut Tx) {
+    let before = (*s.route).clone();
+    s.reopen_tab(tx);
+    let Route::Session { id, server } = (*s.route).clone() else { return };
+    let closed = s.kernel.slots.try_untracked(&DROP)
+        .and_then(|g| g.closed.iter().rposition(|(closed, ..)| *closed == id));
+    let Some(n) = closed else { return };
+    let (_, Position(i, j), edge) = s.kernel.slots.get_mut(&DROP).closed.remove(n);
+    if !enabled(s) || *s.route == before { return; }
+    // The other chat goes back where it was before the reopened one is placed beside it.
+    activate(s, &before, tx);
+    let last = grid(s).map_or(0, |g| g.columns.len() - 1);
+    let target = Target { pane: Position(i.min(last), j), edge, highlight: [0.0; 4] };
+    open_at(s, target, &server, &id, tx);
 }
 
 /// A sidebar row's `on_drag`. Returns whether the pointer is over a place to drop.
@@ -140,7 +217,7 @@ pub(crate) fn on_drag(s: &mut App, server: &ServerKey, id: &str, title: &str, ui
         return false;
     }
     let moved = d.dx.hypot(d.dy) >= SLOP;
-    let target = if moved { target_at(s, d.window_point()) } else { None };
+    let target = if moved { target_at(s, d.window_point(), &session_route(server, id)) } else { None };
     if d.phase == Phase::Move {
         if moved {
             let gesture = s.kernel.slots.get_mut(&DROP);
@@ -166,19 +243,16 @@ pub(crate) fn remember(s: &mut App) {
     s.kernel.slots.get_mut(&DROP).before = Some(route);
 }
 
-/// The dragged tab's session, when splitting by it makes sense.
+/// The dragged tab's session.
 fn tab_session(s: &App, id: &str) -> Option<(ServerKey, String)> {
     let tab = s.tab(id).filter(|t| !t.is_draft())?;
-    let route = Route::Session { id: tab.id.clone(), server: tab.server.clone() };
-    let before = s.kernel.slots.try_untracked(&DROP)?.before.as_ref();
-    // Dragging the chat already on screen onto itself splits nothing.
-    (before != Some(&route)).then(|| (tab.server.clone(), super::super::tab_strip::face(s, tab).title))
+    Some((tab.server.clone(), super::super::tab_strip::face(s, tab).title))
 }
 
 /// A tab pulled off the strip. Returns whether the pointer is over a place to drop.
 pub(crate) fn tab_move(s: &mut App, id: &str, torn: bool, point: [f32; 2], tx: &mut Tx) -> bool {
     let session = tab_session(s, id).filter(|_| torn);
-    let Some((_, title)) = session else {
+    let Some((server, title)) = session else {
         let gesture = s.kernel.slots.get_mut(&DROP);
         gesture.held = None;
         gesture.target = None;
@@ -190,7 +264,7 @@ pub(crate) fn tab_move(s: &mut App, id: &str, torn: bool, point: [f32; 2], tx: &
     if let Some(before) = before && *s.route != before {
         activate(s, &before, tx);
     }
-    let target = target_at(s, point);
+    let target = target_at(s, point, &session_route(&server, id));
     let gesture = s.kernel.slots.get_mut(&DROP);
     gesture.held = Some((title, point));
     gesture.target = target;
@@ -206,7 +280,7 @@ pub(crate) fn tab_release(s: &mut App, id: &str, point: Option<[f32; 2]>, tx: &m
     gesture.target = None;
     tx.instant();
     let (Some((server, _)), Some(point)) = (session, point) else { return false };
-    let Some(target) = target_at(s, point) else { return false };
+    let Some(target) = target_at(s, point, &session_route(&server, id)) else { return false };
     open_at(s, target, &server, id, tx);
     true
 }
