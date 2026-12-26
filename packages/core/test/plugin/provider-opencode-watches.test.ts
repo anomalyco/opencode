@@ -1270,6 +1270,24 @@ describe("OpencodeWatches.shellTarget", () => {
     }),
   )
 
+  it.effect("prefers GitHub's moved-repository notice over the legacy remote line", () =>
+    Effect.sync(() => {
+      const moved =
+        "remote: This repository moved. Please use the new location:\nremote:   https://github.com/new-owner/app.git\nTo https://github.com/old-owner/app.git\n   1111111..2222222  main -> main\n"
+      expect(OpencodeWatches.shellTarget("git push", { exitCode: 0, output: moved })).toEqual({
+        _tag: "GitHubBranch",
+        repo: "new-owner/app",
+        branch: "main",
+      })
+      expect(
+        OpencodeWatches.shellTarget("git push", {
+          exitCode: 0,
+          output: `${moved}remote: This repository moved. Please use the new location:\nremote:   https://github.com/other-owner/app.git\n`,
+        }),
+      ).toBeUndefined()
+    }),
+  )
+
   it.effect("reads the slug an artifact share printed, and skips a failed or unclear one", () =>
     Effect.sync(() => {
       const share = "opencode-console artifact share ./plan"
