@@ -442,12 +442,12 @@ struct Log {
 pub fn step_of(name: &str, input: &Value) -> String {
     let get = |k: &str| input[k].as_str();
     let target = match name {
-        "shell" | "bash" => get("description").or_else(|| get("command")),
+        "shell" => get("description").or_else(|| get("command")),
         "read" | "write" | "edit" => get("filePath").or_else(|| get("path")).map(opencode_kit::path::basename),
         "grep" | "glob" => get("pattern"),
-        "task" | "subagent" => get("description"),
+        "subagent" => get("description"),
         "webfetch" => get("url"),
-        "skill" => get("name"),
+        "skill" => get("id"),
         _ => None,
     };
     format_step_target(name, target)
@@ -455,12 +455,12 @@ pub fn step_of(name: &str, input: &Value) -> String {
 
 pub fn step_of_summary(name: &str, sum: &opencode_kit::model::ToolSummary) -> String {
     let target = match name {
-        "shell" | "bash" => sum.input.description().or_else(|| sum.input.command()),
+        "shell" => sum.input.description().or_else(|| sum.input.command()),
         "read" | "write" | "edit" => sum.input.raw_file_or_path().map(opencode_kit::path::basename),
         "grep" | "glob" => sum.input.pattern(),
-        "task" | "subagent" => sum.input.description(),
+        "subagent" => sum.input.description(),
         "webfetch" => sum.input.url(),
-        "skill" => sum.input.input_name(),
+        "skill" => sum.input.input_id(),
         _ => None,
     };
     format_step_target(name, target)
@@ -482,7 +482,7 @@ fn first_line(text: &str) -> Option<String> {
 pub fn note_agent(host: &mut dyn AgentRowsHost, ty: &str, data: &Value, sid: &str) -> bool {
     let now_ms = host.now_ms();
     if ty == "session.tool.called"
-        && matches!(data["name"].as_str(), Some("subagent" | "task"))
+        && data["name"].as_str() == Some("subagent")
         && let Some(id) = data["id"].as_str()
         && !has_scoped(&host.agent_rows().called, host.server_scope(), id)
     {

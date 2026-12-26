@@ -668,7 +668,7 @@ fn memo_calls_row(
     if let Some(write) = c.cache
         && !m.live
         && !steps.iter().filter_map(Step::tool_ref).any(|t| {
-            matches!(t.name, "shell" | "bash")
+            t.name == "shell"
                 && crate::tools::shell_follow(
                     &crate::tools::Call::from_payload(t.id, t.name, t.status, t.payload),
                     |_| false,

@@ -130,7 +130,7 @@ fn open(s: &mut App, play: &mut Play<App>) {
         s.pending.push(Pending::Permission {
             id: "perm_story_rows".into(),
             session: child(WAITING),
-            action: "bash".into(),
+            action: "shell".into(),
             resources: vec!["cargo bench -p scanner".into()],
             message: "Allow running cargo bench -p scanner?".into(),
             input: None,

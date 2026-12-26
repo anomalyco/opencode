@@ -120,14 +120,14 @@ pub(super) fn shows_body_inner(s: &dyn ToolsOps, cx: Ctx<'_>, c: &Call<'_>, afte
                 || current_output_len(s, c) > log::INLINE
                 || display_open(s, cx, c, true)
         }
-        "shell" | "bash" => current_output_len(s, c) > log::INLINE || display_open(s, cx, c, true),
+        "shell" => current_output_len(s, c) > log::INLINE || display_open(s, cx, c, true),
         "execute" => {
             (c.script_failed() && !c.summary().job_id_is_non_null())
                 || (s.full_codemode(cx.session)
                     && !s.flatten_code_mode()
                     && execute::shows_flat_body(&as_flat_execute(c), after_changes))
         }
-        "edit" | "multiedit" | "write" | "patch" | "apply_patch" => files::draws_card(c),
+        "edit" | "write" | "patch" => files::draws_card(c),
         "websearch" => {
             let opens = !busy(c.status, cx.live) && (output_len(c) > 8192 || websearch_has_urls(c));
             display_open(s, cx, c, opens)
@@ -149,17 +149,17 @@ pub(super) fn classify_tool(s: &dyn ToolsOps, cx: Ctx<'_>, c: &Call<'_>, is_shel
     }
     match c.name {
         "shell" if is_shell_msg => ToolRoute::ShellMessage,
-        "shell" | "bash" => ToolRoute::Shell,
+        "shell" => ToolRoute::Shell,
         // Under `full_codemode`, keep scripts as one flat Execute block (`tool-display.tsx:84,102`,
         // `opencode#67434`); a stopped flat script draws as completed rather than failed.
         "execute" if s.full_codemode(cx.session) && !s.flatten_code_mode() => ToolRoute::FlatExecute,
         "execute" => ToolRoute::ScriptTool,
         crate::turns::codemode::CODEMODE_SEARCH_TOOL => ToolRoute::CodemodeSearch,
         crate::turns::codemode::CODEMODE_LLM_TOOL => ToolRoute::CodemodeLlm,
-        "edit" | "multiedit" | "write" | "patch" | "apply_patch" => ToolRoute::Files,
+        "edit" | "write" | "patch" => ToolRoute::Files,
         "read" if c.summary().repeat_count().is_some() => ToolRoute::RepeatedRead,
         "read" => ToolRoute::Read,
-        "list" | "glob" | "grep" => ToolRoute::Search,
+        "glob" | "grep" => ToolRoute::Search,
         "webfetch" => ToolRoute::Webfetch,
         "websearch" => ToolRoute::Websearch,
         "skill" => ToolRoute::Skill,

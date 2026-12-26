@@ -281,7 +281,7 @@ fn active_foreground_subagent<'a>(
     step.parts.iter().rev().find_map(|p| match p {
         Part::Tool(t)
             if t.status == ToolStatus::Running
-                && matches!(t.name.as_str(), "task" | "subagent") =>
+                && t.name == "subagent" =>
         {
             Some(t.payload.summary().subagent_session().unwrap_or(&t.id))
         }
@@ -465,7 +465,7 @@ fn is_active_foreground_call(host: &dyn AgentRowsHost, parent: &str, call_id: &s
     step.parts.iter().any(|p| {
         matches!(p, Part::Tool(tool) if &*tool.id == call_id
             && tool.status == ToolStatus::Running
-            && matches!(tool.name.as_str(), "task" | "subagent"))
+            && tool.name == "subagent")
     })
 }
 

@@ -304,9 +304,9 @@ pub fn failed(host: &mut dyn PermissionHost, e: &WireError) -> bool {
 /// Sample `permission.asked` payload used by the `"permission"` scene.
 pub fn scene_permission_ask(session_id: &str) -> Value {
     json!({
-        "id": "per_scene_bash",
+        "id": "per_scene_shell",
         "sessionID": session_id,
-        "action": "bash",
+        "action": "shell",
         "resources": ["bun test test/net/backoff.test.ts"],
         "save": ["bun test test/net/backoff.test.ts"],
     })

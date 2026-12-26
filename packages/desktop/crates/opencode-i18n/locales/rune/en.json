@@ -751,7 +751,7 @@
   "rune.permission.search": "Search the web?",
   "rune.permission.skill": "Load this skill?",
   "rune.permission.stillAsk": "Still requires approval: {{patterns}}",
-  "rune.permission.task": "Start this subagent?",
+  "rune.permission.subagent": "Start this subagent?",
   "rune.permission.todos": "Update the task list?",
   "rune.permission.tool": "Allow {{action}}?",
   "rune.plugins.inspect": "Inspect",

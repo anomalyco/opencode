@@ -562,7 +562,7 @@ fn tool_body_height(s: &dyn ops::HeightsOps, cx: Ctx<'_>, c: &Call<'_>, after_ch
         return h;
     }
     match c.name {
-        "shell" | "bash" => {
+        "shell" => {
             let out_len = s.current_output_len(c);
             let open = s.display_open(cx, c);
             if out_len > crate::tools::LOG_INLINE {
@@ -588,7 +588,7 @@ fn tool_body_height(s: &dyn ops::HeightsOps, cx: Ctx<'_>, c: &Call<'_>, after_ch
             )
         }
         "execute" if c.script_failed() => CALL_H,
-        "edit" | "multiedit" | "write" | "patch" | "apply_patch" => {
+        "edit" | "write" | "patch" => {
             (s.estimate_file_calls_height(cx.session, &[*c]) - ROW_MIN_H).max(0.0)
         }
         "websearch" => websearch_body_height(c),

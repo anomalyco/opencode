@@ -228,7 +228,7 @@ fn compute_run_flags(slice: &[Step<'_>], after_changes: &HashSet<&str>, output_a
                 let Some(t) = st.tool_ref() else { continue };
                 if crate::tools::media::media_tool(t.name).is_some() { return RUN_SKIP_MEMO; }
                 flags |= RUN_TOOL;
-                if file_tool(st) || matches!(t.name, "edit" | "multiedit" | "write" | "patch" | "apply_patch" | "execute") { flags |= RUN_FILE_DIFF; }
+                if file_tool(st) || matches!(t.name, "edit" | "write" | "patch" | "execute") { flags |= RUN_FILE_DIFF; }
                 if !t.files.is_empty() { flags |= RUN_MEDIA; }
                 if after_changes.contains(t.id) || (has_out && output_after.contains_key(t.id)) { flags |= RUN_OUTPUT_AFTER; }
                 if super::codemode::split_tool_namespace(t.name).is_some()

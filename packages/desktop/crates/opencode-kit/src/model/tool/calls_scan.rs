@@ -22,24 +22,19 @@ fn is_always_builtin(raw_tool: &str) -> bool {
     matches!(
         raw_tool,
         "shell"
-            | "bash"
             | "execute"
             | "codemode_search"
             | "codemode_llm"
             | "edit"
-            | "multiedit"
             | "write"
             | "patch"
-            | "apply_patch"
             | "read"
-            | "list"
             | "glob"
             | "grep"
             | "webfetch"
             | "websearch"
             | "skill"
             | "subagent"
-            | "task"
             | "question"
             | "todowrite"
     )
@@ -157,7 +152,6 @@ enum RawInputField {
     Name,
     Id,
     Agent,
-    SubagentType,
     SessionId,
     Background,
     Offset,
@@ -184,7 +178,7 @@ impl<'de> RawInputState<'de> {
     fn new(raw_tool: &str) -> Self {
         Self {
             flags: RawInputFlags {
-                edit: matches!(raw_tool, "edit" | "multiedit"),
+                edit: raw_tool == "edit",
                 write: raw_tool == "write",
                 exec: raw_tool == "execute",
                 llm: matches!(raw_tool, "llm" | CODEMODE_LLM_TOOL),
@@ -217,7 +211,6 @@ impl<'de> RawInputState<'de> {
             "name" => Some(RawInputField::Name),
             "id" => Some(RawInputField::Id),
             "agent" => Some(RawInputField::Agent),
-            "subagent_type" => Some(RawInputField::SubagentType),
             "sessionID" => Some(RawInputField::SessionId),
             "background" => Some(RawInputField::Background),
             "offset" => Some(RawInputField::Offset),
@@ -278,7 +271,6 @@ impl<'de> RawInputState<'de> {
             RawInputField::Name => self.scan.f.input_name = atom.into_boxed_str(),
             RawInputField::Id => self.scan.f.input_id = atom.into_boxed_str(),
             RawInputField::Agent => self.scan.f.raw_agent = atom.into_boxed_str(),
-            RawInputField::SubagentType => self.scan.f.raw_subagent_type = atom.into_boxed_str(),
             RawInputField::SessionId => {
                 self.scan.f.input_session_id = atom.into_boxed_str().filter(|x| !x.is_empty());
             }

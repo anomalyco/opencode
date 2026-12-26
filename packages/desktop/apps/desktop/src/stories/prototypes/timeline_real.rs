@@ -302,7 +302,7 @@ fn reply_script(tok: f64, batch: f64, delivery: Delivery) -> Vec<Ev> {
 /// Variant 5: complete end-to-end showcase of every timeline transition in one choreographed run.
 fn all_transitions_script(tok_per_sec: f64, batch_ms: f64) -> Vec<Ev> {
     let mut v = Vec::new();
-    // Turn 1: Working fade-in -> Thinking + heading -> bash (WordMorph "Waiting for shell") ->
+    // Turn 1: Working fade-in -> Thinking + heading -> shell (WordMorph "Waiting for shell") ->
     // prose + live table column glide + closed code-block ending -> still-frame Working -> Copy
     let (m1, m2, m3, m4) = ("msg_zzzztr_1", "msg_zzzztr_2", "msg_zzzztr_3", "msg_zzzztr_4");
     push_turn_start(&mut v, "msg_zzzztr_u1", "Walk through every timeline transition: Thinking, shell morph, table glide, code landing", m1, (0.05, 0.05, 0.07));
@@ -317,7 +317,7 @@ fn all_transitions_script(tok_per_sec: f64, batch_ms: f64) -> Vec<Ev> {
     ].into_iter().enumerate() {
         push_tool(&mut v, m1, 1.46 + i as f64 * 0.28, 0.02, 0.20, tool);
     }
-    push_tool(&mut v, m1, 2.32, 0.02, 0.63, json!({ "id": "call_tr_bash", "name": "bash", "input": { "command": "cargo test -p rune-core growth" }, "output": "20 passed; 0 failed", "title": "cargo test" }));
+    push_tool(&mut v, m1, 2.32, 0.02, 0.63, json!({ "id": "call_tr_shell", "name": "shell", "input": { "command": "cargo test -p rune-core growth" }, "output": "20 passed; 0 failed", "title": "cargo test" }));
     v.push((3.02, "session.step.ended", on(m1, json!({ "finish": "tool-calls" }))));
 
     push_step_started(&mut v, m2, 3.10);
@@ -350,14 +350,14 @@ fn flash_multi_tool_script(tok_per_sec: f64, batch_ms: f64) -> Vec<Ev> {
         push_tool(&mut v, m1, t + 0.02 + i as f64 * 0.07, 0.01, 0.05, tool);
     }
     t += 0.50;
-    push_tool(&mut v, m1, t, 0.01, 0.16, json!({ "id": "call_fl_sh1", "name": "bash", "input": { "command": "bun test" }, "output": "1 fail", "title": "bun test" }));
+    push_tool(&mut v, m1, t, 0.01, 0.16, json!({ "id": "call_fl_sh1", "name": "shell", "input": { "command": "bun test" }, "output": "1 fail", "title": "bun test" }));
     v.push((t + 0.18, "session.step.ended", on(m1, json!({ "finish": "tool-calls" }))));
 
     t += 0.22;
     push_step_started(&mut v, m2, t);
     t = stream_batched(&mut v, m2, FLASH_STEP_2, t + 0.02, tok_per_sec, batch_ms, false);
     push_tool(&mut v, m2, t + 0.02, 0.01, 0.08, json!({ "id": "call_fl_ed1", "name": "edit", "input": { "filePath": "src/duration.ts" }, "output": "edited", "title": "duration.ts" }));
-    push_tool(&mut v, m2, t + 0.12, 0.01, 0.14, json!({ "id": "call_fl_sh2", "name": "bash", "input": { "command": "bun test" }, "output": "2 pass", "title": "bun test" }));
+    push_tool(&mut v, m2, t + 0.12, 0.01, 0.14, json!({ "id": "call_fl_sh2", "name": "shell", "input": { "command": "bun test" }, "output": "2 pass", "title": "bun test" }));
     v.push((t + 0.28, "session.step.ended", on(m2, json!({ "finish": "tool-calls" }))));
 
     t += 0.32;

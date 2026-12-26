@@ -110,7 +110,7 @@ const KEYS: &[Trigger] = &[
     replay(open),
     Trigger::key('1', "+1 Read (Explored files)", |s, tx| emit_tool_step(s, tx, true, |cid, n| tool(cid, "read", &format!("src/file_{n}.rs"), "ok", &format!("file_{n}.rs")))),
     Trigger::key('2', "+1 Search (grep)", |s, tx| emit_tool_step(s, tx, true, |cid, n| tool(cid, "grep", &format!("sym_{n}"), "3 matches", &format!("sym_{n}")))),
-    Trigger::key('3', "+1 Command (bash + Waiting for shell)", |s, tx| emit_tool_step(s, tx, false, |cid, n| json!({ "id": cid, "name": "bash", "input": { "command": format!("cargo test --case {n}") }, "title": "cargo test" }))),
+    Trigger::key('3', "+1 Command (shell + Waiting for shell)", |s, tx| emit_tool_step(s, tx, false, |cid, n| json!({ "id": cid, "name": "shell", "input": { "command": format!("cargo test --case {n}") }, "title": "cargo test" }))),
     Trigger::key('4', "+1 Edit (mode -> Edited)", |s, tx| emit_tool_step(s, tx, true, |cid, n| tool(cid, "edit", &format!("src/mod_{n}.rs"), "updated", &format!("mod_{n}.rs")))),
     Trigger::key('w', "Toggle Thinking / Working", toggle_thinking),
     Trigger::key('h', "Next Thinking heading", next_heading),
@@ -137,7 +137,7 @@ fn step_started() -> Value {
 fn tool(id: &str, name: &str, arg: &str, output: &str, title: &str) -> Value {
     let key = match name {
         "grep" => "pattern",
-        "bash" => "command",
+        "shell" => "command",
         _ => "filePath",
     };
     json!({ "id": id, "name": name, "input": { key: arg }, "output": output, "title": title })
@@ -154,7 +154,7 @@ fn run_effects(s: &mut App, m: &str, fx: Vec<LabEffect>) {
     for e in fx {
         match e {
             LabEffect::CloseThinking => emit(s, "session.reasoning.ended", m, json!({ "ordinal": 0 })),
-            LabEffect::CloseShell(cid) => emit(s, "session.tool.success", m, tool(&cid, "bash", "cargo test", "ok", "cargo test")),
+            LabEffect::CloseShell(cid) => emit(s, "session.tool.success", m, tool(&cid, "shell", "cargo test", "ok", "cargo test")),
             LabEffect::StartThinking => {
                 started = true;
                 emit(s, "session.reasoning.started", m, json!({ "ordinal": 0 }));
@@ -284,8 +284,8 @@ fn open(s: &mut App, _: &mut Play<App>) {
                 (0.35, 0.25, "r1", "read", "src/a.rs", "ok", "a.rs"),
                 (0.85, 0.25, "r2", "read", "src/b.rs", "ok", "b.rs"),
                 (1.35, 0.25, "g1", "grep", "odometer", "4 matches", "odometer"),
-                (2.00, 0.65, "b1", "bash", "cargo test", "ok", "cargo test"),
-                (2.95, 0.50, "b2", "bash", "cargo clippy", "ok", "cargo clippy"),
+                (2.00, 0.65, "b1", "shell", "cargo test", "ok", "cargo test"),
+                (2.95, 0.50, "b2", "shell", "cargo clippy", "ok", "cargo clippy"),
                 (3.75, 0.35, "e1", "edit", "src/a.rs", "ok", "a.rs"),
                 (4.35, 0.35, "e2", "edit", "src/b.rs", "ok", "b.rs"),
             ]);
@@ -294,7 +294,7 @@ fn open(s: &mut App, _: &mut Play<App>) {
         3 => {
             // Working <-> Thinking (+ 3 headings) <-> Waiting for shell <-> Working
             think(&mut evs, M1, 0, 0.45, &[(0.50, HEADINGS[0]), (1.20, &h1), (1.90, &h2)], 2.55);
-            tools(&mut evs, &[(2.65, 0.90, "b1", "bash", "cargo test", "ok", "cargo test")]);
+            tools(&mut evs, &[(2.65, 0.90, "b1", "shell", "cargo test", "ok", "cargo test")]);
             think(&mut evs, M1, 1, 4.15, &[(4.20, "**Double-checking results**\n\nAll assertions green.")], 4.95);
             reply(&mut evs, 5.05, 5.40, "Status rollover complete — handing off to Copy.");
         }
@@ -307,7 +307,7 @@ fn open(s: &mut App, _: &mut Play<App>) {
                 (2.70, 0.25, "r3", "read", "src/c.rs", "ok", "c.rs"),
                 (3.15, 0.25, "g1", "grep", "odometer", "3 matches", "odometer"),
                 (3.60, 0.25, "g2", "grep", "growth_card", "5 matches", "growth_card"),
-                (4.15, 0.85, "b1", "bash", "cargo test -p rune-core growth", "20 passed", "cargo test"),
+                (4.15, 0.85, "b1", "shell", "cargo test -p rune-core growth", "20 passed", "cargo test"),
                 (5.20, 0.35, "e1", "edit", "src/a.rs", "ok", "a.rs"),
             ]);
             reply(&mut evs, 5.65, 6.05, "Finished reading, searching, running tests, and editing — cleanly handing off Working -> Copy.");
