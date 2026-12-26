@@ -35,6 +35,24 @@ const ripgrepStub = (entry: string, onFind: (input: Ripgrep.FindInput) => void) 
     }),
   )
 
+const ripgrepSearchLayer = (find: Ripgrep.Interface["find"]) =>
+  AppNodeBuilder.build(FileSystemSearch.node, [
+    Location.node.replace(
+      Layer.succeed(
+        Location.Service,
+        Location.Service.of(
+          location({ directory: AbsolutePath.make(path.join(os.tmpdir(), "opencode-search-refresh")) }),
+        ),
+      ),
+    ),
+    Ripgrep.node.replace(
+      Layer.succeed(
+        Ripgrep.Service,
+        Ripgrep.Service.of({ find, glob: () => Effect.succeed([]), grep: () => Effect.succeed([]) }),
+      ),
+    ),
+  ])
+
 const fakeFff = () => {
   const state = { scanning: true, files: [] as string[], created: 0, destroyed: 0 }
   const create: Parameters<typeof FileSystemSearch.makeFffLayer>[0] = () => {
@@ -390,6 +408,123 @@ describe("FileSystemSearch", () => {
         }).pipe(Effect.repeat({ until: (entries) => entries.length > 0 }))
         expect(refreshed[0]?.path).toBe(RelativePath.make("src/new.ts"))
         expect(scans).toBe(2)
+      }).pipe(Effect.provide(layer))
+    }),
+  )
+
+  it.effect("fails cold scans with UnavailableError, discards partial rows, and cools down before retrying", () =>
+    Effect.gen(function* () {
+      let scans = 0
+      const layer = ripgrepSearchLayer((input) =>
+        Effect.gen(function* () {
+          scans++
+          if (scans === 1) {
+            if (input.onEntry)
+              yield* input.onEntry(FileSystem.Entry.make({ path: RelativePath.make("src/partial.ts"), type: "file" }))
+            return yield* Effect.fail(new Ripgrep.Error({ message: "ripgrep terminated by signal 9" }))
+          }
+          const entry = FileSystem.Entry.make({ path: RelativePath.make("src/good.ts"), type: "file" })
+          if (input.onEntry) yield* input.onEntry(entry)
+          return [entry]
+        }),
+      )
+
+      yield* Effect.gen(function* () {
+        const search = yield* FileSystemSearch.Service
+        const failed = yield* search.find({ query: "partial", type: "file" }).pipe(Effect.flip)
+        expect(failed).toEqual(new FileSystem.UnavailableError({ message: "ripgrep terminated by signal 9" }))
+        expect(scans).toBe(1)
+
+        const cached = yield* search.find({ query: "partial", type: "file" }).pipe(Effect.flip)
+        expect(cached).toEqual(new FileSystem.UnavailableError({ message: "ripgrep terminated by signal 9" }))
+        expect(scans).toBe(1)
+
+        yield* TestClock.adjust("10 seconds")
+        expect(yield* findFiles(search)).toEqual([RelativePath.make("src/good.ts")])
+        expect(scans).toBe(2)
+      }).pipe(Effect.provide(layer))
+    }),
+  )
+
+  it.effect("keeps the previous ripgrep index when a background refresh fails", () =>
+    Effect.gen(function* () {
+      let scans = 0
+      const failed = yield* Deferred.make<void>()
+      const layer = ripgrepSearchLayer((input) =>
+        Effect.gen(function* () {
+          scans++
+          if (scans === 1) {
+            const entry = FileSystem.Entry.make({ path: RelativePath.make("src/old.ts"), type: "file" })
+            if (input.onEntry) yield* input.onEntry(entry)
+            return [entry]
+          }
+          return yield* Effect.fail(new Ripgrep.Error({ message: "ripgrep failed" }))
+        }).pipe(
+          Effect.onExit((exit) => (Exit.isFailure(exit) ? Deferred.succeed(failed, undefined) : Effect.void)),
+        ),
+      )
+
+      yield* Effect.gen(function* () {
+        const search = yield* FileSystemSearch.Service
+        expect(yield* findFiles(search)).toEqual([RelativePath.make("src/old.ts")])
+        expect(scans).toBe(1)
+
+        yield* TestClock.adjust("10 seconds")
+        yield* search.find({ query: "src", type: "file" })
+        yield* Deferred.await(failed)
+        yield* Effect.yieldNow
+        expect(yield* findFiles(search)).toEqual([RelativePath.make("src/old.ts")])
+        expect(scans).toBe(2)
+
+        yield* TestClock.adjust("9 seconds")
+        expect(yield* findFiles(search)).toEqual([RelativePath.make("src/old.ts")])
+        expect(scans).toBe(2)
+      }).pipe(Effect.provide(layer))
+    }),
+  )
+
+  it.effect("scales the refresh cooldown with a slow scan's duration", () =>
+    Effect.gen(function* () {
+      let scans = 0
+      const third = yield* Deferred.make<void>()
+      const layer = ripgrepSearchLayer((input) =>
+        Effect.gen(function* () {
+          scans++
+          if (scans === 2) yield* Effect.sleep("18 seconds")
+          if (scans === 3) yield* Deferred.succeed(third, undefined)
+          const entry = FileSystem.Entry.make({
+            path: RelativePath.make(scans === 1 ? "src/old.ts" : "src/new.ts"),
+            type: "file",
+          })
+          if (input.onEntry) yield* input.onEntry(entry)
+          return [entry]
+        }),
+      )
+
+      yield* Effect.gen(function* () {
+        const search = yield* FileSystemSearch.Service
+        expect(yield* findFiles(search)).toEqual([RelativePath.make("src/old.ts")])
+        expect(scans).toBe(1)
+
+        yield* TestClock.adjust("10 seconds")
+        yield* search.find({ query: "src", type: "file" })
+        yield* TestClock.adjust("18 seconds")
+        const refreshed = yield* Effect.gen(function* () {
+          yield* Effect.yieldNow
+          return yield* search.find({ query: "new", type: "file" })
+        }).pipe(Effect.repeat({ until: (entries) => entries.length > 0 }))
+        expect(refreshed.map((entry) => entry.path)).toEqual([RelativePath.make("src/new.ts")])
+        expect(scans).toBe(2)
+
+        yield* TestClock.adjust("10 seconds")
+        yield* search.find({ query: "new", type: "file" })
+        yield* Effect.yieldNow
+        expect(scans).toBe(2)
+
+        yield* TestClock.adjust("26 seconds")
+        yield* search.find({ query: "new", type: "file" })
+        yield* Deferred.await(third)
+        expect(scans).toBe(3)
       }).pipe(Effect.provide(layer))
     }),
   )
