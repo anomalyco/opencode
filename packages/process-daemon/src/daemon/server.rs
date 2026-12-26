@@ -208,6 +208,8 @@ fn serve(
 ) -> Result<()> {
     let registration = runtime.registration.clone();
     let registration = &registration;
+    #[cfg(unix)]
+    let mut runtime = runtime;
 
     let service = Arc::new(TerminalService::default());
     let mut handlers = Vec::<Handler>::new();
@@ -219,6 +221,14 @@ fn serve(
             let tick = control.tick(Instant::now(), &mut last, ready.timed_out)?;
             if tick.stopped {
                 break;
+            }
+            // Only on a quiet pass, so no client waits at the listener this replaces.
+            // A failure is tried again on the next one.
+            #[cfg(unix)]
+            if ready.timed_out
+                && let Ok(Some(restored)) = runtime.restore_socket()
+            {
+                listener = restored;
             }
             // After the tick's drain: a `Done` sets its flag before notifying, so any
             // handler whose wake was just consumed is reaped here.
@@ -1023,6 +1033,37 @@ mod tests {
             after[1] - before[1] <= 1,
             "starting: {before:?} -> {after:?}"
         );
+    }
+
+    #[test]
+    fn a_removed_socket_is_restored() {
+        let safety_net = Duration::from_millis(50);
+        let daemon = TestDaemon::start(Duration::from_secs(60), TEST_HANDOFF, safety_net);
+        let socket = &daemon.registration.socket;
+        let mut owner = daemon.claim();
+        for _ in 0..2 {
+            std::fs::remove_file(socket).unwrap();
+            let removed = Instant::now();
+            while Connection::connect(socket).is_err() {
+                assert!(removed.elapsed() < Duration::from_secs(3), "not restored");
+                thread::sleep(Duration::from_millis(5));
+            }
+            assert!(matches!(
+                daemon.send(&mut daemon.connect(), Request::Ping),
+                Response::Pong { .. }
+            ));
+        }
+        daemon.prepare(&mut owner);
+
+        // Another file at the path stays, also at shutdown.
+        let other = socket.with_extension("other");
+        std::fs::write(&other, "other").unwrap();
+        std::fs::rename(&other, socket).unwrap();
+        thread::sleep(safety_net * 4);
+        drop(daemon.send(&mut owner, Request::Shutdown));
+        daemon.stopped_within(Duration::from_secs(1));
+        assert_eq!(std::fs::read(socket).unwrap(), b"other");
+        std::fs::remove_file(socket).unwrap();
     }
 
     #[test]
