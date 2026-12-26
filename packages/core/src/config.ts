@@ -28,6 +28,7 @@ import { WellKnown } from "./wellknown.js"
 import { AppProcess } from "@opencode/util/process"
 import { ChildProcess } from "effect/process"
 import { ConfigHost } from "#config-host"
+import { fileReloadSettle } from "./config/reload-settle.js"
 
 const decodeOptions = { errors: "all", onExcessProperty: "ignore" } as const
 const decodeInfo = Schema.decodeUnknownOption(Info, decodeOptions)
@@ -518,7 +519,7 @@ export const layer = (options?: Options) =>
       // Subscribe eagerly so synchronous watch readiness isn't dropped.
       const pendingReloads = yield* PubSub.subscribe(reloads)
       yield* Stream.fromSubscription(pendingReloads).pipe(
-        Stream.debounce(options?.debounce ?? "100 millis"),
+        Stream.debounce(options?.debounce ?? fileReloadSettle()),
         Stream.runForEach(() =>
           reload().pipe(Effect.catchCause((cause) => Effect.logError("failed to reload config", { cause }))),
         ),

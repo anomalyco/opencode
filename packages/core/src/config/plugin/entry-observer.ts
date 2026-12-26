@@ -7,6 +7,7 @@ import { Effect, PubSub, Stream } from "effect"
 import path from "path"
 import { isDeepStrictEqual } from "node:util"
 import { Config } from "../../config.js"
+import { fileReloadSettle } from "../reload-settle.js"
 
 export const observe = Effect.fnUntraced(function* (
   config: Config.Interface,
@@ -66,7 +67,7 @@ export const observeSources = Effect.fnUntraced(function* <A>(input: {
     .pipe(Stream.runForEach(notify), Effect.forkScoped({ startImmediately: true }))
   const updates = yield* PubSub.subscribe(changes)
   yield* Stream.fromSubscription(updates).pipe(
-    Stream.debounce("100 millis"),
+    Stream.debounce(fileReloadSettle()),
     Stream.runForEach(() => reload),
     Effect.forkScoped({ startImmediately: true }),
   )

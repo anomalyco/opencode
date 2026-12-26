@@ -15,6 +15,7 @@ import { Skill } from "../../skill.js"
 import { SkillDiscovery } from "../../skill/discovery.js"
 import { SkillFile } from "./skill-file.js"
 import { SkillScan } from "./skill-scan.js"
+import { fileReloadSettle } from "../reload-settle.js"
 
 type Source = Skill.DirectorySource | Skill.UrlSource
 
@@ -96,7 +97,7 @@ const sourceWatches = Effect.fnUntraced(function* () {
       PubSub.subscribe(changes).pipe(
         Effect.flatMap((updates) =>
           Stream.fromSubscription(updates).pipe(
-            Stream.debounce("100 millis"),
+            Stream.debounce(fileReloadSettle()),
             Stream.runForEach(rescan),
             Effect.forkScoped({ startImmediately: true }),
           ),
