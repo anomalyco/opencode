@@ -259,9 +259,62 @@ describe("FileSystemSearch", () => {
         const entries = yield* search.find({ query: "" })
         expect(entries.map((entry) => entry.path)).toEqual([
           RelativePath.make("sub/b.txt"),
-          RelativePath.make(`sub${path.sep}`),
+          RelativePath.make("sub/"),
         ])
       }).pipe(Effect.provide(layer))
+    }),
+  )
+
+  it.live("uses forward slashes for nested directory paths from ripgrep and fff", () =>
+    Effect.gen(function* () {
+      const rgLayer = AppNodeBuilder.build(FileSystemSearch.node, [
+        Location.node.replace(
+          Layer.succeed(
+            Location.Service,
+            Location.Service.of(
+              location({ directory: AbsolutePath.make(path.join(os.tmpdir(), "opencode-search-slash")) }),
+            ),
+          ),
+        ),
+        Ripgrep.node.replace(ripgrepStub("src/app/index.ts", () => {})),
+      ])
+      yield* Effect.gen(function* () {
+        const search = yield* FileSystemSearch.Service
+        const entries = yield* search.find({ query: "app", type: "directory" })
+        expect(entries).toEqual([FileSystem.Entry.make({ path: RelativePath.make("src/app/"), type: "directory" })])
+      }).pipe(Effect.provide(rgLayer))
+
+      const create: Parameters<typeof FileSystemSearch.makeFffLayer>[0] = () => ({
+        ok: true,
+        value: {
+          destroy: () => {},
+          isScanning: () => false,
+          fileSearch: () => ({ ok: true, value: { items: [], scores: [] } }),
+          directorySearch: () => ({
+            ok: true,
+            value: {
+              items: [{ relativePath: path.sep === "\\" ? "src\\app" : "src/app" }],
+              scores: [{ total: 1 }],
+            },
+          }),
+          mixedSearch: () => ({ ok: true, value: { items: [], scores: [] } }),
+        },
+      })
+      const fffLayer = FileSystemSearch.makeFffLayer(create).pipe(
+        Layer.provide(
+          Layer.succeed(
+            Location.Service,
+            Location.Service.of(
+              location({ directory: AbsolutePath.make(path.join(os.tmpdir(), "opencode-fff-slash")) }),
+            ),
+          ),
+        ),
+      )
+      yield* Effect.gen(function* () {
+        const search = yield* FileSystemSearch.Service
+        const entries = yield* search.find({ query: "app", type: "directory" })
+        expect(entries).toEqual([FileSystem.Entry.make({ path: RelativePath.make("src/app/"), type: "directory" })])
+      }).pipe(Effect.provide(fffLayer))
     }),
   )
 
@@ -325,9 +378,7 @@ describe("FileSystemSearch", () => {
         yield* search.find({ query: "src", type: "directory" })
         expect(observed?.limit).toBe(100_000)
         expect(observed?.exclude).toEqual([...Protected.names()].map((name) => `${name}/**`))
-        expect((yield* search.find({ query: "src", type: "directory" }))[0]?.path).toBe(
-          RelativePath.make(`src${path.sep}`),
-        )
+        expect((yield* search.find({ query: "src", type: "directory" }))[0]?.path).toBe(RelativePath.make("src/"))
       }).pipe(Effect.provide(layer))
     }),
   )
