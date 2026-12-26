@@ -42,6 +42,7 @@ import { SessionMessage } from "@opencode/core/session/message"
 import { SessionModelTransport } from "@opencode/core/session/model-transport"
 import { Money } from "@opencode/schema/money"
 import { SessionProjector } from "@opencode/core/session/projector"
+import { SessionQuestion } from "@opencode/core/session/question"
 import { SessionExecution } from "@opencode/core/session/execution"
 import { SessionRunCoordinator } from "@opencode/core/session/run-coordinator"
 import { SessionRunner } from "@opencode/core/session/runner/index"
@@ -6488,6 +6489,57 @@ describe("SessionRunnerLLM", () => {
       { type: "assistant", finish: "stop" },
     ])
     expect(yield* recordedEventTypes(sessionID)).not.toContain("session.step.failed.1")
+  })
+
+  scenario("keeps an accepted answer when a sibling is dismissed before the next poll", function* (s) {
+    const accepted = yield* Deferred.make<void>()
+    const registry = yield* Tool.Service
+    yield* transformTools(
+      registry,
+      {
+        question: {
+          name: "question",
+          description: "Ask the user",
+          input: Schema.Struct({}),
+          execute: (_, call) =>
+            Effect.gen(function* () {
+              if (call.id === "dismiss") {
+                yield* Deferred.await(accepted)
+                return yield* Effect.die(new QuestionTool.CancelledError({ dismissed: true }))
+              }
+              const id = Form.ID.create()
+              yield* SessionQuestion.create(
+                s.db,
+                { id, sessionID, title: "Question", fields: [{ key: "q0", type: "string", description: "Run?" }] },
+                call.messageID,
+                call.id,
+              )
+              yield* SessionQuestion.settle(s.db, id, { status: "answered", answer: { q0: "yes" } })
+              yield* Deferred.succeed(accepted, undefined)
+              return yield* Effect.never
+            }),
+        },
+      },
+      { codemode: false },
+    )
+    yield* s.admit("Ask twice")
+    yield* s.llm.push(
+      TestLLM.complete(
+        { reason: "tool-calls", usage: { inputTokens: 1, outputTokens: 1 } },
+        StreamEvent.toolCall({ id: "dismiss", name: "question", input: {} }),
+        StreamEvent.toolCall({ id: "answered", name: "question", input: {} }),
+      ),
+    )
+    expect(Exit.hasInterrupts(yield* s.resume.pipe(Effect.exit))).toBe(true)
+    expect(s.requests).toHaveLength(1)
+    expect(yield* s.context).toMatchObject([
+      Expected.user("Ask twice"),
+      Expected.assistant({}, [
+        Expected.failedTool({ id: "dismiss" }, { error: { type: "aborted" } }),
+        Expected.completedTool({ id: "answered" }, { metadata: { answers: [["yes"]] } }),
+      ]),
+    ])
+    expect((yield* recordedEventTypes(sessionID)).filter((type) => type === "session.tool.success.2")).toHaveLength(1)
   })
 
   scenario("interrupts runner continuation when a question is cancelled", function* (s) {

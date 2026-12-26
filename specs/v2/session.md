@@ -67,6 +67,16 @@ The public interrupt operation verifies that the durable Session exists. An unkn
 
 Execution commits a write-ahead claim when a process-local busy period starts. Success, failure, and user interruption release the claim; shutdown interruption and unclean process death preserve it. On startup, managed Node and fetch runtimes resume claimed Sessions, append a durable continuation instruction, and count recovery attempts. A running subagent Job owns its child's recovery; a directly driven child resumes through its own claim. Recovery is bounded per claimed execution but does not guarantee exactly-once provider requests or tool effects.
 
+### Session questions across local servers
+
+Servers sharing a file-backed SQLite database can list, answer and dismiss direct `question` tool calls through the existing Session form routes. The standalone TUI can start before or after the server running the tool. A cold Session can list questions without opening its Location. Client-created forms, global MCP requests, permissions and nested Code Mode calls keep their local behavior.
+
+The executing server records the form ID, assistant message and tool call before exposing the question. The first valid reply or dismissal commits the terminal state. The original tool reads that result. Peer servers refresh subscribers from database changes and reload open transcripts when the owning turn finishes. Peers can queue follow-up prompts and retry them with the same message ID while the original server retains the execution claim.
+
+While the question's turn is active, a move requested on another server waits in the inbox for the same step boundary as a local move. Both servers reject attempts to stage, clear or commit a revert. Dismissing a sibling question or stopping the step preserves answers that were already accepted.
+
+The process executing the tool must be running to consume a reply. A new daemon leaves live questions alone. If the owner exits, peers stop offering its unanswered forms. The existing restart path treats interrupted tools as stale.
+
 ## One Step May Have Several Physical Attempts
 
 Before each Step, the runner reloads Session History, resolves the selected agent and model, prepares instructions, and materializes tools. Most Steps make one Physical Attempt. Generic retry, continuation-state rejection, incomplete-stream continuation, or overflow-triggered compaction may make another attempt without promoting input again.

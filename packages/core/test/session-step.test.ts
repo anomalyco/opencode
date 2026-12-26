@@ -793,6 +793,15 @@ for (const closed of [false, true]) {
   )
 }
 
+it.live("an explicit question dismissal still stops the turn after its Location reloaded", () =>
+  Effect.gen(function* () {
+    const { exit, stops, data } = yield* failTools(true, new QuestionTool.CancelledError({ dismissed: true }))
+    expect(stops).toEqual(["user"])
+    expect(Exit.hasInterrupts(exit)).toBe(true)
+    expect(data).toMatchObject({ content: [{ state: { error: { type: "aborted" } } }] })
+  }),
+)
+
 it.live("a user rejection takes precedence over a sibling cancelled by reload", () =>
   Effect.gen(function* () {
     const { exit, stops, data } = yield* failTools(

@@ -17,14 +17,21 @@ import type { LocationServices } from "@opencode/core/location-services"
 import { Project } from "@opencode/core/project"
 import { AbsolutePath } from "@opencode/core/schema"
 import { Session } from "@opencode/core/session"
+import { SessionDoorbell } from "@opencode/core/session/doorbell"
 import { SessionEvent } from "@opencode/core/session/event"
 import { SessionExecution } from "@opencode/core/session/execution"
 import { SessionMessage } from "@opencode/core/session/message"
 import { SessionModelTransport } from "@opencode/core/session/model-transport"
 import { SessionMove } from "@opencode/core/session/move"
 import { SessionProjector } from "@opencode/core/session/projector"
+import { SessionQuestion } from "@opencode/core/session/question"
 import { SessionRunner } from "@opencode/core/session/runner/index"
+import { SessionQuestionTable } from "@opencode/core/session/sql"
 import { SessionStore } from "@opencode/core/session/store"
+import { Agent } from "@opencode/schema/agent"
+import { Form } from "@opencode/schema/form"
+import { Model } from "@opencode/schema/model"
+import { Provider } from "@opencode/schema/provider"
 import { LayerNode } from "@opencode/util/effect/layer-node"
 import { makeGlobalNode } from "@opencode/util/effect/app-node"
 import { Global } from "@opencode/util/global"
@@ -619,6 +626,55 @@ describe("Session.move", () => {
       ),
     )
   }
+
+  itWithInstance.live("queues moves and blocks reverts during a question owned by another server", () =>
+    Effect.gen(function* () {
+      const tmp = yield* tmpdirScoped()
+      const source = AbsolutePath.make(tmp.path)
+      const destination = AbsolutePath.make((yield* tmpdirScoped()).path)
+      const context = yield* Layer.build(
+        AppNodeBuilder.build(LayerNode.group([Session.node, SessionStore.node, Bus.node, Database.node]), [
+          Database.node.replace(Database.configured({ path: path.join(tmp.path, "sessions.db") })),
+          Global.node.replace(tempGlobalLayer),
+          Project.node.replace(globalProjectNode),
+          offlineModels,
+        ]),
+      )
+      const session = Context.get(context, Session.Service)
+      const db = Context.get(context, Database.Service).db
+      const sessionID = (yield* session.create({ location: { directory: source } })).id
+      const assistantMessageID = SessionMessage.ID.create()
+      yield* Context.get(context, SessionStore.Service).claim(sessionID)
+      yield* Context.get(context, Bus.Service).publish(SessionEvent.Step.Started, {
+        sessionID,
+        assistantMessageID,
+        agent: Agent.ID.make("build"),
+        model: { id: Model.ID.make("test"), providerID: Provider.ID.make("test") },
+        started: 0,
+      })
+      const form: Form.Info = {
+        id: Form.ID.create(),
+        sessionID,
+        title: "Question",
+        fields: [{ key: "q0", type: "string" }],
+      }
+      yield* SessionQuestion.create(db, form, assistantMessageID, "call_1")
+      yield* db.update(SessionQuestionTable).set({ owner: "peer" }).run()
+      const stage = session.revert.stage({ sessionID, messageID: assistantMessageID, files: false })
+      const busy = { _tag: "Session.BusyError", sessionID }
+      expect(yield* Effect.flip(stage)).toMatchObject(busy)
+      expect(yield* Effect.flip(session.revert.clear(sessionID))).toMatchObject(busy)
+      expect(yield* Effect.flip(session.revert.commit(sessionID))).toMatchObject(busy)
+      yield* session.move({ sessionID, directory: destination })
+      expect((yield* session.active).has(sessionID)).toBe(false)
+      expect(yield* SessionDoorbell.peek(db, sessionID)).toBe(true)
+      expect((yield* session.get(sessionID)).location.directory).toBe(source)
+      expect(yield* session.inbox(sessionID)).toMatchObject([
+        { type: "move", payload: { location: { directory: destination } } },
+      ])
+      expect(yield* SessionQuestion.list(db, sessionID)).toEqual([form])
+    }),
+  )
 
   itWithActiveExecution.live("defers an active move when the source directory no longer exists", () =>
     tmpdirScoped().pipe(

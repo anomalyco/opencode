@@ -44,6 +44,10 @@ interface Input {
   readonly stopReason?: (reason: "user") => Effect.Effect<void>
   /** Whether a daemon ticket or, with `full_codemode`, a Code Mode handoff is in flight. */
   readonly handoffPrepared?: () => boolean
+  /** If a peer answered just before a tool was interrupted, record the winning result. */
+  readonly interruptQuestion?: (
+    id: string,
+  ) => Effect.Effect<{ result: Tool.NormalizedResult } | { error: SessionError.Error } | undefined>
   readonly sessionID: SessionSchema.ID
   readonly assistantMessageID: SessionMessage.ID
   readonly agent: Agent.ID
@@ -233,6 +237,16 @@ export const make = Effect.gen(function* () {
         // Read each tool's exit once all have ended, so what they raised while stopping (a decline, a defect) counts.
         const exits = fibers.length === 0 ? [] : Exit.isSuccess(joined) ? joined.value : yield* Fiber.awaitAll(fibers)
         const tools = classifyToolExits(exits, toolRuns, Exit.hasInterrupts(joined), input.isLocationClosed())
+        if (input.interruptQuestion && tools.interrupted) {
+          for (const [index, run] of toolRuns.entries()) {
+            if (run.call.name !== "question" || !Exit.hasInterrupts(exits[index]) || publisher.settled(run.call.id))
+              continue
+            const outcome = yield* input.interruptQuestion(run.call.id)
+            if (!outcome) continue
+            if ("result" in outcome) yield* publisher.toolExecution(run.call.id, run.call.name, outcome.result)
+            else yield* publisher.failTool(run.call.id, outcome.error)
+          }
+        }
         // A server handing its process daemon or Code Mode scripts over leaves the step as a crash would: unsettled
         // calls and no step end. The next server settles them when the Session resumes, and takes over the shell
         // commands still running for them. Any other interrupt settles the calls here.
@@ -452,8 +466,9 @@ export const make = Effect.gen(function* () {
 function classifyInteraction(error: SessionModelRequest.InteractionError, closed: boolean) {
   if (error._tag === "Permission.DeclinedError") return { user: true, message: "The user declined this tool call" }
   if (error._tag === "Permission.CancelledError") return { user: false, message: error.message }
-  // Questions use the same error for a dismissal and for a form closed by shutdown.
-  if (closed) return { user: false, message: "Interaction cancelled because the location shut down" }
+  // A durable question may be dismissed by the user after its original Location closed.
+  if (closed && !error.dismissed)
+    return { user: false, message: "Interaction cancelled because the location shut down" }
   return { user: true, message: error.message }
 }
 

@@ -5,6 +5,7 @@ import { unwrap } from "solid-js/store"
 import { createData, type CreateDataInput } from "../src/solid"
 import {
   OpenCode,
+  type FormInfo,
   type ModelInfo,
   type OpenCodeEvent,
   type Project,
@@ -2133,6 +2134,32 @@ test("adds running sessions created while disconnected to their family", async (
   }
 })
 
+test("a shared question joins a newly created child to an open parent session", async () => {
+  const child = { ...session(0), id: "ses_child", parentID: "ses_root" }
+  const setup = activityFixture(() => Response.json({ data: {} }), [child])
+  try {
+    setup.data.session.remember({ ...session(0), id: child.parentID })
+    const form: FormInfo = {
+      id: "frm_child",
+      sessionID: child.id,
+      title: "Confirm",
+      fields: [{ type: "string", key: "q0" }],
+    }
+    setup.emit({
+      id: "evt_child",
+      created: 1,
+      type: "form.created",
+      metadata: { sharedQuestion: true },
+      location: child.location,
+      data: { form },
+    })
+    await until(() => setup.data.session.family(child.parentID).includes(child.id))
+    expect(setup.data.session.form.list(child.id)).toEqual([form])
+  } finally {
+    setup.dispose()
+  }
+})
+
 test("ignores activity snapshots from an older connection", async () => {
   const reads: ReturnType<typeof Promise.withResolvers<Response>>[] = []
   const setup = activityFixture(() => {
@@ -2294,6 +2321,22 @@ function stream() {
     },
   }
 }
+
+test("a remote question's idle status reloads the open transcript without inventing a local message", async () => {
+  using setup = stream()
+  await setup.data.session.message.sync("ses_refresh")
+  expect(setup.ids()).toEqual(["msg_001"])
+  setup.server.messages.push(...notes(2, 2))
+  setup.emit({
+    id: "evt_done",
+    created: 3,
+    type: "session.status",
+    metadata: { sharedQuestion: true },
+    data: { sessionID: "ses_refresh", status: { type: "idle" } },
+  })
+  await until(() => setup.ids().includes("msg_002"))
+  expect(setup.ids()).toEqual(["msg_001", "msg_002"])
+})
 
 test.each(["text", "reasoning"] as const)("replaying a %s start preserves each block and its deltas", (kind) => {
   using setup = stream()

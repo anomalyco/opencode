@@ -8,6 +8,7 @@ import type { SessionMessage } from "./message.js"
 import type { SessionInbox } from "./inbox.js"
 import type { Agent } from "@opencode/schema/agent"
 import type { FileDiff } from "@opencode/schema/file-diff"
+import type { Form } from "@opencode/schema/form"
 import type { Permission } from "@opencode/schema/permission"
 import type { Project } from "@opencode/schema/project"
 import type { SessionSchema } from "./schema.js"
@@ -140,6 +141,32 @@ export const SessionPartTable = sqliteTable(
   (table) => [
     primaryKey({ columns: [table.message_id, table.ordinal] }),
     index("session_part_session_message_idx").on(table.session_id, table.message_id, table.ordinal),
+  ],
+)
+
+export const SessionQuestionTable = sqliteTable(
+  "session_question",
+  {
+    id: text().$type<Form.ID>().primaryKey(),
+    session_id: text()
+      .notNull()
+      .references(() => SessionTable.id, { onDelete: "cascade" }),
+    message_id: text()
+      .notNull()
+      .references(() => SessionMessageTable.id, { onDelete: "cascade" }),
+    tool_id: text().notNull(),
+    form: text({ mode: "json" }).$type<Form.Info>().notNull(),
+    state: text({ mode: "json" }).$type<Form.State>().notNull(),
+    time_created: integer().notNull(),
+    time_settled: integer(),
+    created_by: text().notNull(),
+    settled_by: text(),
+    owner: text().notNull(),
+    pid: integer().notNull(),
+  },
+  (table) => [
+    uniqueIndex("session_question_tool_idx").on(table.session_id, table.message_id, table.tool_id),
+    index("session_question_settled_idx").on(table.time_settled),
   ],
 )
 

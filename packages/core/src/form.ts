@@ -4,6 +4,9 @@ import { Form } from "@opencode/schema/form"
 import { Cache, Context, Deferred, Duration, Effect, Exit, Layer, Option, Schema, Stream } from "effect"
 import { makeLocationNode } from "@opencode/util/effect/app-node"
 import { Bus } from "./bus.js"
+import { Database } from "./database/database.js"
+import { Location } from "./location.js"
+import { SessionQuestion } from "./session/question.js"
 import { SessionEvent } from "./session/event.js"
 import { InteractionSettlement } from "./session/interaction-settlement.js"
 
@@ -84,10 +87,18 @@ export interface ListInput {
   readonly sessionID?: Form.Info["sessionID"]
 }
 
+interface AskOptions {
+  /** Only the question tool has a suspended call to resume. Never infer this from client metadata. */
+  readonly question?: { readonly messageID: string; readonly toolID: string }
+}
+
 export interface Interface {
   readonly close: Effect.Effect<void>
   readonly create: (input: CreateInput) => Effect.Effect<Info, AlreadyExistsError | InvalidFormError>
-  readonly ask: (input: CreateInput) => Effect.Effect<TerminalState, AlreadyExistsError | InvalidFormError>
+  readonly ask: (
+    input: CreateInput,
+    options?: AskOptions,
+  ) => Effect.Effect<TerminalState & { readonly dismissed?: boolean }, AlreadyExistsError | InvalidFormError>
   readonly get: (id: ID) => Effect.Effect<Info, NotFoundError>
   readonly list: (input?: ListInput) => Effect.Effect<ReadonlyArray<Info>>
   readonly state: (id: ID) => Effect.Effect<State, NotFoundError>
@@ -107,6 +118,9 @@ export const layer = Layer.effect(
   Service,
   Effect.gen(function* () {
     const bus = yield* Bus.Service
+    const database = Option.getOrUndefined(yield* Effect.serviceOption(Database.Service))
+    const db = database?.file ? database.db : undefined
+    const questions = new Map<ID, Deferred.Deferred<TerminalState>>()
     let closed = false
     const forms = yield* Cache.makeWith<ID, Entry>(
       () => Effect.die(new Error("Form cache must be used via set/getSuccess, never get")),
@@ -117,18 +131,26 @@ export const layer = Layer.effect(
       },
     )
 
-    const requireEntry = Effect.fn("Form.requireEntry")((id: ID) =>
-      Cache.getSuccess(forms, id).pipe(
-        Effect.flatMap((entry) => Effect.fromOption(entry, () => new NotFoundError({ id }))),
-      ),
-    )
+    const shared = Effect.fnUntraced(function* (id: ID) {
+      if (!db) return
+      const location = Option.getOrUndefined(yield* Effect.serviceOption(Location.Service))
+      return yield* SessionQuestion.get(db, id, location)
+    })
 
-    const create = Effect.fn("Form.create")((input: CreateInput) =>
+    const requireEntry = Effect.fn("Form.requireEntry")(function* (id: ID) {
+      const entry = yield* Cache.getSuccess(forms, id)
+      if (Option.isSome(entry)) return entry.value
+      const question = yield* shared(id)
+      if (question) return question
+      return yield* new NotFoundError({ id })
+    })
+
+    const createLocal = Effect.fn("Form.create")((input: CreateInput) =>
       Effect.uninterruptible(
         Effect.gen(function* () {
           const id = input.id ?? ID.create()
           const existing = yield* Cache.getSuccess(forms, id)
-          if (Option.isSome(existing)) return yield* new AlreadyExistsError({ id })
+          if (Option.isSome(existing) || (input.id && (yield* shared(id)))) return yield* new AlreadyExistsError({ id })
           const invalid = validateFields(input.fields)
           if (invalid) return yield* new InvalidFormError({ message: invalid })
           const form: Info = {
@@ -146,18 +168,51 @@ export const layer = Layer.effect(
           yield* Cache.set(forms, id, entry)
           yield* bus.publish(Form.Event.Created, { form }).pipe(Effect.onError(() => Cache.invalidate(forms, id)))
           if (closed) yield* cancel(id).pipe(Effect.orDie)
-          return form
+          return entry
         }),
       ),
     )
+    const create = (input: CreateInput) => createLocal(input).pipe(Effect.map((entry) => entry.form))
 
-    const ask = Effect.fn("Form.ask")((input: CreateInput) =>
+    const ask = Effect.fn("Form.ask")((input: CreateInput, options?: AskOptions) =>
       Effect.uninterruptibleMask((restore) =>
         Effect.gen(function* () {
-          const form = yield* create(input)
-          const entry = yield* requireEntry(form.id).pipe(Effect.orDie)
+          const call = options?.question
+          if (db && call && input.sessionID !== "global") {
+            const invalid = validateFields(input.fields)
+            if (invalid) return yield* new InvalidFormError({ message: invalid })
+            const form = { ...input, id: input.id ?? ID.create() }
+            if (input.id && Option.isSome(yield* Cache.getSuccess(forms, form.id)))
+              return yield* new AlreadyExistsError({ id: form.id })
+            const local = yield* Deferred.make<TerminalState>()
+            const createQuestion = Effect.gen(function* () {
+              if (!(yield* SessionQuestion.create(db, form, call.messageID, call.toolID))) return false
+              // A synchronous form.created listener can list or answer the new form.
+              questions.set(form.id, local)
+              yield* bus.publish(Form.Event.Created, { form })
+              return true
+            })
+            // Closing a Location alone does not interrupt the tool. The runner handles actual stops.
+            return yield* Effect.gen(function* () {
+              const created = yield* db.transaction(() => createQuestion).pipe(Effect.orDie)
+              if (!created) return yield* new AlreadyExistsError({ id: form.id })
+              // The local reply can wake this tool immediately. Peers can only signal through SQLite.
+              const result = yield* restore(Effect.raceFirst(Deferred.await(local), SessionQuestion.wait(db, form.id)))
+              if (!result) yield* bus.publish(Form.Event.Cancelled, { id: form.id, sessionID: form.sessionID })
+              // A user can still dismiss the original question after a Location reload.
+              if (result?.status === "cancelled") return { ...result, dismissed: true }
+              return result ?? { status: "cancelled" as const }
+            }).pipe(
+              Effect.ensuring(
+                Effect.sync(() => {
+                  if (questions.get(form.id) === local) questions.delete(form.id)
+                }),
+              ),
+            )
+          }
+          const entry = yield* createLocal(input)
           return yield* restore(Deferred.await(entry.deferred)).pipe(
-            Effect.onInterrupt(() => Effect.ignore(cancel(form.id))),
+            Effect.onInterrupt(() => Effect.ignore(cancel(entry.form.id))),
           )
         }),
       ),
@@ -169,14 +224,44 @@ export const layer = Layer.effect(
 
     const list = Effect.fn("Form.list")(function* (input?: ListInput) {
       const entries = yield* Cache.values(forms)
-      return Array.from(entries)
+      const pending = Array.from(entries)
         .filter((entry) => entry.state.status === "pending")
         .filter((entry) => input?.sessionID === undefined || entry.form.sessionID === input.sessionID)
         .map((entry) => entry.form)
+      if (!db || input?.sessionID === "global") return pending
+      if (input?.sessionID !== undefined) return [...pending, ...(yield* SessionQuestion.list(db, input.sessionID))]
+      // The unscoped API lists forms for this Location only.
+      if (questions.size === 0) return pending
+      return [...pending, ...(yield* SessionQuestion.list(db, [...questions.keys()]))]
     })
 
     const state = Effect.fn("Form.state")(function* (id: ID) {
       return (yield* requireEntry(id)).state
+    })
+
+    const settle = Effect.fnUntraced(function* (entry: Entry | SessionQuestion.Entry, next: TerminalState) {
+      const { id, sessionID } = entry.form
+      const publish =
+        next.status === "answered"
+          ? bus.publish(Form.Event.Replied, { id, sessionID, answer: next.answer })
+          : bus.publish(Form.Event.Cancelled, { id, sessionID })
+      if (!("deferred" in entry)) {
+        // Only the winning writer announces the answer. A failed listener must leave it retryable.
+        const won =
+          db &&
+          (yield* db
+            .transaction(() =>
+              SessionQuestion.settle(db, id, next).pipe(Effect.tap((updated) => (updated ? publish : Effect.void))),
+            )
+            .pipe(Effect.orDie))
+        if (!won) return yield* new AlreadySettledError({ id })
+        const local = questions.get(id)
+        if (local) yield* Deferred.succeed(local, next)
+        return
+      }
+      yield* publish
+      yield* Cache.set(forms, id, { ...entry, state: next })
+      yield* Deferred.succeed(entry.deferred, next)
     })
 
     const reply = Effect.fn("Form.reply")((input: ReplyInput) =>
@@ -186,14 +271,7 @@ export const layer = Layer.effect(
           if (entry.state.status !== "pending") return yield* new AlreadySettledError({ id: input.id })
           const invalid = validateAnswer(entry.form.fields, input.answer)
           if (invalid) return yield* new InvalidAnswerError({ id: input.id, message: invalid })
-          const next: TerminalState = { status: "answered", answer: input.answer }
-          yield* bus.publish(Form.Event.Replied, {
-            id: input.id,
-            sessionID: entry.form.sessionID,
-            answer: input.answer,
-          })
-          yield* Cache.set(forms, input.id, { ...entry, state: next })
-          yield* Deferred.succeed(entry.deferred, next)
+          yield* settle(entry, { status: "answered", answer: input.answer })
         }),
       ),
     )
@@ -203,13 +281,10 @@ export const layer = Layer.effect(
         Effect.gen(function* () {
           const entry = yield* requireEntry(id)
           if (entry.state.status !== "pending") return yield* new AlreadySettledError({ id })
-          const next: TerminalState = {
+          yield* settle(entry, {
             status: "cancelled",
             ...(options?.message === undefined ? {} : { message: options.message }),
-          }
-          yield* bus.publish(Form.Event.Cancelled, { id, sessionID: entry.form.sessionID })
-          yield* Cache.set(forms, id, { ...entry, state: next })
-          yield* Deferred.succeed(entry.deferred, next)
+          })
         }),
       ),
     )
@@ -227,7 +302,7 @@ export const layer = Layer.effect(
       ),
     )
     yield* Effect.addFinalizer(() => close)
-    // Forms live in this Location's cache, so settle them when their Session is deleted.
+    // Session deletion cascades to persisted questions. Settle any remaining local forms.
     yield* bus.subscribe(SessionEvent.Deleted).pipe(
       Stream.runForEach((event) =>
         InteractionSettlement.settle({ sessionID: event.data.sessionID, forms: { list, cancel } }),
@@ -239,7 +314,7 @@ export const layer = Layer.effect(
   }),
 )
 
-export const node = makeLocationNode({ service: Service, layer, deps: [Bus.node] })
+export const node = makeLocationNode({ service: Service, layer, deps: [Bus.node, Database.node] })
 
 export function validateAnswer(form: ReadonlyArray<Form.Field>, answer: Answer) {
   const fields = new Map(form.map((field) => [field.key, field] as const))

@@ -13,6 +13,7 @@ import { SessionEvent } from "./event.js"
 import { SessionInbox } from "./inbox.js"
 import { SubagentReport } from "./execution/subagent-report.js"
 import { SessionProjector } from "./projector.js"
+import { SessionQuestion } from "./question.js"
 import { SessionRunCoordinator } from "./run-coordinator.js"
 import { SessionRunner } from "./runner/index.js"
 import { SessionSchema } from "./schema.js"
@@ -77,6 +78,16 @@ export interface Interface {
 /** Routes execution from a Session ID to its selected instance's runner. */
 export class Service extends Context.Service<Service, Interface>()("@opencode/SessionExecution") {}
 
+/** Moves and reverts must also respect a peer's suspended question. Interrupt and wait stay local. */
+export const isBusy = Effect.fnUntraced(function* (
+  database: Database.Interface,
+  execution: Pick<Interface, "isActive">,
+  sessionID: SessionSchema.ID,
+) {
+  if (yield* execution.isActive(sessionID)) return true
+  return database.file === true && (yield* SessionQuestion.active(database.db, sessionID)) !== undefined
+})
+
 type InterruptReason = "user" | "shutdown"
 
 /** Rolls back `Execution.Started` when a stop silenced the doorbell before the start could take it. */
@@ -100,7 +111,13 @@ export const layer = Layer.effect(
     const jobs = yield* Job.Service
     const inbox = yield* SessionInbox.Service
     const scope = yield* Effect.scope
-    const db = (yield* Database.Service).db
+    const database = yield* Database.Service
+    const db = database.db
+    const heldByPeer = Effect.fnUntraced(function* (sessionID: SessionSchema.ID) {
+      if (!database.file) return false
+      const question = yield* SessionQuestion.active(db, sessionID)
+      return question !== undefined && question.owner !== SessionQuestion.owner(db)
+    })
     const logLifecycle = <A>(sessionID: SessionSchema.ID, effect: Effect.Effect<A>) =>
       effect.pipe(
         Effect.tapCause((cause) =>
@@ -125,6 +142,8 @@ export const layer = Layer.effect(
     const claimOnCommit = (sessionID: SessionSchema.ID, force: boolean, live: () => boolean, continued: boolean) => ({
       commit: () =>
         Effect.gen(function* () {
+          // Recheck inside the claim transaction in case a peer started a question after our peek.
+          if (yield* heldByPeer(sessionID)) return yield* Effect.fail(new Silenced())
           // Continuing an interrupted turn keeps any doorbell admitted after the crash so a failed
           // Continue does not strand queued work behind a parked prompt.
           if (continued) {
@@ -235,7 +254,11 @@ export const layer = Layer.effect(
     const coordinator = yield* SessionRunCoordinator.make<SessionSchema.ID, SessionRunner.RunError, InterruptReason>({
       doorbell: {
         ring: (sessionID) => SessionDoorbell.ring(db, sessionID),
-        peek: (sessionID) => SessionDoorbell.peek(db, sessionID),
+        // Leave the ring for the owner. Otherwise each silenced start sees it again and retries.
+        peek: Effect.fnUntraced(function* (sessionID: SessionSchema.ID) {
+          if (!(yield* SessionDoorbell.peek(db, sessionID))) return false
+          return !(yield* heldByPeer(sessionID))
+        }),
         // Serialized with `interrupt`'s transaction, so a stop either precedes the take (and the
         // doorbell is the stop's) or follows it (and the taken work belongs to the stopped intent).
         take: (sessionID, live) =>
