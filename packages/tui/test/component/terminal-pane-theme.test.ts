@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test"
 import { resolveThemeDocument, type HueScale, type ResolvedTheme } from "@opencode/theme/tui"
-import { terminalPalette } from "../../src/component/terminal-pane"
+import { scanTerminalSizeQueries, terminalPalette } from "../../src/component/terminal-pane"
 import { getOpenCodeClassicTheme } from "../../src/theme"
 
 test.each(["light", "dark"] as const)("builds the %s ANSI palette from semantic colors", (mode) => {
@@ -53,6 +53,23 @@ test("falls back to accent when no hue is confidently blue or magenta", () => {
 
   expect(palette[4]?.[2]).toBe(hex(theme.hue.accent[400]))
   expect(palette[5]?.[2]).toBe(hex(theme.hue.accent[400]))
+})
+
+test("answers CSI 14t, 16t, and 18t window size queries including split chunks", () => {
+  const size = { cols: 58, rows: 35 }
+  expect(scanTerminalSizeQueries("hello \x1b[14t world", size)).toEqual({
+    replies: ["\x1b[4;560;464t"],
+    tail: "",
+  })
+  expect(scanTerminalSizeQueries("\x1b[16t\x1b[18t", size)).toEqual({
+    replies: ["\x1b[6;16;8t", "\x1b[8;35;58t"],
+    tail: "",
+  })
+
+  const first = scanTerminalSizeQueries("output\x1b[1", size)
+  expect(first).toEqual({ replies: [], tail: "\x1b[1" })
+  const second = scanTerminalSizeQueries(first.tail + "4trest", size)
+  expect(second).toEqual({ replies: ["\x1b[4;560;464t"], tail: "" })
 })
 
 function byte(value: number) {
