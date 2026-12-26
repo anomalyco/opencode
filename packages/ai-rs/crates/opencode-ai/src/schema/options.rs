@@ -726,6 +726,18 @@ impl HttpOptions {
         }
     }
 
+    /// Deep-merge `self.body` into `body`, returning `InvalidRequest` if a non-object value was
+    /// supplied.
+    pub(crate) fn merge_body_into(
+        &self,
+        body: &mut Map<String, Value>,
+    ) -> crate::error::Result<()> {
+        if let Some(overlay) = self.body_object()? {
+            deep_merge_json(body, overlay.clone());
+        }
+        Ok(())
+    }
+
     /// Return merge.
     pub fn merge(&self, overlay: &Self) -> Self {
         let mut headers = self.headers.clone();

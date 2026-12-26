@@ -18,12 +18,14 @@ use crate::error::{
 };
 use crate::generation::{Clock, GenerationStatus};
 use crate::media::multipart::MultipartForm;
+pub(crate) use crate::media::{MediaMode, merge_native_defaults};
+use crate::protocols::shared::join_url;
 use crate::provider::Model;
 use crate::schema::events::{
     AudioMeter, ImageMeter, Usage, UsageCost, UsageCostSource, UsageFlow, VideoMeter,
 };
 use crate::schema::media::{MediaAsset, MediaInfo, MediaSource, decode_base64_str};
-use crate::schema::options::{HttpOptions, NativeMetadata, NativeOptions, deep_merge_json};
+use crate::schema::options::{HttpOptions, NativeMetadata};
 use crate::secret::Secret;
 use crate::transport::{BoxFuture, ExecutedResponse, HttpMiddleware, HttpRequest};
 
@@ -33,13 +35,6 @@ pub enum MediaProtocolKind {
     Inline,
     Stream,
     Queued,
-}
-
-/// Execution mode for streaming media protocols (`generate` vs `stream`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum MediaMode {
-    Generate,
-    Stream,
 }
 
 /// Wire body produced by a media protocol's request encoder.
@@ -364,7 +359,7 @@ impl PollContext {
 
     /// The absolute URL of `path` on the route's base URL, for results a provider serves at a path it doesn't return.
     pub fn url(&self, path: &str) -> Result<String> {
-        build_media_url(&self.base_url, path, &BTreeMap::new())
+        join_url(&self.base_url, path, &BTreeMap::new())
     }
 
     /// Build a URL asset with expiry derived from `clock.now_ms() + retention`.
@@ -535,18 +530,7 @@ pub(crate) fn resolve_exchange(
     api_key: Option<Secret>,
     options: &RunOptions,
 ) -> Result<ResolvedExchange> {
-    let base_url = base_url_override.ok_or_else(|| {
-        AiError::new(
-            AiErrorReason::ProviderConfiguration {
-                provider: model.provider().to_owned(),
-            },
-            format!(
-                "Provider `{}` needs a base_url for API `{}`",
-                model.provider(),
-                model.api().name()
-            ),
-        )
-    })?;
+    let base_url = base_url_override.ok_or_else(|| model.missing_base_url())?;
 
     let merged_http = match request_http {
         Some(h) => model.http().merge(h),
@@ -573,15 +557,6 @@ pub(crate) fn resolve_exchange(
     })
 }
 
-pub(crate) fn merge_native_defaults(model: &Model, native: &NativeOptions) -> NativeOptions {
-    if model.native_defaults().is_empty() {
-        return native.clone();
-    }
-    let mut merged = model.native_defaults().clone();
-    deep_merge_json(&mut merged, native.clone());
-    merged
-}
-
 pub(crate) async fn submit_media_body(
     client: &Client,
     model: &Model,
@@ -589,8 +564,8 @@ pub(crate) async fn submit_media_body(
     path: &str,
     body: &MediaBody,
 ) -> Result<ExecutedResponse> {
-    let url = build_media_url(&exchange.base_url, path, &exchange.query)?;
-    let mut req = HttpRequest::new("POST", url.clone());
+    let url = join_url(&exchange.base_url, path, &exchange.query)?;
+    let mut req = HttpRequest::new("POST", url);
     for (k, v) in &exchange.headers {
         req.set_header(k.clone(), v.clone());
     }
@@ -610,22 +585,7 @@ pub(crate) async fn submit_media_body(
             req.body = Some(bytes);
         }
     }
-    for (k, v) in model
-        .auth()
-        .resolve_async(model.provider(), exchange.api_key.as_ref())
-        .await?
-    {
-        req.set_header(k, v);
-    }
-    model
-        .auth()
-        .apply_custom(&mut req, exchange.api_key.as_ref())?;
-
-    let timeouts = exchange.http.timeout.unwrap_or_default();
-    client
-        .executor()?
-        .execute(req, timeouts, &exchange.call_middlewares)
-        .await
+    send_exchange(client, model, exchange, req).await
 }
 
 pub(crate) async fn call_followup(
@@ -636,10 +596,19 @@ pub(crate) async fn call_followup(
     path: &str,
 ) -> Result<ExecutedResponse> {
     let url = resolve_followup_url(&exchange.base_url, path, &exchange.query)?;
-    let mut req = HttpRequest::new(method, url.clone());
+    let mut req = HttpRequest::new(method, url);
     for (k, v) in &exchange.headers {
         req.set_header(k.clone(), v.clone());
     }
+    send_exchange(client, model, exchange, req).await
+}
+
+async fn send_exchange(
+    client: &Client,
+    model: &Model,
+    exchange: &ResolvedExchange,
+    mut req: HttpRequest,
+) -> Result<ExecutedResponse> {
     for (k, v) in model
         .auth()
         .resolve_async(model.provider(), exchange.api_key.as_ref())
@@ -690,73 +659,33 @@ pub(crate) fn make_poll_context(
     }
 }
 
-fn build_media_url(
-    base_url: &str,
-    path: &str,
-    extra_query: &BTreeMap<String, String>,
-) -> Result<String> {
-    let base_trimmed = base_url.trim_end_matches('/');
-    let path_trimmed = path.trim_start_matches('/');
-    let combined = if path_trimmed.is_empty() {
-        base_trimmed.to_owned()
-    } else {
-        format!("{base_trimmed}/{path_trimmed}")
-    };
-    let mut parsed = url::Url::parse(&combined).map_err(|err| {
-        AiError::invalid_request(format!("Invalid request URL `{combined}`: {err}"))
-    })?;
-    if !extra_query.is_empty() {
-        apply_query_overrides(&mut parsed, extra_query);
-    }
-    Ok(parsed.to_string())
-}
-
 fn resolve_followup_url(
     base_url: &str,
     path: &str,
     query: &BTreeMap<String, String>,
 ) -> Result<String> {
-    let mut parsed = if path.starts_with("http://") || path.starts_with("https://") {
-        url::Url::parse(path).map_err(|_| {
-            AiError::invalid_output(
-                "media",
-                format!("The provider returned an invalid URL: {path}"),
-                None,
-            )
-        })?
-    } else {
-        let base_trimmed = base_url.trim_end_matches('/');
-        let path_trimmed = path.trim_start_matches('/');
-        let combined = if path_trimmed.is_empty() {
-            base_trimmed.to_owned()
-        } else {
-            format!("{base_trimmed}/{path_trimmed}")
-        };
-        url::Url::parse(&combined).map_err(|err| {
-            AiError::invalid_request(format!("Invalid request URL `{combined}`: {err}"))
-        })?
-    };
-
+    if !path.starts_with("http://") && !path.starts_with("https://") {
+        return join_url(base_url, path, query);
+    }
+    let mut parsed = url::Url::parse(path).map_err(|_| {
+        AiError::invalid_output(
+            "media",
+            format!("The provider returned an invalid URL: {path}"),
+            None,
+        )
+    })?;
     if !query.is_empty() {
-        apply_query_overrides(&mut parsed, query);
+        let existing: Vec<(String, String)> = parsed
+            .query_pairs()
+            .filter(|(k, _)| !query.contains_key(k.as_ref()))
+            .map(|(k, v)| (k.into_owned(), v.into_owned()))
+            .collect();
+        let mut pairs = parsed.query_pairs_mut();
+        pairs.clear();
+        pairs.extend_pairs(existing);
+        pairs.extend_pairs(query.iter());
     }
     Ok(parsed.to_string())
-}
-
-fn apply_query_overrides(url: &mut url::Url, query: &BTreeMap<String, String>) {
-    let existing: Vec<(String, String)> = url
-        .query_pairs()
-        .filter(|(k, _)| !query.contains_key(k.as_ref()))
-        .map(|(k, v)| (k.into_owned(), v.into_owned()))
-        .collect();
-    let mut pairs = url.query_pairs_mut();
-    pairs.clear();
-    for (k, v) in existing {
-        pairs.append_pair(&k, &v);
-    }
-    for (k, v) in query {
-        pairs.append_pair(k, v);
-    }
 }
 
 // ---------------------------------------------------------------------------

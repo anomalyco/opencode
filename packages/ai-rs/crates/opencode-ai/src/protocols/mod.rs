@@ -95,6 +95,8 @@ pub mod google_vertex_embed_content;
 pub mod google_vertex_predict_embeddings;
 #[cfg(feature = "image")]
 pub mod image_sizing;
+#[cfg(any(feature = "image", feature = "video"))]
+pub(crate) mod interactions_job;
 #[cfg(feature = "image")]
 pub mod meta_images;
 #[cfg(feature = "meta")]
