@@ -1156,6 +1156,46 @@ describe("OpencodePlugin event watches", () => {
     ),
   )
 
+  it.effect("watches a subagent's pull request and push from its root session", () =>
+    withConsole({}, (console) =>
+      Effect.gen(function* () {
+        const hooks = yield* PluginHooks.Service
+        const { host } = yield* start(console)
+        const root = yield* host.session.create({})
+        const subagent = yield* host.session.create({ parentID: root.id })
+        const nested = yield* host.session.create({ parentID: subagent.id })
+        const shell = (sessionID: Session.ID, command: string, output: string) =>
+          hooks.trigger("tool", "execute.after", {
+            tool: "shell",
+            codemode: false,
+            sessionID,
+            agent: Agent.ID.make("build"),
+            messageID: SessionMessage.ID.create(),
+            id: Tool.CallID.make("call_shell"),
+            input: { command },
+            status: "completed",
+            result: { output: { exitCode: 0, output, wallTimeSeconds: 1 } },
+          })
+        const created = () =>
+          console.state.requests.filter((request) => request.method === "POST" && request.path === "/api/event-watches")
+
+        yield* shell(subagent.id, "gh pr create --fill", "Creating pull request\nhttps://github.com/Acme/App/pull/42\n")
+        yield* waitUntil(Effect.sync(() => created().length === 1))
+        yield* shell(
+          nested.id,
+          "git push -u origin feature",
+          "To github.com:Acme/App.git\n * [new branch]      feature -> feature\nbranch 'feature' set up to track 'origin/feature'.\n",
+        )
+        yield* waitUntil(Effect.sync(() => created().length === 2))
+
+        expect(created().map((request) => request.body)).toEqual([
+          { sessionID: root.id, target: "https://github.com/Acme/App/pull/42" },
+          { sessionID: root.id, target: { _tag: "GitHubBranch", repo: "acme/app", branch: "feature" } },
+        ])
+      }),
+    ),
+  )
+
   it.effect("watches the comments on an artifact a subagent's shell shared from its root session", () =>
     withConsole({}, (console) =>
       Effect.gen(function* () {
