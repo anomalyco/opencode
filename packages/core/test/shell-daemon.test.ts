@@ -311,6 +311,38 @@ describe("Shell on the process daemon", () => {
     }),
   )
 
+  // On the test clock: the create request's 5 s limit passes without waiting for it.
+  it.effect("takes back a command the daemon started when its create reply outlives the request", () =>
+    Effect.gen(function* () {
+      const env = yield* daemonShells()
+      let release = () => {}
+      env.daemon.holdCreateReply.until = new Promise<void>((resolve) => (release = resolve))
+      yield* Effect.addFinalizer(() =>
+        Effect.sync(() => {
+          env.daemon.holdCreateReply.until = undefined
+          release()
+        }),
+      )
+      yield* env.withShell(env.directory, (shell) =>
+        Effect.gen(function* () {
+          const creating = yield* shell
+            .create({ shell: "/bin/sh", command: "late reply" })
+            .pipe(Effect.forkChild({ startImmediately: true }))
+          yield* until(() => env.daemon.processes.length === 1)
+          // The daemon already started the command; only its reply misses the create request's limit.
+          yield* TestClock.adjust("6 seconds")
+          const info = yield* Fiber.join(creating)
+          expect(info).toMatchObject({ status: "running", command: "late reply", pid: 1001, cwd: env.directory })
+          expect(env.daemon.requests.filter((request) => request.op === "create_pipe")).toHaveLength(1)
+          expect(env.spawned()).toBe(0)
+          expect((yield* shell.list()).map((item) => item.id)).toEqual([info.id])
+          env.daemon.exit(1, 0)
+          expect(yield* shell.wait(info.id)).toMatchObject({ status: "exited", exit: 0 })
+        }),
+      )
+    }),
+  )
+
   // On the test clock: the timeout and the grace period pass without waiting for them.
   it.effect("stops a timed-out command with SIGTERM, then SIGKILL after the grace period, and keeps it", () =>
     Effect.gen(function* () {
