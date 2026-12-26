@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test"
 import { ACPError } from "../../src/acp/error"
-import { delivered, rpcError, startSession, textDelta, type Wire } from "./wire-fixture"
+import { delivered, rpcError, startSession, textDelta, turn, type Wire } from "./wire-fixture"
 
 describe("acp errors", () => {
   test("wraps unknown defects without leaking raw details", () => {
@@ -48,4 +48,56 @@ describe("acp error boundary over the wire", () => {
       expect(acp.logs.map((log) => String(log.message)).toSorted()).toEqual(logs)
     },
   )
+
+  test("handles SSE events over 10 MiB and surfaces SseEventTooLarge with its size limit when exceeded", async () => {
+    await using large = await startSession({
+      onPrompt: ({ sessionID, id }) => turn(sessionID, id, textDelta(sessionID, "msg_big", "x".repeat(11 * 1024 * 1024))),
+    })
+    expect((await large.prompt(large.sessionId, "big")).stopReason).toBe("end_turn")
+
+    const state: {
+      consumed: boolean
+      controller?: ReadableStreamDefaultController<Uint8Array>
+    } = { consumed: false }
+    const encoder = new TextEncoder()
+    await using bounded = await startSession({
+      sseOptions: { maxEventSize: 512 },
+      fetch(request) {
+        if (request.path !== "/api/event" || state.consumed) return undefined
+        return new Response(
+          new ReadableStream({
+            start(controller) {
+              state.controller = controller
+              controller.enqueue(
+                encoder.encode(
+                  `data: ${JSON.stringify({ id: "evt_connected", created: 0, type: "server.connected", data: {} })}\n\n`,
+                ),
+              )
+            },
+            cancel() {
+              state.controller = undefined
+            },
+          }),
+          { headers: { "content-type": "text/event-stream" } },
+        )
+      },
+      onPrompt: ({ sessionID, id, text }) => {
+        if (text === "oversized") {
+          const controller = state.controller
+          if (!controller) throw new Error("expected an open SSE stream")
+          state.consumed = true
+          const oversized = `data: ${JSON.stringify({ id: "evt_big", created: 0, type: "session.text.delta", data: { sessionID, assistantMessageID: "msg_1", ordinal: 0, delta: "x".repeat(600) } })}\n\n`
+          controller.enqueue(encoder.encode(oversized.slice(0, 600)))
+          return undefined
+        }
+        return turn(sessionID, id, textDelta(sessionID, "msg_ok", "ok"))
+      },
+    })
+    expect(await rpcError(bounded.prompt(bounded.sessionId, "oversized"))).toEqual({
+      code: -32603,
+      message: "Internal error: Pending SSE event exceeded the maximum size of 512",
+      data: { service: "event", errorName: "SseEventTooLarge" },
+    })
+    expect((await bounded.prompt(bounded.sessionId, "small")).stopReason).toBe("end_turn")
+  })
 })

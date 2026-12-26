@@ -1963,4 +1963,25 @@ describe("HttpApiCodegen.generate", () => {
       "new ClientError({ cause: error })",
     )
   })
+
+  test("wraps SseError in ClientError and forwards sseOptions with a 16 MiB default", () => {
+    const output = emitEffectImported(
+      compileContract(
+        HttpApi.make("test").add(
+          HttpApiGroup.make("server.event").add(
+            HttpApiEndpoint.get("event.subscribe", "/api/event", {
+              success: HttpApiSchema.StreamSse({ data: Schema.Struct({ type: Schema.String }) }),
+            }),
+          ),
+        ),
+      ),
+      { module: "@example/api", api: "Api" },
+    )
+    const client = output.files.find((file) => file.path === "client.ts")?.content
+
+    expect(client).toContain("const maxSseEventBytes = 16 * 1024 * 1024")
+    expect(client).toContain("error instanceof Sse.SseError")
+    expect(client).toContain("sseOptions: { maxEventSize: maxSseEventBytes, ...sseOptions }")
+    expect(client).toContain("readonly sseOptions?: Sse.DecodeOptions")
+  })
 })

@@ -85,4 +85,24 @@ describe("acp prompt content subprocess", () => {
     expect(missing.stopReason).toBe("end_turn")
     expect(fixture.llm.requests.length).toBeGreaterThanOrEqual(5)
   }, 60_000)
+
+  test("accepts a text prompt exceeding Effect's 10 MiB SSE default (#72179)", async () => {
+    await using fixture = await createAcpFixture()
+    const configPath = path.join(fixture.root, "config", "opencode.json")
+    const config = await Bun.file(configPath).json()
+    config.providers.test.models["test-model"].limit.context = 20_000_000
+    await Bun.write(configPath, JSON.stringify(config))
+    const acp = fixture.spawn()
+    await initialize(acp)
+    const session = await newSession(acp, fixture.home)
+
+    const large = expectOk(
+      await acp.request<PromptResponse>("session/prompt", {
+        sessionId: session.sessionId,
+        prompt: [{ type: "text", text: "x".repeat(11 * 1024 * 1024) }],
+      }),
+    )
+
+    expect(large.stopReason).toBe("end_turn")
+  }, 60_000)
 })

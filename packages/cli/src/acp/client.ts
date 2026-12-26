@@ -8,6 +8,7 @@ import {
 } from "@opencode/protocol/errors"
 import { Session } from "@opencode/schema/session"
 import { Effect, Schema } from "effect"
+import { Sse } from "effect/encoding"
 import { HttpClientError } from "effect/http"
 import { ACPError } from "./error"
 
@@ -20,6 +21,15 @@ export function classify(error: unknown): Effect.Effect<never, ACPError.Error> {
       (error.cause.reason._tag === "DecodeError" && error.cause.reason.cause !== undefined))
   )
     return Effect.fail(new ACPError.ServerUnavailableError())
+  const sseError = error instanceof ClientError ? error.cause : error
+  if (sseError instanceof Sse.SseError && sseError.reason._tag === "EventTooLarge")
+    return Effect.fail(
+      new ACPError.ServiceFailureError({
+        safeMessage: sseError.message,
+        service: "event",
+        errorName: "SseEventTooLarge",
+      }),
+    )
   if (error instanceof SessionNotFoundError)
     return Effect.fail(new ACPError.SessionNotFoundError({ sessionId: error.sessionID }))
   if (error instanceof InvalidRequestError)

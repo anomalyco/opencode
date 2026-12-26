@@ -20,20 +20,26 @@ export const GroupEvent = HttpApiGroup.make("event", { topLevel: false }).add(
 )
 
 type RawGroup = HttpApiClient.Client.Group<typeof GroupEvent, never, never>
+const maxSseEventBytes = 16 * 1024 * 1024
 
 const EndpointSubscribeDeclaredError = Schema.Union([EndpointSubscribeSuccessError])
 const mapEndpointSubscribeError = (error: unknown) =>
-  HttpClientError.isHttpClientError(error) || Schema.isSchemaError(error) || Sse.Retry.is(error)
+  HttpClientError.isHttpClientError(error) ||
+  Schema.isSchemaError(error) ||
+  Sse.Retry.is(error) ||
+  error instanceof Sse.SseError
     ? new ClientError({ cause: error })
     : Schema.is(EndpointSubscribeDeclaredError)(error)
       ? error
       : new ClientError({ cause: error })
-const EndpointSubscribe = (raw: RawGroup) => () =>
+const EndpointSubscribe = (raw: RawGroup, sseOptions?: Sse.DecodeOptions) => () =>
   Stream.unwrap(
-    raw["subscribe"]({}).pipe(
+    raw["subscribe"]({ sseOptions: { maxEventSize: maxSseEventBytes, ...sseOptions } }).pipe(
       Effect.mapError(mapEndpointSubscribeError),
       Effect.map((stream) => stream.pipe(Stream.mapError(mapEndpointSubscribeError))),
     ),
   )
 
-export const adaptGroupEvent = (raw: RawGroup) => ({ subscribe: EndpointSubscribe(raw) })
+export const adaptGroupEvent = (raw: RawGroup, sseOptions?: Sse.DecodeOptions) => ({
+  subscribe: EndpointSubscribe(raw, sseOptions),
+})

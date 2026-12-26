@@ -401,8 +401,13 @@ import { ClientError } from "./client-error.js"
 
 type RawClient = HttpApiClient.ForApi<typeof ClientApi>
 
+const maxSseEventBytes = 16 * 1024 * 1024
+
 const mapClientError = <E>(error: E) =>
-  HttpClientError.isHttpClientError(error) || Schema.isSchemaError(error) || Sse.Retry.is(error)
+  HttpClientError.isHttpClientError(error) ||
+  Schema.isSchemaError(error) ||
+  Sse.Retry.is(error) ||
+  error instanceof Sse.SseError
     ? new ClientError({ cause: error })
     : error
 
@@ -989,20 +994,22 @@ const EndpointExperimentalSessionInstructionsEntryRemove =
       ),
     )
 
-const EndpointExperimentalSessionLog = (raw: RawClient["server.session"]) => (input: ExperimentalSessionLogInput) =>
-  preserveStream<ExperimentalSessionLogOutput>()(
-    Stream.unwrap(
-      raw["session.log"]({
-        params: { sessionID: input["sessionID"] },
-        query: { after: input["after"], follow: input["follow"] },
-      }).pipe(
-        Effect.mapError(mapClientError),
-        Effect.map((stream) => stream.pipe(Stream.mapError(mapClientError))),
+const EndpointExperimentalSessionLog =
+  (raw: RawClient["server.session"], sseOptions?: Sse.DecodeOptions) => (input: ExperimentalSessionLogInput) =>
+    preserveStream<ExperimentalSessionLogOutput>()(
+      Stream.unwrap(
+        raw["session.log"]({
+          params: { sessionID: input["sessionID"] },
+          query: { after: input["after"], follow: input["follow"] },
+          sseOptions: { maxEventSize: maxSseEventBytes, ...sseOptions },
+        }).pipe(
+          Effect.mapError(mapClientError),
+          Effect.map((stream) => stream.pipe(Stream.mapError(mapClientError))),
+        ),
       ),
-    ),
-  )
+    )
 
-const adaptGroupExperimentalSession = (raw: RawClient["server.session"]) => ({
+const adaptGroupExperimentalSession = (raw: RawClient["server.session"], sseOptions?: Sse.DecodeOptions) => ({
   stats: EndpointExperimentalSessionStats(raw),
   import: EndpointExperimentalSessionImport(raw),
   export: EndpointExperimentalSessionExport(raw),
@@ -1018,7 +1025,7 @@ const adaptGroupExperimentalSession = (raw: RawClient["server.session"]) => ({
       remove: EndpointExperimentalSessionInstructionsEntryRemove(raw),
     },
   },
-  log: EndpointExperimentalSessionLog(raw),
+  log: EndpointExperimentalSessionLog(raw, sseOptions),
 })
 
 const EndpointMessageList = (raw: RawClient["server.message"]) => (input: MessageListInput) =>
@@ -1626,17 +1633,23 @@ const EndpointRpcCall = (raw: RawClient["server.rpc"]) => (input: RpcCallInput) 
 
 const adaptGroupRpc = (raw: RawClient["server.rpc"]) => ({ call: EndpointRpcCall(raw) })
 
-const EndpointEventSubscribe = (raw: RawClient["server.event"]) => (input?: EventSubscribeInput) =>
-  preserveStream<EventSubscribeOutput>()(
-    Stream.unwrap(
-      raw["event.subscribe"]({ query: { types: input?.["types"] } }).pipe(
-        Effect.mapError(mapClientError),
-        Effect.map((stream) => stream.pipe(Stream.mapError(mapClientError))),
+const EndpointEventSubscribe =
+  (raw: RawClient["server.event"], sseOptions?: Sse.DecodeOptions) => (input?: EventSubscribeInput) =>
+    preserveStream<EventSubscribeOutput>()(
+      Stream.unwrap(
+        raw["event.subscribe"]({
+          query: { types: input?.["types"] },
+          sseOptions: { maxEventSize: maxSseEventBytes, ...sseOptions },
+        }).pipe(
+          Effect.mapError(mapClientError),
+          Effect.map((stream) => stream.pipe(Stream.mapError(mapClientError))),
+        ),
       ),
-    ),
-  )
+    )
 
-const adaptGroupEvent = (raw: RawClient["server.event"]) => ({ subscribe: EndpointEventSubscribe(raw) })
+const adaptGroupEvent = (raw: RawClient["server.event"], sseOptions?: Sse.DecodeOptions) => ({
+  subscribe: EndpointEventSubscribe(raw, sseOptions),
+})
 
 const EndpointPtyList = (raw: RawClient["server.pty"]) => (input?: PtyListInput) =>
   preserveEffect<PtyListOutput>()(
@@ -2508,7 +2521,7 @@ const adaptGroupExperimentalConfig = (raw: RawClient["server.config"]) => ({
   update: EndpointExperimentalConfigUpdate(raw),
 })
 
-const adaptClient = (raw: RawClient) => {
+const adaptClient = (raw: RawClient, sseOptions?: Sse.DecodeOptions) => {
   const client = {
     server: adaptGroupServer(raw["server.server"]),
     location: adaptGroupLocation(raw["server.location"]),
@@ -2517,7 +2530,7 @@ const adaptClient = (raw: RawClient) => {
     session: adaptGroupSession(raw["server.session"]),
     experimental: {
       ...adaptGroupExperimental(raw["server.experimental"]),
-      session: adaptGroupExperimentalSession(raw["server.session"]),
+      session: adaptGroupExperimentalSession(raw["server.session"], sseOptions),
       generate: adaptGroupExperimentalGenerate(raw["server.generate"]),
       voice: adaptGroupExperimentalVoice(raw["server.voice"]),
       integration: adaptGroupExperimentalIntegration(raw["server.integration"]),
@@ -2541,7 +2554,7 @@ const adaptClient = (raw: RawClient) => {
     command: adaptGroupCommand(raw["server.command"]),
     skill: adaptGroupSkill(raw["server.skill"]),
     rpc: adaptGroupRpc(raw["server.rpc"]),
-    event: adaptGroupEvent(raw["server.event"]),
+    event: adaptGroupEvent(raw["server.event"], sseOptions),
     pty: adaptGroupPty(raw["server.pty"]),
     shell: adaptGroupShell(raw["server.shell"]),
     reference: adaptGroupReference(raw["server.reference"]),
@@ -2648,5 +2661,7 @@ const adaptClient = (raw: RawClient) => {
   }
 }
 
-export const make = (options?: { readonly baseUrl?: URL | string }) =>
-  HttpApiClient.make(ClientApi, options).pipe(Effect.map(adaptClient))
+export const make = (options?: { readonly baseUrl?: URL | string; readonly sseOptions?: Sse.DecodeOptions }) =>
+  HttpApiClient.make(ClientApi, options ? { baseUrl: options.baseUrl } : undefined).pipe(
+    Effect.map((raw) => adaptClient(raw, options?.sseOptions)),
+  )
