@@ -107,8 +107,14 @@ const layer = Layer.effect(
         const gitDirectory = AbsolutePath.make(
           path.join(global.data, "snapshot", location.project.id, Hash.fast(worktree)),
         )
-        const snapshotRepository = (yield* fs.existsSafe(path.join(gitDirectory, "HEAD")))
-          ? new Git.Repository({ worktree, gitDirectory, commonDirectory: gitDirectory })
+        const existing = new Git.Repository({ worktree, gitDirectory, commonDirectory: gitDirectory })
+        // A store whose object format differs from the project's can't read its objects; `create` replaces it.
+        const reusable =
+          (yield* fs.existsSafe(path.join(gitDirectory, "HEAD"))) &&
+          (yield* git.repo.objectFormat(existing).pipe(Effect.mapError((cause) => failure("capture", cause)))) ===
+            (yield* git.repo.objectFormat(source).pipe(Effect.mapError((cause) => failure("capture", cause))))
+        const snapshotRepository = reusable
+          ? existing
           : yield* git.repo
               .create({ worktree, gitDirectory, seed: source })
               .pipe(Effect.mapError((cause) => failure("capture", cause)))
