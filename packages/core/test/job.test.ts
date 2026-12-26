@@ -606,6 +606,42 @@ describe("Job", () => {
     }),
   )
 
+  it.live("cancelSession also cancels session work started while a cancel hook runs", () =>
+    Effect.gen(function* () {
+      const jobs = yield* Job.Service
+      const sessionID = SessionSchema.ID.make("ses_cancel_late_start")
+      const hookStarted = yield* Deferred.make<void>()
+      const releaseHook = yield* Deferred.make<void>()
+      const lateInterrupted = yield* Deferred.make<void>()
+      yield* jobs.start({
+        id: "shell_cancel_hook_slow",
+        type: "shell",
+        recovery: { kind: "shell", sessionID, shellID: "shell_cancel_hook_slow", command: "x" },
+        run: Effect.never,
+        cancel: Deferred.succeed(hookStarted, undefined).pipe(Effect.andThen(Deferred.await(releaseHook))),
+      })
+
+      const cancelling = yield* jobs.cancelSession(sessionID).pipe(Effect.forkChild({ startImmediately: true }))
+      yield* Deferred.await(hookStarted)
+      const late = yield* jobs.start({
+        id: "shell_cancel_late",
+        type: "shell",
+        recovery: { kind: "shell", sessionID, shellID: "shell_cancel_late", command: "y" },
+        run: Effect.never.pipe(Effect.onInterrupt(() => Deferred.succeed(lateInterrupted, undefined))),
+      })
+      yield* jobs.background(late.id)
+      yield* Deferred.succeed(releaseHook, undefined)
+
+      expect(yield* Fiber.join(cancelling)).toMatchObject([
+        { id: "shell_cancel_hook_slow", status: "cancelled" },
+        { id: late.id, status: "cancelled" },
+      ])
+      yield* Deferred.await(lateInterrupted).pipe(Effect.timeout("1 second"))
+      expect(yield* jobs.get(late.id)).toBeUndefined()
+      expect((yield* jobs.pendingBackground).map((job) => job.id)).not.toContain(late.id)
+    }),
+  )
+
   it.live("does not restore a consumed background row when its running work settles", () =>
     Effect.gen(function* () {
       const jobs = yield* Job.Service
