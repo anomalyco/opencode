@@ -292,6 +292,8 @@ export const CompatibilityPlugin = define({
               if (!resolved) continue
               yield* sources.watch(resolved, "directory")
               for (const filepath of yield* SkillScan.scan(resolved)) {
+                const target = yield* fs.realPath(filepath).pipe(Effect.orElseSucceed(() => filepath))
+                if (!FSUtil.contains(resolved, target)) yield* sources.watch(target, "file")
                 const content = yield* fs.readFileStringSafe(filepath).pipe(Effect.orElseSucceed(() => undefined))
                 if (!content) continue
                 const parsed = SkillFile.parse(resolved, filepath, content)
