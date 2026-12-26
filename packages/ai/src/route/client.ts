@@ -1,6 +1,6 @@
 import { incompleteStreamError } from "./executor-service.js"
 import { httpApi, internal, isCustom } from "../api-internal.js"
-import { Effect, Option, Schema, Stream } from "effect"
+import { Cause, Effect, Option, Schema, Scope, Stream } from "effect"
 import { Api } from "../api.js"
 import { resolve } from "./credential.js"
 import { Endpoint } from "./endpoint.js"
@@ -224,6 +224,46 @@ const isProviderFrame = (frame: unknown) =>
 /** `provider/api`, the name errors give a model's API. */
 export const label = (model: LanguageModel) => `${model.provider}/${model.api.name}`
 
+/**
+ * Ends the stream at the first `terminal` element and reads the rest of the body in the background. Closing a response
+ * that hasn't finished aborts it, and `fetch` then discards the connection, so the next step has to open a new one.
+ * Bounded, because a provider may keep the body open.
+ */
+const endAt =
+  <A>(terminal: (element: A) => boolean) =>
+  <E, R>(stream: Stream.Stream<A, E, R>) =>
+    Stream.unwrap(
+      Effect.gen(function* () {
+        const scope = yield* Scope.make()
+        const pull = yield* Stream.toPull(stream).pipe(Scope.provide(scope))
+        let ended = false
+        yield* Effect.addFinalizer((exit) =>
+          ended
+            ? Effect.forever(pull).pipe(
+                Effect.timeoutOption("1 second"),
+                Effect.exit,
+                Effect.ensuring(Scope.close(scope, exit)),
+                Effect.forkDetach,
+              )
+            : Scope.close(scope, exit),
+        )
+        return Stream.fromPull(
+          Effect.succeed(
+            Effect.suspend(() =>
+              ended
+                ? Cause.done()
+                : Effect.map(pull, (elements) => {
+                    const index = elements.findIndex(terminal)
+                    if (index === -1) return elements
+                    ended = true
+                    return [elements[0], ...elements.slice(1, index + 1)] as const
+                  }),
+            ),
+          ),
+        )
+      }),
+    )
+
 /** A model with no base URL fails here, before any I/O. */
 const requireBaseURL = (request: LLMRequest): Effect.Effect<LLMRequest, AIError> =>
   request.model.api.baseURL !== undefined
@@ -298,7 +338,7 @@ export const streamPrepared = (
               Effect.mapError(frameError(frame)),
             ),
           ),
-          terminal ? Stream.takeUntil(({ event }) => terminal(event)) : (stream) => stream,
+          terminal ? endAt(({ event }) => terminal(event)) : (stream) => stream,
         )
         const stream = Stream.suspend(() => {
           let state = protocol.stream.initial(request)
