@@ -23,13 +23,13 @@ import type { Agent } from "@opencode/schema/agent"
 import type { Command } from "@opencode/schema/command"
 import { Form } from "@opencode/schema/form"
 import type { Location } from "@opencode/schema/location"
-import type { Model } from "@opencode/schema/model"
+import { Model } from "@opencode/schema/model"
 import type { Plugin } from "@opencode/schema/plugin"
 import type { Provider } from "@opencode/schema/provider"
 import type { Session } from "@opencode/schema/session"
 import type { SessionMessage } from "@opencode/schema/session-message"
 import type { Skill } from "@opencode/schema/skill"
-import type { TokenUsage } from "@opencode/schema/token-usage"
+import { TokenUsage } from "@opencode/schema/token-usage"
 import type { BunRequest } from "bun"
 import { createTwoFilesPatch } from "diff"
 import { Duration, Effect, Exit, Logger, Option, Schema, Scope } from "effect"
@@ -135,6 +135,8 @@ const ChildUpdate = Schema.Union([
     status: Schema.Literals(["created", "running", "completed", "failed", "interrupted"]),
     error: Schema.optional(Schema.Struct({ type: Schema.String, message: Schema.String })),
   }),
+  Schema.Struct({ ...ChildSession, type: Schema.Literal("model"), model: Model.Ref }),
+  Schema.Struct({ ...ChildSession, type: Schema.Literal("usage"), tokens: TokenUsage.Info }),
 ])
 
 export type WireOptions = {
@@ -335,7 +337,19 @@ export const stepEnded = (
     tokens: input.tokens ?? tokens(),
   })
 
-export const childCreated = (sessionID: string, parentID: string, title: string) =>
+export const stepStarted = (sessionID: string, model: ModelRef) =>
+  durableEvent("session.step.started", {
+    sessionID,
+    assistantMessageID: "msg_step",
+    agent: "build",
+    model,
+    started: 0,
+  })
+
+export const usageUpdated = (sessionID: string, tokens: TokenUsageInfo) =>
+  ephemeralEvent("session.usage.updated", { sessionID, cost: 1, tokens })
+
+export const childCreated = (sessionID: string, parentID: string, title: string, model?: ModelRef) =>
   durableEvent("session.created", {
     sessionID,
     slug: sessionID,
@@ -343,6 +357,7 @@ export const childCreated = (sessionID: string, parentID: string, title: string)
     location: { directory: "/workspace" },
     parentID,
     title,
+    ...(model ? { model } : {}),
     version: "test",
   })
 

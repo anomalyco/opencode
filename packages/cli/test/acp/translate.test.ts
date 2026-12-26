@@ -17,6 +17,7 @@ import {
   reasoningDelta,
   shellNotice,
   stepEnded,
+  stepStarted,
   succeeded,
   textDelta,
   toolCalled,
@@ -24,6 +25,7 @@ import {
   toolProgress,
   toolStarted,
   toolSucceeded,
+  usageUpdated,
 } from "./wire-fixture"
 
 const root = Session.ID.make("ses_root")
@@ -67,6 +69,14 @@ const compactionMessage = (input: Record<string, unknown>) => ({
   reason: "auto",
   time: { created: 1 },
   ...input,
+})
+
+const childRetry = durableEvent("session.retry.scheduled", {
+  sessionID: "ses_child",
+  assistantMessageID: "msg_child",
+  attempt: 2,
+  at: 1_000,
+  error: { type: "provider.transport", message: "lost" },
 })
 
 type Row = {
@@ -277,12 +287,14 @@ const rows: Row[] = [
     },
   },
   {
-    name: "excludes child session steps from the turn usage",
+    name: "excludes child session steps and running totals from the turn usage",
     events: live(
       childCreated("ses_child", root, "Explore"),
       stepEnded("ses_child", "msg_child", { tokens: usage(500, 50) }),
+      usageUpdated("ses_child", usage(500, 50)),
       succeeded("ses_child"),
       stepEnded(root, "msg_root", { tokens: usage(20, 7) }),
+      usageUpdated(root, usage(99, 99)),
       succeeded(root),
     ),
     expected: { response: { usage: { inputTokens: 20, outputTokens: 7, totalTokens: 27 } }, context: usage(20, 7) },
@@ -430,6 +442,19 @@ const rows: Row[] = [
         { childSessionId: "ses_child", type: "update", update: { sessionUpdate: "agent_message_chunk" } },
         { childSessionId: "ses_child", type: "status", status: "failed", error: { type: "tool.error" } },
       ],
+    },
+  },
+  {
+    name: "sends a client without the extension no model or token total, and still clears a child's retry",
+    events: live(
+      childCreated("ses_child", root, "Explore", { id: "first", providerID: "test" }),
+      childRetry,
+      stepStarted("ses_child", { id: "first", providerID: "test" }),
+      usageUpdated("ses_child", usage(10, 1)),
+    ),
+    expected: {
+      updates: [{ _meta: { "opencode/retry": { attempt: 2 } } }, { _meta: { "opencode/retry": null } }],
+      children: [],
     },
   },
   {
@@ -723,6 +748,73 @@ const rows: Row[] = [
 describe("acp turn translation", () => {
   test.each(rows)("$name", (row) => {
     expect(translate(row)).toMatchObject(row.expected)
+  })
+
+  test("sends exactly each child's model at creation and at every step, and its own running token total", () => {
+    const first = { id: "first", providerID: "test", variant: "high" }
+    const second = { id: "second", providerID: "test" }
+    const child = {
+      rootSessionId: root,
+      childSessionId: "ses_child",
+      parentSessionId: root,
+      depth: 1,
+      title: "Explore",
+    }
+    const grandchild = {
+      rootSessionId: root,
+      childSessionId: "ses_grandchild",
+      parentSessionId: "ses_child",
+      depth: 2,
+      title: "Deeper",
+    }
+    const retry = {
+      attempt: 2,
+      nextRetryAt: "1970-01-01T00:00:01.000Z",
+      error: { type: "provider.transport", message: "lost" },
+    }
+    const retried = (value: typeof retry | null) => ({
+      ...child,
+      type: "update",
+      update: {
+        sessionUpdate: "session_info_update",
+        _meta: { "opencode/retry": value, ...childMeta("ses_child", root, 1, "Explore") },
+      },
+    })
+    const result = translate({
+      name: "",
+      ctx: { childUpdates: true },
+      events: live(
+        childCreated("ses_child", root, "Explore", first),
+        childCreated("ses_grandchild", "ses_child", "Deeper"),
+        childRetry,
+        stepStarted("ses_child", first),
+        usageUpdated("ses_child", usage(0, 0)),
+        stepStarted("ses_child", second),
+        stepStarted("ses_grandchild", second),
+        usageUpdated("ses_grandchild", usage(4, 6)),
+        usageUpdated("ses_stranger", usage(99, 99)),
+        usageUpdated(root, usage(99, 99)),
+        succeeded("ses_child"),
+        usageUpdated("ses_child", usage(300, 30, 5, 1000, 7)),
+      ),
+      expected: {},
+    })
+    expect(result.updates).toEqual([])
+    expect(result.context).toBeUndefined()
+    expect<unknown>(result.children).toEqual([
+      { ...child, type: "status", status: "created" },
+      { ...child, type: "model", model: first },
+      { ...grandchild, type: "status", status: "created" },
+      retried(retry),
+      { ...child, type: "model", model: first },
+      retried(null),
+      { ...child, type: "usage", tokens: usage(0, 0) },
+      { ...child, type: "model", model: second },
+      { ...grandchild, type: "model", model: second },
+      { ...grandchild, type: "usage", tokens: usage(4, 6) },
+      { ...child, type: "status", status: "completed" },
+      { ...child, type: "usage", tokens: usage(300, 30, 5, 1000, 7) },
+    ])
   })
 })
 

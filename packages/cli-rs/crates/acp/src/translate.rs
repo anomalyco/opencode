@@ -368,7 +368,7 @@ pub fn abandon<'a>(state: &mut TurnState, ctx: &'a TurnContext) -> Folded<'a> {
     Folded::new(outputs)
 }
 
-fn child_created<'a>(state: &mut TurnState, data: &SessionCreatedData, ctx: &'a TurnContext) -> Folded<'a> {
+fn child_created<'a>(state: &mut TurnState, data: &'a SessionCreatedData, ctx: &'a TurnContext) -> Folded<'a> {
     let Some(parent_id) = data.parent_id.as_ref().map(SessionID::as_str).filter(|id| !id.is_empty()) else {
         return Folded::default();
     };
@@ -386,7 +386,10 @@ fn child_created<'a>(state: &mut TurnState, data: &SessionCreatedData, ctx: &'a 
             None => ctx.start.as_ref().map(|start| start.id.clone()),
         },
     });
-    let outputs = child_status(ctx, &child, child::Event::Status("created", None));
+    let mut outputs = child_status(ctx, &child, child::Event::Status("created", None));
+    if let Some(model) = &data.model {
+        outputs.extend(child_status(ctx, &child, child::Event::Model(model)));
+    }
     state.open_children.insert(child.id.clone());
     state.children.insert(child.id.clone(), child);
     Folded::new(outputs)
@@ -445,6 +448,14 @@ fn child_event<'a>(
         }
         V2Event::SessionExecutionFailed(_) => {
             child_ended(state, ctx, child, child::Event::Status("failed", Some(forwarded(incoming))))
+        }
+        V2Event::SessionStepStarted(started) => {
+            let mut outputs = child_status(ctx, child, child::Event::Model(&started.data.model));
+            outputs.extend(session_event(state, incoming, ctx, Some(child)).outputs);
+            Folded::new(outputs)
+        }
+        V2Event::SessionUsageUpdated(updated) => {
+            Folded::new(child_status(ctx, child, child::Event::Usage(&updated.data.tokens)))
         }
         _ => session_event(state, incoming, ctx, Some(child)),
     }
@@ -631,6 +642,7 @@ fn session_of(event: &V2Event) -> Option<&str> {
         SessionStepStarted,
         SessionStepEnded,
         SessionStepFailed,
+        SessionUsageUpdated,
         SessionExecutionStarted,
         SessionExecutionSucceeded,
         SessionExecutionFailed,

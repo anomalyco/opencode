@@ -261,7 +261,10 @@ function childCreated(state: TurnState, event: CreatedEvent, ctx: TurnContext): 
       children: new Map(state.children).set(child.id, child),
       openChildren: new Set(state.openChildren).add(child.id),
     },
-    outputs: childStatus(ctx, child, { type: "status", status: "created" }),
+    outputs: [
+      ...childStatus(ctx, child, { type: "status", status: "created" }),
+      ...(event.data.model ? childStatus(ctx, child, { type: "model", model: event.data.model }) : []),
+    ],
   }
 }
 
@@ -303,6 +306,15 @@ function childEvent(state: TurnState, event: OpenCodeEvent, ctx: TurnContext, ch
       return childEnded(state, ctx, child, { type: "status", status: "interrupted" })
     case "session.execution.failed":
       return childEnded(state, ctx, child, { type: "status", status: "failed", error: event.data.error })
+    case "session.step.started": {
+      const folded = sessionEvent(state, event, ctx, child)
+      return {
+        ...folded,
+        outputs: [...childStatus(ctx, child, { type: "model", model: event.data.model }), ...folded.outputs],
+      }
+    }
+    case "session.usage.updated":
+      return { state, outputs: childStatus(ctx, child, { type: "usage", tokens: event.data.tokens }) }
     default:
       return sessionEvent(state, event, ctx, child)
   }
