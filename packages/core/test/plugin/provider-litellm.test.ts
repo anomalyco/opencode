@@ -1,8 +1,10 @@
+import { AI } from "@opencode/ai/effect"
 import { Bus } from "@opencode/core/bus"
 import { Config } from "@opencode/core/config"
 import { ConfigIdentityPlugin } from "@opencode/core/config/plugin/identity"
 import { ConfigProviderPlugin } from "@opencode/core/config/plugin/provider"
 import { Credential } from "@opencode/core/credential"
+import { AIHttpClient } from "@opencode/core/effect/app-node-platform"
 import { Identity } from "@opencode/core/identity"
 import { Integration } from "@opencode/core/integration"
 import { Model } from "@opencode/core/model"
@@ -15,6 +17,7 @@ import { Document, Event, Info } from "@opencode/schema/config"
 import { Money } from "@opencode/schema/money"
 import { describe, expect, test } from "bun:test"
 import { Clock, Effect, Schema } from "effect"
+import { HttpClient, HttpClientResponse } from "effect/http"
 import { TestClock } from "effect/testing"
 import captured from "../fixture/litellm.json"
 import { withEnv } from "../fixture/env"
@@ -1387,6 +1390,144 @@ describe("LiteLLMPlugin", () => {
           settings: { reasoningEffort: "high" },
         })
         expect((yield* discoveredModel("rejected-default-gpt"))?.settings?.reasoningEffort).toBeUndefined()
+      }),
+    ),
+  )
+
+  it.effect("uses the provider's client certificate for native discovery and refreshes when it is removed", () =>
+    withEnv(unset, () =>
+      Effect.gen(function* () {
+        const bus = yield* Bus.Service
+        const origin = "https://proxy.test"
+        const tls = { cert: "test-cert", key: "test-key", passphrase: "test-passphrase" }
+        const tlsCertificates: Provider.Settings["tls"][] = []
+        const plainCertificates: Provider.Settings["tls"][] = []
+        const client = (id: string, seen: Provider.Settings["tls"][]) =>
+          HttpClient.make((request) =>
+            Effect.gen(function* () {
+              seen.push(yield* AI.CurrentTls)
+              return HttpClientResponse.fromWeb(request, Response.json({ data: [{ model_name: id }] }))
+            }),
+          )
+        yield* configure({ litellm: { settings: { baseURL: origin, apiKey: "sk-key", tls } } })
+        yield* install().pipe(
+          Effect.provideService(HttpClient.HttpClient, client("public", plainCertificates)),
+          Effect.provideService(AIHttpClient, client("company", tlsCertificates)),
+        )
+
+        expect(yield* eventually(modelIDs, (ids) => ids.length > 0)).toEqual(["company"])
+        expect(tlsCertificates).toEqual([tls])
+        expect(plainCertificates).toEqual([])
+
+        yield* configure({ litellm: { settings: { baseURL: origin, apiKey: "sk-key" } } })
+        yield* bus.publish(Event.Updated, {})
+        expect(yield* eventually(modelIDs, (ids) => ids.includes("public"))).toEqual(["public"])
+        expect(tlsCertificates).toEqual([tls])
+        expect(plainCertificates).toEqual([undefined])
+      }),
+    ),
+  )
+
+  it.live("uses the provider's client certificate for OAuth sign-in, renewal and revocation", () =>
+    withEnv(unset, () =>
+      Effect.gen(function* () {
+        const origin = "https://proxy.test"
+        const tls = { cert: "test-cert", key: "test-key", passphrase: "test-passphrase" }
+        const seen: { readonly path: string; readonly tls: Provider.Settings["tls"] }[] = []
+        const plainPaths: string[] = []
+        let generation = 0
+        const plainClient = HttpClient.make((request) => {
+          plainPaths.push(new URL(request.url).pathname)
+          return Effect.succeed(HttpClientResponse.fromWeb(request, new Response(null, { status: 500 })))
+        })
+        const tlsClient = HttpClient.make((request) =>
+          Effect.gen(function* () {
+            const path = new URL(request.url).pathname
+            seen.push({ path, tls: yield* AI.CurrentTls })
+            if (path === "/.well-known/litellm-cli-auth")
+              return HttpClientResponse.fromWeb(
+                request,
+                Response.json({
+                  contract_version: 1,
+                  issuer: origin,
+                  authorization_endpoint: `${origin}/authorize`,
+                  token_endpoint: `${origin}/token`,
+                  registration_endpoint: `${origin}/register`,
+                  revocation_endpoint: `${origin}/revoke`,
+                  resource: origin,
+                  code_challenge_methods_supported: ["S256"],
+                }),
+              )
+            if (path === "/register")
+              return HttpClientResponse.fromWeb(
+                request,
+                Response.json({ client_id: "llm_dcrc_test", token_endpoint_auth_method: "none" }, { status: 201 }),
+              )
+            if (path === "/token") {
+              generation++
+              return HttpClientResponse.fromWeb(
+                request,
+                Response.json({
+                  access_token: `sk-cli-${generation}`,
+                  token_type: "Bearer",
+                  expires_in: 86_400,
+                  refresh_token: `llm_srefresh_${generation}`,
+                  user_id: "alice@company.example",
+                  team_id: "team-payments",
+                }),
+              )
+            }
+            if (path === "/team/info")
+              return HttpClientResponse.fromWeb(request, Response.json({ team_info: { team_alias: "Payments" } }))
+            if (path === "/revoke") return HttpClientResponse.fromWeb(request, Response.json({}))
+            return HttpClientResponse.fromWeb(request, Response.json({ data: [] }))
+          }),
+        )
+        const integrations = yield* Integration.Service
+        const credentials = yield* Credential.Service
+        yield* configure({ litellm: { settings: { baseURL: origin, tls } } })
+        yield* install().pipe(
+          Effect.provideService(HttpClient.HttpClient, plainClient),
+          Effect.provideService(AIHttpClient, tlsClient),
+        )
+
+        const attempt = yield* integrations.oauth.connect({ integrationID, methodID })
+        const authURL = new URL(attempt.url)
+        const redirect = new URL(authURL.searchParams.get("redirect_uri") ?? "")
+        redirect.searchParams.set("code", "llm_gcode_test")
+        redirect.searchParams.set("state", authURL.searchParams.get("state") ?? "")
+        yield* integrations.oauth.complete({
+          integrationID,
+          attemptID: attempt.attemptID,
+          code: redirect.toString(),
+        })
+        expect(
+          yield* eventually(
+            integrations.oauth.status({ integrationID, attemptID: attempt.attemptID }),
+            (value) => value.status !== "pending",
+          ),
+        ).toMatchObject({ status: "complete" })
+
+        yield* expireSoon()
+        const connection = yield* integrations.connection.active(integrationID)
+        if (!connection) throw new Error("Expected a connection")
+        expect(yield* integrations.connection.resolve(connection)).toMatchObject({ access: "sk-cli-2" })
+
+        const [stored] = yield* credentials.list(integrationID)
+        if (!stored) throw new Error("Expected a credential")
+        yield* integrations.connection.remove(stored.id)
+
+        expect(plainPaths).toEqual([])
+        const oauthPaths = seen.filter((entry) => entry.path !== "/v1/model/info")
+        expect(oauthPaths.map((entry) => entry.path)).toEqual([
+          "/.well-known/litellm-cli-auth",
+          "/register",
+          "/token",
+          "/team/info",
+          "/token",
+          "/revoke",
+        ])
+        expect(oauthPaths.map((entry) => entry.tls)).toEqual(oauthPaths.map(() => tls))
       }),
     ),
   )
