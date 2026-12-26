@@ -813,6 +813,9 @@ export function Prompt(props: PromptProps) {
   const stashSessionID = props.sessionID
 
   onMount(() => {
+    // A leader-bound tab switch can mount two composers in the same update.
+    // Only the one bound to the destination tab should consume its draft.
+    if (promptRef.current && promptRef.current !== ref) return
     onCleanup(registerComposer(stashSessionID, ref))
     const saved = takeDraft(stashSessionID)
     if (store.prompt.text) return
