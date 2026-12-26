@@ -33,6 +33,10 @@
         };
       });
 
+      nixosModules = {
+        default = ./nix/nixos;
+      };
+
       overlays = {
         default =
           final: _prev:
