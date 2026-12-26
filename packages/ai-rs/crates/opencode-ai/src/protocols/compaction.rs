@@ -16,13 +16,15 @@ use crate::api::ApiImpl;
 use crate::api::CompactionProtocol;
 use crate::classify::reported_code;
 use crate::error::{AiError, AiErrorReason, HttpContext, Result};
-#[cfg(feature = "xai")]
-use crate::protocols::open_responses::{self, ProviderAdapter};
+#[cfg(feature = "openai-responses")]
+use crate::protocols::open_responses::provider_failure;
+use crate::protocols::open_responses::{self, PATH, ProviderAdapter, map_usage};
+#[cfg(feature = "openai-responses")]
+use crate::protocols::openai_freeform;
 #[cfg(feature = "openai-responses")]
 use crate::protocols::openai_responses::{
-    PATH, PERSISTENT_ITEMS, encode_openai_responses_body, lower_conversation,
-    lower_openai_tool_entry, map_usage, persistent_reasoning_deadline, provider_failure,
-    resolve_freeform_tools, resolve_options,
+    OpenAiAdapter, encode_openai_responses_body, is_persistent_item, lower_openai_tool_entry,
+    persistent_reasoning_deadline,
 };
 #[cfg(feature = "openai-responses")]
 use crate::protocols::shared::mint_item_id;
@@ -31,7 +33,7 @@ use crate::protocols::shared::{
 };
 #[cfg(feature = "openai-responses")]
 use crate::schema::events::CompactionCheckpointResponse;
-use crate::schema::events::{CompactionResponse, Usage};
+use crate::schema::events::CompactionResponse;
 use crate::schema::media::MediaAsset;
 use crate::schema::messages::{
     AssistantContentPart, AssistantMessage, CompactionPart, MediaPart, Message, MessagePhase,
@@ -161,15 +163,11 @@ impl CompactionProtocol for OpenResponsesEndpointCompaction {
 // Endpoint compaction (`POST /responses/compact`)
 // =============================================================================
 
-#[cfg(feature = "xai")]
-async fn execute_open_responses_endpoint_compaction(
+fn build_endpoint_compaction_body(
     adapter: &dyn ProviderAdapter,
     request: &Request,
-    executor: &RequestExecutor,
-    middlewares: &[Arc<dyn HttpMiddleware>],
-) -> Result<CompactionResponse> {
-    let base_url = require_base_url(request)?;
-
+    lower_tools: impl FnOnce(&Request) -> Result<Vec<Value>>,
+) -> Result<Map<String, Value>> {
     // Standalone `/compact` rejects effort updates and keeps every tool in top-level `tools`.
     let folded = fold_tool_updates(strip_effort_updates(request));
     let input = open_responses::lower_conversation_with_adapter(&folded, adapter)?;
@@ -177,7 +175,7 @@ async fn execute_open_responses_endpoint_compaction(
     let lowered_tools = if folded.tools.is_empty() {
         Vec::new()
     } else {
-        open_responses::lower_tools_with_adapter(&folded, adapter)?
+        lower_tools(&folded)?
     };
 
     let mut candidate = Map::new();
@@ -230,17 +228,21 @@ async fn execute_open_responses_endpoint_compaction(
         .and_then(CachePolicy::ttl)
         .map(format_cache_ttl);
     apply_openai_request_ttl(ttl.as_deref(), &mut candidate);
+    Ok(candidate)
+}
 
-    send_endpoint_compaction(
-        request,
-        base_url,
-        open_responses::PATH,
-        candidate,
-        open_responses::map_compaction_usage,
-        executor,
-        middlewares,
-    )
-    .await
+#[cfg(feature = "xai")]
+async fn execute_open_responses_endpoint_compaction(
+    adapter: &dyn ProviderAdapter,
+    request: &Request,
+    executor: &RequestExecutor,
+    middlewares: &[Arc<dyn HttpMiddleware>],
+) -> Result<CompactionResponse> {
+    let base_url = require_base_url(request)?;
+    let candidate = build_endpoint_compaction_body(adapter, request, |folded| {
+        open_responses::lower_tools_with_adapter(folded, adapter)
+    })?;
+    send_endpoint_compaction(request, base_url, candidate, executor, middlewares).await
 }
 
 fn require_base_url(request: &Request) -> Result<&str> {
@@ -260,108 +262,42 @@ async fn execute_endpoint_compaction(
     middlewares: &[Arc<dyn HttpMiddleware>],
 ) -> Result<CompactionResponse> {
     let base_url = require_base_url(request)?;
-
-    // Standalone `/compact` rejects effort updates and keeps every tool in top-level `tools`.
     let persistent = persistent_reasoning_deadline(&request.native)?;
-    let folded = fold_tool_updates(strip_effort_updates(request));
-    let custom = resolve_freeform_tools(&folded);
-    let mut input = lower_conversation(&folded, true, false, &custom)?;
-    if persistent.is_none() {
-        input.retain(|item| {
-            !item
-                .get("type")
-                .and_then(Value::as_str)
-                .is_some_and(|ty| PERSISTENT_ITEMS.contains(&ty))
-        });
+    let mut candidate = build_endpoint_compaction_body(&OpenAiAdapter, request, |folded| {
+        let custom = openai_freeform::tools(folded);
+        folded
+            .tools
+            .iter()
+            .map(|entry| lower_openai_tool_entry(entry, &custom))
+            .collect()
+    })?;
+    if let Some(deadline) = persistent {
+        if let Value::Object(reasoning) = candidate
+            .entry("reasoning")
+            .or_insert_with(|| Value::Object(Map::new()))
+        {
+            reasoning.remove("effort");
+            reasoning.insert(
+                "experimental".into(),
+                json!({ "persistent": { "deadline": deadline } }),
+            );
+        }
+        if let Value::Array(tools) = candidate
+            .entry("tools")
+            .or_insert_with(|| Value::Array(Vec::new()))
+        {
+            tools.push(json!({ "type": "clock" }));
+        }
+    } else if let Some(input) = candidate.get_mut("input").and_then(Value::as_array_mut) {
+        input.retain(|item| !is_persistent_item(item));
     }
-    let options = resolve_options(&request.native);
-
-    let mut lowered_tools =
-        Vec::with_capacity(folded.tools.len() + usize::from(persistent.is_some()));
-    for entry in &folded.tools {
-        lowered_tools.push(lower_openai_tool_entry(entry, &custom)?);
-    }
-    if persistent.is_some() {
-        lowered_tools.push(json!({ "type": "clock" }));
-    }
-
-    let mut candidate = Map::new();
-    candidate.insert(
-        "model".into(),
-        Value::String(request.model.id().as_str().to_owned()),
-    );
-    candidate.insert("input".into(), Value::Array(input));
-    if let Some(tier) = &options.service_tier {
-        candidate.insert("service_tier".into(), Value::String(tier.clone()));
-    }
-    let mut reasoning = Map::new();
-    if persistent.is_none()
-        && let Some(effort) = &options.reasoning_effort
-    {
-        reasoning.insert("effort".into(), Value::String(effort.as_str().to_owned()));
-    }
-    if let Some(summary) = &options.reasoning_summary {
-        reasoning.insert("summary".into(), Value::String(summary.clone()));
-    }
-    if let Some(deadline) = &persistent {
-        reasoning.insert(
-            "experimental".into(),
-            json!({ "persistent": { "deadline": deadline } }),
-        );
-    }
-    if !reasoning.is_empty() {
-        candidate.insert("reasoning".into(), Value::Object(reasoning));
-    }
-    if let Some(verbosity) = &options.text_verbosity {
-        candidate.insert("text".into(), json!({ "verbosity": verbosity }));
-    }
-    if let Some(include) = &options.include {
-        candidate.insert(
-            "include".into(),
-            Value::Array(include.iter().map(|s| Value::String(s.clone())).collect()),
-        );
-    }
-    let parallel = options.parallel_tool_calls.or_else(|| {
-        request
-            .tool_choice
-            .as_ref()
-            .and_then(|tc| tc.parallel_tool_use_disabled())
-            .map(|disabled| !disabled)
-    });
-    if let Some(p) = parallel {
-        candidate.insert("parallel_tool_calls".into(), Value::Bool(p));
-    }
-    if !lowered_tools.is_empty() {
-        candidate.insert("tools".into(), Value::Array(lowered_tools));
-    }
-    if let Some(cache_key) = prompt_cache_key(request) {
-        candidate.insert("prompt_cache_key".into(), Value::String(cache_key));
-    }
-    let ttl = request
-        .cache
-        .as_ref()
-        .and_then(CachePolicy::ttl)
-        .map(format_cache_ttl);
-    apply_openai_request_ttl(ttl.as_deref(), &mut candidate);
-
-    send_endpoint_compaction(
-        request,
-        base_url,
-        PATH,
-        candidate,
-        |raw, key| map_usage(raw, key, &[None]),
-        executor,
-        middlewares,
-    )
-    .await
+    send_endpoint_compaction(request, base_url, candidate, executor, middlewares).await
 }
 
 async fn send_endpoint_compaction(
     request: &Request,
     base_url: &str,
-    default_path: &str,
     mut candidate: Map<String, Value>,
-    map_usage_fn: fn(Option<&Value>, &str) -> Option<Usage>,
     executor: &RequestExecutor,
     middlewares: &[Arc<dyn HttpMiddleware>],
 ) -> Result<CompactionResponse> {
@@ -394,7 +330,7 @@ async fn send_endpoint_compaction(
         .overrides
         .path
         .as_deref()
-        .unwrap_or(default_path);
+        .unwrap_or(PATH);
     let compact_path = format!("{}/compact", base_path.trim_end_matches('/'));
     let mut query = request.model.query().clone();
     query.extend(
@@ -720,7 +656,7 @@ async fn send_endpoint_compaction(
         return Err(invalid("Compaction response did not contain a checkpoint"));
     }
 
-    let usage = map_usage_fn(obj.get("usage"), key);
+    let usage = map_usage(obj.get("usage"), key, &[]);
     Ok(CompactionResponse { replacement, usage })
 }
 
