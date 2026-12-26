@@ -280,12 +280,19 @@ const { use: useHistoryEntries, provider: PromptHistoryProvider } = createSimple
     const historyPath = path.join(paths.state, "prompt-history.jsonl")
     const loaded = Promise.withResolvers<void>()
     onMount(async () => {
-      const lines = parsePromptHistory(await readText(historyPath).catch(() => ""))
+      // Read and rewrite under the lock persist() takes, so the self-heal rewrite (which drops corrupt lines and
+      // enforces the limit) cannot overwrite a prompt another terminal saves between the read and the write.
+      const lines = await Flock.withLock(
+        historyPath,
+        async () => {
+          const lines = parsePromptHistory(await readText(historyPath).catch(() => ""))
+          if (lines.length > 0)
+            await writeText(historyPath, lines.map((line) => JSON.stringify(line)).join("\n") + "\n").catch(() => {})
+          return lines
+        },
+        { dir: path.join(paths.state, "locks") },
+      ).catch(async () => parsePromptHistory(await readText(historyPath).catch(() => "")))
       setStore("history", lines)
-
-      // Rewrite valid retained entries to self-heal corruption and enforce the limit.
-      if (lines.length > 0)
-        writeText(historyPath, lines.map((line) => JSON.stringify(line)).join("\n") + "\n").catch(() => {})
       await prunePromptMedia(paths.state)
       loaded.resolve()
     })
