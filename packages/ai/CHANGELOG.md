@@ -62,6 +62,9 @@ The last published release is `2.5.1`. Breaking changes since `2.5.1` are marked
 
 - **Responses failure handling:** an explicit failed response with no error detail is no longer automatically retried; recognized transient failures remain retryable.
 
+- **Anthropic Messages:** a reply now ends at `message_stop`, so a connection that drops or stalls before the response body closes no longer fails the finished reply.
+- **Google Interactions:** unsigned `thought` and `function_call` steps no longer carry `native: { google: { interactionSignature: undefined } }`; `native` is omitted when there is no signature, matching Gemini and Rust.
+- **Gemini continuation:** ignored empty `continuationToken` values, stopped with a retryable `AIError.Provider` (`incomplete-stream`) when a `CONTINUATION` hop repeats its start token, and capped consecutive drop/EOF reconnects without a new token at 3 (matching Google Interactions and resetting on each new token, with no total hop limit).
 - **Usage cost estimation:** apply merged `http.body` overlays (`service_tier` and `speed`) when estimating `usage.cost`, matching the sent request body and Rust.
 - **JSON encoding and Anthropic server tool results:** `encodeJson` now preserves native `JSON.stringify` errors and reports `undefined` clearly; omitted Anthropic server tool-result content is represented as `null` for stateless replay, matching Rust.
 - **Provider settings:** strip `accessToken` and `gatewayApiKey` from flat settings in `Provider.make` (matching `authToken`) so providers that do not consume those credentials never forward them as `native` options.

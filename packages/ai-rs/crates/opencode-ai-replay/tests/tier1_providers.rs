@@ -101,7 +101,7 @@ fn freeform_run_tool() -> ToolDefinition {
         "additionalProperties": false
     }))
     .unwrap();
-    ToolDefinition::new("run", "Run a Python snippet.", schema).freeform(Freeform::Text)
+    ToolDefinition::new("run", "Run a Python snippet.", schema).freeform(Freeform::text())
 }
 
 fn cloudflare_replay_options(allow_anthropic_version: bool) -> ReplayOptions {

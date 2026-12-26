@@ -23,6 +23,24 @@ use crate::schema::media::{MediaAsset, MediaSource};
 use crate::schema::options::{NativeOptions, deep_merge_json};
 use crate::transport::{BoxFuture, ExecutedResponse};
 
+fn encode_uri_component(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    for byte in input.bytes() {
+        let unreserved = byte.is_ascii_alphanumeric()
+            || matches!(
+                byte,
+                b'-' | b'_' | b'.' | b'!' | b'~' | b'*' | b'\'' | b'(' | b')'
+            );
+        if unreserved {
+            out.push(byte as char);
+        } else {
+            use std::fmt::Write;
+            let _ = write!(&mut out, "%{byte:02X}");
+        }
+    }
+    out
+}
+
 pub const DEFAULT_BASE_URL: &str = "https://api.assemblyai.com";
 pub const PATH: &str = "/v2/transcript";
 pub const UPLOAD_PATH: &str = "/v2/upload";
@@ -285,7 +303,7 @@ impl TranscriptionProtocol for AssemblyAiTranscriptionProtocol {
     }
 
     fn status_path(&self, id: &str) -> Result<String> {
-        Ok(format!("{PATH}/{id}"))
+        Ok(format!("{PATH}/{}", encode_uri_component(id)))
     }
 
     fn decode_status(
@@ -310,7 +328,7 @@ impl TranscriptionProtocol for AssemblyAiTranscriptionProtocol {
     }
 
     fn result_path(&self, id: &str) -> Result<String> {
-        Ok(format!("{PATH}/{id}"))
+        Ok(format!("{PATH}/{}", encode_uri_component(id)))
     }
 
     fn decode_result(
