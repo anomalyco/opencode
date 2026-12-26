@@ -3095,6 +3095,22 @@ mod tests {
     }
 
     #[test]
+    fn multi_codepoint_emoji_take_two_cells_like_the_desktop_terminal() {
+        for emoji in [
+            "\u{26a0}\u{fe0f}",
+            "\u{1f469}\u{200d}\u{1f4bb}",
+            "\u{1f44d}\u{1f3fd}",
+            "\u{1f1f7}\u{1f1f4}",
+            "\u{1f680}",
+        ] {
+            let terminal = rows_terminal(20, 3, &format!("{emoji}ok"));
+            assert_eq!(terminal.cursor_x().unwrap(), 4, "{emoji:?}");
+            let checkpoint = format_terminal(&terminal, Format::Vt).unwrap();
+            assert!(checkpoint.ends_with("\x1b[1;5H"), "{checkpoint:?}");
+        }
+    }
+
+    #[test]
     fn rows_isolate_alternate_screen_and_restore_primary_history() {
         let mut terminal = rows_terminal(10, 3, "one\r\ntwo\r\nthree\r\nfour\r\nfive");
         let primary = format_rows(&terminal, Some(u16::MAX)).unwrap();

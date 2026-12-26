@@ -56,6 +56,7 @@ const FAILURES: &[(&str, FailureKind)] = &[
 const OFFICE_DOCUMENT_MIME_TYPES: &[&str] = &[
     "application/msword",
     "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+    "application/vnd.openxmlformats-officedocument.wordprocessingml.template",
     "application/vnd.oasis.opendocument.text",
     "application/vnd.ms-powerpoint",
     "application/vnd.openxmlformats-officedocument.presentationml.presentation",
@@ -607,6 +608,19 @@ mod tests {
         assert_eq!(
             lowered.get("uri").and_then(serde_json::Value::as_str),
             Some("HTTPS://example.com/in.mp4")
+        );
+    }
+
+    #[test]
+    fn accepts_dotx_document_mime_type() {
+        let asset = crate::schema::media::MediaAsset::from_bytes(
+            Bytes::from_static(b"PK"),
+            "application/vnd.openxmlformats-officedocument.wordprocessingml.template",
+        );
+        let lowered = super::interactions_media_content(&asset).expect("lower dotx");
+        assert_eq!(
+            lowered.get("type").and_then(serde_json::Value::as_str),
+            Some("document")
         );
     }
 }

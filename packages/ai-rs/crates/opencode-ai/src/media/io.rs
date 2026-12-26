@@ -15,34 +15,37 @@ use crate::client::Client;
 use crate::error::{AiError, Result};
 use crate::schema::media::{MediaAsset, MediaSource, decode_base64_str, file_media_type};
 use crate::schema::options::TimeoutConfig;
-use crate::transport::{ExecutedResponse, HttpRequest, RedirectMode, TimedBodyStream};
+use crate::transport::{
+    ExecutedResponse, HttpRequest, RedirectMode, RequestExecutor, TimedBodyStream,
+};
 
 static TMP_SEQ: AtomicU64 = AtomicU64::new(1);
 
 const MAX_DOWNLOAD_REDIRECTS: usize = 10;
 
 /// Download `url`, following credentialed redirects by hand so the asset's download headers and middleware only
-/// reach the origin they were issued for. Hops to any other origin go out without credentials.
-async fn download_url(client: &Client, url: &str, asset: &MediaAsset) -> Result<ExecutedResponse> {
-    let executor = client.executor()?;
+/// reach the origin they were issued for. Uncredentialed downloads and hops to any other origin use the caller's
+/// normal redirect-following client so custom proxies and CAs are preserved.
+async fn download_url(
+    executor: &RequestExecutor,
+    url: &str,
+    asset: &MediaAsset,
+    timeouts: TimeoutConfig,
+) -> Result<ExecutedResponse> {
+    let has_credentials =
+        !asset.download_headers().is_empty() || !asset.download_middlewares().is_empty();
     let mut current = url.to_owned();
     for _ in 0..=MAX_DOWNLOAD_REDIRECTS {
         let mut request = HttpRequest::new("GET", current.as_str());
-        if !asset.credentials_match_url(&current) {
-            return executor
-                .execute(request, TimeoutConfig::default(), &[])
-                .await;
+        if !has_credentials || !asset.credentials_match_url(&current) {
+            return executor.execute(request, timeouts, &[]).await;
         }
         for (k, v) in asset.download_headers() {
             request.set_header(k.clone(), v.clone());
         }
         request.redirect = RedirectMode::Manual;
         let response = executor
-            .execute(
-                request,
-                TimeoutConfig::default(),
-                asset.download_middlewares(),
-            )
+            .execute(request, timeouts, asset.download_middlewares())
             .await?;
         let Some(location) = matches!(response.status, 301 | 302 | 303 | 307 | 308)
             .then(|| response.header("location"))
@@ -91,13 +94,7 @@ pub async fn bytes(client: &Client, asset: &MediaAsset) -> Result<Bytes> {
             {
                 return Ok(cached.clone());
             }
-            let response = download_url(client, url, asset).await?;
-            let bytes = response.bytes().await?;
-            let _ = asset
-                .runtime
-                .cached_bytes
-                .set((Some(url.clone()), bytes.clone()));
-            Ok(bytes)
+            download_and_cache(client.executor()?, url, asset, TimeoutConfig::default()).await
         }
     }
 }
@@ -140,7 +137,8 @@ pub async fn chunks(client: &Client, asset: &MediaAsset) -> Result<TimedBodyStre
             .get()
             .is_some_and(|(cached_url, _)| cached_url.as_deref() == Some(url.as_str()));
         if !is_cached {
-            let response = download_url(client, url, asset).await?;
+            let response =
+                download_url(client.executor()?, url, asset, TimeoutConfig::default()).await?;
             return Ok(response.body);
         }
     }
@@ -148,6 +146,40 @@ pub async fn chunks(client: &Client, asset: &MediaAsset) -> Result<TimedBodyStre
     Ok(Box::pin(futures_util::stream::once(
         async move { Ok(data) },
     )))
+}
+
+async fn download_and_cache(
+    executor: &RequestExecutor,
+    url: &str,
+    asset: &MediaAsset,
+    timeouts: TimeoutConfig,
+) -> Result<Bytes> {
+    let response = download_url(executor, url, asset, timeouts).await?;
+    let bytes = response.bytes().await?;
+    let _ = asset
+        .runtime
+        .cached_bytes
+        .set((Some(url.to_owned()), bytes.clone()));
+    Ok(bytes)
+}
+
+fn owned_asset(asset: &MediaAsset, data: Bytes) -> MediaAsset {
+    // `runtime.has_declared_media_type` is `#[serde(skip)]`, so also keep a non-empty,
+    // non-octet-stream `media_type` from deserialization or direct field assignment.
+    let has_declared = asset.runtime.has_declared_media_type
+        || (!asset.media_type.is_empty()
+            && !asset
+                .media_type
+                .eq_ignore_ascii_case("application/octet-stream"));
+    let declared = has_declared.then_some(asset.media_type.as_str());
+    let mut owned = MediaAsset::bytes_opt(data, declared);
+    if let Some(info) = &asset.info {
+        owned = owned.with_info((**info).clone());
+    }
+    if let Some(native) = &asset.native {
+        owned = owned.with_native(native.clone());
+    }
+    owned
 }
 
 /// Pull `Url` sources into owned `Bytes` before the URL expires. Inline sources return themselves.
@@ -159,18 +191,32 @@ pub async fn materialize(client: &Client, asset: &MediaAsset) -> Result<MediaAss
         return Ok(asset.clone());
     }
     let data = bytes(client, asset).await?;
-    let declared = asset
-        .runtime
-        .has_declared_media_type
-        .then_some(asset.media_type.as_str());
-    let mut owned = MediaAsset::bytes_opt(data, declared);
-    if let Some(info) = &asset.info {
-        owned = owned.with_info((**info).clone());
+    Ok(owned_asset(asset, data))
+}
+
+/// Pull a `Url` asset into owned `Bytes` using an already-resolved [`RequestExecutor`] and call timeouts.
+#[cfg(feature = "decision")]
+pub(crate) async fn materialize_with_executor(
+    executor: &RequestExecutor,
+    asset: &MediaAsset,
+    timeouts: TimeoutConfig,
+) -> Result<MediaAsset> {
+    match &asset.source {
+        MediaSource::Bytes { .. } | MediaSource::Base64 { .. } => Ok(asset.clone()),
+        MediaSource::Ref { provider, id } => Err(AiError::invalid_request(format!(
+            "Cannot materialize provider ref {provider}:{id}"
+        ))),
+        MediaSource::Url { url } => {
+            let data = if let Some((cached_url, cached)) = asset.runtime.cached_bytes.get()
+                && cached_url.as_deref() == Some(url.as_str())
+            {
+                cached.clone()
+            } else {
+                download_and_cache(executor, url, asset, timeouts).await?
+            };
+            Ok(owned_asset(asset, data))
+        }
     }
-    if let Some(native) = &asset.native {
-        owned = owned.with_native(native.clone());
-    }
-    Ok(owned)
 }
 
 /// Read a local file into an owned `Bytes` [`MediaAsset`], sniffing its media type from magic bytes then extension.
