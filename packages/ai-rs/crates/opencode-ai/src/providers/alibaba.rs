@@ -38,7 +38,7 @@ fn shared_host(region: &str) -> Option<&'static str> {
 }
 
 /// Endpoint placement configuration for Alibaba Model Studio.
-#[derive(Debug, Clone, Default)]
+#[derive(Clone, Default)]
 pub struct AlibabaConfig {
     /// Region.
     pub region: Option<String>,
@@ -46,6 +46,19 @@ pub struct AlibabaConfig {
     pub workspace_id: Option<String>,
     /// Replaces every API's complete base URL, including its version prefix.
     pub base_url: Option<String>,
+}
+
+impl std::fmt::Debug for AlibabaConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("AlibabaConfig")
+            .field("region", &self.region)
+            .field("workspace_id", &self.workspace_id)
+            .field(
+                "base_url",
+                &crate::secret::RedactedOptUrl(self.base_url.as_deref()),
+            )
+            .finish()
+    }
 }
 
 impl AlibabaConfig {
@@ -267,4 +280,19 @@ fn hosted_tool(tool_type: &str, description: &str) -> ToolDefinition {
         json!({ "type": "object", "properties": {} }),
     )
     .with_hosted_native(native)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn config_debug_redacts_base_url_credentials() {
+        let cfg = AlibabaConfig::base_url("https://proxy.example.com/v1?api_key=secret123");
+        let rendered = format!("{cfg:?}");
+        assert!(
+            !rendered.contains("secret123"),
+            "leaked secret in {rendered}"
+        );
+    }
 }

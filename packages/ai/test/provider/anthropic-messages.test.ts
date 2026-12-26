@@ -22,7 +22,7 @@ import { GoogleVertex } from "../../src/providers/google-vertex.js"
 import { Meta } from "../../src/providers/meta.js"
 import { continuationRequest, nativeAnthropicMessagesContinuation } from "../continuation-scenarios.js"
 import { it } from "../lib/effect.js"
-import { dynamicResponse, fixedResponse } from "../lib/http.js"
+import { dynamicResponse, fixedResponse, truncatedStream } from "../lib/http.js"
 import { sseEvents, sseNamedEvent, sseRaw } from "../lib/sse.js"
 import { generateResponse } from "../lib/response.js"
 import { languageModel } from "../lib/model.js"
@@ -1318,6 +1318,47 @@ describe("Anthropic Messages route", () => {
     }),
   )
 
+  it.effect("defaults omitted server tool result content to null for replay", () =>
+    Effect.gen(function* () {
+      const response = yield* generateResponse(ai.request({ model, prompt: "Search." })).pipe(
+        Effect.provide(
+          fixedResponse(
+            sseEvents(
+              { type: "message_start", message: { usage: { input_tokens: 5 } } },
+              {
+                type: "content_block_start",
+                index: 0,
+                content_block: { type: "web_search_tool_result", tool_use_id: "srvtoolu_empty" },
+              },
+              { type: "content_block_stop", index: 0 },
+              { type: "message_delta", delta: { stop_reason: "end_turn" }, usage: { output_tokens: 2 } },
+              { type: "message_stop" },
+            ),
+          ),
+        ),
+      )
+
+      expect(response.message.content).toMatchObject([
+        {
+          type: "tool-result",
+          id: "srvtoolu_empty",
+          name: "web_search",
+          result: { type: "json", value: null },
+          providerExecuted: true,
+          native: { anthropic: { blockType: "web_search_tool_result", result: null } },
+        },
+      ])
+
+      const prepared = yield* compileRequest(ai.request({ model, messages: [response.message], cache: "none" }))
+      expect(prepared.body.messages).toEqual([
+        {
+          role: "assistant",
+          content: [{ type: "web_search_tool_result", tool_use_id: "srvtoolu_empty", content: null }],
+        },
+      ])
+    }),
+  )
+
   it.effect("preserves a reasoning signature when message_stop closes the block", () =>
     Effect.gen(function* () {
       const compatible = languageModel({
@@ -1370,6 +1411,33 @@ describe("Anthropic Messages route", () => {
       expect(prepared.body.messages).toEqual([
         { role: "assistant", content: [{ type: "thinking", thinking: "Reasoning.", signature: "sig_1" }] },
       ])
+    }),
+  )
+
+  it.effect("finishes at message_stop when the connection drops before the body ends", () =>
+    Effect.gen(function* () {
+      const body = sseEvents(
+        { type: "message_start", message: { usage: { input_tokens: 5 } } },
+        { type: "content_block_start", index: 0, content_block: { type: "text", text: "" } },
+        { type: "content_block_delta", index: 0, delta: { type: "text_delta", text: "Hello" } },
+        { type: "content_block_stop", index: 0 },
+        { type: "message_delta", delta: { stop_reason: "end_turn" }, usage: { output_tokens: 1 } },
+        { type: "message_stop" },
+      )
+      const dropped = yield* generateResponse(request).pipe(Effect.provide(truncatedStream([body])))
+      expect(dropped.text).toBe("Hello")
+      expect(dropped.events.at(-1)).toMatchObject({ type: "finish", reason: "stop" })
+
+      const stalled = new ReadableStream<Uint8Array>({
+        start(controller) {
+          controller.enqueue(new TextEncoder().encode(body))
+        },
+      })
+      const open = yield* generateResponse(request).pipe(
+        Effect.provide(fixedResponse(stalled, { headers: { "content-type": "text/event-stream" } })),
+      )
+      expect(open.text).toBe("Hello")
+      expect(open.events.at(-1)).toMatchObject({ type: "finish", reason: "stop" })
     }),
   )
 
@@ -2101,13 +2169,12 @@ describe("Anthropic Messages route", () => {
       ])
       expect(response.events).toEqual([
         { type: "tool-input-start", id: "call_1", name: "lookup" },
-        { type: "tool-input-delta", id: "call_1", name: "lookup", text: '{"query"', input: {} },
+        { type: "tool-input-delta", id: "call_1", name: "lookup", text: '{"query"' },
         {
           type: "tool-input-delta",
           id: "call_1",
           name: "lookup",
           text: ':"weather"}',
-          input: { query: "weather" },
         },
         { type: "tool-input-end", id: "call_1", name: "lookup", native: undefined },
         {

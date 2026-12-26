@@ -272,7 +272,11 @@ fn encode_media_part(
     }
 
     match &asset.source {
-        MediaSource::Url { url } if url.to_ascii_lowercase().starts_with("https://") => {
+        // Google fetches URLs itself, so one that needs our download credentials can't be forwarded.
+        MediaSource::Url { url }
+            if url.to_ascii_lowercase().starts_with("https://")
+                && asset.download_headers().is_empty() =>
+        {
             block.insert("uri".into(), Value::String(url.clone()));
             Ok(Value::Object(block))
         }

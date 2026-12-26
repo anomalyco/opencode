@@ -172,6 +172,11 @@ const makeCrossSpawnSpawner = Effect.gen(function* () {
   const env = (opts: ChildProcess.CommandOptions) => {
     if (opts.env === undefined) return opts.extendEnv ? globalThis.process.env : undefined
     const result: Record<string, string | undefined> = opts.extendEnv ? { ...globalThis.process.env } : {}
+    // Windows ignores case in variable names. A child given two spellings keeps only one, which could be the host's.
+    if (globalThis.process.platform === "win32") {
+      const names = new Set(Object.keys(opts.env).map((name) => name.toUpperCase()))
+      for (const name of Object.keys(result)) if (names.has(name.toUpperCase())) delete result[name]
+    }
     for (const [key, value] of Object.entries(opts.env)) {
       if (value === undefined) delete result[key]
       else result[key] = unwrap(value)

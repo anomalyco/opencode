@@ -425,7 +425,17 @@ export const connect = Effect.fnUntraced(function* (options: ConnectOptions) {
   const timeout: (typeof ConfigMCP.Server.Type)["timeout"] =
     target.type === "attached" ? { execution: ATTACHED_EXECUTION_TIMEOUT } : target.config.timeout
   const protocol = target.type === "attached" ? (target.protocol ?? "legacy") : (target.config.protocol ?? "auto")
-  const changed = { tools: () => {}, prompts: () => {}, resources: () => {} }
+  // A change announced before its consumer registers (e.g. during the first list) is replayed on registration.
+  const missed = new Set<"tools" | "prompts" | "resources">()
+  const changed: Record<"tools" | "prompts" | "resources", () => void> = {
+    tools: () => missed.add("tools"),
+    prompts: () => missed.add("prompts"),
+    resources: () => missed.add("resources"),
+  }
+  const onChanged = (key: keyof typeof changed, callback: () => void) => {
+    changed[key] = callback
+    if (missed.delete(key)) callback()
+  }
   const listChanged = (key: keyof typeof changed) => ({
     autoRefresh: false,
     debounceMs: 0,
@@ -1074,7 +1084,11 @@ export const connect = Effect.fnUntraced(function* (options: ConnectOptions) {
                       outputSchema: isRecord(tool.outputSchema) ? tool.outputSchema : undefined,
                       annotations: isRecord(tool.annotations) ? tool.annotations : undefined,
                       execution: isRecord(tool.execution) ? tool.execution : undefined,
-                      _meta: isRecord(tool._meta) ? tool._meta : undefined,
+                      _meta: isRecord(tool._meta)
+                        ? advertised("resources")
+                          ? tool._meta
+                          : withoutView(tool._meta)
+                        : undefined,
                     },
                   ]
                 })
@@ -1165,15 +1179,9 @@ export const connect = Effect.fnUntraced(function* (options: ConnectOptions) {
       onSessionExpired: (callback) => {
         session.expired = callback
       },
-      onToolsChanged: (callback) => {
-        changed.tools = callback
-      },
-      onPromptsChanged: (callback) => {
-        changed.prompts = callback
-      },
-      onResourcesChanged: (callback) => {
-        changed.resources = callback
-      },
+      onToolsChanged: (callback) => onChanged("tools", callback),
+      onPromptsChanged: (callback) => onChanged("prompts", callback),
+      onResourcesChanged: (callback) => onChanged("resources", callback),
     }
     // On a modern connection list changes arrive on the `subscriptions/listen` stream the SDK opened during connect,
     // which it never reopens. Held for the connection's life like the event list listen below: a listen the server
@@ -1448,4 +1456,13 @@ function matcher(schema: Record<string, unknown>) {
   if (!codec) return undefined
   const decode = Schema.decodeUnknownOption(codec, { onExcessProperty: "error" })
   return (value: unknown) => Option.isSome(decode(value))
+}
+
+// MCP Apps: a view is one of its server's resources, so a server that offers none can't show one, as when a gateway
+// passes a server's tools through without its resources. Its tools answer as plain tools; who may call them stays.
+const withoutView = (meta: Record<string, unknown>) => {
+  const { "ui/resourceUri": _legacy, ...rest } = meta
+  if (!isRecord(rest.ui)) return rest
+  const { resourceUri: _uri, ...ui } = rest.ui
+  return { ...rest, ui }
 }

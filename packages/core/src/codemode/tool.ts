@@ -43,7 +43,6 @@ import { CodeModeFetch } from "./fetch.js"
 import { CodeModeJobRun } from "./job-run.js"
 import { ServerHandoff } from "./handoff-signal.js"
 import { CodeModeInputBlocks } from "./input-blocks.js"
-import { CodeModePath } from "./path.js"
 import type { Database } from "../database/database.js"
 import { CodeModeRepl } from "./repl.js"
 import { CodeModeSnapshots } from "./snapshots.js"
@@ -150,7 +149,7 @@ export const DirectOffers = Context.Reference<((id: string) => boolean) | undefi
 )
 
 /**
- * How a request runs Code Mode, decided once by its caller: `full` (`full_codemode`) adds the `path` and `Bun` globals
+ * How a request runs Code Mode, decided once by its caller: `full` (`full_codemode`) adds the `Bun` global
  * and the `timeout` and `background` inputs, `agents` (`codemode_agents`) adds agent() and llm().
  */
 export type Mode = {
@@ -186,7 +185,7 @@ function bindings(
   return { ...extra, sessionID, ...(inputs && { inputs }) }
 }
 
-/** The session's Location and file services, which a run with the experimental `path` and `Bun` globals acts through. */
+/** The session's Location and file services, which a run with the experimental `Bun` global acts through. */
 export type Services = Location.Service | CodeModeBun.Services
 
 /** Those services alone, so a run they are given to keeps its own scope and the rest of its context. */
@@ -210,7 +209,7 @@ export type Inventory = {
 
 const runExtensions = (mode: Mode) => [
   CodeModeFetch.extension,
-  ...(mode.full ? [CodeModePath.extension, CodeModeBun.extension] : []),
+  ...(mode.full ? [CodeModeBun.extension] : []),
   ...(mode.agents ? [CodeModeAgents.extension] : []),
 ]
 const extensions = runExtensions({ full: true, agents: true })
@@ -238,7 +237,10 @@ const executionServices = (
 ) =>
   Effect.map(Effect.abortSignal, (signal) =>
     Context.add(
-      Context.merge((mode.full && services) || Context.empty(), api ?? Context.empty()),
+      Context.merge(
+        (mode.full && services) || Context.empty(),
+        api ?? Context.make(CodeModeApi.Service, CodeModeApi.unavailable),
+      ),
       CodeModeAgents.Service,
       (mode.agents && agents) || CodeModeAgents.unavailable,
     ).pipe(
@@ -672,7 +674,7 @@ export const create = (options: {
     context: ToolContext & { readonly before?: Before },
   ) => Effect.Effect<Result, Error>
   readonly permission: Permission.Interface
-  /** The session's services, which full Code Mode's `path` and `Bun` globals act through. */
+  /** The session's services, which full Code Mode's `Bun` global acts through. */
   readonly services?: Context.Context<Services>
   /** What `opencode://` fetch sends requests through. Without it, `opencode://` fails as unavailable. */
   readonly api?: Context.Context<Api>

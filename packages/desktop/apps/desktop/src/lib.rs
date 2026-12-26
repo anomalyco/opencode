@@ -451,7 +451,7 @@ pub(crate) fn rune_app(spec: AppSpec<App>) -> rune::App<App> {
     };
     let app = menubar::install(
         app
-            .on_ime(|s, ime, tx| crate::pickers::PickerHost::picker_ime(s, ime, tx) || s.panels_ime(ime))
+            .on_ime(|s, ime, tx| crate::pickers::PickerHost::picker_ime(s, ime, tx) || plugin_host::native::on_app_ime(s, ime))
             // On platforms where native OS pop-up menus are unsupported (Linux and Web/wasm32),
             // render Rune's text-field context menus and fallback pop-up menus with the app's
             // themed drawn popup menu.

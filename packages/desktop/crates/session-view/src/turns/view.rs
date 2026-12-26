@@ -73,7 +73,7 @@ struct VirtualRowSpec {
 }
 struct StepHostSnap<'a> {
     expanded: &'a crate::disclosure::Disclosures, knobs: &'a rune_knobs::Knobs,
-    detail: crate::detail::Detail, session_dir: Option<&'a str>, source_id: u64, flags: [bool; 9],
+    detail: crate::detail::Detail, session_dir: Option<&'a str>, source_id: u64, flags: [bool; 10],
 }
 trait StepMemoHost: 'static {
     fn step_snap(&self, session: &str) -> StepHostSnap<'_>;
@@ -184,7 +184,7 @@ mod ops {
                     <S as TimelineHost>::smooth_timeline(self), <S as TimelineHost>::reduced_motion(self),
                     crate::disclosure::springing(self), <S as TimelineHost>::assistive(self),
                     <S as TimelineHost>::timeline_tiles(self), <S as TimelineHost>::flatten_code_mode(self),
-                    <S as TimelineHost>::full_codemode(self, session),
+                    <S as TimelineHost>::full_codemode(self, session), <S as TimelineHost>::screen_reader(self),
                 ],
             }
         }

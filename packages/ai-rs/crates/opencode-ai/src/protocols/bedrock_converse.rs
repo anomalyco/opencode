@@ -344,11 +344,9 @@ impl LanguageProtocol for BedrockConverseProtocol {
                     }
                     match frames.next().await {
                         Some(Ok(frame)) => {
-                            if include_raw {
+                            let raw_data = if include_raw {
                                 match frame.to_wrapped_json() {
-                                    Ok(data) => {
-                                        pending.push_back(StreamEvent::Raw(RawEvent { data }));
-                                    }
+                                    Ok(data) => Some(data),
                                     Err(err) => {
                                         phase = DecodePhase::Done;
                                         return Some((
@@ -357,9 +355,16 @@ impl LanguageProtocol for BedrockConverseProtocol {
                                         ));
                                     }
                                 }
-                            }
+                            } else {
+                                None
+                            };
                             match state.step_frame(&frame) {
-                                Ok(events) => pending.extend(events),
+                                Ok(events) => {
+                                    if let Some(data) = raw_data {
+                                        pending.push_back(StreamEvent::Raw(RawEvent { data }));
+                                    }
+                                    pending.extend(events);
+                                }
                                 Err(err) => {
                                     phase = DecodePhase::Done;
                                     return Some((
@@ -492,19 +497,14 @@ impl BedrockBreakpoints {
     fn for_request(request: &Request) -> Self {
         let model_id = request.model.id();
         let short = CLAUDE_5M.iter().any(|id| model_id.contains(id));
-        let caps = request.model.capabilities();
         let declared_tools = matches!(
-            &caps.explicit_cache,
+            request.model.capabilities().explicit_cache(),
             Some(ExplicitCacheCapability::Configured { targets: Some(targets), .. })
                 if targets.contains(&CacheTarget::Tools)
         );
-        let supported = if caps.explicit_cache.is_none() {
-            false
-        } else {
-            declared_tools
-                || (model_id.contains("anthropic.claude-")
-                    && (short || !LEGACY_CLAUDE.iter().any(|id| model_id.contains(id))))
-        };
+        let supported = declared_tools
+            || (model_id.contains("anthropic.claude-")
+                && (short || !LEGACY_CLAUDE.iter().any(|id| model_id.contains(id))));
         Self {
             remaining: BEDROCK_BREAKPOINT_CAP,
             supported,
@@ -1255,8 +1255,7 @@ fn lower_messages(
                             }
                         }
                         _ => {
-                            return Err(AiError::unsupported(
-                                "assistant_content",
+                            return Err(AiError::invalid_request(
                                 "Bedrock Converse assistant messages support only text, reasoning, and tool-call parts",
                             ));
                         }
@@ -1712,7 +1711,6 @@ impl ParserState {
                     name: tool.name.clone(),
                     namespace: None,
                     text: tool_delta.input,
-                    input: None,
                 }));
             }
             return Ok(events);
@@ -2005,6 +2003,91 @@ mod tests {
         assert_eq!(
             normalizer.normalize("call_\u{1F600}"),
             crate::protocols::mistral_chat::hash_mistral_tool_id("call_\u{1F600}")
+        );
+    }
+
+    #[test]
+    fn bedrock_breakpoints_honor_cache_explicit_targets_and_keep_claude_manual_hints() {
+        use crate::provider::{ModelDefinition, Provider};
+        use crate::schema::options::{CacheCapabilities, CacheTierConfig, Capabilities};
+
+        let provider = Provider::builder("amazon-bedrock")
+            .base_url("https://bedrock-runtime.us-east-1.amazonaws.com")
+            .api(api())
+            .build_builtin();
+
+        let arn = "arn:aws:bedrock:us-east-1:123456789012:application-inference-profile/abc123";
+        let arn_opted_in = provider
+            .try_model_with(
+                arn,
+                ModelDefinition::default().capabilities(Capabilities {
+                    cache: Some(CacheCapabilities::Detailed {
+                        implicit: None,
+                        explicit: Some(CacheTierConfig::Detailed {
+                            ttl: None,
+                            max_breakpoints: None,
+                            targets: Some(vec![CacheTarget::Tools, CacheTarget::System]),
+                            min_tokens: None,
+                        }),
+                        affinity: None,
+                    }),
+                    ..Capabilities::default()
+                }),
+            )
+            .unwrap();
+        assert!(BedrockBreakpoints::for_request(&Request::prompt(arn_opted_in, "hi")).supported);
+
+        let arn_disabled = provider
+            .try_model_with(
+                arn,
+                ModelDefinition::default().capabilities(Capabilities {
+                    cache: Some(CacheCapabilities::Enabled(false)),
+                    ..Capabilities::default()
+                }),
+            )
+            .unwrap();
+        assert!(!BedrockBreakpoints::for_request(&Request::prompt(arn_disabled, "hi")).supported);
+
+        // Recognized Claude IDs retain manual hint support even when cache: false (matching TS).
+        let claude_disabled = provider
+            .try_model_with(
+                "us.anthropic.claude-sonnet-4-6",
+                ModelDefinition::default().capabilities(Capabilities {
+                    cache: Some(CacheCapabilities::Enabled(false)),
+                    ..Capabilities::default()
+                }),
+            )
+            .unwrap();
+        assert!(BedrockBreakpoints::for_request(&Request::prompt(claude_disabled, "hi")).supported);
+    }
+
+    #[test]
+    fn unsupported_assistant_content_returns_invalid_request() {
+        use crate::provider::Provider;
+        use crate::schema::messages::AssistantMessage;
+
+        let model = Provider::builder("amazon-bedrock")
+            .base_url("https://bedrock-runtime.us-east-1.amazonaws.com")
+            .api(api())
+            .build_builtin()
+            .try_model("us.anthropic.claude-sonnet-4-6")
+            .unwrap();
+        let req = Request::messages(
+            model,
+            [Message::Assistant(AssistantMessage::new(vec![
+                AssistantContentPart::Media(MediaPart::new(MediaAsset::from_base64(
+                    "AQID",
+                    "image/png",
+                ))),
+            ]))],
+        );
+        let err = BedrockConverseProtocol
+            .encode_request(&req)
+            .expect_err("expected error for unsupported assistant media part");
+        assert!(
+            matches!(err.reason(), AiErrorReason::InvalidRequest { .. }),
+            "expected InvalidRequest, got {:?}",
+            err.reason()
         );
     }
 }

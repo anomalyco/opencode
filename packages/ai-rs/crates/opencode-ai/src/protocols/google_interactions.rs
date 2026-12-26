@@ -237,13 +237,13 @@ impl LanguageProtocol for GoogleInteractionsProtocol {
                                     ));
                                 }
                             };
-                            if include_raw {
-                                pending.push_back(StreamEvent::Raw(RawEvent {
-                                    data: raw_json.clone(),
-                                }));
-                            }
                             match state.step(&raw_json, &frame.data) {
                                 Ok((events, terminal)) => {
+                                    if include_raw {
+                                        pending.push_back(StreamEvent::Raw(RawEvent {
+                                            data: raw_json,
+                                        }));
+                                    }
                                     pending.extend(events);
                                     if terminal {
                                         phase = StreamPhase::Done;
@@ -359,6 +359,12 @@ pub(crate) fn execute_interactions_stream(
             }
         }
 
+        enum DriverPhase {
+            Reading,
+            Failing(AiError),
+            Done,
+        }
+
         struct Driver {
             request: Request,
             compiled: CompiledRequest,
@@ -369,7 +375,7 @@ pub(crate) fn execute_interactions_stream(
             parser: ParserState,
             hop: HopState,
             pending: VecDeque<StreamEvent>,
-            finished: bool,
+            phase: DriverPhase,
         }
 
         let driver = Driver {
@@ -382,7 +388,7 @@ pub(crate) fn execute_interactions_stream(
             parser: state,
             hop: HopState::new(None),
             pending: VecDeque::new(),
-            finished: false,
+            phase: DriverPhase::Reading,
         };
 
         let stream = futures_util::stream::unfold(driver, |mut drv| async move {
@@ -390,8 +396,10 @@ pub(crate) fn execute_interactions_stream(
                 if let Some(ev) = drv.pending.pop_front() {
                     return Some((Ok(ev), drv));
                 }
-                if drv.finished {
-                    return None;
+                match std::mem::replace(&mut drv.phase, DriverPhase::Done) {
+                    DriverPhase::Reading => drv.phase = DriverPhase::Reading,
+                    DriverPhase::Failing(err) => return Some((Err(err), drv)),
+                    DriverPhase::Done => return None,
                 }
 
                 match drv.sse.next().await {
@@ -399,7 +407,7 @@ pub(crate) fn execute_interactions_stream(
                         let raw_json: Value = match serde_json::from_str(&frame.data) {
                             Ok(v) => v,
                             Err(_) => {
-                                drv.finished = true;
+                                drv.phase = DriverPhase::Done;
                                 return Some((
                                     Err(invalid_stream_event(
                                         &drv.parser.route,
@@ -414,7 +422,7 @@ pub(crate) fn execute_interactions_stream(
                         let event = match parse_wire_event(&raw_json) {
                             Ok(ev) => ev,
                             Err(()) => {
-                                drv.finished = true;
+                                drv.phase = DriverPhase::Done;
                                 return Some((
                                     Err(invalid_stream_event(
                                         &drv.parser.route,
@@ -429,47 +437,29 @@ pub(crate) fn execute_interactions_stream(
                         // Track continuation checkpoints & content-since-token for this hop.
                         track_hop_event(&mut drv.hop, &event);
 
-                        if drv.request.include_raw {
-                            drv.pending.push_back(StreamEvent::Raw(RawEvent {
-                                data: raw_json.clone(),
-                            }));
-                        }
-
                         let is_completed_event =
                             matches!(event, WireEvent::InteractionCompleted(_));
 
                         match drv.parser.step_event(&event, &raw_json, &frame.data) {
                             Ok((events, terminal)) => {
+                                if drv.request.include_raw {
+                                    drv.pending
+                                        .push_back(StreamEvent::Raw(RawEvent { data: raw_json }));
+                                }
                                 drv.pending.extend(events);
                                 if terminal {
-                                    drv.finished = true;
+                                    drv.phase = DriverPhase::Done;
                                 } else if is_completed_event {
                                     // `interaction.completed` with `status == "requires_continuation"`:
                                     // mirror TS `Stream.takeUntil(e => e.event_type === "interaction.completed")`
-                                    // and immediately trigger end-of-hop continuation!
-                                    match handle_hop_end(&mut drv).await {
-                                        Ok(true) => continue,
-                                        Ok(false) => {
-                                            drv.finished = true;
-                                            if !drv.parser.terminal_emitted {
-                                                return Some((
-                                                    Err(incomplete_stream_error(
-                                                        None,
-                                                        Some(drv.parser.http.clone()),
-                                                    )),
-                                                    drv,
-                                                ));
-                                            }
-                                        }
-                                        Err(e) => {
-                                            drv.finished = true;
-                                            return Some((Err(e), drv));
-                                        }
-                                    }
+                                    // and trigger end-of-hop continuation, draining queued `Raw` and
+                                    // boundary events before any terminal error is yielded.
+                                    let res = handle_hop_end(&mut drv).await;
+                                    apply_hop_end(&mut drv, res);
                                 }
                             }
                             Err(err) => {
-                                drv.finished = true;
+                                drv.phase = DriverPhase::Done;
                                 return Some((Err(err), drv));
                             }
                         }
@@ -477,50 +467,31 @@ pub(crate) fn execute_interactions_stream(
                     Some(Err(err)) => {
                         if matches!(err.reason(), AiErrorReason::Network { .. }) {
                             drv.hop.dropped = Some(err);
-                            match handle_hop_end(&mut drv).await {
-                                Ok(true) => continue,
-                                Ok(false) => {
-                                    drv.finished = true;
-                                    if !drv.parser.terminal_emitted {
-                                        return Some((
-                                            Err(incomplete_stream_error(
-                                                None,
-                                                Some(drv.parser.http.clone()),
-                                            )),
-                                            drv,
-                                        ));
-                                    }
-                                    continue;
-                                }
-                                Err(e) => {
-                                    drv.finished = true;
-                                    return Some((Err(e), drv));
-                                }
-                            }
-                        }
-                        drv.finished = true;
-                        return Some((Err(err), drv));
-                    }
-                    None => match handle_hop_end(&mut drv).await {
-                        Ok(true) => continue,
-                        Ok(false) => {
-                            drv.finished = true;
-                            if !drv.parser.terminal_emitted {
-                                return Some((
-                                    Err(incomplete_stream_error(
-                                        None,
-                                        Some(drv.parser.http.clone()),
-                                    )),
-                                    drv,
-                                ));
-                            }
+                            let res = handle_hop_end(&mut drv).await;
+                            apply_hop_end(&mut drv, res);
                             continue;
                         }
-                        Err(e) => {
-                            drv.finished = true;
-                            return Some((Err(e), drv));
-                        }
-                    },
+                        drv.phase = DriverPhase::Done;
+                        return Some((Err(err), drv));
+                    }
+                    None => {
+                        let res = handle_hop_end(&mut drv).await;
+                        apply_hop_end(&mut drv, res);
+                    }
+                }
+            }
+
+            fn apply_hop_end(drv: &mut Driver, res: Result<bool>) {
+                match res {
+                    Ok(true) => {}
+                    Ok(false) if !drv.parser.terminal_emitted => {
+                        drv.phase = DriverPhase::Failing(incomplete_stream_error(
+                            None,
+                            Some(drv.parser.http.clone()),
+                        ));
+                    }
+                    Ok(false) => drv.phase = DriverPhase::Done,
+                    Err(e) => drv.phase = DriverPhase::Failing(e),
                 }
             }
 
@@ -564,7 +535,7 @@ pub(crate) fn execute_interactions_stream(
                         if hop.pending_tools.contains(index)
                             || !step.content.is_empty()
                             || !step.summary.is_empty()
-                            || step.signature.is_some()
+                            || step.signature.as_deref().is_some_and(|s| !s.is_empty())
                         {
                             hop.content_since_token = true;
                         }
@@ -672,7 +643,7 @@ pub(crate) fn execute_interactions_stream(
                     let mut next_body = drv.compiled.body.clone();
                     next_body.insert("continuation_token".into(), Value::String(tok));
                     if next_body.get("store").and_then(Value::as_bool) == Some(true)
-                        && let Some(owner) = next_owner
+                        && let Some(owner) = next_owner.filter(|s| !s.is_empty())
                     {
                         next_body.remove("input");
                         next_body.insert("previous_interaction_id".into(), Value::String(owner));
@@ -686,6 +657,10 @@ pub(crate) fn execute_interactions_stream(
                     next_http.body = Some(Bytes::from(bytes));
                     let merged_http = drv.request.model.http().merge(&drv.request.http);
                     apply_request_auth(&drv.request, &merged_http, &mut next_http).await?;
+                    drv.request
+                        .model
+                        .auth()
+                        .apply_custom(&mut next_http, drv.request.api_key.as_ref())?;
                     let next_url = next_http.url.clone();
                     let next_resp = drv
                         .executor
@@ -1418,7 +1393,7 @@ fn parse_wire_event(value: &Value) -> std::result::Result<WireEvent, ()> {
             };
             let continuation_token = match obj.get("continuation_token") {
                 None | Some(Value::Null) => None,
-                Some(Value::String(s)) => Some(s.clone()),
+                Some(Value::String(s)) => (!s.is_empty()).then(|| s.clone()),
                 _ => return Err(()),
             };
             let usage = obj.get("usage").and_then(decode_usage);
@@ -1444,7 +1419,7 @@ fn parse_wire_event(value: &Value) -> std::result::Result<WireEvent, ()> {
             };
             let continuation_token = match inter.get("continuation_token") {
                 None | Some(Value::Null) => None,
-                Some(Value::String(s)) => Some(s.clone()),
+                Some(Value::String(s)) => (!s.is_empty()).then(|| s.clone()),
                 _ => return Err(()),
             };
             let usage = inter.get("usage").and_then(decode_usage);
@@ -1807,7 +1782,10 @@ impl ParserState {
                         self.open_steps.insert(*index);
                     }
                     "function_call" => {
-                        let (Some(call_id), Some(name)) = (&step.id, &step.name) else {
+                        let (Some(call_id), Some(name)) = (
+                            step.id.as_ref().filter(|s| !s.is_empty()),
+                            step.name.as_ref().filter(|s| !s.is_empty()),
+                        ) else {
                             return Err(AiError::invalid_output(
                                 ADAPTER,
                                 "Interactions function call lacks id or name",
@@ -1901,6 +1879,9 @@ impl ParserState {
                                 Some(serde_json::to_string(raw_delta).unwrap_or_default()),
                             ));
                         };
+                        if args.is_empty() {
+                            return Ok((Vec::new(), false));
+                        }
                         tool.arguments.push_str(args);
                         Ok((
                             vec![StreamEvent::ToolInputDelta(ToolInputDeltaEvent {
@@ -1908,7 +1889,6 @@ impl ParserState {
                                 name: tool.name.clone(),
                                 namespace: None,
                                 text: args.clone(),
-                                input: None,
                             })],
                             false,
                         ))
@@ -1989,9 +1969,11 @@ impl ParserState {
             WireEvent::InteractionCreated { .. } | WireEvent::Unknown => Ok((Vec::new(), false)),
             WireEvent::Error(err_val) => {
                 let detail_obj = err_val.as_ref().and_then(Value::as_object);
-                let code = detail_obj
-                    .and_then(|o| o.get("code").or_else(|| o.get("error_type")))
-                    .and_then(Value::as_str);
+                let code = detail_obj.and_then(|o| {
+                    o.get("code")
+                        .and_then(Value::as_str)
+                        .or_else(|| o.get("error_type").and_then(Value::as_str))
+                });
                 let msg = detail_obj
                     .and_then(|o| o.get("message"))
                     .and_then(Value::as_str)
@@ -2027,7 +2009,10 @@ impl ParserState {
                                 .filter(|s| !s.is_empty())
                         })
                         .collect();
-                    let coded = interaction.errors.iter().find(|e| e.code.is_some());
+                    let coded = interaction
+                        .errors
+                        .iter()
+                        .find(|e| e.code.as_deref().is_some_and(|c| !c.is_empty()));
                     let msg = if !messages.is_empty() {
                         messages.join("\n")
                     } else {
@@ -2060,7 +2045,26 @@ impl ParserState {
                 }
 
                 self.tools.clear();
+                let open = std::mem::take(&mut self.open_steps);
                 let mut events = Vec::new();
+                for (&index, step) in &self.steps {
+                    if open.contains(&index) && step.step_type == "thought" {
+                        events.push(StreamEvent::ReasoningEnd(ReasoningEndEvent {
+                            id: self.block_id(index),
+                            text: None,
+                            native: None,
+                        }));
+                    }
+                }
+                for (&index, step) in &self.steps {
+                    if open.contains(&index) && step.step_type == "model_output" {
+                        events.push(StreamEvent::TextEnd(TextEndEvent {
+                            id: self.block_id(index),
+                            text: None,
+                            native: None,
+                        }));
+                    }
+                }
                 let reason = if interaction.status == "requires_action"
                     || (interaction.status == "completed" && self.has_tool_calls)
                 {
@@ -2091,6 +2095,305 @@ impl ParserState {
                 self.terminal_emitted = true;
                 Ok((events, true))
             }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeMap;
+    use std::sync::Arc;
+
+    use bytes::Bytes;
+
+    use crate::Client;
+    use crate::providers::google::Google;
+    use crate::schema::events::StreamEvent;
+    use crate::schema::request::Request;
+    use crate::transport::{BoxFuture, HttpRequest, HttpResponse, Transport, TransportError};
+
+    struct StaticSseTransport(&'static str);
+
+    impl Transport for StaticSseTransport {
+        fn send(
+            &self,
+            _request: HttpRequest,
+        ) -> BoxFuture<'_, std::result::Result<HttpResponse, TransportError>> {
+            let body = Bytes::from_static(self.0.as_bytes());
+            Box::pin(async move {
+                let mut headers = BTreeMap::new();
+                headers.insert("content-type".to_owned(), "text/event-stream".to_owned());
+                Ok(HttpResponse {
+                    status: 200,
+                    headers,
+                    body: Box::pin(futures_util::stream::iter(vec![Ok(body)])),
+                })
+            })
+        }
+    }
+
+    #[tokio::test]
+    async fn execute_stream_drains_raw_before_continuation_error() {
+        let sse = "data: {\"event_type\":\"interaction.completed\",\"interaction\":{\"id\":\"int_1\",\"status\":\"requires_continuation\"}}\n\n";
+        let client = Client::builder()
+            .transport(Arc::new(StaticSseTransport(sse)))
+            .build()
+            .unwrap();
+        let model = Google::from_env()
+            .api_key("test")
+            .interactions("gemini-2.5-flash");
+        let mut req = Request::prompt(model, "hi");
+        req.include_raw = true;
+
+        let mut stream = client.stream(req).await.expect("open stream");
+        let first = stream.next().await;
+        assert!(
+            matches!(first, Some(Ok(StreamEvent::Raw(_)))),
+            "expected Raw event before continuation error, got {first:?}"
+        );
+        let second = stream.next().await;
+        assert!(
+            matches!(second, Some(Err(_))),
+            "expected continuation error after Raw, got {second:?}"
+        );
+        let third = stream.next().await;
+        assert!(
+            third.is_none(),
+            "expected stream to end after Err, got {third:?}"
+        );
+    }
+
+    struct SequenceSseTransport {
+        responses: std::sync::Mutex<std::collections::VecDeque<&'static str>>,
+        requests: std::sync::Mutex<Vec<HttpRequest>>,
+    }
+
+    impl SequenceSseTransport {
+        fn new(responses: Vec<&'static str>) -> Self {
+            Self {
+                responses: std::sync::Mutex::new(responses.into()),
+                requests: std::sync::Mutex::new(Vec::new()),
+            }
+        }
+    }
+
+    impl Transport for SequenceSseTransport {
+        fn send(
+            &self,
+            request: HttpRequest,
+        ) -> BoxFuture<'_, std::result::Result<HttpResponse, TransportError>> {
+            self.requests.lock().unwrap().push(request);
+            let sse = self
+                .responses
+                .lock()
+                .unwrap()
+                .pop_front()
+                .expect("unexpected extra request");
+            let body = Bytes::from_static(sse.as_bytes());
+            Box::pin(async move {
+                let mut headers = BTreeMap::new();
+                headers.insert("content-type".to_owned(), "text/event-stream".to_owned());
+                Ok(HttpResponse {
+                    status: 200,
+                    headers,
+                    body: Box::pin(futures_util::stream::iter(vec![Ok(body)])),
+                })
+            })
+        }
+    }
+
+    fn test_parser() -> super::ParserState {
+        super::ParserState::new(
+            "google/interactions".to_owned(),
+            "google".to_owned(),
+            crate::error::HttpContext {
+                url: "https://example.test/v1beta/interactions".to_owned(),
+                status: 200,
+                headers: BTreeMap::new(),
+            },
+        )
+    }
+
+    #[test]
+    fn completed_closes_open_thought_and_text_blocks_before_finish() {
+        let mut parser = test_parser();
+        let frames = [
+            serde_json::json!({"event_type":"step.start","index":0,"step":{"type":"thought","summary":[{"type":"text","text":"hmm"}]}}),
+            serde_json::json!({"event_type":"step.start","index":1,"step":{"type":"model_output","content":[{"type":"text","text":"hi"}]}}),
+            serde_json::json!({"event_type":"interaction.completed","interaction":{"id":"int_1","status":"completed"}}),
+        ];
+        let mut last = Vec::new();
+        for f in &frames {
+            let (events, _) = parser.step(f, &f.to_string()).unwrap();
+            last = events;
+        }
+        assert_eq!(last.len(), 3, "got {last:?}");
+        assert!(
+            matches!(&last[0], StreamEvent::ReasoningEnd(e) if e.id == "0" && e.native.is_none())
+        );
+        assert!(matches!(&last[1], StreamEvent::TextEnd(e) if e.id == "1" && e.native.is_none()));
+        assert!(matches!(&last[2], StreamEvent::Finish(_)));
+    }
+
+    #[test]
+    fn error_event_falls_back_to_error_type_when_code_is_null_or_non_string() {
+        for code in [serde_json::Value::Null, serde_json::json!(400)] {
+            let mut parser = test_parser();
+            let frame = serde_json::json!({
+                "event_type": "error",
+                "error": { "code": code, "error_type": "MISSING_THOUGHT_SIGNATURE", "message": "oops" }
+            });
+            let err = parser.step(&frame, &frame.to_string()).unwrap_err();
+            assert!(
+                matches!(
+                    err.reason(),
+                    crate::error::AiErrorReason::InvalidOutput { .. }
+                ),
+                "expected InvalidOutput for code={code}, got {err:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn failed_interaction_skips_empty_error_code() {
+        let mut parser = test_parser();
+        let frame = serde_json::json!({
+            "event_type": "interaction.completed",
+            "interaction": {
+                "id": "int_1",
+                "status": "failed",
+                "errors": [
+                    { "code": "", "message": "first" },
+                    { "code": "CONTENT_BLOCKED", "message": "second" }
+                ]
+            }
+        });
+        let err = parser.step(&frame, &frame.to_string()).unwrap_err();
+        assert!(
+            matches!(err.reason(), crate::error::AiErrorReason::ContentFilter),
+            "expected ContentFilter, got {err:?}"
+        );
+    }
+
+    #[test]
+    fn function_call_rejects_empty_id_or_name_and_skips_empty_arg_delta() {
+        for step in [
+            serde_json::json!({"type":"function_call","id":"","name":"lookup"}),
+            serde_json::json!({"type":"function_call","id":"c1","name":""}),
+        ] {
+            let mut parser = test_parser();
+            let frame = serde_json::json!({"event_type":"step.start","index":0,"step":step});
+            let err = parser.step(&frame, &frame.to_string()).unwrap_err();
+            assert!(
+                matches!(
+                    err.reason(),
+                    crate::error::AiErrorReason::InvalidOutput { .. }
+                ),
+                "expected InvalidOutput, got {err:?}"
+            );
+        }
+
+        let mut parser = test_parser();
+        let start = serde_json::json!({"event_type":"step.start","index":0,"step":{"type":"function_call","id":"c1","name":"lookup"}});
+        parser.step(&start, &start.to_string()).unwrap();
+        let empty_delta = serde_json::json!({"event_type":"step.delta","index":0,"delta":{"type":"arguments_delta","arguments":""}});
+        let (events, _) = parser.step(&empty_delta, &empty_delta.to_string()).unwrap();
+        assert!(
+            events.is_empty(),
+            "expected no ToolInputDelta, got {events:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn empty_continuation_token_owner_and_signature_are_treated_as_absent() {
+        // Empty continuation_token on requires_continuation fails with InvalidOutput instead of resuming.
+        let sse = "data: {\"event_type\":\"interaction.completed\",\"interaction\":{\"id\":\"int_1\",\"status\":\"requires_continuation\",\"continuation_token\":\"\"}}\n\n";
+        let client = Client::builder()
+            .transport(Arc::new(StaticSseTransport(sse)))
+            .build()
+            .unwrap();
+        let model = Google::from_env()
+            .api_key("test")
+            .interactions("gemini-2.5-flash");
+        let mut stream = client.stream(Request::prompt(model, "hi")).await.unwrap();
+        let err = stream.next().await.unwrap().unwrap_err();
+        assert!(
+            matches!(
+                err.reason(),
+                crate::error::AiErrorReason::InvalidOutput { .. }
+            ),
+            "expected InvalidOutput for empty continuation_token, got {err:?}"
+        );
+
+        // Empty signature does not mark content_since_token, and empty owner does not set previous_interaction_id.
+        let hop1 = concat!(
+            "data: {\"event_type\":\"interaction.created\",\"interaction\":{\"id\":\"\"}}\n\n",
+            "data: {\"event_type\":\"interaction.status_update\",\"status\":\"in_progress\",\"continuation_token\":\"tok_1\"}\n\n",
+            "data: {\"event_type\":\"step.start\",\"index\":0,\"step\":{\"type\":\"thought\",\"signature\":\"\"}}\n\n",
+        );
+        let hop2 = "data: {\"event_type\":\"interaction.completed\",\"interaction\":{\"id\":\"int_2\",\"status\":\"completed\"}}\n\n";
+        let transport = Arc::new(SequenceSseTransport::new(vec![hop1, hop2]));
+        let client = Client::builder()
+            .transport(transport.clone())
+            .build()
+            .unwrap();
+        let model = Google::from_env()
+            .api_key("test")
+            .interactions("gemini-2.5-flash");
+        let req = Request::prompt(model, "hi")
+            .provider_options(super::GoogleInteractionsOptions::default().store(true));
+        let mut stream = client.stream(req).await.unwrap();
+        while let Some(item) = stream.next().await {
+            item.unwrap();
+        }
+        let reqs = transport.requests.lock().unwrap();
+        assert_eq!(reqs.len(), 2, "expected continuation hop");
+        let body2: serde_json::Value =
+            serde_json::from_slice(reqs[1].body.as_ref().unwrap()).unwrap();
+        assert_eq!(
+            body2.get("continuation_token").and_then(|v| v.as_str()),
+            Some("tok_1")
+        );
+        assert!(
+            body2.get("previous_interaction_id").is_none(),
+            "body2={body2}"
+        );
+        assert!(body2.get("input").is_some(), "body2={body2}");
+    }
+
+    #[tokio::test]
+    async fn continuation_hop_reapplies_custom_auth_after_body_change() {
+        let hop1 = "data: {\"event_type\":\"interaction.completed\",\"interaction\":{\"id\":\"int_1\",\"status\":\"requires_continuation\",\"continuation_token\":\"tok_1\"}}\n\n";
+        let hop2 = "data: {\"event_type\":\"interaction.completed\",\"interaction\":{\"id\":\"int_2\",\"status\":\"completed\"}}\n\n";
+        let transport = Arc::new(SequenceSseTransport::new(vec![hop1, hop2]));
+        let client = Client::builder()
+            .transport(transport.clone())
+            .build()
+            .unwrap();
+        let provider = crate::provider::Provider::builder("google")
+            .base_url("https://example.test/v1beta")
+            .auth(crate::provider::AuthSource::custom(|req, _| {
+                let len = req.body.as_ref().map_or(0, Bytes::len);
+                req.set_header("x-body-len", len.to_string());
+                Ok(())
+            }))
+            .api(super::api())
+            .build()
+            .unwrap();
+        let model = provider.try_model("gemini-2.5-flash").unwrap();
+        let mut stream = client.stream(Request::prompt(model, "hi")).await.unwrap();
+        while let Some(item) = stream.next().await {
+            item.unwrap();
+        }
+        let reqs = transport.requests.lock().unwrap();
+        assert_eq!(reqs.len(), 2);
+        for (i, req) in reqs.iter().enumerate() {
+            let expected = req.body.as_ref().unwrap().len().to_string();
+            assert_eq!(
+                req.headers.get("x-body-len").map(String::as_str),
+                Some(expected.as_str()),
+                "hop {i} signature mismatch"
+            );
         }
     }
 }
