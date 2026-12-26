@@ -195,7 +195,7 @@ export default function StatsLab() {
                   <LabModelsSection lab={data()} usage={stats()?.models ?? []} paths={modelPaths()} />
                   <LabRelatedSection lab={data()} labs={page()?.labs ?? []} market={page()?.market ?? []} />
                   <ComparisonCardsSection
-                    pairs={labComparisonPairs(data(), stats()?.models ?? [])}
+                    pairs={labComparisonPairs(data(), stats()?.models ?? [], i18n)}
                     title={`${data().name} Model Comparisons`}
                     description="Model pairs from this lab."
                     variant="featured"
@@ -209,7 +209,7 @@ export default function StatsLab() {
           themePreference={themePreference()}
           onThemePreferenceChange={updateThemePreference}
           links={labFooterLinks()}
-          bridge={{ href: "#model-comparison", label: "MODEL COMPARISONS" }}
+          bridge={{ href: "#model-comparison", label: i18n.t("home.comparisonsTitle").toUpperCase() }}
         />
       </div>
     </main>
@@ -248,11 +248,12 @@ function LabHero(props: { lab: ModelCatalogLab; labs: RelatedCatalogLab[] }) {
 }
 
 function LabHeroBreadcrumb(props: { label: string; labs?: RelatedCatalogLab[] }) {
+  const i18n = useI18n()
   const language = useLanguage()
   const labs = () => props.labs ?? []
   const current = () => labs().find((lab) => lab.name === props.label)
   return (
-    <nav data-component="lab-hero-breadcrumb" aria-label="Data breadcrumb">
+    <nav data-component="lab-hero-breadcrumb" aria-label={i18n.t("nav.dataBreadcrumb")}>
       <a data-slot="lab-hero-crumb" href={language.route(import.meta.env.BASE_URL)}>
         Data
       </a>
@@ -269,7 +270,7 @@ function LabHeroBreadcrumb(props: { label: string; labs?: RelatedCatalogLab[] })
         }
       >
         <BreadcrumbSelect
-          ariaLabel="Choose a lab"
+          ariaLabel={i18n.t("nav.chooseLab")}
           current
           label={props.label}
           options={labs().map((lab) => ({
@@ -817,7 +818,7 @@ function LabEmptyState(props: { title: string; description: string }) {
   )
 }
 
-function labComparisonPairs(lab: ModelCatalogLab, usage: LabUsageModelEntry[]) {
+function labComparisonPairs(lab: ModelCatalogLab, usage: LabUsageModelEntry[], i18n: ReturnType<typeof useI18n>) {
   const usageRefs = usage.slice(0, 4).map((model) => ({
     name: model.model,
     lab: model.provider,
@@ -829,10 +830,10 @@ function labComparisonPairs(lab: ModelCatalogLab, usage: LabUsageModelEntry[]) {
   return uniqueComparisonPairs(
     (
       [
-        [0, 1, "Most-used lab pair"],
-        [0, 2, "Lab alternative"],
-        [1, 2, "Adjacent lab pair"],
-        [2, 3, "Same lab pair"],
+        [0, 1, i18n.t("compare.mostUsedLabPair")],
+        [0, 2, i18n.t("compare.labAlternative")],
+        [1, 2, i18n.t("compare.adjacentLabPair")],
+        [2, 3, i18n.t("compare.sameLabPair")],
       ] as const
     ).flatMap(([firstIndex, secondIndex, detail]) => {
       const first = refs[firstIndex]
