@@ -569,6 +569,88 @@ describe("ConfigInstructionPlugin.Plugin", () => {
     ),
   )
 
+  // Creating symlinks on Windows needs privileges.
+  ;(process.platform === "win32" ? it.live.skip : it.live)(
+    "watches the target of a symlinked AGENTS.md",
+    () =>
+      tmpdirScoped().pipe(
+        Effect.flatMap((tmp) => {
+          const global = path.join(tmp.path, "global")
+          const home = path.join(tmp.path, "home")
+          const project = path.join(tmp.path, "repo")
+          const directory = path.join(project, "packages", "core")
+          const agents = path.join(project, "AGENTS.md")
+          const target = path.join(project, "real", "AGENTS.md")
+          const other = path.join(project, "other", "AGENTS.md")
+          return Effect.gen(function* () {
+            yield* Effect.promise(async () => {
+              await fs.mkdir(path.dirname(target), { recursive: true })
+              await fs.mkdir(path.dirname(other), { recursive: true })
+              await fs.mkdir(directory, { recursive: true })
+              await fs.writeFile(target, "one")
+              await fs.writeFile(other, "other")
+              await fs.symlink(target, agents)
+            })
+            const discovery = yield* start()
+            const watcher = yield* Watcher.Test
+            const count = (file: string) =>
+              Effect.map(watcher.subscriptions(), (subscriptions) =>
+                subscriptions.filter((subscription) => subscription.path === file).length,
+              )
+            const initialized = yield* readInitial(yield* discovery.load())
+            expect(initialized.text).toBe(`Instructions from: ${agents}\none`)
+            expect(yield* watcher.subscriptions()).toContainEqual({ path: agents, type: "file" })
+            // Watching only the link path misses edits of the file it points to.
+            expect(yield* watcher.subscriptions()).toContainEqual({ path: target, type: "file" })
+            expect(yield* count(target)).toBe(1)
+
+            yield* Effect.promise(() => fs.writeFile(target, "changed"))
+            yield* emitAndWait({ type: "update", path: target })
+            expect((yield* readUpdate(yield* discovery.load(), initialized)).text).toContain(
+              `The instructions changed:\nInstructions from: ${agents}\nchanged`,
+            )
+
+            yield* Effect.promise(() => fs.rm(target))
+            yield* emitAndWait({ type: "delete", path: target })
+            expect((yield* readUpdate(yield* discovery.load(), initialized)).text).toBe(
+              "Previously loaded instructions no longer apply.",
+            )
+
+            yield* Effect.promise(() => fs.writeFile(target, "recreated"))
+            yield* emitAndWait({ type: "create", path: target })
+            expect((yield* readInitial(yield* discovery.load())).text).toBe(`Instructions from: ${agents}\nrecreated`)
+            expect(yield* count(target)).toBe(1)
+
+            yield* Effect.promise(() => fs.rm(agents))
+            yield* Effect.promise(() => fs.symlink(other, agents))
+            yield* emitAndWait({ type: "update", path: agents })
+            expect((yield* readInitial(yield* discovery.load())).text).toBe(`Instructions from: ${agents}\nother`)
+            expect(yield* count(other)).toBe(1)
+
+            yield* Effect.promise(() => fs.writeFile(other, "two"))
+            yield* emitAndWait({ type: "update", path: other })
+            expect((yield* readInitial(yield* discovery.load())).text).toBe(`Instructions from: ${agents}\ntwo`)
+          }).pipe(
+            Effect.provide(
+              instructionLayer({
+                config: global,
+                home,
+                locationServiceLayer: Layer.succeed(
+                  Location.Service,
+                  Location.Service.of(
+                    location(
+                      { directory: AbsolutePath.make(directory) },
+                      { projectDirectory: AbsolutePath.make(project) },
+                    ),
+                  ),
+                ),
+              }),
+            ),
+          )
+        }),
+      ),
+  )
+
   it.live("stops instruction candidates at the project root outside home", () =>
     tmpdirScoped().pipe(
       Effect.flatMap((tmp) => {
