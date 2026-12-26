@@ -505,6 +505,10 @@ const Root = Spec.make(typeof OPENCODE_CLI_NAME === "string" ? OPENCODE_CLI_NAME
               Flag.withDescription("Redact sensitive transcript and file data"),
               Flag.withDefault(false),
             ),
+            metrics: Flag.Boolean("metrics").pipe(
+              Flag.withDescription("Export only recorded model operation metrics, without transcript data"),
+              Flag.withDefault(false),
+            ),
           },
         }),
         Spec.make("import", {

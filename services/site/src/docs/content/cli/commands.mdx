@@ -150,6 +150,18 @@ Redact sensitive transcript and file data when exporting.
 $ opencode session export ses_4f2a1c --sanitize
 ```
 
+Export only recorded assistant-step metrics, without prompts, responses, tool data, credentials, or error messages.
+Save one file per session to compare local model runs without making another inference request.
+
+```bash
+$ opencode session export ses_4f2a1c --metrics > metrics.json
+```
+
+- Each operation includes its message ID, recorded request model and provider, start and completion timestamps, status, and available token usage. This is not confirmation of a backend's resolved model identity.
+- `durationMs` includes tool settlement; `responseDurationMs` ends when the provider response body ends. Missing or invalid timing and missing usage are `null`, not zero. Recorded zero usage remains zero.
+- `storedCostUSD` is existing accounting data, with `costBasis` set to `stored-accounting`. It can come from provider reporting or catalog pricing and is not a measured bill, local hardware cost, or savings estimate. Missing cost is `null`.
+- This opt-in export uses existing session records and adds no telemetry collection. It does not export first-content latency or token timing, and is not an importable session backup.
+
 Import session data from a JSON file or URL.
 
 ```bash
