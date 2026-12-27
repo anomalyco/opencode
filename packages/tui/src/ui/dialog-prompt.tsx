@@ -2,7 +2,7 @@ import { TextareaRenderable } from "@opentui/core"
 import { Keymap } from "../context/keymap"
 import { useTheme } from "../context/theme"
 import { DialogButtons, DialogFooter, DialogHeader, DialogLayout, useDialog, type DialogSize } from "./dialog"
-import { Show, createEffect, createSignal, onMount, type JSX } from "solid-js"
+import { Show, createEffect, createSignal, onMount, untrack, type JSX } from "solid-js"
 import { Spinner } from "../component/spinner"
 import { useCursorStyle, useNewDesigns } from "../config"
 import { useRenderer } from "@opentui/solid"
@@ -122,10 +122,10 @@ export function DialogPrompt(props: DialogPromptProps) {
       : {}
     textarea.traits = traits
     if (props.busy) {
-      textarea.blur()
+      untrack(() => textarea.blur())
       return
     }
-    textarea.focus()
+    untrack(() => textarea.focus())
   })
 
   return (

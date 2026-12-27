@@ -9,7 +9,7 @@ import {
   stripAnsiSequences,
   type KeyEvent,
 } from "@opentui/core"
-import { createEffect, createMemo, onMount, createSignal, onCleanup, on, Show, Switch, Match, For } from "solid-js"
+import { createEffect, createMemo, onMount, createSignal, onCleanup, on, Show, Switch, Match, For, untrack } from "solid-js"
 import path from "path"
 import { useLocal } from "../../context/local"
 import { useTheme, useThemes } from "../../context/theme"
@@ -836,7 +836,7 @@ export function Prompt(props: PromptProps) {
   createEffect(() => {
     if (!input || input.isDestroyed) return
     if (props.visible === false || disabled() || dialog.stack.length > 0 || media.viewer() !== undefined) {
-      if (input.focused) input.blur()
+      if (input.focused) untrack(() => input.blur())
       input.focusable = false
       return
     }
@@ -844,7 +844,7 @@ export function Prompt(props: PromptProps) {
     input.focusable = true
     // Slot/plugin updates can remount the background prompt while a dialog is open.
     // Keep focus with the dialog and let the prompt reclaim it after the dialog closes.
-    if (!input.focused) input.focus()
+    if (!input.focused) untrack(() => input.focus())
   })
 
   createEffect(() => {
