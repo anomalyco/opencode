@@ -216,6 +216,8 @@ export const OpenAIChatUsage = Schema.StructWithRest(
         Schema.Struct({
           cached_tokens: optionalNull(Schema.Number),
           cache_write_tokens: optionalNull(Schema.Number),
+          // Alibaba Model Studio Qwen models report cache writes here.
+          cache_creation_input_tokens: optionalNull(Schema.Number),
         }),
         [Schema.Record(Schema.String, Schema.Unknown)],
       ),
@@ -1073,7 +1075,8 @@ const mapFinishReason = Effect.fnUntraced(function* (event: OpenAIChatEvent, rea
 // Providers differ on cache-hit location: OpenAI uses
 // `prompt_tokens_details.cached_tokens`, DeepSeek uses
 // `prompt_cache_hit_tokens`, Zai uses top-level `cached_tokens`, and
-// DigitalOcean uses top-level `cache_read_input_tokens` / `cache_created_input_tokens`.
+// DigitalOcean uses top-level `cache_read_input_tokens` / `cache_created_input_tokens`. Alibaba reports
+// cache writes in `prompt_tokens_details.cache_creation_input_tokens`.
 const mapUsage = (usage: OpenAIChatEvent["usage"], metadataKey: string, frame: OpenAIChatEvent): Usage | undefined => {
   if (!usage) return undefined
   const input = usage.prompt_tokens ?? undefined
@@ -1084,7 +1087,11 @@ const mapUsage = (usage: OpenAIChatEvent["usage"], metadataKey: string, frame: O
     usage.cached_tokens ??
     usage.cache_read_input_tokens ??
     undefined
-  const cacheWrite = usage.prompt_tokens_details?.cache_write_tokens ?? usage.cache_created_input_tokens ?? undefined
+  const cacheWrite =
+    usage.prompt_tokens_details?.cache_write_tokens ??
+    usage.prompt_tokens_details?.cache_creation_input_tokens ??
+    usage.cache_created_input_tokens ??
+    undefined
   const reasoning = usage.completion_tokens_details?.reasoning_tokens ?? usage.reasoning_tokens ?? undefined
   // Copilot's Gemini counts reasoning beside `completion_tokens` rather than inside it; the total tells which.
   const output =

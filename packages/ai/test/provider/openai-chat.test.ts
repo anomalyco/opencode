@@ -1437,6 +1437,38 @@ describe("OpenAI Chat route", () => {
     }),
   )
 
+  it.effect("reads cache writes from prompt_tokens_details.cache_creation_input_tokens", () =>
+    Effect.gen(function* () {
+      const usageOf = (details: Record<string, number>) =>
+        generateResponse(request).pipe(
+          Effect.provide(
+            fixedResponse(
+              sseEvents(
+                deltaChunk({ role: "assistant", content: "Hello" }),
+                deltaChunk({}, "stop"),
+                usageChunk({
+                  prompt_tokens: 10,
+                  completion_tokens: 2,
+                  total_tokens: 12,
+                  prompt_tokens_details: details,
+                }),
+              ),
+            ),
+          ),
+          Effect.map((response) => response.usage),
+        )
+
+      const alibaba = yield* usageOf({ cached_tokens: 1, cache_creation_input_tokens: 6 })
+      expect(alibaba?.cacheReadInputTokens).toBe(1)
+      expect(alibaba?.cacheWriteInputTokens).toBe(6)
+      expect(alibaba?.nonCachedInputTokens).toBe(3)
+
+      const both = yield* usageOf({ cached_tokens: 1, cache_write_tokens: 6, cache_creation_input_tokens: 6 })
+      expect(both?.cacheWriteInputTokens).toBe(6)
+      expect(both?.nonCachedInputTokens).toBe(3)
+    }),
+  )
+
   it.effect("finishes at the done sentinel without waiting for response EOF", () =>
     Effect.gen(function* () {
       const stream = new ReadableStream<Uint8Array>({
