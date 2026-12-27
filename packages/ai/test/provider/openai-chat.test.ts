@@ -1437,6 +1437,57 @@ describe("OpenAI Chat route", () => {
     }),
   )
 
+  it.effect("reads prompt_tokens_details.cache_creation_input_tokens without double-counting", () =>
+    Effect.gen(function* () {
+      const run = (usage: Record<string, unknown>) =>
+        generateResponse(request).pipe(
+          Effect.provide(
+            fixedResponse(sseEvents(deltaChunk({ content: "ok" }), deltaChunk({}, "stop"), usageChunk(usage))),
+          ),
+        )
+
+      const creationOnly = yield* run({
+        prompt_tokens: 100,
+        completion_tokens: 5,
+        total_tokens: 105,
+        prompt_tokens_details: { cached_tokens: 40, cache_creation_input_tokens: 30 },
+      })
+      expect(creationOnly.usage).toMatchObject({
+        inputTokens: 100,
+        nonCachedInputTokens: 30,
+        cacheReadInputTokens: 40,
+        cacheWriteInputTokens: 30,
+      })
+
+      const both = yield* run({
+        prompt_tokens: 100,
+        completion_tokens: 5,
+        total_tokens: 105,
+        prompt_tokens_details: { cached_tokens: 10, cache_write_tokens: 20, cache_creation_input_tokens: 30 },
+      })
+      expect(both.usage).toMatchObject({
+        inputTokens: 100,
+        nonCachedInputTokens: 70,
+        cacheReadInputTokens: 10,
+        cacheWriteInputTokens: 20,
+      })
+
+      const nullWrite = yield* run({
+        prompt_tokens: 100,
+        completion_tokens: 5,
+        total_tokens: 105,
+        cache_created_input_tokens: 50,
+        prompt_tokens_details: { cached_tokens: 10, cache_write_tokens: null, cache_creation_input_tokens: 30 },
+      })
+      expect(nullWrite.usage).toMatchObject({
+        inputTokens: 100,
+        nonCachedInputTokens: 60,
+        cacheReadInputTokens: 10,
+        cacheWriteInputTokens: 30,
+      })
+    }),
+  )
+
   it.effect("finishes at the done sentinel without waiting for response EOF", () =>
     Effect.gen(function* () {
       const stream = new ReadableStream<Uint8Array>({
