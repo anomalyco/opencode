@@ -418,6 +418,8 @@ export interface ParserState {
   readonly hasFunctionCall: boolean
   readonly lifecycle: Lifecycle.State
   readonly outputItems: Readonly<Record<number, string>>
+  // The slot each item id was opened in, including ids a later item replaced there.
+  readonly itemSlots: Readonly<Record<string, number>>
   readonly message: { readonly id: string; readonly phase: MessagePhase | null | undefined } | undefined
   readonly reasoningItems: Readonly<Record<string, ReasoningStreamItem>>
 }
@@ -1073,8 +1075,16 @@ const joinReasoningText = (parts: ReadonlyArray<string | undefined>) => {
   return parts.filter((part) => part !== undefined).join("\n\n")
 }
 
-const outputItemID = (state: Pick<ParserState, "outputItems">, event: Event) =>
-  event.output_index === undefined ? event.item_id : (state.outputItems[event.output_index] ?? event.item_id)
+type OutputSlots = Pick<ParserState, "outputItems" | "itemSlots">
+
+// A gateway can put several items in one slot, so an id opened in that slot names its own item.
+const slotItemID = (state: OutputSlots, id: string | null | undefined, index: number | undefined) =>
+  index === undefined || (id && state.itemSlots[id] === index) ? undefined : state.outputItems[index]
+
+export const registerItem = (state: OutputSlots, index: number, id: string): OutputSlots => ({
+  outputItems: { ...state.outputItems, [index]: id },
+  itemSlots: { ...state.itemSlots, [id]: index },
+})
 
 const ITEM_ID_PREFIX: Readonly<Record<string, string>> = {
   message: "msg",
@@ -1084,27 +1094,24 @@ const ITEM_ID_PREFIX: Readonly<Record<string, string>> = {
   compaction: "cmp",
 }
 
-// An item adopts the id already open in its output slot, since GitHub Copilot
-// sends a different id on every event, including the item's own done event.
-// Otherwise it keeps its id or gets a locally minted one.
-const resolveItem = (
-  state: Pick<ParserState, "outputItems">,
-  item: StreamItem,
-  index: number | undefined,
-): OutputItem => ({
+// An item whose id was not opened in its output slot adopts the id open there, since
+// GitHub Copilot sends a different id on every event, including the item's own
+// done event. Otherwise it keeps its id or gets a locally minted one.
+const resolveItem = (state: OutputSlots, item: StreamItem, index: number | undefined): OutputItem => ({
   ...item,
   id:
-    (index === undefined ? undefined : state.outputItems[index]) ??
+    slotItemID(state, item.id, index) ??
     item.id ??
     `${ITEM_ID_PREFIX[item.type] ?? "item"}_${crypto.randomUUID().replaceAll("-", "")}`,
 })
 
-// Registered output slots are authoritative for `item_id` routing, and items
+// Registered output slots are authoritative for ids not opened in them, and items
 // are resolved here so everything downstream can rely on `item.id`. An
 // `output_item.added` with its own id opens a new item, so it keeps that id
 // even when a gateway reuses the output slot of an earlier item.
-export const normalize = (state: Pick<ParserState, "outputItems">, input: Event): NormalizedEvent => {
-  const item_id = input.item_id === undefined ? undefined : outputItemID(state, input)
+export const normalize = (state: OutputSlots, input: Event): NormalizedEvent => {
+  const item_id =
+    input.item_id === undefined ? undefined : (slotItemID(state, input.item_id, input.output_index) ?? input.item_id)
   if (!input.item && item_id === input.item_id) return input as NormalizedEvent
   const index = input.type === "response.output_item.added" && input.item?.id ? undefined : input.output_index
   return { ...input, item_id, item: input.item ? resolveItem(state, input.item, index) : input.item }
@@ -1658,7 +1665,7 @@ export const step = (state: ParserState, event: NormalizedEvent) => {
     return Effect.succeed(
       onOutputItemAdded(
         event.output_index !== undefined && event.item
-          ? { ...state, outputItems: { ...state.outputItems, [event.output_index]: event.item.id } }
+          ? { ...state, ...registerItem(state, event.output_index, event.item.id) }
           : state,
         event,
       ),
@@ -1701,6 +1708,7 @@ export const initial = (request: TextRequest, adapter: ProviderAdapter = BASE_AD
   custom: OpenAIFreeform.tools(request),
   lifecycle: Lifecycle.initial(),
   outputItems: {},
+  itemSlots: {},
   message: undefined,
   reasoningItems: {},
 })

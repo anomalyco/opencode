@@ -854,6 +854,7 @@ struct CheckpointCollector {
     provider: crate::schema::ids::ProviderId,
     metadata_key: String,
     output_items: HashMap<u64, String>,
+    item_slots: BTreeMap<String, u64>,
     checkpoints: BTreeMap<String, CompactionPart>,
     response_id: Option<String>,
 }
@@ -866,6 +867,7 @@ impl CheckpointCollector {
             provider: request.model.provider().to_owned(),
             metadata_key: request.model.metadata_key().to_owned(),
             output_items: HashMap::new(),
+            item_slots: BTreeMap::new(),
             checkpoints: BTreeMap::new(),
             response_id: None,
         }
@@ -888,12 +890,15 @@ impl CheckpointCollector {
     }
 
     fn resolve_id(&self, item: &Map<String, Value>, output_index: Option<u64>) -> String {
+        let id = item.get("id").and_then(Value::as_str);
+        // An id opened in this slot names its own item, even after another item took the slot.
         if let Some(idx) = output_index
+            && id.and_then(|id| self.item_slots.get(id)) != Some(&idx)
             && let Some(existing) = self.output_items.get(&idx)
         {
             return existing.clone();
         }
-        if let Some(id) = item.get("id").and_then(Value::as_str) {
+        if let Some(id) = id {
             return id.to_owned();
         }
         let ty = item.get("type").and_then(Value::as_str).unwrap_or("item");
@@ -932,6 +937,7 @@ impl CheckpointCollector {
                 ));
             }
             self.output_items.insert(idx, item_id.clone());
+            self.item_slots.insert(item_id.clone(), idx);
         } else if !is_added
             && item.get("type").and_then(Value::as_str) == Some("compaction")
             && let Some(idx) = output_index
