@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test"
-import { Clock, Duration, Effect } from "effect"
+import { Effect } from "effect"
 import path from "node:path"
 import { Standalone } from "../src/services/standalone"
 import { tmpdir } from "../../core/test/fixture/tmpdir"
@@ -40,28 +40,9 @@ test("standalone start fails when the server never reports readiness", async () 
   await using root = await tmpdir("opencode-cli-standalone-")
   const pidFile = path.join(root.path, "pid")
   const tmpFile = path.join(root.path, "pid.tmp")
-  const expire = Promise.withResolvers<void>()
-  const live = Clock.Clock.defaultValue()
-  // Hold only the 60s readiness timeout until the child writes its PID, so slow startup cannot race it and
-  // CrossSpawnSpawner's shutdown timers keep running on the live clock.
-  const clock: Clock.Clock = {
-    currentTimeMillisUnsafe: () => live.currentTimeMillisUnsafe(),
-    currentTimeMillis: live.currentTimeMillis,
-    currentTimeNanosUnsafe: () => live.currentTimeNanosUnsafe(),
-    currentTimeNanos: live.currentTimeNanos,
-    monotonicTimeNanosUnsafe: () => live.monotonicTimeNanosUnsafe(),
-    monotonicTimeNanos: live.monotonicTimeNanos,
-    sleep: (duration) =>
-      Duration.isFinite(duration) && Duration.toMillis(duration) === 60_000
-        ? Effect.callback<void>((resume) => {
-            void expire.promise.then(() => resume(Effect.void))
-          })
-        : live.sleep(duration),
-  }
   const script = `const fs = require("fs"); fs.writeFileSync(${JSON.stringify(tmpFile)}, String(process.pid)); fs.renameSync(${JSON.stringify(tmpFile)}, ${JSON.stringify(pidFile)}); setInterval(() => {}, 1000)`
   const start = Effect.runPromise(
-    Effect.scoped(Standalone.start({ command: [process.execPath, "-e", script] })).pipe(
-      Effect.provideService(Clock.Clock, clock),
+    Effect.scoped(Standalone.start({ command: [process.execPath, "-e", script], readyTimeout: "5 seconds" })).pipe(
       Effect.flip,
     ),
   )
@@ -72,16 +53,15 @@ test("standalone start fails when the server never reports readiness", async () 
     return error
   })
   try {
+    // Fail clearly if the timeout fires before the child has even started, instead of racing it.
     pid = await waitForPid(pidFile, () => settled)
     expect(pid).toBeGreaterThan(0)
-    expire.resolve()
     const error = await early
     expect(error.message).toBe(
-      "Standalone server did not report readiness within 1m; set OPENCODE_PRINT_LOGS=1 to see its logs",
+      "Standalone server did not report readiness within 5s; set OPENCODE_PRINT_LOGS=1 to see its logs",
     )
     expect(await waitForExit(pid)).toBe(true)
   } finally {
-    expire.resolve()
     await early.catch(() => {})
     if (running(pid)) process.kill(pid, "SIGKILL")
   }
