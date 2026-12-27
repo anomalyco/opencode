@@ -176,6 +176,28 @@ impl App {
         false
     }
 
+    pub fn clone_session(&mut self, session: &str, tx: &mut Tx) -> bool {
+        if let Some(m) = split::ready_module(self) {
+            self.unpack_all_cold(session);
+            return (m.fork_clone)(self, session, tx);
+        }
+        #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+        {
+            if self.session(session).is_some_and(|i| i.parent.is_some()) {
+                return false;
+            }
+            split::enqueue_explicit(
+                self,
+                Some(session),
+                PendingAction::CloneSession { session: session.to_owned() },
+                tx,
+            );
+            true
+        }
+        #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
+        false
+    }
+
     pub fn open_fork_dialog(&mut self, tx: &mut Tx) -> bool {
         if let Some(m) = split::ready_module(self) {
             let id = self.active_session_id().map(str::to_owned);

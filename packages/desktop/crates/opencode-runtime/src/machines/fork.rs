@@ -1,8 +1,9 @@
 //! One fork at a time, after Desktop's `session/fork-machine.ts` (`opencode#67731`): a fork from
 //! the `/fork` picker (`Dialog`) keeps the picker open and still until the forked session opens,
 //! then closes it; one from the timeline's "Fork from here" (`Inline`) can fork again once it
-//! opens. Each fork has its attempt and a 30 s bound (`FORK_TIMEOUT_MS`); moving to another
-//! session cancels it.
+//! opens; and one from a session menu (`Clone`) copies an existing session without depending on
+//! the route staying put. Each fork has its attempt and a 30 s bound (`FORK_TIMEOUT_MS`); moving
+//! to another session cancels a timeline or picker fork, not a clone.
 
 use rune::machine::{Attempt, Effects, Seq};
 
@@ -14,6 +15,7 @@ pub const TIMEOUT_SECS: f64 = 30.0;
 pub enum Surface {
     Dialog,
     Inline,
+    Clone,
 }
 
 /// What a fork keeps: the whole history, or the history strictly before one of its prompts

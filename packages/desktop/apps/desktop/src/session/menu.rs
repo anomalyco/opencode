@@ -293,6 +293,14 @@ impl SessionMenuHost for App {
         crate::servers::runtime::with_server(self, server, |s| s.open_in_background(id));
     }
 
+    fn duplicate_session(&mut self, server: &ServerKey, id: &str, tx: &mut Tx) {
+        // Tracked fork writes settle on the active server, and the menu only enables this on it.
+        if *server != *crate::servers::runtime::active(self) {
+            return;
+        }
+        let _started = App::clone_session(self, id, tx);
+    }
+
     fn pin_menu_extra(&self, server: &ServerKey, id: &str) -> Vec<Line> {
         pin_menu_extra(self, server, id)
     }

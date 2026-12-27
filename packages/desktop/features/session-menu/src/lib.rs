@@ -345,6 +345,7 @@ fn lines_inner(host: &dyn SessionMenuHost, t: &Target, plugins: Option<Vec<Line>
             let uid = tab.map(|x| x.uid.as_str()).unwrap_or_default();
             let shown = closable(host, t);
             let at = shown.iter().position(|x| x.uid == uid);
+            let duplicate = here && known.is_some_and(|i| i.parent.is_none());
             let known = known.is_some() || known_elsewhere;
             let close = [
                 item("close", opencode_i18n::t!("common.closeTab"), true),
@@ -373,6 +374,7 @@ fn lines_inner(host: &dyn SessionMenuHost, t: &Target, plugins: Option<Vec<Line>
             let copy_sub = copy::submenu(host, &t.server, &t.id);
             [
                 item("rename", opencode_i18n::t!("common.rename"), known && !regenerating),
+                item("duplicate", opencode_i18n::t!("session.duplicate"), duplicate),
             ]
             .into_iter()
             .chain(extra)
@@ -391,8 +393,10 @@ fn lines_inner(host: &dyn SessionMenuHost, t: &Target, plugins: Option<Vec<Line>
         Spot::Row | Spot::Header if known.is_none_or(|i| i.parent.is_some() && t.spot == Spot::Header) => vec![],
         Spot::Header => {
             let regenerating = host.menus().generating(&t.server, &t.id);
+            let duplicate = known.is_some_and(|i| i.parent.is_none());
             [
                 item("rename", opencode_i18n::t!("common.rename"), !regenerating),
+                item("duplicate", opencode_i18n::t!("session.duplicate"), duplicate),
             ]
             .into_iter()
             .chain(host.pin_menu_extra(&t.server, &t.id))
@@ -405,9 +409,11 @@ fn lines_inner(host: &dyn SessionMenuHost, t: &Target, plugins: Option<Vec<Line>
             // `home/sessions/view.tsx:924-942`, `project-session-row.tsx:214-230` (opencode#66576, opencode#67748):
             // Rename, Regenerate title, Mark read/unread, Mute/Unmute, ---, Copy >, Export..., ---, Delete...
             let regenerating = host.menus().generating(&t.server, &t.id);
+            let duplicate = known.is_some_and(|i| i.parent.is_none());
             let copy_sub = copy::submenu(host, &t.server, &t.id);
             [
                 item("rename", opencode_i18n::t!("common.rename"), !regenerating),
+                item("duplicate", opencode_i18n::t!("session.duplicate"), duplicate),
             ]
             .into_iter()
             .chain(read_toggle_line(host, t))
