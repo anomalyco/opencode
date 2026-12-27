@@ -256,13 +256,14 @@ impl Server {
     }
 
     /// Withdraws queued prompt `item`, failing with a 409 when it had already been delivered. The
-    /// cancel answers 204 whether or not it withdrew anything (#56735), so a cancel that lost the
-    /// race to delivery shows only among the session's newest messages.
+    /// cancel answers 204 whether or not it withdrew anything (#56735), so only a 404 for the
+    /// message itself proves it went; any other failed read fails the removal.
     pub async fn unqueue(&self, session: &str, item: &str) -> Result<(), WireError> {
         self.cancel_inbox(session, item).await?;
-        let path = recent_messages_path(session);
-        if !page_has_stub_id(self.read_message_page(&path, true, false).await, item) {
-            return Ok(());
+        match self.read_media_refs(&format!("/api/session/{session}/message/{item}")).await {
+            Err(e) if e.status() == Some(404) => return Ok(()),
+            Err(e) => return Err(e),
+            Ok(_) => {}
         }
         let message = Some("It was already sent".to_owned());
         let kind = WireKind::Status { status: 409, tag: Some("Session.InboxConflictError".to_owned()), message };
