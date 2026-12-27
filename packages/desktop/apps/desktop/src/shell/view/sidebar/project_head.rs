@@ -118,7 +118,11 @@ pub(crate) fn open_menu(s: &mut App, g: Group, at: PopupAnchor, tx: &mut Tx) {
             }
             "close" => {
                 if let Some(pr) = project {
-                    s.close_project(&g.server, &pr.id, tx);
+                    if matches!(g.clear, Clear::Hide(_)) {
+                        close_group(s, &g.server, &pr.id, tx);
+                    } else {
+                        s.close_project(&g.server, &pr.id, tx);
+                    }
                 }
             }
             "close-all" => {
@@ -136,11 +140,18 @@ pub(crate) fn open_menu(s: &mut App, g: Group, at: PopupAnchor, tx: &mut Tx) {
     });
 }
 
-/// Hides each of `keys` for `picked`'s while (`hide:<choice>`); each comes back as Hide says.
-pub(crate) fn hide_all(s: &mut App, keys: &[(ServerKey, SharedStr)], picked: &str, tx: &mut Tx) {
-    let now = s.now_minute_ms();
-    for (server, id) in keys {
-        crate::shell::navigation::apply_hide(s, server, id, now, picked, tx);
+pub(crate) use crate::shell::navigation::row_actions::hide_all;
+
+/// Recent groups by authenticated endpoint and project ID. Close only that group's checkouts.
+pub(crate) fn close_group(s: &mut App, server: &ServerKey, id: &str, tx: &mut Tx) {
+    let (input, _) = crate::shell::navigation::cached_view(s);
+    s.close_project(server, id, tx);
+    for key in input.aliases.endpoints.keys() {
+        if key != server && input.endpoint(key) == input.endpoint(server)
+            && input.sessions.iter().any(|row| &row.server == key && row.project_id.as_deref() == Some(id))
+        {
+            s.close_project(key, id, tx);
+        }
     }
 }
 

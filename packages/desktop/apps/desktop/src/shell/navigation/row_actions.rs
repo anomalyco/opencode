@@ -3,6 +3,7 @@
 
 use opencode_feature_settings::new_navigation::{HideAction, RowAction};
 use opencode_i18n::t;
+use opencode_kit::servers::ServerKey;
 use opencode_ui::focus::FocusExt;
 use opencode_ui::palette::Pal;
 use opencode_ui::popup::{self, Item, Menu};
@@ -170,13 +171,59 @@ pub(super) fn quick_hide(s: &mut App, server: &opencode_kit::servers::ServerKey,
     super::archive::animate_unless_switched(s, &before, tx);
 }
 
+/// A pinned or placed row may show a peer's unread mark. Clear it where it was observed.
+pub(crate) fn read_target(s: &App, server: &ServerKey, id: &str) -> Target {
+    if s.nav_surface() == crate::tabs::actions::NavSurface::Sessions {
+        let (input, _) = super::cached_view(s);
+        let key = super::nav_key(server, id);
+        if let Some(row) = input.signal(input.visible_key(&key)).or_else(|| input.replacement(server, id)) {
+            return Target::on(&row.server, id, Spot::Row);
+        }
+    }
+    Target::on(server, id, Spot::Row)
+}
+
 /// Applies a `hide:<choice>` pick to `(server, id)`; `false` when `picked` isn't one.
 pub(crate) fn apply_hide(s: &mut App, server: &opencode_kit::servers::ServerKey, id: &str, activity: i64, picked: &str, tx: &mut Tx) -> bool {
     let Some(choice) = picked.strip_prefix("hide:") else { return false };
+    let recent = s.nav_surface() == crate::tabs::actions::NavSurface::Sessions;
+    let input = (recent || choice == "reply").then(|| super::cached_or_collect_input(s));
+    let owner = input.as_ref().filter(|_| recent).and_then(|i| i.replacement(server, id));
+    let server = owner.map_or(server, |row| &row.server);
     super::archive::select_next_if_current(s, &crate::tabs::session_uid(server, id), tx);
+    hide(s, input.as_deref(), server, id, activity, choice);
+    true
+}
+
+pub(crate) fn hide_all(s: &mut App, keys: &[(ServerKey, opencode_kit::model::SharedStr)], picked: &str, tx: &mut Tx) {
+    let Some(choice) = picked.strip_prefix("hide:") else { return };
+    // Resolve the whole menu against the same projection, before preference writes invalidate it.
+    let (input, view) = super::cached_view(s);
+    let now = s.now_minute_ms();
+    if let Some(current) = s.nav_current() {
+        let removing: rustc_hash::FxHashSet<_> = keys.iter().map(|(k, id)| input.visible_uid(k, id)).collect();
+        if removing.contains(&current)
+            && let Some(at) = view.order.iter().position(|uid| *uid == current)
+            && let Some(next) = view.order[at + 1..].iter().chain(view.order[..at].iter().rev()).find(|uid| !removing.contains(*uid))
+        {
+            s.nav_select_uid(next, tx);
+        }
+    }
+    for (key, id) in keys {
+        let server = input.replacement(key, id).map_or(key, |row| &row.server);
+        hide(s, Some(&input), server, id, now, choice);
+    }
+}
+
+fn hide(s: &mut App, input: Option<&super::model::ViewInput>, server: &ServerKey, id: &str, activity: i64, choice: &str) {
     match choice {
         "reply" => {
-            let live = live_activity(s, server, id, activity);
+            let mut live = live_activity(s, server, id, activity);
+            if let Some(input) = input && !input.aliases.signals.is_empty()
+                && let Some(peer) = input.signal(&super::nav_key(server, id))
+            {
+                live = live.max(peer.activity);
+            }
             // Hiding until the next reply settles the current run as read. Only a new terminal
             // idle mark (activity > hidden_at) or a request brings the session back, as unread.
             crate::servers::runtime::with_server(s, server, |s| {
@@ -192,7 +239,6 @@ pub(crate) fn apply_hide(s: &mut App, server: &opencode_kit::servers::ServerKey,
             }
         }
     }
-    true
 }
 
 pub(super) fn inline_actions(p: &Pal, sr: &SessionRow, actions: &[RowAction], always_show: bool, lane_h: f32) -> Option<El> {
@@ -240,7 +286,7 @@ pub(crate) fn action_bar(p: &Pal, target: &ActionRow<'_>, actions: &[RowAction])
                         pins::update(s, |d| if pinned { d.unpin(&r) } else { d.pin(r) });
                     }
                     RowAction::MarkRead => {
-                        let target = Target::on(&srv, &id, Spot::Row);
+                        let target = read_target(s, &srv, &id);
                         crate::session_menu::run(s, &target, if unread { "read" } else { "unread" }, tx);
                     }
                     RowAction::HideUntilReply if unhide => super::hide::unhide(s, &srv, &id),
@@ -285,12 +331,15 @@ pub(super) fn open_session_menu(
     crate::session_menu::hydrate(s);
     let target = Target::on(server, id, Spot::Row);
     let regenerating = s.kernel.slots.get(&crate::session_menu::MENUS).generating(server, id);
-    let (read, copy_sub, plugins) = crate::servers::runtime::with_server(s, server, |s| {
+    let read_owner = read_target(s, server, id);
+    let read = crate::servers::runtime::with_server(s, &read_owner.server, |s| {
+        crate::session_menu::read_toggle_line(s, &read_owner).and_then(|line| match line {
+            crate::session_menu::Line::Item(i) => Some(Item::new(i.id, i.title)),
+            _ => None,
+        })
+    }).flatten();
+    let (copy_sub, plugins) = crate::servers::runtime::with_server(s, server, |s| {
         (
-            crate::session_menu::read_toggle_line(s, &target).and_then(|line| match line {
-                crate::session_menu::Line::Item(i) => Some(Item::new(i.id, i.title)),
-                _ => None,
-            }),
             crate::session_menu::copy::submenu(s, server, id),
             crate::session_menu::plugin_items(s, id),
         )
@@ -359,6 +408,7 @@ pub(super) fn open_session_menu(
             hide if apply_hide(s, &srv, &sid, activity, hide, tx) => {}
             section if section.starts_with("sec:") && crate::view::sidebar::sections::run_session_menu(s, &suid, section, tx) => {}
             "delete" => s.ask_delete_on(&srv, &sid),
+            "read" | "unread" => crate::session_menu::run(s, &read_owner, picked, tx),
             other => crate::session_menu::run(s, &target, other, tx),
         }
         super::archive::animate_unless_switched(s, &before, tx);

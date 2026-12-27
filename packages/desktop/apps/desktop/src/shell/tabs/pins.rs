@@ -59,7 +59,10 @@ pub fn is_current(s: &App, r: &PinRef) -> bool {
         return false;
     }
     match &*s.route {
-        crate::Route::Session { id, server } => *server == r.server && s.root_of(id) == r.session_id,
+        crate::Route::Session { id, server } if s.root_of(id) == r.session_id => {
+            *server == r.server || (s.nav_surface() == crate::tabs::actions::NavSurface::Sessions
+                && crate::shell::navigation::cached_view(s).0.visible_uid(server, &r.session_id) == r.uid())
+        }
         _ => false,
     }
 }
@@ -322,6 +325,23 @@ pub(crate) fn status_of_tab(
     tab: Option<&Tab>,
     marks: Option<&MarksSnapshot<'_>>,
 ) -> Option<crate::TabStatus> {
+    if s.nav_surface() == crate::tabs::actions::NavSurface::Sessions {
+        use crate::shell::navigation::{cached_view, model::Status};
+        let (input, _) = cached_view(s);
+        if input.aliases.endpoints.contains_key(&r.server) {
+            let key = r.key();
+            let source = input.signal(input.visible_key(&key)).or_else(|| input.replacement(&r.server, &r.session_id));
+            if let Some(row) = source {
+                return match row.status {
+                    Status::Approval | Status::Question => Some(crate::TabStatus::Attention),
+                    Status::Working => Some(crate::TabStatus::Busy),
+                    Status::Unread => Some(crate::TabStatus::Unread),
+                    Status::Failed => Some(crate::TabStatus::Failed),
+                    Status::Idle => None,
+                };
+            }
+        }
+    }
     if let Some(tab) = tab {
         return match marks {
             Some(snap) => s.tab_status_of_with(tab, snap),

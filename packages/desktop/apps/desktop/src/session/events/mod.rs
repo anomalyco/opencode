@@ -698,7 +698,13 @@ impl App {
                 };
                 let at = opencode_kit::model::OptTimestamp::some(event_ms(data, *self.now_ms));
                 self.write_session_meta_at(idx, |i| i.set_archived(at));
-                self.inbox_file(rune::Tracked::untracked(&self.sessions)[idx].clone());
+                let info = rune::Tracked::untracked(&self.sessions)[idx].clone();
+                let root = info.parent.is_none();
+                self.inbox_file(info);
+                if root {
+                    let here = crate::servers::runtime::active(self).clone();
+                    self.sidebar_inbox.archives.entry(here).or_default().authoritative.insert(sid.to_owned());
+                }
                 true
             }
             _ => false,

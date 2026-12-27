@@ -40,7 +40,7 @@ pub fn animate_unless_switched(s: &App, before: &crate::Route, tx: &mut Tx) {
 pub fn select_next_if_current(s: &mut App, uid: &str, tx: &mut Tx) {
     let is_current = s.nav_current().as_deref() == Some(uid)
         || matches!(&*s.route, crate::Route::Session { server, id }
-            if !s.settings_open() && s.ancestors(id).any(|anc| crate::tabs::session_uid(server, anc) == uid));
+            if !s.settings_open() && s.ancestors(id).any(|anc| super::cached_view(s).0.visible_uid(server, anc) == uid));
     if !is_current {
         return;
     }

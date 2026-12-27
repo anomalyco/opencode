@@ -745,7 +745,7 @@ pub fn cached_view(s: &App) -> (Rc<view_model::ViewInput>, Rc<view_model::ListVi
             {
                 let next_selected = {
                     let _paused = rune::tracked::Paused::new();
-                    source::resolve_selected(s)
+                    source::resolve_selected(s).map(|key| prev.input.redirect_selection(key))
                 };
                 if prev.input.selected == next_selected {
                     prev.stamp = stamp;

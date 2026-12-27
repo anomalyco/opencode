@@ -37,7 +37,10 @@ pub(super) fn finish(
             for e in &entries {
                 let s = &input.sessions[e.idx];
                 match status_of(e.idx, s) {
-                    Status::Unread | Status::Failed => unread.push((s.server.clone(), s.id.clone())),
+                    Status::Unread | Status::Failed => {
+                        let source = input.signal(&s.key).unwrap_or(s);
+                        unread.push((source.server.clone(), source.id.clone()));
+                    }
                     Status::Idle => read.push((s.server.clone(), s.id.clone())),
                     Status::Working => running += 1,
                     Status::Approval | Status::Question => {}

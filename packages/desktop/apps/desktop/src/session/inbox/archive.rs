@@ -32,6 +32,7 @@ impl App {
         info.set_archived(at);
         let info = info.clone();
         self.inbox_file(info);
+        self.sidebar_inbox.archives.entry(here.clone()).or_default().authoritative.insert(id.to_owned());
         let tab = self.tabs.iter().find(|t| t.is(&here, id) && !t.is_draft()).map(crate::tabs::Tab::uid);
         let was = match &tab {
             None => super::moves::TabWas::Absent,
@@ -124,11 +125,13 @@ impl App {
     /// [`Self::unarchive_session`]; whether its write went.
     pub(crate) fn unarchive_session_sent(&mut self, id: &str) -> bool {
         let was = self.session(id).or_else(|| self.inbox_archived().iter().find(|a| a.id == id)).and_then(|i| i.archived().get());
+        let authoritative = self.sidebar_inbox.archives.get(crate::servers::runtime::active(self))
+            .is_some_and(|a| a.authoritative.contains(id));
         self.unarchive_session_locally(id);
         let sent = self.write(opencode_kit::client::Write::Unarchive(id.to_owned()));
         if let Some(at) = was {
             // Putting an archived session back opens no tab: nothing here acts on the window.
-            self.archive_move_sent(id, super::moves::Was::Archived(at), sent, &mut Tx::default());
+            self.archive_move_sent(id, super::moves::Was::Archived { at, authoritative }, sent, &mut Tx::default());
         }
         sent
     }
@@ -137,7 +140,10 @@ impl App {
     /// archived (`inbox-model.ts` `move`).
     pub(crate) fn unarchive_session_locally(&mut self, id: &str) {
         let here = crate::servers::runtime::active(self).clone();
-        let filed = self.sidebar_inbox.archives.get_mut(&here).and_then(|a| a.list.iter().position(|a| a.id == id).map(|at| a.list.remove(at)));
+        let filed = self.sidebar_inbox.archives.get_mut(&here).and_then(|a| {
+            a.authoritative.remove(id);
+            a.list.iter().position(|a| a.id == id).map(|at| a.list.remove(at))
+        });
         match self.sessions.iter_mut().find(|s| s.id == id) {
             Some(info) => info.set_archived(opencode_kit::model::OptTimestamp::NONE),
             None => if let Some(mut info) = filed {

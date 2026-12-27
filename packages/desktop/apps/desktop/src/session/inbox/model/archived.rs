@@ -20,6 +20,8 @@ pub(crate) const ARCHIVED_LIMIT: usize = 50;
 #[derive(Default)]
 pub(crate) struct Archive {
     pub(crate) list: Vec<SessionInfo>,
+    /// Archives made here or reported by an archive event take precedence over stale checkouts.
+    pub(crate) authoritative: std::collections::HashSet<String>,
     fetch: ArchivedFetch,
 }
 
@@ -77,9 +79,10 @@ pub(super) fn load_archived(s: &mut App, now: f64, tx: &mut Tx) -> bool {
         let archive = s.sidebar_inbox.archives.entry(here).or_default();
         return match archive.fetch.step(ArchivedEvent::Landed { result, now }) {
             Some(ArchivedEffect::Loaded { list, started_ms }) => {
-                // Keep sessions archived locally while the read ran ahead of the fresh server page.
+                // Keep sessions archived while the read ran ahead of the fresh server page.
                 let mut next: Vec<SessionInfo> = archive.list.drain(..).filter(|a| a.archived().is_some_and(|t| t >= started_ms) && !list.iter().any(|r| r.id == a.id)).collect();
                 next.extend(list);
+                archive.authoritative.retain(|id| next.iter().any(|s| s.id == id.as_str()));
                 archive.list = next;
                 true
             }

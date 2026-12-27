@@ -31,7 +31,7 @@ pub enum Was {
     /// Listed, and archived by the move, which closed its tab.
     Listed { tab: TabWas },
     /// Archived at this time (wall-clock ms), and listed again by the move.
-    Archived(i64),
+    Archived { at: i64, authoritative: bool },
 }
 
 /// The window's tab for a session when its archive closed it.

@@ -75,36 +75,24 @@ fn resolve_listed<'a>(
         .or_else(|| if key.is_sidecar() { own } else { None })
 }
 
-/// Drops duplicate server keys in `keys` that resolve to the same `(canonical_endpoint_url,
-/// auth_header)` endpoint (for example, the built-in `sidecar` alongside a discovered or manually
-/// added HTTP entry for the same local service). Prefers `preferred` when it is present in `keys`
-/// so the active server's live state and selection stay aligned; otherwise keeps the first key in
-/// `keys` (registry order, where `sidecar` leads).
-pub(crate) fn dedup_endpoint_keys(keys: &mut Vec<ServerKey>, preferred: &ServerKey) {
-    if keys.len() < 2 {
-        return;
-    }
-    super::runtime::with_runtime_listed(|listed, own| {
-        let preferred_srv = keys
-            .iter()
-            .any(|k| k == preferred)
-            .then(|| resolve_listed(listed, own, preferred))
-            .flatten();
-        let mut kept: Vec<&opencode_kit::client::Server> = Vec::with_capacity(keys.len());
-        keys.retain(|key| {
-            let Some(srv) = resolve_listed(listed, own, key) else {
-                return true;
-            };
-            if key != preferred && preferred_srv.is_some_and(|p| same_server_endpoint(p, srv)) {
-                return false;
+/// Only matching endpoints share a group. The keys still own separate checkouts and preferences.
+pub(crate) fn endpoint_groups(keys: &[ServerKey]) -> HashMap<&ServerKey, &ServerKey> {
+    let mut groups = HashMap::new();
+    if keys.len() > 1 {
+        super::runtime::with_runtime_listed(|listed, own| {
+            let mut seen = Vec::new();
+            for key in keys {
+                let Some(server) = resolve_listed(listed, own, key) else { continue };
+                if let Some(&(first, _)) = seen.iter().find(|&&(_, other)| same_server_endpoint(server, other)) {
+                    groups.insert(first, first);
+                    groups.insert(key, first);
+                } else {
+                    seen.push((key, server));
+                }
             }
-            if kept.iter().any(|k| same_server_endpoint(k, srv)) {
-                return false;
-            }
-            kept.push(srv);
-            true
         });
-    });
+    }
+    groups
 }
 
 /// Invalidation key for the unfiltered registry list.
