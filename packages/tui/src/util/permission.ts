@@ -10,6 +10,8 @@ export type PermissionPresentation = {
   diff?: string
   patch?: string
   file?: string
+  /** Set when an edit has more than one entry. An entry without a diff is kept, so no file is approved unseen. */
+  files?: { file: string; diff: string }[]
 }
 
 export type PermissionPresentationInput = {
@@ -31,8 +33,21 @@ export function permissionPresentation(
 
   if (action === "edit") {
     const file = text(input.path) || resources[0] || ""
-    const first = dict(Array.isArray(metadata.files) ? metadata.files[0] : undefined)
-    const diff = text(first.patch) || text(first.diff) || text(metadata.diff) || undefined
+    const files = (Array.isArray(metadata.files) ? metadata.files : []).map(dict).map((item) => ({
+      file: formatPath(text(item.file)),
+      diff: text(item.patch) || text(item.diff),
+    }))
+    if (files.length > 1) {
+      const count = new Set(files.map((item) => item.file)).size
+      return {
+        icon: "→",
+        title: count > 1 ? `Edit ${count} files` : `Edit ${files[0].file}`,
+        lines: [],
+        diff: files.map((item) => `${item.file}\n${item.diff || "No diff provided"}`).join("\n"),
+        files,
+      }
+    }
+    const diff = files[0]?.diff || text(metadata.diff) || undefined
     return {
       icon: "→",
       title: `Edit ${formatPath(file)}`,

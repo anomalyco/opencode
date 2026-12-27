@@ -554,6 +554,45 @@ test("long permission paths, diffs and persistent scopes remain keyboard accessi
   }
 })
 
+test.each([
+  { width: 80, mono: false },
+  { width: 30, mono: false },
+  { width: 80, mono: true },
+])("a multi-file edit shows every file at width $width (mono=$mono)", async (size) => {
+  const app = await testRender(
+    () => (
+      <RunPermissionBody
+        request={{
+          ...permission,
+          action: "edit",
+          resources: ["/project/alpha.ts", "/project/beta.ts", "/project/gamma.ts"],
+          metadata: {
+            files: [
+              { file: "/project/alpha.ts", patch: "@@ -1 +1 @@\n-old\n+ALPHA_SENTINEL\n" },
+              { file: "/project/beta.ts", patch: "@@ -1 +1 @@\n-old\n+BETA_SENTINEL\n" },
+              { file: "/project/gamma.ts" },
+            ],
+          },
+        }}
+        directory={() => "/project"}
+        theme={RUN_THEME_FALLBACK.footer}
+        block={RUN_THEME_FALLBACK.block}
+        onReply={() => {}}
+        mono={size.mono}
+      />
+    ),
+    { width: size.width, height: 50 },
+  )
+  try {
+    await settle(app)
+    const frame = app.captureCharFrame()
+    expect(frame).toContain("Edit 3 files")
+    expect(frame).toMatch(/alpha\.ts[^]*ALPHA_SENTINEL[^]*beta\.ts[^]*BETA_SENTINEL[^]*gamma\.ts[^]*No diff provided/)
+  } finally {
+    app.renderer.destroy()
+  }
+})
+
 test("scrolling a choice offscreen reveals it before submission and survives resize", async () => {
   const app = await renderForm(form, 24, 8)
   try {

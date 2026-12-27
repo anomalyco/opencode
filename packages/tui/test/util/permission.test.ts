@@ -33,3 +33,41 @@ test("preserves permission roots and self-contained metadata", () => {
     }),
   ).toMatchObject({ title: 'Publish "Report" to console:opencode.ai:org_1 (private)', lines: [] })
 })
+
+test("presents every file of a multi-file edit", () => {
+  const presentation = permissionPresentation(
+    {
+      action: "edit",
+      resources: ["/work/alpha.ts", "/work/beta.ts", "/work/gamma.ts"],
+      metadata: {
+        files: [
+          { file: "/work/alpha.ts", patch: "@@ -1 +1 @@\n-old\n+alpha\n" },
+          { file: "/work/beta.ts", patch: "@@ -1 +1 @@\n-old\n+beta\n" },
+          { file: "/work/gamma.ts" },
+        ],
+      },
+    },
+    (value) => value.replace("/work/", ""),
+  )
+  expect(presentation.title).toBe("Edit 3 files")
+  expect(presentation.files).toEqual([
+    { file: "alpha.ts", diff: "@@ -1 +1 @@\n-old\n+alpha\n" },
+    { file: "beta.ts", diff: "@@ -1 +1 @@\n-old\n+beta\n" },
+    { file: "gamma.ts", diff: "" },
+  ])
+})
+
+test("keeps the path in the title when one file is edited twice", () => {
+  const presentation = permissionPresentation({
+    action: "edit",
+    resources: ["alpha.ts"],
+    metadata: {
+      files: [
+        { file: "alpha.ts", patch: "@@ -1 +1 @@\n-old\n+first\n" },
+        { file: "alpha.ts", patch: "@@ -9 +9 @@\n-old\n+second\n" },
+      ],
+    },
+  })
+  expect(presentation.title).toBe("Edit alpha.ts")
+  expect(presentation.files?.map((item) => item.diff).join("")).toContain("+second")
+})
