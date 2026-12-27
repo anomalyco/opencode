@@ -215,6 +215,8 @@ const location = Effect.fnUntraced(function* () {
   const replays = new Array<Synthetic>()
   // Sessions the plugin reads as mid-run, which the test can't start without a model.
   const running = new Set<string>()
+  // Wakes left to die, as a locked database would make them.
+  const dying = { wakes: 0 }
   // Admitted for real, but never resumed: the test has no model to run. A message ID used before fails as the session
   // API does when that message already exists.
   const host: PluginContext.Context = {
@@ -232,6 +234,10 @@ const location = Effect.fnUntraced(function* () {
             ),
           ),
       synthetic: (input) => {
+        if (dying.wakes > 0) {
+          dying.wakes--
+          return Effect.die(new Error("database is locked"))
+        }
         if (input.id !== undefined && wakes.some((wake) => wake.id === input.id)) {
           replays.push(input)
           return Effect.fail(new SyntheticConflictError({ sessionID: input.sessionID, inputID: input.id }))
@@ -242,7 +248,7 @@ const location = Effect.fnUntraced(function* () {
     },
   }
   yield* OpencodePlugin.effect(host)
-  return { host, wakes, replays, running }
+  return { host, wakes, replays, running, dying }
 })
 
 /** Pushes `event` and waits until the plugin acknowledges it. */
@@ -553,9 +559,14 @@ describe("OpencodePlugin event watches", () => {
   it.effect("reconnects at once when Console ends the socket's lease, and replays what it missed", () =>
     withConsole({}, (console) =>
       Effect.gen(function* () {
-        const { host, wakes } = yield* start(console)
+        const { host, wakes, dying } = yield* start(console)
         const session = yield* host.session.create({})
         yield* waitUntil(Effect.sync(() => console.state.opens === 1))
+        // A wake that dies leaves its event for the next connection, and later events still wake.
+        dying.wakes = 1
+        console.push(watchEvent(session.id, "evt_died", { body: "" }))
+        yield* deliver(console, watchEvent(session.id, "evt_after", { body: "" }))
+        expect(console.state.inbox.has("evt_died")).toBe(true)
         console.state.sockets.forEach((socket) => socket.close(OpencodeWatches.LEASE_CLOSE_CODE, "lease"))
         yield* waitUntil(Effect.sync(() => console.state.sockets.size === 0))
         // Arrives while no socket is open; the next connection's snapshot carries it. The test clock never moves, so
@@ -564,11 +575,12 @@ describe("OpencodePlugin event watches", () => {
         Array.from({ length: PAGE + 1 }, (_, index) =>
           console.state.inbox.set(`evt_missed_${index}`, watchEvent(session.id, `evt_missed_${index}`, { body: "" })),
         )
-        yield* waitUntil(Effect.sync(() => console.state.acks.flat().length === PAGE + 1))
+        yield* waitUntil(Effect.sync(() => console.state.acks.flat().length === PAGE + 3))
 
         expect(console.state.opens).toBe(2)
-        expect(console.state.acks.map((ids) => ids.length)).toEqual([PAGE, 1])
-        expect(wakes.map((wake) => wake.sessionID)).toEqual([session.id, session.id])
+        expect(console.state.acks.map((ids) => ids.length)).toEqual([1, PAGE, 2])
+        expect(console.state.acks[1]).toContain("evt_died")
+        expect(wakes.map((wake) => wake.sessionID)).toEqual([session.id, session.id, session.id])
       }),
     ),
   )

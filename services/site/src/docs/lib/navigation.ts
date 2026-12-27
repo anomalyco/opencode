@@ -141,12 +141,20 @@ export const docsSections: DocsSection[] = [
         ],
       },
       {
+        title: "AI",
+        items: [
+          { title: "Overview", slug: "build/ai" },
+          { title: "Rust", slug: "build/ai/rust" },
+        ],
+      },
+      {
         title: "Effect",
         items: [
           { title: "Plugins", slug: "build/plugins/effect" },
           { title: "RPC", slug: "build/plugins/effect/rpc" },
           { title: "Client", slug: "build/client/effect" },
           { title: "SDK", slug: "build/sdk/effect" },
+          { title: "AI", slug: "build/ai/effect" },
         ],
       },
       {
@@ -188,9 +196,16 @@ export const docsSections: DocsSection[] = [
           { title: "Overview", slug: "console/api" },
           { title: "Models", slug: "console/api/models" },
           { title: "Inference", slug: "console/api/inference" },
+          { title: "Responses WebSocket", slug: "console/api/responses-websocket" },
+          { title: "Images", slug: "console/api/images" },
+          { title: "Videos", slug: "console/api/videos" },
           { title: "Batches", slug: "console/api/batches" },
+          { title: "AI SDK", slug: "console/api/ai-sdk" },
+          { title: "Gateways", slug: "console/gateways" },
           { title: "Providers", slug: "console/api/providers" },
           { title: "Usage export", slug: "console/api/usage-export" },
+          { title: "Budget policies", slug: "console/api/budget-policies" },
+          { title: "Management", slug: "console/api/management" },
         ],
       },
       {

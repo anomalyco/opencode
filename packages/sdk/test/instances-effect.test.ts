@@ -1,7 +1,6 @@
 import { expect } from "bun:test"
 import path from "path"
-import { LanguageModel } from "@opencode/ai/effect"
-import { OpenAIChat } from "@opencode/ai/internal/protocols"
+import { ChatCompletions } from "@opencode/ai/apis"
 import { TestAI, TestLLM } from "@opencode/ai/testing"
 import { aiClient } from "@opencode/core/effect/app-node-platform"
 import { makeMemoryDriver } from "@opencode/core/environment/index"
@@ -15,14 +14,15 @@ import { Context, Deferred, Effect, Exit, Layer, Schema, Scope } from "effect"
 import { tmpdirScoped } from "../../core/test/fixture/tmpdir"
 import { testEffect } from "../../core/test/lib/effect"
 import { AbsolutePath, Agent, Location, OpenCode } from "../src/effect"
+import { languageModel } from "../../ai/test/lib/model"
 
 const it = testEffect(Layer.empty)
 const metadata = Schema.decodeUnknownSync(Schema.Struct({ threadID: Schema.String }))
 const model = SessionRunnerModel.resolved(
-  LanguageModel.make({
+  languageModel({
     id: "instance-model",
     provider: "test",
-    api: OpenAIChat.api.with({ baseURL: "https://api.openai.com/v1", metadataKey: "openai" }),
+    api: ChatCompletions.with({ baseURL: "https://api.openai.com/v1", metadataKey: "openai" }),
   }),
   {
     capabilities: { tools: true, input: ["text"], output: ["text"] },
@@ -41,7 +41,7 @@ it.live(
       const secondScope = yield* Scope.fork(scope)
       const started = yield* Deferred.make<void>()
       const release = yield* Deferred.make<void>()
-      const llm = yield* TestLLM.Test.pipe(Effect.provide(TestLLM.testLayer()))
+      const llm = yield* TestLLM.Test.pipe(Effect.provide(TestLLM.layer()))
       const configured: string[] = []
       const closed: number[] = []
       const executed: number[] = []
@@ -158,9 +158,7 @@ it.live(
   () =>
     Effect.gen(function* () {
       const directory = yield* tmpdirScoped()
-      const llm = yield* TestLLM.Test.pipe(
-        Effect.provide(TestLLM.testLayer({ fallback: TestLLM.text("Ready", "answer") })),
-      )
+      const llm = yield* TestLLM.Test.pipe(Effect.provide(TestLLM.layer({ fallback: TestLLM.text("Ready", "answer") })))
       const configured: string[] = []
       const placements: Location.Ref[] = []
       const driver = WorkspaceDriver.make({

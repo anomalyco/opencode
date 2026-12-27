@@ -1,8 +1,8 @@
 name: bot-nix-hashes
 
-# Keeps nix/hashes.json in step with the lockfile through a pull request, using only GITHUB_TOKEN.
-# - hash and compute run repository code (nix build) with a read-only token and no secrets. compute uploads only the
-#   new nix/hashes.json.
+# Keeps nix/hashes.json in step with lockfiles and terminal pins through a pull request, using only GITHUB_TOKEN.
+# - hash, hash-desktop and compute run repository code (nix build) with a read-only token and no secrets. compute
+#   uploads only the new nix/hashes.json.
 # - publish holds the write token. It runs only .github/nix-hashes/ from this commit, treats the artifact as data,
 #   validates its exact shape and commits only that file to bot/nix-hashes. It never runs repository code.
 # - check-bot-scope.yml, a required check, fails the bot's pull request unless it changes only a valid nix/hashes.json,
@@ -22,10 +22,16 @@ on:
       - "package.json"
       - "packages/*/package.json"
       - "services/*/package.json"
+      - "flake.nix"
       - "flake.lock"
       - "nix/node_modules.nix"
+      - "nix/desktop.nix"
       - "nix/scripts/**"
       - "patches/**"
+      - "packages/desktop/Cargo.lock"
+      - "packages/desktop/crates/terminal/build.rs"
+      - "packages/desktop/crates/terminal/build_support.rs"
+      - ".github/nix-hashes/**"
       - ".github/workflows/bot-nix-hashes.yml"
 
 concurrency:
@@ -99,9 +105,123 @@ jobs:
           path: hash.txt
           retention-days: 1
 
-  # Assembles nix/hashes.json from the per-system hashes and uploads it as the only input publish accepts.
+  # Desktop FODs (Cargo git sources, Ghostty tarball, Zig archives, Ghostty Zig package cache) are all
+  # platform-independent fixed-output derivations and take ~15-20s on a single Linux runner with zero Rust compilation.
+  hash-desktop:
+    runs-on: blacksmith-4vcpu-ubuntu-2404
+    timeout-minutes: 15
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+
+      - name: Setup Nix
+        uses: nixbuild/nix-quick-install-action@2c9db80fb984ceb1bcaa77cdda3fdf8cfba92035 # v34
+
+      - name: Compute desktop FOD hashes
+        run: |
+          set -euo pipefail
+
+          BUILD_LOG=$(mktemp)
+          trap 'rm -f "$BUILD_LOG"' EXIT
+
+          compute_fod_hash() {
+            local attr="$1"
+            local hash=""
+            local max_attempts=3
+            for ((attempt = 1; attempt <= max_attempts; attempt++)); do
+              : > "$BUILD_LOG"
+              nix build "$attr" --no-link 2>&1 | tee "$BUILD_LOG" >&2 || true
+              hash="$(grep -oP 'got:\s*\Ksha256-[A-Za-z0-9+/]{42}[AEIMQUYcgkosw048]=' "$BUILD_LOG" | tail -n1 || true)"
+              [ -n "$hash" ] && break
+              if [ "$attempt" -lt "$max_attempts" ]; then
+                echo "::warning::Attempt ${attempt}/${max_attempts} produced no hash for ${attr}; retrying in $((attempt * 10))s" >&2
+                sleep $((attempt * 10))
+              fi
+            done
+            if [ -z "$hash" ]; then
+              echo "::error::Failed to compute hash for ${attr} after ${max_attempts} attempts" >&2
+              cat "$BUILD_LOG" >&2
+              exit 1
+            fi
+            printf '%s\n' "$hash"
+          }
+
+          UPDATERS=".#packages.x86_64-linux.desktop.passthru.updaters"
+
+          CARGO_GIT_META="$(nix eval "${UPDATERS}.cargoGitMeta" --json)"
+          CARGO_GIT_JSON='{}'
+          while IFS=$'\t' read -r KEY ID; do
+            [ -n "$KEY" ] || continue
+            echo "Computing cargoGit hash for ${ID}..."
+            H="$(compute_fod_hash "${UPDATERS}.cargoGit.${KEY}")"
+            echo "  -> ${H}"
+            CARGO_GIT_JSON="$(printf '%s\n' "$CARGO_GIT_JSON" | jq --arg id "$ID" --arg h "$H" '.[$id] = $h')"
+          done < <(printf '%s\n' "$CARGO_GIT_META" | jq -r '.[] | [.key, .id] | @tsv')
+
+          # Derive Ghostty and Zig archive SRI hashes strictly from the checked-in SHA-256 pins in
+          # packages/desktop/crates/terminal/build_support.rs (never trusting unverified mirror bytes).
+          PINNED_ARCHIVES="$(nix eval "${UPDATERS}.pinnedArchiveSha256" --json)"
+          GHOSTTY_TARBALL_HEX="$(printf '%s\n' "$PINNED_ARCHIVES" | jq -r '.ghosttyVtTarball')"
+          GHOSTTY_TARBALL_HASH="$(nix hash convert --hash-algo sha256 --from base16 --to sri "$GHOSTTY_TARBALL_HEX")"
+          echo "ghosttyVtTarball (pinned in build_support.rs): ${GHOSTTY_TARBALL_HASH}"
+
+          ZIG_JSON='{}'
+          for SYS in x86_64-linux aarch64-linux aarch64-darwin; do
+            ZIG_HEX="$(printf '%s\n' "$PINNED_ARCHIVES" | jq -r --arg sys "$SYS" '.zig[$sys]')"
+            H="$(nix hash convert --hash-algo sha256 --from base16 --to sri "$ZIG_HEX")"
+            echo "zig.${SYS} (pinned in build_support.rs): ${H}"
+            ZIG_JSON="$(printf '%s\n' "$ZIG_JSON" | jq --arg sys "$SYS" --arg h "$H" '.[$sys] = $h')"
+          done
+
+          # Seed working-tree nix/hashes.json with fresh leaf hashes before verifying archive downloads
+          # and computing ghosttyVtZigCache, since ghosttyVtZigCache takes ghosttyVtTarball and zigToolchain as inputs.
+          jq -S \
+            --argjson cargoGit "$CARGO_GIT_JSON" \
+            --arg ghosttyVtTarball "$GHOSTTY_TARBALL_HASH" \
+            --argjson zig "$ZIG_JSON" \
+            '.desktop.cargoGit = $cargoGit
+             | .desktop.ghosttyVtTarball = $ghosttyVtTarball
+             | .desktop.zig = $zig' \
+            nix/hashes.json > nix/hashes.json.tmp
+          mv nix/hashes.json.tmp nix/hashes.json
+
+          echo "Verifying archive downloads match build_support.rs SHA-256 pins..."
+          nix build "${UPDATERS}.ghosttyVtTarball" --no-link
+          for SYS in x86_64-linux aarch64-linux aarch64-darwin; do
+            nix build "${UPDATERS}.zig.${SYS}" --no-link
+          done
+
+          echo "Computing ghosttyVtZigCache hash..."
+          GHOSTTY_ZIG_CACHE_HASH="$(compute_fod_hash "${UPDATERS}.ghosttyVtZigCache")"
+          echo "  -> ${GHOSTTY_ZIG_CACHE_HASH}"
+
+          jq -n -S \
+            --argjson cargoGit "$CARGO_GIT_JSON" \
+            --arg ghosttyVtTarball "$GHOSTTY_TARBALL_HASH" \
+            --arg ghosttyVtZigCache "$GHOSTTY_ZIG_CACHE_HASH" \
+            --argjson zig "$ZIG_JSON" \
+            '{
+              cargoGit: $cargoGit,
+              ghosttyVtTarball: $ghosttyVtTarball,
+              ghosttyVtZigCache: $ghosttyVtZigCache,
+              zig: $zig
+            }' > desktop-hashes.json
+          cat desktop-hashes.json
+
+      - name: Upload desktop hashes
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: hash-desktop
+          path: desktop-hashes.json
+          if-no-files-found: error
+          retention-days: 1
+
+  # Assembles nix/hashes.json from the per-system and desktop hashes and uploads it as the only input publish accepts.
   compute:
-    needs: hash
+    needs: [hash, hash-desktop]
     runs-on: ubuntu-24.04
     outputs:
       changed: ${{ steps.update.outputs.changed }}
@@ -127,14 +247,20 @@ jobs:
 
           HASH_FILE="nix/hashes.json"
 
-          [ -f "$HASH_FILE" ] || echo '{"nodeModules":{}}' > "$HASH_FILE"
-
+          NODE_MODULES_JSON='{}'
           for SYSTEM in x86_64-linux aarch64-linux aarch64-darwin; do
             HASH="$(tr -d '[:space:]' < "$HASHES/hash-${SYSTEM}/hash.txt")"
-            echo "${SYSTEM}: ${HASH}"
-            jq --arg sys "$SYSTEM" --arg h "$HASH" '.nodeModules[$sys] = $h' "$HASH_FILE" > tmp.json
-            mv tmp.json "$HASH_FILE"
+            echo "nodeModules.${SYSTEM}: ${HASH}"
+            NODE_MODULES_JSON="$(printf '%s\n' "$NODE_MODULES_JSON" | jq --arg sys "$SYSTEM" --arg h "$HASH" '.[$sys] = $h')"
           done
+
+          jq -n -S \
+            --argjson desktop "$(cat "$HASHES/hash-desktop/desktop-hashes.json")" \
+            --argjson nodeModules "$NODE_MODULES_JSON" \
+            '{
+              desktop: $desktop,
+              nodeModules: $nodeModules
+            }' > "$HASH_FILE"
 
           cat "$HASH_FILE"
           bash .github/nix-hashes/validate.sh "$HASH_FILE"

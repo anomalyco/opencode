@@ -10,7 +10,7 @@ import { productActionMarkdown } from "~/lib/product-markdown"
 /** The home page as Markdown, for `/index.md` and the in-page Markdown view. */
 export function homeMarkdown(context: MarkdownContext) {
   const content = homeContent(context.t, context.route, context.consoleRoute)
-  const links = siteLinks(context.t, context.route, context.consoleRoute)
+  const links = siteLinks(context.t, context.route, context.consoleRoute, context.locale)
   const start = getStarted(context.route, context.consoleRoute)
 
   return blocks(

@@ -1,4 +1,4 @@
-# X03: the `automations` experiment lists the server's automations
+# X03: `/automations` lists the server's automations
 
 ## TypeScript
 
@@ -9,8 +9,7 @@ Experiments dialog lists `New designs`, `TUI tools` and `Find in session`
 
 ## Rust
 
-The Experiments dialog also lists `Automations`, off by default. With it on, `/automations` and the palette's
-`Automations` open a list of the current directory's project's automations (`crates/tui/src/dialogs/automations/`).
+`/automations` and the palette's `Automations` open a list of the current directory's project's automations (`crates/tui/src/dialogs/automations/`).
 Each row has its name, schedule in words, last run (red when it failed, yellow when skipped) and next run (or
 paused, done, expired) in columns that narrow with the terminal. Rows whose last run failed come first, then by next
 run, then paused, then done; the order holds while the dialog is open. On a row, space pauses or resumes it, ctrl+r
@@ -22,10 +21,12 @@ last output, each shortened to fit one screen. `v` shows them whole in the execu
 session, `f` starts a fix session for a failed run, and the row's actions work there too; escape goes back to the
 list on that row.
 
-With the experiment off there is no command, no palette entry and no request. `parity/component/E.18a-settings.tsx`
-records the Experiments dialog with the same registry as Rust, the `automations` entry added.
+The slash list holds `/automations`, so the P-APP checkpoints that show the list allow its cells (`E.3/complete`,
+`E.11b/worktrees`, `E.11b/worktree-delete`, `P.8/select-search`): the name column is one cell wider, and the row
+moves the ones below it.
 
 ## Reason
 
 Port of automations to the terminal client ("We need to port automations to the terminal UI"), built behind an
-experiment while its design settles. The TS TUI can take the same experiment id when it adds automations.
+experiment while its design settled, graduated since (X02-new-designs-graduated); a `cli.json` that still names it is
+read and written unchanged.

@@ -46,7 +46,7 @@ describe("OpenRouter Video recorded", () => {
         expect(response.videos[0].expiresAt).toBeGreaterThan(Date.parse("2026-01-01"))
         expect(response.usage).toEqual({ cost: { usd: 0.02, source: "provider" } })
         // The content URL only downloads with the API key, which the result attaches to the asset.
-        const bytes = yield* response.videos[0].bytes()
+        const bytes = yield* ai.bytes(response.videos[0])
         expect(Media.detectMediaType(bytes)).toBe("video/mp4")
       }),
     { timeout: 15 * 60 * 1000 },

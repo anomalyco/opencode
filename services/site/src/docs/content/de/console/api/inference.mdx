@@ -4,7 +4,9 @@ description: "Rufe OpenAI-, Anthropic- und Gemini-kompatible Modelle über die C
 ---
 
 Die Console-Inference stellt OpenAI-, Anthropic- und Gemini-kompatible APIs unter `https://opencode.ai/inference`
-bereit. Sende eine JSON-`POST`-Anfrage an den Endpunkt, der zur API-Familie des Modells passt.
+bereit. Sende für Textmodelle eine JSON-`POST`-Anfrage an den Endpunkt, der zur API-Familie des Modells passt, oder nutze
+den [AI SDK](/console/api/ai-sdk) als Anbieter. Nutze [Responses WebSocket](/console/api/responses-websocket) für eine
+dauerhafte Verbindung und die APIs [Bilder](/console/api/images) und [Videos](/console/api/videos) für Medien.
 
 ```bash
 curl -X POST "https://opencode.ai/inference/openai/v1/chat/completions" \
@@ -30,18 +32,21 @@ Authorization: Bearer <token>
 
 ## Endpunkte
 
-| API                     | Pfad                                                      |
-| ----------------------- | --------------------------------------------------------- |
-| OpenAI Chat Completions | `/inference/openai/v1/chat/completions`                   |
-| OpenAI Responses        | `/inference/openai/v1/responses`                          |
-| Anthropic Messages      | `/inference/anthropic/v1/messages`                        |
-| Gemini                  | `/inference/google/v1beta/models/<model>:generateContent` |
-| System One (decisions)  | `/inference/systemone/v1/systemone`                       |
-| OpenAI Decisions        | `/inference/openai/v1/decisions`                          |
-| OpenAI Embeddings       | `/inference/openai/v1/embeddings`                         |
+| API                           | Endpunkte                                                                                                                      |
+| ----------------------------- | ------------------------------------------------------------------------------------------------------------------------------ |
+| OpenAI Chat Completions       | `/inference/openai/v1/chat/completions`                                                                                        |
+| OpenAI Responses              | `/inference/openai/v1/responses`                                                                                               |
+| Responses WebSocket           | OpenCode Models `wss://opencode.ai/inference/openai/v1/responses`<br />Go `wss://opencode.ai/inference/go/openai/v1/responses` |
+| Anthropic Messages            | `/inference/anthropic/v1/messages`                                                                                             |
+| Gemini                        | `/inference/google/v1beta/models/<model>:generateContent`                                                                      |
+| System One (decisions)        | `/inference/systemone/v1/systemone`                                                                                            |
+| OpenAI Decisions              | `/inference/openai/v1/decisions`                                                                                               |
+| OpenAI Embeddings             | `/inference/openai/v1/embeddings`                                                                                              |
+| [Bilder](/console/api/images) | Anbieterspezifische native APIs                                                                                                |
+| [Videos](/console/api/videos) | Anbieterspezifische native APIs                                                                                                |
 
-Jedes Modell ist einer API-Familie zugeordnet. Sieh in der Tabelle der
-[Modellendpunkte](/console/models#endpoints) nach oder rufe die aktuelle Liste ab:
+Jedes Textmodell ist einer API-Familie zugeordnet. Bilder und Videos nutzen die nativen APIs ihres Anbieters. Sieh in
+der Tabelle der [Modellendpunkte](/console/models#endpoints) nach oder rufe die aktuelle Liste ab:
 
 ```bash
 curl https://opencode.ai/inference/v1/models
@@ -77,6 +82,8 @@ curl -X POST "https://opencode.ai/inference/openai/v1/responses" \
     "input": "Say hi"
   }'
 ```
+
+Um eine Verbindung über mehrere Turns hinweg offen zu halten, nutze [Responses WebSocket](/console/api/responses-websocket).
 
 ### Anthropic Messages
 
@@ -144,6 +151,9 @@ curl -X POST "https://opencode.ai/inference/openai/v1/embeddings" \
 [Go](/console/go#endpoints) stellt die enthaltenen Entscheidungs- und Embedding-Modelle unter denselben Pfaden unter
 `/inference/go` bereit.
 
+Um viele Messages-, Chat-Completions-, Responses-, Embeddings- oder Bildgenerierungsanfragen mit Rabatt zu senden und
+die Ergebnisse später zu lesen, nutze die [Batch-API](/console/api/batches).
+
 ## Kosten
 
 Jede Antwort enthält zusätzlich zu den üblichen Nutzungsdaten der jeweiligen API die Kosten der Anfrage: in
@@ -174,7 +184,7 @@ letzten Chunk.
 | `opencode.allowance`      | Nur Go: wie viel die Anfrage auf deine [Nutzungslimits](/console/go#usage-limits) angerechnet wurde, in Dollar des Monatslimits des Tarifs. |
 | `opencode.tokens`         | Die Tokens, die dir berechnet wurden. `input` schließt Cache-Lesevorgänge und -Schreibvorgänge aus; `output` enthält `reasoning`. |
 
-Die Bildgenerierung meldet dieselben Felder in der Antwort und bei jedem abgeschlossenen Bild eines Streams mit den
+Die [Bilder-API](/console/api/images) meldet dieselben Felder in der Antwort und bei jedem abgeschlossenen Bild eines Streams mit den
 bisherigen Kosten. Die Kosten stehen fest, wenn die Antwort endet, bevor dein Guthaben oder deine Go-Nutzung
 aktualisiert wird. Wenn dein Guthaben oder deine Go-Limits während einer Anfrage aufgebraucht werden, kann dir weniger
 als gemeldet berechnet werden, nie mehr.

@@ -12,4 +12,6 @@ export const elevenlabs = Provider.make({
   apis: { speech: ElevenLabsSpeech.api, transcription: ElevenLabsTranscription.api },
 })
 
+export type Settings = Provider.SettingsOf<typeof elevenlabs>
+
 export * as ElevenLabs from "./elevenlabs.js"

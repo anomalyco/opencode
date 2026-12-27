@@ -1,0 +1,39 @@
+[package]
+name = "opencode-ai-replay"
+description = "Cassette replay conformance harness for opencode-ai matching @opencode/http-recorder"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[lints]
+workspace = true
+
+[features]
+default = ["opencode-ai/full", "opencode-ai/testing", "embedding", "decision", "baseten", "typesafe-ai"]
+baseten = ["opencode-ai/baseten"]
+decision = ["opencode-ai/decision"]
+embedding = ["opencode-ai/embedding"]
+experimental = ["opencode-ai/experimental"]
+typesafe-ai = ["opencode-ai/typesafe-ai"]
+websocket = ["opencode-ai/websocket"]
+
+
+[dependencies]
+opencode-ai.workspace = true
+base64.workspace = true
+bytes.workspace = true
+futures-util.workspace = true
+regex.workspace = true
+ring.workspace = true
+schemars.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tokio = { workspace = true, features = ["test-util"] }
+url.workspace = true
+
+[dev-dependencies]
+tokio-tungstenite.workspace = true

@@ -19,7 +19,7 @@
  "steps": [
   {"checkpoint":"closed","until":"Shown over the session.","fixture":"E.14/overlay/closed"},
   {"keys":["ctrl+x","b"]},
-  {"checkpoint":"overlay","until":"Narrow sidebar","fixture":"E.14/overlay/overlay"},
+  {"checkpoint":"overlay","until":"Narrow sidebar","deviation":[{"file":"Q01-quiet-chrome","cells":495}],"fixture":"E.14/overlay/overlay"},
   {"keys":["escape"]},
   {"checkpoint":"escaped","fixture":"E.14/overlay/escaped"}
  ],

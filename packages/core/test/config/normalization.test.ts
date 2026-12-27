@@ -465,6 +465,15 @@ describe("ConfigNormalize", () => {
     expect(Schema.decodeUnknownSync(Info)(result.encoded).mcp?.servers?.example?.codemode).toBeUndefined()
   })
 
+  test.each([
+    { type: "local", command: ["example"] },
+    { type: "remote", url: "https://example.com/mcp" },
+  ])("preserves protocol for legacy $type MCP servers (#68432)", (server) => {
+    const result = normalized({ mcp: { example: { ...server, protocol: "legacy" } } })
+    expect(result.diagnostics).toEqual([])
+    expect(Schema.decodeUnknownSync(Info)(result.encoded).mcp?.servers?.example?.protocol).toBe("legacy")
+  })
+
   test("reads snake_case oauth keys on legacy remote MCP servers (#55335)", () => {
     const oauth = (value: Record<string, unknown>) =>
       Schema.decodeUnknownSync(Info)(
@@ -833,6 +842,34 @@ describe("ConfigNormalize", () => {
     expect(result.encoded.providers).not.toHaveProperty(["proxy", "settings", "setCacheKey"])
     expect(result.encoded.providers).not.toHaveProperty(["openai", "settings", "setCacheKey"])
     expect(result.encoded.providers).not.toHaveProperty(["untouched", "compatibility"])
+  })
+
+  test("drops V1 Copilot enterpriseUrl and variant disabled flags, which aren't provider options", () => {
+    const result = normalized({
+      provider: {
+        "github-copilot": {
+          options: { enterpriseUrl: "github.example.com" },
+          models: {
+            "gpt-5": { variants: { high: { disabled: true }, low: { disabled: false, reasoningEffort: "low" } } },
+          },
+        },
+      },
+    })
+    expect(result.encoded.providers).toMatchObject({
+      "github-copilot": {
+        settings: {},
+        models: {
+          "gpt-5": {
+            variants: [
+              { id: "high", settings: {} },
+              { id: "low", settings: { reasoningEffort: "low" } },
+            ],
+          },
+        },
+      },
+    })
+    expect(result.encoded.providers).not.toHaveProperty(["github-copilot", "settings", "enterpriseUrl"])
+    expect(JSON.stringify(result.encoded.providers)).not.toContain("disabled")
   })
 
   test("invalid legacy provider overlays skip only that provider", () => {

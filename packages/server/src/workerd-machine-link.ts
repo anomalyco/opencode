@@ -2,6 +2,7 @@ export * as WorkerdMachineLink from "./workerd-machine-link"
 
 import type { Identity } from "@opencode/core/machine/identity"
 import { Link } from "@opencode/core/machine/link"
+import { Mux } from "@opencode/core/machine/mux"
 import { Machines } from "@opencode/core/machine/machines"
 import { WorkerClient } from "@opencode/core/machine/worker-client"
 import { MACHINE_LINK_PATH } from "@opencode/protocol/groups/machine"
@@ -200,7 +201,7 @@ export const make = (options: Options = {}, fixed: Link.Fixed = {}) =>
         if (Option.isNone(saved)) return
         // Online before anything else this wake runs, as nothing is sent to resume it. Only a link upgraded with
         // machines on was ever saved; should they be off now, the socket is closed once that is known.
-        const link = yield* Link.resume(held.carrier, saved.value, fixed, { persist: held.keeper.persist })
+        const link = yield* Link.resume(held.carrier, saved.value, fixed, { persist: held.keeper.persist, budgets: Mux.WORKERD_BUDGETS })
         const machines = yield* Machines.Service
         yield* Effect.raceFirst(
           machines.connect(link.machine, { ...link.connection, busy: held.keeper.busy }),
@@ -216,7 +217,7 @@ export const make = (options: Options = {}, fixed: Link.Fixed = {}) =>
       state.acceptWebSocket(pair[1], [TAG])
       return Effect.gen(function* () {
         const held = yield* hibernating(pair[1])
-        const link = yield* Link.serve(held.carrier, fixed, { persist: held.keeper.persist }).pipe(
+        const link = yield* Link.serve(held.carrier, fixed, { persist: held.keeper.persist, budgets: Mux.WORKERD_BUDGETS }).pipe(
           Effect.ensuring(release),
         )
         const machines = yield* Machines.Service
@@ -297,8 +298,17 @@ export const make = (options: Options = {}, fixed: Link.Fixed = {}) =>
  * reconnects with a hello that lists its processes, which the home reconciles.
  */
 const keeper = (socket: HibernatableSocket, hold: (socket: HibernatableSocket, busy: boolean) => void) => {
-  const at: { state?: Link.Resumable; busy: boolean } = { busy: false }
-  const write = () => attach(socket, at.busy ? undefined : at.state)
+  const at: { state?: Link.Resumable; busy: boolean; cleared: boolean } = { busy: false, cleared: false }
+  const write = () => {
+    const next = at.busy ? undefined : at.state
+    if (!next) {
+      if (at.cleared) return
+      at.cleared = true
+      clearAttachment(socket)
+      return
+    }
+    at.cleared = !attach(socket, next)
+  }
   return {
     persist: (state: Link.Resumable | undefined) => {
       at.state = state
@@ -313,20 +323,21 @@ const keeper = (socket: HibernatableSocket, hold: (socket: HibernatableSocket, b
 }
 
 /**
- * Saves a link's state in its socket's attachment, or clears it, in the same synchronous step as each change to the
+ * Saves a link's state in its socket's attachment (returning false and clearing it if it does not fit) in the same synchronous step as each change to the
  * link's ciphers: workerd hibernates only between events, so the attachment it keeps never holds a nonce already used. A
  * Durable Object that is evicted rather than hibernated loses its sockets with it, so nothing older is ever resumed.
  * The hello is kept without its processes and peer links: a link is saved only while its machine has none, and an
  * attachment holds at most 2,048 bytes. Should it still not fit, the attachment is cleared and a wake closes the socket.
  */
-const attach = (socket: HibernatableSocket, state: Link.Resumable | undefined) => {
-  if (!state) return clearAttachment(socket)
+const attach = (socket: HibernatableSocket, state: Link.Resumable) => {
   const hello = { ...Struct.omit(state.hello, ["processes", "links"]), processes: [] }
   const value = encodeAttachment({ v: 1, ...state, hello })
   try {
     socket.serializeAttachment(value)
+    return true
   } catch {
     clearAttachment(socket)
+    return false
   }
 }
 
@@ -344,7 +355,7 @@ export const serve = (socket: Socket, release: Effect.Effect<unknown>, fixed: Li
       return release
     })
     return Effect.gen(function* () {
-      const link = yield* Link.serve(yield* carrier(socket), fixed).pipe(Effect.ensuring(once))
+      const link = yield* Link.serve(yield* carrier(socket), fixed, { budgets: Mux.WORKERD_BUDGETS }).pipe(Effect.ensuring(once))
       const machines = yield* Machines.Service
       yield* machines.connect(link.machine, link.connection)
     }).pipe(Effect.ensuring(once), Effect.ignore, Effect.scoped)

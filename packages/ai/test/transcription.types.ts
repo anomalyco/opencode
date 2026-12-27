@@ -2,7 +2,7 @@ import type { Stream } from "effect"
 import { Media } from "../src/effect.js"
 import {
   Transcription,
-  TranscriptionModel,
+  type TranscriptionModel,
   type TranscriptionEvent,
   type TranscriptionOptions,
 } from "../src/transcription.js"

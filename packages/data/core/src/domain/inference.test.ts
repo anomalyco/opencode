@@ -1,3 +1,4 @@
+import { Database } from "bun:sqlite"
 import { describe, expect, test } from "bun:test"
 import {
   buildRetentionQueries,
@@ -15,6 +16,7 @@ import {
   statProvider,
 } from "./model-normalization"
 import { catalogIdentity } from "./catalog-identity"
+import { rowsFromAggregates } from "./model"
 
 describe("inference stat normalization", () => {
   test("normalizes model suffixes used by router/provider variants", () => {
@@ -112,6 +114,9 @@ describe("inference stat normalization", () => {
       { model: "omen-alpha", provider: "unknown", eligibleUsers: 12 },
     ])
     ;[
+      ["crux-alpha-free", "crux-alpha"],
+      ["opencode/crux-alpha-free", "crux-alpha"],
+      ["opencode-go/crux-alpha", "crux-alpha"],
       ["opencode-go/union-alpha", "union-alpha"],
       ["opencode/union-alpha", "union-alpha"],
       ["tinsel-alpha-free", "tinsel-alpha"],
@@ -155,7 +160,7 @@ describe("inference stat normalization", () => {
     expect(RETIRED_STAT_MODELS).not.toContain("step-5-preview")
   })
 
-  test("rolls Hy4 flash Free traffic up under Hy4 flash and Tencent", () => {
+  test("rolls Hy4 flash Free traffic up under Hy4 flash and splits Hy4.1 flash at the rename", () => {
     ;[
       "hy4-flash-free",
       "opencode/hy4-flash-free",
@@ -163,13 +168,27 @@ describe("inference stat normalization", () => {
       "OPENCODE-GO/HY4-FLASH-FREE:global",
     ].forEach((model) => {
       expect(statModel(model, "")).toBe("hy4-flash")
+      expect(statModel(model, "", "2026-12-24T02:59:59Z")).toBe("hy4-flash")
+      expect(statModel(model, "", "2026-12-24T03:00:00Z")).toBe("hy4.1-flash")
       expect(statProvider(model, "", "unknown")).toBe("tencent")
 
-      const row = { ...aggregate(model, "unknown"), provider_model: "tencent/hy4-flash" }
-      expect(toModelAggregate(row)).toMatchObject([{ model: "hy4-flash", provider: "tencent", requests: 1 }])
-      expect(toProviderAggregate(row)).toMatchObject([{ provider: "tencent", requests: 1 }])
+      const before = {
+        ...aggregate(model, "unknown"),
+        provider_model: "tencent/hy4-flash",
+        started_at: "2026-12-24T02:59:00Z",
+      }
+      expect(toModelAggregate(before)).toMatchObject([{ model: "hy4-flash", provider: "tencent", requests: 1 }])
+      const after = {
+        ...aggregate(model, "unknown"),
+        provider_model: "tencent/hy4-flash",
+        started_at: "2026-12-24T03:01:00Z",
+      }
+      expect(toModelAggregate(after)).toMatchObject([{ model: "hy4.1-flash", provider: "tencent", requests: 1 }])
+      expect(toProviderAggregate(before)).toMatchObject([{ provider: "tencent", requests: 1 }])
     })
     expect(modelAuthor("hy4-flash")).toBe("tencent")
+    expect(modelAuthor("hy4.1-flash")).toBe("tencent")
+    expect(statModel("hy4.1-flash", "")).toBe("hy4.1-flash")
     expect(modelAuthor("step-5")).toBe("stepfun")
   })
 
@@ -266,7 +285,7 @@ describe("inference stat normalization", () => {
   })
 
   test("uses catalog labs in SQL and retains them in aggregate conversion", () => {
-    const catalog = catalogIdentity({
+    const labs = catalogIdentity({
       models: { "meituan/longcat-2.5-preview": {}, "cohere/north-mini-code": {}, "zhipuai/glm-5.3": {} },
       providers: {
         opencode: {
@@ -278,6 +297,7 @@ describe("inference stat normalization", () => {
         },
       },
     })
+    const catalog = { ...labs, zen: ["north-mini-code"] }
     const [query] = buildStatsQueries(
       new Date("2026-09-27"),
       new Date("2026-09-28"),
@@ -367,13 +387,17 @@ describe("inference stat normalization", () => {
     queries.forEach((query) => {
       expect(query).toContain("WHERE lower(model) NOT IN ('alpha-gpt-next')")
       expect(query).toContain(
-        "CASE\n      WHEN lower(model) IN ('exo', 'frantic-ferret', 'iceman', 'iceman-contributor', 'omen-alpha', 'pulse-alpha', 'seaglass-alpha', 'tidepool-alpha', 'tinsel-alpha', 'union-alpha') THEN 'unknown'\n",
+        "CASE\n      WHEN lower(model) IN ('crux-alpha', 'exo', 'frantic-ferret', 'iceman', 'iceman-contributor', 'omen-alpha', 'pulse-alpha', 'seaglass-alpha', 'tidepool-alpha', 'tinsel-alpha', 'union-alpha') THEN 'unknown'\n",
       )
+      expect(query).toContain("= 'opencode/crux-alpha' THEN 'crux-alpha'")
       expect(query).toContain("= 'opencode-go/union-alpha' THEN 'union-alpha'")
       expect(query).toContain("= 'opencode/union-alpha' THEN 'union-alpha'")
       expect(query).toContain("= 'opencode/tinsel-alpha' THEN 'tinsel-alpha'")
       expect(query).toContain("= 'hungerg' THEN 'step-5'")
       expect(query).toContain("= 'deepseek-flash' THEN 'deepseek-v4.1-flash'")
+      expect(query).toContain(
+        "IN ('hy4-flash', 'opencode-go/hy4-flash', 'opencode/hy4-flash') AND started_at >= '2026-12-24T03:00:00Z' THEN 'hy4.1-flash'",
+      )
     })
     expect(queries[0]).toContain("'week' AS grain")
     expect(queries[0]).toContain("'2026-W33' AS period_key")
@@ -441,7 +465,87 @@ describe("inference stat normalization", () => {
     expect(
       buildRetentionQueries(new Date("2026-08-10T00:00:00.000Z"), new Date("2026-08-31T00:00:00.000Z"), source)[0]
         ?.query,
-    ).toContain("AND product IN ('go', 'go-plus', 'go-teams')")
+    ).toContain("product IN ('go', 'go-plus', 'go-teams')")
+  })
+
+  test("applies the public Zen listing before model aliases and Free naming rules", () => {
+    const source = { namespace: "inference", table: "generation", dataset: "zen" }
+    const catalog = { offerings: new Map(), models: new Map(), zen: ["model-a", "model's-id"] }
+    const start = new Date("2026-12-07")
+    const end = new Date("2026-12-21")
+    using db = new Database(":memory:")
+    db.run(`CREATE TABLE requests (product TEXT, payment_source TEXT, model_requested TEXT, model_tier TEXT);
+      INSERT INTO requests VALUES
+        ('standard', 'balance', 'model-a', 'zen'),
+        ('standard', 'balance', 'model''s-id', 'zen'),
+        ('standard', 'balance', 'model-b', 'zen'),
+        ('standard', 'balance', 'model-a-free', 'zen'),
+        ('standard', 'free', 'model-c-free', 'free'),
+        ('go', 'balance', 'model-d', 'go'),
+        ('custom', 'byok', 'model-a', 'free');`)
+
+    // Run the generated source filters without the R2-specific aggregate functions.
+    const admitted = (query: string) => {
+      const filter = query.slice(query.indexOf("WHERE event_type"), query.indexOf("AND __ingest_ts"))
+      return db
+        .query(
+          `SELECT model_requested FROM (
+        SELECT rowid AS position, *, 'generation.completed' AS event_type, 'inference' AS source,
+          '2026-12-07' AS started_at, 1 AS attempts FROM requests
+      ) ${filter} ORDER BY position`,
+        )
+        .values()
+        .flat()
+    }
+    const usage = buildStatsQueries(start, new Date("2026-12-08"), source, catalog)
+    expect(usage).toHaveLength(4)
+    for (const query of usage) expect(admitted(query)).toEqual(["model-a", "model's-id", "model-c-free", "model-d"])
+    const [retention] = buildRetentionQueries(start, end, source, catalog)
+    expect(admitted(retention.query)).toEqual(["model-a", "model's-id", "model-d"])
+    const [missing] = buildRetentionQueries(start, end, source)
+    expect(admitted(missing.query)).toEqual(["model-d"])
+  })
+
+  test("admits paid Zen to daily and weekly usage and geography while excluding custom and BYOK", () => {
+    const queries = buildStatsQueries(
+      new Date("2026-12-15T00:00Z"),
+      new Date("2026-12-16T00:00Z"),
+      {
+        namespace: "inference",
+        table: "generation",
+        dataset: "zen",
+        hiddenModels: ["hidden"],
+      },
+      { offerings: new Map(), models: new Map(), zen: ["model-a"] },
+    )
+    expect(queries).toHaveLength(4)
+    for (const query of queries) {
+      expect(query).toContain("OR (product = 'standard' AND payment_source = 'balance')")
+      expect(query).toContain("WHEN paid_zen THEN 'Zen'")
+      expect(query).toContain("COALESCE(payment_source, '') <> 'byok'")
+      expect(query).toContain("COALESCE(product, '') <> 'custom'")
+      expect(query).toContain("WHERE lower(model) NOT IN ('alpha-gpt-next', 'hidden')")
+      expect(query).not.toContain("tier <> 'Zen'")
+    }
+    for (const usage of [queries[0], queries[2]]) {
+      expect(usage).toContain("COALESCE(tier, 'all') AS tier")
+      expect(usage).toContain("(provider, model),\n  (provider)")
+    }
+  })
+
+  test("ranks the combined rollup without resumming distinct users and sessions across products", () => {
+    const model = aggregate("gpt-test", "openai")
+    const rows = rowsFromAggregates(
+      [
+        { ...model, tier: "Go", requests: "20" },
+        { ...model, tier: "Free", requests: "30" },
+        { ...model, tier: "Zen", requests: "50" },
+        { ...model, tier: "all", requests: "100", unique_users: "2", sessions: "2" },
+      ].flatMap((item) => toModelAggregate(item)),
+    )
+    expect(rows).toHaveLength(4)
+    expect(rows.find((row) => row.tier === "all")).toMatchObject({ requests: 100, unique_users: 2, sessions: 2 })
+    expect(rows.find((row) => row.tier === "Zen")).toMatchObject({ requests: 50, rank_by_requests: 1 })
   })
 
   test("builds complete week-over-week retention queries", () => {
@@ -454,20 +558,29 @@ describe("inference stat normalization", () => {
     expect(queries).toHaveLength(2)
     queries.forEach(({ query }) => {
       expect(query).toContain("= 'deepseek-flash' THEN 'deepseek-v4.1-flash'")
+      expect(query).toContain(
+        "IN ('hy4-flash', 'opencode-go/hy4-flash', 'opencode/hy4-flash') AND started_at >= '2026-12-24T03:00:00Z' THEN 'hy4.1-flash'",
+      )
     })
     expect(queries.map((query) => query.cohortDates)).toEqual([["2026-08-10"], ["2026-08-17"]])
-    expect(queries[0]?.query).toContain("AND product IN ('go', 'go-plus', 'go-teams')")
+    expect(queries[0]?.query).toContain(
+      "AND (product IN ('go', 'go-plus', 'go-teams') OR (product = 'standard' AND payment_source = 'balance'))",
+    )
+    expect(queries[0]?.query).toContain("AND COALESCE(payment_source, '') <> 'byok'")
     expect(queries[0]?.query).toContain("AND lower(model) NOT IN ('alpha-gpt-next')")
     expect(queries[0]?.query).toContain(
-      "CASE\n      WHEN lower(model) IN ('exo', 'frantic-ferret', 'iceman', 'iceman-contributor', 'omen-alpha', 'pulse-alpha', 'seaglass-alpha', 'tidepool-alpha', 'tinsel-alpha', 'union-alpha') THEN 'unknown'\n",
+      "CASE\n      WHEN lower(model) IN ('crux-alpha', 'exo', 'frantic-ferret', 'iceman', 'iceman-contributor', 'omen-alpha', 'pulse-alpha', 'seaglass-alpha', 'tidepool-alpha', 'tinsel-alpha', 'union-alpha') THEN 'unknown'\n",
     )
     expect(queries[0]?.query).toContain("= 'opencode-go/union-alpha' THEN 'union-alpha'")
     expect(queries[0]?.query).toContain("= 'opencode/union-alpha' THEN 'union-alpha'")
     expect(queries[0]?.query).toContain("COUNT(*) AS model_requests")
     expect(queries[0]?.query).toContain("SUM(model_requests) AS total_requests")
     expect(queries[0]?.query).toContain("MAX(model_requests) AS max_model_requests")
-    expect(queries[0]?.query).toContain("GROUP BY cohort_date, user_key")
+    expect(queries[0]?.query).toContain("(activity_week, product_tier, user_key, provider, model)")
+    expect(queries[0]?.query).toContain("(activity_week, user_key, provider, model)")
+    expect(queries[0]?.query).toContain("GROUP BY cohort_date, tier, user_key")
     expect(queries[0]?.query).toContain("INNER JOIN user_totals")
+    expect(queries[0]?.query).toContain("model_usage.tier = user_totals.tier")
     expect(queries[0]?.query).toContain("model_usage.model_requests = user_totals.max_model_requests")
     expect(queries[0]?.query).toContain("user_totals.total_requests >= 10")
     expect(queries[0]?.query).toContain(
@@ -483,7 +596,9 @@ describe("inference stat normalization", () => {
     expect(queries[1]?.query).toContain("started_at < '2026-08-31T00:00:00.000Z'")
     expect(queries[0]?.query).toContain("LEFT JOIN returned ON primary_models.user_key = returned.user_key")
     expect(queries[0]?.query).toContain("primary_models.cohort_date = returned.cohort_date")
-    expect(queries[0]?.query).toContain("'Go' AS tier")
+    expect(queries[0]?.query).toContain("(activity_week, product_tier, user_key)")
+    expect(queries[0]?.query).toContain("(activity_week, user_key)")
+    expect(queries[0]?.query).toContain("primary_models.tier = returned.tier")
     expect(queries[0]?.query).toContain("COUNT(*) AS eligible_users")
     expect(queries[0]?.query).toContain("LIMIT 10000")
   })

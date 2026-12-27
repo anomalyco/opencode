@@ -1,0 +1,10 @@
+[package]
+name = "terminal-rune-shim"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+publish = false
+description = "Minimal pure-Rust rune-core shim (FxHashMap and host-fed monotonic clock) for terminal.wasm"
+
+[dependencies]
+rustc-hash = "2"

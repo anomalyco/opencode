@@ -2,13 +2,16 @@ export * as CodeModeSnapshots from "./snapshots.js"
 
 import { Context, Duration, Effect, Layer, Option, Schema } from "effect"
 
-/** What a suspended run saves beside its program: the build it ran on, its run and session, and its call rows. */
+/** What a suspended run saves beside its program: its run state format, its run and session, and its call rows. */
 export const Header = Schema.Struct({
+  /** The run state format, which a resume must match. Builds before it saved their OpenCode version here instead. */
   fingerprint: Schema.String,
   runID: Schema.String,
   sessionID: Schema.String,
   /** Opaque run state: step rows, the call.key -> row map and diff baselines. */
   state: Schema.Json,
+  /** Whether `bytes` holds a suspended REPL session snapshot. */
+  repl: Schema.optionalKey(Schema.Boolean),
 })
 
 export type Header = typeof Header.Type

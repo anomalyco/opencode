@@ -20,11 +20,11 @@
  "steps": [
   {"checkpoint":"session","until":"1 shell","fixture":"E.13b/tab-click/session"},
   {"click":[73,28]},
-  {"checkpoint":"shell","until":"bun run build","fixture":"E.13b/tab-click/shell"},
+  {"checkpoint":"shell","until":"bun run build","deviation":[{"file":"X04-subagents-view","cells":2712}],"fixture":"E.13b/tab-click/shell"},
   {"click":[8,19]},
-  {"checkpoint":"subagents","until":"show inactive","fixture":"E.13b/tab-click/subagents"},
+  {"checkpoint":"subagents","until":"show inactive","deviation":[{"file":"X04-subagents-view","cells":2712}],"fixture":"E.13b/tab-click/subagents"},
   {"click":[17,19]},
-  {"checkpoint":"shell-again","until":"bun run build","fixture":"E.13b/tab-click/shell-again"}
+  {"checkpoint":"shell-again","until":"bun run build","deviation":[{"file":"X04-subagents-view","cells":2712}],"fixture":"E.13b/tab-click/shell-again"}
  ],
  "requests": {
   "writes": [],

@@ -5,6 +5,7 @@ pub mod editor;
 pub mod editor_context;
 pub mod external_editor;
 pub mod history;
+pub mod media;
 pub mod metadata;
 pub mod r#move;
 pub mod paste;

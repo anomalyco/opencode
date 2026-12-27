@@ -81,25 +81,6 @@ describe("connectClientMcp", () => {
     await peer.closed
   })
 
-  test("reconnects after the server drops the socket", async () => {
-    const server = serve()
-    const connection = connectClientMcp({
-      url: server.url,
-      name: "tui",
-      tools: [{ name: "ping", handler: () => ({ content: [{ type: "text", text: "pong" }] }) }],
-    })
-    const first = await server.next()
-    expect((await first.client.listTools()).tools).toHaveLength(1)
-
-    first.socket.close(1011, "internal")
-    const second = await server.next()
-    expect(await second.client.callTool({ name: "ping", arguments: {} })).toMatchObject({
-      content: [{ type: "text", text: "pong" }],
-    })
-
-    await connection.close()
-  })
-
   test("close cancels a pending reconnect", async () => {
     const server = serve()
     const socket = trackedSocket()

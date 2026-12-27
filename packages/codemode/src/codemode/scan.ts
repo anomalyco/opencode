@@ -1,4 +1,4 @@
-import type { AnyNode, BlockStatement, ModuleDeclaration, Pattern, Program, Statement } from "acorn"
+import type { AnyNode, ModuleDeclaration, Pattern, Program, Statement } from "acorn"
 import { Result } from "effect"
 import type { Diagnostic } from "./codemode.js"
 import { diagnostic } from "./diagnostic.js"
@@ -10,7 +10,7 @@ import { formatLocation, moduleName, parseProgram } from "psychoscript/effect"
  */
 export function scanTools(code: string): Result.Result<ReadonlyArray<string>, Diagnostic> {
   if (code.trim().length === 0) return Result.fail({ kind: "ParseError", message: "Code cannot be empty." })
-  const parsed = parseProgram(code)
+  const parsed = parseProgram(code, { typescript: true })
   if (!parsed.ok) return Result.fail(diagnostic(parsed.error))
   return scanProgram(parsed.program, []).pipe(Result.map((scanned) => scanned.tools))
 }
@@ -37,7 +37,7 @@ export function scanProgram(
   const referenced = new Map<string, GlobalUse[]>()
   const localUses = new Map<Set<string>, Map<string, Set<string | undefined>>>()
   const modules = new Set<string>()
-  const scopes: Array<Set<string>> = [collectScope(program, true)]
+  const scopes: Array<Set<string>> = [collectScope(program.body, true)]
   const ancestors: Array<AnyNode> = []
 
   // A binding may be referenced in a closure before its initializer appears in the walk.
@@ -119,10 +119,15 @@ export function scanProgram(
     }
 
     const pushedScope = enterNodeScope(node)
-    if (pushedScope) scopes.push(pushedScope)
     ancestors.push(node)
+    // A switch's discriminant is evaluated outside the scope its cases share.
+    const outer = node.type === "SwitchStatement" ? visit(node.discriminant) : undefined
+    if (pushedScope) scopes.push(pushedScope)
 
-    const error = visitChildren(node, visit)
+    const error =
+      node.type === "SwitchStatement"
+        ? (outer ?? node.cases.reduce<Diagnostic | undefined>((found, item) => found ?? visit(item), undefined))
+        : visitChildren(node, visit)
 
     ancestors.pop()
     if (pushedScope) scopes.pop()
@@ -263,36 +268,36 @@ function enterNodeScope(node: AnyNode): Set<string> | undefined {
     if (node.id) names.add(node.id.name)
     for (const param of node.params) collectPattern(param, names)
     if (node.body.type === "BlockStatement") {
-      for (const name of collectScope(node.body, true)) names.add(name)
+      for (const name of collectScope(node.body.body, true)) names.add(name)
     }
     return names
   }
-  if (node.type === "BlockStatement") return collectScope(node, false)
+  if (node.type === "BlockStatement") return collectScope(node.body, false)
+  // All cases of a switch share one lexical scope; a static block is function-like, so its `var`s stay inside it.
+  if (node.type === "SwitchStatement") return collectScope(node.cases.flatMap((c) => c.consequent), false)
+  if (node.type === "StaticBlock") return collectScope(node.body, true)
   if (node.type === "CatchClause") {
     const names = new Set<string>()
     if (node.param) collectPattern(node.param, names)
     return names
   }
-  if (node.type === "ForStatement" && node.init?.type === "VariableDeclaration" && node.init.kind !== "var") {
+  const loopHead =
+    node.type === "ForStatement"
+      ? node.init
+      : node.type === "ForInStatement" || node.type === "ForOfStatement"
+        ? node.left
+        : undefined
+  if (loopHead?.type === "VariableDeclaration" && loopHead.kind !== "var") {
     const names = new Set<string>()
-    for (const decl of node.init.declarations) collectPattern(decl.id, names)
-    return names
-  }
-  if (
-    (node.type === "ForInStatement" || node.type === "ForOfStatement") &&
-    node.left.type === "VariableDeclaration" &&
-    node.left.kind !== "var"
-  ) {
-    const names = new Set<string>()
-    for (const decl of node.left.declarations) collectPattern(decl.id, names)
+    for (const decl of loopHead.declarations) collectPattern(decl.id, names)
     return names
   }
   return undefined
 }
 
-function collectScope(container: Program | BlockStatement, includeVar: boolean): Set<string> {
+function collectScope(body: ReadonlyArray<Statement | ModuleDeclaration>, includeVar: boolean): Set<string> {
   const names = new Set<string>()
-  for (const statement of container.body) {
+  for (const statement of body) {
     if (statement.type === "ImportDeclaration") {
       for (const specifier of statement.specifiers) names.add(specifier.local.name)
     }
@@ -302,7 +307,7 @@ function collectScope(container: Program | BlockStatement, includeVar: boolean):
       for (const decl of statement.declarations) collectPattern(decl.id, names)
     }
   }
-  if (includeVar) collectNestedVars(container.body, names)
+  if (includeVar) collectNestedVars(body, names)
   return names
 }
 
@@ -312,7 +317,8 @@ function collectNestedVars(statements: ReadonlyArray<Statement | ModuleDeclarati
     if (
       node.type === "FunctionDeclaration" ||
       node.type === "FunctionExpression" ||
-      node.type === "ArrowFunctionExpression"
+      node.type === "ArrowFunctionExpression" ||
+      node.type === "StaticBlock"
     ) {
       return
     }

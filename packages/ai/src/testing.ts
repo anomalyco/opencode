@@ -136,7 +136,7 @@ const make = (options: LayerOptions) =>
   })
 
 /** Provides one shared implementation under `AI` (text only; media groups are not implemented) and the test-control tag. */
-export const testLayer = (options: LayerOptions = {}) =>
+export const layer = (options: LayerOptions = {}) =>
   Layer.effectContext(
     Effect.map(make(options), (test) => Context.make(AI.Service, TestAI.make(test)).pipe(Context.add(Test, test))),
   )

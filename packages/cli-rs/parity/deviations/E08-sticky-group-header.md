@@ -22,6 +22,8 @@ Rust (`Stuck` in `crates/tui/src/routes/session/grouping.rs`, `update_stuck` and
 - "Collapse group" (`session.group.collapse`, in `crates/tui/src/routes/session/scroll.rs`) does what the click does,
   from the command palette. It is listed only while the line shows and has no key, since key names come from
   `packages/tui/src/config/keybind.ts`.
+- An open compaction (X05-compaction-fold-graduated) sticks and closes the same way. Its copy has the rule on both
+  sides, as its line does.
 
 Reason: to close a long group from inside it, which TypeScript cannot do. The web app pins an open group's trigger
 under the timeline header the same way (`packages/session-ui/src/components/message-part.css`,

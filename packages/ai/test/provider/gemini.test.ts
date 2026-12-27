@@ -11,7 +11,6 @@ import {
   ToolDefinition,
   Usage,
   MediaPart,
-  LanguageModel,
 } from "../../src/effect.js"
 import { Auth } from "../../src/route/auth.js"
 import { compileRequest } from "../../src/route/client.js"
@@ -21,6 +20,7 @@ import { it } from "../lib/effect.js"
 import { dynamicResponse, fixedResponse } from "../lib/http.js"
 import { sseEvents, sseRaw } from "../lib/sse.js"
 import { generateResponse } from "../lib/response.js"
+import { languageModel } from "../lib/model.js"
 
 const geminiApi = Gemini.api.with({
   baseURL: "https://generativelanguage.test/v1beta/",
@@ -28,7 +28,7 @@ const geminiApi = Gemini.api.with({
   metadataKey: "google",
 })
 
-const geminiModel = (id: string) => LanguageModel.make({ id, provider: "google", api: geminiApi })
+const geminiModel = (id: string) => languageModel({ id, provider: "google", api: geminiApi })
 
 const model = geminiModel("gemini-2.5-flash")
 
@@ -1229,7 +1229,7 @@ describe("Gemini route", () => {
       )
 
       expect(error).toBeInstanceOf(AIError)
-      expect(error.reason).toMatchObject({ _tag: "InvalidProviderOutput" })
+      expect(error.reason).toMatchObject({ _tag: "InvalidOutput" })
       expect(error.message).toContain("Invalid google/generate-content stream event")
     }),
   )
@@ -1856,14 +1856,18 @@ describe("Gemini route", () => {
       ]) {
         const event = { candidates: [{ finishReason: raw, finishMessage: "Provider detail" }], responseId: "failure" }
         const error = yield* ai.generate(request).pipe(Effect.provide(fixedResponse(sseEvents(event))), Effect.flip)
+        const recoverable =
+          raw === "MALFORMED_RESPONSE" || raw === "MALFORMED_FUNCTION_CALL" || raw === "UNEXPECTED_TOOL_CALL"
         expect(error).toMatchObject({
           _tag: "AI.Error",
-          reason: { _tag: "InvalidProviderOutput", body: JSON.stringify(event), http: { status: 200 } },
+          reason: {
+            _tag: recoverable ? "Provider" : "InvalidOutput",
+            body: JSON.stringify(event),
+            http: { status: 200 },
+          },
           message: `Gemini stopped with ${raw}`,
         })
-        expect(error.isRetryable).toBe(
-          raw === "MALFORMED_RESPONSE" || raw === "MALFORMED_FUNCTION_CALL" || raw === "UNEXPECTED_TOOL_CALL",
-        )
+        expect(error.isRetryable).toBe(recoverable)
       }
     }),
   )
@@ -1951,7 +1955,7 @@ describe("Gemini route", () => {
         .pipe(Effect.provide(fixedResponse(sseRaw("data: {not json}"))), Effect.flip)
 
       expect(error).toBeInstanceOf(AIError)
-      expect(error.reason).toMatchObject({ _tag: "InvalidProviderOutput" })
+      expect(error.reason).toMatchObject({ _tag: "InvalidOutput" })
       expect(error.message).toContain("Invalid google/generate-content stream event")
     }),
   )
@@ -2192,7 +2196,7 @@ describe("Gemini response continuation", () => {
       const server = scripted([{ dropped: chunks(text("Partial")) }])
       const error = yield* ai.generate(continuedRequest).pipe(Effect.provide(server.layer), Effect.flip)
 
-      expect(error.reason._tag).toBe("Transport")
+      expect(error.reason._tag).toBe("Network")
       expect(server.bodies).toHaveLength(1)
     }),
   )
@@ -2222,7 +2226,7 @@ describe("Gemini response continuation", () => {
       yield* TestClock.adjust("1 second")
       const error = yield* Fiber.join(fiber)
 
-      expect(error.reason).toMatchObject({ _tag: "Transport", code: "Timeout" })
+      expect(error.reason).toMatchObject({ _tag: "Timeout" })
       expect(server.bodies).toHaveLength(1)
     }),
   )
@@ -2233,10 +2237,146 @@ describe("Gemini response continuation", () => {
       const error = yield* ai.generate(continuedRequest).pipe(Effect.provide(server.layer), Effect.flip)
 
       expect(error).toMatchObject({
-        reason: { _tag: "InvalidProviderOutput", http: { status: 200 } },
+        reason: { _tag: "InvalidOutput", http: { status: 200 } },
         message: "Gemini continued the response without a token",
       })
       expect(server.bodies).toHaveLength(1)
+    }),
+  )
+
+  it.effect("ignores an empty continuation token", () =>
+    Effect.gen(function* () {
+      const emptyContinuation = scripted([
+        sseEvents(text("Partial"), continuation("")),
+        sseEvents(text(" DONE", { finishReason: "STOP" })),
+      ])
+      const continuationError = yield* ai
+        .generate(continuedRequest)
+        .pipe(Effect.provide(emptyContinuation.layer), Effect.flip)
+
+      expect(continuationError).toMatchObject({
+        reason: { _tag: "InvalidOutput", http: { status: 200 } },
+        message: "Gemini continued the response without a token",
+      })
+      expect(emptyContinuation.bodies).toHaveLength(1)
+
+      const emptyDrop = scripted([
+        { dropped: chunks(text("Partial", { continuationToken: "" })) },
+        sseEvents(text(" DONE", { finishReason: "STOP" })),
+      ])
+      const dropError = yield* ai.generate(continuedRequest).pipe(Effect.provide(emptyDrop.layer), Effect.flip)
+
+      expect(dropError.reason._tag).toBe("Network")
+      expect(emptyDrop.bodies).toHaveLength(1)
+    }),
+  )
+
+  it.effect("stops when a continuation hop repeats its own start token", () =>
+    Effect.gen(function* () {
+      const server = scripted([
+        sseEvents(text("A"), continuation("repeat")),
+        sseEvents(continuation("repeat")),
+        sseEvents(text("B", { finishReason: "STOP" })),
+      ])
+      const error = yield* ai.generate(continuedRequest).pipe(Effect.provide(server.layer), Effect.flip)
+
+      expect(server.bodies.map((body) => body.continuationToken)).toEqual([undefined, "repeat"])
+      expect(error.reason).toMatchObject({
+        _tag: "Provider",
+        problem: "incomplete-stream",
+        message: "Gemini continued the response with a repeated token",
+      })
+      expect(error.isRetryable).toBe(true)
+    }),
+  )
+
+  it.effect("reconnects three times without progress on drops and surfaces the last disconnect", () =>
+    Effect.gen(function* () {
+      const stalled = sseEvents(text("", { continuationToken: "repeat" }))
+      const server = scripted([
+        sseEvents(continuation("repeat")),
+        { dropped: chunks(text("", { continuationToken: "repeat" })) },
+        stalled,
+        { dropped: chunks(text("", { continuationToken: "repeat" })) },
+        stalled,
+        sseEvents(text("DONE", { finishReason: "STOP" })),
+      ])
+      const error = yield* ai.generate(continuedRequest).pipe(Effect.provide(server.layer), Effect.flip)
+
+      expect(server.bodies.map((body) => body.continuationToken)).toEqual([
+        undefined,
+        "repeat",
+        "repeat",
+        "repeat",
+        "repeat",
+      ])
+      expect(error.reason).toMatchObject({
+        _tag: "Provider",
+        problem: "incomplete-stream",
+        message: expect.stringContaining("connection reset"),
+      })
+      expect(error.isRetryable).toBe(true)
+    }),
+  )
+
+  it.effect("stops after three EOF reconnects without advancing the token", () =>
+    Effect.gen(function* () {
+      const stalled = sseEvents(text("", { continuationToken: "repeat" }))
+      const server = scripted([
+        sseEvents(continuation("repeat")),
+        stalled,
+        stalled,
+        stalled,
+        stalled,
+        sseEvents(text("DONE", { finishReason: "STOP" })),
+      ])
+      const error = yield* ai.generate(continuedRequest).pipe(Effect.provide(server.layer), Effect.flip)
+
+      expect(server.bodies.map((body) => body.continuationToken)).toEqual([
+        undefined,
+        "repeat",
+        "repeat",
+        "repeat",
+        "repeat",
+      ])
+      expect(error.reason).toMatchObject({
+        _tag: "Provider",
+        problem: "incomplete-stream",
+        message: "Gemini stream ended without advancing its continuation token",
+      })
+      expect(error.isRetryable).toBe(true)
+    }),
+  )
+
+  it.effect("resets the reconnect budget after a new checkpoint and keeps advancing tokens", () =>
+    Effect.gen(function* () {
+      const stall = (token: string) => sseEvents(text("", { continuationToken: token }))
+      const server = scripted([
+        sseEvents(continuation("t1")),
+        stall("t1"),
+        { dropped: chunks(text("", { continuationToken: "t1" })) },
+        stall("t1"),
+        sseEvents(text("A", { continuationToken: "t2" })),
+        stall("t2"),
+        stall("t2"),
+        stall("t2"),
+        sseEvents(text("B", { finishReason: "STOP" })),
+      ])
+      const response = yield* generateResponse(continuedRequest).pipe(Effect.provide(server.layer))
+
+      expect(server.bodies.map((body) => body.continuationToken)).toEqual([
+        undefined,
+        "t1",
+        "t1",
+        "t1",
+        "t1",
+        "t2",
+        "t2",
+        "t2",
+        "t2",
+      ])
+      expect(response.text).toBe("AB")
+      expect(response.finish).toEqual({ reason: "stop", raw: "STOP" })
     }),
   )
 

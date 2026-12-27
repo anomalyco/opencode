@@ -1,8 +1,9 @@
+import { internal } from "../src/api-internal.js"
 import { describe, expect, test } from "bun:test"
 import { Effect, Schema, Stream } from "effect"
 import {
   ai,
-  LanguageModel,
+  type LanguageModel,
   StreamEvent,
   Message,
   tool,
@@ -26,6 +27,7 @@ import { OpenAI } from "../src/providers/openai.js"
 import { planToolUpdates, type ToolUpdate } from "../src/tool-updates.js"
 import { it, testEffect } from "./lib/effect.js"
 import { dynamicResponse } from "./lib/http.js"
+import { languageModel } from "./lib/model.js"
 
 const defineTool = (name: string, description = `${name} tool`) =>
   ToolDefinition.make({ name, description, inputSchema: { type: "object" } })
@@ -46,7 +48,7 @@ const ALL: ReadonlyArray<ToolUpdate> = ["add", "remove", "replace"]
 const updates = (list: ReadonlyArray<ToolUpdate>) => ({ tools: { updates: list } })
 
 const anthropic = (id: string, list?: ReadonlyArray<ToolUpdate>) =>
-  LanguageModel.make({
+  languageModel({
     id,
     provider: "anthropic",
     api: AnthropicMessages.api.with({
@@ -58,7 +60,7 @@ const anthropic = (id: string, list?: ReadonlyArray<ToolUpdate>) =>
   })
 
 const openai = (id: string, list?: ReadonlyArray<ToolUpdate>) =>
-  LanguageModel.make({
+  languageModel({
     id,
     provider: "openai",
     api: OpenAIResponses.api.with({
@@ -70,7 +72,7 @@ const openai = (id: string, list?: ReadonlyArray<ToolUpdate>) =>
     capabilities: list === undefined ? undefined : updates(list),
   })
 
-const chat = LanguageModel.make({
+const chat = languageModel({
   id: "gpt-4.1-mini",
   provider: "openai",
   api: OpenAIChat.api.with({
@@ -81,7 +83,7 @@ const chat = LanguageModel.make({
   capabilities: updates(ALL),
 })
 
-const gemini = LanguageModel.make({
+const gemini = languageModel({
   id: "gemini-3.5-flash",
   provider: "google",
   api: Gemini.api.with({
@@ -296,7 +298,7 @@ describe("leading declaration", () => {
 })
 
 describe("ai.loop", () => {
-  const loopIt = testEffect(TestLLM.testLayer())
+  const loopIt = testEffect(TestLLM.layer())
 
   loopIt.effect("runs an executable tool added mid-conversation and not one removed later", () =>
     Effect.gen(function* () {
@@ -339,11 +341,12 @@ describe("protocol wrappers", () => {
     const wrapped = gatewayProtocol(AnthropicMessages.protocol, {
       id: "gateway-anthropic",
       prepare: (request) => Effect.succeed({ request, body: {} }),
+      nativeKeys: [],
     })
     expect(wrapped.toolUpdates).toBe(AnthropicMessages.protocol.toolUpdates)
 
     const vertex = GoogleVertex.googleVertex({ accessToken: "test", location: "global", project: "test" })
-    expect(vertex.model("claude-opus-5", { api: "messages" }).api.protocol.toolUpdates).toBe(
+    expect(internal(vertex.model("claude-opus-5", { api: "messages" }).api).protocol.toolUpdates).toBe(
       AnthropicMessages.protocol.toolUpdates,
     )
   })
@@ -548,7 +551,7 @@ describe("Anthropic Messages tool updates", () => {
       ] as const) {
         const request = ai.request({ model: opus5, tools: [read, edit], messages })
         const compiled = yield* compileRequest(request)
-        const prepared = yield* prepareTransport(compiled.model.api, compiled.body, request)
+        const prepared = yield* prepareTransport(internal(compiled.model.api), compiled.body, request)
         expect(prepared.request.headers["anthropic-beta"]!.split(",").includes("inline-tools-2026-09-15")).toBe(
           expected,
         )
@@ -817,7 +820,7 @@ describe("OpenAI Responses tool updates", () => {
         inputSchema: { type: "object", properties: { code: { type: "string" } }, required: ["code"] },
         freeform: { type: "text" },
       })
-      const model = LanguageModel.update(astra, { capabilities: { tools: { updates: ALL, freeform: ["text"] } } })
+      const model = languageModel({ ...astra, capabilities: { tools: { updates: ALL, freeform: ["text"] } } })
       const prepared = yield* compileRequest(
         ai.request({
           model,
@@ -832,7 +835,7 @@ describe("OpenAI Responses tool updates", () => {
       )
       const plain = yield* compileRequest(
         ai.request({
-          model: LanguageModel.update(openai("gpt-6-astra"), { capabilities: { tools: { freeform: ["text"] } } }),
+          model: languageModel({ ...openai("gpt-6-astra"), capabilities: { tools: { freeform: ["text"] } } }),
           tools: [read, run],
           prompt: "x",
         }),
@@ -844,7 +847,13 @@ describe("OpenAI Responses tool updates", () => {
         tools: [plain.body.tools?.[1]],
       })
       expect(plain.body.tools?.[1]?.type).toBe("custom")
-      expect(prepared.body.input[4]).toEqual({ type: "custom_tool_call", call_id: "call_1", name: "run", input: "ls" })
+      expect(prepared.body.input[4]).toEqual({
+        type: "custom_tool_call",
+        call_id: "call_1",
+        name: "run",
+        input: "ls",
+        status: "completed",
+      })
     }),
   )
 

@@ -63,6 +63,22 @@ describe("api response output", () => {
     expect(written.join("")).toBe('{"ok":true}' + EOL)
   })
 
+  test("writes binary output byte for byte", async () => {
+    const output = new PassThrough()
+    const written: Buffer[] = []
+    output.on("data", (chunk: Buffer) => written.push(chunk))
+    await writeBody(new Response(new Uint8Array([0x00, 0x01, 0xff])).body, output, false)
+    expect([...Buffer.concat(written)]).toEqual([0x00, 0x01, 0xff])
+  })
+
+  test("writes text without a final newline unchanged when not adding one", async () => {
+    const output = new PassThrough()
+    const written: string[] = []
+    output.on("data", (chunk: Buffer) => written.push(chunk.toString()))
+    await writeBody(new Response("no final newline").body, output, false)
+    expect(written.join("")).toBe("no final newline")
+  })
+
   test("stops reading a stream that never ends once the output closes", async () => {
     const output = new PassThrough()
     const cancelled = Promise.withResolvers<void>()

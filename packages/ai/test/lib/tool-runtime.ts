@@ -1,3 +1,4 @@
+import { addUsage } from "../../src/loop.js"
 import { Effect, Stream } from "effect"
 import { protocolStream } from "./response.js"
 import {
@@ -134,22 +135,4 @@ const appendText = (
     return
   }
   content.push({ type, text, native })
-}
-
-const addUsage = (left: Usage | undefined, right: Usage | undefined): Usage | undefined => {
-  if (!left) return right
-  if (!right) return left
-  const sum = (key: keyof Usage) =>
-    typeof left[key] !== "number" && typeof right[key] !== "number"
-      ? undefined
-      : ((left[key] as number | undefined) ?? 0) + ((right[key] as number | undefined) ?? 0)
-  return {
-    inputTokens: sum("inputTokens"),
-    outputTokens: sum("outputTokens"),
-    nonCachedInputTokens: sum("nonCachedInputTokens"),
-    cacheReadInputTokens: sum("cacheReadInputTokens"),
-    cacheWriteInputTokens: sum("cacheWriteInputTokens"),
-    reasoningTokens: sum("reasoningTokens"),
-    totalTokens: sum("totalTokens"),
-  } as Usage
 }

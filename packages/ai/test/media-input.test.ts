@@ -50,7 +50,7 @@ describe("Media.make", () => {
   })
 
   test("rejects strings that are not base64", () => {
-    expect(() => Media.make("./photo.png", "image/png")).toThrow("Media.file")
+    expect(() => Media.make("./photo.png", "image/png")).toThrow("ai.file")
   })
 
   test("matches the data URL scheme in any case", () => {

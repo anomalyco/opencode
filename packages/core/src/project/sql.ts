@@ -1,5 +1,5 @@
 import type { EffectDrizzleSqlite } from "../database/drizzle.js"
-import { isNotNull, isNull, ne, or } from "drizzle-orm"
+import { isNotNull, isNull, ne, notLike, or } from "drizzle-orm"
 import { sqliteTable, text, integer, primaryKey } from "drizzle-orm/sqlite-core"
 import { absoluteArrayColumn, absoluteColumn } from "../database/path.js"
 import { Timestamps } from "../database/schema.sql.js"
@@ -28,6 +28,9 @@ export const ProjectTable = sqliteTable("project", {
   commands: text({ mode: "json" }).$type<{ start?: string }>(),
 })
 
+/** Scratch folders back sessions but are not user-managed projects. */
+export const visibleProject = notLike(ProjectTable.id, "scratch-%")
+
 /** @deprecated Use WorktreeTable from worktree/sql instead. */
 export const ProjectDirectoryTable = sqliteTable(
   "project_directory",
@@ -49,11 +52,12 @@ export const ProjectDirectoryTable = sqliteTable(
 export function upsertProject(
   db: DatabaseClient | Transaction,
   project: { readonly id: ProjectSchema.ID; readonly canonical: AbsolutePath; readonly vcs?: ProjectSchema.Vcs },
+  local = true,
 ) {
   const vcs = project.vcs?.type
-  return db
-    .insert(ProjectTable)
-    .values({ id: project.id, worktree: project.canonical, vcs, sandboxes: [] })
+  const insert = db.insert(ProjectTable).values({ id: project.id, worktree: project.canonical, vcs, sandboxes: [] })
+  if (!local) return insert.onConflictDoNothing().run()
+  return insert
     .onConflictDoUpdate({
       target: ProjectTable.id,
       set: { vcs: vcs ?? null },

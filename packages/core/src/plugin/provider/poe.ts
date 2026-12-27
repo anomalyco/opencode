@@ -1,12 +1,9 @@
 import { define } from "@opencode/plugin/effect/plugin"
-import { Clock, Deferred, Effect, Exit, Option, Schema } from "effect"
+import { Clock, Effect, Option, Schema } from "effect"
 import { HttpClient, HttpClientRequest, HttpClientResponse } from "effect/http"
-import type { ServerResponse } from "node:http"
 import { Credential } from "../../credential.js"
 import { Integration } from "../../integration.js"
 import { OauthLoopback } from "../../oauth/loopback.js"
-import { OauthCallbackPage } from "../../oauth/page.js"
-import { OauthRedirect } from "../../oauth/redirect.js"
 
 const integrationID = Integration.ID.make("poe")
 const methodID = Integration.MethodID.make("browser")
@@ -42,71 +39,27 @@ export const PoePlugin = define({
           ),
         authorize: () =>
           Effect.gen(function* () {
-            const { verifier, challenge } = yield* OauthLoopback.pkce()
-            const state = Buffer.from(crypto.getRandomValues(new Uint8Array(32))).toString("base64url")
-            // `response` is the browser's pending callback request; a pasted redirect has none.
-            const callback = yield* Deferred.make<{ code: string; response?: ServerResponse }, Error>()
-            const { port } = yield* OauthLoopback.listenLoopback({
-              port: 0,
-              closeConnections: true,
-              handler: (request, response) => {
-                const url = new URL(request.url ?? "/", "http://127.0.0.1")
-                if (request.method !== "GET" || url.pathname !== "/callback") {
-                  response.writeHead(404).end()
-                  return
-                }
-                const error = callbackError(url.searchParams, state)
-                if (error) {
-                  response
-                    .writeHead(400, { "Content-Type": "text/html" })
-                    .end(
-                      cancelled(url.searchParams, state)
-                        ? OauthCallbackPage.cancelled({ provider: "Poe" })
-                        : OauthCallbackPage.error(error, { provider: "Poe" }),
-                    )
-                  Deferred.doneUnsafe(callback, Exit.fail(new Error(error)))
-                  return
-                }
-                if (
-                  !Deferred.doneUnsafe(callback, Exit.succeed({ code: url.searchParams.get("code") ?? "", response }))
-                )
-                  response.writeHead(409).end("OAuth callback already received")
-              },
+            const flow = yield* OauthLoopback.codeFlow({
+              provider: "Poe",
+              error: callbackError,
+              cancelled,
             })
-            const redirect = `http://127.0.0.1:${port}/callback`
             return {
               mode: "auto" as const,
               url: `${issuer}/oauth/authorize?${new URLSearchParams({
                 response_type: "code",
                 client_id: clientID,
-                redirect_uri: redirect,
+                redirect_uri: flow.redirect,
                 scope: "apikey:create",
-                code_challenge: challenge,
+                code_challenge: flow.challenge,
                 code_challenge_method: "S256",
-                state,
+                state: flow.state,
               }).toString()}`,
               instructions: "Complete authorization in your browser. This window will close automatically.",
-              callback: Effect.gen(function* () {
-                const request = yield* Deferred.await(callback)
-                const respond = (error?: string) => OauthLoopback.answer(request.response, "Poe", error)
-                return yield* exchangeCode(http, { code: request.code, redirect, verifier }).pipe(
-                  Effect.tap(() => respond()),
-                  Effect.tapError((error) => respond(error.message)),
-                  // Bun's server.closeAllConnections() leaves an unanswered callback response pending.
-                  Effect.onInterrupt(() => Effect.sync(() => request.response?.destroy())),
-                )
-              }),
-              // Not `OauthRedirect.submit`: a pasted redirect also has to pass Poe's issuer check.
-              submit: (pasted: string) =>
-                OauthRedirect.pasted(pasted, state).pipe(
-                  Effect.flatMap((result) => {
-                    const error = callbackError(result.params, state)
-                    return error
-                      ? Deferred.fail(callback, new Error(error))
-                      : Deferred.succeed(callback, { code: result.params.get("code") ?? "" })
-                  }),
-                  Effect.asVoid,
-                ),
+              callback: flow.callback((received) =>
+                exchangeCode(http, { code: received.code, redirect: flow.redirect, verifier: flow.verifier }),
+              ),
+              submit: flow.submit,
             }
           }),
       })

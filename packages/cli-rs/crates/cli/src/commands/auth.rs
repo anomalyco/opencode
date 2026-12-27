@@ -20,7 +20,8 @@ use opencode_api::generated::{
     IntegrationOauthStatusInput, LocationQueryInput, SessionMessageShellExit,
 };
 use opencode_api::js::{UrlError, number_to_string, parse_number, parse_url};
-use opencode_ui::form;
+use opencode_local::paths::Paths;
+use opencode_tui_ui::form;
 use opencode_util::{bail, err, error};
 use serde_json::{Value, json};
 
@@ -50,7 +51,7 @@ fn caught(result: error::Result<()>) -> error::Result<()> {
     if error.is::<Exit>() {
         return Err(error);
     }
-    eprintln!("{}", opencode_ui::terminal_text(&error_message(&error)));
+    eprintln!("{}", opencode_tui_ui::terminal_text(&error_message(&error)));
     Err(Exit(1).into())
 }
 
@@ -161,7 +162,7 @@ fn list(context: &Context, args: &AuthListArgs) -> error::Result<()> {
         .iter()
         .map(|(integration, source, kind)| format!("{}{}{kind}", pad_end(integration, width), pad_end(source, 28)))
         .collect();
-    print(&opencode_ui::terminal_text(&(lines.join("\n") + "\n")))
+    print(&opencode_tui_ui::terminal_text(&(lines.join("\n") + "\n")))
 }
 
 fn export(context: &Context, args: &AuthExportArgs) -> error::Result<()> {
@@ -419,6 +420,12 @@ fn account(context: &Context, args: &AuthAccountArgs, action: Action) -> error::
         }
     };
     progress.start(start);
+    if action == Action::Logout {
+        // Credentials are global, so removal runs in the global config Location; its plugins must be loaded for a
+        // sign-in method to revoke the credential remotely first.
+        let directory = Some(Paths::from_env()?.config.to_string_lossy().into_owned());
+        server.run(super::client::wait_for_plugins(server.client(), Some(LocationQueryInput { directory })));
+    }
     let result = server.run(async {
         match action {
             Action::Logout => {
@@ -884,6 +891,9 @@ pub(super) fn oauth_login(
     };
     progress.stop("Authorization started");
     prompt::log::info(&attempt.instructions);
+    if let Some(notice) = &attempt.notice {
+        prompt::log::info(notice);
+    }
     prompt::log::info(&attempt.url);
     if prompt::is_interactive() {
         // Best effort: without a browser opener, the URL is printed above.
@@ -1463,7 +1473,7 @@ impl std::fmt::Display for IntegrationChoice {
 /// label, ID, or category. Enter on an empty match asks again.
 pub(super) fn select_integration(choices: Vec<IntegrationChoice>, kind: &str) -> error::Result<String> {
     // `render_picker` draws the labels and hints itself, so they lose their control characters here.
-    let clean = |text: &str| opencode_ui::terminal_text(text).into_owned();
+    let clean = |text: &str| opencode_tui_ui::terminal_text(text).into_owned();
     let options = choices
         .into_iter()
         .map(|choice| IntegrationChoice {

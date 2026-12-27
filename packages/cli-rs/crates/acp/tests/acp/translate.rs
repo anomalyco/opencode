@@ -2,8 +2,8 @@ use opencode_acp::translate::{self, Event, Output, StartKind, Terminal, TurnCont
 use serde_json::{Value, json};
 
 use crate::wire::{
-    assert_matches, background_shell, child_created, delivered, durable_event, failed, shell_notice, step_ended,
-    succeeded, text_delta, tool_called, tool_failed, tool_progress, tool_started, tool_succeeded, usage,
+    assert_matches, background_shell, child_created, delivered, durable_event, failed, reasoning_delta, shell_notice,
+    step_ended, succeeded, text_delta, tool_called, tool_failed, tool_progress, tool_started, tool_succeeded, usage,
 };
 
 const ROOT: &str = "ses_root";
@@ -123,6 +123,80 @@ fn turn_translation() {
                 text_delta(ROOT, "msg_ok", "accepted", 0),
             ]),
             json!({ "updates": [{ "sessionUpdate": "agent_message_chunk", "messageId": "msg_ok" }] }),
+        ),
+        (
+            "sends text and reasoning delivered only in their ended snapshots",
+            false,
+            live(vec![
+                durable_event(
+                    "session.reasoning.ended",
+                    json!({ "sessionID": ROOT, "assistantMessageID": "msg_a", "ordinal": 0, "text": "think" }),
+                ),
+                durable_event(
+                    "session.text.ended",
+                    json!({ "sessionID": ROOT, "assistantMessageID": "msg_a", "ordinal": 1, "text": "answer" }),
+                ),
+            ]),
+            json!({ "updates": [
+                { "sessionUpdate": "agent_thought_chunk", "messageId": "msg_a:reasoning:0", "content": { "text": "think" } },
+                { "sessionUpdate": "agent_message_chunk", "messageId": "msg_a", "content": { "text": "answer" } },
+            ] }),
+        ),
+        (
+            "sends only what an ended snapshot adds beyond the streamed deltas",
+            false,
+            live(vec![
+                text_delta(ROOT, "msg_a", "ans", 0),
+                durable_event(
+                    "session.text.ended",
+                    json!({ "sessionID": ROOT, "assistantMessageID": "msg_a", "ordinal": 0, "text": "answer" }),
+                ),
+                reasoning_delta(ROOT, "msg_a", "think", 1),
+                durable_event(
+                    "session.reasoning.ended",
+                    json!({ "sessionID": ROOT, "assistantMessageID": "msg_a", "ordinal": 1, "text": "think" }),
+                ),
+            ]),
+            json!({ "updates": [
+                { "sessionUpdate": "agent_message_chunk", "messageId": "msg_a", "content": { "text": "ans" } },
+                { "sessionUpdate": "agent_message_chunk", "messageId": "msg_a", "content": { "text": "wer" } },
+                { "sessionUpdate": "agent_thought_chunk", "messageId": "msg_a:reasoning:1", "content": { "text": "think" } },
+            ] }),
+        ),
+        (
+            "ignores empty and rewritten ended snapshots and separates shared ordinals",
+            false,
+            live(vec![
+                text_delta(ROOT, "msg_a", "same", 0),
+                reasoning_delta(ROOT, "msg_a", "thi", 0),
+                durable_event(
+                    "session.text.ended",
+                    json!({ "sessionID": ROOT, "assistantMessageID": "msg_a", "ordinal": 0, "text": "same" }),
+                ),
+                durable_event(
+                    "session.reasoning.ended",
+                    json!({ "sessionID": ROOT, "assistantMessageID": "msg_a", "ordinal": 0, "text": "think" }),
+                ),
+                text_delta(ROOT, "msg_b", "draft", 0),
+                durable_event(
+                    "session.text.ended",
+                    json!({ "sessionID": ROOT, "assistantMessageID": "msg_b", "ordinal": 0, "text": "revised" }),
+                ),
+                durable_event(
+                    "session.text.ended",
+                    json!({ "sessionID": ROOT, "assistantMessageID": "msg_c", "ordinal": 0, "text": "" }),
+                ),
+                durable_event(
+                    "session.reasoning.ended",
+                    json!({ "sessionID": ROOT, "assistantMessageID": "msg_c", "ordinal": 0, "text": "" }),
+                ),
+            ]),
+            json!({ "updates": [
+                { "sessionUpdate": "agent_message_chunk", "messageId": "msg_a", "content": { "text": "same" } },
+                { "sessionUpdate": "agent_thought_chunk", "messageId": "msg_a:reasoning:0", "content": { "text": "thi" } },
+                { "sessionUpdate": "agent_thought_chunk", "messageId": "msg_a:reasoning:0", "content": { "text": "nk" } },
+                { "sessionUpdate": "agent_message_chunk", "messageId": "msg_b", "content": { "text": "draft" } },
+            ] }),
         ),
         (
             "ends a length-limited step with max_tokens",

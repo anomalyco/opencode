@@ -3,7 +3,7 @@ import {
   AI,
   ai,
   CompactionPart,
-  LanguageModel,
+  type LanguageModel,
   StreamEvent,
   type LLMRequest,
   Message,
@@ -13,7 +13,8 @@ import { OpenAI } from "../../src/providers/openai.js"
 import { Azure } from "../../src/providers/azure.js"
 import { XAI } from "../../src/providers/xai.js"
 import { Anthropic } from "../../src/providers/anthropic.js"
-import { OpenAICompatibleResponses } from "../../src/providers/openai-compatible-responses.js"
+import { OpenAICompatible } from "../../src/providers/openai-compatible.js"
+import { languageModel } from "../lib/model.js"
 
 const openai = OpenAI.openai({
   apiKey: "test",
@@ -28,9 +29,9 @@ for (const model of [
   OpenAI.model("fixture", {}),
   Azure.model("fixture", { resourceName: "test" }),
   XAI.model("fixture", {}),
-  LanguageModel.update(openai, { api: openai.api.with({ baseURL: "https://fixture.test" }) }),
-  LanguageModel.update(openai, { options: { maxTokens: 100 } }),
-  LanguageModel.make(LanguageModel.input(openai)),
+  languageModel({ ...openai, api: openai.api.with({ baseURL: "https://fixture.test" }) }),
+  languageModel({ ...openai, options: { maxTokens: 100 } }),
+  languageModel(openai),
 ]) {
   ai.compact(ai.request({ model, prompt: "hello" }))
 }
@@ -44,7 +45,9 @@ const unsupported = {
   }),
   xaiChat: ai.request({ model: XAI.xai().model("fixture", { api: "chat-completions" }), prompt: "Hello" }),
   compatible: ai.request({
-    model: OpenAICompatibleResponses.openaiCompatibleResponses({ baseURL: "https://example.com" }).model("fixture"),
+    model: OpenAICompatible.openaiCompatible({ baseURL: "https://example.com" }).model("fixture", {
+      api: "responses",
+    }),
     prompt: "Hello",
   }),
 }
@@ -73,7 +76,7 @@ ai.compact({ ...switched, model: openai })
 ai.compact(
   // @ts-expect-error Replacing the API also replaces compaction capability.
   ai.request({
-    model: LanguageModel.update(openai, { api: Anthropic.anthropic().model("fixture").api }),
+    model: languageModel({ ...openai, api: Anthropic.anthropic().model("fixture").api }),
     prompt: "Hello",
   }),
 )

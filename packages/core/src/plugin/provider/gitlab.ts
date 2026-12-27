@@ -1,8 +1,7 @@
 import os from "os"
 import { App } from "../../app.js"
-import { Clock, Deferred, Effect, Equal, Exit, Option, Schema, Semaphore } from "effect"
+import { Clock, Effect, Equal, Option, Schema, Semaphore } from "effect"
 import { HttpClient, HttpClientRequest, HttpClientResponse } from "effect/http"
-import type { ServerResponse } from "node:http"
 import { define } from "@opencode/plugin/effect/plugin"
 import { Form } from "@opencode/schema/form"
 import type { DiscoveredWorkflowModel } from "gitlab-ai-provider"
@@ -11,8 +10,6 @@ import { Integration } from "../../integration.js"
 import { IntegrationConnection } from "../../integration/connection.js"
 import { Model } from "../../model.js"
 import { OauthLoopback } from "../../oauth/loopback.js"
-import { OauthCallbackPage } from "../../oauth/page.js"
-import { OauthRedirect } from "../../oauth/redirect.js"
 import { Provider } from "../../provider.js"
 import type { PluginInternal } from "../internal.js"
 import { credentialSettings, metadataSettings } from "./credential-settings.js"
@@ -46,13 +43,6 @@ const decodeError = Schema.decodeUnknownOption(
   ),
 )
 const discoveryTimeout = "10 seconds"
-// GitLab rotates the refresh token on every refresh, so concurrent refreshes of the same
-// credential (e.g. discovery in several Locations plus a request) must share one exchange.
-// Successful refreshes are kept briefly: a caller that read the credential just before the
-// rotated one was stored would otherwise spend the already-used refresh token again.
-const refreshing = new Map<string, { attempt: Deferred.Deferred<Credential.OAuth, Error>; until: number }>()
-const refreshRetention = 60_000
-
 export const GitLabPlugin = define({
   id: "opencode.provider.gitlab",
   effect: Effect.fn(function* (ctx) {
@@ -150,16 +140,13 @@ export const GitLabPlugin = define({
         refresh: (value) => {
           const instanceUrl = credentialInstanceUrl(value.metadata)
           const clientID = credentialClientID(value.metadata)
-          return singleFlight(
-            `${instanceUrl}\0${value.refresh}`,
-            exchange(
-              http,
-              instanceUrl,
-              clientID,
-              { grant_type: "refresh_token", refresh_token: value.refresh, redirect_uri: redirectURI },
-              describeRefreshFailure,
-            ).pipe(Effect.flatMap((tokens) => credential(instanceUrl, clientID, tokens))),
-          )
+          return exchange(
+            http,
+            instanceUrl,
+            clientID,
+            { grant_type: "refresh_token", refresh_token: value.refresh, redirect_uri: redirectURI },
+            describeRefreshFailure,
+          ).pipe(Effect.flatMap((tokens) => credential(instanceUrl, clientID, tokens)))
         },
         // Revoking the refresh token also revokes the access tokens issued with it.
         revoke: (value) =>
@@ -201,41 +188,13 @@ export const GitLabPlugin = define({
                     ` scope (not marked "Confidential"), then set GITLAB_OAUTH_CLIENT_ID to its application ID.`,
                 ),
               )
-            const { verifier, challenge } = yield* OauthLoopback.pkce()
-            const state = Buffer.from(crypto.getRandomValues(new Uint8Array(32))).toString("base64url")
-
-            // `response` is the browser's pending callback request; a pasted redirect has none.
-            const callback = yield* Deferred.make<{ code: string; response?: ServerResponse }, Error>()
-            yield* OauthLoopback.listenLoopback({
+            const flow = yield* OauthLoopback.codeFlow({
+              provider: "GitLab",
               port: callbackPort,
               host: callbackHost,
               // GitLab matches redirect_uri exactly, so the port cannot be ephemeral.
               inUse: (port) =>
                 `GitLab login needs local port ${port}, but it is already in use. Stop the process using that port and try again.`,
-              closeConnections: true,
-              handler: (request, response) => {
-                const url = new URL(request.url ?? "/", `http://${callbackHost}`)
-                if (request.method !== "GET" || url.pathname !== "/callback") {
-                  response.writeHead(404).end()
-                  return
-                }
-                const error = callbackError(url.searchParams, state)
-                if (error) {
-                  response
-                    .writeHead(400, { "Content-Type": "text/html" })
-                    .end(
-                      url.searchParams.get("state") === state && url.searchParams.get("error") === "access_denied"
-                        ? OauthCallbackPage.cancelled({ provider: "GitLab" })
-                        : OauthCallbackPage.error(error, { provider: "GitLab" }),
-                    )
-                  Deferred.doneUnsafe(callback, Exit.fail(new Error(error)))
-                  return
-                }
-                if (
-                  !Deferred.doneUnsafe(callback, Exit.succeed({ code: url.searchParams.get("code") ?? "", response }))
-                )
-                  response.writeHead(409).end("OAuth callback already received")
-              },
             })
 
             return {
@@ -244,35 +203,27 @@ export const GitLabPlugin = define({
                 client_id: clientID,
                 redirect_uri: redirectURI,
                 response_type: "code",
-                state,
+                state: flow.state,
                 scope: oauthScope,
-                code_challenge: challenge,
+                code_challenge: flow.challenge,
                 code_challenge_method: "S256",
               }).toString()}`,
               instructions: "Complete authorization in your browser. This window will close automatically.",
-              callback: Effect.gen(function* () {
-                const request = yield* Deferred.await(callback)
-                const respond = (error?: string) => OauthLoopback.answer(request.response, "GitLab", error)
-                return yield* exchange(
+              callback: flow.callback((received) =>
+                exchange(
                   http,
                   instanceUrl,
                   clientID,
                   {
                     grant_type: "authorization_code",
-                    code: request.code,
+                    code: received.code,
                     redirect_uri: redirectURI,
-                    code_verifier: verifier,
+                    code_verifier: flow.verifier,
                   },
                   describeGrantFailure,
-                ).pipe(
-                  Effect.flatMap((tokens) => credential(instanceUrl, clientID, tokens)),
-                  Effect.tap(() => respond()),
-                  Effect.tapError((error) => respond(error.message)),
-                  // Bun's server.closeAllConnections() leaves an unanswered callback response pending.
-                  Effect.onInterrupt(() => Effect.sync(() => request.response?.destroy())),
-                )
-              }),
-              submit: OauthRedirect.submit({ state, callback, received: (code) => ({ code }) }),
+                ).pipe(Effect.flatMap((tokens) => credential(instanceUrl, clientID, tokens))),
+              ),
+              submit: flow.submit,
             }
           }),
       })
@@ -464,34 +415,4 @@ function credential(instanceUrl: string, clientID: string, tokens: typeof Token.
       metadata: { instanceUrl, clientID },
     }),
   )
-}
-
-// Joins refreshes of the same refresh token onto one exchange. Successes are retained so callers
-// still holding the rotated token reuse the result; failures are dropped so the next caller retries.
-function singleFlight(key: string, effect: Effect.Effect<Credential.OAuth, Error>) {
-  return Effect.gen(function* () {
-    const now = yield* Clock.currentTimeMillis
-    refreshing.forEach((entry, entryKey) => {
-      if (entry.until < now) refreshing.delete(entryKey)
-    })
-    const existing = refreshing.get(key)
-    if (existing) return yield* Deferred.await(existing.attempt)
-    const attempt = Deferred.makeUnsafe<Credential.OAuth, Error>()
-    refreshing.set(key, { attempt, until: Number.POSITIVE_INFINITY })
-    return yield* effect.pipe(
-      Effect.onExit((exit) =>
-        Effect.map(Clock.currentTimeMillis, (settledAt) => {
-          if (Exit.isSuccess(exit)) refreshing.set(key, { attempt, until: settledAt + refreshRetention })
-          if (Exit.isFailure(exit)) refreshing.delete(key)
-          Deferred.doneUnsafe(attempt, exit)
-        }),
-      ),
-    )
-  })
-}
-
-function callbackError(params: URLSearchParams, state: string) {
-  if (params.get("state") !== state) return "Invalid OAuth state"
-  if (params.has("error")) return params.get("error_description") || params.get("error") || "Authorization denied"
-  return params.get("code")?.trim() ? undefined : "Missing authorization code"
 }

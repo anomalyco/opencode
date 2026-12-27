@@ -13,7 +13,7 @@ import { Provider } from "@opencode/core/provider"
 import { AbsolutePath } from "@opencode/core/schema"
 import { Session } from "@opencode/core/session"
 import { SessionEvent } from "@opencode/core/session/event"
-import { Clock, DateTime, Duration, Effect, Exit, Queue, Schema, Scope, Stream } from "effect"
+import { Clock, DateTime, Duration, Effect, Exit, Queue, Ref, Schema, Scope, Stream } from "effect"
 import { TestClock } from "effect/testing"
 import { it } from "../lib/effect"
 import { host } from "./host"
@@ -56,8 +56,14 @@ const run = Effect.fnUntraced(function* (
   ping = Duration.zero,
 ) {
   const warms: number[] = []
+  const archived = yield* Ref.make<DateTime.Utc | undefined>(undefined)
   const events = yield* Queue.unbounded<
-    SessionEvent.Execution.Succeeded | SessionEvent.Compaction.Failed | SessionEvent.Deleted
+    | SessionEvent.Execution.Succeeded
+    | SessionEvent.Execution.Failed
+    | SessionEvent.Compaction.Failed
+    | SessionEvent.Archived
+    | SessionEvent.Deleted
+    | SessionEvent.Moved
   >()
   const hooks = new Map<string, (input: SessionContext) => Effect.Effect<void>>()
   yield* WarmingPlugin.Plugin.effect(
@@ -70,7 +76,12 @@ const run = Effect.fnUntraced(function* (
       },
       event: { subscribe: () => Stream.fromQueue(events) },
       session: {
-        get: () => Effect.succeed(session),
+        get: () =>
+          Ref.get(archived).pipe(
+            Effect.map((time) =>
+              time ? Session.Info.make({ ...session, time: { ...session.time, archived: time } }) : session,
+            ),
+          ),
         generate: () =>
           Clock.currentTimeMillis.pipe(
             Effect.map((now) => {
@@ -101,6 +112,8 @@ const run = Effect.fnUntraced(function* (
   const send = hook("context")
   /** A compaction request being sent. */
   const compact = hook("compaction")
+  /** A generate request being sent. */
+  const generate = hook("generate")
   /** The turn ending. */
   const end = emit(
     Queue.offer(events, {
@@ -109,6 +122,16 @@ const run = Effect.fnUntraced(function* (
       durable,
       type: "session.execution.succeeded",
       data: { sessionID },
+    }),
+  )
+  /** The turn failing. */
+  const fail = emit(
+    Queue.offer(events, {
+      id: Event.ID.create(),
+      created: 0,
+      durable,
+      type: "session.execution.failed",
+      data: { sessionID, error: { type: "provider.error", message: "boom" } },
     }),
   )
   /** The compaction ending without a summary. */
@@ -121,13 +144,43 @@ const run = Effect.fnUntraced(function* (
       data: { sessionID, reason: "auto", error: { type: "compaction.failed", message: "no summary" } },
     }),
   )
+  const archive = Clock.currentTimeMillis.pipe(
+    Effect.flatMap((now) => Ref.set(archived, DateTime.makeUnsafe(now))),
+    Effect.andThen(
+      emit(
+        Queue.offer(events, {
+          id: Event.ID.create(),
+          created: 0,
+          durable,
+          type: "session.archived",
+          data: { sessionID },
+        }),
+      ),
+    ),
+  )
+  const unarchive = Ref.set(archived, undefined).pipe(Effect.andThen(Effect.yieldNow))
   const remove = emit(
     Queue.offer(events, { id: Event.ID.create(), created: 0, durable, type: "session.deleted", data: { sessionID } }),
   )
+  /** The session moving to `to`; the plugin instance's own Location is the test host's `/workspace`. */
+  const move = (to: string) =>
+    emit(
+      Queue.offer(events, {
+        id: Event.ID.create(),
+        created: 0,
+        durable,
+        type: "session.moved",
+        data: {
+          sessionID,
+          location: Location.Ref.make({ directory: AbsolutePath.make(to) }),
+          projectID: Project.ID.global,
+        },
+      }),
+    )
   /** One whole turn whose response ends right away. */
   const turn = send.pipe(Effect.andThen(end))
   const at = (minutes: number) => TestClock.setTime(minutes * 60_000).pipe(Effect.andThen(Effect.yieldNow))
-  return { warms, send, end, compact, compactionFailed, remove, turn, at }
+  return { warms, send, end, fail, compact, compactionFailed, generate, archive, unarchive, remove, move, turn, at }
 })
 
 describe("WarmingPlugin interval", () => {
@@ -149,9 +202,20 @@ describe("WarmingPlugin interval", () => {
     }),
   )
 
-  it.effect("keeps an explicit interval", () =>
+  for (const ttl of ["20m", "21m"] as const) {
+    it.effect(`skips auto warming when a ${ttl} cache covers the 20-minute window`, () =>
+      Effect.gen(function* () {
+        const warming = yield* run({ duration: "20 minutes" }, { ttl })
+        yield* warming.turn
+        for (const minutes of [18, 18.9, 20]) yield* warming.at(minutes)
+        expect(warming.warms).toEqual([])
+      }),
+    )
+  }
+
+  it.effect("keeps an explicit interval even when the cache outlives the window", () =>
     Effect.gen(function* () {
-      const warming = yield* run({ interval: "2 minutes" }, { ttl: "5m" })
+      const warming = yield* run({ interval: "2 minutes" }, { ttl: "1h" })
       yield* warming.turn
       for (const minutes of [2, 4]) yield* warming.at(minutes)
       expect(warming.warms).toEqual([2, 4])
@@ -290,6 +354,89 @@ describe("WarmingPlugin lifecycle", () => {
     }),
   )
 
+  it.effect("stops warming when execution fails, and resumes on the next request", () =>
+    Effect.gen(function* () {
+      const warming = yield* run(true)
+      yield* warming.turn
+      yield* warming.at(4)
+      yield* warming.send
+      yield* warming.fail
+      for (const minutes of [8, 12]) yield* warming.at(minutes)
+      expect(warming.warms).toEqual([4])
+      yield* warming.turn
+      for (const minutes of [16, 20]) yield* warming.at(minutes)
+      expect(warming.warms).toEqual([4, 16, 20])
+    }),
+  )
+
+  it.effect("does not ping when a request fails after the interval is due", () =>
+    Effect.gen(function* () {
+      const warming = yield* run(true, { ttl: "5m" })
+      yield* warming.send
+      yield* warming.at(4.5)
+      expect(warming.warms).toEqual([])
+      yield* warming.at(4.75)
+      yield* warming.fail
+      yield* warming.at(9)
+      expect(warming.warms).toEqual([])
+      yield* warming.generate
+      yield* warming.at(13.5)
+      expect(warming.warms).toEqual([13.5])
+    }),
+  )
+
+  it.effect("stops warming an archived session", () =>
+    Effect.gen(function* () {
+      const warming = yield* run(true)
+      yield* warming.turn
+      yield* warming.at(4)
+      yield* warming.archive
+      for (const minutes of [8, 12]) yield* warming.at(minutes)
+      expect(warming.warms).toEqual([4])
+    }),
+  )
+
+  it.effect("stops warming when archived while a request is running", () =>
+    Effect.gen(function* () {
+      const warming = yield* run(true, { ttl: "5m" })
+      yield* warming.send
+      yield* warming.archive
+      yield* warming.at(4.5)
+      yield* warming.end
+      yield* warming.at(9)
+      expect(warming.warms).toEqual([])
+    }),
+  )
+
+  it.effect("does not schedule warming for an archived session", () =>
+    Effect.gen(function* () {
+      const warming = yield* run(true)
+      yield* warming.archive
+      yield* warming.turn
+      yield* warming.compact
+      yield* warming.compactionFailed
+      yield* warming.generate
+      for (const minutes of [4, 8]) yield* warming.at(minutes)
+      expect(warming.warms).toEqual([])
+    }),
+  )
+
+  it.effect("does not auto-start warming on unarchive, and resumes on the next request", () =>
+    Effect.gen(function* () {
+      const warming = yield* run(true)
+      yield* warming.turn
+      yield* warming.at(4)
+      yield* warming.archive
+      yield* warming.at(8)
+      yield* warming.unarchive
+      for (const minutes of [12, 16]) yield* warming.at(minutes)
+      expect(warming.warms).toEqual([4])
+      yield* warming.turn
+      for (const minutes of [20, 24]) yield* warming.at(minutes)
+      expect(warming.warms).toEqual([4, 20, 24])
+    }),
+  )
+
   it.effect("stops warming a deleted session", () =>
     Effect.gen(function* () {
       const warming = yield* run(true)
@@ -298,6 +445,28 @@ describe("WarmingPlugin lifecycle", () => {
       yield* warming.remove
       for (const minutes of [8, 12]) yield* warming.at(minutes)
       expect(warming.warms).toEqual([4])
+    }),
+  )
+
+  it.effect("stops warming a session that moves to another location", () =>
+    Effect.gen(function* () {
+      const warming = yield* run(true)
+      yield* warming.turn
+      yield* warming.at(4)
+      yield* warming.move("/elsewhere")
+      for (const minutes of [8, 12]) yield* warming.at(minutes)
+      expect(warming.warms).toEqual([4])
+    }),
+  )
+
+  it.effect("keeps warming a session that moves to this location", () =>
+    Effect.gen(function* () {
+      const warming = yield* run(true)
+      yield* warming.turn
+      yield* warming.at(4)
+      yield* warming.move("/workspace")
+      for (const minutes of [8, 12]) yield* warming.at(minutes)
+      expect(warming.warms).toEqual([4, 8, 12])
     }),
   )
 

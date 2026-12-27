@@ -409,6 +409,8 @@ fn plugin_manager_toggles_checks_and_updates() {
     assert!(active(tui, "team.tui"));
     assert_eq!(activations(), 2);
 
+    // Wait for `GET /api/plugin` before moving down; `"disable enter"` appears for `team.tui` alone.
+    wait_for(&app, "team.plugins");
     app.press("down");
     app.press("down");
     wait_for(&app, "update ctrl+u");
@@ -462,7 +464,10 @@ fn pair_server(fails: bool) -> Answer {
                 "urls": ["http://127.0.0.1:4096/", "http://192.168.1.20:4096/"], "paths": { "tmp": "/tmp" },
             }),
         )),
-        "/api/pair" if fails => Some((503, json!({ "_tag": "ServiceUnavailable", "message": "Pairing is disabled" }))),
+        "/api/pair" if fails => {
+            let message = "Blocked by configuration policy: remote access is turned off";
+            Some((403, json!({ "_tag": "ForbiddenError", "message": message })))
+        }
         "/api/pair" => Some((200, json!({ "code": "XK7Q2M", "expires_in": 600 }))),
         _ => None,
     })

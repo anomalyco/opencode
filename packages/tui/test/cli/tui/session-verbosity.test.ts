@@ -208,7 +208,7 @@ test("execute counts its finished nested calls instead of itself", () => {
       metadata: {
         toolCalls: [
           { tool: "read", status: "completed" },
-          { tool: "read", status: "completed" },
+          { tool: "read", status: "interrupted" },
           { tool: "custom.lookup", status: "error" },
           { tool: "custom.slow", status: "running" },
         ],
@@ -270,6 +270,23 @@ test("until something finishes, the label is the first running item's status", (
     label: "Running edit…",
     active: true,
   })
+})
+
+test("a background subagent stays active while its child session runs", () => {
+  const message = assistant("a", [])
+  const subagent: SessionMessageAssistantTool = {
+    ...tool("t", "subagent"),
+    state: {
+      status: "completed",
+      input: {},
+      content: [{ type: "text", text: "ok" }],
+      metadata: { sessionID: "ses_child" },
+    },
+  }
+  const items = [{ message, part: subagent }]
+  expect(activitySummary(items, 0, true, (id) => id === "ses_child")).toEqual({ label: "", active: true })
+  expect(activitySummary(items, 0, true, () => false)).toEqual({ label: "1 tool", active: false })
+  expect(activitySummary(items, 0, true)).toEqual({ label: "1 tool", active: false })
 })
 
 test("busy labels depend only on the tool and whether it is still being prepared", () => {

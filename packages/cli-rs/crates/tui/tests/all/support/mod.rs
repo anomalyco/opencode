@@ -111,6 +111,32 @@ pub fn respond(status: u16, body: &Value) -> Response {
     }
 }
 
+/// v2.4.6 `session.message.list` over `messages`, oldest first: `limit` messages in `order` (newest first unless
+/// `asc`), or on from `cursor` in its order, with cursors past the page's first and last message. A cursor here is
+/// `<a|d>:<index>:<p|n>`: `next` lists on in the page's order, `previous` back toward the other end.
+pub fn message_page(messages: &[Value], limit: &str, order: &str, cursor: &str) -> Value {
+    let (len, limit) = (messages.len(), limit.parse().unwrap_or(50));
+    let parts: Vec<&str> = cursor.split(':').collect();
+    let asc = if cursor.is_empty() { order == "asc" } else { parts[0] == "a" };
+    let range = match parts[..] {
+        [_, at, direction] => {
+            let at: usize = at.parse().unwrap();
+            match asc == (direction == "n") {
+                true => (at + 1).min(len)..(at + 1 + limit).min(len),
+                false => at.saturating_sub(limit)..at,
+            }
+        }
+        _ if asc => 0..limit.min(len),
+        _ => len.saturating_sub(limit)..len,
+    };
+    let page: Vec<usize> = if asc { range.collect() } else { range.rev().collect() };
+    let cursor = |index: &usize, direction: &str| format!("{}:{index}:{direction}", if asc { "a" } else { "d" });
+    json!({
+        "data": page.iter().map(|index| messages[*index].clone()).collect::<Vec<_>>(),
+        "cursor": { "previous": page.first().map(|index| cursor(index, "p")), "next": page.last().map(|index| cursor(index, "n")) },
+    })
+}
+
 pub fn not_found() -> Reply {
     (404, json!({}))
 }
@@ -141,7 +167,6 @@ pub fn base(seen: &Seen, directory: &str) -> Reply {
             | "/api/skill"
             | "/api/reference",
         ) => (200, list(directory, json!([]))),
-        ("GET", _) if path.ends_with("/form") || path.ends_with("/permission") => (200, json!({ "data": [] })),
         ("GET", "/api/config") => (200, json!([])),
         // Report migration complete; a fixture 404 would produce an unrelated delayed toast.
         ("GET", "/api/experimental/migration/v1") => (200, json!({ "status": "completed" })),
@@ -196,14 +221,11 @@ pub fn test_session(id: &str, title: &str) -> Value {
 
 pub fn session_routes(session: &Value) -> Vec<memory::Route> {
     let path = format!("/api/session/{}", session["id"].as_str().unwrap());
-    let mut routes = vec![
+    vec![
         memory::Route::json("GET", &path, 200, &json!({ "data": session })),
         memory::Route::json("GET", &format!("{path}/message"), 200, &json!({ "data": [], "cursor": {} })),
-    ];
-    for list in ["inbox", "permission", "form"] {
-        routes.push(memory::Route::json("GET", &format!("{path}/{list}"), 200, &json!({ "data": [] })));
-    }
-    routes
+        memory::Route::json("GET", &format!("{path}/inbox"), 200, &json!({ "data": [] })),
+    ]
 }
 
 pub fn catalog_session() -> Value {
@@ -320,8 +342,10 @@ pub fn store(app: &App, client: Client, options: opencode_store::Options) -> ope
 }
 
 pub fn dark_app(width: u16, height: u16) -> TestApp {
-    let theme =
-        opencode_ui::theme::Catalog::default().load("opencode", opencode_ui::theme::ThemeMode::Dark).unwrap().theme;
+    let theme = opencode_tui_ui::theme::Catalog::default()
+        .load("opencode", opencode_tui_ui::theme::ThemeMode::Dark)
+        .unwrap()
+        .theme;
     TestApp::with_options(
         width,
         height,
@@ -383,7 +407,8 @@ pub fn bun_json(command: &mut std::process::Command, input: Option<&Value>) -> V
     drop(stdin);
     let output = child.wait_with_output().unwrap();
     assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
-    serde_json::from_str(String::from_utf8_lossy(&output.stdout).lines().last().unwrap_or_default()).unwrap()
+    serde_json::from_str(String::from_utf8_lossy(&output.stdout).lines().last().unwrap_or_default())
+        .unwrap_or_else(|error| panic!("invalid oracle JSON: {error}\n{}", String::from_utf8_lossy(&output.stderr)))
 }
 
 pub fn component_info(extra: Value) -> Info {
@@ -443,7 +468,8 @@ pub fn panel_diff(
 
 /// Run one reference configuration operation in `home`, or return `None` without the TypeScript test dependencies.
 pub fn ts_config(home: &Path, op: Value) -> Option<Value> {
-    let root = ts_root()?.canonicalize().unwrap();
+    // Strip Windows' verbatim prefix (`\\?\`), which Bun's ESM loader rejects on `import()`.
+    let root = opencode_util::path::realpath(&ts_root()?).unwrap();
     let mut results = bun_json(
         std::process::Command::new("bun")
             .arg("--cwd")
@@ -470,9 +496,8 @@ pub fn mount(width: u16, height: u16, deps: Deps) -> Harness {
 }
 
 /// [`mount`] with the plugin monitor's clock stopped, for rows that count views or compare frames: on a slow runner the
-/// real clock can make a built-in slow mid-row, which tells every plugin and draws its claims again, or puts a "Plugin
-/// is slow" toast over one of two frames (previews 44303912167 and 44312154568, Windows). A row that measures time sets
-/// its own clock.
+/// real clock can make a built-in slow mid-row, which tells every plugin and draws its claims again (preview
+/// 44312154568, Windows). A row that measures time sets its own clock.
 pub fn mount_still(width: u16, height: u16, deps: Deps) -> Harness {
     let harness = mount(width, height, deps);
     let now = std::time::Instant::now();
@@ -651,7 +676,12 @@ impl<H: std::ops::Deref<Target = Harness>> Mounted for H {
 
 fn switch_theme(harness: &impl Mounted, remount: bool) {
     let tui = harness.tui();
-    assert!(tui.theme.borrow_mut().set(SWITCHED));
+    {
+        let mut theme = tui.theme.borrow_mut();
+        assert!(theme.has(SWITCHED));
+        // Switch without persisting `cli.json`, so an async reload cannot wipe in-memory `Deps.config`.
+        theme.config_name(SWITCHED);
+    }
     tui.theme_changed();
     if remount {
         tui.navigate(Route::clone(&tui.route()));

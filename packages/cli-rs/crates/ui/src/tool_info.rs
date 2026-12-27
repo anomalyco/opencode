@@ -1,7 +1,8 @@
 //! One-line tool summaries shared by `run`, mini and the full TUI.
 
+use crate::locale::{string_width, truncate_width};
 use indexmap::IndexMap;
-use opencode_api_types::js::js_string;
+use opencode_api_types::js::{is_whitespace, js_string};
 pub use opencode_api_types::tool::*;
 use opencode_api_types::{SessionMessageAssistantTool, SessionMessageAssistantToolState, ToolContent};
 use opencode_util::json_object;
@@ -68,6 +69,7 @@ pub enum ExecuteStatus {
     Running,
     Completed,
     Error,
+    Interrupted,
 }
 
 /// One nested call of a code-mode `execute` tool, from its `toolCalls` metadata.
@@ -88,6 +90,7 @@ pub fn execute_calls(value: &Value) -> Vec<ExecuteCall> {
                 "running" => ExecuteStatus::Running,
                 "completed" => ExecuteStatus::Completed,
                 "error" => ExecuteStatus::Error,
+                "interrupted" => ExecuteStatus::Interrupted,
                 _ => return None,
             };
             Some(ExecuteCall {
@@ -103,9 +106,138 @@ pub fn execute_call_summary(call: &ExecuteCall) -> String {
     call_summary(&call.tool, call.input.iter().flatten())
 }
 
+/// `fitExecuteCallSummary`: [`execute_call_summary`] in `max_width` cells, keeping the host of each `http(s)` URL
+/// argument. It shortens URL paths to `/…/<last segment>` first, then the other arguments, and the URLs themselves
+/// last. A summary that fits, or has no URL argument, is unchanged.
+pub fn fit_execute_call_summary(call: &ExecuteCall, max_width: usize) -> String {
+    let full = execute_call_summary(call);
+    let Some(mut overflow) = string_width(&full).checked_sub(max_width).filter(|&over| over > 0 && max_width > 0)
+    else {
+        return full;
+    };
+    let mut args: Vec<_> = (call.input.iter().flatten())
+        .filter(|(_, value)| matches!(value, Value::String(_) | Value::Number(_) | Value::Bool(_)))
+        .map(|(key, value)| {
+            let value = collapse_whitespace(&js_string(value));
+            Arg { label: collapse_whitespace(key), url: parse_http_url(&value), value }
+        })
+        .collect();
+    if args.iter().all(|arg| arg.url.is_none()) {
+        return full;
+    }
+    trim(&mut args, Trim::UrlPath, &mut overflow);
+    trim(&mut args, Trim::Other, &mut overflow);
+    let url_width: usize = args.iter().filter(|arg| arg.url.is_some()).map(|arg| string_width(&arg.value)).sum();
+    if overflow > 0 && overflow < url_width {
+        trim(&mut args, Trim::UrlHost, &mut overflow);
+    }
+    let args: Vec<_> = args.iter().map(|arg| format!("{}={}", arg.label, arg.value)).collect();
+    format!("{} [{}]", call.tool, args.join(", "))
+}
+
+struct Arg {
+    label: String,
+    url: Option<HttpUrl>,
+    value: String,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Trim {
+    UrlPath,
+    Other,
+    UrlHost,
+}
+
+/// Shortens the URL arguments (`UrlPath` and `UrlHost`) or the others, in order, until nothing overflows. `UrlPath`
+/// keeps each URL's head and a separator; `Other` leaves values of up to 4 cells.
+fn trim(args: &mut [Arg], mode: Trim, overflow: &mut usize) {
+    for arg in args {
+        if *overflow == 0 || (mode == Trim::Other) == arg.url.is_some() {
+            continue;
+        }
+        let width = string_width(&arg.value);
+        let min = match (mode, &arg.url) {
+            (Trim::UrlPath, Some(url)) => {
+                let separator = if url.rest.starts_with('/') { 2 } else { usize::from(!url.rest.is_empty()) };
+                width.min(string_width(&url.head) + separator)
+            }
+            (Trim::Other, _) if width <= 4 => width,
+            _ => 1,
+        };
+        let limit = min.max(width.saturating_sub(*overflow));
+        if limit >= width {
+            continue;
+        }
+        let next = match &arg.url {
+            Some(url) => shorten_url(url, limit),
+            None => truncate_width(&arg.value, limit),
+        };
+        // Past zero, TypeScript's count goes negative and stops the trimming just as zero does.
+        *overflow = overflow.saturating_sub(width.saturating_sub(string_width(&next)));
+        arg.value = next;
+    }
+}
+
+/// `value.replace(/\s+/g, " ")`.
+fn collapse_whitespace(value: &str) -> String {
+    let mut collapsed = String::with_capacity(value.len());
+    for character in value.chars() {
+        if !is_whitespace(character) {
+            collapsed.push(character);
+        } else if !collapsed.ends_with(' ') {
+            collapsed.push(' ');
+        }
+    }
+    collapsed
+}
+
+/// An `http(s)` URL split after its authority, with any user info elided: `https://…@host` and the rest.
+struct HttpUrl {
+    head: String,
+    rest: String,
+}
+
+fn parse_http_url(value: &str) -> Option<HttpUrl> {
+    let trimmed = value.trim_matches(is_whitespace);
+    // `/^(https?:\/\/)([^/?#\\]+)/i`
+    let scheme = ["https://", "http://"]
+        .into_iter()
+        .find(|scheme| trimmed.get(..scheme.len()).is_some_and(|start| start.eq_ignore_ascii_case(scheme)))?
+        .len();
+    let authority = trimmed[scheme..].find(['/', '?', '#', '\\']).unwrap_or(trimmed.len() - scheme);
+    let url = opencode_api_types::js::parse_url(trimmed).ok()?;
+    if authority == 0 || !matches!(url.scheme(), "http" | "https") || url.host_str().is_none_or(str::is_empty) {
+        return None;
+    }
+    let (start, rest) = trimmed.split_at(scheme + authority);
+    let head = match start[scheme..].rfind('@') {
+        Some(at) => format!("{}…@{}", &start[..scheme], &start[scheme + at + 1..]),
+        None => start.to_owned(),
+    };
+    Some(HttpUrl { head, rest: rest.to_owned() })
+}
+
+/// The URL in `max_width` cells: whole, as `head/…/last` with its query and fragment, or truncated.
+fn shorten_url(url: &HttpUrl, max_width: usize) -> String {
+    let base = format!("{}{}", url.head, url.rest);
+    if string_width(&base) <= max_width {
+        return base;
+    }
+    if !url.rest.starts_with('/') {
+        return truncate_width(&base, max_width);
+    }
+    let cut = url.rest.find(['?', '#']).unwrap_or(url.rest.len());
+    let pathname = &url.rest[..cut];
+    let segments: Vec<_> = pathname.split('/').filter(|segment| !segment.is_empty()).collect();
+    let [.., _, last] = segments[..] else { return truncate_width(&base, max_width) };
+    let slash = if pathname.ends_with('/') { "/" } else { "" };
+    let compact = format!("{}/…/{last}{slash}{}", url.head, &url.rest[cut..]);
+    if string_width(&compact) <= max_width { compact } else { truncate_width(&base, max_width) }
+}
+
 /// `tool [key=value …]`: a call by its name and the primitive entries of its input, on one line.
 pub fn call_summary<'a>(tool: &str, input: impl IntoIterator<Item = (&'a String, &'a Value)>) -> String {
-    let args = primitive_input_summary(input, &[]).split_whitespace().collect::<Vec<_>>().join(" ");
+    let args = collapse_whitespace(&primitive_input_summary(input, &[]));
     if args.is_empty() {
         return tool.to_owned();
     }
@@ -131,21 +263,23 @@ pub fn web_search_provider_label(provider: &Value) -> String {
 
 /// The tool's metadata, or an empty map while it streams or when it has none.
 pub fn tool_display_metadata(state: &SessionMessageAssistantToolState) -> Map<String, Value> {
+    tool_metadata(state).iter().map(|(key, value)| (key.clone(), value.clone())).collect()
+}
+
+/// [`tool_display_metadata`], borrowed from the part: only a state this client does not know is copied.
+pub fn tool_metadata(state: &SessionMessageAssistantToolState) -> std::borrow::Cow<'_, IndexMap<String, Value>> {
     let metadata = match state {
-        SessionMessageAssistantToolState::Streaming(_) => return Map::new(),
+        SessionMessageAssistantToolState::Streaming(_) => None,
         SessionMessageAssistantToolState::Running(state) => Some(&state.metadata),
         SessionMessageAssistantToolState::Completed(state) => state.metadata.as_ref(),
         SessionMessageAssistantToolState::Error(state) => state.metadata.as_ref(),
         SessionMessageAssistantToolState::Unknown(state) => {
-            if state.get("status").is_none() {
-                return Map::new();
-            }
-            return state.get("metadata").and_then(Value::as_object).cloned().unwrap_or_default();
+            let metadata = state.get("status").and(state.get("metadata")).and_then(Value::as_object);
+            let copy = metadata.into_iter().flatten().map(|(key, value)| (key.clone(), value.clone()));
+            return std::borrow::Cow::Owned(copy.collect());
         }
     };
-    metadata
-        .map(|metadata| metadata.iter().map(|(key, value)| (key.clone(), value.clone())).collect())
-        .unwrap_or_default()
+    metadata.map_or_else(Default::default, std::borrow::Cow::Borrowed)
 }
 
 /// The tool's content items, empty until it finishes.
