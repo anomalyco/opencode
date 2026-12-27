@@ -191,20 +191,21 @@ export const layer = Layer.effect(
       (unsubscribe) => unsubscribe,
     )
     // Stops the Session's background summary without booting an instance that holds none. Forked, so an interrupt
-    // never waits on an instance still booting.
+    // never waits on an instance still booting, but only after reading the Session: a removal deletes it next.
     const cancelCompaction = (sessionID: SessionSchema.ID) =>
       Effect.gen(function* () {
         const session = yield* store.get(sessionID)
         if (!session) return
-        if (instances.live && !(yield* instances.live(session))) return
-        yield* SessionCompaction.Service.use((compaction) => compaction.cancel(sessionID)).pipe(
-          instances.provide(session),
+        yield* Effect.gen(function* () {
+          if (instances.live && !(yield* instances.live(session))) return
+          yield* SessionCompaction.Service.use((compaction) => compaction.cancel(sessionID)).pipe(
+            instances.provide(session),
+          )
+        }).pipe(
+          Effect.ignoreCause({ log: "Warn", message: "Failed to stop background compaction" }),
+          Effect.forkIn(scope),
         )
-      }).pipe(
-        Effect.ignoreCause({ log: "Warn", message: "Failed to stop background compaction" }),
-        Effect.forkIn(scope),
-        Effect.asVoid,
-      )
+      })
     // Why a Session's execution is being interrupted, read from the coordinator once it exists.
     let interruption: (sessionID: SessionSchema.ID) => InterruptReason | undefined = () => undefined
     // Stops a running execution as a user's stop, silencing its doorbell without resuming control work.
