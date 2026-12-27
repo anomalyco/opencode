@@ -4284,6 +4284,29 @@
                   "prompt": {
                     "type": "string"
                   },
+                  "experimental": {
+                    "anyOf": [
+                      {
+                        "type": "object",
+                        "properties": {
+                          "model": {
+                            "anyOf": [
+                              {
+                                "$ref": "#/components/schemas/Model.Ref"
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ]
+                          }
+                        },
+                        "additionalProperties": false
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
                   "files": {
                     "type": "array",
                     "items": {

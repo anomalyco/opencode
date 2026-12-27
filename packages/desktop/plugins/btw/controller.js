@@ -314,12 +314,13 @@ function create(deps) {
         }
     }
 
-    function generate(session, target, id, attempt, question) {
+    function generate(session, target, id, attempt, question, model) {
         // No client deadline: the server ends a stalled request with the provider's timeouts and
         // answers it as a failure (`packages/gui-plugins/src/btw/model.ts`, `opencode#67674`).
         task.spawn(async () => {
             const res = await Server.RequestAsync("POST", `/api/session/${target}/generate`, {
                 prompt: `${INSTRUCTIONS}\n\n${question}`,
+                ...(model ? { experimental: { model } } : {}),
             });
             if (!res.ok) {
                 const message = res.error ? res.error.trim() : null;
@@ -369,6 +370,7 @@ function create(deps) {
                     agent: info.agent,
                     model: info.model,
                     created: info.created,
+                    pinned: info.pinned,
                 };
                 if (info.target && info.target !== session) {
                     entry.target = info.target;
@@ -381,6 +383,8 @@ function create(deps) {
                 if (effect.editor) {
                     effect.editor.Focus();
                 }
+            } else if (effect.type === "focus") {
+                effect.editor.Focus();
             } else if (effect.type === "persist-answer") {
                 update(session, (list) => {
                     for (const c of list) {
@@ -406,7 +410,8 @@ function create(deps) {
                 });
                 forgetOwner(effect.id);
             } else if (effect.type === "generate") {
-                generate(session, effect.target || session, effect.id, effect.attempt, effect.question);
+                const info = effect.info;
+                generate(session, info.target || session, effect.id, effect.attempt, info.question, info.pinned ? info.model : null);
             }
         }
     }
@@ -427,15 +432,18 @@ function create(deps) {
         return sessionMeta(Sessions.Routed());
     }
 
-    // The agent and model a draft's question will be answered with: its session's, as they are now.
-    function asker(session, id) {
-        const target = state.sessions[session]?.[id]?.info.target || session;
-        const [, agent, model] = sessionMeta(Sessions.Get(target));
-        return [agent, model];
-    }
-
+    const search = deps.createEditor();
     const env = {
-        asker,
+        Popover: deps.Popover,
+        search,
+        // The model picker: the draft it is open for, its highlighted row, the levels picked in it
+        // by model, and the server catalog's version.
+        picking: null,
+        highlight: 0,
+        efforts: {},
+        catalog: 0,
+        Sessions,
+        Server,
         I18n,
         Models,
         Theme,
@@ -446,9 +454,28 @@ function create(deps) {
         copied: {},
         refresh,
         unread: (session, id) => unread[`${session}\n${id}`] === true,
+        choose: (session, id, model) => {
+            deps.Popover.Close();
+            dispatch(session, { type: "model-selected", session, id, model });
+        },
+        // Picks a level for `m` in the open picker; the model in use takes it at once.
+        tune: (session, id, m, variant, inUse) => {
+            env.efforts = { ...env.efforts, [`${m.providerId}/${m.modelId}`]: variant };
+            if (inUse) {
+                dispatch(session, {
+                    type: "model-selected",
+                    session,
+                    id,
+                    model: { providerID: m.providerId, id: m.modelId, variant },
+                    tuning: true,
+                });
+            }
+            // The press took the keyboard; Enter and the arrows belong to the search box.
+            search.Focus();
+            refresh();
+        },
         submit: (session, id, question) => {
-            const [agent, model] = asker(session, id);
-            dispatch(session, { type: "submitted", session, id, question, agent, model, now: System.Now() });
+            dispatch(session, { type: "submitted", session, id, question, now: System.Now() });
         },
         retry: (session, id) => {
             const sid = owner(session, id);
@@ -483,6 +510,17 @@ function create(deps) {
         },
     };
 
+    search.Changed.Connect(() => {
+        env.highlight = 0;
+        refresh();
+    });
+    search.KeyPressed.Connect((key) => {
+        require("./picker").move(env, key === "ArrowDown" ? 1 : -1);
+    });
+    Models.Changed.Connect(() => {
+        env.catalog += 1;
+    });
+
     return {
         run: (input) => {
             const question = (input || "").trim();
@@ -497,11 +535,15 @@ function create(deps) {
             rememberOwner(id, strip);
             const target = session.id !== strip ? session.id : null;
             if (question === "") {
+                const selected = deps.Composer.Model();
+                const initial = selected
+                    ? { providerID: selected.providerId, id: selected.modelId, variant: selected.variant }
+                    : model;
                 dispatch(strip, {
                     type: "drafted",
                     session: strip,
                     id,
-                    info: { target },
+                    info: { agent, model: initial, target },
                     editor: editors.pop() || deps.createEditor(),
                     title: I18n.T("tab.title"),
                 });
@@ -546,6 +588,7 @@ function create(deps) {
             }
             return tabs;
         },
+        models: (view, data) => require("./picker").render(env, view, data),
         render: (view, props) => {
             // Shown on screen, the tab's answer is read (`renderer.tsx`: `btw.seen` while the panel
             // is visible).
