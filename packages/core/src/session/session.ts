@@ -28,6 +28,8 @@ import { SessionMessage } from "./message.js"
 import { SessionPrompt } from "./prompt.js"
 import { CodeModeRepl } from "../codemode/repl.js"
 import { SessionRevert } from "./revert.js"
+import { SessionRevertPreview } from "./revert-preview.js"
+import { SessionStep } from "./step-boundary.js"
 import { SessionShell } from "./shell.js"
 import { SessionSkill } from "./skill.js"
 import { SessionSchema } from "./schema.js"
@@ -322,7 +324,12 @@ export const make = Effect.fn("Session.make")(function* () {
   )
   const stage = Effect.fn("Session.revert.stage")(function* (
     sessionID: SessionSchema.ID,
-    input: { messageID: SessionMessage.ID; files?: boolean; beforeRestore?: Effect.Effect<void> },
+    input: {
+      messageID: SessionMessage.ID
+      files?: boolean
+      safe?: boolean
+      beforeRestore?: Effect.Effect<void>
+    },
   ) {
     const session = yield* get(sessionID)
     if (yield* execution.isActive(sessionID)) return yield* new BusyError({ sessionID })
@@ -330,6 +337,7 @@ export const make = Effect.fn("Session.make")(function* () {
       session,
       messageID: input.messageID,
       files: input.files,
+      safe: input.safe,
       beforeRestore: (input.beforeRestore ?? Effect.void).pipe(
         Effect.andThen(Effect.sync(() => repl.forget(sessionID))),
       ),
@@ -338,6 +346,22 @@ export const make = Effect.fn("Session.make")(function* () {
       Effect.provideService(Database.Service, database),
       Effect.provideService(Bus.Service, bus),
     )
+  })
+  /**
+   * What staging a revert at `messageID` would discard, without changing anything. Reads the session
+   * live, so a caller can refresh it after any `session.*` event rather than trusting a stale plan.
+   */
+  const preview = Effect.fn("Session.revert.preview")(function* (
+    sessionID: SessionSchema.ID,
+    input: { messageID: SessionMessage.ID; files?: boolean },
+  ) {
+    const session = yield* get(sessionID)
+    return yield* SessionRevertPreview.compute({
+      session,
+      messageID: input.messageID,
+      files: input.files,
+      running: yield* execution.isActive(sessionID),
+    }).pipe(Effect.provideService(Instance.Service, instances), Effect.provideService(Database.Service, database))
   })
   const clear = Effect.fn("Session.revert.clear")(function* (sessionID: SessionSchema.ID) {
     const session = yield* get(sessionID)
@@ -354,7 +378,33 @@ export const make = Effect.fn("Session.make")(function* () {
     if (yield* execution.isActive(sessionID)) return yield* new BusyError({ sessionID })
     return yield* SessionRevert.commit(bus, session)
   })
-  const revert = { stage, clear, commit }
+  /**
+   * Regenerate an inference step: stop whatever is running, let its tools settle, discard the step
+   * and everything after it, then run the model again from the history that led into it. No new
+   * prompt is needed, because the step's own input is still the newest thing in the context.
+   *
+   * The commit happens before the resume on purpose: a staged revert hides messages from clients but
+   * not from the model, so resuming over one would send the discarded steps back to the provider.
+   */
+  const retry = Effect.fn("Session.revert.retry")(function* (
+    sessionID: SessionSchema.ID,
+    input: { messageID?: SessionMessage.ID; files?: boolean; safe?: boolean },
+  ) {
+    const session = yield* get(sessionID)
+    yield* requireOpen(session)
+    const messageID = input.messageID ?? (yield* SessionStep.latest(database.db, sessionID))
+    if (messageID === undefined) return yield* new NotFoundError({ sessionID })
+    yield* execution.interrupt(sessionID)
+    yield* execution.awaitIdle(sessionID)
+    yield* stage(sessionID, { messageID, files: input.files, safe: input.safe })
+    yield* commit(sessionID)
+    // Forked: the caller gets the accepted retry, the turn it starts runs on.
+    yield* execution
+      .resume(sessionID)
+      .pipe(Effect.ignore, Effect.forkIn(scope, { startImmediately: true }), Effect.asVoid)
+    return { messageID }
+  })
+  const revert = { stage, clear, commit, preview, retry }
   const operations = {
     get,
     message,
@@ -407,7 +457,9 @@ export const make = Effect.fn("Session.make")(function* () {
     const stage = operations.revert.stage.bind(undefined, sessionID)
     const clear = operations.revert.clear.bind(undefined, sessionID)
     const commit = operations.revert.commit.bind(undefined, sessionID)
-    const revert = { stage, clear, commit }
+    const preview = operations.revert.preview.bind(undefined, sessionID)
+    const retry = operations.revert.retry.bind(undefined, sessionID)
+    const revert = { stage, clear, commit, preview, retry }
 
     return {
       id: sessionID,

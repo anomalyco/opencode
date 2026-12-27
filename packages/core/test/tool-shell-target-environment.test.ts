@@ -60,6 +60,8 @@ const it = testEffect(Layer.succeed(Flag.Overrides, undefined))
 // A foreground command never reaches its session; `Layer.mock` only fills in functions.
 const revert: Session.Interface["revert"] = {
   stage: () => Effect.die("unused"),
+  preview: () => Effect.die("unused"),
+  retry: () => Effect.die("unused"),
   clear: () => Effect.die("unused"),
   commit: () => Effect.die("unused"),
 }

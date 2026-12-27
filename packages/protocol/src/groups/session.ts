@@ -4,6 +4,7 @@ import { PromptInput } from "@opencode/schema/prompt-input"
 import { Session } from "@opencode/schema/session"
 import { SessionAsset } from "@opencode/schema/session-asset"
 import { SessionContextUsage } from "@opencode/schema/session-context-usage"
+import { RevertPreview } from "@opencode/schema/session-revert-preview"
 import { SessionStats } from "@opencode/schema/session-stats"
 import { TokenUsage } from "@opencode/schema/token-usage"
 import { Money } from "@opencode/schema/money"
@@ -28,6 +29,7 @@ import {
   ServiceUnavailableError,
   SessionBusyError,
   SessionNotFoundError,
+  SessionRevertConflictError,
   SkillLoadError,
   SkillNotFoundError,
   UnknownError,
@@ -545,16 +547,34 @@ export const makeSessionGroup = <I extends HttpApiMiddleware.AnyId, S, FormI ext
     .add(
       HttpApiEndpoint.post("session.revert.stage", "/api/session/:sessionID/revert/stage", {
         params: { sessionID: Session.ID },
-        payload: Schema.Struct({ messageID: SessionMessage.ID, files: Schema.Boolean.pipe(Schema.optional) }),
+        payload: Schema.Struct({
+          messageID: SessionMessage.ID,
+          files: Schema.Boolean.pipe(Schema.optional),
+          experimental: Schema.Struct({
+            safe: Schema.Boolean.pipe(Schema.optional).annotateKey({
+              description:
+                "Experimental: may change without compatibility guarantees. When true, refuse the rollback with 409 SessionRevertConflictError, changing nothing, if it would overwrite a change made outside the messages it discards. Defaults to false, which restores those paths as prompt-level undo always has.",
+            }),
+          })
+            .pipe(Schema.optional)
+            .annotateKey({ description: "Experimental: may change without compatibility guarantees." }),
+        }),
         success: Schema.Struct({ data: Session.Revert }),
-        error: [MessageNotFoundError, SessionNotFoundError, SessionBusyError, UnknownError],
+        error: [
+          MessageNotFoundError,
+          SessionNotFoundError,
+          SessionBusyError,
+          SessionRevertConflictError,
+          UnknownError,
+        ],
       })
         .middleware(sessionLocationMiddleware)
         .annotateMerge(
           OpenApi.annotations({
             identifier: "session.revert.stage",
             summary: "Stage session revert",
-            description: "Stage or move a reversible session boundary and optionally apply its file changes.",
+            description:
+              "Stage or move a reversible session boundary and optionally apply its file changes. The boundary message and every message after it are hidden from clients, and are deleted when the revert commits — which the next prompt, compaction or retry does. `messageID` may name any message, including one assistant message, which is exactly one model inference step.",
           }),
         ),
     )
@@ -573,6 +593,66 @@ export const makeSessionGroup = <I extends HttpApiMiddleware.AnyId, S, FormI ext
         success: HttpApiSchema.NoContent,
         error: [SessionNotFoundError, SessionBusyError],
       }).annotateMerge(OpenApi.annotations({ identifier: "session.revert.commit", summary: "Commit staged revert" })),
+    )
+    .add(
+      HttpApiEndpoint.get("session.revert.preview", "/api/experimental/session/:sessionID/revert/preview", {
+        params: { sessionID: Session.ID },
+        query: Schema.Struct({
+          messageID: SessionMessage.ID.annotateKey({
+            description: "The boundary to preview: this message and everything after it is what a revert discards.",
+          }),
+          files: BooleanFromString.pipe(Schema.optional).annotateKey({
+            description: "Preview a file rollback. Defaults to true; false previews a context-only rollback.",
+          }),
+        }),
+        success: Schema.Struct({ data: RevertPreview.Info }),
+        error: [MessageNotFoundError, SessionNotFoundError, UnknownError],
+      })
+        .middleware(sessionLocationMiddleware)
+        .annotateMerge(
+          OpenApi.annotations({
+            identifier: "experimental.session.revert.preview",
+            summary: "Preview a session revert",
+            description:
+              "Experimental: may change without compatibility guarantees. What staging a revert at `messageID` would discard: the inference steps, messages and tool calls, the per-file diffs a file rollback would apply, the paths whose later changes it would overwrite, and what cannot be undone at all. Changes neither session state nor the working copy. `head` is the session's newest message when the preview was taken, so a client can refresh instead of applying a stale plan.",
+          }),
+        ),
+    )
+    .add(
+      HttpApiEndpoint.post("session.revert.retry", "/api/experimental/session/:sessionID/revert/retry", {
+        params: { sessionID: Session.ID },
+        payload: Schema.Struct({
+          messageID: SessionMessage.ID.pipe(Schema.optional).annotateKey({
+            description:
+              "The inference step to regenerate. Defaults to the session's newest step. This step and everything after it is discarded before the model runs again.",
+          }),
+          files: Schema.Boolean.pipe(Schema.optional).annotateKey({
+            description: "Roll the discarded steps' file changes back too. Defaults to true.",
+          }),
+          safe: Schema.Boolean.pipe(Schema.optional).annotateKey({
+            description:
+              "Refuse with 409 SessionRevertConflictError, changing nothing, if the rollback would overwrite a change made outside the discarded steps.",
+          }),
+        }),
+        success: Schema.Struct({ data: Schema.Struct({ messageID: SessionMessage.ID }) }),
+        error: [
+          MessageNotFoundError,
+          SessionNotFoundError,
+          SessionBusyError,
+          SessionRevertConflictError,
+          ConflictError,
+          UnknownError,
+        ],
+      })
+        .middleware(sessionLocationMiddleware)
+        .annotateMerge(
+          OpenApi.annotations({
+            identifier: "experimental.session.revert.retry",
+            summary: "Retry an inference step",
+            description:
+              "Experimental: may change without compatibility guarantees. Regenerate one model inference step: stop the session, let its tool calls settle, discard that step and everything after it, then run the model again on the history that led into it. No prompt is needed and the original prompt is untouched. Returns once the retry is accepted, not when the new step finishes: wait with POST /api/experimental/session/:sessionID/wait or the session.execution.* events.",
+          }),
+        ),
     )
     .add(
       HttpApiEndpoint.get("session.contextUsage", "/api/experimental/session/:sessionID/context/usage", {

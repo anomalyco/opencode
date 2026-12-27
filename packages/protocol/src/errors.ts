@@ -62,6 +62,19 @@ export class SessionBusyError extends Schema.TaggedError<SessionBusyError>()(
   { httpApiStatus: 409 },
 ) {}
 
+/** A safe file rollback would have overwritten a change made outside the steps it discards. */
+export class SessionRevertConflictError extends Schema.TaggedError<SessionRevertConflictError>()(
+  "SessionRevertConflictError",
+  {
+    sessionID: Schema.String,
+    messageID: Schema.String,
+    /** Project-relative paths whose later changes the rollback would discard. */
+    files: Schema.Array(Schema.String),
+    message: Schema.String,
+  },
+  { httpApiStatus: 409 },
+) {}
+
 export class ServiceUnavailableError extends Schema.TaggedError<ServiceUnavailableError>()(
   "ServiceUnavailableError",
   {

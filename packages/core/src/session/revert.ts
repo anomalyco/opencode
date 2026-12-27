@@ -1,6 +1,6 @@
 export * as SessionRevert from "./revert.js"
 
-import { and, asc, eq, gt } from "drizzle-orm"
+import { and, asc, eq, gte } from "drizzle-orm"
 import { Effect } from "effect"
 import { Database } from "../database/database.js"
 import { Bus } from "../bus.js"
@@ -8,8 +8,9 @@ import { Instance } from "../instance/service.js"
 import { RelativePath } from "../schema.js"
 import { Snapshot } from "../snapshot.js"
 import { SessionEvent } from "./event.js"
-import { MessageNotFoundError } from "./error.js"
+import { MessageNotFoundError, RevertConflictError } from "./error.js"
 import { SessionMessage } from "./message.js"
+import { SessionRevertPreview } from "./revert-preview.js"
 import { SessionSchema } from "./schema.js"
 import { SessionHistory } from "./history.js"
 import { SessionMessageTable } from "./sql.js"
@@ -24,6 +25,12 @@ export const stage = Effect.fn("SessionRevert.stage")(function* (input: {
   session: SessionSchema.Info
   messageID: SessionMessage.ID
   files?: boolean
+  /**
+   * Refuse a `files` rollback that would overwrite a change made outside the discarded steps, with
+   * {@link RevertConflictError} naming the paths, instead of restoring over it. Prompt-level `/undo`
+   * leaves this unset and keeps its long-standing behaviour of restoring whatever the turn touched.
+   */
+  safe?: boolean
   /** Runs after validating `messageID` and before capturing or restoring files. */
   beforeRestore?: Effect.Effect<void>
 }) {
@@ -47,14 +54,28 @@ export const stage = Effect.fn("SessionRevert.stage")(function* (input: {
     if (original) {
       for (const file of input.session.revert?.files ?? []) restore.set(RelativePath.make(file.file), original)
     }
-    if (revertFiles) for (const [file, tree] of next) restore.set(file, tree)
+    if (revertFiles) for (const [file, tree] of next.files) restore.set(file, tree)
+    // Checked before the first write, so a refused rollback leaves the session and working copy alone.
+    if (revertFiles && input.safe === true) {
+      const conflicting = yield* SessionRevertPreview.conflicts({
+        session: input.session,
+        restore,
+        settled: next.settled,
+      })
+      if (conflicting.length > 0)
+        return yield* new RevertConflictError({
+          sessionID: input.session.id,
+          messageID: input.messageID,
+          files: conflicting,
+        })
+    }
     if (restore.size) yield* snapshot.restore({ files: restore })
     const files =
       revertFiles && original
         ? yield* snapshot.diff({
             from: original,
             to: (yield* snapshot.capture()) ?? original,
-            paths: Array.from(next.keys()),
+            paths: Array.from(next.files.keys()),
           })
         : []
     const revert = {
@@ -103,7 +124,10 @@ const plan = Effect.fn("SessionRevert.plan")(function* (db: Database.Interface["
     .get()
     .pipe(Effect.orDie)
   if (!boundary) return yield* new MessageNotFoundError(input)
-  if (input.files === false) return new Map<RelativePath, Snapshot.ID>()
+  if (input.files === false) return { files: new Map<RelativePath, Snapshot.ID>(), settled: undefined }
+  // Inclusive of the boundary: a commit deletes from `boundary.seq` on, so the boundary message's own
+  // writes have to go back too. It makes no difference for a user message, which records no snapshot,
+  // but an assistant boundary is one inference step and its writes are exactly what a step undo removes.
   const rows = yield* db
     .select()
     .from(SessionMessageTable)
@@ -111,17 +135,22 @@ const plan = Effect.fn("SessionRevert.plan")(function* (db: Database.Interface["
       and(
         eq(SessionMessageTable.session_id, input.sessionID),
         eq(SessionMessageTable.type, "assistant"),
-        gt(SessionMessageTable.seq, boundary.seq),
+        gte(SessionMessageTable.seq, boundary.seq),
       ),
     )
     .orderBy(asc(SessionMessageTable.seq))
     .all()
     .pipe(Effect.orDie)
   const files = new Map<RelativePath, Snapshot.ID>()
+  // The newest tree the discarded steps left behind, so a safe rollback can tell their own writes
+  // from a change something else made afterwards.
+  let settled: Snapshot.ID | undefined
   for (const row of rows) {
     const message = SessionHistory.decodeMessageRowSync(row)
-    if (message.type !== "assistant" || !message.snapshot?.start) continue
+    if (message.type !== "assistant") continue
+    if (message.snapshot?.end) settled = message.snapshot.end
+    if (!message.snapshot?.start) continue
     for (const file of message.snapshot.files ?? []) if (!files.has(file)) files.set(file, message.snapshot.start)
   }
-  return files
+  return { files, settled }
 })

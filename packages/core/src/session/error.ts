@@ -93,6 +93,20 @@ export class CompactionConflictError extends Schema.TaggedError<CompactionConfli
   },
 ) {}
 
+/**
+ * A `files` rollback was asked to be safe and something outside the discarded steps has changed a
+ * path it would restore, so applying it would throw that change away.
+ */
+export class RevertConflictError extends Schema.TaggedError<RevertConflictError>()("Session.RevertConflictError", {
+  sessionID: SessionSchema.ID,
+  messageID: SessionMessage.ID,
+  files: Schema.Array(Schema.String),
+}) {
+  override get message() {
+    return `Reverting would discard later changes to ${this.files.join(", ")}`
+  }
+}
+
 export class BusyError extends Schema.TaggedError<BusyError>()("Session.BusyError", {
   sessionID: SessionSchema.ID,
 }) {}

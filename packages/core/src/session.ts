@@ -29,6 +29,7 @@ import path from "path"
 import { SessionRunner } from "./session/runner/index.js"
 import { SessionStore } from "./session/store.js"
 import { SessionExecution } from "./session/execution.js"
+import type { RevertPreview } from "@opencode/schema/session-revert-preview"
 import {
   AttachmentError,
   BusyError,
@@ -42,6 +43,7 @@ import {
   MessageNotFoundError,
   NotFoundError,
   PromptConflictError,
+  RevertConflictError,
   ShellStartError,
   SkillNotFoundError,
   SyntheticConflictError,
@@ -126,6 +128,7 @@ export {
   MessageNotFoundError,
   NotFoundError,
   PromptConflictError,
+  RevertConflictError,
   ShellStartError,
   SkillNotFoundError,
   SyntheticConflictError,
@@ -273,14 +276,43 @@ export interface Interface {
       sessionID: SessionSchema.ID
       messageID: SessionMessage.ID
       files?: boolean
+      safe?: boolean
     }) => Effect.Effect<
       SessionSchema.Revert,
-      NotFoundError | MessageNotFoundError | BusyError | Snapshot.Error | FileSystem.DirectoryNotFoundError
+      | NotFoundError
+      | MessageNotFoundError
+      | BusyError
+      | RevertConflictError
+      | Snapshot.Error
+      | FileSystem.DirectoryNotFoundError
     >
     readonly clear: (
       sessionID: SessionSchema.ID,
     ) => Effect.Effect<void, NotFoundError | BusyError | Snapshot.Error | FileSystem.DirectoryNotFoundError>
     readonly commit: (sessionID: SessionSchema.ID) => Effect.Effect<void, NotFoundError | BusyError>
+    readonly preview: (input: {
+      sessionID: SessionSchema.ID
+      messageID: SessionMessage.ID
+      files?: boolean
+    }) => Effect.Effect<
+      RevertPreview.Info,
+      NotFoundError | MessageNotFoundError | Snapshot.Error | FileSystem.DirectoryNotFoundError
+    >
+    readonly retry: (input: {
+      sessionID: SessionSchema.ID
+      messageID?: SessionMessage.ID
+      files?: boolean
+      safe?: boolean
+    }) => Effect.Effect<
+      { readonly messageID: SessionMessage.ID },
+      | NotFoundError
+      | ClosedError
+      | MessageNotFoundError
+      | BusyError
+      | RevertConflictError
+      | Snapshot.Error
+      | FileSystem.DirectoryNotFoundError
+    >
   }
 }
 
@@ -604,6 +636,7 @@ const layer = Layer.effect(
           sessions.operations.revert.stage(input.sessionID, {
             messageID: input.messageID,
             files: input.files,
+            safe: input.safe,
             beforeRestore: Effect.gen(function* () {
               const active = new Set(repl.activeRuns(input.sessionID))
               const ids = new Set(repl.backgroundRuns(input.sessionID))
@@ -620,6 +653,14 @@ const layer = Layer.effect(
           }),
         clear: sessions.operations.revert.clear,
         commit: sessions.operations.revert.commit,
+        preview: (input) =>
+          sessions.operations.revert.preview(input.sessionID, { messageID: input.messageID, files: input.files }),
+        retry: (input) =>
+          sessions.operations.revert.retry(input.sessionID, {
+            messageID: input.messageID,
+            files: input.files,
+            safe: input.safe,
+          }),
       },
     })
 
