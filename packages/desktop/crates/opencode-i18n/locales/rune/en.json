@@ -802,6 +802,8 @@
   "rune.renderer.restart": "Restart to apply",
   "rune.renderer.restartUnavailable.title": "Restart unavailable in preview",
   "rune.renderer.restartUnavailable.description": "Renderer changes aren't saved in fixture or demo sessions.",
+  "rune.renderer.recoveredCpu.title": "Switched to CPU rendering",
+  "rune.renderer.recoveredCpu.description": "OpenCode crashed before GPU rendering stabilized on the last launch. You can switch back to Automatic or GPU in Settings › Appearance.",
   "rune.activity.read": "Read",
   "rune.outbox.retryNow": "Retry now",
   "rune.outbox.editInComposer": "Edit in composer",

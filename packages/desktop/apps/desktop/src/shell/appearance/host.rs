@@ -10,6 +10,8 @@
 #[cfg(not(target_arch = "wasm32"))]
 use std::path::PathBuf;
 use std::sync::Arc;
+#[cfg(not(target_arch = "wasm32"))]
+use std::time::SystemTime;
 
 use opencode_feature_settings::Settings;
 #[cfg(feature = "knobs")]
@@ -39,6 +41,18 @@ use super::knobs::SavedKnobs;
 use super::language::Applied;
 use super::text_rendering::Rendering;
 
+/// Classification of `<data>/last-exit.bin`, read only when a leftover GPU startup probe marker
+/// is present at launch.
+#[cfg(not(target_arch = "wasm32"))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum PreviousExitKind {
+    Clean,
+    Interrupted,
+    OsException,
+    OutOfMemory,
+    OtherFatal,
+}
+
 /// Process-wide launch and storage callbacks used before a window (`App`) exists.
 ///
 /// Supplied lazily by `super::adapter::launch_env()` in PR 1/2 so `mod.rs` and `renderer.rs`
@@ -55,6 +69,10 @@ pub(super) struct LaunchEnv {
     pub(super) harness_writes_realtime: fn() -> bool,
     #[cfg(not(target_arch = "wasm32"))]
     pub(super) data_dir: fn() -> Option<PathBuf>,
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(super) logs_dir: fn() -> Option<PathBuf>,
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(super) read_previous_exit: fn() -> Option<(PreviousExitKind, SystemTime)>,
     #[cfg(not(target_arch = "wasm32"))]
     pub(super) storage_on_disk: fn() -> bool,
     #[cfg(not(target_arch = "wasm32"))]
@@ -87,7 +105,7 @@ pub(crate) trait AppearanceHost {
     #[cfg(feature = "knobs")]
     fn settings_stamp(&self) -> (u64, u64);
     fn change_settings_dyn(&mut self, edit: &mut dyn FnMut(&mut Settings));
-    #[cfg(feature = "knobs")]
+    #[cfg(any(feature = "knobs", not(target_arch = "wasm32")))]
     fn persists(&self) -> bool;
 
     // --- Knobs & experimental preference mirrors ---
@@ -162,6 +180,8 @@ pub(crate) trait AppearanceHost {
     fn text_rendering_mut(&mut self) -> &mut Rendering;
     fn trace_text_renderer(&self, name: &'static str);
     fn announce_text_renderer(&mut self, title: String);
+    #[cfg(not(target_arch = "wasm32"))]
+    fn announce_cpu_renderer_recovery(&mut self);
 
     // --- Background blocking-work hint & steer dispatch ---
 
