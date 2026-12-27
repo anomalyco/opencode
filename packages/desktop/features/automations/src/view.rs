@@ -74,7 +74,7 @@ fn empty_header(s: &dyn AutomationsHost, p: &Pal) -> El {
         .center_y()
         .child(s.collapsed_sidebar_slot())
         .child(text(t!("automations.title")).key("automations-title").role("heading").level(1).font(SIDEBAR_TITLE).color(p.text).truncate());
-    if s.header_window_drag() { bar.window_drag_thresholded() } else { bar }
+    if let Some(drag) = s.header_window_drag() { drag(bar) } else { bar }
 }
 
 fn clear_search(s: &mut dyn AutomationsHost, tx: &mut Tx) {
@@ -133,8 +133,8 @@ fn sidebar_header_inner(s: &dyn AutomationsHost, ops: &dyn ViewOps, p: &Pal, has
         .child(s.collapsed_sidebar_slot())
         .child(text(t!("automations.title")).key("automations-title").role("heading").level(1).font(SIDEBAR_TITLE).color(p.text).truncate())
         .child(spacer());
-    if s.header_window_drag() {
-        title_row = title_row.window_drag_thresholded();
+    if let Some(drag) = s.header_window_drag() {
+        title_row = drag(title_row);
     }
     if has_draft {
         let new_btn = IconButton::new(&ic::PLUS)

@@ -505,7 +505,10 @@ fn tab_bar_inner(host: &dyn PanelsHost, ops: &dyn TabBarOps, p: &Pal, args: TabB
     };
     let end_slots = host.panel_end_slots(p, session_id, pane);
     let bar = assemble_tab_bar(p, prep.keys, viewport, fades, strip, add_btn, compact, end_slots, trailing);
-    if pane == SessionPane::Side && !compact && host.panel_header_window_drag() { bar.window_drag_thresholded() } else { bar }
+    if pane == SessionPane::Side && !compact && let Some(drag) = host.panel_header_window_drag() {
+        return drag(bar);
+    }
+    bar
 }
 
 #[inline(never)]

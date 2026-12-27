@@ -437,7 +437,7 @@ fn native_header(
     header_slots: Vec<El>,
 ) -> El {
     let build_row = |slots: Option<Vec<El>>| {
-        let bar = row().w_full().h(48.0).mb(2.0).gap(8.0).center_y().window_drag_thresholded()
+        let bar = row().w_full().h(48.0).mb(2.0).gap(8.0).center_y().titlebar_drag()
             .child(el().key("lights").w((lights_end - INSET_START).max(0.0)).h(28.0));
         #[cfg(not(target_arch = "wasm32"))]
         let bar = bar.children(cfg!(target_os = "linux").then(|| crate::app_menu::button(s, p).ml(-2.0)));

@@ -449,7 +449,7 @@ fn compute_bar_hash(
                 .to_bits(),
             (
                 host.panel_end_slots_version(),
-                pane == SessionPane::Side && host.panel_header_window_drag(),
+                pane == SessionPane::Side && host.panel_header_window_drag().is_some(),
             ),
         ),
     )
