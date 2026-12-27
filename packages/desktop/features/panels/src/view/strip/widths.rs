@@ -169,7 +169,8 @@ pub(super) fn new_tab_natural() -> f32 {
 /// The width tab `entry`'s content takes unshrunk (CSS `max-content`), as `tab_trigger` lays
 /// it out: 10 in, the icon and 6, the title, the badge, then 8 to the close button and 4 from the
 /// end, or 10 without one. A panel's own label (`lead`) is taken as the icon and the title it shows; a
-/// terminal's or browser's title stops at 160 (`TerminalTabLabel`, `browser/renderer.tsx` `max-w-40`).
+/// terminal's, browser's, or `/btw`'s title stops at 160 (`TerminalTabLabel`, `browser/renderer.tsx`
+/// `max-w-40`, `plugins/btw/panel.js`).
 pub(super) fn tab_natural(entry: &ResolvedEntry, lead: bool) -> f32 {
     let (style_tag, style) = if !lead && entry.tab.file.is_some() {
         (StyleTag::FileTabUi, FILE_TAB_UI)
@@ -178,7 +179,9 @@ pub(super) fn tab_natural(entry: &ResolvedEntry, lead: bool) -> f32 {
     };
     let title = cached_advance(&one_line(&entry.tab.title), style_tag, style).ceil();
     let body = match (lead, entry.tab.icon.as_ref()) {
-        (true, _) if matches!(entry.plugin, TERMINAL_PLUGIN | "browser") => 22.0 + title.min(160.0),
+        (true, _) if matches!(entry.plugin, TERMINAL_PLUGIN | "browser" | "btw") => {
+            22.0 + title.min(160.0)
+        }
         // `packages/gui-plugins/src/context/renderer.tsx:23`: `gap-2` (8 pt) between 16 pt ring and title.
         (true, _) if entry.plugin == "context" => 24.0 + title,
         (true, _) => 22.0 + title,
