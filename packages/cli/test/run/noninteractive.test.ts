@@ -840,6 +840,193 @@ describe("runNonInteractivePrompt", () => {
       expect(output.stdout + output.stderr).not.toContain("Partial dra")
     })
 
+  test("reconcile prints missed text-only steps and drops superseded failed-step text without live retry events", async () => {
+    const output = await capture({
+      messages: (messageID) =>
+        recoveredMessages("succeeded")(messageID).map((message) =>
+          message.id === "msg_assistant" && message.type === "assistant"
+            ? { ...message, content: [{ type: "text", text: "Partial dra" }] }
+            : message,
+        ),
+      turn: (id) => [prompted(id), settled()],
+    })
+    expect(output.stdout).toContain("Recovered answer")
+    expect(output.stdout + output.stderr).not.toContain("Partial dra")
+  })
+
+  test("reconcile drops live-held partial text when retry.scheduled was missed before the next step", async () => {
+    const output = await capture({
+      messages: (messageID) =>
+        recoveredMessages("succeeded")(messageID).map((message) =>
+          message.id === "msg_assistant" && message.type === "assistant"
+            ? { ...message, content: [{ type: "text", text: "Partial dra" }] }
+            : message,
+        ),
+      turn: (id) => [
+        prompted(id),
+        stepStarted(),
+        {
+          id: "evt_partial",
+          created: 2,
+          type: "session.text.ended",
+          durable: { aggregateID: "ses_1", seq: 2, version: 1 },
+          data: { sessionID: "ses_1", assistantMessageID: "msg_assistant", ordinal: 0, text: "Partial dra" },
+        },
+        stepFailed("Recovered transport error"),
+        {
+          id: "evt_step_started_retry",
+          created: 3,
+          type: "session.step.started",
+          durable: { aggregateID: "ses_1", seq: 3, version: 1 },
+          data: {
+            started: 3,
+            sessionID: "ses_1",
+            assistantMessageID: "msg_recovered",
+            agent: "build",
+            model: { providerID: "test", id: "test-model" },
+          },
+        },
+        settled(),
+      ],
+    })
+    expect(output.stdout).toContain("Recovered answer")
+    expect(output.stdout + output.stderr).not.toContain("Partial dra")
+  })
+
+  test("prints a failed step's partial text when the failure is not retried", async () => {
+    const output = await capture({
+      messages: (messageID) => [
+        idleMessage("failed"),
+        {
+          id: "msg_assistant",
+          type: "assistant",
+          agent: "build",
+          model: { providerID: "test", id: "test-model" },
+          content: [{ type: "text", text: "Before crash" }],
+          finish: "error",
+          error: { type: "provider.transport", message: "Connection dropped" },
+          time: { created: 2, completed: 3 },
+        },
+        { id: messageID, type: "user", text: "hello", time: { created: 1 } },
+      ],
+      turn: (id) => [
+        prompted(id),
+        stepStarted(),
+        {
+          id: "evt_partial",
+          created: 2,
+          type: "session.text.ended",
+          durable: { aggregateID: "ses_1", seq: 2, version: 1 },
+          data: { sessionID: "ses_1", assistantMessageID: "msg_assistant", ordinal: 0, text: "Before crash" },
+        },
+        stepFailed("Connection dropped"),
+        settled(),
+      ],
+    })
+    expect(output.stdout).toContain("Before crash")
+    expect(output.exitCode).toBe(1)
+  })
+
+  test("does not flush partial text on uncalled or hosted tool events before a retry", async () => {
+    const tokens = { input: 1, output: 1, reasoning: 0, cache: { read: 0, write: 0 } }
+    const output = await capture({
+      messages: (messageID) =>
+        recoveredMessages("succeeded")(messageID).map((message) =>
+          message.id === "msg_assistant" && message.type === "assistant"
+            ? { ...message, content: [{ type: "text", text: "Partial dra" }] }
+            : message,
+        ),
+      turn: (id) => [
+        prompted(id),
+        stepStarted(),
+        {
+          id: "evt_partial",
+          created: 2,
+          type: "session.text.ended",
+          durable: { aggregateID: "ses_1", seq: 2, version: 1 },
+          data: { sessionID: "ses_1", assistantMessageID: "msg_assistant", ordinal: 0, text: "Partial dra" },
+        },
+        {
+          id: "evt_hosted_call",
+          created: 2,
+          type: "session.tool.called",
+          durable: { aggregateID: "ses_1", seq: 2, version: 1 },
+          data: { sessionID: "ses_1", assistantMessageID: "msg_assistant", id: "call_h", input: {}, executed: true },
+        },
+        {
+          id: "evt_hosted_ok",
+          created: 2,
+          type: "session.tool.success",
+          durable: { aggregateID: "ses_1", seq: 2, version: 2 },
+          data: {
+            sessionID: "ses_1",
+            assistantMessageID: "msg_assistant",
+            id: "call_h",
+            executed: true,
+            content: [{ type: "text", text: "hit" }],
+          },
+        },
+        {
+          id: "evt_uncalled_fail",
+          created: 2,
+          type: "session.tool.failed",
+          durable: { aggregateID: "ses_1", seq: 2, version: 2 },
+          data: {
+            sessionID: "ses_1",
+            assistantMessageID: "msg_assistant",
+            id: "call_bad",
+            executed: false,
+            error: { type: "tool.input", message: "bad json" },
+          },
+        },
+        stepFailed("Recovered transport error"),
+        {
+          id: "evt_retry",
+          created: 3,
+          type: "session.retry.scheduled",
+          durable: { aggregateID: "ses_1", seq: 3, version: 1 },
+          data: {
+            sessionID: "ses_1",
+            assistantMessageID: "msg_assistant",
+            at: 2003,
+            attempt: 2,
+            error: { type: "provider.transport", message: "Recovered transport error" },
+          },
+        },
+        {
+          id: "evt_step_2",
+          created: 3,
+          type: "session.step.started",
+          durable: { aggregateID: "ses_1", seq: 3, version: 1 },
+          data: {
+            started: 3,
+            sessionID: "ses_1",
+            assistantMessageID: "msg_recovered",
+            agent: "build",
+            model: { providerID: "test", id: "test-model" },
+          },
+        },
+        {
+          id: "evt_ok",
+          created: 4,
+          type: "session.text.ended",
+          durable: { aggregateID: "ses_1", seq: 4, version: 1 },
+          data: { sessionID: "ses_1", assistantMessageID: "msg_recovered", ordinal: 0, text: "Recovered answer" },
+        },
+        {
+          id: "evt_end",
+          created: 4,
+          type: "session.step.ended",
+          durable: { aggregateID: "ses_1", seq: 4, version: 1 },
+          data: { sessionID: "ses_1", assistantMessageID: "msg_recovered", finish: "stop", cost: 0, tokens },
+        },
+        settled(),
+      ],
+    })
+    expect(output.stdout).toContain("Recovered answer")
+    expect(output.stdout + output.stderr).not.toContain("Partial dra")
+  })
+
   for (const outcome of ["failed", "interrupted"] as const) {
     test(`a final ${outcome} outcome exits 1 with one error when the live event is dropped`, async () => {
       const output = await capture({
