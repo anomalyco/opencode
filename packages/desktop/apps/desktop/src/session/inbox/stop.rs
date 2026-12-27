@@ -501,17 +501,12 @@ pub fn poll(s: &mut App) -> bool {
     let (due, closing) = stops.due_and_closing(now);
     let expired_idle = stops.due_idle_sends(now);
     let mut late = false;
-    let mut refresh = false;
     for sid in due {
         let held_prompt = rune::Tracked::untracked(&s.stops).held_prompt(&sid).map(str::to_owned);
-        let in_flight = held_prompt.as_deref().is_some_and(|pid| {
-            let unsent = rune::Tracked::untracked(&s.unsent);
-            is_pending_promotion(unsent, pid)
-                && (unsent.state(pid) != Some(SendState::Accepted)
-                    || rune::Tracked::untracked(&s.stops).held_server_running(&sid))
-        });
-        // The run it waits on can end while the event stream is away: the next check needs to know.
-        refresh |= in_flight;
+        // Delivery and cancellation end the hold themselves (`send_settled`, `send_failed`), so an
+        // accepted prompt still held is undelivered, even when its run hasn't started yet or ended
+        // without delivering it.
+        let in_flight = held_prompt.as_deref().is_some_and(|pid| is_pending_promotion(rune::Tracked::untracked(&s.unsent), pid));
         for effect in s.stops.step(&sid, Event::Due { now, in_flight }) {
             match effect {
                 Effect::Resume { failed: false } => {
@@ -551,7 +546,7 @@ pub fn poll(s: &mut App) -> bool {
         closed = true;
         s.tail_moves(&sid);
     }
-    if late || refresh {
+    if late {
         crate::reconnect::request_active(s, false);
     }
     if late || closed {
