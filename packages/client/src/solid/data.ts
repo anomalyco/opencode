@@ -1120,7 +1120,8 @@ export function createData(config: CreateDataInput) {
           const family = sync.pending(`session.family:${event.data.sessionID}`)
             ? result.session.sync(event.data.sessionID, { children: true })
             : Promise.resolve()
-          return Promise.all([result.session.sync(event.data.sessionID), family]).then(() => {
+          // Wait for a possible stale write, but a failed child page must not discard the rename.
+          return Promise.all([result.session.sync(event.data.sessionID), family.catch(() => undefined)]).then(() => {
             if (store.session.info[event.data.sessionID])
               setStore("session", "info", event.data.sessionID, "title", event.data.title)
           })

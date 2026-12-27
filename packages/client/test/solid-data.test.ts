@@ -65,6 +65,7 @@ test("publishes the root session while its children load and retries a failed fa
   const page = Promise.withResolvers<Response>()
   const root = { ...session(0), title: "Existing session" }
   const child = { ...session(0), id: "ses_child", parentID: root.id }
+  const listeners = new Set<Parameters<CreateDataInput["event"]["listen"]>[0]>()
   let reads = 0
   const api = OpenCode.make({
     baseUrl: "http://opencode.local",
@@ -76,7 +77,17 @@ test("publishes the root session while its children load and retries a failed fa
     },
   })
   const setup = createRoot((dispose) => ({
-    data: createData({ api: () => api, directory: "/project", event: { on: () => () => {}, listen: () => () => {} } }),
+    data: createData({
+      api: () => api,
+      directory: "/project",
+      event: {
+        on: () => () => {},
+        listen(handler) {
+          listeners.add(handler)
+          return () => listeners.delete(handler)
+        },
+      },
+    }),
     dispose,
   }))
 
@@ -84,8 +95,19 @@ test("publishes the root session while its children load and retries a failed fa
     const family = setup.data.session.sync(root.id, { children: true })
     await turn()
     expect(setup.data.session.get(root.id)?.title).toBe(root.title)
+    root.title = "Renamed"
+    const event: OpenCodeEvent = {
+      id: "evt_renamed",
+      created: 1,
+      type: "session.renamed",
+      durable: { aggregateID: root.id, seq: 1, version: 1 },
+      data: { sessionID: root.id, title: root.title },
+    }
+    listeners.forEach((listener) => listener({ name: event.type, details: event }))
     page.resolve(new Response(null, { status: 503 }))
     await expect(family).rejects.toThrow("UnexpectedStatus")
+    await turn()
+    await setup.data.session.sync(root.id)
     expect(setup.data.session.get(root.id)?.title).toBe(root.title)
     await setup.data.session.sync(root.id, { children: true })
     expect(setup.data.session.family(root.id)).toEqual([root.id, child.id])
