@@ -8,8 +8,8 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use futures_util::StreamExt;
 use opencode_api::client::Client;
 use opencode_api::generated::{
-    AgentID, ExperimentalMcpAddInput, ExperimentalMcpAddInputConfig, LocationQueryInput, ModelRef, SessionID,
-    SessionInfo, SessionSwitchAgentInput, SessionSwitchModelInput,
+    AgentID, ExperimentalMcpAddInput, ExperimentalMcpAddInputConfig, ExperimentalMcpRemoveInput, LocationQueryInput,
+    ModelRef, SessionID, SessionInfo, SessionSwitchAgentInput, SessionSwitchModelInput,
 };
 use opencode_util::lock;
 use serde_json::{Map, Value, json};
@@ -86,7 +86,9 @@ pub struct Sessions {
     catalogs: Arc<Catalogs>,
     entries: Mutex<HashMap<String, Entry>>,
     // Outlives entries so re-attaching does not re-add servers.
-    mcp: Mutex<HashMap<String, McpState>>,
+    mcp: Mutex<HashMap<String, Arc<Mutex<McpState>>>>,
+    // Serializes MCP add and remove per normalized directory so a closing session cannot delete a newer session's server.
+    mcp_locks: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
     next_pending: AtomicU64,
     connected: watch::Receiver<bool>,
     scope: CancellationToken,
@@ -102,6 +104,7 @@ impl Sessions {
             catalogs,
             entries: Mutex::default(),
             mcp: Mutex::default(),
+            mcp_locks: Mutex::default(),
             next_pending: AtomicU64::new(0),
             connected,
             scope: scope.clone(),
@@ -183,10 +186,10 @@ impl Sessions {
             .filter(|(_, entry)| target.as_deref().is_none_or(|target| fs_resolve(&entry.attached.cwd) == target))
             .map(|(session_id, _)| session_id.clone())
             .collect();
-        let mut mcp = lock(&self.mcp);
+        let mcp = lock(&self.mcp);
         for session_id in matching {
-            if let Some(state) = mcp.get_mut(&session_id) {
-                state.registered.clear();
+            if let Some(state) = mcp.get(&session_id) {
+                lock(state).registered.clear();
             }
         }
     }
@@ -242,7 +245,7 @@ impl Sessions {
             replaced.scope.cancel();
         }
         if let Err(error) = self.register_mcp(&attached, mcp_servers).await {
-            self.remove(&attached.id, &attached);
+            self.remove(&attached.id, &attached).await;
             return Err(error);
         }
         let selection = attached.selection();
@@ -329,10 +332,25 @@ impl Sessions {
         }
     }
 
-    async fn register_mcp(&self, attached: &Attached, servers: &[Value]) -> Result<(), Failure> {
+    fn mcp_lock(&self, directory: &str) -> Arc<tokio::sync::Mutex<()>> {
+        lock(&self.mcp_locks).entry(directory.to_owned()).or_default().clone()
+    }
+
+    async fn register_mcp(&self, attached: &Arc<Attached>, servers: &[Value]) -> Result<(), Failure> {
+        if servers.is_empty() && !lock(&self.mcp).contains_key(&attached.id) {
+            return Ok(());
+        }
+        let gate = self.mcp_lock(&fs_resolve(&attached.cwd));
+        let _guard = gate.lock().await;
+        let state = {
+            let entries = lock(&self.entries);
+            if !entries.get(&attached.id).is_some_and(|entry| Arc::ptr_eq(&entry.attached, attached)) {
+                return Ok(());
+            }
+            lock(&self.mcp).entry(attached.id.clone()).or_default().clone()
+        };
         let additions: Vec<(String, Value)> = {
-            let mut mcp = lock(&self.mcp);
-            let state = mcp.entry(attached.id.clone()).or_default();
+            let mut state = lock(&state);
             for server in servers {
                 if let Some(name) = server.get("name").and_then(Value::as_str) {
                     state.servers.insert(name.to_owned(), mcp_config(server));
@@ -369,46 +387,91 @@ impl Sessions {
         for result in results {
             let Ok((name, result)) = result else { continue };
             if let Err(error) = result {
-                if let Some(state) = lock(&self.mcp).get_mut(&attached.id) {
-                    state.registered.remove(&name);
-                }
+                lock(&state).registered.remove(&name);
                 failure.get_or_insert(error);
             }
         }
         failure.map_or(Ok(()), Err)
     }
 
+    // Servers are registered per directory, so keep one while another attached session there still registers it.
+    async fn unregister_mcp(&self, cwd: &str, state: Arc<Mutex<McpState>>) {
+        let target = fs_resolve(cwd);
+        let gate = self.mcp_lock(&target);
+        let _guard = gate.lock().await;
+        let candidates: Vec<String> = lock(&state).registered.keys().cloned().collect();
+        if candidates.is_empty() {
+            return;
+        }
+        let peers: Vec<String> = lock(&self.entries)
+            .values()
+            .filter(|entry| fs_resolve(&entry.attached.cwd) == target)
+            .map(|entry| entry.attached.id.clone())
+            .collect();
+        let unused: Vec<String> = {
+            let mcp = lock(&self.mcp);
+            candidates
+                .into_iter()
+                .filter(|name| {
+                    !peers.iter().any(|id| mcp.get(id).is_some_and(|other| lock(other).registered.contains_key(name)))
+                })
+                .collect()
+        };
+        futures_util::future::join_all(unused.into_iter().map(|server| {
+            let client = self.client.clone();
+            let directory = cwd.to_owned();
+            async move {
+                let _ = client
+                    .experimental_mcp_remove(&ExperimentalMcpRemoveInput {
+                        server,
+                        location: Some(LocationQueryInput { directory: Some(directory) }),
+                    })
+                    .await;
+            }
+        }))
+        .await;
+    }
+
     /// Adds the session's MCP servers again after its Location was shut down, which drops them.
-    pub async fn restore_mcp(&self, attached: &Attached) -> Result<(), Failure> {
-        if lock(&self.mcp).contains_key(&attached.id) {
+    pub async fn restore_mcp(&self, attached: &Arc<Attached>) -> Result<(), Failure> {
+        let needs_restore = lock(&self.mcp).get(&attached.id).is_some_and(|state| {
+            let state = lock(state);
+            state.servers.iter().any(|(name, config)| state.registered.get(name) != Some(config))
+        });
+        if needs_restore {
             self.register_mcp(attached, &[]).await?;
         }
         Ok(())
     }
 
-    fn remove(&self, session_id: &str, attached: &Arc<Attached>) {
+    async fn remove(&self, session_id: &str, attached: &Arc<Attached>) {
         let removed = {
             let mut entries = lock(&self.entries);
             match entries.get(session_id) {
-                Some(entry) if Arc::ptr_eq(&entry.attached, attached) => entries.remove(session_id),
+                Some(entry) if Arc::ptr_eq(&entry.attached, attached) => {
+                    let entry = entries.remove(session_id);
+                    let mcp = lock(&self.mcp).remove(session_id);
+                    entry.map(|entry| (entry, mcp))
+                }
                 _ => None,
             }
         };
-        if let Some(entry) = removed {
-            lock(&self.mcp).remove(session_id);
-            entry.scope.cancel();
+        let Some((entry, mcp)) = removed else { return };
+        entry.scope.cancel();
+        if let Some(mcp) = mcp {
+            self.unregister_mcp(&entry.attached.cwd, mcp).await;
         }
     }
 
-    pub fn detach(&self, session_id: &str) {
+    pub async fn detach(&self, session_id: &str) {
         let attached = lock(&self.entries).get(session_id).map(|entry| entry.attached.clone());
         if let Some(attached) = attached {
-            self.remove(session_id, &attached);
+            self.remove(session_id, &attached).await;
         }
     }
 
-    pub fn release(&self, attached: &Arc<Attached>) {
-        self.remove(&attached.id, attached);
+    pub async fn release(&self, attached: &Arc<Attached>) {
+        self.remove(&attached.id, attached).await;
     }
 
     pub fn require(&self, session_id: &str) -> Result<Arc<Attached>, Failure> {

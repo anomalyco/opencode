@@ -136,7 +136,7 @@ impl Service {
         match loaded {
             Ok((options, modes)) => Ok(json!({ "configOptions": options, "modes": modes })),
             Err(failure) => {
-                self.sessions.release(&attached);
+                self.sessions.release(&attached).await;
                 Err(failure)
             }
         }
@@ -193,7 +193,7 @@ impl Service {
                 result => check(result)?,
             }
         }
-        self.sessions.detach(session_id);
+        self.sessions.detach(session_id).await;
         self.turns.detach(session_id);
         Ok(json!({}))
     }
@@ -210,7 +210,7 @@ impl Service {
 
     pub async fn close_session(&self, session_id: &str) -> Result<Value, Failure> {
         self.turns.close(session_id).await?;
-        self.sessions.detach(session_id);
+        self.sessions.detach(session_id).await;
         self.turns.detach(session_id);
         self.discard_unprompted(session_id).await;
         Ok(json!({}))
