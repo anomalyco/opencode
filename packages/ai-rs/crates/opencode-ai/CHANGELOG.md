@@ -8,6 +8,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ### Added
 
+- **Request body compression (`HttpOptions::encoding`):** implemented `RequestEncoding::Gzip` (always available via `flate2`, using level 1 above 2 MiB to match `@opencode/ai`) and `RequestEncoding::Zstd` (behind the new opt-in `zstd` Cargo feature; returns `AiErrorReason::InvalidRequest` when disabled) for non-empty JSON `POST` bodies across language, compaction, continuation, and media routes, applied before `AuthSource::apply_custom` / SigV4 signing and omitted from WebSocket upgrade handshakes unless explicitly set.
 - **Google Vertex AI:** added `GoogleVertexBuilder::no_auth()` to send no authentication header and disable Express Mode routing (including ambient `GOOGLE_VERTEX_API_KEY`), matching `GoogleVertex::no_auth()` and rejecting combination with `api_key`.
 - **Model-level default generation options:** added `GenerationOptions` (re-exported at the crate root) covering `max_tokens`, `temperature`, `top_p`, `top_k`, `frequency_penalty`, `presence_penalty`, `seed`, and `stop` with fluent setters and `merge`, plus `ModelDefinition::generation` (field and merging setter) and `Model::generation()`. `Client` merges model defaults under each language request (API `default_top_p` < catalog model < `ModelDefinition` < `Request`, stripping `temperature`/`top_p`/`top_k` when `Capabilities` marks them `false`); `Model::default_top_p()` remains as a convenience accessor.
 - **Venice query parameters:** added `Venice::builder()` / `VeniceBuilder` (with redacted `Debug`), `Venice::query_param`, and `Provider::query_param` so default URL query parameters apply across both Venice Chat Completions and Open Responses without duplicate keys (and `join_url` now replaces matching query keys already present on the path).
@@ -40,6 +41,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ### Removed
 
+- **Breaking: `ClientTls` and `HttpOptions::tls`:** removed the unread `ClientTls` struct (and its crate-root re-export) and `HttpOptions::tls` field. Configure mutual TLS on a custom `reqwest::Client` (with redirects disabled) passed to `ReqwestTransport::new(client)`.
 - **Breaking: Tool input deltas:** removed `ToolInputDeltaEvent.input`. Delta events now carry only raw `text` fragments without reparsing accumulated JSON; parsed input remains available on the final `ToolCall` event.
 
 ### Fixed

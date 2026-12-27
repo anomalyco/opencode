@@ -521,7 +521,7 @@ pub enum FreeformFormat {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum RequestEncoding {
-    /// Zstd variant.
+    /// Zstandard compression (requires the `zstd` Cargo feature; otherwise returns `InvalidRequest`).
     Zstd,
     /// Gzip variant.
     Gzip,
@@ -636,38 +636,10 @@ impl TimeoutConfig {
     }
 }
 
-/// Client TLS identity (PEM certificate and private key) for mutual TLS.
-///
-/// Private key and passphrase are stored as [`crate::Secret`] so `Debug` never prints credentials.
-#[derive(Debug, Clone, PartialEq, Eq)]
-#[non_exhaustive]
-pub struct ClientTls {
-    /// PEM-encoded client certificate chain.
-    pub cert_pem: String,
-    /// PEM-encoded client private key (redacted in `Debug`).
-    pub key_pem: crate::secret::Secret,
-    /// Optional passphrase decrypting `key_pem` (redacted in `Debug`).
-    pub passphrase: Option<crate::secret::Secret>,
-}
-
-impl ClientTls {
-    /// Construct a client TLS identity from a PEM certificate and private key.
-    pub fn new(cert_pem: impl Into<String>, key_pem: impl Into<crate::secret::Secret>) -> Self {
-        Self {
-            cert_pem: cert_pem.into(),
-            key_pem: key_pem.into(),
-            passphrase: None,
-        }
-    }
-
-    /// Attach an optional private-key passphrase.
-    pub fn passphrase(mut self, passphrase: impl Into<crate::secret::Secret>) -> Self {
-        self.passphrase = Some(passphrase.into());
-        self
-    }
-}
-
 /// HTTP transport overrides shared across providers, models, and requests.
+///
+/// For mutual TLS (mTLS), pass a custom `reqwest::Client` (with redirects disabled via
+/// `reqwest::redirect::Policy::none()`) to `ReqwestTransport::new(client)`.
 #[derive(Clone, Default)]
 #[non_exhaustive]
 pub struct HttpOptions {
@@ -684,8 +656,6 @@ pub struct HttpOptions {
     pub body: Option<Value>,
     /// Encoding.
     pub encoding: Option<RequestEncoding>,
-    /// TLS.
-    pub tls: Option<ClientTls>,
 }
 
 impl std::fmt::Debug for HttpOptions {
@@ -696,7 +666,6 @@ impl std::fmt::Debug for HttpOptions {
             .field("timeout", &self.timeout)
             .field("body", &self.body)
             .field("encoding", &self.encoding)
-            .field("tls", &self.tls)
             .finish()
     }
 }
@@ -793,7 +762,6 @@ impl HttpOptions {
             timeout,
             body,
             encoding: overlay.encoding.or(self.encoding),
-            tls: overlay.tls.clone().or_else(|| self.tls.clone()),
         }
     }
 }
