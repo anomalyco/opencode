@@ -5769,6 +5769,8 @@ pub struct ModelCompatibility {
     pub require_finish_reason: Option<bool>,
     #[serde(rename = "requireAssistantAfterTool", default, skip_serializing_if = "Option::is_none")]
     pub require_assistant_after_tool: Option<bool>,
+    #[serde(rename = "requireAssistantContent", default, skip_serializing_if = "Option::is_none")]
+    pub require_assistant_content: Option<bool>,
     #[serde(rename = "supportsPromptCacheKey", default, skip_serializing_if = "Option::is_none")]
     pub supports_prompt_cache_key: Option<bool>,
     #[serde(rename = "streamUsage", default, skip_serializing_if = "Option::is_none")]
@@ -7002,6 +7004,8 @@ pub struct ProviderCompatibility {
     pub require_finish_reason: Option<bool>,
     #[serde(rename = "requireAssistantAfterTool", default, skip_serializing_if = "Option::is_none")]
     pub require_assistant_after_tool: Option<bool>,
+    #[serde(rename = "requireAssistantContent", default, skip_serializing_if = "Option::is_none")]
+    pub require_assistant_content: Option<bool>,
     #[serde(rename = "supportsPromptCacheKey", default, skip_serializing_if = "Option::is_none")]
     pub supports_prompt_cache_key: Option<bool>,
     #[serde(rename = "streamUsage", default, skip_serializing_if = "Option::is_none")]
