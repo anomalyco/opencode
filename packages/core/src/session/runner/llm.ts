@@ -1,7 +1,7 @@
 export * as SessionRunnerLLM from "./llm.js"
 
 import { Message } from "@opencode/ai/effect"
-import { and, desc, eq, inArray, sql } from "drizzle-orm"
+import { and, desc, eq, gt, inArray, lt, sql } from "drizzle-orm"
 import { Cause, Effect, Exit, FiberMap, Layer } from "effect"
 import { Database } from "../../database/database.js"
 import { Bus } from "../../bus.js"
@@ -38,6 +38,7 @@ import { aiClient } from "../../effect/app-node-platform.js"
 import { StepFailedError } from "../error.js"
 import { SessionRunnerRetry } from "./retry.js"
 import { SessionStep } from "./step.js"
+import { Permission } from "../../permission.js"
 import { PersistentPty } from "../../persistent-pty/index.js"
 import { ToolOutput } from "../../tool-output.js"
 import { Plugin } from "../../plugin.js"
@@ -307,6 +308,70 @@ const layer = Layer.effect(
       return loaded
     })
 
+    // Derived from durable history so it survives compaction and restart recovery without new events.
+    const isAutomationTurn = Effect.fnUntraced(function* (sessionID: SessionSchema.ID) {
+      const user = yield* db
+        .select({ seq: SessionMessageTable.seq })
+        .from(SessionMessageTable)
+        .where(and(eq(SessionMessageTable.session_id, sessionID), eq(SessionMessageTable.type, "user")))
+        .orderBy(desc(SessionMessageTable.seq))
+        .limit(1)
+        .get()
+        .pipe(Effect.orDie)
+      const automation = yield* db
+        .select({ seq: SessionMessageTable.seq })
+        .from(SessionMessageTable)
+        .where(
+          and(
+            eq(SessionMessageTable.session_id, sessionID),
+            eq(SessionMessageTable.type, "synthetic"),
+            sql`json_extract(${SessionMessageTable.data}, '$.metadata.source') = 'automation'`,
+            user ? gt(SessionMessageTable.seq, user.seq) : undefined,
+          ),
+        )
+        .orderBy(desc(SessionMessageTable.seq))
+        .limit(1)
+        .get()
+        .pipe(Effect.orDie)
+      if (!automation) return false
+      // Keep the turn attended when a user message shared the same promoted batch or was still mid-turn.
+      if (user) {
+        const endedBefore = yield* db
+          .select({ seq: SessionMessageTable.seq })
+          .from(SessionMessageTable)
+          .where(
+            and(
+              eq(SessionMessageTable.session_id, sessionID),
+              eq(SessionMessageTable.type, "assistant"),
+              gt(SessionMessageTable.seq, user.seq),
+              lt(SessionMessageTable.seq, automation.seq),
+              sql`(json_extract(${SessionMessageTable.data}, '$.finish') in ('stop', 'content-filter', 'error', 'unknown') or json_extract(${SessionMessageTable.data}, '$.error') is not null)`,
+            ),
+          )
+          .limit(1)
+          .get()
+          .pipe(Effect.orDie)
+        if (!endedBefore) return false
+      }
+      // Once the automation turn finishes, a later wake from an unrelated synthetic message starts a normal turn.
+      // Interrupted steps (error without finish) are ignored so restart recovery and reloads stay unattended.
+      const endedAfter = yield* db
+        .select({ seq: SessionMessageTable.seq })
+        .from(SessionMessageTable)
+        .where(
+          and(
+            eq(SessionMessageTable.session_id, sessionID),
+            eq(SessionMessageTable.type, "assistant"),
+            gt(SessionMessageTable.seq, automation.seq),
+            sql`json_extract(${SessionMessageTable.data}, '$.finish') in ('stop', 'content-filter', 'error', 'unknown') and json_extract(${SessionMessageTable.data}, '$.error') is null`,
+          ),
+        )
+        .limit(1)
+        .get()
+        .pipe(Effect.orDie)
+      return endedAfter === undefined
+    })
+
     /** Owns logical Step policy; each attempt owns its streaming, tools, and durable settlement. */
     const runStep = Effect.fn("SessionRunner.runStep")(function* (
       first: SessionContext.Loaded,
@@ -315,6 +380,7 @@ const layer = Layer.effect(
       stopReason: DrainInput["stopReason"],
     ) {
       const sessionID = first.session.id
+      const unattended = yield* isAutomationTurn(sessionID)
       let assistantMessageID = SessionMessage.ID.create()
       const retry = yield* SessionRunnerRetry.make(bus, sessionID)
       let initial: SessionContext.Loaded | undefined = first
@@ -450,7 +516,9 @@ const layer = Layer.effect(
               return true
             }),
           })
-          .pipe(Effect.provideService(Environment.CurrentWorkingDirectory, activeCwd))
+          .pipe(Effect.provideService(Environment.CurrentWorkingDirectory, activeCwd), (effect) =>
+            unattended ? Effect.provideService(effect, Permission.Unattended, []) : effect,
+          )
         retryAttempt = undefined
         const completed = yield* SessionStep.Outcome.$match(outcome, {
           Completed: Effect.fnUntraced(function* (outcome) {
