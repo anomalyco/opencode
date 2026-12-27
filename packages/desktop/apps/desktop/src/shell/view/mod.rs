@@ -250,7 +250,7 @@ pub fn app(s: &App, cx: &mut Cx<App>) -> El {
                 perf_spans.as_ref(),
                 crate::shell::perf::spans::VIEW_SHELL,
                 None,
-                || shell(s, p, cx, zoom),
+                || shell(s, p, cx, zoom, reserve_row),
             )
         }
     };
@@ -419,7 +419,7 @@ fn clear_rendered_dock(s: &App) {
     if let Some(d) = s.kernel.slots.try_untracked(&crate::question::QUESTION) { d.clear_rendered(); }
 }
 
-fn shell(s: &App, p: &Pal, cx: &mut Cx<App>, zoom: f32) -> El {
+fn shell(s: &App, p: &Pal, cx: &mut Cx<App>, zoom: f32, persistent_titlebar_items: bool) -> El {
     cx.time_scale(crate::knobs::time_scale(s));
     let w = sidebar::effective_w(s);
     let sidebar_drag = *s.gestures.sidebar_drag;
@@ -504,7 +504,7 @@ fn shell(s: &App, p: &Pal, cx: &mut Cx<App>, zoom: f32) -> El {
     // the tabs slide under its edges between the titlebar and the sidebar rather than over the
     // page. The titlebar row comes and goes at once, and below the panel while it does.
     let switching = s.switching_layout();
-    let band = titlebar::band::titlebar_band(s, p, cx, area.inset_l, area.inset_r);
+    let band = titlebar::band::titlebar_band(s, p, cx, area.inset_l, area.inset_r, persistent_titlebar_items);
     let (band_below, band) = if switching { (band, None) } else { (None, band) };
     // Desktop's `<main>` has `contain: content` (`shell.tsx`), so Chromium rounds its origin to a
     // device pixel on its own and everything in it against that: at 1.875x, 44 pt is 82.5 px and
