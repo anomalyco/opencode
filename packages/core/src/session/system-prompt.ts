@@ -32,7 +32,7 @@ export function render(prompt: string, tools: string[]) {
   }
   if (tools.includes("edit")) {
     instructions.push(
-      "- Use the edit tool for targeted changes to existing text files. It replaces the exact text in `oldString` with `newString`, and the values must differ. By default, `oldString` must occur exactly once. If it occurs multiple times, include more surrounding context to make it unique or set `replaceAll` to true to replace every occurrence.",
+      "- Use the edit tool for targeted changes to existing text files. It replaces the exact text in `oldString` with `newString`, and the values must differ. By default, `oldString` must occur exactly once. If it occurs multiple times, include more surrounding context to make it unique or set `replaceAll` to true to replace every occurrence. For a large block, prefer `startLine`/`endLine` (1-based, inclusive, as shown by Read) with only `newString` and no `oldString`, instead of reproducing the whole block verbatim; omit `endLine` to insert before `startLine`.",
     )
   }
   return prompt.replace("${OPENCODE_TOOL_GUIDANCE}", instructions.join("\n"))

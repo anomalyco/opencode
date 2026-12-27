@@ -23,11 +23,25 @@ export const Input = Schema.Struct({
   path: Schema.String.annotate({
     description: "File to edit",
   }),
-  oldString: Schema.String.annotate({ description: "Exact text to find and replace" }),
-  newString: Schema.String.annotate({ description: "Text to replace oldString with (must differ from oldString)" }),
+  oldString: Schema.optionalKey(Schema.String).annotate({
+    description:
+      "Exact text to find and replace. Omit when editing by line number with startLine/endLine instead, which avoids reproducing large blocks verbatim.",
+  }),
+  newString: Schema.String.annotate({
+    description:
+      "Text to replace oldString with (must differ from oldString), or the text to write for a startLine/endLine edit.",
+  }),
   replaceAll: Schema.optionalKey(Schema.Boolean).annotate({
     description:
-      "Whether to replace every occurrence of oldString. When false, oldString must match exactly once. Defaults to false.",
+      "Whether to replace every occurrence of oldString. When false, oldString must match exactly once. Defaults to false. Does not apply to startLine/endLine edits.",
+  }),
+  startLine: Schema.optionalKey(Schema.Int.check(Schema.isGreaterThan(0))).annotate({
+    description:
+      "1-based line number from Read output. With endLine, replace lines startLine through endLine inclusive without providing oldString; without endLine, insert newString before this line (use one past the last line to append). Do not combine with oldString.",
+  }),
+  endLine: Schema.optionalKey(Schema.Int.check(Schema.isGreaterThan(0))).annotate({
+    description:
+      "1-based last line to replace, inclusive. Only use with startLine. The range must lie within the file; lines outside it are left untouched.",
   }),
 })
 
@@ -262,6 +276,70 @@ const missHint = (source: string, oldString: string, newString: string) => {
   ].join("\n")
 }
 
+interface PhysicalLine {
+  readonly text: string
+  readonly ending: string
+}
+
+const splitPhysicalLines = (source: string): PhysicalLine[] => {
+  const lines: PhysicalLine[] = []
+  let start = 0
+  for (let index = 0; index < source.length; index++) {
+    if (source[index] !== "\n") continue
+    const ending = index > start && source[index - 1] === "\r" ? crlf : "\n"
+    lines.push({ text: source.slice(start, index - (ending === crlf ? 1 : 0)), ending })
+    start = index + 1
+  }
+  if (start < source.length) lines.push({ text: source.slice(start), ending: "" })
+  return lines
+}
+
+/**
+ * Replaces lines `startLine` through `endLine` inclusive, or inserts `newString` before `startLine` when `endLine`
+ * is omitted. Line numbers are the 1-based numbers Read shows, so the model only needs to identify the range, not
+ * reproduce the old block. Untouched lines keep their exact bytes; new lines take the ending of the line they
+ * replace or, for an insert, of the following line, falling back to the file's dominant ending.
+ */
+const applyLineRange = (
+  path: string,
+  source: string,
+  startLine: number,
+  endLine: number | undefined,
+  newString: string,
+): { readonly text: string } | { readonly error: string } => {
+  const lines = splitPhysicalLines(source)
+  const count = lines.length
+  if (endLine !== undefined && endLine < startLine)
+    return { error: `endLine (${endLine}) must be at least startLine (${startLine}).` }
+  if (endLine !== undefined && startLine > count)
+    return { error: `startLine (${startLine}) is beyond the end of ${path} (${count} line${count === 1 ? "" : "s"}).` }
+  if (endLine !== undefined && endLine > count)
+    return { error: `endLine (${endLine}) is beyond the end of ${path} (${count} line${count === 1 ? "" : "s"}).` }
+  if (endLine === undefined && startLine > count + 1)
+    return {
+      error: `startLine (${startLine}) is beyond the end of ${path} (${count} line${count === 1 ? "" : "s"}); use ${count + 1} to append.`,
+    }
+  const from = startLine - 1
+  const toExclusive = endLine === undefined ? from : endLine
+  const dominant = lineEnding(source, "\n")
+  const region = lines[from]?.ending || dominant
+  const endsWithNewline = newString.endsWith("\n")
+  const raw = newString === "" ? [] : newString.split(/\r?\n/)
+  const newTexts = endsWithNewline ? raw.slice(0, -1) : raw
+  const newLines: PhysicalLine[] = newTexts.map((text, index) => {
+    if (index < newTexts.length - 1) return { text, ending: region }
+    const lastReplaced = toExclusive > from ? lines[toExclusive - 1]?.ending : ""
+    return { text, ending: toExclusive < count || lastReplaced !== "" || endsWithNewline ? region : "" }
+  })
+  const joined = [...lines.slice(0, from), ...newLines, ...lines.slice(toExclusive)]
+  // Only the final line may lack an ending; a line that becomes non-final by insertion keeps its separator.
+  return {
+    text: joined
+      .map((line, index) => line.text + (line.ending === "" && index < joined.length - 1 ? dominant : line.ending))
+      .join(""),
+  }
+}
+
 /** Number of sorted positions strictly before offset. */
 const countBefore = (positions: number[], offset: number) => {
   let low = 0
@@ -296,23 +374,44 @@ export const Plugin = {
                 codemode: {
                   pinned: true,
                   description:
-                    "Edit a file by replacing `oldString` with `newString` (must differ). Preserve exact indentation without line-number prefixes. Use `\\n` for line breaks; existing LF/CRLF endings are preserved unless `oldString` and `newString` differ only in `\\r`. `oldString` must match once unless `replaceAll` is true; add context to disambiguate.",
+                    "Edit a file by replacing `oldString` with `newString` (must differ), or by line number: `startLine`/`endLine` (1-based, inclusive; omit `endLine` to insert before `startLine`, or use one past the last line to append) without `oldString`. Preserve exact indentation, omit line-number prefixes, use `\\n` for breaks. LF/CRLF endings are preserved unless `oldString` and `newString` differ only in `\\r`. `oldString` must match once unless `replaceAll` is true; add context to disambiguate.",
                 },
                 permission: "edit",
               }
             : { codemode: false, permission: "edit" },
           description:
-            "Edit the contents of a file by finding and replacing exact text. When editing text from Read output, preserve the exact indentation (tabs or spaces) and omit the line-number prefix, such as `1: `. Never include the prefix in oldString or newString. Write line breaks as \\n; the file's existing CRLF or LF line endings are matched and preserved. To change line endings themselves, make oldString and newString differ only in \\r; that edit applies to the exact bytes. If there is no exact match, the edit retries while ignoring typographic quote, dash, and space variants, then trailing whitespace on each line. The edit fails if oldString is not found. By default, oldString must identify a UNIQUE location. Multiple matches FAIL unless replaceAll is true. Add more surrounding context to disambiguate, or set replaceAll to true to replace every occurrence. Use replaceAll when the change should apply to every occurrence, such as renaming a variable.",
+            "Edit the contents of a file, either by finding and replacing exact text or by line number. For a large block, prefer the line-number form: pass `startLine` and `endLine` (1-based, inclusive, as shown by Read) with only `newString`, omitting `oldString`, so you do not have to reproduce the old block verbatim. Omit `endLine` to insert `newString` before `startLine`; use one past the last line to append. When editing text from Read output, preserve the exact indentation (tabs or spaces) and omit the line-number prefix, such as `1: `. Never include the prefix in oldString or newString. Write line breaks as \\n; the file's existing CRLF or LF line endings are matched and preserved. To change line endings themselves, make oldString and newString differ only in \\r; that edit applies to the exact bytes. If there is no exact match, the edit retries while ignoring typographic quote, dash, and space variants, then trailing whitespace on each line. The edit fails if oldString is not found. By default, oldString must identify a UNIQUE location. Multiple matches FAIL unless replaceAll is true. Add more surrounding context to disambiguate, or set replaceAll to true to replace every occurrence. Use replaceAll when the change should apply to every occurrence, such as renaming a variable.",
           input: Input,
           output: Output,
           execute: (input, context) => {
             return Effect.gen(function* () {
-              if (input.oldString === input.newString) {
+              const rangeMode = input.startLine !== undefined
+              if (rangeMode && input.oldString) {
+                return yield* new ToolFailure({
+                  message:
+                    "Do not provide oldString when using startLine/endLine; line numbers identify the range. Omit oldString, or omit startLine/endLine to edit by exact text.",
+                })
+              }
+              if (rangeMode && input.replaceAll === true) {
+                return yield* new ToolFailure({
+                  message: "replaceAll does not apply to startLine/endLine edits, which target one range.",
+                })
+              }
+              if (!rangeMode && input.endLine !== undefined) {
+                return yield* new ToolFailure({ message: "endLine requires startLine." })
+              }
+              if (!rangeMode && input.oldString === undefined) {
+                return yield* new ToolFailure({
+                  message:
+                    "Provide oldString to edit by exact text, or startLine (and optionally endLine) to edit by line number.",
+                })
+              }
+              if (!rangeMode && input.oldString === input.newString) {
                 return yield* new ToolFailure({
                   message: "No changes to apply: oldString and newString are identical.",
                 })
               }
-              if (input.oldString === "") {
+              if (!rangeMode && input.oldString === "") {
                 return yield* new ToolFailure({
                   message: "oldString must not be empty. Use write to create or overwrite a file.",
                 })
@@ -334,26 +433,52 @@ export const Plugin = {
                 ),
               )
               const source = original.text
-              // Strings that differ only in \r ask to change line endings themselves, so they apply to the exact
-              // bytes. Every other edit matches the LF view Read shows the model and keeps the file's endings.
-              const endingsOnly = input.oldString.replaceAll("\r", "") === input.newString.replaceAll("\r", "")
-              const { matches, replace } = endingsOnly
-                ? { matches: findOccurrences(source, input.oldString), replace: () => input.newString }
-                : matchView(source, input.oldString, input.newString)
-              const replacements = matches.length
-              const selected = input.replaceAll === true ? matches : matches.slice(0, 1)
-              const replaced = [
-                ...selected.flatMap((match, index) => [
-                  source.slice(selected[index - 1]?.end ?? 0, match.start),
-                  replace(match),
-                ]),
-                source.slice(selected.at(-1)?.end ?? 0),
-              ].join("")
+              let replacements: number
+              let replaced: string
+              let rangeError: string | undefined
+              let endingsOnly = false
+              if (rangeMode) {
+                const range = applyLineRange(input.path, source, input.startLine!, input.endLine, input.newString)
+                if ("error" in range) {
+                  // Report the bound error only after authorization, like a match miss, so a denied edit
+                  // does not disclose how many lines the file has.
+                  rangeError = range.error
+                  replacements = 0
+                  replaced = source
+                } else {
+                  replacements = 1
+                  replaced = range.text
+                }
+              } else {
+                // Strings that differ only in \r ask to change line endings themselves, so they apply to the exact
+                // bytes. Every other edit matches the LF view Read shows the model and keeps the file's endings.
+                endingsOnly = input.oldString!.replaceAll("\r", "") === input.newString.replaceAll("\r", "")
+                const { matches, replace } = endingsOnly
+                  ? { matches: findOccurrences(source, input.oldString!), replace: () => input.newString }
+                  : matchView(source, input.oldString!, input.newString)
+                replacements = matches.length
+                const selected = input.replaceAll === true ? matches : matches.slice(0, 1)
+                replaced = [
+                  ...selected.flatMap((match, index) => [
+                    source.slice(selected[index - 1]?.end ?? 0, match.start),
+                    replace(match),
+                  ]),
+                  source.slice(selected.at(-1)?.end ?? 0),
+                ].join("")
+              }
               const preview =
                 replacements > 0 && (replacements === 1 || input.replaceAll === true)
                   ? fileDiff(target.resource, source, replaced)
                   : undefined
               yield* fileWrite.authorize(target, context, preview)
+              if (rangeError) {
+                return yield* new ToolFailure({ message: rangeError })
+              }
+              if (rangeMode && replaced === source) {
+                return yield* new ToolFailure({
+                  message: `No changes to apply: the edit leaves ${input.path} unchanged.`,
+                })
+              }
               if (replacements === 0) {
                 // The hint shows file contents, so only when reading this file is already allowed.
                 const readable = yield* permission.allows(
@@ -365,7 +490,7 @@ export const Plugin = {
                   },
                   { aliases: FileAccess.aliases([target]) },
                 )
-                const hint = readable ? missHint(source, input.oldString, input.newString) : undefined
+                const hint = readable ? missHint(source, input.oldString!, input.newString) : undefined
                 return yield* new ToolFailure({
                   message: `Could not find oldString in ${input.path}. It must match exactly, including whitespace and indentation.${hint ? `\n\n${hint}` : ""}`,
                 })

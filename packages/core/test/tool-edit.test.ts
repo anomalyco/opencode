@@ -548,6 +548,171 @@ describe("EditTool", () => {
     }),
   )
 
+  it.live("replaces a large range by line numbers without reproducing oldString", () =>
+    withTempDir((tmp) => {
+      const edit = makeEditFixture()
+      const target = path.join(tmp.path, "range.txt")
+      const lines = Array.from({ length: 20 }, (_, index) => `line ${index + 1}`)
+      return Effect.promise(() => fs.writeFile(target, `${lines.join("\n")}\n`)).pipe(
+        Effect.andThen(
+          withTool(tmp.path, edit, (registry) =>
+            executeTool(
+              registry,
+              call({ path: "range.txt", startLine: 5, endLine: 9, newString: "replacement\nblock" }),
+            ),
+          ),
+        ),
+        Effect.andThen((settled) =>
+          Effect.gen(function* () {
+            expect(settled.status).toBe("completed")
+            if (settled.status !== "completed") return
+            expect(settled.output).toBe("Edited range.txt (1 replacement)")
+            expect(settled.metadata).toMatchObject({
+              files: [{ file: "range.txt", status: "modified", additions: 2, deletions: 5 }],
+            })
+            expect(yield* Effect.promise(() => fs.readFile(target, "utf8"))).toBe(
+              `${[...lines.slice(0, 4), "replacement", "block", ...lines.slice(9)].join("\n")}\n`,
+            )
+            expect(edit.writes).toHaveLength(1)
+          }),
+        ),
+      )
+    }),
+  )
+
+  it.live("inserts before a line, appends past the last line, and writes into an empty file by line number", () =>
+    withTempDir((tmp) => {
+      const edit = makeEditFixture()
+      const target = path.join(tmp.path, "insert.txt")
+      const empty = path.join(tmp.path, "empty.txt")
+      return Effect.promise(() => Promise.all([fs.writeFile(target, "one\ntwo\nthree\n"), fs.writeFile(empty, "")])).pipe(
+        Effect.andThen(
+          withTool(tmp.path, edit, (registry) =>
+            Effect.gen(function* () {
+              expect(
+                yield* executeTool(registry, call({ path: "insert.txt", startLine: 2, newString: "inserted" })),
+              ).toMatchObject({ status: "completed", output: "Edited insert.txt (1 replacement)" })
+              // After the insert the file has four lines, so one past the last line is 5.
+              expect(
+                yield* executeTool(registry, call({ path: "insert.txt", startLine: 5, newString: "four" })),
+              ).toMatchObject({ status: "completed" })
+              expect(
+                yield* executeTool(registry, call({ path: "empty.txt", startLine: 1, newString: "first" })),
+              ).toMatchObject({ status: "completed" })
+            }),
+          ),
+        ),
+        Effect.andThen(Effect.promise(() => Promise.all([fs.readFile(target, "utf8"), fs.readFile(empty, "utf8")]))),
+        Effect.tap(([content, emptyContent]) =>
+          Effect.sync(() => {
+            expect(content).toBe("one\ninserted\ntwo\nthree\nfour")
+            expect(emptyContent).toBe("first")
+          }),
+        ),
+      )
+    }),
+  )
+
+  it.live("preserves CRLF endings when replacing or inserting by line number", () =>
+    withTempDir((tmp) => {
+      const edit = makeEditFixture()
+      const target = path.join(tmp.path, "windows.txt")
+      return Effect.promise(() => fs.writeFile(target, "one\r\ntwo\r\nthree\r\n")).pipe(
+        Effect.andThen(
+          withTool(tmp.path, edit, (registry) =>
+            Effect.gen(function* () {
+              expect(
+                yield* executeTool(registry, call({ path: "windows.txt", startLine: 2, endLine: 2, newString: "TWO" })),
+              ).toMatchObject({ status: "completed" })
+              expect(
+                yield* executeTool(registry, call({ path: "windows.txt", startLine: 3, newString: "inserted" })),
+              ).toMatchObject({ status: "completed" })
+            }),
+          ),
+        ),
+        Effect.andThen(Effect.promise(() => fs.readFile(target, "utf8"))),
+        Effect.tap((content) => Effect.sync(() => expect(content).toBe("one\r\nTWO\r\ninserted\r\nthree\r\n"))),
+      )
+    }),
+  )
+
+  it.live("rejects invalid line ranges and mixed oldString/range edits without disclosing bounds when denied", () =>
+    withTempDir((tmp) => {
+      const edit = makeEditFixture()
+      const target = path.join(tmp.path, "range.txt")
+      return Effect.promise(() => fs.writeFile(target, "one\ntwo\n")).pipe(
+        Effect.andThen(
+          withTool(tmp.path, edit, (registry) =>
+            Effect.gen(function* () {
+              expect(
+                yield* executeTool(registry, call({ path: "range.txt", startLine: 3, endLine: 2, newString: "x" })),
+              ).toMatchObject({
+                status: "error",
+                error: { message: "endLine (2) must be at least startLine (3)." },
+              })
+              expect(
+                yield* executeTool(registry, call({ path: "range.txt", startLine: 3, endLine: 3, newString: "x" })),
+              ).toMatchObject({
+                status: "error",
+                error: { message: "startLine (3) is beyond the end of range.txt (2 lines)." },
+              })
+              expect(
+                yield* executeTool(registry, call({ path: "range.txt", startLine: 4, newString: "x" })),
+              ).toMatchObject({
+                status: "error",
+                error: {
+                  message: "startLine (4) is beyond the end of range.txt (2 lines); use 3 to append.",
+                },
+              })
+              expect(
+                yield* executeTool(registry, call({ path: "range.txt", endLine: 1, newString: "x" })),
+              ).toMatchObject({ status: "error", error: { message: "endLine requires startLine." } })
+              expect(
+                yield* executeTool(
+                  registry,
+                  call({ path: "range.txt", oldString: "one", startLine: 1, newString: "x" }),
+                ),
+              ).toMatchObject({
+                status: "error",
+                error: {
+                  message:
+                    "Do not provide oldString when using startLine/endLine; line numbers identify the range. Omit oldString, or omit startLine/endLine to edit by exact text.",
+                },
+              })
+              expect(
+                yield* executeTool(registry, call({ path: "range.txt", newString: "x" })),
+              ).toMatchObject({
+                status: "error",
+                error: {
+                  message:
+                    "Provide oldString to edit by exact text, or startLine (and optionally endLine) to edit by line number.",
+                },
+              })
+              expect(
+                yield* executeTool(registry, call({ path: "range.txt", startLine: 1, endLine: 1, newString: "one" })),
+              ).toMatchObject({
+                status: "error",
+                error: { message: "No changes to apply: the edit leaves range.txt unchanged." },
+              })
+              expect(
+                yield* executeTool(registry, call({ path: "range.txt", startLine: 1, endLine: 1, newString: "" })),
+              ).toMatchObject({ status: "completed", output: "Edited range.txt (1 replacement)" })
+              edit.denyAction = "edit"
+              expect(
+                yield* executeTool(registry, call({ path: "range.txt", startLine: 99, newString: "x" })),
+              ).toEqual({
+                status: "error",
+                error: { type: "permission.rejected", message: "Permission denied: edit" },
+              })
+            }),
+          ),
+        ),
+        Effect.andThen(Effect.promise(() => fs.readFile(target, "utf8"))),
+        Effect.tap((content) => Effect.sync(() => expect(content).toBe("two\n"))),
+      )
+    }),
+  )
+
   it.live("normalizes Unicode typography only after exact matching fails", () =>
     withTempDir((tmp) => {
       const edit = makeEditFixture()
