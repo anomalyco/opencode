@@ -23,6 +23,6 @@ export default Runtime.handler(
         ) + EOL,
       )
     },
-    (effect) => effect.pipe(Effect.catchTag("PluginsNotLoadedError", reportPluginsNotLoaded)),
+    Effect.catchTag("PluginsNotLoadedError", reportPluginsNotLoaded),
   ),
 )

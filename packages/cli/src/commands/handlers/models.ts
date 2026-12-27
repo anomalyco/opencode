@@ -23,6 +23,6 @@ export default Runtime.handler(
         .toSorted((a, b) => a.localeCompare(b))
       if (models.length > 0) process.stdout.write(models.join(EOL) + EOL)
     },
-    (effect) => effect.pipe(Effect.catchTag("PluginsNotLoadedError", reportPluginsNotLoaded)),
+    Effect.catchTag("PluginsNotLoadedError", reportPluginsNotLoaded),
   ),
 )

@@ -28,7 +28,7 @@ test("fails instead of returning silently when plugins never finish loading", as
     ),
   )
   expect(error).toBeInstanceOf(PluginsNotLoadedError)
-  expect(error.message).toContain("/project")
+  expect(error.message).toBe("No plugins were active in /project after 100ms, so the result would be incomplete")
 })
 
 test("leaves a failed request to the read that follows", async () => {

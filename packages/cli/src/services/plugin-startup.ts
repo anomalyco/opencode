@@ -22,7 +22,7 @@ export const waitForPlugins = (client: OpenCodeClient, directory: string, timeou
       schedule: Schedule.spaced("25 millis").pipe(Schedule.upTo({ duration: timeout })),
     }),
     // A failed request is left to the read that follows, which reports it.
-    Effect.catch(() => Effect.succeed(undefined)),
+    Effect.orElseSucceed(() => undefined),
     Effect.flatMap((plugins) =>
       plugins && plugins.data.length === 0
         ? Effect.fail(
