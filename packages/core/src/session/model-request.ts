@@ -513,7 +513,7 @@ export const layer = Layer.effect(
           sessionID: session.id,
           model: model.ref,
           system: input.system,
-          messages: converted ? input.messages.map(SessionHookMessage.toHook) : input.messages,
+          messages: converted ? input.messages.map(SessionHookMessage.enter) : input.messages,
           options:
             kind === "primary" || kind === "generate"
               ? { maxTokens: outputLimit(model.limit, input.inputTokens, WINDOW_HEADROOM) }

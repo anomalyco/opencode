@@ -131,6 +131,17 @@ const normalizePath = (value: string, environment: Environment.Interface) => {
   return path.replace(/^(?:\.\/)+/u, "").replace(/^\/+/u, "")
 }
 
+// rg uses gitignore glob rules, so a leading "./" never matches and stripping it to "" would drop root anchoring
+// (or turn "./!foo" into a negation and "./#foo" into a comment). Rewrite it to "/" instead, leaving a bare "./"
+// untouched because rg ignores a lone "/".
+const relativeGlob = (pattern: string) => {
+  const negated = pattern.startsWith("!")
+  const body = negated ? pattern.slice(1) : pattern
+  const stripped = body.replace(/^(?:\.\/+)+/u, "")
+  if (stripped === body || stripped.trim() === "") return pattern
+  return `${negated ? "!" : ""}/${stripped}`
+}
+
 // ripgrep also rejects patterns that parse but cannot be built: a literal newline outside multiline mode, or a
 // regex that compiles past its size limit. All of them exit 2 before searching anything.
 const isInvalidPattern = (stderr: string) =>
@@ -224,7 +235,7 @@ const layer = Layer.effect(
             "--files",
             ...(input.hidden ? ["--hidden"] : []),
             ...(input.follow ? ["--follow"] : []),
-            `--glob=${input.pattern}`,
+            `--glob=${relativeGlob(input.pattern)}`,
             // Positive globs override rg's hidden-file filter; exclude before applying the result limit.
             ...(input.hidden ? [] : ["--glob=!**/.*"]),
             "--glob=!**/.git/**",
@@ -253,8 +264,8 @@ const layer = Layer.effect(
             "--files",
             ...(input.hidden ? ["--hidden"] : []),
             ...(input.follow ? ["--follow"] : []),
-            ...(input.pattern === "*" ? [] : [`--glob=${input.pattern}`]),
-            ...(input.exclude ?? []).map((pattern) => `--glob=!${pattern}`),
+            ...(input.pattern === "*" ? [] : [`--glob=${relativeGlob(input.pattern)}`]),
+            ...(input.exclude ?? []).map((pattern) => `--glob=${relativeGlob(`!${pattern}`)}`),
             "--glob=!**/.git/**",
             ".",
           ],
@@ -279,7 +290,7 @@ const layer = Layer.effect(
             "--no-messages",
             ...(input.literal ? ["--fixed-strings"] : []),
             ...(input.caseSensitive === false ? ["--ignore-case"] : []),
-            ...(input.include ? [`--glob=${input.include}`] : []),
+            ...(input.include ? [`--glob=${relativeGlob(input.include)}`] : []),
             "--glob=!**/.git/**",
             "--",
             input.pattern,

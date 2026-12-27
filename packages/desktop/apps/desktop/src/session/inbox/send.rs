@@ -419,11 +419,12 @@ impl App {
             && (self.busy(&id) || self.steers_waiting(&id))
         {
             let local = prompt.id.clone().unwrap_or_default();
+            let was_busy = self.busy(&id);
             // Alt+Enter always queues first while busy (`#63109`); Enter does what Settings ›
             // Follow-up behavior says and ⌘⏎ the other; with no run to queue behind, both send
             // as a steer does.
-            let queue_first = mode == SubmitMode::QueueFirst && self.busy(&id);
-            let queue = queue_first || ((alternate != (self.settings.follow_up == crate::settings::FollowUp::Queue)) && self.busy(&id));
+            let queue_first = mode == SubmitMode::QueueFirst && was_busy;
+            let queue = queue_first || ((alternate != (self.settings.follow_up == crate::settings::FollowUp::Queue)) && was_busy);
             if !queue {
                 self.note_pick(&local, &prompt);
             }
@@ -447,6 +448,9 @@ impl App {
                 && prompt.agents.is_empty() && prompt.skills.is_empty() && wire.display == text;
             let admitted = self.admit_with(&id, prompt, if queue { Delivery::Queue } else { Delivery::Steer }, queue_first);
             if admitted {
+                if !queue && !was_busy {
+                    self.note_idle_send(&id, &local, false);
+                }
                 if clear_draft {
                     self.cancel_pending_draft_blobs(&id);
                 }
@@ -588,21 +592,7 @@ impl App {
         crate::plugin_host::composer_submitted(self, sub_sid.or_else(|| Some(id.clone())), sub_dir, sub_mode);
         // A prompt sent while a stop settles runs next, so its Working shows; keep a held stop
         // intact so cancelling an earlier in-flight prompt is not discarded before it lands.
-        let holding = rune::Tracked::untracked(&self.stops).is_holding(&id);
-        if matches!(*self.source, Source::Live { .. })
-            && self.fixture_run.stage.is_none()
-            && !starting
-            && !local.is_empty()
-            && !holding
-            && !rune::Tracked::untracked(&self.queue.starts).has(&id)
-            && !rune::Tracked::untracked(&self.running).contains(&id)
-            && !self.inbox_busy(&id)
-        {
-            self.stops.record_idle_send(&id, &local);
-        }
-        if !holding {
-            self.stops.forget(&id);
-        }
+        self.note_idle_send(&id, &local, starting);
         opencode_kit::model::set_user_files(&local, std::mem::take(&mut self.composer_ext.attach.files));
         opencode_kit::mention::set_user_path_attachments(&local, refs);
         self.echo_wire_mentions(&local, wire.marks);
@@ -703,10 +693,29 @@ impl App {
         }
     }
 
+    /// Tracks a live prompt submitted while idle (until promoted) and clears any non-held stop.
+    fn note_idle_send(&mut self, id: &str, local: &str, starting: bool) {
+        let holding = rune::Tracked::untracked(&self.stops).is_holding(id);
+        if matches!(*self.source, Source::Live { .. })
+            && self.fixture_run.stage.is_none()
+            && !starting
+            && !local.is_empty()
+            && !holding
+            && !rune::Tracked::untracked(&self.queue.starts).has(id)
+            && !rune::Tracked::untracked(&self.running).contains(id)
+        {
+            let min_epoch = rune::Tracked::untracked(&self.stops).active_sync.current_epoch().wrapping_add(1);
+            self.stops.record_idle_send(id, local, min_epoch);
+        }
+        if !holding && rune::Tracked::untracked(&self.stops).has(id) {
+            self.stops.forget(id);
+        }
+    }
+
     /// Steers still wait after their run stopped: the server delivers them before any later
     /// prompt, so one sent now waits behind them rather than landing above them. A staged
     /// revert drops them, so a send from it goes straight in.
-    fn steers_waiting(&self, id: &str) -> bool {
+    pub(crate) fn steers_waiting(&self, id: &str) -> bool {
         !self.session(id).is_some_and(opencode_kit::model::SessionInfo::has_revert) && self.inbox_for(id).is_some_and(|i| i.steering().next().is_some())
     }
 

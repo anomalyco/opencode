@@ -322,52 +322,7 @@ impl NotificationsHost for App {
     }
 
     fn activate_window(&mut self, token: Option<&str>) {
-        let revealed = self.reveal();
-        #[cfg(target_os = "linux")]
-        {
-            if let Some(handle) = crate::windows::handle(&self.window.id) {
-                match token.filter(|t| !t.is_empty()) {
-                    Some(token) => handle.activate(token),
-                    None if !revealed => handle.focus(),
-                    None => {}
-                }
-            }
-        }
-        #[cfg(target_os = "windows")]
-        {
-            let _ = token;
-            match crate::windows::handle(&self.window.id) {
-                Some(handle) if crate::windows::any_other_live_window(&self.window.id) => {
-                    if !revealed {
-                        handle.open();
-                    }
-                    handle.focus();
-                }
-                // With one live window, `bring_to_front` targets it unambiguously and keeps
-                // `AttachThreadInput` / topmost recovery; multi-window needs a per-HWND helper.
-                Some(_) | None if !revealed => rune_notify::bring_to_front(),
-                Some(_) | None => {}
-            }
-        }
-        #[cfg(all(not(target_os = "linux"), not(target_os = "windows"), not(target_arch = "wasm32")))]
-        {
-            let _ = token;
-            match crate::windows::handle(&self.window.id) {
-                Some(handle) => {
-                    if !revealed {
-                        handle.open();
-                    }
-                    handle.focus();
-                }
-                None if !revealed => rune_notify::bring_to_front(),
-                None => {}
-            }
-        }
-        #[cfg(target_arch = "wasm32")]
-        {
-            let _ = (token, revealed);
-            rune_notify::bring_to_front();
-        }
+        App::activate_window(self, token);
     }
 
     fn open_session_from_notification(&mut self, server: &ServerKey, session_id: &str, tx: &mut Tx) {

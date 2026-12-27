@@ -1,8 +1,13 @@
 //! Request preparation passes shared across protocols: tool history normalization,
 //! mid-conversation tool & effort updates, automatic cache-breakpoint placement,
-//! canonical JSON, and billing extraction.
+//! and canonical JSON serialization.
 
-#[cfg(any(test, proto_anthropic_messages, proto_open_responses))]
+#[cfg(any(
+    test,
+    proto_anthropic_messages,
+    proto_open_responses,
+    feature = "openai-responses"
+))]
 use std::borrow::Cow;
 #[cfg(any(test, proto_anthropic_messages))]
 use std::collections::BTreeMap;
@@ -13,8 +18,6 @@ use serde_json::Value;
 
 use crate::api::LanguageProtocol;
 use crate::protocols::shared::flatten_tools;
-#[cfg(any(test, proto_anthropic_messages))]
-use crate::schema::events::{UsageCost, UsageCostSource};
 use crate::schema::messages::{
     AssistantContentPart, AssistantMessage, EffortPart, Message, SystemMessage, SystemPart,
     ToolMessage, ToolResultPart, UserContentPart, UserMessage,
@@ -168,7 +171,7 @@ pub fn tools_update(message: &Message) -> Option<&ToolChanges> {
     }
 }
 
-#[cfg(any(test, proto_anthropic_messages))]
+#[cfg(any(test, proto_anthropic_messages, feature = "openai-responses"))]
 pub fn adds_tools(request: &Request) -> bool {
     request
         .messages
@@ -428,7 +431,12 @@ pub fn apply_effort_updates(request: Request, protocol: Option<&dyn LanguageProt
 }
 
 /// Reverted or forked history can leave the last effort marker disagreeing with the requested effort.
-#[cfg(any(test, proto_anthropic_messages, proto_open_responses))]
+#[cfg(any(
+    test,
+    proto_anthropic_messages,
+    proto_open_responses,
+    feature = "openai-responses"
+))]
 pub fn resolve_effort_updates<'a>(
     request: &'a Request,
     current: Option<&str>,
@@ -730,18 +738,8 @@ pub fn apply_cache_policy(mut request: Request) -> Request {
 }
 
 // =============================================================================
-// Shared Protocol Helpers (Thinking Budget, System Wrap, Billing, Canonical JSON)
+// Shared Protocol Helpers (System Wrap, Canonical JSON)
 // =============================================================================
-
-/// Cap an explicit thinking budget at half the output limit while respecting `minimum`.
-#[cfg(any(test, proto_anthropic_messages, feature = "amazon-bedrock"))]
-pub fn fit_thinking_budget(budget: u64, max_tokens: Option<u64>, minimum: u64) -> u64 {
-    match max_tokens {
-        None => budget,
-        Some(max) if budget <= max / 2 => budget,
-        Some(max) => minimum.max(max / 2),
-    }
-}
 
 /// XML-escape and wrap a chronological system update for models without native mid-conversation
 /// system messages.
@@ -757,39 +755,6 @@ pub fn wrap_system_update(parts: &[SystemPart]) -> String {
         .replace('<', "&lt;")
         .replace('>', "&gt;");
     format!("<system-update>\n{escaped}\n</system-update>")
-}
-
-/// Extract provider-reported USD billing from `usage.cost` or `copilot_usage.total_nano_aiu`.
-#[cfg(any(test, proto_anthropic_messages))]
-pub fn reported_billing(usage: &Value, frame: Option<&Value>) -> Option<UsageCost> {
-    if let Some(cost) = usage
-        .as_object()
-        .and_then(|o| o.get("cost"))
-        .and_then(Value::as_f64)
-        .filter(|v| v.is_finite() && *v >= 0.0)
-    {
-        return Some(UsageCost {
-            usd: cost,
-            source: UsageCostSource::Provider,
-        });
-    }
-    let sources = [Some(usage), frame];
-    for source in sources.into_iter().flatten() {
-        if let Some(nano_aiu) = source
-            .as_object()
-            .and_then(|o| o.get("copilot_usage"))
-            .and_then(Value::as_object)
-            .and_then(|c| c.get("total_nano_aiu"))
-            .and_then(Value::as_f64)
-            .filter(|v| v.is_finite() && *v >= 0.0)
-        {
-            return Some(UsageCost {
-                usd: nano_aiu / 100_000_000_000.0,
-                source: UsageCostSource::Provider,
-            });
-        }
-    }
-    None
 }
 
 /// Deterministic canonical JSON serialization with sorted object keys so equal values hash identically.

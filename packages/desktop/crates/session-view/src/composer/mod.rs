@@ -322,8 +322,8 @@ fn land_inner(s: &mut dyn ops::LandOps, session: &str, local: &str, from: &str, 
     let at_end = s.ends().at_end(session);
     let smooth = s.smooth_timeline() && !s.reduced_motion();
     let smooth_scroll = s.smooth_scroll() && !s.reduced_motion();
+    let target = format!("scroll-{session}");
     if !at_end {
-        let target = format!("scroll-{session}");
         s.return_to_end(session);
         if smooth_scroll {
             s.watch_glide(session, tx);
@@ -331,6 +331,10 @@ fn land_inner(s: &mut dyn ops::LandOps, session: &str, local: &str, from: &str, 
         } else {
             tx.scroll_to_y(target, f32::MAX);
         }
+    } else {
+        // Selecting text at the bottom detaches bottom-following without moving the viewport off
+        // its end; re-pin it so the new prompt and reply stay in view.
+        tx.scroll_to_y(target, f32::MAX);
     }
     if !smooth {
         // An instant commit would also cancel the independent scroll glide.

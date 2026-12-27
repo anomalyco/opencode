@@ -60,6 +60,10 @@ The last published release is `2.5.1`. Breaking changes since `2.5.1` are marked
 
 ### Fixed
 
+- **Bedrock Converse:** send `thinking-display-updates-2026-08-18` in `additionalModelRequestFields.anthropic_beta` when `thinking.display` is `"updates"`.
+- **Groq:** omit `reasoning_format: "parsed"` when `capabilities.reasoning.supported` is `false`, and for known non-reasoning Groq chat models (`allam-2-*`, `meta-llama/llama-prompt-guard-*`) when `capabilities.reasoning.supported` is unset.
+- **Anthropic Messages:** reset mid-conversation effort updates using `capabilities.reasoning.default` and per-model Claude defaults (`"medium"` for Opus 5.5+, Haiku 5.5+, and Sonnet 5.6+; `"high"` otherwise), attach `thinking-display-updates-2026-08-18` when `thinking.display` is `"updates"`, count top-level `cache_control` against the 4-breakpoint cap, fall back to top-level `output_tokens_details.thinking_tokens` and `server_tool_use.web_search_requests` when `usage.iterations` is non-empty, map `server_tool_use.web_search_requests` to `Usage.webSearches` (right-biased on `message_delta`), and accept `usage.iterations: null`.
+- **Google Interactions:** unsigned `thought` and `function_call` steps no longer carry `native: { google: { interactionSignature: undefined } }`; `native` is omitted when there is no signature, matching Gemini and Rust.
 - **Gemini continuation:** ignored empty `continuationToken` values, stopped with a retryable `AIError.Provider` (`incomplete-stream`) when a `CONTINUATION` hop repeats its start token, and capped consecutive drop/EOF reconnects without a new token at 3 (matching Google Interactions and resetting on each new token, with no total hop limit).
 - **Usage cost estimation:** apply merged `http.body` overlays (`service_tier` and `speed`) when estimating `usage.cost`, matching the sent request body and Rust.
 - **JSON encoding and Anthropic server tool results:** `encodeJson` now preserves native `JSON.stringify` errors and reports `undefined` clearly; omitted Anthropic server tool-result content is represented as `null` for stateless replay, matching Rust.

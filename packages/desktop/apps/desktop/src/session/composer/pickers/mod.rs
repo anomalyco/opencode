@@ -36,6 +36,9 @@ impl PickerHost for App {
     fn pickers(&self) -> &Pickers {
         &self.composer_ext.pickers
     }
+    fn picker_zoom(&self) -> f32 {
+        self.effective_zoom()
+    }
     fn pickers_mut(&mut self) -> &mut Pickers {
         crate::model_prefs::ensure_loaded(self);
         &mut self.composer_ext.pickers

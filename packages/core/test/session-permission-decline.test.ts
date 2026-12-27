@@ -196,7 +196,13 @@ const row = (h: Harness) =>
 describe("location reload during a model request", () => {
   const cancelled = {
     type: "error",
-    value: { error: { type: "aborted", message: "Permission request cancelled because the location shut down." } },
+    value: {
+      error: { type: "tool.interrupted", message: "Permission request cancelled because the location shut down." },
+    },
+  }
+  const reloadNotice = {
+    role: "user",
+    content: [{ type: "text", text: expect.stringContaining("The location reloaded while you were working.") }],
   }
   const success = { type: "text", value: expect.stringMatching(/^hello\s*$/) }
   for (const mode of ["shell", "execute", "full_codemode"] as const) {
@@ -232,6 +238,13 @@ describe("location reload during a model request", () => {
               : mode === "shell"
                 ? cancelled
                 : { type: "text", value: expect.stringContaining("location shut down") }
+          if (effect === "ask" && mode === "shell") {
+            expect(requests[1].messages.slice(-2)).toMatchObject([
+              { role: "tool", content: [{ result }] },
+              reloadNotice,
+            ])
+            return
+          }
           expect(requests[1].messages.at(-1)).toMatchObject({
             role: "tool",
             content: [{ result }],
@@ -261,10 +274,17 @@ describe("location reload during a model request", () => {
       yield* h.sessions.wait(sessionID)
       const requests = yield* h.llm.requests()
       expect(requests).toHaveLength(3)
-      expect(requests[1].messages.at(-1)).toMatchObject({
-        role: "tool",
-        content: [{ result: cancelled }],
-      })
+      expect(requests[1].messages.slice(-2)).toMatchObject([
+        { role: "tool", content: [{ result: cancelled }] },
+        reloadNotice,
+      ])
+      expect(yield* h.sessions.context(sessionID)).toContainEqual(
+        expect.objectContaining({
+          type: "synthetic",
+          description: "Continuing after reload",
+          metadata: { notice: "reload" },
+        }),
+      )
       expect(requests[2].messages.at(-1)).toMatchObject({ role: "tool", content: [{ id: "retry", result: success }] })
     }),
   )

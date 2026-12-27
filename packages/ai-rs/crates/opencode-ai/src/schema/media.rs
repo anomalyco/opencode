@@ -639,22 +639,7 @@ impl MediaAsset {
     }
 
     /// Return the remote URL if this asset's source is `MediaSource::Url`.
-    #[cfg(any(
-        feature = "alibaba",
-        feature = "amazon-bedrock",
-        feature = "cloudflare-ai-gateway",
-        feature = "digitalocean",
-        feature = "meta",
-        feature = "minimax",
-        feature = "moonshot",
-        feature = "openai-compatible",
-        feature = "openrouter",
-        feature = "transcription",
-        feature = "venice",
-        feature = "vercel-ai-gateway",
-        feature = "xai",
-        feature = "zai-coding-plan"
-    ))]
+    #[cfg(any(proto_open_responses, feature = "transcription"))]
     pub(crate) fn remote_url(&self) -> Option<&str> {
         match &self.source {
             MediaSource::Url { url } => Some(url.as_str()),
@@ -666,6 +651,7 @@ impl MediaAsset {
     #[cfg(any(
         test,
         fuzzing,
+        proto_anthropic_messages,
         proto_openai_chat,
         proto_open_responses,
         feature = "openai-responses",
@@ -829,13 +815,8 @@ const EXTENSION_ALIASES: &[(&str, &str)] = &[
     ("audio/webm", "webm"),
     ("audio/wave", "wav"),
     ("audio/x-wav", "wav"),
-    ("audio/wave", "wav"),
-    ("audio/mp3", "mp3"),
-    ("audio/m4a", "m4a"),
-    ("audio/x-m4a", "m4a"),
     ("audio/x-flac", "flac"),
     ("audio/aiff", "aiff"),
-    ("audio/x-flac", "flac"),
 ];
 
 /// Media type of a file's contents: sniffed magic bytes first, then the path's extension.
