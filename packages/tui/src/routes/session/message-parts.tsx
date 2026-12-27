@@ -13,7 +13,7 @@ import { Spinner } from "../../component/spinner"
 import { useMedia } from "../../context/media"
 import { createSyntaxStyleMemo, useTheme, useThemes } from "../../context/theme"
 import { reasoningSummary } from "../../context/thinking"
-import { usePlugin } from "../../plugin/context"
+import { useOptionalPlugin, usePlugin } from "../../plugin/context"
 import { SplitBorder } from "../../ui/border"
 import { Locale } from "../../util/locale"
 import { inPart } from "./gallery"
@@ -21,7 +21,7 @@ import { use } from "./render-context"
 import { generateThinkingSyntax } from "./thinking-syntax"
 import { canonicalToolName } from "../../util/tool-display"
 import { useSessionLinks } from "../../ui/session-link"
-import { useInlineMath } from "../../ui/inline-math"
+import { createInlineMath, useInlineMath } from "../../ui/inline-math"
 import { useFindHighlight } from "./find-view"
 
 export const INLINE_TOOL_ICON_WIDTH = 2
@@ -123,7 +123,8 @@ export function ReasoningBody(props: { content: string; streaming: boolean; sour
   const thinkingSyntax = createSyntaxStyleMemo(() =>
     generateThinkingSyntax(syntax(), theme.text.muted, renderer.nativeScene),
   )
-  const math = useInlineMath()
+  const plugins = useOptionalPlugin()
+  const math = createInlineMath(() => plugins?.inlineMath())
   return (
     <Show
       when={ctx.markdownMode() === "rendered"}
@@ -139,11 +140,13 @@ export function ReasoningBody(props: { content: string; streaming: boolean; sour
         />
       }
     >
+      {/* Configure custom nodes before parsing; apply content before streaming so completion keeps the final tokens. */}
       <markdown
         ref={math}
-        streaming={props.streaming}
         syntaxStyle={thinkingSyntax()}
+        renderBlock={plugins?.markdown()}
         content={props.content}
+        streaming={props.streaming}
         tableOptions={{ style: "grid", cellPaddingX: 1, borderColor: theme.border.base }}
         conceal={true}
         fg={theme.text.muted}
