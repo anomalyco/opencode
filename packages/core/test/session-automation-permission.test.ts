@@ -1,6 +1,7 @@
 import { describe, expect } from "bun:test"
 import path from "node:path"
 import { ChatCompletions } from "@opencode/ai/apis"
+import { AIError } from "@opencode/ai/effect"
 import { TestLLM } from "@opencode/ai/testing"
 import { Agent } from "@opencode/core/agent"
 import { Bus } from "@opencode/core/bus"
@@ -11,7 +12,6 @@ import { LayerNodePlatform } from "@opencode/core/effect/app-node-platform"
 import { Environment } from "@opencode/core/environment/index"
 import { FileAccess } from "@opencode/core/file-access"
 import { Flag } from "@opencode/core/flag"
-import { FSUtil } from "@opencode/util/fs-util"
 import { Image } from "@opencode/core/image"
 import { InstructionDiscovery } from "@opencode/core/instruction-discovery"
 import { Job } from "@opencode/core/job"
@@ -33,8 +33,9 @@ import { Skill } from "@opencode/core/skill"
 import { Tool } from "@opencode/core/tool"
 import { ReadTool } from "@opencode/core/tool/plugin/read"
 import { makeLocationNode } from "@opencode/util/effect/app-node"
-import { LayerNode } from "@opencode/util/effect/layer-node"
+import { FSUtil } from "@opencode/util/fs-util"
 import { Global } from "@opencode/util/global"
+import { LayerNode } from "@opencode/util/effect/layer-node"
 import { Context, Effect, Layer } from "effect"
 import { tempGlobalLayer } from "./fixture/global"
 import { offlineModels } from "./fixture/models"
@@ -139,20 +140,14 @@ const harness = Effect.fnUntraced(function* (full = false) {
     ]),
     yield* Effect.scope,
   )
-  const locations = Context.get(context, LocationServiceMap.Service)
-  const services = locations.get(location)
+  const services = Context.get(context, LocationServiceMap.Service).get(location)
   yield* Plugin.Service.use((plugins) => plugins.awaitActivation).pipe(Effect.provide(services))
   const sessions = Context.get(context, Session.Service)
   const session = yield* sessions.create({
     location,
     model: Model.Ref.make({ id: Model.ID.make("build"), providerID: Provider.ID.make("test") }),
   })
-  return {
-    sessions,
-    session,
-    services,
-    llm: Context.get(llmContext, TestLLM.Test),
-  }
+  return { sessions, session, services, llm: Context.get(llmContext, TestLLM.Test) }
 })
 
 type Harness = Effect.Success<ReturnType<typeof harness>>
@@ -160,19 +155,26 @@ type Harness = Effect.Success<ReturnType<typeof harness>>
 const listPending = (h: Harness) =>
   Permission.Service.use((permission) => permission.forSession(h.session.id)).pipe(Effect.provide(h.services))
 
-const waitPending = (h: Harness) => eventually(listPending(h), (requests) => requests.length > 0)
-
-const approveOnce = (h: Harness, requestID: Permission.ID) =>
-  Permission.Service.use((permission) => permission.reply({ requestID, reply: "once" })).pipe(
+const approvePending = Effect.fnUntraced(function* (h: Harness) {
+  const [request] = yield* eventually(listPending(h), (requests) => requests.length > 0)
+  yield* Permission.Service.use((permission) => permission.reply({ requestID: request!.id, reply: "once" })).pipe(
     Effect.provide(h.services),
   )
+})
 
-const automationPrompt = (h: Harness, text = "Scheduled check") =>
+const automationPrompt = (h: Harness) =>
   h.sessions.synthetic({
     sessionID: h.session.id,
-    text,
+    text: "Scheduled check",
     delivery: "steer",
     metadata: { source: "automation", automation: { id: "auto_1", name: "check", run: 1 } },
+  })
+
+const backgroundResult = (h: Harness, id: string) =>
+  h.sessions.synthetic({
+    sessionID: h.session.id,
+    text: `<background-result kind="codemode" id="${id}" state="completed">ok</background-result>`,
+    metadata: { source: "codemode", jobID: id, state: "completed" },
   })
 
 describe("automation prompt permissions", () => {
@@ -180,22 +182,25 @@ describe("automation prompt permissions", () => {
     Effect.gen(function* () {
       const h = yield* harness()
       yield* h.llm.push(
+        TestLLM.text("hi", "a0"),
         TestLLM.toolCall("c-allow", "read", { path: "allow.txt" }),
         TestLLM.toolCall("c-deny", "read", { path: "deny.txt" }),
         TestLLM.toolCall("c-ask", "read", { path: ".env" }),
-        TestLLM.text("done", "answer"),
+        TestLLM.text("done", "a1"),
       )
+      yield* h.sessions.prompt({ sessionID: h.session.id, text: "Hello" })
+      yield* h.sessions.wait(h.session.id)
+
       yield* automationPrompt(h)
       yield* h.sessions.wait(h.session.id)
 
       expect(yield* listPending(h)).toEqual([])
       const requests = yield* h.llm.requests()
-      expect(requests).toHaveLength(4)
-      expect(JSON.stringify(requests[1].messages.at(-1))).toContain("allowed-body")
-      const denied = JSON.stringify(requests[2].messages.at(-1))
+      expect(JSON.stringify(requests[2].messages.at(-1))).toContain("allowed-body")
+      const denied = JSON.stringify(requests[3].messages.at(-1))
       expect(denied).not.toContain("denied-body")
       expect(denied).toContain("Permission")
-      const asked = JSON.stringify(requests[3].messages.at(-1))
+      const asked = JSON.stringify(requests[4].messages.at(-1))
       expect(asked).not.toContain("SECRET=1")
       expect(asked).toContain("nobody is present")
     }),
@@ -206,31 +211,46 @@ describe("automation prompt permissions", () => {
       const h = yield* harness(true)
       yield* h.llm.push(
         TestLLM.toolCall("c-exec", "execute", { code: 'return await tools.read({ path: ".env" })' }),
-        TestLLM.text("done", "answer"),
+        TestLLM.text("done", "a1"),
       )
       yield* automationPrompt(h)
       yield* h.sessions.wait(h.session.id)
 
       expect(yield* listPending(h)).toEqual([])
-      const requests = yield* h.llm.requests()
-      expect(requests).toHaveLength(2)
-      const result = JSON.stringify(requests[1].messages.at(-1))
+      const result = JSON.stringify((yield* h.llm.requests())[1].messages.at(-1))
       expect(result).not.toContain("SECRET=1")
       expect(result).toContain("nobody is present")
     }),
   )
 
-  e2e.live("auto-denies after a completed user turn, then asks again on a subsequent user message", () =>
+  e2e.live("asks interactively for steered, batched, and subsequent user messages", () =>
     Effect.gen(function* () {
       const h = yield* harness()
+      // Mid-turn user steer turns an active automation turn attended.
+      const gate = yield* h.llm.gate()
       yield* h.llm.push(
-        TestLLM.text("hi", "a0"),
+        TestLLM.toolCall("c-allow", "read", { path: "allow.txt" }),
+        TestLLM.toolCall("c-steer", "read", { path: ".env" }),
+        TestLLM.text("done", "a1"),
+        // Same-batch user + automation stays attended.
+        TestLLM.toolCall("c-batch", "read", { path: ".env" }),
+        TestLLM.text("done", "a2"),
+        // Subsequent user message after an automation turn asks again.
         TestLLM.toolCall("c-auto", "read", { path: ".env" }),
-        TestLLM.text("auto done", "a1"),
-        TestLLM.toolCall("c-user", "read", { path: ".env" }),
-        TestLLM.text("user done", "a2"),
+        TestLLM.text("done", "a3"),
+        TestLLM.toolCall("c-after", "read", { path: ".env" }),
+        TestLLM.text("done", "a4"),
       )
-      yield* h.sessions.prompt({ sessionID: h.session.id, text: "Hello" })
+      yield* automationPrompt(h)
+      yield* gate.started
+      yield* h.sessions.prompt({ sessionID: h.session.id, text: "Also read .env" })
+      yield* gate.release
+      yield* approvePending(h)
+      yield* h.sessions.wait(h.session.id)
+
+      yield* h.sessions.prompt({ sessionID: h.session.id, text: "Read .env", resume: false })
+      yield* automationPrompt(h)
+      yield* approvePending(h)
       yield* h.sessions.wait(h.session.id)
 
       yield* automationPrompt(h)
@@ -238,86 +258,52 @@ describe("automation prompt permissions", () => {
       expect(yield* listPending(h)).toEqual([])
 
       yield* h.sessions.prompt({ sessionID: h.session.id, text: "Read it now" })
-      const [request] = yield* waitPending(h)
-      yield* approveOnce(h, request!.id)
-      yield* h.sessions.wait(h.session.id)
-
-      const requests = yield* h.llm.requests()
-      expect(JSON.stringify(requests[2].messages.at(-1))).toContain("nobody is present")
-      expect(JSON.stringify(requests[4].messages.at(-1))).toContain("SECRET=1")
-    }),
-  )
-
-  e2e.live("asks interactively when a user steers mid-automation-turn", () =>
-    Effect.gen(function* () {
-      const h = yield* harness()
-      const gate = yield* h.llm.gate()
-      yield* h.llm.push(
-        TestLLM.toolCall("c-allow", "read", { path: "allow.txt" }),
-        TestLLM.toolCall("c-ask", "read", { path: ".env" }),
-        TestLLM.text("done", "answer"),
-      )
-      yield* automationPrompt(h)
-      yield* gate.started
-      yield* h.sessions.prompt({ sessionID: h.session.id, text: "Also read .env" })
-      yield* gate.release
-
-      const [request] = yield* waitPending(h)
-      yield* approveOnce(h, request!.id)
+      yield* approvePending(h)
       yield* h.sessions.wait(h.session.id)
 
       const requests = yield* h.llm.requests()
       expect(JSON.stringify(requests[2].messages.at(-1))).toContain("SECRET=1")
+      expect(JSON.stringify(requests[4].messages.at(-1))).toContain("SECRET=1")
+      expect(JSON.stringify(requests[6].messages.at(-1))).toContain("nobody is present")
+      expect(JSON.stringify(requests[8].messages.at(-1))).toContain("SECRET=1")
     }),
   )
 
-  e2e.live("asks interactively when a user message and automation prompt share a batch", () =>
+  e2e.live("asks interactively for unrelated synthetic wakes after completed, failed, or capped automation turns", () =>
     Effect.gen(function* () {
       const h = yield* harness()
-      yield* h.llm.push(TestLLM.toolCall("c-ask", "read", { path: ".env" }), TestLLM.text("done", "answer"))
-      yield* h.sessions.prompt({ sessionID: h.session.id, text: "Read .env", resume: false })
-      yield* automationPrompt(h)
-
-      const [request] = yield* waitPending(h)
-      yield* approveOnce(h, request!.id)
-      yield* h.sessions.wait(h.session.id)
-
-      const requests = yield* h.llm.requests()
-      expect(JSON.stringify(requests[1].messages.at(-1))).toContain("SECRET=1")
-    }),
-  )
-
-  e2e.live("asks interactively for unrelated synthetic messages, including after an automation turn", () =>
-    Effect.gen(function* () {
-      const h = yield* harness()
+      const truncated = () => TestLLM.complete({ reason: "length" })
       yield* h.llm.push(
+        // Before any automation.
         TestLLM.toolCall("c-bg-1", "read", { path: ".env" }),
-        TestLLM.text("bg1 done", "a1"),
+        TestLLM.text("done", "a1"),
+        // After a completed automation turn.
         TestLLM.text("auto done", "a2"),
         TestLLM.toolCall("c-bg-2", "read", { path: ".env" }),
-        TestLLM.text("bg2 done", "a3"),
+        TestLLM.text("done", "a3"),
+        // After a failed automation turn (StepFailedError / provider error).
+        TestLLM.failAfter(new AIError({ reason: new AIError.InvalidRequest({ message: "boom" }) })),
+        TestLLM.toolCall("c-bg-3", "read", { path: ".env" }),
+        TestLLM.text("done", "a4"),
+        // After an output-limit-capped automation turn (finish: "length" x 3).
+        truncated(),
+        truncated(),
+        truncated(),
+        TestLLM.toolCall("c-bg-4", "read", { path: ".env" }),
+        TestLLM.text("done", "a5"),
       )
 
-      yield* h.sessions.synthetic({
-        sessionID: h.session.id,
-        text: '<background-result kind="codemode" id="cm_1" state="completed">ok</background-result>',
-        metadata: { source: "codemode", jobID: "cm_1", state: "completed" },
-      })
-      const [first] = yield* waitPending(h)
-      yield* approveOnce(h, first!.id)
+      yield* backgroundResult(h, "cm_1")
+      yield* approvePending(h)
       yield* h.sessions.wait(h.session.id)
 
-      yield* automationPrompt(h)
-      yield* h.sessions.wait(h.session.id)
-
-      yield* h.sessions.synthetic({
-        sessionID: h.session.id,
-        text: '<background-result kind="codemode" id="cm_2" state="completed">ok</background-result>',
-        metadata: { source: "codemode", jobID: "cm_2", state: "completed" },
-      })
-      const [second] = yield* waitPending(h)
-      yield* approveOnce(h, second!.id)
-      yield* h.sessions.wait(h.session.id)
+      for (const id of ["cm_2", "cm_3", "cm_4"]) {
+        yield* automationPrompt(h)
+        yield* h.sessions.wait(h.session.id)
+        yield* backgroundResult(h, id)
+        yield* approvePending(h)
+        yield* h.sessions.wait(h.session.id)
+      }
     }),
   )
 })
