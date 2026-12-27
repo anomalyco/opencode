@@ -20,16 +20,3 @@ export const claudeAtLeast = (id: string, major: number, minor = 0) => {
 
 export const supportsThinkingBlockBinding = (model: LLMRequest["model"]) =>
   model.capabilities?.reasoning?.blockBinding ?? claudeAtLeast(model.id, 5, 1)
-
-// Anthropic rejects `effort: null` on mid-conversation resets, so resolve the model's actual default.
-export const defaultClaudeEffort = (model: LLMRequest["model"]): string => {
-  const configured = model.capabilities?.reasoning?.default
-  if (configured?.type === "effort") return configured.value
-  const version = claudeVersion(model.id)
-  if (!version) return "high"
-  if (version.family === "opus" || version.family === "haiku")
-    return version.major > 5 || (version.major === 5 && version.minor >= 5) ? "medium" : "high"
-  if (version.family === "sonnet")
-    return version.major > 5 || (version.major === 5 && version.minor >= 6) ? "medium" : "high"
-  return "high"
-}

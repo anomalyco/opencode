@@ -54,6 +54,7 @@ pub const DEFAULT_BASE_URL: &str = "https://api.anthropic.com/v1";
 pub const PATH: &str = "/messages";
 pub const DEFAULT_MAX_TOKENS: u64 = 32_000;
 const MIN_THINKING_BUDGET: i64 = 1_024;
+const DEFAULT_EFFORT: &str = "high";
 const ANTHROPIC_BREAKPOINT_CAP: usize = 4;
 pub const THINKING_BINDING_BETA: &str = "thinking-binding-controls-2026-08-01";
 pub const THINKING_TITLES_BETA: &str = "thinking-display-titles-2026-12-01";
@@ -530,9 +531,9 @@ pub fn supports_thinking_block_binding(request: &Request) -> bool {
         .is_some_and(|v| v.major > 5 || (v.major == 5 && v.minor >= 1))
 }
 
-// Anthropic rejects `effort: null` on mid-conversation resets, so resolve the model's actual default.
-fn default_claude_effort(request: &Request) -> &str {
-    if let Some(effort) = request
+// Anthropic rejects `effort: null` on mid-conversation resets, so use the configured default or "high".
+fn default_effort(request: &Request) -> &str {
+    request
         .model
         .capabilities()
         .reasoning
@@ -541,18 +542,7 @@ fn default_claude_effort(request: &Request) -> &str {
         .filter(|d| d.kind.as_deref() == Some("effort"))
         .and_then(|d| d.value.as_ref())
         .and_then(Value::as_str)
-    {
-        return effort;
-    }
-    let Some(v) = claude_version(request.model.id()) else {
-        return "high";
-    };
-    let is_medium = match v.family.as_str() {
-        "opus" | "haiku" => (v.major, v.minor) >= (5, 5),
-        "sonnet" => (v.major, v.minor) >= (5, 6),
-        _ => false,
-    };
-    if is_medium { "medium" } else { "high" }
+        .unwrap_or(DEFAULT_EFFORT)
 }
 
 fn supports_native_system_updates(request: &Request) -> bool {
@@ -2056,7 +2046,7 @@ fn lower_messages(
                         .effort
                         .as_ref()
                         .map(|e| e.as_str())
-                        .unwrap_or_else(|| default_claude_effort(request));
+                        .unwrap_or_else(|| default_effort(request));
                     messages.push(json!({
                         "role": "system",
                         "content": [],

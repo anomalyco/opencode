@@ -56,6 +56,7 @@ interface RequestOptions {
   readonly limit?: Info["limit"]
   readonly freeform?: Info["capabilities"]["freeform"]
   readonly temperature?: boolean
+  readonly defaultVariant?: string
 }
 
 function model(packageName: string | undefined, options: RequestOptions = {}) {
@@ -79,6 +80,9 @@ function model(packageName: string | undefined, options: RequestOptions = {}) {
       temperature: options.temperature,
     },
     variants: structuredClone(options.variants ?? []) as Model.MutableInfo["variants"],
+    ...(options.defaultVariant === undefined
+      ? {}
+      : { experimental: { defaultVariant: VariantID.make(options.defaultVariant) } }),
     time: { released: 0 },
     cost: [],
     status: "active",
@@ -137,6 +141,34 @@ describe("ModelResolver", () => {
       })
       expect(yield* flags({ supportsSystemUpdates: false })).toEqual({ effort: undefined, system: false })
       expect(yield* flags()).toEqual({ effort: undefined, system: undefined })
+    }),
+  )
+
+  it.effect("forwards effort defaultVariant into reasoning.default without overriding an existing default", () =>
+    Effect.gen(function* () {
+      const reasoning = (pkg: string, options: RequestOptions) =>
+        ModelResolver.fromCatalogModel(model(pkg, options)).pipe(
+          Effect.map((resolved) => resolved.capabilities?.reasoning),
+        )
+      expect(
+        yield* reasoning("@opencode/ai/providers/anthropic", {
+          defaultVariant: "medium",
+          compatibility: { supportsEffortUpdates: true },
+        }),
+      ).toEqual({ updates: true, default: { type: "effort", value: "medium" } })
+      expect(yield* reasoning("@opencode/ai/providers/anthropic", { defaultVariant: "thinking" })).toBeUndefined()
+      expect(yield* reasoning("@opencode/ai/providers/anthropic", {})).toBeUndefined()
+      const preserved = yield* reasoning("@opencode/ai/providers/opencode", {
+        modelID: "claude-opus-5",
+        defaultVariant: "medium",
+      })
+      expect(preserved?.supported).toBe(true)
+      expect(preserved?.default).toEqual({ type: "effort", value: "medium" })
+      const existing = yield* reasoning("@opencode/ai/providers/opencode", {
+        modelID: "claude-opus-5-6",
+        defaultVariant: "high",
+      })
+      expect(existing?.default).toEqual({ type: "effort", value: "medium" })
     }),
   )
 

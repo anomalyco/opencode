@@ -11,6 +11,7 @@ import {
   type VideoModel,
   AIError,
   ProviderID,
+  ReasoningEfforts,
 } from "@opencode/ai/effect"
 import { Context, Effect, Layer, Schema, Struct } from "effect"
 import { AISDK } from "./aisdk.js"
@@ -269,6 +270,11 @@ const resolveCatalogModel = Effect.fn("ModelResolver.resolveCatalogModel")(funct
         : built.capabilities
       // An API from `Api.make` reads `native` itself, so its options keep the names they were given.
       const typed = built.api.nativeKeys
+      const preferred = model.experimental?.defaultVariant
+      const defaultEffort =
+        base?.reasoning?.default === undefined && preferred !== undefined && EFFORT_VARIANTS.has(preferred)
+          ? { type: "effort" as const, value: preferred }
+          : undefined
       return {
         ...built,
         provider: ProviderID.make(resolved.canonical ?? resolved.providerID),
@@ -277,6 +283,7 @@ const resolveCatalogModel = Effect.fn("ModelResolver.resolveCatalogModel")(funct
           ...base,
           tools: { ...base?.tools, freeform: model.capabilities.freeform ?? [] },
           ...(model.capabilities.temperature === undefined ? {} : { temperature: model.capabilities.temperature }),
+          ...(defaultEffort === undefined ? {} : { reasoning: { ...base?.reasoning, default: defaultEffort } }),
         },
         compatibility: resolved.compatibility
           ? Object.assign({}, built.compatibility, Struct.omit(resolved.compatibility, CAPABILITY_KEYS))
@@ -300,6 +307,8 @@ const resolveCatalogModel = Effect.fn("ModelResolver.resolveCatalogModel")(funct
     catch: (cause) => constructionError(resolved, cause),
   })
 })
+
+const EFFORT_VARIANTS = new Set<string>(ReasoningEfforts)
 
 // Config `compatibility` keys the AI package reads as model capabilities.
 const CAPABILITY_KEYS = [

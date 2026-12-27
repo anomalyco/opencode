@@ -146,27 +146,40 @@ describe("Anthropic Messages effort updates", () => {
     }),
   )
 
-  it.effect("resets effort to the model default, preferring capabilities.reasoning.default", () =>
+  it.effect("resets effort to capabilities.reasoning.default, falling back to high when unset", () =>
     Effect.gen(function* () {
-      for (const [id, expected] of [
-        ["claude-opus-5", "high"],
-        ["claude-opus-5-5", "medium"],
-        ["claude-opus-5-6", "medium"],
-        ["claude-sonnet-5-5", "high"],
-        ["claude-sonnet-5-6", "medium"],
-        ["claude-haiku-5-5", "medium"],
-        ["claude-fable-5-2", "high"],
+      const messages = [
+        Message.user("One."),
+        Message.effort({ effort: "low" }),
+        Message.user("Two."),
+        Message.effort({ previous: "low" }),
+        Message.user("Three."),
+      ]
+      for (const id of [
+        "claude-opus-5",
+        "claude-opus-5-5",
+        "claude-opus-5-6",
+        "claude-sonnet-5-6",
+        "claude-haiku-5-5",
+      ]) {
+        const prepared = yield* compileRequest(ai.request({ model: anthropic(id), messages, cache: "none" }))
+        expect(systemMessages(prepared.body)).toEqual([
+          { role: "system", content: [], output_config: { effort: "low" } },
+          { role: "system", content: [], output_config: { effort: "high" } },
+        ])
+      }
+
+      for (const [configured, expected] of [
+        [{ type: "effort", value: "medium" }, "medium"],
+        [{ type: "toggle", value: true }, "high"],
       ] as const) {
         const prepared = yield* compileRequest(
           ai.request({
-            model: anthropic(id),
-            messages: [
-              Message.user("One."),
-              Message.effort({ effort: "low" }),
-              Message.user("Two."),
-              Message.effort({ previous: "low" }),
-              Message.user("Three."),
-            ],
+            model: {
+              ...anthropic("claude-opus-5-6"),
+              capabilities: { reasoning: { updates: true, default: configured } },
+            },
+            messages,
             cache: "none",
           }),
         )
@@ -175,27 +188,6 @@ describe("Anthropic Messages effort updates", () => {
           { role: "system", content: [], output_config: { effort: expected } },
         ])
       }
-
-      const overridden = yield* compileRequest(
-        ai.request({
-          model: {
-            ...anthropic("claude-opus-5-6"),
-            capabilities: { reasoning: { updates: true, default: { type: "effort", value: "high" } } },
-          },
-          messages: [
-            Message.user("One."),
-            Message.effort({ effort: "low" }),
-            Message.user("Two."),
-            Message.effort({ previous: "low" }),
-            Message.user("Three."),
-          ],
-          cache: "none",
-        }),
-      )
-      expect(systemMessages(overridden.body)).toEqual([
-        { role: "system", content: [], output_config: { effort: "low" } },
-        { role: "system", content: [], output_config: { effort: "high" } },
-      ])
     }),
   )
 

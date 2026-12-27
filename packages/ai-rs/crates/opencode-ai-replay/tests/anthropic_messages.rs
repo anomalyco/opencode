@@ -2421,15 +2421,13 @@ fn anthropic_effort_updates_and_beta_header_and_tail_cache_walkback() {
             .any(|b| b == "mid-conversation-output-config-2026-07-01")
     );
 
-    // Resetting effort resolves per-model default, preferring capabilities.reasoning.default
-    for (id, expected) in [
-        ("claude-opus-5", "high"),
-        ("claude-opus-5-5", "medium"),
-        ("claude-opus-5-6", "medium"),
-        ("claude-sonnet-5-5", "high"),
-        ("claude-sonnet-5-6", "medium"),
-        ("claude-haiku-5-5", "medium"),
-        ("claude-fable-5-2", "high"),
+    // Resetting effort uses capabilities.reasoning.default (when kind is "effort"), falling back to "high"
+    for id in [
+        "claude-opus-5",
+        "claude-opus-5-5",
+        "claude-opus-5-6",
+        "claude-sonnet-5-6",
+        "claude-haiku-5-5",
     ] {
         let reset = client
             .compile_request(
@@ -2448,52 +2446,58 @@ fn anthropic_effort_updates_and_beta_header_and_tail_cache_walkback() {
             .unwrap();
         assert_eq!(
             reset.body["messages"][3],
-            json!({ "role": "system", "content": [], "output_config": { "effort": expected } }),
+            json!({ "role": "system", "content": [], "output_config": { "effort": "high" } }),
             "model {id}"
         );
     }
 
-    let overridden_model = Provider::builder("anthropic")
-        .base_url("https://api.anthropic.test/v1/")
-        .auth(AuthSource::header("x-api-key", "test"))
-        .metadata_key("anthropic")
-        .api(apis::messages())
-        .build()
-        .unwrap()
-        .try_model_with(
-            "claude-opus-5-6",
-            ModelDefinition::default().capabilities(Capabilities {
-                reasoning: Some(opencode_ai::ReasoningCapabilities {
-                    updates: Some(true),
-                    default: Some(opencode_ai::ReasoningDefault {
-                        kind: Some("effort".into()),
-                        value: Some(json!("high")),
+    for (kind, value, expected) in [
+        ("effort", json!("medium"), "medium"),
+        ("toggle", json!(true), "high"),
+    ] {
+        let configured_model = Provider::builder("anthropic")
+            .base_url("https://api.anthropic.test/v1/")
+            .auth(AuthSource::header("x-api-key", "test"))
+            .metadata_key("anthropic")
+            .api(apis::messages())
+            .build()
+            .unwrap()
+            .try_model_with(
+                "claude-opus-5-6",
+                ModelDefinition::default().capabilities(Capabilities {
+                    reasoning: Some(opencode_ai::ReasoningCapabilities {
+                        updates: Some(true),
+                        default: Some(opencode_ai::ReasoningDefault {
+                            kind: Some(kind.into()),
+                            value: Some(value),
+                        }),
+                        ..Default::default()
                     }),
                     ..Default::default()
                 }),
-                ..Default::default()
-            }),
-        )
-        .unwrap();
-    let overridden = client
-        .compile_request(
-            &Request::messages(
-                overridden_model,
-                [
-                    Message::user("One."),
-                    Message::effort(Some(ReasoningEffort::Low), None),
-                    Message::user("Two."),
-                    Message::effort(None, Some(ReasoningEffort::Low)),
-                    Message::user("Three."),
-                ],
             )
-            .cache(CachePolicy::None),
-        )
-        .unwrap();
-    assert_eq!(
-        overridden.body["messages"][3],
-        json!({ "role": "system", "content": [], "output_config": { "effort": "high" } })
-    );
+            .unwrap();
+        let configured = client
+            .compile_request(
+                &Request::messages(
+                    configured_model,
+                    [
+                        Message::user("One."),
+                        Message::effort(Some(ReasoningEffort::Low), None),
+                        Message::user("Two."),
+                        Message::effort(None, Some(ReasoningEffort::Low)),
+                        Message::user("Three."),
+                    ],
+                )
+                .cache(CachePolicy::None),
+            )
+            .unwrap();
+        assert_eq!(
+            configured.body["messages"][3],
+            json!({ "role": "system", "content": [], "output_config": { "effort": expected } }),
+            "default kind {kind}"
+        );
+    }
 
     // Walks cache tail breakpoint back past trailing effort marker
     let tail_walk = client

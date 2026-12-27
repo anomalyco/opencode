@@ -33,7 +33,6 @@ import { addsTools, toolsUpdate, type ToolUpdateEncoding } from "../tool-updates
 import * as Cache from "./utils/cache.js"
 import {
   claudeVersion,
-  defaultClaudeEffort,
   supportsThinkingBlockBinding,
   THINKING_BINDING_BETA,
   THINKING_TITLES_BETA,
@@ -47,6 +46,7 @@ export const DEFAULT_BASE_URL = "https://api.anthropic.com/v1"
 export const PATH = "/messages"
 export const DEFAULT_MAX_TOKENS = 32_000
 const MIN_THINKING_BUDGET = 1_024
+const DEFAULT_EFFORT = "high"
 
 const SSE_EVENTS = new Set([
   "message",
@@ -794,10 +794,13 @@ const lowerMessages = Effect.fnUntraced(function* (request: LLMRequest, breakpoi
       const update = effortUpdate(message)
       if (update) {
         // Accepted at any position, so the text-update placement rules do not apply.
+        // Anthropic rejects `effort: null` on mid-conversation resets, so use the configured default or "high".
+        const configured = request.model.capabilities?.reasoning?.default
+        const fallback = configured?.type === "effort" ? configured.value : DEFAULT_EFFORT
         messages.push({
           role: "system",
           content: [],
-          output_config: { effort: update.effort ?? defaultClaudeEffort(request.model) },
+          output_config: { effort: update.effort ?? fallback },
         })
         continue
       }
