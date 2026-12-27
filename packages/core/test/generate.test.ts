@@ -207,6 +207,152 @@ retryIt.effect("retries an overloaded provider at most three times", () =>
   }),
 )
 
+describe("Generate.text structured output tool_choice", () => {
+  const schema = {
+    type: "object",
+    properties: { ok: { type: "boolean" } },
+    required: ["ok"],
+  } as const
+
+  const resolvedModel = (input: {
+    id: string
+    choice?: ReadonlyArray<"auto" | "none" | "required" | "tool">
+    variant?: string
+    baseURL?: string
+  }): ModelResolver.Resolved => ({
+    model: languageModel({
+      id: input.id,
+      provider: "test-provider",
+      api: ChatCompletions.with({ baseURL: input.baseURL ?? "https://api.example.test/v1" }),
+      capabilities: input.choice === undefined ? undefined : { tools: { supported: true, choice: input.choice } },
+    }),
+    ref: Ref.make({
+      providerID: Provider.ID.make("test-provider"),
+      id: ID.make(input.id),
+      ...(input.variant === undefined ? {} : { variant: VariantID.make(input.variant) }),
+    }),
+    capabilities: selected.capabilities,
+    cost: selected.cost,
+    limit: selected.limit,
+  })
+
+  retryIt.effect("starts with auto when model capabilities omit named tool choice", () =>
+    Effect.gen(function* () {
+      const ai = yield* AI.Service
+      const llm = yield* TestLLM.Test
+      yield* llm.push(TestLLM.toolCall("call-1", "respond", { ok: true }))
+      let preparedChoice: string | undefined
+      const result = yield* Generate.text(ai, resolvedModel({ id: "auto-only", choice: ["auto", "none"] }), {
+        prompt: "Say ok",
+        system: "Be brief.",
+        output: schema,
+        prepare: (request) => {
+          preparedChoice = request.toolChoice?.type
+          return Effect.succeed({ request, options: {} })
+        },
+      })
+      expect(result.output).toEqual({ ok: true })
+      expect(preparedChoice).toBe("auto")
+      const requests = yield* llm.requests()
+      expect(requests).toHaveLength(1)
+      expect(requests[0]?.toolChoice).toEqual({ type: "auto" })
+      expect(requests[0]?.system.map((part) => part.text)).toEqual([
+        "Be brief.",
+        "Return your answer by calling the `respond` tool.",
+      ])
+    }),
+  )
+
+  retryIt.effect("keeps named tool choice when model capabilities include tool", () =>
+    Effect.gen(function* () {
+      const ai = yield* AI.Service
+      const llm = yield* TestLLM.Test
+      yield* llm.push(TestLLM.toolCall("call-1", "respond", { ok: true }))
+      const result = yield* Generate.text(
+        ai,
+        resolvedModel({ id: "forced-ok", choice: ["auto", "none", "required", "tool"] }),
+        { prompt: "Say ok", system: "Be brief.", output: schema },
+      )
+      expect(result.output).toEqual({ ok: true })
+      const requests = yield* llm.requests()
+      expect(requests).toHaveLength(1)
+      expect(requests[0]?.toolChoice).toEqual({ type: "tool", name: "respond" })
+      expect(requests[0]?.system.map((part) => part.text)).toEqual(["Be brief."])
+    }),
+  )
+
+  retryIt.effect("remembers rejected named tool_choice per model, variant, and baseURL", () =>
+    Effect.gen(function* () {
+      const ai = yield* AI.Service
+      const llm = yield* TestLLM.Test
+      const rejected = new AIError({
+        reason: new AIError.InvalidRequest({
+          message: 'only `"auto"` is supported for `tool_choice`',
+        }),
+      })
+      yield* llm.push(
+        TestLLM.failAfter(rejected),
+        TestLLM.toolCall("call-1", "respond", { ok: true }),
+        TestLLM.toolCall("call-2", "respond", { ok: true }),
+        TestLLM.toolCall("call-3", "respond", { ok: true }),
+        TestLLM.toolCall("call-4", "respond", { ok: true }),
+      )
+      const base = resolvedModel({ id: "unknown-choice", variant: "low" })
+      expect((yield* Generate.text(ai, base, { prompt: "One", output: schema })).output).toEqual({ ok: true })
+      expect((yield* Generate.text(ai, base, { prompt: "Two", output: schema })).output).toEqual({ ok: true })
+      expect(
+        (yield* Generate.text(ai, resolvedModel({ id: "unknown-choice", variant: "none" }), {
+          prompt: "Three",
+          output: schema,
+        })).output,
+      ).toEqual({ ok: true })
+      expect(
+        (yield* Generate.text(
+          ai,
+          resolvedModel({ id: "unknown-choice", variant: "low", baseURL: "https://other.example.test/v1" }),
+          { prompt: "Four", output: schema },
+        )).output,
+      ).toEqual({ ok: true })
+
+      const requests = yield* llm.requests()
+      expect(requests.map((request) => request.toolChoice?.type)).toEqual(["tool", "auto", "auto", "tool", "tool"])
+      expect(requests[2]?.system.map((part) => part.text)).toEqual([
+        "Return your answer by calling the `respond` tool.",
+      ])
+    }),
+  )
+
+  retryIt.effect("does not retry when already using auto or cache a failing Unsupported error", () =>
+    Effect.gen(function* () {
+      const ai = yield* AI.Service
+      const llm = yield* TestLLM.Test
+      const rejected = new AIError({
+        reason: new AIError.InvalidRequest({ message: "tool_choice is not supported" }),
+      })
+      yield* llm.push(TestLLM.failAfter(rejected))
+      yield* Generate.text(ai, resolvedModel({ id: "auto-only", choice: ["auto"] }), {
+        prompt: "One",
+        output: schema,
+      }).pipe(Effect.flip)
+      expect(yield* llm.requests()).toHaveLength(1)
+
+      const unsupported = new AIError({
+        reason: new AIError.Unsupported({ message: "Unsupported feature", operation: "generate" }),
+      })
+      yield* llm.push(
+        TestLLM.failAfter(unsupported),
+        TestLLM.failAfter(unsupported),
+        TestLLM.toolCall("call-ok", "respond", { ok: true }),
+      )
+      const other = resolvedModel({ id: "unsupported-check" })
+      yield* Generate.text(ai, other, { prompt: "Two", output: schema }).pipe(Effect.flip)
+      yield* Generate.text(ai, other, { prompt: "Three", output: schema })
+      const requests = yield* llm.requests()
+      expect(requests.slice(1).map((request) => request.toolChoice?.type)).toEqual(["tool", "auto", "tool"])
+    }),
+  )
+})
+
 resolverIt.effect("resolves dynamic models with their catalog metadata", () =>
   Effect.gen(function* () {
     const resolver = yield* ModelResolver.Service

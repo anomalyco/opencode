@@ -168,6 +168,11 @@ export class Service extends Context.Service<Service, Interface>()("@opencode/Ge
 
 const OUTPUT_TOOL = "respond"
 const OUTPUT_TOOL_DESCRIPTION = "Return your answer by calling this tool."
+const OUTPUT_TOOL_INSTRUCTION = `Return your answer by calling the \`${OUTPUT_TOOL}\` tool.`
+const MAX_AUTO_TOOL_CHOICE_MODELS = 512
+
+// Models that rejected named tool_choice, keyed by AI client so separate runtimes and tests stay isolated.
+const autoToolChoice = new WeakMap<AI.Interface, Set<string>>()
 
 const defaultMaxTokens = (
   model: ModelResolver.Resolved,
@@ -198,6 +203,12 @@ export const text = Effect.fn("Generate.text")(function* (
     readonly prepare?: (base: LLMRequest) => Effect.Effect<{ request: LLMRequest; options: StreamOptions }>
   },
 ) {
+  const key = toolChoiceKey(model)
+  const choice = model.model.capabilities?.tools?.choice
+  const forceTool =
+    input.output !== undefined &&
+    (choice === undefined || choice.includes("tool")) &&
+    !autoToolChoice.get(llm)?.has(key)
   const base = ai.request({
     model: model.model,
     prompt: input.prompt,
@@ -216,28 +227,49 @@ export const text = Effect.fn("Generate.text")(function* (
               inputSchema: input.output,
             },
           ],
-    toolChoice: input.output === undefined ? undefined : { type: "tool", name: OUTPUT_TOOL },
+    toolChoice: forceTool ? { type: "tool", name: OUTPUT_TOOL } : undefined,
   })
-  const prepared = input.prepare ? yield* input.prepare(base) : { request: base, options: {} }
+  const initial = input.output !== undefined && !forceTool ? withAutoToolChoice(base) : base
+  const prepared = input.prepare ? yield* input.prepare(initial) : { request: initial, options: {} }
   const send = (request: LLMRequest) => llm.generate(request, prepared.options).pipe(ModelRetry.retryOneShot)
   const response = yield* send(prepared.request).pipe(
     // Some providers reject named tool_choice (#45953). Offer just the output tool and ask for it explicitly.
     Effect.catchIf(
-      (error) => input.output !== undefined && isToolChoiceRejected(error),
-      () =>
-        send({
-          ...prepared.request,
-          toolChoice: { type: "auto" },
-          system: [
-            ...prepared.request.system,
-            SystemPart.make(`Return your answer by calling the \`${OUTPUT_TOOL}\` tool.`),
-          ],
-        }),
+      (error) => forceTool && isToolChoiceRejected(error),
+      (error) => {
+        // InvalidRequest already matched tool_choice; remember it right away so overlapping calls skip the 400.
+        // Unsupported is broader, so wait until the auto retry succeeds before remembering it.
+        if (error.reason._tag === "InvalidRequest") rememberAutoToolChoice(llm, key)
+        return send(withAutoToolChoice(prepared.request)).pipe(
+          Effect.tap(() => Effect.sync(() => rememberAutoToolChoice(llm, key))),
+        )
+      },
     ),
   )
   const call = Message.toolCalls(response.message).find((item) => item.name === OUTPUT_TOOL)
   return { text: Message.text(response.message), output: call?.input, usage: response.usage }
 })
+
+const withAutoToolChoice = (request: LLMRequest): LLMRequest => ({
+  ...request,
+  toolChoice: { type: "auto" },
+  system: [...request.system, SystemPart.make(OUTPUT_TOOL_INSTRUCTION)],
+})
+
+const toolChoiceKey = (model: ModelResolver.Resolved) =>
+  `${model.ref.providerID}\0${model.ref.id}\0${model.ref.variant ?? ""}\0${model.model.api.baseURL ?? ""}`
+
+const rememberAutoToolChoice = (llm: AI.Interface, key: string) => {
+  const existing = autoToolChoice.get(llm)
+  const seen = existing ?? new Set<string>()
+  if (!existing) autoToolChoice.set(llm, seen)
+  if (seen.has(key)) return
+  if (seen.size >= MAX_AUTO_TOOL_CHOICE_MODELS) {
+    const oldest = seen.values().next().value
+    if (oldest !== undefined) seen.delete(oldest)
+  }
+  seen.add(key)
+}
 
 const isToolChoiceRejected = (error: AIError) => {
   if (error.reason._tag === "Unsupported") return true
