@@ -4,6 +4,7 @@ import { Global } from "@opencode/util/global"
 import { Effect, FileSystem, Option, Schema } from "effect"
 import { expect, test } from "bun:test"
 import { parse } from "jsonc-parser"
+import fs from "node:fs/promises"
 import path from "path"
 import { Config } from "../src/config"
 import { transpilerCache } from "./fixture/environment"
@@ -594,6 +595,100 @@ test("updates a config draft while preserving JSONC comments", async () => {
     },
   })
   expect(await Bun.file(path.join(directory.path, "cli.json")).text()).toContain("// Keep this comment")
+})
+
+test("layers cli.json reads across global.configDirs while keeping writes on global.config", async () => {
+  await using directory = await tmpdir()
+  const base = path.join(directory.path, "base")
+  const override = path.join(directory.path, "override")
+  const alias = path.join(directory.path, "alias")
+  const state = path.join(directory.path, "state")
+  await fs.mkdir(base, { recursive: true })
+  await fs.mkdir(override, { recursive: true })
+  await fs.mkdir(state, { recursive: true })
+  await fs.symlink(override, alias, process.platform === "win32" ? "junction" : undefined)
+  const baseFile = path.join(base, "cli.json")
+  const overrideFile = path.join(override, "cli.json")
+  const baseConfig = {
+    theme: { name: "nord", mode: "dark" as const },
+    keybinds: { "app.exit": "ctrl+q" },
+    plugins: ["-disabled-tui-plugin", "./local/clock", { package: "../shared/timer", options: { fast: true } }],
+    animations: true,
+  }
+  const resolvedBaseConfig = {
+    ...baseConfig,
+    plugins: [
+      "-disabled-tui-plugin",
+      path.resolve(base, "./local/clock"),
+      { package: path.resolve(base, "../shared/timer"), options: { fast: true } },
+    ],
+  }
+  await Bun.write(baseFile, JSON.stringify(baseConfig))
+
+  const runLayered = <A, E>(configDirs: readonly string[], effect: Effect.Effect<A, E, Config.Service>) =>
+    Effect.runPromise(
+      effect.pipe(
+        Effect.provide(Config.layer),
+        Effect.provide(Global.layerWith({ config: override, configDirs, state })),
+        Effect.provide(NodeFileSystem.layer),
+      ),
+    )
+
+  const recoveredBaseConfig = { ...baseConfig, mouse: false }
+  const resolvedRecoveredBaseConfig = { ...resolvedBaseConfig, mouse: false }
+  const missingOverrideDelete = await runLayered(
+    [base, override],
+    Effect.gen(function* () {
+      const service = yield* Config.Service
+      return yield* service.update((draft) => {
+        delete draft.theme?.mode
+      })
+    }),
+  )
+  expect(missingOverrideDelete).toEqual(resolvedBaseConfig)
+  expect(await Bun.file(overrideFile).exists()).toBe(false)
+
+  await Bun.write(overrideFile, "{}")
+  const result = await runLayered(
+    [base, override],
+    Effect.gen(function* () {
+      const service = yield* Config.Service
+      const initial = yield* service.get()
+      const keptOnNestedDelete = yield* service.update((draft) => {
+        delete draft.theme?.mode
+      })
+      yield* Effect.promise(() => Bun.write(baseFile, '{"plugins":'))
+      const duringPartialBase = yield* service.get()
+      yield* Effect.promise(() => Bun.write(baseFile, JSON.stringify(recoveredBaseConfig)))
+      const afterBaseRecovery = yield* service.get()
+      const updated = yield* service.update((draft) => {
+        draft.animations = false
+      })
+      return { initial, keptOnNestedDelete, duringPartialBase, afterBaseRecovery, updated }
+    }),
+  )
+
+  expect(result.initial).toEqual(resolvedBaseConfig)
+  expect(result.keptOnNestedDelete).toEqual(resolvedBaseConfig)
+  expect(result.duringPartialBase).toEqual(resolvedBaseConfig)
+  expect(result.afterBaseRecovery).toEqual(resolvedRecoveredBaseConfig)
+  expect(result.updated).toEqual({
+    ...resolvedRecoveredBaseConfig,
+    animations: false,
+  })
+  expect(await Bun.file(overrideFile).json()).toEqual({ animations: false })
+  expect(await Bun.file(baseFile).json()).toEqual(recoveredBaseConfig)
+
+  const cleared = await runLayered(
+    [alias, override],
+    Effect.gen(function* () {
+      const service = yield* Config.Service
+      return yield* service.update((draft) => {
+        delete draft.animations
+      })
+    }),
+  )
+  expect(cleared.animations).toBeUndefined()
 })
 
 async function waitForFile(file: string, exited: Promise<number>, stderr: Promise<string>, timeoutMs = 20_000) {

@@ -96,4 +96,22 @@ describe("global", () => {
     created.forEach((directory) => expect(fs.statSync(directory).isDirectory()).toBe(true))
     fs.rmSync(root, { recursive: true, force: true })
   })
+
+  test("configOverride layers override after Path.config and make keeps explicit config isolated", () => {
+    const custom = path.resolve(Global.Path.config, "..", "custom-opencode")
+    const duplicate = `${Global.Path.config}${path.sep}`
+    expect(Global.configOverride()).toEqual({ config: Global.Path.config, configDirs: [Global.Path.config] })
+    expect(Global.configOverride("")).toEqual({ config: Global.Path.config, configDirs: [Global.Path.config] })
+    expect(Global.configOverride(duplicate)).toEqual({ config: duplicate, configDirs: [duplicate] })
+    expect(Global.configOverride(custom)).toEqual({ config: custom, configDirs: [Global.Path.config, custom] })
+    expect(Global.make({ config: custom }).configDirs).toEqual([custom])
+    expect(Global.make({ config: custom, configDirs: [Global.Path.config] }).configDirs).toEqual([
+      Global.Path.config,
+      custom,
+    ])
+    expect(Global.make({ config: custom, configDirs: [custom, Global.Path.config] }).configDirs).toEqual([
+      Global.Path.config,
+      custom,
+    ])
+  })
 })

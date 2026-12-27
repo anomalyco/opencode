@@ -212,7 +212,16 @@ function makeRoutes(
     Watcher.node.replace(Watcher.configured({ enabled: options.fs?.filewatcher })),
     FileWatch.node.replace(FileWatch.configured({ enabled: options.fs?.filewatcher })),
     FileSystemSearch.node.replace(FileSystemSearch.configured({ fff: options.fs?.fff })),
-    Global.node.replace(Global.layerWith(options.config?.directory ? { config: options.config.directory } : {})),
+    Global.node.replace(
+      Global.layerWith({
+        ...(options.config?.directory
+          ? { config: options.config.directory }
+          : options.config?.directories?.length
+            ? { config: options.config.directories.at(-1) }
+            : {}),
+        ...(options.config?.directories ? { configDirs: options.config.directories } : {}),
+      }),
+    ),
     Config.node.replace(
       Config.configured({
         project: options.config?.project,

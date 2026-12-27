@@ -1,24 +1,37 @@
-import { readdir, stat } from "node:fs/promises"
+import { readdir, realpath, stat } from "node:fs/promises"
 import path from "node:path"
 import { localSource } from "@opencode/plugin/source"
+import { comparablePathKey } from "@opencode/util/path"
 import { isMissingPath, localProjectDirectory, projectConfigDirectories } from "../util/config-directories"
 
 export { localSource }
 
-export async function localPluginDirectories(cwd: string, configDirectory: string) {
+async function resolveKey(directory: string) {
+  return comparablePathKey(await realpath(directory).catch(() => path.resolve(directory)))
+}
+
+export async function localPluginDirectories(cwd: string, configDirectory: string | readonly string[]) {
+  const globals = typeof configDirectory === "string" ? [configDirectory] : configDirectory
   const projectDirectory = await localProjectDirectory(cwd)
   const projectConfig = path.join(projectDirectory, ".opencode")
-  const directories = [configDirectory, ...projectConfigDirectories(projectDirectory, cwd)]
+  const all = [...globals, ...projectConfigDirectories(projectDirectory, cwd)]
+  const entries = await Promise.all(all.map(async (directory) => ({ directory, key: await resolveKey(directory) })))
+  const directories = entries.filter(
+    (entry, index) => !entries.slice(index + 1).some((later) => later.key === entry.key),
+  )
+  const globalKeys = new Set(entries.slice(0, globals.length).map((entry) => entry.key))
   const exists = await Promise.all(
-    directories.map(async (directory) => {
-      if (directory === configDirectory || directory === projectConfig) return true
-      return await stat(directory).then(
+    directories.map(async (entry) => {
+      if (globalKeys.has(entry.key) || entry.directory === projectConfig) return true
+      return await stat(entry.directory).then(
         (info) => info.isDirectory(),
         (error) => (isMissingPath(error) ? false : Promise.reject(error)),
       )
     }),
   )
-  return directories.filter((_, index) => exists[index]).map((directory) => path.join(directory, "plugins"))
+  return directories
+    .filter((_, index) => exists[index])
+    .map((entry) => path.join(entry.directory, "plugins"))
 }
 
 export async function discoverPluginTargets(directories: string[]) {

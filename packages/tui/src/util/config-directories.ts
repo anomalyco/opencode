@@ -1,8 +1,12 @@
 import path from "node:path"
 import { stat } from "node:fs/promises"
+import { comparablePathKey } from "@opencode/util/path"
 
-export function configDirectories(config: string, cwd: string) {
-  return [...new Set([config, ...ancestors(cwd).map((directory) => path.join(directory, ".opencode"))])]
+export function configDirectories(config: string | readonly string[], cwd: string) {
+  const globals = typeof config === "string" ? [config] : config
+  const all = [...globals, ...ancestors(cwd).map((directory) => path.join(directory, ".opencode"))]
+  const keys = all.map((directory) => comparablePathKey(path.resolve(directory)))
+  return all.filter((_, index) => !keys.includes(keys[index], index + 1))
 }
 
 export function projectConfigDirectories(project: string, cwd: string) {

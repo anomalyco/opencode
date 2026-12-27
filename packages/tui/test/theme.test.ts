@@ -148,3 +148,23 @@ test("theme directories include global config before project directories", async
     project: { source: "project" },
   })
 })
+
+test("theme directories layer multiple global config directories before project directories", async () => {
+  await using tmp = await tmpdir()
+  const base = path.join(tmp.path, "base")
+  const override = path.join(tmp.path, "override")
+  const project = path.join(tmp.path, "repo", "package")
+  await mkdir(path.join(base, "themes"), { recursive: true })
+  await mkdir(path.join(override, "themes"), { recursive: true })
+  await mkdir(path.join(project, ".opencode", "themes"), { recursive: true })
+  await writeFile(path.join(base, "themes", "base.json"), JSON.stringify({ source: "base" }))
+  await writeFile(path.join(base, "themes", "shared.json"), JSON.stringify({ source: "base" }))
+  await writeFile(path.join(override, "themes", "shared.json"), JSON.stringify({ source: "override" }))
+  await writeFile(path.join(project, ".opencode", "themes", "project.json"), JSON.stringify({ source: "project" }))
+
+  await expect(discoverThemes(configDirectories([base, override], project))).resolves.toEqual({
+    base: { source: "base" },
+    shared: { source: "override" },
+    project: { source: "project" },
+  })
+})

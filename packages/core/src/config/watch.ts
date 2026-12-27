@@ -3,6 +3,7 @@ export * as ConfigWatch from "./watch.js"
 import path from "path"
 import { Effect } from "effect"
 import { FSUtil } from "@opencode/util/fs-util"
+import { sameDirectory } from "@opencode/util/path"
 import type { Watcher } from "../filesystem/watcher.js"
 import { ConfigDiscovery } from "./discovery.js"
 
@@ -23,9 +24,14 @@ export const targets = Effect.fnUntraced(function* (references: Set<string>) {
 
 /** Paths whose content or presence feeds the loaded config; other writes under watched roots do not. */
 export function inputs(sources: ConfigDiscovery.Sources, references: Set<string>, real: readonly string[]) {
+  const globalDirs = sources.globalDirs
+    ? sources.globalDirs.map((root) => root.path)
+    : sources.global
+      ? [sources.global]
+      : []
   const roots = [
     ...(sources.system ? [sources.system.path] : []),
-    ...(sources.global ? [sources.global] : []),
+    ...globalDirs,
     ...sources.project.map((root) => root.path),
   ]
   const paths = new Set(
@@ -44,13 +50,18 @@ export function inputs(sources: ConfigDiscovery.Sources, references: Set<string>
 }
 
 export function plan(sources: ConfigDiscovery.Sources, targets: readonly string[] = []) {
+  const globalEntries = sources.globalDirs ?? (sources.global ? [{ path: sources.global, present: true }] : [])
+  const isPrimary = (root: { readonly path: string }) =>
+    sources.global !== undefined && sameDirectory(root.path, sources.global)
   const directories = [
     ...(sources.system?.present ? [sources.system.path] : []),
-    ...(sources.global ? [sources.global] : []),
+    ...globalEntries.filter((root) => root.present || isPrimary(root)).map((root) => root.path),
     ...sources.project.filter((root) => root.present).map((root) => root.path),
   ]
   const files = [
     ...(sources.system ? [sources.system.path] : []),
+    // Keep a parent watch for non-primary global roots even when present so deletion/recreation is observable.
+    ...globalEntries.filter((root) => !isPrimary(root)).map((root) => root.path),
     ...sources.direct,
     ...sources.project.map((root) => root.path),
     ...sources.claude,

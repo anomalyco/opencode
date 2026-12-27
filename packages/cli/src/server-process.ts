@@ -7,6 +7,7 @@ import { Global } from "@opencode/util/global"
 import { OPENCODE_ARTIFACT, OPENCODE_CHANNEL, OPENCODE_VERSION } from "./version"
 import { AppProcess } from "@opencode/util/process"
 import { randomBytes, randomUUID } from "node:crypto"
+import path from "node:path"
 import { Effect, Option, Redacted, Schema } from "effect"
 import { PersistentPty } from "@opencode/schema/persistent-pty"
 import { HttpServer } from "effect/http"
@@ -31,21 +32,23 @@ export type Options = {
 
 // The process effect lives until server shutdown; tracing it would parent every request to one process-lifetime trace.
 export const run = Effect.fnUntraced(function* (options: Options) {
-  return yield* processEffect(options).pipe(
+  const inheritedConfigDir = process.env.OPENCODE_CONFIG_DIR
+  const resolvedInheritedConfigDir = inheritedConfigDir ? path.resolve(inheritedConfigDir) : undefined
+  return yield* processEffect(options, inheritedConfigDir, resolvedInheritedConfigDir).pipe(
     Effect.provide(
       LayerNode.compile(LayerNode.group([Global.node, AppProcess.node]), {
-        replacements: [
-          Global.node.replace(
-            Global.layerWith(process.env.OPENCODE_CONFIG_DIR ? { config: process.env.OPENCODE_CONFIG_DIR } : {}),
-          ),
-        ],
+        replacements: [Global.node.replace(Global.layerWith(Global.configOverride(resolvedInheritedConfigDir)))],
       }),
     ),
     Effect.provide(NodeServices.layer),
   )
 })
 
-const processEffect = Effect.fnUntraced(function* (options: Options) {
+const processEffect = Effect.fnUntraced(function* (
+  options: Options,
+  inheritedConfigDir: string | undefined,
+  resolvedInheritedConfigDir: string | undefined,
+) {
   const inherited = process.env.OPENCODE_PTY_HANDOFF
   delete process.env.OPENCODE_PTY_HANDOFF
   const handoff =
@@ -99,6 +102,13 @@ const processEffect = Effect.fnUntraced(function* (options: Options) {
       const instanceID = randomUUID()
       const transform = yield* WebUi.handler()
       const remote = { urls: [] as ReadonlyArray<string> }
+      const effectiveConfigDir =
+        process.env.OPENCODE_CONFIG_DIR === inheritedConfigDir
+          ? resolvedInheritedConfigDir
+          : process.env.OPENCODE_CONFIG_DIR
+            ? path.resolve(process.env.OPENCODE_CONFIG_DIR)
+            : undefined
+      const configOverride = effectiveConfigDir ? Global.configOverride(effectiveConfigDir) : undefined
       const launch = start(
         {
           app: {
@@ -121,7 +131,8 @@ const processEffect = Effect.fnUntraced(function* (options: Options) {
             fetch: !truthy(process.env.OPENCODE_DISABLE_MODELS_FETCH),
           },
           config: {
-            directory: process.env.OPENCODE_CONFIG_DIR,
+            directory: configOverride?.config,
+            directories: configOverride?.configDirs,
             project: !truthy(
               process.env.OPENCODE_CONFIG_PROJECT_DISABLE ?? process.env.OPENCODE_DISABLE_PROJECT_CONFIG,
             ),

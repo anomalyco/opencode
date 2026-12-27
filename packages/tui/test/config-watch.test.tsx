@@ -52,3 +52,49 @@ test.skipIf(process.platform === "win32")("reloads when the target of a symlinke
     app.renderer.destroy()
   }
 })
+
+test("reloads when a non-primary watchPaths config file changes", async () => {
+  await using tmp = await tmpdir()
+  const base = path.join(tmp.path, "base")
+  const override = path.join(tmp.path, "override")
+  const baseFile = path.join(base, "cli.json")
+  const overrideFile = path.join(override, "cli.json")
+  await mkdir(base, { recursive: true })
+  await mkdir(override, { recursive: true })
+  await Bun.write(baseFile, JSON.stringify({ mouse: true }))
+  const service: Interface = {
+    path: overrideFile,
+    get: () => Bun.file(baseFile).json(),
+    update: () => Promise.reject(new Error("unused")),
+  }
+  let context: ReturnType<typeof useConfig> | undefined
+
+  function Consumer() {
+    context = useConfig()
+    return <text>config</text>
+  }
+
+  const app = await testRender(
+    () => (
+      <ConfigProvider
+        config={resolve({ mouse: true }, { terminalSuspend: true })}
+        service={service}
+        watchPaths={[baseFile, overrideFile]}
+      >
+        <Consumer />
+      </ConfigProvider>
+    ),
+    { width: 40, height: 5 },
+  )
+  try {
+    await app.renderOnce()
+    const deadline = Date.now() + 5_000
+    while (context?.data.mouse !== false && Date.now() < deadline) {
+      await Bun.write(baseFile, JSON.stringify({ mouse: false }))
+      await Bun.sleep(100)
+    }
+    expect(context?.data.mouse).toBe(false)
+  } finally {
+    app.renderer.destroy()
+  }
+})

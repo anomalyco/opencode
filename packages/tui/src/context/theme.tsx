@@ -73,7 +73,7 @@ export type ThemeSource = Readonly<{
   subscribeRefresh?(refresh: () => void): () => void
 }>
 
-export const createThemeSource = (config: string): ThemeSource => ({
+export const createThemeSource = (config: string | readonly string[]): ThemeSource => ({
   async discover() {
     return discoverThemes(configDirectories(config, process.cwd()))
   },
