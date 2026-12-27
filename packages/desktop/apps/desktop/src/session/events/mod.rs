@@ -249,7 +249,11 @@ impl App {
                     sound: Cell::default(),
                 })
             }
-            Incoming::Opened => { crate::reconnect::request_active(self, false); Heard::Message(Box::new(Incoming::Opened)) }
+            Incoming::Opened => {
+                crate::reconnect::request_active(self, false);
+                crate::reconnect::request_shared(self, false);
+                Heard::Message(Box::new(Incoming::Opened))
+            }
             // Arm per-server stream gaps before any post-resync delta in the same batch is applied
             // (crucial when deliberate lifecycle resyncs reopen at 0 ms without `Incoming::StreamDown`).
             Incoming::Reconnected => {

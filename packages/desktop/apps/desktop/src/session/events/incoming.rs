@@ -668,6 +668,7 @@ pub(crate) fn reply(s: &mut App, m: Incoming, tx: &mut Tx) -> bool {
         }
         Incoming::Opened => {
             reconnect::request_active(s, false);
+            reconnect::request_shared(s, false);
             return message(s, Incoming::Opened, tx);
         }
         Incoming::Active { ids, epoch } => {
