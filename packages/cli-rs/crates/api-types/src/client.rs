@@ -218,7 +218,7 @@ pub fn session_switch_model(input: &SessionSwitchModelInput) -> Call<()> {
 
 /// `PATCH /api/session/:sessionID` (`update`)
 pub fn session_update(input: &SessionUpdateInput) -> Call<()> {
-    let mut call = Call::new("PATCH", String::new(), Reply::Empty, 204, &[400, 401, 404, 503]);
+    let mut call = Call::new("PATCH", String::new(), Reply::Empty, 204, &[400, 401, 404]);
     call.path = format!("/api/session/{}", call.param(&input.session_id));
     call.object();
     if let Some(value) = &input.title {

@@ -809,7 +809,7 @@ export function make(options: ClientOptions) {
               archived: input["archived"],
             },
             successStatus: 204,
-            declaredStatuses: [400, 401, 404, 503],
+            declaredStatuses: [400, 401, 404],
             empty: true,
           },
           requestOptions,

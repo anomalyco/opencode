@@ -1,7 +1,7 @@
 export * as SessionTitle from "./title.js"
 
 import { isDeepStrictEqual } from "node:util"
-import { AI, type AIError, Message, SystemPart } from "@opencode/ai/effect"
+import { AI, Message, SystemPart } from "@opencode/ai/effect"
 import type { Agent } from "@opencode/schema/agent"
 import { Context, Data, DateTime, Effect, Layer, Stream } from "effect"
 import { Database } from "../database/database.js"
@@ -23,14 +23,10 @@ const MAX_CONTEXT_LENGTH = 8_000
 const MAX_FIRST_MESSAGE_LENGTH = 2_000
 // The title moved on while the model was naming it; the newer title wins.
 class TitleChanged extends Data.TaggedError("SessionTitle.TitleChanged") {}
-/** Every title model request for an explicit regeneration failed. */
-export class GenerationError extends Data.TaggedError("SessionTitle.GenerationError")<{ readonly message: string }> {}
 
 export interface Interface {
   /** Generates an initial title or regenerates one from bounded conversation history. */
   readonly generate: (sessionID: SessionSchema.ID) => Effect.Effect<void>
-  /** Like `generate`, but fails when every title model request failed, so callers can report it. */
-  readonly regenerate: (sessionID: SessionSchema.ID) => Effect.Effect<void, GenerationError>
 }
 
 export class Service extends Context.Service<Service, Interface>()("@opencode/SessionTitle") {}
@@ -77,7 +73,6 @@ export const layer = Layer.effect(
       readonly agent: Agent.Info
       readonly text: string
       readonly model: SessionRunnerModel.Resolved
-      readonly errors: AIError[]
     }) {
       const chunks: Array<{ id: string; text: string }> = []
       const commentary = new Set<string>()
@@ -116,20 +111,14 @@ export const layer = Layer.effect(
           }
           return Effect.void
         }),
-        Effect.catchTag("AI.Error", (error) =>
-          Effect.sync(() => {
-            failed = true
-            input.errors.push(error)
-          }).pipe(
-            Effect.andThen(
-              Effect.logWarning("session title generation failed", {
-                sessionID: input.session.id,
-                model: input.model.ref,
-                cause: error,
-              }),
-            ),
-          ),
-        ),
+        Effect.catchTag("AI.Error", (error) => {
+          failed = true
+          return Effect.logWarning("session title generation failed", {
+            sessionID: input.session.id,
+            model: input.model.ref,
+            cause: error,
+          })
+        }),
         Effect.onInterrupt(() => recordUsage.pipe(Effect.asVoid)),
       )
       yield* recordUsage
@@ -143,8 +132,7 @@ export const layer = Layer.effect(
         .find((line) => line.length > 0)
     })
 
-    // Returns the last title model error when every attempt failed with one.
-    const run = Effect.fn("SessionTitle.run")(function* (sessionID: SessionSchema.ID) {
+    const generate = Effect.fn("SessionTitle.generate")(function* (sessionID: SessionSchema.ID) {
       const watch = yield* Effect.acquireRelease(
         Effect.sync(() => {
           const watch = { renamed: false }
@@ -188,14 +176,12 @@ export const layer = Layer.effect(
         : messagePrompt(firstUser.text)
       const selection = yield* context.selectTitle(session)
       if (!selection) return
-      const errors: AIError[] = []
-      let attempts = 1
-      let title = yield* attempt({ session, agent: selection.agent, text, model: selection.selected, errors })
-      if (title === undefined && selection.primary && !isDeepStrictEqual(selection.selected.ref, selection.primary.ref)) {
-        attempts++
-        title = yield* attempt({ session, agent: selection.agent, text, model: selection.primary, errors })
-      }
-      if (!title) return errors.length === attempts ? errors.at(-1) : undefined
+      const title =
+        (yield* attempt({ session, agent: selection.agent, text, model: selection.selected })) ??
+        (selection.primary && !isDeepStrictEqual(selection.selected.ref, selection.primary.ref)
+          ? yield* attempt({ session, agent: selection.agent, text, model: selection.primary })
+          : undefined)
+      if (!title) return
       const expectedSequence = (yield* Bus.latestSequence(db, sessionID)) + 1
       const current = yield* store.get(sessionID)
       if (!current || watch.renamed || current.title !== session.title || current.title === truncate(title)) return
@@ -210,12 +196,7 @@ export const layer = Layer.effect(
         )
         .pipe(Effect.catchTag("SessionTitle.TitleChanged", () => Effect.void))
     }, Effect.scoped)
-    const generate = (sessionID: SessionSchema.ID) => run(sessionID).pipe(Effect.asVoid)
-    const regenerate = (sessionID: SessionSchema.ID) =>
-      run(sessionID).pipe(
-        Effect.flatMap((error) => (error ? Effect.fail(new GenerationError({ message: error.message })) : Effect.void)),
-      )
-    return Service.of({ generate, regenerate })
+    return Service.of({ generate })
   }),
 )
 
