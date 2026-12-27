@@ -1,9 +1,10 @@
+import { types } from "node:util"
 import { Session } from "@opencode/schema/session"
 import { Tool } from "@opencode/schema/tool"
 import type { Rpc } from "@opencode/schema/rpc"
 import type { OpenCodeEvent } from "@opencode/client"
 import type { RpcCallOptions, RpcEventPayload, SelectedEvent, SubscribeOptions } from "@opencode/client/promise/api"
-import { Effect, Schema, SchemaAST, Scope, Stream } from "effect"
+import { Deferred, Effect, Exit, Schema, SchemaAST, Scope, Stream } from "effect"
 import type { Context } from "effect"
 import { HttpApiEndpoint, HttpApiSchema } from "effect/http-api"
 import { define } from "../effect/plugin.js"
@@ -28,6 +29,15 @@ interface CompiledEndpoint {
 }
 
 const compiledEndpoints = new WeakMap<object, CompiledEndpoint>()
+type PreparedEvent =
+  | { readonly kind: "frozen"; readonly value: unknown }
+  | { readonly kind: "uncacheable"; readonly first?: unknown }
+type SharedEventEntry =
+  | Exit.Exit<PreparedEvent, Schema.SchemaError>
+  | Deferred.Deferred<PreparedEvent, Schema.SchemaError>
+type EventEncoder = (event: unknown) => Effect.Effect<unknown, Schema.SchemaError>
+// Bus.publish allocates a fresh Event.Payload per publication (matching Bus's own routes WeakMap).
+const sharedEventEncoders = new WeakMap<object, EventEncoder>()
 const JsonInput = Schema.fromJsonString(Schema.Unknown)
 const isMissingSession = Schema.is(
   Schema.Struct({ _tag: Schema.Literal("Session.NotFoundError"), sessionID: Session.ID }),
@@ -230,7 +240,7 @@ export function fromPromise(plugin: Plugin) {
             import("@opencode/protocol/errors"),
           ]),
         )
-        const encodeOpenCodeEvent = Schema.encodeUnknownEffect(OpenCodeEvent)
+        const encodeOpenCodeEvent = sharedEventEncoder(OpenCodeEvent)
         const AgentEndpoints = ClientApi.groups["server.agent"].endpoints
         const CommandEndpoints = ClientApi.groups["server.command"].endpoints
         const CredentialEndpoints = ClientApi.groups["server.credential"].endpoints
@@ -802,6 +812,163 @@ function attempt<A>(evaluate: (signal: AbortSignal) => PromiseLike<A>) {
 }
 
 type RuntimeSchema = Schema.Codec<unknown, unknown>
+
+interface CloneTask {
+  readonly source: object
+  readonly target: object
+  readonly isArray: boolean
+}
+
+function isRecord(value: unknown): value is Record<PropertyKey, unknown> {
+  return typeof value === "object" && value !== null
+}
+
+function isPlainObject(value: object) {
+  const prototype: unknown = Object.getPrototypeOf(value)
+  return prototype === Object.prototype || prototype === null
+}
+
+function isExoticObject(value: object) {
+  return (
+    types.isProxy(value) ||
+    types.isDate(value) ||
+    types.isRegExp(value) ||
+    types.isMap(value) ||
+    types.isSet(value) ||
+    types.isWeakMap(value) ||
+    types.isWeakSet(value) ||
+    types.isAnyArrayBuffer(value) ||
+    types.isArrayBufferView(value) ||
+    types.isPromise(value) ||
+    types.isNativeError(value) ||
+    types.isBoxedPrimitive(value) ||
+    types.isArgumentsObject(value)
+  )
+}
+
+function allocateClone(
+  value: unknown,
+  seen: Map<object, unknown>,
+  worklist: Array<CloneTask>,
+): { readonly ok: true; readonly value: unknown } | { readonly ok: false } {
+  if (typeof value === "function") return { ok: false }
+  if (!isRecord(value)) return { ok: true, value }
+  if (isExoticObject(value)) return { ok: false }
+  if (seen.has(value)) return { ok: true, value: seen.get(value) }
+  if (Array.isArray(value)) {
+    if (Object.getPrototypeOf(value) !== Array.prototype) return { ok: false }
+    const target = new Array<unknown>(value.length)
+    seen.set(value, target)
+    worklist.push({ source: value, target, isArray: true })
+    return { ok: true, value: target }
+  }
+  if (isPlainObject(value)) {
+    const target: Record<PropertyKey, unknown> = {}
+    if (Object.getPrototypeOf(value) === null) Object.setPrototypeOf(target, null)
+    seen.set(value, target)
+    worklist.push({ source: value, target, isArray: false })
+    return { ok: true, value: target }
+  }
+  return { ok: false }
+}
+
+function copyOwnProperties(
+  task: CloneTask,
+  keys: ReadonlyArray<PropertyKey>,
+  seen: Map<object, unknown>,
+  worklist: Array<CloneTask>,
+) {
+  for (const key of keys) {
+    if (task.isArray && key === "length") continue
+    const descriptor = Object.getOwnPropertyDescriptor(task.source, key)
+    if (!descriptor || !("value" in descriptor)) return false
+    const cloned = allocateClone(descriptor.value, seen, worklist)
+    if (!cloned.ok) return false
+    Object.defineProperty(task.target, key, {
+      value: cloned.value,
+      enumerable: descriptor.enumerable,
+      writable: true,
+      configurable: true,
+    })
+  }
+  return true
+}
+
+function prepareSharedEvent(encoded: unknown): PreparedEvent {
+  try {
+    const seen = new Map<object, unknown>()
+    const worklist: Array<CloneTask> = []
+    const root = allocateClone(encoded, seen, worklist)
+    if (!root.ok) return { kind: "uncacheable", first: encoded }
+    while (worklist.length > 0) {
+      const task = worklist.pop()
+      if (!task) break
+      if (!copyOwnProperties(task, Object.getOwnPropertyNames(task.source), seen, worklist)) {
+        return { kind: "uncacheable", first: encoded }
+      }
+      if (!copyOwnProperties(task, Object.getOwnPropertySymbols(task.source), seen, worklist)) {
+        return { kind: "uncacheable", first: encoded }
+      }
+    }
+    for (const node of seen.values()) {
+      if (isRecord(node)) Object.freeze(node)
+    }
+    return { kind: "frozen", value: root.value }
+  } catch {
+    return { kind: "uncacheable", first: encoded }
+  }
+}
+
+function deliverPrepared(
+  prepared: PreparedEvent,
+  event: unknown,
+  encode: EventEncoder,
+  isOwner: boolean,
+): Effect.Effect<unknown, Schema.SchemaError> {
+  if (prepared.kind === "frozen") return Effect.succeed(prepared.value)
+  if (isOwner && "first" in prepared) return Effect.succeed(prepared.first)
+  return encode(event)
+}
+
+function sharedEventEncoder(schema: RuntimeSchema): EventEncoder {
+  const existing = sharedEventEncoders.get(schema)
+  if (existing) return existing
+  const encode = Schema.encodeUnknownEffect(schema)
+  const cache = new WeakMap<object, SharedEventEntry>()
+  const shared: EventEncoder = (event) => {
+    if (!isRecord(event)) return encode(event)
+    return Effect.uninterruptibleMask((restore) =>
+      Effect.suspend(() => {
+        const cached = cache.get(event)
+        if (cached !== undefined) {
+          if (Exit.isExit(cached)) {
+            return Exit.isFailure(cached) ? cached : deliverPrepared(cached.value, event, encode, false)
+          }
+          return restore(Deferred.await(cached)).pipe(
+            Effect.flatMap((prepared) => deliverPrepared(prepared, event, encode, false)),
+          )
+        }
+        const deferred = Deferred.makeUnsafe<PreparedEvent, Schema.SchemaError>()
+        cache.set(event, deferred)
+        return Effect.exit(Effect.suspend(() => encode(event)).pipe(Effect.map(prepareSharedEvent))).pipe(
+          Effect.flatMap((exit) => {
+            // Do not retain the uncacheable first result in the WeakMap or hand it to waiting subscribers.
+            const settledForWaiters: Exit.Exit<PreparedEvent, Schema.SchemaError> =
+              Exit.isSuccess(exit) && exit.value.kind === "uncacheable"
+                ? Exit.succeed({ kind: "uncacheable" })
+                : exit
+            cache.set(event, settledForWaiters)
+            Deferred.doneUnsafe(deferred, settledForWaiters)
+            if (Exit.isFailure(exit)) return exit
+            return deliverPrepared(exit.value, event, encode, true)
+          }),
+        )
+      }),
+    )
+  }
+  sharedEventEncoders.set(schema, shared)
+  return shared
+}
 
 const toolError = (error: unknown) =>
   error instanceof Tool.Error
