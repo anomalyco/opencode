@@ -64,6 +64,8 @@ const withLimits = <A, E>(
     readonly requests?: HttpClientRequest.HttpClientRequest[]
     /** Every provider config reload the limits asked for. */
     readonly refreshes?: string[]
+    /** Refusal the active connection's credential resolution fails with. */
+    readonly resolveError?: unknown
   },
   body: (limits: UsageLimits.Interface) => Effect.Effect<A, E>,
 ) => {
@@ -87,7 +89,10 @@ const withLimits = <A, E>(
                       method: "oauth" as const,
                     },
                   ),
-                resolve: () => Effect.succeed(credential),
+                resolve: () =>
+                  input.resolveError === undefined
+                    ? Effect.succeed(credential)
+                    : Effect.fail(new Integration.AuthorizationError({ cause: input.resolveError })),
                 key: unused,
                 external: unused,
                 activate: unused,
@@ -229,12 +234,7 @@ it.effect("has no Go allowance or budgets to show where Console refuses them", (
     // Go refuses a workspace without the member's subscription; Console refuses budgets to a service account's key.
     const requests: HttpClientRequest.HttpClientRequest[] = []
     const refreshes: string[] = []
-    const limits = yield* read(
-      signedIn,
-      () => Response.json({ type: "error" }, { status: 403 }),
-      requests,
-      refreshes,
-    )
+    const limits = yield* read(signedIn, () => Response.json({ type: "error" }, { status: 403 }), requests, refreshes)
 
     expect(limits).toEqual({
       workspace: {
@@ -252,6 +252,36 @@ it.effect("has no Go allowance or budgets to show where Console refuses them", (
 it.effect("has nothing to show for a location that isn't signed in to OpenCode Console", () =>
   Effect.gen(function* () {
     expect(yield* read(undefined, () => Response.json([budget]))).toBeUndefined()
+  }),
+)
+
+it.effect("has nothing to show when Console refuses the sign-in as signed out", () =>
+  Effect.gen(function* () {
+    // A session revoked after signing out, or an expired token, is a 401 from Console.
+    const limits = yield* read(signedIn, () => Response.json({ _tag: "Unauthorized" }, { status: 401 }))
+
+    expect(limits).toBeUndefined()
+  }),
+)
+
+it.effect("has nothing to show when a signed-out credential cannot be refreshed", () =>
+  Effect.gen(function* () {
+    // The OpenCode Console refresh refuses a signed-out session with `OpencodeConsole.SignedOut`.
+    const requests: HttpClientRequest.HttpClientRequest[] = []
+    const limits = yield* withLimits(
+      signedIn,
+      () => Response.json([budget]),
+      {
+        requests,
+        resolveError: Object.assign(new Error("Reconnect OpenCode Console to continue."), {
+          _tag: "OpencodeConsole.SignedOut",
+        }),
+      },
+      (limits) => limits.get(),
+    )
+
+    expect(limits).toBeUndefined()
+    expect(requests).toEqual([])
   }),
 )
 
