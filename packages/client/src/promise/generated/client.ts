@@ -528,16 +528,25 @@ export function make(options: ClientOptions) {
           while (boundary >= 0) {
             const block = buffer.slice(0, boundary)
             buffer = buffer.slice(boundary + 2)
-            const data = block
-              .split("\n")
+            const lines = block.split("\n")
+            const event = lines.reduce(
+              (name, line) => (line.startsWith("event:") ? line.slice(6).trimStart() : name),
+              "message",
+            )
+            const data = lines
               .flatMap((line) => (line.startsWith("data:") ? [line.slice(5).trimStart()] : []))
               .join("\n")
             if (data !== "") {
+              let value: unknown
               try {
-                yield JSON.parse(data) as A
+                value = JSON.parse(data)
               } catch (cause) {
                 throw new ClientError("MalformedResponse", { cause })
               }
+              if (event === "effect/http-api/stream/failure") {
+                throw new ClientError("SseFailure", { cause: value, detail: sseFailureMessage(value) })
+              }
+              yield value as A
             }
             boundary = buffer.indexOf("\n\n")
           }
@@ -3512,4 +3521,17 @@ function declared(body: DeclaredErrorBody) {
 
 function isContentType(response: Response, expected: string) {
   return response.headers.get("content-type")?.split(";", 1)[0]?.trim().toLowerCase() === expected
+}
+
+function sseFailureMessage(cause: unknown): string | undefined {
+  if (!Array.isArray(cause)) return undefined
+  for (const reason of cause) {
+    if (typeof reason !== "object" || reason === null) continue
+    const record = reason as Record<string, unknown>
+    const value = record._tag === "Fail" ? record.error : record._tag === "Die" ? record.defect : undefined
+    if (typeof value === "string") return value
+    if (value !== null && typeof value === "object" && "message" in value && typeof value.message === "string")
+      return value.message
+  }
+  return undefined
 }
