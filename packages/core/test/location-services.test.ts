@@ -17,6 +17,7 @@ import { Location } from "@opencode/core/location"
 import { LocationActivity } from "@opencode/core/location-activity"
 import { LocationLifecycle } from "@opencode/core/location-lifecycle"
 import { LocationServiceMap } from "@opencode/core/location-service-map"
+import { BootConcurrency } from "@opencode/core/location-services"
 import { SessionExecution } from "@opencode/core/session/execution"
 import { SessionStore } from "@opencode/core/session/store"
 import { AbsolutePath } from "@opencode/core/schema"
@@ -60,7 +61,43 @@ const plain: LocationServiceMap.PrivateBuild = (ref, _key, resolved) => Instance
 
 const boot = (layer: Layer.Layer<Instance.Services, Instance.Error>) => Effect.scoped(Layer.build(layer))
 
+// Boots five Locations at once through private builds and reports how many were configuring at the same moment.
+const peakConcurrentBoots = Effect.fnUntraced(function* (limit: number) {
+  const refs = yield* Effect.forEach([1, 2, 3, 4, 5], () => locationAt())
+  const fixture = host()
+  const locations = Context.get(
+    yield* Layer.build(fixture.layer).pipe(Effect.provideService(BootConcurrency, limit)),
+    LocationServiceMap.Service,
+  )
+  const state = { active: 0, peak: 0 }
+  const privates = yield* register(locations, (at, _key, resolved) =>
+    Layer.unwrap(
+      Effect.gen(function* () {
+        state.peak = Math.max(state.peak, ++state.active)
+        yield* Effect.sleep("30 millis")
+        state.active--
+        return Instance.layer(at, { host: resolved })
+      }),
+    ),
+  )
+  yield* Effect.forEach(refs, (ref) => boot(privates.get(ref, "k")), { concurrency: "unbounded", discard: true })
+  expect(yield* Effect.forEach(refs, (ref) => privates.has(ref, "k"))).toEqual([true, true, true, true, true])
+  return state.peak
+})
+
 describe("location services", () => {
+  it.live("queues Location boots beyond the concurrency limit", () =>
+    Effect.gen(function* () {
+      expect(yield* peakConcurrentBoots(2)).toBe(2)
+    }),
+  )
+
+  it.live("boots every Location at once when the limit is 0", () =>
+    Effect.gen(function* () {
+      expect(yield* peakConcurrentBoots(0)).toBe(5)
+    }),
+  )
+
   it.live("closes a Location invalidated while borrowed when the host closes", () =>
     Effect.gen(function* () {
       // Created before the host so its cleanup runs after the host closes.

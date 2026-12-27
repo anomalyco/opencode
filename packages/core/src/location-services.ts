@@ -12,6 +12,7 @@ import {
   Option,
   RcMap,
   Scope,
+  Semaphore,
 } from "effect"
 import { Node } from "@opencode/util/effect/app-node"
 import { LayerNode } from "@opencode/util/effect/layer-node"
@@ -27,6 +28,20 @@ export { LocationServiceMap } from "./location-service-map.js"
 export type LocationServices = Instance.Services
 
 const HELD_WARNING_AFTER = "30 seconds"
+
+/**
+ * How many Locations may build their service graph at once. Every Location sets up all plugins and MCP servers on the
+ * host's one main thread, so booting dozens together (after a restart, or a config change reaching every Location)
+ * blocks it for seconds. Queuing the builds keeps the thread responsive between them. `0` removes the limit.
+ */
+export const BootConcurrency = Context.Reference<number>("@opencode/LocationServices/BootConcurrency", {
+  defaultValue: () => 3,
+})
+
+// Set inside a gated build so a Location booted from within another one's build is not queued behind it.
+const BootGateHeld = Context.Reference<boolean>("@opencode/LocationServices/BootGateHeld", {
+  defaultValue: () => false,
+})
 
 const loadInstance = lazy(() => import("./instance.js"))
 
@@ -50,6 +65,13 @@ export function buildLocationServiceMap(
   // Memoized like any other layer, and given the host's memo map so Stage 1 reuses the globals it already built.
   return Layer.fromBuildMemo((memoMap, owner) =>
     Effect.gen(function* () {
+      const bootLimit = yield* BootConcurrency
+      const bootGate = bootLimit > 0 ? Semaphore.makeUnsafe(bootLimit) : undefined
+      const gated = <A, E, R>(build: Effect.Effect<A, E, R>) =>
+        Effect.gen(function* () {
+          if (!bootGate || (yield* BootGateHeld)) return yield* build
+          return yield* bootGate.withPermits(1)(Effect.provideService(build, BootGateHeld, true))
+        })
       // Forked first so it closes last: every default and private instance shuts down before Stage-1 globals.
       const globalScope = yield* Scope.fork(owner)
       let closed = false
@@ -138,7 +160,7 @@ export function buildLocationServiceMap(
                 )
               }
               const layer = yield* boot(key, yield* host)
-              return yield* Layer.buildWithMemoMap(layer, memoMap, scope).pipe(withoutParentSpan)
+              return yield* gated(Layer.buildWithMemoMap(layer, memoMap, scope).pipe(withoutParentSpan))
             }).pipe(
               Effect.onExit((exit) => {
                 const finish = Effect.suspend(() => {
