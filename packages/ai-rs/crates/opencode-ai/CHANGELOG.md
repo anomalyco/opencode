@@ -28,6 +28,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ### Changed
 
+- **SSE framing:** capped pending SSE events at 64 MiB (returning `AiErrorReason::InvalidOutput` with route `"sse"` and resetting decoder state) and switched SSE UTF-8 decoding to lossy `U+FFFD` replacement while buffering incomplete multi-byte sequences across chunks (matching `@opencode/ai`).
 - **Breaking: Zero HTTP and WebSocket timeouts are rejected:** `Timeout::Duration(d)` with `d.is_zero()` in `TimeoutConfig` (`total`, `headers`, `chunk`) or `WebSocketOptions::idle_timeout` is now rejected with `AiErrorReason::InvalidRequest` before sending. Use `Timeout::Disabled` to disable a timeout.
 - **Breaking: Explicit `no_auth()` on `OpenAiCompatible` and `AzureBuilder`:** `OpenAiCompatible::new` / `with_id` now default to `AuthSource::bearer_env([])` instead of `AuthSource::None` (matching `AnthropicCompatible` and `@opencode/ai`), so callers must pass `.api_key(...)`, `.auth(...)`, or `.no_auth()`. Renamed `AzureBuilder::without_api_key()` to `AzureBuilder::no_auth()` to match `Azure::no_auth()` and other provider builders.
 - **HTTP/2 on default `ReqwestTransport`:** enabled `reqwest`'s `http2` feature and advertised `["h2", "http/1.1"]` ALPN on `ReqwestTransport`'s cloned `rustls` config (leaving the shared WebSocket TLS config without ALPN), with automatic HTTP/1.1 fallback and HTTP/2 keep-alive pings every 30s (10s timeout, disabled while idle).

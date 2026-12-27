@@ -12,6 +12,9 @@ use crate::error::{AiError, Result};
 
 const UTF8_BOM: [u8; 3] = [0xEF, 0xBB, 0xBF];
 
+/// Maximum pending SSE event size (64 MiB), matching `@opencode/ai`.
+pub(crate) const MAX_SSE_EVENT_SIZE: usize = 64 * 1024 * 1024;
+
 /// One parsed SSE event.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SseEvent {
@@ -60,25 +63,49 @@ enum DataState {
 
 /// Incremental byte-to-SSE decoder that tolerates UTF-8 codepoints and line breaks
 /// split across arbitrary TCP chunk boundaries without per-chunk copies or char-by-char decoding.
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub struct SseDecoder {
     options: SseOptions,
+    max_event_size: usize,
     bom: BomState,
     line_ending: LineEnding,
     /// Only populated when a line spans multiple incoming chunks.
     partial_line: Vec<u8>,
-    /// Byte prefix of `partial_line` already validated as UTF-8 so long split lines stay O(n).
-    partial_valid_up_to: usize,
     event_name: Option<String>,
     data_buf: String,
     data_state: DataState,
     last_id: Option<String>,
 }
 
+impl Default for SseDecoder {
+    fn default() -> Self {
+        Self {
+            options: SseOptions::default(),
+            max_event_size: MAX_SSE_EVENT_SIZE,
+            bom: BomState::default(),
+            line_ending: LineEnding::Normal,
+            partial_line: Vec::new(),
+            event_name: None,
+            data_buf: String::new(),
+            data_state: DataState::Empty,
+            last_id: None,
+        }
+    }
+}
+
 impl SseDecoder {
     pub fn new(options: SseOptions) -> Self {
         Self {
             options,
+            ..Self::default()
+        }
+    }
+
+    #[cfg(test)]
+    fn with_max_event_size(options: SseOptions, max_event_size: usize) -> Self {
+        Self {
+            options,
+            max_event_size,
             ..Self::default()
         }
     }
@@ -139,60 +166,61 @@ impl SseDecoder {
             }
         }
 
-        self.scan_bytes(chunk, &mut emit)?;
-
-        // Incrementally validate only the unchecked tail of `partial_line` so long split lines
-        // stay O(n) while still rejecting invalid UTF-8 promptly before a line break arrives.
-        if self.partial_valid_up_to < self.partial_line.len() {
-            match std::str::from_utf8(&self.partial_line[self.partial_valid_up_to..]) {
-                Ok(_) => self.partial_valid_up_to = self.partial_line.len(),
-                Err(err) if err.error_len().is_none() => {
-                    self.partial_valid_up_to += err.valid_up_to();
-                }
-                Err(err) => {
-                    let preview = String::from_utf8_lossy(&self.partial_line).into_owned();
-                    self.partial_line.clear();
-                    self.partial_valid_up_to = 0;
-                    return Err(AiError::invalid_output(
-                        "sse",
-                        format!("Invalid UTF-8 in SSE stream: {err}"),
-                        Some(preview),
-                    ));
-                }
-            }
-        }
-
-        Ok(())
+        self.scan_bytes(chunk, &mut emit)
     }
 
     fn finish_with(&mut self, mut emit: impl FnMut(SseEvent)) -> Result<()> {
         if let BomState::Pending { buf, len } = self.bom {
             self.bom = BomState::Done;
             if len > 0 {
+                self.check_pending_len(len as usize)?;
                 self.partial_line.extend_from_slice(&buf[..len as usize]);
             }
         }
 
         if !self.partial_line.is_empty() {
-            self.partial_valid_up_to = 0;
             let line_bytes = std::mem::take(&mut self.partial_line);
-            let line = match std::str::from_utf8(&line_bytes) {
-                Ok(s) => s,
-                Err(err) => {
-                    let bad = String::from_utf8_lossy(&line_bytes).into_owned();
-                    let msg = if err.error_len().is_none() {
-                        "Incomplete UTF-8 sequence at end of SSE stream".to_owned()
-                    } else {
-                        format!("Invalid UTF-8 in SSE stream: {err}")
-                    };
-                    return Err(AiError::invalid_output("sse", msg, Some(bad)));
-                }
-            };
-            self.handle_line(line, &mut emit);
+            let line = String::from_utf8_lossy(&line_bytes);
+            self.handle_line(&line, &mut emit)?;
         }
 
         self.dispatch(&mut emit);
         Ok(())
+    }
+
+    fn check_pending_len(&mut self, extra: usize) -> Result<()> {
+        if self
+            .data_buf
+            .len()
+            .saturating_add(self.partial_line.len())
+            .saturating_add(extra)
+            > self.max_event_size
+        {
+            return Err(self.event_too_large());
+        }
+        Ok(())
+    }
+
+    fn event_too_large(&mut self) -> AiError {
+        self.reset();
+        AiError::invalid_output(
+            "sse",
+            format!(
+                "Pending SSE event exceeded the maximum size of {}",
+                self.max_event_size
+            ),
+            None,
+        )
+    }
+
+    fn reset(&mut self) {
+        self.bom = BomState::default();
+        self.line_ending = LineEnding::Normal;
+        self.partial_line = Vec::new();
+        self.event_name = None;
+        self.data_buf = String::new();
+        self.data_state = DataState::Empty;
+        self.last_id = None;
     }
 
     fn scan_bytes(&mut self, bytes: &[u8], emit: &mut impl FnMut(SseEvent)) -> Result<()> {
@@ -214,8 +242,12 @@ impl SseDecoder {
             }
 
             if pos == len {
-                // Incomplete trailing line: buffer only the bytes remaining at the end of the chunk.
-                self.partial_line.extend_from_slice(&bytes[start..]);
+                // Incomplete trailing line: buffer raw bytes until CR/LF or EOF. Because CR and LF
+                // are ASCII and cannot appear inside multi-byte UTF-8 sequences, split codepoints
+                // stay intact across chunks and are decoded lossily once the line completes.
+                let tail = &bytes[start..];
+                self.check_pending_len(tail.len())?;
+                self.partial_line.extend_from_slice(tail);
                 break;
             }
 
@@ -226,34 +258,33 @@ impl SseDecoder {
             let slice = &bytes[start..pos];
             pos += 1;
 
+            self.check_pending_len(slice.len())?;
             if self.partial_line.is_empty() {
-                let line = decode_line_utf8(slice)?;
-                self.handle_line(line, emit);
+                let line = String::from_utf8_lossy(slice);
+                self.handle_line(&line, emit)?;
             } else {
                 self.partial_line.extend_from_slice(slice);
-                self.partial_valid_up_to = 0;
                 let mut line_bytes = std::mem::take(&mut self.partial_line);
-                let result = decode_line_utf8(&line_bytes).map(|line| {
-                    self.handle_line(line, emit);
-                });
+                let line = String::from_utf8_lossy(&line_bytes);
+                self.handle_line(&line, emit)?;
+                drop(line);
                 // Preserve buffer capacity across split lines to avoid reallocations.
                 line_bytes.clear();
                 self.partial_line = line_bytes;
-                result?;
             }
         }
 
         Ok(())
     }
 
-    fn handle_line(&mut self, line: &str, emit: &mut impl FnMut(SseEvent)) {
+    fn handle_line(&mut self, line: &str, emit: &mut impl FnMut(SseEvent)) -> Result<()> {
         if line.is_empty() {
             self.dispatch(emit);
-            return;
+            return Ok(());
         }
         if line.starts_with(':') {
             // SSE comment / keepalive
-            return;
+            return Ok(());
         }
         let (field, value) = match line.split_once(':') {
             Some((f, v)) => (f, v.strip_prefix(' ').unwrap_or(v)),
@@ -271,7 +302,17 @@ impl SseDecoder {
                 }
             }
             "data" => {
-                if self.data_state == DataState::Present {
+                let sep = usize::from(self.data_state == DataState::Present);
+                if self
+                    .data_buf
+                    .len()
+                    .saturating_add(sep)
+                    .saturating_add(value.len())
+                    > self.max_event_size
+                {
+                    return Err(self.event_too_large());
+                }
+                if sep == 1 {
                     self.data_buf.push('\n');
                 }
                 self.data_buf.push_str(value);
@@ -285,6 +326,7 @@ impl SseDecoder {
             "retry" => {}
             _ => {}
         }
+        Ok(())
     }
 
     fn dispatch(&mut self, emit: &mut impl FnMut(SseEvent)) {
@@ -320,17 +362,6 @@ impl SseDecoder {
             id: self.last_id.clone(),
         });
     }
-}
-
-fn decode_line_utf8(bytes: &[u8]) -> Result<&str> {
-    std::str::from_utf8(bytes).map_err(|err| {
-        let preview = String::from_utf8_lossy(bytes).into_owned();
-        AiError::invalid_output(
-            "sse",
-            format!("Invalid UTF-8 in SSE stream: {err}"),
-            Some(preview),
-        )
-    })
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -451,9 +482,13 @@ mod tests {
     }
 
     #[test]
-    fn rejects_invalid_and_truncated_utf8() {
+    fn replaces_invalid_and_truncated_utf8_lossily() {
         let mut decoder = SseDecoder::new(SseOptions::default());
-        assert!(decoder.push(b"data: \xFF\xFE").is_err());
+        assert!(decoder.push(b"data: \xFF\xFE").unwrap().is_empty());
+        assert!(decoder.push(&[0xF0, 0x9F]).unwrap().is_empty());
+        let events = decoder.push(&[0x8C, 0x8D, b'!', b'\n', b'\n']).unwrap();
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0].data, "\u{FFFD}\u{FFFD}🌍!");
 
         let mut truncated = SseDecoder::new(SseOptions::default());
         assert!(
@@ -462,7 +497,46 @@ mod tests {
                 .unwrap()
                 .is_empty()
         );
-        assert!(truncated.finish().is_err());
+        let events = truncated.finish().unwrap();
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0].data, "\u{FFFD}");
+    }
+
+    #[test]
+    fn rejects_events_exceeding_max_size_and_resets() {
+        use crate::error::AiErrorReason;
+
+        assert_eq!(MAX_SSE_EVENT_SIZE, 64 * 1024 * 1024);
+        assert_eq!(
+            SseDecoder::new(SseOptions::default()).max_event_size,
+            MAX_SSE_EVENT_SIZE
+        );
+
+        // Single unterminated line across chunks.
+        let mut decoder = SseDecoder::with_max_event_size(SseOptions::default(), 16);
+        assert!(decoder.push(b"data: 0123456789").unwrap().is_empty());
+        let err = decoder.push(b"a").unwrap_err();
+        assert!(matches!(
+            err.reason(),
+            AiErrorReason::InvalidOutput { route, .. } if route.as_deref() == Some("sse")
+        ));
+        assert_eq!(decoder.partial_line.capacity(), 0);
+        assert_eq!(decoder.data_buf.capacity(), 0);
+
+        // Accumulated data lines without a blank line, then recovery after reset.
+        assert!(decoder.push(b"data: 123456\n").unwrap().is_empty());
+        let err = decoder.push(b"data: 12345\n").unwrap_err();
+        assert!(matches!(
+            err.reason(),
+            AiErrorReason::InvalidOutput { route, .. } if route.as_deref() == Some("sse")
+        ));
+        let events = decoder.push(b"data: ok\n\n").unwrap();
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0].data, "ok");
+
+        // Lossy replacement expanding 1-byte invalid sequences to 3-byte U+FFFD.
+        let mut expanding = SseDecoder::with_max_event_size(SseOptions::default(), 12);
+        assert!(expanding.push(b"data: \xFF\xFF\xFF\xFF\xFF\n\n").is_err());
     }
 
     #[test]
@@ -508,9 +582,10 @@ mod tests {
         use futures_util::StreamExt;
 
         let inner = futures_util::stream::iter(vec![Ok(Bytes::from_static(
-            b"data: first\n\ndata: \xFF\xFE\n\n",
+            b"data: first\n\ndata: 0123456789a\n\n",
         ))]);
         let mut stream = SseStream::new(inner, SseOptions::default());
+        stream.decoder.max_event_size = 16;
         assert!(stream.next().await.unwrap().is_err());
         assert!(stream.next().await.is_none());
     }
