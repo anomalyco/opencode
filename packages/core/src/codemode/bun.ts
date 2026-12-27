@@ -164,7 +164,7 @@ const stat = (handle: Handle) =>
 
 // What a path leads to, through a symlink: reading zero bytes resolves one. A directory behind a link keeps the
 // link's own size.
-const followed = (files: Environment.Files, absolute: string) =>
+export const followed = (files: Environment.Files, absolute: string) =>
   Effect.flatMap(files.stat(absolute), (own) =>
     own.type !== "symlink"
       ? Effect.succeed(own)
@@ -255,7 +255,7 @@ const typeOf = (files: Environment.Files, absolute: string) =>
   )
 
 // Bytes as text when they are valid UTF-8.
-const text = (bytes: Uint8Array) =>
+export const text = (bytes: Uint8Array) =>
   isUtf8(bytes) ? Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength).toString() : undefined
 
 /** A BunFile given as a `fetch` body, read to a Blob of its type, which Bun sends as the Content-Type. Any other value is left as it is. */
@@ -266,7 +266,7 @@ export const body = <A>(value: A) => {
 }
 
 // A Blob part can't be backed by a SharedArrayBuffer, which a workspace provider's driver may return. Other bytes go in as they are: Blob copies them itself.
-const owned = (bytes: Uint8Array) =>
+export const owned = (bytes: Uint8Array) =>
   bytes.buffer instanceof ArrayBuffer
     ? new Uint8Array(bytes.buffer, bytes.byteOffset, bytes.byteLength)
     : new Uint8Array(bytes)
@@ -297,7 +297,7 @@ const unwritable = () =>
   )
 
 // A value from a program is a plain copy, so its functions are among its own entries.
-const method = (value: unknown, key: string) => {
+export const method = (value: unknown, key: string) => {
   if (typeof value !== "object" || value === null || ArrayBuffer.isView(value) || value instanceof ArrayBuffer)
     return undefined
   const found: unknown = Object.entries(value).find(([name]) => name === key)?.[1]
@@ -313,7 +313,7 @@ const toBytes = (value: unknown) => {
 }
 
 // As `text()` does in Bun: UTF-8 without a leading byte order mark.
-const decode = (bytes: Uint8Array) => new TextDecoder().decode(bytes)
+export const decode = (bytes: Uint8Array) => new TextDecoder().decode(bytes)
 
 // A subset of Bun's FileSink. Chunks collect here until a flush: the first replaces the file and later ones append to
 // it, so a long write asks edit once per flush, with what that flush adds, not once per chunk. Bun's own sink writes
@@ -522,7 +522,7 @@ const supports = (api: string, options: object | undefined, supported: ReadonlyA
   )
 }
 
-const toPath = (input: string | URL) =>
+export const toPath = (input: string | URL) =>
   typeof input === "string" && !input.startsWith("file:") ? input : fileURLToPath(input)
 
 const messages = {
@@ -531,7 +531,7 @@ const messages = {
   ENOTDIR: "not a directory",
 }
 
-const nodeError = (error: unknown, syscall: string, file: string) => {
+export const nodeError = (error: unknown, syscall: string, file: string) => {
   const code = codeOf(error)
   if (code)
     return Object.assign(new Error(`${code}: ${messages[code]}, ${syscall} '${file}'`), {
@@ -585,9 +585,12 @@ const types = Object.fromEntries(
   }).flatMap(([type, extensions]) => extensions.map((extension) => [extension, type])),
 )
 
-const mime = (name: string) => types[path.extname(name).slice(1).toLowerCase()] ?? "application/octet-stream"
+export const mime = (name: string) => types[path.extname(name).slice(1).toLowerCase()] ?? "application/octet-stream"
 
-/** A subset of Bun's file APIs, over the session's files and with the permissions the file tools ask. */
+/**
+ * A subset of Bun's file APIs, over the session's files and with the permissions the file tools ask.
+ * @deprecated Kept silently registered for backward compatibility; use `CodeModeFile.extension` (`file(path)`).
+ */
 export const extension = Extension.make({
   name: "bun",
   modules: { bun: "Bun" },
