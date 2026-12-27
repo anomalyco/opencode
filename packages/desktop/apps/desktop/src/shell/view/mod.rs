@@ -142,7 +142,7 @@ pub fn app(s: &App, cx: &mut Cx<App>) -> El {
     browser_host.set_color_scheme(s.dark(cx));
     browser_host.set_render_tier(cx.render_tier(), cx.renderer_kind().is_cpu());
     // Sync pointer state before measuring narrow mode so touch detection reflects this frame.
-    let touch = cx.touch_controls();
+    let touch = cx.touch_controls() && !opencode_ui::style::any_pointer_fine();
     session_view::style::set_pointer(cx.hover_none(), touch);
     // Desktop's `(max-width: 767px)`: desktop reads only `"zoom"` width clamped at 768 pt (zero
     // height subscription so short desktop windows never rebuild per pixel). Web touch viewports
