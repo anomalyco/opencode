@@ -1,8 +1,9 @@
 import { expect, test } from "bun:test"
-import { mkdir, writeFile } from "node:fs/promises"
+import { lstat, mkdir, symlink, writeFile } from "node:fs/promises"
 import path from "node:path"
 import { Host } from "@opencode/plugin/host"
 import { configurationTarget, legacyGuiWarning, writePluginConfig } from "../src/commands/handlers/plugin/add"
+import { removePluginConfig } from "../src/commands/handlers/plugin/remove"
 import { tmpdir } from "./fixture/tmpdir"
 
 const name = "@fixture/plugin"
@@ -16,6 +17,24 @@ test("adding a new version replaces the configured package in place", async () =
   expect(await writePluginConfig(file, name + "@2.0.0")).toBe(true)
   expect(await Bun.file(file).json()).toEqual({ plugins: [name + "@2.0.0", ...other] })
   expect(await writePluginConfig(file, name + "@2.0.0")).toBe(false)
+})
+
+test("adding and removing plugins keeps a symlinked config and updates its target", async () => {
+  await using root = await tmpdir()
+  const target = path.join(root.path, "dotfiles", "opencode.json")
+  const link = path.join(root.path, "config", "opencode.json")
+  await mkdir(path.dirname(target), { recursive: true })
+  await mkdir(path.dirname(link), { recursive: true })
+  await Bun.write(target, JSON.stringify({ plugins: ["opencode-a", "opencode-b"] }))
+  await symlink(target, link)
+
+  expect(await removePluginConfig(link, "opencode-a")).toBe(true)
+  expect((await lstat(link)).isSymbolicLink()).toBe(true)
+  expect(await Bun.file(target).json()).toEqual({ plugins: ["opencode-b"] })
+
+  expect(await writePluginConfig(link, "opencode-c")).toBe(true)
+  expect((await lstat(link)).isSymbolicLink()).toBe(true)
+  expect(await Bun.file(target).json()).toEqual({ plugins: ["opencode-b", "opencode-c"] })
 })
 
 test("changing a plugin version preserves its options and JSONC comments", async () => {

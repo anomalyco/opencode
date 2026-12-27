@@ -1,5 +1,5 @@
 import { EOL } from "node:os"
-import { readFile, rename, writeFile } from "node:fs/promises"
+import { readFile, realpath, rename, writeFile } from "node:fs/promises"
 import { Effect } from "effect"
 import { applyEdits, modify, parse, type ParseError } from "jsonc-parser"
 import { Global } from "@opencode/util/global"
@@ -58,9 +58,11 @@ export async function removePluginConfig(configPath: string, spec: string) {
       },
     ),
   )
-  const temporary = configPath + ".tmp"
+  // Rename onto the file a symlinked config points to, so the link (e.g. into a dotfiles repo) is kept.
+  const target = await realpath(configPath)
+  const temporary = target + ".tmp"
   await writeFile(temporary, updated.endsWith("\n") ? updated : updated + "\n", { mode: 0o600 })
-  await rename(temporary, configPath)
+  await rename(temporary, target)
   return true
 }
 
