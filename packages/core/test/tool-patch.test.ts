@@ -293,6 +293,41 @@ describe("PatchTool", () => {
     ),
   )
 
+  it.live("keeps binary and oversized deletes out of approval and result diffs", () =>
+    withTempTool((directory, registry) =>
+      Effect.gen(function* () {
+        yield* Effect.promise(() =>
+          Promise.all([
+            fs.writeFile(path.join(directory, "archive"), "PK\x03\x04\x00payload"),
+            fs.writeFile(path.join(directory, "large.txt"), "x".repeat(1024 * 1024 + 1)),
+            fs.writeFile(path.join(directory, "small.txt"), "ordinary text\n"),
+          ]),
+        )
+        const settled = yield* executeTool(
+          registry,
+          call(
+            "*** Begin Patch\n*** Delete File: archive\n*** Delete File: large.txt\n*** Delete File: small.txt\n*** End Patch",
+          ),
+        )
+        expect(settled.status).toBe("completed")
+        if (settled.status !== "completed") return
+        const approval = assertions.find((entry) => entry.action === "edit")
+        expect(approval?.resources).toEqual(["archive", "large.txt", "small.txt"])
+        for (const metadata of [approval?.metadata, settled.metadata]) {
+          const encoded = JSON.stringify(metadata)
+          expect(encoded.length).toBeLessThan(4096)
+          expect(encoded).not.toContain("payload")
+          expect(metadata?.files).toMatchObject([
+            { file: "archive", status: "deleted", deletions: 0, patch: expect.stringContaining("omitted") },
+            { file: "large.txt", status: "deleted", deletions: 0, patch: expect.stringContaining("omitted") },
+            { file: "small.txt", status: "deleted", deletions: 1, patch: expect.stringContaining("-ordinary text") },
+          ])
+        }
+        expect(yield* Effect.promise(() => fs.readdir(directory))).toEqual([])
+      }),
+    ),
+  )
+
   it.live("serializes concurrent patch transactions", () =>
     withTempTool((directory, registry) => {
       const target = path.join(directory, "concurrent.txt")
