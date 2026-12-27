@@ -1,8 +1,9 @@
 import { expect, test } from "bun:test"
-import { mkdir, writeFile } from "node:fs/promises"
+import { lstat, mkdir, symlink, writeFile } from "node:fs/promises"
 import path from "node:path"
 import { Host } from "@opencode/plugin/host"
 import { configurationTarget, legacyGuiWarning, writePluginConfig } from "../src/commands/handlers/plugin/add"
+import { removePluginConfig } from "../src/commands/handlers/plugin/remove"
 import { tmpdir } from "./fixture/tmpdir"
 
 const name = "@fixture/plugin"
@@ -26,6 +27,23 @@ test("changing a plugin version preserves its options and JSONC comments", async
 
   expect(await writePluginConfig(file, "example@2")).toBe(true)
   expect(await Bun.file(file).text()).toBe(text.replace("example@1", "example@2") + "\n")
+})
+
+// Creating symlinks requires privileges on Windows.
+test.skipIf(process.platform === "win32")("adding and removing a plugin keeps a symlinked config", async () => {
+  await using root = await tmpdir()
+  const target = path.join(root.path, "dotfiles.json")
+  const file = path.join(root.path, "opencode.json")
+  await Bun.write(target, JSON.stringify({ plugins: ["github:fixture/first"] }))
+  await symlink(target, file)
+
+  expect(await writePluginConfig(file, "github:fixture/second")).toBe(true)
+  expect((await lstat(file)).isSymbolicLink()).toBe(true)
+  expect(await Bun.file(target).json()).toEqual({ plugins: ["github:fixture/first", "github:fixture/second"] })
+
+  expect(await removePluginConfig(file, "github:fixture/first")).toBe(true)
+  expect((await lstat(file)).isSymbolicLink()).toBe(true)
+  expect(await Bun.file(target).json()).toEqual({ plugins: ["github:fixture/second"] })
 })
 
 const parts = {

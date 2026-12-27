@@ -1,6 +1,6 @@
 import { EOL } from "node:os"
 import path from "node:path"
-import { mkdir, readFile, rename, writeFile } from "node:fs/promises"
+import { mkdir, readFile, realpath, rename, writeFile } from "node:fs/promises"
 import { Effect } from "effect"
 import { applyEdits, modify, parse, type ParseError } from "jsonc-parser"
 import { Global } from "@opencode/util/global"
@@ -89,9 +89,11 @@ export async function writePluginConfig(configPath: string, spec: string) {
       : modify(text, typeof plugins[index] === "string" ? ["plugins", index] : ["plugins", index, "package"], spec, {}),
   )
   await mkdir(path.dirname(configPath), { recursive: true })
-  const temporary = configPath + ".tmp"
+  // Renaming onto a symlink would replace the link, so write the file it points to.
+  const target = await realpath(configPath).catch(() => configPath)
+  const temporary = target + ".tmp"
   await writeFile(temporary, updated.endsWith("\n") ? updated : updated + "\n", { mode: 0o600 })
-  await rename(temporary, configPath)
+  await rename(temporary, target)
   return true
 }
 
