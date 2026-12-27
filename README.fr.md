@@ -70,7 +70,8 @@ OpenCode est aussi disponible en application de bureau. Téléchargez-la depuis 
 | --------------------- | ---------------------------------- |
 | macOS (Apple Silicon) | `opencode-desktop-mac-arm64.dmg`   |
 | macOS (Intel)         | `opencode-desktop-mac-x64.dmg`     |
-| Windows               | `opencode-desktop-win-x64.exe`     |
+| Windows (x64)         | `opencode-desktop-win-x64.exe`     |
+| Windows (ARM64)       | `opencode-desktop-win-arm64.exe`   |
 | Linux                 | `.deb`, `.rpm`, ou AppImage        |
 
 ```bash
