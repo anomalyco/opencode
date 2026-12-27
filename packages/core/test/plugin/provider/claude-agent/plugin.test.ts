@@ -605,6 +605,27 @@ describe("ClaudeAgentPlugin connection", () => {
       claude.check()
     }),
   )
+
+  it.live("reconnecting hides stale models until the new probe passes", () =>
+    Effect.gen(function* () {
+      const release = Promise.withResolvers<void>()
+      yield* Effect.addFinalizer(() => Effect.sync(() => release.resolve()))
+      const first = FakeClaude.expectStartup()
+      const second = FakeClaude.expectStartup({ hold: release.promise })
+      const claude = FakeClaude.make([first, second])
+      yield* addPlugin(FakeIO.make({ claude }))
+      yield* connect
+      yield* eventually(claudeModels, (models) => models.length > 0)
+
+      yield* connect
+      yield* Effect.promise(() => claude.started(second))
+      yield* eventually(claudeModels, (models) => models.length === 0)
+
+      release.resolve()
+      yield* eventually(claudeModels, (models) => models.length > 0)
+      claude.check()
+    }),
+  )
 })
 
 describe("ClaudeAgentPlugin session hooks", () => {
