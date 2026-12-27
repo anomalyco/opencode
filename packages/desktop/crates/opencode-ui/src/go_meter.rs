@@ -11,6 +11,7 @@ use crate::focus::FocusExt as _;
 use crate::palette::Pal;
 use crate::popover::{self as pop, MENU};
 use crate::style::{UI, moment};
+use crate::virtual_key::with_u64_key;
 
 /// One OpenCode Go allowance window (`UsageLimitsGo` window).
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -228,6 +229,7 @@ pub fn trigger<S: 'static>(
     trigger_shell(p, key, go, now_ms, open).on_press(on_press)
 }
 
+#[inline(never)]
 fn trigger_shell(p: &Pal, key: &'static str, go: &GoUsage, now_ms: i64, open: bool) -> El {
     let rows = go_rows(go);
     let status = go_meter(go);
@@ -262,19 +264,25 @@ fn trigger_shell(p: &Pal, key: &'static str, go: &GoUsage, now_ms: i64, open: bo
         .child(text(status_text).font(TRIGGER_TEXT).color(ink).shrink().truncate())
 }
 
+fn percent_frac(percent: f64) -> f64 {
+    let pct = if percent.is_finite() { percent } else { 0.0 };
+    (pct / 100.0).clamp(0.0, 1.0)
+}
+
 /// The 5-hour window as 7 dashes (2x4, 2px gap) over the weekly window as a solid 2px bar
 /// (`GoMeterBars`, `go-meter.tsx:92-120`).
 fn bars(p: &Pal, rolling: GoWindow, weekly: GoWindow) -> El {
-    let filled = if rolling.percent > 0.0 {
-        ((rolling.percent.min(100.0) / 100.0) * DASHES as f64).round().max(1.0) as usize
+    let rolling_frac = percent_frac(rolling.percent);
+    let filled = if rolling_frac > 0.0 {
+        (rolling_frac * DASHES as f64).round().max(1.0) as usize
     } else {
         0
     };
-    let weekly_w = ((weekly.percent.min(100.0) / 100.0) * BAR_W as f64).round() as f32;
+    let weekly_w = (percent_frac(weekly.percent) * BAR_W as f64).round() as f32;
     let rolling_fill = if rolling.limited { p.v2.danger.fg } else { p.v2.bg_inverse };
     let weekly_fill = if weekly.limited { p.v2.danger.fg } else { p.v2.bg_inverse };
     let dashes = row().key("rolling").h(DASH_H).gap(2.0).children((0..DASHES).map(|i| {
-        el().key(format!("d-{i}")).size(2.0, DASH_H).fill(if i < filled { rolling_fill } else { p.q.layer4 })
+        with_u64_key("d-", i as u64, |k| el().key(k)).size(2.0, DASH_H).fill(if i < filled { rolling_fill } else { p.q.layer4 })
     }));
     let week = el().key("weekly").size(BAR_W, 2.0).fill(p.q.layer4).child(
         el().key("fill").size(weekly_w, 2.0).fill(weekly_fill),
@@ -284,7 +292,7 @@ fn bars(p: &Pal, rolling: GoWindow, weekly: GoWindow) -> El {
 
 /// Progress track shared with Usage dialog (`Track`, `usage/dialog.tsx:545-555`, `go-meter.tsx:70`).
 fn track(p: &Pal, percent: f64, limited: bool) -> El {
-    let frac = (percent / 100.0).clamp(0.0, 1.0) as f32;
+    let frac = percent_frac(percent) as f32;
     let fill = if limited { p.v2.danger.fg } else { p.v2.bg_inverse };
     let bar_w = (POPOVER_MIN_W - 24.0).max(120.0);
     el().key("track").w_full().h(8.0).radius(2.0).fill(p.layer3).clip_soft(0.0).child(
@@ -316,6 +324,7 @@ pub fn popover<S: 'static>(
         .child(body)
 }
 
+#[inline(never)]
 fn popover_rows_body(p: &Pal, go: &GoUsage, now_ms: i64) -> El {
     let rows = go_rows(go);
     let mut body = col().key("go-meter-body").w_full().py(MENU.inset);

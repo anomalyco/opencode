@@ -42,6 +42,7 @@ pub(super) fn run_mux_loop(
     let mut last_heard = Instant::now();
     let mut next_ping = Instant::now() + hb_interval;
     let mut pending_ws_bytes: usize = 0;
+    let mut pending_flush = false;
     let mut events = polling::Events::new();
     let mut exit_reason: Option<(u16, String, bool)> = None;
 
@@ -82,6 +83,7 @@ pub(super) fn run_mux_loop(
 
         let mut wrote_any = false;
         let mut writes_done = 0usize;
+        let mut write_blocked = false;
         while writes_done < MAX_WRITES_PER_TURN {
             let next_frame = {
                 let mut g = mux.lock();
@@ -95,13 +97,29 @@ pub(super) fn run_mux_loop(
             };
             let Some(frame_bytes) = next_frame else { break };
             let len = frame_bytes.len();
-            if let Err(e) = ws.write(Message::Binary(frame_bytes.into())) {
-                exit_reason = Some((1006, format!("Browser tunnel write failed: {e}"), true));
-                break;
+            match ws.write(Message::Binary(frame_bytes.into())) {
+                Ok(()) => {
+                    pending_ws_bytes = pending_ws_bytes.saturating_add(len);
+                    wrote_any = true;
+                    writes_done += 1;
+                }
+                Err(WsError::Io(ref e))
+                    if matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::Interrupted) =>
+                {
+                    // `tungstenite` 0.28 appends the frame to `out_buffer` before writing to the
+                    // stream, so `WouldBlock`/`Interrupted` means the frame is already buffered.
+                    pending_ws_bytes = pending_ws_bytes.saturating_add(len);
+                    pending_flush = true;
+                    wrote_any = true;
+                    writes_done += 1;
+                    write_blocked = true;
+                    break;
+                }
+                Err(e) => {
+                    exit_reason = Some((1006, format!("Browser tunnel write failed: {e}"), true));
+                    break;
+                }
             }
-            pending_ws_bytes = pending_ws_bytes.saturating_add(len);
-            wrote_any = true;
-            writes_done += 1;
         }
         if exit_reason.is_some() {
             break;
@@ -109,11 +127,14 @@ pub(super) fn run_mux_loop(
         if wrote_any {
             mux.cv.notify_all();
         }
-        let mut write_blocked = false;
-        if pending_ws_bytes > 0 || wrote_any {
+        if !write_blocked && (pending_ws_bytes > 0 || wrote_any || pending_flush) {
             match ws.flush() {
-                Ok(()) => pending_ws_bytes = 0,
+                Ok(()) => {
+                    pending_ws_bytes = 0;
+                    pending_flush = false;
+                }
                 Err(WsError::Io(ref e)) if matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::Interrupted) => {
+                    pending_flush = true;
                     write_blocked = true;
                 }
                 Err(e) => {
@@ -144,7 +165,19 @@ pub(super) fn run_mux_loop(
                 Ok(Message::Ping(_)) => {
                     last_heard = Instant::now();
                     reads_done += 1;
-                    ws.flush().ok();
+                    match ws.flush() {
+                        Ok(()) => {
+                            pending_ws_bytes = 0;
+                            pending_flush = false;
+                        }
+                        Err(WsError::Io(ref e))
+                            if matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::Interrupted) =>
+                        {
+                            pending_flush = true;
+                            write_blocked = true;
+                        }
+                        Err(_) => {}
+                    }
                 }
                 Ok(Message::Pong(_) | Message::Frame(_)) => {
                     last_heard = Instant::now();
@@ -177,7 +210,7 @@ pub(super) fn run_mux_loop(
         if reads_done > 0 {
             mux.cv.notify_all();
         }
-        if reads_done >= MAX_READS_PER_TURN || has_more_writes {
+        if reads_done >= MAX_READS_PER_TURN || (has_more_writes && !write_blocked) {
             continue;
         }
         let queued_now = {
@@ -191,7 +224,7 @@ pub(super) fn run_mux_loop(
         }
 
         events.clear();
-        let interest = if write_blocked {
+        let interest = if write_blocked || pending_ws_bytes > 0 || pending_flush {
             polling::Event::all(0)
         } else {
             polling::Event::readable(0)

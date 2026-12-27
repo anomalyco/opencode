@@ -22,6 +22,7 @@ use crate::palette::Pal;
 use crate::rewind::UndoRewind;
 
 /// Built-in recovery toast buttons (`crate::crash_notice`): first is primary neutral, rest ghost.
+#[cfg_attr(target_arch = "wasm32", allow(dead_code))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum NativeButton {
     OpenSkippedSession,
@@ -60,6 +61,7 @@ pub enum DesktopToastAction {
     /// A tip's Install (`crate::tips`): the tip is done and its page opens.
     Tip(crate::tips::queue::Tip),
     /// Built-in recovery button (`crate::crash_notice`).
+    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
     Native(NativeButton),
     /// A button of the toast a check for updates ends in (`crate::updater`).
     Updater(crate::updater::UpdateButton),
@@ -120,7 +122,8 @@ impl ToastHost for App {
     }
 
     fn announce(&mut self, words: String, region: LiveRegion) {
-        self.kernel.slots.get_mut(&crate::speech::SPEECH).say(words, region);
+        let now = *self.clock;
+        self.kernel.slots.get_mut(&crate::speech::SPEECH).say(words, region, now);
     }
 
     fn announce_urgent(&mut self) {
@@ -258,6 +261,7 @@ pub fn plugin_buttons(buttons: Vec<PluginButton>) -> Vec<ToastButton<DesktopToas
 }
 
 /// Non-modal next-launch notice after an unexpected close (`crate::crash_notice`).
+#[cfg(not(target_arch = "wasm32"))]
 pub fn crash_notice(
     s: &mut App,
     title: String,

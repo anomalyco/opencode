@@ -518,6 +518,11 @@ impl ContextPool {
             .map(|e| e.ctx.clone())
     }
 
+    /// Whether at least one remote server partition is currently pooled.
+    pub fn has_remote_partitions(&self) -> bool {
+        self.entries.keys().any(|k| matches!(k, ContextKey::RemoteServer(_)))
+    }
+
     /// Returns all active remote server partitions and their `RequestContext`s.
     pub fn remote_partitions(&self) -> Vec<(String, RequestContext)> {
         self.entries
@@ -538,6 +543,20 @@ impl ContextPool {
         if let Some(k) = Self::key_for_drop(kind) {
             let _ = self.teardown_key(&k);
         }
+    }
+
+    /// Whether any deferred initial tab load is waiting for context initialization or queued as a
+    /// ready outcome for `poll_picks`.
+    pub fn has_pending_loads(&self) -> bool {
+        if !self.ready_loads.lock().unwrap().is_empty() {
+            return true;
+        }
+        for entry in self.entries.values() {
+            if !entry.deferred_loads.lock().unwrap().is_empty() {
+                return true;
+            }
+        }
+        false
     }
 
     /// Drains any initial tab URLs (or fail-closed refusals) whose `RequestContext` finished init.

@@ -3,9 +3,14 @@
 //! and until one is picked the system's preferred languages choose (`detectLocale`). A pick
 //! switches every window at once: each rebuilds its memoized rows on its next poll.
 
+#![forbid(unsafe_code)]
+
 use rune::Tx;
 
-use crate::App;
+pub use super::adapter::{
+    language_poll as poll, language_set as set, language_sync_setting as sync_setting,
+};
+use super::host::{self, AppearanceHost};
 
 /// The locale this window's view last built in.
 #[derive(Debug, Default)]
@@ -13,61 +18,107 @@ pub struct Applied(Option<usize>);
 
 /// Makes the saved language current, else `--language <id>`, else the system's; a headless run
 /// with neither stays in English, so captures don't follow the machine they run on.
-pub fn apply(s: &mut App) {
-    if let Some(id) = crate::arg("--language") {
-        s.settings.language = Some(id);
+pub(super) fn apply_host(host: &mut dyn AppearanceHost) {
+    if let Some(id) = super::cli_arg("--language") {
+        host.settings_mut().language = Some(id);
     }
-    let id = match &s.settings.language {
+    let id = match &host.settings().language {
         Some(id) => id.as_str(),
-        None if crate::headless() => "en",
+        None if rune::is_headless() => "en",
         None => opencode_i18n::detect(),
     };
     opencode_i18n::set_locale(id);
-    s.appearance_state.language.0 = Some(opencode_i18n::I18N.locale());
+    host.applied_language_mut().0 = Some(opencode_i18n::I18N.locale());
     rune::set_labels(label);
-    sync_runtime_locale();
+    sync_runtime_locale(host);
 }
 
 /// Settings' Language row: saves `id` and switches to it, the macOS menu bar included.
-pub fn set(s: &mut App, id: &str) {
+pub(super) fn set_host(host: &mut dyn AppearanceHost, id: &str) {
     if opencode_i18n::locales().iter().all(|l| l.id() != id) {
         return;
     }
     let id = id.to_owned();
     if opencode_i18n::set_locale(&id) {
-        sync_runtime_locale();
-        crate::menubar::refresh();
-        crate::windows::wake_all_windows();
+        sync_runtime_locale(host);
+        host.refresh_menubar();
+        host.wake_all_windows();
     }
-    s.change_settings(|x| x.language = Some(id));
+    host::change_settings(host, |x| x.language = Some(id));
 }
 
-/// Applies a live `s.settings.language` change (including `None` resetting to the system locale),
+/// Applies a live `settings.language` change (including `None` resetting to the system locale),
 /// refreshing runtime labels, the menu bar, memoized views, and waking sibling windows.
-pub fn sync_setting(s: &mut App, tx: &mut Tx) {
-    let id = match &s.settings.language {
+pub(super) fn sync_setting_host(host: &mut dyn AppearanceHost, tx: &mut Tx) {
+    let id = match &host.settings().language {
         Some(id) => id.as_str(),
-        None if crate::headless() => "en",
+        None if rune::is_headless() => "en",
         None => opencode_i18n::detect(),
     };
     let changed = opencode_i18n::set_locale(id);
-    sync_runtime_locale();
-    crate::menubar::refresh();
-    let _ = poll(s, tx);
+    sync_runtime_locale(host);
+    host.refresh_menubar();
+    let _ = poll_host(host, tx);
     if changed {
-        crate::windows::wake_all_windows();
+        host.wake_all_windows();
     }
 }
 
-fn sync_runtime_locale() {
+fn sync_runtime_locale(host: &dyn AppearanceHost) {
     text_language();
     rune::labels::set_locale(opencode_i18n::t!("intl.names.locale"));
     // Rune's native menus (text fields', Windows' window menu, macOS's) read the language's way.
-    rune::labels::set_direction(crate::view::ui_direction());
+    rune::labels::set_direction(host.ui_direction());
 }
 
+/// Sets Rune's text-shaping and fallback language, preserving a matching-script OS regional
+/// subtag (such as `zh-Hant-HK` or `zh-Hans-SG`) so script-only UI catalogs do not collapse
+/// regional Han glyph preferences (for example `PingFang HK` to `PingFang TC`).
 fn text_language() {
-    rune::text::set_language(Some(opencode_i18n::locale().tag()));
+    const HANT_REGIONS: &[&str] = &["HK", "MO", "TW"];
+    const HANS_REGIONS: &[&str] = &["CN", "SG"];
+
+    let tag = opencode_i18n::locale().tag();
+    let (script, implied) = match tag {
+        "zh-Hant" => ("Hant", HANT_REGIONS),
+        "zh-Hans" => ("Hans", HANS_REGIONS),
+        _ => {
+            rune::text::set_language(Some(tag));
+            return;
+        }
+    };
+    let languages = rune::system_languages();
+    if let Some(region) = languages
+        .iter()
+        .find_map(|candidate| matching_zh_region(candidate, script, implied))
+    {
+        let regional = format!("{tag}-{}", region.to_ascii_uppercase());
+        rune::text::set_language(Some(&regional));
+    } else {
+        rune::text::set_language(Some(tag));
+    }
+}
+
+/// Returns `candidate`'s BCP-47 region subtag when `candidate` is a Chinese tag matching
+/// `script` (`"Hant"` or `"Hans"`) with a region in `regions`, ignoring ASCII case and accepting
+/// `-` or `_` separators. Both explicit-script and region-only tags are restricted to `regions`
+/// because Rune's Han fallback resolves region before script (so `zh-Hans-HK` must not pick
+/// Traditional fonts on a Simplified UI, nor `zh-Hant-SG` pick Simplified fonts on Traditional).
+fn matching_zh_region<'a>(candidate: &'a str, script: &str, regions: &[&str]) -> Option<&'a str> {
+    let mut parts = candidate.split(['-', '_']);
+    if !parts.next()?.eq_ignore_ascii_case("zh") {
+        return None;
+    }
+    let second = parts.next()?;
+    let region = if second.eq_ignore_ascii_case(script) {
+        parts.next()?
+    } else {
+        second
+    };
+    regions
+        .iter()
+        .any(|allowed| region.eq_ignore_ascii_case(allowed))
+        .then_some(region)
 }
 
 /// Rune's own words in the chosen language, as Desktop translates them: the text menu's Cut,
@@ -100,23 +151,22 @@ fn label(label: rune::Label<'_>) -> Option<String> {
 
 /// A switch made in any window: rebuilds this window's memoized subtrees, which keep the strings
 /// they were built with.
-pub fn poll(s: &mut App, tx: &mut Tx) -> bool {
+pub(super) fn poll_host(host: &mut dyn AppearanceHost, tx: &mut Tx) -> bool {
     let now = opencode_i18n::I18N.locale();
-    if s.appearance_state.language.0 == Some(now) {
+    if host.applied_language().0 == Some(now) {
         return false;
     }
-    let first = s.appearance_state.language.0.is_none();
-    s.appearance_state.language.0 = Some(now);
+    let first = host.applied_language().0.is_none();
+    host.applied_language_mut().0 = Some(now);
     if first {
         return false;
     }
-    sync_runtime_locale();
-    crate::menubar::refresh();
-    if s.window.is_settings() {
-        tx.set_title(crate::view::settings_window_title());
+    sync_runtime_locale(host);
+    host.refresh_menubar();
+    if host.is_settings_window() {
+        tx.set_title(host.settings_window_title());
     }
     tx.invalidate_memos_by_prefix("");
-    crate::plugin_host::services::locale_changed(s);
-    crate::plugin_host::dormant::locale_changed(s);
+    host.notify_locale_changed();
     true
 }

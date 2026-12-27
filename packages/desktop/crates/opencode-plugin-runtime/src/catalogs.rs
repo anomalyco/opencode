@@ -11,9 +11,28 @@ use std::cmp::Ordering;
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 
+/// Embedded English catalog paired with a host loader for the full multi-language table, invoked
+/// lazily on the first non-English lookup.
+#[derive(Clone, Copy)]
+pub struct LazyCatalog {
+    pub id: &'static str,
+    pub english: &'static [u8],
+    pub load: fn(&str, &'static [u8]) -> &'static [u8],
+}
+
+impl std::fmt::Debug for LazyCatalog {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("LazyCatalog")
+            .field("id", &self.id)
+            .field("english_len", &self.english.len())
+            .finish_non_exhaustive()
+    }
+}
+
 #[derive(Clone)]
 pub enum Catalogs {
     Table(&'static [u8]),
+    Lazy(&'static LazyCatalog),
     Folder(Arc<Folder>),
 }
 
@@ -54,6 +73,10 @@ impl Catalogs {
     pub fn get(&self, lang: &str, key: &str) -> Option<Cow<'static, str>> {
         match self {
             Catalogs::Table(t) => Table(t).get(lang, key).map(Cow::Borrowed),
+            Catalogs::Lazy(lazy) => {
+                let bytes = if lang == "en" { lazy.english } else { (lazy.load)(lazy.id, lazy.english) };
+                Table(bytes).get(lang, key).map(Cow::Borrowed)
+            }
             Catalogs::Folder(f) => f.language(lang)?.get(key).cloned().map(Cow::Owned),
         }
     }

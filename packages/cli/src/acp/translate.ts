@@ -56,6 +56,8 @@ export type TurnState = {
   /** Background shells that will wake their session, with the inbox ID of their notice once it is queued. */
   readonly shells: ReadonlyMap<string, string | undefined>
   readonly asks: ReadonlySet<string>
+  /** Text and reasoning streamed so far per part, so the authoritative `.ended` snapshot only adds what deltas missed. */
+  readonly streamed: ReadonlyMap<string, string>
   readonly finish?: SessionMessage.Assistant["finish"]
   readonly usage?: { readonly turn: TokenUsage.Info; readonly last: TokenUsage.Info }
   readonly stepError?: SessionError.Error
@@ -93,6 +95,7 @@ export const initial: TurnState = {
   openChildren: new Set(),
   shells: new Map(),
   asks: new Set(),
+  streamed: new Map(),
 }
 
 export function fold(state: TurnState, event: OpenCodeEvent, ctx: TurnContext): Folded {
@@ -216,6 +219,30 @@ export function reasoningMessageID(messageID: string, ordinal: number) {
   return `${messageID}:reasoning:${ordinal}`
 }
 
+type PartEvent = Extract<
+  OpenCodeEvent,
+  { type: "session.text.delta" | "session.text.ended" | "session.reasoning.delta" | "session.reasoning.ended" }
+>
+
+function partKey(event: PartEvent) {
+  const kind = event.type.startsWith("session.text.") ? "text" : "reasoning"
+  return `${kind}:${event.data.assistantMessageID}:${event.data.ordinal}`
+}
+
+function partChunk(event: PartEvent, text: string): SessionUpdate {
+  return event.type.startsWith("session.text.")
+    ? {
+        sessionUpdate: "agent_message_chunk",
+        messageId: event.data.assistantMessageID,
+        content: { type: "text", text },
+      }
+    : {
+        sessionUpdate: "agent_thought_chunk",
+        messageId: reasoningMessageID(event.data.assistantMessageID, event.data.ordinal),
+        content: { type: "text", text },
+      }
+}
+
 function childCreated(state: TurnState, event: CreatedEvent, ctx: TurnContext): Folded {
   const parentID = event.data.parentID
   if (!parentID) return { state, outputs: [] }
@@ -321,23 +348,28 @@ function sessionEvent(state: TurnState, event: OpenCodeEvent, ctx: TurnContext, 
       return { state, outputs: update ? send(update) : [] }
     }
     case "session.text.delta":
+    case "session.reasoning.delta": {
+      const key = partKey(event)
       return {
-        state,
-        outputs: send({
-          sessionUpdate: "agent_message_chunk",
-          messageId: event.data.assistantMessageID,
-          content: { type: "text", text: event.data.delta },
-        }),
+        state: {
+          ...state,
+          streamed: new Map(state.streamed).set(key, (state.streamed.get(key) ?? "") + event.data.delta),
+        },
+        outputs: send(partChunk(event, event.data.delta)),
       }
-    case "session.reasoning.delta":
+    }
+    case "session.text.ended":
+    case "session.reasoning.ended": {
+      // The ended snapshot is authoritative: send whatever it adds beyond the streamed deltas.
+      // A snapshot that rewrites streamed text cannot be retracted live, so only a pure extension is sent.
+      const key = partKey(event)
+      const streamed = state.streamed.get(key) ?? ""
+      const missing = event.data.text.startsWith(streamed) ? event.data.text.slice(streamed.length) : ""
       return {
-        state,
-        outputs: send({
-          sessionUpdate: "agent_thought_chunk",
-          messageId: reasoningMessageID(event.data.assistantMessageID, event.data.ordinal),
-          content: { type: "text", text: event.data.delta },
-        }),
+        state: { ...state, streamed: without(state.streamed, key) },
+        outputs: missing ? send(partChunk(event, missing)) : [],
       }
+    }
     case "session.tool.input.started":
       return {
         state: {

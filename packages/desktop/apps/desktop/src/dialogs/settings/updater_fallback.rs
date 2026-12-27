@@ -14,13 +14,21 @@
 //!   enabled actions wake `updater` when possible or invoke `opencode_feature_updater::{check_with,
 //!   install_with}` directly with the same loading/outcome toasts).
 
-use rune::{El, Tx};
+use rune::El;
+#[cfg(not(target_arch = "wasm32"))]
+use rune::Tx;
 
 use crate::App;
 use crate::palette::Pal;
 
+/// No-op on `wasm32`: the bundled `updater` plugin is excluded (`embed_plugins.rs`) and
+/// browser/PWA updates use `surfaces/web_updater.rs`.
+#[cfg(target_arch = "wasm32")]
+pub(super) fn maybe_push(_: &App, _: &Pal, _: &mut Vec<El>) {}
+
 /// Appends the native Updates fallback section when `updater` has not produced its live section,
 /// logging one deduplicated diagnostic line naming every gating state.
+#[cfg(not(target_arch = "wasm32"))]
 pub(super) fn maybe_push(app: &App, p: &Pal, sections: &mut Vec<El>) {
     if crate::plugin_host::has_live_settings_section(app, "updater", "general") {
         return;
@@ -33,18 +41,12 @@ pub(super) fn maybe_push(app: &App, p: &Pal, sections: &mut Vec<El>) {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn updater_phase(app: &App) -> Option<&'static str> {
-    #[cfg(not(target_arch = "wasm32"))]
-    {
-        opencode_feature_updater::state_view(app).map(|v| v.phase)
-    }
-    #[cfg(target_arch = "wasm32")]
-    {
-        let _ = app;
-        None
-    }
+    opencode_feature_updater::state_view(app).map(|v| v.phase)
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn log_omission(app: &App, no_plugins: bool, disabled: bool) {
     thread_local! {
         static LAST: std::cell::RefCell<String> = const { std::cell::RefCell::new(String::new()) };
@@ -67,6 +69,7 @@ fn log_omission(app: &App, no_plugins: bool, disabled: bool) {
     });
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn msg(key: &str, fallback: &str) -> String {
     let lang = opencode_i18n::locale().id();
     crate::plugin_host::sources::builtin_message("updater", lang, key)
@@ -74,11 +77,13 @@ fn msg(key: &str, fallback: &str) -> String {
         .to_owned()
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 #[derive(serde::Deserialize)]
 struct EnabledPref {
     enabled: Option<bool>,
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn parse_bool_pref(raw: &str) -> Option<bool> {
     match raw.trim_matches([' ', '\t', '\n', '\r']) {
         "true" => Some(true),
@@ -87,6 +92,7 @@ fn parse_bool_pref(raw: &str) -> Option<bool> {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn release_notes_enabled() -> bool {
     crate::plugin_host::stores::text("updater", "plugin.updater", "releaseNotes")
         .and_then(|raw| parse_bool_pref(&raw))
@@ -109,27 +115,20 @@ fn install_on_quit_enabled() -> bool {
 
 /// Why updates are off: the isolated-run text when the updater said so (`ISOLATED`), else the
 /// package-manager text `action.ts` shows.
+#[cfg(not(target_arch = "wasm32"))]
 fn disabled_description(error: Option<&str>) -> String {
-    #[cfg(not(target_arch = "wasm32"))]
     if error == Some(opencode_feature_updater::ISOLATED) {
         return msg("check.isolated", "Updates are off in this isolated run (RUNE_DIRS_ROOT).");
     }
-    let _ = error;
     msg("check.unavailable", "This build is updated outside OpenCode, for example by your package manager.")
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn updater_error(app: &App) -> Option<String> {
-    #[cfg(not(target_arch = "wasm32"))]
-    {
-        opencode_feature_updater::state_view(app).and_then(|v| v.error)
-    }
-    #[cfg(target_arch = "wasm32")]
-    {
-        let _ = app;
-        None
-    }
+    opencode_feature_updater::state_view(app).and_then(|v| v.error)
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn view(app: &App, p: &Pal) -> El {
     let phase = updater_phase(app);
     let (label_key, label_fallback, desc_key, desc_fallback, run) = match phase {
@@ -154,10 +153,10 @@ fn view(app: &App, p: &Pal) -> El {
     let check_title = msg("check.title", "Check for updates");
     // While a download or staging step runs, the row shows version/bytes beside the button's loader.
     let summary = crate::updater::progress_summary(app);
-    let check_desc = match (summary, phase) {
-        (_, Some("disabled")) => disabled_description(updater_error(app).as_deref()),
-        (Some(line), _) => line,
-        (None, _) => msg(desc_key, desc_fallback),
+    let (check_desc, tabular_desc) = match (summary, phase) {
+        (_, Some("disabled")) => (disabled_description(updater_error(app).as_deref()), false),
+        (Some(line), _) => (line, true),
+        (None, _) => (msg(desc_key, desc_fallback), false),
     };
     let btn_label = msg(label_key, label_fallback);
     let busy = matches!(phase, Some("checking" | "downloading" | "installing"));
@@ -185,7 +184,11 @@ fn view(app: &App, p: &Pal) -> El {
     let button = btn.build(&kit).key("check-updates-button");
 
     let notes_row = crate::settings::setting(p, "settings-release-notes", &notes_title, &notes_desc, notes_control);
-    let check_row = crate::settings::setting(p, "settings-check-updates", &check_title, &check_desc, button);
+    let check_row = if tabular_desc {
+        crate::settings::setting_tabular(p, "settings-check-updates", &check_title, &check_desc, button)
+    } else {
+        crate::settings::setting(p, "settings-check-updates", &check_title, &check_desc, button)
+    };
     let lit_notes = crate::settings::search::reveal_of(app, "settings-release-notes");
     let lit_check = crate::settings::search::reveal_of(app, "settings-check-updates");
     let mut rows = vec![crate::settings::pages::revealed(p, lit_notes, 20.0, notes_row)];
@@ -257,11 +260,11 @@ fn view(app: &App, p: &Pal) -> El {
         .child(crate::settings::pages::section(p, &format!("plugin-section-{section_title}"), Some(&section_title), card))
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn run_action(s: &mut App, tx: &mut Tx, action: &'static str) {
     match action {
         // The host's own check, with its progress toast, as the app menu's.
         "check" => crate::updater::check_with_dialog(s),
-        #[cfg(not(target_arch = "wasm32"))]
         "install" => {
             let deliver = s.deliverer();
             opencode_feature_updater::install_with(s, move |err| {

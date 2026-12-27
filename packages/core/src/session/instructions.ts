@@ -27,7 +27,7 @@ const InjectedMetadata = Schema.Struct({
   instruction: Schema.Struct({ paths: Schema.Array(Schema.String) }),
 })
 
-export interface Interface {
+interface Interface {
   readonly discover: (input: {
     readonly sessionID: SessionSchema.ID
     readonly target: FileAccess.Target
@@ -76,7 +76,7 @@ export const readFile = (
       )
 
 /** Reads candidate paths in priority order; returns the first found file, `unavailable`, or `undefined`. */
-export const readFirst = (
+const readFirst = (
   environment: Pick<Environment.Interface, "files" | "available">,
   targets: ReadonlyArray<string>,
   formatPath: (filepath: string) => string = (filepath) => filepath,

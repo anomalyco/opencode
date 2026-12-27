@@ -25,4 +25,4 @@ cargo run -p session-view --example read_only -- --scene read-only --zoom 1.6 --
 3. Drive `session_view::poll(state, now, tx)` each frame.
 4. Render `session_view::read_only(state, p, id, transcript)` or `session_view::timeline_area(state, p, id, transcript, pills, header)`, alongside `session_view::overlays(state, p, cx)`.
 
-See [`examples/read_only.rs`](examples/read_only.rs) and [`src/story.rs`](src/story.rs) for a minimal complete host.
+See [`examples/read_only.rs`](examples/read_only.rs) and [`examples/support/story.rs`](examples/support/story.rs) for a minimal complete host.

@@ -5,12 +5,24 @@ use std::io::{self, Write};
 use std::path::Path;
 use std::thread;
 use std::time::Duration;
+#[cfg(any(windows, test))]
+use std::time::Instant;
 
 /// How long each wait between two tries lasts.
 pub const WAIT: Duration = Duration::from_millis(10);
 
-/// How many times [`rename`] is tried past the first, as TypeScript's `writeJsonAtomic` does (#64875).
+/// How many times [`rename`] is tried past the first on Unix, as TypeScript's `writeJsonAtomic` does (#64875).
 pub const RENAME_TRIES: u32 = 20;
+
+/// Wall-clock budget for retrying a busy [`rename`] on Windows. Bounding by deadline rather than retry count keeps a
+/// permanently locked file near 1 s even when Windows's default ~15.6 ms timer tick rounds each short sleep up.
+#[cfg(windows)]
+const RENAME_DEADLINE: Duration = Duration::from_secs(1);
+
+/// Wait between [`rename`] retries on Windows so a writer can catch short gaps between readers that deny delete
+/// sharing.
+#[cfg(windows)]
+const RENAME_WAIT: Duration = Duration::from_millis(2);
 
 /// Whether Windows answers for a path another process holds, where Unix would let the operation through:
 /// `ERROR_ACCESS_DENIED` (5) for a file open without delete sharing (a TUI reloading the file a rename replaces) or a
@@ -25,9 +37,18 @@ pub fn retry<T>(tries: u32, f: impl FnMut() -> io::Result<T>) -> io::Result<T> {
     retry_while(tries, busy, f)
 }
 
-/// `fs::rename`, tried again while Windows reports `from` or `to` busy: replacing a file another TUI is reading.
+/// `fs::rename`, tried again while Windows reports `from` or `to` busy: replacing a file another TUI is reading. On
+/// Windows it retries every 2 ms up to a 1 s wall-clock deadline (always at least once after the initial busy error);
+/// on Unix [`busy`] is always false and the call stays on [`RENAME_TRIES`].
 pub fn rename(from: &Path, to: &Path) -> io::Result<()> {
-    retry(RENAME_TRIES, || fs::rename(from, to))
+    #[cfg(windows)]
+    {
+        retry_until(RENAME_DEADLINE, RENAME_WAIT, busy, || fs::rename(from, to))
+    }
+    #[cfg(not(windows))]
+    {
+        retry(RENAME_TRIES, || fs::rename(from, to))
+    }
 }
 
 /// Replaces `file` with `bytes` so a crash or power loss leaves the old file or the new one, never an empty one: writes
@@ -69,6 +90,28 @@ fn retry_while<T>(
         }
     }
     f()
+}
+
+// Deadline-bounded loop behind Windows [`rename`], with the busy test passed in so it runs on every platform under
+// test. Always retries at least once after an initial busy error even if `deadline` is already reached.
+#[cfg(any(windows, test))]
+fn retry_until<T>(
+    budget: Duration,
+    wait: Duration,
+    busy: impl Fn(&io::Error) -> bool,
+    mut f: impl FnMut() -> io::Result<T>,
+) -> io::Result<T> {
+    let deadline = Instant::now() + budget;
+    let mut retried = false;
+    loop {
+        match f() {
+            Err(err) if busy(&err) && (!retried || Instant::now() < deadline) => {
+                retried = true;
+                thread::sleep(wait);
+            }
+            result => return result,
+        }
+    }
 }
 
 #[cfg(test)]
@@ -167,6 +210,33 @@ mod tests {
             Err::<(), _>(io::Error::from_raw_os_error(2))
         });
         assert_eq!(result.unwrap_err().raw_os_error(), Some(2));
+        assert_eq!(calls, 1);
+    }
+
+    #[test]
+    fn deadline_retry_retries_until_free_and_stops_after_one_expired_retry() {
+        let mut calls = 0;
+        let ok = retry_until(Duration::from_secs(30), Duration::ZERO, fake, || {
+            calls += 1;
+            if calls < 3 { Err(io::Error::from_raw_os_error(FAKE)) } else { Ok(()) }
+        });
+        assert!(ok.is_ok());
+        assert_eq!(calls, 3);
+
+        let mut calls = 0;
+        let expired = retry_until(Duration::ZERO, Duration::ZERO, fake, || {
+            calls += 1;
+            Err::<(), _>(io::Error::from_raw_os_error(FAKE))
+        });
+        assert_eq!(expired.unwrap_err().raw_os_error(), Some(FAKE));
+        assert_eq!(calls, 2);
+
+        let mut calls = 0;
+        let other = retry_until(Duration::from_secs(30), Duration::ZERO, fake, || {
+            calls += 1;
+            Err::<(), _>(io::Error::from_raw_os_error(2))
+        });
+        assert_eq!(other.unwrap_err().raw_os_error(), Some(2));
         assert_eq!(calls, 1);
     }
 }

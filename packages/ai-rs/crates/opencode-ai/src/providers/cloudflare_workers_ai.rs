@@ -13,7 +13,7 @@ use crate::providers::cloudflare_shared::{
 pub use crate::protocols::cloudflare_workers_ai_images::CloudflareWorkersAiImageOptions;
 
 /// Configuration for Cloudflare Workers AI.
-#[derive(Debug, Clone, Default)]
+#[derive(Clone, Default)]
 pub struct CloudflareWorkersAiConfig {
     /// Account ID.
     pub account_id: Option<String>,
@@ -21,6 +21,19 @@ pub struct CloudflareWorkersAiConfig {
     pub base_url: Option<String>,
     /// Accepted for shared connection settings with Cloudflare AI Gateway; never sent to Workers AI.
     pub gateway_id: Option<String>,
+}
+
+impl std::fmt::Debug for CloudflareWorkersAiConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("CloudflareWorkersAiConfig")
+            .field("account_id", &self.account_id)
+            .field(
+                "base_url",
+                &crate::secret::RedactedOptUrl(self.base_url.as_deref()),
+            )
+            .field("gateway_id", &self.gateway_id)
+            .finish()
+    }
 }
 
 impl CloudflareWorkersAiConfig {
@@ -48,12 +61,56 @@ impl CloudflareWorkersAiConfig {
 }
 
 define_provider_handle! {
+    @without_base_url
     /// Typed Cloudflare Workers AI provider handle serving Chat Completions, images, and decisions.
     pub struct CloudflareWorkersAi;
 }
 impl_provider_language!(CloudflareWorkersAi);
 
 impl CloudflareWorkersAi {
+    /// Return a modified copy overriding `base_url` and re-deriving the `/ai/run` base for image
+    /// and decision APIs.
+    pub fn base_url(mut self, base_url: impl Into<String>) -> Self {
+        let base_url = base_url.into();
+        #[cfg(any(feature = "image", feature = "decision"))]
+        let run_base = crate::providers::cloudflare_shared::run_base_url(
+            None,
+            Some(&base_url),
+            "CloudflareWorkersAI",
+        );
+        #[cfg(feature = "image")]
+        self.inner.update_api_overrides(
+            crate::api::ApiKind::Image,
+            "cloudflare-workers-ai-images",
+            |o| match &run_base {
+                Ok(url) => {
+                    o.base_url = Some(url.clone());
+                    o.config_error = None;
+                }
+                Err(msg) => {
+                    o.base_url = None;
+                    o.config_error = Some(msg.clone());
+                }
+            },
+        );
+        #[cfg(feature = "decision")]
+        self.inner.update_api_overrides(
+            crate::api::ApiKind::Decision,
+            "cloudflare-run-decisions",
+            |o| match &run_base {
+                Ok(url) => {
+                    o.base_url = Some(url.clone());
+                    o.config_error = None;
+                }
+                Err(msg) => {
+                    o.base_url = None;
+                    o.config_error = Some(msg.clone());
+                }
+            },
+        );
+        self.inner.set_default_base_url(Some(base_url));
+        self
+    }
     /// Start configuring a Cloudflare Workers AI provider.
     pub fn builder() -> CloudflareWorkersAiConfig {
         CloudflareWorkersAiConfig::default()
@@ -159,4 +216,65 @@ fn build_workers_ai_provider(config: CloudflareWorkersAiConfig) -> Provider {
         builder = builder.api(decision_api);
     }
     builder.build_builtin()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn config_debug_redacts_base_url_credentials() {
+        let cfg = CloudflareWorkersAiConfig::base_url(
+            "https://proxy.example.com/ai/v1?api_key=secret123",
+        );
+        let rendered = format!("{cfg:?}");
+        assert!(
+            !rendered.contains("secret123"),
+            "leaked secret in {rendered}"
+        );
+    }
+
+    #[cfg(any(feature = "image", feature = "decision"))]
+    #[test]
+    fn post_build_base_url_derives_run_urls() {
+        let wai = CloudflareWorkersAi::account("acct")
+            .build()
+            .base_url("https://proxy.example.com/ai/v1");
+        assert_eq!(
+            wai.model("@cf/meta/llama-3").base_url(),
+            Some("https://proxy.example.com/ai/v1")
+        );
+        #[cfg(feature = "image")]
+        assert_eq!(
+            wai.image("@cf/black-forest-labs/flux-1-schnell")
+                .unwrap()
+                .base_url(),
+            Some("https://proxy.example.com/ai/run")
+        );
+        #[cfg(feature = "decision")]
+        assert_eq!(
+            wai.decision("@cf/meta/llama-guard-3-8b")
+                .unwrap()
+                .base_url(),
+            Some("https://proxy.example.com/ai/run")
+        );
+
+        let invalid = wai.base_url("https://proxy.example.com/custom");
+        #[cfg(feature = "decision")]
+        assert!(matches!(
+            invalid
+                .decision("@cf/meta/llama-guard-3-8b")
+                .unwrap_err()
+                .reason(),
+            crate::error::AiErrorReason::ProviderConfiguration { .. }
+        ));
+        #[cfg(feature = "image")]
+        assert!(matches!(
+            invalid
+                .image("@cf/black-forest-labs/flux-1-schnell")
+                .unwrap_err()
+                .reason(),
+            crate::error::AiErrorReason::ProviderConfiguration { .. }
+        ));
+    }
 }

@@ -63,6 +63,8 @@ const INTEGRATION_PRIORITY: Record<string, number> = {
 // Claude Agent is its own integration and provider. Anthropic's row offers its sign-in and lists its account, since
 // that is where people look for a Claude subscription.
 const LISTED_UNDER: Record<string, string> = { "claude-agent": "anthropic" }
+// Extra search terms for integrations people look up by a related product name, without changing the displayed label.
+const SEARCH_TERMS: Record<string, string[]> = { "google-ai-plan": ["antigravity", "agy", "gemini"] }
 
 type ConnectMethod = Exclude<IntegrationInfo["methods"][number], { type: "env" }>
 type ConnectChoice = { integration: IntegrationInfo; method: ConnectMethod }
@@ -169,7 +171,11 @@ export function DialogIntegration(
         value: integration.id,
         // Matches the ID too, so "google" finds the Google integration that shows as "Gemini API key", and what is
         // listed under the row, so "claude" finds Anthropic.
-        searchText: [integration.id, ...members.slice(1).flatMap((member) => [member.id, member.name])].join(" "),
+        searchText: [
+          integration.id,
+          ...members.slice(1).flatMap((member) => [member.id, member.name]),
+          ...members.flatMap((member) => SEARCH_TERMS[member.id] ?? []),
+        ].join(" "),
         description: choices.length === 0 ? "Environment only" : undefined,
         footer: status ? "Sign in required →" : connectionSummary({ connections }) || undefined,
         footerColor: status ? theme.text.feedback.warning.base : undefined,
@@ -1450,14 +1456,9 @@ async function connected(
   toast.show({ variant: "success", message: `Connected ${integration.name}${who}` })
   if (onConnected) {
     // One integration can serve several providers, such as OpenCode's workspace models and OpenCode Go, so the
-    // model picker that follows lists all of them rather than the first.
-    onConnected(
-      (data.location.provider.list(location) ?? []).some(
-        (provider) => provider.integrationID === integration.id || provider.id === integration.id,
-      )
-        ? integration.id
-        : undefined,
-    )
+    // model picker that follows lists all of them rather than the first. A gateway such as LiteLLM has no provider
+    // until it discovers its models, so the picker decides once they have had time to arrive.
+    onConnected(integration.id)
     return
   }
   dialog.clear()

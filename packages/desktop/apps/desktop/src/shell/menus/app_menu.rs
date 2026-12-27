@@ -5,6 +5,8 @@
 
 use crate::popup::MenuButton as _;
 use opencode_ui::focus::FocusExt;
+#[cfg(all(not(target_os = "macos"), not(target_arch = "wasm32")))]
+use rune::Modifier;
 use rune::{El, Key, KeyEvent, Mods, Tx, icon};
 
 use rune_theme_opencode::icons as ic;
@@ -36,6 +38,8 @@ pub(crate) enum Act {
     CloseWindow,
     /// macOS's File › Close All, Close Window's Option alternate.
     CloseAll,
+    /// Quits the app across all windows (non-macOS File › Quit).
+    Quit,
     /// An Edit item: the key it sends to the focused field.
     Edit(EditKey),
     ToggleSidebar,
@@ -94,9 +98,11 @@ const MENUS: [(&str, opencode_i18n::Key, &[Row]); 6] = [
     ("File", opencode_i18n::key!("desktop.menu.file"), &[
         it(opencode_i18n::key!("desktop.menu.newSession"), Act::NewSession, Keys::Command(Bind::TabNew)),
         it(opencode_i18n::key!("desktop.menu.settings"), Act::Settings, Keys::Command(Bind::Settings)),
-        it(opencode_i18n::key!("desktop.menu.newWindow"), Act::NewWindow, Keys::Fixed("Ctrl+Shift+N")),
+        it(opencode_i18n::key!("desktop.menu.newWindow"), Act::NewWindow, Keys::Command(Bind::WindowNew)),
         None,
-        it(opencode_i18n::key!("desktop.menu.closeWindow"), Act::CloseWindow, Keys::Fixed("Ctrl+Shift+W")),
+        it(opencode_i18n::key!("desktop.menu.closeWindow"), Act::CloseWindow, Keys::Command(Bind::WindowClose)),
+        None,
+        it(opencode_i18n::key!("desktop.backgroundNotice.quit"), Act::Quit, Keys::Command(Bind::AppQuit)),
     ]),
     ("Edit", opencode_i18n::key!("desktop.menu.edit"), &[
         it(opencode_i18n::key!("desktop.menu.undo"), Act::Edit(EditKey::Undo), Keys::Fixed("Ctrl+Z")),
@@ -115,9 +121,9 @@ const MENUS: [(&str, opencode_i18n::Key, &[Row]); 6] = [
         it(opencode_i18n::key!("desktop.menu.reload"), Act::Reload, Keys::None),
         it(opencode_i18n::key!("desktop.menu.toggleDeveloperTools"), Act::DevTools, Keys::Command(Bind::Knobs)),
         None,
-        it(opencode_i18n::key!("desktop.menu.actualSize"), Act::ActualSize, Keys::Fixed("Ctrl+0")),
-        it(opencode_i18n::key!("desktop.menu.zoomIn"), Act::ZoomIn, Keys::Fixed("Ctrl++")),
-        it(opencode_i18n::key!("desktop.menu.zoomOut"), Act::ZoomOut, Keys::Fixed("Ctrl+-")),
+        it(opencode_i18n::key!("desktop.menu.actualSize"), Act::ActualSize, Keys::Command(Bind::ZoomReset)),
+        it(opencode_i18n::key!("desktop.menu.zoomIn"), Act::ZoomIn, Keys::Command(Bind::ZoomIn)),
+        it(opencode_i18n::key!("desktop.menu.zoomOut"), Act::ZoomOut, Keys::Command(Bind::ZoomOut)),
         None,
         it(opencode_i18n::key!("desktop.menu.toggleFullScreen"), Act::FullScreen, Keys::None),
     ]),
@@ -153,7 +159,7 @@ pub fn button(s: &App, p: &Pal) -> El {
 
 fn glyph_button(s: &App, p: &Pal) -> El {
     let open = s.popup.open_at(KEY);
-    rune::el()
+    let el = rune::el()
         .key(KEY)
         .role("button")
         .label_static(opencode_i18n::t!("desktop.menu.ariaLabel"))
@@ -165,11 +171,66 @@ fn glyph_button(s: &App, p: &Pal) -> El {
         .fill(if open { p.pressed } else { rune::Color::TRANSPARENT })
         .hover(if open { rune::Color::TRANSPARENT } else { p.hover })
         .press(p.pressed)
-        .hover_motion(crate::view::INSTANT, crate::view::INSTANT)
         // Desktop remembers the focused field and puts it back for the Edit items.
         .keeps_text_selection()
         .menu_button(KEY, open_menu)
-        .child(icon(&ic::MENU, 16.0).color(if open { p.icon } else { p.icon_muted }))
+        .child(icon(&ic::MENU, 16.0).color(if open { p.icon } else { p.icon_muted }));
+    #[cfg(all(not(target_os = "macos"), not(target_arch = "wasm32")))]
+    let el = if rune::runtime::has_native_menubar() {
+        el
+    } else {
+        el.on_menu_bar_key(on_menu_bar_key)
+    };
+    el
+}
+
+/// Toggles the app menu on plain `F10` or a lone `Alt` release (rejecting `Alt+<char>` chords so
+/// shortcuts such as `Alt+1..6` still reach `App::on_key`).
+#[cfg(all(not(target_os = "macos"), not(target_arch = "wasm32")))]
+fn on_menu_bar_key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
+    let ext = tx.key_modifier_state();
+    if ext.alt_graph() || ext.hyper() || ext.xkb_meta() {
+        return false;
+    }
+    let is_f10 = ev.key == Key::Function(10) && ev.mods == Mods::default();
+    let is_lone_alt = matches!(
+        ev.key,
+        Key::Modifier { modifier: Modifier::AltLeft | Modifier::AltRight, pressed: false }
+    ) && !(ev.mods.ctrl || ev.mods.shift || ev.mods.cmd || ev.mods.logo);
+    if !is_f10 && !is_lone_alt {
+        return false;
+    }
+    let open = s.popup.open_at(KEY);
+    if s.settings_is_capturing()
+        || crate::key_sequence::is_pending(s)
+        || crate::dictation::is_active(s)
+        || (crate::keys::covers_input(s) && !open)
+    {
+        return false;
+    }
+    if tx.key_repeat() {
+        return true;
+    }
+    if open {
+        popup::dismiss_by_keys(s, tx);
+        return true;
+    }
+    let remote = tx.focused() != Some(KEY);
+    // Lone Alt tap bypasses `element_key`, so leave focused browser panes/popups and the
+    // integrated terminal undisturbed.
+    if is_lone_alt
+        && remote
+        && (s.focused_browser_pane(false).is_some()
+            || s.workspace_panes.browser.host.popup_focused()
+            || tx.focused() == Some(crate::terminal::grid::SCREEN_KEY))
+    {
+        return false;
+    }
+    open_menu(s, tx);
+    if remote {
+        s.popup.restore_remembered_on_key_close();
+    }
+    true
 }
 
 /// Opens the menu under its button.
@@ -198,11 +259,20 @@ fn menu(s: &App) -> Menu {
         let mut placed = vec![false; theirs.len()];
         let make_plugin_item = |e: &crate::plugin_host::contrib::MenubarEntry| {
             let mut item = Item::new([PLUGIN, e.key].concat(), e.title.clone()).enabled(e.enabled);
-            if let Some(bind) = e.bind.as_deref()
-                && let Ok(kb) = bind.parse::<rune::Keybind>()
-                && let Some(chord) = kb.chords().first().copied()
-            {
-                item = item.keycaps(crate::keymap::caps(chord)).shortcut(crate::keymap::label(chord));
+            let strokes = match crate::keymap::overrides::bindings(e.key) {
+                Some(kb) => kb.first().map_or_else(Vec::new, |seq| seq.chords().to_vec()),
+                None => e
+                    .bind
+                    .as_deref()
+                    .and_then(|bind| bind.parse::<rune::Keybind>().ok())
+                    .and_then(|kb| kb.chords().first().copied())
+                    .into_iter()
+                    .collect(),
+            };
+            if !strokes.is_empty() {
+                item = item
+                    .keycaps(crate::keymap::sequence::caps(&strokes))
+                    .shortcut(crate::keymap::sequence::label(&strokes));
             }
             item
         };
@@ -269,6 +339,7 @@ fn act_slug(act: Act) -> &'static str {
         Act::CloseTab => "close-tab",
         Act::CloseWindow => "close-window",
         Act::CloseAll => "close-all",
+        Act::Quit => "quit",
         Act::Edit(EditKey::Undo) => "undo",
         Act::Edit(EditKey::Redo) => "redo",
         Act::Edit(EditKey::Cut) => "cut",
@@ -360,7 +431,7 @@ fn enabled(s: &App, act: Act) -> bool {
 
 pub(crate) fn run(s: &mut App, act: Act, tx: &mut Tx) {
     // An item that acts in the window brings back the last window Close Window hid.
-    let revealed = !matches!(act, Act::CloseWindow | Act::CloseAll | Act::Open(_) | Act::ExportLogs) && s.reveal();
+    let revealed = !matches!(act, Act::CloseWindow | Act::CloseAll | Act::Quit | Act::Open(_) | Act::ExportLogs) && s.reveal();
     match act {
         Act::NewSession => s.new_session(tx),
         Act::Settings => {
@@ -380,6 +451,7 @@ pub(crate) fn run(s: &mut App, act: Act, tx: &mut Tx) {
         }
         Act::CloseWindow => s.close_window(tx),
         Act::CloseAll => s.close_all_windows(tx),
+        Act::Quit => s.quit(tx),
         Act::Edit(key) => {
             // Back to the field focused as the menu opened, then the key (`windows-menu.tsx:69`).
             if let Some(field) = s.popup.remembered().map(str::to_owned) {
@@ -394,6 +466,10 @@ pub(crate) fn run(s: &mut App, act: Act, tx: &mut Tx) {
         Act::Reload => {
             s.resync_shared();
             s.resync_view();
+            #[cfg(not(target_arch = "wasm32"))]
+            if s.reload_visible_browser_tab() {
+                tx.instant();
+            }
         }
         Act::DevTools => {
             crate::knobs::toggle(s, tx);

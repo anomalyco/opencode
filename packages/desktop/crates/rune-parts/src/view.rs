@@ -1,10 +1,12 @@
 //! Outlines drawn as Rune elements. Each app passes its colours ([`PartsTheme`]) and how it draws
 //! rich words and glyphs ([`PartsResolver`]); nothing here knows about a specific host app.
 
+use std::borrow::Cow;
+
 use rune::{Color, El, Icon, TextStyle, col, el, icon, row, spacer, text};
 
 use crate::catalog::Tone;
-use crate::outline::Node;
+use crate::outline::{Node, line_key};
 
 mod flow;
 pub use flow::{PANE_MAX, PANE_MIN, Pane, plan_row};
@@ -65,7 +67,7 @@ static VOICE: Icon = stroke!("rune-parts-voice", "M12 19v3", "M19 10v2a7 7 0 0 1
 pub trait PartsResolver {
     /// Words that may hold Markdown, PR and card references.
     fn inline(&self, src: &str, font: TextStyle, color: Color) -> El {
-        text(src.to_owned()).font(font).color(color).wrap()
+        text(src).font(font).color(color).wrap()
     }
 
     /// Vector strokes in the text colour; override only to use a surface's own icon set.
@@ -120,19 +122,19 @@ struct Ctx<'a> {
 pub fn outline(nodes: &[Node], width: f32, t: &PartsTheme, r: &dyn PartsResolver) -> El {
     let cx = Ctx { t, r };
     let mut out = Vec::new();
-    let mut loose: Vec<&Node> = Vec::new();
-    for n in nodes {
+    let mut loose_start: Option<usize> = None;
+    for (i, n) in nodes.iter().enumerate() {
         if framed(n) {
-            if !loose.is_empty() {
-                out.push(cx.panel(&std::mem::take(&mut loose), width));
+            if let Some(start) = loose_start.take() {
+                out.push(cx.panel(&nodes[start..i], width));
             }
             out.push(cx.node(n, width));
         } else {
-            loose.push(n);
+            loose_start.get_or_insert(i);
         }
     }
-    if !loose.is_empty() {
-        out.push(cx.panel(&loose, width));
+    if let Some(start) = loose_start {
+        out.push(cx.panel(&nodes[start..], width));
     }
     col().key("ui").w_full().gap(12.0).children(out)
 }
@@ -189,20 +191,34 @@ fn tone_of(t: &PartsTheme, word: Option<&str>) -> Option<Color> {
     word.map(|w| t.tone(Tone::of(w)))
 }
 
+fn with_part_key(a: &str, b: &str, f: impl FnOnce(&str) -> El) -> El {
+    let len = a.len().saturating_add(b.len());
+    let mut buf = [0u8; 40];
+    if len <= buf.len() {
+        buf[..a.len()].copy_from_slice(a.as_bytes());
+        buf[a.len()..len].copy_from_slice(b.as_bytes());
+        if let Ok(s) = core::str::from_utf8(&buf[..len]) {
+            return f(s);
+        }
+    }
+    f(&format!("{a}{b}"))
+}
+
 impl Ctx<'_> {
     fn node(&self, n: &Node, width: f32) -> El {
         let (t, p) = (self.t, &n.part);
-        let key = n.key();
+        let key = line_key(n.line);
+        let key = key.as_str();
         let Some(spec) = n.spec() else {
             if n.kids.is_empty() {
                 let words = format!("{} {}", p.name, n.words());
-                return text(words.trim().to_owned()).key(key).font(QUIET).color(t.faint).wrap();
+                return text(words.trim()).key(key).font(QUIET).color(t.faint).wrap();
             }
             return self.frame(n, width, false, "");
         };
         match spec.name {
             "row" => self.row(n, width),
-            "col" => col().key(key).w_full().children(self.stack(&n.kids.iter().collect::<Vec<_>>(), width)),
+            "col" => col().key(key).w_full().children(self.stack(&n.kids, width)),
             "box" => self.frame(n, width, false, "box"),
             "screen" => self.frame(n, width, false, "screen"),
             "phone" => self.frame(n, width.min(PHONE), true, "phone"),
@@ -210,7 +226,7 @@ impl Ctx<'_> {
             "title" => self.r.inline(&p.text, TITLE, t.text).key(key),
             "text" => self.r.inline(&p.text, BODY, t.text).key(key),
             "item" => {
-                let words = self.with_detail(&key, &p.text, &p.detail, width - MARK - 8.0);
+                let words = self.with_detail(key, &p.text, &p.detail, width - MARK - 8.0);
                 row().key(key).w_full().gap(8.0).items_start()
                     .child(mark_at(tone_of(t, p.tone.as_deref()), BODY, t))
                     .child(words)
@@ -222,8 +238,8 @@ impl Ctx<'_> {
                 }
                 let label_w = if width < NARROW { 0.0 } else { (width * 0.22).clamp(64.0, 120.0) + 12.0 };
                 let mark_w = if p.tone.is_some() { MARK + 8.0 } else { 0.0 };
-                v = v.child(self.with_detail(&key, &p.text, &p.detail, width - label_w - mark_w));
-                let label = text(p.key.clone()).font(BODY).color(t.muted);
+                v = v.child(self.with_detail(key, &p.text, &p.detail, width - label_w - mark_w));
+                let label = text(&p.key).font(BODY).color(t.muted);
                 let r = row().key(key).w_full().py(2.0);
                 // Narrow, the label sits over its value rather than truncating beside it.
                 if width < NARROW {
@@ -232,10 +248,10 @@ impl Ctx<'_> {
                 r.gap(12.0).items_start().child(label.w((width * 0.22).clamp(64.0, 120.0)).shrink().truncate()).child(v)
             }
             "say" => self.say(n, width),
-            "tools" => text(format!("Used {}", p.text)).key(key).font(QUIET).color(t.faint).wrap(),
+            "tools" => rune::el::text_fmt(format_args!("Used {}", p.text)).key(key).font(QUIET).color(t.faint).wrap(),
             "from" => row().key(key).gap(6.0).center_y()
                 .child(text("From").font(QUIET).color(t.faint))
-                .child(text(p.text.clone()).font(WHO).color(t.text))
+                .child(text(&p.text).font(WHO).color(t.text))
                 .child(text("›").font(WHO).color(t.faint)),
             "toggle" => {
                 let on = p.tone.as_deref() == Some("on");
@@ -250,12 +266,12 @@ impl Ctx<'_> {
                 let primary = p.tone.as_deref().is_some_and(|w| Tone::of(w) == Tone::Accent);
                 row().key(key).self_start().h(26.0).px(12.0).radius(13.0).center_y()
                     .fill(if primary { t.accent } else { t.text.alpha(0.08) })
-                    .child(text(p.text.clone()).font(WHO).color(if primary { t.bg } else { t.text }))
+                    .child(text(&p.text).font(WHO).color(if primary { t.bg } else { t.text }))
             }
             "field" => row().key(key).w_full().h(30.0).px(10.0).radius(8.0).center_y().border(0.5, t.ring)
-                .child(text(p.text.clone()).font(BODY).color(t.faint).truncate()),
+                .child(text(&p.text).font(BODY).color(t.faint).truncate()),
             "chips" => row().key(key).flex_wrap().gaps(6.0, 6.0).children(p.text.split(',').map(str::trim).filter(|w| !w.is_empty()).map(|w| {
-                row().h(18.0).px(5.0).radius(4.0).center_y().fill(t.text.alpha(0.07)).child(text(w.to_owned()).font(CHIP).color(t.muted))
+                row().h(18.0).px(5.0).radius(4.0).center_y().fill(t.text.alpha(0.07)).child(text(w).font(CHIP).color(t.muted))
             })),
             "rule" => el().key(key).w_full().h(0.5).fill(t.ring),
             _ => text(n.words()).key(key).font(QUIET).color(t.faint).wrap(),
@@ -266,11 +282,11 @@ impl Ctx<'_> {
     /// else on its own line under them. They never share a line they'd overlap on.
     fn with_detail(&self, key: &str, words: &str, detail: &str, room: f32) -> El {
         let t = self.t;
-        let main = self.r.inline(words, BODY, t.text).key(format!("{key}.words"));
+        let main = with_part_key(key, ".words", |k| self.r.inline(words, BODY, t.text).key(k));
         if detail.is_empty() {
             return col().grow(1.0).shrink().min_w(0.0).child(main);
         }
-        let quiet = text(detail.to_owned()).key(format!("{key}.detail")).font(QUIET).color(t.faint);
+        let quiet = with_part_key(key, ".detail", |k| text(detail).key(k)).font(QUIET).color(t.faint);
         if measure(words, BODY) + DETAIL_GAP + measure(detail, QUIET) <= room {
             // The words keep their own width (a surface's words may fill whatever they're given),
             // and if the line comes out narrower than planned the detail wraps under them.
@@ -282,8 +298,8 @@ impl Ctx<'_> {
 
     /// Kids one under another, spaced by what they are: list lines close, kv rows ruled like
     /// facts, chat lines apart.
-    fn stack(&self, kids: &[&Node], width: f32) -> Vec<El> {
-        let mut out = Vec::new();
+    fn stack(&self, kids: &[Node], width: f32) -> Vec<El> {
+        let mut out = Vec::with_capacity(kids.len());
         let mut prev: Option<&str> = None;
         for k in kids {
             let name = k.part.name.as_str();
@@ -299,7 +315,7 @@ impl Ctx<'_> {
 
     fn arrow(&self, n: &Node, down: bool) -> El {
         let g = if down { Glyph::ArrowDown } else { Glyph::Arrow };
-        row().key(n.key()).self_center().child(self.r.glyph(g, ARROW_SIZE, self.t.faint))
+        row().key(line_key(n.line).as_str()).self_center().child(self.r.glyph(g, ARROW_SIZE, self.t.faint))
     }
 
     /// Side by side when every pane fits without crushing its words; otherwise stacked, its
@@ -312,7 +328,7 @@ impl Ctx<'_> {
                 "phone" => self.node(k, width).self_center(),
                 _ => self.node(k, width),
             });
-            return col().key(n.key()).w_full().gap(ROW_GAP).children(kids);
+            return col().key(line_key(n.line).as_str()).w_full().gap(ROW_GAP).children(kids);
         };
         let mut widths = widths.into_iter();
         let kids = n.kids.iter().map(|k| {
@@ -324,22 +340,22 @@ impl Ctx<'_> {
             let w = widths.next().unwrap_or(0.0);
             self.node(k, w).grow(w).shrink()
         });
-        row().key(n.key()).w_full().gap(ROW_GAP).items_stretch().children(kids)
+        row().key(line_key(n.line).as_str()).w_full().gap(ROW_GAP).items_stretch().children(kids)
     }
 
     /// The quiet panel loose lines share at the top of an outline.
-    fn panel(&self, kids: &[&Node], width: f32) -> El {
-        let key = kids.first().map_or_else(|| "panel".into(), |k| format!("panel{}", k.key()));
-        col().key(key).w_full().px(FRAME_X).py(FRAME_Y + 2.0).radius(RADIUS).fill(self.t.text.alpha(FILL))
+    fn panel(&self, kids: &[Node], width: f32) -> El {
+        let base = kids.first().map_or_else(|| col().key("panel"), |k| with_part_key("panel", line_key(k.line).as_str(), |key| col().key(key)));
+        base.w_full().px(FRAME_X).py(FRAME_Y + 2.0).radius(RADIUS).fill(self.t.text.alpha(FILL))
             .children(self.stack(kids, width - 2.0 * FRAME_X))
     }
 
     fn frame(&self, n: &Node, width: f32, phone: bool, kind: &str) -> El {
         let t = self.t;
         // `box 1 · You dictate` is all title: the ` · ` split is for leaves.
-        let title = if kind.is_empty() { n.part.name.clone() } else { n.words() };
+        let title: Cow<'_, str> = if kind.is_empty() { Cow::Borrowed(n.part.name.as_str()) } else { Cow::Owned(n.words()) };
         let inner = width - 2.0 * FRAME_X;
-        let mut c = col().key(n.key()).px(FRAME_X).py(FRAME_Y).radius(if phone { 22.0 } else { RADIUS }).fill(t.text.alpha(FILL));
+        let mut c = col().key(line_key(n.line).as_str()).px(FRAME_X).py(FRAME_Y).radius(if phone { 22.0 } else { RADIUS }).fill(t.text.alpha(FILL));
         if kind == "screen" {
             let dot = || el().w(7.0).h(7.0).radius(3.5).fill(t.text.alpha(0.12));
             let mut bar = row().key("bar").w_full().gap(5.0).pb(10.0).center_y().child(dot()).child(dot()).child(dot());
@@ -350,15 +366,14 @@ impl Ctx<'_> {
         } else if !title.is_empty() {
             c = c.child(text(title).key("title").font(LABEL).color(t.faint).pb(4.0).wrap());
         }
-        let kids: Vec<&Node> = n.kids.iter().collect();
-        c = c.children(self.stack(&kids, inner));
+        c = c.children(self.stack(&n.kids, inner));
         if phone { c.w(width.min(PHONE)).shrink() } else { c.w_full() }
     }
 
     /// Your words on the right in your bubble; everyone else's on the left under their name.
     fn say(&self, n: &Node, width: f32) -> El {
         let (t, p) = (self.t, &n.part);
-        let how = p.tone.clone().unwrap_or_default();
+        let how = p.tone.as_deref().unwrap_or("");
         let spoken = how.contains("voice") || how.contains("spoken");
         let tools: Vec<&str> = n.kids.iter().filter(|k| k.part.name == "tools").map(|k| k.part.text.as_str()).collect();
         if self.r.is_you(&p.key) {
@@ -371,15 +386,15 @@ impl Ctx<'_> {
             }
             let bubble = col().max_w((width * 0.78).min(380.0)).shrink().min_w(0.0).px(13.0).py(8.0).radius(16.0).fill(t.bubble)
                 .child(self.r.inline(&p.text, BODY, t.text));
-            return col().key(n.key()).w_full().gap(3.0).child(tag).child(row().w_full().child(spacer()).child(bubble));
+            return col().key(line_key(n.line).as_str()).w_full().gap(3.0).child(tag).child(row().w_full().child(spacer()).child(bubble));
         }
         let mut head = row().gap(6.0).center_y()
             .child(if spoken { self.r.glyph(Glyph::Voice, 11.0, t.muted) } else { mark(t.muted) })
-            .child(text(p.key.clone()).font(WHO).color(t.text));
+            .child(text(&p.key).font(WHO).color(t.text));
         if !how.is_empty() {
             head = head.child(text(how).font(QUIET).color(t.faint).truncate().shrink().min_w(0.0));
         }
-        let mut c = col().key(n.key()).w_full().gap(3.0).child(head);
+        let mut c = col().key(line_key(n.line).as_str()).w_full().gap(3.0).child(head);
         if !tools.is_empty() {
             c = c.child(text(format!("Used {}", tools.join(", "))).font(QUIET).color(t.faint).wrap());
         }

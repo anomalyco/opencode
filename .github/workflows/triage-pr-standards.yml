@@ -27,7 +27,7 @@ jobs:
             }
 
             // Check if author is a team member, exempt bot, or same-repo release branch
-            const exemptBots = new Set(['opencode-agent[bot]', 'github-actions[bot]']);
+            const exemptBots = new Set(['opencode-agent[bot]', 'opencodejr[bot]', 'github-actions[bot]']);
             if (exemptBots.has((login || '').toLowerCase())) {
               console.log(`Skipping: ${login} is an exempt bot`);
               return;
@@ -195,7 +195,7 @@ jobs:
             }
 
             // Check if author is a team member, exempt bot, or same-repo release branch
-            const exemptBots = new Set(['opencode-agent[bot]', 'github-actions[bot]']);
+            const exemptBots = new Set(['opencode-agent[bot]', 'opencodejr[bot]', 'github-actions[bot]']);
             if (exemptBots.has((login || '').toLowerCase())) {
               console.log(`Skipping: ${login} is an exempt bot`);
               return;

@@ -17,6 +17,7 @@ const types: Record<string, string> = {
   ".js": "text/javascript; charset=utf-8",
   ".wasm": "application/wasm",
   ".deflate": "application/octet-stream",
+  ".psbcpack": "application/octet-stream",
   ".ttf": "font/ttf",
   ".otf": "font/otf",
   ".woff2": "font/woff2",

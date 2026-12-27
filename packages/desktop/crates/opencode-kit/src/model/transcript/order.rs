@@ -35,7 +35,7 @@ fn crockford_val(b: u8) -> Option<u8> {
 }
 
 /// Recorded creation timestamp (ms) of `m`, when known and positive.
-pub(in crate::model) fn message_created(m: &Message) -> Option<i64> {
+pub fn message_created(m: &Message) -> Option<i64> {
     match m {
         Message::User { id, .. } => user_created(id).filter(|&ts| ts > 0),
         Message::Assistant(a) => (a.created > 0).then_some(a.created),

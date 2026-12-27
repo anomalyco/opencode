@@ -2,12 +2,15 @@
 //! each [`ServerConn`]'s key, endpoint and credentials, which of them is this computer's, the
 //! names lists show, and how saved HTTP servers serialize.
 
+use std::collections::HashSet;
+
 use opencode_kit::json::__serde::de::{self, Deserialize, Deserializer, MapAccess, SeqAccess, Visitor};
 use opencode_kit::json::lenient::{
     KeyStr, StrictIgnored, StrictLenientBool, StrictLenientString, lenient_arms, strict_drain_map,
     strict_drain_seq,
 };
 use opencode_kit::servers::key::{ServerKey, normalize_server_url};
+use opencode_kit::servers::redact_url_userinfo;
 pub use opencode_kit::servers::{HttpBase, loopback_origin};
 use serde_json::{Value, json};
 
@@ -55,14 +58,18 @@ impl ServerConn {
 
     pub fn display_name(&self) -> Option<&str> {
         match self {
-            ServerConn::Sidecar { display_name, .. } | ServerConn::Http { display_name, .. } | ServerConn::Plugin { display_name, .. } => display_name.as_deref(),
+            ServerConn::Sidecar { display_name, .. } | ServerConn::Http { display_name, .. } | ServerConn::Plugin { display_name, .. } => {
+                display_name.as_deref().map(str::trim).filter(|s| !s.is_empty())
+            }
         }
     }
 
     /// The badge a row shows beside the name (`WSL`, `SSH`).
     pub fn label(&self) -> Option<&str> {
         match self {
-            ServerConn::Sidecar { label, .. } | ServerConn::Http { label, .. } | ServerConn::Plugin { label, .. } => label.as_deref(),
+            ServerConn::Sidecar { label, .. } | ServerConn::Http { label, .. } | ServerConn::Plugin { label, .. } => {
+                label.as_deref().map(str::trim).filter(|s| !s.is_empty())
+            }
         }
     }
 
@@ -79,15 +86,16 @@ impl ServerConn {
     }
 
     /// `ServerConnection.local(conn, ownUrl)` (`registry.tsx:216-227`): the local sidecar, or an
-    /// HTTP server on the same loopback port as the app's own. A primary slot pointed at a remote
-    /// host (`--server`, `OPENCODE_SERVER_URL`) is never local; other loopback ports may be a WSL
-    /// server, a tunnel or a container with its own filesystem, so they aren't.
+    /// HTTP server on the same loopback endpoint as the app's own. A primary slot pointed at a
+    /// remote host (`--server`, `OPENCODE_SERVER_URL`) is never local; other loopback ports or
+    /// subpaths may be a WSL server, a tunnel or a container with its own filesystem, so they
+    /// aren't.
     pub fn local(&self, own_url: Option<&str>) -> bool {
         if self.is_local_builtin() {
             return true;
         }
         let (ServerConn::Http { http, .. }, Some(own)) = (self, own_url) else { return false };
-        loopback_origin(&http.url).is_some_and(|origin| Some(origin) == loopback_origin(own))
+        same_loopback_endpoint(&http.url, own)
     }
 
     /// `serverCredentials` (`runtime/server/machine.ts:96-103`).
@@ -120,13 +128,42 @@ impl std::fmt::Debug for Credentials {
     }
 }
 
-/// `serverName` (`registry.tsx:21-27`): the custom name, else the address without its scheme.
+/// Whether two server URLs share the same loopback origin and post-authority suffix (path, query,
+/// and fragment), keeping distinct subpaths on one loopback port isolated.
+pub(crate) fn same_loopback_endpoint(a: &str, b: &str) -> bool {
+    let (Some(na), Some(nb)) = (normalize_server_url(a), normalize_server_url(b)) else {
+        return false;
+    };
+    fn suffix(url: &str) -> &str {
+        let Some((_, rest)) = url.split_once("://") else { return "" };
+        rest.find(['/', '?', '#']).map_or("", |i| &rest[i..])
+    }
+    suffix(&na) == suffix(&nb)
+        && loopback_origin(&na).is_some_and(|origin| Some(origin) == loopback_origin(&nb))
+}
+
+/// `serverName` (`registry.tsx:21-27`): the custom name, else the redacted address (or key)
+/// without its scheme.
 pub fn server_name(conn: &ServerConn, ignore_display_name: bool) -> String {
-    if let Some(name) = conn.display_name().filter(|_| !ignore_display_name) {
+    if !ignore_display_name
+        && let Some(name) = conn.display_name()
+    {
         return name.to_owned();
     }
-    let url = conn.http().map(|h| h.url.as_str()).unwrap_or("");
-    url.trim_start_matches("https://").trim_start_matches("http://").trim_end_matches('/').to_owned()
+    let key;
+    let raw = match conn.http() {
+        Some(h) => h.url.as_str(),
+        None => {
+            key = conn.key();
+            key.as_str()
+        }
+    };
+    let redacted = redact_url_userinfo(raw);
+    let stripped: &str = match redacted.split_once("://") {
+        Some((scheme, rest)) if scheme.eq_ignore_ascii_case("http") || scheme.eq_ignore_ascii_case("https") => rest,
+        _ => &redacted,
+    };
+    stripped.trim_end_matches('/').to_owned()
 }
 
 /// What switchers and titles call a server (`serverLabel`, `registry.tsx:29-39`, and
@@ -137,7 +174,7 @@ pub fn server_label(conn: &ServerConn, current: bool, hostname: Option<&str>, th
         return name.to_owned();
     }
     if current {
-        return hostname.filter(|h| !h.is_empty()).unwrap_or(this_computer).to_owned();
+        return hostname.map(str::trim).filter(|h| !h.is_empty()).unwrap_or(this_computer).to_owned();
     }
     server_name(conn, false)
 }
@@ -316,8 +353,11 @@ impl<'de> Deserialize<'de> for WireServerList {
             }
             fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
                 let mut out = Vec::with_capacity(seq.size_hint().unwrap_or(0));
+                let mut seen = HashSet::new();
                 while let Some(WireHttpServer(conn)) = seq.next_element::<WireHttpServer>()? {
-                    if let Some(conn) = conn {
+                    if let Some(conn) = conn
+                        && seen.insert(conn.key())
+                    {
                         out.push(conn);
                     }
                 }

@@ -514,7 +514,7 @@ it.effect("includes the selected skill and rejects unknown skills before generat
       ),
     )
     const generate = (id: Skill.ID) =>
-      SessionGenerate.generate({ session, prompt: "Review this", skills: [{ id }], history: false }).pipe(
+      SessionGenerate.generate({ session, prompt: "Review this", skills: [{ id }] }).pipe(
         Effect.provideService(Instance.Service, instances),
       )
     yield* generate(id)

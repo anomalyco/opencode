@@ -1,6 +1,6 @@
 //! Fold transcript entries into expandable exploration, reasoning, instruction, and activity groups.
 
-use std::collections::HashSet;
+use std::collections::{HashSet, VecDeque};
 
 use opencode_api::generated::{
     SessionMessageAssistant, SessionMessageAssistantContentItem, SessionMessageAssistantReasoning,
@@ -131,13 +131,22 @@ fn first_ref(nodes: &[Node]) -> Option<(MessageKey, Option<Part>)> {
 
 pub const DEFAULT_VERBOSITY: Verbosity = Verbosity::Low;
 
+/// Whether `info` makes the transcript Quiet (Low verbosity).
+pub fn quiet(info: &Info) -> bool {
+    info.session.as_ref().and_then(|session| session.verbosity).unwrap_or(DEFAULT_VERBOSITY) == Verbosity::Low
+}
+
 pub struct Settings {
     pub grouping: Cell<bool>,
+    /// The verbosity the reader chose.
     pub verbosity: Cell<Verbosity>,
     /// What the reader opened or closed: groups by name, compactions by message ID.
     pub expanded: RefCell<HashMap<String, bool>>,
     /// The message that holds Find's current match. A compaction stays open while it does.
     pub found: RefCell<Option<String>>,
+    /// `session.details` shows the work Quiet hides, or opens the groups the other verbosities fold, in this view only,
+    /// until the reader folds it again or the verbosity changes.
+    pub revealed: Cell<bool>,
 }
 
 impl Settings {
@@ -147,6 +156,7 @@ impl Settings {
             verbosity: Cell::new(DEFAULT_VERBOSITY),
             expanded: RefCell::default(),
             found: RefCell::default(),
+            revealed: Cell::new(false),
         });
         settings.read(info);
         settings
@@ -158,13 +168,51 @@ impl Settings {
         let verbosity = session.and_then(|session| session.verbosity).unwrap_or(DEFAULT_VERBOSITY);
         let grouping = self.grouping.replace(grouping) != grouping;
         let verbosity = self.verbosity.replace(verbosity) != verbosity;
+        if verbosity {
+            self.revealed.set(false);
+        }
         grouping || verbosity
     }
 
+    /// Quiet: Low shows the prose and hides the work between it ([`super::quiet`]), or with it revealed shows it open.
+    pub fn quiet(&self) -> bool {
+        self.verbosity.get() == Verbosity::Low
+    }
+
+    /// The classic verbosity whose groups fold the rows: Medium folds as Low and High as Medium.
+    pub fn folds(&self) -> Verbosity {
+        match self.verbosity.get() {
+            Verbosity::Low | Verbosity::Medium => Verbosity::Low,
+            Verbosity::High => Verbosity::Medium,
+        }
+    }
+
+    /// A group starts open only when `session.details` reveals the work (thoughts stay folded unless thinking shows).
     pub fn expanded(&self, id: &str, kind: Kind) -> bool {
-        self.expanded.borrow().get(id).copied().unwrap_or(
-            self.verbosity.get() == Verbosity::High && matches!(kind, Kind::Exploration | Kind::Instructions),
-        )
+        self.expanded.borrow().get(id).copied().unwrap_or(self.revealed.get() && kind != Kind::Reasoning)
+    }
+
+    /// Shows or folds the work the verbosity hides or folds. Each time it opens or folds afresh: the folds the reader
+    /// made in it go, but their thoughts' and the compactions', which are kept by message ID alone.
+    pub fn reveal(&self) {
+        let revealed = !self.revealed.get();
+        self.revealed.set(revealed);
+        let quiet = self.quiet();
+        // Hidden again, Quiet's work shows no group.
+        if quiet && !revealed {
+            return;
+        }
+        self.expanded.borrow_mut().retain(|name, _| {
+            let mut fields = name.rsplit('\u{1f}');
+            let (level, kind) = (fields.next(), fields.next());
+            match kind {
+                None => true,
+                Some(kind) if kind == Kind::Reasoning.name() => true,
+                // Quiet's groups alone are activity groups or nest below one; the other verbosities' folds stay.
+                Some(kind) if quiet => level == Some("0") && kind != Kind::Activity.name(),
+                Some(_) => false,
+            }
+        });
     }
 
     pub fn compaction_expanded(&self, id: &str) -> bool {
@@ -197,7 +245,12 @@ impl Settings {
 
     /// `rowWeight`: the entries a row renders. A closed group renders its header only.
     pub fn weight(&self, spec: &Spec, hide_thinking: bool, messages: &Messages<'_>) -> usize {
-        let Spec::Group(group) = spec else { return 1 };
+        let group = match spec {
+            Spec::Group(group) => group,
+            // One line beside a paragraph, which weighs for both: a tail of short replies still fills the view.
+            Spec::Reply(_) => return 0,
+            _ => return 1,
+        };
         self.group_weight(group, 0, hide_thinking, messages)
     }
 
@@ -267,6 +320,20 @@ pub fn project(rows: Vec<Spec>, index: Messages<'_>, verbosity: Verbosity) -> Ve
     out
 }
 
+/// Quiet's revealed work as the rows of one activity group: thoughts, reads and instructions in groups of their kind,
+/// the other calls as rows of their own.
+pub fn nest(specs: Vec<Spec>, index: Messages<'_>) -> Vec<Node> {
+    let mut nodes = Vec::new();
+    for spec in specs {
+        let path = match path(&spec, index, Verbosity::Low).0 {
+            [Kind::Activity, rest @ ..] => rest,
+            _ => &[],
+        };
+        append_child(&mut nodes, spec, path);
+    }
+    nodes
+}
+
 /// `partitionPending`: moves the exploration tools waiting on a permission request (by tool call ID) to the end
 /// of their group, keeping the order otherwise, and records the waiting rows of exploration, activity and agent
 /// groups, so a blocked `subagent` call shows outside a closed `→ Launched` line.
@@ -332,7 +399,7 @@ fn path(spec: &Spec, index: Messages<'_>, verbosity: Verbosity) -> (&'static [Ki
             let message = index.get(*key);
             // A running compaction is pending and leaves the group before it open.
             let running = matches!(message, Some(SessionMessageInfo::Compaction(SessionMessageCompaction::Running(_))));
-            let path: &[Kind] = if instruction_paths(message).is_empty() {
+            let path: &[Kind] = if !has_instruction_paths(message) {
                 &[]
             } else if low {
                 &[Kind::Activity, Kind::Instructions]
@@ -410,17 +477,20 @@ fn reasoning_done(spec: &Spec, index: Messages<'_>) -> bool {
 }
 
 pub fn instruction_paths(message: Option<&SessionMessageInfo>) -> Vec<String> {
-    let Some(SessionMessageInfo::Synthetic(message)) = message else { return Vec::new() };
-    let Some(instruction) =
-        message.metadata.as_ref().and_then(|metadata| metadata.get("instruction")).and_then(|value| value.as_object())
-    else {
-        return Vec::new();
-    };
-    instruction
-        .get("paths")
-        .and_then(|paths| paths.as_array())
-        .map(|paths| paths.iter().filter_map(|path| path.as_str().map(str::to_owned)).collect())
-        .unwrap_or_default()
+    instruction_entries(message).filter_map(Value::as_str).map(str::to_owned).collect()
+}
+
+/// Whether [`instruction_paths`] has any, without collecting them.
+pub fn has_instruction_paths(message: Option<&SessionMessageInfo>) -> bool {
+    instruction_entries(message).any(Value::is_string)
+}
+
+/// The entries of the paths an instruction message read in.
+fn instruction_entries(message: Option<&SessionMessageInfo>) -> std::slice::Iter<'_, Value> {
+    let Some(SessionMessageInfo::Synthetic(message)) = message else { return Default::default() };
+    let instruction = message.metadata.as_ref().and_then(|metadata| metadata.get("instruction"));
+    let paths = instruction.and_then(Value::as_object).and_then(|instruction| instruction.get("paths"));
+    paths.and_then(Value::as_array).map_or_else(Default::default, |paths| paths.iter())
 }
 
 pub fn exploration_label(tools: &[&SessionMessageAssistantTool], completed: bool) -> String {
@@ -455,24 +525,33 @@ pub enum Activity<'a> {
 }
 
 impl Activity<'_> {
-    fn active(&self, closed: bool) -> bool {
+    fn active(&self, closed: bool, running: impl Fn(&str) -> bool) -> bool {
         match self {
             Self::Thought(message, part) => {
                 !closed
                     && part.time.as_ref().and_then(|time| time.completed).is_none()
                     && message.time.completed.is_none()
             }
-            Self::Tool(tool) => matches!(
-                tool.state,
-                SessionMessageAssistantToolState::Streaming(_) | SessionMessageAssistantToolState::Running(_)
-            ),
+            Self::Tool(tool) => match &tool.state {
+                SessionMessageAssistantToolState::Streaming(_) | SessionMessageAssistantToolState::Running(_) => true,
+                // A subagent's call completes once the child starts; it stays active while the child session runs.
+                SessionMessageAssistantToolState::Completed(_) if ToolKind::of(&tool.name) == ToolKind::Subagent => {
+                    tool_metadata(&tool.state).get("sessionID").and_then(Value::as_str).is_some_and(running)
+                }
+                _ => false,
+            },
         }
     }
 }
 
 /// `summarizeActivity`: Low's summary, e.g. `3 commands, 1 edit, 2 thoughts, 4 reads`. Until something
 /// finishes, the label is the first running item's status. Returns the label and whether any item runs.
-pub fn activity_summary(items: &[Activity<'_>], instructions: usize, closed: bool) -> (String, bool) {
+pub fn activity_summary(
+    items: &[Activity<'_>],
+    instructions: usize,
+    closed: bool,
+    running: impl Fn(&str) -> bool,
+) -> (String, bool) {
     let mut counts =
         [("command", 0), ("edit", 0), ("thought", 0), ("read", 0), ("tool", 0), ("instruction", instructions)];
     let mut add = |name: &str| {
@@ -481,7 +560,7 @@ pub fn activity_summary(items: &[Activity<'_>], instructions: usize, closed: boo
         }
     };
     for item in items {
-        let active = item.active(closed);
+        let active = item.active(closed, &running);
         match item {
             Activity::Thought(_, part) => {
                 if !active && !reasoning::content(part).is_empty() {
@@ -518,11 +597,11 @@ pub fn activity_summary(items: &[Activity<'_>], instructions: usize, closed: boo
         .map(|(name, count)| format!("{count} {name}{}", if *count == 1 { "" } else { "s" }))
         .collect::<Vec<_>>()
         .join(", ");
-    let active = items.iter().any(|item| item.active(closed));
+    let active = items.iter().any(|item| item.active(closed, &running));
     if !label.is_empty() {
         return (label, active);
     }
-    let busy = items.iter().find(|item| item.active(closed)).map(busy_label).unwrap_or_default();
+    let busy = items.iter().find(|item| item.active(closed, &running)).map(busy_label).unwrap_or_default();
     (busy, active)
 }
 
@@ -807,7 +886,7 @@ impl GroupView {
         let header = Header {
             icon: if expanded { "-" } else { "+" },
             label,
-            spinner: !completed,
+            spinner: !completed && self.0.spins(),
             color: if completed { HeaderColor::Warning { open: expanded } } else { HeaderColor::Base },
         };
         (Some(header), expanded.then_some(Mode::Thought))
@@ -844,7 +923,7 @@ impl GroupView {
         let header = Header {
             icon: if completed { "→" } else { "✱" },
             label: exploration_label(&tools, completed),
-            spinner: !completed,
+            spinner: !completed && self.0.spins(),
             color: HeaderColor::Muted,
         };
         (Some(header), expanded.then_some(Mode::Tool))
@@ -872,14 +951,16 @@ impl GroupView {
                 }
             })
             .collect();
-        let (label, active) = activity_summary(&items, instruction_files(cx, &entries), completed);
+        let (label, active) = activity_summary(&items, instruction_files(cx, &entries), completed, |id| {
+            cx.state.status(id) == opencode_store::SessionStatus::Running
+        });
         if label.is_empty() {
             return (None, None);
         }
         let header = Header {
             icon: if expanded { "−" } else { "+" },
             label,
-            spinner: !expanded && active,
+            spinner: !expanded && active && self.0.spins(),
             color: HeaderColor::Muted,
         };
         (Some(header), expanded.then_some(Mode::Normal))
@@ -950,7 +1031,7 @@ impl GroupView {
         let header = Header {
             icon: if expanded { "−" } else { "→" },
             label,
-            spinner: !expanded && tools.iter().any(running),
+            spinner: !expanded && tools.iter().any(running) && self.0.spins(),
             color: HeaderColor::Base,
         };
         (Some(header), expanded.then_some(Mode::Normal))
@@ -1009,6 +1090,11 @@ fn instruction_files(cx: &Context<'_>, entries: &[&Spec]) -> usize {
 }
 
 impl Inner {
+    /// A running group's header spins, except in Quiet, where the live line alone does.
+    fn spins(&self) -> bool {
+        !self.settings.quiet()
+    }
+
     /// The rows below the header that the open body and its margin take, which closing the group takes away.
     fn body_rows(&self) -> f32 {
         if !self.open.get() {
@@ -1047,15 +1133,24 @@ impl Inner {
     ) {
         let waiting = |node: &Node| matches!(node, Node::Entry(spec) if pending.contains(spec));
         let mut children = store.borrow_mut();
-        let mut old = std::mem::take(&mut *children);
+        let mut old = VecDeque::from(std::mem::take(&mut *children));
+        // The children mount again only when one came or moved: those that stay in order stay in place.
+        let mut moved = false;
         for (index, node) in nodes.iter().enumerate() {
             if waiting(node) {
                 continue;
             }
             let level = self.level + 1;
             let Some(key) = ChildKey::new(node, mode, level) else { continue };
-            let (key, child) = match old.iter().position(|(other, _)| *other == key) {
-                Some(position) => old.remove(position),
+            let kept = match old.front().is_some_and(|(other, _)| *other == key) {
+                true => old.pop_front(),
+                false => {
+                    moved = true;
+                    old.iter().position(|(other, _)| *other == key).and_then(|position| old.remove(position))
+                }
+            };
+            let (key, child) = match kept {
+                Some(kept) => kept,
                 None => {
                     let child = match node {
                         Node::Entry(_) if mode == Mode::Thought => Child::Thought(Thought::new(cx)),
@@ -1095,6 +1190,9 @@ impl Inner {
         }
         for (_, child) in &old {
             child_root(child).detach();
+        }
+        if !moved {
+            return;
         }
         target.clear();
         for (_, child) in children.iter() {
@@ -1416,6 +1514,57 @@ mod tests {
     }
 
     #[test]
+    fn verbosity_shifts_each_level_one_step_and_details_opens_its_folds() {
+        let info = |verbosity: &str| {
+            let text = json!({ "session": { "verbosity": verbosity } });
+            opencode_local::cli_config::decode_text(&text.to_string()).unwrap()
+        };
+        for (verbosity, folds) in [("low", Verbosity::Low), ("medium", Verbosity::Low), ("high", Verbosity::Medium)] {
+            let settings = Settings::new(&info(verbosity));
+            assert_eq!((settings.folds(), settings.quiet()), (folds, verbosity == "low"), "{verbosity}");
+        }
+        // The graduated `quiet-transcript` key in cli.json is preserved and ignored.
+        for flag in [false, true] {
+            let decoded = opencode_local::cli_config::decode_text(
+                &json!({ "experimental": { "quiet-transcript": flag } }).to_string(),
+            )
+            .unwrap();
+            assert_eq!(decoded.to_value()["experimental"]["quiet-transcript"], json!(flag));
+            assert!(quiet(&decoded) && Settings::new(&decoded).quiet());
+        }
+        // At High the reads stay folded as classic Medium's do, and compactions still open by default.
+        let settings = Settings::new(&info("high"));
+        assert!(!settings.expanded("read", Kind::Exploration) && settings.compaction_expanded("msg_c"));
+        // Details opens all but the thoughts, and drops the reader's own folds but those of thoughts and compactions.
+        let thought = "msg_2\u{1f}reasoning:0\u{1f}reasoning\u{1f}0".to_owned();
+        let read = "msg_2\u{1f}tool:call_1\u{1f}exploration\u{1f}0".to_owned();
+        settings.expanded.borrow_mut().extend([
+            (thought.clone(), true),
+            (read.clone(), false),
+            ("msg_c".into(), false),
+        ]);
+        settings.reveal();
+        assert!(settings.expanded("other", Kind::Activity) && !settings.expanded("other", Kind::Reasoning));
+        assert!(settings.expanded(&read, Kind::Exploration) && settings.expanded(&thought, Kind::Reasoning));
+        assert!(!settings.compaction_expanded("msg_c"));
+        settings.reveal();
+        assert!(!settings.expanded("other", Kind::Activity));
+        // Another verbosity folds them again.
+        settings.reveal();
+        assert!(settings.read(&info("medium")) && !settings.revealed.get());
+        // In Quiet the revealed groups' folds go, but a thought's in them and the other levels' folds stay.
+        let settings = Settings::new(&info("low"));
+        let nested = "msg_2\u{1f}reasoning:0\u{1f}reasoning\u{1f}1".to_owned();
+        let activity = "msg_2\u{1f}tool:call_1\u{1f}activity\u{1f}0".to_owned();
+        let entries = [(nested.clone(), true), (activity.clone(), false), (read.clone(), false)];
+        settings.expanded.borrow_mut().extend(entries);
+        settings.reveal();
+        let mut kept: Vec<String> = settings.expanded.borrow().keys().cloned().collect();
+        kept.sort();
+        assert_eq!(kept, [nested, read]);
+    }
+
+    #[test]
     fn closed_groups_weigh_one_and_open_ones_their_children() {
         let settings = Settings::new(&Info::default());
         let list = calls(&["a", "b"]);
@@ -1448,7 +1597,19 @@ mod tests {
         assert_eq!(exploration_label(&refs, true), "Explored: 2 reads, 2 searches, 1 fetch");
         assert_eq!(exploration_label(&refs[..1], false), "Exploring: 1 read");
         let items: Vec<_> = tools.iter().map(Activity::Tool).collect();
-        assert_eq!(activity_summary(&items, 1, true), ("2 reads, 3 tools, 1 instruction".to_owned(), false));
+        assert_eq!(activity_summary(&items, 1, true, |_| false), ("2 reads, 3 tools, 1 instruction".to_owned(), false));
+    }
+
+    #[test]
+    fn background_subagent_stays_active_while_child_runs() {
+        let mut call = tool("c1", "subagent");
+        call["state"]["metadata"] = json!({ "sessionID": "ses_child" });
+        let call: SessionMessageAssistantTool = serde_json::from_value(call).unwrap();
+        assert_eq!(
+            activity_summary(&[Activity::Tool(&call)], 0, true, |id| id == "ses_child"),
+            ("Running subagent…".into(), true)
+        );
+        assert_eq!(activity_summary(&[Activity::Tool(&call)], 0, true, |_| false), ("1 tool".into(), false));
     }
 
     #[test]

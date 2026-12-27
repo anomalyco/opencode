@@ -14,28 +14,37 @@
 
 use opencode_plugin_runtime::js::HostCtx;
 
-use super::super::super::commands::{current_tool_caller, current_tool_scope};
+use super::super::super::commands::{
+    CallerTarget, ToolScope, current_tool_scope_snapshot, in_flight_caller_target,
+};
 use super::super::vmx_of;
 use crate::App;
 
 #[derive(Clone, Debug)]
 pub(super) struct TabScope {
     pub is_builtin_browser: bool,
-    pub plugin_id: String,
+    pub plugin_id: Option<Box<str>>,
     pub tool_sid: Option<Option<String>>,
-    pub in_flight: Vec<String>,
+    pub in_flight: Vec<ToolScope>,
     pub tool_caller: Option<Option<String>>,
-    pub in_flight_callers: Vec<String>,
 }
 
 impl TabScope {
     pub(super) fn capture(ctx: &HostCtx<'_>) -> Self {
         let (is_builtin_browser, plugin_id) = vmx_of(ctx)
-            .map(|vmx| (vmx.half.is_builtin("browser"), vmx.half.id.to_string()))
+            .map(|vmx| {
+                let is_builtin = vmx.half.is_builtin("browser");
+                (is_builtin, (!is_builtin).then(|| Box::<str>::from(&*vmx.half.id)))
+            })
             .unwrap_or_default();
-        let (tool_sid, in_flight) = current_tool_scope(ctx);
-        let (tool_caller, in_flight_callers) = current_tool_caller(ctx);
-        Self { is_builtin_browser, plugin_id, tool_sid, in_flight, tool_caller, in_flight_callers }
+        let snap = current_tool_scope_snapshot(ctx);
+        Self {
+            is_builtin_browser,
+            plugin_id,
+            tool_sid: snap.target,
+            in_flight: snap.in_flight,
+            tool_caller: snap.caller,
+        }
     }
 
     /// Returns the controlling driver when this caller is an MCP tool (`Agent`) or a third-party
@@ -45,14 +54,15 @@ impl TabScope {
             return Some(browser_pane::TabDriver::Agent);
         }
         if !self.is_builtin_browser {
+            let plugin_id = self.plugin_id.as_deref().unwrap_or("");
             let name = app
                 .plugins
                 .list
                 .iter()
-                .find(|p| &*p.half.id == self.plugin_id.as_str())
+                .find(|p| &*p.half.id == plugin_id)
                 .map(|p| p.manifest.name.as_str())
                 .filter(|n| !n.trim().is_empty())
-                .unwrap_or(self.plugin_id.as_str());
+                .unwrap_or(plugin_id);
             return Some(browser_pane::TabDriver::plugin(name));
         }
         None
@@ -78,15 +88,21 @@ impl TabScope {
         )
     }
 
+    /// Whether this caller is an active or in-flight built-in `browser` MCP tool call (including
+    /// after its first `await`, when `tool_sid` clears while `in_flight` stays populated).
+    pub(super) fn is_builtin_mcp(&self) -> bool {
+        self.is_builtin_browser && (self.tool_sid.is_some() || !self.in_flight.is_empty())
+    }
+
     /// Central enforcement for plugin access to `Browser.*` / `BrowserTab.*`:
-    /// - Built-in `browser` plugin UI callbacks outside MCP tool calls (`tool_sid.is_none() &&
-    ///   in_flight.is_empty()`) are permitted so the browser pane chrome stays functional.
+    /// - Built-in `browser` plugin UI callbacks outside MCP tool calls (`!self.is_builtin_mcp()`)
+    ///   are permitted so the browser pane chrome stays functional.
     /// - Every third-party plugin (`!self.is_builtin_browser`) — regardless of whether invoked
     ///   inside an MCP tool, via `task.delay`/`task.defer`/event handler, via another plugin's
     ///   `Contracts`, or outside MCP — AND every built-in MCP tool call is unconditionally gated
     ///   on remote-server refusal and `experimental.browser` suppression.
     pub(super) fn check_local_mcp_allowed(&self, app: &App) -> Result<(), String> {
-        if self.is_builtin_browser && self.tool_sid.is_none() && self.in_flight.is_empty() {
+        if self.is_builtin_browser && !self.is_builtin_mcp() {
             return Ok(());
         }
         let server_key = crate::servers::runtime::active(app);
@@ -106,16 +122,27 @@ impl TabScope {
                     server_key,
                     caller_opt.as_deref(),
                 ),
+                // Built-in browser MCP handlers drop `state.active` on first `await` while
+                // retaining `state.in_flight`; check in-flight callers (failing closed on `None`)
+                // instead of the active parent session. Suppressed parent MCP calls are already
+                // rejected at `rune_mcp.rs:328` before `mcp_call`.
+                None if self.is_builtin_browser => self.in_flight.iter().any(|e| {
+                    crate::surfaces::browser::rpc::is_mcp_browser_suppressed(
+                        app,
+                        server_key,
+                        e.caller.as_deref(),
+                    )
+                }),
                 None => {
                     crate::surfaces::browser::rpc::is_mcp_browser_suppressed(
                         app,
                         server_key,
                         app.active_session_id(),
-                    ) || self.in_flight_callers.iter().any(|sid| {
+                    ) || self.in_flight.iter().filter_map(|e| e.caller.as_deref()).any(|sid| {
                         crate::surfaces::browser::rpc::is_mcp_browser_suppressed(
                             app,
                             server_key,
-                            Some(sid.as_str()),
+                            Some(sid),
                         )
                     })
                 }
@@ -133,6 +160,9 @@ impl TabScope {
         if super::super::embeds::is_embed_tab(app, id) {
             return Err(tab_refusal(id, "is not accessible via the Browser service."));
         }
+        if !mutate && self.is_builtin_browser && self.tool_sid.is_none() && self.in_flight.is_empty() {
+            return Ok(());
+        }
         self.check_local_mcp_allowed(app)?;
         // Third-party plugins may NEVER script, navigate, or attach DevTools to preview/artifact tabs
         // (`notes/review-rd281.md` PR 2 Blocker #1).
@@ -142,20 +172,33 @@ impl TabScope {
         {
             return Err("Third-party plugins cannot control or attach DevTools to preview tabs.".into());
         }
-        let Some(owner) = app.browser_tab_session(id) else {
+        let Some((owner_srv, owner)) = app.browser_tab_owner(id) else {
             if self.tool_sid.is_none() && self.is_builtin_browser && self.in_flight.is_empty() {
                 return Ok(());
             }
             return Err(tab_refusal(id, "does not belong to an open session."));
         };
+        let active_srv = crate::servers::runtime::active(app);
         let allowed = match &self.tool_sid {
-            Some(caller) => caller.as_deref() == Some(owner),
+            Some(target) => {
+                owner_srv == active_srv
+                    && (target.as_deref() == Some(owner)
+                        || self.tool_caller.as_ref().and_then(Option::as_deref) == Some(owner))
+            }
             None => {
                 if !mutate && self.is_builtin_browser {
                     true
                 } else {
-                    app.panel_shows(owner)
-                        && (self.is_builtin_browser || self.in_flight.iter().all(|sid| sid == owner))
+                    app.browser_panel_shows(owner_srv, owner)
+                        && (self.is_builtin_browser
+                            || self.resolve_in_flight(owner).is_some_and(|target| {
+                                (target == owner || app.browser_panel_shows(owner_srv, target))
+                                    && self.in_flight.iter().all(|entry| {
+                                        entry.target.as_deref() == Some(target)
+                                            && (target == owner
+                                                || entry.caller.as_deref() == Some(owner))
+                                    })
+                            }))
                 }
             }
         };
@@ -165,28 +208,47 @@ impl TabScope {
         Ok(())
     }
 
+    /// Maps `sid` to its unique live in-flight routed target when it matches an in-flight caller;
+    /// returns `Some(sid)` when unmatched and `None` when matching entries lack a target or disagree.
+    pub(super) fn resolve_in_flight<'a>(&'a self, sid: &'a str) -> Option<&'a str> {
+        match in_flight_caller_target(&self.in_flight, sid) {
+            CallerTarget::Unique(target) => Some(target),
+            CallerTarget::NoMatch => Some(sid),
+            CallerTarget::Conflict => None,
+        }
+    }
+
     /// Resolves which session ID a caller may target for `Browser:Tabs`, `Active`, `Selected`,
-    /// `NormalizeUrl`, `OpenAsync`, or `BrowserTab:Show`. Returns `None` when a scoped caller
-    /// tries to cross into another session.
+    /// `NormalizeUrl`, `OpenAsync`, or `BrowserTab:Show`. Returns `None` when a
+    /// scoped caller tries to cross into another session or an in-flight caller is ambiguous.
     pub(super) fn target_session(&self, app: &App, requested: Option<&str>) -> Option<String> {
         if self.check_local_mcp_allowed(app).is_err() {
             return None;
         }
         match &self.tool_sid {
-            Some(Some(caller)) => match requested {
-                Some(req) if req != caller => None,
-                _ => Some(caller.clone()),
-            },
+            Some(Some(target)) => {
+                let caller = self.tool_caller.as_ref().and_then(Option::as_deref);
+                match requested {
+                    None => Some(target.clone()),
+                    Some(req) if req == target.as_str() || Some(req) == caller => Some(target.clone()),
+                    Some(_) => None,
+                }
+            }
             Some(None) => None,
-            None if self.is_builtin_browser => requested
-                .map(str::to_owned)
-                .or_else(|| app.active_session_id().map(str::to_owned)),
+            None if self.is_builtin_browser => match requested {
+                Some(req) => self.resolve_in_flight(req).map(str::to_owned),
+                None => app.active_session_id().map(str::to_owned),
+            },
             None => {
                 let active = app.active_session_id()?;
-                if requested.is_some_and(|req| req != active) {
+                let effective = match requested {
+                    Some(req) => Some(self.resolve_in_flight(req)?),
+                    None => None,
+                };
+                if effective.is_some_and(|req| req != active) {
                     return None;
                 }
-                if !self.in_flight.iter().all(|sid| sid == active) {
+                if !self.in_flight.iter().all(|entry| entry.target.as_deref() == Some(active)) {
                     return None;
                 }
                 Some(active.to_owned())
@@ -205,6 +267,6 @@ fn tab_refusal(id: u64, why: &str) -> String {
 /// Whether a third-party plugin may hear passive signals (`Browser.Changed` / `Browser.Picked`)
 /// about `tab_id`: strictly limited to non-isolated tabs of the side panel on the page.
 pub(super) fn tab_visible_to_third_party(app: &App, tab_id: u64) -> bool {
-    app.browser_tab_session(tab_id).is_some_and(|owner| app.panel_shows(owner))
+    app.browser_tab_owner(tab_id).is_some_and(|(srv, owner)| app.browser_panel_shows(srv, owner))
         && app.workspace_panes.browser.host.tab(tab_id).is_some_and(|t| !t.context.is_isolated())
 }

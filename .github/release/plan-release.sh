@@ -3,11 +3,10 @@
 # (INPUT_BUMP, INPUT_VERSION, INPUT_STAGING_PERCENTAGE, INPUT_DRY_RUN) only, and writes them to $GITHUB_OUTPUT.
 # Nothing here reads repository files.
 #
-#   schedule or dispatch on dev                        -> dev      0.0.0-dev-<run>   npm tag dev, desktop
-#   dispatch on dev with bump/version + release_notes  -> latest   x.y.z             npm tag latest, desktop, releasers only
+#   schedule or dispatch on dev                        -> dev      0.0.0-dev-<run>   npm tag dev
+#   dispatch on dev with bump/version + release_notes  -> latest   x.y.z             npm tag latest, releasers only
 #   dispatch on dev with version + staging_percentage  -> latest   x.y.z             set_staging=true (no builds; updates rollout on live latest row)
-#   push or dispatch on beta                           -> beta     0.0.0-beta-<run>  disabled (no desktop)
-#   pull_request or dispatch with dry_run=true         -> pr       0.0.0-pr-<run>    everything, dry run (no release env)
+#   dispatch with dry_run=true                         -> pr       0.0.0-pr-<run>    dry run (no release env)
 #
 # Stable releases are limited to the GitHub logins listed below (case-insensitive).
 . "$(dirname "$0")/lib.sh"
@@ -51,8 +50,6 @@ if [ "$GITHUB_EVENT_NAME" = workflow_dispatch ] && [ "$GITHUB_REF" = refs/heads/
     echo "channel=latest"
     echo "npm_tag=latest"
     echo "dry_run=false"
-    echo "cli=false"
-    echo "desktop=false"
     echo "node=false"
     echo "release=false"
     echo "staging_percentage=$staging_percentage"
@@ -69,8 +66,6 @@ else
   case "$GITHUB_EVENT_NAME:$GITHUB_REF:$versioned" in
     schedule:refs/heads/dev:false | workflow_dispatch:refs/heads/dev:false) channel="dev" ;;
     workflow_dispatch:refs/heads/dev:true) channel="latest" ;;
-    push:refs/heads/beta:false | workflow_dispatch:refs/heads/beta:false) channel="beta" ;;
-    pull_request:*:false) channel="pr" ;;
     *) die "$GITHUB_EVENT_NAME on $GITHUB_REF cannot publish (versioned: $versioned)" ;;
   esac
 fi
@@ -114,10 +109,9 @@ fi
 
 # What each channel builds and publishes.
 case "$channel" in
-  latest) npm_tag=latest cli=true desktop=true node=false release=true ;;
-  dev) npm_tag=dev cli=true desktop=true node=true release=false ;;
-  beta) npm_tag="" cli=false desktop=false node=false release=false ;;
-  pr) npm_tag=pr cli=true desktop=true node=true release=true ;;
+  latest) npm_tag=latest node=false release=true ;;
+  dev) npm_tag=dev node=true release=false ;;
+  pr) npm_tag=pr node=true release=true ;;
 esac
 dry_run=false
 if [ "$channel" = pr ]; then dry_run=true; fi
@@ -127,8 +121,6 @@ if [ "$channel" = pr ]; then dry_run=true; fi
   echo "channel=$channel"
   echo "npm_tag=$npm_tag"
   echo "dry_run=$dry_run"
-  echo "cli=$cli"
-  echo "desktop=$desktop"
   echo "node=$node"
   echo "release=$release"
   echo "staging_percentage=$staging_percentage"

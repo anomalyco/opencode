@@ -24,6 +24,7 @@ const CatalogModel = Schema.Struct({
 })
 type CatalogModel = typeof CatalogModel.Type
 const Catalog = Schema.Struct({
+  stamp: Schema.optionalKey(Schema.String),
   priceSource: Schema.optionalKey(Provider.ID),
   models: Schema.Array(CatalogModel),
 })
@@ -73,9 +74,11 @@ export const register = Effect.fn("ClaudeProvider.register")(function* (
         const stored = Schema.decodeUnknownOption(Catalog)(yield* ctx.storage.get(CATALOG_KEY))
         const previous = Option.getOrElse(stored, () => current.catalog)
         // A live switch only measures one window. Its process's startup list may already be stale.
-        const next = { priceSource: previous.priceSource, models: previous.models }
+        const next = { stamp: previous.stamp, priceSource: previous.priceSource, models: previous.models }
         if (state.type === "ready") {
           const baseURL = (yield* connection(ctx)).ANTHROPIC_BASE_URL ?? io.env().ANTHROPIC_BASE_URL
+          // Only a full probe measures every model's context window for the current binary.
+          if (!state.fromChat) next.stamp = state.stamp
           next.priceSource = priceSource(state.probe.account, baseURL)
           next.models = fromClaude(state.probe.models, previous.models)
         }
@@ -96,18 +99,25 @@ export const register = Effect.fn("ClaudeProvider.register")(function* (
           for (const model of unknown) checked.add(model.id)
           yield* status.refresh().pipe(Effect.forkScoped)
         }
-        if (JSON.stringify(next) === JSON.stringify(current.catalog)) return
+        const sameModels =
+          next.priceSource === current.catalog.priceSource &&
+          JSON.stringify(next.models) === JSON.stringify(current.catalog.models)
+        if (sameModels && next.stamp === current.catalog.stamp) return
         current.catalog = next
         yield* ctx.storage.set(CATALOG_KEY, current.catalog)
-        yield* ctx.provider.reload()
+        if (!sameModels) yield* ctx.provider.reload()
       }),
     ),
     Effect.forkScoped,
   )
 
-  // Without a saved list there is no model to pick, so the first message that would fill it can never be sent.
-  if (current.catalog.models.length === 0 && (yield* ctx.integration.connection.active(ID))) {
-    yield* status.refresh().pipe(Effect.forkScoped)
+  // Without a saved list there is no model to pick, and an upgraded binary can move aliases or add models.
+  if (yield* ctx.integration.connection.active(ID)) {
+    const executable = current.catalog.models.length > 0 ? io.which() : undefined
+    const stamp = executable ? yield* Effect.promise(() => io.stamp(executable)) : undefined
+    if (current.catalog.models.length === 0 || (stamp !== undefined && stamp !== current.catalog.stamp)) {
+      yield* status.refresh().pipe(Effect.forkScoped)
+    }
   }
 })
 
@@ -145,11 +155,16 @@ function fromClaude(models: readonly ClaudeProbe.Model[], saved: readonly Catalo
               // An alias that is still listed has moved to another version, and this row is the old one
               !listed.some((other) => other.value === item.id),
           )
+    const prior = offered ?? own
+    const moved =
+      prior?.resolvedModel !== undefined &&
+      model.resolvedModel !== undefined &&
+      prior.resolvedModel !== model.resolvedModel
     const entry = {
       id: model.value,
       name: model.displayName,
       efforts: model.supportedEffortLevels ?? [],
-      contextWindow: model.contextWindow ?? (offered ?? own)?.contextWindow,
+      contextWindow: model.contextWindow ?? (moved ? undefined : prior?.contextWindow),
       resolvedModel: model.resolvedModel,
     }
     if (offered) result.set(offered.id, { ...entry, id: offered.id })
@@ -190,6 +205,7 @@ function toModel(
   const id = (model.resolvedModel ?? model.id).replace(/\[1m\]$/, "")
   // Mantle names models `anthropic.claude-…`, and Vertex lists current models as `claude-…@default`
   const listed = catalog?.get(id) ?? catalog?.get(id.replace(/^anthropic\./, "")) ?? catalog?.get(`${id}@default`)
+  const preferred = listed?.experimental?.defaultVariant
   // A saved alias or provider-qualified ID may not have an exact catalog entry.
   const family = FAMILY_ALIAS.exec(id.replace(/^.*\bclaude-(?:\d+-)*/, ""))?.[1] ?? FAMILY_ALIAS.exec(model.id)?.[1]
   return {
@@ -199,6 +215,7 @@ function toModel(
     limit: { context: model.contextWindow ?? 1_000_000, output: 0 },
     family: listed?.family ?? (family ? Model.Family.make(`claude-${family.toLowerCase()}`) : undefined),
     capabilities: { tools: true, input: ["text", "image", "pdf"], output: ["text"] },
+    ...(preferred && model.efforts.includes(preferred) && { experimental: { defaultVariant: preferred } }),
     variants: model.efforts.map((effort) => ({ id: Model.VariantID.make(effort), settings: { effort } })),
     cost: billable ? (listed?.cost ?? []) : [],
     // opencode keeps a deprecated model out of its pickers and still runs chats on it

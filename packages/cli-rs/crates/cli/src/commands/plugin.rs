@@ -78,8 +78,7 @@ fn types(dir: Option<&str>) -> error::Result<()> {
     crate::output::print(&format!("wrote {}\nwrote {}\n", stub.display(), globals.display()))
 }
 
-/// Validates a script plugin directory's manifest and sources, type-checks its JavaScript entry with `tsc`, and
-/// compiles it.
+/// Validates a script plugin directory's manifest and sources, compiles it, and type-checks its entry with `tsc`.
 #[cfg(script)]
 fn check(dir: &Path) -> error::Result<()> {
     if !dir.is_dir() {
@@ -91,8 +90,8 @@ fn check(dir: &Path) -> error::Result<()> {
     let sources = opencode_plugin::script::read(dir).map_err(error::Error::msg)?;
     let manifest = opencode_plugin::script::parse_manifest(&sources).map_err(error::Error::msg)?;
     sources.text(&manifest.entry).map_err(error::Error::msg)?;
-    // The build first: its refusals (a .ts import) are the loader's, worded the same, where tsc would report them its
-    // own way.
+    // The build first: its refusals (an `enum`) are the loader's, worded the same, where tsc would report them its own
+    // way.
     opencode_plugin::script::Built::new(&sources).map_err(error::Error::msg)?;
 
     // Without Windows' verbatim prefix (`\\?\`): TypeScript 7 refuses such a path, and 5 prints it in its errors.
@@ -122,6 +121,8 @@ fn typecheck(root: &Path, entry: &Path) -> error::Result<()> {
             "noLib": true,
             "allowJs": true,
             "checkJs": true,
+            "allowImportingTsExtensions": true,
+            "erasableSyntaxOnly": true,
             "target": "es2023",
             "types": [],
             "module": "preserve",
@@ -226,7 +227,7 @@ fn normalize_path(path: &Path) -> PathBuf {
 fn add() -> error::Result<()> {
     let config = CliConfig::new(&Paths::from_env()?);
     let before = targets(&config);
-    let child = delegate::spawn(&TsCommand::from_env(), std::env::args_os().skip(1))?;
+    let child = delegate::spawn(&TsCommand::from_env()?, std::env::args_os().skip(1))?;
     let code = delegate::exit_code(crate::signals::wait_child("plugin add", child, false)?);
     if code != 0 {
         return Err(Exit(u8::try_from(code).unwrap_or(1)).into());

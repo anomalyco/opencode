@@ -31,6 +31,9 @@ const PRIORITY: [&str; 8] =
 /// `LISTED_UNDER`: Claude Agent is its own integration and provider. Anthropic's row offers its sign-in and lists its
 /// account, since that is where people look for a Claude subscription.
 const LISTED_UNDER: [(&str, &str); 1] = [("claude-agent", "anthropic")];
+/// `SEARCH_TERMS`: extra search terms for integrations people look up by a related product name, without changing the
+/// displayed label.
+const SEARCH_TERMS: [(&str, &[&str]); 1] = [("google-ai-plan", &["antigravity", "agy", "gemini"])];
 const SIGN_IN: &str = "Sign in required →";
 const POLL: Duration = Duration::from_millis(500);
 
@@ -360,8 +363,16 @@ fn list_options(
             });
             // Matches the ID too, so "google" finds the Google integration that shows as "Gemini API key", and what
             // is listed under the row, so "claude" finds Anthropic.
-            let search = std::iter::once(integration.id.0.clone())
-                .chain(members.iter().skip(1).flat_map(|member| [member.id.0.clone(), member.name.clone()]))
+            let search = std::iter::once(integration.id.0.as_str())
+                .chain(members.iter().skip(1).flat_map(|member| [member.id.0.as_str(), member.name.as_str()]))
+                .chain(members.iter().flat_map(|member| {
+                    SEARCH_TERMS
+                        .iter()
+                        .find(|(id, _)| *id == member.id.0.as_str())
+                        .map_or(&[][..], |(_, terms)| *terms)
+                        .iter()
+                        .copied()
+                }))
                 .collect::<Vec<_>>()
                 .join(" ");
             let mut option = SelectOption::new(integration.name.clone(), integration.id.clone())
@@ -1506,16 +1517,10 @@ fn connected(flow: &Flow, integration: &IntegrationInfo) {
         };
         local.toasts.show(ToastOptions::new(Variant::Success, message));
         match &flow.on_connected {
-            Some(on_connected) => {
-                // One integration can serve several providers, such as OpenCode's workspace models and OpenCode Go, so
-                // the model picker that follows lists all of them rather than the first.
-                let has_provider = local.providers(|providers| {
-                    providers.iter().any(|provider| {
-                        provider.integration_id.as_ref() == Some(&integration.id) || provider.id.0 == integration.id.0
-                    })
-                });
-                on_connected(local, has_provider.then(|| integration.id.0.clone()));
-            }
+            // One integration can serve several providers, such as OpenCode's workspace models and OpenCode Go, so the
+            // model picker that follows lists all of them rather than the first. A gateway such as LiteLLM has no
+            // provider until it discovers its models, so the picker decides once they have had time to arrive.
+            Some(on_connected) => on_connected(local, Some(integration.id.0.clone())),
             None => local.dialogs.clear(),
         }
     });

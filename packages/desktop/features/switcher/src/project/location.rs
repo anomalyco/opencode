@@ -1,5 +1,5 @@
 //! The location dialog's steps, as Desktop's machine runs them (`new-session/location/machine.ts`):
-//! Projects, Other projects and a project's worktrees, each entered from another step that it
+//! Projects, servers and a project's worktrees, each entered from another step that it
 //! returns to intact (`history`), with the row that was lit there. A worktree step the dialog
 //! opened on (`direct`) closes on Escape (`machine.ts:167-168`).
 
@@ -21,8 +21,6 @@ pub(crate) enum Event {
     Drilled { project: String, server: Option<ServerKey>, active: Option<String> },
     /// Add project with several servers: which server (`chosen` with `add`, `choosesServer`).
     Servers { active: Option<String> },
-    /// Other projects, chosen (`chosen` with an `other` entry).
-    Others { active: Option<String> },
     BranchChosen(String),
     /// The step's title, or a key that steps back (`back`).
     Back,
@@ -51,7 +49,6 @@ pub(crate) enum Pressed {
 /// What the lit row is, for the keys that act on it.
 pub(crate) enum Lit {
     Project { id: String, server: Option<ServerKey>, key: String, drillable: bool },
-    Other,
     /// Add project, while it asks which server.
     Add,
     Row,
@@ -71,7 +68,7 @@ pub(crate) enum Effect {
 pub(crate) fn step(mode: &mut StepMode, query: &str, history: &mut Vec<Frame>, event: Event) -> (Effects<Effect>, bool) {
     match event {
         Event::Drilled { project, server, active } => {
-            if !matches!(mode, StepMode::Projects | StepMode::Others) {
+            if *mode != StepMode::Projects {
                 return (Effects::none(), false);
             }
             (enter(mode, query, history, active, StepMode::Worktrees { project, server, direct: false, base: None }), false)
@@ -87,12 +84,6 @@ pub(crate) fn step(mode: &mut StepMode, query: &str, history: &mut Vec<Frame>, e
             }
             (enter(mode, query, history, active, StepMode::Servers), false)
         }
-        Event::Others { active } => {
-            if *mode != StepMode::Projects {
-                return (Effects::none(), false);
-            }
-            (enter(mode, query, history, active, StepMode::Others), false)
-        }
         Event::Back => (back(mode, history), false),
         Event::Key(k) => key(mode, query, history, k),
     }
@@ -102,7 +93,6 @@ fn key(mode: &mut StepMode, query: &str, history: &mut Vec<Frame>, k: KeyDown) -
     if k.key == Pressed::Forward && k.at_end {
         match k.active {
             Some(Lit::Project { id, server, key, drillable: true }) => return (step(mode, query, history, Event::Drilled { project: id, server, active: Some(key) }).0, true),
-            Some(Lit::Other) if *mode == StepMode::Projects => return (step(mode, query, history, Event::Others { active: Some("other".into()) }).0, true),
             Some(Lit::Add) => return (step(mode, query, history, Event::Servers { active: Some("+add".into()) }).0, true),
             _ => {}
         }

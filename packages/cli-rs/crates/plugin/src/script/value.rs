@@ -200,6 +200,15 @@ impl Crossing {
 
 /// Makes `value`, as [`to_host`] builds it, in the run.
 pub(crate) fn to_val<'a>(ctx: &mut HostCtx<'a>, value: &HostValue) -> Result<Val<'a>, Val<'a>> {
+    build_val(ctx, value, false)
+}
+
+/// As [`to_val`], deep-freezing every array and object it creates so cached snapshots cannot be mutated.
+pub(crate) fn to_val_frozen<'a>(ctx: &mut HostCtx<'a>, value: &HostValue) -> Result<Val<'a>, Val<'a>> {
+    build_val(ctx, value, true)
+}
+
+fn build_val<'a>(ctx: &mut HostCtx<'a>, value: &HostValue, freeze: bool) -> Result<Val<'a>, Val<'a>> {
     Ok(match value {
         HostValue::Null => Val::null(),
         HostValue::Bool(b) => Val::bool(*b),
@@ -209,15 +218,22 @@ pub(crate) fn to_val<'a>(ctx: &mut HostCtx<'a>, value: &HostValue) -> Result<Val
         HostValue::Array(items) => {
             let mut made = Vec::with_capacity(items.len());
             for item in items {
-                made.push(item.as_ref().map_or(Ok(Val::undefined()), |item| to_val(ctx, item))?);
+                made.push(item.as_ref().map_or(Ok(Val::undefined()), |item| build_val(ctx, item, freeze))?);
             }
-            ctx.array(&made)
+            let array = ctx.array(&made);
+            if freeze {
+                ctx.freeze(array);
+            }
+            array
         }
         HostValue::Object(fields) => {
             let object = ctx.object();
             for (key, field) in fields {
-                let field = to_val(ctx, field)?;
+                let field = build_val(ctx, field, freeze)?;
                 ctx.set(object, &key.to_string_lossy(), field)?;
+            }
+            if freeze {
+                ctx.freeze(object);
             }
             object
         }

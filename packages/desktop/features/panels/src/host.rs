@@ -6,7 +6,7 @@ use rune_knobs::Knobs;
 use opencode_ui::palette::Pal;
 
 use crate::state::{SideState, Visibility};
-use crate::{ClosedTabInfo, DockPlacement, PanelLauncherDesc, PanelRegistration, PanelSessionCtx, PanelTabDesc, PanelViewCtx, SessionPane};
+use crate::{ClosedTabInfo, PanelLauncherDesc, PanelRegistration, PanelSessionCtx, PanelTabDesc, PanelViewCtx, SessionPane};
 
 /// Window chrome metrics consumed by the side region, header toggle, and resize handle.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -41,10 +41,6 @@ pub trait PanelsHost: opencode_kernel::AppEnv {
     fn session_project_id_str(&self, sid: &str) -> Option<&str> {
         let _ = sid;
         None
-    }
-    /// Project ID of session `sid` (empty if global or unknown).
-    fn session_project_id(&self, sid: &str) -> String {
-        self.session_project_id_str(sid).unwrap_or_default().to_owned()
     }
     /// Whether session `sid` currently shows its session header (and thus the top-right
     /// side-region toggle button). False while a missing/error state panel replaces the session.
@@ -85,10 +81,6 @@ pub trait PanelsHost: opencode_kernel::AppEnv {
         let _ = pane;
         false
     }
-    /// Default pane a new dockable panel (e.g. terminal) opens in (`Settings › Terminal`).
-    fn dock_placement(&self) -> DockPlacement {
-        DockPlacement::Side
-    }
     /// Whether the side panel open state is shared across every session tab (`general.sharedSidePanel`, #64950).
     fn shared_side_panel(&self) -> bool {
         false
@@ -96,6 +88,11 @@ pub trait PanelsHost: opencode_kernel::AppEnv {
     /// Window chrome metrics for positioning and caching the side region.
     fn panel_chrome(&self) -> PanelChrome {
         PanelChrome { top: 8.0, foot: 0.0, stamp: 0 }
+    }
+    /// Whether the top-level `Side` panel tab strip acts as a window drag surface (only when the
+    /// host renders no main top titlebar row, such as macOS/Linux vertical tabs).
+    fn panel_header_window_drag(&self) -> bool {
+        false
     }
     /// Live look-and-feel knobs (used for popover placement and motion).
     fn knobs(&self) -> &Knobs;
@@ -135,12 +132,6 @@ pub trait PanelsHost: opencode_kernel::AppEnv {
     /// (opencode#64395), none when unbound.
     fn command_strokes(&self, id: &str) -> Vec<Chord> {
         self.command_chord(id).into_iter().collect()
-    }
-
-    /// Resolves a stored closed-tab icon without waking dormant plugin VMs.
-    fn resolve_closed_icon(&self, key: &str, name: Option<&str>) -> rune::IconSource {
-        let _ = key;
-        crate::icon_by_name(name).into()
     }
 
     /// Monotonic version of plugin-contributed panel surfaces for region memoization.
@@ -309,4 +300,18 @@ pub trait PanelsHost: opencode_kernel::AppEnv {
     fn open_browser_tab_externally(&mut self, id: u64, tx: &mut Tx) {
         let _ = (id, tx);
     }
+    /// Whether stored strip key `key` belongs to the currently active server (returns `false` for
+    /// browser tabs owned by another server while `SideState` remains keyed by bare session ID).
+    fn side_tab_on_active_server(&self, key: &str) -> bool {
+        let _ = key;
+        true
+    }
+    /// Version stamp for `session.panel.end` slots (`0` when no plugin contributes).
+    fn panel_end_slots_version(&self) -> u64 { 0 }
+    /// Plugin `session.panel.end` slot elements rendered before the pane's trailing control.
+    fn panel_end_slots(&self, _p: &Pal, _session_id: &str, _pane: SessionPane) -> Vec<El> { Vec::new() }
+    /// Plugin `session.panel.new` slot elements rendered above launcher cards.
+    fn panel_new_slots(&self, _p: &Pal, _session_id: &str, _pane: SessionPane, _width: f32) -> Vec<El> { Vec::new() }
+    /// Plugin `session.panel.new.list` slot elements rendered below launcher cards.
+    fn panel_new_list_slots(&self, _p: &Pal, _session_id: &str, _pane: SessionPane, _width: f32) -> Vec<El> { Vec::new() }
 }

@@ -4,11 +4,12 @@
 //! models to start with once connected. `session` changes whenever the provider does, so a
 //! result for a provider the dialog left is stale.
 
-mod accounts;
+pub(crate) mod accounts;
 mod claude;
 mod connect;
 mod view;
 
+#[cfg(not(target_arch = "wasm32"))]
 use self::accounts::account;
 use self::claude::claude;
 use self::connect::{connect_transition, models};
@@ -253,7 +254,12 @@ pub fn transition(d: &Dialog, event: Event) -> Transition {
             connect_transition(d, p, &p.step, conn::transition(c, event), catalog)
         }
         e => match &p.step {
-            Step::Accounts { action, connect } => account(d, p, action, connect, e),
+            Step::Accounts { action, connect } => {
+                #[cfg(not(target_arch = "wasm32"))]
+                { account(d, p, action, connect, e) }
+                #[cfg(target_arch = "wasm32")]
+                { crate::accounts_split::transition(d, p, action, connect, e) }
+            }
             Step::Claude { back, phase, connect } => claude(d, p, *back, phase, connect, e),
             Step::Models => models(d, p, e),
             Step::Connect { back, connect, .. } => match e {
@@ -270,7 +276,7 @@ pub fn transition(d: &Dialog, event: Event) -> Transition {
     }
 }
 
-fn with_step(d: &Dialog, p: &Provider, step: Step) -> Dialog {
+pub(crate) fn with_step(d: &Dialog, p: &Provider, step: Step) -> Dialog {
     Dialog { provider: Some(Provider { step, ..p.clone() }), ..d.clone() }
 }
 
@@ -377,9 +383,21 @@ fn synced(d: &Dialog, p: &Provider, accounts: Accounts) -> Transition {
 }
 
 /// Accounts that ran out, or a Claude Agent login that broke, leave the list for the setup.
-fn after_accounts(p: &Provider, action: AccountAction, connect: Conn) -> Step {
+pub(crate) fn after_accounts(p: &Provider, action: AccountAction, connect: Conn) -> Step {
     if p.accounts.count == 0 || (p.id == CLAUDE && p.accounts.problem) {
         return fresh(&p.id, ReturnTo::Picker, connect);
     }
     Step::Accounts { action, connect }
+}
+
+#[cfg(target_arch = "wasm32")]
+pub(crate) fn close_last_account(d: &Dialog, p: &Provider, connect: Conn) -> Dialog {
+    let step = Step::Accounts { action: AccountAction::Idle, connect };
+    Dialog { provider: Some(Provider { step, closed: true, ..p.clone() }), ..d.clone() }
+}
+
+#[cfg(target_arch = "wasm32")]
+pub(crate) fn account_add_single(d: &Dialog, p: &Provider, step: &Step, connect: &Conn) -> Transition {
+    let result = conn::transition(connect, ConnEvent::MethodSelected(0));
+    connect_transition(d, p, step, result, None)
 }

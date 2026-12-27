@@ -4,7 +4,7 @@
 //! complete [`IndexStamp`] covering every input read by [`super::build_index`], plus a 1-slot
 //! [`CachedShown`] so hovering or pressing Up/Down returns in `O(1)` without re-ranking.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::rc::Rc;
 
@@ -13,8 +13,18 @@ use opencode_ui::keymap::overrides;
 
 use super::{Entry, SHOWN, build_index, category, fuzzy, normalize, normalize_into};
 use crate::host::{PluginPageMeta, PluginSearchItem, SettingsHost};
-use crate::new_navigation::NavMode;
 use crate::pages::servers::inventory::{self, Server};
+
+/// Optional pre-fetched host snapshots supplied by `shell::view` so one frame does not
+/// re-allocate `servers_inventory`, `plugin_pages`, or `plugin_search_entries` on cache checks.
+#[derive(Default)]
+pub(crate) struct Snapshot<'a> {
+    pub(crate) servers: Option<&'a [Server]>,
+    pub(crate) plugin_pages: Option<&'a [PluginPageMeta]>,
+    pub(crate) plugin_search: Option<&'a [PluginSearchItem]>,
+}
+
+pub(super) type ResolvedPage<'a> = (&'a str, (String, Option<String>));
 
 /// One [`Entry`] paired with its pre-normalized search strings so ranking never re-normalizes
 /// static titles, keywords, descriptions, owners, or section labels per keystroke.
@@ -46,9 +56,10 @@ impl PreppedEntry {
 pub(super) struct IndexStamp {
     locale: &'static str,
     overrides_ver: u64,
+    catalog_ver: u64,
+    leader_key: Option<String>,
     settings_bits: u8,
     pref_vis_hash: u64,
-    env_secrets: Option<bool>,
     local_server_disabled: bool,
     selected_server_key: ServerKey,
     active_server_key: ServerKey,
@@ -56,6 +67,40 @@ pub(super) struct IndexStamp {
     projects_hash: u64,
     plugin_pages_hash: u64,
     plugin_entries_hash: u64,
+}
+
+struct StampRef<'a> {
+    locale: &'static str,
+    overrides_ver: u64,
+    catalog_ver: u64,
+    leader_key: Option<&'a str>,
+    settings_bits: u8,
+    pref_vis_hash: u64,
+    local_server_disabled: bool,
+    selected_server_key: &'a ServerKey,
+    active_server_key: &'a ServerKey,
+    servers_hash: u64,
+    projects_hash: u64,
+    plugin_pages_hash: u64,
+    plugin_entries_hash: u64,
+}
+
+impl IndexStamp {
+    fn matches(&self, other: &StampRef<'_>) -> bool {
+        self.locale == other.locale
+            && self.overrides_ver == other.overrides_ver
+            && self.catalog_ver == other.catalog_ver
+            && self.leader_key.as_deref() == other.leader_key
+            && self.settings_bits == other.settings_bits
+            && self.pref_vis_hash == other.pref_vis_hash
+            && self.local_server_disabled == other.local_server_disabled
+            && self.selected_server_key == *other.selected_server_key
+            && self.active_server_key == *other.active_server_key
+            && self.servers_hash == other.servers_hash
+            && self.projects_hash == other.projects_hash
+            && self.plugin_pages_hash == other.plugin_pages_hash
+            && self.plugin_entries_hash == other.plugin_entries_hash
+    }
 }
 
 #[derive(Clone)]
@@ -74,84 +119,79 @@ struct CachedShown {
 thread_local! {
     static INDEX_CACHE: RefCell<Option<CachedIndex>> = const { RefCell::new(None) };
     static SHOWN_CACHE: RefCell<Option<CachedShown>> = const { RefCell::new(None) };
+    static REST_REGISTERED: Cell<bool> = const { Cell::new(false) };
 }
 
-pub(super) struct IndexInputs {
-    pub(super) servers: Vec<Server>,
-    pub(super) selected: Server,
-    pub(super) plugin_pages: Vec<PluginPageMeta>,
-    pub(super) plugin_search: Vec<PluginSearchItem>,
-    pub(super) active_server_key: ServerKey,
+fn clear_on_rest() {
+    INDEX_CACHE
+        .try_with(|c| {
+            if let Ok(mut g) = c.try_borrow_mut() {
+                *g = None;
+            }
+        })
+        .ok();
+    SHOWN_CACHE
+        .try_with(|c| {
+            if let Ok(mut g) = c.try_borrow_mut() {
+                *g = None;
+            }
+        })
+        .ok();
 }
 
-fn pick_selected(servers: &[Server], selected_key: &ServerKey, disabled: bool) -> Server {
+#[inline]
+fn ensure_rest_hook() {
+    REST_REGISTERED
+        .try_with(|registered| {
+            if !registered.replace(true) {
+                rune::register_thread_rest_hook(clear_on_rest);
+            }
+        })
+        .ok();
+}
+
+pub(super) struct IndexInputs<'a> {
+    pub(super) servers: &'a [Server],
+    pub(super) selected: &'a Server,
+    pub(super) plugin_pages: &'a [PluginPageMeta],
+    pub(super) plugin_search: &'a [PluginSearchItem],
+    pub(super) resolved_pages: &'a [ResolvedPage<'a>],
+    pub(super) active_server_key: &'a ServerKey,
+}
+
+fn pick_selected_ref<'a>(servers: &'a [Server], selected_key: &ServerKey, disabled: bool) -> Option<&'a Server> {
     servers
         .iter()
         .find(|x| x.key == *selected_key && !(disabled && x.key.is_sidecar()))
         .or_else(|| servers.iter().find(|x| !(disabled && x.key.is_sidecar())))
         .or_else(|| servers.first())
-        .cloned()
-        .unwrap_or_else(inventory::fallback_own)
 }
 
-fn compute_stamp(s: &dyn SettingsHost) -> (IndexStamp, IndexInputs) {
-    let locale = opencode_i18n::locale().id();
-    let overrides_ver = overrides::version();
-    let cfg = s.settings();
-    let new_nav = cfg.new_navigation_enabled();
-    let proto = !new_nav && cfg.navigation_prototype();
-    let settings_bits = u8::from(cfg.model_roles())
-        | (u8::from(new_nav) << 1)
-        | (u8::from(proto) << 2)
-        | (u8::from(cfg.new_navigation.mode != NavMode::Tabs) << 3);
-
-    let mut vh = DefaultHasher::new();
-    for row in crate::preferences::all() {
-        if row.search.is_some() {
-            row.is_visible(s).hash(&mut vh);
-        }
-    }
-    let pref_vis_hash = vh.finish();
-
-    let selected_server_key = s.settings_pages().server.key.clone();
-    let env_secrets = s.env_secrets_flag(&selected_server_key);
-    let local_server_disabled = s.local_server_disabled();
-    let active_server_key = s.active_server_key();
-
-    let servers = inventory::list(s);
-    let selected = pick_selected(&servers, &selected_server_key, local_server_disabled);
+fn hash_servers(raw_servers: &[Server], selected_ref: Option<&Server>, active_server_key: &ServerKey) -> (u64, bool) {
     let mut sh = DefaultHasher::new();
-    servers.len().hash(&mut sh);
-    for srv in &servers {
-        (&srv.key, srv.name.as_str(), srv.availability.can_index()).hash(&mut sh);
-    }
-    (&selected.key, selected.name.as_str(), selected.availability.can_index()).hash(&mut sh);
-    let servers_hash = sh.finish();
-
-    let mut ph = DefaultHasher::new();
-    let index_projects = selected.availability.can_index() && active_server_key == selected.key;
-    index_projects.hash(&mut ph);
-    if index_projects {
-        let projects = s.projects();
-        projects.len().hash(&mut ph);
-        for p in projects {
-            (p.directory.as_str(), p.name.as_str()).hash(&mut ph);
+    if let Some(selected) = selected_ref {
+        raw_servers.len().hash(&mut sh);
+        for srv in raw_servers {
+            (&srv.key, srv.name.as_str(), srv.availability.can_index()).hash(&mut sh);
         }
+        (&selected.key, selected.name.as_str(), selected.availability.can_index()).hash(&mut sh);
+        (sh.finish(), selected.availability.can_index() && *active_server_key == selected.key)
+    } else {
+        // Matches `inventory::list` appending one `fallback_own()` when `servers_inventory` is empty.
+        let fallback_key = ServerKey::sidecar();
+        let fallback_name = opencode_i18n::t!("server.thisComputer");
+        1usize.hash(&mut sh);
+        (&fallback_key, fallback_name, true).hash(&mut sh);
+        (&fallback_key, fallback_name, true).hash(&mut sh);
+        (sh.finish(), active_server_key.is_sidecar())
     }
-    let projects_hash = ph.finish();
+}
 
-    let plugin_pages = s.plugin_pages();
-    let mut pgh = DefaultHasher::new();
-    plugin_pages.len().hash(&mut pgh);
-    for p in &plugin_pages {
-        (p.id.as_str(), p.title.as_str(), p.in_about_group, p.in_server_group).hash(&mut pgh);
-    }
-    let plugin_pages_hash = pgh.finish();
-
-    let plugin_search = s.plugin_search_entries();
+fn hash_plugin_search<'a>(s: &dyn SettingsHost, plugin_search: &'a [PluginSearchItem]) -> (u64, Vec<ResolvedPage<'a>>) {
+    let mut resolved_pages: Vec<ResolvedPage<'a>> = Vec::new();
     let mut peh = DefaultHasher::new();
     plugin_search.len().hash(&mut peh);
-    for e in &plugin_search {
+    for e in plugin_search {
         (
             e.owner.as_str(),
             e.page.as_str(),
@@ -162,42 +202,152 @@ fn compute_stamp(s: &dyn SettingsHost) -> (IndexStamp, IndexInputs) {
         )
             .hash(&mut peh);
         if !matches!(e.page.as_str(), "general" | "plugins" | "servers") {
-            let (key, title) = s.resolve_plugin_page(&e.page);
+            let page_id = e.page.as_str();
+            let idx = resolved_pages.iter().position(|(id, _)| *id == page_id).unwrap_or_else(|| {
+                let resolved = s.resolve_plugin_page(page_id);
+                resolved_pages.push((page_id, resolved));
+                resolved_pages.len() - 1
+            });
+            let (_, (key, title)) = &resolved_pages[idx];
             (key.as_str(), title.as_deref()).hash(&mut peh);
         }
     }
-    let plugin_entries_hash = peh.finish();
+    (peh.finish(), resolved_pages)
+}
 
-    let stamp = IndexStamp {
+pub(super) fn cached_index_with(s: &dyn SettingsHost, snap: &Snapshot<'_>) -> CachedIndex {
+    ensure_rest_hook();
+    let locale = opencode_i18n::locale().id();
+    let overrides_ver = overrides::version();
+    let catalog_ver = s.commands_catalog_version();
+    let cfg = s.settings();
+    let leader_key = cfg.terminal_leader_key.as_deref();
+    let settings_bits = u8::from(cfg.model_roles())
+        | (u8::from(crate::pages::experimental::mcp_apps_visible(s)) << 4);
+
+    let mut vh = DefaultHasher::new();
+    for row in crate::preferences::all() {
+        if row.search.is_some() {
+            row.is_visible(s).hash(&mut vh);
+        }
+    }
+    let pref_vis_hash = vh.finish();
+
+    let selected_server_key = &s.settings_pages().server.key;
+    let local_server_disabled = s.local_server_disabled();
+    let active_server_key = s.active_server_key();
+
+    let raw_servers_owned;
+    let raw_servers = match snap.servers {
+        Some(slice) => slice,
+        None => {
+            raw_servers_owned = s.servers_inventory();
+            &raw_servers_owned
+        }
+    };
+    let selected_ref = pick_selected_ref(raw_servers, selected_server_key, local_server_disabled);
+    let (servers_hash, index_projects) = hash_servers(raw_servers, selected_ref, &active_server_key);
+
+    let mut ph = DefaultHasher::new();
+    index_projects.hash(&mut ph);
+    if index_projects {
+        let projects = s.projects();
+        projects.len().hash(&mut ph);
+        for p in projects {
+            (p.directory.as_str(), p.name.as_str()).hash(&mut ph);
+        }
+    }
+    let projects_hash = ph.finish();
+
+    let plugin_pages_owned;
+    let plugin_pages = match snap.plugin_pages {
+        Some(slice) => slice,
+        None => {
+            plugin_pages_owned = s.plugin_pages();
+            &plugin_pages_owned
+        }
+    };
+    let mut pgh = DefaultHasher::new();
+    plugin_pages.len().hash(&mut pgh);
+    for p in plugin_pages {
+        (p.id.as_str(), p.title.as_str(), p.in_about_group, p.in_server_group).hash(&mut pgh);
+    }
+    let plugin_pages_hash = pgh.finish();
+
+    let plugin_search_owned;
+    let plugin_search = match snap.plugin_search {
+        Some(slice) => slice,
+        None => {
+            plugin_search_owned = s.plugin_search_entries();
+            &plugin_search_owned
+        }
+    };
+    let (plugin_entries_hash, resolved_pages) = hash_plugin_search(s, plugin_search);
+
+    let stamp_ref = StampRef {
         locale,
         overrides_ver,
+        catalog_ver,
+        leader_key,
         settings_bits,
         pref_vis_hash,
-        env_secrets,
         local_server_disabled,
         selected_server_key,
-        active_server_key: active_server_key.clone(),
+        active_server_key: &active_server_key,
         servers_hash,
         projects_hash,
         plugin_pages_hash,
         plugin_entries_hash,
     };
-    let inputs = IndexInputs { servers, selected, plugin_pages, plugin_search, active_server_key };
-    (stamp, inputs)
-}
-
-pub(super) fn cached_index(s: &dyn SettingsHost) -> CachedIndex {
-    let (stamp, inputs) = compute_stamp(s);
-    if let Some(hit) = INDEX_CACHE.with_borrow(|slot| slot.as_ref().filter(|c| c.stamp == stamp).cloned()) {
+    if catalog_ver != 0
+        && let Some(hit) = INDEX_CACHE.with_borrow(|slot| slot.as_ref().filter(|c| c.stamp.matches(&stamp_ref)).cloned())
+    {
         return hit;
     }
+
+    let fallback;
+    let (servers, selected) = match selected_ref {
+        Some(selected) => (raw_servers, selected),
+        None => {
+            fallback = inventory::fallback_own();
+            (std::slice::from_ref(&fallback), &fallback)
+        }
+    };
+    let inputs = IndexInputs {
+        servers,
+        selected,
+        plugin_pages,
+        plugin_search,
+        resolved_pages: &resolved_pages,
+        active_server_key: &active_server_key,
+    };
     let entries: Rc<[PreppedEntry]> = build_index(s, &inputs).into_iter().map(PreppedEntry::new).collect();
+    let stamp = IndexStamp {
+        locale,
+        overrides_ver,
+        catalog_ver,
+        leader_key: leader_key.map(str::to_owned),
+        settings_bits,
+        pref_vis_hash,
+        local_server_disabled,
+        selected_server_key: selected_server_key.clone(),
+        active_server_key,
+        servers_hash,
+        projects_hash,
+        plugin_pages_hash,
+        plugin_entries_hash,
+    };
     let built = CachedIndex { stamp, entries };
     INDEX_CACHE.with_borrow_mut(|slot| *slot = Some(built.clone()));
     built
 }
 
-fn score_prepped(query: &str, items: &[PreppedEntry], include: impl Fn(&Entry) -> bool) -> Vec<(usize, u8)> {
+pub(super) fn cached_index(s: &dyn SettingsHost) -> CachedIndex {
+    cached_index_with(s, &Snapshot::default())
+}
+
+#[inline(never)]
+fn score_prepped(query: &str, items: &[PreppedEntry], include: &dyn Fn(&Entry) -> bool) -> Vec<(usize, u8)> {
     let value = normalize(query);
     if value.is_empty() {
         return Vec::new();
@@ -245,11 +395,22 @@ fn score_prepped(query: &str, items: &[PreppedEntry], include: impl Fn(&Entry) -
     scored
 }
 
+#[inline]
 pub(super) fn rank_cached(
     s: &dyn SettingsHost,
     query: &str,
     max: usize,
     include: impl Fn(&Entry) -> bool,
+) -> Vec<Entry> {
+    rank_cached_dyn(s, query, max, &include)
+}
+
+#[inline(never)]
+fn rank_cached_dyn(
+    s: &dyn SettingsHost,
+    query: &str,
+    max: usize,
+    include: &dyn Fn(&Entry) -> bool,
 ) -> Vec<Entry> {
     if query.trim().is_empty() || max == 0 {
         return Vec::new();
@@ -263,16 +424,20 @@ pub(super) fn rank_cached(
 }
 
 pub(super) fn shown_cached(s: &dyn SettingsHost) -> (Rc<[Entry]>, bool) {
+    shown_cached_with(s, &Snapshot::default())
+}
+
+pub(super) fn shown_cached_with(s: &dyn SettingsHost, snap: &Snapshot<'_>) -> (Rc<[Entry]>, bool) {
     let query = s.settings_pages().find.query.text.as_str();
-    let cached = cached_index(s);
+    let cached = cached_index_with(s, snap);
     if let Some(hit) = SHOWN_CACHE.with_borrow(|slot| {
         slot.as_ref()
-            .filter(|c| c.stamp == cached.stamp && c.query == query)
+            .filter(|c| cached.stamp.catalog_ver != 0 && c.stamp == cached.stamp && c.query == query)
             .map(|c| (Rc::clone(&c.list), c.more))
     }) {
         return hit;
     }
-    let scored = score_prepped(query, &cached.entries, |_| true);
+    let scored = score_prepped(query, &cached.entries, &|_: &Entry| true);
     let more = scored.len() > SHOWN;
     let top = &scored[..scored.len().min(SHOWN)];
     let mut order: Vec<&'static str> = Vec::new();

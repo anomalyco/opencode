@@ -464,4 +464,36 @@ fn cassette_coverage_report_and_existence_check() {
         covered_all > 0,
         "expected cassette coverage scanner to detect at least one replayed recording"
     );
+
+    let allowlist_path =
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/uncovered_cassettes.txt");
+    let allowlist_raw = fs::read_to_string(&allowlist_path)
+        .unwrap_or_else(|e| panic!("failed to read {}: {e}", allowlist_path.display()));
+    let allowlist_lines: Vec<String> = allowlist_raw
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty() && !line.starts_with('#'))
+        .map(str::to_owned)
+        .collect();
+    let allowlist: BTreeSet<String> = allowlist_lines.iter().cloned().collect();
+    let sorted_allowlist: Vec<String> = allowlist.iter().cloned().collect();
+    assert_eq!(
+        allowlist_lines, sorted_allowlist,
+        "tests/uncovered_cassettes.txt must be sorted and contain no duplicates"
+    );
+
+    let uncovered: BTreeSet<String> = all_recordings.difference(&covered).cloned().collect();
+    let newly_uncovered: Vec<String> = uncovered.difference(&allowlist).cloned().collect();
+    let stale: Vec<String> = allowlist.difference(&uncovered).cloned().collect();
+
+    assert!(
+        newly_uncovered.is_empty(),
+        "New TS cassettes are not replayed in packages/ai-rs. Add a Rust replay test, or if intentionally deferred, add them (sorted) to packages/ai-rs/crates/opencode-ai-replay/tests/uncovered_cassettes.txt:\n  {}",
+        newly_uncovered.join("\n  ")
+    );
+    assert!(
+        stale.is_empty(),
+        "Stale entries in packages/ai-rs/crates/opencode-ai-replay/tests/uncovered_cassettes.txt (now covered or deleted — remove them so the ratchet only shrinks):\n  {}",
+        stale.join("\n  ")
+    );
 }

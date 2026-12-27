@@ -16,6 +16,10 @@ for (const [id, enabled] of [
   ["anthropic/claude-fable-5.1", true],
   ["claude-fable-5-1@default", true],
   ["claude-fable-5-1@20260901", true],
+  ["claude-opus-5-6", true],
+  ["claude-sonnet-5-6", true],
+  ["claude-opus-5-6@default", true],
+  ["anthropic/claude-opus-5.6", true],
   ["claude-sonnet-6", true],
   ["claude-opus-5-20260901", false],
   ["claude-opus-4-8", false],
@@ -64,6 +68,37 @@ it.effect("preserves explicit thinking settings and combines required beta heade
           ? "interleaved-thinking-2025-05-14,compact-2026-01-12"
           : "interleaved-thinking-2025-05-14,compact-2026-01-12,thinking-binding-controls-2026-08-01",
       )
+    }
+  }),
+)
+
+it.effect("adds thinking-display beta headers for titles and updates", () =>
+  Effect.gen(function* () {
+    for (const [id, display, expected] of [
+      [
+        "claude-opus-5-6",
+        "titles",
+        "interleaved-thinking-2025-05-14,thinking-binding-controls-2026-08-01,thinking-display-titles-2026-12-01",
+      ],
+      [
+        "claude-opus-5-6",
+        "updates",
+        "interleaved-thinking-2025-05-14,thinking-binding-controls-2026-08-01,thinking-display-updates-2026-08-18",
+      ],
+      ["claude-opus-5-6", "summarized", "interleaved-thinking-2025-05-14,thinking-binding-controls-2026-08-01"],
+      ["claude-opus-5-6", "omitted", "interleaved-thinking-2025-05-14,thinking-binding-controls-2026-08-01"],
+      ["claude-opus-4-8", "titles", "interleaved-thinking-2025-05-14,thinking-display-titles-2026-12-01"],
+      ["claude-opus-4-8", "updates", "interleaved-thinking-2025-05-14,thinking-display-updates-2026-08-18"],
+      ["claude-opus-4-8", "summarized", "interleaved-thinking-2025-05-14"],
+    ] as const) {
+      const request = ai.request({
+        model: languageModel({ id, provider: "anthropic", api }),
+        prompt: "Hello",
+        native: { thinking: { type: "adaptive", display } },
+      })
+      const compiled = yield* compileRequest(request)
+      const prepared = yield* prepareTransport(internal(compiled.model.api), compiled.body, request)
+      expect(prepared.request.headers["anthropic-beta"]).toBe(expected)
     }
   }),
 )

@@ -270,6 +270,8 @@ pub(crate) fn lead(p: &Pal, kind: Kind, dot: Option<Color>) -> El {
     let kind = match kind {
         Kind::Subagent => TileKind::Subagent,
         Kind::Script => TileKind::Script,
+        Kind::Image => TileKind::Image,
+        Kind::Video => TileKind::Video,
         Kind::Shell => TileKind::Shell,
     };
     framed(p, icon(tiles::glyph_of(kind), GLYPH).key("glyph").color(p.icon), dot)

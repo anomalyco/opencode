@@ -4,10 +4,13 @@
 #![forbid(unsafe_code)]
 
 use std::collections::BTreeMap;
+use std::hash::{DefaultHasher, Hash, Hasher};
+use std::io::Write;
 
 use opencode_plugin_spec::{self as spec, ContributionKind, Record};
 use rune_psychoscript::bridge::{HostCtx, Val};
 use rune_psychoscript::{Data, Host, JsError, JsFn, JsObj, JsResult};
+use serde::Serialize;
 use serde::de::DeserializeOwned;
 
 /// Which half of a plugin.
@@ -26,12 +29,17 @@ pub enum Held {
     Askpass(u64),
 }
 
-/// One contribution: its decoded spec, the functions it handed over, and its interned key.
+/// One contribution: its decoded spec, the functions it handed over, its interned key, and a
+/// precomputed fingerprint of the encoded spec.
 pub struct Contrib<S> {
     pub spec: S,
     pub fns: BTreeMap<&'static str, JsFn>,
     /// `<plugin>.<id>`, interned: how the app's lists name it.
     pub key: &'static str,
+    /// Precomputed SipHash fingerprint of `spec`'s JSON encoding for the three synced kinds
+    /// (`CodeBlockActionSpec`, `ThemeSpec`, `McpToolSpec`), or `0` for all other kinds so
+    /// change detection hashes them in O(1) without pulling `Serialize` for unused specs.
+    pub fp: u64,
 }
 
 impl<S> Contrib<S> {
@@ -62,6 +70,7 @@ pub struct Contribs {
     pub popovers: Vec<Contrib<spec::PopoverSpec>>,
     pub mcp_tools: Vec<Contrib<spec::McpToolSpec>>,
     pub windows: Vec<Contrib<spec::WindowSpec>>,
+    pub mention_providers: Vec<Contrib<spec::MentionProviderSpec>>,
 }
 
 /// Which half may add contribution `kind` (the contract's `halves`).
@@ -106,15 +115,17 @@ impl Contribs {
             K::Popover => push(ctx, &mut self.popovers, obj, key, warn),
             K::McpTool => push(ctx, &mut self.mcp_tools, obj, key, warn),
             K::Window => push(ctx, &mut self.windows, obj, key, warn),
+            K::MentionProvider => push(ctx, &mut self.mention_providers, obj, key, warn),
         }
     }
 
     /// Takes contribution `kind`/`id` out (`Contribution.Withdraw`). True when it was there.
     pub fn withdraw(&mut self, kind: ContributionKind, id: &str) -> bool {
         use ContributionKind as K;
+        #[inline(never)]
         fn drop_id<S>(list: &mut Vec<Contrib<S>>, id: &str, of: impl Fn(&S) -> &str) -> bool {
             let before = list.len();
-            list.retain(|c| of(&c.spec) != id);
+            list.retain(|c| str_ne(of(&c.spec), id));
             list.len() != before
         }
         match kind {
@@ -137,32 +148,138 @@ impl Contribs {
             K::Popover => drop_id(&mut self.popovers, id, |s| &s.id),
             K::McpTool => drop_id(&mut self.mcp_tools, id, |s| &s.name),
             K::Window => drop_id(&mut self.windows, id, |s| &s.id),
+            K::MentionProvider => drop_id(&mut self.mention_providers, id, |s| &s.id),
         }
     }
 }
 
-/// Decodes `obj` as `S` (calling `warn` per unknown key), keeps its functions, and replaces any
-/// earlier contribution with the same key.
-fn push<S: DeserializeOwned + Record>(
-    ctx: &mut HostCtx<'_>,
-    list: &mut Vec<Contrib<S>>,
+#[inline(never)]
+fn str_ne(a: &str, b: &str) -> bool {
+    a != b
+}
+
+/// Decodes a contribution spec via `&serde_json::Value` so `contribs::push` and
+/// `dormant::contribs_of` share one non-inlined `Deserialize` monomorphization per spec type.
+#[inline(never)]
+pub(crate) fn decode_spec<S: DeserializeOwned>(
+    value: &serde_json::Value,
+) -> Result<S, serde_json::Error> {
+    S::deserialize(value)
+}
+
+/// Streaming `std::io::Write` sink over [`DefaultHasher`] so `opencode_kit::json::to_writer_dyn`
+/// fingerprints `#[non_exhaustive]` contract specs with zero intermediate buffer allocation while
+/// staying automatically complete as `contract.json` adds fields.
+struct HashWriter<'a>(&'a mut DefaultHasher);
+
+impl Write for HashWriter<'_> {
+    #[inline]
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        Hasher::write(self.0, buf);
+        Ok(buf.len())
+    }
+
+    #[inline]
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+/// Computes a deterministic SipHash fingerprint of `spec`'s JSON encoding so
+/// `contribs::push` and `dormant::contribs_of` share one non-inlined `Serialize` monomorphization
+/// per synced spec type and produce identical fingerprints for equal decoded specs.
+#[inline(never)]
+fn spec_fp<S: Serialize>(spec: &S) -> u64 {
+    let mut h = DefaultHasher::new();
+    let ok = opencode_kit::json::to_writer_dyn(&mut HashWriter(&mut h), spec).is_ok();
+    ok.hash(&mut h);
+    0xffu8.hash(&mut h);
+    h.finish()
+}
+
+/// Compile-time fingerprint hook for contribution specs.
+///
+/// Only the three kinds inspected by `contrib::sync` (`CodeBlockActionSpec`, `ThemeSpec`,
+/// `McpToolSpec`) serialize and hash their decoded spec; the remaining 17 return `0` without a
+/// `Serialize` bound so `app_bg.wasm` does not pull unused serializers.
+pub(crate) trait ContribSpecFp {
+    fn fingerprint(&self) -> u64 {
+        0
+    }
+}
+
+macro_rules! impl_fp {
+    ($($t:ty),* $(,)?) => {
+        $(
+            impl ContribSpecFp for $t {
+                fn fingerprint(&self) -> u64 {
+                    spec_fp(self)
+                }
+            }
+        )*
+    };
+}
+
+macro_rules! no_fp {
+    ($($t:ty),* $(,)?) => {
+        $(impl ContribSpecFp for $t {})*
+    };
+}
+
+impl_fp!(spec::CodeBlockActionSpec, spec::ThemeSpec, spec::McpToolSpec);
+no_fp!(
+    spec::CommandSpec,
+    spec::PanelSpec,
+    spec::SettingSpec,
+    spec::SettingsPageSpec,
+    spec::MenuItemSpec,
+    spec::MenubarItemSpec,
+    spec::LinkHandlerSpec,
+    spec::TitlebarItemSpec,
+    spec::ComposerPillSpec,
+    spec::CodeBlockSpec,
+    spec::SlotSpec,
+    spec::FileViewerSpec,
+    spec::ServerSourceSpec,
+    spec::DialogSpec,
+    spec::PopoverSpec,
+    spec::WindowSpec,
+    spec::MentionProviderSpec,
+);
+
+#[cold]
+#[inline(never)]
+fn warn_unknown_key(type_name: &str, name: &str, warn: &dyn Fn(&str)) {
+    warn(&format!("{type_name}: unknown key {name:?}"));
+}
+
+#[inline(never)]
+fn prepare_spec_json(
+    ctx: &HostCtx<'_>,
     obj: Val,
-    key: &'static str,
+    type_name: &'static str,
+    knows: fn(&str) -> bool,
     warn: &dyn Fn(&str),
-) -> JsResult<()> {
+) -> serde_json::Value {
     let data = Data::from_val(ctx, obj);
     if let Data::Map(fields) = &data {
-        for name in fields.keys().filter(|k| !S::knows(k)) {
-            warn(&format!("{}: unknown key {name:?}", S::NAME));
+        for name in fields.keys().filter(|k| !knows(k)) {
+            warn_unknown_key(type_name, name, warn);
         }
     }
-    let spec: S = data
-        .decode()
-        .map_err(|e| JsError::runtime(format!("{}: {e}", S::NAME)))?;
+    data.to_json()
+}
+
+#[inline(never)]
+fn pin_callbacks(
+    ctx: &mut HostCtx<'_>,
+    obj: Val,
+    callbacks: &[&'static str],
+) -> BTreeMap<&'static str, JsFn> {
     let mut fns = BTreeMap::new();
     // A key that takes a value or a function (`enabled`) keeps only a function here; its value
     // decoded into the spec.
-    for &name in S::CALLBACKS {
+    for &name in callbacks {
         let k = ctx.key(name);
         if let Some(v) = ctx.obj_get(obj, k)
             && let Some(f) = JsFn::pin(ctx, v)
@@ -170,8 +287,28 @@ fn push<S: DeserializeOwned + Record>(
             fns.insert(name, f);
         }
     }
-    list.retain(|c| c.key != key);
-    list.push(Contrib { spec, fns, key });
+    fns
+}
+
+/// Decodes `obj` as `S` (calling `warn` per unknown key), caches its synced spec fingerprint,
+/// keeps its functions, and replaces any earlier contribution with the same key.
+#[inline(never)]
+fn push<S: DeserializeOwned + ContribSpecFp + Record>(
+    ctx: &mut HostCtx<'_>,
+    list: &mut Vec<Contrib<S>>,
+    obj: Val,
+    key: &'static str,
+    warn: &dyn Fn(&str),
+) -> JsResult<()> {
+    let decoded = {
+        let json = prepare_spec_json(ctx, obj, S::NAME, S::knows, warn);
+        decode_spec::<S>(&json)
+    };
+    let spec = decoded.map_err(|e| crate::js::decode_err(S::NAME, e))?;
+    let fp = spec.fingerprint();
+    let fns = pin_callbacks(ctx, obj, S::CALLBACKS);
+    list.retain(|c| str_ne(c.key, key));
+    list.push(Contrib { spec, fns, key, fp });
     Ok(())
 }
 

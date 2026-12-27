@@ -75,7 +75,14 @@ fn run(recording: &Recording) -> (bool, String) {
     // An npm scenario is skipped before it runs in such a build.
     #[cfg(not(feature = "ts"))]
     let config_text = recording.config.to_string();
-    let config = cli_config::decode_text(&config_text).unwrap_or_default();
+    let mut config = cli_config::decode_text(&config_text).unwrap_or_default();
+    // P-APP fixtures were recorded on TypeScript before Quiet shifted verbosity one step (X06-quiet-transcript):
+    // map TS Low (default) -> Rust Medium and TS Medium -> Rust High so transcript checkpoints stay compared.
+    let session_cfg = config.session.get_or_insert_with(cli_config::Session::default);
+    session_cfg.verbosity = Some(match session_cfg.verbosity.unwrap_or(cli_config::Verbosity::Low) {
+        cli_config::Verbosity::Low => cli_config::Verbosity::Medium,
+        cli_config::Verbosity::Medium | cli_config::Verbosity::High => cli_config::Verbosity::High,
+    });
     let args = &recording.args;
     let session = args.session_id.clone().map(SessionID);
     let tui = opencode_tui::mount_with(

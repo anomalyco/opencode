@@ -30,6 +30,7 @@ const u32 = () => {
 };
 const s33 = () => { let byte; do { byte = bytes[p++]; } while (byte & 0x80); };
 const leb = (n) => { const out = []; do { let b = n & 0x7f; n = Math.floor(n / 128); if (n) b |= 0x80; out.push(b); } while (n); return out; };
+const writeLeb = (buf, pos, n) => { do { let b = n & 0x7f; n >>>= 7; if (n) b |= 0x80; buf[pos++] = b; } while (n); return pos; };
 const name = () => { const n = u32(); const s = bytes.toString('utf8', p, p + n); p += n; return s; };
 const limits = () => { const flags = bytes[p++]; u32(); if (flags & 1) u32(); };
 
@@ -103,24 +104,52 @@ function resolve() {
   const functionSection = find(3);
   if (functionSection) { p = functionSection.start; for (let n = u32(), i = 0; i < n; i++) funcTypes.push(u32()); }
   const tableSection = find(4);
-  if (!tableSection || !find(7) || !find(9)) return skip('no table, export or element section to add to');
-  if (bytes.includes(Buffer.from('\u0006__warm'))) return skip('the module already has its warming table');
+  const exportSection = find(7);
+  if (!tableSection || !exportSection || !find(9)) return skip('no table, export or element section to add to');
+  p = exportSection.start;
+  for (let n = u32(), i = 0; i < n; i++) {
+    const len = u32();
+    if (len === 6 && bytes.toString('utf8', p, p + 6) === '__warm') return skip('the module already has its warming table');
+    p += len + 1;
+    u32();
+  }
   p = tableSection.start;
   tables += u32();
   // The functions' names and the stack pointer's global.
   const nameSection = find(0, 'name');
   if (!nameSection) return skip('no name section');
+  const wanted = new Map();
+  for (const lane of lanes) {
+    for (const key of lane) {
+      if (!/^[0-9a-f]{16}$/.test(key)) continue;
+      const hi = Number.parseInt(key.slice(0, 8), 16) >>> 0;
+      const lo = Number.parseInt(key.slice(8, 16), 16) >>> 0;
+      const entry = wanted.get(hi);
+      if (!entry) wanted.set(hi, { lo, key });
+      else if (!Array.isArray(entry)) { if (entry.lo !== lo) wanted.set(hi, [entry, { lo, key }]); }
+      else if (!entry.some(item => item.lo === lo)) entry.push({ lo, key });
+    }
+  }
   const byName = new Map();
   let stackPointer = -1;
   p = nameSection.start;
   name();
   while (p < nameSection.end) {
     const sub = bytes[p++], size = u32(), end = p + size;
-    if (sub === 1 || sub === 7) {
+    if (sub === 1 && wanted.size) {
       for (let n = u32(), i = 0; i < n; i++) {
-        const index = u32(), label = name();
-        if (sub === 7 && label === '__stack_pointer') stackPointer = index;
-        if (sub === 1) { const key = plain(label); byName.set(key, [...(byName.get(key) ?? []), index]); }
+        const index = u32(), len = u32(), start = p;
+        p += len;
+        const key = plain(start, p, wanted);
+        if (!key) continue;
+        const list = byName.get(key);
+        if (list) list.push(index);
+        else byName.set(key, [index]);
+      }
+    } else if (sub === 7) {
+      for (let n = u32(), i = 0; i < n; i++) {
+        const index = u32();
+        if (name() === '__stack_pointer') stackPointer = index;
       }
     }
     p = end;
@@ -139,13 +168,50 @@ function resolve() {
   return { lanes: resolved, missing, tables, stackPointer, signatures: resolved.flat().map(i => types[funcTypes[i]]) };
 }
 
+function isHex(c) {
+  return (c >= 0x30 && c <= 0x39) || (c >= 0x61 && c <= 0x66);
+}
+
+function matchKey(a, b, wanted) {
+  const entry = wanted.get(a >>> 0);
+  if (!entry) return undefined;
+  const lo = b >>> 0;
+  if (!Array.isArray(entry)) return entry.lo === lo ? entry.key : undefined;
+  for (const item of entry) if (item.lo === lo) return item.key;
+  return undefined;
+}
+
+function plainString(label, wanted) {
+  let a = 0x811c9dc5, b = 0x01000193 ^ 0x5bd1e995;
+  for (let i = 0; i < label.length; i++) {
+    const c = label.charCodeAt(i);
+    if (c === 0x5b && i + 17 < label.length && label.charCodeAt(i + 17) === 0x5d) {
+      let k = 1;
+      while (k <= 16 && isHex(label.charCodeAt(i + k))) k++;
+      if (k > 16) { i += 17; continue; }
+    }
+    a = Math.imul(a ^ c, 0x01000193);
+    b = Math.imul(b ^ c, 0x01000193 + 2);
+  }
+  return matchKey(a, b, wanted);
+}
+
 // A function's key: two 32-bit FNV-1a hashes of its name without its crates' disambiguating hashes
 // (`[0123456789abcdef]`), so a key holds while those change.
-function plain(label) {
-  const name = label.replace(/\[[0-9a-f]{16}\]/g, '');
+function plain(start, end, wanted) {
   let a = 0x811c9dc5, b = 0x01000193 ^ 0x5bd1e995;
-  for (let i = 0; i < name.length; i++) { const c = name.charCodeAt(i); a = Math.imul(a ^ c, 0x01000193); b = Math.imul(b ^ c, 0x01000193 + 2); }
-  return (a >>> 0).toString(16).padStart(8, '0') + (b >>> 0).toString(16).padStart(8, '0');
+  for (let i = start; i < end; i++) {
+    const c = bytes[i];
+    if (c >= 0x80) return plainString(bytes.toString('utf8', start, end), wanted);
+    if (c === 0x5b && i + 17 < end && bytes[i + 17] === 0x5d) {
+      let k = 1;
+      while (k <= 16 && isHex(bytes[i + k])) k++;
+      if (k > 16) { i += 17; continue; }
+    }
+    a = Math.imul(a ^ c, 0x01000193);
+    b = Math.imul(b ^ c, 0x01000193 + 2);
+  }
+  return matchKey(a, b, wanted);
 }
 
 function rebuild(warm) {
@@ -158,14 +224,23 @@ function rebuild(warm) {
   const extend = (s, added, entries) => {
     p = s.start;
     const count = u32();
-    section(s.id, Buffer.from(leb(count + added)), bytes.subarray(p, s.end), Buffer.from(entries));
+    section(s.id, Buffer.from(leb(count + added)), bytes.subarray(p, s.end), entries instanceof Uint8Array ? entries : Buffer.from(entries));
   };
   const str = (s) => { const b = [...Buffer.from(s)]; return [...leb(b.length), ...b]; };
   const all = warm?.lanes.flat() ?? [];
   for (const s of sections) {
     if (s.id === 0 && (s.custom === 'name' || s.custom === 'producers') && !keepNames) continue;
     if (warm && s.id === 4) { extend(s, 1, [0x70, 0x01, ...leb(all.length), ...leb(all.length)]); continue; }
-    if (warm && s.id === 9) { extend(s, 1, [0x02, ...leb(warm.tables), 0x41, 0x00, 0x0b, 0x00, ...leb(all.length), ...all.flatMap(leb)]); continue; }
+    if (warm && s.id === 9) {
+      const elem = new Uint8Array(15 + all.length * 5);
+      elem[0] = 0x02;
+      let pos = writeLeb(elem, 1, warm.tables);
+      elem[pos++] = 0x41; elem[pos++] = 0x00; elem[pos++] = 0x0b; elem[pos++] = 0x00;
+      pos = writeLeb(elem, pos, all.length);
+      for (const index of all) pos = writeLeb(elem, pos, index);
+      extend(s, 1, elem.subarray(0, pos));
+      continue;
+    }
     if (warm && s.id === 7) { extend(s, 2, [...str('__warm'), 0x01, ...leb(warm.tables), ...str('__warm_sp'), 0x03, ...leb(warm.stackPointer)]); continue; }
     out.push(bytes.subarray(s.head, s.end));
   }

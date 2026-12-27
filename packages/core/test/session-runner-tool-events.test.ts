@@ -457,12 +457,16 @@ it.effect("batches text deltas and flushes pending text before the terminal even
       { discard: true },
     )
 
-    expect(published.filter((event) => event.type === "session.text.delta")).toHaveLength(0)
+    // The leading chunk publishes without waiting for the interval; the rest batch behind it.
+    expect(published.filter((event) => event.type === "session.text.delta").map((event) => event.data)).toMatchObject([
+      { delta: "one" },
+    ])
     yield* TestClock.adjust("99 millis")
-    expect(published.filter((event) => event.type === "session.text.delta")).toHaveLength(0)
+    expect(published.filter((event) => event.type === "session.text.delta")).toHaveLength(1)
     yield* TestClock.adjust("1 millis")
     expect(published.filter((event) => event.type === "session.text.delta").map((event) => event.data)).toMatchObject([
-      { delta: "one two three" },
+      { delta: "one" },
+      { delta: " two three" },
     ])
 
     yield* publisher.publish(StreamEvent.textDelta({ id: "text", text: " four" }))
@@ -522,11 +526,18 @@ it.effect("retains new chunks and orders text-end behind an in-flight timer publ
   Effect.gen(function* () {
     const entered = yield* Deferred.make<void>()
     const release = yield* Deferred.make<void>()
+    let deltas = 0
     const { published, publisher } = capture("anthropic", {
-      beforeTextDelta: Deferred.succeed(entered, undefined).pipe(Effect.andThen(Deferred.await(release))),
+      // Let the leading chunk through, then hold the timer's publication.
+      beforeTextDelta: Effect.suspend(() =>
+        ++deltas === 1
+          ? Effect.void
+          : Deferred.succeed(entered, undefined).pipe(Effect.andThen(Deferred.await(release))),
+      ),
     })
     yield* publisher.publish(StreamEvent.textStart({ id: "text" }))
-    yield* publisher.publish(StreamEvent.textDelta({ id: "text", text: "comm" }))
+    yield* publisher.publish(StreamEvent.textDelta({ id: "text", text: "co" }))
+    yield* publisher.publish(StreamEvent.textDelta({ id: "text", text: "mm" }))
     yield* TestClock.adjust("100 millis")
     yield* Deferred.await(entered)
     yield* publisher.publish(StreamEvent.textDelta({ id: "text", text: "and." }))
@@ -536,8 +547,9 @@ it.effect("retains new chunks and orders text-end behind an in-flight timer publ
     expect(published.some((event) => event.type === "session.text.ended.1")).toBe(false)
     yield* Deferred.succeed(release, undefined)
     yield* Fiber.join(ending)
-    expect(published.slice(-3)).toMatchObject([
-      { type: "session.text.delta", data: { delta: "comm" } },
+    expect(published.slice(-4)).toMatchObject([
+      { type: "session.text.delta", data: { delta: "co" } },
+      { type: "session.text.delta", data: { delta: "mm" } },
       { type: "session.text.delta", data: { delta: "and." } },
       { type: "session.text.ended.1", data: { text: "command." } },
     ])

@@ -12,6 +12,20 @@ pub struct RowSpec {
     pub streaming: bool,
 }
 
+impl RowSpec {
+    /// Whether this row starts an assistant reply (carrying the assistive-only `h3` heading).
+    #[inline]
+    pub(super) fn is_reply_head(&self) -> bool {
+        match &self.content {
+            RowContent::Turn { detail, .. } => detail.reply_head,
+            RowContent::TurnText { reply_head, .. } | RowContent::Error { reply_head, .. } => {
+                *reply_head
+            }
+            _ => false,
+        }
+    }
+}
+
 /// Cold payload for [`RowContent::Turn`], boxed so non-turn rows (`User`, `TurnText`,
 /// `TurnFooter`, `Error`, `Notice`) never pay for turn metadata.
 #[derive(Clone, PartialEq)]
@@ -21,6 +35,8 @@ pub struct TurnRow {
     pub kind: TurnRowKind,
     pub live: bool,
     pub shimmers: bool,
+    pub(crate) has_mcp_app: bool,
+    pub(crate) reply_head: bool,
 }
 
 /// Cold payload for [`RowContent::TurnTail`] (at most one per active session).
@@ -81,7 +97,11 @@ pub enum RowContent {
     /// the notice it shows as once delivered, under the same row key, and the room over it.
     PendingNotice(Box<str>, bool, f32),
     /// The turn's last step's error. A retry the server waits to try shows in the turn's tail.
-    Error { message: usize, pt: f32 },
+    Error {
+        message: usize,
+        pt: f32,
+        reply_head: bool,
+    },
     Compaction {
         message: u32,
         piece: crate::compaction::Piece,
@@ -91,10 +111,13 @@ pub enum RowContent {
     CompactionQueued(Run),
     /// Between a stopped step and the steps the run went on with: Interrupted.
     TurnDivider(Run),
+    /// Persistent clickable `"Forked from <title>"` breadcrumb at a forked session's divergence.
+    ForkOrigin(Run),
     TurnText {
         message: usize,
         part: usize,
         live: bool,
+        reply_head: bool,
         pt: f32,
     },
     /// Block `detail.block` of the turn in messages `start..end`, and its place in the rhythm from
@@ -198,9 +221,6 @@ pub enum TurnRowKind {
         loc: turns::Loc,
     },
     Question {
-        loc: turns::Loc,
-    },
-    Secret {
         loc: turns::Loc,
     },
     Thought {

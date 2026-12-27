@@ -34,6 +34,7 @@
   {"keys":["escape"]},
   {"checkpoint":"closed","until":"A photo.","fixture":"RM/viewer/closed"}
  ],
+ "deviation": "RM-session-asset",
  "requests": {
   "writes": [],
   "reads": [

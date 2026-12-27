@@ -6,12 +6,15 @@
 //! shader, say). Each pick says which it is in a toast, so a screenshot names its renderer, and
 //! the palette's Cycle text rendering steps through every choice that draws.
 
+#![forbid(unsafe_code)]
+
 use rune::machine::Effects;
 use rune::{FontSmoothing, SmoothingSupport, Tx};
 
-use crate::App;
-
 pub use opencode_feature_settings::TextRenderer;
+
+pub use super::adapter::text_rendering_poll as poll;
+use super::host::{self, AppearanceHost};
 
 /// Which mode the windows draw for the saved choice.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -83,17 +86,18 @@ fn resolve(choice: TextRenderer) -> Rendering {
 
 /// Draws this window's text as Appearance › Text rendering says; Rune redraws only when the
 /// mode changes.
-pub fn poll(s: &mut App, tx: &mut Tx) {
+pub(super) fn poll_host(host: &mut dyn AppearanceHost, tx: &mut Tx) {
     // Every poll comes here: the state is written only when the choice resolves differently.
-    if resolve(s.settings.text_renderer) != *s.appearance_state.text_rendering {
-        let effects = s.appearance_state.text_rendering.step(RenderingEvent::Poll(s.settings.text_renderer));
-        s.apply_rendering(effects);
+    let choice = host.settings().text_renderer;
+    if resolve(choice) != host.text_rendering() {
+        let effects = host.text_rendering_mut().step(RenderingEvent::Poll(choice));
+        apply_rendering(host, effects);
     }
     let (mode, name) = match measured() {
         Some(forced) => forced,
-        None => (s.appearance_state.text_rendering.mode(), s.settings.text_renderer.name()),
+        None => (host.text_rendering().mode(), host.settings().text_renderer.name()),
     };
-    crate::launch::trace::renderer(name);
+    host.trace_text_renderer(name);
     tx.set_font_smoothing(mode);
 }
 
@@ -103,7 +107,7 @@ pub fn poll(s: &mut App, tx: &mut Tx) {
 fn measured() -> Option<(FontSmoothing, &'static str)> {
     static FORCED: std::sync::OnceLock<Option<(FontSmoothing, &'static str)>> = std::sync::OnceLock::new();
     *FORCED.get_or_init(|| {
-        Some(match crate::arg("--font-smoothing")?.as_str() {
+        Some(match super::cli_arg("--font-smoothing")?.as_str() {
             "original" => (FontSmoothing::Off, "original"),
             "classic" => (FontSmoothing::DirectWrite, "classic"),
             "windfoil-chromium" => (FontSmoothing::WindfoilChromium, "windfoil-chromium"),
@@ -113,20 +117,20 @@ fn measured() -> Option<(FontSmoothing, &'static str)> {
     })
 }
 
-impl App {
-    /// Saves Text rendering and says which it is in a toast; [`poll`] redraws with it.
-    pub fn set_text_renderer(&mut self, r: TextRenderer) {
-        self.change_settings(|s| s.text_renderer = r);
-        let effects = self.appearance_state.text_rendering.step(RenderingEvent::Pick(r));
-        self.apply_rendering(effects);
-    }
+/// Saves Text rendering and says which it is in a toast; [`poll`] redraws with it.
+pub(super) fn set_text_renderer_host(host: &mut dyn AppearanceHost, r: TextRenderer) {
+    host::change_settings(host, |s| s.text_renderer = r);
+    let effects = host.text_rendering_mut().step(RenderingEvent::Pick(r));
+    apply_rendering(host, effects);
+}
 
-    fn apply_rendering(&mut self, effects: Effects<RenderingEffect>) {
-        for e in effects {
-            match e {
-                RenderingEffect::Announce(name) => crate::status_toast::say(self, opencode_i18n::t!("rune.textRendering.toast", name = name), ""),
-                RenderingEffect::Log(line) => eprintln!("{line}"),
+fn apply_rendering(host: &mut dyn AppearanceHost, effects: Effects<RenderingEffect>) {
+    for e in effects {
+        match e {
+            RenderingEffect::Announce(name) => {
+                host.announce_text_renderer(opencode_i18n::t!("rune.textRendering.toast", name = name));
             }
+            RenderingEffect::Log(line) => eprintln!("{line}"),
         }
     }
 }

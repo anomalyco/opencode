@@ -5,6 +5,7 @@
 
 use rune::{Anim, Curve, Cursor, El, Easing, PointerEvent, Transition, Tx, el, row, text};
 use opencode_ui::palette::Pal;
+use opencode_ui::virtual_key::with_u64_key;
 
 use super::lodger::{HOLE, Stage};
 use super::wordmark::{self, Grip, State};
@@ -234,7 +235,7 @@ fn over_parts(s: &dyn EggHost, p: &Pal) -> Option<(El, El)> {
     let css = || Anim::new(Curve::tween(0.3, Easing::cubic(0.4, 0.0, 0.2, 1.0)));
     let pills = (0..super::brick::machine::LIVES - 1).map(|i| {
         let left = i < g.spares;
-        el().key(format!("egg-spare-{i}")).size(20.0, 6.0).radius(3.0).fill(p.icon_faint)
+        with_u64_key("egg-spare-", u64::from(i), |k| el().key(k)).size(20.0, 6.0).radius(3.0).fill(p.icon_faint)
             .opacity(if left { 1.0 } else { 0.0 }).offset(0.0, if left { 0.0 } else { 4.0 })
             .opacity_motion(css()).offset_motion(css())
     });

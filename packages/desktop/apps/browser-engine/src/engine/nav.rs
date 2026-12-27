@@ -116,10 +116,7 @@ impl EngineManager {
                     let _ = ring.step(crate::dmabuf_frames::Event::Released);
                 }
                 #[cfg(target_os = "macos")]
-                crate::frame_crop::step_repaint(
-                    &mut t.frames.lock().unwrap(),
-                    crate::frame_crop::RepaintEvent::Cleared,
-                );
+                t.frames.lock().unwrap_or_else(|e| e.into_inner()).clear();
                 if !tab_lifecycle && t.render_mode.is_awake() {
                     t.host.invalidate(PaintElementType::default());
                 }

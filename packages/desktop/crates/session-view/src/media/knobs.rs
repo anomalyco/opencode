@@ -34,9 +34,9 @@ pub const TURN: Knob = Knob::choice("Gallery at the end of the turn", &["Off", "
     .about("Show a gallery of all files the turn named above its footer")
     .hints(&["Off", "On"]);
 
-pub const LIMIT: Knob = Knob::choice("Files shown", &["2", "3", "4", "6", "All"], 2)
+pub const LIMIT: Knob = Knob::choice("Files shown", &["2", "3", "4", "6"], 3)
     .about("Maximum files a gallery shows before folding the rest behind +N")
-    .hints(&["2", "3", "4", "6", "All"]);
+    .hints(&["2", "3", "4", "6"]);
 
 pub const DEDUPE: Knob = Knob::choice(
     "A file shown twice",
@@ -64,7 +64,7 @@ pub struct Config {
     pub enabled: bool,
     pub placement: Placement,
     pub turn: bool,
-    pub limit: Option<usize>,
+    pub limit: usize,
     pub dedupe: Dedupe,
     pub strip: Strip,
     pub lookup: bool,
@@ -81,11 +81,10 @@ impl Config {
         };
         let turn = k.get(&TURN) > 0.5;
         let limit = match k.get(&LIMIT).round() as usize {
-            0 => Some(2),
-            1 => Some(3),
-            2 => Some(4),
-            3 => Some(6),
-            _ => None,
+            0 => 2,
+            1 => 3,
+            2 => 4,
+            _ => 6,
         };
         let dedupe = match k.get(&DEDUPE).round() as usize {
             1 => Dedupe::Reply,

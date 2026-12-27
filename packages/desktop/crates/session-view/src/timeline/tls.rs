@@ -15,8 +15,8 @@ use crate::turns;
 
 /// Approximate UI-thread owned heap bytes retained across timeline TLS caches
 /// (`projection::SESSIONS`, `turn_cache::TURNS`, `group_hash::CACHE`, `stamp_cache::CACHE`,
-/// `row_height::TEXT_SCANS` + `EST_CACHE`, `turn_of::TURN_OF`, `pose::STICKY_CACHE`,
-/// `parts::ABS_CACHE`, and `table_fmt::STREAM_CACHE`).
+/// `row_height::TEXT_SCANS` + `EST_CACHE`, `turn_of::TURN_OF`,
+/// `parts::ABS_CACHE`, `table_fmt::STREAM_CACHE`, and `turns::labels::cache::FIT_CACHE`).
 pub fn tls_cache_bytes() -> usize {
     let mut seen_rc = HashSet::new();
     super::projection::cache_bytes(&mut seen_rc)
@@ -25,9 +25,9 @@ pub fn tls_cache_bytes() -> usize {
         .saturating_add(super::stamp_cache::cache_bytes())
         .saturating_add(super::row_height::cache_bytes())
         .saturating_add(super::turn_of_cache_bytes())
-        .saturating_add(super::pose::cache_bytes())
         .saturating_add(super::parts::cache_bytes())
         .saturating_add(crate::table_fmt::cache_bytes())
+        .saturating_add(turns::fit_cache_bytes())
 }
 
 /// Trims timeline TLS caches to active session(s) (`keep_sessions`) and shrinks map capacities.
@@ -39,9 +39,9 @@ pub(crate) fn rest_trim(keep_sessions: Option<&[&str]>, full_rest: bool) {
     super::turn_cache::rest_trim(&kept, full_rest);
     super::row_height::rest_trim(!kept.is_empty(), full_rest);
     super::rest_turn_of(&kept);
-    super::pose::rest_trim(&kept);
     super::parts::rest_trim();
     crate::table_fmt::rest_trim();
+    turns::rest_trim_fit_cache();
 }
 
 /// Active 30-second retention: drops closed/stale sessions from per-session timeline TLS caches
@@ -52,7 +52,6 @@ pub(crate) fn retain_sessions(keep_sessions: &[&str]) {
     super::stamp_cache::rest_trim(&kept, false);
     super::turn_cache::retain_kept(&kept);
     super::rest_turn_of(&kept);
-    super::pose::rest_trim(&kept);
 }
 
 /// Immediately evicts closed or hibernated `session_ids` from all per-session timeline TLS caches.
@@ -65,7 +64,6 @@ pub(crate) fn forget_sessions(session_ids: &[String]) {
     super::group_hash::forget_sessions(session_ids);
     super::stamp_cache::forget_sessions(session_ids);
     super::forget_turn_of(session_ids);
-    super::pose::forget_sessions(session_ids);
 }
 
 pub(super) fn rc_rows_bytes(chunk: &Rc<[RowSpec]>, seen_rc: &mut HashSet<usize>) -> usize {
@@ -169,7 +167,7 @@ fn row_spec_heap_bytes(r: &RowSpec, seen_rc: &mut HashSet<usize>) -> usize {
                 | TurnRowKind::Thought { group, .. }
                 | TurnRowKind::Calls { group, .. } => rc_locs_bytes(group, seen_rc),
                 TurnRowKind::Fallback { fold } => fold.as_deref().map_or(0, str::len),
-                TurnRowKind::Subagent { .. } | TurnRowKind::Question { .. } | TurnRowKind::Secret { .. } => 0,
+                TurnRowKind::Subagent { .. } | TurnRowKind::Question { .. } => 0,
             };
             std::mem::size_of::<TurnRow>().saturating_add(kind)
         }
@@ -192,6 +190,7 @@ fn row_spec_heap_bytes(r: &RowSpec, seen_rc: &mut HashSet<usize>) -> usize {
         | RowContent::Compaction { .. }
         | RowContent::CompactionQueued(_)
         | RowContent::TurnDivider(_)
+        | RowContent::ForkOrigin(_)
         | RowContent::TurnText { .. }
         | RowContent::TurnFooter { .. } => 0,
     };

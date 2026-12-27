@@ -17,6 +17,10 @@ machine.REMOTE_CHANGE_TIMEOUT = 180;
 machine.TUNNEL_RETRIES = 180;
 machine.TUNNEL_RETRY_DELAY = 1;
 machine.TUNNEL_TIMEOUT = 10;
+machine.SERVER_WAIT_RETRIES = 30;
+machine.SERVER_WAIT_DELAY = 1;
+machine.STALE_CODE_RETRIES = 3;
+machine.ALIVE_CHECK_INTERVAL = 2;
 machine.CODE_TIMEOUT = 15;
 machine.SCREEN_TIMEOUT = 15;
 
@@ -29,6 +33,10 @@ machine.create = function (server, address) {
     return {
         issued: 0,
         server,
+        restarting: false,
+        restartingEnabling: false,
+        restartEpoch: 0,
+        recheckRemote: false,
         address: typeof address === "string" && address.length > 0 ? address : null,
         remote: { status: "pending" },
         screen: { status: "pending" },
@@ -42,7 +50,7 @@ function nextAttempt(s) {
 }
 
 function attemptOf(d) {
-    if (d.status === "tunnel" || d.status === "code") {
+    if (d.status === "tunnel" || d.status === "waiting" || d.status === "code") {
         return d.attempt;
     } else if (d.status === "ready") {
         return d.refreshing ?? null;
@@ -65,6 +73,7 @@ function toDialog(s, out, d) {
         (cur.status === "closed" ||
             cur.status === "unavailable" ||
             cur.status === "turning-on" ||
+            cur.status === "restarting" ||
             cur.status === "failed")
     ) {
         return out;
@@ -74,11 +83,43 @@ function toDialog(s, out, d) {
     return out;
 }
 
-function startTunnel(s, out) {
+function isServiceChanging(s) {
+    return s.remote.status === "changing" || s.restarting;
+}
+
+function isEnabling(s) {
+    return (s.remote.status === "changing" && s.remote.enabled) || (s.restarting && s.restartingEnabling);
+}
+
+function waitForChange(s, out) {
+    return toDialog(s, out, { status: isEnabling(s) ? "turning-on" : "restarting" });
+}
+
+function startTunnel(s, out, delayed, staleRetries) {
     abortDialog(s, out);
     const attempt = nextAttempt(s);
-    s.dialog = { status: "tunnel", attempt, waiting: false, retries: 0 };
-    out.push({ type: "poll-tunnel", attempt, timeout: machine.TUNNEL_TIMEOUT });
+    const stale = staleRetries ?? 0;
+    if (delayed) {
+        s.dialog = { status: "tunnel", attempt, waiting: true, retries: 0, staleRetries: stale };
+        out.push({ type: "wait", kind: "tunnel", attempt, delay: machine.TUNNEL_RETRY_DELAY });
+    } else {
+        s.dialog = { status: "tunnel", attempt, waiting: false, retries: 0, staleRetries: stale };
+        out.push({ type: "poll-tunnel", attempt, timeout: machine.TUNNEL_TIMEOUT });
+    }
+    return out;
+}
+
+function startWait(s, out, address, delayed, staleRetries) {
+    abortDialog(s, out);
+    const attempt = nextAttempt(s);
+    const stale = staleRetries ?? 0;
+    if (delayed) {
+        s.dialog = { status: "waiting", attempt, address, waiting: true, retries: 0, staleRetries: stale };
+        out.push({ type: "wait", kind: "server", attempt, delay: machine.SERVER_WAIT_DELAY });
+    } else {
+        s.dialog = { status: "waiting", attempt, address, waiting: false, retries: 0, staleRetries: stale };
+        out.push({ type: "poll-server", attempt, timeout: machine.TUNNEL_TIMEOUT });
+    }
     return out;
 }
 
@@ -94,6 +135,7 @@ function change(s, out, enabled, restart) {
         return out;
     }
     const attempt = nextAttempt(s);
+    s.recheckRemote = false;
     s.remote = { status: "changing", attempt, enabled, restart, previous };
     out.push({
         type: "set-remote",
@@ -105,11 +147,11 @@ function change(s, out, enabled, restart) {
     return out;
 }
 
-function fetchAddressCode(s, out, address) {
+function fetchCode(s, out, address, pid, tunnel, staleRetries) {
     abortDialog(s, out);
     const attempt = nextAttempt(s);
-    s.dialog = { status: "code", attempt, address };
-    out.push({ type: "fetch-code", attempt, timeout: machine.CODE_TIMEOUT });
+    s.dialog = { status: "code", attempt, address, pid: pid ?? null, staleRetries: staleRetries ?? 0 };
+    out.push({ type: "fetch-code", attempt, address, pid: pid ?? null, tunnel, timeout: machine.CODE_TIMEOUT });
     return out;
 }
 
@@ -120,11 +162,11 @@ function setUp(s, out) {
     } else if (r.status === "failed") {
         return toDialog(s, out, { status: "failed", tunnelFailed: false });
     } else if (r.status === "ready" && r.enabled) {
-        return startTunnel(s, out);
+        return startTunnel(s, out, false, 0);
     } else if (r.status === "ready") {
         return toDialog(s, change(s, out, true, false), { status: "turning-on" });
     }
-    return toDialog(s, out, { status: "turning-on" });
+    return r.status === "changing" ? waitForChange(s, out) : toDialog(s, out, { status: "turning-on" });
 }
 
 // Moves an open dialog to the phase that follows from remote access and the server
@@ -139,14 +181,25 @@ function settle(s, out) {
     if (!s.server) {
         return toDialog(s, out, { status: "unavailable" });
     }
-    if (d.status === "tunnel" || d.status === "code" || d.status === "ready" || d.status === "code-error") {
+    // Changing remote access restarts the local background service and drops its in-memory
+    // pairing codes, so never show or mint a code while a change is in flight.
+    if (isServiceChanging(s)) {
+        return waitForChange(s, out);
+    }
+    if (
+        d.status === "tunnel" ||
+        d.status === "waiting" ||
+        d.status === "code" ||
+        d.status === "ready" ||
+        d.status === "code-error"
+    ) {
         // A chosen address needs only the server.
         if (s.address != null) {
             return out;
         }
         if (r.status === "failed") {
             return toDialog(s, out, { status: "failed", tunnelFailed: false });
-        } else if (r.status === "changing" || (r.status === "ready" && !r.enabled)) {
+        } else if (r.status === "ready" && !r.enabled) {
             return setUp(s, out);
         }
         // Main going away or restarting is a suspension: the code needs only the server.
@@ -155,20 +208,56 @@ function settle(s, out) {
     if (d.status === "failed") {
         if (r.status === "inactive") {
             return toDialog(s, out, { status: "unavailable" });
-        } else if (r.status === "changing") {
-            return toDialog(s, out, { status: "turning-on" });
         } else if (r.status === "failed") {
             return toDialog(s, out, { status: "failed", tunnelFailed: false });
         } else if (r.status === "ready" && r.enabled && !d.tunnelFailed) {
             // A tunnel that never connected waits for Try again, which restarts the service.
-            return startTunnel(s, out);
+            return startTunnel(s, out, false, 0);
         }
         return out;
     }
     if (s.address != null) {
-        return fetchAddressCode(s, out, s.address);
+        return fetchCode(s, out, s.address, null, false, 0);
     }
     return setUp(s, out);
+}
+
+// Discards any displayed QR code or in-flight request after the local service restarted or went down.
+function invalidateDialog(s, out, delayed, staleRetries, nextPid) {
+    const d = s.dialog;
+    if (
+        d.status === "closed" ||
+        d.status === "unavailable" ||
+        d.status === "turning-on" ||
+        d.status === "restarting" ||
+        d.status === "failed"
+    ) {
+        return settle(s, out);
+    }
+    if (!s.server) {
+        return toDialog(s, out, { status: "unavailable" });
+    }
+    if (isServiceChanging(s)) {
+        return waitForChange(s, out);
+    }
+    const stale = staleRetries ?? 0;
+    if (stale >= machine.STALE_CODE_RETRIES) {
+        s.recheckRemote = false;
+        return toDialog(s, out, { status: "code-error", address: s.address ?? addressOf(s) });
+    }
+    if (s.address != null) {
+        if (nextPid != null) {
+            return fetchCode(s, out, s.address, nextPid, false, stale);
+        }
+        return startWait(s, out, s.address, delayed === true, stale);
+    }
+    if (s.remote.status === "failed") {
+        return toDialog(s, out, { status: "failed", tunnelFailed: false });
+    }
+    if (s.remote.status === "ready" && !s.remote.enabled) {
+        return setUp(s, out);
+    }
+    return startTunnel(s, out, delayed === true, stale);
 }
 
 function abortSetting(set, out) {
@@ -188,9 +277,19 @@ function remaining(s, now) {
 machine.remaining = remaining;
 
 function refresh(s) {
+    const d = s.dialog;
     const attempt = nextAttempt(s);
-    s.dialog.refreshing = attempt;
-    return [{ type: "fetch-code", attempt, timeout: machine.CODE_TIMEOUT }];
+    d.refreshing = attempt;
+    return [
+        {
+            type: "fetch-code",
+            attempt,
+            address: d.address,
+            pid: d.pid ?? null,
+            tunnel: s.address == null,
+            timeout: machine.CODE_TIMEOUT,
+        },
+    ];
 }
 
 function currentCode(s, attempt) {
@@ -216,20 +315,31 @@ function readDone(s, which, attempt, enabled) {
     const out = [{ type: "abort", attempt }];
     if (enabled != null) {
         s[which] = { status: "ready", enabled };
+        // A post-restart recheck finding remote access off stops tunnel polling instead of
+        // silently re-enabling what another window or CLI command just turned off.
+        if (which === "remote" && set.recheck && !enabled && s.address == null && s.dialog.status !== "closed") {
+            return toDialog(s, out, { status: "failed", tunnelFailed: false });
+        }
     } else if (set.failures >= machine.REMOTE_READ_RETRIES) {
         s[which] = { status: "failed" };
     } else {
         const a = nextAttempt(s);
-        s[which] = { status: "loading", attempt: a, waiting: true, failures: set.failures + 1 };
+        s[which] = {
+            status: "loading",
+            attempt: a,
+            waiting: true,
+            failures: set.failures + 1,
+            recheck: set.recheck === true,
+        };
         out.push({ type: "wait", kind: which, attempt: a, delay: machine.readDelay(set.failures) });
         return out;
     }
     return which === "remote" ? settle(s, out) : out;
 }
 
-function read(s, which, failures, out) {
+function read(s, which, failures, out, recheck) {
     const a = nextAttempt(s);
-    s[which] = { status: "loading", attempt: a, waiting: false, failures };
+    s[which] = { status: "loading", attempt: a, waiting: false, failures, recheck: recheck === true };
     out.push({
         type: which === "remote" ? "read-remote" : "read-screen",
         attempt: a,
@@ -252,8 +362,73 @@ machine.step = function (s, e) {
         } else {
             s.remote = { status: e.pending ? "pending" : "inactive" };
             s.screen = { status: e.pending ? "pending" : "inactive" };
+            s.restarting = false;
+            s.restartingEnabling = false;
+            s.recheckRemote = false;
         }
         return settle(s, out);
+    } else if (t === "service.changed") {
+        const restarting = e.restarting === true;
+        const enabling = e.enabling === true;
+        const epoch = typeof e.epoch === "number" ? e.epoch : s.restartEpoch;
+        const remote = typeof e.remote === "boolean" ? e.remote : null;
+        const bumped = !e.initial && epoch !== s.restartEpoch;
+        const canSyncRemote =
+            !restarting &&
+            remote != null &&
+            (s.remote.status === "ready" || (bumped && (s.remote.status === "failed" || s.remote.status === "loading")));
+        const remoteChanged = canSyncRemote && (s.remote.status !== "ready" || s.remote.enabled !== remote);
+        const needRecheck = bumped && !restarting && remote == null && s.remote.status === "ready";
+        if (
+            s.restarting === restarting &&
+            s.restartingEnabling === enabling &&
+            s.restartEpoch === epoch &&
+            !remoteChanged &&
+            !needRecheck
+        ) {
+            return [];
+        }
+        const out = [];
+        const wasEnabled = s.remote.status === "ready" ? s.remote.enabled : null;
+        s.restarting = restarting;
+        s.restartingEnabling = enabling;
+        s.restartEpoch = epoch;
+        if (remoteChanged) {
+            abortSetting(s.remote, out);
+            s.remote = { status: "ready", enabled: remote };
+            s.recheckRemote = false;
+        } else if (needRecheck) {
+            s.recheckRemote = false;
+            read(s, "remote", 0, out, true);
+        } else if (bumped && !restarting && remote != null) {
+            s.recheckRemote = false;
+        }
+        const turnedOff =
+            !e.initial &&
+            !restarting &&
+            s.address == null &&
+            s.remote.status === "ready" &&
+            !s.remote.enabled &&
+            ((bumped && remote === false) || (remoteChanged && wasEnabled === true));
+        if (turnedOff && d.status !== "closed") {
+            return toDialog(s, out, { status: "failed", tunnelFailed: false });
+        }
+        return bumped ? invalidateDialog(s, out, false, 0, null) : settle(s, out);
+    } else if (t === "service.restarted") {
+        if (d.status === "code-error") {
+            return [];
+        }
+        const out = [];
+        const nextPid = e.pid ?? null;
+        if (!isServiceChanging(s)) {
+            if (nextPid != null && s.remote.status === "ready") {
+                s.recheckRemote = false;
+                read(s, "remote", 0, out, true);
+            } else if (nextPid == null && s.address == null) {
+                s.recheckRemote = true;
+            }
+        }
+        return invalidateDialog(s, out, e.delayed === true, 0, nextPid);
     } else if (t === "server.changed") {
         if (s.server === e.available) {
             return [];
@@ -269,7 +444,7 @@ machine.step = function (s, e) {
         if (set.status !== "loading" || !set.waiting || set.attempt !== e.attempt) {
             return [];
         }
-        return read(s, e.kind, set.failures, [{ type: "abort", attempt: e.attempt }]);
+        return read(s, e.kind, set.failures, [{ type: "abort", attempt: e.attempt }], set.recheck === true);
     } else if (t === "toggled") {
         const r = s.remote;
         // A change reads the setting before it writes, so the switch also works after a read
@@ -325,6 +500,7 @@ machine.step = function (s, e) {
         }
         return settle(s, out);
     } else if (t === "dialog.closed") {
+        s.recheckRemote = false;
         return toDialog(s, [], { status: "closed" });
     } else if (t === "address.saved") {
         if (d.status === "closed") {
@@ -357,36 +533,102 @@ machine.step = function (s, e) {
         if (d.status !== "tunnel" || d.waiting || d.attempt !== e.attempt) {
             return [];
         }
-        const a = nextAttempt(s);
-        s.dialog = { status: "code", attempt: a, address: e.tunnel };
-        return [
-            { type: "abort", attempt: e.attempt },
-            { type: "fetch-code", attempt: a, timeout: machine.CODE_TIMEOUT },
-        ];
+        s.recheckRemote = false;
+        return fetchCode(s, [], e.tunnel, e.pid ?? null, true, d.staleRetries ?? 0);
     } else if (t === "tunnel.missing") {
         if (d.status !== "tunnel" || d.waiting || d.attempt !== e.attempt) {
             return [];
         }
+        const out = [{ type: "abort", attempt: e.attempt }];
+        if (e.alive && s.recheckRemote) {
+            s.recheckRemote = false;
+            if (s.remote.status === "ready") {
+                read(s, "remote", 0, out, true);
+            }
+        }
         if (d.retries >= machine.TUNNEL_RETRIES) {
             s.dialog = { status: "failed", tunnelFailed: true };
+            return out;
+        }
+        const a = nextAttempt(s);
+        s.dialog = {
+            status: "tunnel",
+            attempt: a,
+            waiting: true,
+            retries: d.retries + 1,
+            staleRetries: d.staleRetries ?? 0,
+        };
+        out.push({ type: "wait", kind: "tunnel", attempt: a, delay: machine.TUNNEL_RETRY_DELAY });
+        return out;
+    } else if (t === "server.ready") {
+        if (d.status !== "waiting" || d.waiting || d.attempt !== e.attempt) {
+            return [];
+        }
+        return fetchCode(s, [], d.address, e.pid ?? null, false, d.staleRetries ?? 0);
+    } else if (t === "server.missing") {
+        if (d.status !== "waiting" || d.waiting || d.attempt !== e.attempt) {
+            return [];
+        }
+        if (d.retries >= machine.SERVER_WAIT_RETRIES) {
+            s.dialog = { status: "code-error", address: d.address };
             return [{ type: "abort", attempt: e.attempt }];
         }
         const a = nextAttempt(s);
-        s.dialog = { status: "tunnel", attempt: a, waiting: true, retries: d.retries + 1 };
+        s.dialog = {
+            status: "waiting",
+            attempt: a,
+            address: d.address,
+            waiting: true,
+            retries: d.retries + 1,
+            staleRetries: d.staleRetries ?? 0,
+        };
         return [
             { type: "abort", attempt: e.attempt },
-            { type: "wait", kind: "tunnel", attempt: a, delay: machine.TUNNEL_RETRY_DELAY },
+            { type: "wait", kind: "server", attempt: a, delay: machine.SERVER_WAIT_DELAY },
+        ];
+    } else if (t === "wait.ended" && e.kind === "server") {
+        if (d.status !== "waiting" || !d.waiting || d.attempt !== e.attempt) {
+            return [];
+        }
+        const a = nextAttempt(s);
+        s.dialog = {
+            status: "waiting",
+            attempt: a,
+            address: d.address,
+            waiting: false,
+            retries: d.retries,
+            staleRetries: d.staleRetries ?? 0,
+        };
+        return [
+            { type: "abort", attempt: e.attempt },
+            { type: "poll-server", attempt: a, timeout: machine.TUNNEL_TIMEOUT },
         ];
     } else if (t === "wait.ended") {
         if (d.status !== "tunnel" || !d.waiting || d.attempt !== e.attempt) {
             return [];
         }
         const a = nextAttempt(s);
-        s.dialog = { status: "tunnel", attempt: a, waiting: false, retries: d.retries };
+        s.dialog = {
+            status: "tunnel",
+            attempt: a,
+            waiting: false,
+            retries: d.retries,
+            staleRetries: d.staleRetries ?? 0,
+        };
         return [
             { type: "abort", attempt: e.attempt },
             { type: "poll-tunnel", attempt: a, timeout: machine.TUNNEL_TIMEOUT },
         ];
+    } else if (t === "code.stale") {
+        if (!currentCode(s, e.attempt)) {
+            return [];
+        }
+        const nextPid = e.pid ?? null;
+        const stale = (d.staleRetries ?? 0) + 1;
+        if (s.address == null && !isServiceChanging(s) && stale < machine.STALE_CODE_RETRIES) {
+            s.recheckRemote = true;
+        }
+        return invalidateDialog(s, [], nextPid == null, stale, nextPid);
     } else if (t === "code.loaded" || t === "code.failed") {
         if (!currentCode(s, e.attempt)) {
             return [];
@@ -403,15 +645,15 @@ machine.step = function (s, e) {
                 url: `${base}/auth/connect/${e.code}`,
                 expiresIn: e.expiresIn,
                 loadedAt: e.now,
+                pid: e.pid ?? null,
                 refreshing: null,
+                staleRetries: 0,
             };
         }
         return [{ type: "abort", attempt: e.attempt }];
     } else if (t === "code.refresh") {
         if (d.status === "code-error") {
-            const a = nextAttempt(s);
-            s.dialog = { status: "code", attempt: a, address: d.address };
-            return [{ type: "fetch-code", attempt: a, timeout: machine.CODE_TIMEOUT }];
+            return fetchCode(s, [], d.address, null, s.address == null, 0);
         } else if (d.status === "ready" && d.refreshing == null) {
             return refresh(s);
         }

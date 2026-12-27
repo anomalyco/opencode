@@ -257,7 +257,13 @@ export default { path: file, sha256: ${JSON.stringify(ripgrep.sha256)} }`
     process.exit(1)
   }
   verifySimulationGraph(simulationInputs)
-  await NativeArch.verify(path.join(outdir, name, "bin", item.os === "win32" ? `${binary}.exe` : binary), item.arch)
+  const executableName = item.os === "win32" ? `${binary}.exe` : binary
+  const binDir = path.join(outdir, name, "bin")
+  // Bun writes external chunk *.map files alongside the compiled binary when splitting + sourcemap are enabled on dev.
+  for (const file of new Bun.Glob("*.map").scanSync({ cwd: binDir })) {
+    await rm(path.join(binDir, file), { force: true })
+  }
+  await NativeArch.verify(path.join(binDir, executableName), item.arch)
 
   await Bun.write(
     path.join(outdir, name, "package.json"),
@@ -269,6 +275,7 @@ export default { path: file, sha256: ${JSON.stringify(ripgrep.sha256)} }`
         repository: { type: "git", url: "git+https://github.com/anomalyco/opencode.git" },
         os: [item.os],
         cpu: [item.arch],
+        files: [`bin/${executableName}`],
       },
       null,
       2,

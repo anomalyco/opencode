@@ -123,13 +123,14 @@ The `providers` object is keyed by the provider ID used in model references, suc
 | --- | --- |
 | `name` | Display name. |
 | `env` | Ordered environment variable names that can provide the credential. |
-| `package` | Runtime provider package. |
+| `package` | Runtime provider package. Custom providers without one (and no `canonical`) use `@opencode/ai/providers/openai-compatible`. |
 | `canonical` | Built-in provider ID whose catalog defaults this provider inherits. |
 | `compatibility` | API quirks shared by every model of this provider. See [Compatibility](/models#compatibility). |
 | `settings` | Typed OpenCode controls and JSON options passed to the runtime package. |
 | `headers` | String-valued HTTP headers added to requests. |
 | `body` | JSON fields merged into request bodies. |
 | `models` | Models to add or override, keyed by the OpenCode model ID. |
+| `discovery` | Read the models from the gateway's model list. See [Gateway model discovery](#gateway-model-discovery). |
 
 ## Endpoint
 
@@ -955,6 +956,54 @@ The configuration key becomes the provider prefix and each `models` key becomes 
 }
 ```
 
+### Gateway model discovery
+
+Instead of listing each model, a custom provider can read them from its gateway with `discovery`. `format` says what
+the gateway answers. Without `path`, the list is read next to the base URL, here
+`https://gateway.example.com/v1/models`:
+
+```jsonc title="opencode.jsonc"
+{
+  "$schema": "https://opencode.ai/config.json",
+  "providers": {
+    "company": {
+      "package": "@opencode/ai/providers/openai-compatible",
+      "settings": { "baseURL": "https://gateway.example.com/v1" },
+      "identity": "acme",
+      "discovery": { "format": "openai" },
+    },
+  },
+}
+```
+
+| `format` | Reads | Default `path` |
+| --- | --- | --- |
+| `openai` | Model IDs from an OpenAI-style list, following `has_more` and `last_id`. | The base URL's path and `/models` |
+| `openrouter` | Also context and output limits, input modalities, tool and reasoning support, and prices, as OpenRouter and Bifrost list them. | The base URL's path and `/models` |
+| `litellm` | LiteLLM's model info, or its plain list when the key can't read model info. | The base URL's path without `/v1`, and `/v1/model/info` |
+
+`path` is the URL path on the base URL's host, not appended to the base URL. It can't point at another host. With
+`"baseURL": "https://gw.example.com/openai/v1"`:
+
+| `discovery` | Model list |
+| --- | --- |
+| `{ "format": "openai" }` | `https://gw.example.com/openai/v1/models` |
+| `{ "format": "litellm" }` | `https://gw.example.com/openai/v1/model/info` |
+| `{ "format": "openai", "path": "/models" }` | `https://gw.example.com/models` |
+| `{ "format": "openai", "path": "/openai/v1/models" }` | `https://gw.example.com/openai/v1/models`, the same as the default |
+
+Discovery authenticates as chat does: the [identity](/enterprise#company-sign-in)'s token, else the key saved in
+`/connect`, the provider's `env` variables or `settings.apiKey`, with the provider's `headers`. What the gateway
+doesn't report comes from the same model on models.dev, looked up by its ID with or without a `provider/` prefix.
+models.dev's embedding and other non-chat models are left out, and so are its prices, since the gateway may charge
+differently. A model nobody describes keeps tool calling on and takes text only. Your `models` entries win over
+discovered values.
+
+The list refreshes every 10 minutes and when the config, key or sign-in changes, and stays as it was while the gateway is
+down. A key the gateway refuses shows as needing a new one in `/connect`, and its discovered models are hidden until a
+new key works. While the identity is signed out, the discovered models are hidden and configured ones stay. The
+`litellm`, `kong`, `portkey` and `bifrost` providers discover their models themselves and ignore `discovery`.
+
 ## LiteLLM
 
 For a team, put the proxy's URL in the [system config](/config#locations) on every machine. Add
@@ -977,6 +1026,19 @@ Each developer then runs `/connect`, selects LiteLLM, and picks **Sign in with L
 sign-in page: your identity provider when LiteLLM has SSO set up, otherwise LiteLLM's username and password. After
 signing in, they pick a team and approve. OpenCode lists the models that user and team can use, and renews the
 sign-in by itself, so nobody pastes a key or signs in daily. Removing the connection signs it out on the proxy too.
+
+To use several proxies in the same session, give each proxy a provider ID and set its `canonical` to `litellm`.
+
+```jsonc title="opencode.jsonc"
+{
+  "providers": {
+    "staging": { "canonical": "litellm", "settings": { "baseURL": "https://staging.example.com" } },
+    "production": { "canonical": "litellm", "settings": { "baseURL": "https://production.example.com" } },
+  },
+}
+```
+
+Connect to each provider separately in `/connect`. A model named `coder` on both proxies appears as `staging/coder` and `production/coder`. Signing out of either provider leaves the other connected.
 
 To have people sign in with your company's identity provider instead, through LiteLLM's JWT auth, see
 [AI gateways](/enterprise#litellm).
@@ -1008,14 +1070,30 @@ set on the provider.
 ```
 
 OpenCode reads the proxy's `/v1/model/info` and adds its chat models with their context and output limits, tool calling,
-image and PDF input, reasoning efforts, and prices. Embedding, image, audio and other non-chat models are left out. Tools
-and images stay off for a model unless LiteLLM reports them. Claude models get Anthropic prompt-cache breakpoints. When a
-model name has several deployments, OpenCode uses the smallest limits among them. A key that may not read model info
-falls back to `/v1/models`, which gives limits but no capabilities, so models you list under `models` keep their own.
-Without a cache price, cached tokens are priced as input. The list refreshes every 10 minutes and when the key or config
-changes, and the last list stays during an outage.
+image and PDF input, reasoning efforts, and prices. Embedding, image, audio and other non-chat models are left out. What
+LiteLLM doesn't report comes from the same model on models.dev, looked up by the model's exposed or upstream ID, without
+copying models.dev's prices. Tools and images stay off only when neither describes the model. Claude models get Anthropic
+prompt-cache breakpoints. When a model name has several deployments, OpenCode uses the smallest limits among them. A key
+that may not read model info falls back to `/v1/models`, which gives limits but no capabilities, so models you list under
+`models` keep their own. Without a cache price, cached tokens are priced as input. The list refreshes every 10 minutes and
+when the key or config changes, and the last list stays during an outage.
 
-Override a discovered model under `models`; your values win and the rest comes from LiteLLM. LiteLLM reports no type
+Reasoning efforts come from the model's metadata. When the model's deployments declare `reasoning_effort_levels`,
+OpenCode offers exactly those, in order, and they win over models.dev, so a proxy advertising `off`, `low`, `high`,
+`xhigh` gets those four rather than a generic `low`, `medium` and `high`.
+
+- When the deployments of one model name disagree, only the levels all of them declare are offered. If only some
+  deployments declare levels, the model offers no effort variants at all, neither models.dev's nor the generic low,
+  medium and high.
+- An empty list offers no effort variants either. Without declared levels, models.dev's efforts apply when it knows
+  the model, and otherwise the generic low, medium and high remain.
+- The model takes `default_reasoning_effort` as its default effort only when every deployment names the same effort
+  among the offered variants, models.dev's and the generic ladder included. The per-deployment `reasoning_effort` in
+  `litellm_params` is not part of this endpoint's answer.
+- A selected variant, or `settings.reasoningEffort` under the model in config, overrides that default.
+- The separate `reasoning_modes` metadata is a different dimension and never becomes an effort choice.
+
+Override a discovered model under `models`; your values win and the rest comes from LiteLLM and models.dev. LiteLLM reports no type
 for some image models, so disable one that shows up as a chat model:
 
 ```jsonc title="opencode.jsonc"

@@ -31,10 +31,10 @@ Her parça paketin bir dışa aktarımıdır. Her parçanın SDK'sı tek `@openc
   "exports": {
     ".": "./src/index.ts",
     "./tui": "./src/tui.tsx",
-    "./gui-experimental": "./dist/gui-experimental.cjs",
+    "./gui-experimental": "./gui/plugin.toml",
     "./rpc": "./src/rpc.ts"
   },
-  "files": ["src", "dist"],
+  "files": ["src", "gui"],
   "dependencies": {
     "@opencode/plugin": "latest"
   }
@@ -45,14 +45,11 @@ Her parça paketin bir dışa aktarımıdır. Her parçanın SDK'sı tek `@openc
   entegrasyonlar, komutlar ve agent'lar ekler. Bkz. [Sunucu](/build/plugins/server) veya Effect API'si için
   [Effect eklentileri](/build/plugins/effect).
 - **TUI** (`./tui`), `@opencode/plugin/tui` ile terminal arayüzünde çalışır. Bkz. [TUI](/build/plugins/cli).
-- **GUI** (`./gui-experimental`), `setup` bölümünü her OpenCode Desktop penceresinde, `main` bölümünü masaüstü
-  uygulamasının ana sürecinde `@opencode/plugin/gui` ile çalıştırır. Bkz. [GUI](/build/plugins/gui).
+- **GUI** (`./gui-experimental`), OpenCode Desktop'ın yüklediği bir `plugin.toml` bildirimi ve CommonJS kaynağıdır. Bkz. [GUI](/build/plugins/gui).
 - **RPC** (`./rpc`), sunucu parçasının uyguladığı ve diğer parçaların ve istemcilerin çağırdığı tipli bir sözleşmedir.
   Bkz. [RPC](/build/plugins/rpc).
 
-Eklentinin `id` değeri sunucu parçasının `Plugin.define` çağrısından gelir. GUI parçası olup sunucu parçası olmayan bir
-paket, paket adını (veya yerel bir dizinin adını) `id` olarak alır. TUI parçası kendi `id` değerini bildirir; GUI parçası
-hiçbirini bildirmez ve eklentinin değerini alır.
+Eklentinin `id` değeri sunucu parçasının `Plugin.define` çağrısından gelir. GUI parçası olup sunucu parçası olmayan bir paket, paket adını (veya yerel bir dizinin adını) `id` olarak alır. TUI parçası kendi `id` değerini bildirir; GUI parçası ise kendi değerini `plugin.toml` dosyasında bildirir.
 
 ## Yükleme
 
@@ -84,9 +81,7 @@ veya başka konumlardaki eklenti dizinlerini yüklemek için onları `opencode.j
 - Tek bir girdi her parçayı yükler. TUI, sunucusunun yüklediği eklentilerin TUI parçalarını yükler ve OpenCode Desktop
   genel `opencode.json(c)` dosyanızdaki eklentilerin GUI parçalarını yükler.
 - Yalnızca TUI parçası olan bir paket bunun yerine [`cli.json`](/cli/plugins) içine girer.
-- `package.json` içinde `name` ve `exports` olan yerel bir eklenti dizini, parçalarını yayımlanmış paket gibi bunlar
-  üzerinden yükler. Bunlar yoksa kökündeki dosya adlarını kullanır: `.ts`, `.tsx` veya `.js` uzantılı `server` (yoksa
-  `index`), `tui` ve `rpc`, ayrıca `gui-experimental.cjs` (veya `.js`).
+- `package.json` içinde `name` ve `exports` olan yerel bir eklenti dizini, parçalarını yayımlanmış paket gibi bunlar üzerinden yükler. Bunlar yoksa kökündeki dosya adlarını kullanır: `.ts`, `.tsx` veya `.js` uzantılı `server` (yoksa `index`), `tui` ve `rpc`, ayrıca GUI parçası için `plugin.toml`.
 - Daha fazla yükleme ve yapılandırma seçeneği için [Eklentileri yapılandırma](/plugins) sayfasına bakın.
 
 ## Yayımlama
@@ -99,8 +94,7 @@ npm publish
 ```
 
 - Diğer eklentilerin ve istemcilerin, uygulama kodunuzu yüklemeden [RPC sözleşmenizi](/build/plugins/rpc) içe aktarabilmesi için `./rpc` giriş noktasını dışa aktarın.
-- GUI paketini yayımlamadan önce derleyin ve `files` üzerinden dahil edin. Bkz.
-  [Paketi derleme](/build/plugins/gui#build-the-bundle).
+- GUI klasörünü `files` üzerinden dahil edin. Bkz. [Paket](/build/plugins/gui#package).
 - Hedeflediğiniz OpenCode sürümüyle uyumlu sürümler kullanın ve yalnızca çalışma alanına bağlanmış bir kopyayı değil,
   kurulu paketi test edin. Daha yeni bir API sözleşmesini benimsediğinizde uyumlu bir eklenti güncellemesi yayımlayın.
 

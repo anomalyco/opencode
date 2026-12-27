@@ -155,7 +155,8 @@ function failed(s, i, reported, detail, failures) {
         code === "platform" ||
         code === "unpublished" ||
         code === "host-key" ||
-        code === "ssh-missing"
+        code === "ssh-missing" ||
+        (code === "service" && command.isPortInUse(detail))
     );
     const retry =
         r.saved !== null &&

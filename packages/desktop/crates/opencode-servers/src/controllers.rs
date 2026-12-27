@@ -93,8 +93,13 @@ pub fn step(state: &mut State, event: Event) -> Effects<Effect> {
             for key in gone {
                 unlisted(state.slot_mut(&key), &key, &mut fx);
             }
+            let mut seen: Vec<ServerKey> = Vec::with_capacity(conns.len());
             for conn in conns {
                 let key = conn.key();
+                if seen.contains(&key) {
+                    continue;
+                }
+                seen.push(key.clone());
                 let credentials = conn.credentials();
                 listed(state.slot_mut(&key), &key, conn, credentials, &mut fx);
             }

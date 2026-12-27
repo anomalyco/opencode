@@ -2,6 +2,10 @@
 //! dock placement, notification kinds, reduce motion, text rendering, bundled font tables,
 //! zoom levels, and Windows shell prompt-mark targets.
 
+use std::borrow::Cow;
+#[cfg(not(target_arch = "wasm32"))]
+use std::sync::OnceLock;
+
 use rune::{FontSmoothing, SmoothingSupport};
 
 pub use opencode_runtime::{DockPlacement, NotifyKind, NotifyKinds, ZOOM_LEVELS, ZOOM_MAX, ZOOM_MIN, step_zoom};
@@ -43,21 +47,19 @@ impl Scheme {
 }
 
 named_enum! {
-    /// Where the tabs live (`settings.json`'s `"tabLayout"`).
+    /// Where the navigation lives, derived from it ([`crate::Settings::effective_tab_layout`]).
     TabLayout {
         /// "Top tabs": a strip in the titlebar. Desktop's default.
         Horizontal => "horizontal", "settings.general.row.interfaceMode.top",
         /// "Side tabs": a list in the sidebar.
         Vertical => "vertical", "settings.general.row.interfaceMode.side",
-        /// "Inbox": the sidebar sorts sessions by what needs you.
-        Inbox => "inbox", "settings.general.row.interfaceMode.inbox",
     } default Horizontal
 }
 
 impl TabLayout {
-    /// Side tabs and Inbox have a sidebar; top tabs have none, so ⇧⌘B does nothing there.
+    /// The side column has a sidebar; top tabs have none, so ⇧⌘B does nothing there.
     pub fn has_sidebar(self) -> bool {
-        matches!(self, Self::Vertical | Self::Inbox)
+        self == Self::Vertical
     }
 }
 
@@ -68,6 +70,77 @@ named_enum! {
         On => "on", "settings.appearance.row.reduceMotion.on",
         Off => "off", "settings.appearance.row.reduceMotion.off",
     } default System
+}
+
+named_enum! {
+    /// Settings › Appearance › Screen reader (`rune.settings`'s `"screenReader"`).
+    ScreenReaderMode {
+        Auto => "auto", "rune.rename.auto",
+        On => "on", "settings.appearance.row.reduceMotion.on",
+        Off => "off", "settings.appearance.row.reduceMotion.off",
+    } default Auto
+}
+
+impl ScreenReaderMode {
+    /// Parses an `OPENCODE_ACCESSIBILITY` environment override.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn from_env(raw: &str) -> Option<Self> {
+        let trimmed = raw.trim();
+        if trimmed == "1"
+            || trimmed.eq_ignore_ascii_case("on")
+            || trimmed.eq_ignore_ascii_case("true")
+            || trimmed.eq_ignore_ascii_case("reader")
+        {
+            Some(Self::On)
+        } else if trimmed == "0"
+            || trimmed.eq_ignore_ascii_case("off")
+            || trimmed.eq_ignore_ascii_case("false")
+            || trimmed.eq_ignore_ascii_case("visual")
+        {
+            Some(Self::Off)
+        } else {
+            None
+        }
+    }
+
+    /// Cached `OPENCODE_ACCESSIBILITY` override (native only; `None` on `wasm32`).
+    #[inline]
+    pub fn env_override() -> Option<Self> {
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            static OVERRIDE: OnceLock<Option<ScreenReaderMode>> = OnceLock::new();
+            *OVERRIDE.get_or_init(|| {
+                std::env::var_os("OPENCODE_ACCESSIBILITY")
+                    .and_then(|v| v.into_string().ok())
+                    .as_deref()
+                    .and_then(Self::from_env)
+            })
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            None
+        }
+    }
+
+    /// Resolves whether assistive/screen-reader behavior is active given a runtime probe.
+    #[inline]
+    pub const fn resolve(self, detected: bool) -> bool {
+        match self {
+            Self::Auto => detected,
+            Self::On => true,
+            Self::Off => false,
+        }
+    }
+
+    /// Like [`Self::resolve`], invoking `detected` only when this mode is [`Self::Auto`].
+    #[inline]
+    pub fn resolve_with(self, detected: impl FnOnce() -> bool) -> bool {
+        match self {
+            Self::Auto => detected(),
+            Self::On => true,
+            Self::Off => false,
+        }
+    }
 }
 
 named_enum! {
@@ -298,23 +371,68 @@ pub const CODE_FONTS: [Font; 3] = [
     font("SF Mono", "ui-monospace, OpenMono, OpenMono Icons"),
 ];
 
+/// Internal synthetic family name Rune registers on `wasm32` for browser-drawn fallback runs.
+pub(crate) const PLATFORM_FONT_FAMILY: &str = "Rune Platform";
+
+/// Returns `true` when `a` and `b` match ignoring ASCII case and whitespace.
+pub fn matches_font_name(a: &str, b: &str) -> bool {
+    a.chars()
+        .filter(|c| !c.is_whitespace())
+        .map(|c| c.to_ascii_lowercase())
+        .eq(b.chars().filter(|c| !c.is_whitespace()).map(|c| c.to_ascii_lowercase()))
+}
+
+/// Strips control characters and surrounding whitespace from a font family name, returning an
+/// empty string when nothing remains or when it matches Rune's internal platform-face sentinel.
+pub(crate) fn sanitize_font_name(name: &str) -> Cow<'_, str> {
+    let trimmed = name.trim();
+    let cleaned = if trimmed.chars().any(char::is_control) {
+        let filtered: String = trimmed.chars().filter(|c| !c.is_control()).collect();
+        Cow::Owned(filtered.trim().to_owned())
+    } else {
+        Cow::Borrowed(trimmed)
+    };
+    if cleaned.is_empty()
+        || cleaned.trim_matches(['"', '\'']).trim().eq_ignore_ascii_case(PLATFORM_FONT_FAMILY)
+    {
+        Cow::Borrowed("")
+    } else {
+        cleaned
+    }
+}
+
 /// The index of the font named `name` in `fonts`, the default when there's none.
 pub fn font_index(fonts: &[Font], name: Option<&str>) -> usize {
-    fonts.iter().position(|f| Some(f.name) == name).unwrap_or(0)
+    let Some(name) = name else { return 0 };
+    let clean = sanitize_font_name(name);
+    if clean.is_empty() {
+        return 0;
+    }
+    fonts.iter().position(|f| matches_font_name(f.name, &clean)).unwrap_or(0)
 }
 
 /// The name typed for a font row when it isn't one of `fonts` (an installed family); empty
 /// for one of them or none.
 pub fn custom_name(fonts: &[Font], name: Option<&str>) -> String {
-    let name = name.map(str::trim).unwrap_or("");
-    if fonts.iter().any(|f| f.name == name) { String::new() } else { name.to_owned() }
+    let Some(name) = name else { return String::new() };
+    let clean = sanitize_font_name(name);
+    if clean.is_empty() || fonts.iter().any(|f| matches_font_name(f.name, &clean)) {
+        String::new()
+    } else {
+        clean.into_owned()
+    }
 }
 
 /// `name` in a CSS family list (Desktop's settings `family`): bare when it is one word,
-/// quoted otherwise.
+/// quoted otherwise. Strips control characters and returns an empty string for Rune's internal
+/// platform-face sentinel.
 pub fn css_family(name: &str) -> String {
-    if !name.is_empty() && name.chars().all(|c| c.is_alphanumeric() || c == '-' || c == '_') {
-        return name.to_owned();
+    let name = sanitize_font_name(name);
+    if name.is_empty() {
+        return String::new();
+    }
+    if name.chars().all(|c| c.is_alphanumeric() || c == '-' || c == '_') {
+        return name.into_owned();
     }
     format!("\"{}\"", name.replace('\\', "\\\\").replace('"', "\\\""))
 }

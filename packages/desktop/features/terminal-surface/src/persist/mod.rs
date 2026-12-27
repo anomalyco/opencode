@@ -12,13 +12,13 @@ use std::cell::Cell;
 use std::collections::{BTreeMap, HashMap};
 use std::time::Duration;
 
-use rustc_hash::FxHashSet;
+use rustc_hash::{FxHashMap, FxHashSet};
 use serde_json::Value;
 use terminal::{SessionPersistHandle, TerminalConfig, TerminalSession};
 
-pub use self::codec::{StoredPty, StoredWorkspace, number_from_title};
+pub use self::codec::{StoredPty, StoredWorkspace, number_from_title, split_workspace_row_key};
 pub use self::schedule::flush;
-use self::codec::{RowDigest, WorkspaceMeta, fill_missing_buffers, resolve_active, row_dir, row_key};
+use self::codec::{RowDigest, WorkspaceMeta, decode_encoded_dir, fill_missing_buffers, resolve_active, row_key};
 use self::schedule::{SaveUrgency, save};
 use crate::{
     HoverLink, TabBackend, TabSession, TerminalSurfaceHost, TerminalTab, TerminalWorkspace, calls, mount, ops,
@@ -37,11 +37,13 @@ pub enum BatchRow {
     Delete,
 }
 
-/// Background-thread callback that updates every row of `namespace` starting with `prefix`:
-/// when `prune_omitted` is true (snapshot taken after stored workspaces loaded), keys omitted
-/// from `rows` are deleted (evicted workspaces); [`BatchRow::Keep`] leaves the existing row
-/// untouched, [`BatchRow::Set`] writes new JSON, and [`BatchRow::Delete`] deletes.
-pub type StorageBatchWriter = fn(namespace: &'static str, prefix: String, rows: Vec<(String, BatchRow)>, prune_omitted: bool);
+/// Background-thread callback that updates every workspace row of `namespace` belonging to exact
+/// `server` (matched via [`split_workspace_row_key`], so `https://host` never prunes a sibling
+/// port such as `https://host:4096`): when `prune_omitted` is true (snapshot taken after stored
+/// workspaces loaded), omitted keys for `server` are deleted (evicted or skipped corrupt rows);
+/// [`BatchRow::Keep`] leaves the existing row untouched, [`BatchRow::Set`] writes new JSON, and
+/// [`BatchRow::Delete`] deletes.
+pub type StorageBatchWriter = fn(namespace: &'static str, server: String, rows: Vec<(String, BatchRow)>, prune_omitted: bool);
 
 /// Outcome of a single-row background storage read ([`StorageRowReader`]).
 pub enum StorageRowRead {
@@ -336,9 +338,26 @@ impl Snapshot {
         let rows_to_write = with_cache(|map| {
             let entry = map.entry(self.server.clone()).or_default();
             let mut reused_kept: Vec<String> = reused.into_iter().filter(|k| entry.rows.contains_key(k)).collect();
-            for k in preserved {
-                if !reused_kept.contains(&k) {
-                    reused_kept.push(k);
+            if !preserved.is_empty() {
+                let total = reused_kept.len() + preserved.len();
+                if total <= 16 {
+                    for k in preserved {
+                        if !reused_kept.contains(&k) {
+                            reused_kept.push(k);
+                        }
+                    }
+                } else {
+                    let keep: Vec<bool> = {
+                        let mut seen = FxHashSet::with_capacity_and_hasher(total, Default::default());
+                        seen.extend(reused_kept.iter().map(String::as_str));
+                        preserved.iter().map(|k| seen.insert(k.as_str())).collect()
+                    };
+                    reused_kept.extend(
+                        preserved
+                            .into_iter()
+                            .zip(keep)
+                            .filter_map(|(k, include)| include.then_some(k)),
+                    );
                 }
             }
             // Borrowed keys: `kept` is done before `reused_kept` and `updated` are consumed below.
@@ -379,7 +398,7 @@ impl Snapshot {
         });
 
         let Some(rows) = rows_to_write else { return false };
-        (self.writer)(NAMESPACE, format!("workspace:{}:", self.server), rows, self.storage_ready);
+        (self.writer)(NAMESPACE, self.server.clone(), rows, self.storage_ready);
         true
     }
 }
@@ -390,49 +409,99 @@ pub enum Saved {
     /// A run that keeps nothing.
     #[default]
     Off,
-    /// Server `server`'s rows are wanted; they come in when the dock first needs a workspace.
+    /// `plugin.terminal` has not been ingested yet; all servers' rows come in together when a
+    /// dock first needs a workspace, and `server` is marked synced even when it has no rows.
     Waiting { server: String },
     Taken,
 }
 
-/// Asks for the saved terminal workspaces of `server_base`: their rows load on the storage
-/// thread after the first frame, and come in when a dock first needs one. Nothing is read here.
+/// Asks for the saved terminal workspaces (`plugin.terminal`): their rows load on the storage
+/// thread after the first frame, and come in for every server when a dock first needs one.
+/// Nothing is read here. Already-ingested panes stay [`Saved::Taken`] across subsequent calls.
 pub fn load_persisted_terminals(host: &mut dyn TerminalSurfaceHost, server_base: &str) {
     if !host.persists() { return; }
-    host.terminal_mut().saved = Saved::Waiting { server: server_base.to_owned() };
+    if !matches!(host.terminal().saved, Saved::Taken) {
+        host.terminal_mut().saved = Saved::Waiting { server: server_base.to_owned() };
+    }
     host.load_storage_namespace(NAMESPACE);
 }
 
-/// The stored workspaces, once their rows are in memory.
+/// The stored workspaces across every server, once their rows are in memory.
 /// Retains only hash digests in `CACHE` and metadata-only `StoredWorkspace`s in `pane.stored`
 /// (live `PersistentPty` scrollback lives on the server; offline hydration reads buffers lazily).
+/// Cold unhydrated rows are capped per server at [`crate::MAX_TERMINAL_WORKSPACES`] and never
+/// enter `pane.lru_order`, so slow async hydration cannot evict a newly opened live workspace.
 fn take_stored_terminals(host: &mut dyn TerminalSurfaceHost) {
     let Saved::Waiting { server } = &host.terminal().saved else { return };
     let Some(rows) = host.storage_items(NAMESPACE) else { return };
-    let server = server.clone();
-    host.terminal_mut().saved = Saved::Taken;
-    let prefix = format!("workspace:{server}:");
-    let mut seeded = Vec::new();
-    let mut had_skipped = false;
+    let boot_server = server.clone();
+    let pane = host.terminal_mut();
+    pane.saved = Saved::Taken;
+    // Server bases come from this app's own persisted row/workspace keys (trusted), so Fx hashing.
+    let mut counts: FxHashMap<String, usize> = FxHashMap::default();
+    for (k, ws) in &pane.workspaces {
+        if !ws.tabs.is_empty()
+            && let Some((srv, _)) = k.split_once('\0')
+        {
+            *counts.entry(srv.to_owned()).or_default() += 1;
+        }
+    }
+    for (k, sw) in &pane.stored {
+        if !sw.all.is_empty()
+            && !pane.workspaces.contains_key(k)
+            && let Some((srv, _)) = k.split_once('\0')
+        {
+            *counts.entry(srv.to_owned()).or_default() += 1;
+        }
+    }
+    let mut seeded_by_server: FxHashMap<String, Vec<(String, WorkspaceMeta, RowDigest)>> = FxHashMap::default();
+    let mut skipped_servers: FxHashSet<String> = FxHashSet::default();
     for (key, value) in rows {
-        if !key.starts_with(&prefix) { continue; }
-        let Some(dir) = row_dir(&key, &server) else { had_skipped = true; continue; };
-        let Ok(sw) = StoredWorkspace::parse_meta_str(&value) else { had_skipped = true; continue; };
-        if sw.all.is_empty() { had_skipped = true; continue; }
-        seeded.push((key, WorkspaceMeta::from_stored(&sw), RowDigest::of(&value)));
-        let ws_key = workspace_key(&server, &dir);
-        if host.terminal().workspaces.contains_key(&ws_key) {
+        let Some((row_server, encoded)) = split_workspace_row_key(&key) else { continue };
+        let Some(dir) = decode_encoded_dir(encoded) else {
+            skipped_servers.insert(row_server.to_owned());
+            continue;
+        };
+        let Ok(sw) = StoredWorkspace::parse_meta_str(&value) else {
+            skipped_servers.insert(row_server.to_owned());
+            continue;
+        };
+        if sw.all.is_empty() {
+            skipped_servers.insert(row_server.to_owned());
             continue;
         }
-        let pane = host.terminal_mut();
-        pane.touch_lru(&ws_key);
-        pane.stored.entry(ws_key).or_insert(sw);
+        let srv = row_server.to_owned();
+        let ws_key = workspace_key(&srv, &dir);
+        seeded_by_server.entry(srv.clone()).or_default().push((
+            key,
+            WorkspaceMeta::from_stored(&sw),
+            RowDigest::of(&value),
+        ));
+        if pane.workspaces.contains_key(&ws_key) || pane.stored.contains_key(&ws_key) {
+            continue;
+        }
+        let count = counts.entry(srv).or_default();
+        if *count >= crate::MAX_TERMINAL_WORKSPACES {
+            continue;
+        }
+        *count += 1;
+        pane.stored.insert(ws_key, sw);
     }
     with_cache(|map| {
-        let entry = map.entry(server).or_default();
-        if entry.synced { return; }
-        for (key, meta, digest) in seeded { entry.rows.entry(key).or_insert(CachedRow { meta, digest, incomplete: false }); }
-        (entry.had_skipped_rows, entry.synced) = (entry.had_skipped_rows || had_skipped, true);
+        for (srv, seeded) in seeded_by_server {
+            let entry = map.entry(srv).or_default();
+            if entry.synced { continue; }
+            for (key, meta, digest) in seeded {
+                entry.rows.entry(key).or_insert(CachedRow { meta, digest, incomplete: false });
+            }
+            entry.synced = true;
+        }
+        for srv in skipped_servers {
+            let entry = map.entry(srv).or_default();
+            entry.had_skipped_rows = true;
+            entry.synced = true;
+        }
+        map.entry(boot_server).or_default().synced = true;
     });
 }
 
@@ -457,17 +526,57 @@ pub fn queue_terminal_save(host: &mut dyn TerminalSurfaceHost) { queue_terminal_
 /// rewrite every open workspace's 2,000-row VT buffers every second.
 pub fn queue_terminal_title_save(host: &mut dyn TerminalSurfaceHost) { queue_terminal_save_with(host, SaveUrgency::Title); }
 
+fn prune_excess_stored(host: &mut dyn TerminalSurfaceHost, prefix: &str) {
+    let victims = {
+        let pane = host.terminal();
+        let live_count = pane
+            .workspaces
+            .iter()
+            .filter(|(k, ws)| k.starts_with(prefix) && !ws.tabs.is_empty())
+            .count();
+        let is_unhydrated = |k: &str, sw: &StoredWorkspace| {
+            k.starts_with(prefix) && !sw.all.is_empty() && !pane.workspaces.contains_key(k)
+        };
+        let stored_count = pane.stored.iter().filter(|(k, sw)| is_unhydrated(k.as_str(), sw)).count();
+        let excess = live_count.saturating_add(stored_count).saturating_sub(crate::MAX_TERMINAL_WORKSPACES);
+        if excess == 0 {
+            return;
+        }
+        let mut keys: Vec<String> = pane
+            .stored
+            .iter()
+            .filter(|(k, sw)| is_unhydrated(k.as_str(), sw))
+            .map(|(k, _)| k.clone())
+            .collect();
+        keys.sort();
+        keys.truncate(excess);
+        keys
+    };
+    if victims.is_empty() {
+        return;
+    }
+    let pane = host.terminal_mut();
+    for k in &victims {
+        pane.stored.remove(k);
+    }
+    pane.lru_order.retain(|k| !victims.contains(k));
+}
+
 fn queue_terminal_save_with(host: &mut dyn TerminalSurfaceHost, urgency: SaveUrgency) {
     if !host.persists() { return; }
     take_stored_terminals(host);
     let (Some(server), Some(writer)) = (host.live_server(), host.terminal_storage_writer()) else { return };
     let (reader, server_base) = (host.terminal_storage_reader(), server.base.clone());
     let prefix = format!("{server_base}\0");
+    prune_excess_stored(host, &prefix);
     let pane = host.terminal();
     let unhydrated = pane
         .stored
         .iter()
-        .filter_map(|(k, sw)| Some((k.strip_prefix(&prefix)?.to_owned(), sw.clone())).filter(|(_, sw)| !sw.all.is_empty()))
+        .filter_map(|(k, sw)| {
+            let dir = k.strip_prefix(prefix.as_str())?;
+            (!sw.all.is_empty() && !pane.workspaces.contains_key(k)).then(|| (dir.to_owned(), sw.clone()))
+        })
         .collect();
     let (mut live, mut empty) = (Vec::new(), Vec::new());
     for (k, ws) in &pane.workspaces {

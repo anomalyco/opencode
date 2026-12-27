@@ -5,24 +5,34 @@
 //! from the first line's process anchor. It records; it never passes or fails anything, and
 //! without the flag every call is one check.
 
+#[cfg(not(target_arch = "wasm32"))]
 use std::cell::RefCell;
+#[cfg(not(target_arch = "wasm32"))]
 use std::io::Write;
+#[cfg(not(target_arch = "wasm32"))]
 use std::ops::ControlFlow;
+#[cfg(not(target_arch = "wasm32"))]
 use std::sync::OnceLock;
+#[cfg(not(target_arch = "wasm32"))]
 use std::sync::mpsc::Sender;
 
 use opencode_code_view::{CodeDocState, TraceHooks};
 use rune::time::Instant;
+#[cfg(not(target_arch = "wasm32"))]
 use rustc_hash::FxHashMap;
+#[cfg(not(target_arch = "wasm32"))]
 use serde_json::{Value, json};
 
+#[cfg(not(target_arch = "wasm32"))]
 static OUT: OnceLock<Option<(Sender<String>, Instant)>> = OnceLock::new();
 
+#[cfg(not(target_arch = "wasm32"))]
 fn arg(name: &str) -> Option<String> {
     let a = rune::extra_args();
     a.iter().position(|x| x == name).and_then(|i| a.get(i + 1).cloned())
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn out() -> Option<&'static (Sender<String>, Instant)> {
     OUT.get_or_init(|| {
         let path = arg("--files-trace")?;
@@ -40,6 +50,7 @@ fn out() -> Option<&'static (Sender<String>, Instant)> {
     .as_ref()
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 struct Pending {
     line: Value,
     from: Instant,
@@ -47,22 +58,26 @@ struct Pending {
     key: String,
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn key(sid: &str, path: &str) -> String {
     format!("file-code-{sid}-{path}-scroll")
 }
 
 /// Where the code view under `key` is scrolled: the first and last line its virtual list built
 /// in its latest build (the lines on screen and the list's margin around them).
+#[cfg(not(target_arch = "wasm32"))]
 fn scroll(key: &str) -> Option<[u32; 2]> {
     VIEWS.with(|v| v.borrow().get(key).map(|&(_, first, last)| [first, last]))
 }
 
 /// Whether `--files-trace` records, so a view adds its calls only then.
+#[cfg(not(target_arch = "wasm32"))]
 pub fn on() -> bool {
     out().is_some()
 }
 
 /// A code view under `key` builds; the lines it builds next are this build's (`row`).
+#[cfg(not(target_arch = "wasm32"))]
 pub fn view() {
     if on() {
         BUILD.with(|b| b.set(b.get() + 1));
@@ -70,6 +85,7 @@ pub fn view() {
 }
 
 /// The code view under `key` built line `n`.
+#[cfg(not(target_arch = "wasm32"))]
 pub fn row(key: &str, n: u32) {
     let build = BUILD.with(std::cell::Cell::get);
     VIEWS.with(|v| {
@@ -88,6 +104,7 @@ pub fn hooks() -> TraceHooks {
     TraceHooks { on, view, row }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 thread_local! {
     /// When each file's change reached the app, until its read lands.
     static CHANGED: RefCell<FxHashMap<(String, String), Instant>> = RefCell::new(FxHashMap::default());
@@ -103,6 +120,7 @@ thread_local! {
 }
 
 /// Records one plugin VM call made during the current frame (`--files-trace`).
+#[cfg(not(target_arch = "wasm32"))]
 pub fn plugin(plugin: &str, kind: &str, name: &str, args: &str, us: u64) {
     if !on() {
         return;
@@ -115,11 +133,13 @@ pub fn plugin(plugin: &str, kind: &str, name: &str, args: &str, us: u64) {
     });
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn us(origin: Instant, at: Instant) -> u64 {
     at.saturating_duration_since(origin).as_micros() as u64
 }
 
 /// A change to `path` reached the app (`filesystem.changed`).
+#[cfg(not(target_arch = "wasm32"))]
 pub fn changed(sid: &str, path: &str) {
     if out().is_none() {
         return;
@@ -130,6 +150,7 @@ pub fn changed(sid: &str, path: &str) {
 }
 
 /// A read landed and its text was swapped in, from `swap` until now.
+#[cfg(not(target_arch = "wasm32"))]
 pub fn landed(sid: &str, path: &str, attempt: u64, times: [Instant; 3], swap: Instant, doc: Option<&CodeDocState>) {
     let Some((_, origin)) = out() else { return };
     let end = Instant::now();
@@ -164,6 +185,7 @@ pub fn landed(sid: &str, path: &str, attempt: u64, times: [Instant; 3], swap: In
 
 /// A read landed and wasn't shown: `why` (a failed refresh kept the text, or a newer read
 /// follows).
+#[cfg(not(target_arch = "wasm32"))]
 pub fn kept(sid: &str, path: &str, attempt: u64, why: &str) {
     let Some((sender, origin)) = out() else { return };
     CHANGED.with(|c| c.borrow_mut().remove(&(sid.to_owned(), path.to_owned())));
@@ -171,12 +193,14 @@ pub fn kept(sid: &str, path: &str, attempt: u64, why: &str) {
 }
 
 /// Review dispatched a diff read for `sid` at `revision`.
+#[cfg(not(target_arch = "wasm32"))]
 pub fn review_asked(sid: &str, revision: u64) {
     let Some((sender, origin)) = out() else { return };
     drop(sender.send(json!({ "review": "asked", "sid": sid, "revision": revision, "at_us": us(*origin, Instant::now()) }).to_string()));
 }
 
 /// Review landed a diff read for `sid` at `revision`, swapping on the UI thread since `swap`.
+#[cfg(not(target_arch = "wasm32"))]
 pub fn review_landed(sid: &str, revision: u64, swap: Instant, files: usize) {
     let Some((_, origin)) = out() else { return };
     let end = Instant::now();
@@ -194,6 +218,7 @@ pub fn review_landed(sid: &str, revision: u64, swap: Instant, files: usize) {
 
 /// Each frame a window ran (`on_frame_encoded`): the first drawn one after a swap completes its
 /// line.
+#[cfg(not(target_arch = "wasm32"))]
 pub fn frame(f: &rune::FrameEncoded) {
     let Some((sender, origin)) = out() else { return };
     if f.outcome() != rune::FrameOutcome::Drawn {
@@ -231,3 +256,52 @@ pub fn frame(f: &rune::FrameEncoded) {
         drop(sender.send(pending.line.to_string()));
     }
 }
+
+#[cfg(target_arch = "wasm32")]
+#[inline]
+pub fn on() -> bool {
+    false
+}
+
+#[cfg(target_arch = "wasm32")]
+#[inline]
+pub fn view() {}
+
+#[cfg(target_arch = "wasm32")]
+#[inline]
+pub fn row(_key: &str, _n: u32) {}
+
+#[cfg(target_arch = "wasm32")]
+#[inline]
+pub fn plugin(_plugin: &str, _kind: &str, _name: &str, _args: &str, _us: u64) {}
+
+#[cfg(target_arch = "wasm32")]
+#[inline]
+pub fn changed(_sid: &str, _path: &str) {}
+
+#[cfg(target_arch = "wasm32")]
+#[inline]
+pub fn landed(
+    _sid: &str,
+    _path: &str,
+    _attempt: u64,
+    _times: [Instant; 3],
+    _swap: Instant,
+    _doc: Option<&CodeDocState>,
+) {}
+
+#[cfg(target_arch = "wasm32")]
+#[inline]
+pub fn kept(_sid: &str, _path: &str, _attempt: u64, _why: &str) {}
+
+#[cfg(target_arch = "wasm32")]
+#[inline]
+pub fn review_asked(_sid: &str, _revision: u64) {}
+
+#[cfg(target_arch = "wasm32")]
+#[inline]
+pub fn review_landed(_sid: &str, _revision: u64, _swap: Instant, _files: usize) {}
+
+#[cfg(target_arch = "wasm32")]
+#[inline]
+pub fn frame(_f: &rune::FrameEncoded) {}

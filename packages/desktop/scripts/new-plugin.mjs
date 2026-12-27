@@ -6,11 +6,13 @@
 //   bun scripts/new-plugin.mjs <name> [--ts|--tsx|--js] [--dir <parent-dir>] [--force]
 
 import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
-import { dirname, join, resolve } from "node:path";
+import { dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const DTS_SOURCE = join(REPO_ROOT, "plugins", "opencode.d.ts");
+const TYPES_SOURCE = join(REPO_ROOT, "plugins", "types");
+const SCHEMA_SOURCE = join(REPO_ROOT, "plugins", "plugin.schema.json");
 const CONTRACT_JSON = join(REPO_ROOT, "crates", "opencode-plugin-spec", "contract.json");
 const BUILTINS_DIR = join(REPO_ROOT, "plugins");
 
@@ -135,14 +137,47 @@ function writeUtf8Lf(filePath, content) {
   writeFileSync(filePath, normalized.endsWith("\n") ? normalized : `${normalized}\n`, "utf8");
 }
 
-function makeManifest(id, title, entry, contractVersion) {
+function installedSchemaSupportsContract(schemaPath, required) {
+  try {
+    const raw = readFileSync(schemaPath, "utf8");
+    const parsed = JSON.parse(raw);
+    const pat = parsed?.properties?.contract?.pattern ?? "";
+    const enumVals = parsed?.properties?.contract?.enum;
+    if (Array.isArray(enumVals) && !enumVals.includes(required)) return false;
+    if (pat && !new RegExp(pat).test(required)) return false;
+    const dtsPath = join(dirname(schemaPath), "opencode.d.ts");
+    if (!existsSync(dtsPath)) return false;
+    const dtsHead = readFileSync(dtsPath, "utf8").slice(0, 512);
+    const m = dtsHead.match(/contract\s+(\d+)\.(\d+)/i);
+    if (!m) return false;
+    const [reqMaj, reqMin] = required.split(".").map(Number);
+    return Number(m[1]) === reqMaj && Number(m[2]) >= reqMin;
+  } catch {
+    return false;
+  }
+}
+
+function findInstalledGuiTypes(startDir, contractVersion) {
+  let cur = resolve(startDir);
+  while (true) {
+    const candidate = join(cur, "node_modules", "@opencode", "plugin", "gui-experimental", "plugin.schema.json");
+    if (existsSync(candidate) && installedSchemaSupportsContract(candidate, contractVersion)) return candidate;
+    const parent = dirname(cur);
+    if (parent === cur) return null;
+    cur = parent;
+  }
+}
+
+function makeManifest(id, title, entry, contractVersion, schemaRef) {
   return [
+    `#:schema ${schemaRef}`,
     `id = ${JSON.stringify(id)}`,
     `name = ${JSON.stringify(title)}`,
     `version = "0.1.0"`,
     `description = ${JSON.stringify(`${title} plugin for OpenCode (Rune)`)}`,
     `contract = ${JSON.stringify(contractVersion)}`,
     `entry = ${JSON.stringify(entry)}`,
+    `capabilities = []`,
   ].join("\n");
 }
 
@@ -270,10 +305,10 @@ export default plugin.defineWindow((ctx) => {
 }
 
 function makeInitJs(id, title) {
-  return `import plugin from "@opencode/plugin";
-import ui from "@opencode/ui";
+  return `const plugin = require("@opencode/plugin");
+const ui = require("@opencode/ui");
 
-export default plugin.defineWindow((ctx) => {
+module.exports = plugin.defineWindow((ctx) => {
   const { Layout, Toast } = ctx.services;
   const changed = ctx.CreateSignal();
   const state = {
@@ -543,33 +578,34 @@ export default plugin.defineWindow((ctx) => {
 `;
 }
 
-function makeTsconfig(lang) {
+function makeTsconfig(lang, usePackageExtends) {
+  if (usePackageExtends) {
+    return JSON.stringify({ extends: "@opencode/plugin/gui-experimental/tsconfig.json" }, null, 2);
+  }
   const isJs = lang === "js";
-  const isTsx = lang === "tsx";
   const compilerOptions = {
-    target: "ES2022",
+    target: "ES2021",
     module: "Preserve",
     moduleResolution: "Bundler",
-    ...(!isJs
-      ? {
-          jsx: "react",
-          jsxFactory: "__rune_jsx",
-          jsxFragmentFactory: "__rune_frag",
-        }
-      : {}),
+    jsx: "react",
+    jsxFactory: "__rune_jsx",
+    jsxFragmentFactory: "__rune_frag",
     strict: true,
     noEmit: true,
     esModuleInterop: true,
-    allowJs: isJs,
-    checkJs: isJs,
-    lib: ["ES2022"],
+    allowJs: true,
+    checkJs: true,
+    lib: ["ES2023"],
     types: [],
+    paths: {
+      "@opencode/plugin": ["./types/plugin.d.ts"],
+      "@opencode/ui": ["./types/ui.d.ts"],
+      "@rune/ui": ["./types/ui.d.ts"],
+    },
   };
   const include = isJs
-    ? ["./opencode.d.ts", "./init.js", "./**/*.js"]
-    : isTsx
-      ? ["./opencode.d.ts", "./init.tsx", "./**/*.ts", "./**/*.tsx"]
-      : ["./opencode.d.ts", "./init.ts", "./**/*.ts", "./**/*.tsx"];
+    ? ["./opencode.d.ts", "./**/*.js", "./**/*.jsx"]
+    : ["./opencode.d.ts", "./**/*.ts", "./**/*.tsx"];
   return JSON.stringify({ compilerOptions, include }, null, 2);
 }
 
@@ -650,7 +686,10 @@ function main() {
       rmSync(join(targetDir, stale), { force: true });
     }
   }
-  writeUtf8Lf(join(targetDir, "plugin.toml"), makeManifest(opts.name, title, entry, contractVersion));
+  const installedSchema = findInstalledGuiTypes(targetDir, contractVersion);
+  const usePackage = installedSchema !== null;
+  const schemaRef = usePackage ? relative(targetDir, installedSchema).replace(/\\/g, "/") : "./plugin.schema.json";
+  writeUtf8Lf(join(targetDir, "plugin.toml"), makeManifest(opts.name, title, entry, contractVersion, schemaRef));
   writeUtf8Lf(
     join(targetDir, entry),
     opts.lang === "tsx"
@@ -659,8 +698,17 @@ function main() {
         ? makeInitTs(opts.name, title)
         : makeInitJs(opts.name, title),
   );
-  writeUtf8Lf(join(targetDir, "tsconfig.json"), makeTsconfig(opts.lang));
-  copyFileSync(DTS_SOURCE, join(targetDir, "opencode.d.ts"));
+  writeUtf8Lf(join(targetDir, "tsconfig.json"), makeTsconfig(opts.lang, usePackage));
+  if (!usePackage) {
+    copyFileSync(DTS_SOURCE, join(targetDir, "opencode.d.ts"));
+    if (existsSync(SCHEMA_SOURCE)) copyFileSync(SCHEMA_SOURCE, join(targetDir, "plugin.schema.json"));
+    if (existsSync(TYPES_SOURCE)) {
+      mkdirSync(join(targetDir, "types"), { recursive: true });
+      for (const f of readdirSync(TYPES_SOURCE)) {
+        if (f.endsWith(".d.ts")) copyFileSync(join(TYPES_SOURCE, f), join(targetDir, "types", f));
+      }
+    }
+  }
 
   console.log(`Created OpenCode plugin "${opts.name}" (${opts.lang.toUpperCase()}) in ${targetDir}`);
   console.log("");

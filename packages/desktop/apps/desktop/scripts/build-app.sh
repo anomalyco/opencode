@@ -34,8 +34,11 @@
 #                                 build waits for the largest file and not for all the code; so does a pull
 #                                 request from a branch with "code-layers" in its name. 0 until the release's
 #                                 signing step signs every Contents/Frameworks/*.dylib.)
-#   OPENCODE_RUNE_COMPACT_UNWIND (0 keeps a DWARF unwind entry per function; see rustc-compact-unwind.sh)
+#   OPENCODE_RUNE_COMPACT_UNWIND (0 disables compact/sync unwind flags unless OPENCODE_RUNE_SYNC_UNWIND=1; see rustc-compact-unwind.sh)
+#   OPENCODE_RUNE_SYNC_UNWIND    (0 disables -Zuse-sync-unwind=yes on macOS; defaults to OPENCODE_RUNE_COMPACT_UNWIND)
+#   OPENCODE_RUNE_SHARE_GENERICS (0 disables -Zshare-generics=yes on non-fat-LTO units; see rustc-compact-unwind.sh)
 #   OPENCODE_RUNE_LINK_ORDER     (0 links without apps/desktop/pgo/startup-order.txt; see link-order.sh)
+#   OPENCODE_RUNE_EXPORT_ALL     (1 keeps all main-executable exports instead of __mh_execute_header; see link-order.sh)
 #   OPENCODE_RUNE_PGO_TRAIN      (1 builds the instrumented training exe for the active target and profile;
 #                                 so does a pull request from a branch with "order-train" in its name;
 #                                 see apps/desktop/pgo/README.md)
@@ -114,10 +117,11 @@ PROFILE=${OPENCODE_RUNE_PROFILE:-release}
 # A pull request from a branch with "thin-build" in its name is built as the dev channel builds
 # (release-thin), so a change can be sized and timed as that channel ships it.
 case "${GITHUB_HEAD_REF:-}" in *thin-build*) PROFILE=release-thin ;; esac
-# The fonts and sounds are files in the bundle, not bytes in the exe (apps/desktop/build.rs:
+# Fonts, sounds.pack, i18n/locales.pack, plugin catalogs/packs, themes.min.json, fixture.json, and plugin-types live in the bundle (apps/desktop/build.rs:
 # cfg(bundle_assets); src/workspace/system/bundle.rs): macOS reads a new exe whole before its
 # first run, and a file in Resources only when the app opens it.
-export OPENCODE_RUNE_BUNDLE_ASSETS=1
+: "${OPENCODE_RUNE_BUNDLE_ASSETS:=1}"
+export OPENCODE_RUNE_BUNDLE_ASSETS
 
 case "$OPENCODE_RUNE_VERSION" in
   0.0.0-dev-[0-9]*) BUILD=${OPENCODE_RUNE_VERSION#0.0.0-dev-} ;;
@@ -371,12 +375,23 @@ if [ "$pgo_mode" = use ]; then
   fi
 fi
 
-# Apple silicon: functions unwind by the linker's compact table instead of a DWARF entry each
-# (rustc-compact-unwind.sh): the exe loses its __eh_frame, 9.5 MiB of a thin-LTO build. Measured
-# and checked there (`--unwind-check` in smoke-app.sh); an Intel build keeps its entries.
-# OPENCODE_RUNE_COMPACT_UNWIND=0 builds as before.
-if [ "${OPENCODE_RUNE_COMPACT_UNWIND:-1}" = 1 ] && [ "$target_triple" = aarch64-apple-darwin ]; then
-  export RUSTC_WRAPPER="$ROOT/apps/desktop/scripts/rustc-compact-unwind.sh"
+# Wrap rustc for packaged macOS builds (rustc-compact-unwind.sh):
+#   - All macOS targets: `-Zuse-sync-unwind=yes` (call-site unwind rows instead of per-instruction
+#     async DWARF rows) and `-Zshare-generics=yes` on non-fat-LTO units.
+#   - Apple silicon only: `-Cllvm-args=--emit-compact-unwind-non-canonical` for compact unwind
+#     (__unwind_info) on Rust landing-pad frames (9.5 MiB saved on thin-LTO); Intel keeps DWARF for
+#     non-canonical landing pads.
+# Respect caller-supplied RUSTC_WRAPPER (including empty `RUSTC_WRAPPER=""`) and
+# CARGO_BUILD_RUSTC_WRAPPER; opt out via OPENCODE_RUNE_COMPACT_UNWIND=0,
+# OPENCODE_RUNE_SYNC_UNWIND=0, and/or OPENCODE_RUNE_SHARE_GENERICS=0.
+if [ -z "${RUSTC_WRAPPER+x}" ] && [ -z "${CARGO_BUILD_RUSTC_WRAPPER+x}" ]; then
+  compact_unwind=${OPENCODE_RUNE_COMPACT_UNWIND:-1}
+  sync_unwind=${OPENCODE_RUNE_SYNC_UNWIND:-$compact_unwind}
+  if [ "${OPENCODE_RUNE_SHARE_GENERICS:-1}" = 1 ] \
+    || { [ "$compact_unwind" = 1 ] && [ "$target_triple" = aarch64-apple-darwin ]; } \
+    || { [ "$sync_unwind" = 1 ] && { [ "$target_triple" = aarch64-apple-darwin ] || [ "$target_triple" = x86_64-apple-darwin ]; }; }; then
+    export RUSTC_WRAPPER="$ROOT/apps/desktop/scripts/rustc-compact-unwind.sh"
+  fi
 fi
 
 # Keep named `--target` identical across training, profiled use, and unprofiled off builds so
@@ -472,7 +487,9 @@ if [ "${OPENCODE_RUNE_SKIP_CARGO_BUILD:-0}" != "1" ]; then
       fi
     fi
 
-    cargo_args=(build --profile "$PROFILE" --locked -p opencode-desktop --manifest-path "$ROOT/Cargo.toml")
+    # Omit the default `stories` feature (storybook UI) from shipped macOS builds while keeping
+    # every other default feature enabled (`apps/desktop/Cargo.toml`).
+    cargo_args=(build --profile "$PROFILE" --locked -p opencode-desktop --manifest-path "$ROOT/Cargo.toml" --no-default-features --features embed-plugins,knobs,office,perf-monitor)
     if [ "$use_named_target" = 1 ]; then
       cargo_args+=(--target "$target_triple")
     fi
@@ -694,11 +711,36 @@ if [ "${OPENCODE_RUNE_BUNDLE_CLI:-1}" != "0" ]; then
   bash "$ROOT/scripts/guardrails/run-js.sh" "$ROOT/scripts/fetch-cli.mjs" \
     --target "$cli_target" --dest "$APP/Contents/Resources" --channel "$OPENCODE_RUNE_BUILD_CHANNEL"
 fi
-cp -R "$ROOT/apps/desktop/assets/fonts" "$ROOT/apps/desktop/assets/sounds" "$APP/Contents/Resources/"
-# Every language but English: the i18n crate's build wrote them beside the exe (crates/opencode-i18n/build.rs).
-rm -rf "$APP/Contents/Resources/i18n"
-cp -R "$(dirname "$BIN")/i18n" "$APP/Contents/Resources/i18n"
-ls "$APP/Contents/Resources/i18n"/*.spans > /dev/null || { echo "no language files in $(dirname "$BIN")/i18n" >&2; exit 1; }
+cp -R "$ROOT/apps/desktop/assets/fonts" "$APP/Contents/Resources/"
+if [ "${OPENCODE_RUNE_BUNDLE_ASSETS:-1}" = 1 ] || [ "${OPENCODE_RUNE_BUNDLE_I18N:-0}" = 1 ]; then
+  # Pack non-English locales beside the exe into one raw-DEFLATE archive (crates/opencode-i18n/src/bundle.rs).
+  python3 "$ROOT/apps/desktop/scripts/stage-i18n-pack.py" "$(dirname "$BIN")/i18n" "$APP/Contents/Resources/i18n/locales.pack"
+fi
+if [ "${OPENCODE_RUNE_BUNDLE_ASSETS:-1}" = 1 ]; then
+  # Built-in plugin message catalogs (apps/desktop/embed_plugins.rs; English stays embedded as fallback).
+  rm -rf "$APP/Contents/Resources/plugin-catalogs"
+  cp -R "$(dirname "$BIN")/plugin-catalogs" "$APP/Contents/Resources/plugin-catalogs"
+  found=0
+  for f in "$APP/Contents/Resources/plugin-catalogs"/*.bin; do
+    [ -f "$f" ] && { found=1; break; }
+  done
+  [ "$found" -eq 1 ] || { echo "no plugin catalogs in $(dirname "$BIN")/plugin-catalogs" >&2; exit 1; }
+  # Built-in plugin bytecode packs (apps/desktop/web_plugins.rs; verified against index.json).
+  rm -rf "$APP/Contents/Resources/plugin-packs"
+  python3 "$ROOT/apps/desktop/scripts/stage-plugin-packs.py" "$(dirname "$BIN")/plugin-packs" "$APP/Contents/Resources/plugin-packs"
+  # Staged bundle artifacts beside the exe: minified theme catalog (oc-2 embedded) and LPC-12 sounds.pack.
+  for f in themes.min.json sounds.pack; do
+    [ -s "$(dirname "$BIN")/$f" ] || { echo "missing or empty $f in $(dirname "$BIN")" >&2; exit 1; }
+    cp "$(dirname "$BIN")/$f" "$APP/Contents/Resources/$f"
+  done
+  cp "$ROOT/apps/desktop/assets/fixture.json" "$APP/Contents/Resources/fixture.json"
+  [ -s "$APP/Contents/Resources/fixture.json" ] || { echo "missing fixture.json" >&2; exit 1; }
+  mkdir -p "$APP/Contents/Resources/plugin-types/types"
+  for f in tsconfig.json opencode.d.ts plugin.schema.json types/ui.d.ts types/plugin.d.ts; do
+    cp "$ROOT/plugins/$f" "$APP/Contents/Resources/plugin-types/$f"
+    [ -s "$APP/Contents/Resources/plugin-types/$f" ] || { echo "missing plugin-types/$f" >&2; exit 1; }
+  done
+fi
 cp "$ROOT/LICENSE" "$APP/Contents/Resources/LICENSE"
 cp "$ROOT/THIRD_PARTY_NOTICES.md" "$APP/Contents/Resources/THIRD_PARTY_NOTICES.md"
 

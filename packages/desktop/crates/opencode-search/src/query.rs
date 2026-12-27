@@ -1,5 +1,9 @@
 //! URL query/path percent-encoding, pure list-highlight state machine, and generic upsert helpers.
 
+use std::collections::HashMap;
+use std::collections::hash_map::Entry;
+use std::hash::Hash;
+
 const HEX: &[u8; 16] = b"0123456789ABCDEF";
 
 /// Percent-encodes a URL query parameter value (RFC 3986 unreserved bytes pass through; all other
@@ -118,22 +122,71 @@ pub fn cycle(len: usize, at: Option<usize>, step: i64) -> usize {
     (at.unwrap_or(0) as i64 + step).rem_euclid(len as i64) as usize
 }
 
-/// Merges `incoming` items into `into` in place, replacing an existing item matched by `same_key`
-/// whenever `version(&incoming) >= version(&existing)` and appending unmatched items.
+fn upsert_linear<T, K: Eq, V: Ord>(
+    into: &mut Vec<T>,
+    item: T,
+    key: &mut impl FnMut(&T) -> K,
+    version: &mut impl FnMut(&T) -> V,
+) {
+    let item_key = key(&item);
+    match into.iter_mut().find(|old| key(old) == item_key) {
+        Some(old) if version(&item) >= version(old) => *old = item,
+        Some(_) => {}
+        None => into.push(item),
+    }
+}
+
+/// Merges `incoming` items into `into` in place, matching items by `key`, replacing the first
+/// matching item whenever `version(&incoming) >= version(&existing)`, and appending unmatched items
+/// in arrival order.
+///
+/// Uses a linear scan for single-item or tiny (`<= 8` combined items) merges to avoid hashing and
+/// allocation overhead, and a `HashMap` index otherwise so merges stay `O(N + M)` amortized.
 ///
 /// Headless, zero-dep generalization of `upsert_sessions`:
-/// `upsert_latest(into, incoming, |a, b| a.id == b.id, |s| s.updated)`.
-pub fn upsert_latest<T, V: Ord>(
+/// `upsert_latest(into, incoming, |s| s.id.clone(), |s| s.updated)`.
+pub fn upsert_latest<T, K: Eq + Hash, V: Ord>(
     into: &mut Vec<T>,
     incoming: impl IntoIterator<Item = T>,
-    mut same_key: impl FnMut(&T, &T) -> bool,
+    mut key: impl FnMut(&T) -> K,
     mut version: impl FnMut(&T) -> V,
 ) {
-    for item in incoming {
-        match into.iter_mut().find(|old| same_key(old, &item)) {
-            Some(old) if version(&item) >= version(old) => *old = item,
-            Some(_) => {}
-            None => into.push(item),
+    const LINEAR_LIMIT: usize = 8;
+    let mut incoming = incoming.into_iter();
+    let Some(first) = incoming.next() else {
+        return;
+    };
+    let Some(second) = incoming.next() else {
+        upsert_linear(into, first, &mut key, &mut version);
+        return;
+    };
+    let rest = [first, second].into_iter().chain(incoming);
+    if rest
+        .size_hint()
+        .1
+        .is_some_and(|upper| into.len().saturating_add(upper) <= LINEAR_LIMIT)
+    {
+        for item in rest {
+            upsert_linear(into, item, &mut key, &mut version);
+        }
+        return;
+    }
+    let mut index = HashMap::with_capacity(into.len().saturating_add(rest.size_hint().0));
+    for (i, old) in into.iter().enumerate() {
+        index.entry(key(old)).or_insert(i);
+    }
+    for item in rest {
+        match index.entry(key(&item)) {
+            Entry::Occupied(entry) => {
+                let old = &mut into[*entry.get()];
+                if version(&item) >= version(old) {
+                    *old = item;
+                }
+            }
+            Entry::Vacant(entry) => {
+                entry.insert(into.len());
+                into.push(item);
+            }
         }
     }
 }

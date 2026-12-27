@@ -39,6 +39,28 @@ impl WebSocketHandshake {
         self.headers
             .insert(name.into().to_ascii_lowercase(), value.into());
     }
+
+    /// Build a handshake from compiled HTTP POST headers, omitting `content-length` and the
+    /// default `content-type: application/json` unless explicitly set in model or request headers.
+    pub(crate) fn from_http_headers(
+        url: impl Into<String>,
+        http_headers: &BTreeMap<String, String>,
+        model_headers: &BTreeMap<String, String>,
+        request_headers: &BTreeMap<String, String>,
+    ) -> Self {
+        let explicit_content_type = request_headers
+            .keys()
+            .chain(model_headers.keys())
+            .any(|k| k.eq_ignore_ascii_case("content-type"));
+        let mut handshake = Self::new(url);
+        for (k, v) in http_headers {
+            if k == "content-length" || (k == "content-type" && !explicit_content_type) {
+                continue;
+            }
+            handshake.set_header(k.clone(), v.clone());
+        }
+        handshake
+    }
 }
 
 impl std::fmt::Debug for WebSocketHandshake {

@@ -187,8 +187,8 @@ fn paddle(out: &mut Vec<Shape>, g: &super::brick::Game, p: &Pal, origin: [f64; 2
     let (sin, cos) = g.drawn_tilt.to_radians().sin_cos();
     let half = [b.w / 2.0 * scale, b.h / 2.0 * scale];
     let r = b.r * scale;
-    // Box shadows rotate with the box; the first in the list paints on top.
-    for sh in p.raised.iter().rev() {
+    // Box shadows rotate with the box; `p.raised` is stored back-to-front, matching painter order.
+    for sh in p.raised.iter() {
         let color = premul(enc(sh.color), f64::from(sh.color.a) * opacity);
         let (ox, oy) = (f64::from(sh.x) * scale, f64::from(sh.y) * scale);
         let c = [center[0] + ox * cos - oy * sin, center[1] + ox * sin + oy * cos];

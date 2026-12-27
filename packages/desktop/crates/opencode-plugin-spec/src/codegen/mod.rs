@@ -2,6 +2,7 @@
 
 mod check;
 mod docs;
+mod icons;
 pub mod model;
 mod rust;
 mod schema;

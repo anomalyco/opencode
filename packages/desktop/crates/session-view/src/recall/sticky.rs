@@ -10,7 +10,7 @@ use std::sync::atomic::Ordering;
 
 use rune::{El, Live};
 
-use super::{Marks, NEXT_MARK_ID};
+use super::{Marks, NEXT_MARK_ID, Recall};
 
 /// Bounded sticky-header mark cache per session (only open sticky disclosures insert).
 const STICKY_KEPT: usize = 128;
@@ -18,6 +18,35 @@ const STICKY_MAX: usize = 2 * STICKY_KEPT;
 
 /// Maximum vertical cap lift while rounding a sticky disclosure header into contact.
 const GROUP_CAP_MAX: f32 = 64.0;
+/// Hysteresis band (pt) preventing premature `PoseOnly` exit at 2x DPI (0.5 pt = 1 px) and
+/// subpixel ping-pong once clamped: enter matches Rune's `1e-3` physical clamp tolerance.
+const CLAMP_ENTER_SLOP: f32 = 1e-3;
+const CLAMP_EXIT_SLOP: f32 = 2.0;
+const CLAMP_BOTTOM_EXIT_SLOP: f32 = 0.5;
+
+/// Edge-triggered clamped-sticky header state on [`Marks`]. `track` is touched strictly on
+/// `false <-> true` crossings so steady `PoseOnly` scrolling never invalidates the timeline.
+pub(super) struct StickyClamp {
+    mounted: Rc<Cell<u32>>,
+    clamped: Cell<bool>,
+    dirty: Cell<bool>,
+    needs_trim: Cell<bool>,
+    over_cap: Cell<bool>,
+    track: rune::Tracked<()>,
+}
+
+impl StickyClamp {
+    pub(super) fn new() -> Self {
+        Self {
+            mounted: Rc::new(Cell::new(0)),
+            clamped: Cell::new(false),
+            dirty: Cell::new(false),
+            needs_trim: Cell::new(false),
+            over_cap: Cell::new(false),
+            track: rune::Tracked::new(()),
+        }
+    }
+}
 
 /// Drawn rects of a sticky disclosure header and its non-sticky in-flow anchor (at the header's
 /// natural top), plus its `sticky_top` inset.
@@ -26,6 +55,7 @@ pub(super) struct StickyMark {
     pub(super) contact: Option<Rc<GroupContact>>,
     anchor: Live<[f32; 4]>,
     header: Live<[f32; 4]>,
+    mounted: Rc<Cell<u32>>,
     inset: Cell<f32>,
     touched: u64,
 }
@@ -110,31 +140,60 @@ impl Marks {
             contact: None,
             anchor: Live::new([0.0; 4]),
             header: Live::new([0.0; 4]),
+            mounted: Rc::new(Cell::new(0)),
             inset: Cell::new(inset.unwrap_or(0.0)),
             touched: at,
         };
         let entry = map.entry(header_key.to_owned()).or_insert(mark);
         let out = f(entry);
+        // Defer LRU eviction until after `deliver_mounts` so a build constructing >STICKY_MAX
+        // expanded headers never evicts pending-mount marks before their `on_mount_any` fires.
         if map.len() > STICKY_MAX {
-            let mut whens: Vec<u64> = map.values().map(|m| m.touched).collect();
-            let cut = whens.len() - STICKY_KEPT;
-            let (_, oldest_kept, _) = whens.select_nth_unstable(cut);
-            let oldest_kept = *oldest_kept;
-            map.retain(|_, m| m.touched >= oldest_kept);
+            self.sticky_clamp.needs_trim.set(true);
+            self.sticky_clamp.over_cap.set(true);
         }
         out
     }
 
     pub fn sticky_header(&self, header_key: &str, inset: f32, header: El) -> (El, El) {
-        let (anchor_live, header_live) = self.with_sticky_mut(header_key, Some(inset), |m| {
-            (m.anchor.clone(), m.header.clone())
+        let (anchor_live, header_live, mounted) = self.with_sticky_mut(header_key, Some(inset), |m| {
+            (m.anchor.clone(), m.header.clone(), Rc::clone(&m.mounted))
         });
+        let (total_mount, total_unmount) = (
+            Rc::clone(&self.sticky_clamp.mounted),
+            Rc::clone(&self.sticky_clamp.mounted),
+        );
+        let (m_mount, m_unmount) = (Rc::clone(&mounted), mounted);
+        let (a_clear, h_clear) = (anchor_live.clone(), header_live.clone());
+        let weak = self.self_weak.clone();
         (
             rune::el()
                 .key("sticky-anchor")
                 .w_full()
                 .h(0.0)
-                .drawn_rect_into(&anchor_live),
+                .drawn_rect_into(&anchor_live)
+                .on_mount_any(move |tx| {
+                    m_mount.set(m_mount.get().saturating_add(1));
+                    total_mount.set(total_mount.get().saturating_add(1));
+                    tx.live_only();
+                })
+                .on_unmount_any(move |tx| {
+                    m_unmount.set(m_unmount.get().saturating_sub(1));
+                    total_unmount.set(total_unmount.get().saturating_sub(1));
+                    if m_unmount.get() == 0 {
+                        let _ = a_clear.snap([0.0; 4]);
+                        let _ = h_clear.snap([0.0; 4]);
+                        if let Some(marks) = weak.upgrade() {
+                            if marks.sticky_clamp.over_cap.get() {
+                                marks.sticky_clamp.needs_trim.set(true);
+                            }
+                            if marks.sync_clamped_sticky_for_commit() {
+                                return;
+                            }
+                        }
+                    }
+                    tx.live_only();
+                }),
             header.drawn_rect_into(&header_live),
         )
     }
@@ -266,5 +325,148 @@ impl Marks {
         }
         let clamp_top = vy + mark.inset.get();
         ay < clamp_top - 0.5 && hy - ay > 0.5
+    }
+
+    /// Whether any currently mounted sticky disclosure header (open or `Shutting`) is clamped at
+    /// the top edge and overlaps the top fade band. Subscribes to `sticky_clamp.track`, touched
+    /// only on actual `false <-> true` crossings so `PoseOnly` scrolling stays armed otherwise.
+    pub fn has_clamped_sticky(&self) -> bool {
+        let _ = &*self.sticky_clamp.track;
+        self.sticky_clamp.clamped.get()
+    }
+
+    /// Non-subscribing read of [`Self::has_clamped_sticky`] for per-session memo stamps.
+    #[inline]
+    pub fn is_clamped_sticky_untracked(&self) -> bool {
+        self.sticky_clamp.clamped.get()
+    }
+
+    /// Silently resets cached clamped state when the timeline has no top header inset (`top <= 0`).
+    #[inline]
+    pub(super) fn clear_clamped_sticky(&self) {
+        self.sticky_clamp.clamped.set(false);
+        self.sticky_clamp.dirty.set(false);
+    }
+
+    /// Consumes a pending clamped-sticky flip detected since the last poll or commit.
+    #[inline]
+    pub fn take_clamped_dirty(&self) -> bool {
+        self.sticky_clamp.dirty.replace(false)
+    }
+
+    /// Recomputes clamped-sticky state from the latest drawn rects, touching `track` and marking
+    /// `dirty` only when the boolean actually flips. Returns `true` on a flip.
+    pub fn sync_clamped_sticky(&self) -> bool {
+        let was = self.sticky_clamp.clamped.get();
+        let next = self.compute_clamped_sticky(was);
+        if next == was {
+            return false;
+        }
+        self.sticky_clamp.clamped.set(next);
+        self.sticky_clamp.dirty.set(true);
+        rune::Tracked::touch(&self.sticky_clamp.track);
+        true
+    }
+
+    /// Like [`Self::sync_clamped_sticky`], clearing `dirty` immediately when the caller itself
+    /// requests a commit in the same frame (`on_visible_rows`, `on_unmount_any`).
+    #[inline]
+    pub(crate) fn sync_clamped_sticky_for_commit(&self) -> bool {
+        let changed = self.sync_clamped_sticky();
+        if changed {
+            let _ = self.sticky_clamp.dirty.replace(false);
+        }
+        changed
+    }
+
+    /// Evicts oldest unmounted sticky marks past `STICKY_MAX` once mount rounds have settled.
+    fn trim_sticky_if_over(&self) {
+        if !self.sticky_clamp.needs_trim.get() {
+            return;
+        }
+        let Ok(mut map) = self.sticky.try_borrow_mut() else {
+            return;
+        };
+        self.sticky_clamp.needs_trim.set(false);
+        if map.len() > STICKY_MAX {
+            let mut whens: Vec<u64> = map
+                .values()
+                .filter(|m| m.mounted.get() == 0)
+                .map(|m| m.touched)
+                .collect();
+            if whens.len() > STICKY_KEPT {
+                let cut = whens.len() - STICKY_KEPT;
+                let (_, oldest_kept, _) = whens.select_nth_unstable(cut);
+                let oldest_kept = *oldest_kept;
+                map.retain(|_, m| m.mounted.get() > 0 || m.touched >= oldest_kept);
+            }
+        }
+        self.sticky_clamp.over_cap.set(map.len() > STICKY_MAX);
+    }
+
+    fn compute_clamped_sticky(&self, was: bool) -> bool {
+        if self.sticky_clamp.mounted.get() == 0 {
+            return false;
+        }
+        let header_h = self.header_h.get();
+        if header_h <= 0.0 {
+            return false;
+        }
+        let [_, vy, _, vh] = self.view.get();
+        if vh <= 0.0 {
+            return false;
+        }
+        let sticky_y = vy + header_h;
+        if sticky_y >= vy + vh {
+            return false;
+        }
+        let Ok(sticky) = self.sticky.try_borrow() else {
+            return was;
+        };
+        let fade_h = crate::jump::TOP_FADE_HEIGHT;
+        let (anchor_slop, bottom_margin, fade_slop) = if was {
+            (CLAMP_EXIT_SLOP, -CLAMP_BOTTOM_EXIT_SLOP, CLAMP_EXIT_SLOP)
+        } else {
+            (CLAMP_ENTER_SLOP, 1.0, 0.0)
+        };
+        sticky.values().any(|mark| {
+            if mark.mounted.get() == 0 {
+                return false;
+            }
+            let [_, ay, aw, _] = mark.anchor.get();
+            let [_, hy, _, hh] = mark.header.get();
+            if aw <= 0.0 || hh <= 0.0 {
+                return false;
+            }
+            let clamp_top = vy + mark.inset.get();
+            ay <= clamp_top + anchor_slop
+                && hy + hh > sticky_y + bottom_margin
+                && hy < sticky_y + fade_h + fade_slop
+        })
+    }
+}
+
+impl Recall {
+    /// Non-subscribing read of whether `session`'s timeline currently has a clamped sticky header.
+    pub fn is_clamped_sticky_untracked(&self, session: &str) -> bool {
+        self.get(session).is_some_and(|m| m.is_clamped_sticky_untracked())
+    }
+
+    /// Recomputes `session`'s clamped-sticky state after a frame draws; returns `true` on a flip.
+    pub fn sync_clamped_sticky(&self, session: &str) -> bool {
+        let Some(m) = self.get(session) else {
+            return false;
+        };
+        m.trim_sticky_if_over();
+        m.sync_clamped_sticky()
+    }
+
+    /// Syncs `session`'s clamped-sticky state and returns `true` when a flip requires a rebuild.
+    pub fn poll_clamped_sticky(&self, session: &str) -> bool {
+        let Some(m) = self.get(session) else {
+            return false;
+        };
+        m.trim_sticky_if_over();
+        m.sync_clamped_sticky() | m.take_clamped_dirty()
     }
 }

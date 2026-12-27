@@ -8,8 +8,16 @@ use super::*;
 /// `Tracked` state it reads, but the palette, the chrome, the language (its direction) and the
 /// plugins' sidebar items and measured scrollbar gutters, which are shared with its inner regions.
 pub(super) fn sidebar_region(s: &App, p: &Pal) -> El {
-    let inputs = sidebar::region_inputs(s, p);
-    rune::region_with("sidebar", inputs, || sidebar(s, p))
+    let perf_spans = crate::shell::perf::active_span_handle(s);
+    crate::shell::perf::spans::record_opt(
+        perf_spans.as_ref(),
+        crate::shell::perf::spans::VIEW_SIDEBAR,
+        Some("view.sidebar"),
+        || {
+            let inputs = sidebar::region_inputs(s, p);
+            rune::region_with("sidebar", inputs, || sidebar(s, p))
+        },
+    )
 }
 
 pub(super) fn pin_to_main(
@@ -67,7 +75,7 @@ pub(super) fn project_servers_stamp() -> impl std::hash::Hash {
     (crate::plugin_host::server_sources::version(), opencode_kit::model::project_sandboxes_version())
 }
 
-/// Top-level `Route::Home` cached region (tracks all `Tracked` / `StateSlots` reads automatically).
+/// Top-level Home cached region (tracks all `Tracked` / `StateSlots` reads automatically).
 pub(super) fn home_region(s: &App, p: &Pal, panel_sz: [f32; 2], win_sz: [f32; 2]) -> El {
     let inputs = (
         home::shared_stamp(s, p),
@@ -86,6 +94,7 @@ pub(super) fn draft_region(s: &App, p: &Pal, panel_sz: (f32, f32)) -> El {
         draft::composer_stamp(s, p),
         [panel_sz.0.to_bits(), panel_sz.1.to_bits()],
         crate::plugin_host::ui::slots::slot_surfaces_version(s, opencode_plugin_spec::SlotName::NewSessionComposerAfter),
+        crate::plugin_host::ui::slots::slot_surfaces_version(s, opencode_plugin_spec::SlotName::ComposerBefore),
     );
     let page = rune::region_with("draft", inputs, || draft_page(s, p, panel_sz));
     if *s.diag.debug {
@@ -121,15 +130,13 @@ pub(super) fn settings_region(s: &App, p: &Pal, settings_sz: (f32, f32)) -> El {
     crate::settings::note_panel_width(if narrow { settings_sz.0 - 8.0 } else { 0.0 }, s.layout.narrow.sm());
     let pages = s.kernel.slots.untracked(&crate::settings::SETTINGS_PAGES);
     let active_page = &pages.page;
-    // Only General (Updates fallback, including Secrets when env_secrets is disabled) and About
+    // Only General (Updates fallback) and About
     // (display version / GitHub contributors) read updater revision or contributor counts; gating
     // here keeps background updater ticks from invalidating heavy native pages like Models or Shortcuts.
-    let secrets_falls_back_to_general = *active_page == crate::settings::pages::Page::Secrets
-        && crate::session::meta::flags::server_flag_state(s, &pages.server.key, "env_secrets") == Some(false);
-    let updater_rev = (matches!(
+    let updater_rev = matches!(
         active_page,
         crate::settings::pages::Page::General | crate::settings::pages::Page::About
-    ) || secrets_falls_back_to_general)
+    )
         // Settings › Updates also says how far a check someone waits on is.
         .then(|| (crate::updater::revision_untracked(s), crate::updater::progress_revision_untracked(s)));
     let about_others = matches!(active_page, crate::settings::pages::Page::About)
@@ -144,6 +151,7 @@ pub(super) fn settings_region(s: &App, p: &Pal, settings_sz: (f32, f32)) -> El {
         crate::speech::listening(s),
         (updater_rev, about_others, shortcuts_ver, active_renderer, project_servers_stamp()),
         crate::plugin_host::ui::view::settings_surfaces_version(s),
+        s.kernel.slots.version(&crate::settings::SETTINGS_SPLIT),
         [
             "settings",
             "settings-nav-groups",
@@ -153,5 +161,5 @@ pub(super) fn settings_region(s: &App, p: &Pal, settings_sz: (f32, f32)) -> El {
         ]
         .map(|k| opencode_ui::scroller::gutter(k) > 0.0),
     );
-    rune::region_with("settings-page", inputs, || crate::settings::page(s, p, settings_sz))
+    rune::region_with("settings-page", inputs, || crate::settings::render_page_lazy(s, p, settings_sz))
 }

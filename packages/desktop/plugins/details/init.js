@@ -11,11 +11,15 @@ const SERVICE_PATHS = Object.freeze({ mcp: "/api/mcp", plugins: "/api/plugin", s
 let _lists = null;
 let _mcp = null;
 let _machine = null;
+let _automations = null;
 function getMcp() {
     return _mcp || (_mcp = require("./mcp.js"));
 }
 function getMachine() {
     return _machine || (_machine = require("./machine.js"));
+}
+function getAutomations() {
+    return _automations || (_automations = require("./automations.js"));
 }
 
 // What the app's session header keeps at its end for its popovers to hang from (Desktop's
@@ -271,9 +275,8 @@ module.exports = plugin.defineWindow((ctx) => {
         if (all.length < 2) {
             return I18n.T("server");
         }
-        const current = Servers.Current();
         for (const s of all) {
-            if (s.key === current) {
+            if (s.current) {
                 return s.name;
             }
         }
@@ -330,6 +333,21 @@ module.exports = plugin.defineWindow((ctx) => {
                     })
                 );
             }
+            // The session's automations, after the server's lists; hidden while it has none.
+            const scheduled = getAutomations().read(env, session.id);
+            if (scheduled.length > 0) {
+                rows.push(
+                    ui.flyoutRow({
+                        key: "details-automations",
+                        text: I18n.T("automations"),
+                        icon: "clock",
+                        detail: String(scheduled.length),
+                        popover: "list",
+                        props: { service: "automations" },
+                        side: "left",
+                    })
+                );
+            }
             return ui.col(POPOVER, [
                 ui.col(
                     {
@@ -361,8 +379,11 @@ module.exports = plugin.defineWindow((ctx) => {
                 }
                 return null;
             }
-            const directory = resolveDirectory(session.directory);
             const service = data.service;
+            if (service === "automations") {
+                return ui.col(FLYOUT, [getAutomations().pane(env, session.id)]);
+            }
+            const directory = resolveDirectory(session.directory);
             return ui.col(FLYOUT, [getLists().pane(env, view, service, directory)]);
         },
     });
@@ -430,13 +451,20 @@ module.exports = plugin.defineWindow((ctx) => {
             const lists = getLists();
             const dark = Theme.IsDark();
             const nested = props.drawer;
+            if (nested && nested.service === "automations") {
+                return getAutomations().drawer(env, session.id, dark);
+            }
             if (nested && typeof nested.service === "string") {
                 const directory = resolveDirectory(session.directory);
                 // `max-width: 639px`: an MCP row stands 44 tall (the window is 2 wider than the pane).
                 return lists.drawer(env, view, nested.service, directory, props.width + 2 < 640, dark);
             }
             const rows = [];
-            for (const service of lists.all()) {
+            const services = [...lists.all()];
+            if (getAutomations().read(env, session.id).length > 0) {
+                services.push("automations");
+            }
+            for (const service of services) {
                 rows.push(
                     ui.row(
                         {
@@ -461,7 +489,7 @@ module.exports = plugin.defineWindow((ctx) => {
                             },
                         },
                         [
-                            ui.icon(lists.icon(service), { size: 16, color: "icon-weak" }),
+                            ui.icon(service === "automations" ? "clock" : lists.icon(service), { size: 16, color: "icon-weak" }),
                             ui.text(I18n.T(service), {
                                 size: 13,
                                 weight: "regular",

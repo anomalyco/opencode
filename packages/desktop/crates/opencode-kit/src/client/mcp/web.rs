@@ -9,7 +9,6 @@
 mod machine;
 
 use std::cell::{Cell, RefCell};
-use std::collections::VecDeque;
 use std::rc::{Rc, Weak};
 use std::sync::Arc;
 use std::sync::mpsc::channel;
@@ -28,6 +27,7 @@ use super::{
     CallSink, ClientMcpOptions, Conn, FrameAction, Outbox, SendOutcome, Shared, handle_frame, lock,
     outbound_message, transition,
 };
+use crate::async_task::{BoxFuture, spawn_async};
 use crate::client::{Server, encode_component};
 
 /// Hard bound on `POST /api/experimental/client-mcp/token` (headers + body) so a stalled token
@@ -204,7 +204,7 @@ impl Drop for PageListeners {
 #[derive(Default)]
 struct Events {
     state: SocketState,
-    frames: VecDeque<String>,
+    frames: Vec<String>,
     wake: Option<js_sys::Function>,
 }
 
@@ -219,7 +219,7 @@ impl Events {
                     SocketState::Open | SocketState::Closed => SocketState::Closed,
                 };
             }
-            SocketEvent::Message(frame) => self.frames.push_back(frame),
+            SocketEvent::Message(frame) => self.frames.push(frame),
         }
         self.wake.take()
     }
@@ -367,12 +367,12 @@ impl Drop for FetchAbortGuard {
     }
 }
 
-enum Ticket { Unsupported, Failed, Interrupted, Shutdown }
+enum Ticket { Unsupported, LocationNotFound, Failed, Interrupted, Shutdown }
 enum StepOutcome { Done, Interrupted, Shutdown }
 
 /// Dials, serves and redials with backoff until the handle closes or the app stops taking calls.
 pub(super) fn start(server: Server, options: ClientMcpOptions, calls: CallSink, waker: Waker, shared: Arc<Shared>) {
-    wasm_bindgen_futures::spawn_local(async move {
+    drop(spawn_async("web-mcp", async move {
         if is_closed(&shared) {
             waker();
             return;
@@ -425,6 +425,7 @@ pub(super) fn start(server: Server, options: ClientMcpOptions, calls: CallSink, 
                         }
                     }
                     Err(Ticket::Unsupported) => apply_event(&control, Event::TokenUnsupported),
+                    Err(Ticket::LocationNotFound) => apply_event(&control, Event::Shutdown),
                     Err(Ticket::Failed) => apply_event(&control, Event::TokenFailed),
                     Err(Ticket::Interrupted) => {}
                     Err(Ticket::Shutdown) => apply_event(&control, Event::Shutdown),
@@ -437,7 +438,7 @@ pub(super) fn start(server: Server, options: ClientMcpOptions, calls: CallSink, 
                 },
             }
         }
-    });
+    }));
 }
 
 /// One socket's life: RAII `WsGuard` always detaches callbacks and closes `CONNECTING`/`OPEN`
@@ -482,6 +483,7 @@ async fn serve(
         return StepOutcome::Shutdown;
     }
     let mut in_flight = 0usize;
+    let mut frames = Vec::new();
     loop {
         if let Some(exit) = check_serving(shared, control) {
             return exit;
@@ -491,19 +493,25 @@ async fn serve(
                 return StepOutcome::Done;
             }
         }
-        let frames: Vec<String> = events.borrow_mut().frames.drain(..).collect();
+        {
+            let mut ev = events.borrow_mut();
+            if !ev.frames.is_empty() {
+                std::mem::swap(&mut frames, &mut ev.frames);
+            }
+        }
         if !frames.is_empty() {
             control.borrow_mut().last_activity = ClockSample::now();
-        }
-        for raw in frames {
-            let mut send = |m: &Value| {
-                if guard.ws.send_with_str(&m.to_string()).is_ok() { SendOutcome::Flushed } else { SendOutcome::Failed }
-            };
-            match handle_frame(server, &mut send, &raw, options, calls, waker, shared, &out_tx, &mut in_flight) {
-                FrameAction::Initialized => apply_event(control, Event::SocketInitialized),
-                FrameAction::ReceiverDropped => return StepOutcome::Shutdown,
-                FrameAction::Continue | FrameAction::ToolsQueued(_) | FrameAction::ToolsFlushed => {}
+            for raw in &frames {
+                let mut send = |m: &Value| {
+                    if guard.ws.send_with_str(&m.to_string()).is_ok() { SendOutcome::Flushed } else { SendOutcome::Failed }
+                };
+                match handle_frame(server, &mut send, raw, options, calls, waker, shared, &out_tx, &mut in_flight) {
+                    FrameAction::Initialized => apply_event(control, Event::SocketInitialized),
+                    FrameAction::ReceiverDropped => return StepOutcome::Shutdown,
+                    FrameAction::Continue | FrameAction::ToolsQueued(_) | FrameAction::ToolsFlushed => {}
+                }
             }
+            frames.clear();
         }
         if matches!(socket_state(&events), SocketState::Closed | SocketState::Failed) {
             return StepOutcome::Done;
@@ -535,35 +543,39 @@ fn check_serving(shared: &Shared, control: &Rc<RefCell<McpControl>>) -> Option<S
     }
 }
 
-async fn wait_slot(ms: Option<i32>, store: impl FnOnce(js_sys::Function), clear_wake: impl FnOnce()) {
-    let mut handle = None;
-    let mut store = Some(store);
-    let promise = js_sys::Promise::new(&mut |resolve, _| {
-        if let (Some(window), Some(ms)) = (web_sys::window(), ms) {
-            handle = window.set_timeout_with_callback_and_timeout_and_arguments_0(&resolve, ms).ok();
-        }
-        if ms.is_some() && handle.is_none() {
-            resolve.call0(&JsValue::NULL).ok();
-        } else if let Some(store) = store.take() {
-            store(resolve);
-        }
-    });
-    let clear = ClearTimeout(handle);
-    JsFuture::from(promise).await.ok();
-    clear_wake();
-    drop(clear);
+#[derive(Clone, Copy)]
+enum WakeSlot<'a> { Events(&'a RefCell<Events>), Control(&'a RefCell<McpControl>) }
+impl WakeSlot<'_> {
+    fn set(self, wake: Option<js_sys::Function>) {
+        match self { Self::Events(e) => e.borrow_mut().wake = wake, Self::Control(c) => c.borrow_mut().wake = wake }
+    }
+}
+
+#[inline(never)]
+fn wait_slot(slot: WakeSlot<'_>, ms: Option<i32>) -> BoxFuture<'_, ()> {
+    Box::pin(async move {
+        let mut handle = None;
+        let promise = js_sys::Promise::new(&mut |resolve, _| {
+            if let (Some(window), Some(ms)) = (web_sys::window(), ms) {
+                handle = window.set_timeout_with_callback_and_timeout_and_arguments_0(&resolve, ms).ok();
+            }
+            if ms.is_some() && handle.is_none() { resolve.call0(&JsValue::NULL).ok(); } else { slot.set(Some(resolve)); }
+        });
+        let clear = ClearTimeout(handle);
+        JsFuture::from(promise).await.ok();
+        slot.set(None);
+        drop(clear);
+    })
 }
 
 /// Until the socket, outbox, or lifecycle interrupt wakes the task, or `ms` passes.
 async fn wait(events: &Rc<RefCell<Events>>, ms: Option<i32>) {
-    if !events.borrow().frames.is_empty() {
-        return;
-    }
-    wait_slot(ms, |r| events.borrow_mut().wake = Some(r), || events.borrow_mut().wake = None).await;
+    if !events.borrow().frames.is_empty() { return; }
+    wait_slot(WakeSlot::Events(events), ms).await;
 }
 
 async fn wait_control(control: &Rc<RefCell<McpControl>>, ms: Option<i32>) {
-    wait_slot(ms, |r| control.borrow_mut().wake = Some(r), || control.borrow_mut().wake = None).await;
+    wait_slot(WakeSlot::Control(control), ms).await;
 }
 
 /// Parks with zero timers while `Offline` or `Suspended`, waking immediately on lifecycle resume
@@ -646,45 +658,35 @@ fn remaining_fetch_ms(
 
 /// Awaits one fetch or body-read promise within `TOKEN_FETCH_TIMEOUT_MS`, aborting on
 /// timeout, lifecycle interrupt, or shutdown via `Shared::close_bell`.
-async fn await_abortable(promise: js_sys::Promise, started: ClockSample, guard: &FetchAbortGuard, control: &Rc<RefCell<McpControl>>, shared: &Shared) -> Result<JsValue, Ticket> {
-    silence_rejection(&promise);
-    let remaining_ms = remaining_fetch_ms(started, guard, control, shared)?;
-
-    let timeout_sentinel: JsValue = js_sys::Object::new().into();
-    let mut timeout_handle = None;
-    let cancel_promise = js_sys::Promise::new(&mut |resolve, _| {
-        if let Some(window) = web_sys::window() {
-            timeout_handle = window
-                .set_timeout_with_callback_and_timeout_and_arguments_1(
-                    &resolve,
-                    remaining_ms.min(i32::MAX as u64) as i32,
-                    &timeout_sentinel,
-                )
-                .ok();
+#[inline(never)]
+fn await_abortable<'a>(promise: js_sys::Promise, started: ClockSample, guard: &'a FetchAbortGuard, control: &'a Rc<RefCell<McpControl>>, shared: &'a Shared) -> BoxFuture<'a, Result<JsValue, Ticket>> {
+    Box::pin(async move {
+        silence_rejection(&promise);
+        let remaining_ms = remaining_fetch_ms(started, guard, control, shared)?;
+        let timeout_sentinel: JsValue = js_sys::Object::new().into();
+        let mut timeout_handle = None;
+        let cancel_promise = js_sys::Promise::new(&mut |resolve, _| {
+            if let Some(window) = web_sys::window() {
+                timeout_handle = window.set_timeout_with_callback_and_timeout_and_arguments_1(
+                    &resolve, remaining_ms.min(i32::MAX as u64) as i32, &timeout_sentinel,
+                ).ok();
+            }
+            if timeout_handle.is_none() {
+                resolve.call1(&JsValue::NULL, &timeout_sentinel).ok();
+            } else {
+                control.borrow_mut().wake = Some(resolve);
+            }
+        });
+        let timeout_guard = ClearTimeout(timeout_handle);
+        let answer = JsFuture::from(js_sys::Promise::race(&js_sys::Array::of2(&promise, &cancel_promise))).await;
+        control.borrow_mut().wake = None;
+        drop(timeout_guard);
+        check_fetch_active(guard, control, shared)?;
+        match answer {
+            Ok(val) if !js_sys::Object::is(&val, &timeout_sentinel) => Ok(val),
+            _ => { guard.abort.abort(); Err(Ticket::Failed) }
         }
-        if timeout_handle.is_none() {
-            resolve.call1(&JsValue::NULL, &timeout_sentinel).ok();
-        } else {
-            control.borrow_mut().wake = Some(resolve);
-        }
-    });
-    let timeout_guard = ClearTimeout(timeout_handle);
-    let answer = JsFuture::from(js_sys::Promise::race(&js_sys::Array::of2(&promise, &cancel_promise))).await;
-    control.borrow_mut().wake = None;
-    drop(timeout_guard);
-
-    check_fetch_active(guard, control, shared)?;
-    match answer {
-        Ok(val) if js_sys::Object::is(&val, &timeout_sentinel) => {
-            guard.abort.abort();
-            Err(Ticket::Failed)
-        }
-        Ok(val) => Ok(val),
-        Err(_) => {
-            guard.abort.abort();
-            Err(Ticket::Failed)
-        }
-    }
+    })
 }
 
 /// A one-use ticket for the socket, from `POST /api/experimental/client-mcp/token`, bounded by
@@ -706,7 +708,8 @@ async fn fetch_ticket(server: &Server, options: &ClientMcpOptions, control: &Rc<
     params.push(format!("name={}", encode_component(&options.name)));
     let init = web_sys::RequestInit::new();
     init.set_method("POST");
-    init.set_credentials(web_sys::RequestCredentials::Omit);
+    init.set_credentials(web_sys::RequestCredentials::SameOrigin);
+    init.set_redirect(web_sys::RequestRedirect::Manual);
     init.set_signal(Some(&guard.abort.signal()));
     let headers = web_sys::Headers::new().map_err(|_| Ticket::Failed)?;
     headers.set("x-opencode-ticket", "1").ok();
@@ -720,6 +723,13 @@ async fn fetch_ticket(server: &Server, options: &ClientMcpOptions, control: &Rc<
     let response = await_abortable(window.fetch_with_request(&request), started, &guard, control, shared).await?;
     let response = response.dyn_into::<web_sys::Response>().map_err(|_| Ticket::Failed)?;
     let status = response.status();
+    if response.type_() == web_sys::ResponseType::Opaqueredirect
+        || response.redirected()
+        || (300..400).contains(&status)
+    {
+        crate::servers::probe::note_intercepted(&server.base);
+        return Err(Ticket::Failed);
+    }
     if matches!(status, 404 | 405 | 501) {
         if status == 404 {
             remaining_fetch_ms(started, &guard, control, shared)?;
@@ -729,7 +739,7 @@ async fn fetch_ticket(server: &Server, options: &ClientMcpOptions, control: &Rc<
                 if let Some(body) = text.as_string().and_then(|t| serde_json::from_str::<Value>(&t).ok())
                     && body["_tag"].as_str() == Some("LocationNotFoundError")
                 {
-                    return Err(Ticket::Failed);
+                    return Err(Ticket::LocationNotFound);
                 }
             }
         }
@@ -739,7 +749,15 @@ async fn fetch_ticket(server: &Server, options: &ClientMcpOptions, control: &Rc<
     }
     if !response.ok() {
         if matches!(status, 401 | 403) {
-            crate::client::web::handle_auth_status(server, status, false);
+            let remaining_ms = remaining_fetch_ms(started, &guard, control, shared)?.min(2_000);
+            let _ = crate::client::web::handle_fetch_auth_response(
+                server,
+                &response,
+                false,
+                std::time::Duration::from_millis(remaining_ms),
+                &guard.abort,
+            )
+            .await;
         }
         // Leave `guard.finished = false` so `Drop` aborts the unread error body immediately.
         return Err(Ticket::Failed);

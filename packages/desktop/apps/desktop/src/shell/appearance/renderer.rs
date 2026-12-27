@@ -1,6 +1,8 @@
 //! Launch renderer resolution (`--renderer`, `RUNE_CPU_FIRST`, saved `settings.renderer`),
 //! `wasm32` `globalThis.RUNE_CPU_FIRST` parity, and crash-safe GPU startup recovery.
 
+#![forbid(unsafe_code)]
+
 use std::sync::OnceLock;
 
 use opencode_feature_settings::{Renderer, RendererOverride};
@@ -55,13 +57,14 @@ pub fn renderer_override() -> Option<RendererOverride> {
 pub fn launch_renderer() -> Renderer {
     static LAUNCH: OnceLock<Renderer> = OnceLock::new();
     *LAUNCH.get_or_init(|| {
-        crate::init_features();
+        let env = super::adapter::launch_env();
+        (env.init_features)();
         if let Some(renderer) = explicit_renderer_arg() {
             return renderer;
         }
-        if crate::arg("--fixture").is_some()
-            || crate::demo::requested()
-            || (crate::headless() && !crate::flag("--live") && !crate::launch::deferred())
+        if super::cli_arg("--fixture").is_some()
+            || (env.demo_requested)()
+            || (rune::is_headless() && !super::cli_flag("--live") && !(env.launch_deferred)())
         {
             return Renderer::default();
         }
@@ -70,14 +73,14 @@ pub fn launch_renderer() -> Renderer {
             Some(renderer) => renderer,
             None => {
                 let renderer = super::load_cached_settings().renderer;
-                boot_marker::sync(renderer, crate::attended());
+                boot_marker::sync(renderer, (env.attended)());
                 renderer
             }
         };
         #[cfg(target_arch = "wasm32")]
         let saved = super::load_cached_settings().renderer;
         #[cfg(not(target_arch = "wasm32"))]
-        if saved == Renderer::Gpu && env_renderer_override().is_none() && crate::attended() {
+        if saved == Renderer::Gpu && env_renderer_override().is_none() && (env.attended)() {
             return gpu_probe::on_launch_saved_gpu();
         }
         saved
@@ -111,36 +114,95 @@ pub fn sync_renderer_boot_marker_on_save(renderer: Renderer, persists: bool) {
 }
 
 /// Effective renderer driving this launch after applying `RUNE_CPU_FIRST` over [`launch_renderer`].
+#[cfg(not(target_arch = "wasm32"))]
 pub fn effective_launch_renderer() -> Renderer {
     env_renderer_override().unwrap_or_else(launch_renderer)
 }
 
+/// Effective Rune [`rune::CpuFirst`] policy driving this launch after applying `RUNE_CPU_FIRST`
+/// over [`launch_cpu_first`] (so `RUNE_CPU_FIRST=gpu|auto|off` overrides the mobile-web CPU
+/// default, matching Rune's `CpuFirst::resolve`).
+#[cfg(target_arch = "wasm32")]
+pub fn effective_launch_cpu_first() -> rune::CpuFirst {
+    env_renderer_override().map_or_else(launch_cpu_first, Renderer::cpu_first)
+}
+
+/// Returns `true` when running in a mobile/tablet browser (including iPadOS desktop mode,
+/// `MacIntel` with `maxTouchPoints > 1`), matching Rune's `isMobileHost` helper in `cpu_canvas.js`.
+#[cfg(target_arch = "wasm32")]
+fn is_mobile_web() -> bool {
+    static MOBILE: OnceLock<bool> = OnceLock::new();
+    *MOBILE.get_or_init(|| {
+        let Ok(nav) = js_sys::Reflect::get(&js_sys::global(), &"navigator".into()) else {
+            return false;
+        };
+        if !nav.is_object() {
+            return false;
+        }
+        if let Ok(uad) = js_sys::Reflect::get(&nav, &"userAgentData".into())
+            && uad.is_object()
+        {
+            if js_sys::Reflect::get(&uad, &"mobile".into())
+                .ok()
+                .and_then(|v| v.as_bool())
+                == Some(true)
+            {
+                return true;
+            }
+            if let Some(p) = js_sys::Reflect::get(&uad, &"platform".into())
+                .ok()
+                .and_then(|v| v.as_string())
+            {
+                let p = p.trim().to_ascii_lowercase();
+                if !p.is_empty() && p != "unknown" {
+                    if ["android", "ios", "iphone", "ipad", "ipod"].iter().any(|k| p.contains(k)) {
+                        return true;
+                    }
+                    if matches!(
+                        p.as_str(),
+                        "windows" | "macos" | "linux" | "chrome os" | "chromeos" | "chromium os"
+                    ) {
+                        return false;
+                    }
+                }
+            }
+        }
+        let plat = js_sys::Reflect::get(&nav, &"platform".into())
+            .ok()
+            .and_then(|v| v.as_string())
+            .map(|s| s.trim().to_ascii_lowercase())
+            .unwrap_or_default();
+        let ua = js_sys::Reflect::get(&nav, &"userAgent".into())
+            .ok()
+            .and_then(|v| v.as_string())
+            .map(|s| s.to_ascii_lowercase())
+            .unwrap_or_default();
+        if ["iphone", "ipad", "ipod", "android", "mobile", "windows phone", "wince"]
+            .iter()
+            .any(|k| plat.contains(k) || ua.contains(k))
+        {
+            return true;
+        }
+        if plat == "macintel" {
+            let touch = js_sys::Reflect::get(&nav, &"maxTouchPoints".into())
+                .ok()
+                .and_then(|v| v.as_f64())
+                .unwrap_or(0.0);
+            if touch > 1.0 {
+                return true;
+            }
+        }
+        false
+    })
+}
+
 /// Speculative effect-pipeline prewarm for a new window (`App::prewarm_effects`).
 ///
-/// On macOS, returns `PrewarmEffects::NONE` so unused blur/isolation Metal PSOs are not compiled
-/// eagerly at launch (avoiding ~25-35 MiB of in-process `AGXMetal` shader-compiler heap); each
-/// effect compiles lazily on first use and caches in `MTLBinaryArchive`.
-///
-/// On other platforms, requests `BACKDROP_BLUR | ISOLATION | LAYER_BLUR` unless this launch is
-/// explicitly CPU-only (`Renderer::Cpu` / `CpuFirst::Only`). Under `Auto`, Rune only compiles
-/// prewarmed effects once a window actually commits a GPU renderer, so `SoftwareDeferred` windows
-/// do zero speculative effect prewarming while the first hardware window still prewarms the full
-/// pipeline mask with no cross-window state.
+/// Returns `PrewarmEffects::NONE` on all targets so unused blur/isolation PSOs (`BACKDROP_BLUR`,
+/// `ISOLATION`, `LAYER_BLUR`) are not compiled eagerly into driver shader-compiler heap at launch;
+/// each effect compiles lazily on first use and caches in the platform pipeline archive.
 pub fn launch_prewarm_effects() -> rune::PrewarmEffects {
-    #[cfg(target_os = "macos")]
-    {
-        rune::PrewarmEffects::NONE
-    }
-    #[cfg(not(target_os = "macos"))]
-    {
-        if effective_launch_renderer() == Renderer::Cpu {
-            rune::PrewarmEffects::NONE
-        } else {
-            rune::PrewarmEffects::BACKDROP_BLUR
-                | rune::PrewarmEffects::ISOLATION
-                | rune::PrewarmEffects::LAYER_BLUR
-        }
-    }
+    rune::PrewarmEffects::NONE
 }
 
 /// Rune's [`rune::CpuFirst`] startup policy for this launch, derived from [`launch_renderer`].
@@ -149,8 +211,18 @@ pub fn launch_prewarm_effects() -> rune::PrewarmEffects {
 /// the GPU is ready in the background. `RUNE_CPU_FIRST` overrides this value inside Rune's
 /// `CpuFirst::resolve`, preserving `0`/`off` as the explicit [`rune::CpuFirst::Off`] debug
 /// opt-out alongside `gpu`/`prefer-gpu`, `auto`, and `only`.
+///
+/// On mobile web (`wasm32`), [`Renderer::Auto`] stays on [`rune::CpuFirst::Only`] because WebGPU
+/// forces whole-frame redraws during scroll and incurs heavy browser IPC/VRAM overhead on phones;
+/// users can still opt into WebGPU via `Settings › Appearance › Renderer = GPU`, `--renderer gpu`,
+/// or `globalThis.RUNE_CPU_FIRST`.
 pub fn launch_cpu_first() -> rune::CpuFirst {
-    launch_renderer().cpu_first()
+    let renderer = launch_renderer();
+    #[cfg(target_arch = "wasm32")]
+    if renderer == Renderer::Auto && is_mobile_web() {
+        return rune::CpuFirst::Only;
+    }
+    renderer.cpu_first()
 }
 
 /// Marks that a window frame drew cleanly with `active_renderer` and `render_tier`, clearing an
@@ -197,7 +269,7 @@ mod boot_marker {
     static PENDING_SYNC: AtomicU8 = AtomicU8::new(UNKNOWN);
 
     fn path() -> Option<PathBuf> {
-        crate::dirs::data().map(|d| d.join(MARKER))
+        (super::super::adapter::launch_env().data_dir)().map(|d| d.join(MARKER))
     }
 
     const fn encode(renderer: Renderer) -> u8 {
@@ -285,7 +357,7 @@ mod boot_marker {
             PENDING_SYNC.store(UNKNOWN, Ordering::Release);
             return;
         }
-        if crate::storage::flush_confirmed(opencode_storage::FlushReason::Close) {
+        if (super::super::adapter::launch_env().storage_flush_close_confirmed)() {
             PENDING_SYNC.store(UNKNOWN, Ordering::Release);
             sync(renderer, true);
         } else {
@@ -297,10 +369,11 @@ mod boot_marker {
         let Some(renderer) = decode(PENDING_SYNC.load(Ordering::Acquire)) else {
             return;
         };
-        if !crate::storage::on_disk() || !crate::storage::boot_writes_drained() {
+        let env = super::super::adapter::launch_env();
+        if !(env.storage_on_disk)() || !(env.storage_boot_writes_drained)() {
             return;
         }
-        if crate::storage::flush_confirmed(opencode_storage::FlushReason::Close) {
+        if (env.storage_flush_close_confirmed)() {
             let byte = encode(renderer);
             if PENDING_SYNC.compare_exchange(byte, UNKNOWN, Ordering::AcqRel, Ordering::Acquire).is_ok() {
                 sync(renderer, true);
@@ -425,7 +498,7 @@ mod gpu_probe {
     static PROBE: AtomicU8 = AtomicU8::new(State::Inactive as u8);
 
     fn marker_path() -> Option<PathBuf> {
-        crate::dirs::data().map(|d| d.join(MARKER))
+        (super::super::adapter::launch_env().data_dir)().map(|d| d.join(MARKER))
     }
 
     fn marker_exists() -> bool {
@@ -558,7 +631,8 @@ mod gpu_probe {
         if State::from_u8(PROBE.load(Ordering::Acquire)) != State::Recovered {
             return;
         }
-        if !crate::storage::on_disk() || !crate::storage::boot_writes_drained() {
+        let env = super::super::adapter::launch_env();
+        if !(env.storage_on_disk)() || !(env.storage_boot_writes_drained)() {
             return;
         }
         let mut flushing = State::Recovered;
@@ -576,13 +650,13 @@ mod gpu_probe {
         {
             return;
         }
-        let mut saved = crate::appearance::load_cached_settings();
+        let mut saved = super::super::load_cached_settings();
         if saved.renderer != Renderer::Auto {
             saved.renderer = Renderer::Auto;
-            crate::settings::save(&saved);
-            crate::appearance::invalidate_settings_cache();
+            opencode_feature_settings::save(&saved);
+            super::super::invalidate_settings_cache();
         }
-        let confirmed = crate::storage::flush_confirmed(opencode_storage::FlushReason::Close);
+        let confirmed = (env.storage_flush_close_confirmed)();
         let mut next = flushing;
         let finish_effect = step(
             &mut next,

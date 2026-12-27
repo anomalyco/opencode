@@ -122,6 +122,46 @@ describe("pretty signature rendering", () => {
     expect(pretty).toContain('  /** @default ["a","b"] @minItems 2 @maxItems 5 */\n  tags?: Array<string>')
   })
 
+  test("nullable fields documented on their non-null anyOf or oneOf member get that JSDoc", () => {
+    const schema: JsonSchema = {
+      type: "object",
+      properties: {
+        timeoutMs: {
+          anyOf: [{ type: "number", description: "Maximum wait time", minimum: 0 }, { type: "null" }],
+          default: 30000,
+        },
+        cursor: { oneOf: [{ type: "null" }, { type: "string", description: "Page cursor" }] },
+        label: { anyOf: [{ type: "string", description: "Inner" }, { type: "null" }], description: "Outer" },
+        either: {
+          anyOf: [
+            { type: "string", description: "Text" },
+            { type: "number", description: "Count" },
+          ],
+        },
+      },
+    }
+    expect(jsonSchemaToTypeScript(schema, true)).toBe(
+      [
+        "{",
+        "  /** Maximum wait time. @default 30000 @minimum 0 */",
+        "  timeoutMs?: number | null,",
+        "  /** Page cursor */",
+        "  cursor?: null | string,",
+        "  /** Outer */",
+        "  label?: string | null,",
+        "  either?: string | number,",
+        "}",
+      ].join("\n"),
+    )
+    const tool = Tool.make({ description: "Wait", input: schema, output: {}, execute: () => Effect.succeed("") })
+    expect(inputProperties(tool).map((property) => property.description)).toEqual([
+      "Maximum wait time",
+      "Page cursor",
+      "Outer",
+      undefined,
+    ])
+  })
+
   test("skips an unserializable default rather than emitting a broken summary", () => {
     const pretty = jsonSchemaToTypeScript(
       { type: "object", properties: { size: { type: "number", default: 1n } } },
@@ -724,6 +764,17 @@ describe("union schemas render every alternative", () => {
         anyOf: [{ type: "number" }, ...literals.map((value) => ({ type: "string", enum: [value] }))],
       }),
     ).toBe("number")
+  })
+
+  test("renders an empty enum as never", () => {
+    expect(jsonSchemaToTypeScript({ enum: [] })).toBe("never")
+    expect(
+      jsonSchemaToTypeScript({
+        type: "object",
+        properties: { x: { enum: [] }, label: { type: "string" } },
+        required: ["x", "label"],
+      }),
+    ).toBe("{ x: never; label: string }")
   })
 
   test("keeps string enums with other values alongside numbers", () => {

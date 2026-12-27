@@ -49,6 +49,7 @@ pub(in super::super) fn encode_fault_record(
     seq: u64,
     session_hash: u64,
     consecutive: u32,
+    recorded_at_ms: u64,
 ) -> [u8; RECORD_BYTES] {
     encode_record(
         tag,
@@ -60,12 +61,31 @@ pub(in super::super) fn encode_fault_record(
         seq,
         session_hash,
         consecutive,
+        recorded_at_ms,
     )
 }
 
 pub(in super::super) fn raw_pid() -> u32 {
     // SAFETY: `GetCurrentProcessId` takes no parameters and has no preconditions.
     unsafe { windows_sys::Win32::System::Threading::GetCurrentProcessId() }
+}
+
+pub(in super::super) fn current_tid() -> u32 {
+    // SAFETY: `GetCurrentThreadId` takes no parameters and has no preconditions.
+    unsafe { windows_sys::Win32::System::Threading::GetCurrentThreadId() }
+}
+
+/// Current UTC wall-clock time in Unix milliseconds, or `0` before 1970-01-01.
+/// Allocation-free and safe inside panic, `SIGABRT`, and SEH handlers.
+pub(in super::super) fn now_unix_ms() -> u64 {
+    use windows_sys::Win32::Foundation::FILETIME;
+    use windows_sys::Win32::System::SystemInformation::GetSystemTimeAsFileTime;
+    const WINDOWS_TO_UNIX_100NS: u64 = 116_444_736_000_000_000;
+    let mut ft = FILETIME { dwLowDateTime: 0, dwHighDateTime: 0 };
+    // SAFETY: `ft` is a valid, aligned `FILETIME` out-parameter on this stack.
+    unsafe { GetSystemTimeAsFileTime(&raw mut ft) };
+    let ticks = (u64::from(ft.dwHighDateTime) << 32) | u64::from(ft.dwLowDateTime);
+    ticks.saturating_sub(WINDOWS_TO_UNIX_100NS) / 10_000
 }
 
 pub(in super::super) fn pid_alive(pid: u32) -> bool {
@@ -144,22 +164,48 @@ pub(in super::super) fn arm_fault_log(logs: Option<PathBuf>) {
 
 pub(in super::super) fn prepare_fault_log_dir() {}
 
-pub(in super::super) fn write_fault_log_file(text: &[u8]) {
-    super::super::place::write_file(text);
+pub(in super::super) fn fault_log_written_this_process() -> bool {
+    super::super::place::has_written()
+}
+
+pub(in super::super) fn write_panic_stack(header: &[u8]) {
+    super::super::place::write_stack_record(header);
 }
 
 extern "C" fn on_sigabrt(_sig: i32) {
-    let mut line = [0u8; 96];
+    let mut line = [0u8; 160];
     let mut len = 0usize;
     let mut push = |bytes: &[u8]| {
-        let take = bytes.len().min(line.len() - len);
+        let cap = line.len() - 1;
+        let take = bytes.len().min(cap - len);
         line[len..len + take].copy_from_slice(&bytes[..take]);
         len += take;
     };
     push(b"opencode-rune ");
     push(crate::updater::build_version().as_bytes());
-    push(b": fatal signal SIGABRT(22)\n");
-    super::super::place::write_file(&line[..len]);
+    push(b": fatal signal SIGABRT(22)");
+    let mut iso = [0u8; 20];
+    let iso_len = super::super::fault_log::format_utc_iso(now_unix_ms(), &mut iso);
+    if iso_len > 0 {
+        push(b" at=");
+        push(&iso[..iso_len]);
+    }
+    push(b" tid=");
+    let mut dec = [0u8; 10];
+    let mut tid = current_tid();
+    let mut at = dec.len();
+    loop {
+        at -= 1;
+        dec[at] = b'0' + (tid % 10) as u8;
+        tid /= 10;
+        if tid == 0 {
+            break;
+        }
+    }
+    push(&dec[at..]);
+    line[len] = b'\n';
+    len += 1;
+    super::super::place::write_stack_record(&line[..len]);
     let (short, avail) = commit_short_and_avail();
     let tag = if short { TAG_OUT_OF_MEMORY } else { TAG_FATAL };
     record_fault(tag, FLAG_OS_EXCEPTION, 0xC000_0409, 0, avail, true);
