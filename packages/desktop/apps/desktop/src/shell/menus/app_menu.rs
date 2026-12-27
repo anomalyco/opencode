@@ -184,12 +184,28 @@ fn glyph_button(s: &App, p: &Pal) -> El {
     el
 }
 
+/// Korean layouts can report the Hangul/English toggle as Right Alt without AltGr.
+#[cfg(target_os = "windows")]
+#[allow(unsafe_code)]
+fn korean_keyboard_layout() -> bool {
+    use windows_sys::Win32::System::SystemServices::LANG_KOREAN;
+    use windows_sys::Win32::UI::Input::KeyboardAndMouse::GetKeyboardLayout;
+
+    // SAFETY: zero selects the calling thread. The low ten bits of the HKL are the primary language ID.
+    let layout = unsafe { GetKeyboardLayout(0) };
+    layout.addr() & 0x03ff == LANG_KOREAN as usize
+}
+
 /// Toggles the app menu on plain `F10` or a lone `Alt` release (rejecting `Alt+<char>` chords so
 /// shortcuts such as `Alt+1..6` still reach `App::on_key`).
 #[cfg(all(not(target_os = "macos"), not(target_arch = "wasm32")))]
 fn on_menu_bar_key(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
     let ext = tx.key_modifier_state();
     if ext.alt_graph() || ext.hyper() || ext.xkb_meta() {
+        return false;
+    }
+    #[cfg(target_os = "windows")]
+    if matches!(ev.key, Key::Modifier { modifier: Modifier::AltRight, pressed: false }) && korean_keyboard_layout() {
         return false;
     }
     let is_f10 = ev.key == Key::Function(10) && ev.mods == Mods::default();
