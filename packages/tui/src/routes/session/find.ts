@@ -74,7 +74,7 @@ export function findMatches(
 }
 
 /**
- * Maps ranges in a highlighted block's source onto the text of its chunks, using the source range
+ * Maps ordered matches in a highlighted block's source onto the text of its chunks, using the source range
  * OpenTUI reports for each chunk. Concealed markup has no chunk, so a range that only covers
  * concealed text is dropped.
  */
@@ -92,18 +92,21 @@ export function displayRanges<Range extends FindRange>(
   })
   // A chunk whose text differs in length from its source replaced concealed markup; it maps as a whole.
   const verbatim = (index: number) => chunks[index]!.text.length === sources[index]!.end - sources[index]!.start
+  // Match starts and ends both advance in source order, even when a match spans several chunks.
+  let left = 0
+  let right = -1
   const startOf = (offset: number) => {
-    const index = sources.findIndex((source) => source.end > offset)
-    if (index === -1) return length
-    const source = sources[index]!
-    return starts[index]! + (offset > source.start && verbatim(index) ? offset - source.start : 0)
+    while (left < sources.length && sources[left]!.end <= offset) left++
+    if (left === sources.length) return length
+    const source = sources[left]!
+    return starts[left]! + (offset > source.start && verbatim(left) ? offset - source.start : 0)
   }
   const endOf = (offset: number) => {
-    const index = sources.findLastIndex((source) => source.start < offset)
-    if (index === -1) return 0
-    const source = sources[index]!
+    while (right + 1 < sources.length && sources[right + 1]!.start < offset) right++
+    if (right === -1) return 0
+    const source = sources[right]!
     return (
-      starts[index]! + (offset < source.end && verbatim(index) ? offset - source.start : chunks[index]!.text.length)
+      starts[right]! + (offset < source.end && verbatim(right) ? offset - source.start : chunks[right]!.text.length)
     )
   }
   return ranges.flatMap((range) => {
@@ -113,18 +116,23 @@ export function displayRanges<Range extends FindRange>(
   })
 }
 
-/** Splits chunks at the ranges, offsets into their joined text, and paints each covered piece. */
+/** Splits chunks at ranges in their joined text, ordered by both start and end, and paints each covered piece. */
 export function paintChunks<Chunk extends { text: string }, Range extends FindRange>(
   chunks: readonly Chunk[],
   ranges: readonly Range[],
   paint: (chunk: Chunk, range: Range) => Chunk,
 ) {
   let offset = 0
+  let first = 0
+  let last = 0
   return chunks.flatMap((chunk) => {
     const start = offset
     offset += chunk.text.length
-    const covering = ranges.filter((range) => range.start < offset && range.end > start)
-    if (covering.length === 0) return [chunk]
+    // Keep a match in the window for every chunk it overlaps.
+    while (first < ranges.length && ranges[first]!.end <= start) first++
+    while (last < ranges.length && ranges[last]!.start < offset) last++
+    if (first === last) return [chunk]
+    const covering = ranges.slice(first, last)
     const cuts = [
       start,
       ...covering.flatMap((range) => [Math.max(range.start, start), Math.min(range.end, offset)]),
