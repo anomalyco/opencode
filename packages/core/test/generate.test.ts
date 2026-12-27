@@ -322,7 +322,7 @@ describe("Generate.text structured output tool_choice", () => {
     }),
   )
 
-  retryIt.effect("does not retry when already using auto or cache a failing Unsupported error", () =>
+  retryIt.effect("does not retry when already using auto or cache a failed fallback", () =>
     Effect.gen(function* () {
       const ai = yield* AI.Service
       const llm = yield* TestLLM.Test

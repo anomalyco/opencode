@@ -169,7 +169,6 @@ export class Service extends Context.Service<Service, Interface>()("@opencode/Ge
 const OUTPUT_TOOL = "respond"
 const OUTPUT_TOOL_DESCRIPTION = "Return your answer by calling this tool."
 const OUTPUT_TOOL_INSTRUCTION = `Return your answer by calling the \`${OUTPUT_TOOL}\` tool.`
-const MAX_AUTO_TOOL_CHOICE_MODELS = 512
 
 // Models that rejected named tool_choice, keyed by AI client so separate runtimes and tests stay isolated.
 const autoToolChoice = new WeakMap<AI.Interface, Set<string>>()
@@ -236,14 +235,10 @@ export const text = Effect.fn("Generate.text")(function* (
     // Some providers reject named tool_choice (#45953). Offer just the output tool and ask for it explicitly.
     Effect.catchIf(
       (error) => forceTool && isToolChoiceRejected(error),
-      (error) => {
-        // InvalidRequest already matched tool_choice; remember it right away so overlapping calls skip the 400.
-        // Unsupported is broader, so wait until the auto retry succeeds before remembering it.
-        if (error.reason._tag === "InvalidRequest") rememberAutoToolChoice(llm, key)
-        return send(withAutoToolChoice(prepared.request)).pipe(
+      () =>
+        send(withAutoToolChoice(prepared.request)).pipe(
           Effect.tap(() => Effect.sync(() => rememberAutoToolChoice(llm, key))),
-        )
-      },
+        ),
     ),
   )
   const call = Message.toolCalls(response.message).find((item) => item.name === OUTPUT_TOOL)
@@ -263,11 +258,6 @@ const rememberAutoToolChoice = (llm: AI.Interface, key: string) => {
   const existing = autoToolChoice.get(llm)
   const seen = existing ?? new Set<string>()
   if (!existing) autoToolChoice.set(llm, seen)
-  if (seen.has(key)) return
-  if (seen.size >= MAX_AUTO_TOOL_CHOICE_MODELS) {
-    const oldest = seen.values().next().value
-    if (oldest !== undefined) seen.delete(oldest)
-  }
   seen.add(key)
 }
 
