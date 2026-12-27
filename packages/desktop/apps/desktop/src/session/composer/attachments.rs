@@ -555,10 +555,11 @@ impl Feature<App> for ComposerInputFeature {
         );
         builder.register_overlay(
             OverlayRegistration::<App>::new("overlay.attachments.viewer")
-                .with_render(crate::overlays::layer::MEDIA_LIGHTBOX, |s, cx| {
+                .with_render(crate::overlays::layer::ELEVATED_DIALOG, |s, cx| {
                     let p = &crate::palette::pal(s.dark(cx));
                     viewer(s, p, cx)
-                }),
+                })
+                .above("plugin.dialog"),
         );
         // Pressing Escape during a file drag clears the dropzone (`attachments.ts:212`).
         builder.register_escape_layer(

@@ -584,19 +584,45 @@ describe("ClaudeAgentPlugin connection", () => {
       yield* Effect.promise(() => claude.reached(onConnect))
       const status = yield* eventually(connectionStatus, (status) => status !== undefined)
       expect(status).toMatchObject({ status: "needs_auth", message: expect.stringContaining("claude auth login") })
+      expect(yield* claudeModels).toEqual([])
       claude.check()
     }),
   )
 
-  it.live("connecting with an old claude still lists its models", () =>
+  it.live("connecting with an old claude asks the user to update it", () =>
     Effect.gen(function* () {
       const onConnect = FakeClaude.expectStartup()
       onConnect.reply.claude_code_version = "2.1.247"
       const claude = FakeClaude.make([onConnect])
       yield* addPlugin(FakeIO.make({ claude }))
       yield* connect
+      const status = yield* eventually(connectionStatus, (status) => status !== undefined)
+      expect(status).toMatchObject({
+        status: "needs_auth",
+        message: expect.stringMatching(/Claude Code 2\.1\.247 is too old.*claude update/),
+      })
+      expect(yield* claudeModels).toEqual([])
+      claude.check()
+    }),
+  )
+
+  it.live("reconnecting hides stale models until the new probe passes", () =>
+    Effect.gen(function* () {
+      const release = Promise.withResolvers<void>()
+      yield* Effect.addFinalizer(() => Effect.sync(() => release.resolve()))
+      const first = FakeClaude.expectStartup()
+      const second = FakeClaude.expectStartup({ hold: release.promise })
+      const claude = FakeClaude.make([first, second])
+      yield* addPlugin(FakeIO.make({ claude }))
+      yield* connect
       yield* eventually(claudeModels, (models) => models.length > 0)
-      expect(yield* connectionStatus).toBeUndefined()
+
+      yield* connect
+      yield* Effect.promise(() => claude.started(second))
+      yield* eventually(claudeModels, (models) => models.length === 0)
+
+      release.resolve()
+      yield* eventually(claudeModels, (models) => models.length > 0)
       claude.check()
     }),
   )

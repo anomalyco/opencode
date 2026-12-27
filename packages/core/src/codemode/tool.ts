@@ -249,6 +249,12 @@ const executionServices = (
     ),
   )
 
+export const DEFAULT_TIMEOUT_MS = 2 * 60 * 1_000
+
+/** Formats an `execute` foreground wait in milliseconds for tool copy and background receipts. */
+export const formatTimeout = (ms: number) =>
+  ms % 60_000 === 0 ? `${ms / 60_000} minute${ms === 60_000 ? "" : "s"}` : `${ms / 1000} seconds`
+
 // Invariant model-facing guidance; the changing tool catalog is delivered through Instructions. With `full_codemode`,
 // the runtime also has Bun's file APIs.
 const description = (full: boolean, repl: boolean) =>
@@ -269,7 +275,7 @@ const description = (full: boolean, repl: boolean) =>
     "Await every call whose completion matters; pending calls are interrupted when the script ends. Do as much as you can in one script: independent calls together with `Promise.allSettled`, dependent steps in order.",
     ...(full
       ? [
-          "If a script is still running after its timeout (2 minutes by default), it moves to the background and keeps going; `background: true` starts it there. You will be notified when it finishes. Don't poll, sleep, or run it again.",
+          `If a script is still running after its timeout (${formatTimeout(DEFAULT_TIMEOUT_MS)} by default), it moves to the background and keeps going; \`background: true\` starts it there. You will be notified when it finishes. Don't poll, sleep, or run it again.`,
           // Only described with full Code Mode, where scripts can call write, edit and shell.
           "Put multi-line text in an input block and read it as `inputs.<name>`; nothing in it needs escaping. Pick a tag absent from the text and close with a line of just that tag, not a comment; for a trailing newline, leave an empty line before it.",
           "// @input: readme <<'END'",
@@ -285,7 +291,7 @@ const description = (full: boolean, repl: boolean) =>
 export const FullInput = Schema.Struct({
   ...CodeMode.Input.fields,
   timeout: Schema.optionalKey(PositiveInt).annotate({
-    description: `Optional time in milliseconds to wait for the script before moving it to the background (default ${2 * 60 * 1_000}). The script keeps running in the background after that; it is never stopped. With \`background: true\` the call returns immediately instead.`,
+    description: `Optional time in milliseconds to wait for the script before moving it to the background (default ${DEFAULT_TIMEOUT_MS}). The script keeps running in the background after that; it is never stopped. With \`background: true\` the call returns immediately instead.`,
   }),
   background: Schema.optionalKey(Schema.Boolean).annotate({
     description:

@@ -282,12 +282,14 @@ fn relative_age(at_ms: i64, now_ms: i64) -> String {
     }
 }
 
+type TimeCache = (i64, String, rustc_hash::FxHashMap<i64, String>, bool);
+
 thread_local! {
-    static ABS_CACHE: std::cell::RefCell<(i64, String, rustc_hash::FxHashMap<i64, String>)> =
-        std::cell::RefCell::new((i64::MIN, String::new(), rustc_hash::FxHashMap::default()));
-    /// [`sent_label`]'s labels by sent minute, for one `now` minute and locale (as `ABS_CACHE`).
-    static SENT_CACHE: std::cell::RefCell<(i64, String, rustc_hash::FxHashMap<i64, String>)> =
-        std::cell::RefCell::new((i64::MIN, String::new(), rustc_hash::FxHashMap::default()));
+    static ABS_CACHE: std::cell::RefCell<TimeCache> =
+        std::cell::RefCell::new((i64::MIN, String::new(), rustc_hash::FxHashMap::default(), false));
+    /// [`sent_label`]'s labels by sent minute, for one `now` minute, locale, and hour cycle (as `ABS_CACHE`).
+    static SENT_CACHE: std::cell::RefCell<TimeCache> =
+        std::cell::RefCell::new((i64::MIN, String::new(), rustc_hash::FxHashMap::default(), false));
 }
 
 pub(super) fn rest_trim() {
@@ -329,14 +331,17 @@ pub(super) fn sent_label(id: &str, now: i64) -> Option<String> {
         .or_else(|| model::user_created(id).filter(|&at| at > 0))?;
     let (at_min, now_min) = (ms.div_euclid(60_000), now.div_euclid(60_000));
     let locale = opencode_i18n::locale().id();
+    let use_24h = opencode_i18n::date::uses_24_hour();
     Some(
-        SENT_CACHE.with_borrow_mut(|(cached_min, cached_locale, map)| {
+        SENT_CACHE.with_borrow_mut(|(cached_min, cached_locale, map, cached_24h)| {
             if *cached_min != now_min
+                || *cached_24h != use_24h
                 || cached_locale != locale
                 || (map.len() >= 1024 && !map.contains_key(&at_min))
             {
                 map.clear();
                 *cached_min = now_min;
+                *cached_24h = use_24h;
                 if cached_locale != locale {
                     cached_locale.clear();
                     cached_locale.push_str(locale);
@@ -389,13 +394,16 @@ fn sent_time_tooltip(at_ms: i64, now_ms: i64) -> String {
     let now_min = now_ms.div_euclid(60_000);
     let locale_info = opencode_i18n::locale();
     let locale = locale_info.id();
-    ABS_CACHE.with_borrow_mut(|(cached_min, cached_locale, map)| {
+    let use_24h = opencode_i18n::date::uses_24_hour();
+    ABS_CACHE.with_borrow_mut(|(cached_min, cached_locale, map, cached_24h)| {
         if *cached_min != now_min
+            || *cached_24h != use_24h
             || cached_locale != locale
             || (map.len() >= 1024 && !map.contains_key(&at_min))
         {
             map.clear();
             *cached_min = now_min;
+            *cached_24h = use_24h;
             if cached_locale != locale {
                 cached_locale.clear();
                 cached_locale.push_str(locale);

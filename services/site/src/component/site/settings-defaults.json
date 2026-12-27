@@ -8,7 +8,7 @@
   "heroTitleSize": "fitted",
   "heroText": "static",
   "heroInstall": "off",
-  "homeAnnouncement": "on",
+  "homeAnnouncement": "off",
   "announcementStyle": "chip",
   "bannerLabel": "badge",
   "providerLogos": "none",

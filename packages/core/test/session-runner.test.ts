@@ -504,7 +504,7 @@ const layer = Layer.unwrap(
           stopReason: ((reason: "user") => Effect.Effect<void>) | undefined,
         ): Effect.Effect<void, SessionRunner.RunError> {
           return sessionRunner
-            .drain({ sessionID, at, stopReason })
+            .drain({ sessionID, at, stopReason, interruption: () => coordinator.interruption(sessionID) })
             .pipe(
               Effect.flatMap((result) =>
                 result._tag === "Complete" ? Effect.void : drain(sessionID, result.at, stopReason),
@@ -527,7 +527,7 @@ const layer = Layer.unwrap(
           wake: coordinator.wake,
           // The in-memory doorbell never hears SQLite rings, so a poke rings it.
           poke: (sessionID) => coordinator.wake(sessionID),
-          interrupt: (sessionID) => coordinator.interrupt(sessionID),
+          interrupt: (sessionID) => coordinator.interrupt(sessionID, "user"),
           awaitIdle: coordinator.awaitIdle,
         })
       }),

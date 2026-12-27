@@ -3,6 +3,7 @@
 
 use std::collections::BTreeMap;
 use std::sync::LazyLock;
+use std::time::Duration;
 
 use futures_util::StreamExt;
 
@@ -11,6 +12,8 @@ use crate::transport::{
 };
 
 const IDLE_CONNECTIONS_PER_HOST: usize = 8;
+const HTTP2_KEEP_ALIVE_INTERVAL: Duration = Duration::from_secs(30);
+const HTTP2_KEEP_ALIVE_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// Default `reqwest`-backed HTTP transport.
 #[derive(Debug, Clone)]
@@ -53,11 +56,23 @@ impl ReqwestTransport {
 }
 
 fn client_builder() -> reqwest::ClientBuilder {
-    let builder = reqwest::Client::builder().pool_max_idle_per_host(IDLE_CONNECTIONS_PER_HOST);
+    let builder = reqwest::Client::builder()
+        .pool_max_idle_per_host(IDLE_CONNECTIONS_PER_HOST)
+        .http2_keep_alive_interval(Some(HTTP2_KEEP_ALIVE_INTERVAL))
+        .http2_keep_alive_timeout(HTTP2_KEEP_ALIVE_TIMEOUT)
+        .http2_keep_alive_while_idle(false);
     #[cfg(feature = "rustls-ring")]
-    let builder =
-        builder.tls_backend_preconfigured(rustls::ClientConfig::clone(&super::tls_config()));
+    let builder = builder.tls_backend_preconfigured(http_tls_config());
     builder
+}
+
+#[cfg(feature = "rustls-ring")]
+fn http_tls_config() -> rustls::ClientConfig {
+    let mut config = rustls::ClientConfig::clone(&super::tls_config());
+    // reqwest does not populate ALPN on preconfigured rustls configs; set it only on
+    // this clone so the shared config used by WebSocket upgrades stays on HTTP/1.1.
+    config.alpn_protocols = vec![b"h2".to_vec(), b"http/1.1".to_vec()];
+    config
 }
 
 impl Default for ReqwestTransport {
@@ -170,6 +185,19 @@ mod tests {
             .await
             .unwrap();
         String::from_utf8(request).unwrap().to_ascii_lowercase()
+    }
+
+    #[cfg(feature = "rustls-ring")]
+    #[test]
+    fn http_tls_config_advertises_h2_without_changing_shared_tls_config() {
+        assert_eq!(
+            super::http_tls_config().alpn_protocols,
+            vec![b"h2".to_vec(), b"http/1.1".to_vec()]
+        );
+        assert!(
+            crate::transport::tls_config().alpn_protocols.is_empty(),
+            "shared TLS config must not advertise ALPN so WebSocket upgrades stay on HTTP/1.1"
+        );
     }
 
     #[tokio::test]
