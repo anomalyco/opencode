@@ -628,8 +628,8 @@ Git 是內建的預設值。註冊策略的[外掛](/build/plugins/server#worktr
 
 ### Subagent 深度
 
-`subagent_depth` 設定 subagent 可以再啟動 subagent 的深度。預設為 `1`，因此 subagent 不能
-啟動另一個 subagent。
+`subagent_depth` 設定 subagent 可以再啟動 subagent 的深度。預設為 `2`，因此 subagent 可以
+啟動自己的 subagent，但這些 subagent 不能再繼續啟動。內建的 `general` subagent 可以在此限制內啟動 subagent，但 `explore` 不能。
 
 ### 圖片產生
 

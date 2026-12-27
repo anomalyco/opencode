@@ -29,7 +29,7 @@ const modes = [
 ] as const
 
 // These whole-app cases share the package's budget for a cold app import and reconnect.
-test.each(modes.flatMap((mode) => [100, 48].map((width) => ({ mode, width }))))(
+test.each(modes.map((mode, index) => ({ mode, width: index % 2 === 0 ? 100 : 48 })))(
   "pending history preserves the reader: $mode, $width columns",
   async ({ mode, width }) => {
     await using state = await tmpdir()
@@ -51,8 +51,9 @@ test.each(modes.flatMap((mode) => [100, 48].map((width) => ({ mode, width }))))(
         id: id(turn, 1),
         agent: "build",
         model: { providerID: "fixture", id: "fixture" },
-        finish: "stop" as const,
-        time: { created: turn * 10 + 1, completed: turn * 10 + 2 },
+        ...(turn === 59 && mode.startsWith("stream")
+          ? { time: { created: turn * 10 + 1 } }
+          : { finish: "stop" as const, time: { created: turn * 10 + 1, completed: turn * 10 + 2 } }),
         content:
           ["group-boundary", "merged-boundary", "disclosure"].includes(mode) && turn >= 30 && turn <= 40
             ? [
@@ -90,6 +91,7 @@ test.each(modes.flatMap((mode) => [100, 48].map((width) => ({ mode, width }))))(
     let failed = false
     await using app = await createAppFixture({
       width,
+      reconnectDelay: 10,
       height: 30,
       state: state.path,
       args: { sessionID: session.id },

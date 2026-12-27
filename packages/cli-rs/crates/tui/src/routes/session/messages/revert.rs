@@ -22,6 +22,8 @@ struct Inner {
 #[derive(Clone, PartialEq)]
 struct Props {
     count: usize,
+    /// The loaded messages stop short of the tail: `count` is the least the revert takes back.
+    more: bool,
     files: Vec<FileDiffInfo>,
     redo: Option<String>,
     width: usize,
@@ -81,6 +83,7 @@ impl Banner {
         session: &SessionID,
         revert: Option<(&str, &[FileDiffInfo])>,
         messages: &[SessionMessageInfo],
+        more: bool,
         redo: Option<&str>,
         width: usize,
     ) {
@@ -95,7 +98,7 @@ impl Banner {
         let count = messages.iter().position(|message| message.id() == boundary).map_or(0, |start| {
             messages[start..].iter().filter(|message| matches!(message, SessionMessageInfo::User(_))).count()
         });
-        let props = Props { count, files: files.to_vec(), redo: redo.map(str::to_owned), width };
+        let props = Props { count, more, files: files.to_vec(), redo: redo.map(str::to_owned), width };
         self.0.root.visible(true);
         if self.0.rendered.borrow().as_ref() == Some(&props) {
             return;
@@ -117,8 +120,8 @@ impl Inner {
         let theme = &*self.theme.borrow();
         let muted = theme.text.muted;
         self.body.clear();
-        let plural = if props.count == 1 { "" } else { "s" };
-        self.body.add(&Text::new(app, format!("{} message{plural} reverted", props.count)).fg(muted));
+        let (plus, plural) = if props.more { ("+", "s") } else { ("", if props.count == 1 { "" } else { "s" }) };
+        self.body.add(&Text::new(app, format!("{}{plus} message{plural} reverted", props.count)).fg(muted));
         if !props.files.is_empty() {
             let list = View::new(app).column().padding_edge(Edge::Top, 1).padding_edge(Edge::Bottom, 1);
             for file in &props.files {
@@ -156,14 +159,10 @@ impl Inner {
     fn clear(&self) {
         let (Some(tui), Some(session)) = (self.tui.upgrade(), self.session.borrow().clone()) else { return };
         let client = tui.data.client().clone();
+        let input = SessionRevertClearInput { session_id: session.clone() };
         tui.request(
-            async move {
-                client
-                    .session_revert_clear(&SessionRevertClearInput { session_id: session })
-                    .await
-                    .map_err(|error| error.tui_message())
-            },
-            |_, ()| {},
+            async move { client.session_revert_clear(&input).await.map_err(|error| error.tui_message()) },
+            move |tui, ()| tui.prompt.drafts.clear_restored(tui, &session),
         );
     }
 }

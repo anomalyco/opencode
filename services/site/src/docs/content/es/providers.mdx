@@ -1,6 +1,6 @@
 ---
 title: "Proveedores"
-description: "Conecta OpenCode a proveedores de modelos como OpenCode Go, ChatGPT, Amazon Bedrock, Google Vertex, GitHub Copilot y Ollama, o agrega uno personalizado."
+description: "Conecta OpenCode a proveedores de modelos como OpenCode Go, ChatGPT, un plan Google AI Ultra, Amazon Bedrock, Google Vertex, GitHub Copilot y Ollama, o agrega uno personalizado."
 ---
 
 OpenCode incluye un catálogo de proveedores y modelos de [models.dev](https://models.dev). Para la mayoría de los proveedores, conecta
@@ -18,11 +18,11 @@ Ejecuta `/connect`, elige un proveedor y escribe sus credenciales. Luego ejecuta
 ## Go
 
 [OpenCode Go](/console/go) es una suscripción opcional para modelos de programación probados por el equipo de OpenCode. Suscríbete en la
-[Console](https://opencode.ai/console), copia tu clave de API y conéctala como **OpenCode Go**.
+[Console](https://opencode.ai/console) y luego conecta tu cuenta de **OpenCode**.
 
 ```text
 /connect
-# Select OpenCode Go, then paste your API key.
+# Select OpenCode, then sign in with your OpenCode account.
 /models
 ```
 
@@ -39,23 +39,58 @@ o uno de los métodos de inicio de sesión anteriores de **Codex**. El uso se de
 ```
 
 ### Límites de contexto
+Con un inicio de sesión de ChatGPT o de Codex heredado, OpenCode sigue los límites de entrada predeterminados de
+Codex: 272,000 tokens para Astra y los modelos anteriores a GPT-6.1, y 500,000 para los demás modelos GPT-6.1 y
+posteriores.
 
-Con estos métodos de inicio de sesión, la ventana de contexto que usa OpenCode es, de forma predeterminada, menor que el límite real de cada modelo.
-Los límites coinciden con los valores predeterminados de Codex, así que consumes la cuota de tu plan a un ritmo similar al de otros productos de OpenAI.
+Las claves de API directas de OpenAI también usan la ventana de entrada de 500,000 tokens de Codex para los modelos
+Sol y Terra de GPT-6.1 y posteriores. Las tarifas de contexto largo de la API de OpenAI siguen aplicándose por encima
+de 272,000 tokens de entrada.
 
-| Modelo                 | Límite de entrada |
-| ---------------------- | ----------------- |
-| GPT-6.1 Sol y posteriores | 500,000       |
-| Modelos anteriores     | 272,000           |
+Para otros modelos GPT de la API y proveedores como Zen y OpenRouter, OpenCode limita la entrada a la primera
+longitud de contexto en la que aumentan los precios del catálogo del proveedor. Los modelos sin un aumento
+de precio registrado, como GPT-4.1, conservan los límites de su catálogo. La compactación automática empieza antes
+del límite de entrada para dejar espacio al siguiente paso.
 
-Para no aplicarlo, deshabilita el plugin de límites en tu configuración. El prefijo `-` desactiva un plugin integrado; todos los demás plugins siguen
-habilitados.
-
+Para no aplicar estos límites en ningún proveedor, deshabilita el plugin de límites en tu configuración.
+El prefijo `-` desactiva un plugin integrado; todos los demás plugins siguen habilitados.
 ```jsonc title="opencode.jsonc"
 {
   "plugins": ["-opencode.provider.openai-context-caps"],
 }
 ```
+
+## Claude Agent
+
+Usa tu plan de Claude u otro inicio de sesión de Claude Code. Claude Agent ejecuta Claude Code en tu máquina, así que instala Claude Code
+2.1.248 o posterior e inicia sesión primero.
+
+```bash
+claude auth login
+```
+
+Luego conecta **Claude Agent** y elige un modelo. Claude Code proporciona la lista de modelos. Los niveles de esfuerzo de razonamiento se ofrecen como variantes, por ejemplo
+`claude-agent/opus#high`.
+
+```text
+/connect
+# Select Claude Agent.
+/models
+```
+
+Consulta [Claude Agent](/claude-agent) para más detalles.
+
+## Google
+
+OpenCode admite modelos Gemini de Google con un plan Google AI Ultra o una clave de API de Gemini. Ejecuta `/connect`, elige
+Google AI Ultra plan y selecciona Sign in with Google (AI Ultra), o elige Gemini API key y pega una clave de
+[Google AI Studio](https://aistudio.google.com/apikey).
+
+El inicio de sesión con tu plan Google AI Ultra es una prueba piloto. Incluye una cuota mensual compartida entre todos los modelos Gemini,
+independiente de tus límites en otras aplicaciones de Google. Estas solicitudes se rigen por los
+[Unpaid Services Terms](https://ai.google.dev/gemini-api/terms#unpaid-services) de Google: Google registra prompts, código, llamadas a herramientas
+y respuestas para mejorar sus modelos, incluso mediante revisión humana. Usa una clave de API de Gemini si necesitas las condiciones de datos
+de pago de Google. [Obtén más información](https://ai.dev/connect) sobre cómo usar tu plan en otras aplicaciones.
 
 ## Personalizado
 
@@ -164,7 +199,8 @@ Ambos campos también se pueden definir en un modelo o variante cuando solo una 
 
 ## Tiempos de espera
 
-Las solicitudes HTTP esperan hasta cinco minutos los encabezados de respuesta y hasta quince minutos entre fragmentos de respuesta en streaming.
+Las solicitudes HTTP esperan hasta cinco minutos los encabezados de respuesta (diez minutos para los modelos Gemini y DeepSeek) y hasta
+quince minutos entre fragmentos de respuesta en streaming.
 Define `settings.headerTimeout` o `settings.chunkTimeout` del proveedor con un número de milisegundos para cambiar un límite,
 o `false` para deshabilitarlo. `settings.timeout` además limita toda la solicitud desde el envío hasta que la respuesta
 termina; no tiene valor predeterminado. Estos ajustes de configuración se aplican a todo el proveedor, no por modelo o variante. En un
@@ -297,6 +333,7 @@ ID que se envía al proveedor.
 | `type` | Qué produce el modelo: `chat`, `decision`, `image`, `video`, `realtime`, `embedding` o `transcription`. El valor predeterminado es `chat`: solo los modelos de chat están disponibles para las sesiones. Los modelos en tiempo real que responden por voz están disponibles para las sesiones de voz, salvo si se configura `disabled: true`. |
 | `releaseDate` | Fecha de lanzamiento como `YYYY-MM-DD` o `YYYY-MM`. |
 | `package` | Sobrescritura del tiempo de ejecución para este modelo. Un modelo de transcripción indica su protocolo de transcripción, como `@opencode/ai/protocols/openai-transcription`; un modelo en tiempo real no toma ninguno, ya que las sesiones de voz empiezan a través de su API. |
+| `realtime` | Protocolo de voz (`openai-realtime`, `openai-live`, `xai-realtime` o `gemini-live`), `transports` admitidos opcionales (`webrtc`, `websocket`) y modo de `auth` de WebSocket opcional (`ephemeral`, `none` o `direct`) para modelos en tiempo real locales o de un gateway personalizado. |
 | `settings` | Controles de OpenCode a nivel de modelo y ajustes JSON específicos del paquete. |
 | `headers` | Encabezados de solicitud adicionales con valores de cadena. |
 | `body` | Campos adicionales del cuerpo JSON de la solicitud. |
@@ -401,16 +438,100 @@ conservan.
 }
 ```
 
-Tu identidad necesita uno de estos roles:
+### Azure para organizaciones
+
+Para configurar Azure para todos, distribuye el nombre del recurso en la configuración gestionada (consulta
+[Desplegar](/enterprise#deploy)). Luego, cada persona conecta Azure en `/connect` con
+**Microsoft Entra ID (Azure CLI)** o una clave de API.
+
+```jsonc title="/etc/opencode/opencode.json"
+{
+  "providers": {
+    "azure": { "settings": { "resourceName": "contoso-ai" } },
+  },
+}
+```
+
+Asigna a las personas uno de estos roles en el recurso de Azure:
 
 - **Cognitive Services OpenAI User** para los modelos de Azure OpenAI.
 - **Cognitive Services User** para los demás modelos de Foundry.
 
-Si una solicitud usa un token del tenant equivocado, inicia sesión de nuevo con el tenant requerido.
+Si además tienen acceso de lectura al recurso, como **Reader**, las conexiones de la CLI de Azure listan las
+implementaciones a través de la API de administración de Azure (consulta [Implementaciones](#deployments)). Para
+permitir solo Azure, consulta [Permitir solo proveedores aprobados](/enterprise#allow-only-approved-providers).
 
-```bash
-az login --tenant TENANT_ID
+### Azure con una identidad
+
+Opcional. Indica una [identidad](/enterprise#company-sign-in) en `azure` y las solicitudes enviarán su token
+en lugar de una clave o de la conexión de la CLI de Azure, por ejemplo, para que las personas inicien sesión con
+Entra ID sin instalar la CLI de Azure.
+
+```jsonc title="/etc/opencode/opencode.json"
+{
+  "identities": {
+    "contoso": {
+      "type": "oidc",
+      "name": "Contoso",
+      "issuer": "https://login.microsoftonline.com/<tenant-id>/v2.0",
+      "client_id": "<application-id>",
+      "scope": "openid profile email offline_access https://cognitiveservices.azure.com/.default",
+      "callback_port": 51121,
+    },
+  },
+  "providers": {
+    "azure": { "identity": "contoso", "settings": { "resourceName": "contoso-ai" } },
+  },
+}
 ```
+
+En el centro de administración de Microsoft Entra:
+
+1. Registra una aplicación solo para tu tenant. En **Authentication**, añade la plataforma **Mobile and desktop
+   applications** con `http://127.0.0.1:51121/callback` como URI de redirección y usa el mismo puerto en
+   `callback_port`.
+2. En **API permissions**, añade el permiso delegado `user_impersonation` de **Azure Cognitive Services** y
+   concede el consentimiento de administrador.
+3. Usa el ID del tenant en `issuer`, no `common` ni `organizations`: OpenCode comprueba que los tokens
+   provengan de ese emisor.
+
+Las personas siguen necesitando los [roles anteriores](#azure-for-organizations). Un inicio de sesión con `az`
+también funciona como identidad `command`. `--query` convierte su salida en el `token` y el `expires_at` que lee
+OpenCode; sin él, OpenCode no encuentra ningún token.
+
+```jsonc
+{
+  "identities": {
+    "azure": {
+      "type": "command",
+      "name": "Azure CLI",
+      "command": [
+        "az",
+        "account",
+        "get-access-token",
+        "--scope",
+        "https://cognitiveservices.azure.com/.default",
+        "--query",
+        "{token:accessToken,expires_at:expires_on}",
+        "--output",
+        "json",
+      ],
+    },
+  },
+  "providers": {
+    "azure": { "identity": "azure", "settings": { "resourceName": "contoso-ai" } },
+  },
+}
+```
+
+- Con una identidad, OpenCode no lista tus implementaciones. Se muestra el catálogo de Azure y cada modelo usa
+  la implementación con el mismo nombre; asigna otras implementaciones en `models` (consulta
+  [Implementaciones](#deployments)).
+- Probado: las pruebas de OpenCode comprueban que el token de la identidad llega a las API Responses y Chat Completions
+  de Azure OpenAI y a Claude en Foundry, sin clave de API, incluso cuando hay guardada una conexión de la CLI de Azure.
+- Aún sin probar: el registro de la aplicación de Entra y el comando `az` anterior con el propio Azure, y si Claude en
+  Foundry acepta un token para `https://cognitiveservices.azure.com/.default`. La conexión de la CLI de Azure solicita
+  `https://ai.azure.com/.default` para Claude.
 
 ## Bedrock
 
@@ -485,7 +606,7 @@ gcloud auth application-default login
 
 OpenCode también resuelve el proyecto desde `GOOGLE_VERTEX_PROJECT`, `GOOGLE_CLOUD_PROJECT`, `GCP_PROJECT` o
 `GCLOUD_PROJECT`, en ese orden. Resuelve la ubicación desde `GOOGLE_VERTEX_LOCATION`, `GOOGLE_CLOUD_LOCATION` o
-`VERTEX_LOCATION`, y usa `us-central1` de forma predeterminada.
+`VERTEX_LOCATION`, y usa de forma predeterminada `global`, que ofrece más modelos.
 
 ```bash
 GOOGLE_CLOUD_PROJECT=my-project GOOGLE_VERTEX_LOCATION=europe-west4 opencode --standalone
@@ -502,6 +623,80 @@ opencode --standalone
 
 Usa el único ID de proveedor `google-vertex` para los modelos del catálogo de Vertex de Gemini, Anthropic y compatibles con OpenAI. El antiguo
 ID de proveedor `google-vertex-anthropic` no está disponible en V2.
+
+### Vertex para organizaciones
+
+Para configurar Vertex para todos, distribuye el proyecto y la ubicación en la configuración gestionada (consulta
+[Desplegar](/enterprise#deploy)). Luego, cada persona crea ADC con `gcloud auth application-default login`.
+
+```jsonc title="/etc/opencode/opencode.json"
+{
+  "providers": {
+    "google-vertex": { "settings": { "project": "acme-ai", "location": "global" } },
+  },
+}
+```
+
+Asigna a las personas **Vertex AI User** (`roles/aiplatform.user`) en el proyecto.
+
+Con Workforce Identity Federation, las personas inician sesión en Google Cloud con tu proveedor de identidad, como
+Okta o Entra ID, mediante `gcloud`. Distribuye la configuración de inicio de sesión con MDM y luego cada persona
+ejecuta:
+
+```bash
+gcloud iam workforce-pools create-login-config \
+  locations/global/workforcePools/<pool>/providers/<provider> --output-file=login.json
+gcloud auth application-default login --login-config=login.json
+```
+
+### Vertex con una identidad
+
+Opcional. Indica una [identidad](/enterprise#company-sign-in) en `google-vertex` y las solicitudes
+enviarán su token en lugar de ADC, por ejemplo, para que las personas inicien sesión sin instalar `gcloud`. Vertex
+acepta access tokens de OAuth de Google, así que una identidad de Google usa `token: "access"`.
+
+```jsonc title="/etc/opencode/opencode.json"
+{
+  "identities": {
+    "google": {
+      "type": "oidc",
+      "name": "Acme Google",
+      "issuer": "https://accounts.google.com",
+      "client_id": "<client-id>.apps.googleusercontent.com",
+      "client_secret": "<client-secret>",
+      "scope": "openid email https://www.googleapis.com/auth/cloud-platform",
+      "token": "access",
+    },
+  },
+  "providers": {
+    "google-vertex": { "identity": "google", "settings": { "project": "acme-ai", "location": "global" } },
+  },
+}
+```
+
+En la consola de Google Cloud:
+
+1. En **Google Auth Platform**, establece la audiencia en **Internal** para que solo inicie sesión tu organización y
+   Google no revise la aplicación. Esto requiere Google Workspace o Cloud Identity.
+2. Crea un cliente de tipo **Desktop app**. Google exige su secreto de cliente aunque en una aplicación de escritorio
+   no sea secreto.
+
+Las personas siguen necesitando el rol Vertex AI User. OpenCode pide a Google un token de actualización,
+así que las personas solo vuelven a iniciar sesión cuando Google se lo pide. Un inicio de sesión con `gcloud`
+también funciona como identidad `command`:
+
+```jsonc
+{
+  "identities": {
+    "gcloud": { "type": "command", "name": "Google Cloud", "command": ["gcloud", "auth", "print-access-token"] },
+  },
+}
+```
+
+- Probado: las pruebas de OpenCode comprueban que el token de la identidad llega a Gemini y Claude en Vertex
+  en lugar de ADC, y que `{identity:<id>}` en un header `Authorization` también llega.
+- Aún sin probar: el cliente de OAuth, los comandos `gcloud` y la Workforce Identity Federation anteriores
+  con el propio Google Cloud.
 
 ## Copilot
 
@@ -524,6 +719,46 @@ company.ghe.com
 La cuenta conectada necesita acceso a Copilot Chat. Si GitHub indica que la cuenta no tiene acceso, regístrate en Copilot Free o pide a la
 organización que asigne una plaza de Copilot y vuelve a conectar. OpenCode obtiene la lista actual de modelos de la cuenta después de iniciar sesión
 y cada vez que cambia la cuenta de Copilot activa.
+
+## Kong AI Gateway
+
+Apunta OpenCode a una ruta de Kong que ejecute el plugin [AI Proxy](https://developer.konghq.com/plugins/ai-proxy/) o AI Proxy
+Advanced en su formato OpenAI predeterminado. Usa la URL de la ruta tal como la ofrece Kong, sin `/chat/completions`. Ejecuta
+`/connect`, selecciona Kong AI Gateway y escribe la URL de la ruta y tu clave; no se solicita la URL cuando la configuración o
+`KONG_BASE_URL` la define. También puedes proporcionar `KONG_API_KEY` al servidor de OpenCode. La clave se envía en el encabezado `apikey`
+que el plugin [key-auth](https://developer.konghq.com/plugins/key-auth/) de Kong lee de forma predeterminada; si una ruta usa
+`key_names` para indicar otro encabezado, define ese encabezado en `headers` en lugar de guardar una clave.
+Un proveedor `kong` que define su propio `package`, como debía hacer uno escrito antes de la compatibilidad con Kong,
+sigue enviando su clave como `Authorization: Bearer`.
+
+Kong no tiene ningún endpoint que enumere modelos. Cuando una ruta responde a `GET <route>/models` con una lista de modelos de OpenAI, como
+configuran las guías de Kong para los clientes que la necesitan, OpenCode agrega esos modelos y los actualiza cada 10 minutos. De lo contrario, enumera
+los ID de modelo en `models`. Una ruta que fija un modelo en AI Proxy solo acepta ese ID. Los modelos que
+models.dev conoce, como `gpt-5.2` u `openai/gpt-5.2`, obtienen sus límites, compatibilidad con herramientas e imágenes y esfuerzos de razonamiento;
+los valores configurados tienen prioridad.
+
+```jsonc title="opencode.jsonc"
+{
+  "$schema": "https://opencode.ai/config.json",
+  "providers": {
+    "kong": {
+      "settings": { "baseURL": "https://kong.example.com/openai" },
+      "models": {
+        "gpt-5.2": {},
+        "coder": { "modelID": "house-coder", "limit": { "context": 128000, "output": 16000 } },
+      },
+    },
+  },
+}
+```
+
+Los agentes de programación envían solicitudes grandes. Aumenta `max_request_body_size` del plugin AI Proxy en la ruta, cuyo valor predeterminado es
+8 KB en Kong 3.9; una solicitud que lo supere falla con "request body doesn't contain valid prompts".
+
+El descubrimiento se autentica igual que las solicitudes de chat. Para una ruta protegida por el plugin OpenID Connect de Kong, define `identity`
+del proveedor como una de tus [identidades](/enterprise#company-sign-in): `/connect` ofrecerá únicamente ese inicio de sesión, y el descubrimiento y el chat
+enviarán su token. También puedes usar un token en `headers`, por ejemplo `"Authorization": "Bearer {env:KONG_TOKEN}"`. Para AI Gateway de Kong
+Konnect con inicio de sesión de empresa, consulta [Gateways de IA](/enterprise#kong-ai-gateway).
 
 ## Ollama
 
@@ -579,6 +814,108 @@ LM Studio descubre modelos de lenguaje desde `/api/v1/models`. vLLM comprueba `/
 descubrimiento no puede inferir la compatibilidad con herramientas, así que los modelos de vLLM descubiertos empiezan con las herramientas deshabilitadas. Para otro entorno compatible con
 OpenAI, usa la receta de [proveedor personalizado](#custom) y enumera sus modelos explícitamente.
 
+## Bifrost
+
+<Callout type="warning">
+  La compatibilidad con Bifrost es experimental y puede cambiar en cualquier versión. Está habilitada en las compilaciones de desarrollo; en las versiones publicadas, actívala
+  con `"experimental": { "bifrost": true }` u `OPENCODE_FLAGS=bifrost`.
+</Callout>
+
+Ejecuta `/connect`, selecciona Bifrost y escribe la URL de tu gateway de [Bifrost](https://docs.getbifrost.ai), como
+`http://localhost:8080`, con o sin `/v1`, y una
+[clave virtual](https://docs.getbifrost.ai/features/governance/virtual-keys). No se solicita la URL cuando la
+configuración o `BIFROST_BASE_URL` la define. También puedes proporcionar `BIFROST_API_KEY` al servidor de OpenCode
+o definirlos en la configuración, donde la URL incluye `/v1`. Un gateway que no exige claves virtuales funciona solo
+con la URL.
+
+```jsonc title="opencode.jsonc"
+{
+  "$schema": "https://opencode.ai/config.json",
+  "experimental": { "bifrost": true },
+  "providers": {
+    "bifrost": {
+      "settings": {
+        "baseURL": "https://bifrost.example.com/v1",
+        "apiKey": "{env:BIFROST_API_KEY}",
+      },
+      "headers": { "x-bf-dim-team": "platform" },
+    },
+  },
+}
+```
+
+OpenCode enumera desde `/v1/models` los modelos que la clave virtual puede usar, por su ID de Bifrost, como
+`bifrost/openai/gpt-5.2`, con los límites de contexto y salida y los precios que informa Bifrost, en los que se basan
+sus presupuestos. La compatibilidad con herramientas, imágenes y razonamiento procede del mismo modelo en models.dev;
+un modelo que models.dev no conoce mantiene activadas las llamadas a herramientas, y los modelos de embedding, imagen
+y audio se omiten. La lista se actualiza cada 10 minutos y cuando cambia la clave o la configuración,
+y la última lista se conserva durante una interrupción. Sobrescribe un modelo en `models`;
+tus valores tienen prioridad.
+
+La clave se envía en el encabezado `x-bf-vk` de Bifrost, que también acepta claves sin el prefijo `sk-bf-`.
+El descubrimiento envía los mismos encabezados que las solicitudes de chat. Una clave rechazada aparece en `/connect`
+como si necesitara una nueva, y los rechazos de Bifrost, como un modelo fuera de la lista de permitidos de la clave,
+indican qué cambiar. Los límites de presupuesto y de solicitudes se devuelven tal como los redacta Bifrost.
+
+Bifrost Enterprise también acepta un token de tu proveedor de identidad en lugar de una clave virtual. Define la
+identidad en `identities` (consulta [inicio de sesión de empresa](/enterprise#company-sign-in)) e indícala como
+`identity` del proveedor: `/connect` entonces solo ofrece su inicio de sesión, el descubrimiento y el chat envían su
+token como token Bearer y, mientras la sesión esté cerrada, los modelos descubiertos permanecen ocultos.
+La versión de código abierto de Bifrost no valida estos tokens.
+
+## Portkey
+
+<Callout type="warning">
+  La compatibilidad con Portkey es experimental y puede cambiar en cualquier versión. Está habilitada en las compilaciones de desarrollo; en las versiones publicadas, actívala
+  con `"experimental": { "portkey": true }` u `OPENCODE_FLAGS=portkey`.
+</Callout>
+
+Ejecuta `/connect`, selecciona Portkey y escribe una clave de API de Portkey. OpenCode enumera los modelos del
+[Model Catalog](https://portkey.ai/docs/product/model-catalog) de ese espacio de trabajo por su ID completo, como `portkey/@openai-prod/gpt-4o`.
+Deja vacía la URL del gateway para usar Portkey Cloud, o escribe la URL de tu gateway autoalojado o híbrido, con o sin `/v1`.
+También puedes proporcionar `PORTKEY_API_KEY` y `PORTKEY_BASE_URL` al servidor de OpenCode o definirlos en la configuración:
+
+```jsonc title="opencode.jsonc"
+{
+  "$schema": "https://opencode.ai/config.json",
+  "experimental": { "portkey": true },
+  "providers": {
+    "portkey": {
+      "settings": {
+        "baseURL": "https://portkey-gateway.example.com/v1",
+        "apiKey": "{env:PORTKEY_API_KEY}",
+      },
+      "headers": { "x-portkey-config": "pc-team-defaults" },
+    },
+  },
+}
+```
+
+OpenCode envía la clave en `x-portkey-api-key` y como token Bearer. El descubrimiento lee `/v1/models` con los mismos encabezados que
+las solicitudes de chat, por lo que una clave o un JWT definido en `headers` funciona sin `/connect`. Con un encabezado de configuración o
+`x-portkey-provider`, Portkey [enumera](https://portkey.ai/docs/api-reference/inference-api/models/models) los modelos propios de ese proveedor;
+agrega `"x-portkey-fetch-integrated-models": "true"` para conservar los del catálogo. La clave necesita el scope `models.list` o
+`completions.write`. Una clave rechazada aparece en `/connect` como si necesitara una nueva.
+
+Portkey Enterprise también acepta como clave un JWT de tu proveedor de identidad. Define la identidad en `identities`
+(consulta [inicio de sesión de empresa](/enterprise#company-sign-in)), indícala como `identity` del proveedor y coloca su token en el encabezado de Portkey, como se muestra a continuación.
+Sin el encabezado, el token se envía como token Bearer, que Portkey también lee. El descubrimiento y el chat envían el mismo token,
+`/connect` solo ofrece **Sign in with** esa identidad y, mientras la sesión esté cerrada, los modelos descubiertos permanecen ocultos.
+
+```jsonc title="opencode.jsonc"
+{
+  "providers": {
+    "portkey": { "identity": "acme", "headers": { "x-portkey-api-key": "{identity:acme}" } },
+  },
+}
+```
+
+La lista de Portkey no incluye límites, capacidades ni precios, así que OpenCode los toma del mismo modelo en models.dev y omite
+los modelos de embedding, imagen y audio que conoce. Un modelo que models.dev no conoce mantiene activadas las llamadas a herramientas, solo acepta texto
+y usa los límites predeterminados. Los modelos Claude obtienen los puntos de corte de la caché de prompts de Anthropic. La lista se actualiza cada 10
+minutos y cuando cambia la clave o la configuración, y la última lista se conserva durante una interrupción. Sobrescribe un modelo en `models`;
+tus valores tienen prioridad y el resto procede del descubrimiento.
+
 ## Gateways
 
 OpenRouter usa su tiempo de ejecución y catálogo nativos. Proporciona `OPENROUTER_API_KEY` al servidor de OpenCode o conecta una
@@ -632,6 +969,83 @@ La clave de configuración se convierte en el prefijo del proveedor y cada clave
 }
 ```
 
+## LiteLLM
+
+Para un equipo, coloca la URL del proxy en la [configuración del sistema](/config#locations) de cada máquina. Agrega
+[políticas](/policies#providers) si LiteLLM debe ser el único proveedor:
+
+```jsonc title="/Library/Application Support/opencode/opencode.json"
+{
+  "$schema": "https://opencode.ai/config.json",
+  "providers": {
+    "litellm": { "settings": { "baseURL": "https://ai.company.example" } },
+  },
+  "policies": [
+    { "action": "provider.use", "resource": "*", "effect": "deny" },
+    { "action": "provider.use", "resource": "litellm", "effect": "allow" },
+  ],
+}
+```
+
+Después, cada desarrollador ejecuta `/connect`, selecciona LiteLLM y elige **Sign in with LiteLLM**. El navegador abre la página de
+inicio de sesión del proxy: tu proveedor de identidad cuando LiteLLM tiene SSO configurado o, de lo contrario, el nombre de usuario y la contraseña de LiteLLM. Tras
+iniciar sesión, el desarrollador elige un equipo y aprueba el acceso. OpenCode enumera los modelos que ese usuario y equipo pueden usar y renueva
+el inicio de sesión automáticamente, por lo que nadie tiene que pegar una clave ni iniciar sesión a diario. Al eliminar la conexión, también se cierra la sesión en el proxy.
+
+Para que las personas inicien sesión con el proveedor de identidad de tu empresa mediante la autenticación JWT de LiteLLM, consulta
+[Gateways de IA](/enterprise#litellm).
+
+El inicio de sesión mediante navegador requiere LiteLLM v1.99.0 o posterior. Consulta la documentación de
+[inicio de sesión de la CLI](https://docs.litellm.ai/docs/proxy/cli_sso#browser-sign-in-with-pkce) de LiteLLM para configurar el proxy, incluida
+la duración de la clave de un inicio de sesión. El [SSO](https://docs.litellm.ai/docs/proxy/admin_ui_sso) de LiteLLM es gratis para un máximo de
+5 usuarios y requiere una licencia LiteLLM Enterprise a partir de esa cantidad.
+
+Sin la configuración del sistema, `/connect` solicita primero la URL del proxy. Para una sola máquina, CI o un proxy antiguo, elige
+**LiteLLM API key** y escribe una clave de LiteLLM; una clave virtual solo enumera los modelos a los que puede llamar. También puedes
+proporcionar `LITELLM_API_KEY` (o `LITELLM_PROXY_API_KEY`) y `LITELLM_BASE_URL` (o `LITELLM_PROXY_URL`) al
+servidor de OpenCode o definirlos en la configuración. La URL funciona con o sin `/v1`. El descubrimiento se autentica igual que las solicitudes
+de chat: con el inicio de sesión o una clave guardada, las variables `env` del proveedor o `settings.apiKey`, además de cualquier `headers`
+definido en el proveedor.
+
+```jsonc title="opencode.jsonc"
+{
+  "$schema": "https://opencode.ai/config.json",
+  "providers": {
+    "litellm": {
+      "settings": {
+        "baseURL": "https://litellm.example.com",
+        "apiKey": "{env:LITELLM_API_KEY}",
+      },
+    },
+  },
+}
+```
+
+OpenCode lee `/v1/model/info` del proxy y agrega sus modelos de chat con sus límites de contexto y salida, llamadas a herramientas,
+entrada de imágenes y PDF, esfuerzos de razonamiento y precios. Los modelos de embedding, imagen, audio y otros modelos que no sean de chat se omiten. Las herramientas
+y las imágenes permanecen desactivadas para un modelo salvo que LiteLLM indique que las admite. Los modelos Claude obtienen los puntos de corte de la caché de prompts de Anthropic. Cuando un
+nombre de modelo tiene varias implementaciones, OpenCode usa los límites más bajos entre ellas. Una clave que no pueda leer la información del modelo
+recurre a `/v1/models`, que proporciona límites pero no capacidades, así que los modelos que enumeres en `models`
+conservan las suyas. Si no hay un precio de caché, los tokens almacenados en caché se cobran como entrada.
+La lista se actualiza cada 10 minutos y cuando cambia la clave o la configuración,
+y la última lista se conserva durante una interrupción.
+
+Sobrescribe un modelo descubierto en `models`; tus valores tienen prioridad y el resto procede de LiteLLM. LiteLLM no informa del tipo
+de algunos modelos de imagen, así que deshabilita cualquiera que aparezca como modelo de chat:
+
+```jsonc title="opencode.jsonc"
+{
+  "providers": {
+    "litellm": {
+      "models": {
+        "qwen-coder": { "capabilities": { "tools": true }, "limit": { "context": 32768 } },
+        "dall-e": { "disabled": true },
+      },
+    },
+  },
+}
+```
+
 ## Errores
 
 Los errores de proveedor y modelo suelen identificar la etapa que falló. Revisa el entorno del proceso del servidor y el ID de modelo
@@ -646,7 +1060,11 @@ exacto antes de cambiar de paquete.
 | Vertex no aparece | Define un proyecto que se pueda resolver en los ajustes del proveedor o en una variable de proyecto compatible. Solo ADC no activa el proveedor. |
 | Bedrock no aparece | Proporciona un perfil u otra entrada compatible de la cadena de credenciales de AWS. `AWS_REGION` por sí solo solo selecciona una región. |
 | Ollama no tiene modelos | Confirma que el servidor expone `/api/tags` y `/api/show` en la ruta derivada de `baseURL`, y que `/api/show` informa de la capacidad `completion`. |
+| `Your Google account doesn't have an eligible Google AI Ultra plan` | Inicia sesión con la cuenta de Google que tiene el plan o compruébalo en [ai.dev/ultra](https://ai.dev/ultra). |
 | Copilot no tiene modelos | Confirma que la cuenta OAuth activa tiene acceso a Copilot Chat. Una sincronización de modelos fallida se registra como `failed to sync GitHub Copilot models`. |
+| `Claude Code is not installed` | Instala Claude Code, o define `OPENCODE_CLAUDE_PATH` con su ruta. |
+| `Claude Code is not logged in` | Ejecuta `claude auth login` y vuelve a conectar Claude Agent. Con `configDir`, ejecuta el comando que muestra el error para esa carpeta. |
+| `Claude Code ... is too old` | Ejecuta `claude update`. |
 
 V2 rechaza los ID de proveedor retirados con un reemplazo directo. Usa `azure/<model>` en lugar de
 `azure-cognitive-services/<model>`, y `google-vertex/<model>` en lugar de `google-vertex-anthropic/<model>`.

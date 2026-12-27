@@ -5,16 +5,21 @@ import fs from "node:fs/promises"
 import path from "node:path"
 import { tmpdir } from "../fixture/tmpdir"
 import {
+  childCreated,
   delivered,
+  durableEvent,
   fileDiff,
   ephemeralEvent,
   interrupted,
+  makeSession,
   permissionAsked,
   startSession,
   startWire,
   succeeded,
+  textDelta,
   toolCalled,
   toolStarted,
+  toolSucceeded,
   turn,
   type Wire,
 } from "./wire-fixture"
@@ -43,11 +48,13 @@ describe("acp permissions over the wire", () => {
           toolCalled(sessionID, "call_always", { path: "/workspace/file.ts" }),
           permissionAsked(sessionID, "perm_once", {
             action: "shell",
+            save: ["printf *"],
             metadata: { command: "printf hello" },
             source: { type: "tool", messageID: "msg_allow", id: "call_once" },
           }),
           permissionAsked(sessionID, "perm_always", {
             action: "read",
+            save: ["*"],
             metadata: { path: "/workspace/file.ts" },
             source: { type: "tool", messageID: "msg_allow", id: "call_always" },
           }),
@@ -93,6 +100,39 @@ describe("acp permissions over the wire", () => {
       ["perm_selected_reject", "reject"],
       ["perm_cancelled", "reject"],
       ["perm_failed", "reject"],
+    ])
+  })
+
+  test("omits Always allow when a permission request has no save patterns", async () => {
+    await using acp = await startSession({
+      onPrompt: ({ sessionID, id }) =>
+        turn(sessionID, id, permissionAsked(sessionID, "perm_nosave", { action: "shell" })),
+      permission: allowOnce,
+    })
+
+    expect(await acp.prompt(acp.sessionId, "hello")).toMatchObject({ stopReason: "end_turn" })
+    expect(acp.permissions[0]?.options).toEqual([
+      { optionId: "once", kind: "allow_once", name: "Allow once" },
+      { optionId: "reject", kind: "reject_once", name: "Reject" },
+    ])
+  })
+
+  test("shows the reason a permission hook gives for asking", async () => {
+    await using acp = await startSession({
+      onPrompt: ({ sessionID, id }) =>
+        turn(
+          sessionID,
+          id,
+          permissionAsked(sessionID, "perm_reason", { action: "shell", message: "Flagged by policy" }),
+          permissionAsked(sessionID, "perm_plain", { action: "shell" }),
+        ),
+      permission: allowOnce,
+    })
+
+    expect(await acp.prompt(acp.sessionId, "hello")).toMatchObject({ stopReason: "end_turn" })
+    expect(acp.permissions.map((request) => request.toolCall.content)).toEqual([
+      [{ type: "content", content: { type: "text", text: "Flagged by policy" } }],
+      undefined,
     ])
   })
 
@@ -144,6 +184,328 @@ describe("acp permissions over the wire", () => {
       })
     },
   )
+
+  test("withdraws a child's permission settled elsewhere after a sibling wakes the parent", async () => {
+    await using acp = await startSession({
+      onPrompt: ({ sessionID, id }) =>
+        turn(
+          sessionID,
+          id,
+          childCreated("ses_first", sessionID, "First"),
+          childCreated("ses_second", sessionID, "Second"),
+        ),
+      permission: untilWithdrawn,
+    })
+    const sessionID = acp.sessionId
+    await acp.prompt(sessionID, "launch")
+    acp.server.send(permissionAsked("ses_first", "perm_first"))
+    await acp.until(() => acp.permissions.length === 1, "child permission")
+    acp.server.send(
+      succeeded("ses_second"),
+      ...turn(sessionID, "msg_second"),
+      ephemeralEvent("permission.replied", { sessionID: "ses_first", requestID: "perm_first", reply: "once" }),
+      succeeded("ses_first"),
+      ...turn(sessionID, "msg_first", textDelta(sessionID, "msg_reply", "first finished")),
+    )
+
+    await acp.waitForUpdate(
+      ({ update }) => update.sessionUpdate === "agent_message_chunk" && update.messageId === "msg_reply",
+    )
+    await acp.until(() => acp.received.some((message) => "method" in message && message.method === "$/cancel_request"))
+    expect(acp.server.replies).toEqual([])
+  })
+
+  test("keeps a wake's outstanding child permissions across a new prompt", async () => {
+    const first = Promise.withResolvers<RequestPermissionResponse>()
+    await using acp = await startSession({
+      onPrompt: ({ sessionID, id, text }) =>
+        text === "launch" ? turn(sessionID, id) : turn(sessionID, id, textDelta(sessionID, "msg_next", "next")),
+      permission: (request) => (request.toolCall.toolCallId === "ses_first:perm_first" ? first.promise : allowOnce()),
+    })
+    const sessionID = acp.sessionId
+    await acp.prompt(sessionID, "launch")
+    acp.server.send(
+      ...turn(
+        sessionID,
+        "msg_wake",
+        childCreated("ses_first", sessionID, "First"),
+        childCreated("ses_second", sessionID, "Second"),
+        permissionAsked("ses_first", "perm_first"),
+        permissionAsked("ses_second", "perm_second"),
+      ),
+    )
+    await acp.until(() => acp.permissions.length === 1, "first child permission")
+    expect((await acp.prompt(sessionID, "next")).stopReason).toBe("end_turn")
+    expect(acp.received.some((message) => "method" in message && message.method === "$/cancel_request")).toBe(false)
+    expect(acp.server.replies).toEqual([])
+    first.resolve(allowOnce())
+    await acp.until(() => acp.server.replies.length === 2, "both children answered")
+    expect(decisions(acp)).toEqual([
+      ["perm_first", "once"],
+      ["perm_second", "once"],
+    ])
+  })
+
+  test("keeps a wake's pending permission until another client answers it during prompt admission", async () => {
+    await using acp = await startSession({
+      onPrompt: ({ sessionID, id, text }) =>
+        text === "launch" ? turn(sessionID, id) : [textDelta(sessionID, "msg_wake_reply", "waiting")],
+      permission: untilWithdrawn,
+    })
+    const sessionID = acp.sessionId
+    await acp.prompt(sessionID, "launch")
+    acp.server.send(delivered(sessionID, "msg_wake"), permissionAsked(sessionID, "perm_wake"))
+    await acp.until(() => acp.permissions.length === 1, "wake permission")
+    const prompt = acp.prompt(sessionID, "next")
+    await acp.waitForUpdate(({ update }) => update.sessionUpdate === "agent_message_chunk")
+    const cancelled = () => acp.received.some((message) => "method" in message && message.method === "$/cancel_request")
+    expect(cancelled()).toBe(false)
+    acp.server.send(
+      ephemeralEvent("permission.replied", { sessionID, requestID: "perm_wake", reply: "once" }),
+      ...turn(sessionID, acp.server.prompts[1].id),
+    )
+    expect((await prompt).stopReason).toBe("end_turn")
+    await acp.until(cancelled)
+    expect(acp.server.replies).toEqual([])
+  })
+
+  test("a child's permission during a later prompt does not hold up end_turn or its wake", async () => {
+    await using acp = await startSession({
+      onPrompt: ({ sessionID, id, text }) =>
+        text === "launch"
+          ? turn(sessionID, id, childCreated("ses_child", sessionID, "First"))
+          : turn(sessionID, id, permissionAsked("ses_child", "perm_child")),
+      permission: untilWithdrawn,
+    })
+    const sessionID = acp.sessionId
+    await acp.prompt(sessionID, "launch")
+    const next = acp.prompt(sessionID, "next")
+    await acp.until(() => acp.permissions.length === 1)
+    expect((await next).stopReason).toBe("end_turn")
+    acp.server.send(
+      ephemeralEvent("permission.replied", { sessionID: "ses_child", requestID: "perm_child", reply: "once" }),
+      succeeded("ses_child"),
+      ...turn(sessionID, "msg_notice", textDelta(sessionID, "msg_reply", "finished")),
+    )
+    await acp.waitForUpdate(({ update }) => update.sessionUpdate === "agent_message_chunk")
+    await acp.until(() => acp.received.some((message) => "method" in message && message.method === "$/cancel_request"))
+    expect(decisions(acp)).toEqual([])
+  })
+
+  test("settles a queued prompt permission answered elsewhere while a child waits", async () => {
+    const child = Promise.withResolvers<RequestPermissionResponse>()
+    await using acp = await startSession({
+      onPrompt: ({ sessionID, id, text }) =>
+        text === "launch"
+          ? turn(sessionID, id, childCreated("ses_child", sessionID, "First"))
+          : [
+              ...turn(sessionID, id, permissionAsked(sessionID, "perm_parent")),
+              ephemeralEvent("permission.replied", { sessionID, requestID: "perm_parent", reply: "once" }),
+            ],
+      permission: () => child.promise,
+    })
+    const sessionID = acp.sessionId
+    await acp.prompt(sessionID, "launch")
+    acp.server.send(permissionAsked("ses_child", "perm_child"))
+    await acp.until(() => acp.permissions.length === 1)
+    expect((await acp.prompt(sessionID, "next")).stopReason).toBe("end_turn")
+    child.resolve(allowOnce())
+    acp.server.send(permissionAsked("ses_child", "perm_later"))
+    await acp.until(() => acp.server.replies.some((reply) => reply.requestID === "perm_later"))
+    expect(decisions(acp)).toEqual([
+      ["perm_child", "once"],
+      ["perm_later", "once"],
+    ])
+  })
+
+  test("cancelling the next prompt leaves older child permissions and forms open", async () => {
+    const child = Promise.withResolvers<RequestPermissionResponse>()
+    await using acp = await startSession({
+      capabilities: { elicitation: true },
+      onPrompt: ({ sessionID, id, text }) =>
+        text === "launch"
+          ? turn(sessionID, id, childCreated("ses_child", sessionID, "First"))
+          : [delivered(sessionID, id), textDelta(sessionID, "msg_next", "next")],
+      onInterrupt: ({ sessionID }) => [interrupted(sessionID)],
+      permission: () => child.promise,
+      elicitation: () => ({ action: "accept", content: { q0: "Bun" } }),
+    })
+    const sessionID = acp.sessionId
+    await acp.prompt(sessionID, "launch")
+    acp.server.send(
+      permissionAsked("ses_child", "perm_child", {
+        source: { type: "tool", messageID: "msg_child", id: "call_child" },
+      }),
+      question("ses_child", "frm_child"),
+    )
+    await acp.until(() => acp.permissions.length === 1)
+    const next = acp.prompt(sessionID, "next")
+    await acp.waitForUpdate(({ update }) => update.sessionUpdate === "agent_message_chunk")
+    await acp.notify("session/cancel", { sessionId: sessionID })
+    expect((await next).stopReason).toBe("cancelled")
+    expect(acp.received.some((message) => "method" in message && message.method === "$/cancel_request")).toBe(false)
+    child.resolve(allowOnce())
+    await acp.until(() => acp.server.repliedForms.length === 1)
+    expect(decisions(acp)).toEqual([["perm_child", "once"]])
+    expect(acp.server.cancelledForms).toEqual([])
+  })
+
+  test.each([
+    ["before", "cancelled"],
+    ["during", "cancelled"],
+    ["during", "end_turn"],
+  ] as const)("keeps an image job's permission raised %s a later prompt (%s)", async (when, reason) => {
+    const overwrite = Promise.withResolvers<RequestPermissionResponse>()
+    await using acp = await startSession({
+      onPrompt: ({ sessionID, id, text }) =>
+        text === "launch"
+          ? turn(
+              sessionID,
+              id,
+              toolStarted(sessionID, "call_image", "generate_image"),
+              toolCalled(sessionID, "call_image", { path: "art.png" }),
+              toolSucceeded(sessionID, "call_image", { jobID: "img_1" }, "started"),
+            )
+          : [delivered(sessionID, id), textDelta(sessionID, "msg_next", "next")],
+      onInterrupt: ({ sessionID }) => [interrupted(sessionID)],
+      permission: () => overwrite.promise,
+    })
+    const sessionID = acp.sessionId
+    await acp.prompt(sessionID, "launch")
+    const ask = async () => {
+      acp.server.send(
+        permissionAsked(sessionID, "perm_overwrite", {
+          action: "edit",
+          resources: ["art.png"],
+          source: { type: "tool", messageID: "msg_tools", id: "call_image" },
+        }),
+      )
+      await acp.until(() => acp.permissions.length === 1)
+    }
+    if (when === "before") await ask()
+    const next = acp.prompt(sessionID, "next")
+    await acp.waitForUpdate(({ update }) => update.sessionUpdate === "agent_message_chunk")
+    if (when === "during") await ask()
+    if (reason === "cancelled") await acp.notify("session/cancel", { sessionId: sessionID })
+    if (reason === "end_turn") acp.server.send(succeeded(sessionID))
+    expect((await next).stopReason).toBe(reason)
+    expect(decisions(acp)).toEqual([])
+    expect(acp.received.some((message) => "method" in message && message.method === "$/cancel_request")).toBe(false)
+    overwrite.resolve(allowOnce())
+    await acp.until(() => acp.server.replies.length === 1)
+    expect(decisions(acp)).toEqual([["perm_overwrite", "once"]])
+  })
+
+  test("a script moving to the background keeps its permission open without delaying end_turn", async () => {
+    const pending = Promise.withResolvers<RequestPermissionResponse>()
+    await using acp = await startSession({
+      onPrompt: ({ sessionID, id }) => [
+        delivered(sessionID, id),
+        toolStarted(sessionID, "call_script", "execute"),
+        toolCalled(sessionID, "call_script", { code: "return await tools.read({ path: 'file' })" }),
+        permissionAsked(sessionID, "perm_read", {
+          action: "read",
+          source: { type: "tool", messageID: "msg_tools", id: "call_script" },
+        }),
+      ],
+      permission: () => pending.promise,
+    })
+    const sessionID = acp.sessionId
+    const prompt = acp.prompt(sessionID, "launch")
+    await acp.until(() => acp.permissions.length === 1)
+    acp.server.send(toolSucceeded(sessionID, "call_script", { jobID: "cm_1" }, "backgrounded"), succeeded(sessionID))
+    expect((await prompt).stopReason).toBe("end_turn")
+    pending.resolve(allowOnce())
+    await acp.until(() => acp.server.replies.length === 1)
+    expect(decisions(acp)).toEqual([["perm_read", "once"]])
+  })
+
+  test("withdraws an interrupted wake's tool permission before the next prompt asks", async () => {
+    await using acp = await startSession({
+      onPrompt: ({ sessionID, id, text }) =>
+        text === "launch" ? turn(sessionID, id) : turn(sessionID, id, permissionAsked(sessionID, "perm_next")),
+      permission: (request, signal) =>
+        request.toolCall.toolCallId === "call_wake" ? untilWithdrawn(request, signal) : allowOnce(),
+    })
+    const sessionID = acp.sessionId
+    await acp.prompt(sessionID, "launch")
+    acp.server.send(
+      delivered(sessionID, "msg_wake"),
+      toolStarted(sessionID, "call_wake", "shell"),
+      toolCalled(sessionID, "call_queued", { command: "pwd" }),
+      permissionAsked(sessionID, "perm_wake", {
+        source: { type: "tool", messageID: "msg_wake", id: "call_wake" },
+      }),
+      permissionAsked(sessionID, "perm_queued", {
+        source: { type: "tool", messageID: "msg_wake", id: "call_queued" },
+      }),
+    )
+    await acp.until(() => acp.permissions.length === 1)
+    acp.server.send(interrupted(sessionID))
+    expect((await acp.prompt(sessionID, "next")).stopReason).toBe("end_turn")
+    expect(acp.received.filter((message) => "method" in message && message.method === "$/cancel_request")).toHaveLength(
+      1,
+    )
+    expect(decisions(acp)).toEqual([["perm_next", "once"]])
+  })
+
+  test("lets a directly prompted child handle its own permissions and forms until closed", async () => {
+    const child = "ses_child"
+    const started = durableEvent("session.execution.started", { sessionID: child })
+    await using acp = await startSession({
+      capabilities: { elicitation: true },
+      onPrompt: ({ sessionID, id }) =>
+        sessionID === child
+          ? turn(
+              child,
+              id,
+              started,
+              permissionAsked(child, "perm_child"),
+              question(child, "frm_child"),
+              childCreated("ses_nested", child, "Nested"),
+              toolStarted("ses_nested", "call_read", "read"),
+              toolCalled("ses_nested", "call_read", { path: "notes.md" }),
+              permissionAsked("ses_nested", "perm_nested", {
+                source: { type: "tool", messageID: "msg_tools", id: "call_read" },
+              }),
+              question("ses_nested", "frm_nested"),
+              succeeded("ses_nested"),
+            )
+          : turn(sessionID, id, childCreated(child, sessionID, "Child"), succeeded(child)),
+      permission: allowOnce,
+      elicitation: () => ({ action: "accept", content: { q0: "Bun" } }),
+    })
+    await acp.prompt(acp.sessionId, "launch")
+    acp.server.sessions.set(child, makeSession(child, { parentID: acp.sessionId }))
+    await acp.request("session/resume", { sessionId: child, cwd: "/workspace", mcpServers: [] })
+    await acp.prompt(child, "ask")
+    acp.server.send(started, ...turn(child, "msg_wake", permissionAsked(child, "perm_wake")))
+    await acp.until(() => acp.server.replies.some((reply) => reply.requestID === "perm_wake"))
+
+    // Both listeners also see new descendants without a listener of their own after the prompt ends.
+    acp.server.send(childCreated("ses_late", child, "Late"), permissionAsked("ses_late", "perm_late"))
+    await acp.until(() => acp.server.replies.some((reply) => reply.requestID === "perm_late"))
+    await acp.request("session/close", { sessionId: child })
+    acp.server.send(started, permissionAsked(child, "perm_parent"))
+    await acp.until(() => acp.server.replies.some((reply) => reply.requestID === "perm_parent"))
+    expect(acp.permissions).toMatchObject([
+      { sessionId: child },
+      { sessionId: child, toolCall: { toolCallId: "ses_nested:call_read" } },
+      { sessionId: child },
+      { sessionId: child, toolCall: { toolCallId: "ses_late:perm_late" } },
+      { sessionId: acp.sessionId },
+    ])
+    expect(decisions(acp)).toEqual([
+      ["perm_child", "once"],
+      ["perm_nested", "once"],
+      ["perm_wake", "once"],
+      ["perm_late", "once"],
+      ["perm_parent", "once"],
+    ])
+    expect(acp.elicitations).toMatchObject([{ sessionId: child }, { sessionId: child }])
+    expect(acp.server.repliedForms.map((reply) => reply.formID)).toEqual(["frm_child", "frm_nested"])
+  })
+
   test("withdraws permission requests settled elsewhere and still asks the remaining one", async () => {
     await using acp = await startSession({
       onPrompt: ({ sessionID, id }) => [
@@ -290,6 +652,12 @@ describe("acp edit previews over the wire", () => {
   })
 })
 
+function untilWithdrawn(_request: unknown, signal: AbortSignal) {
+  return new Promise<RequestPermissionResponse>((resolve) => {
+    signal.addEventListener("abort", () => resolve({ outcome: { outcome: "cancelled" } }), { once: true })
+  })
+}
+
 function question(sessionID: string, id: string) {
   return ephemeralEvent("form.created", {
     form: {
@@ -305,4 +673,3 @@ function question(sessionID: string, id: string) {
 function decisions(acp: Wire) {
   return acp.server.replies.map((reply) => [reply.requestID, reply.decision])
 }
-

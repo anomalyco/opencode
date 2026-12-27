@@ -1,6 +1,7 @@
 import { Plugin } from "@opencode/plugin/tui"
 import { TextAttributes, type ScrollBoxRenderable } from "@opentui/core"
-import { useKeyboard, useTerminalDimensions } from "@opentui/solid"
+import { useKeyboard } from "@opentui/solid"
+import { useTerminalDimensions } from "../../util/terminal-dimensions"
 import { createMemo, createSignal, Show } from "solid-js"
 import { Spinner } from "../../component/spinner"
 import { useConfig } from "../../config"
@@ -9,6 +10,7 @@ import { Keymap } from "../../context/keymap"
 import { useTheme, useThemes } from "../../context/theme"
 import { usePlugin } from "../../plugin/context"
 import { DIALOG_INSET, DialogBleed, DialogFooter, DialogHeader, DialogLayout } from "../../ui/dialog"
+import { createInlineMath } from "../../ui/inline-math"
 import { useSessionLinks } from "../../ui/session-link"
 import { useToast } from "../../ui/toast"
 import { getScrollAcceleration } from "../../util/scroll"
@@ -70,7 +72,12 @@ export default Plugin.define({
                   .generate({ sessionID: route.sessionID, prompt: [instructions, question].join("\n\n") })
                   .then((result) => {
                     context.ui.dialog.show(() => (
-                      <Answer question={question} answer={result.text.trim()} markdown={plugins.markdown} />
+                      <Answer
+                        question={question}
+                        answer={result.text.trim()}
+                        markdown={plugins.markdown}
+                        inlineMath={plugins.inlineMath}
+                      />
                     ))
                     context.ui.dialog.set({ size: "large", centered: true })
                   })
@@ -90,6 +97,7 @@ export function Answer(props: {
   question: string
   answer: string
   markdown: ReturnType<typeof usePlugin>["markdown"]
+  inlineMath: ReturnType<typeof usePlugin>["inlineMath"]
 }) {
   const toast = useToast()
   const clipboard = useClipboard()
@@ -97,6 +105,8 @@ export function Answer(props: {
   const overlay = useTheme()
   const syntax = useThemes().currentSyntax
   const config = useConfig().data
+  const links = useSessionLinks()
+  const math = createInlineMath(() => props.inlineMath())
   const dimensions = useTerminalDimensions()
   const maxHeight = createMemo(() => Math.max(8, Math.floor(dimensions().height * 0.6)))
   const [copied, setCopied] = createSignal(false)
@@ -173,7 +183,10 @@ export function Answer(props: {
         >
           <box paddingLeft={DIALOG_INSET} paddingRight={DIALOG_INSET} paddingTop={1} paddingBottom={1}>
             <markdown
-              ref={useSessionLinks()}
+              ref={(renderable) => {
+                links(renderable)
+                math(renderable)
+              }}
               syntaxStyle={syntax()}
               renderBlock={props.markdown()}
               content={props.answer}

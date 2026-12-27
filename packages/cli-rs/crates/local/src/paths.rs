@@ -115,12 +115,6 @@ fn tmpdir(flavor: Flavor, var: &impl Fn(&str) -> Option<OsString>) -> PathBuf {
     PathBuf::from(if trimmed.is_empty() { "/" } else { trimmed })
 }
 
-/// Prefer `PWD` to the inherited working directory, then return the directory resolved by the kernel.
-pub fn start_directory() -> io::Result<PathBuf> {
-    let root = std::env::var_os("PWD").map(PathBuf::from).map_or_else(std::env::current_dir, Ok)?;
-    enter(&root)
-}
-
 /// Changes the process working directory to `root` and returns the resolved working directory.
 /// The error says "Failed to change directory to <root>", the TypeScript message.
 pub fn enter(root: &Path) -> io::Result<PathBuf> {

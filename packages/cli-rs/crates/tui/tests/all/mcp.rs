@@ -179,6 +179,84 @@ fn skills_dialog_matches_typescript() {
     support::wait_fixture(&kit.app, "E.17b/skills-empty");
 }
 
+/// #71404: a description that clips on its row shows whole below the list, wrapped at spaces and cut with `…` to the
+/// rows left; none when every description fits or no list row fits. The frames are TS's (`dialog-skill.test.tsx`).
+#[test]
+fn a_clipped_skill_description_shows_below_the_list() {
+    let skill = |id: &str, description: &str| json!({ "id": id, "name": id, "path": format!("/tmp/{id}/SKILL.md"), "content": "", "description": description });
+    let long = skill(
+        "review",
+        "Review pull requests\n  for subtle regressions, missing edge cases, and style issues across every affected package in this repository.",
+    );
+    let frame = |kit: &Kit| -> Vec<String> {
+        let text = kit.app.text();
+        let lines: Vec<String> =
+            text.lines().map(|line| line.trim_end().to_owned()).skip_while(String::is_empty).collect();
+        let end = lines.iter().rposition(|line| !line.is_empty()).map_or(0, |last| last + 1);
+        lines[..end].to_vec()
+    };
+    let lines = |frame: &[&str]| -> Vec<String> { frame.iter().map(|line| line.to_string()).collect() };
+    let kit = Kit::with(servers(), Some(json!([long.clone(), skill("brief", "Quick summary.")])));
+    kit.run("prompt.skills");
+    kit.wait_for("brief");
+    kit.only_dialog();
+    assert_eq!(
+        frame(&kit)[..9],
+        lines(&[
+            "          Skills                                                                       esc",
+            "",
+            "          Search",
+            "",
+            "      ┃   review Review pull requests for subtle regressions, missing edge cases, and styl",
+            "          brief  Quick summary.",
+            "",
+            "          Review pull requests for subtle regressions, missing edge cases, and style",
+            "          issues across every affected package in this repository.",
+        ])
+    );
+    kit.app.press("down");
+    assert_eq!(frame(&kit).len(), 6, "a row that fits has no detail");
+
+    // JavaScript's white space (the BOM) and UTF-16 padding (an emoji counts two), as `dialog-skill.tsx`.
+    let skills = json!([skill("brief", "Quick\u{feff}summary."), skill("😀", "Grin"), skill("abc", "Letters")]);
+    let kit = Kit::with(servers(), Some(skills));
+    kit.run("prompt.skills");
+    kit.wait_for("Letters");
+    kit.only_dialog();
+    let expected = ["      ┃   brief Quick summary.", "          😀    Grin", "          abc   Letters"];
+    assert_eq!(frame(&kit)[4..], lines(&expected), "every description fits");
+
+    let kit = Kit::with(servers(), Some(json!([long])));
+    kit.run("prompt.skills");
+    kit.wait_for("review");
+    kit.only_dialog();
+    let tiny: [(u16, u16, &[&str]); 3] = [
+        (20, 14, &["Skills esc", "", "Search", "", "┃   review Rev", "", "Review", "pull requ…"]),
+        (
+            30,
+            16,
+            &[
+                "Skills           esc",
+                "",
+                "Search",
+                "",
+                "┃   review Review pull r",
+                "",
+                "Review pull requests",
+                "for subtle",
+                "regressions, missing",
+                "edge cases, and sty…",
+            ],
+        ),
+        (40, 12, &["Skills                     esc", "", "Search"]),
+    ];
+    for (width, height, expected) in tiny {
+        kit.app.resize(width, height);
+        let trimmed: Vec<String> = frame(&kit).iter().map(|line| line.trim_start().to_owned()).collect();
+        assert_eq!(trimmed, lines(expected), "{width}x{height}");
+    }
+}
+
 #[test]
 fn mcp_dialog_reads_the_list_once_and_space_toggles_each_server() {
     let mut list = servers();
@@ -270,7 +348,7 @@ fn mcp_error_view_goes_back_copies_and_investigates() {
     kit.wait_for("Do not expose credentials.");
     assert!(!kit.tui.dialogs.is_open());
     let textarea = kit.tui.textarea.borrow().clone().unwrap();
-    assert_eq!(textarea.cursor_offset(), opencode_ui::prompt_input::end(&textarea));
+    assert_eq!(textarea.cursor_offset(), opencode_tui_ui::prompt_input::end(&textarea));
     let text = textarea.text();
     for part in [
         "Investigate why this OpenCode component failed in the current project.",
@@ -369,7 +447,7 @@ fn mcp_skill_load_error_shows_its_message_on_prompt_submit() {
         ..support::deps(Arc::new(fake))
     };
     let h = support::mount(100, 30, deps);
-    h.wait_for("opencode");
+    h.wait_for("commands");
     h.tui.keymap.dispatch("prompt.skills", None);
     h.wait_for("team:deploy");
     h.app.press("return");

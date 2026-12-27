@@ -100,8 +100,17 @@ describe("acp session lifecycle over the wire", () => {
     expect(currentValue(loaded, "model")).toBe("test/second-model")
     expect(currentValue(loaded, "effort")).toBe("medium")
     expect(currentValue(loaded, "mode")).toBe("plan")
+    expect(loaded.modes).toEqual({
+      currentModeId: "plan",
+      availableModes: [
+        { id: "build", name: "Build" },
+        { id: "plan", name: "Plan", description: "Plan first" },
+      ],
+    })
     expect(currentValue(resumed, "effort")).toBe("low")
+    expect(resumed.modes?.currentModeId).toBe("plan")
     expect(currentValue(forked, "effort")).toBe("medium")
+    expect(forked.modes?.currentModeId).toBe("plan")
     expect(acp.server.sessions.has(forked.sessionId)).toBe(true)
     const replayed = (sessionId: string) =>
       acp.updates.flatMap((item) =>
@@ -237,6 +246,37 @@ describe("acp session lifecycle over the wire", () => {
     expect(
       await acp.waitForUpdate((item) => item.update.sessionUpdate === "session_info_update", "title update"),
     ).toEqual({ sessionId: acp.sessionId, update: { sessionUpdate: "session_info_update", title: "Fix the build" } })
+  })
+
+  test("pushes a session's goal changes to the client (#68372)", async () => {
+    await using acp = await startSession()
+    const goal = {
+      id: "goal_1",
+      objective: "keep the pool healthy",
+      status: "active",
+      rounds: 0,
+      maxRounds: 50,
+      boot: "boot_1",
+      updatedAt: 1,
+    } as const
+    const changed = (sessionID: string, value: typeof goal | null) => ({
+      id: "",
+      created: 0,
+      type: "rpc.opencode.goal.changed" as const,
+      location: { directory: "/workspace" },
+      data: { sessionID, goal: value },
+    })
+    const goalUpdates = () => acp.updates.filter((item) => item.update._meta?.["opencode/goal"] !== undefined)
+
+    acp.server.send(changed("ses_other", goal), changed(acp.sessionId, goal))
+    await acp.waitForUpdate((item) => item.update._meta?.["opencode/goal"] !== undefined, "goal update")
+    acp.server.send(changed(acp.sessionId, null))
+    await acp.waitForUpdate((item) => item.update._meta?.["opencode/goal"] === null, "goal cleared")
+
+    expect(goalUpdates()).toEqual([
+      { sessionId: acp.sessionId, update: { sessionUpdate: "session_info_update", _meta: { "opencode/goal": goal } } },
+      { sessionId: acp.sessionId, update: { sessionUpdate: "session_info_update", _meta: { "opencode/goal": null } } },
+    ])
   })
 
   test("links subagent sessions to their parent in session/list (#59406)", async () => {

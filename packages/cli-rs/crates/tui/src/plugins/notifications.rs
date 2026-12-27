@@ -140,7 +140,8 @@ impl Tracker {
                     return actions;
                 }
                 let error = &event.data.error;
-                if error.r#type != "provider.free-limit" && error.r#type != "provider.go-limit" {
+                if !matches!(error.r#type.as_str(), "provider.free-limit" | "provider.go-limit" | "provider.go-access")
+                {
                     actions.push(request(sessions, Some(id), error.message.clone(), SoundName::Error, None));
                     actions.push(Action::Toast { session: id.clone(), message: error.message.clone() });
                 }
@@ -303,6 +304,8 @@ mod tests {
                 failed("session", "provider.free-limit"),
                 started(),
                 failed("session", "provider.go-limit"),
+                started(),
+                failed("session", "provider.go-access"),
             ],
         );
         assert_eq!(actions, [boom(), toast(), boom(), toast()]);

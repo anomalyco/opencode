@@ -6,9 +6,7 @@ import { Bus } from "../../bus.js"
 import { Config } from "../../config.js"
 import { Credential } from "../../credential.js"
 import { ManagedPolicy } from "../../managed-policy.js"
-import { Permission } from "../../permission.js"
 import { State } from "../../state.js"
-import { Wildcard } from "../../util/wildcard.js"
 import { WebSearch } from "../../websearch.js"
 import { ConfigIntegration } from "../integration.js"
 import { ConfigEntryObserver } from "./entry-observer.js"
@@ -26,9 +24,11 @@ export const Plugin = define({
       }),
     )
     const loaded = yield* ConfigEntryObserver.observe(config, ctx.event, reload)
+    const runSync = Effect.runSyncWith(yield* Effect.context())
     // Documents reverse so earlier-loaded policy wins: managed policy, then a Console config document, then user
-    // and project files.
-    const policies = () => ManagedPolicy.statements(loaded.entries)
+    // and project files. Read the current config rather than `loaded`: another config observer (such as MCP) can
+    // rebuild its domain on the same update before this one refreshes, and must already see the new policy.
+    const policies = () => ManagedPolicy.statements(runSync(config.entries()))
     // `integration.use` names the account behind each integration's active connection. Reading stored metadata
     // never refreshes a credential.
     const current = { accounts: ManagedPolicy.accounts(yield* credentials.all()) }
@@ -53,7 +53,6 @@ export const Plugin = define({
         "integration.use",
         ManagedPolicy.integrationResource(integrationID, current.accounts.get(integrationID)),
       ) === "deny"
-    const runSync = Effect.runSyncWith(yield* Effect.context())
     yield* ctx.provider.transform((providers) => {
       const statements = policies()
       // A provider a well-known origin defines belongs to that origin; others to their own integration.
@@ -96,26 +95,5 @@ export const Plugin = define({
         if (ManagedPolicy.decision(statements, "skill.use", skill.id) === "deny") skills.remove(skill.id)
       }
     })
-    yield* ctx.permission.hook("evaluate", (event) =>
-      Effect.sync(() => {
-        const statements = policies()
-        const denied = event.resources
-          .map((resource) =>
-            statements.findLast(
-              (policy) =>
-                policy.action === "tool.use" &&
-                Wildcard.match(
-                  `${event.action}:${resource}`,
-                  policy.resource,
-                  Permission.ignoresCase(event.action, resource),
-                ),
-            ),
-          )
-          .find((policy) => policy?.effect === "deny")
-        if (!denied) return
-        event.effect = "deny"
-        event.message = denied.message
-      }),
-    )
   }),
 })

@@ -281,7 +281,7 @@ effect: (ctx) =>
   }),
 ```
 
-Schema：[`Agent.Info`](/api#schema-Agent.Info)。
+Schema：[`Agent.Info`](/build/api#schema-Agent.Info)。
 
 ```ts
 interface AgentEditor {
@@ -358,7 +358,7 @@ yield* ctx.provider.transform((editor) => {
 })
 ```
 
-Schema：[`Provider.Info`](/api#schema-Provider.Info)、[`Model.Info`](/api#schema-Model.Info)。
+Schema：[`Provider.Info`](/build/api#schema-Provider.Info)、[`Model.Info`](/build/api#schema-Model.Info)。
 
 ```ts
 interface ProviderRecord {
@@ -437,7 +437,7 @@ effect: (ctx) =>
   }),
 ```
 
-Schema：[`Model.Info`](/api#schema-Model.Info)。
+Schema：[`Model.Info`](/build/api#schema-Model.Info)。
 
 ```ts
 interface ModelEditor {
@@ -498,8 +498,8 @@ effect: (ctx) =>
   }),
 ```
 
-Schema：[`Command.Info`](/api#schema-Command.Info)、
-[`Session.Inbox.Delivery`](/api#schema-Session.Inbox.Delivery)。
+Schema：[`Command.Info`](/build/api#schema-Command.Info)、
+[`Session.Inbox.Delivery`](/build/api#schema-Session.Inbox.Delivery)。
 
 ```ts
 interface CommandInvocation {
@@ -596,8 +596,8 @@ effect: (ctx) =>
   }),
 ```
 
-Schema：[`Integration.Info`](/api#schema-Integration.Info)、[`Integration.Method`](/api#schema-Integration.Method)、
-[`Connection.Info`](/api#schema-Connection.Info)、[`Form.Answer`](/api#schema-Form.Answer)。
+Schema：[`Integration.Info`](/build/api#schema-Integration.Info)、[`Integration.Method`](/build/api#schema-Integration.Method)、
+[`Connection.Info`](/build/api#schema-Connection.Info)、[`Form.Answer`](/build/api#schema-Form.Answer)。
 
 ```ts
 type IntegrationOAuthAuthorization = {
@@ -682,8 +682,8 @@ effect: (ctx) =>
   }),
 ```
 
-Schema：[`Mcp.Server`](/api#schema-Mcp.Server)、[`Mcp.LocalConfigEncoded`](/api#schema-Mcp.LocalConfigEncoded)、
-[`Mcp.RemoteConfigEncoded`](/api#schema-Mcp.RemoteConfigEncoded)。
+Schema：[`Mcp.Server`](/build/api#schema-Mcp.Server)、[`Mcp.LocalConfigEncoded`](/build/api#schema-Mcp.LocalConfigEncoded)、
+[`Mcp.RemoteConfigEncoded`](/build/api#schema-Mcp.RemoteConfigEncoded)。
 
 ```ts
 interface MCPEditor {
@@ -727,7 +727,7 @@ effect: (ctx) =>
   }),
 ```
 
-Schema：[`Plugin.Info`](/api#schema-Plugin.Info)、[`Plugin.Source`](/api#schema-Plugin.Source)。
+Schema：[`Plugin.Info`](/build/api#schema-Plugin.Info)、[`Plugin.Source`](/build/api#schema-Plugin.Source)。
 
 ```ts
 interface PluginApi<E = never> {
@@ -769,8 +769,8 @@ effect: (ctx) =>
   }),
 ```
 
-Schema：[`Reference.Info`](/api#schema-Reference.Info)、[`Reference.LocalSource`](/api#schema-Reference.LocalSource)、
-[`Reference.GitSource`](/api#schema-Reference.GitSource)。
+Schema：[`Reference.Info`](/build/api#schema-Reference.Info)、[`Reference.LocalSource`](/build/api#schema-Reference.LocalSource)、
+[`Reference.GitSource`](/build/api#schema-Reference.GitSource)。
 
 ```ts
 interface ReferenceEditor {
@@ -872,10 +872,10 @@ effect: (ctx) =>
   }),
 ```
 
-Schema：[`Session.Info`](/api#schema-Session.Info)、[`Model.Ref`](/api#schema-Model.Ref)、
-[`Session.Inbox.User`](/api#schema-Session.Inbox.User)、
-[`Session.Inbox.Synthetic`](/api#schema-Session.Inbox.Synthetic)、
-[`InstructionEntry.Info`](/api#schema-InstructionEntry.Info)。
+Schema：[`Session.Info`](/build/api#schema-Session.Info)、[`Model.Ref`](/build/api#schema-Model.Ref)、
+[`Session.Inbox.User`](/build/api#schema-Session.Inbox.User)、
+[`Session.Inbox.Synthetic`](/build/api#schema-Session.Inbox.Synthetic)、
+[`InstructionEntry.Info`](/build/api#schema-InstructionEntry.Info)。
 
 ```ts
 type SessionDomain = Pick<
@@ -936,7 +936,7 @@ effect: (ctx) =>
   }),
 ```
 
-Schema：[`Skill.Info`](/api#schema-Skill.Info)。
+Schema：[`Skill.Info`](/build/api#schema-Skill.Info)。
 
 ```ts
 interface SkillEditor {
@@ -1057,8 +1057,8 @@ yield* ctx.tool.transform((editor) => {
 定義或執行器。執行器若透過閉包參照可變的外掛資料，仍會讀到後續的變更。
 如果某個值必須固定在該定義中，請在轉換內擷取它。
 
-Schema：[`Tool.Content`](/api#schema-Tool.Content)、[`Tool.TextContent`](/api#schema-Tool.TextContent)、
-[`Tool.FileContent`](/api#schema-Tool.FileContent)。
+Schema：[`Tool.Content`](/build/api#schema-Tool.Content)、[`Tool.TextContent`](/build/api#schema-Tool.TextContent)、
+[`Tool.FileContent`](/build/api#schema-Tool.FileContent)。
 
 ```ts
 interface ToolEditor {
@@ -1124,8 +1124,8 @@ effect: (ctx) =>
 選取提供者（預設為 Git），而不是依偵測到的儲存庫類型。即使位置尚無儲存庫，也請註冊具有 `init` 的提供者；
 OpenCode 會在呼叫它之前檢查目錄存在且沒有儲存庫，然後重新探索專案。新的儲存庫格式仍需要此回呼以外的探索支援。
 
-Schema：[`Vcs.Info`](/api#schema-Vcs.Info)、[`Vcs.FileStatus`](/api#schema-Vcs.FileStatus)、
-[`FileDiff.Info`](/api#schema-FileDiff.Info)。
+Schema：[`Vcs.Info`](/build/api#schema-Vcs.Info)、[`Vcs.FileStatus`](/build/api#schema-Vcs.FileStatus)、
+[`FileDiff.Info`](/build/api#schema-FileDiff.Info)。
 
 ```ts
 interface VcsEditor {
@@ -1181,8 +1181,8 @@ effect: (ctx) =>
   }),
 ```
 
-Schema：[`WebSearch.Provider`](/api#schema-WebSearch.Provider)、
-[`WebSearch.Result`](/api#schema-WebSearch.Result)。
+Schema：[`WebSearch.Provider`](/build/api#schema-WebSearch.Provider)、
+[`WebSearch.Result`](/build/api#schema-WebSearch.Result)。
 
 ```ts
 interface WebSearchDefinition {
@@ -1235,7 +1235,7 @@ effect: (ctx) =>
   }),
 ```
 
-Schema：[`V2EventEncoded`](/api#schema-V2EventEncoded)。
+Schema：[`V2EventEncoded`](/build/api#schema-V2EventEncoded)。
 
 ```ts
 type EventType = Exclude<OpenCodeEvent["type"], "server.connected">

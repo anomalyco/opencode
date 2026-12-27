@@ -20,6 +20,7 @@ import { errorMessage } from "../util/error"
 import { useSessionTabs } from "../context/session-tabs"
 import { useStorage } from "../context/storage"
 import { useConfig, useNewDesigns } from "../config"
+import { parseSessionID } from "@opencode/util/session-mention"
 import { withTimestampedFallback } from "@opencode/util/session-title-fallback"
 import { projectName } from "../util/project"
 import { useLocation } from "../context/location"
@@ -60,22 +61,32 @@ export function DialogSessionList() {
         if (!data.location.info(location)) await data.location.sync(location)
         const current = data.location.info(location)
         if (!current) throw new Error("Location unavailable")
-        const response = await client.api.session.list({
-          ...(allProjects
-            ? {}
-            : current.project.id === Project.ID.global
-              ? { directory: current.directory }
-              : {
-                  project: current.project.id,
-                  subpath: path.relative(current.project.directory, current.directory).replaceAll("\\", "/"),
-                }),
-          ...(query ? { search: query } : {}),
-          limit: 50,
-          order: "desc",
-          parentID: null,
-          archived: false,
-        })
-        return { query, allProjects, sessions: response.data, error: undefined }
+        const exactID = parseSessionID(query)
+        const [listed, exact] = await Promise.all([
+          client.api.session.list({
+            ...(allProjects
+              ? {}
+              : current.project.id === Project.ID.global
+                ? { directory: current.directory }
+                : {
+                    project: current.project.id,
+                    subpath: path.relative(current.project.directory, current.directory).replaceAll("\\", "/"),
+                  }),
+            ...(query ? { search: query } : {}),
+            limit: 50,
+            order: "desc",
+            parentID: null,
+            archived: false,
+          }),
+          exactID
+            ? client.api.session
+                .get({ sessionID: exactID })
+                .then((session) => (session.id === exactID ? session : undefined))
+                .catch(() => undefined)
+            : Promise.resolve(undefined),
+        ])
+        const sessions = exact ? [exact, ...listed.data.filter((session) => session.id !== exact.id)] : listed.data
+        return { query, allProjects, sessions, error: undefined }
       } catch (error) {
         // A transient transport failure must degrade search, not crash the TUI
         // through the root ErrorBoundary when the errored resource is read.
@@ -86,7 +97,13 @@ export function DialogSessionList() {
 
   const currentSessionID = createMemo(() => (route.data.type === "session" ? route.data.sessionID : undefined))
   const localSessions = createMemo(() => {
-    const query = filter().trim().toLowerCase()
+    const raw = filter().trim()
+    const query = raw.toLowerCase()
+    const exactID = parseSessionID(raw)
+    if (exactID) {
+      const exact = data.session.get(exactID)
+      if (exact) return [exact]
+    }
     const current = data.location.info(pickerLocation())
     const sessions = data.session
       .list()
@@ -97,9 +114,7 @@ export function DialogSessionList() {
             (session.projectID === current?.project.id && session.location.directory === current.directory)),
       )
     if (!query) return sessions
-    return sessions.filter(
-      (session) => !session.parentID && withTimestampedFallback(session).toLowerCase().includes(query),
-    )
+    return sessions.filter((session) => !session.parentID && matches(session, query))
   })
   const sessions = createMemo(() => {
     const query = filter().trim()
@@ -141,15 +156,32 @@ export function DialogSessionList() {
     return projectName(project) ?? ""
   })
 
-  const options = createMemo(() => {
-    const today = new Date().toDateString()
-    const sessionMap = new Map(
+  const sessionMap = createMemo(() => {
+    const query = filter().trim()
+    const exactID = parseSessionID(query)
+    const result = new Map(
       sessions()
-        .filter((session) => !session.parentID)
+        .filter((session) => !session.parentID || session.id === exactID)
         .map((session) => [session.id, session]),
     )
-    const pinned = sessionTabs.enabled() ? [] : local.session.pinned().filter((sessionID) => sessionMap.has(sessionID))
-    const pinnedSet = new Set(pinned)
+    if (sessionTabs.enabled()) return result
+
+    // Pins are global, even when the current directory or page excludes them.
+    const search = query.toLowerCase()
+    for (const id of local.session.pinned()) {
+      if (result.has(id)) continue
+      const session = data.session.get(id)
+      if (!session || session.parentID || session.time.archived !== undefined) continue
+      if (search && !matches(session, search)) continue
+      result.set(id, session)
+    }
+    return result
+  })
+
+  const options = createMemo(() => {
+    const today = new Date().toDateString()
+    const pinned = sessionTabs.enabled() ? [] : local.session.pinned().flatMap((id) => sessionMap().get(id) ?? [])
+    const pinnedSet = new Set(pinned.map((session) => session.id))
     const slotByID = new Map(local.session.slots().map((sessionID, index) => [sessionID, index + 1]))
 
     const option = (session: SessionInfo, category: string) => {
@@ -184,14 +216,14 @@ export function DialogSessionList() {
       }
     }
 
-    const remaining = sessions()
-      .filter((session) => !session.parentID && !pinnedSet.has(session.id))
+    const remaining = Array.from(sessionMap().values())
+      .filter((session) => !pinnedSet.has(session.id))
       .map((session) => {
         const date = new Date(session.time.updated).toDateString()
         return option(session, date === today ? "Today" : date)
       })
 
-    return [...pinned.map((sessionID) => option(sessionMap.get(sessionID)!, "Pinned")), ...remaining]
+    return [...pinned.map((session) => option(session, "Pinned")), ...remaining]
   })
 
   onMount(() => dialog.setSize("large"))
@@ -250,6 +282,8 @@ export function DialogSessionList() {
       }
       onMove={() => setToDelete(undefined)}
       onSelect={(option) => {
+        const selected = sessionMap().get(option.value)
+        if (selected) activeLocation.set(selected.location)
         route.navigate({ type: "session", sessionID: option.value })
         dialog.clear()
       }}
@@ -292,7 +326,7 @@ export function DialogSessionList() {
           title: "rename",
           onTrigger: (option: { value: string }) => {
             // The row title may be the delete confirmation prompt, so prefill from the session itself.
-            const session = sessions().find((session) => session.id === option.value)
+            const session = sessionMap().get(option.value)
             DialogSessionRename.show(dialog, option.value, session && withTimestampedFallback(session))
           },
         },
@@ -303,6 +337,10 @@ export function DialogSessionList() {
       ]}
     />
   )
+}
+
+function matches(session: SessionInfo, query: string) {
+  return withTimestampedFallback(session).toLowerCase().includes(query) || session.id.toLowerCase().includes(query)
 }
 
 function quickSwitchRange(first: string, last: string) {

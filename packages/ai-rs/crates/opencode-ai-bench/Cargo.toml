@@ -1,0 +1,31 @@
+[package]
+name = "opencode-ai-bench"
+description = "Divan benchmarks for opencode-ai streaming, protocol decoding, request lowering, and cassette replay"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[lints]
+workspace = true
+
+[dependencies]
+bytes.workspace = true
+futures-util.workspace = true
+opencode-ai = { workspace = true, features = ["full"] }
+opencode-ai-replay = { path = "../opencode-ai-replay" }
+serde_json.workspace = true
+tokio.workspace = true
+
+[dev-dependencies]
+divan = "0.1.21"
+
+[[bench]]
+name = "pipeline"
+harness = false
+
+[[bench]]
+name = "responses"
+harness = false

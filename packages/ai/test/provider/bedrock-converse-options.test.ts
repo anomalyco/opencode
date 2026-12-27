@@ -1,9 +1,8 @@
 import { describe, expect } from "bun:test"
 import { Effect } from "effect"
 import { ai } from "../../src/effect.js"
-import { LLMClient } from "../../src/route.js"
 import { compileRequest } from "../../src/route/client.js"
-import { AmazonBedrock } from "../../src/providers.js"
+import { AmazonBedrock } from "../../src/providers/amazon-bedrock.js"
 import { it } from "../lib/effect.js"
 import { dynamicResponse } from "../lib/http.js"
 
@@ -120,25 +119,30 @@ describe("Bedrock Converse options", () => {
   it.effect("lets http.body override typed options field by field", () =>
     Effect.gen(function* () {
       const sent: string[] = []
-      yield* LLMClient.generate(
-        request(
-          bedrock("us.anthropic.claude-sonnet-4-6", {
-            effort: "low",
-            serviceTier: "priority",
-            body: { additionalModelRequestFields: { output_config: { effort: "max" } }, serviceTier: { type: "flex" } },
-          }),
-        ),
-      ).pipe(
-        Effect.provide(
-          dynamicResponse((input) =>
-            Effect.sync(() => {
-              sent.push(input.text)
-              return input.respond("{}", { status: 400 })
+      yield* ai
+        .generate(
+          request(
+            bedrock("us.anthropic.claude-sonnet-4-6", {
+              effort: "low",
+              serviceTier: "priority",
+              body: {
+                additionalModelRequestFields: { output_config: { effort: "max" } },
+                serviceTier: { type: "flex" },
+              },
             }),
           ),
-        ),
-        Effect.ignore,
-      )
+        )
+        .pipe(
+          Effect.provide(
+            dynamicResponse((input) =>
+              Effect.sync(() => {
+                sent.push(input.text)
+                return input.respond("{}", { status: 400 })
+              }),
+            ),
+          ),
+          Effect.ignore,
+        )
 
       expect(JSON.parse(sent[0]!)).toMatchObject({
         additionalModelRequestFields: { thinking: { type: "adaptive" }, output_config: { effort: "max" } },

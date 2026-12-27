@@ -23,6 +23,7 @@ import { Database } from "../../src/database/database"
 import { offlineModels } from "../fixture/models"
 import { tmpdir, tmpdirScoped } from "../fixture/tmpdir"
 import { testEffect } from "../lib/effect"
+import { makeLocationServiceMap } from "../fixture/location-service-map"
 
 const temp = await tmpdir()
 afterAll(() => temp[Symbol.asyncDispose]())
@@ -50,7 +51,7 @@ const unexpected = (pkg: string) =>
 const instances = Layer.effect(
   LocationServiceMap.Service,
   Effect.gen(function* () {
-    const map = yield* LocationServiceMap.make((ref: Location.Ref) => Instance.layer(ref, { replacements: bindings }), {
+    const map = yield* makeLocationServiceMap((ref: Location.Ref) => Instance.layer(ref, { replacements: bindings }), {
       idleTimeToLive: Duration.infinity,
     })
     const bindings: LayerNode.Replacements = [

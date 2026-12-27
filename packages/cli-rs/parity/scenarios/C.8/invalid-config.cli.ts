@@ -31,7 +31,7 @@ export default defineCli({
     version: false,
     routes: [
       info(["http://127.0.0.1:4096"]),
-      { path: "/api/experimental/machine", json: { data: [{ id: "gpu", paired: true, online: false }] } },
+      { path: "/api/experimental/machine", json: { data: [{ id: "gpu", status: { type: "offline" } }] } },
     ],
   },
   setup: async (root, url, password) => {

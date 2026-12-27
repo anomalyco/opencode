@@ -109,19 +109,19 @@ function trace(line: string) {
 function frame(kind: number, message: unknown) {
   const body = Buffer.from(JSON.stringify(message))
   if (kind === TREE && body.length > TREE_CAP) return body.length
-  trace(`up ${body.toString()}`)
-  // The final control frame terminates the preceding fragments.
-  const frames: Buffer[] = []
+  if (TRACE) trace(`up ${body.toString()}`)
+  // The final control frame terminates the preceding fragments. Each piece is written after its head, not copied into
+  // one buffer: the writes block, so nothing runs between them.
+  const head = Buffer.alloc(5)
   for (let at = 0; at === 0 || at < body.length; at += CONTROL_CAP) {
     const piece = kind === CONTROL ? body.subarray(at, at + CONTROL_CAP) : body
     const last = kind !== CONTROL || at + CONTROL_CAP >= body.length
-    const head = Buffer.alloc(5)
     head.writeUInt32LE(piece.length, 0)
     head[4] = last ? kind : PIECE
-    frames.push(head, piece)
+    write(head)
+    write(piece)
     if (last) break
   }
-  write(Buffer.concat(frames))
   return 0
 }
 const send = (message: unknown) => frame(CONTROL, message)
@@ -788,18 +788,22 @@ function manifestOf(plugin: Plugin) {
 }
 
 function resolveEntry(dir: string): { entry: string } | { error: string } | { missing: string } {
+  // Resolve from the directory's real path, as the containment check below does: Bun keeps a symlinked directory's
+  // resolution for the life of the process, so after the link is retargeted the link path would still resolve into
+  // the old target.
+  const root = real(dir)
   let name: string | undefined
-  const file = path.join(dir, "package.json")
+  const file = path.join(root, "package.json")
   if (existsSync(file)) {
     try {
       const json = JSON.parse(readFileSync(file, "utf8"))
       if (typeof json?.name === "string" && json.exports !== undefined) name = json.name
     } catch {}
   }
-  const specifier = name ? `${name}/tui` : path.resolve(dir, "tui")
+  const specifier = name ? `${name}/tui` : path.resolve(root, "tui")
   const entry = (() => {
     try {
-      return Bun.resolveSync(specifier, dir)
+      return Bun.resolveSync(specifier, root)
     } catch (error) {
       // A confined plugin's resolution the hook refused is its failure; one that finds nothing has no TUI module.
       if (message(error).includes(OUTSIDE)) return { error: message(error) }
@@ -807,7 +811,7 @@ function resolveEntry(dir: string): { entry: string } | { error: string } | { mi
     }
   })()
   if (typeof entry !== "string") return entry
-  const own = existsSync(entry) && inside(real(dir), real(entry)) && path.relative(real(dir), real(entry)) !== ""
+  const own = existsSync(entry) && inside(root, real(entry)) && path.relative(root, real(entry)) !== ""
   return own ? { entry } : { error: `its TUI module ${entry} is outside the plugin's directory` }
 }
 
@@ -1023,7 +1027,8 @@ function call(seq: number, plugin: Plugin, request: Json) {
     } else if (request.type === "reply") {
       const reply = plugin.replies.get(request.id)
       plugin.replies.delete(request.id)
-      reply?.resolve(request.result)
+      // A completed fetch carries the carrier's result inside the ABI reply. A host refusal is the reply itself.
+      reply?.resolve(request.result.Ok ?? request.result)
     }
     if (result instanceof Promise) result.catch((error) => fail(plugin, `${request.type} rejected: ${thrown(error)}`))
     for (const run of plugin.afterCall) run()
@@ -1318,7 +1323,7 @@ try {
       pending = pending.subarray(5 + len)
       if (kind !== CONTROL) continue
       const message = JSON.parse(body.toString())
-      trace(`down ${body.toString()}`)
+      if (TRACE) trace(`down ${body.toString()}`)
       if (message.type === "hello") {
         last = message.after ?? 0
         themeMode = message.theme_mode ?? themeMode

@@ -1,0 +1,63 @@
+{
+  "events": [
+    {
+      "t": 0.5,
+      "type": "key",
+      "name": "2",
+      "cmd": true
+    },
+    {
+      "t": 1,
+      "type": "key",
+      "name": "3",
+      "cmd": true
+    },
+    {
+      "t": 1.5,
+      "type": "key",
+      "name": "1",
+      "cmd": true
+    },
+    {
+      "t": 2,
+      "type": "key",
+      "name": "2",
+      "cmd": true
+    },
+    {
+      "t": 2.5,
+      "type": "key",
+      "name": "3",
+      "cmd": true
+    },
+    {
+      "t": 3,
+      "type": "key",
+      "name": "1",
+      "cmd": true
+    },
+    {
+      "t": 3.5,
+      "type": "key",
+      "name": "2",
+      "cmd": true
+    },
+    {
+      "t": 4,
+      "type": "key",
+      "name": "3",
+      "cmd": true
+    },
+    {
+      "t": 4.5,
+      "type": "key",
+      "name": "1",
+      "cmd": true
+    },
+    {
+      "t": 5.3,
+      "type": "mark",
+      "name": "end"
+    }
+  ]
+}

@@ -11,7 +11,6 @@ import type { SelectedFields, SQLiteSelectJoinConfig } from "drizzle-orm/sqlite-
 import type { SQLiteUpdateConfig, SQLiteUpdateSetSource } from "drizzle-orm/sqlite-core/query-builders/update"
 import type { PreparedQueryConfig } from "drizzle-orm/sqlite-core/session"
 import { SQLiteTable } from "drizzle-orm/sqlite-core/table"
-import { extractUsedTable } from "drizzle-orm/sqlite-core/utils"
 import { SQLiteViewBase } from "drizzle-orm/sqlite-core/view-base"
 import { Subquery } from "drizzle-orm/subquery"
 import { type DrizzleTypeError, type UpdateSet, type ValueOrArray } from "drizzle-orm/utils"
@@ -170,9 +169,8 @@ export class SQLiteEffectUpdateBuilder<
 
   constructor(
     protected table: TTable,
-    protected session: SQLiteEffectSession<TEffectHKT, TRunResult, any>,
+    protected session: SQLiteEffectSession<TEffectHKT, TRunResult>,
     protected dialect: SQLiteDialect,
-    private withList?: Subquery[],
   ) {}
 
   set(
@@ -182,13 +180,7 @@ export class SQLiteEffectUpdateBuilder<
     false,
     "leftJoin" | "rightJoin" | "innerJoin" | "fullJoin"
   > {
-    return new SQLiteEffectUpdateBase(
-      this.table,
-      mapUpdateSet(this.table, values),
-      this.session,
-      this.dialect,
-      this.withList,
-    ) as any
+    return new SQLiteEffectUpdateBase(this.table, mapUpdateSet(this.table, values), this.session, this.dialect) as any
   }
 }
 
@@ -240,11 +232,10 @@ export class SQLiteEffectUpdateBase<
   constructor(
     table: TTable,
     set: UpdateSet,
-    private effectSession: SQLiteEffectSession<TEffectHKT, TRunResult, any>,
+    private effectSession: SQLiteEffectSession<TEffectHKT, TRunResult>,
     private effectDialect: SQLiteDialect,
-    withList?: Subquery[],
   ) {
-    this.config = { set, table, withList, joins: [] }
+    this.config = { set, table, joins: [] }
   }
 
   from<TFrom extends SQLiteTable | Subquery | SQLiteViewBase | SQL>(
@@ -357,21 +348,16 @@ export class SQLiteEffectUpdateBase<
   }
 
   /** @internal */
-  _prepare(isOneTimeQuery = true): SQLiteEffectUpdatePrepare<this, TEffectHKT> {
-    return this.effectSession[isOneTimeQuery ? "prepareOneTimeQuery" : "prepareQuery"](
+  _prepare(): SQLiteEffectUpdatePrepare<this, TEffectHKT> {
+    return this.effectSession.prepareQuery(
       this.effectDialect.sqlToQuery(this.getSQL()),
       this.config.returning,
       this.config.returning ? "all" : "run",
-      undefined,
-      {
-        type: "update",
-        tables: extractUsedTable(this.config.table),
-      },
     ) as SQLiteEffectUpdatePrepare<this, TEffectHKT>
   }
 
   prepare(): SQLiteEffectUpdatePrepare<this, TEffectHKT> {
-    return this._prepare(false)
+    return this._prepare()
   }
 
   run: ReturnType<this["prepare"]>["run"] = (placeholderValues) => {

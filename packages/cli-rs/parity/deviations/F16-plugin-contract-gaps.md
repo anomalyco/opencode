@@ -8,6 +8,6 @@ theme's text color (`text.base`) and its placeholder in the muted one (`text.mut
 dialogs do.
 
 **Reason.** The field is the host's, so it looks as the host's fields do on every carrier: a plugin on the JS host and
-its Luau port draw the same.
+its script port draw the same.
 `/` focuses the field the same call shows (contract 2.x, step B, the focus waits for the view that shows it), and the
 rename prompt carries its `value` and `description` (contract ergonomics 2.6), which this deviation listed before.

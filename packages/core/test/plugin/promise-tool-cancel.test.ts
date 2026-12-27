@@ -1,6 +1,6 @@
 import { describe, expect } from "bun:test"
-import { ai, LanguageModel, LLMEvent } from "@opencode/ai/effect"
-import { OpenAIChat } from "@opencode/ai/protocols/openai-chat"
+import { ai, StreamEvent } from "@opencode/ai/effect"
+import { ChatCompletions } from "@opencode/ai/apis"
 import { TestLLM } from "@opencode/ai/testing"
 import { Agent } from "@opencode/core/agent"
 import { Bus } from "@opencode/core/bus"
@@ -22,11 +22,16 @@ import { Deferred, Effect, Exit, Fiber, Layer } from "effect"
 import { TestClock } from "effect/testing"
 import { testEffect } from "../lib/effect"
 import { PluginTestLayer } from "./fixture"
+import { languageModel } from "../../../ai/test/lib/model"
 
-const it = testEffect(Layer.merge(PluginTestLayer, TestLLM.testLayer()))
+const it = testEffect(Layer.merge(PluginTestLayer, TestLLM.layer()))
 
 const model = SessionRunnerModel.resolved(
-  LanguageModel.make({ id: "test-model", provider: "test", route: OpenAIChat.route }),
+  languageModel({
+    id: "test-model",
+    provider: "test",
+    api: ChatCompletions.with({ baseURL: "https://api.openai.com/v1", metadataKey: "openai" }),
+  }),
   {
     capabilities: { tools: true, input: ["text"], output: ["text"] },
     limit: { context: 100_000, output: 1_000 },
@@ -107,7 +112,7 @@ const register = Effect.fn(function* (started: Deferred.Deferred<AbortSignal | u
 // Runs one step calling `call`, stops it once the tool started (as the user, or as a server shutdown), and returns
 // how its call ended.
 const stop = Effect.fn(function* (
-  call: LLMEvent,
+  call: StreamEvent,
   reason: "user" | "shutdown",
   afterInterrupt: (interrupting: Fiber.Fiber<void>) => Effect.Effect<void> = () => Effect.void,
 ) {
@@ -134,9 +139,7 @@ const stop = Effect.fn(function* (
     ),
     Effect.provide(AppNodeBuilder.build(ToolOutput.node)),
   )
-  yield* llm.push(
-    TestLLM.complete({ reason: { normalized: "tool-calls" }, usage: { inputTokens: 1, outputTokens: 1 } }, call),
-  )
+  yield* llm.push(TestLLM.complete({ reason: "tool-calls", usage: { inputTokens: 1, outputTokens: 1 } }, call))
   const snapshot = yield* tools.snapshot()
   const location = yield* Location.Service
   const session = yield* sessions.create({
@@ -159,6 +162,7 @@ const stop = Effect.fn(function* (
       retry: () => Effect.succeed({ retry: false }),
       recoverContinuation: true,
       recoverOverflow: Effect.succeed(false),
+      recoverSignature: Effect.succeed(false),
     })
     .pipe(Effect.forkChild({ startImmediately: true }))
   const signal = yield* Deferred.await(started)
@@ -189,7 +193,7 @@ describe("Promise tool cooperative stop", () => {
         }),
       )
       const { exit, failures, requests, signal } = yield* stop(
-        LLMEvent.toolCall({ id: "call-listens", name: "listens", input: {} }),
+        StreamEvent.toolCall({ id: "call-listens", name: "listens", input: {} }),
         "user",
       )
       expect(Exit.hasInterrupts(exit)).toBe(true)
@@ -203,7 +207,7 @@ describe("Promise tool cooperative stop", () => {
   it.live("records the result of a tool that read its signal and resolved with what it had when stopped", () =>
     Effect.gen(function* () {
       const { exit, failures, successes, requests, signal } = yield* stop(
-        LLMEvent.toolCall({ id: "call-resolves", name: "resolves", input: {} }),
+        StreamEvent.toolCall({ id: "call-resolves", name: "resolves", input: {} }),
         "user",
       )
       // The call keeps its result, but the step still ends interrupted, without another model request.
@@ -220,7 +224,7 @@ describe("Promise tool cooperative stop", () => {
   it.live("interrupts a tool that never read its signal at once", () =>
     Effect.gen(function* () {
       const { exit, elapsed, failures, requests } = yield* stop(
-        LLMEvent.toolCall({ id: "call-deaf", name: "deaf", input: {} }),
+        StreamEvent.toolCall({ id: "call-deaf", name: "deaf", input: {} }),
         "user",
       )
       expect(Exit.hasInterrupts(exit)).toBe(true)
@@ -234,7 +238,7 @@ describe("Promise tool cooperative stop", () => {
   it.effect("interrupts a tool that read its signal but ignored the stop after the safety net", () =>
     Effect.gen(function* () {
       const { exit, failures, signal } = yield* stop(
-        LLMEvent.toolCall({ id: "call-ignores", name: "ignores", input: {} }),
+        StreamEvent.toolCall({ id: "call-ignores", name: "ignores", input: {} }),
         "user",
         // The stop waits for a tool that read its signal, on the clock; this one never settles.
         (interrupting) =>
@@ -254,7 +258,7 @@ describe("Promise tool cooperative stop", () => {
   it.live("aborts the signal and records the generic result on a server shutdown", () =>
     Effect.gen(function* () {
       const { exit, failures, signal } = yield* stop(
-        LLMEvent.toolCall({ id: "call-shutdown", name: "listens", input: {} }),
+        StreamEvent.toolCall({ id: "call-shutdown", name: "listens", input: {} }),
         "shutdown",
       )
       expect(Exit.hasInterrupts(exit)).toBe(true)
@@ -266,7 +270,7 @@ describe("Promise tool cooperative stop", () => {
   it.live("never lets a promise tool called from CodeMode take the execute call's stop", () =>
     Effect.gen(function* () {
       const { exit, elapsed, failures, signal } = yield* stop(
-        LLMEvent.toolCall({ id: "call-execute", name: "execute", input: { code: "return await tools.nested({})" } }),
+        StreamEvent.toolCall({ id: "call-execute", name: "execute", input: { code: "return await tools.nested({})" } }),
         "user",
       )
       expect(Exit.hasInterrupts(exit)).toBe(true)

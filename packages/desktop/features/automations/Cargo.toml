@@ -1,0 +1,31 @@
+[package]
+name = "opencode-feature-automations"
+version = "0.0.1"
+description = "Automations surface, multi-server polling and mutation source, edit/delete dialogs, and schedule formatting for OpenCode (Rune)"
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[features]
+# Long-prompt fixture rows used by `apps/desktop`'s Automations scenes and stories.
+stories = []
+
+[dependencies]
+opencode-i18n = { path = "../../crates/opencode-i18n" }
+opencode-kernel = { path = "../../crates/opencode-kernel" }
+opencode-kit = { path = "../../crates/opencode-kit" }
+opencode-runtime = { path = "../../crates/opencode-runtime" }
+opencode-ui = { path = "../../crates/opencode-ui" }
+rune.workspace = true
+rune-kit.workspace = true
+rune-theme-opencode.workspace = true
+rustc-hash.workspace = true
+serde_json.workspace = true
+session-view = { path = "../../crates/session-view" }
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+js-sys = "0.3"
+wasm-bindgen = "0.2"
+
+[lints]
+workspace = true

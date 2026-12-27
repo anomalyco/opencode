@@ -18,7 +18,7 @@ use tokio_util::sync::CancellationToken;
 
 use crate::catalog::{Catalog, Catalogs};
 use crate::client::{check, event_type, subscribe};
-use crate::config_option::{Change, Selection, available_commands, config_options};
+use crate::config_option::{Change, Selection, available_commands, config_options, current_mode, mode_state};
 use crate::connection::{Connection, Responded};
 use crate::error::Failure;
 use crate::paths::fs_resolve;
@@ -147,6 +147,15 @@ impl Sessions {
                         );
                     }
                 }
+                // ACP has no goal update, so each change to a session's goal is sent as `session_info_update`
+                // metadata, `null` once the goal is cleared.
+                "rpc.opencode.goal.changed" => {
+                    let Some((session_id, update)) = goal_update(data) else { continue };
+                    let target = lock(&self.entries).get(session_id).map(|entry| entry.attached.id.clone());
+                    if let Some(target) = target {
+                        let _ = self.connection.session_update(&target, &update);
+                    }
+                }
                 "session.model.selected" => {
                     let Some(session_id) = data.get("sessionID").and_then(Value::as_str) else { continue };
                     let Some(model) =
@@ -209,7 +218,7 @@ impl Sessions {
         cwd: &str,
         mcp_servers: &[Value],
         responded: Responded,
-    ) -> Result<(Arc<Attached>, Vec<Value>), Failure> {
+    ) -> Result<(Arc<Attached>, Vec<Value>, Value), Failure> {
         let mut connected = self.connected.clone();
         let _ = connected.wait_for(|connected| *connected).await;
         let current = self.catalogs.get(cwd).await?;
@@ -236,7 +245,9 @@ impl Sessions {
             self.remove(&attached.id, &attached);
             return Err(error);
         }
-        let options = config_options(&current, &attached.selection());
+        let selection = attached.selection();
+        let options = config_options(&current, &selection);
+        let modes = mode_state(&current, &selection);
         let sessions = self.clone();
         let background = attached.clone();
         tokio::spawn(async move {
@@ -245,7 +256,7 @@ impl Sessions {
                 () = scope.cancelled() => {}
             }
         });
-        Ok((attached, options))
+        Ok((attached, options, modes))
     }
 
     // `changes` starts at the latest catalog, so a reload since `current` still pushes. One loop keeps
@@ -304,6 +315,13 @@ impl Sessions {
             let _ = self.connection.session_update(
                 &attached.id,
                 &json!({ "sessionUpdate": "config_option_update", "configOptions": options }),
+            );
+        }
+        let mode = current_mode(next, &patched);
+        if mode != current_mode(previous, &selection) {
+            let _ = self.connection.session_update(
+                &attached.id,
+                &json!({ "sessionUpdate": "current_mode_update", "currentModeId": mode }),
             );
         }
         if next.commands != previous.commands {
@@ -400,6 +418,14 @@ impl Sessions {
             .ok_or_else(|| Failure::SessionNotFound { session_id: session_id.to_owned() })
     }
 
+    /// Returns the cancellation token for `attached` while it remains attached.
+    pub fn scope(&self, attached: &Arc<Attached>) -> Option<CancellationToken> {
+        lock(&self.entries)
+            .get(&attached.id)
+            .filter(|entry| Arc::ptr_eq(&entry.attached, attached))
+            .map(|entry| entry.scope.clone())
+    }
+
     /// Runs `work` until it ends or the session detaches.
     pub fn fork(
         &self,
@@ -471,6 +497,13 @@ impl Sessions {
     }
 }
 
+/// The session and the ACP update of an `rpc.opencode.goal.changed` event: its goal under `_meta["opencode/goal"]`,
+/// `null` once cleared. An event with no session ID, or a goal that is neither an object nor `null`, gives none.
+fn goal_update(data: &Value) -> Option<(&str, Value)> {
+    let session_id = data.get("sessionID")?.as_str()?;
+    let goal = data.get("goal").filter(|goal| goal.is_object() || goal.is_null())?;
+    Some((session_id, json!({ "sessionUpdate": "session_info_update", "_meta": { "opencode/goal": goal } })))
+}
 fn same_kind(a: &Change, b: &Change) -> bool {
     matches!((a, b), (Change::Model(_), Change::Model(_)) | (Change::Mode(_), Change::Mode(_)))
 }
@@ -529,4 +562,43 @@ fn mcp_config(server: &Value) -> Value {
         "command": command,
         "environment": pairs(server.get("env")),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use opencode_util::rng::SplitMix64;
+    use serde_json::{Value, json};
+
+    use super::goal_update;
+
+    // Every well-formed change, a goal or its clearing, reaches the client unchanged under `opencode/goal`; any other
+    // shape is dropped.
+    #[test]
+    fn goal_changes_become_session_info_metadata() {
+        let mut rng = SplitMix64(108);
+        let goals = [
+            json!(null),
+            json!({ "id": "goal_1", "objective": "keep the pool healthy", "status": "active", "rounds": 0 }),
+            json!({ "id": "goal_2", "status": "complete", "maxRounds": 50, "updatedAt": 1 }),
+        ];
+        let invalid = [json!("active"), json!(3), json!([1])];
+        let sessions = [json!("ses_a"), json!("ses_other"), json!(7), Value::Null];
+        for _ in 0..2000 {
+            let session = sessions[rng.below(sessions.len() as u64) as usize].clone();
+            let (goal, valid) = match rng.below(4) {
+                3 => (None, false),
+                2 => (Some(invalid[rng.below(invalid.len() as u64) as usize].clone()), false),
+                _ => (Some(goals[rng.below(goals.len() as u64) as usize].clone()), true),
+            };
+            let mut data = json!({ "sessionID": session });
+            if let Some(goal) = &goal {
+                data["goal"] = goal.clone();
+            }
+            let expected = (valid && session.is_string()).then(|| {
+                let update = json!({ "sessionUpdate": "session_info_update", "_meta": { "opencode/goal": goal } });
+                (session.as_str().unwrap(), update)
+            });
+            assert_eq!(goal_update(&data), expected, "{data}");
+        }
+    }
 }

@@ -100,7 +100,6 @@ export function DocsLayout(props: {
     Docs: docsLocaleHref("index", latestDocs, locale),
     CLI: docsLocaleHref("cli", latestDocs, locale),
     Build: docsLocaleHref("build", latestDocs, locale),
-    API: docsLocaleHref("api", latestDocs, locale),
     Console: docsLocaleHref("console", latestDocs, locale),
   }
   const contents = props.headings

@@ -212,14 +212,15 @@ fn frecency_at_the_limit_under_contention() {
     stop.store(true, Ordering::SeqCst);
     let reads = reader.join().unwrap();
 
+    let entry = |name: &str| opencode_util::path::Flavor::NATIVE.resolve(&["/w", name]);
     let typescript_read = read(&dir)["frecency"].clone();
     for side in ["ts", "rs"] {
         for i in 0..WRITES {
-            let path = format!("/w/{side}-{i}");
+            let path = entry(&format!("{side}-{i}"));
             assert!(typescript_read.get(&path).is_some(), "{path} was lost");
         }
     }
-    assert_eq!(typescript_read["/w/ts-0"], 2);
+    assert_eq!(typescript_read[entry("ts-0")], 2);
     let lines = std::fs::read_to_string(&file).unwrap().lines().count();
     let loaded = jsonl::Frecency::load(&dir, Path::new("/w"));
     assert_eq!(loaded.data().len(), jsonl::MAX_FRECENCY_ENTRIES);
@@ -230,7 +231,7 @@ fn frecency_at_the_limit_under_contention() {
     eprintln!("frecency.jsonl: {reads} reads, all whole; {lines} lines before the load trimmed it to 1000");
 }
 
-/// Pop only after the other writer stops. An unlocked append can open the old inode before an atomic rename and write
+/// Remove only after the other writer stops. An unlocked append can open the old inode before an atomic rename and write
 /// to it afterward.
 #[test]
 fn prompt_stash_under_contention() {
@@ -241,17 +242,20 @@ fn prompt_stash_under_contention() {
     let dir = state.path().to_owned();
     let stop = Arc::new(AtomicBool::new(false));
     let reader = watch(dir.join("prompt-stash.jsonl"), stop.clone(), whole_lines);
-    let mut stash = jsonl::Stash::load(&dir);
+    jsonl::load_stash(&dir);
     let mut ts = typescript(&["stash", dir.to_str().unwrap(), "ts", &WRITES.to_string()]);
     ts.go();
+    let mut pushed = Vec::new();
     for i in 0..WRITES {
-        let prompt = json!({ "text": format!("rs-{i}"), "pasted": [] });
-        stash.push(prompt, opencode_util::time::now_ms());
+        let entry =
+            jsonl::stash_entry(json!({ "text": format!("rs-{i}"), "pasted": [] }), opencode_util::time::now_ms());
+        jsonl::push_stash(&dir, &entry).unwrap();
+        pushed.push(entry);
         thread::sleep(Duration::from_millis(1));
     }
     ts.finish();
-    for _ in 0..WRITES / 2 {
-        stash.pop();
+    for entry in &pushed[WRITES / 2..] {
+        jsonl::update_stash(&dir, |entries| jsonl::take_stash(entries, entry)).unwrap();
     }
     stop.store(true, Ordering::SeqCst);
     let reads = reader.join().unwrap();

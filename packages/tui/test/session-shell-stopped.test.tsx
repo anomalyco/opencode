@@ -53,7 +53,7 @@ const messages = [
 
 test("a call the user stopped shows its output once, clipped like a finished call's, then the notice once", async () => {
   await using state = await tmpdir()
-  const setup = await createTestRenderer({ width: 100, height: 60, kittyKeyboard: true })
+  const setup = await createTestRenderer({ width: 100, height: 60, kittyKeyboard: true, targetFps: 60 })
   await setup.renderer.setupTerminal()
   setup.renderer.start()
   const calls = createFetch((url) => {
@@ -65,6 +65,7 @@ test("a call the user stopped shows its output once, clipped like a finished cal
   }, createEventStream())
   const server = Bun.serve({ port: 0, idleTimeout: 0, fetch: (request) => calls.fetch(request) })
   const { run } = await import("../src/app")
+  const ready = Promise.withResolvers<void>()
   const task = Effect.runPromise(
     run({
       app: { name: "test", version: "test", channel: "test" },
@@ -75,11 +76,12 @@ test("a call the user stopped shows its output once, clipped like a finished cal
       },
       packages: { prepare: async () => ({ directory: "" }) },
       args: { sessionID: session.id },
-      terminalHandoff: async () => ({ renderer: setup.renderer, mode: "dark", complete: () => {} }),
+      terminalHandoff: async () => ({ renderer: setup.renderer, mode: "dark", complete: ready.resolve }),
       log: () => {},
     }).pipe(Effect.provide(Global.layerWith({ state: state.path })), Effect.provide(FileSystem.layerNoop({}))),
   )
   try {
+    await Promise.race([ready.promise, task])
     await setup.waitForFrame((frame) => frame.includes("Both ran"))
     await setup.waitForVisualIdle({ quietFrames: 3 })
     const frame = setup.captureCharFrame()

@@ -202,13 +202,24 @@ pub struct Patch {
     pub running: Option<bool>,
     pub status: Option<Cow<'static, str>>,
     pub usage: Option<Option<Usage>>,
+    /// True when `usage` includes a new `session.step.ended` measurement whose context percent
+    /// should be computed; false for `session.usage.updated`, which preserves the prior step's percent.
+    pub step_usage: bool,
 }
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Usage {
     pub tokens: u64,
     pub percent: Option<u64>,
+    pub cache_hit_percent: Option<f64>,
     pub cost: Option<f64>,
+}
+
+/// Token usage captured from the latest `session.step.ended`, preserved across `session.usage.updated`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct StepUsage {
+    tokens: u64,
+    cache_hit_percent: Option<f64>,
 }
 
 /// What one message or event produced.
@@ -234,15 +245,23 @@ impl Output {
 
     pub(crate) fn patch(running: bool, status: impl Into<Cow<'static, str>>) -> Self {
         Self {
-            patch: Some(Patch { running: Some(running), status: Some(status.into()), usage: None }),
+            patch: Some(Patch { running: Some(running), status: Some(status.into()), ..Patch::default() }),
             ..Self::default()
         }
     }
 
     pub fn extend(&mut self, other: Output) {
         self.commits.extend(other.commits);
-        if other.patch.is_some() {
-            self.patch = other.patch;
+        if let Some(other) = other.patch {
+            self.patch = Some(match self.patch.take() {
+                Some(prev) => Patch {
+                    running: other.running.or(prev.running),
+                    status: other.status.or(prev.status),
+                    usage: other.usage.or(prev.usage),
+                    step_usage: prev.step_usage || other.step_usage,
+                },
+                None => other,
+            });
         }
         if other.title.is_some() {
             self.title = other.title;
@@ -288,8 +307,9 @@ pub struct Transcript {
     /// With tools hidden, a message's text waits for its step to end, and is dropped when the message turns out
     /// to call tools (`quietText`, `toolMessages`).
     quiet: Vec<(String, Vec<(PartRef, String)>)>,
-    /// With tools hidden, the length of the text a list showed per part: an end buffers only what follows it.
-    quiet_shown: HashMap<(String, PartRef), usize>,
+    /// Replies whose text already rendered with tools hidden (`quietRendered`). Settlement and the live terminal
+    /// event can both reach a reply, in either order; only the first renders it.
+    quiet_rendered: HashSet<String>,
     tool_messages: HashSet<String>,
     /// The session's directory, which tool paths are shown relative to.
     pub directory: Option<String>,
@@ -306,6 +326,11 @@ pub struct Transcript {
     admitted: HashSet<String>,
     /// The prompt turn this client waits for (`state.wait`).
     wait: Option<Wait>,
+    /// Authoritative cumulative session cost from `session.usage.updated`.
+    session_cost: Option<f64>,
+    /// Sum of positive `session.step.ended` costs, used when `session.usage.updated` has not caught up.
+    fallback_cost: Option<f64>,
+    last_usage: Option<StepUsage>,
 }
 
 /// Where the stream stands.
@@ -381,7 +406,7 @@ impl Transcript {
             lost: false,
             local: Vec::new(),
             quiet: Vec::new(),
-            quiet_shown: HashMap::new(),
+            quiet_rendered: HashSet::new(),
             tool_messages: HashSet::new(),
             directory: None,
             tool_tracks: HashMap::new(),
@@ -394,6 +419,9 @@ impl Transcript {
             active_compaction: None,
             admitted: HashSet::new(),
             wait: None,
+            session_cost: None,
+            fallback_cost: None,
+            last_usage: None,
         }
     }
 
@@ -535,7 +563,7 @@ impl Transcript {
         self.shell_ended.clear();
         self.shell_commands.clear();
         self.quiet.clear();
-        self.quiet_shown.clear();
+        self.quiet_rendered.clear();
         self.active_compaction = None;
         let mut output = Output::default();
         let local = std::mem::take(&mut self.local);
@@ -752,7 +780,7 @@ impl Transcript {
     fn flush_quiet(&mut self, message: &str) -> Vec<Commit> {
         let Some(index) = self.quiet.iter().position(|(id, _)| id == message) else { return Vec::new() };
         let (_, parts) = self.quiet.remove(index);
-        if self.tool_messages.contains(message) {
+        if self.tool_messages.contains(message) || !self.quiet_rendered.insert(message.to_owned()) {
             return Vec::new();
         }
         parts
@@ -787,12 +815,14 @@ impl Transcript {
             }
             return Output::default();
         }
-        let name = opencode_ui::tool_info::canonical_tool_name(&part.name).to_owned();
+        let name = opencode_tui_ui::tool_info::canonical_tool_name(&part.name).to_owned();
         let directory = self.directory.clone();
         let directory = directory.as_deref();
         let current = self.tool_tracks.get(&key).cloned();
-        let output =
-            opencode_ui::tool_info::tool_output_text(&name, &opencode_ui::tool_info::tool_display_content(&part.state));
+        let output = opencode_tui_ui::tool_info::tool_output_text(
+            &name,
+            &opencode_tui_ui::tool_info::tool_display_content(&part.state),
+        );
         let prefix = current.as_ref().is_some_and(|current| output.starts_with(&current.output));
         let version = match &current {
             Some(current) if !prefix => current.version + 1,
@@ -960,6 +990,10 @@ impl Transcript {
         if has_tools && !self.tools {
             self.remember_tool_message(id);
         }
+        // With tools hidden, live text was buffered rather than rendered, so a finished reply renders whole, once, and
+        // drops its buffer. A running one is left to the live terminal event.
+        let quiet = !self.tools && !has_tools && render;
+        let quiet_whole = quiet && message.time.completed.is_some() && !self.quiet_rendered.contains(id);
         let mut commits = Vec::new();
         let (mut text_ordinal, mut reasoning_ordinal) = (0, 0);
         for item in &message.content {
@@ -970,11 +1004,15 @@ impl Transcript {
                     text_ordinal += 1;
                     let visible = render && (self.tools || !has_tools);
                     let previous = self.fragments.project(id, fragment, text, visible);
-                    if visible && text.len() > previous.len() {
-                        commits.push(text_commit(id, fragment, suffix(text, &previous)));
-                    }
-                    if visible && !self.tools {
-                        self.quiet_shown.insert((id.to_owned(), fragment), text.len());
+                    let shown = if !quiet {
+                        suffix(text, &previous)
+                    } else if quiet_whole {
+                        text
+                    } else {
+                        ""
+                    };
+                    if visible && !shown.is_empty() {
+                        commits.push(text_commit(id, fragment, shown));
                     }
                 }
                 ContentItem::Reasoning(part) => {
@@ -994,6 +1032,10 @@ impl Transcript {
                 ContentItem::Tool(tool) => commits.extend(self.render_tool(id, tool, render).commits),
                 _ => {}
             }
+        }
+        if quiet_whole {
+            self.quiet_rendered.insert(id.to_owned());
+            self.quiet.retain(|(message_id, _)| message_id != id);
         }
         if let Some(error) = &message.error
             && self.errors.insert(id.to_owned())
@@ -1085,8 +1127,7 @@ impl Transcript {
                 let fragment = PartRef::Text(data.ordinal as u32);
                 let previous = self.fragments.end(message, fragment, &data.text);
                 if !self.tools {
-                    let shown = self.quiet_shown.get(&(message.to_owned(), fragment)).copied().unwrap_or(0);
-                    self.buffer_quiet(message, fragment, data.text.get(shown..).unwrap_or_default(), true);
+                    self.buffer_quiet(message, fragment, &data.text, true);
                     return Output::default();
                 }
                 if data.text.len() <= previous.len() {
@@ -1117,22 +1158,61 @@ impl Transcript {
                     if previous.is_empty() { format!("Thinking: {text}") } else { suffix(text, &previous).to_owned() };
                 Output::commits(vec![reasoning_commit(message, fragment, text)])
             }
+            V2Event::SessionUsageUpdated(updated) => {
+                self.session_cost =
+                    (updated.data.cost.is_finite() && updated.data.cost > 0.0).then_some(updated.data.cost);
+                if self.last_usage.is_none() && self.session_cost.is_none() {
+                    return Output::default();
+                }
+                Output {
+                    patch: Some(Patch {
+                        usage: Some(Some(Usage {
+                            tokens: self.last_usage.map_or(0, |usage| usage.tokens),
+                            percent: None,
+                            cache_hit_percent: self.last_usage.and_then(|usage| usage.cache_hit_percent),
+                            cost: self.session_cost,
+                        })),
+                        ..Patch::default()
+                    }),
+                    ..Output::default()
+                }
+            }
             V2Event::SessionStepEnded(ended) => {
                 let data = &ended.data;
                 let tokens = &data.tokens;
                 let total = tokens.input + tokens.output + tokens.reasoning + tokens.cache.read + tokens.cache.write;
-                let cost = Some(data.cost).filter(|cost| *cost != 0.0);
+                let cache_hit = (tokens.cache.read > 0.0)
+                    .then(|| {
+                        opencode_tui_ui::locale::cache_hit_percent(tokens.input, tokens.cache.read, tokens.cache.write)
+                    })
+                    .flatten();
                 let quiet = self.flush_quiet(data.assistant_message_id.as_str());
+                let total_tokens = total as u64;
+                let step_usage = (total.is_finite() && total_tokens > 0)
+                    .then_some(StepUsage { tokens: total_tokens, cache_hit_percent: cache_hit });
+                if data.cost.is_finite() && data.cost > 0.0 {
+                    let sum = self.fallback_cost.unwrap_or(0.0) + data.cost;
+                    if sum.is_finite() {
+                        self.fallback_cost = Some(sum);
+                    }
+                }
+                // Never add step cost onto authoritative session_cost (avoids double-counting when
+                // session.usage.updated arrives before session.step.ended).
+                let next_cost = match self.session_cost {
+                    Some(session_cost) => Some(session_cost.max(self.fallback_cost.unwrap_or(0.0))),
+                    None => self.fallback_cost,
+                }
+                .filter(|cost| cost.is_finite() && *cost > 0.0);
+                self.last_usage = step_usage;
+                let usage = (step_usage.is_some() || next_cost.is_some()).then(|| Usage {
+                    tokens: step_usage.map_or(0, |usage| usage.tokens),
+                    percent: None,
+                    cache_hit_percent: step_usage.and_then(|usage| usage.cache_hit_percent),
+                    cost: next_cost,
+                });
                 Output {
                     commits: quiet,
-                    patch: Some(Patch {
-                        usage: Some((total > 0.0 || cost.is_some()).then_some(Usage {
-                            tokens: total as u64,
-                            percent: None,
-                            cost,
-                        })),
-                        ..Patch::default()
-                    }),
+                    patch: Some(Patch { usage: Some(usage), step_usage: true, ..Patch::default() }),
                     ..Output::default()
                 }
             }
@@ -1337,6 +1417,7 @@ impl Transcript {
                     status: tag::Running,
                     input: data.input.clone(),
                     metadata: Default::default(),
+                    data: None,
                 });
                 let name = part.as_ref().map_or("tool".into(), |part| part.name.clone());
                 let created = part.as_ref().map_or(called.created, |part| part.time.created);
@@ -1355,6 +1436,7 @@ impl Transcript {
                     status: tag::Running,
                     input: input_of(&part),
                     metadata: data.metadata.clone(),
+                    data: None,
                 });
                 let name = part.as_ref().map_or("tool".into(), |part| part.name.clone());
                 let created = part.as_ref().map_or(progress.created, |part| part.time.created);
@@ -1441,6 +1523,7 @@ pub(crate) fn session_of(event: &V2Event) -> Option<&str> {
         V2Event::SessionTextEnded(event) => event.data.session_id.as_str(),
         V2Event::SessionReasoningDelta(event) => event.data.session_id.as_str(),
         V2Event::SessionReasoningEnded(event) => event.data.session_id.as_str(),
+        V2Event::SessionUsageUpdated(event) => event.data.session_id.as_str(),
         V2Event::SessionStepEnded(event) => event.data.session_id.as_str(),
         V2Event::SessionStepFailed(event) => event.data.session_id.as_str(),
         V2Event::SessionExecutionStarted(event) => event.data.session_id.as_str(),
@@ -2153,13 +2236,14 @@ mod tests {
         assert_eq!(texts(&transcript.replayed(&[], true)), restored);
     }
 
-    /// With tools hidden, text waits for its step, a tool message stays quiet, and an end after a list that showed
-    /// the part buffers only the rest.
+    /// With tools hidden, text (including a running reply from a list) waits for its step, and a tool message stays
+    /// quiet.
     #[test]
     fn with_tools_hidden_text_waits_for_its_step_and_tool_messages_stay_quiet() {
         let mut transcript = Transcript::new("ses_1", true, false, true, None);
         let text = json!([{ "type": "text", "text": "Hi" }]);
-        transcript.hydrate(&[message(json!({ "id": "msg_a", "type": "assistant", "content": text }))], true);
+        let running = message(json!({ "id": "msg_a", "type": "assistant", "content": text }));
+        assert!(transcript.hydrate(&[running], true).commits.is_empty());
         let ended = json!({ "assistantMessageID": "msg_a", "ordinal": 0, "text": "Hi there" });
         assert!(transcript.event(&event("session.text.ended", ended)).commits.is_empty());
         let tokens = json!({ "input": 0, "output": 0, "reasoning": 0, "cache": { "read": 0, "write": 0 } });
@@ -2169,11 +2253,52 @@ mod tests {
                 json!({ "assistantMessageID": id, "finish": "stop", "cost": 0, "tokens": tokens }),
             )
         };
-        assert_eq!(texts(&transcript.event(&step("msg_a"))), [(EntryKind::Assistant, " there".into())]);
+        assert_eq!(texts(&transcript.event(&step("msg_a"))), [(EntryKind::Assistant, "Hi there".into())]);
         assert!(transcript.event(&delta("msg_b", "Let me look")).commits.is_empty());
         let tool = json!({ "assistantMessageID": "msg_b", "id": "call_1", "input": {}, "executed": true });
         assert!(transcript.event(&event("session.tool.called", tool)).commits.is_empty());
         assert!(transcript.event(&step("msg_b")).commits.is_empty());
+    }
+
+    /// With tools hidden, a finished reply renders once whether settlement reads it before or after live text events
+    /// (and does not repeat after the step already flushed it).
+    #[test]
+    fn with_tools_hidden_settled_reply_renders_once() {
+        let tokens = json!({ "input": 0, "output": 0, "reasoning": 0, "cache": { "read": 0, "write": 0 } });
+        let ended =
+            || event("session.text.ended", json!({ "assistantMessageID": "msg_a", "ordinal": 0, "text": "Hi there" }));
+        let step = || {
+            event(
+                "session.step.ended",
+                json!({ "assistantMessageID": "msg_a", "finish": "stop", "cost": 0, "tokens": tokens }),
+            )
+        };
+        let done = || event("session.execution.succeeded", json!({}));
+        let reply = || {
+            [message(
+                json!({ "id": "msg_a", "type": "assistant", "content": [{ "type": "text", "text": "Hi there" }], "time": { "completed": 4 } }),
+            )]
+        };
+        let once = [(EntryKind::Assistant, "Hi there".into())];
+        for after_live in [false, true] {
+            let mut transcript = Transcript::new("ses_1", false, false, true, None);
+            transcript.hydrate(&[], false);
+            if after_live {
+                assert!(transcript.event(&delta("msg_a", "Hi there")).commits.is_empty());
+                assert!(transcript.event(&ended()).commits.is_empty());
+            }
+            assert_eq!(texts(&transcript.settled(&reply())), once, "after_live={after_live}");
+            if !after_live {
+                assert!(transcript.event(&delta("msg_a", "Hi there")).commits.is_empty());
+                assert!(transcript.event(&ended()).commits.is_empty());
+            }
+            assert!(transcript.event(&done()).commits.is_empty(), "after_live={after_live}");
+        }
+        let mut transcript = Transcript::new("ses_1", false, false, true, None);
+        transcript.hydrate(&[], false);
+        assert!(transcript.event(&delta("msg_a", "Hi there")).commits.is_empty());
+        assert_eq!(texts(&transcript.event(&step())), once);
+        assert!(transcript.settled(&reply()).commits.is_empty());
     }
 
     /// A live call prints its start, new output and end once; a buffered start does not reset a listed running call.

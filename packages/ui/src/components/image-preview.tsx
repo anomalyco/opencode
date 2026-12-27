@@ -66,6 +66,11 @@ export interface ImagePreviewProps {
    * flies out of its place and back, and returns it once the close lands.
    */
   video?: HTMLVideoElement
+  /**
+   * Called when the left or right arrow key asks for the previous (-1) or next (1) image. The caller swaps `src`,
+   * `alt` and `origin` in place; the preview stays open and fits the new image.
+   */
+  onStep?: (offset: -1 | 1) => void
 }
 
 const STEP = Math.SQRT2
@@ -578,6 +583,19 @@ export function ImagePreview(props: ImagePreviewProps) {
     ),
   )
 
+  // Stepping to another image moves the hidden-origin mark with it, so the page shows the image it left and the close
+  // flies home to the one shown now.
+  createEffect(
+    on(
+      () => props.origin,
+      (next, prev) => {
+        if (!prev?.hasAttribute("data-image-preview-origin")) return
+        prev.removeAttribute("data-image-preview-origin")
+        next?.setAttribute("data-image-preview-origin", "")
+      },
+    ),
+  )
+
   const interactive = () => selectFlightInteractive(untrack(flight))
 
   const detail = (event: MouseEvent) => {
@@ -682,6 +700,16 @@ export function ImagePreview(props: ImagePreviewProps) {
         if (props.video.paused) return void props.video.play().catch(() => undefined)
 
         return props.video.pause()
+      }
+
+      // Zoomed in, the arrows stay with the view rather than leaving the image being inspected.
+      const arrow = event.key === "ArrowLeft" || event.key === "ArrowRight"
+
+      if (bare && !event.shiftKey && arrow && props.onStep && scaleSpring.target <= 1) {
+        event.preventDefault()
+        event.stopPropagation()
+
+        return props.onStep(event.key === "ArrowLeft" ? -1 : 1)
       }
 
       const action = bare ? (event.key === "0" ? "fit" : undefined) : event.altKey ? undefined : zoomShortcut(event.key)

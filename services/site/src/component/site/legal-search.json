@@ -7,14 +7,14 @@
       {
         "id": "privacy-policy-table-of-contents",
         "title": "Privacy Policy Table of Contents",
-        "body": " What this Privacy Policy CoversPersonal DataCategories of Personal Data We CollectOur Commercial or Business Purposes for Collecting Personal DataOther Permitted Purposes for Processing Personal DataCategories of Sources of Personal DataHow We Disclose Your Personal DataIntegrations with Third-Party ServicesTracking Tools and Opt-OutProduct Analytics on opencode.aiData SecurityPersonal Data of ChildrenCalifornia Resident Rights (\"CCPA\")Colorado Resident Rights (\"CPA\")Connecticut Resident Rights (\"CTDPA\")Delaware Resident Rights (\"DPDPA\")Iowa Resident Rights (\"ICDPA\")Montana Resident Rights (\"",
+        "body": " What this Privacy Policy CoversPersonal DataCategories of Personal Data We CollectOur Commercial or Business Purposes for Collecting Personal DataOther Permitted Purposes for Processing Personal DataCategories of Sources of Personal DataHow We Disclose Your Personal DataIntegrations with Third-Party ServicesSigning In to AI Providers from the OpenCode AppTracking Tools and Opt-OutProduct Analytics on opencode.aiData SecurityPersonal Data of ChildrenCalifornia Resident Rights (\"CCPA\")Colorado Resident Rights (\"CPA\")Connecticut Resident Rights (\"CTDPA\")Delaware Resident Rights (\"DPDPA\")Iowa Res",
         "path": "/legal/privacy-policy",
         "document": "Privacy Policy"
       },
       {
         "id": "what-this-privacy-policy-covers",
         "title": "What this Privacy Policy Covers",
-        "body": " This Privacy Policy covers how we treat Personal Data that we gather when you access or use our Services. \"Personal Data\" means any information that identifies or relates to a particular individual and also includes information referred to as \"personally identifiable information\" or \"personal information\" under applicable data privacy laws, rules or regulations. This Privacy Policy does not cover the practices of companies we don't own or control or people we don't manage.",
+        "body": " This Privacy Policy covers how we treat Personal Data that we gather when you access or use our Services. \"Personal Data\" means any information that identifies or relates to a particular individual and also includes information referred to as \"personally identifiable information\" or \"personal information\" under applicable data privacy laws, rules or regulations. This Privacy Policy does not cover the practices of companies we don't own or control or people we don't manage. This Privacy Policy also describes, in Signing In to AI Providers from the OpenCode App below, how the OpenCode app handl",
         "path": "/legal/privacy-policy",
         "document": "Privacy Policy"
       },
@@ -106,6 +106,13 @@
         "id": "integrations",
         "title": "Integrations with Third-Party Services",
         "body": " OpenCode Console lets a workspace connect third-party services (\"Connected Services\"), such as Slack, Zoom, HubSpot, GitHub, Google Workspace and Microsoft 365, so that its members' OpenCode agents can use them. This section explains how we handle data from Connected Services. It supplements the rest of this Privacy Policy and controls where they conflict. What we receive and store. To connect a Connected Service, you sign in with that service and authorize OpenCode Console, or you or a workspace administrator enter an API key. We encrypt and store the access and refresh tokens or API keys, a",
+        "path": "/legal/privacy-policy",
+        "document": "Privacy Policy"
+      },
+      {
+        "id": "ai-provider-sign-in",
+        "title": "Signing In to AI Providers from the OpenCode App",
+        "body": " The OpenCode app lets you sign in with certain third-party AI providers, such as Google (Google AI plan), OpenAI (ChatGPT), GitHub Copilot, GitLab, xAI (SuperGrok), DigitalOcean, Poe and Snowflake, so you can use your own plan or subscription with that provider inside OpenCode. What we access. When you sign in, the provider asks you to authorize OpenCode. For the Google AI plan, OpenCode requests permission to see your basic Google account information (your name, email address and Google account ID) and to use Gemini models under your Google AI plan. From that sign-in, OpenCode keeps only you",
         "path": "/legal/privacy-policy",
         "document": "Privacy Policy"
       },

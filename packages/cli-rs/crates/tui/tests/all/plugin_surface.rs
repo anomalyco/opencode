@@ -143,8 +143,8 @@ enum Command {
 }
 
 /// The theme's modes a theme change switches between; the theme's name stays, so only its palette changes.
-const MODES: [opencode_ui::theme::ThemeMode; 2] =
-    [opencode_ui::theme::ThemeMode::Dark, opencode_ui::theme::ThemeMode::Light];
+const MODES: [opencode_tui_ui::theme::ThemeMode; 2] =
+    [opencode_tui_ui::theme::ThemeMode::Dark, opencode_tui_ui::theme::ThemeMode::Light];
 
 fn apply(harness: &Harness, command: Command) {
     let tui = &harness.tui;
@@ -486,7 +486,6 @@ fn parts_harness() -> Harness {
         "/api/session" => (200, serde_json::json!({ "data": [], "cursor": {} })),
         "/api/session/ses_p" => (200, serde_json::json!({ "data": session })),
         "/api/session/ses_p/message" => (200, serde_json::json!({ "data": messages, "cursor": {} })),
-        "/api/session/ses_p/permission" => (200, serde_json::json!({ "data": [] })),
         _ => support::not_found(),
     });
     let deps = Deps {
@@ -514,15 +513,30 @@ fn a_kept_output_is_admitted_as_one_written_out() {
         let over = "x".repeat(88);
         let stages = [
             (1, "small output", "small output"),
-            (4, &over, "⋯ too large: 88 bytes"),
-            (7, "small again", "small again"),
+            (5, &over, "⋯ too large: 88 bytes"),
+            (9, "small again", "small again"),
         ];
         let frames: Vec<String> = stages
             .into_iter()
-            .map(|(seq, text, shows)| {
-                call_2(&harness, "session.tool.input.started", seq, serde_json::json!({ "name": "read" }));
-                call_2(&harness, "session.tool.called", seq + 1, serde_json::json!({ "input": {}, "executed": true }));
-                call_2(&harness, "session.tool.success", seq + 2, output(text));
+            .enumerate()
+            .map(|(index, (seq, text, shows))| {
+                let message = format!("msg_{}", 3 + index);
+                let send = |kind: &str, seq: u64, extra: serde_json::Value| {
+                    let ids = serde_json::json!({ "sessionID": "ses_p", "assistantMessageID": message });
+                    harness.tui.data.apply(vec![support::event("ses_p", kind, seq, support::merge(ids, extra))]);
+                    settle(&harness);
+                };
+                if index > 0 {
+                    let step = serde_json::json!({
+                        "agent": "build", "model": { "providerID": "provider", "id": "model" }, "started": 5000 + seq,
+                    });
+                    send("session.step.started", seq - 1, step);
+                }
+                send("session.tool.input.started", seq, serde_json::json!({ "id": "call_2", "name": "read" }));
+                let called = serde_json::json!({ "id": "call_2", "input": {}, "executed": true });
+                send("session.tool.called", seq + 1, called);
+                let done = support::merge(serde_json::json!({ "id": "call_2" }), output(text));
+                send("session.tool.success", seq + 2, done);
                 // The nodes it writes out show the output first.
                 harness.wait_for(shows);
                 settle(&harness);
@@ -898,7 +912,6 @@ fn a_theme_change_keeps_every_surface_mounted() {
             "/api/session" => (200, serde_json::json!({ "data": [session], "cursor": {} })),
             "/api/session/ses_t" => (200, serde_json::json!({ "data": session })),
             "/api/session/ses_t/message" => (200, serde_json::json!({ "data": [], "cursor": {} })),
-            "/api/session/ses_t/permission" => (200, serde_json::json!({ "data": [] })),
             _ => support::base(seen, support::DIRECTORY),
         })
     };
@@ -923,7 +936,7 @@ fn a_theme_change_keeps_every_surface_mounted() {
         harness.tui.hold_sync(true);
         let seen = RESTYLE.with(|log| log.borrow().clone());
         let work = reconcile::work();
-        assert!(harness.tui.theme.borrow_mut().set_mode(Some(opencode_ui::theme::ThemeMode::Light), false));
+        assert!(harness.tui.theme.borrow_mut().set_mode(Some(opencode_tui_ui::theme::ThemeMode::Light), false));
         harness.tui.theme_changed();
         settle(&harness);
         let done = reconcile::work().since(work);
@@ -1342,19 +1355,19 @@ thread_local! {
     static DIALOG_SEEN: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
 }
 
-/// The dialog probe's carriers: linked, and Luau.
+/// The dialog probe's carriers: linked and Script.
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum DialogCarrier {
     Linked,
-    #[cfg(luau)]
-    Luau,
+    #[cfg(script)]
+    Script,
 }
 
 fn dialog_carriers() -> Vec<DialogCarrier> {
     vec![
         DialogCarrier::Linked,
-        #[cfg(luau)]
-        DialogCarrier::Luau,
+        #[cfg(script)]
+        DialogCarrier::Script,
     ]
 }
 
@@ -1429,34 +1442,40 @@ fn dialog_probe(setup: &mut abi::Setup) -> Result<(), String> {
     Ok(())
 }
 
-/// [`dialog_probe`] in Luau, which records in its storage.
-#[cfg(luau)]
-const DIALOG_LUAU: &str = r#"local plugin = require("@opencode/plugin")
-local function text(text) return { type = "text", spans = { { text = text } } } end
-local function record(host, line)
-    local seen = host:storageGet("seen") or {}
-    table.insert(seen, line)
-    host:storageSet("seen", seen)
-end
-return plugin.define(function(setup)
-    setup:storageKey("seen")
-    setup:command({ name = "dlg.open" }, function(host)
-        host:dialog({ type = "surface", surface = "ask", title = "Ask" })
-        host:focus("name")
-    end)
-    setup:command({ name = "dlg.outside", scope = { route = "pg" } }, function(host) host:focus("outside") end)
-    setup:command({ name = "dlg.blur" }, function(host) host:blur() end)
-    setup:surface({ name = "pg", place = { type = "route", name = "pg" } }, function()
-        return { type = "box", children = { text("dialog page"), { type = "input", id = "outside" } } }
-    end)
-    setup:surface({ name = "ask", place = { type = "dialog", name = "ask" } }, function()
-        return { type = "box", children = { text("dialog body"), { type = "input", id = "name" } } }
-    end, function(host, event)
-        if event.type == "change" then record(host, "change " .. event.text) end
-        if event.type == "closed" then record(host, "closed " .. event.surface) end
-        return "pass"
-    end)
-end)
+/// [`dialog_probe`] in psychoscript, which records in its storage.
+#[cfg(script)]
+const DIALOG_SCRIPT: &str = r#"import { define } from "opencode:plugin"
+const text = (text) => ({ type: "text", spans: [{ text }] })
+function record(host, line) {
+  const seen = host.storageGet("seen") ?? []
+  seen.push(line)
+  host.storageSet("seen", seen)
+}
+export default define((setup) => {
+  setup.storageKey("seen")
+  setup.command({ name: "dlg.open" }, (host) => {
+    host.dialog({ type: "surface", surface: "ask", title: "Ask" })
+    host.focus("name")
+  })
+  setup.command({ name: "dlg.outside", scope: { route: "pg" } }, (host) => host.focus("outside"))
+  setup.command({ name: "dlg.blur" }, (host) => host.blur())
+  setup.surface({ name: "pg", place: { type: "route", name: "pg" } }, () => ({
+    type: "box",
+    children: [text("dialog page"), { type: "input", id: "outside" }],
+  }))
+  setup.surface(
+    { name: "ask", place: { type: "dialog", name: "ask" } },
+    () => ({
+      type: "box",
+      children: [text("dialog body"), { type: "input", id: "name" }],
+    }),
+    (host, event) => {
+      if (event.type === "change") record(host, "change " + event.text)
+      if (event.type === "closed") record(host, "closed " + event.surface)
+      return "pass"
+    },
+  )
+})
 "#;
 
 /// The TUI on the probe's route, on `carrier`.
@@ -1466,13 +1485,13 @@ fn dialog_open(carrier: DialogCarrier) -> Harness {
         support::mount_still(80, 24, Deps { route: Route::Home, ..support::deps(Arc::new(support::empty())) });
     let definition = match carrier {
         DialogCarrier::Linked => abi::Plugin { id: "test.dlg", setup: dialog_probe }.into(),
-        #[cfg(luau)]
-        DialogCarrier::Luau => {
-            let sources = opencode_plugin::luau::Sources::from_files([
+        #[cfg(script)]
+        DialogCarrier::Script => {
+            let sources = opencode_plugin::script::Sources::from_files([
                 ("plugin.toml", "id = \"test.dlg\""),
-                ("init.luau", DIALOG_LUAU),
+                ("init.js", DIALOG_SCRIPT),
             ]);
-            opencode_plugin::luau::define(&sources, None).unwrap().0
+            opencode_plugin::script::define(&sources, None).unwrap().0
         }
     };
     opencode_tui::plugins::host::add(&harness.tui, definition);
@@ -1490,12 +1509,12 @@ fn dialog_turns(harness: &Harness) {
 }
 
 /// What the probe's handler recorded.
-#[cfg_attr(not(luau), allow(unused_variables))]
+#[cfg_attr(not(script), allow(unused_variables))]
 fn dialog_seen(harness: &Harness, carrier: DialogCarrier) -> Vec<String> {
     match carrier {
         DialogCarrier::Linked => DIALOG_SEEN.with_borrow(Vec::clone),
-        #[cfg(luau)]
-        DialogCarrier::Luau => {
+        #[cfg(script)]
+        DialogCarrier::Script => {
             let stored = opencode_plugin::Host::storage_read(&*harness.tui, "plugin.test.dlg.seen");
             stored.and_then(|json| serde_json::from_str(&json).ok()).unwrap_or_default()
         }

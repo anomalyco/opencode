@@ -1,0 +1,548 @@
+---
+title: "API de vidéos"
+description: "Créez, interrogez et téléchargez des tâches vidéo asynchrones via l’inférence Console avec les modèles xAI, OpenRouter et Google."
+---
+
+La génération de vidéos est une tâche asynchrone. Une requête de création renvoie immédiatement un ID de tâche, et la
+vidéo arrive lors d’une interrogation ultérieure, une fois le fournisseur terminé. Les requêtes de création ne renvoient
+jamais d’octets vidéo. L’[API d’images](/console/api/images) répond en une seule requête à la place.
+
+Les exemples utilisent des modèles payants d’OpenCode Models. Les tâches vidéo sont facturées sur le solde de l’espace
+de travail. Les valeurs JSON des modèles dans les exemples sont indicatives. Le
+[catalogue de modèles](/console/models#video-models) liste les modèles vidéo xAI et leurs prix. La
+[liste des modèles à jour](/console/api/models#inference-model-lists) renvoie chaque modèle vidéo et son entrée `api`.
+
+## Authentification
+
+Envoyez une [clé d’API personnelle](/console/api#personal-api-keys) ou une
+[clé de compte de service](/console/api#service-accounts) comme token Bearer.
+
+```text
+Authorization: Bearer oc_sk_...
+```
+
+Google accepte aussi `x-goog-api-key`. Les exemples utilisent l’en-tête Bearer pour chaque fournisseur.
+
+## Endpoints
+
+Chaque chemin commence par `https://opencode.ai/inference`. Les sections par fournisseur ci-dessous nomment leurs modèles
+et montrent chaque requête.
+
+| Famille    | Création                           | Interrogation                          |
+| ---------- | ---------------------------------- | -------------------------------------- |
+| xAI        | `POST /xai/v1/videos/generations`  | `GET /xai/v1/videos/{request_id}`      |
+| OpenRouter | `POST /openrouter/api/v1/videos`   | `GET /openrouter/api/v1/videos/{id}`   |
+| Google     | `POST /google/v1beta/interactions` | `GET /google/v1beta/interactions/{id}` |
+
+Google annule une interaction en cours via `POST /google/v1beta/interactions/{id}/cancel`. La Console n’a pas d’endpoint
+d’annulation ni de suppression pour les tâches xAI ou OpenRouter.
+
+Les modèles sont `grok-imagine-video-1.5` et `grok-imagine-video-1.5-lite` sur xAI, `seedance-2.5`,
+`seedance-2.5-flash`, `veo-3.1` et `veo-3.1-fast` sur OpenRouter, et `gemini-omni-1.2-flash` sur Google. La
+[liste des modèles à jour](/console/api/models#inference-model-lists) renvoie l’ensemble actuel avec l’entrée `api` de
+chaque modèle.
+
+## Cycle de vie d’une tâche
+
+1. Envoyez une requête de création avec le modèle, le prompt et les éventuels frames ou références.
+2. Conservez l’ID de tâche renvoyé et interrogez-le jusqu’à ce que le statut soit terminal.
+3. Lisez la vidéo dans la réponse terminale. xAI et OpenRouter renvoient une URL de téléchargement, et Google renvoie du
+   base64 inline.
+
+Interrogez toutes les quelques secondes. La passerelle cesse de suivre une tâche encore active au bout de 24 heures, la
+signale comme échouée et ne la facture pas. L’interrogation renvoie alors `200` avec un statut d’échec et un motif
+`task_stale`. Les tâches xAI et OpenRouter peuvent continuer à s’exécuter en amont, car elles n’ont pas d’endpoint
+d’annulation. Une tâche échouée, annulée ou expirée n’est pas facturée non plus.
+
+La passerelle conserve l’enregistrement d’une tâche 7 jours après sa création, et 55 jours pour une interaction Google
+Omni. Une interrogation passé ce délai renvoie `404`.
+
+| Famille    | Statuts actifs           | Statuts terminaux                                                   |
+| ---------- | ------------------------ | ------------------------------------------------------------------- |
+| xAI        | `pending`, `running`     | `done`, `failed`, `expired`                                         |
+| OpenRouter | `pending`, `in_progress` | `completed`, `failed`, `cancelled`, `expired`                       |
+| Google     | `queued`, `in_progress`  | `completed`, `incomplete`, `requires_action`, `failed`, `cancelled` |
+
+`requires_action` est obsolète et la passerelle le traite comme terminé. L’arrêt à 24 heures de la passerelle n’est pas
+un statut `expired`. xAI conserve `error.code: "task_stale"`, OpenRouter renvoie le message dans `error`, et Google
+renvoie une entrée `errors[]` dont le code apparaît comme `api_error` et dont le message est
+`Upstream request failed: [task_stale] Video task did not finish within 24 hours`.
+
+## xAI
+
+L’API Grok Imagine de xAI exécute une tâche et signale sa progression jusqu’à ce que la tâche atteigne `done`. La Console
+n’a pas d’endpoint d’annulation ni de suppression pour les tâches xAI, une tâche en cours se termine donc d’elle-même ;
+la passerelle cesse de la suivre à l’échéance de 24 heures.
+
+### Créer une tâche xAI
+
+```bash
+curl -X POST "https://opencode.ai/inference/xai/v1/videos/generations" \
+  -H "Authorization: Bearer $OPENCODE_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "model": "grok-imagine-video-1.5",
+    "prompt": "A red balloon drifts over a calm lake at sunrise",
+    "duration": 6,
+    "resolution": "720p",
+    "aspect_ratio": "16:9"
+  }'
+```
+
+| Champ              | Obligatoire | Remarques                                                                                           |
+| ------------------ | ----------- | --------------------------------------------------------------------------------------------------- |
+| `model`            | Oui         | `grok-imagine-video-1.5` ou `grok-imagine-video-1.5-lite`.                                          |
+| `prompt`           | Oui         | Une description non vide de la vidéo.                                                               |
+| `image`            | Non         | Un objet avec une `url` ; voir l’exemple de forme ci-dessous.                                       |
+| `last_frame`       | Non         | Un objet avec une `url` ; voir l’exemple de forme ci-dessous.                                       |
+| `reference_images` | Non         | Un tableau d’objets `{ "url": "..." }`.                                                             |
+| `reference_audios` | Non         | Un tableau d’objets `{ "voice_id": "..." }` ; Grok Imagine Video 1.5 uniquement.                    |
+| `duration`         | Non         | Un nombre entier de secondes jusqu’à 15 ; le modèle refuse une valeur qu’il ne prend pas en charge. |
+| `aspect_ratio`     | Non         | Un ratio comme `"16:9"`, `"9:16"` ou `"1:1"`.                                                       |
+| `resolution`       | Non         | `480p`, `720p` ou `1080p` ; xAI refuse une valeur que le modèle ne prend pas en charge.             |
+| `generate_audio`   | Non         | `true` ou `false`.                                                                                  |
+
+Seuls ces champs sont acceptés sur la requête de création. `image`, `last_frame` et chaque entrée de `reference_images`
+sont des objets avec une `url`, pas des chaînes brutes. `reference_audios` prend des objets `voice_id` prédéfinis, et une
+référence `file_id` est refusée. Un champ inconnu au niveau supérieur est refusé, et une durée ou une résolution que le
+modèle ne prend pas en charge renvoie une erreur avant le démarrage d’une tâche.
+
+Une image ou un frame est un objet avec une `url`. `reference_images` est un tableau de ces objets, et `reference_audios`
+est un tableau d’objets de voix prédéfinis.
+
+```json
+{
+  "image": { "url": "https://..." },
+  "last_frame": { "url": "https://..." },
+  "reference_images": [{ "url": "https://..." }],
+  "reference_audios": [{ "voice_id": "..." }]
+}
+```
+
+Grok Imagine Video 1.5 documente la génération à partir de références et les références audio. L’entrée de catalogue de
+Lite liste des entrées texte et image, sans audio.
+
+```json
+{ "request_id": "req-9f2c1a8b" }
+```
+
+### Interroger la tâche xAI
+
+```bash
+curl "https://opencode.ai/inference/xai/v1/videos/req-9f2c1a8b" \
+  -H "Authorization: Bearer $OPENCODE_API_KEY"
+```
+
+L’interrogation renvoie la tâche elle-même, à plat, sans enveloppe. Pendant que la tâche s’exécute, la réponse signale un statut
+et une progression.
+
+```json
+{ "status": "running", "progress": 37, "model": "grok-imagine-video-1.5" }
+```
+
+Une tâche terminée contient l’URL de la vidéo et le nombre de secondes livrées. L’URL est limitée dans le temps,
+téléchargez-la rapidement ou interrogez de nouveau pour en obtenir une nouvelle.
+
+```json
+{
+  "status": "done",
+  "progress": 100,
+  "model": "grok-imagine-video-1.5",
+  "video": {
+    "url": "https://vidgen.x.ai/xai-vidgen-bucket/clip.mp4",
+    "duration": 6,
+    "respect_moderation": true
+  },
+  "usage": {
+    "cost": 0.84,
+    "opencode": {
+      "billing_source": "balance",
+      "list_cost": 0.84,
+      "tokens": {
+        "input": 0,
+        "output": 0,
+        "reasoning": 0,
+        "cache_read": 0,
+        "cache_write_5m": 0,
+        "cache_write_1h": 0
+      }
+    }
+  }
+}
+```
+
+`usage` contient aussi les compteurs et champs de coût de xAI lorsque celui-ci les fournit. Définissez
+`VIDEO_URL` sur la valeur de `video.url` et téléchargez le fichier.
+
+```bash
+curl -L "$VIDEO_URL" -o clip.mp4
+```
+
+Une tâche échouée conserve `status: "failed"` et un objet d’erreur avec le code et le message du fournisseur.
+
+```json
+{
+  "status": "failed",
+  "error": {
+    "code": "internal_error",
+    "message": "The video could not be generated"
+  }
+}
+```
+
+Il n’existe aucun endpoint d’annulation ou de suppression. Une tâche va jusqu’à son propre état terminal ou jusqu’à ce que
+la passerelle cesse de la suivre à l’échéance de 24 heures.
+
+## OpenRouter
+
+OpenRouter exécute des tâches Seedance et Veo. Une requête de création renvoie un ID et un statut, et une interrogation renvoie le
+statut de la tâche jusqu’à son achèvement. La passerelle met la sortie à disposition via son propre chemin de contenu,
+donc la même clé Console la télécharge. La Console n’a pas d’endpoint d’annulation ni de suppression pour les tâches OpenRouter, une tâche
+peut donc tout de même finir `cancelled` en amont.
+
+### Créer une tâche OpenRouter
+
+```bash
+curl -X POST "https://opencode.ai/inference/openrouter/api/v1/videos" \
+  -H "Authorization: Bearer $OPENCODE_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "model": "veo-3.1",
+    "prompt": "A slow pan across a misty mountain lake",
+    "duration": 8,
+    "resolution": "720p",
+    "aspect_ratio": "16:9"
+  }'
+```
+
+| Champ              | Obligatoire | Remarques                                                                                                                                                                              |
+| ------------------ | ----------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `model`            | Oui         | Un des modèles OpenRouter ci-dessus.                                                                                                                                                   |
+| `prompt`           | Oui         | Une description non vide de la vidéo.                                                                                                                                                  |
+| `frame_images`     | Non         | Un tableau d’objets frame ; voir l’exemple de forme ci-dessous.                                                                                                                        |
+| `input_references` | Non         | Un tableau d’objets de référence image, vidéo ou audio ; voir ci-dessous.                                                                                                              |
+| `duration`         | Non         | Un nombre entier de secondes pris en charge par le modèle. Les modèles Veo 3.1 acceptent 4, 6 ou 8 ; le fournisseur refuse une valeur non prise en charge. La valeur par défaut est 8. |
+| `aspect_ratio`     | Non         | Un ratio comme `"16:9"` ou `"9:16"`.                                                                                                                                                   |
+| `resolution`       | Non         | `480p`, `720p`, `1080p` ou `4K`. Par défaut 720p ; le fournisseur refuse une valeur que le modèle ne prend pas en charge.                                                              |
+| `generate_audio`   | Non         | Accepté et ignoré ; la passerelle envoie toujours `true`.                                                                                                                              |
+| `seed`             | Non         | Une graine que le modèle accepte.                                                                                                                                                      |
+| `provider`         | Non         | Les options propres au modèle sous `provider.options`.                                                                                                                                 |
+
+`frame_images` est un tableau. Chaque frame est un objet image avec un `frame_type` de `first_frame` ou `last_frame`.
+`input_references` est un tableau d’objets image, vidéo ou audio.
+
+```json
+{
+  "frame_images": [
+    {
+      "type": "image_url",
+      "image_url": { "url": "https://..." },
+      "frame_type": "first_frame"
+    },
+    {
+      "type": "image_url",
+      "image_url": { "url": "https://..." },
+      "frame_type": "last_frame"
+    }
+  ],
+  "input_references": [
+    { "type": "image_url", "image_url": { "url": "https://..." } },
+    { "type": "video_url", "video_url": { "url": "https://..." } },
+    { "type": "audio_url", "audio_url": { "url": "https://..." } }
+  ]
+}
+```
+
+Les frames et les références d’image peuvent être des données inline ou une URL HTTPS publique. Les références vidéo et
+audio doivent être des URL HTTPS publiques. L’entrée de catalogue de Veo liste des entrées texte et image, celle de
+Seedance liste aussi des entrées vidéo et audio. Un champ `callback_url`, `previous_job_id` ou `size` est refusé.
+
+```json
+{ "id": "gen-vid-01HZX9Q2R7", "status": "pending" }
+```
+
+### Interroger la tâche OpenRouter
+
+```bash
+curl "https://opencode.ai/inference/openrouter/api/v1/videos/gen-vid-01HZX9Q2R7" \
+  -H "Authorization: Bearer $OPENCODE_API_KEY"
+```
+
+Une tâche en cours signale son statut et peut signaler une progression et un détail de statut.
+
+```json
+{
+  "id": "gen-vid-01HZX9Q2R7",
+  "status": "in_progress",
+  "progress": 42,
+  "status_detail": "rendering"
+}
+```
+
+Une tâche terminée signale des URL de contenu de la passerelle dans `unsigned_urls` et une date d’expiration en secondes
+Unix. Le nombre d’URL correspond au nombre de sorties, et chaque URL porte son propre `index`.
+
+```json
+{
+  "id": "gen-vid-01HZX9Q2R7",
+  "status": "completed",
+  "generation_id": "gen-1787000000-abc",
+  "unsigned_urls": ["https://opencode.ai/inference/openrouter/api/v1/videos/gen-vid-01HZX9Q2R7/content?index=0"],
+  "expires_at": 1787086400,
+  "usage": {
+    "cost": 3.2,
+    "opencode": {
+      "billing_source": "balance",
+      "list_cost": 3.2,
+      "tokens": {
+        "input": 0,
+        "output": 0,
+        "reasoning": 0,
+        "cache_read": 0,
+        "cache_write_5m": 0,
+        "cache_write_1h": 0
+      }
+    },
+    "is_byok": false
+  }
+}
+```
+
+`usage` indique le coût facturé et le même bloc `opencode` que l’exemple xAI. Téléchargez une sortie avec la même clé. Le
+chemin de contenu renvoie `404` tant que la facturation de la tâche n’est pas réglée, réessayez donc après que
+l’interrogation a signalé `usage`.
+
+```bash
+curl -L "$CONTENT_URL" \
+  -H "Authorization: Bearer $OPENCODE_API_KEY" \
+  -o clip.mp4
+```
+
+Définissez `CONTENT_URL` sur l’une des valeurs de `unsigned_urls`.
+
+Une tâche échouée conserve son statut et une chaîne `error`. Le message d’un filtre de sécurité commence par
+`content policy`.
+
+```json
+{
+  "id": "gen-vid-01HZX9Q2R7",
+  "status": "failed",
+  "error": "content policy: Video generation was blocked by safety filters"
+}
+```
+
+Il n’existe aucun endpoint d’annulation ou de suppression. Une tâche va jusqu’à son propre état terminal ou jusqu’à ce que
+la passerelle cesse de la suivre à l’échéance de 24 heures. Un statut `cancelled` peut venir d’OpenRouter même si la
+Console n’a pas d’endpoint d’annulation.
+
+## Google Omni
+
+Gemini Omni utilise l’API de tâches Interactions. Une requête de création lance une interaction en arrière-plan, une interrogation la
+lit, et une interaction terminée contient la vidéo inline en base64. Omni génère l’audio avec la vidéo, et l’audio fait
+partie de la sortie vidéo, pas d’un champ séparé. La passerelle ne livre la vidéo qu’en base64 inline, et un
+`response_format.delivery` de `"uri"` est refusé. Un achèvement qui ne porte qu’une URI de fournisseur échoue au lieu
+d’être renvoyé.
+
+### Créer une interaction Google
+
+```bash
+curl -X POST "https://opencode.ai/inference/google/v1beta/interactions" \
+  -H "Authorization: Bearer $OPENCODE_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "model": "gemini-omni-1.2-flash",
+    "input": [{ "type": "text", "text": "A paper boat drifts down a rainy street" }],
+    "response_format": { "type": "video", "duration": "3s", "resolution": "720p", "aspect_ratio": "16:9" }
+  }'
+```
+
+| Champ                        | Obligatoire | Remarques                                                                                         |
+| ---------------------------- | ----------- | ------------------------------------------------------------------------------------------------- |
+| `model`                      | Oui         | `gemini-omni-1.2-flash`.                                                                          |
+| `input`                      | Oui         | Un tableau d’éléments texte, image et vidéo.                                                      |
+| `response_format`            | Non         | Un format vidéo avec `duration`, `resolution` et `aspect_ratio` facultatifs.                      |
+| `response_format.duration`   | Non         | Une chaîne de durée comme `"6s"`.                                                                 |
+| `response_format.resolution` | Non         | Une résolution comme `"720p"`.                                                                    |
+| `generation_config`          | Non         | `{ "video_config": { "task": "..." } }` pour les frames, références, modifications ou extensions. |
+| `previous_interaction_id`    | Non         | Une interaction Omni terminée dans le même espace de travail, pour la poursuivre.                 |
+
+Un élément image est `{ "type": "image", "mime_type": "image/png", "data": "<base64>" }` ou le même élément avec une `uri`
+publique au lieu de `data`. Un élément vidéo utilise `"type": "video"` et un type MIME vidéo. Envoyez exactement l’un de
+`data` ou `uri`.
+
+```json
+{
+  "model": "gemini-omni-1.2-flash",
+  "input": [
+    { "type": "text", "text": "Make the camera slowly push in" },
+    { "type": "image", "mime_type": "image/png", "data": "iVBORw0KGgo..." }
+  ],
+  "response_format": { "type": "video" },
+  "generation_config": { "video_config": { "task": "image_to_video" } }
+}
+```
+
+Remplacez la chaîne base64 par les données de l’image. Les cinq valeurs de tâche sont `text_to_video`, `image_to_video`,
+`reference_to_video`, `edit` et `extend`. Une requête de création uniquement textuelle peut omettre la tâche.
+Définissez-la lorsque l’entrée contient des frames ou des références, ou lorsque vous poursuivez une vidéo.
+
+```json
+{
+  "id": "v1_ChdhcDcyYXFYWkRKLXN6N0lQdktTNTRRYx",
+  "status": "in_progress",
+  "object": "interaction"
+}
+```
+
+La passerelle force `background: true` et `store: true` et ne diffuse jamais une tâche vidéo en flux. N’envoyez vous-même
+aucun de ces champs.
+
+### Interroger l’interaction Google
+
+```bash
+curl "https://opencode.ai/inference/google/v1beta/interactions/v1_ChdhcDcyYXFYWkRKLXN6N0lQdktTNTRRYx" \
+  -H "Authorization: Bearer $OPENCODE_API_KEY"
+```
+
+Une interrogation renvoie l’interaction native. Une interaction terminée contient sa vidéo dans une étape `model_output`.
+
+```json
+{
+  "id": "v1_ChdhcDcyYXFYWkRKLXN6N0lQdktTNTRRYx",
+  "status": "completed",
+  "model": "gemini-omni-1.2-flash",
+  "created": "2026-11-20T00:00:00Z",
+  "updated": "2026-11-20T00:00:04Z",
+  "steps": [
+    {
+      "type": "model_output",
+      "content": [
+        {
+          "type": "video",
+          "data": "AAAAFGZ0eXBpc29t...",
+          "mime_type": "video/mp4"
+        }
+      ]
+    }
+  ],
+  "usage": {
+    "total_tokens": 24435,
+    "total_input_tokens": 44,
+    "total_output_tokens": 23168,
+    "total_thought_tokens": 1223,
+    "output_tokens_by_modality": [{ "modality": "video", "tokens": 23168 }],
+    "cost": 0.29,
+    "opencode": {
+      "billing_source": "balance",
+      "list_cost": 0.29,
+      "tokens": {
+        "input": 0,
+        "output": 0,
+        "reasoning": 0,
+        "cache_read": 0,
+        "cache_write_5m": 0,
+        "cache_write_1h": 0
+      }
+    }
+  }
+}
+```
+
+Une interrogation réglée ajoute `cost` et `opencode` à `usage`. `opencode.tokens` vaut zéro pour une tâche vidéo, et les
+compteurs de tokens du modèle figurent ci-dessus. Décodez `steps[].content[].data` à partir du base64 et conservez le
+`mime_type`.
+
+```ts
+import { writeFile } from "node:fs/promises"
+
+// interaction is the JSON poll response above.
+const video = interaction.steps
+  .filter((step) => step.type === "model_output")
+  .flatMap((step) => (Array.isArray(step.content) ? step.content : []))
+  .find((content) => content.type === "video")
+
+if (video?.data == null) throw new Error("No video output")
+
+const bytes = Uint8Array.from(atob(video.data), (char) => char.charCodeAt(0))
+const extension = video.mime_type === "video/webm" ? "webm" : video.mime_type === "video/quicktime" ? "mov" : "mp4"
+await writeFile(`clip.${extension}`, bytes)
+```
+
+Une interaction échouée ou incomplète signale son motif dans `errors` lorsque le fournisseur en fournit un. Une
+interaction `incomplete` peut se terminer sans vidéo ni `errors`, lisez donc les étapes avant de la considérer comme
+réussie.
+
+```json
+{
+  "id": "v1_ChdhcDcyYXFYWkRKLXN6N0lQdktTNTRRYx",
+  "status": "failed",
+  "errors": [{ "code": "content_blocked", "message": "The prompt was blocked" }]
+}
+```
+
+### Annuler une interaction Google
+
+Annulez une interaction en cours avec un POST. La réponse est un objet vide. Une interrogation ultérieure signale
+`cancelled`, sauf si l’interaction s’est terminée avant. Un achèvement qui devance l’annulation l’emporte et est facturé.
+
+```bash
+curl -X POST "https://opencode.ai/inference/google/v1beta/interactions/v1_ChdhcDcyYXFYWkRKLXN6N0lQdktTNTRRYx/cancel" \
+  -H "Authorization: Bearer $OPENCODE_API_KEY"
+```
+
+```json
+{}
+```
+
+Une annulation après la fin de l’interaction ne change rien. L’interaction conserve sa forme terminale.
+
+## Erreurs
+
+Une requête de création sans clé renvoie `401` avec l’enveloppe de l’API vidéo. Une interrogation, une annulation ou une requête de
+contenu sans clé est traitée comme une tâche inconnue et renvoie `404`, car la tâche appartient à l’espace de travail qui
+l’a créée.
+
+```json
+{
+  "type": "error",
+  "error": { "type": "AuthError", "message": "Missing API key." }
+}
+```
+
+Une tâche inconnue, une tâche appartenant à un autre espace de travail, un enregistrement au-delà de sa conservation ou
+une requête de contenu avant règlement renvoient `404`.
+
+```json
+{
+  "type": "error",
+  "error": { "type": "not_found_error", "message": "Video task not found" }
+}
+```
+
+Le texte du message de l’API utilise `task`.
+
+| Statut | Signification                                                                                                                       |
+| ------ | ----------------------------------------------------------------------------------------------------------------------------------- |
+| `400`  | Le corps, une option ou la durée ou résolution demandée est invalide.                                                               |
+| `401`  | Une requête de création n’a pas de clé, ou la clé d’API est invalide ou expirée.                                                    |
+| `402`  | Le solde de l’espace de travail ne couvre pas la requête de création.                                                               |
+| `403`  | Une règle de contenu, une exigence de conformité ou une politique d’accès a refusé la requête.                                      |
+| `404`  | La tâche est inconnue, appartient à un autre espace de travail, son enregistrement a expiré, ou son contenu n’est pas encore réglé. |
+| `410`  | Le modèle est obsolète.                                                                                                             |
+| `413`  | Le corps de la requête est trop volumineux.                                                                                         |
+| `426`  | La requête nécessite une mise à niveau du forfait.                                                                                  |
+| `429`  | La requête a dépassé une limite de débit ou d’utilisation.                                                                          |
+| `502`  | Le fournisseur a échoué ou a renvoyé une tâche inutilisable.                                                                        |
+| `503`  | La génération de vidéos ou le suivi des tâches est temporairement indisponible.                                                     |
+| `504`  | Le fournisseur a dépassé le délai.                                                                                                  |
+
+Une tâche qui échoue après la création n’est pas une erreur HTTP. Son interrogation ultérieure renvoie `200` avec un
+statut terminal et la forme d’erreur de la famille, et la tâche n’est pas facturée. Les échecs de création, de validation,
+d’authentification et de recherche utilisent toujours les statuts HTTP ci-dessus.
+
+## Voir aussi
+
+- Le [catalogue de modèles](/console/models#video-models) liste les modèles vidéo xAI et leurs prix.
+- La [liste des modèles à jour](/console/api/models#inference-model-lists) renvoie chaque modèle vidéo et son entrée `api`.
+- L’[API d’inférence](/console/api/inference) couvre l’authentification et les champs partagés `cost` et `opencode`.
+- L’[API d’images](/console/api/images) couvre les requêtes d’image synchrones.

@@ -192,3 +192,29 @@ test("wildcard switches are reserved flag names", () => {
   expect(ConfigFlag.registry).not.toHaveProperty("all_flags")
   expect(ConfigFlag.registry).not.toHaveProperty(ConfigFlag.wildcard)
 })
+
+describe("Config.Patch", () => {
+  test("accepts agent model updates, clears, and omits undefined keys", () => {
+    const decode = Schema.decodeUnknownSync(Config.Patch)
+    const encode = Schema.encodeSync(Config.Patch)
+
+    const short = decode({
+      agents: {
+        title: { model: "anthropic/claude-haiku-5-5" },
+        explore: { model: "anthropic/claude-haiku-5-5#low" },
+        general: { model: "openai/gpt-5#high" },
+      },
+    })
+    expect(short.agents?.title?.model).toBe("anthropic/claude-haiku-5-5")
+    expect(short.agents?.explore?.model).toBe("anthropic/claude-haiku-5-5#low")
+    expect(short.agents?.general?.model).toBe("openai/gpt-5#high")
+    expect(encode(short)).not.toHaveProperty("shell")
+
+    const cleared = decode({ agents: { title: { model: null }, explore: { model: null } } })
+    expect(cleared.agents?.title?.model).toBeNull()
+    expect(cleared.agents?.explore?.model).toBeNull()
+    expect(encode(cleared)).toEqual({ agents: { title: { model: null }, explore: { model: null } } })
+
+    expect(() => decode({ agents: { title: { model: "not-a-model-ref" } } })).toThrow()
+  })
+})

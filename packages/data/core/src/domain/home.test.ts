@@ -6,7 +6,14 @@ process.env.DATA_DATABASE_HOST = "localhost"
 process.env.DATA_DATABASE_USERNAME = "stats"
 process.env.DATA_DATABASE_PASSWORD = "stats"
 
-const { buildRetentionEntries, buildStatsHomeData, normalizeStatRows } = await import("./home")
+const {
+  buildRetentionEntries,
+  buildStatsHomeData,
+  buildStatsLabData,
+  buildStatsModelData,
+  normalizeStatRows,
+  RANKING_PRODUCT,
+} = await import("./home")
 
 test("daily rankings use yesterday while weekly rankings retain seven days and their previous-period change", () => {
   const rows = Array.from({ length: 14 }, (_, index) =>
@@ -217,6 +224,103 @@ describe("model usage attribution", () => {
     expect(normalizeStatRows([row])).toMatchObject([{ provider: "meituan", model: "longcat-2.5-preview" }])
   })
 
+  test("pools seven days of Zen, Go and Free for speed without publishing request counts", () => {
+    const sample = { ...row, provider: "meituan", requests: 250, avgOutputTps: 100, avgTtfbMs: 200 }
+    const usage = [
+      sample,
+      { ...sample, periodKey: "2026-09-19", tier: "Free", requests: 1 },
+      { ...sample, tier: "Free", avgOutputTps: 60 },
+    ]
+    const paid = { ...sample, tier: "Zen", periodKey: "2026-09-21", requests: 500, avgOutputTps: 40, avgTtfbMs: 100 }
+    const zen = [
+      paid,
+      { ...paid, model: "too-small", requests: 999 },
+      { ...paid, model: "too-small", periodKey: "2026-09-20", requests: 10_000 },
+      { ...paid, model: "zen-only", requests: 1_000 },
+    ]
+    const home = buildStatsHomeData([...usage, ...zen], [], [], [])
+    expect(home.speed).toEqual([
+      { model: sample.model, provider: "meituan", author: "Meituan", tps: 60, ttfbMs: 150 },
+      { model: "zen-only", provider: "meituan", author: "Meituan", tps: 40, ttfbMs: 100 },
+    ])
+    expect(home.leaderboard["All Users"]["1W"].map((entry) => entry.model)).toContain("zen-only")
+    expect(home.leaderboard.Go["1W"].map((entry) => entry.model)).toEqual([sample.model])
+  })
+
+  test("keeps Zen out of token rankings, launches and market share but includes it in users and comparisons", () => {
+    const go = { ...row, provider: "meituan", totalTokens: 1e12 }
+    const free = { ...go, tier: "Free", totalTokens: 2e12 }
+    const paid = { ...go, tier: "Zen", model: "zen-only", provider: "lab", totalTokens: 9e12, uniqueUsers: 100 }
+    const days = [go, free, { ...go, periodKey: "2026-09-26" }]
+    const weekly = (rows: ModelStatMetric[]) => rows.map((item) => ({ ...item, periodKey: "2026-W39" }))
+    const before = buildStatsHomeData(days, weekly(days), [], [])
+    const mixed = [...days, paid, { ...paid, periodKey: "2026-09-26" }]
+    const home = buildStatsHomeData(mixed, weekly(mixed), [], [])
+
+    expect(home.usage[RANKING_PRODUCT]["2M"].at(-1)?.segments[0]?.value).toBe(3)
+    expect(home.usage[RANKING_PRODUCT]).toEqual(before.usage[RANKING_PRODUCT])
+    expect(home.weekly.usage).toEqual(before.weekly.usage)
+    expect(home.leaderboard[RANKING_PRODUCT]).toEqual(before.leaderboard[RANKING_PRODUCT])
+    expect(home.newModels).toEqual(before.newModels)
+    expect(home.market).toEqual(before.market)
+    expect(home.weekly.market).toEqual(before.weekly.market)
+    expect(home.users["All Users"]["2M"].at(-1)?.segments[0]).toEqual({ model: paid.model, value: 100 })
+    expect(home.weekly.users.at(-1)?.segments[0]?.model).toBe(paid.model)
+    expect(home.leaderboard["All Users"]["1W"][0]?.model).toBe(paid.model)
+  })
+
+  test("uses the combined rollup once while keeping Go and Zen independently filterable", () => {
+    const go = { ...row, provider: "meituan", totalTokens: 1e12, inputTokens: 100, uniqueUsers: 4 }
+    const free = { ...go, tier: "Free", uniqueUsers: 2 }
+    const zen = { ...go, tier: "Zen", totalTokens: 2e12, inputTokens: 0, cacheReadTokens: 600, uniqueUsers: 5 }
+    const all = {
+      ...go,
+      tier: "all",
+      totalTokens: 4e12,
+      inputTokens: 200,
+      cacheReadTokens: 600,
+      uniqueUsers: 8,
+      sessions: 2,
+      totalCostMicrocents: 200_000_000,
+    }
+    const days = [{ ...go, periodKey: "2026-09-26" }, go, free, zen, all]
+    const weeks = [go, free, zen, all].map((item) => ({ ...item, periodKey: "2026-W39" }))
+    const home = buildStatsHomeData(days, weeks, [], [])
+    expect(home.usage["All Users"]["2M"].at(-1)?.segments[0]?.value).toBe(4)
+    expect(home.users["All Users"]["2M"].at(-1)?.segments[0]?.value).toBe(8)
+    expect(home.weekly.users.at(-1)?.segments[0]?.value).toBe(8)
+    expect(home.weekly.market.at(-1)?.total).toBe(2)
+    expect(home.leaderboard[RANKING_PRODUCT]["1W"][0]?.tokens).toBe(3000)
+    expect(home.newModels[0]?.tokens).toBe(3e12)
+    expect(home.leaderboard["All Users"]["1W"][0]?.tokens).toBe(5000)
+    expect(home.leaderboard.Go["1W"][0]?.tokens).toBe(2000)
+    expect(home.leaderboard.Zen["1W"][0]?.tokens).toBe(2000)
+    expect(home.cacheRatio["All Users"][0]?.ratio).toBe(66.7)
+    expect(home.cacheRatio.Go[0]?.ratio).toBe(0)
+    expect(home.cacheRatio.Zen[0]?.ratio).toBe(100)
+    expect(home.sessionCost["All Users"][0]?.cost).toBe(0.6667)
+    expect(buildStatsModelData(go.model, days, weeks, [])?.totals).toMatchObject({
+      tokens: 5e12,
+      uniqueUsers: 12,
+      sessions: 3,
+      cacheRatio: 66.7,
+    })
+    expect(buildStatsLabData("meituan", days, weeks, [])?.totals.tokens).toBe(5e12)
+  })
+
+  test("keeps low-volume and slow-streaming candidates for the independent speed rankings", () => {
+    const sample = { ...row, requests: 1_000, avgOutputTps: 100, avgTtfbMs: 200 }
+    const popular = Array.from({ length: 41 }, (_, i) => ({ ...sample, model: `popular-${i}` }))
+    const zen = [
+      { ...sample, tier: "Zen", model: "fast-start", totalTokens: 1, avgOutputTps: 10, avgTtfbMs: 20 },
+      { ...sample, tier: "Zen", model: "fast-stream", totalTokens: 1, avgOutputTps: 200 },
+    ]
+    const home = buildStatsHomeData([...popular, ...zen], [], [], [])
+    expect(home.speed).toHaveLength(43)
+    expect(home.speed.map((entry) => entry.model)).toContain("fast-start")
+    expect(home.speed.map((entry) => entry.model)).toContain("fast-stream")
+  })
+
   test("prefers recomputed rows over stale unknown dimensions", () => {
     expect(normalizeStatRows([row, { ...row, provider: "meituan" }])).toMatchObject([
       { provider: "meituan", totalTokens: 100 },
@@ -226,9 +330,44 @@ describe("model usage attribution", () => {
   test("keeps unknown usage when a different lab has the same model name", () => {
     expect(normalizeStatRows([row, { ...row, provider: "another-lab" }])).toHaveLength(2)
   })
+
+  test("ignores zero-token rows so unrouted models and labs do not resolve to empty pages", () => {
+    const zeroTokenRow: ModelStatMetric = {
+      ...row,
+      periodKey: "2026-09-14",
+      provider: "ghost-lab",
+      model: "unrouted-model-1.0",
+      sessions: 14,
+      uniqueUsers: 0,
+      inputTokens: 0,
+      outputTokens: 0,
+      totalTokens: 0,
+    }
+    const zeroTokenWeek: ModelStatMetric = { ...zeroTokenRow, periodKey: "2026-W38" }
+
+    expect(normalizeStatRows([zeroTokenRow])).toEqual([])
+    expect(buildStatsModelData("unrouted-model-1-0", [row, zeroTokenRow], [zeroTokenWeek], [], "ghost-lab")).toBeNull()
+    expect(buildStatsLabData("ghost-lab", [row, zeroTokenRow], [zeroTokenWeek], [])).toBeNull()
+    expect(buildStatsModelData("longcat-2.5-preview", [row, zeroTokenRow], [], [], "meituan")).toMatchObject({
+      model: "longcat-2.5-preview",
+      totals: { tokens: 100 },
+    })
+  })
 })
 
 describe("retention aggregates", () => {
+  test("uses combined cohorts as they arrive, falling back to Go by week rather than by model", () => {
+    const [old, recent] = cohorts("model-a", "lab", 2, 30, 10)
+    const entries = buildRetentionEntries([
+      old!,
+      recent!,
+      { ...recent!, model: "no-longer-eligible" },
+      { ...recent!, tier: "Zen", eligibleUsers: 10 },
+      { ...recent!, tier: "all", eligibleUsers: 35, retainedUsers: 16 },
+    ])
+    expect(entries).toMatchObject([{ model: "model-a", eligibleUserWeeks: 65, retainedUserWeeks: 26, rate: 40 }])
+  })
+
   test("pools the latest seven weekly cohorts and ranks models above the sample floor", () => {
     const rows = [
       ...cohorts("model-a", "provider-a", 8, 20, 10),
@@ -261,6 +400,7 @@ describe("retention aggregates", () => {
 function cohorts(model: string, provider: string, count: number, eligibleUsers: number, retainedUsers: number) {
   return Array.from({ length: count }, (_, index) => ({
     cohortDate: `2026-08-${String(index + 1).padStart(2, "0")}`,
+    tier: "Go",
     updatedAt: Date.UTC(2026, 7, index + 9),
     provider,
     model,

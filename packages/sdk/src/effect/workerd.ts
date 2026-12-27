@@ -6,7 +6,13 @@ import { EffectSdk } from "../internal/effect"
 import { WorkerdProfile } from "../internal/workerd"
 import { OpenCode } from "./opencode"
 
-export type Configuration = WorkerdProfile.Configuration
+export type {
+  Configuration,
+  ImageLimits,
+  ImageResizer,
+  ImageResizerInput,
+  ImageResizerOutput,
+} from "../internal/workerd"
 
 export interface CreateOptions<R = never> extends WorkerdProfile.Options {
   readonly log?: OpenCode.CreateOptions["log"]
@@ -15,35 +21,53 @@ export interface CreateOptions<R = never> extends WorkerdProfile.Options {
   readonly instances?: OpenCode.CreateOptions<R>["instances"]
 }
 
-export type Interface = OpenCode.Interface & {
-  /** Suspends any workspaces past their idle threshold; run from the Durable Object's `alarm()` method. */
-  readonly alarm: Effect.Effect<void>
-}
+/**
+ * The Durable Object's WebSocket Hibernation methods, for an object created with `state`: plain functions, not
+ * effects, because the object's methods call them directly, in order and without awaiting anything first.
+ *
+ * With `state`, create at most one live instance per `ctx`, for example once inside `ctx.blockConcurrencyWhile` in the
+ * Durable Object's constructor: a second leaves the machine links the first holds alone.
+ */
+export type Hibernation = WorkerdProfile.Hibernation
+
+export type Interface = OpenCode.Interface &
+  Hibernation & {
+    /**
+     * Serves a request from outside the Durable Object, as `ServerWorkerd.create`'s handler does: `/api/*` and the
+     * `/api/event` stream behind `password` and the cross-site and CORS checks, and machine-link WebSocket upgrades.
+     * A Promise, because the Durable Object's `fetch()` method returns one.
+     */
+    readonly fetch: (request: Request) => Promise<Response>
+    /** Suspends any workspaces past their idle threshold; run from the Durable Object's `alarm()` method. */
+    readonly alarm: Effect.Effect<void>
+  }
 
 export const create = <R = never>(
   options: CreateOptions<R>,
-): Effect.Effect<Interface, Config.ConfigError | Error, Scope.Scope | R> => {
-  const profile = WorkerdProfile.make(options)
-  return EffectSdk.create(
+): Effect.Effect<Interface, Config.ConfigError | Error, Scope.Scope | R> =>
+  EffectSdk.createWithHost(
     {
-      ...profile.options,
       log: options.log,
       plugins: options.plugins,
       workspaceProviders: options.workspaceProviders,
       instances: options.instances,
     },
-    { overrides: profile.replacements },
+    { profile: WorkerdProfile.make(options) },
   ).pipe(
-    Effect.map((opencode) => ({
-      ...opencode,
-      alarm: Effect.asVoid(opencode.workspace.suspendIdle()),
+    Effect.map((created) => ({
+      ...created.sdk,
+      webSocketMessage: created.host.served.webSocketMessage,
+      webSocketClose: created.host.served.webSocketClose,
+      webSocketError: created.host.served.webSocketError,
+      fetch: created.host.handler,
+      alarm: Effect.asVoid(created.sdk.workspace.suspendIdle()),
     })),
   )
-}
 
 export const layer = <R = never>(
   options: CreateOptions<R>,
 ): Layer.Layer<OpenCode.Service, Config.ConfigError | Error, Exclude<R, Scope.Scope>> =>
   Layer.effect(OpenCode.Service, create(options))
 
+/** @deprecated Use `Scope.Scope` from `effect`. Removed in the next minor. */
 export type Requirements = Scope.Scope

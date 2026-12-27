@@ -1,13 +1,20 @@
 import { describe, expect, test } from "bun:test"
 import { Schema } from "effect"
 import { ai, type LLMRequest, Message, ToolCallPart, ToolDefinition } from "../src/effect.js"
-import { OpenAIChat } from "../src/protocols.js"
-import { Auth } from "../src/route.js"
+import * as OpenAIChat from "../src/protocols/openai-chat.js"
+import { Auth } from "../src/route/auth.js"
 import { sanitizeSurrogates } from "../src/utils/sanitize.js"
+import { languageModel } from "./lib/model.js"
 
-const model = OpenAIChat.route
-  .with({ endpoint: { baseURL: "https://api.openai.test/v1/" }, auth: Auth.bearer("test") })
-  .model({ id: "gpt-4o-mini" })
+const model = languageModel({
+  id: "gpt-4o-mini",
+  provider: "openai",
+  api: OpenAIChat.api.with({
+    baseURL: "https://api.openai.test/v1/",
+    auth: Auth.bearer("test"),
+    metadataKey: "openai",
+  }),
+})
 
 const tool = new ToolDefinition({
   name: "lookup",
@@ -54,7 +61,7 @@ describe("sanitizeSurrogates", () => {
       tools: [tool],
       messages: [...messages, Message.user("bad \uD800")],
       maxTokens: 10,
-      providerOptions: { nested: { list: ["a", "b"] } },
+      native: { nested: { list: ["a", "b"] } },
     })
     const sanitized = sanitizeRequest(request)
 
@@ -70,11 +77,42 @@ describe("sanitizeSurrogates", () => {
     const output = sanitizeSurrogates(input)
     expect(output.system).toBe(input.system)
     expect(output.tools).toBe(input.tools)
-    expect(output.providerOptions).toBe(input.providerOptions)
+    expect(output.native).toBe(input.native)
     expect(output.messages).not.toBe(input.messages)
 
     const clean = ai.request({ model, system: "system", tools: [tool], messages })
     expect(sanitizeRequest(clean)).toEqual(clean)
     expect(sanitizeSurrogates(clean).messages).toBe(clean.messages)
+  })
+
+  test("preserves prototype, __proto__, and own-enumerable semantics", () => {
+    const withProto = Object.defineProperty({ ok: "a\uD800" }, "__proto__", {
+      value: { nested: "b\uDC00" },
+      enumerable: true,
+      configurable: true,
+      writable: true,
+    })
+    const sanitizedProto = sanitizeSurrogates(withProto)
+    expect(Object.getPrototypeOf(sanitizedProto)).toBe(Object.prototype)
+    expect(Object.getOwnPropertyDescriptor(sanitizedProto, "__proto__")?.value).toEqual({ nested: "b\uFFFD" })
+    expect(sanitizedProto.ok).toBe("a\uFFFD")
+
+    const nullProto = Object.assign(Object.create(null), { a: "ok" })
+    const sanitizedNullProto = sanitizeSurrogates(nullProto)
+    expect(Object.getPrototypeOf(sanitizedNullProto)).toBe(Object.prototype)
+    expect(sanitizedNullProto).toEqual({ a: "ok" })
+
+    class SubArray extends Array<string> {}
+    const sub = new SubArray("a", "b")
+    const sanitizedSub = sanitizeSurrogates(sub)
+    expect(sanitizedSub).not.toBe(sub)
+    expect(sanitizedSub).toBeInstanceOf(SubArray)
+
+    const sym = Symbol("hidden")
+    const withExtra: Record<PropertyKey, unknown> = { a: "ok", b: "bad\uD800", [sym]: "skip" }
+    Object.defineProperty(withExtra, "nonEnum", { value: "skip", enumerable: false })
+    const sanitizedExtra = sanitizeSurrogates(withExtra)
+    expect(Object.getOwnPropertyNames(sanitizedExtra)).toEqual(["a", "b"])
+    expect(Object.getOwnPropertySymbols(sanitizedExtra)).toEqual([])
   })
 })

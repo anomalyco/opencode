@@ -1,6 +1,6 @@
 // P-TUI comparison (docs/testing.md): captures become H.1 cell fixtures, masked with H.2's `applyMasks`, and compared
 // cell by cell as `opencode_parity::compare` does. Requests follow H.2's P-REQ rule.
-import type { Frontend } from "@opencode/protocol/simulation"
+import type { Terminal } from "@opencode/protocol/simulation/terminal"
 import type { Deviation } from "../lib/app"
 import type { Fixture } from "../lib/cells"
 import { normalize } from "../cli/client"
@@ -13,8 +13,8 @@ const segmenter = new Intl.Segmenter()
 
 // One symbol per cell, the trailing cells of a wide grapheme "", as the H.1 format keeps them. Captures carry no
 // palette intent, so a color is plain `#rrggbbaa`.
-export function toFixture(frame: Frontend.CapturedFrame): Fixture {
-  const color = (rgba: Frontend.Color) => "#" + rgba.map((part) => part.toString(16).padStart(2, "0")).join("")
+export function toFixture(frame: Terminal.CapturedFrame): Fixture {
+  const color = (rgba: Terminal.Color) => "#" + rgba.map((part) => part.toString(16).padStart(2, "0")).join("")
   const styles = new Map<string, number>()
   const rows = frame.lines.map((line) => {
     const cells = line.spans.flatMap((span) => {

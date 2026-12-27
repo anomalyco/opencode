@@ -50,10 +50,8 @@ export const remote = (
 const invalid = (server: string, message: string) => Result.fail(new McpError.InvalidConfigError({ server, message }))
 
 /** Keeps each variant's config paired with its type. */
-export const withProtocol = (target: Target, protocol: Mcp.Protocol): Target =>
-  target.type === "local"
-    ? { ...target, config: { ...target.config, protocol } }
-    : { ...target, config: { ...target.config, protocol } }
+export const withProtocol = <T extends Target>(target: T, protocol: Mcp.Protocol): T =>
+  Object.assign({}, target, { config: { ...target.config, protocol } })
 
 /**
  * Servers that bundle their own Code Mode (Cloudflare and others) expose raw tools when dialed with ?codemode=false,
@@ -89,6 +87,12 @@ function rejectsUnknownQuery(url: URL) {
   if (url.hostname.endsWith(".googleapis.com")) return true
   // Zoho MCP gateways (zohomcp.com, zohomcp.eu, ...) return 400.
   if (/(^|\.)zohomcp\.[a-z.]+$/.test(url.hostname)) return true
+  // Dropbox MCP returns 429, which the configured-URL retry does not cover.
+  if (url.hostname === "mcp.dropbox.com") return true
+  // Wolfram AgentTools MCP treats any query string as a separate resource and returns 401.
+  if (url.hostname === "agenttools.wolfram.com") return true
+  // LaunchDarkly's hosted MCP rejects unknown query parameters with 400.
+  if (url.hostname === "mcp.launchdarkly.com") return true
   // Loopback servers run on this machine (Figma Desktop's Dev Mode MCP returns 404), so they are not hosted Code Mode servers.
   return url.hostname === "localhost" || url.hostname === "[::1]" || /^127(\.\d+){3}$/.test(url.hostname)
 }

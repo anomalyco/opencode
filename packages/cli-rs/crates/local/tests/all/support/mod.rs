@@ -4,9 +4,11 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
 pub fn ts_root() -> PathBuf {
-    std::env::var_os("OPENCODE_TS_ROOT")
+    // Strip Windows' verbatim prefix (`\\?\`), which Bun's ESM loader rejects on `import()`.
+    let root = std::env::var_os("OPENCODE_TS_ROOT")
         .map(PathBuf::from)
-        .unwrap_or_else(|| Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../..").canonicalize().unwrap())
+        .unwrap_or_else(|| Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../.."));
+    opencode_util::path::realpath(&root).unwrap_or(root)
 }
 
 pub fn available() -> bool {

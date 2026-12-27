@@ -1,4 +1,5 @@
 import { Plugin } from "@opencode/plugin/tui"
+import { inlineLatexText } from "./inline"
 import { createLatexCodeBlockRenderer } from "./markdown"
 
 export default Plugin.define({
@@ -10,5 +11,6 @@ export default Plugin.define({
     }))
     context.markdown.registerCodeBlockRenderer("latex", render)
     context.markdown.registerCodeBlockRenderer("math", render)
+    context.markdown.registerInlineMathRenderer(inlineLatexText)
   },
 })

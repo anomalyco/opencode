@@ -13,7 +13,6 @@ import {
   rankBy,
   statPeriodKey,
   statRowScope,
-  synthesizeAllTierRows,
   toStatBaseRow,
   UPSERT_CHUNK_SIZE,
   withUniqueUsersFallback,
@@ -40,6 +39,9 @@ export type ModelStatMetric = {
   inputCostMicrocents: number
   outputCostMicrocents: number
   totalCostMicrocents: number
+  requests?: number
+  avgTtfbMs?: number | null
+  avgOutputTps?: number | null
 }
 
 export declare namespace ModelStatRepo {
@@ -274,16 +276,7 @@ function modelDailyScope() {
 }
 
 export function rowsFromAggregates(aggregates: ModelStatAggregate[]) {
-  return rankRows([
-    ...synthesizeAllTierRows(
-      collapseRows(aggregates.filter((item) => item.grain === "week").map(toRow), dimensionKey),
-      dimensionKey,
-    ),
-    ...synthesizeAllTierRows(
-      collapseRows(aggregates.filter((item) => item.grain === "day").map(toRow), dimensionKey),
-      dimensionKey,
-    ),
-  ])
+  return rankRows(collapseRows(aggregates.map(toRow), dimensionKey))
 }
 
 function toRow(data: ModelStatAggregate): ModelStatRow {

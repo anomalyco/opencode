@@ -13,7 +13,8 @@ wheel events inside the transcript's viewport to the transcript.
 `focus_session` while the right pane is active, so the prompt gets the focus back the same way, and the wheel
 reaches the transcript without forwarding. The press reaches the widget under the pointer first: a click on a
 transcript button or a tab works while the right pane has the input, where TypeScript only moves the focus. The
-prompt ignores the press while the right pane is active, as its `disabled()` does.
+background work hint follows TypeScript: while the right pane is active, its click only moves the focus. The prompt
+ignores the press while the right pane is active, as its `disabled()` does.
 
 ## Reason
 

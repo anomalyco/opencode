@@ -1,6 +1,7 @@
 import { isDeepStrictEqual } from "node:util"
-import type { McpServer, SessionConfigOption } from "@agentclientprotocol/sdk"
+import type { McpServer, SessionConfigOption, SessionModeState } from "@agentclientprotocol/sdk"
 import type { OpenCodeClient, OpenCodeEvent } from "@opencode/client/effect"
+import { Goal } from "@opencode/schema/goal"
 import { Mcp } from "@opencode/schema/mcp"
 import type { Model } from "@opencode/schema/model"
 import type { Session } from "@opencode/schema/session"
@@ -8,7 +9,7 @@ import { FSUtil } from "@opencode/util/fs-util"
 import { Cause, Deferred, Effect, Exit, Queue, Ref, Scope, Stream } from "effect"
 import type { ACPCatalog, Catalog } from "./catalog"
 import { ACPClient } from "./client"
-import { availableCommands, configOptions, type Change, type Selection } from "./config-option"
+import { availableCommands, configOptions, currentMode, modeState, type Change, type Selection } from "./config-option"
 import { ACPConnection } from "./connection"
 import { ACPError } from "./error"
 
@@ -25,7 +26,10 @@ export interface Interface {
     session: Session.Info,
     cwd: string,
     mcpServers: readonly SupportedMcpServer[],
-  ) => Effect.Effect<{ readonly attached: Attached; readonly configOptions: SessionConfigOption[] }, ACPError.Failure>
+  ) => Effect.Effect<
+    { readonly attached: Attached; readonly configOptions: SessionConfigOption[]; readonly modes: SessionModeState },
+    ACPError.Failure
+  >
   readonly detach: (sessionID: string) => Effect.Effect<void>
   readonly release: (attached: Attached) => Effect.Effect<void>
   readonly require: (sessionID: string) => Effect.Effect<Attached, ACPError.SessionNotFoundError>
@@ -49,6 +53,8 @@ type McpState = {
   readonly servers: Map<string, Mcp.ServerConfig>
   readonly registered: Map<string, Mcp.ServerConfig>
 }
+
+const GoalMeta = "opencode/goal"
 
 type SelectedEvent = Extract<OpenCodeEvent, { type: "session.model.selected" | "session.agent.selected" }>
 type ForwardedEvent = Extract<OpenCodeEvent, { type: "session.renamed" | "location.shutdown" }> | SelectedEvent
@@ -97,6 +103,28 @@ export const make = Effect.fnUntraced(function* (input: {
     Effect.forkScoped,
   )
 
+  // ACP has no goal update, so each change to a session's goal is sent as `session_info_update` metadata, `null`
+  // once the goal is cleared.
+  yield* input.client
+    .rpc(Goal.Definition)
+    .events.subscribe("changed")
+    .pipe(
+      Stream.runForEach((event) => {
+        const entry = sessions.get(event.data.sessionID)
+        if (!entry) return Effect.void
+        return input.connection
+          .sessionUpdate({
+            sessionId: entry.attached.id,
+            update: { sessionUpdate: "session_info_update", _meta: { [GoalMeta]: event.data.goal } },
+          })
+          .pipe(Effect.ignore)
+      }),
+      Effect.catchCause((cause) =>
+        Cause.hasInterruptsOnly(cause) ? Effect.void : Effect.logWarning("ACP goal event stream failed", cause),
+      ),
+      Effect.forkScoped,
+    )
+
   // A Location shutdown drops the MCP servers added to it, so they are added again before the next prompt.
   const shutdown = (directory: string | undefined) => {
     const target = directory === undefined ? undefined : FSUtil.resolve(directory)
@@ -126,11 +154,19 @@ export const make = Effect.fnUntraced(function* (input: {
 
   const changed = Effect.fnUntraced(function* (attached: Attached, previous: Catalog, next: Catalog, patch: Selection) {
     const selection = yield* Ref.getAndUpdate(attached.selection, (current) => ({ ...current, ...patch }))
-    const options = configOptions(next, { ...selection, ...patch })
+    const patched = { ...selection, ...patch }
+    const options = configOptions(next, patched)
     if (!isDeepStrictEqual(options, configOptions(previous, selection))) {
       yield* input.connection.sessionUpdate({
         sessionId: attached.id,
         update: { sessionUpdate: "config_option_update", configOptions: options },
+      })
+    }
+    const mode = currentMode(next, patched)
+    if (mode !== currentMode(previous, selection)) {
+      yield* input.connection.sessionUpdate({
+        sessionId: attached.id,
+        update: { sessionUpdate: "current_mode_update", currentModeId: mode },
       })
     }
     if (!isDeepStrictEqual(next.commands, previous.commands)) yield* sendCommands(attached.id, next)
@@ -207,9 +243,11 @@ export const make = Effect.fnUntraced(function* (input: {
           ),
         )
       }).pipe(Effect.ignore, Effect.forkIn(entry.scope))
+      const selection = yield* Ref.get(entry.attached.selection)
       return {
         attached: entry.attached,
-        configOptions: configOptions(current, yield* Ref.get(entry.attached.selection)),
+        configOptions: configOptions(current, selection),
+        modes: modeState(current, selection),
       }
     }),
     detach: Effect.fn("cli.acp.sessions.detach")(function* (sessionID) {

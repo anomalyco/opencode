@@ -10,6 +10,7 @@ import { Permission } from "../../permission.js"
 const EventType = Schema.Struct({
   server: Schema.String,
   event: Schema.String,
+  title: Schema.optional(Schema.String),
   description: Schema.optional(Schema.String),
   args: Schema.optional(
     Schema.Record(Schema.String, Schema.Unknown).annotate({ description: "JSON Schema of the trigger's args" }),
@@ -31,7 +32,7 @@ export const Plugin = {
       .transform((editor) => {
         editor.add({
           name: "list_mcp_events",
-          options: { namespace: "opencode", codemode: true },
+          options: { namespace: "opencode", codemode: { idempotent: true } },
           description: "List the events an MCP server sends. Use one as an automation's event trigger.",
           input: Schema.Struct({
             server: Schema.String.annotate({ description: "MCP server name as configured" }),
@@ -51,13 +52,16 @@ export const Plugin = {
                 return yield* new ToolFailure({
                   message: `MCP server "${input.server}" is not connected or sends no events`,
                 })
-              // Automations can only use events the server pushes.
-              const types = (yield* events.list()).filter((type) => type.delivery?.includes("push"))
+              // Automations prefer push and fall back to poll; webhook-only events need an external callback.
+              const types = (yield* events.list()).filter((type) =>
+                type.delivery.some((mode) => mode === "push" || mode === "poll"),
+              )
               return {
                 output: {
                   events: types.map((type) => ({
                     server: input.server,
                     event: type.name,
+                    title: type.title,
                     description: type.description,
                     args: type.inputSchema,
                     data: type.payloadSchema,
