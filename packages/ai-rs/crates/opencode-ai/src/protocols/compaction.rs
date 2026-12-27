@@ -366,6 +366,7 @@ async fn send_endpoint_compaction(
         http_req.set_header(k.clone(), v.clone());
     }
     http_req.body = Some(Bytes::from(bytes));
+    http_req.apply_encoding(merged_http.encoding)?;
     request
         .model
         .auth()
@@ -774,6 +775,7 @@ async fn execute_trigger_compaction(
         ))
     })?;
     http_req.body = Some(Bytes::from(bytes));
+    http_req.apply_encoding(merged_http.encoding)?;
     request
         .model
         .auth()
