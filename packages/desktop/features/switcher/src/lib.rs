@@ -52,7 +52,7 @@ pub use poll::{fetch_live_find, poll};
 pub use project::{ProjectSwitcher, ProjectSwitcherHost};
 pub use quick_open::{RECENT_PROJECTS, open_quick_open};
 pub use search_index::{
-    Scope, SessionSearch, find_sessions, is_building as session_search_building, poll as poll_session_search, rest as rest_session_search, search_session,
+    Scope, SessionSearch, SessionSearchHost, find_sessions, is_building as session_search_building, poll as poll_session_search, rest as rest_session_search, search_session,
 };
 pub use servers::{RemoteSeed, SharedRemoteSeed};
 pub use session_index::parse_session_id;

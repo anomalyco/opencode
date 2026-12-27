@@ -9,7 +9,9 @@ use super::super::effects::PollGuard;
 use super::super::hold::RpcWake;
 use super::super::idle_prune::IdleSweepState;
 use super::super::reconcile::session_running_on;
-use super::super::session::is_idle_evictable;
+use super::super::session::{
+    MAX_ACTIVE_DIAGNOSTICS_BYTES, diagnostics_bytes, is_diagnostics_evictable, is_idle_evictable,
+};
 use super::super::super::host::BrowserRpcHost;
 use super::super::{BrowserRpcState, WorkerMsg};
 use super::{
@@ -52,9 +54,12 @@ pub(in super::super) fn carry_forward_cdp_rpc_ver(
         st.tabs_sync_stamp.set(Some(ts));
     }
     if pure_cdp {
-        if let Some((ver, summary)) = st.session_summary.get()
+        if let Some((ver, mut summary)) = st.session_summary.get()
             && ver == pre_rpc_ver
         {
+            summary.set_diagnostics_over_cap(
+                diagnostics_bytes(&st.sessions) > MAX_ACTIVE_DIAGNOSTICS_BYTES,
+            );
             st.session_summary.set(Some((post_rpc_ver, summary)));
         }
         if let Some((mut hs, wake)) = st.holds_quiet_cache.get()
@@ -206,7 +211,9 @@ pub(in super::super) fn step4_quiet(
         return None;
     }
     let mut earliest_wake = summary.earliest_deadline;
-    if summary.captures_over_cap() {
+    let captures_over = summary.captures_over_cap();
+    let diag_over = summary.diagnostics_over_cap();
+    if captures_over || diag_over {
         let active_server = app.active_server();
         let active_root = app.active_session_id().map(|sid| app.panel_root(sid));
         let is_protected = |srv: &opencode_kit::servers::ServerKey, sid: &str| {
@@ -216,15 +223,21 @@ pub(in super::super) fn step4_quiet(
                 session_running_on(app, srv, sid)
             }
         };
-        let any_evictable = st
-            .preserved_captures
-            .iter()
-            .any(|((srv, sid), e)| !e.captures.is_empty() && !is_protected(srv, sid))
-            || st
+        let any_evictable_capture = captures_over
+            && (st
+                .preserved_captures
+                .iter()
+                .any(|((srv, sid), e)| !e.captures.is_empty() && !is_protected(srv, sid))
+                || st
+                    .sessions
+                    .iter()
+                    .any(|((srv, sid), att)| is_idle_evictable(att) && !is_protected(srv, sid)));
+        let any_evictable_diag = diag_over
+            && st
                 .sessions
                 .iter()
-                .any(|((srv, sid), att)| is_idle_evictable(att) && !is_protected(srv, sid));
-        if any_evictable {
+                .any(|((srv, sid), att)| is_diagnostics_evictable(att) && !is_protected(srv, sid));
+        if any_evictable_capture || any_evictable_diag {
             return None;
         }
     }

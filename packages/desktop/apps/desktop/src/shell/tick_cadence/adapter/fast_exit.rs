@@ -110,6 +110,10 @@ fn fast_channels_clean(s: &App) -> bool {
     {
         return false;
     }
+    #[cfg(not(target_arch = "wasm32"))]
+    if crate::updater::has_pending_wake() {
+        return false;
+    }
     #[cfg(target_arch = "wasm32")]
     if !crate::updater::web_updater_is_idle(s) {
         return false;

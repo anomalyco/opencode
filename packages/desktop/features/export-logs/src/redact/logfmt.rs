@@ -8,9 +8,9 @@ use std::borrow::Cow;
 
 use serde_json::Value;
 
+use super::keys::KeyWords;
 use super::{
-    Redactor, is_session_id_words, next_char_len, secrets, sensitive_key_placeholder,
-    split_key_words,
+    Redactor, is_session_id_words, next_char_len, secrets, sensitive_key_str_placeholder,
 };
 
 const MAX_INLINE_JSON_BYTES: usize = 256 * 1024;
@@ -75,7 +75,7 @@ fn redact_log_line(redactor: &Redactor, line: &str, out: &mut String) {
             match scan_logfmt_quoted(bytes, i) {
                 QuoteScan::Matched(tok) => {
                     if plain_from < i {
-                        out.push_str(&redactor.redact_str(&line[plain_from..i]));
+                        out.push_str(&redactor.redact_cow(&line[plain_from..i]));
                     }
                     let key = &line[tok.key_start..tok.key_end];
                     let raw_val = &line[tok.val_start..tok.val_end];
@@ -90,13 +90,16 @@ fn redact_log_line(redactor: &Redactor, line: &str, out: &mut String) {
                     continue;
                 }
                 QuoteScan::Unterminated => break,
-                QuoteScan::NotQuotedKey => {}
+                QuoteScan::NotQuotedKey(next) => {
+                    i = next;
+                    continue;
+                }
             }
         }
         i += next_char_len(bytes, i);
     }
     if plain_from < line.len() {
-        out.push_str(&redactor.redact_str(&line[plain_from..]));
+        out.push_str(&redactor.redact_cow(&line[plain_from..]));
     }
 }
 
@@ -109,7 +112,7 @@ struct LogfmtToken {
 }
 
 enum QuoteScan {
-    NotQuotedKey,
+    NotQuotedKey(usize),
     Matched(LogfmtToken),
     Unterminated,
 }
@@ -121,7 +124,7 @@ fn scan_logfmt_quoted(bytes: &[u8], start: usize) -> QuoteScan {
         key_end += 1;
     }
     if key_end == start || bytes.get(key_end) != Some(&b'=') || bytes.get(key_end + 1) != Some(&b'"') {
-        return QuoteScan::NotQuotedKey;
+        return QuoteScan::NotQuotedKey(key_end);
     }
     let val_start = key_end + 2;
     let mut p = val_start;
@@ -144,45 +147,42 @@ fn scan_logfmt_quoted(bytes: &[u8], start: usize) -> QuoteScan {
     QuoteScan::Unterminated
 }
 
-fn redact_logfmt_value(redactor: &Redactor, key: &str, unescaped: &str) -> String {
-    let words = split_key_words(key);
-    let last = words.last().map_or("", String::as_str);
+fn redact_logfmt_value<'a>(redactor: &Redactor, key: &str, unescaped: &'a str) -> Cow<'a, str> {
+    let words = KeyWords::parse(key);
 
     // For payload/error/body/data keys carrying JSON (or prefixed JSON like `HTTP 400: {...}`),
     // parse and run `redact_json` so nested `content`/`text`/`prompt`/`body`/secrets/paths are
     // scrubbed while preserving error codes and non-sensitive structure.
-    let is_json_container_key = matches!(
-        last,
-        "error" | "err" | "payload" | "body" | "data" | "response" | "event" | "detail" | "details"
-            | "context" | "meta" | "msg" | "message"
-    );
+    let is_json_container_key = words.last_eq_any(&[
+        "error", "err", "payload", "body", "data", "response", "event", "detail", "details",
+        "context", "meta", "msg", "message",
+    ]);
 
     if is_json_container_key
         && let Some(scrubbed) = try_redact_embedded_json(redactor, unescaped)
     {
-        return scrubbed;
+        return Cow::Owned(scrubbed);
     }
 
     if is_session_id_words(&words) {
-        return redactor.pseudonymize_session(unescaped);
+        return Cow::Owned(redactor.pseudonymize_session(unescaped));
     }
 
-    if let Some(placeholder) = sensitive_key_placeholder(key, &Value::String(unescaped.to_owned()))
-    {
-        return placeholder.to_owned();
+    if let Some(placeholder) = sensitive_key_str_placeholder(&words, unescaped) {
+        return Cow::Borrowed(placeholder);
     }
 
-    if matches!(last, "args" | "argv")
+    if words.last_eq_any(&["args", "argv"])
         && let Some(scrubbed) = try_redact_argv_json(redactor, unescaped)
     {
-        return scrubbed;
+        return Cow::Owned(scrubbed);
     }
 
     if let Some(scrubbed) = try_redact_embedded_json(redactor, unescaped) {
-        return scrubbed;
+        return Cow::Owned(scrubbed);
     }
 
-    redactor.redact_str(unescaped)
+    redactor.redact_cow(unescaped)
 }
 
 #[derive(Clone, Copy)]
@@ -227,8 +227,7 @@ pub(super) fn redact_argv_array(redactor: &Redactor, items: &mut [Value]) {
                 ArgvEffect::KeepFlag => {}
                 ArgvEffect::Replace(replacement) => *s = replacement.into_owned(),
                 ArgvEffect::RedactText => {
-                    let cleaned = redactor.redact_str(s);
-                    if cleaned != *s {
+                    if let Cow::Owned(cleaned) = redactor.redact_cow(s) {
                         *s = cleaned;
                     }
                 }
@@ -383,15 +382,15 @@ fn try_redact_embedded_json(redactor: &Redactor, text: &str) -> Option<String> {
     redactor.redact_json(&mut val);
     let serialized = serde_json::to_string(&val).ok()?;
     let mut rebuilt = String::with_capacity(text.len());
-    rebuilt.push_str(&redactor.redact_str(&text[..open]));
+    rebuilt.push_str(&redactor.redact_cow(&text[..open]));
     rebuilt.push_str(&serialized);
-    rebuilt.push_str(&redactor.redact_str(&text[close + 1..]));
+    rebuilt.push_str(&redactor.redact_cow(&text[close + 1..]));
     Some(rebuilt)
 }
 
-fn unescape_logfmt(raw: &str) -> String {
-    if !raw.contains('\\') {
-        return raw.to_owned();
+fn unescape_logfmt(raw: &str) -> Cow<'_, str> {
+    if !raw.as_bytes().contains(&b'\\') {
+        return Cow::Borrowed(raw);
     }
     let bytes = raw.as_bytes();
     let mut out = String::with_capacity(raw.len());
@@ -436,7 +435,7 @@ fn unescape_logfmt(raw: &str) -> String {
         out.push_str(&raw[i..i + step]);
         i += step;
     }
-    out
+    Cow::Owned(out)
 }
 
 fn push_escaped_logfmt(clean: &str, out: &mut String) {

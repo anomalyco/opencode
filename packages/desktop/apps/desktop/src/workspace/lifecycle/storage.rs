@@ -15,15 +15,20 @@
 #[cfg(not(target_arch = "wasm32"))]
 mod json_writer;
 mod notice;
-mod queued;
+#[cfg(not(target_arch = "wasm32"))] mod queued;
+// Dispatches `ready` with the open `Storage`; `booting` is stripped on `wasm32` (always `Ready`/`Memory`).
+#[cfg(not(target_arch = "wasm32"))] macro_rules! with_phase { ($ready:expr, $booting:expr $(,)?) => { $crate::workspace::lifecycle::storage::with($ready, $booting) }; }
+#[cfg(target_arch = "wasm32")] macro_rules! with_phase { ($ready:expr, $_booting:expr $(,)?) => { $crate::workspace::lifecycle::storage::with($ready) }; }
 mod tabs;
 
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Condvar, Mutex, MutexGuard};
+#[cfg(not(target_arch = "wasm32"))] use std::sync::Condvar;
+use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
-use opencode_storage::{AppStorage, BootPacket, FlushReason, ImportGroup, Lookup, Opening, PluginRecord, Storage, StorageConfig};
+#[cfg(not(target_arch = "wasm32"))] use opencode_storage::Opening;
+use opencode_storage::{AppStorage, BootPacket, FlushReason, ImportGroup, Lookup, PluginRecord, Storage, StorageConfig};
 use rune::Waker;
 use serde_json::Value;
 
@@ -31,7 +36,7 @@ use serde_json::Value;
 pub use self::notice::drafts_replayed;
 pub use self::notice::{Notice, seed_deferred, take_notice};
 use self::notice::{BootNoticeEvent, Opened, told};
-use self::queued::{Queued, StorageTask};
+#[cfg(not(target_arch = "wasm32"))] use self::queued::{Queued, StorageTask};
 #[cfg(target_arch = "wasm32")]
 pub use self::tabs::forget_web_window;
 #[cfg(not(target_arch = "wasm32"))]
@@ -43,31 +48,33 @@ enum Phase {
     /// Nothing opened: a run that keeps its state in memory (headless, fixtures, stories).
     Memory(Storage),
     /// `main` started the open; stage A hasn't been taken yet.
-    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
-    Opening { opening: Opening },
+    #[cfg(not(target_arch = "wasm32"))] Opening { opening: Opening },
     /// The first frames are built from `boot`; stage B still runs on the open's thread.
-    Booted { boot: Arc<BootPacket>, opening: Opening, queued: Queued },
+    #[cfg(not(target_arch = "wasm32"))] Booted { boot: Arc<BootPacket>, opening: Opening, queued: Queued },
     /// The first window presented: a helper thread waits for stage B.
-    Joining { boot: Arc<BootPacket>, queued: Queued },
+    #[cfg(not(target_arch = "wasm32"))] Joining { boot: Arc<BootPacket>, queued: Queued },
     /// Stage B was done when a read the boot packet couldn't answer needed it, before the first
     /// frame: everything reads from it, and what waits for the first frame (the import's file
     /// moves, the seed) still waits. The boot packet stays until then for what the first frame
     /// draws from it alone (the shown sessions' previews).
-    Early { storage: Storage, boot: Arc<BootPacket> },
+    #[cfg(not(target_arch = "wasm32"))] Early { storage: Storage, boot: Arc<BootPacket> },
     Ready(Storage),
 }
 
 impl Phase {
-    fn storage(&self) -> Option<&Storage> {
-        match self { Self::Ready(s) | Self::Early { storage: s, .. } | Self::Memory(s) => Some(s), _ => None }
-    }
+    #[cfg(not(target_arch = "wasm32"))]
+    fn storage(&self) -> Option<&Storage> { match self { Self::Ready(s) | Self::Early { storage: s, .. } | Self::Memory(s) => Some(s), _ => None } }
+    #[cfg(target_arch = "wasm32")]
+    fn storage(&self) -> Option<&Storage> { match self { Self::Ready(s) | Self::Memory(s) => Some(s) } }
 
-    fn disk_storage(&self) -> Option<&Storage> {
-        match self { Self::Ready(s) | Self::Early { storage: s, .. } => Some(s), _ => None }
-    }
+    #[cfg(not(target_arch = "wasm32"))]
+    fn disk_storage(&self) -> Option<&Storage> { match self { Self::Ready(s) | Self::Early { storage: s, .. } => Some(s), _ => None } }
+    #[cfg(target_arch = "wasm32")]
+    fn disk_storage(&self) -> Option<&Storage> { match self { Self::Ready(s) => Some(s), Self::Memory(_) => None } }
 }
 
 /// What the phase machine asks for.
+#[cfg(not(target_arch = "wasm32"))]
 enum Effect {
     /// Wait for stage B on a thread of its own, then [`Event::Joined`].
     Join(Opening),
@@ -80,8 +87,10 @@ enum Effect {
 }
 
 /// Whether the first frame was presented when the storage was adopted.
+#[cfg(not(target_arch = "wasm32"))]
 enum Frame { Presented, Pending }
 
+#[cfg(not(target_arch = "wasm32"))]
 enum Event {
     /// A read or write before the first frame wants the packet.
     TakeBoot,
@@ -100,6 +109,7 @@ enum Event {
 pub const DEV: &str = "rune.dev";
 
 static PHASE: Mutex<Option<Phase>> = Mutex::new(None);
+#[cfg(not(target_arch = "wasm32"))]
 static READY: Condvar = Condvar::new();
 /// Lock-free mirror of [`is_ready`], starting `true` while [`PHASE`] is `None` (matching
 /// `is_none_or` semantics) and updated with `Release` on every `PHASE` and `wasm32` `docs_index`
@@ -115,6 +125,7 @@ static BOOT_BYTES: std::sync::OnceLock<(usize, usize)> = std::sync::OnceLock::ne
 #[cfg(not(target_arch = "wasm32"))]
 static BOOT_WRITES_DRAINED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
+#[cfg(not(target_arch = "wasm32"))]
 fn step(phase: Phase, event: Event) -> (Phase, Option<Effect>) {
     match (phase, event) {
         (Phase::Opening { opening }, Event::TakeBoot | Event::Presented) => {
@@ -174,12 +185,14 @@ fn ready_storage() -> Option<Storage> {
     guard.as_ref().and_then(Phase::disk_storage).cloned()
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn notify_presented(storage: Storage) {
     storage.first_frame_presented(Some(Box::new(wake_all)));
     wake_all();
 }
 
 /// Runs the machine on `event` and carries out what it asks.
+#[cfg(not(target_arch = "wasm32"))]
 fn send(event: Event) {
     let (effect, left_joining) = {
         let mut guard = lock();
@@ -196,7 +209,6 @@ fn send(event: Event) {
             told().boot.step(BootNoticeEvent::Adopted { opened: was_opened, held_by_another_copy });
             queued.apply_rows(storage);
         }
-        #[cfg(not(target_arch = "wasm32"))]
         if let Phase::Booted { boot, .. } = &next { BOOT_BYTES.get_or_init(|| (boot.len(), boot.plugin_bytes())); }
         set_phase(&mut guard, next);
         (effect, left_joining)
@@ -214,7 +226,6 @@ fn send(event: Event) {
         Some(Effect::Adopt(storage, queued, _, frame)) => {
             let notify = NotifyReady;
             queued.apply_later(&storage);
-            #[cfg(not(target_arch = "wasm32"))]
             BOOT_WRITES_DRAINED.store(true, std::sync::atomic::Ordering::Release);
             drop(notify);
             if matches!(frame, Frame::Presented) { notify_presented(storage); }
@@ -224,19 +235,11 @@ fn send(event: Event) {
     }
 }
 
-struct NotifyReady;
+#[cfg(not(target_arch = "wasm32"))] struct NotifyReady;
+#[cfg(not(target_arch = "wasm32"))] impl Drop for NotifyReady { fn drop(&mut self) { READY.notify_all(); } }
 
-impl Drop for NotifyReady {
-    fn drop(&mut self) {
-        READY.notify_all();
-    }
-}
-
-struct JoinGuard {
-    delivered: bool,
-}
-
-impl Drop for JoinGuard {
+#[cfg(not(target_arch = "wasm32"))] struct JoinGuard { delivered: bool }
+#[cfg(not(target_arch = "wasm32"))] impl Drop for JoinGuard {
     fn drop(&mut self) {
         if !self.delivered {
             eprintln!("opencode-storage: join thread exited before delivering storage");
@@ -246,8 +249,8 @@ impl Drop for JoinGuard {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn joined(opening: Opening) {
-    #[cfg(not(target_arch = "wasm32"))]
     procwatch::alloc::tag_thread("desktop.storage");
     let mut guard = JoinGuard { delivered: false };
     let (storage, report) = opening.storage();
@@ -320,18 +323,22 @@ fn config() -> Option<StorageConfig> {
 }
 
 /// The first window presented its first frame: stage B is joined off the UI thread.
+#[cfg(not(target_arch = "wasm32"))]
 pub fn presented() {
     send(Event::TakeBoot);
     send(Event::Presented);
 }
+#[cfg(target_arch = "wasm32")] pub fn presented() {}
 
 /// Joins stage B synchronously for non-realtime headless runs (which have no `on_ready` hook to
 /// call [`presented`]), so `with_storage` tasks (`start_later`) never strand until process exit.
+#[cfg(not(target_arch = "wasm32"))]
 pub fn join_for_headless() {
     presented();
     let guard = lock();
     READY.wait_timeout_while(guard, Duration::from_secs(5), |g| matches!(g, Some(Phase::Joining { .. }))).ok();
 }
+#[cfg(target_arch = "wasm32")] pub fn join_for_headless() {}
 
 /// Window `waker` is woken once the storage is ready (at once when it is).
 pub fn on_ready(waker: Waker) {
@@ -350,11 +357,13 @@ pub fn is_ready() -> bool {
     DOCS_INDEX_READY.load(Ordering::Acquire)
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 enum PhaseAccess {
     Ready(Storage),
     Booting(MutexGuard<'static, Option<Phase>>),
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 #[inline(never)]
 fn acquire_phase() -> PhaseAccess {
     let mut guard = lock();
@@ -378,6 +387,7 @@ fn acquire_phase() -> PhaseAccess {
     PhaseAccess::Booting(guard)
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 #[inline(never)]
 fn booting_parts(phase: &mut Option<Phase>) -> (&BootPacket, &mut Queued) {
     match phase {
@@ -386,7 +396,18 @@ fn booting_parts(phase: &mut Option<Phase>) -> (&BootPacket, &mut Queued) {
     }
 }
 
-/// Runs `f` with the storage when it's ready; otherwise with the boot packet and the queue.
+#[cfg(target_arch = "wasm32")]
+#[inline(never)]
+fn acquire_storage() -> Storage {
+    let mut guard = lock();
+    if let Some(phase) = guard.as_ref() { return match phase { Phase::Ready(s) | Phase::Memory(s) => s.clone() }; }
+    let s = Storage::memory();
+    set_phase(&mut guard, Phase::Memory(s.clone()));
+    s
+}
+
+/// Runs `ready` with the storage when it's ready; otherwise with the boot packet and the queue.
+#[cfg(not(target_arch = "wasm32"))]
 #[inline]
 fn with<R>(ready: impl FnOnce(&Storage) -> R, booting: impl FnOnce(&BootPacket, &mut Queued) -> R) -> R {
     match acquire_phase() {
@@ -398,6 +419,10 @@ fn with<R>(ready: impl FnOnce(&Storage) -> R, booting: impl FnOnce(&BootPacket, 
     }
 }
 
+#[cfg(target_arch = "wasm32")]
+#[inline]
+fn with<R>(ready: impl FnOnce(&Storage) -> R) -> R { ready(&acquire_storage()) }
+
 /// A `state` value (JSON text): `name` is Desktop's storage name (`opencode.global.dat`, a
 /// window's `opencode.window.<id>.dat`, `plugin.file`), `key` its key.
 pub fn text(name: &str, key: &str) -> Option<Arc<str>> {
@@ -405,14 +430,14 @@ pub fn text(name: &str, key: &str) -> Option<Arc<str>> {
     if let Some(pending) = json_writer::pending_text(name, key) {
         return Some(pending);
     }
-    with(|s| s.state().text(name, key), |boot, queued| queued.current_state(boot, name, key))
+    with_phase!(|s| s.state().text(name, key), |boot, queued| queued.current_state(boot, name, key))
 }
 
 /// Reads the latest committed backing-storage text directly on `wasm32` (`localStorage`), so
 /// concurrent browser tabs merge rather than clobber incremental writes.
 #[cfg(target_arch = "wasm32")]
 pub fn text_fresh(name: &str, key: &str) -> Option<Arc<str>> {
-    with(|s| s.state().text_fresh(name, key), |boot, queued| queued.current_state(boot, name, key))
+    with(|s| s.state().text_fresh(name, key))
 }
 
 pub fn json(name: &str, key: &str) -> Option<Value> {
@@ -438,7 +463,7 @@ pub fn json_cold(name: &str, key: &str) -> ColdJson {
     if let Some(pending) = json_writer::pending_json(name, key) {
         return ColdJson::Present(pending);
     }
-    let cold = with(
+    let cold = with_phase!(
         |s| s.state().read_cold(name, key),
         |boot, queued| match queued.current_state(boot, name, key) {
             Some(v) => opencode_storage::ColdRead::Present(v),
@@ -516,7 +541,7 @@ fn put(name: &str, key: &str, value: Option<Arc<str>>) {
 }
 
 fn put_raw(name: &str, key: &str, value: Option<Arc<str>>) {
-    with(
+    with_phase!(
         |s| match &value {
             Some(v) => { s.state().set(name, key, v.clone()); }
             None => { s.state().delete(name, key); }
@@ -542,7 +567,7 @@ fn flush_ready_nonblocking(reason: FlushReason) {
 pub fn keys(name: &str) -> Option<Vec<String>> {
     #[cfg(not(target_arch = "wasm32"))]
     let _ = json_writer::drain();
-    with(|s| s.state().keys(name), |_, _| None)
+    with_phase!(|s| s.state().keys(name), |_, _| None)
 }
 
 /// Every row of a namespace the first frame doesn't draw (`plugin.terminal`); none until it's loaded
@@ -550,7 +575,7 @@ pub fn keys(name: &str) -> Option<Vec<String>> {
 pub fn items(name: &str) -> Option<Vec<(String, Arc<str>)>> {
     #[cfg(not(target_arch = "wasm32"))]
     let _ = json_writer::drain();
-    with(|s| s.state().items(name), |_, _| None)
+    with_phase!(|s| s.state().items(name), |_, _| None)
 }
 
 /// Whether this run keeps its state in memory by design (headless, fixtures): everything is there.
@@ -560,13 +585,13 @@ pub fn in_memory() -> bool {
 }
 
 /// Whether every row key of namespace `name` is in memory (never before stage B).
-pub fn is_loaded(name: &str) -> bool { with(|s| s.state().is_loaded(name), |_, _| false) }
+pub fn is_loaded(name: &str) -> bool { with_phase!(|s| s.state().is_loaded(name), |_, _| false) }
 
 /// Whether `name` is loaded with one or more cold rows evicted to `StateVal::Stored`.
-pub fn has_evicted_state(name: &str) -> bool { with(|s| s.state().has_evicted(name), |_, _| false) }
+pub fn has_evicted_state(name: &str) -> bool { with_phase!(|s| s.state().has_evicted(name), |_, _| false) }
 
 /// Whether a `LoadState` request for `name` is currently in flight.
-pub fn is_loading_state(name: &str) -> bool { with(|s| s.state().is_loading(name), |_, _| false) }
+pub fn is_loading_state(name: &str) -> bool { with_phase!(|s| s.state().is_loading(name), |_, _| false) }
 
 /// A plugin's value (a `plugin.<id>` row): from memory, or before stage B from the boot packet;
 /// `Pending` when neither has it yet (a namespace not loaded, a value too large for the record).
@@ -575,7 +600,7 @@ pub fn plugin_value(name: &str, key: &str) -> Lookup {
     if let Some(pending) = json_writer::pending_text(name, key) {
         return Lookup::Ready(Some(pending));
     }
-    with(
+    with_phase!(
         |s| s.state().get(name, key),
         |boot, queued| queued.state(name, key).map_or_else(|| boot.plugin_value(name, key), Lookup::Ready),
     )
@@ -584,15 +609,18 @@ pub fn plugin_value(name: &str, key: &str) -> Lookup {
 /// A read the boot packet can't answer wants stage B: adopted now if the open has finished,
 /// never waited for. Whether the storage is in memory now.
 pub fn need() -> bool {
+    #[cfg(not(target_arch = "wasm32"))]
     if !is_ready() { send(Event::TakeBoot); send(Event::Need); }
     is_ready()
 }
 
 /// The boot packet, while the first frames are built from it.
+#[cfg(not(target_arch = "wasm32"))]
 pub fn boot_packet() -> Option<Arc<BootPacket>> {
     let guard = lock();
     match &*guard { Some(Phase::Booted { boot, .. } | Phase::Joining { boot, .. }) => Some(boot.clone()), _ => None }
 }
+#[cfg(target_arch = "wasm32")] pub fn boot_packet() -> Option<Arc<BootPacket>> { None }
 
 /// The boot packet's bytes and, of them, the plugin values'.
 #[cfg(not(target_arch = "wasm32"))]
@@ -601,7 +629,7 @@ pub fn boot_bytes() -> Option<(usize, usize)> { BOOT_BYTES.get().copied() }
 /// Every plugin's enabled override and trusted files: from memory, or the boot packet when it
 /// knows them; none until stage B when it doesn't (the plugin files weren't imported yet).
 pub fn plugin_records() -> Option<(BTreeMap<String, bool>, BTreeMap<String, String>)> {
-    with(
+    with_phase!(
         |s| Some((s.plugins().overrides().into_iter().collect(), s.plugins().trusted_all().into_iter().collect())),
         |boot, _| boot.plugins_covered().then(|| (boot.plugins().map(|(id, on)| (id.to_owned(), on)).collect(), boot.trusted().map(|(id, sha)| (id.to_owned(), sha.to_owned())).collect())),
     )
@@ -626,13 +654,16 @@ pub fn load_state(names: Vec<String>, done: Box<dyn FnOnce() + Send>) {
 /// Runs `f` with the storage: now when it's ready, else once it is, after the writes made
 /// meanwhile and in the order asked. For the stores that live only in the database (the
 /// outbox's rows), never read before the first frame.
+#[cfg(not(target_arch = "wasm32"))]
 pub fn with_storage(f: impl FnOnce(&Storage) + Send + 'static) {
     let f: std::cell::Cell<Option<StorageTask>> = std::cell::Cell::new(Some(Box::new(f)));
     with(|s| { if let Some(f) = f.take() { f(s); } }, |_, queued| queued.later.extend(f.take()));
 }
+#[cfg(target_arch = "wasm32")] pub fn with_storage(f: impl FnOnce(&Storage) + Send + 'static) { f(&acquire_storage()); }
 
 /// The session preview the boot packet holds for `session` on `server` (each window's shown
 /// session, before the storage is ready): its `updated_at` and bytes.
+#[cfg(not(target_arch = "wasm32"))]
 pub fn boot_preview(server: &str, session: &str) -> Option<(i64, Vec<u8>)> {
     // Stage B may be in hand before the first frame (`Early`): the packet still answers for it.
     let early = {
@@ -644,26 +675,25 @@ pub fn boot_preview(server: &str, session: &str) -> Option<(i64, Vec<u8>)> {
     }
     with(|_| None, |boot, _| boot.preview(server, session).map(|(at, b)| (at, b.to_vec())))
 }
+#[cfg(target_arch = "wasm32")] pub fn boot_preview(_server: &str, _session: &str) -> Option<(i64, Vec<u8>)> { None }
 
 /// Keeps session `session`'s first-screen preview (written behind; unchanged writes nothing).
 pub fn set_preview(server: &str, session: &str, value: Option<(i64, Arc<[u8]>)>) {
-    with(|s| s.previews().set(server, session, value.clone()), |_, queued| queued.previews.push((server.to_owned(), session.to_owned(), value.clone())));
+    with_phase!(|s| s.previews().set(server, session, value.clone()), |_, queued| queued.previews.push((server.to_owned(), session.to_owned(), value.clone())));
 }
 
 /// Maximum time `flush` waits for an in-flight stage-B storage join during quit.
+#[cfg(not(target_arch = "wasm32"))]
 const QUIT_JOIN_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// Drains pending off-UI JSON writes and, on shutdown reasons, transitions and waits for any
 /// in-flight stage-B storage join before returning the ready backing storage (if any).
+#[cfg(not(target_arch = "wasm32"))]
 fn prepare_flush(reason: FlushReason, wait: bool) -> Option<Storage> {
     let is_shutdown = matches!(reason, FlushReason::Quit | FlushReason::SessionEnd | FlushReason::UpdateRestart);
-    #[cfg(target_arch = "wasm32")]
-    let _ = wait;
-    #[cfg(not(target_arch = "wasm32"))]
     if !wait && !is_shutdown && json_writer::enqueue_flush(reason) {
         return None;
     }
-    #[cfg(not(target_arch = "wasm32"))]
     if is_shutdown || wait {
         json_writer::drain_or_flush_sync();
     } else {
@@ -684,16 +714,21 @@ fn prepare_flush(reason: FlushReason, wait: bool) -> Option<Storage> {
         // Release `PHASE` before draining to keep `PENDING -> PHASE` lock ordering and avoid
         // self-deadlocking in `commit_if_current` -> `put_raw`.
         drop(guard);
-        #[cfg(not(target_arch = "wasm32"))]
         json_writer::drain_or_flush_sync();
     }
     ready_storage()
 }
 
 /// Lands every queued write. `wait`: block until it's durable (close, quit, session end), else
-/// ask the writer and go on (a window hidden).
+/// ask the writer and go on (a window hidden, or an update restart whose `<db>-handoff` write
+/// waits for `close_with`).
 pub fn flush(reason: FlushReason, wait: bool) {
-    let Some(storage) = prepare_flush(reason, wait) else { return };
+    #[cfg(not(target_arch = "wasm32"))] let Some(storage) = prepare_flush(reason, wait) else { return };
+    #[cfg(target_arch = "wasm32")] let Some(storage) = ready_storage() else { return };
+    if !wait && reason == FlushReason::UpdateRestart {
+        storage.flush_deferred_async(reason);
+        return;
+    }
     storage.flush(reason, if wait { Duration::from_secs(2) } else { Duration::ZERO });
 }
 

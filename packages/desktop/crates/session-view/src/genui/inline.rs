@@ -5,6 +5,7 @@ use std::marker::PhantomData;
 use std::ops::Range;
 
 use rune::{Color, El, TextStyle, col, text};
+#[cfg(not(target_arch = "wasm32"))]
 use rune_kit::markdown;
 use rune_parts::Node;
 use rune_parts::view::{PartsResolver, outline as draw};
@@ -61,8 +62,14 @@ pub fn pieces<'a>(body: &'a str, src_at: usize, nodes: &[Node]) -> Vec<(usize, &
 }
 
 /// Matches of `query` in one part's words, as they draw.
-pub(super) fn find(words: &str, query: &str) -> Vec<Vec<Range<usize>>> {
-    markdown::find_with(words, query, super::folded(), crate::style::REPLY_DIALECT)
+pub(super) fn find(
+    words: &str,
+    query: &str,
+    #[cfg(target_arch = "wasm32")] find_md: super::MarkdownFindFn,
+) -> Vec<Vec<Range<usize>>> {
+    #[cfg(not(target_arch = "wasm32"))]
+    let find_md = markdown::find_with;
+    find_md(words, query, super::folded(), crate::style::REPLY_DIALECT)
 }
 
 /// Words that need Markdown to draw as written; the rest draw as plain text, which is cheaper.

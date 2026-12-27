@@ -7,7 +7,7 @@ use opencode_plugin_runtime::bindings::{
 };
 use opencode_plugin_spec as spec;
 
-use opencode_plugin_runtime::js::{Completer, Data, HostCtx, JsError, JsResult, bytes_of, json_to_data, map};
+use opencode_plugin_runtime::js::{Completer, Data, HostCtx, JsError, JsResult, bytes_of, json_into_data, map};
 
 const MAX_HTTP_TEXT_BYTES: u64 = 16 << 20;
 const MAX_HTTP_BINARY_BYTES: u64 = 64 << 20;
@@ -276,7 +276,7 @@ fn complete_http_response(sent: Result<HttpResp, String>, is_bytes: bool, done: 
                     ("ok", Data::Bool((200..300).contains(&status))),
                     ("status", Data::Integer(i64::from(status))),
                     ("headers", Data::Map(headers)),
-                    ("json", json.as_ref().map_or(Data::Nil, json_to_data)),
+                    ("json", json.map_or(Data::Nil, json_into_data)),
                     ("text", Data::String(text)),
                 ])
             }

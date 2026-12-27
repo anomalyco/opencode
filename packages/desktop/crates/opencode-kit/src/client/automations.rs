@@ -7,6 +7,7 @@ use serde::de::{DeserializeSeed, Deserializer, MapAccess, SeqAccess, Visitor};
 use serde_json::Value;
 
 use super::{Server, encode_component};
+use crate::async_task::BoxFuture;
 use crate::json::lenient::{
     KeyStr, StrictIgnored, StrictLenientStr, lenient_arms, strict_drain_map, strict_drain_seq,
 };
@@ -64,19 +65,43 @@ fn finish_unit(res: Result<Value, WireError>) -> Result<(), WireError> {
     res.map(|_| ())
 }
 
+type ListAutomationsResult = Result<AutomationEndpoint<Vec<AutomationInfo>>, WireError>;
+
+// Cold automation methods are outlined behind `BoxFuture` (`Pin<Box<dyn Future>>`, `+ Send` on
+// native, `!Send`-compatible on `wasm32`) to keep duplicated `Server` HTTP futures out of callers.
 impl Server {
+    #[cold]
+    #[inline(never)]
+    fn write_automation(
+        &self,
+        method: &'static str,
+        path: String,
+        body: Option<Value>,
+    ) -> BoxFuture<'_, Result<Value, WireError>> {
+        Box::pin(async move {
+            let res = self.write(method, &path, body).await;
+            drop(path);
+            res
+        })
+    }
+
     async fn post_automation(&self, id: &str, suffix: &str) -> Result<Option<AutomationInfo>, WireError> {
-        let path = automation_path(id, suffix);
-        let res = self.write("POST", &path, None).await;
-        drop(path);
-        finish_automation(res)
+        finish_automation(self.write_automation("POST", automation_path(id, suffix), None).await)
     }
 
     /// `GET /api/experimental/automation` (`experimental.automation.list`).
     pub async fn list_automations(&self) -> Result<AutomationEndpoint<Vec<AutomationInfo>>, WireError> {
-        finish_list_automations(
-            self.get_json_with("/api/experimental/automation", AutomationInfo::parse_list_bytes).await,
-        )
+        self.list_automations_boxed().await
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn list_automations_boxed(&self) -> BoxFuture<'_, ListAutomationsResult> {
+        Box::pin(async move {
+            finish_list_automations(
+                self.get_json_with("/api/experimental/automation", AutomationInfo::parse_list_bytes).await,
+            )
+        })
     }
 
     /// `POST /api/experimental/automation/:id/pause` (`experimental.automation.pause`).
@@ -99,27 +124,30 @@ impl Server {
     /// automation in place, keeping its id, session and run count.
     pub async fn update_automation(&self, id: &str, update: &AutomationUpdate) -> Result<Option<AutomationInfo>, WireError> {
         let (path, body) = prepare_automation_update(id, update);
-        let res = self.write("PATCH", &path, Some(body)).await;
-        drop(path);
-        finish_automation(res)
+        finish_automation(self.write_automation("PATCH", path, Some(body)).await)
     }
 
     /// `DELETE /api/experimental/automation/:id` (`experimental.automation.delete`, 204).
     pub async fn delete_automation(&self, id: &str) -> Result<(), WireError> {
-        let path = automation_path(id, "");
-        let res = self.write("DELETE", &path, None).await;
-        drop(path);
-        finish_unit(res)
+        finish_unit(self.write_automation("DELETE", automation_path(id, ""), None).await)
     }
 
     /// Whether `GET /api/command` (scoped to `directory` when non-empty) lists a command named
     /// `name` (used by Automations to check whether `/automation` is enabled without booting cold
     /// project locations when `directory` is empty).
     pub async fn has_slash_command(&self, directory: &str, name: &str) -> Result<bool, WireError> {
-        let path = command_list_path(directory);
-        let res = self.get_json_with(&path, |bytes| parse_has_command_bytes(bytes, name)).await;
-        drop(path);
-        res
+        self.has_slash_command_boxed(directory, name).await
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn has_slash_command_boxed<'a>(&'a self, directory: &'a str, name: &'a str) -> BoxFuture<'a, Result<bool, WireError>> {
+        Box::pin(async move {
+            let path = command_list_path(directory);
+            let res = self.get_json_with(&path, |bytes| parse_has_command_bytes(bytes, name)).await;
+            drop(path);
+            res
+        })
     }
 }
 

@@ -330,7 +330,9 @@ impl Driver {
     /// Called from `pages::State::rest` (no `tx` available): prunes evicted sessions and defers
     /// cancelling this server's `cold_pack_wake_key` to the next poll if currently armed.
     pub fn retain(&mut self, keep: &dyn Fn(&str) -> bool) {
-        self.idle.retain(|id, _| keep(id));
+        if !self.idle.is_empty() {
+            self.idle.retain(|id, _| keep(id));
+        }
         self.job.cancel_if(|id| !keep(id));
         #[cfg(target_arch = "wasm32")]
         {
@@ -474,7 +476,12 @@ impl Driver {
         active_busy: bool,
         now: Instant,
     ) {
-        self.idle.retain(|id, _| transcripts.contains_key(id));
+        if transcripts.is_empty() {
+            if !self.idle.is_empty() {
+                self.idle.clear();
+            }
+            return;
+        }
         for id in transcripts.keys() {
             let is_active = active == Some(id.as_str());
             if let Some(slot) = self.idle.get_mut(id) {
@@ -501,6 +508,11 @@ impl Driver {
                 };
                 self.idle.insert(id.clone(), next);
             }
+        }
+        // Every key in `transcripts` is now in `self.idle`, so stale keys exist iff `self.idle`
+        // is strictly larger; skip scanning buckets and probing `transcripts` when none exist.
+        if self.idle.len() > transcripts.len() {
+            self.idle.retain(|id, _| transcripts.contains_key(id));
         }
     }
 

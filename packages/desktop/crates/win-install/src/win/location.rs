@@ -61,7 +61,7 @@ impl InstallLocation {
             let mode = InstallMode::SideBySide;
             validate_location(p, &pspec, &resolved, &mode)?;
             return Ok(Some(Self {
-                root: target.to_owned(),
+                root: resolved,
                 mode,
             }));
         };

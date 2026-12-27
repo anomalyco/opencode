@@ -3,25 +3,25 @@
 
 use opencode_plugin_runtime::js::{
     Completer, Data, DirectArgs, HostCtx, JsError, JsResult, Val, arg_bool, arg_decode,
-    arg_opt_bool, arg_str, arg_u64, data_to_val, map, method, record,
+    arg_opt_bool, arg_str, arg_u64, map, method, record,
 };
 use rune::Tx;
 
 use super::super::opt_str_val;
-use super::tab::{reload_tab, tab_getter, tab_of};
-use super::{App, app_later, devtools, is_builtin_chrome, later, read_tab, scope, with_app};
+use super::tab::{read_tab_val, reload_tab, tab_getter, tab_of};
+use super::{App, app_later, devtools, is_builtin_chrome, later, scope, with_app};
 
 fn chrome_tab_later(
     ctx: &mut HostCtx<'_>,
     obj: Val,
     id: u64,
     name: &'static str,
+    what: &'static str,
     f: fn(&mut App, u64, &mut Tx),
 ) {
-    let what = ["BrowserTab:", name].concat();
     method(ctx, obj, name, move |ctx, _| {
         if is_builtin_chrome(ctx) {
-            later(ctx, id, &what, f)?;
+            later(ctx, id, what, f)?;
         }
         Ok(Val::UNDEFINED)
     });
@@ -178,16 +178,6 @@ fn open_or_reuse_agent_tab(
     })
 }
 
-/// A downloaded file as the plugin sees it: Desktop's `files.list` fields (no path).
-pub(super) fn file_json(f: &browser_pane::DownloadFile) -> serde_json::Value {
-    let state = match f.state {
-        browser_pane::DownloadState::Pending => "pending",
-        browser_pane::DownloadState::Completed => "completed",
-        browser_pane::DownloadState::Failed => "failed",
-    };
-    serde_json::json!({ "id": f.id, "name": f.name, "mime": f.mime, "bytes": f.bytes, "state": state, "error": f.error })
-}
-
 /// Reads a completed download of the page, off the UI thread: its text when it's UTF-8, else
 /// its bytes in base64, as Desktop's `files.get` hands a file over; at most 5 MiB, its limit.
 pub(super) fn read_file(ctx: &mut HostCtx<'_>, args: DirectArgs<'_>, done: Completer) -> JsResult<()> {
@@ -262,35 +252,39 @@ pub(super) fn read_file(ctx: &mut HostCtx<'_>, args: DirectArgs<'_>, done: Compl
     })
 }
 
-fn audio_mark(app: &App, id: u64) -> &'static str {
-    match tab_of(app, id).map(|t| t.audio.mark()) {
-        Some(browser_pane::audio::AudioMark::Playing) => "playing",
-        Some(browser_pane::audio::AudioMark::Muted) => "muted",
-        Some(browser_pane::audio::AudioMark::None) | None => "none",
-    }
-}
-
 pub(super) fn tab_methods(ctx: &mut HostCtx<'_>, obj: Val, id: u64) -> JsResult<()> {
     // Strip dots (`Asking`, `Unseen`, `Unnamed`), overlay spotlight (`OverlayAccent`), privacy,
     // and external-open capability (`packages/gui-plugins/src/browser/{model,machine,panel}.ts*`).
-    let bool_getters: [(&str, fn(&App, u64) -> bool); 7] = [
-        ("Heard", |a, id| a.workspace_panes.browser.host.tab_heard(id)),
-        ("Asking", App::browser_tab_asking),
-        ("Unseen", App::browser_tab_unseen),
-        ("Unnamed", App::browser_tab_unnamed),
-        ("OverlayAccent", App::browser_overlay_accent),
-        ("IsPrivate", |a, id| tab_of(a, id).is_some_and(|t| t.context.is_isolated() || t.preview.is_some())),
-        ("CanOpenExternally", |a, id| a.browser_tab_external_url(id).is_some()),
+    let bool_getters: [(&'static str, &'static str, fn(&App, u64) -> bool); 7] = [
+        ("Heard", "BrowserTab.Heard", |a, id| a.workspace_panes.browser.host.tab_heard(id)),
+        ("Asking", "BrowserTab.Asking", App::browser_tab_asking),
+        ("Unseen", "BrowserTab.Unseen", App::browser_tab_unseen),
+        ("Unnamed", "BrowserTab.Unnamed", App::browser_tab_unnamed),
+        ("OverlayAccent", "BrowserTab.OverlayAccent", App::browser_overlay_accent),
+        ("IsPrivate", "BrowserTab.IsPrivate", |a, id| tab_of(a, id).is_some_and(|t| t.context.is_isolated() || t.preview.is_some())),
+        ("CanOpenExternally", "BrowserTab.CanOpenExternally", |a, id| a.browser_tab_external_url(id).is_some()),
     ];
-    for (name, f) in bool_getters {
-        tab_getter(ctx, obj, id, name, f, |_, v| Val::bool(v));
+    for (name, what, f) in bool_getters {
+        tab_getter(ctx, obj, id, name, what, f, |_, v| Val::bool(v));
     }
-    tab_getter(ctx, obj, id, "Favicon", |a, id| tab_of(a, id).and_then(|t| t.favicon.clone()), |c, v| opt_str_val(c, v.as_deref()));
+    method(ctx, obj, "Favicon", move |ctx, _| {
+        read_tab_val(ctx, id, "BrowserTab.Favicon", |ctx, _, tab| {
+            opt_str_val(ctx, tab.and_then(|t| t.favicon.as_deref()))
+        })
+    });
     // The tab's speaker: `none`, `playing` or `muted` (a page that made sound and is muted).
-    tab_getter(ctx, obj, id, "Audio", audio_mark, |c, v| opt_str_val(c, Some(v)));
-    chrome_tab_later(ctx, obj, id, "Mute", |s, id, _| s.workspace_panes.browser.host.set_tab_muted(id, true));
-    chrome_tab_later(ctx, obj, id, "Unmute", |s, id, _| s.workspace_panes.browser.host.set_tab_muted(id, false));
-    chrome_tab_later(ctx, obj, id, "Reveal", |s, id, tx| s.reveal_browser_tab(id, tx));
+    method(ctx, obj, "Audio", move |ctx, _| {
+        read_tab_val(ctx, id, "BrowserTab.Audio", |ctx, _, tab| {
+            ctx.new_str(match tab.map(|t| t.audio.mark()) {
+                Some(browser_pane::audio::AudioMark::Playing) => "playing",
+                Some(browser_pane::audio::AudioMark::Muted) => "muted",
+                Some(browser_pane::audio::AudioMark::None) | None => "none",
+            })
+        })
+    });
+    chrome_tab_later(ctx, obj, id, "Mute", "BrowserTab:Mute", |s, id, _| s.workspace_panes.browser.host.set_tab_muted(id, true));
+    chrome_tab_later(ctx, obj, id, "Unmute", "BrowserTab:Unmute", |s, id, _| s.workspace_panes.browser.host.set_tab_muted(id, false));
+    chrome_tab_later(ctx, obj, id, "Reveal", "BrowserTab:Reveal", |s, id, tx| s.reveal_browser_tab(id, tx));
 
     // Shift+Click on the toolbar Reload button triggers hard reload (`panel.tsx:973`).
     method(ctx, obj, "ReloadFromClick", move |ctx, _| {
@@ -304,8 +298,8 @@ pub(super) fn tab_methods(ctx: &mut HostCtx<'_>, obj: Val, id: u64) -> JsResult<
         Ok(Val::UNDEFINED)
     });
     // Opens the floating "Add page to session" note editor (`panel.tsx:1615-1665`).
-    chrome_tab_later(ctx, obj, id, "OpenNote", |s, id, _| s.open_browser_page_note(id));
-    chrome_tab_later(ctx, obj, id, "OpenExternally", |s, id, tx| {
+    chrome_tab_later(ctx, obj, id, "OpenNote", "BrowserTab:OpenNote", |s, id, _| s.open_browser_page_note(id));
+    chrome_tab_later(ctx, obj, id, "OpenExternally", "BrowserTab:OpenExternally", |s, id, tx| {
         if s.live() {
             if s.browser_tab_external_url(id).is_some() {
                 s.open_browser_tab_externally(id, tx);
@@ -318,7 +312,7 @@ pub(super) fn tab_methods(ctx: &mut HostCtx<'_>, obj: Val, id: u64) -> JsResult<
             }
         }
     });
-    chrome_tab_later(ctx, obj, id, "Focus", |s, id, tx| {
+    chrome_tab_later(ctx, obj, id, "Focus", "BrowserTab:Focus", |s, id, tx| {
         if s.active_browser_tab_id() == Some(id) {
             tx.focus("browser-surface", false);
             s.focus_browser_page(id);
@@ -329,19 +323,15 @@ pub(super) fn tab_methods(ctx: &mut HostCtx<'_>, obj: Val, id: u64) -> JsResult<
         if !is_builtin_chrome(ctx) {
             return Ok(Val::NULL);
         }
-        let found = read_tab(ctx, id, "BrowserTab.FindResult", |app, id| {
-            Ok(tab_of(app, id).and_then(|t| t.find.matches().map(|(a, total)| (t.find.query().to_owned(), a, total))))
-        })?;
-        Ok(match found {
-            Some((query, active, total)) => data_to_val(
-                ctx,
-                &map([
-                    ("query", Data::String(query)),
-                    ("active", Data::Number(active as f64)),
-                    ("total", Data::Number(total as f64)),
-                ]),
-            ),
-            None => Val::NULL,
+        read_tab_val(ctx, id, "BrowserTab.FindResult", |ctx, _, tab| {
+            match tab.and_then(|t| t.find.matches().map(|(active, total)| (t.find.query(), active, total))) {
+                Some((query, active, total)) => record(ctx, 3, |r| {
+                    r.str("query", query);
+                    r.num("active", f64::from(active));
+                    r.num("total", f64::from(total));
+                }),
+                None => Val::NULL,
+            }
         })
     });
     method(ctx, obj, "Find", move |ctx, args| {

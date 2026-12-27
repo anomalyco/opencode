@@ -637,8 +637,15 @@ pub(super) fn apply_arg_host(host: &mut dyn AppearanceHost, pair: &str) {
     let found = groups()
         .iter()
         .flat_map(|g| g.knobs.iter().map(move |k| (g, k)))
-        .find(|(_, k)| matches_name(k))
-        .or_else(|| host.story_knob(name));
+        .find(|(_, k)| matches_name(k));
+    #[cfg(all(
+        feature = "knobs",
+        any(
+            all(not(target_arch = "wasm32"), feature = "stories"),
+            all(target_arch = "wasm32", feature = "web-preview"),
+        )
+    ))]
+    let found = found.or_else(|| host.story_knob(name));
     let Some((group, knob)) = found else { return };
     let v = knob
         .labels

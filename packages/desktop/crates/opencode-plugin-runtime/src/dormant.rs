@@ -7,7 +7,7 @@ use opencode_plugin_spec as spec;
 use rune_psychoscript::JsFn;
 use serde::{Deserialize, Serialize};
 
-use crate::contribs::{Contrib, Contribs};
+use crate::contribs::{Contrib, ContribSpecFp, Contribs, decode_spec};
 use crate::icons;
 
 /// One recorded contribution: its key (`<plugin>.<id>`), its spec and the names of the functions it
@@ -239,66 +239,80 @@ impl Records {
         }
     }
 
+    /// Transitions `Unread` to `Clean` with the initial records loaded from storage (no-op once read).
+    /// Kept separate from [`Self::step`] so eager callers do not pull the `Note`/`Save` serializer path.
+    pub fn load(&mut self, found: Option<BTreeMap<String, Record>>) {
+        if matches!(self, Self::Unread) {
+            *self = Self::Clean { old_file: found.is_none(), records: found.unwrap_or_default() };
+        }
+    }
+
+    /// Inserts entries from `other` for plugin ids not already present, preserving `Clean`/`Dirty` state.
+    pub fn merge_missing(&mut self, other: BTreeMap<String, Record>) {
+        let records = match self {
+            Self::Unread => return,
+            Self::Clean { records, .. } | Self::Dirty { records, .. } => records,
+        };
+        for (id, record) in other {
+            records.entry(id).or_insert(record);
+        }
+    }
+
     pub fn step(&mut self, event: RecordsEvent) -> Option<RecordsEffect> {
-        match (std::mem::take(self), event) {
-            (Self::Unread, RecordsEvent::Loaded(found)) => {
-                *self = Self::Clean { old_file: found.is_none(), records: found.unwrap_or_default() };
+        match event {
+            RecordsEvent::Loaded(found) => {
+                self.load(found);
                 None
             }
-            (Self::Clean { mut records, old_file }, RecordsEvent::Note { id, record }) => {
-                if records.get(&id) != Some(&record) {
-                    records.insert(id, record);
-                    *self = Self::Dirty { records, old_file };
-                } else {
-                    *self = Self::Clean { records, old_file };
-                }
+            RecordsEvent::MergeMissing(other) => {
+                self.merge_missing(other);
                 None
             }
-            (Self::Dirty { mut records, old_file }, RecordsEvent::Note { id, record }) => {
-                if records.get(&id) != Some(&record) {
-                    records.insert(id, record);
-                }
-                *self = Self::Dirty { records, old_file };
-                None
-            }
-            (Self::Dirty { mut records, old_file }, RecordsEvent::MergeMissing(other)) => {
-                for (id, record) in other {
-                    records.entry(id).or_insert(record);
-                }
-                *self = Self::Dirty { records, old_file };
-                None
-            }
-            (Self::Clean { mut records, old_file }, RecordsEvent::MergeMissing(other)) => {
-                for (id, record) in other {
-                    records.entry(id).or_insert(record);
-                }
-                *self = Self::Clean { records, old_file };
-                None
-            }
-            (Self::Dirty { records, old_file }, RecordsEvent::Save) => {
-                let cap = records
-                    .values()
-                    .fold(64usize, |acc, r| acc.saturating_add(r.estimated_bytes() / 2))
-                    .min(256 * 1024);
-                let mut buf = Vec::with_capacity(cap);
-                match serde_json::to_writer(&mut buf, &FileRef { version: VERSION, plugins: &records })
-                    .ok()
-                    .and_then(|()| String::from_utf8(buf).ok())
-                {
-                    Some(json) => {
-                        *self = Self::Clean { records, old_file: false };
-                        Some(RecordsEffect::Write { json, forget_old_file: old_file })
-                    }
-                    None => {
+            RecordsEvent::Note { id, record } => match std::mem::take(self) {
+                Self::Clean { mut records, old_file } => {
+                    if records.get(&id) != Some(&record) {
+                        records.insert(id, record);
+                        *self = Self::Dirty { records, old_file };
+                    } else {
                         *self = Self::Clean { records, old_file };
-                        None
+                    }
+                    None
+                }
+                Self::Dirty { mut records, old_file } => {
+                    if records.get(&id) != Some(&record) {
+                        records.insert(id, record);
+                    }
+                    *self = Self::Dirty { records, old_file };
+                    None
+                }
+                Self::Unread => None,
+            },
+            RecordsEvent::Save => match std::mem::take(self) {
+                Self::Dirty { records, old_file } => {
+                    let cap = records
+                        .values()
+                        .fold(64usize, |acc, r| acc.saturating_add(r.estimated_bytes() / 2))
+                        .min(256 * 1024);
+                    let mut buf = Vec::with_capacity(cap);
+                    match serde_json::to_writer(&mut buf, &FileRef { version: VERSION, plugins: &records })
+                        .ok()
+                        .and_then(|()| String::from_utf8(buf).ok())
+                    {
+                        Some(json) => {
+                            *self = Self::Clean { records, old_file: false };
+                            Some(RecordsEffect::Write { json, forget_old_file: old_file })
+                        }
+                        None => {
+                            *self = Self::Clean { records, old_file };
+                            None
+                        }
                     }
                 }
-            }
-            (state, _) => {
-                *self = state;
-                None
-            }
+                state => {
+                    *self = state;
+                    None
+                }
+            },
         }
     }
 }
@@ -391,7 +405,7 @@ fn intern_key(key: &str) -> &'static str {
 
 /// `contribs`' kinds as record entries (`only`: just those kinds; empty: all).
 pub fn record_kinds(contribs: &Contribs, only: &[&str]) -> BTreeMap<String, Vec<Entry>> {
-    #[inline]
+    #[inline(never)]
     fn entries<S: Serialize>(
         out: &mut BTreeMap<String, Vec<Entry>>,
         only: &[&str],
@@ -413,14 +427,15 @@ pub fn record_kinds(contribs: &Contribs, only: &[&str]) -> BTreeMap<String, Vec<
     out
 }
 
-/// Contributions as a record lists them: their specs and keys, no functions.
+/// Contributions as a record lists them: their specs, cached fingerprints, and keys, no functions.
 pub fn contribs_of(kinds: &BTreeMap<String, Vec<Entry>>) -> Contribs {
-    #[inline]
-    fn list<S: serde::de::DeserializeOwned>(kinds: &BTreeMap<String, Vec<Entry>>, kind: &str) -> Vec<Contrib<S>> {
+    #[inline(never)]
+    fn list<S: serde::de::DeserializeOwned + ContribSpecFp>(kinds: &BTreeMap<String, Vec<Entry>>, kind: &str) -> Vec<Contrib<S>> {
         let mut out = Vec::new();
         for_each_entry(kinds, kind, &mut |e| {
-            if let Ok(spec) = S::deserialize(&e.spec) {
-                out.push(Contrib { spec, fns: Default::default(), key: intern_key(&e.key) });
+            if let Ok(spec) = decode_spec::<S>(&e.spec) {
+                let fp = spec.fingerprint();
+                out.push(Contrib { spec, fns: Default::default(), key: intern_key(&e.key), fp });
             }
         });
         out

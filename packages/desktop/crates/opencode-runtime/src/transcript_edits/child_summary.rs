@@ -17,7 +17,6 @@ use std::collections::HashMap;
 use std::hash::{DefaultHasher, Hash, Hasher};
 
 use opencode_kit::model::{Assistant, Message, Part, ProseText, ToolSummary, Transcript};
-use rustc_hash::FxHashMap;
 use serde_json::Value;
 
 pub const STAMP_CACHE_KEPT: usize = 16;
@@ -592,7 +591,7 @@ pub struct ChildStampCache {
     /// `(keys_epoch, sessions_stamp)` matches.
     pub family: Vec<FamilyEntry>,
     /// Bounded LRU of incremental per-child semantic summaries keyed by child session ID.
-    pub per_child: FxHashMap<String, ChildSummary>,
+    pub per_child: HashMap<String, ChildSummary>,
     /// Bounded LRU whole-call memo keyed by `shown`, valid while
     /// `(transcripts_stamp, sessions_stamp, running_stamp)` matches.
     pub last: Vec<LastStampMemo>,
@@ -640,7 +639,7 @@ impl ChildStampCache {
                 .per_child
                 .iter()
                 .filter(|(_, v)| v.last_used < current_tick)
-                .min_by_key(|(_, v)| v.last_used)
+                .min_by(|(ka, va), (kb, vb)| va.last_used.cmp(&vb.last_used).then_with(|| ka.cmp(kb)))
                 .map(|(k, _)| k.clone());
             let Some(key) = victim else { break };
             if let Some(removed) = self.per_child.remove(&key) {

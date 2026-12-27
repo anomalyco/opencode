@@ -2,7 +2,7 @@
 //! isolation, per-tab element refs (with OOPIF session tracking), diagnostics, bounded captures,
 //! and shared-pool ordered FIFO outbound dispatch.
 
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use browser_pane::tools::diagnostics::TabDiagnostics;
@@ -35,10 +35,10 @@ pub use captures::trim_cold_captures;
 #[cfg(feature = "perf-monitor")]
 pub(super) use captures::captures_estimated_bytes;
 pub(super) use captures::{
-    MAX_GLOBAL_IDLE_CAPTURE_BYTES, PreservedSessionCaptures,
-    drop_server_from_preserved, drop_tab_from_preserved, has_stale_preserved, is_idle_evictable,
-    offload_all_preserved, offload_files, offload_preserved, payload_bytes, prune_idle_captures,
-    prune_preserved, stash_preserved,
+    MAX_ACTIVE_DIAGNOSTICS_BYTES, MAX_GLOBAL_IDLE_CAPTURE_BYTES, PreservedSessionCaptures,
+    diagnostics_bytes, drop_server_from_preserved, drop_tab_from_preserved, has_stale_preserved,
+    is_diagnostics_evictable, is_idle_evictable, offload_all_preserved, offload_files,
+    offload_preserved, payload_bytes, prune_idle_captures, prune_preserved, stash_preserved,
 };
 pub(super) use outbound::outbound_results_version;
 use outbound::{OutboundMsg, OutboundWorker};
@@ -112,7 +112,7 @@ pub(super) struct SessionAttachment {
     pub attach_abort: Option<(u64, AbortHandle)>,
     pub outbound: Option<OutboundWorker>,
     pub waker: Option<rune::Waker>,
-    pub fetch_aborts: FxHashMap<String, AbortHandle>,
+    pub fetch_aborts: HashMap<String, AbortHandle>,
     pub wire_to_host: BTreeMap<String, u64>,
     pub host_to_wire: BTreeMap<u64, String>,
     /// Preserved `host_id -> tab_<uuid>` IDs restored from `BrowserRpcState::preserved_wire_tabs`
@@ -129,11 +129,11 @@ pub(super) struct SessionAttachment {
     pub capture_lru: VecDeque<(u64, String)>,
     pub last_activity: Instant,
     pub idle: std::cell::Cell<super::idle_prune::IdleResidency>,
-    pub download_wire_ids: FxHashMap<(u64, String), String>,
+    pub download_wire_ids: HashMap<(u64, String), String>,
     pub trace_recording: Option<TraceRecording>,
     pub cpu_started: FxHashMap<u64, CpuRecording>,
     pub heap_chunks: FxHashMap<u64, (String, bool)>,
-    pub download_origins: FxHashMap<(u64, String), Vec<String>>,
+    pub download_origins: HashMap<(u64, String), Vec<String>>,
     pub pending_close_tabs: Vec<super::agent_tabs::PendingCloseTab>,
     pub pending_previews: super::pending_previews::PendingPreviews,
     pub agent_tab_id: Option<String>,
@@ -162,7 +162,7 @@ impl SessionAttachment {
             attach_abort: None,
             outbound: None,
             waker,
-            fetch_aborts: FxHashMap::default(),
+            fetch_aborts: HashMap::new(),
             wire_to_host: BTreeMap::new(),
             host_to_wire: BTreeMap::new(),
             restored_wire_tabs: BTreeMap::new(),
@@ -177,11 +177,11 @@ impl SessionAttachment {
             capture_lru: VecDeque::new(),
             last_activity: Instant::now(),
             idle: std::cell::Cell::new(super::idle_prune::IdleResidency::Active),
-            download_wire_ids: FxHashMap::default(),
+            download_wire_ids: HashMap::new(),
             trace_recording: None,
             cpu_started: FxHashMap::default(),
             heap_chunks: FxHashMap::default(),
-            download_origins: FxHashMap::default(),
+            download_origins: HashMap::new(),
             pending_close_tabs: Vec::new(),
             pending_previews: super::pending_previews::PendingPreviews::default(),
             agent_tab_id: None,

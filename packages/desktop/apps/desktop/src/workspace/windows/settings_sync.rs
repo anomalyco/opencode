@@ -133,10 +133,13 @@ impl App {
             crate::key_sequence::disarm_leader(self, tx);
         }
         if prev.spellcheck_languages != self.settings.spellcheck_languages {
-            rune::spell::set_languages(&self.settings.spellcheck_languages);
+            crate::language::apply_spellcheck_languages(&self.settings.spellcheck_languages);
         }
         if prev.disable_local_server != self.settings.disable_local_server {
             self.apply_local_server_disabled(self.settings.disable_local_server, tx);
+        }
+        if prev.worktree != self.settings.worktree {
+            self.sync_draft_worktree();
         }
         crate::knobs::reseed_mirrors(self);
         // Run last so `sync_tab_layout`'s `tx.animated()` flight is not clobbered by `tx.instant()`.

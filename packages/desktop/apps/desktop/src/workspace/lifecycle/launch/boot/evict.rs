@@ -99,11 +99,15 @@ pub(crate) fn apply_explicit_session_route(
 /// server reads complete, leaving their persisted SQLite/`localStorage` copies intact for the next
 /// launch.
 pub(super) fn evict_consumed_launch_rows(s: &App) {
-    if !s.persists() || !crate::servers::runtime::active(s).is_sidecar() {
+    if !s.persists() {
         return;
     }
     let Source::Live { server, .. } = &*s.source else { return };
-    super::super::saved_list::evict(&server.base);
+    let key = crate::servers::runtime::active(s);
+    super::super::saved_list::evict(key, &server.base);
+    if !key.is_sidecar() {
+        return;
+    }
     super::super::saved_catalog::evict(&server.base);
     super::super::saved_gutters::evict();
 }
@@ -135,6 +139,9 @@ pub(super) fn on_live_connected(
         s.open(&id, tx);
     }
     crate::shell::navigation::subagents::resume(s, active_srv);
+    if crate::plugin_host::retry_failed_resources(s, active_srv) {
+        tx.instant();
+    }
     if let Source::Live { requests: Some(r), .. } = &*s.source {
         for id in missing_tabs {
             r.send(opencode_kit::client::Request::Lookup(id)).ok();

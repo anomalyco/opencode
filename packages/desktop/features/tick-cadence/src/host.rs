@@ -181,6 +181,10 @@ pub trait TickCadenceHost {
     /// True when same-tick browser CDP/epoch arrivals prevent skipping `browser_rpc.poll`.
     #[cfg(not(target_arch = "wasm32"))]
     fn has_same_tick_browser_events(&self) -> bool;
+
+    /// True when an updater wake arrived after the last updater poll snapshot (`updater.poll`).
+    #[cfg(not(target_arch = "wasm32"))]
+    fn has_pending_updater_wake(&self) -> bool;
 }
 
 const _: Option<&dyn TickCadenceHost> = None;

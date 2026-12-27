@@ -7,6 +7,9 @@
 
 #![forbid(unsafe_code)]
 
+#[cfg(target_arch = "wasm32")]
+#[doc(hidden)]
+pub mod core_ops;
 pub mod data;
 pub mod diff;
 pub mod file;

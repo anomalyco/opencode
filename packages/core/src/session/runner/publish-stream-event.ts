@@ -403,7 +403,9 @@ export const createStreamEventPublisher = (bus: Pick<Bus.Interface, "publish">, 
       assistantMessageID,
       id,
       error:
-        tool.name === "subagent" && error.type === "aborted" && typeof tool.progress?.sessionID === "string"
+        tool.name === "subagent" &&
+        (error.type === "aborted" || error.type === "tool.interrupted") &&
+        typeof tool.progress?.sessionID === "string"
           ? { ...error, message: `${error.message} (sessionID: ${tool.progress.sessionID})` }
           : error,
       ...failureSnapshot(tool, metadata),

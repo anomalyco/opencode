@@ -9,7 +9,7 @@
 //! of its own: an agent nobody picked a model for comes back to its own model, the config's, a
 //! recent one or the first, as they are then.
 
-use std::collections::hash_map::Entry;
+use std::collections::{HashMap, hash_map::Entry};
 use std::sync::Arc;
 
 use opencode_kit::json::lenient::{
@@ -17,7 +17,6 @@ use opencode_kit::json::lenient::{
 };
 use opencode_kit::model::ModelRef;
 use rune::Tracked;
-use rustc_hash::FxHashMap;
 use serde::de::{self, Deserialize, Deserializer, MapAccess, SeqAccess, Visitor};
 use serde_json::{Map, Value, json};
 
@@ -93,7 +92,7 @@ enum ReconcileAction {
 /// starts a new one even when it revisits the same model and effort, so a send can release the
 /// edit it carried and leave a later pick, or the same pick again, alone.
 #[derive(Default)]
-pub struct Selections(FxHashMap<String, SelectionEntry>);
+pub struct Selections(HashMap<String, SelectionEntry>);
 
 impl Selections {
     pub fn insert(&mut self, scope: String, pick: Selection) {
@@ -576,22 +575,19 @@ impl<'de> Deserialize<'de> for RestoredScope {
     }
 }
 
-struct RestoredScopes(FxHashMap<String, RestoredScope>);
+struct RestoredScopes(HashMap<String, RestoredScope>);
 
 impl<'de> Deserialize<'de> for RestoredScopes {
     fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
         struct V;
         impl<'de> Visitor<'de> for V {
-            lenient_arms!(RestoredScopes, RestoredScopes(FxHashMap::default()));
+            lenient_arms!(RestoredScopes, RestoredScopes(HashMap::new()));
             fn visit_seq<A: SeqAccess<'de>>(self, seq: A) -> Result<Self::Value, A::Error> {
                 strict_drain_seq(seq)?;
-                Ok(RestoredScopes(FxHashMap::default()))
+                Ok(RestoredScopes(HashMap::new()))
             }
             fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
-                let mut out = FxHashMap::with_capacity_and_hasher(
-                    map.size_hint().unwrap_or(0),
-                    Default::default(),
-                );
+                let mut out = HashMap::with_capacity(map.size_hint().unwrap_or(0));
                 while let Some((scope, entry)) = map.next_entry::<String, RestoredScope>()? {
                     out.insert(scope, entry);
                 }

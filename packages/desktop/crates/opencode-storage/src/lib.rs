@@ -389,6 +389,18 @@ impl Storage {
         self.inner.backend.flush(reason, deadline)
     }
 
+    /// Starts a non-blocking flush on native targets whose `<db>-handoff` write is deferred until
+    /// [`Self::close_with`] drops SQLite, so commit and WAL sync overlap with window teardown
+    /// without writing `<db>-handoff` twice. On `wasm32`, forwards immediately to the backend.
+    pub fn flush_deferred_async(&self, reason: FlushReason) {
+        #[cfg(not(target_arch = "wasm32"))]
+        self.inner.backend.flush_deferred_async(reason);
+        #[cfg(target_arch = "wasm32")]
+        {
+            self.inner.backend.flush(reason, std::time::Duration::ZERO);
+        }
+    }
+
     /// The kill-safe tier: the state, document and window rows set so far are committed to the
     /// WAL at the storage thread's next turn, rather than when their write-behind timer fires.
     /// Calls made before that turn share one commit. The commit hands the rows to the operating

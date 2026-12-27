@@ -336,7 +336,6 @@ impl SessionFiles {
     pub fn shown_html(&self, path: &str) -> Option<&std::sync::Arc<html::Page>> {
         markdown::shows_rendered(self, path).then(|| self.html.get(path)).flatten()
     }
-
     /// Whether `viewer::code_area_on` renders `path` through `CodeViewer` rather than any built-in
     /// preview or media stage (HTML, table, diagram, image, video, PDF, or rendered Markdown).
     pub fn shows_source(&self, path: &str) -> bool {

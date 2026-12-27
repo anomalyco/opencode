@@ -7,10 +7,12 @@ use std::cell::{Cell, RefCell};
 use std::collections::HashSet;
 
 use opencode_kit::model::{PromptComment, Quote};
-use rune::{SelectionChange, TextEdit, Tx, Waker};
+use rune::{SelectionChange, TextEdit, Tx, WakeKey, Waker};
 
 /// About 5k tokens: a longer selection says so and can't be quoted.
 pub const MAX_LEN: usize = 20_000;
+/// Unique even ASCII `WakeKey` (`b"quo_tbr0"`, LSB `0`) for quote toolbar selection-settle timers.
+const QUOTE_TOOLBAR_WAKE_KEY: WakeKey = WakeKey::new(0x7175_6f5f_7462_7230);
 
 pub use session_view::user_parts::OUTLINE_QUOTE;
 
@@ -81,6 +83,8 @@ pub struct Quotes {
     pub(crate) placed: RefCell<Option<comment::Anchor>>,
     /// The comment field's `@` file search.
     pub(crate) mention_fetch: opencode_kit::async_task::AsyncLatest<(rune::machine::Attempt, Option<Vec<String>>)>,
+    /// Currently armed quote-comment `@` mention wake deadline (avoids re-arming unchanged wakes).
+    pub(crate) mention_wake: Cell<Option<f64>>,
 }
 
 /// A comment waiting in the composer: a quote, or a comment on lines of a file.
@@ -260,11 +264,19 @@ impl Quotes {
     }
 
     fn step(&mut self, event: machine::Event<'_>, tx: &mut Tx) {
+        let was_settling = self.toolbar.settle_due().is_some();
+        let mut armed = false;
         for effect in machine::step(&mut self.seq, &mut self.toolbar, event) {
             match effect {
-                machine::Effect::WakeAt(due) => tx.wake_at(due),
+                machine::Effect::WakeAt(due) => {
+                    tx.wake_at_key(QUOTE_TOOLBAR_WAKE_KEY, due);
+                    armed = true;
+                }
                 machine::Effect::Read => {}
             }
+        }
+        if was_settling && !armed && self.toolbar.settle_due().is_none() {
+            tx.cancel_wake(QUOTE_TOOLBAR_WAKE_KEY);
         }
     }
 

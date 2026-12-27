@@ -105,12 +105,46 @@ fn manual_copy_waits_for_ctrl_c_or_a_right_click_and_escape_clears() {
 }
 
 #[test]
+fn primary_and_both_copy_modes_route_selection_and_ctrl_c() {
+    let capture = testing::capture();
+    let app = TestApp::new(100, 30);
+    let _tui = mount(&app, support::component_info(json!({ "terminal": { "copy": "primary" } })), None);
+    let (x, y) = find(&app, "/project");
+    app.drag((x, y), (x + 7, y));
+    assert!(capture.0.copied.borrow().is_empty());
+    assert_eq!(*capture.0.primary.borrow(), ["/project"]);
+    assert!(!app.text().contains("Copied to clipboard"));
+    app.press("ctrl+c");
+    wait_for(&app, "Copied to clipboard");
+    assert!(!app.app().is_quitting());
+    app.mouse(MouseEventKind::Down(MouseButton::Right), x, y);
+    assert_eq!(*capture.0.copied.borrow(), ["/project", "/project"]);
+
+    let capture = testing::capture();
+    let app = TestApp::new(100, 30);
+    let _tui = mount(&app, support::component_info(json!({ "terminal": { "copy": "both" } })), None);
+    let (x, y) = find(&app, "/project");
+    app.drag((x, y), (x + 7, y));
+    wait_for(&app, "Copied to clipboard");
+    assert_eq!(*capture.0.copied.borrow(), ["/project"]);
+    assert_eq!(*capture.0.primary.borrow(), ["/project"]);
+    app.mouse(MouseEventKind::Down(MouseButton::Right), x, y);
+    assert_eq!(capture.0.copied.borrow().len(), 1);
+    app.press("ctrl+c");
+    assert_eq!(app.app().selected_text(), None);
+    assert!(app.app().is_quitting());
+}
+
+#[test]
 fn copies_drop_nul() {
     let capture = testing::capture();
     let app = TestApp::new(80, 24);
     let tui = mount(&app, support::component_info(json!({})), None);
     assert!(opencode_tui::features::selection::copy(&tui, "a\0b", "Copied to clipboard"));
     assert_eq!(*capture.0.copied.borrow(), ["ab"]);
+    assert!(opencode_tui::features::selection::put_primary(app.app(), "a\0b"));
+    assert!(!opencode_tui::features::selection::put_primary(app.app(), "\0"));
+    assert_eq!(*capture.0.primary.borrow(), ["ab"]);
 }
 
 #[test]
@@ -294,4 +328,42 @@ fn toggles_write_cli_json_as_typescript_does_and_typescript_reads_them() {
 
     app.press("f6");
     assert!(app.wait_until(WAIT, || { tui.settings.info().to_value()["diffs"]["wrap"] == json!("word") }));
+}
+
+#[test]
+fn service_restart_only_registers_when_managed_and_reports_outcome() {
+    use opencode_api::transport::{BoxFuture, Request, Response, Transport};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    struct Restart(AtomicUsize);
+    impl Transport for Restart {
+        fn send(&self, req: Request) -> BoxFuture<'_, Result<Response, String>> {
+            let (code, body) = match req.url.path() {
+                "/api/session" => (200, json!({ "data": [], "cursor": {} })),
+                _ => support::not_found(),
+            };
+            Box::pin(async move { Ok(support::respond(code, &body)) })
+        }
+        fn restart(&self) -> BoxFuture<'_, Result<(), String>> {
+            let n = self.0.fetch_add(1, Ordering::SeqCst);
+            Box::pin(async move { if n == 0 { Ok(()) } else { Err("restart failed".into()) } })
+        }
+    }
+
+    let unmanaged = TestApp::new(100, 30);
+    assert!(mount(&unmanaged, Info::default(), None).keymap.commands().iter().all(|c| c.id != "service.restart"));
+    let app = TestApp::new(100, 30);
+    let calls = Arc::new(Restart(AtomicUsize::new(0)));
+    let deps = Deps { route: Route::Home, ..support::deps(calls.clone()) };
+    let tui = opencode_tui::mount_with(&app, deps, opencode_tui::Args { managed: true, ..Default::default() });
+    let cmd = tui.keymap.commands().into_iter().find(|c| c.id == "service.restart").unwrap();
+    assert_eq!(
+        (cmd.title.as_deref(), cmd.palette, cmd.slash.map(|s| s.name)),
+        (Some("Restart service"), true, Some("restart".into()))
+    );
+    tui.keymap.dispatch("service.restart", None);
+    wait_for(&app, "Service restarted");
+    tui.keymap.dispatch("service.restart", None);
+    wait_for(&app, "restart failed");
+    assert_eq!(calls.0.load(Ordering::SeqCst), 2);
 }

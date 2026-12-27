@@ -252,6 +252,7 @@ const makeRunnerState = (compaction?: SessionRunnerModel.Resolved["compaction"])
     compaction,
     experimental: undefined as ConfigExperimental.Info | undefined,
     modelResolveHook: resolvesModel,
+    resolvedKinds: [] as string[],
     systemBaseline: "Initial context",
     systemRemoved: false,
     systemUnavailable: false,
@@ -376,8 +377,9 @@ const layer = Layer.unwrap(
             variant: session.model?.variant,
           }
         }),
-      resolve: (session) =>
-        state.modelResolveHook.pipe(
+      resolve: (session, _available, request) =>
+        Effect.sync(() => state.resolvedKinds.push(request.kind)).pipe(
+          Effect.andThen(state.modelResolveHook),
           Effect.map(() => {
             const selected = session.model?.id === "replacement" ? replacementModel : state.currentModel
             return SessionRunnerModel.resolved(selected, {
@@ -1163,6 +1165,24 @@ describe("SessionRunnerLLM", () => {
     expect(JSON.stringify(s.requests[4]?.messages)).toContain("First prompt")
     expect(JSON.stringify(s.requests[4]?.messages)).not.toContain("Third prompt")
     expect((yield* s.session.get(sessionID)).title).toBe("Generated title")
+  })
+
+  scenario("does not generate a title when the session model is unavailable", function* (s) {
+    yield* prepareTitleGeneration
+    s.modelResolveHook = Effect.fail(
+      new SessionRunnerModel.ModelUnavailableError({
+        providerID: Provider.ID.make("test"),
+        modelID: Model.ID.make("missing"),
+      }),
+    )
+
+    yield* s.admit("First prompt")
+    expect((yield* s.resume.pipe(Effect.exit))._tag).toBe("Failure")
+    // Let a title fiber forked by the drain run before checking.
+    for (let i = 0; i < 20; i++) yield* Effect.yieldNow
+
+    expect(s.resolvedKinds).not.toContain("title")
+    expect(s.requests).toHaveLength(0)
   })
 
   scenario("advertises and executes a location registered tool", function* (s) {
@@ -2016,6 +2036,17 @@ describe("SessionRunnerLLM", () => {
       ).toMatchObject({ current_values: { "test/context": Instructions.hash("Latest context") } })
     },
   )
+
+  scenario("forks a full session without the messages its staged revert hides", function* (s) {
+    yield* s.runPrompt("First")
+    const second = yield* s.runPrompt("Second")
+    yield* s.session.revert.stage({ sessionID, messageID: second.id, files: false })
+
+    const forked = yield* s.session.fork({ sessionID })
+    const messages = yield* s.session.messages({ sessionID: forked.id })
+    const users = messages.filter((message) => message.type === "user")
+    expect(users.map((message) => message.text)).toEqual(["First"])
+  })
 
   scenario("rebuilds the same fork instructions when its fork event is projected again", function* (s) {
     yield* s.runPrompt("First")
@@ -8835,5 +8866,30 @@ describe("SessionRunnerLLM", () => {
           JSON.stringify(item.content).includes("web_search_call"),
       ),
     ).toBe(false)
+  })
+
+  scenario("evicts cached session history when a drain finishes or is interrupted", function* (s) {
+    const watched = () =>
+      s.db
+        .all<{ session_id: string }>(sql`SELECT session_id FROM session_history_watch WHERE session_id = ${sessionID}`)
+        .pipe(Effect.map((rows) => rows.map((row) => row.session_id)))
+
+    // Active mid-drain, evicted on interrupt.
+    yield* s.admit("Hold open")
+    const tools = yield* s.blockTools()
+    yield* s.llm.push(
+      TestLLM.hangAfter(StreamEvent.toolCall({ id: "call-evict", name: "echo", input: { text: "wait" } })),
+    )
+    const run = yield* s.resume.pipe(Effect.forkChild)
+    yield* tools.started
+    expect(yield* watched()).toEqual([sessionID])
+    yield* s.session.interrupt(sessionID)
+    yield* Fiber.await(run)
+    expect(yield* watched()).toEqual([])
+
+    // Evicted on normal completion too.
+    yield* s.llm.push(TestLLM.text("Done.", "msg_done"))
+    yield* s.runPrompt("Finish")
+    expect(yield* watched()).toEqual([])
   })
 })

@@ -23,7 +23,9 @@ pub use opencode_feature_find::typed;
 use opencode_feature_find::{Find, FindHost, HighlightBatchCallback};
 use opencode_kernel::{CommandEntry, EscapeLayer, Feature, KernelBuilder, Slot};
 use opencode_kit::model::Transcript;
-use rune::{El, KeyEvent, MenuItem, Tx};
+#[cfg(not(target_arch = "wasm32"))]
+use rune::MenuItem;
+use rune::{El, KeyEvent, Tx};
 use session_view::disclosure::Disclosures;
 use session_view::palette::Pal;
 
@@ -227,6 +229,7 @@ pub fn shortcut(s: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
 
 /// Native Edit menu items (`Find…`, `Find Next`, `Find Previous`) routed through the split facade
 /// so constructing the menu bar never pulls `opencode-feature-find` into `main.wasm`.
+#[cfg(not(target_arch = "wasm32"))]
 pub fn menu_items() -> Vec<MenuItem<App>> {
     let item = |title, id, key: Bind, f: fn(&mut App, &mut Tx)| {
         crate::menubar::keyed(MenuItem::new(title, f).id(id).menu("Edit").after("selectAll:"), key).keys_first()
@@ -314,7 +317,13 @@ impl Feature<App> for FindFeature {
             split::set_waker(s, w);
         });
         #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
-        builder.add_setup("console_logs.waker", console_logs_split::setup_waker);
+        {
+            builder.add_setup("console_logs.waker", console_logs_split::setup_waker);
+            builder.add_setup("attachment_chips.waker", attachment_chips_split::setup_waker);
+            builder.add_close("attachment_chips.close", attachment_chips_split::on_close);
+            builder.add_setup("find.markdown_waker", |s, _| markdown_find_bridge::setup_waker(s));
+            builder.add_close("find.markdown_close", |_| markdown_find_bridge::on_close());
+        }
         // Scheduled outside `find.poll` because `find.poll` carries `SKIP_FIND_IDLE | SKIP_DRAG`
         // while `FIND` is still `State::Closed` during chunk download; `O(1)` untracked exit when idle.
         #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
@@ -323,5 +332,131 @@ impl Feature<App> for FindFeature {
         builder
             .schedule(crate::tick::stage::DERIVE_TIMELINE, "find.poll", |s, _, tx| split::poll_find(s, tx))
             .after("timeline.projection");
+    }
+}
+
+#[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+mod attachment_chips_split {
+    use opencode_kernel::Slot;
+    use rune::{Tx, WakeKey, Waker};
+    use session_view::composer::attachments::split_bridge::{
+        AttachmentChipsLoadState, has_deferred, has_request, install_split_hooks, register_host,
+        reset_on_close, set_load_state, take_deferred, take_requests,
+    };
+
+    use crate::App;
+    use crate::surfaces::split::hook_driver::{
+        HookFuture, HookMode, HookSplitDriver, HookSplitLocal, HookSplitSpec, StaleToast,
+        invalidate_instant, reload_or_toast,
+    };
+
+    /// Unique even ASCII `WakeKey` (`b"att_chp0"`, LSB `0`).
+    const WAKE_KEY: WakeKey = WakeKey::new(0x6174_745f_6368_7030);
+    const SURFACE_NAME: &str = "attachments";
+
+    static SPLIT: Slot<HookSplitDriver> = Slot::new_untracked_mut();
+    thread_local! { static LOCAL: HookSplitLocal = const { HookSplitLocal::new() }; }
+
+    static SPEC: HookSplitSpec = HookSplitSpec {
+        slot: &SPLIT, local: &LOCAL, wake_key: WAKE_KEY, load: load_boxed, poll_fn: poll,
+        register_host: || register_host(|| SPEC.wake(), |h| reload_or_toast(h, SURFACE_NAME)),
+        has_request, take_requests,
+        set_loading: || set_load_state(AttachmentChipsLoadState::Loading),
+        set_failed: |stale| set_load_state(AttachmentChipsLoadState::Failed { stale }),
+        on_close_discard: Some(reset_on_close),
+        mode: HookMode::Retryable {
+            surface: SURFACE_NAME, stale_toast: StaleToast::Once,
+            on_failed: Some(|_, tx, changed| { if changed && has_deferred() { invalidate_instant(tx); } }),
+            on_retry_pending: Some(|_, tx| { if has_deferred() { invalidate_instant(tx); } }),
+        },
+    };
+
+    fn install_hooks(_: &mut App, tx: &mut Tx) {
+        install_split_hooks::<App>();
+        set_load_state(AttachmentChipsLoadState::Ready);
+        if take_deferred() { invalidate_instant(tx); }
+        tx.instant();
+    }
+
+    mod loader {
+        use super::install_hooks;
+        use crate::surfaces::split::hook_driver::HookModule;
+        #[rune::split("attachment_chips")]
+        pub(super) async fn load_attachment_chips_module() -> HookModule { HookModule(install_hooks) }
+    }
+
+    fn load_boxed() -> HookFuture { Box::pin(loader::load_attachment_chips_module()) }
+    fn poll(s: &mut App, tx: &mut Tx) -> bool { SPEC.poll(s, tx) }
+    pub(super) fn setup_waker(s: &mut App, waker: Waker) { SPEC.setup_waker(s, waker); }
+    pub(super) fn on_close(s: &mut App) { SPEC.on_close(s); }
+}
+
+/// Preloads the existing `find` split chunk on demand when rendered-Markdown file find runs before
+/// timeline Find has loaded `rune_kit::markdown::find_with`.
+#[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+mod markdown_find_bridge {
+    use std::cell::RefCell;
+
+    use opencode_feature_files::markdown::split_bridge::{self, MarkdownFindFn};
+    use rune::{Tx, Waker};
+
+    use super::{FIND_SPLIT, split};
+    use crate::App;
+    use crate::surfaces::split::{LoadPhase, build_poll_waker};
+
+    thread_local! {
+        static WAKE: RefCell<Option<Waker>> = const { RefCell::new(None) };
+    }
+
+    fn fire_wake() {
+        let wake = WAKE.with(|cell| cell.borrow().clone());
+        if let Some(wake) = wake { wake(); }
+    }
+
+    pub(super) fn setup_waker(s: &App) {
+        if split_bridge::has_markdown_find() { return; }
+        let wake = build_poll_waker(s, preload);
+        WAKE.with(|cell| *cell.borrow_mut() = Some(wake));
+        split_bridge::register_find_wake(fire_wake);
+        if split_bridge::has_find_request() { fire_wake(); }
+    }
+
+    pub(super) fn on_close() {
+        WAKE.with(|cell| *cell.borrow_mut() = None);
+        split_bridge::reset_find_on_close();
+    }
+
+    pub(super) fn on_ready(s: &mut App, find_md: MarkdownFindFn, tx: &mut Tx) {
+        WAKE.with(|cell| *cell.borrow_mut() = None);
+        if !split_bridge::install_markdown_find(find_md) { return; }
+        let shown = s
+            .kernel
+            .slots
+            .try_untracked(&crate::files::FILES)
+            .and_then(split_bridge::shown_file);
+        if let Some((sid, path)) = shown && s.sync_rendered_find(&sid, &path, tx) {
+            tx.instant();
+        }
+    }
+
+    pub(super) fn on_failed(stale: bool) {
+        split_bridge::mark_find_failed(stale);
+    }
+
+    fn preload(s: &mut App, tx: &mut Tx) -> bool {
+        if !split_bridge::has_find_request() || split_bridge::has_markdown_find() {
+            return false;
+        }
+        if let Some(module) = split::ready_module(s) {
+            on_ready(s, module.markdown_find, tx);
+            return true;
+        }
+        let phase = s.kernel.slots.try_untracked(&FIND_SPLIT).map(|st| st.phase);
+        match phase {
+            None | Some(LoadPhase::Idle | LoadPhase::Failed { stale: false }) => split::preload(s, tx),
+            Some(LoadPhase::Requested { .. } | LoadPhase::Initialized) => {}
+            Some(LoadPhase::Failed { stale: true }) => split_bridge::mark_find_failed(true),
+        }
+        false
     }
 }

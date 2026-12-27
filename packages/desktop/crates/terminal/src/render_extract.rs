@@ -358,7 +358,7 @@ impl VtCore {
         self.last_viewport_rows.clone_from(&screen_rows);
         self.snapshot_dirty = SnapshotDirty::Clean;
 
-        let find = self.find_view(meta.cols, meta.rows);
+        let find = self.find_view(meta.cols, meta.rows, term_meta.scrollbar.offset, term_meta.scrollbar.total);
         let marks = if self.marks.is_empty() {
             Vec::new()
         } else {

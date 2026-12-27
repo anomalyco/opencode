@@ -3,7 +3,7 @@
 use std::ops::Range;
 use std::rc::Rc;
 
-use rune::{Color, Drag, El, KeyEvent, Tx, col, rich, text};
+use rune::{Color, Drag, El, KeyEvent, Tx, col, rich, text, text_static};
 use rune_kit::diff::Side;
 use opencode_ui::palette::Pal;
 
@@ -12,6 +12,7 @@ mod gutter;
 
 use build::{CodeBuildOps, CodeRowOps, CodeTrace, CodeViewMeta};
 use gutter::StackKey;
+pub(crate) use gutter::line_may_break_vertically;
 use super::pose::PoseRoute;
 use super::state::{CodeDocState, Content, FileMatch};
 use crate::notes::LineNotes;
@@ -21,7 +22,7 @@ use crate::{CodeLook, LINE_H, TraceHooks, expand_tabs};
 /// single-line files never allocate ~80 MB in the text shaper. Oversized lines window around the
 /// active Find match when present; full raw lines stay untouched in `SourceLines` for gutter line
 /// selection copy, whole-line text `selection_copy`, and Find.
-const MAX_SHAPED_LINE_BYTES: usize = 4096;
+pub(crate) const MAX_SHAPED_LINE_BYTES: usize = 4096;
 /// Line-count ceiling for exact bounded-window `content_width` measurement when a file contains
 /// lines exceeding `MAX_SHAPED_LINE_BYTES`.
 const EXACT_WIDTH_SCAN_MAX_LINES: usize = 512;
@@ -30,8 +31,8 @@ type Get<S> = Rc<dyn Fn(&S) -> &CodeDocState>;
 type GetMut<S> = Rc<dyn Fn(&mut S) -> &mut CodeDocState>;
 
 pub struct CodeViewer<S> {
-    key: String,
-    get: Get<S>,
+    pub(super) key: String,
+    pub(super) get: Get<S>,
     get_mut: GetMut<S>,
     notes: Option<Rc<dyn LineNotes<S>>>,
     trace: Option<TraceHooks>,
@@ -70,18 +71,24 @@ impl<S: 'static> CodeViewer<S> {
         self
     }
 
-    /// Marks this viewer as the narrow Files source route of the `PoseOnly` scroll pilot, with
-    /// the host's layer for it while the host certifies this file as the window's one owner.
-    /// The layer attaches only while the document is eligible
-    /// (`CodeDocState::pose_scroll_eligible`) and its line comments are quiet
-    /// (`LineNotes::pose_quiet`); otherwise the view draws as before.
-    pub fn pose_scroll(mut self, layer: Option<rune::present::RetainedLayerId>) -> Self {
-        self.pose = PoseRoute::Pilot(layer);
+    /// Marks this viewer as the narrow Files source route of the `PoseOnly` scroll pilot so it
+    /// keeps the stationary root and stage wrapper.
+    pub fn pose_scroll(mut self) -> Self {
+        self.pose = PoseRoute::Pilot;
         self
     }
 
     #[inline]
     pub fn build(self, s: &S, p: &Pal) -> El {
+        #[cfg(target_arch = "wasm32")]
+        {
+            return super::split_bridge::build_viewer(self, s, p);
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        self.build_impl(s, p)
+    }
+
+    pub(super) fn build_impl(self, s: &S, p: &Pal) -> El {
         let st = (self.get)(s);
         let hooks = CodeBuildHooks {
             s,
@@ -141,7 +148,7 @@ impl<S: 'static> CodeBuildOps for CodeBuildHooks<'_, S> {
         let key_get = self.get.clone();
         let build_inner = Rc::new(Inner {
             meta,
-            trace_scroll_key: self.trace.is_some().then(|| format!("{}-scroll", self.key)),
+            trace_scroll_key: self.trace.is_some().then(|| [self.key, "-scroll"].concat()),
             get: self.get.clone(),
             get_mut: self.get_mut.clone(),
             notes: self.notes.clone(),
@@ -184,58 +191,28 @@ impl<S: 'static> CodeBuildOps for CodeBuildHooks<'_, S> {
 }
 
 fn non_text_view(st: &CodeDocState, look: &CodeLook, p: &Pal, root_key: &str) -> Option<El> {
+    let base = || col().key(root_key).w_full().grow(1.0).min_h(0.0).fill(p.bg_base).center();
     match st.content() {
         Content::Loading => Some(
-            col()
-                .key(root_key.to_owned())
-                .w_full()
-                .grow(1.0)
-                .min_h(0.0)
-                .fill(p.bg_base)
-                .center()
-                .child(text(opencode_i18n::t!("rune.file.loading")).font(look.label).color(look.muted)),
+            base().child(text_static(opencode_i18n::t!("rune.file.loading")).font(look.label).color(look.muted)),
         ),
         // A read that failed says so, and why, rather than "not found" (`files::FilePayload::Failed`).
         Content::Failed { what, why } => Some(
-            col()
-                .key(root_key.to_owned())
-                .w_full()
-                .grow(1.0)
-                .min_h(0.0)
-                .fill(p.bg_base)
-                .center()
+            base()
                 .gap(4.0)
                 .px(24.0)
-                .child(text(what.clone()).key("file-read-failed").font(look.label).color(p.text))
-                .child(text(why.clone()).font(look.label).color(look.muted).wrap().max_w(448.0).align(rune::Align::Center)),
+                .child(text(what.as_str()).key("file-read-failed").font(look.label).color(p.text))
+                .child(text(why.as_str()).font(look.label).color(look.muted).wrap().max_w(448.0).align(rune::Align::Center)),
         ),
         Content::Missing => {
             let name = opencode_kit::path::basename(st.path());
-            Some(
-                col()
-                    .key(root_key.to_owned())
-                    .w_full()
-                    .grow(1.0)
-                    .min_h(0.0)
-                    .fill(p.bg_base)
-                    .center()
-                    .child(text(opencode_i18n::t!("plugin.file.tab.notFound", name = name)).font(look.label).color(look.muted)),
-            )
+            Some(base().child(
+                text(opencode_i18n::t!("plugin.file.tab.notFound", name = name)).font(look.label).color(look.muted),
+            ))
         }
-        Content::Binary { size } => Some(
-            col()
-                .key(root_key.to_owned())
-                .w_full()
-                .grow(1.0)
-                .min_h(0.0)
-                .fill(p.bg_base)
-                .center()
-                .child(
-                    text(opencode_i18n::t!("rune.file.binary", size = *size))
-                        .font(look.label)
-                        .color(look.muted),
-                ),
-        ),
+        Content::Binary { size } => Some(base().child(
+            text(opencode_i18n::t!("rune.file.binary", size = *size)).font(look.label).color(look.muted),
+        )),
         Content::Text { .. } => None,
     }
 }
@@ -327,25 +304,16 @@ fn line_key_rc(n: u32) -> Rc<str> {
     CACHE.with(|table| Rc::clone(&table[idx - 1]))
 }
 
-fn wrap_ellipses<T>(
-    shown: &str,
-    lead: bool,
-    trail: bool,
-    spans: &mut T,
-    on_lead: impl FnOnce(&mut T, u32),
-    on_trail: impl FnOnce(&mut T, usize, usize),
-) -> String {
+#[inline(never)]
+fn wrap_ellipses(shown: &str, lead: bool, trail: bool) -> String {
     let ell = '…'.len_utf8();
     let mut buf = String::with_capacity(shown.len() + usize::from(lead) * ell + usize::from(trail) * ell);
     if lead {
         buf.push('…');
-        on_lead(spans, ell as u32);
     }
     buf.push_str(shown);
     if trail {
-        let a = buf.len();
         buf.push('…');
-        on_trail(spans, a, buf.len());
     }
     buf
 }
@@ -385,10 +353,16 @@ fn code_col_base(l: &CodeLook, st: &CodeDocState, n: u32) -> El {
         if !has_visible_matches && let Some(cspans) = l.color_spans(cap, &hl, &[], None) {
             let (shown, mut cspans) = crate::expand_tabs_color_cow(shaped, cspans);
             if truncated {
-                let buf = wrap_ellipses(&shown, lead_ell, trail_ell, &mut cspans, |out, shift| {
-                    for sp in out.iter_mut() { sp.start = sp.start.saturating_add(shift); sp.end = sp.end.saturating_add(shift); }
-                    out.insert(0, rune::ColorSpan::new(0, shift, l.faint));
-                }, |out, a, b| out.push(rune::ColorSpan::new(a as u32, b as u32, l.faint)));
+                let buf = wrap_ellipses(&shown, lead_ell, trail_ell);
+                let ell = '…'.len_utf8();
+                if lead_ell {
+                    let shift = ell as u32;
+                    for sp in &mut cspans { sp.start = sp.start.saturating_add(shift); sp.end = sp.end.saturating_add(shift); }
+                    cspans.insert(0, rune::ColorSpan::new(0, shift, l.faint));
+                }
+                if trail_ell {
+                    cspans.push(rune::ColorSpan::new((buf.len() - ell) as u32, buf.len() as u32, l.faint));
+                }
                 text(buf).color_spans_shared(Rc::from(cspans))
             } else if cspans.is_empty() { text(shown) } else { text(shown).color_spans_shared(Rc::from(cspans)) }
         } else {
@@ -409,10 +383,17 @@ fn code_col_base(l: &CodeLook, st: &CodeDocState, n: u32) -> El {
                 .collect();
             let (shown, mut spans) = expand_tabs(shaped, l.spans(cap, &hl, &match_bgs, None));
             let buf = if truncated {
-                wrap_ellipses(&shown, lead_ell, trail_ell, &mut spans, |out, shift| {
-                    for sp in out.iter_mut() { sp.start = sp.start.saturating_add(shift); sp.end = sp.end.saturating_add(shift); }
-                    out.insert(0, rune::Span { color: Some(l.faint), ..rune::Span::new(0, shift as usize) });
-                }, |out, a, b| out.push(rune::Span { color: Some(l.faint), ..rune::Span::new(a, b) }))
+                let buf = wrap_ellipses(&shown, lead_ell, trail_ell);
+                let ell = '…'.len_utf8();
+                if lead_ell {
+                    let shift = ell as u32;
+                    for sp in &mut spans { sp.start = sp.start.saturating_add(shift); sp.end = sp.end.saturating_add(shift); }
+                    spans.insert(0, rune::Span { color: Some(l.faint), ..rune::Span::new(0, ell) });
+                }
+                if trail_ell {
+                    spans.push(rune::Span { color: Some(l.faint), ..rune::Span::new(buf.len() - ell, buf.len()) });
+                }
+                buf
             } else { shown };
             rich(buf, spans)
         }

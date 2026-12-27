@@ -128,7 +128,7 @@ mod overlay_ops {
         }
 
         fn wire_fix_card(&self, card: El) -> El {
-            card.on_press(|_: &mut H| {})
+            card.on_background_press(|_: &mut H| {})
                 // A press outside the card hides it without consuming the click; presses
                 // inside reach the fix button normally. Escape is handled by `escape_error`.
                 .on_any_press(|s: &mut H, _, ev, _| {
@@ -139,7 +139,7 @@ mod overlay_ops {
         }
 
         fn wire_error_tip(&self, tip: El) -> El {
-            tip.on_press(|_: &mut H| {})
+            tip.on_background_press(|_: &mut H| {})
                 // Any press clears a transient no-fix tooltip without consuming the click.
                 .on_any_press(|s: &mut H, _, _, _| {
                     dismiss_error(s);

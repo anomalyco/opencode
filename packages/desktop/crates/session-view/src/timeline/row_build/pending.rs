@@ -157,6 +157,7 @@ fn prompt_viewport(
     let scan = crate::user_markdown::scan_str(body);
     if defer_badges
         && !scan.is_active()
+        && body.len() <= crate::user_markdown::MAX_USER_MARKDOWN_BYTES
         && (!opencode_kit::mention::user_mentions(id).is_empty() || body.contains("ses_"))
     {
         0.0 // deferred to `user_bubble` against badge-expanded `shown`
@@ -210,7 +211,7 @@ fn can_memo_prompt(menu_open: bool, id: &str, text: &str) -> bool {
     !menu_open
         && model::user_comments(id).is_empty()
         && opencode_kit::mention::user_mentions(id).is_empty()
-        && !text.contains("ses_")
+        && (text.len() > crate::user_markdown::MAX_USER_MARKDOWN_BYTES || !text.contains("ses_"))
 }
 
 fn finish_prompt_md_aux(s: &dyn ops::PendingOps, md_aux: u64, scan: UserMarkdownScan) -> (u64, bool) {
@@ -234,7 +235,7 @@ fn memo_user_row_inner(
     if s.user_glow_or_menu(id)
         || !model::user_comments(id).is_empty()
         || !opencode_kit::mention::user_mentions(id).is_empty()
-        || text.may_have_session_id()
+        || (text.len() <= crate::user_markdown::MAX_USER_MARKDOWN_BYTES && text.may_have_session_id())
     {
         return None;
     }

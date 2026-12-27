@@ -91,6 +91,13 @@ fn manual_rows(s: &mut App, time: bool, project: bool, server: bool) {
     (nav.show_time, nav.show_project, nav.show_server) = (time, project, server);
 }
 
+/// The Sidebar sorted by Manual and grouped by project, one line a row.
+#[cfg(not(target_arch = "wasm32"))]
+fn manual_grouped(s: &mut App) {
+    manual_rows(s, false, false, false);
+    s.settings.new_navigation.manual_group_by = crate::settings::new_navigation::ManualGroupBy::Project;
+}
+
 /// The Sidebar sorted by Manual with the second tab carried down about one and a half rows.
 #[cfg(not(target_arch = "wasm32"))]
 fn manual_drag(s: &mut App, time: bool, project: bool) {
@@ -172,6 +179,8 @@ const ORDER: &[&str] = &[
     "busy-deliver",
     "queue",
     "queue-3",
+    "queue-quotes",
+    "queue-quotes-more",
     "queue-5",
     "queue-25",
     "queue-50",
@@ -195,6 +204,16 @@ const ORDER: &[&str] = &[
     "quote-long-selector",
     "demo",
 ];
+
+#[cfg(not(target_arch = "wasm32"))]
+fn home_folder(s: &mut App) {
+    side_tabs(s);
+    *s.home = "/Users/demo".into();
+    s.settings.home_folder = Some(true);
+    s.settings.new_navigation.mode = crate::settings::new_navigation::NavMode::Sessions;
+    s.settings.new_navigation.sidebar_sort = crate::settings::new_navigation::SidebarSort::Recent;
+    s.settings.new_navigation.group_by = crate::settings::new_navigation::GroupBy::Project;
+}
 
 /// Opens the built-in fixture session and queues its live streaming turn for playback.
 #[cfg(any(not(target_arch = "wasm32"), feature = "web-preview"))]
@@ -236,14 +255,12 @@ rune_register::register!(SCENE_LIST: Scene = [
     ("streaming", streaming_scene),
     // The open session's turn still running, so Enter steers and ⌘⏎ queues.
     ("busy", busy_scene),
-    // A projectless draft and its session in New Navigation, grouped by project.
-    ("no-project", |s| {
-        side_tabs(s);
-        s.fixture_run.fixture["scratch"] = "/demo/opencode/scratch/560fc64f-cce4-40d2-8f1b-f23716d1f6b6".into();
-        s.settings.new_navigation.mode = crate::settings::new_navigation::NavMode::Sessions;
-        s.settings.new_navigation.sidebar_sort = crate::settings::new_navigation::SidebarSort::Recent;
-        s.settings.new_navigation.group_by = crate::settings::new_navigation::GroupBy::Project;
-        crate::session::meta::flags::set_fixture(s, None, "no_project", true);
+    // New Navigation grouped by project, on a server whose home folder is known.
+    ("home-folder", home_folder),
+    // The same with Experimental › Home folder off: no pinned row, new sessions in the last project.
+    ("home-folder-off", |s| {
+        home_folder(s);
+        s.settings.home_folder = Some(false);
     }),
     // New Navigation with the open session's turn running (its row's radar) and two pinned sessions at the top.
     ("new-navigation-busy", |s| {
@@ -306,6 +323,14 @@ rune_register::register!(SCENE_LIST: Scene = [
     ("sidebar-manual-grouped-time", |s| {
         manual_rows(s, true, true, false);
         s.settings.new_navigation.manual_group_by = crate::settings::new_navigation::ManualGroupBy::Project;
+    }),
+    ("sidebar-manual-grouped", |s| manual_grouped(s)),
+    // A person's section over the projects' groups: a tab moves between it and its own project.
+    ("sidebar-manual-grouped-sections", |s| {
+        manual_grouped(s);
+        let members = [1, 2].iter().filter_map(|&i| s.tabs.get(i)).map(crate::tabs::Tab::uid).collect();
+        crate::tabs::sections::state_mut(s).doc.sections =
+            vec![crate::tabs::sections::Section { id: "scene-review".into(), name: "Review".into(), collapsed: false, members }];
     }),
     // Every action turned on, shown on the second tab as while its menu is open.
     ("sidebar-manual-actions", |s| {

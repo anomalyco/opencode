@@ -92,7 +92,7 @@ fn matches_entry_key(server: &ServerKey, id: &str, key: &str) -> bool {
         && key.ends_with(id)
 }
 
-fn spawn_bg(
+pub(super) fn spawn_bg(
     name: &str,
     results: Arc<Mutex<Vec<BgResult>>>,
     has_results: Arc<AtomicBool>,

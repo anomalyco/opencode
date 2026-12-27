@@ -17,16 +17,34 @@ use crate::highlight::{
 use crate::{CHUNK_LINES, HighlightChunk, Prepared};
 
 /// Minimum estimated heap bytes before handing dropped buffers to the off-UI drop worker.
-const OFF_UI_MIN_BYTES: usize = 64 * 1024;
+pub(super) const OFF_UI_MIN_BYTES: usize = 64 * 1024;
 
 impl CodeDocState {
     /// Whether any 128-line syntax highlight chunk is currently cached.
     pub fn has_cached_highlights(&self) -> bool {
+        #[cfg(target_arch = "wasm32")]
+        {
+            return super::split_bridge::has_cached_highlights(self);
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        self.has_cached_highlights_impl()
+    }
+
+    pub(super) fn has_cached_highlights_impl(&self) -> bool {
         !self.chunks.borrow().is_empty()
     }
 
     /// Approximate heap bytes held by cached 128-line syntax highlight chunks and map buckets.
     pub fn highlight_bytes(&self) -> usize {
+        #[cfg(target_arch = "wasm32")]
+        {
+            return super::split_bridge::highlight_bytes(self);
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        self.highlight_bytes_impl()
+    }
+
+    pub(super) fn highlight_bytes_impl(&self) -> usize {
         let Ok(cache) = self.chunks.try_borrow() else {
             return 0;
         };
@@ -77,6 +95,15 @@ impl CodeDocState {
     /// this tab stays instant (only the visible viewport re-lexes lazily). Returns `true` if
     /// anything was freed.
     pub fn clear_highlights_off_ui(&mut self) -> bool {
+        #[cfg(target_arch = "wasm32")]
+        {
+            return super::split_bridge::clear_highlights_off_ui(self);
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        self.clear_highlights_off_ui_impl()
+    }
+
+    pub(super) fn clear_highlights_off_ui_impl(&mut self) -> bool {
         self.last_web_gen.set(rune_kit::syntax::web_ready_generation());
         self.reset_fallback_count();
         self.has_pending.set(false);
@@ -100,6 +127,15 @@ impl CodeDocState {
     /// Re-showing the file calls `prepare_slab` to refold off-UI;
     /// editing the Find query also lazily rebuilds via `Slab::ready`. Returns `true` if dropped.
     pub fn drop_find_slab_off_ui(&mut self) -> bool {
+        #[cfg(target_arch = "wasm32")]
+        {
+            return super::split_bridge::drop_find_slab_off_ui(self);
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        self.drop_find_slab_off_ui_impl()
+    }
+
+    pub(super) fn drop_find_slab_off_ui_impl(&mut self) -> bool {
         if matches!(self.slab, Slab::Absent) {
             return false;
         }
@@ -115,6 +151,20 @@ impl CodeDocState {
     /// onto the background drop worker when large, resetting this doc to empty `Loading` state
     /// before removal.
     pub fn release_buffers_off_ui(&mut self) {
+        #[cfg(target_arch = "wasm32")]
+        {
+            super::split_bridge::release_buffers_off_ui(self);
+            return;
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        self.release_buffers_off_ui_impl();
+    }
+
+    pub(super) fn release_buffers_off_ui_impl(&mut self) {
+        #[cfg(target_arch = "wasm32")]
+        {
+            self.deferred_refind = false;
+        }
         self.reset_fallback_count();
         self.has_pending.set(false);
         remove_file_doc(self.syntax_doc.id());
@@ -142,6 +192,16 @@ impl CodeDocState {
     }
 
     pub(super) fn reset_syntax_state(&mut self, floor: usize) {
+        #[cfg(target_arch = "wasm32")]
+        {
+            super::split_bridge::reset_syntax_state(self, floor);
+            return;
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        self.reset_syntax_state_impl(floor);
+    }
+
+    pub(super) fn reset_syntax_state_impl(&mut self, floor: usize) {
         self.last_web_gen.set(rune_kit::syntax::web_ready_generation());
         self.reset_fallback_count();
         self.has_pending.set(false);
@@ -253,6 +313,15 @@ impl CodeDocState {
     /// Whether any cached chunk in this document still holds `LineStatus::Pending` lines, or
     /// settled fallback chunks need upgrading after browser `highlights.wasm` becomes ready.
     pub fn has_pending_highlights(&self) -> bool {
+        #[cfg(target_arch = "wasm32")]
+        {
+            return super::split_bridge::has_pending_highlights(self);
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        self.has_pending_highlights_impl()
+    }
+
+    pub(super) fn has_pending_highlights_impl(&self) -> bool {
         self.has_pending.get()
             || (self.last_web_gen.get() != rune_kit::syntax::web_ready_generation()
                 && self.has_fallback_auto_chunks())
@@ -316,6 +385,15 @@ impl CodeDocState {
 
     /// Whether [`Self::poll_highlights`] has web-upgrade, settled, or recoverable work to run.
     pub fn needs_highlight_poll(&self) -> bool {
+        #[cfg(target_arch = "wasm32")]
+        {
+            return super::split_bridge::needs_highlight_poll(self);
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        self.needs_highlight_poll_impl()
+    }
+
+    pub(super) fn needs_highlight_poll_impl(&self) -> bool {
         if self.last_web_gen.get() != rune_kit::syntax::web_ready_generation()
             && self.has_fallback_auto_chunks()
         {
@@ -332,6 +410,15 @@ impl CodeDocState {
     /// Refreshes cached `Pending` chunks whose lines settled in the background syntax worker.
     /// Returns `true` when at least one chunk changed (bumping `self.rev`).
     pub fn poll_highlights(&mut self) -> bool {
+        #[cfg(target_arch = "wasm32")]
+        {
+            return super::split_bridge::poll_highlights(self);
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        self.poll_highlights_impl()
+    }
+
+    pub(super) fn poll_highlights_impl(&mut self) -> bool {
         if self.sync_web_syntax_gen() {
             self.rev = self.rev.wrapping_add(1);
             return true;

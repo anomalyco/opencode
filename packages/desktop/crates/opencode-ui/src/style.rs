@@ -172,6 +172,7 @@ thread_local! {
     static SESSION_W: std::cell::Cell<f32> = const { std::cell::Cell::new(CONTENT_W) };
     static NARROW: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     static POINTER: std::cell::Cell<Pointer> = const { std::cell::Cell::new(Pointer::Hover) };
+    static ANY_POINTER_FINE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     static SAFE_AREA: std::cell::Cell<[f32; 4]> = const { std::cell::Cell::new([0.0; 4]) };
     static KEYBOARD_INSET: std::cell::Cell<f32> = const { std::cell::Cell::new(0.0) };
     static DIALOG_TOP_INSET: std::cell::Cell<f32> = const { std::cell::Cell::new(0.0) };
@@ -215,12 +216,13 @@ pub fn set_narrow(narrow: bool) { NARROW.set(narrow); }
 pub fn narrow() -> bool { NARROW.get() }
 /// Tells this frame's session views the pointer can't hover (`Cx::hover_none`), so what a
 /// mouse would reveal on hover shows, as Desktop's `@media (hover: none)` rules do.
-pub fn set_pointer(hover_none: bool, touch: bool) {
-    POINTER.set(if touch { Pointer::Touch } else if hover_none { Pointer::NoHover } else { Pointer::Hover });
-}
+pub fn set_pointer(hover_none: bool, touch: bool) { POINTER.set(if touch { Pointer::Touch } else if hover_none { Pointer::NoHover } else { Pointer::Hover }); }
 /// The pointer can't hover this frame.
 pub fn hover_none() -> bool { POINTER.get() != Pointer::Hover }
 pub fn touch_controls() -> bool { POINTER.get() == Pointer::Touch }
+/// Records whether the web host reports a fine pointer (`(any-pointer: fine)`) alongside touch.
+pub fn set_any_pointer_fine(fine: bool) { ANY_POINTER_FINE.set(fine); }
+pub fn any_pointer_fine() -> bool { ANY_POINTER_FINE.get() }
 pub fn set_safe_area(insets: [f32; 4]) { SAFE_AREA.set(insets); }
 /// The window keeps its content clear of these and lets its surfaces (the shell's panel, a
 /// sheet, the touch bar) run under them to the screen's edge. Zero off a phone.
@@ -240,9 +242,7 @@ pub fn set_dialog_top_inset(v: f32) {
     DIALOG_TOP_INSET.set(if v.is_finite() { v.max(0.0) } else { 0.0 });
 }
 /// Top titlebar/caption-control inset in zoomed points for modal dialogs (`0.0` when absent).
-pub fn dialog_top_inset() -> f32 {
-    DIALOG_TOP_INSET.get()
-}
+pub fn dialog_top_inset() -> f32 { DIALOG_TOP_INSET.get() }
 /// Sets whether the host currently shrank the layout viewport for an on-screen software keyboard
 /// (`Cx::keyboard_resizes_viewport`, e.g. `interactive-widget=resizes-content`).
 pub fn set_keyboard_resizes_viewport(resizes: bool) { KEYBOARD_RESIZES_VIEWPORT.set(resizes); }
@@ -311,7 +311,7 @@ pub fn sticky_top() -> f32 { STICKY_TOP.get() }
 /// A text field (`rune::text_input`), as `base.css`'s touch rule has every field: on a phone it
 /// types at 16 (iOS zooms to a smaller one) while its placeholder keeps the design's size.
 pub fn field(edit: &rune::TextEdit, style: TextStyle) -> El {
-    if !touch_controls() {
+    if !cfg!(target_arch = "wasm32") || !touch_controls() {
         return rune::text_input(edit, style);
     }
     rune::text_input(edit, TextStyle { size: 16.0, ..style }).placeholder_font(style)
@@ -393,30 +393,30 @@ pub fn nested(p: &Pal, gap: f32, content: El) -> El {
 /// Interactive nested rail strip (`nested-rail.ts`, `timeline-next.css:130-146`): 14 pt hit strip
 /// holding a 1 pt rail 2 pt in that rests at half `p.border`, brightens to full `p.border` on
 /// hover, and runs `collapse` on click without entering Tab order.
-pub fn nested_rail<S: 'static>(p: &Pal, top: f32, bottom: f32, collapse: impl Fn(&mut S, &mut rune::Tx) + 'static) -> El {
-    let (strip, line) = rail_parts(p, top, bottom, collapse);
-    strip.child(line)
+#[inline] pub fn nested_rail<S: 'static>(p: &Pal, top: f32, bottom: f32, collapse: impl Fn(&mut S, &mut rune::Tx) + 'static) -> El {
+    nested_rail_inner(p, top, bottom, rune::TxHandler::new(collapse))
 }
+#[inline(never)] fn nested_rail_inner(p: &Pal, top: f32, bottom: f32, collapse: rune::TxHandler) -> El { let (s, l) = rail_parts(p, top, bottom, collapse); s.child(l) }
 
 /// A rail spanning a growth row. Stretching the hit strip leaves its children's layout
 /// alone, so the ink needs to follow the same presented bottom independently.
-pub fn growing_rail<S: 'static>(p: &Pal, top: f32, bottom: f32, collapse: impl Fn(&mut S, &mut rune::Tx) + 'static) -> El {
-    let (strip, line) = rail_parts(p, top, bottom, collapse);
-    strip.stretch_bottom().child(line.stretch_bottom())
+#[inline] pub fn growing_rail<S: 'static>(p: &Pal, top: f32, bottom: f32, collapse: impl Fn(&mut S, &mut rune::Tx) + 'static) -> El {
+    growing_rail_inner(p, top, bottom, rune::TxHandler::new(collapse))
 }
+#[inline(never)] fn growing_rail_inner(p: &Pal, top: f32, bottom: f32, collapse: rune::TxHandler) -> El { let (s, l) = rail_parts(p, top, bottom, collapse); s.stretch_bottom().child(l.stretch_bottom()) }
 
-fn rail_parts<S: 'static>(p: &Pal, top: f32, bottom: f32, collapse: impl Fn(&mut S, &mut rune::Tx) + 'static) -> (El, El) {
+fn rail_parts(p: &Pal, top: f32, bottom: f32, collapse: rune::TxHandler) -> (El, El) {
     let line = el().key("rail-line").pin(Some(2.0), Some(0.0), None, Some(0.0)).w(1.0).fill(p.border).group_opacity(0.5, 1.0);
-    let strip = el().key("rail").pin(Some(0.0), Some(top), None, Some(bottom)).w(14.0).hover_group().focusable(false).on_press(collapse);
+    let strip = el().key("rail").pin(Some(0.0), Some(top), None, Some(bottom)).w(14.0).hover_group().focusable(false).a11y_hidden().on_press(collapse);
     (strip, line)
 }
 
 /// Like [`nested`], with an interactive rail strip that brightens on hover and collapses the
 /// open row on click (`nested-rail.ts`, `timeline-next.css:130-146`).
-pub fn nested_collapsible<S: 'static>(p: &Pal, gap: f32, content: El, collapse: impl Fn(&mut S, &mut rune::Tx) + 'static) -> El {
-    let ink = nested_ink(gap);
-    nested_wrap(gap, nested_rail(p, gap + ink, ink, collapse), content)
+#[inline] pub fn nested_collapsible<S: 'static>(p: &Pal, gap: f32, content: El, collapse: impl Fn(&mut S, &mut rune::Tx) + 'static) -> El {
+    nested_collapsible_inner(p, gap, content, rune::TxHandler::new(collapse))
 }
+#[inline(never)] fn nested_collapsible_inner(p: &Pal, gap: f32, content: El, collapse: rune::TxHandler) -> El { let ink = nested_ink(gap); nested_wrap(gap, nested_rail_inner(p, gap + ink, ink, collapse), content) }
 
 /// Row-scoped key for an inactive Find highlight (`Tx::read_highlights_after_layout`).
 pub fn find_hit_key(row_key: &str, i: usize) -> String {

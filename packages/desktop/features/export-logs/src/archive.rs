@@ -486,7 +486,10 @@ fn read_verified_perf_trace(path: &Path, redactor: &Redactor) -> std::io::Result
     if (raw.len() as u64) > MAX_PERF_TRACE_BYTES {
         return Ok(None);
     }
-    let Ok(val) = serde_json::from_slice::<Value>(&raw) else {
+    let Ok(text) = std::str::from_utf8(&raw) else {
+        return Ok(None);
+    };
+    let Ok(val) = serde_json::from_str::<Value>(text) else {
         return Ok(None);
     };
     let Some(clean) = sanitize_perf_v1_trace(val, redactor) else {

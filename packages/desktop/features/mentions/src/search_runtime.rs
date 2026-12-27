@@ -561,7 +561,7 @@ pub fn poll(host: &mut dyn MentionsHost, tx: &mut Tx) -> bool {
                         next_root = Some((query.clone(), root));
                     }
                 }
-                *m.cache.get_mut() = Default::default();
+                m.cache.get_mut().invalidate_catalog();
                 changed |= catalog_is_active && dir == active_directory;
                 search::step_catalog(&mut m.seq, &mut entry.catalog, search::CatalogEvent::Answered { attempt, failed });
                 applied = true;
@@ -608,13 +608,13 @@ pub fn poll(host: &mut dyn MentionsHost, tx: &mut Tx) -> bool {
                 if let Some(list) = list
                     && matches!(&m.search, search::Search::Active { sessions: search::Sessions::Loading { attempt: current, .. }, .. } if *current == attempt)
                 {
-                    let fresh_ids: std::collections::HashSet<String> =
-                        list.iter().map(|s| s.id.to_string()).collect();
+                    let fresh_ids: std::collections::HashSet<opencode_kit::model::SharedStr> =
+                        list.iter().map(|s| s.id.clone()).collect();
                     let target = sessions_target.unwrap_or_else(|| active_server.clone());
                     let found = &mut m.by_server.entry(target).or_default().found;
                     upsert_sessions(found, list);
                     crate::cap_found(found, crate::MAX_FOUND_PER_SERVER, &|id| fresh_ids.contains(id));
-                    *m.cache.get_mut() = Default::default();
+                    m.cache.get_mut().invalidate_sessions();
                     changed = true;
                 }
                 effects.extend(search::step(&mut m.seq, &mut m.search, search::Event::Sessions { attempt }));
@@ -780,7 +780,7 @@ async fn list_reference_entries(
 }
 
 fn step_mention_reply(m: &mut Mentions, ev: search::Event<'_>, effects: &mut Vec<search::Effect>) -> bool {
-    let before = m.search.clone();
-    effects.extend(search::step(&mut m.seq, &mut m.search, ev));
-    m.search != before
+    let (changed, next) = search::step_changed(&mut m.seq, &mut m.search, ev);
+    effects.extend(next);
+    changed
 }

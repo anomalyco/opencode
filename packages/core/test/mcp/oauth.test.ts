@@ -309,6 +309,26 @@ const signIns: ReadonlyArray<{
       }),
   },
   {
+    // An empty error_description must not hide the error itself.
+    name: "reports the error when error_description is empty",
+    run: (server) =>
+      Effect.gen(function* () {
+        const denial = (back: URL) => {
+          back.searchParams.delete("code")
+          back.searchParams.set("error", "access_denied")
+          back.searchParams.set("error_description", "")
+          return back
+        }
+        const loopback = yield* signIn(server.url, { client_id: "client" })
+        const response = yield* Effect.promise(() => fetch(denial(loopback.redirect())))
+        expect(yield* Effect.promise(() => response.text())).toContain("Authorization cancelled")
+        expect((yield* Effect.flip(loopback.authorization.callback)).message).toBe("access_denied")
+        const pasted = yield* signIn(server.url, { client_id: "client" })
+        yield* pasted.authorization.submit(denial(pasted.redirect()).href).pipe(Effect.ignore)
+        expect((yield* Effect.flip(pasted.authorization.callback)).message).toBe("access_denied")
+      }),
+  },
+  {
     name: "shows a rejected token exchange on the callback page",
     run: (server) =>
       Effect.gen(function* () {
@@ -875,6 +895,33 @@ const refreshes: ReadonlyArray<{
       // Signed out, it sends nothing until a new sign-in.
       expect(failure(await connect(await saved.provider(), server.url))).toBeInstanceOf(McpClient.NeedsAuthError)
       expect(server.state.tokens).toHaveLength(1)
+    },
+  },
+  {
+    name: "forgets a registered client the token endpoint rejects with invalid_client, so the next login registers anew (#76190)",
+    server: { guarded: true },
+    config: (server) => remote(server.url),
+    saved: () => ({ metadata: { client: { client_id: "dcr-1", redirect_uris: ["http://127.0.0.1:1/callback"] } } }),
+    run: async (server, saved) => {
+      server.state.token = { _tag: "Reject", error: "invalid_client" }
+      expect(failure(await connect(await saved.provider(), server.url))).toBeInstanceOf(McpClient.NeedsAuthError)
+      const stored = await saved.stored()
+      expect(server.state.tokens.map((body) => body.get("client_id"))).toEqual(["dcr-1"])
+      expect(invalidated(stored)).toBe(true)
+      expect(stored && McpOAuth.clientFromCredential(stored)).toBe(undefined)
+    },
+  },
+  {
+    name: "keeps the registered client when the token endpoint rejects only the refresh token",
+    server: { guarded: true },
+    config: (server) => remote(server.url),
+    saved: () => ({ metadata: { client: { client_id: "dcr-1", redirect_uris: ["http://127.0.0.1:1/callback"] } } }),
+    run: async (server, saved) => {
+      server.state.token = { _tag: "Reject", error: "invalid_grant" }
+      expect(failure(await connect(await saved.provider(), server.url))).toBeInstanceOf(McpClient.NeedsAuthError)
+      const stored = await saved.stored()
+      expect(invalidated(stored)).toBe(true)
+      expect(stored && McpOAuth.clientFromCredential(stored)?.client_id).toBe("dcr-1")
     },
   },
   {

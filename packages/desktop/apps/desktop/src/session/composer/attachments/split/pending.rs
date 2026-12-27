@@ -1,9 +1,8 @@
-//! Pending action payloads, origin validation, replay helpers, and loading/failure popover
-//! chrome for the split `wasm32` `composer_input` chunk.
+//! Pending action payloads, shared [`ComposerOrigin`] validation, replay helpers, and
+//! loading/failure popover chrome for the split `wasm32` `composer_input` chunk.
 
 #![deny(unsafe_code)]
 
-use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
@@ -13,7 +12,7 @@ use opencode_ui::palette::Elevate;
 use rune::lazy::{LazyError, LazyView};
 use rune::split::SplitError;
 use rune::{
-    Cx, El, FileHandle, KeyEvent, MarkRange, PointerPress, Tracked, Transition, Tx, Waker, col, el,
+    Cx, El, KeyEvent, MarkRange, PointerPress, Tracked, Transition, Tx, Waker, col, el,
     row, text,
 };
 use rune_kit::ButtonVariant;
@@ -73,40 +72,6 @@ impl ComposerOrigin {
                 && composer_visible(s, tracked)
         };
         if tracked { check() } else { let _paused = rune::tracked::Paused::new(); check() }
-    }
-}
-
-pub(super) enum PendingAttach {
-    AttachPath { path: PathBuf, origin: Box<ComposerOrigin> },
-    AttachHandles { handles: Vec<FileHandle>, origin: Box<ComposerOrigin> },
-    PickedHandles { handles: Vec<FileHandle>, origin: Box<ComposerOrigin> },
-    UploadClipboard { name: String, mime: String, bytes: Vec<u8>, origin: Box<ComposerOrigin> },
-    StageIncompatibleAudio { origin: Box<ComposerOrigin> },
-}
-
-impl PendingAttach {
-    fn origin(&self) -> &ComposerOrigin {
-        match self {
-            Self::AttachPath { origin, .. }
-            | Self::AttachHandles { origin, .. }
-            | Self::PickedHandles { origin, .. }
-            | Self::UploadClipboard { origin, .. }
-            | Self::StageIncompatibleAudio { origin, .. } => origin,
-        }
-    }
-
-    pub(super) fn is_valid(&self, s: &App) -> bool {
-        let _paused = rune::tracked::Paused::new();
-        if !self.origin().is_valid(s, false) {
-            return false;
-        }
-        match self {
-            Self::UploadClipboard { .. } => s.live() && crate::dropzone::accepts_attachments(s),
-            Self::StageIncompatibleAudio { .. } => !shell_mode(s, false) && has_incompatible_inline_audio(s),
-            Self::AttachPath { .. } | Self::AttachHandles { .. } | Self::PickedHandles { .. } => {
-                crate::dropzone::accepts_attachments(s)
-            }
-        }
     }
 }
 
@@ -369,16 +334,6 @@ fn draft_dir_matches(s: &App, expected: Option<&str>) -> bool {
     matches!(&*s.route, Route::Draft(_)).then(|| s.draft_dir()) == expected
 }
 
-pub(super) fn has_incompatible_inline_audio(s: &App) -> bool {
-    let has_audio = s
-        .composer_ext
-        .attach
-        .files
-        .iter()
-        .any(|f| f.mime.starts_with("audio/") && f.media.is_none() && !f.bytes.is_empty());
-    has_audio && s.live() && !s.attachment_input().audio
-}
-
 pub(super) fn detect_input_trigger(s: &App, tracked: bool) -> Option<InputTrigger> {
     let composer = if tracked { &*s.composer } else { Tracked::untracked(&s.composer) };
     let text = &composer.text;
@@ -404,20 +359,6 @@ pub(super) fn detect_input_trigger(s: &App, tracked: bool) -> Option<InputTrigge
             is_dir.then_some(InputTrigger::Directory)
         }
     }
-}
-
-pub(super) fn replay_attach(s: &mut App, m: ComposerInputModule, item: PendingAttach, tx: &mut Tx) -> bool {
-    if !item.is_valid(s) {
-        return false;
-    }
-    match item {
-        PendingAttach::AttachPath { path, .. } => (m.attach_path)(s, &path),
-        PendingAttach::AttachHandles { handles, .. } => (m.attach_handles)(s, handles),
-        PendingAttach::PickedHandles { handles, .. } => (m.handle_picked_file_handles)(s, Ok(Some(handles)), tx),
-        PendingAttach::UploadClipboard { name, mime, bytes, .. } => (m.upload_clipboard)(s, name, &mime, bytes),
-        PendingAttach::StageIncompatibleAudio { .. } => { let _staged = (m.stage_incompatible_audio)(s); }
-    }
-    true
 }
 
 pub(super) fn replay_suggest(s: &mut App, m: ComposerInputModule, item: PendingSuggest, tx: &mut Tx) -> bool {

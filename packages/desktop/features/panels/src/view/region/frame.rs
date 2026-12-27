@@ -647,7 +647,7 @@ pub(super) fn wrap_body_clip(
             // Drop bottom clip corner(s) on the certified `PoseOnly` column (leaving `10.0` on any
             // open `ui.panelSidebar` tree edge, while `files-panel` / `html::view` round their bottom
             // `bg_base` paint quads) so `trim_round_mask` clears inherited rounded clipping ahead of
-            // `El::retained_layer` without losing a single corner pixel.
+            // the scrollport without losing a single corner pixel.
             Some([br, bl]) => wrap.clip_corners([CARD_RADIUS, CARD_RADIUS, br, bl]),
             None => wrap.clip_rounded(CARD_RADIUS),
         }

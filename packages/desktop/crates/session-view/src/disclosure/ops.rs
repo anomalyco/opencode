@@ -327,20 +327,6 @@ pub(super) fn tail_skip_by(
 }
 
 #[inline(never)]
-pub(super) fn row_key(key: &str) -> Option<String> {
-    let fit = |head: &str, next: &str| key.strip_prefix(head).map(|rest| format!("{next}{rest}"));
-    fit("r-", "th-")
-        .or_else(|| fit("question-", "q-"))
-        .or_else(|| fit("tool:", "p-"))
-        .or_else(|| fit("ev-", "n-"))
-}
-
-#[inline(never)]
-pub(super) fn measured_row(key: &str, hold: &str) -> String {
-    row_key(key).unwrap_or_else(|| hold.to_owned())
-}
-
-#[inline(never)]
 #[allow(clippy::too_many_arguments)]
 fn apply_press_in_row(
     s: &mut dyn DisclosureOps,

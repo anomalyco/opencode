@@ -15,6 +15,9 @@ use crate::timeline::lru::{SessionLru, ensure_rest_hook};
 
 const USER_MD_SCAN_KEPT: usize = 512;
 
+/// Byte cap above which user prompts bypass Markdown scanning and stay on the bounded plain path.
+pub(crate) const MAX_USER_MARKDOWN_BYTES: usize = 64 * 1024;
+
 const HAS_MARKDOWN: u16 = 1 << 0;
 const HAS_FENCE: u16 = 1 << 1;
 const HAS_INDENTED_CODE: u16 = 1 << 2;
@@ -26,6 +29,59 @@ const HAS_NEWLINE: u16 = 1 << 7;
 const PLAIN_NEEDS_VIEWPORT: u16 = 1 << 8;
 const HAS_PIPE: u16 = 1 << 9;
 const HAS_BLOCK: u16 = 1 << 10;
+const HAS_OVER_LINES: u16 = 1 << 11;
+
+const LUT_NEWLINE: u8 = 1 << 0;
+const LUT_MAY_MD_PUNCT: u8 = 1 << 1;
+const LUT_DIGIT_DOT_PAREN: u8 = 1 << 2;
+const LUT_SPECIAL: u8 = 1 << 3;
+const LUT_ALL: u8 = LUT_NEWLINE | LUT_MAY_MD_PUNCT | LUT_DIGIT_DOT_PAREN | LUT_SPECIAL;
+
+/// Per-byte dispatch mask for [`compute_scan`]; bytes whose bits under the active mask are `0` are
+/// inert mid-line prose and UTF-8 bytes once leading indentation and `md_line_start` are settled.
+static USER_SCAN_LUT: [u8; 256] = {
+    let mut t = [0u8; 256];
+    let mut b = 0usize;
+    while b < 256 {
+        let c = b as u8;
+        let mut m = 0u8;
+        if c == b'\n' {
+            m |= LUT_NEWLINE;
+        }
+        if matches!(
+            c,
+            b'#' | b'*'
+                | b'_'
+                | b'`'
+                | b'~'
+                | b'['
+                | b'<'
+                | b'>'
+                | b'-'
+                | b'+'
+                | b'|'
+                | b'$'
+                | b'\\'
+                | b'='
+                | b'\t'
+        ) {
+            m |= LUT_MAY_MD_PUNCT;
+        }
+        if c.is_ascii_digit() || c == b'.' || c == b')' {
+            m |= LUT_DIGIT_DOT_PAREN;
+        }
+        if matches!(
+            c,
+            b'`' | b'~' | b'|' | b'!' | b':' | b'w' | b'&' | b'$' | b'\\' | b'l' | b'L' | b'm'
+                | b'M'
+        ) {
+            m |= LUT_SPECIAL;
+        }
+        t[b] = m;
+        b += 1;
+    }
+    t
+};
 
 /// Cached content-independent flags for a user prompt body.
 #[derive(Clone, Copy, Default)]
@@ -35,6 +91,7 @@ pub(crate) struct UserMarkdownScan {
 
 impl UserMarkdownScan {
     pub(crate) const EMPTY: Self = Self { flags: 0 };
+    pub(crate) const OVERSIZED: Self = Self { flags: HAS_NEWLINE | HAS_OVER_LINES };
 
     #[inline]
     fn has(self, bit: u16) -> bool {
@@ -97,6 +154,11 @@ impl UserMarkdownScan {
     }
 
     #[inline]
+    pub(crate) fn has_over_lines(self) -> bool {
+        self.has(HAS_OVER_LINES)
+    }
+
+    #[inline]
     pub(crate) fn needs_block_width(self) -> bool {
         self.is_active()
             && self.has(HAS_BLOCK)
@@ -134,6 +196,9 @@ fn compute_scan(src: &str) -> UserMarkdownScan {
     if src.is_empty() {
         return UserMarkdownScan::EMPTY;
     }
+    if src.len() > MAX_USER_MARKDOWN_BYTES {
+        return UserMarkdownScan::OVERSIZED;
+    }
     let trimmed = src.trim_end();
     let trimmed_len = trimmed.len();
     let bytes = src.as_bytes();
@@ -160,6 +225,19 @@ fn compute_scan(src: &str) -> UserMarkdownScan {
 
     let mut i = 0usize;
     while i < len {
+        if (!indent_open || flags & HAS_INDENTED_CODE != 0) && (may_md || !md_line_start) {
+            let mask = if may_md { LUT_NEWLINE | LUT_SPECIAL } else { LUT_ALL };
+            let start = i;
+            while i < len && USER_SCAN_LUT[bytes[i] as usize] & mask == 0 {
+                i += 1;
+            }
+            if i > start {
+                prev_digit = false;
+                if i >= len {
+                    break;
+                }
+            }
+        }
         let b = bytes[i];
         if b == b'\n' {
             flags |= HAS_NEWLINE;
@@ -182,6 +260,8 @@ fn compute_scan(src: &str) -> UserMarkdownScan {
             i += 1;
             continue;
         }
+
+        let class = USER_SCAN_LUT[b as usize];
 
         if indent_open && (flags & HAS_INDENTED_CODE == 0) {
             match b {
@@ -207,24 +287,7 @@ fn compute_scan(src: &str) -> UserMarkdownScan {
         }
 
         if !may_md {
-            if matches!(
-                b,
-                b'#' | b'*'
-                    | b'_'
-                    | b'`'
-                    | b'~'
-                    | b'['
-                    | b'<'
-                    | b'>'
-                    | b'-'
-                    | b'+'
-                    | b'|'
-                    | b'$'
-                    | b'\\'
-                    | b'='
-                    | b'\t'
-            ) || (prev_digit && (b == b'.' || b == b')'))
-            {
+            if class & LUT_MAY_MD_PUNCT != 0 || (prev_digit && (b == b'.' || b == b')')) {
                 may_md = true;
             } else if md_line_start {
                 if b == b' ' {
@@ -237,6 +300,11 @@ fn compute_scan(src: &str) -> UserMarkdownScan {
                 }
             }
             prev_digit = b.is_ascii_digit();
+        }
+
+        if class & LUT_SPECIAL == 0 {
+            i += 1;
+            continue;
         }
 
         match b {
@@ -330,7 +398,9 @@ fn compute_scan(src: &str) -> UserMarkdownScan {
     {
         flags |= HAS_MERMAID;
     }
-    if len > 30 * crate::fold::OVER && trimmed_newlines < crate::fold::OVER {
+    if trimmed_newlines >= crate::fold::OVER {
+        flags |= HAS_OVER_LINES;
+    } else if len > 30 * crate::fold::OVER {
         flags |= PLAIN_NEEDS_VIEWPORT;
     }
     if may_md && !trimmed.is_empty() {
@@ -381,6 +451,9 @@ pub(crate) fn scan_prose_cached(text: &ProseText) -> Option<UserMarkdownScan> {
     if len == 0 {
         return Some(UserMarkdownScan::EMPTY);
     }
+    if len > MAX_USER_MARKDOWN_BYTES {
+        return Some(UserMarkdownScan::OVERSIZED);
+    }
     let key = (text.content_hash(), len);
     USER_MD_SCANS.with_borrow_mut(|m| m.get_mut(&key).copied())
 }
@@ -390,6 +463,9 @@ pub(crate) fn scan_prose(text: &ProseText) -> UserMarkdownScan {
     let len = text.len();
     if len == 0 {
         return UserMarkdownScan::EMPTY;
+    }
+    if len > MAX_USER_MARKDOWN_BYTES {
+        return UserMarkdownScan::OVERSIZED;
     }
     let key = (text.content_hash(), len);
     if let Some(hit) = USER_MD_SCANS.with_borrow_mut(|m| m.get_mut(&key).copied()) {
@@ -408,6 +484,9 @@ pub(crate) fn scan_str_with_hash(src: &str, hash: u64) -> UserMarkdownScan {
     if src.is_empty() {
         return UserMarkdownScan::EMPTY;
     }
+    if src.len() > MAX_USER_MARKDOWN_BYTES {
+        return UserMarkdownScan::OVERSIZED;
+    }
     let key = (hash, src.len());
     if let Some(hit) = USER_MD_SCANS.with_borrow_mut(|m| m.get_mut(&key).copied()) {
         return hit;
@@ -424,6 +503,9 @@ pub(crate) fn scan_str_with_hash(src: &str, hash: u64) -> UserMarkdownScan {
 pub(crate) fn scan_str(src: &str) -> UserMarkdownScan {
     if src.is_empty() {
         return UserMarkdownScan::EMPTY;
+    }
+    if src.len() > MAX_USER_MARKDOWN_BYTES {
+        return UserMarkdownScan::OVERSIZED;
     }
     scan_str_with_hash(src, content_hash(src))
 }

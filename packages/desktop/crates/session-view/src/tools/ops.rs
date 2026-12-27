@@ -17,7 +17,6 @@ use crate::palette::Pal;
 #[derive(Clone, Copy)]
 pub(super) enum ToolRoute {
     ErrorCard,
-    Wait,
     ShellMessage,
     Shell,
     FlatExecute,
@@ -116,7 +115,6 @@ pub(super) fn shows_body_inner(s: &dyn ToolsOps, cx: Ctx<'_>, c: &Call<'_>, afte
             .map_or(default, crate::disclosure::Disclosure::is_open);
     }
     match c.name {
-        "wait" => display_open(s, cx, c, true),
         "shell" if is_shell_msg => {
             trigger_inner::shell_message_failed(c)
                 || current_output_len(s, c) > log::INLINE
@@ -150,7 +148,6 @@ pub(super) fn classify_tool(s: &dyn ToolsOps, cx: Ctx<'_>, c: &Call<'_>, is_shel
         return ToolRoute::ErrorCard;
     }
     match c.name {
-        "wait" => ToolRoute::Wait,
         "shell" if is_shell_msg => ToolRoute::ShellMessage,
         "shell" | "bash" => ToolRoute::Shell,
         // Under `full_codemode`, keep scripts as one flat Execute block (`tool-display.tsx:84,102`,

@@ -16,19 +16,36 @@ use serde_json::Value;
 /// patched in [`apply_browser_patches`] and `apply_platform_binds`). Entries are accepted only
 /// when `locale == "en"` and `record.hash` matches `sources::embedded_hash(id)`; stale entries
 /// fall back to recording once in deferred boot automatically.
+#[cfg(debug_assertions)]
 const PREBAKED_EN: &str = include_str!("prebaked_en.json");
 
-/// Seeds missing or stale bundled plugin entries from [`PREBAKED_EN`] when the active UI locale is
-/// English, the built-in resolves to `Origin::Embedded` (skipping repo-folder built-ins in debug
+#[cfg(not(debug_assertions))]
+opencode_kit::pack_raw_deflate!(packed, include_str!("prebaked_en.json").as_bytes());
+
+#[cfg(debug_assertions)]
+fn load_records() -> BTreeMap<String, Record> {
+    parse_records(PREBAKED_EN)
+}
+
+#[cfg(not(debug_assertions))]
+#[cold]
+#[inline(never)]
+fn load_records() -> BTreeMap<String, Record> {
+    opencode_kit::json::decompress_raw_utf8_exact(&packed::DATA, packed::RAW_LEN)
+        .map_or_else(BTreeMap::new, |raw| parse_records(&raw))
+}
+
+/// Seeds missing or stale bundled plugin entries from `prebaked_en.json` when the active UI locale
+/// is English, the built-in resolves to `Origin::Embedded` (skipping repo-folder built-ins in debug
 /// builds so their SHA-256 records stay intact, and skipping `microsoft-office` without the
 /// `office` feature), and each entry's hash matches the compiled build's `HASHES` table. Returns
-/// `found` without parsing [`PREBAKED_EN`] when every eligible embedded built-in already matches.
-/// Leaves `found` `None` if no stored records existed and nothing matched.
+/// `found` without inflating or parsing `prebaked_en.json` when every eligible embedded built-in
+/// already matches. Leaves `found` `None` if no stored records existed and nothing matched.
 pub(super) fn seed(mut found: Option<BTreeMap<String, Record>>) -> Option<BTreeMap<String, Record>> {
     if opencode_i18n::locale().id() != "en" || found.as_ref().is_some_and(all_current) {
         return found;
     }
-    let prebaked = parse_records(PREBAKED_EN);
+    let prebaked = load_records();
     if prebaked.is_empty() {
         return found;
     }
@@ -82,7 +99,7 @@ pub(super) fn seed(mut found: Option<BTreeMap<String, Record>>) -> Option<BTreeM
 }
 
 /// Returns `true` when `map` already holds a matching English record for every eligible embedded
-/// built-in, letting warm launches skip parsing [`PREBAKED_EN`] with zero heap allocations.
+/// built-in, letting warm launches skip parsing `prebaked_en.json` with zero heap allocations.
 fn all_current(map: &BTreeMap<String, Record>) -> bool {
     super::sources::builtin_ids().all(|id| {
         #[cfg(not(feature = "office"))]
@@ -110,7 +127,7 @@ fn all_current(map: &BTreeMap<String, Record>) -> bool {
 
 /// Applies deterministic setup-time host patches (`App.Channel` and initial browser engine /
 /// extension availability) over `browser`'s `local`/`dev` engine-enabled base record in
-/// [`PREBAKED_EN`]. Returns `None` when `plugin.browser/preferences` enables `remoteSignIns` (or
+/// `prebaked_en.json`. Returns `None` when `plugin.browser/preferences` enables `remoteSignIns` (or
 /// is unreadable) or when extensions are available and `plugin.browser/extensions` is non-empty
 /// (or unreadable), so deferred setup still runs `Browser.SetShareSignIns(true)` /
 /// `Browser.ExtSync(..., false)` before the browser engine connects or opens a remote tab.
@@ -195,7 +212,7 @@ fn has_remote_sign_ins_enabled() -> bool {
 
 /// Applies macOS-specific default keybinds (`App.Platform === "macos"` in
 /// `plugins/browser/init.js`, `plugins/file/init.js`, and `plugins/review/init.js`) over the
-/// cross-platform base entries in [`PREBAKED_EN`].
+/// cross-platform base entries in `prebaked_en.json`.
 #[cfg(target_os = "macos")]
 fn apply_platform_binds(id: &str, mut rec: Record) -> Record {
     let overrides: &[(&str, &str)] = match id {

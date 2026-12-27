@@ -11,7 +11,8 @@ mod tree;
 use std::collections::HashSet;
 
 use opencode_api::generated::{
-    JobInfo, ModelRef, SessionInfo, SessionInfoOutcome, SessionInterruptInput, SessionMessageShellStatus,
+    JobCodeMode, JobInfo, JobStatus, ModelRef, SessionInfo, SessionInfoOutcome, SessionInterruptInput,
+    SessionMessageShellStatus,
 };
 use opencode_store::{SessionStatus, State};
 use regex::Regex;
@@ -63,6 +64,7 @@ impl Glyph {
 
 /// The marker Code Mode's `agent()` and `agent.start()` write on the child they start.
 pub struct Marker {
+    pub run: Option<String>,
     pub worker: bool,
     pub closed: bool,
 }
@@ -73,6 +75,7 @@ pub fn marker(info: &SessionInfo) -> Option<Marker> {
         return None;
     }
     Some(Marker {
+        run: entry.get("runID").and_then(Value::as_str).filter(|run| !run.is_empty()).map(str::to_owned),
         worker: entry.get("kind").and_then(Value::as_str) != Some("agent"),
         closed: entry.get("closed").and_then(Value::as_bool).unwrap_or(false),
     })
@@ -82,6 +85,7 @@ pub fn marker(info: &SessionInfo) -> Option<Marker> {
 pub struct Family<'a> {
     pub root: &'a str,
     pub children: HashMap<&'a str, Vec<&'a SessionInfo>>,
+    scripts: HashMap<&'a str, Vec<&'a JobCodeMode>>,
     owners: HashSet<&'a str>,
     /// The subagents running whose sessions no loaded info places yet, each with the session that started it.
     unplaced: Vec<(&'a str, &'a str)>,
@@ -112,6 +116,18 @@ impl<'a> Family<'a> {
                 _ => Some(job.session_id()),
             })
             .collect();
+        let mut scripts: HashMap<&'a str, Vec<&'a JobCodeMode>> = HashMap::new();
+        for job in jobs.iter().copied() {
+            if let JobInfo::Codemode(job) = job
+                && job.status == JobStatus::Running
+            {
+                scripts.entry(job.session_id.as_str()).or_default().push(job);
+            }
+        }
+        for list in scripts.values_mut() {
+            list.sort_by(|a, b| a.time.started.total_cmp(&b.time.started).then_with(|| a.id.cmp(&b.id)));
+            list.dedup_by(|a, b| a.id == b.id);
+        }
         let unplaced = jobs
             .iter()
             .copied()
@@ -120,11 +136,15 @@ impl<'a> Family<'a> {
                 _ => None,
             })
             .collect();
-        Self { root, children, owners, unplaced }
+        Self { root, children, scripts, owners, unplaced }
     }
 
     pub fn children(&self, id: &str) -> &[&'a SessionInfo] {
         self.children.get(id).map_or(&[], Vec::as_slice)
+    }
+
+    pub fn scripts(&self, id: &str) -> &[&'a JobCodeMode] {
+        self.scripts.get(id).map_or(&[], Vec::as_slice)
     }
 
     /// Every known session below `id`, breadth first; a `parentID` cycle ends the walk.
@@ -443,14 +463,21 @@ pub fn agents(count: usize) -> String {
     format!("{count} agent{}", if count == 1 { "" } else { "s" })
 }
 
-/// Lists once the children of each direct child of `id` that works, as the session opens and as each starts, so the
-/// agents a coordinator or its script starts count in the footer and Quiet's line before the popup opens. Metadata
-/// only, as [`discover`]; the children's own new children arrive as they are created.
+/// Lists once the children of each working session below `id` (bounded per call), as the session opens and as each
+/// starts, so the agents a coordinator or a deeper session's script starts count in the footer and Quiet's line before
+/// the popup opens. Metadata only, as [`discover`]; the children's own new children arrive as they are created.
 pub fn discover_working(tui: &Tui, id: &SessionID, done: &RefCell<HashSet<SessionID>>) {
     let working: Vec<SessionID> = tui.data.read(|state| {
         let family = Family::read(state, id);
-        let children = family.children(id.as_str()).iter().filter(|child| !done.borrow().contains(&child.id));
-        children.filter(|child| family.working(state, child.id.as_str())).map(|child| child.id.clone()).collect()
+        let done = done.borrow();
+        family
+            .subtree(id.as_str())
+            .into_iter()
+            .filter_map(|member| state.session(member))
+            .filter(|info| !done.contains(&info.id) && family.working(state, info.id.as_str()))
+            .take(16)
+            .map(|info| info.id.clone())
+            .collect()
     });
     discover(tui, working, done);
 }

@@ -13,7 +13,7 @@
   "rune.a11y.terminal.leave": "F6 wechselt zum nächsten Bereich. Strg+F6 sendet F6 an das Terminal.",
   "rune.a11y.terminal.output": "{{count}} Zeilen. Letzte: {{last}}",
   "rune.a11y.turn": "Eingabe {{turn}} von {{turns}}: {{text}}",
-  "rune.a11y.turnFromEnd": "Eingabe {{back}} vom Ende: {{text}}",
+  "rune.a11y.turnFromEnd": "Eingabe {{turn}} von {{turns}} geladen: {{text}}",
   "rune.a11y.working": "In Arbeit",
   "rune.attach.failed": "Datei konnte nicht angehängt werden",
   "rune.attach.folder": "{{name}} ist ein Ordner. Nur Dateien können angehängt werden.",
@@ -143,6 +143,7 @@
   "rune.image.openPreview": "In Vorschau öffnen",
   "rune.image.save": "Bild speichern unter…",
   "rune.jobs.readOnly": "Dieses Fenster ist schreibgeschützt. Starten Sie ohne --read-only neu, um etwas zu tun.",
+  "rune.location.home": "Benutzerordner",
   "rune.menu.edit.find": "Suchen…",
   "rune.menu.edit.findNext": "Weitersuchen",
   "rune.menu.edit.findPrevious": "Rückwärts suchen",
@@ -181,6 +182,8 @@
   "rune.session.reconnecting": "Erneut verbinden…",
   "rune.session.slowCopy": "Dieser Server antwortet langsam · zeigt, was gespeichert wurde",
   "rune.session.untitled": "Unbenannte Sitzung",
+  "rune.settings.experimental.row.homeFolder.description": "Den Benutzerordner in der Projektauswahl anheften und neue Sitzungen dort starten, wenn kein Projekt ausgewählt ist.",
+  "rune.settings.experimental.row.homeFolder.title": "Benutzerordner",
   "rune.settings.experimental.row.smoothTimeline.description": "Ausstehende und eingereihte Nachrichten beim Eintreffen sanft einblenden.",
   "rune.settings.experimental.row.smoothTimeline.title": "Sanfter Verlauf",
   "rune.settings.general.row.terminalMarks.description": "Startet {{shell}} mit einem Skript, das jeden Befehl, sein Ergebnis und seinen Ordner markiert, damit du zwischen Befehlen springen kannst. Dein Profil bleibt unverändert.",
@@ -398,5 +401,7 @@
   "rune.navigation.view.row": "Anzeigen",
   "rune.rename.auto": "Automatisch",
   "rune.sections.addTo": "Zu Abschnitt hinzufügen",
-  "rune.sidebar.unsentDraft": "Nicht gesendeter Entwurf"
+  "rune.sidebar.unsentDraft": "Nicht gesendeter Entwurf",
+  "rune.settings.appearance.row.screenReader.title": "Screenreader",
+  "rune.settings.appearance.row.screenReader.description": "Chat-Status ansagen und Screenreader-Unterstützung aktivieren oder automatisch erkennen"
 }

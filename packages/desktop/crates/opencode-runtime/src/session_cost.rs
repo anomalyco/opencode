@@ -6,11 +6,10 @@
 //! currently holds.
 
 use std::cell::RefCell;
-use std::collections::VecDeque;
+use std::collections::{HashMap, HashSet};
 
 use opencode_kit::model::{SessionInfo, SharedStr};
 use rune::Tracked;
-use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::catalog::{Catalog, CatalogEpochs, CostDelta, RowPush, THRESHOLD};
 use crate::recent_page::{Page, reserve_sessions_for_push, shrink_sessions_vec};
@@ -20,11 +19,11 @@ const MAX_TRACKED_CELLS: usize = 128;
 
 /// Per-`Tracked::id(&sessions)` counter of ignored mutation deltas so narrow epochs advance
 /// only on relevant writes and conservatively advance on any un-instrumented write.
-pub struct BumpCounter(RefCell<VecDeque<(u64, u64, u64)>>);
+pub struct BumpCounter(RefCell<Vec<(u64, u64, u64)>>);
 
 impl BumpCounter {
     pub const fn new() -> Self {
-        Self(RefCell::new(VecDeque::new()))
+        Self(RefCell::new(Vec::new()))
     }
 
     pub fn record(&self, id: u64, before: u64, after: u64) {
@@ -36,16 +35,16 @@ impl BumpCounter {
         if let Some(pos) = entries.iter().position(|(cid, _, _)| *cid == id) {
             let (_, last_ver, bumps) = &mut entries[pos];
             if before < *last_ver {
-                entries.swap_remove_back(pos);
+                entries.swap_remove(pos);
             } else {
                 *last_ver = after;
                 *bumps = bumps.wrapping_add(delta);
             }
         } else {
             if entries.len() >= MAX_TRACKED_CELLS {
-                entries.pop_front();
+                entries.remove(0);
             }
-            entries.push_back((id, after, delta));
+            entries.push((id, after, delta));
         }
     }
 
@@ -61,7 +60,7 @@ impl BumpCounter {
             }
             pos
         };
-        self.0.borrow_mut().swap_remove_back(stale_pos);
+        self.0.borrow_mut().swap_remove(stale_pos);
         (id, ver)
     }
 }
@@ -158,7 +157,7 @@ pub fn family_cost_linear(sessions: &[SessionInfo], id: &str) -> f64 {
     // family walk allocates each buffer once instead of once per level.
     let mut level: Vec<&str> = vec![id];
     let mut next: Vec<&SessionInfo> = Vec::new();
-    let mut wide: FxHashSet<&str> = FxHashSet::default();
+    let mut wide: HashSet<&str> = HashSet::new();
     // A parent cycle can't reach a root, which has no parent; the bound is for depth alone.
     for _ in 0..32 {
         wide.clear();
@@ -232,7 +231,7 @@ pub fn apply_children_listed(
     let mut lineage_changed = first_idx.is_none();
     let mut parent_changed = false;
     let mut cost_changed = first_idx.is_none();
-    let mut pushed: FxHashMap<SharedStr, usize> = FxHashMap::default();
+    let mut pushed: HashMap<SharedStr, usize> = HashMap::new();
     let track_pushed = !rest.is_empty();
     let rows = &mut **sessions;
     reserve_sessions_for_push(rows, missing);

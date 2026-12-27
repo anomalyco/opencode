@@ -321,12 +321,34 @@ pub(crate) fn decode_opt_arg_as<T: DeserializeOwned>(
 
 #[cold]
 #[inline(never)]
-pub(crate) fn non_string_arg_err(ctx: &HostCtx<'_>, v: Val, index: usize) -> JsError {
+fn arg_expected_err(index: usize, expected: &'static str) -> JsError {
+    JsError::type_error(format!("argument {} must be {expected}", index + 1))
+}
+
+#[cold]
+#[inline(never)]
+fn arg_type_err(ctx: &HostCtx<'_>, v: Val, index: usize, expected: &'static str) -> JsError {
     JsError::type_error(format!(
-        "argument {} must be a string, got {}",
+        "argument {} must be {expected}, got {}",
         index + 1,
         ctx.type_name(v)
     ))
+}
+
+#[cold]
+#[inline(never)]
+fn arg_elem_type_err(ctx: &HostCtx<'_>, item: Val, index: usize, elem: usize) -> JsError {
+    JsError::type_error(format!(
+        "argument {}[{elem}] must be a string, got {}",
+        index + 1,
+        ctx.type_name(item)
+    ))
+}
+
+#[cold]
+#[inline(never)]
+pub(crate) fn non_string_arg_err(ctx: &HostCtx<'_>, v: Val, index: usize) -> JsError {
+    arg_type_err(ctx, v, index, "a string")
 }
 
 fn parse_str(ctx: &HostCtx<'_>, v: Val, index: usize) -> JsResult<String> {
@@ -334,13 +356,13 @@ fn parse_str(ctx: &HostCtx<'_>, v: Val, index: usize) -> JsResult<String> {
 }
 
 fn parse_f64(v: Val, index: usize) -> JsResult<f64> {
-    v.as_f64().ok_or_else(|| JsError::type_error(format!("argument {} must be a number", index + 1)))
+    v.as_f64().ok_or_else(|| arg_expected_err(index, "a number"))
 }
 
 fn parse_i64(v: Val, index: usize) -> JsResult<i64> {
     let n = parse_f64(v, index)?;
     if !n.is_finite() {
-        return Err(JsError::type_error(format!("argument {} must be a finite integer", index + 1)));
+        return Err(arg_expected_err(index, "a finite integer"));
     }
     Ok(n as i64)
 }
@@ -348,19 +370,17 @@ fn parse_i64(v: Val, index: usize) -> JsResult<i64> {
 fn parse_u64(v: Val, index: usize) -> JsResult<u64> {
     let n = parse_f64(v, index)?;
     if !n.is_finite() || n < 0.0 {
-        return Err(JsError::type_error(format!("argument {} must be a non-negative integer", index + 1)));
+        return Err(arg_expected_err(index, "a non-negative integer"));
     }
     Ok(n as u64)
 }
 
 fn parse_bool(v: Val, index: usize) -> JsResult<bool> {
-    v.as_bool().ok_or_else(|| JsError::type_error(format!("argument {} must be a boolean", index + 1)))
+    v.as_bool().ok_or_else(|| arg_expected_err(index, "a boolean"))
 }
 
 fn parse_bytes(ctx: &HostCtx<'_>, v: Val, index: usize) -> JsResult<Vec<u8>> {
-    bytes_of(ctx, v).ok_or_else(|| {
-        JsError::type_error(format!("argument {} must be a Uint8Array or string, got {}", index + 1, ctx.type_name(v)))
-    })
+    bytes_of(ctx, v).ok_or_else(|| arg_type_err(ctx, v, index, "a Uint8Array or string"))
 }
 
 pub fn arg_str(ctx: &HostCtx<'_>, args: DirectArgs<'_>, index: usize) -> JsResult<String> {
@@ -445,21 +465,16 @@ pub fn arg_opt_decode<T: DeserializeOwned + Default>(
 
 pub fn arg_fn(ctx: &mut HostCtx<'_>, args: DirectArgs<'_>, index: usize) -> JsResult<JsFn> {
     let v = args.get(index);
-    JsFn::pin(ctx, v)
-        .ok_or_else(|| JsError::type_error(format!("argument {} must be a function, got {}", index + 1, ctx.type_name(v))))
+    JsFn::pin(ctx, v).ok_or_else(|| arg_type_err(ctx, v, index, "a function"))
 }
 
 pub fn arg_str_vec(ctx: &HostCtx<'_>, args: DirectArgs<'_>, index: usize) -> JsResult<Vec<String>> {
     let v = args.get(index);
-    let len = ctx.array_len(v).ok_or_else(|| {
-        JsError::type_error(format!("argument {} must be an array of strings, got {}", index + 1, ctx.type_name(v)))
-    })?;
+    let len = ctx.array_len(v).ok_or_else(|| arg_type_err(ctx, v, index, "an array of strings"))?;
     let mut out = Vec::with_capacity(len);
     for i in 0..len {
         let item = ctx.array_get(v, i).unwrap_or(Val::UNDEFINED);
-        let s = ctx.as_str(item).ok_or_else(|| {
-            JsError::type_error(format!("argument {}[{}] must be a string, got {}", index + 1, i, ctx.type_name(item)))
-        })?;
+        let s = ctx.as_str(item).ok_or_else(|| arg_elem_type_err(ctx, item, index, i))?;
         out.push(s);
     }
     Ok(out)
@@ -546,10 +561,14 @@ fn snapshot_store(ctx: &mut HostCtx<'_>, slot: &str, stamp: u64, built: Val) -> 
     match pinned {
         Some(pinned) => {
             ctx.with_user_data_or_default::<Snapshots, _>(|s| {
-                if s.0.len() >= 256 {
-                    s.0.clear();
+                if let Some(entry) = s.0.get_mut(slot) {
+                    *entry = (stamp, pinned);
+                } else {
+                    if s.0.len() >= 256 {
+                        s.0.clear();
+                    }
+                    s.0.insert(slot.to_owned(), (stamp, pinned));
                 }
-                s.0.insert(slot.to_owned(), (stamp, pinned));
             });
         }
         None => {
@@ -634,6 +653,29 @@ pub fn json_to_data(v: &serde_json::Value) -> Data {
     Data::from_json(v)
 }
 
+/// Converts an owned JSON value into [`Data`] without cloning strings or object keys, matching
+/// [`json_to_data`] (`Data::from_json`).
+#[inline(never)]
+pub fn json_into_data(v: serde_json::Value) -> Data {
+    use serde_json::Value as J;
+    match v {
+        J::Null => Data::Nil,
+        J::Bool(b) => Data::Bool(b),
+        J::Number(n) => {
+            n.as_i64().map_or_else(|| Data::Number(n.as_f64().unwrap_or(0.0)), Data::Integer)
+        }
+        J::String(s) => Data::String(s),
+        J::Array(items) => Data::List(items.into_iter().map(json_into_data).collect()),
+        J::Object(fields) => {
+            let mut out = BTreeMap::new();
+            for (k, item) in fields {
+                out.insert(k, json_into_data(item));
+            }
+            Data::Map(out)
+        }
+    }
+}
+
 #[inline(never)]
 fn map_dyn(fields: &mut dyn Iterator<Item = (&'static str, Data)>) -> Data {
     let mut out = BTreeMap::new();
@@ -701,6 +743,14 @@ pub fn random_id() -> String {
     }
     bytes[6] = (bytes[6] & 0x0f) | 0x40;
     bytes[8] = (bytes[8] & 0x3f) | 0x80;
-    let hex: String = bytes.iter().map(|b| format!("{b:02x}")).collect();
-    format!("{}-{}-{}-{}-{}", &hex[0..8], &hex[8..12], &hex[12..16], &hex[16..20], &hex[20..32])
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    let mut out = String::with_capacity(36);
+    for (i, b) in bytes.into_iter().enumerate() {
+        if matches!(i, 4 | 6 | 8 | 10) {
+            out.push('-');
+        }
+        out.push(HEX[usize::from(b >> 4)] as char);
+        out.push(HEX[usize::from(b & 0x0f)] as char);
+    }
+    out
 }

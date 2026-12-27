@@ -335,11 +335,13 @@ const minimalVariant = (info: Model.Info) =>
 
 /**
  * `none` and `minimal` always reduce reasoning. `low` can enable reasoning on a model whose default
- * does not reason, so it is only used when it ranks below the variant the session selected.
+ * does not reason, so it is only used when it ranks below the session's effective variant (falling
+ * back to `info.experimental?.defaultVariant` when unset or `"default"`).
  */
 const lowerVariant = (info: Model.Info, selected: Model.VariantID | undefined) => {
+  const effective = selected === undefined || selected === "default" ? info.experimental?.defaultVariant : selected
   const rank = (id: Model.VariantID | undefined) => info.variants.findIndex((item) => item.id === id)
-  return MINIMAL_REASONING_VARIANTS.find((id) => rank(id) !== -1 && (id !== "low" || rank(id) < rank(selected)))
+  return MINIMAL_REASONING_VARIANTS.find((id) => rank(id) !== -1 && (id !== "low" || rank(id) < rank(effective)))
 }
 
 export const node = makeLocationNode({

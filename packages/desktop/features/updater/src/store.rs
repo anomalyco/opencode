@@ -166,7 +166,8 @@ fn decode_failed_apply(val: &Value) -> Result<FailedApply, String> {
 }
 
 fn decode_failed_apply_slice(bytes: &[u8]) -> Result<FailedApply, String> {
-    let val: Value = serde_json::from_slice(bytes).map_err(|e| e.to_string())?;
+    let text = std::str::from_utf8(bytes).map_err(|e| e.to_string())?;
+    let val: Value = serde_json::from_str(text).map_err(|e| e.to_string())?;
     decode_failed_apply(&val)
 }
 

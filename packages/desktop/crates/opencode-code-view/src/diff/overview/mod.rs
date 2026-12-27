@@ -7,6 +7,9 @@
 //! and expanding context gaps all remap automatically.
 
 mod index;
+#[cfg(target_arch = "wasm32")]
+#[doc(hidden)]
+pub mod split_bridge;
 mod view;
 
 use std::cell::{Cell, RefCell};
@@ -17,9 +20,17 @@ use rune::{Live, ScrollPos, Tx};
 use rune_kit::diff::{DiffRowKind, DiffState, LineRef, Side};
 
 use index::{CommentedLines, OverviewIndex, SavedCommentsVersion, build_index, compute_key};
+#[cfg(target_arch = "wasm32")]
+use split_bridge::ops;
+#[cfg(target_arch = "wasm32")]
+pub(crate) use split_bridge::build_rail;
+#[cfg(not(target_arch = "wasm32"))]
 pub(crate) use view::build_rail;
 
 use super::state::DiffDocState;
+#[cfg(not(target_arch = "wasm32"))]
+use super::state::state_ops;
+#[cfg(not(target_arch = "wasm32"))]
 use crate::notes::LineNotes;
 
 /// Width of the overview navigator rail along the right edge of wide Review.
@@ -107,95 +118,54 @@ pub struct RailEffects {
 
 /// Pure transition function for [`RailMode`].
 pub fn step_rail(mode: &mut RailMode, ev: RailEvent) -> RailEffects {
+    #[cfg(target_arch = "wasm32")]
+    { split_bridge::step_rail(mode, ev) }
+    #[cfg(not(target_arch = "wasm32"))]
+    step_rail_impl(mode, ev)
+}
+
+fn step_rail_impl(mode: &mut RailMode, ev: RailEvent) -> RailEffects {
     match ev {
         RailEvent::Press { frac, row } => {
-            *mode = RailMode::Scrubbing {
-                frac,
-                last_row: row,
-            };
-            RailEffects {
-                jump_row: Some(row),
-                redraw: true,
-            }
+            *mode = RailMode::Scrubbing { frac, last_row: row };
+            RailEffects { jump_row: Some(row), redraw: true }
         }
         RailEvent::DragMove { frac, row } => match *mode {
-            RailMode::Scrubbing {
-                frac: old_frac,
-                last_row,
-            } => {
+            RailMode::Scrubbing { frac: old_frac, last_row } => {
                 let jump = (row != last_row).then_some(row);
                 let redraw = jump.is_some() || (frac - old_frac).abs() >= 0.008;
-                if redraw {
-                    *mode = RailMode::Scrubbing {
-                        frac,
-                        last_row: row,
-                    };
-                }
-                RailEffects {
-                    jump_row: jump,
-                    redraw,
-                }
+                if redraw { *mode = RailMode::Scrubbing { frac, last_row: row }; }
+                RailEffects { jump_row: jump, redraw }
             }
             _ => {
-                *mode = RailMode::Scrubbing {
-                    frac,
-                    last_row: row,
-                };
-                RailEffects {
-                    jump_row: Some(row),
-                    redraw: true,
-                }
+                *mode = RailMode::Scrubbing { frac, last_row: row };
+                RailEffects { jump_row: Some(row), redraw: true }
             }
         },
-        RailEvent::DragEnd { cancelled: _ } => {
-            let changed = !matches!(*mode, RailMode::Idle);
+        RailEvent::DragEnd { cancelled: _ } | RailEvent::Reset => {
+            let redraw = !matches!(*mode, RailMode::Idle);
             *mode = RailMode::Idle;
-            RailEffects {
-                jump_row: None,
-                redraw: changed,
-            }
+            RailEffects { jump_row: None, redraw }
         }
         RailEvent::PointerMove { frac, row } => match *mode {
             RailMode::Scrubbing { .. } => RailEffects::default(),
             RailMode::Idle => {
                 *mode = RailMode::Hovering { frac, row };
-                RailEffects {
-                    jump_row: None,
-                    redraw: true,
-                }
+                RailEffects { jump_row: None, redraw: true }
             }
-            RailMode::Hovering {
-                frac: old_frac,
-                row: old_row,
-            } => {
-                if row == old_row && (frac - old_frac).abs() < 0.008 {
-                    return RailEffects::default();
-                }
+            RailMode::Hovering { frac: old_frac, row: old_row } => {
+                if row == old_row && (frac - old_frac).abs() < 0.008 { return RailEffects::default(); }
                 *mode = RailMode::Hovering { frac, row };
-                RailEffects {
-                    jump_row: None,
-                    redraw: true,
-                }
+                RailEffects { jump_row: None, redraw: true }
             }
         },
         RailEvent::PointerLeave => match *mode {
             RailMode::Hovering { .. } => {
                 *mode = RailMode::Idle;
-                RailEffects {
-                    jump_row: None,
-                    redraw: true,
-                }
+                RailEffects { jump_row: None, redraw: true }
             }
             RailMode::Idle | RailMode::Scrubbing { .. } => RailEffects::default(),
         },
-        RailEvent::Reset => {
-            let changed = !matches!(*mode, RailMode::Idle);
-            *mode = RailMode::Idle;
-            RailEffects {
-                jump_row: None,
-                redraw: changed,
-            }
-        }
     }
 }
 
@@ -271,8 +241,7 @@ impl ViewportLive {
     pub(super) fn preview_scroll(&self, off_y: f32, max_y: f32, view_y: f32, rail_h: f32) {
         self.last_scroll.set(Some((off_y, max_y, view_y)));
         if rail_h > 1.0 && view_y > 0.0 {
-            self.thumb_rect
-                .snap(scroll_viewport_rect(off_y, max_y, view_y, rail_h));
+            ops::viewport_snap_thumb(self, ops::viewport_scroll_rect(off_y, max_y, view_y, rail_h));
         }
     }
 
@@ -293,9 +262,15 @@ pub(super) struct ScrubDrag {
     pub(super) hold_y: Option<f32>,
 }
 
+#[cfg(not(target_arch = "wasm32"))]
+type CacheSlot = OverviewIndex;
+// Type-erased on `wasm32` so `DiffOverview::drop` and `Default` keep zero static edge to `OverviewIndex`.
+#[cfg(target_arch = "wasm32")]
+type CacheSlot = Box<dyn std::any::Any>;
+
 /// Cached overview projection and interaction state owned by [`DiffDocState`].
 pub struct DiffOverview {
-    cache: RefCell<Option<OverviewIndex>>,
+    cache: RefCell<Option<CacheSlot>>,
     mode: RailMode,
     scrub: Option<ScrubDrag>,
     view_w: Cell<f32>,
@@ -317,13 +292,47 @@ impl Default for DiffOverview {
 }
 
 impl DiffOverview {
+    fn with_cache<R>(&self, f: impl FnOnce(Option<&OverviewIndex>) -> R) -> R {
+        let borrow = self.cache.borrow();
+        #[cfg(not(target_arch = "wasm32"))]
+        let idx = borrow.as_ref();
+        #[cfg(target_arch = "wasm32")]
+        let idx = borrow.as_ref().and_then(|boxed| {
+            let raw: &dyn std::any::Any = boxed.as_ref();
+            raw.downcast_ref::<OverviewIndex>()
+        });
+        f(idx)
+    }
+
+    fn set_cache(&self, idx: OverviewIndex) {
+        #[cfg(not(target_arch = "wasm32"))]
+        { *self.cache.borrow_mut() = Some(idx); }
+        #[cfg(target_arch = "wasm32")]
+        { *self.cache.borrow_mut() = Some(Box::new(idx)); }
+    }
+
     /// Drops the cached overview buckets and resets interaction state.
     pub fn clear(&mut self) {
+        #[cfg(target_arch = "wasm32")]
+        { split_bridge::clear(self); }
+        #[cfg(not(target_arch = "wasm32"))]
+        self.clear_impl();
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    fn clear_unloaded(&mut self) {
+        self.scrub = None;
+        self.mode = RailMode::Idle;
+        self.overflowing.set(None);
+        self.viewport.last_scroll.set(None);
+    }
+
+    fn clear_impl(&mut self) {
         self.cache.borrow_mut().take();
         self.scrub = None;
-        let _ = step_rail(&mut self.mode, RailEvent::Reset);
+        let _effects = step_rail_impl(&mut self.mode, RailEvent::Reset);
         self.overflowing.set(None);
-        self.viewport.clear();
+        ops::viewport_clear(&self.viewport);
     }
 
     /// Current interaction mode.
@@ -333,10 +342,18 @@ impl DiffOverview {
 
     /// Heap bytes retained by the cached overview buckets (`<= ~3.2 KiB`, `0` when unused).
     pub fn estimated_bytes(&self) -> usize {
-        self.cache
-            .borrow()
-            .as_ref()
-            .map_or(0, OverviewIndex::estimated_bytes)
+        #[cfg(target_arch = "wasm32")]
+        { split_bridge::estimated_bytes(self) }
+        #[cfg(not(target_arch = "wasm32"))]
+        self.estimated_bytes_impl()
+    }
+
+    fn estimated_bytes_impl(&self) -> usize {
+        #[cfg(target_arch = "wasm32")]
+        let boxed = size_of::<OverviewIndex>();
+        #[cfg(not(target_arch = "wasm32"))]
+        let boxed = 0usize;
+        self.with_cache(|idx| idx.map_or(0, |c| boxed.saturating_add(c.estimated_bytes())))
     }
 
     /// Cheap clone of the live viewport handle for [`rune_kit::diff::DiffView::on_scroll_offset`].
@@ -384,47 +401,37 @@ impl DiffOverview {
     /// falls back to `st.visible_rows()` on initial mount before the first scroll callback fires.
     pub(super) fn sync_viewport_fallback(&self, st: &DiffState, snap: bool) {
         if let Some((off_y, max_y, view_y)) = self.viewport.last_scroll.get() {
-            self.viewport.apply_scroll(off_y, max_y, view_y, snap);
+            ops::viewport_apply_scroll(&self.viewport, off_y, max_y, view_y, snap);
             return;
         }
         let rail_h = self.viewport.rail_h.get();
-        let total = st.row_count();
-        if rail_h <= 1.0 || total == 0 {
-            return;
-        }
-        let vis = st.visible_rows();
+        let total = ops::row_count(st);
+        if rail_h <= 1.0 || total == 0 { return; }
+        let vis = ops::visible_rows(st);
         let (start, end) = if vis.is_empty() {
-            (
-                0,
-                ((rail_h / crate::LINE_H).ceil() as usize).clamp(1, total),
-            )
+            (0, ((rail_h / crate::LINE_H).ceil() as usize).clamp(1, total))
         } else {
             (vis.start.min(total), vis.end.min(total))
         };
-        self.viewport
-            .write_thumb(row_viewport_rect(start, end, total, rail_h), snap);
+        ops::viewport_write_thumb(&self.viewport, row_viewport_rect(start, end, total, rail_h), snap);
     }
 
     /// Immediately positions the live viewport lens around `row` during click/drag scrubbing.
     fn preview_viewport_at(&self, st: &DiffState, row: usize) {
         let rail_h = self.viewport.rail_h.get();
-        let total = st.row_count();
-        if rail_h <= 1.0 || total == 0 {
-            return;
-        }
-        let vis = st.visible_rows();
+        let total = ops::row_count(st);
+        if rail_h <= 1.0 || total == 0 { return; }
+        let vis = ops::visible_rows(st);
         let span = if vis.is_empty() {
             ((rail_h / crate::LINE_H).ceil() as usize).clamp(1, total)
         } else {
             vis.len().clamp(1, total)
         };
         let start = row.min(total.saturating_sub(span));
-        self.viewport.thumb_rect.snap(row_viewport_rect(
-            start,
-            (start + span).min(total),
-            total,
-            rail_h,
-        ));
+        ops::viewport_snap_thumb(
+            &self.viewport,
+            row_viewport_rect(start, (start + span).min(total), total, rail_h),
+        );
     }
 
     #[inline(never)]
@@ -435,12 +442,11 @@ impl DiffOverview {
         commented_lines: Option<CommentedLines<'_>>,
     ) {
         let key = compute_key(doc, saved_comments_version);
-        if self.cache.borrow().as_ref().is_some_and(|c| c.key == key) {
-            return;
-        }
-        *self.cache.borrow_mut() = Some(build_index(doc, commented_lines, key));
+        if self.with_cache(|c| c.is_some_and(|idx| idx.key == key)) { return; }
+        self.set_cache(build_index(doc, commented_lines, key));
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     #[inline]
     pub(super) fn ensure_index<S>(
         &self,
@@ -471,14 +477,12 @@ impl DiffOverview {
             if max_y <= 0.5 || view_y <= 0.0 {
                 return (0.0, rail_h, false);
             }
-            let rect = scroll_viewport_rect(off_y, max_y, view_y, rail_h);
+            let rect = ops::viewport_scroll_rect(off_y, max_y, view_y, rail_h);
             return (rect[1], rect[3], (rail_h - rect[3]) > 0.5);
         }
-        let total = st.row_count();
-        if total <= 1 {
-            return (0.0, rail_h, false);
-        }
-        let vis = st.visible_rows();
+        let total = ops::row_count(st);
+        if total <= 1 { return (0.0, rail_h, false); }
+        let vis = ops::visible_rows(st);
         let (start, end) = if vis.is_empty() {
             (
                 0,
@@ -496,40 +500,34 @@ impl DiffOverview {
 
     /// Snaps `frac` (`0.0..=1.0`) to a nearby comment tick, Find tick, or narrow hunk band.
     pub(super) fn resolve_marker_row(&self, doc: &DiffDocState, frac: f32) -> Option<usize> {
-        let total = doc.row_count();
-        if total <= 1 || !frac.is_finite() {
-            return None;
-        }
+        let total = ops::row_count(&doc.state);
+        if total <= 1 || !frac.is_finite() { return None; }
         let f = frac.clamp(0.0, 1.0);
-        let borrow = self.cache.borrow();
-        let idx = borrow.as_ref().filter(|c| c.row_count == total)?;
-        let tb = frac_to_tick_bucket(f);
-        if let Some(t) = nearest_tick(&idx.comments, tb) {
-            return Some((t.anchor_row as usize).min(total - 1));
-        }
-        if let Some(t) = nearest_tick(&idx.finds, tb) {
-            return Some((t.anchor_row as usize).min(total - 1));
-        }
-        let b = frac_to_bucket(f);
-        if let Some(band) = nearest_band(&idx.bands, b)
-            && band.end_bucket.saturating_sub(band.start_bucket) <= 4
-        {
-            return Some((band.anchor_row as usize).min(total - 1));
-        }
-        None
+        self.with_cache(|borrow| {
+            let idx = borrow.filter(|c| c.row_count == total)?;
+            let tb = frac_to_tick_bucket(f);
+            if let Some(t) = nearest_tick(&idx.comments, tb) {
+                return Some((t.anchor_row as usize).min(total - 1));
+            }
+            if let Some(t) = nearest_tick(&idx.finds, tb) {
+                return Some((t.anchor_row as usize).min(total - 1));
+            }
+            let b = frac_to_bucket(f);
+            if let Some(band) = nearest_band(&idx.bands, b)
+                && band.end_bucket.saturating_sub(band.start_bucket) <= 4
+            {
+                return Some((band.anchor_row as usize).min(total - 1));
+            }
+            None
+        })
     }
 
     /// Resolves a pointer position to a logical row, snapping `marker_frac` (`0.0..=1.0`) in the
     /// bucketed marker layout to nearby narrow hunk bands, comment ticks, or Find ticks and using
     /// exact proportional mapping on `scrub_frac` inside wide hunks or context regions.
-    pub(super) fn resolve_click_row(
-        &self,
-        doc: &DiffDocState,
-        marker_frac: f32,
-        scrub_frac: f32,
-    ) -> usize {
+    pub(super) fn resolve_click_row(&self, doc: &DiffDocState, marker_frac: f32, scrub_frac: f32) -> usize {
         self.resolve_marker_row(doc, marker_frac)
-            .unwrap_or_else(|| resolve_scrub_row(doc.row_count(), scrub_frac))
+            .unwrap_or_else(|| resolve_scrub_row(ops::row_count(&doc.state), scrub_frac))
     }
 }
 
@@ -573,7 +571,7 @@ fn row_viewport_rect(start: usize, end: usize, total: usize, rail_h: f32) -> [f3
     } else {
         0.0
     };
-    painted_thumb_rect(span as f32 / tf, frac, rail_h)
+    ops::viewport_painted_rect(span as f32 / tf, frac, rail_h)
 }
 
 #[inline]
@@ -644,33 +642,34 @@ pub(super) fn nearest_band(bands: &[OverviewBand], target: u8) -> Option<&Overvi
 /// Jumps `doc` to logical displayed `row`, honoring sticky file headers without expanding
 /// collapsed files or folded context gaps.
 pub fn jump_to_row(doc: &mut DiffDocState, row: usize, tx: &mut Tx) {
-    let total = doc.row_count();
-    if total == 0 {
-        return;
-    }
+    #[cfg(target_arch = "wasm32")]
+    { split_bridge::jump_to_row(doc, row, tx); }
+    #[cfg(not(target_arch = "wasm32"))]
+    jump_to_row_impl(doc, row, tx);
+}
+
+fn jump_to_row_impl(doc: &mut DiffDocState, row: usize, tx: &mut Tx) {
+    let total = ops::row_count(&doc.state);
+    if total == 0 { return; }
     let target = row.min(total - 1);
-    let Some(meta) = doc.row_meta(target) else {
-        return;
-    };
+    let Some(meta) = ops::row_meta(&doc.state, target) else { return; };
     tx.instant();
     match meta.kind {
-        DiffRowKind::FileHeader => doc.state.scroll_to_file(meta.file, tx),
+        DiffRowKind::FileHeader => ops::scroll_to_file(&mut doc.state, meta.file, tx),
         DiffRowKind::Line => {
             if let Some(n) = meta.new_line {
-                doc.state
-                    .scroll_to_line(meta.file, LineRef::new(Side::New, n), tx);
+                ops::scroll_to_line(&mut doc.state, meta.file, LineRef::new(Side::New, n), tx);
             } else if let Some(o) = meta.old_line {
-                doc.state
-                    .scroll_to_line(meta.file, LineRef::new(Side::Old, o), tx);
+                ops::scroll_to_line(&mut doc.state, meta.file, LineRef::new(Side::Old, o), tx);
             } else {
-                doc.state.scroll_to_file(meta.file, tx);
+                ops::scroll_to_file(&mut doc.state, meta.file, tx);
             }
         }
         DiffRowKind::Gap(_) | DiffRowKind::FileNote => {
             if let Some(lr) = nearest_visible_line(doc, target, meta.file) {
-                doc.state.scroll_to_line(meta.file, lr, tx);
+                ops::scroll_to_line(&mut doc.state, meta.file, lr, tx);
             } else {
-                doc.state.scroll_to_file(meta.file, tx);
+                ops::scroll_to_file(&mut doc.state, meta.file, tx);
             }
         }
     }
@@ -678,14 +677,11 @@ pub fn jump_to_row(doc: &mut DiffDocState, row: usize, tx: &mut Tx) {
 }
 
 fn nearest_visible_line(doc: &DiffDocState, from: usize, file: usize) -> Option<LineRef> {
-    let total = doc.row_count();
+    let total = ops::row_count(&doc.state);
     for d in 1..=32usize {
-        for cand in [
-            from.checked_add(d).filter(|&r| r < total),
-            from.checked_sub(d),
-        ] {
+        for cand in [from.checked_add(d).filter(|&r| r < total), from.checked_sub(d)] {
             if let Some(r) = cand
-                && let Some(m) = doc.row_meta(r)
+                && let Some(m) = ops::row_meta(&doc.state, r)
                 && m.file == file
                 && m.kind == DiffRowKind::Line
             {
@@ -702,11 +698,43 @@ fn nearest_visible_line(doc: &DiffDocState, from: usize, file: usize) -> Option<
 }
 
 pub(super) fn apply_rail_event(doc: &mut DiffDocState, ev: RailEvent, tx: &mut Tx) {
-    let effects = step_rail(&mut doc.overview.mode, ev);
+    let effects = step_rail_impl(&mut doc.overview.mode, ev);
     if let Some(row) = effects.jump_row {
-        jump_to_row(doc, row, tx);
+        jump_to_row_impl(doc, row, tx);
     }
     if !effects.redraw && effects.jump_row.is_none() {
         tx.live_only();
     }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+mod ops {
+    use std::ops::Range;
+    use rune::Tx;
+    use rune_kit::diff::{DiffMode, DiffRowMeta, DiffState, FileDiff, LineRef, Side};
+    use super::{DiffDocState, ViewportLive, painted_thumb_rect, scroll_viewport_rect, state_ops};
+    #[inline] pub(super) fn row_count(st: &DiffState) -> usize { state_ops::row_count(st) }
+    #[inline] pub(super) fn visible_rows(st: &DiffState) -> Range<usize> { state_ops::visible_rows(st) }
+    #[inline] pub(super) fn files(st: &DiffState) -> &[FileDiff] { state_ops::files(st) }
+    #[inline] pub(super) fn files_ptr(st: &DiffState) -> usize { st.files_ptr() }
+    #[inline] pub(super) fn file_path(f: &FileDiff) -> &str { f.path() }
+    #[inline] pub(super) fn keys_rev(st: &DiffState) -> u64 { state_ops::keys_rev(st) }
+    #[inline] pub(super) fn mode(st: &DiffState) -> DiffMode { state_ops::mode(st) }
+    #[inline] pub(super) fn only(st: &DiffState) -> Option<usize> { state_ops::only(st) }
+    #[inline] pub(super) fn collapsed(st: &DiffState, f: usize) -> bool { state_ops::collapsed(st, f) }
+    #[inline] pub(super) fn row_meta(st: &DiffState, i: usize) -> Option<DiffRowMeta> { state_ops::row_meta(st, i) }
+    #[inline] pub(super) fn row_of_line(st: &DiffState, f: usize, side: Side, line: u32) -> Option<usize> { state_ops::row_of_line(st, f, side, line) }
+    #[inline] pub(super) fn scroll_to_file(st: &mut DiffState, f: usize, tx: &mut Tx) { state_ops::scroll_to_file(st, f, tx); }
+    #[inline] pub(super) fn scroll_to_line(st: &mut DiffState, f: usize, lr: LineRef, tx: &mut Tx) { state_ops::scroll_to_line(st, f, lr, tx); }
+    #[inline] pub(super) fn find_rev(doc: &DiffDocState) -> u64 { doc.find_rev() }
+    #[inline] pub(super) fn for_each_find_hit(doc: &DiffDocState, mut f: impl FnMut(usize, Side, u32, bool)) { for (a, b, c, d) in doc.find_hit_lines() { f(a, b, c, d); } }
+    #[inline] pub(super) fn viewport_apply_scroll(vp: &ViewportLive, o: f32, m: f32, v: f32, s: bool) { vp.apply_scroll(o, m, v, s); }
+    #[inline] pub(super) fn viewport_write_thumb(vp: &ViewportLive, n: [f32; 4], s: bool) { vp.write_thumb(n, s); }
+    #[inline] pub(super) fn viewport_snap_thumb(vp: &ViewportLive, n: [f32; 4]) { vp.thumb_rect.snap(n); }
+    #[inline] pub(super) fn viewport_thumb_h(vp: &ViewportLive) -> f32 { vp.thumb_rect.get()[3] }
+    #[inline] pub(super) fn viewport_scroll_rect(o: f32, m: f32, v: f32, h: f32) -> [f32; 4] { scroll_viewport_rect(o, m, v, h) }
+    #[inline] pub(super) fn viewport_painted_rect(r: f32, f: f32, h: f32) -> [f32; 4] { painted_thumb_rect(r, f, h) }
+    #[inline] pub(super) fn viewport_clear(vp: &ViewportLive) { vp.clear(); }
+    #[inline] pub(super) fn path_split(path: &str) -> (&str, &str) { opencode_kit::path::split(path) }
+    #[inline] pub(super) fn diff_label() -> &'static str { opencode_i18n::t!("rune.diff.label") }
 }

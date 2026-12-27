@@ -25,7 +25,7 @@ use super::pending::{
     modal_valid_shallow, replay_bulk_deletes, replay_commands, replay_interactive, replay_modal,
     stale_modal_valid, surface_is_clear,
 };
-use super::{SESSION_MENU_SPLIT, SessionMenuModule, SessionMenuSplit, ready_module};
+use super::{ExportFormat, SESSION_MENU_SPLIT, SessionMenuModule, SessionMenuSplit, ready_module};
 use crate::App;
 use crate::surfaces::split::{
     LoadPhase, WakeGate, arm_deadline, build_poll_waker, push_bounded, slot_failed_stale,
@@ -441,7 +441,7 @@ fn enqueue_command(
             (true, closed)
         } else {
             let dup = st.lazy.pending_commands.iter().any(|c| match (&c.kind, &kind) {
-                (CommandKind::Export { session: a }, CommandKind::Export { session: b })
+                (CommandKind::Export { session: a, .. }, CommandKind::Export { session: b, .. })
                 | (CommandKind::RegenerateTitle { session: a }, CommandKind::RegenerateTitle { session: b }) => {
                     a == b && c.server_origin.requested == server_origin.requested
                 }
@@ -461,10 +461,10 @@ fn enqueue_command(
     if is_stale { toast_load_failure(s, SURFACE_NAME, true); } else { request_load(s, tx); }
 }
 
-pub(super) fn request_export(s: &mut App, server: &ServerKey, id: &str, tx: Option<&mut Tx>) {
+pub(super) fn request_export(s: &mut App, server: &ServerKey, id: &str, format: ExportFormat, tx: Option<&mut Tx>) {
     let Some(server_origin) = ServerOrigin::capture_for(s, server) else { return };
     let Some(target_origin) = TargetOrigin::capture_session(s, &server_origin.requested, id) else { return };
-    enqueue_command(s, server_origin, target_origin, CommandKind::Export { session: id.to_owned() }, tx);
+    enqueue_command(s, server_origin, target_origin, CommandKind::Export { session: id.to_owned(), format }, tx);
 }
 
 pub(super) fn request_regenerate_title(s: &mut App, server: &ServerKey, id: &str, tx: Option<&mut Tx>) {

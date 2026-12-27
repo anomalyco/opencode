@@ -18,7 +18,7 @@ use super::Say;
 use crate::App;
 
 /// A finished reply's summary is cut here, in characters (trimmed to a word boundary).
-const REPLY_MAX: usize = 1000;
+const REPLY_MAX: usize = 300;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct DockStamp {
@@ -117,10 +117,11 @@ pub(super) fn reply_summary(app: &App, sid: &str) -> Option<String> {
         let (raw, mut in_fence) = (text.as_cow(), false);
         for line in raw.lines().map(str::trim) {
             if line.starts_with("```") || line.starts_with("~~~") { in_fence = !in_fence; continue; }
-            let cleaned = if in_fence { line } else { line.trim_start_matches(['#', '*', '-', '>', ' ']) };
+            if in_fence { continue; }
+            let cleaned = line.trim_start_matches(['#', '*', '-', '>', ' ']);
             let mut wrote = false;
             for c in cleaned.chars() {
-                if !in_fence && matches!(c, '*' | '`' | '_') { continue; }
+                if matches!(c, '*' | '`' | '_') { continue; }
                 let need = usize::from(!wrote && !out.is_empty()) + 1;
                 if chars + need > REPLY_MAX { truncated = true; break 'parts; }
                 if !wrote && !out.is_empty() { out.push(' '); }
@@ -405,7 +406,7 @@ pub(crate) mod lazy {
             if !ids.is_empty() { (module.snooze_forget)(s, &server, &ids); }
         }
         let snooze_changed = snooze::has_away(s) && (module.snooze_poll)(s, tx);
-        if tx.assistive_technology() { (module.speech_poll_active)(s, tx, *s.clock); }
+        if super::super::assistive_active(s, tx) { (module.speech_poll_active)(s, tx, *s.clock); }
         snooze_changed
     }
 

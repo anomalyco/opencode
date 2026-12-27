@@ -1,16 +1,23 @@
 //! Edit automation dialog: its name, schedule, what it runs and when it ends.
 
+#[cfg(target_arch = "wasm32")]
+use std::any::Any;
+
 use opencode_i18n::t;
 use opencode_kit::model::AutomationAction;
 use opencode_ui::dialog::TITLE;
 use opencode_ui::palette::{Pal, kit};
 use opencode_ui::widgets::{DialogKind, DialogSize, Fit, button, dialog_card, dialog_window, sized_modal};
 use rune::{Cx, Direction, El, TextStyle, Tx, col, row, spacer, text};
-use rune_kit::{Button, ButtonVariant, ControlSize, DateTimeField, Kit, TextArea, TextAreaMetrics, TextInput};
+use rune_kit::{Button, ButtonVariant, ControlSize, Kit, TextArea, TextAreaMetrics, TextInput};
 
 use super::super::AutomationsHost;
+#[cfg(not(target_arch = "wasm32"))]
 use super::super::format::{local_tz_name, relative_time};
 use super::schedule::{Fields, Problem};
+use super::schedule_view::{DateTimeFieldSpec, DateTimeSlot};
+#[cfg(target_arch = "wasm32")]
+use super::split_bridge::{local_tz_name, relative_time};
 use super::{Edit, Form, Phase, Schedule};
 
 pub(super) const LABEL: TextStyle = TextStyle::new(13.0, 530.0).lh(16.0);
@@ -46,10 +53,19 @@ fn run_dialog_action(s: &mut dyn AutomationsHost, action: DialogAction, tx: &mut
     }
 }
 
+fn ends_spec(saving: bool) -> DateTimeFieldSpec {
+    DateTimeFieldSpec {
+        key: "auto-edit-ends",
+        label: t!("rune.automations.edit.ends"),
+        saving,
+        slot: DateTimeSlot::Ends,
+    }
+}
+
 trait EditDialogOps {
     fn wire_name(&self, input: TextInput) -> TextInput;
     fn wire_body(&self, area: TextArea) -> TextArea;
-    fn wire_ends_field(&self, field: DateTimeField) -> DateTimeField;
+    fn ends_field(&self, p: &Pal, k: &Kit, f: &Fields, saving: bool, layer: &mut Vec<El>) -> El;
     fn wire_action(&self, btn: Button, action: DialogAction) -> Button;
     fn schedule(&self, p: &Pal, args: &EditSectionArgs<'_>, layer: &mut Vec<El>) -> El;
     fn scroll(&self, p: &Pal, viewport: El, content: El) -> El;
@@ -61,24 +77,29 @@ const _: Option<&dyn EditDialogOps> = None;
 
 struct HostEditDialog<'a, H>(&'a Cx<H>);
 
+#[cfg(not(target_arch = "wasm32"))]
 impl<H: AutomationsHost + 'static> EditDialogOps for HostEditDialog<'_, H> {
     fn wire_name(&self, input: TextInput) -> TextInput {
         input
-            .on_edit(|s: &mut H| &mut s.automations_mut().edit_fields.name)
+            .on_edit(|s: &mut H| &mut super::fields_mut_in(s.automations_mut()).name)
             .on_change(|s: &mut H, tx: &mut Tx| super::changed(s, tx))
             .on_submit(|s: &mut H, tx: &mut Tx| super::submit(s, tx))
     }
 
     fn wire_body(&self, area: TextArea) -> TextArea {
-        area.on_edit(|s: &mut H| &mut s.automations_mut().edit_fields.body)
+        area.on_edit(|s: &mut H| &mut super::fields_mut_in(s.automations_mut()).body)
             .on_change(|s: &mut H, tx: &mut Tx| super::changed(s, tx))
             .on_submit(|s: &mut H, tx: &mut Tx| super::submit(s, tx))
     }
 
-    fn wire_ends_field(&self, field: DateTimeField) -> DateTimeField {
-        field
-            .on_edit(|s: &mut H| &mut s.automations_mut().edit_fields.ends)
-            .on_change(|s: &mut H, _| super::touched(s))
+    fn ends_field(&self, _p: &Pal, k: &Kit, f: &Fields, saving: bool, layer: &mut Vec<El>) -> El {
+        super::schedule_view::build_date_time_field::<H>(
+            k,
+            &f.ends,
+            ends_spec(saving),
+            super::schedule_view::native_bind::<H>(),
+            layer,
+        )
     }
 
     fn wire_action(&self, btn: Button, action: DialogAction) -> Button {
@@ -102,7 +123,82 @@ impl<H: AutomationsHost + 'static> EditDialogOps for HostEditDialog<'_, H> {
     }
 }
 
+#[cfg(target_arch = "wasm32")]
+impl<H: 'static> EditDialogOps for HostEditDialog<'_, H> {
+    fn wire_name(&self, input: TextInput) -> TextInput {
+        input
+            .on_edit_opt(|s: &mut H| {
+                Some(&mut super::fields_mut_in(super::split_bridge::state_mut(s)?).name)
+            })
+            .on_change(|s: &mut H, tx: &mut Tx| {
+                super::split_bridge::with_host_mut(s, |h| super::changed(h, tx));
+            })
+            .on_submit(|s: &mut H, tx: &mut Tx| {
+                super::split_bridge::with_host_mut(s, |h| super::submit(h, tx));
+            })
+    }
+
+    fn wire_body(&self, area: TextArea) -> TextArea {
+        area.on_edit_opt(|s: &mut H| {
+            Some(&mut super::fields_mut_in(super::split_bridge::state_mut(s)?).body)
+        })
+        .on_change(|s: &mut H, tx: &mut Tx| {
+            super::split_bridge::with_host_mut(s, |h| super::changed(h, tx));
+        })
+        .on_submit(|s: &mut H, tx: &mut Tx| {
+            super::split_bridge::with_host_mut(s, |h| super::submit(h, tx));
+        })
+    }
+
+    fn ends_field(&self, _p: &Pal, k: &Kit, f: &Fields, saving: bool, layer: &mut Vec<El>) -> El {
+        super::split_bridge::date_time_field(
+            k,
+            &f.ends,
+            ends_spec(saving),
+            super::schedule_view::edit_picker_access(),
+            layer,
+        )
+    }
+
+    fn wire_action(&self, btn: Button, action: DialogAction) -> Button {
+        btn.on_press(move |s: &mut H, tx: &mut Tx| {
+            super::split_bridge::with_host_mut(s, |h| run_dialog_action(h, action, tx));
+        })
+    }
+
+    fn schedule(&self, p: &Pal, args: &EditSectionArgs<'_>, layer: &mut Vec<El>) -> El {
+        super::schedule_view::view_any::<H>(p, args.form, args.f, args.now, args.saving, layer)
+    }
+
+    fn scroll(&self, p: &Pal, viewport: El, content: El) -> El {
+        session_view::scroller::scroller("auto-edit-scroll").build::<H>(p, viewport, content)
+    }
+
+    fn wire_modal(&self, card: El) -> El {
+        card.modal_tx(true, |s: &mut H, tx: &mut Tx| {
+            super::split_bridge::with_host_mut(s, |h| super::dismiss(h, tx));
+        })
+    }
+
+    fn window(&self, zoom: f32) -> [f32; 2] {
+        dialog_window(self.0, zoom)
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
 pub fn view<H: AutomationsHost + 'static>(s: &H, p: &Pal, cx: &Cx<H>) -> Vec<El> {
+    view_inner(s, p, &HostEditDialog(cx))
+}
+
+#[cfg(target_arch = "wasm32")]
+pub(super) fn view_any<H: 'static>(host: &dyn Any, p: &Pal, cx: &Cx<H>) -> Vec<El> {
+    let Some(s) = super::split_bridge::as_host(host) else {
+        return Vec::new();
+    };
+    // Preserve `Edit::Open` drafts across browser Back or Settings while hiding the overlay.
+    if !s.is_automations_open() {
+        return Vec::new();
+    }
     view_inner(s, p, &HostEditDialog(cx))
 }
 
@@ -112,7 +208,10 @@ fn view_inner(s: &dyn AutomationsHost, p: &Pal, ops: &dyn EditDialogOps) -> Vec<
     let Edit::Open(form) = &st.edit else {
         return Vec::new();
     };
-    let (f, k, now) = (&st.edit_fields, &kit(p), s.now_minute_ms());
+    let Some(f) = super::fields_ref(st) else {
+        return Vec::new();
+    };
+    let (k, now) = (&kit(p), s.now_minute_ms());
     let saving = matches!(form.phase, Phase::Saving(_));
     let title = t!("rune.automations.edit.title");
     // The calendar popovers, drawn over the dialog.
@@ -228,17 +327,7 @@ fn ends(p: &Pal, k: &Kit, args: &EditSectionArgs<'_>, layer: &mut Vec<El>, ops: 
         let note = text(t!("rune.automations.edit.noEnd")).font(HINT).color(p.muted);
         return group("auto-edit-ends-group", vec![heading, row().key("auto-edit-ends-off").gap(12.0).center_y().child(add).child(note)]);
     }
-    let picker = ops
-        .wire_ends_field(
-            DateTimeField::new(&f.ends)
-                .key("auto-edit-ends")
-                .locale(opencode_i18n::locale().tag())
-                .hour_cycle(k.hour_cycle())
-                .large()
-                .label(t!("rune.automations.edit.ends"))
-                .disabled(saving),
-        )
-        .build_with_picker(k, layer);
+    let picker = ops.ends_field(p, k, f, saving, layer);
     let remove = ops
         .wire_action(button(t!("rune.automations.edit.removeEnd"), ButtonVariant::Ghost).disabled(saving), DialogAction::RemoveEnd)
         .build(k)

@@ -3,6 +3,8 @@
 //! zoom levels, and Windows shell prompt-mark targets.
 
 use std::borrow::Cow;
+#[cfg(not(target_arch = "wasm32"))]
+use std::sync::OnceLock;
 
 use rune::{FontSmoothing, SmoothingSupport};
 
@@ -68,6 +70,77 @@ named_enum! {
         On => "on", "settings.appearance.row.reduceMotion.on",
         Off => "off", "settings.appearance.row.reduceMotion.off",
     } default System
+}
+
+named_enum! {
+    /// Settings › Appearance › Screen reader (`rune.settings`'s `"screenReader"`).
+    ScreenReaderMode {
+        Auto => "auto", "rune.rename.auto",
+        On => "on", "settings.appearance.row.reduceMotion.on",
+        Off => "off", "settings.appearance.row.reduceMotion.off",
+    } default Auto
+}
+
+impl ScreenReaderMode {
+    /// Parses an `OPENCODE_ACCESSIBILITY` environment override.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn from_env(raw: &str) -> Option<Self> {
+        let trimmed = raw.trim();
+        if trimmed == "1"
+            || trimmed.eq_ignore_ascii_case("on")
+            || trimmed.eq_ignore_ascii_case("true")
+            || trimmed.eq_ignore_ascii_case("reader")
+        {
+            Some(Self::On)
+        } else if trimmed == "0"
+            || trimmed.eq_ignore_ascii_case("off")
+            || trimmed.eq_ignore_ascii_case("false")
+            || trimmed.eq_ignore_ascii_case("visual")
+        {
+            Some(Self::Off)
+        } else {
+            None
+        }
+    }
+
+    /// Cached `OPENCODE_ACCESSIBILITY` override (native only; `None` on `wasm32`).
+    #[inline]
+    pub fn env_override() -> Option<Self> {
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            static OVERRIDE: OnceLock<Option<ScreenReaderMode>> = OnceLock::new();
+            *OVERRIDE.get_or_init(|| {
+                std::env::var_os("OPENCODE_ACCESSIBILITY")
+                    .and_then(|v| v.into_string().ok())
+                    .as_deref()
+                    .and_then(Self::from_env)
+            })
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            None
+        }
+    }
+
+    /// Resolves whether assistive/screen-reader behavior is active given a runtime probe.
+    #[inline]
+    pub const fn resolve(self, detected: bool) -> bool {
+        match self {
+            Self::Auto => detected,
+            Self::On => true,
+            Self::Off => false,
+        }
+    }
+
+    /// Like [`Self::resolve`], invoking `detected` only when this mode is [`Self::Auto`].
+    #[inline]
+    pub fn resolve_with(self, detected: impl FnOnce() -> bool) -> bool {
+        match self {
+            Self::Auto => detected(),
+            Self::On => true,
+            Self::Off => false,
+        }
+    }
 }
 
 named_enum! {
@@ -143,6 +216,43 @@ impl RendererOverride {
         match self {
             Self::Env(r) | Self::Flag(r) => r,
         }
+    }
+}
+
+/// Whether a window has settled on a hardware GPU capable of GPU-only text renderers such as
+/// [`TextRenderer::Slug`].
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum HardwareGpu {
+    /// Probing, awaiting CPU-first handover, or recovering from GPU loss.
+    #[default]
+    Pending,
+    /// Actively presenting on a settled hardware GPU (`RendererKind::Gpu` + `RenderTier::HardwareGpu`).
+    Ready,
+    /// Pinned to CPU-only launch, permanent web `CpuCanvas`, or settled on a software tier.
+    Unavailable,
+}
+
+impl HardwareGpu {
+    /// Classifies a window's renderer state into hardware-GPU readiness.
+    pub fn classify(
+        active_renderer: rune::RendererKind,
+        render_tier: Option<rune::RenderTier>,
+        launch_cpu_only: bool,
+    ) -> Self {
+        if launch_cpu_only || opencode_ui::style::permanent_cpu_canvas() {
+            return Self::Unavailable;
+        }
+        match (active_renderer, render_tier) {
+            (rune::RendererKind::Gpu, Some(tier)) if tier.is_hardware() => Self::Ready,
+            (_, Some(tier)) if tier.is_software() => Self::Unavailable,
+            _ => Self::Pending,
+        }
+    }
+
+    /// Returns `true` only once the window is actively presenting on a settled hardware GPU.
+    #[inline]
+    pub const fn is_ready(self) -> bool {
+        matches!(self, Self::Ready)
     }
 }
 
@@ -248,11 +358,18 @@ impl TextRenderer {
         })
     }
 
-    /// Whether this machine draws it as named, and why not in a line.
-    pub fn support(self) -> SmoothingSupport {
+    /// Whether this window draws it as named, and why not in a line.
+    pub fn support(self, hardware_gpu: HardwareGpu) -> SmoothingSupport {
         match self.mode() {
             Some(FontSmoothing::ClearType) if !cfg!(target_os = "windows") => {
                 SmoothingSupport::No(opencode_i18n::t!("rune.textRendering.reason.windowsOnly"))
+            }
+            // `CpuPainter` leaves Rune's global outline-shader status untried (`MasksOnly`), so
+            // `FontSmoothing::Slug::support()` still reports `Yes` without a GPU. Gate Slug on a
+            // settled hardware GPU so it never emits non-degradable `NeedsGpu::SlugText` on
+            // `CpuPainter` or escalates `SoftwareDeferred` into a software GPU such as WARP.
+            Some(FontSmoothing::Slug) if !hardware_gpu.is_ready() => {
+                SmoothingSupport::No(opencode_i18n::t!("rune.textRendering.reason.hardwareGpu"))
             }
             Some(mode) => mode.support(),
             None => SmoothingSupport::No(""),
@@ -260,11 +377,11 @@ impl TextRenderer {
     }
 
     /// The next choice after this one that draws here, for the palette.
-    pub fn cycle(self) -> TextRenderer {
+    pub fn cycle(self, hardware_gpu: HardwareGpu) -> TextRenderer {
         let at = Self::ALL.iter().position(|r| *r == self).unwrap_or(0);
         (1..Self::ALL.len())
             .map(|i| Self::ALL[(at + i) % Self::ALL.len()])
-            .find(|r| !matches!(r.support(), SmoothingSupport::No(_)))
+            .find(|r| !matches!(r.support(hardware_gpu), SmoothingSupport::No(_)))
             .unwrap_or(self)
     }
 }

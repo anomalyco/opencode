@@ -23,7 +23,11 @@ use rune::Tx;
 
 use crate::RestoreHost;
 use crate::places::{Settle, SettleEffect, SettleEvent};
-use crate::state::{Digest, digest_str};
+#[cfg(not(target_arch = "wasm32"))] use self::undo_document as undo_doc_key;
+#[cfg(not(target_arch = "wasm32"))] use crate::draft_tab_key;
+#[cfg(not(target_arch = "wasm32"))] use crate::state::digest_str;
+#[cfg(target_arch = "wasm32")] use crate::copies_bridge::{digest_str, draft_tab_key, undo_document as undo_doc_key};
+use crate::state::Digest;
 use crate::wake::{ArmedWake, RESTORE_UNDO_WAKE_KEY};
 
 /// How many undo steps are kept per draft.
@@ -137,7 +141,7 @@ pub struct Kept {
     sent: HashMap<String, u64>,
     writes: u64,
     /// Per-window keyed wake shadows (inline on `Restore.undo`: zero `RESTORE` bumps or TLS).
-    wake: ArmedWake,
+    pub(crate) wake: ArmedWake,
     pub(crate) persist_wake: ArmedWake,
     pub(crate) route_draft_wake: ArmedWake,
 }
@@ -217,6 +221,20 @@ struct Print {
     id: u64,
 }
 
+/// Seeds an idle undo settle candidate from the pre-load `copies_bridge` timestamp so the first
+/// undo write persists after the original 10 s settle (or remaining delta) instead of waiting a
+/// second 10 s once `restore_copies` finishes loading.
+#[cfg(target_arch = "wasm32")]
+pub(crate) fn seed_candidate(host: &dyn RestoreHost, key: &str, version: u64, since: f64) {
+    if !since.is_finite() { return; }
+    let mut cand = host.restore().undo.candidate.borrow_mut();
+    if cand.settle.is_idle() {
+        cand.settle = Settle::Waiting { value: (key.to_owned(), 0), since };
+        cand.doc = None;
+        cand.deferred_version = Some(version);
+    }
+}
+
 /// Each poll: the shown draft's stored history is taken back once, a previously shown draft's
 /// pending undo write is flushed immediately after switching tabs, and active edits write once
 /// they hold still for [`SETTLE`].
@@ -240,7 +258,7 @@ pub fn poll_undo(host: &mut dyn RestoreHost, now: f64, tx: &mut Tx) {
     };
     let restored = matches!(host.restore().undo.drafts.get(&key), Some(Draft::Empty | Draft::Written { .. }));
     if !restored {
-        let doc = undo_document(host.window_id(), &crate::draft_tab_key(host, &key));
+        let doc = undo_doc_key(host.window_id(), &draft_tab_key(host, &key));
         if !take_back_history(host, &key, &doc) {
             host.restore().undo.wake.cancel(tx, RESTORE_UNDO_WAKE_KEY);
             return;
@@ -256,7 +274,7 @@ pub fn poll_undo(host: &mut dyn RestoreHost, now: f64, tx: &mut Tx) {
         Some(Draft::Empty | Draft::Asked) | None => len == (0, 0),
     };
     if unchanged && is_deferred_for(host, &key) && len != (0, 0) {
-        let doc = undo_document(host.window_id(), &crate::draft_tab_key(host, &key));
+        let doc = undo_doc_key(host.window_id(), &draft_tab_key(host, &key));
         let undo = &host.restore().undo;
         let same_fp = !undo.sent.contains_key(&doc)
             && serialize_history(host.composer()).map(|(_, fp)| fp) == undo.written_fp.get(&doc).copied();
@@ -299,7 +317,7 @@ pub fn poll_undo(host: &mut dyn RestoreHost, now: f64, tx: &mut Tx) {
         SettleEffect::Ready(_) => host.restore().undo.wake.cancel(tx, RESTORE_UNDO_WAKE_KEY),
         SettleEffect::WakeAt(at) => {
             if need_doc {
-                let doc = undo_document(host.window_id(), &crate::draft_tab_key(host, &key));
+                let doc = undo_doc_key(host.window_id(), &draft_tab_key(host, &key));
                 host.restore().undo.candidate.borrow_mut().doc = Some(doc);
             }
             host.restore().undo.wake.arm_at(tx, RESTORE_UNDO_WAKE_KEY, at);
@@ -307,7 +325,7 @@ pub fn poll_undo(host: &mut dyn RestoreHost, now: f64, tx: &mut Tx) {
         }
         SettleEffect::None => { host.restore().undo.wake.cancel(tx, RESTORE_UNDO_WAKE_KEY); return; }
     }
-    let doc = undo_document(host.window_id(), &crate::draft_tab_key(host, &key));
+    let doc = undo_doc_key(host.window_id(), &draft_tab_key(host, &key));
     let edit = host.composer().clone();
     queue_write(host, key, doc, len, p, edit);
 }
@@ -385,7 +403,7 @@ pub fn flush_undo(host: &mut dyn RestoreHost) {
         }
         return;
     }
-    let doc = undo_document(host.window_id(), &crate::draft_tab_key(host, &key));
+    let doc = undo_doc_key(host.window_id(), &draft_tab_key(host, &key));
     if unchanged && !host.restore().undo.sent.contains_key(&doc) {
         let mut cand = host.restore().undo.candidate.borrow_mut();
         if !cand.settle.is_idle() {
@@ -555,12 +573,12 @@ pub fn arm_undo_settle(
                 *pr = 0;
                 *since = now;
                 if cand.doc.is_none() {
-                    cand.doc = Some(undo_document(window_id, &shown_tab_key(r, key, server)));
+                    cand.doc = Some(undo_doc_key(window_id, &shown_tab_key(r, key, server)));
                 }
             }
             _ => {
                 cand.settle = Settle::Waiting { value: (key.to_owned(), 0), since: now };
-                cand.doc = Some(undo_document(window_id, &shown_tab_key(r, key, server)));
+                cand.doc = Some(undo_doc_key(window_id, &shown_tab_key(r, key, server)));
             }
         }
         cand.deferred_version = Some(composer_version);
@@ -655,7 +673,7 @@ fn take_back_history(host: &mut dyn RestoreHost, key: &str, doc: &str) -> bool {
 pub(crate) fn forget_undo(host: &mut dyn RestoreHost, tab: &TabKey) {
     let window_id = host.window_id();
     if !window_id.is_empty() {
-        let doc = undo_document(window_id, tab);
+        let doc = undo_doc_key(window_id, tab);
         // A write a worker still holds isn't stored after this.
         let undo = &mut host.restore_mut().undo;
         undo.sent.remove(&doc);
@@ -668,7 +686,7 @@ pub(crate) fn forget_undo(host: &mut dyn RestoreHost, tab: &TabKey) {
     }
     let encoded = tab.encode();
     let keys: Vec<String> = host.restore().undo.drafts.keys().cloned().collect();
-    let gone: Vec<String> = keys.into_iter().filter(|k| crate::draft_tab_key(host, k).encode() == encoded).collect();
+    let gone: Vec<String> = keys.into_iter().filter(|k| draft_tab_key(host, k).encode() == encoded).collect();
     if !gone.is_empty() {
         let undo = &mut host.restore_mut().undo;
         for k in &gone {

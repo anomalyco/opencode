@@ -1,5 +1,5 @@
 //! Visible themed `LazyView` loading skeletons and Retry/Reload failure cards for the server
-//! modals (`dialog`, `remove`) and full-window `connect_screen` while the `connect` Wasm chunk loads.
+//! modals (`dialog`, `remove`) and full-window `connect_screen` while the `connect_servers` Wasm chunk loads.
 
 use opencode_i18n::t;
 use rune::lazy::{LazyError, LazyView};
@@ -8,7 +8,8 @@ use rune::{Cx, El, Tx, col, el, row, text};
 use rune_kit::ButtonVariant;
 use session_view::dialog::DialogSize;
 
-use super::{CONNECT_SPLIT, ConnectDialogsModule};
+use super::CONNECT_SPLIT;
+use super::servers::ServerSplitVtable;
 use crate::App;
 use crate::palette::{Pal, kit};
 use crate::servers::{connect_screen, dialog, remove};
@@ -81,7 +82,7 @@ fn primary_action(
             .on_press(|s: &mut App, tx: &mut Tx| {
                 tx.instant();
                 if !super::reload_browser_page() {
-                    super::retry_load(s, tx);
+                    super::servers_loader::retry_load(s, tx);
                 }
             })
             .build(k)
@@ -90,7 +91,7 @@ fn primary_action(
         widgets::button(t!("common.retry"), ButtonVariant::Contrast)
             .on_press(|s: &mut App, tx: &mut Tx| {
                 tx.instant();
-                super::retry_load(s, tx);
+                super::servers_loader::retry_load(s, tx);
             })
             .build(k)
             .key(retry_key)
@@ -123,7 +124,7 @@ fn render_modal_fallback(
     s: &App,
     p: &Pal,
     cx: &Cx<App>,
-    slot: &SplitSlot<ConnectDialogsModule>,
+    slot: &SplitSlot<ServerSplitVtable>,
     meta: ModalMeta,
     on_close: fn(&mut App, &mut Tx),
 ) -> Vec<El> {
@@ -146,25 +147,25 @@ fn render_modal_fallback(
 pub(crate) fn render_dialog_view(s: &App, p: &Pal, cx: &Cx<App>) -> Vec<El> {
     let split = s.kernel.slots.get(&CONNECT_SPLIT);
     let direct = dialog::is_open_direct(s);
-    if direct && let Some(m) = split.slot.value().copied() {
-        return (m.servers.dialog_view)(s, p, cx);
+    if direct && let Some(m) = split.servers_split.ready_module() {
+        return (m.dialog_view)(s, p, cx);
     }
     if !direct && !split.servers.has_dialog() {
         return Vec::new();
     }
-    render_modal_fallback(s, p, cx, &split.slot, DIALOG_META, dialog::close)
+    render_modal_fallback(s, p, cx, split.servers_split.slot(), DIALOG_META, dialog::close)
 }
 
 pub(crate) fn render_remove_view(s: &App, p: &Pal, cx: &Cx<App>) -> Vec<El> {
     let split = s.kernel.slots.get(&CONNECT_SPLIT);
     let confirming = remove::is_confirming(s);
-    if confirming && let Some(m) = split.slot.value().copied() {
-        return (m.servers.remove_view)(s, p, cx);
+    if confirming && let Some(m) = split.servers_split.ready_module() {
+        return (m.remove_view)(s, p, cx);
     }
     if !confirming && !split.servers.has_remove() && !remove::is_open_direct(s) {
         return Vec::new();
     }
-    render_modal_fallback(s, p, cx, &split.slot, REMOVE_META, remove::cancel)
+    render_modal_fallback(s, p, cx, split.servers_split.slot(), REMOVE_META, remove::cancel)
 }
 
 fn connect_screen_skeleton(p: &Pal) -> El {
@@ -216,13 +217,13 @@ fn connect_screen_failed(p: &Pal, err: &LazyError<SplitError>) -> El {
 pub(crate) fn render_connect_screen_view(s: &App, p: &Pal, cx: &Cx<App>) -> El {
     let split = s.kernel.slots.get(&CONNECT_SPLIT);
     let direct = connect_screen::is_open_direct(s);
-    if direct && let Some(m) = split.slot.value().copied() {
-        return (m.servers.connect_screen_view)(s, p, cx);
+    if direct && let Some(m) = split.servers_split.ready_module() {
+        return (m.connect_screen_view)(s, p, cx);
     }
     if !direct && !split.servers.has_connect_screen() {
         return el().key("connect-server-empty").w_full().h_full().fill(p.bg_base);
     }
-    let body = LazyView::new(&split.slot)
+    let body = LazyView::new(split.servers_split.slot())
         .region("connect-screen-split-region", t!("server.connect.title"))
         .region_role("group")
         .placeholder(|| connect_screen_skeleton(p))

@@ -305,7 +305,7 @@ pub(super) fn make_toast_timer(secs: Option<f64>, held: bool, now: f64) -> Toast
 #[inline(never)]
 pub(super) fn format_status_line(title: &str, desc: Option<&str>) -> String {
     match desc {
-        Some(d) => format!("{title}: {d}"),
+        Some(d) => [title, ": ", d].concat(),
         None => title.to_owned(),
     }
 }
@@ -330,7 +330,7 @@ pub(super) fn cut_240(t: &str) -> String {
 }
 
 #[inline(never)]
-pub(super) fn prepare_noted(title: String, desc: String) -> (String, String, Option<String>) {
+pub(super) fn prepare_noted(title: String, desc: &str) -> (String, String, Option<String>) {
     let trimmed = desc.trim();
     let status = if trimmed.is_empty() {
         title.clone()
@@ -353,7 +353,7 @@ pub(super) struct PreparedFailure {
 #[inline(never)]
 pub(super) fn prepare_failure(notice: FailureNotice<'_>) -> PreparedFailure {
     let (status, title, _) =
-        prepare_noted(notice.what.to_owned(), notice.status_summary.to_owned());
+        prepare_noted(notice.what.to_owned(), notice.status_summary);
     PreparedFailure {
         status,
         title,
@@ -572,7 +572,7 @@ pub(super) fn raise_id(s: &mut dyn ToastOps, id: u64) -> bool {
 
 #[inline(never)]
 pub(super) fn noted(s: &mut dyn ToastOps, title: String, desc: String) -> (String, Option<String>) {
-    let (status, title, description) = prepare_noted(title, desc);
+    let (status, title, description) = prepare_noted(title, &desc);
     s.set_status(status);
     (title, description)
 }

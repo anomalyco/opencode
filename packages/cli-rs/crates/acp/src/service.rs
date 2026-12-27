@@ -194,6 +194,7 @@ impl Service {
             }
         }
         self.sessions.detach(session_id);
+        self.turns.detach(session_id);
         Ok(json!({}))
     }
 
@@ -210,6 +211,7 @@ impl Service {
     pub async fn close_session(&self, session_id: &str) -> Result<Value, Failure> {
         self.turns.close(session_id).await?;
         self.sessions.detach(session_id);
+        self.turns.detach(session_id);
         self.discard_unprompted(session_id).await;
         Ok(json!({}))
     }

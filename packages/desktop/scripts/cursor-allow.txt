@@ -32,7 +32,7 @@ features/settings/src/pages/about.rs | Pointer | 2 | the version that copies and
 features/settings/src/pages/about/notices.rs | Pointer | 1 | a notice's License disclosure: packages/app/src/settings/settings.css:466 .settings-notice summary
 features/settings/src/pages/console_link.rs | Pointer | 1 | Console's name and "replaced" links (shared console_link_button): packages/app/src/settings/settings.css:2359 and :2390
 features/settings/src/pages/project.rs | Pointer | 1 | Retry after a failed save: packages/app/src/settings/workspaces/project.css:298
-features/settings/src/pages/providers.rs | Pointer | 2 | Console's provider toggle and items: packages/app/src/settings/settings.css:1138 and :1185
+features/settings/src/pages/providers/view.rs | Pointer | 2 | Console's provider toggle and items: packages/app/src/settings/settings.css:1138 and :1185
 features/office/src/sheet/mod.rs | Pointer | 1 | a link in a cell: packages/gui-plugins/src/microsoft-office/spreadsheet.tsx:870
 crates/session-view/src/images/mod.rs | Pointer | 1 | a failed tool-result image retry tile: packages/session-ui/src/components/message-part.css:821 pointer
 crates/session-view/src/media/tools.rs | Pointer | 1 | a failed tool-result image retry tile (gallery_for_tool): packages/session-ui/src/components/message-part.css:821 pointer
@@ -70,7 +70,7 @@ crates/session-view/src/turn_errors.rs | Default | 1 | a limit/Go notice's Switc
 crates/session-view/src/timeline/tail.rs | Help | 1 | a retry's countdown and message in the turn's tail, its message line: packages/session-ui/src/components/session-retry.tsx:75 cursor-help
 features/connect/src/welcome.rs | Pointer | 1 | navigable usage link, packages/app/src/providers/connect/chatgpt-welcome.tsx:24; intentional pointer affordance instead of base.css:84's default
 features/settings/src/pages/about/notices.rs | Default | 2 | a notice's name: an ExternalLink outside .settings-about-content, packages/app/src/settings/about/notices/dialog.tsx:34; base.css:84
-features/settings/src/pages/providers.rs | Default | 1 | View all providers: Desktop's reset names .settings-providers-view-all (styles.css:15)
+features/settings/src/pages/providers/view.rs | Default | 1 | View all providers: Desktop's reset names .settings-providers-view-all (styles.css:15)
 
 # Text links (`.link`)
 crates/opencode-ui/src/style.rs | link | 1 | not a text link: the Markdown style's link ink
@@ -84,7 +84,7 @@ features/settings/src/pages/about.rs | link | 2 | .settings-about-content a: pac
 features/settings/src/pages/about/notices.rs | link | 1 | a versioned notice's name, with the arrow (see its Default above)
 features/settings/src/pages/appearance.rs | link | 1 | a.settings-link (the themes docs): packages/app/src/settings/settings.css:777 pointer
 features/settings/src/pages/console_link.rs | link | 1 | .settings-extension-link (shared skills_link): packages/desktop/src/renderer/styles.css:47-49 pointer
-features/settings/src/pages/providers.rs | link | 1 | View all providers, with the arrow (see its Default above)
+features/settings/src/pages/providers/view.rs | link | 1 | View all providers, with the arrow (see its Default above)
 
 # Selectable text (`.selectable`): the I-beam, as over `user-select: text` in official
 crates/opencode-ui/src/style.rs | selectable | 1 | the transcript's readable text: packages/session-ui/src/components/markdown.css:72 and message-part.css:1536-1547 user-select: text

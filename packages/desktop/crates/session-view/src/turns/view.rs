@@ -8,12 +8,13 @@ mod chrome;
 use std::collections::HashSet;
 use std::rc::Rc;
 
+use opencode_ui::virtual_key::{format_u64, with_prefixed_key};
 use rune::{El, col};
 
 use super::blocks::{
     GroupKind, StepItemHooks, classify_group, file_run_head_is_card,
     file_step_is_card, full_col, prefixed_file_key, prepare_work_group, step_foot_in,
-    step_item_in, with_apps_in, with_key,
+    step_item_in, with_apps_in,
 };
 use super::plan::{GroupPlan, Heading};
 use super::{Loc, Step, file_like, grouped_read, named_skill, source_call_id};
@@ -66,9 +67,49 @@ struct WordsCall<'a> { session: &'a str, key: &'a str, heading: &'a Heading, liv
 struct ThoughtsCall<'a, 'b> { steps: &'a [Step<'b>], live: bool, fade: f32, sticky: f32, row_key: Option<&'a str> }
 struct NewPlanCall<'a, 'b> { session: &'a str, steps: &'a [Step<'b>], at: &'a [Loc], live: bool, extra_after: &'a HashSet<&'a str> }
 struct VirtualRowSpec {
-    session: String, group_key: String, group_marks: Rc<crate::recall::Marks>,
+    session: Rc<str>, group_key: Rc<str>, group_marks: Rc<crate::recall::Marks>,
     start_id: Option<String>, items: Rc<GroupPlan>, span: std::ops::Range<usize>,
     skip: usize, count: usize, top: f32, live: bool, fade: f32, script_diffs: bool,
+}
+struct StepHostSnap<'a> {
+    expanded: &'a crate::disclosure::Disclosures, knobs: &'a rune_knobs::Knobs,
+    detail: crate::detail::Detail, session_dir: Option<&'a str>, source_id: u64, flags: [bool; 10],
+}
+trait StepMemoHost: 'static {
+    fn step_snap(&self, session: &str) -> StepHostSnap<'_>;
+    fn copied_stamp(&self) -> u64;
+    fn copied_session_stamp(&self, session: &str) -> u64;
+    fn copied_stamp_containing(&self, needle: &str) -> u64;
+    fn wrap_and_blocks(&self, key: &str) -> (bool, u64, u64);
+    fn link_stamps(&self, session: &str) -> (u64, Option<u64>);
+    fn find_row_version(&self, key: &str) -> u64;
+    fn action_version(&self, id: &str) -> u64;
+    fn shown_calls(&self, id: &str) -> (usize, usize);
+    fn can_view_code(&self, session: &str, id: &str) -> bool;
+    fn shell_version(&self) -> u64;
+    fn shell_output_len(&self, id: &str) -> Option<usize>;
+    fn finished_shell(&self, session: &str, id: &str) -> Option<crate::tools::FinishedShellStamp>;
+    fn diagram_info(&self, session: &str) -> (Option<u64>, u32);
+    fn media_stamp(&self, plan: &GroupPlan, session: &str) -> Option<u64>;
+    fn script_file_version(&self, session: &str) -> u64;
+    fn text_stamp(&self, plan: &GroupPlan, session: &str) -> Option<u64>;
+    fn column_min_bits(&self, session: &str, cap: f32) -> u32;
+}
+const _: Option<&dyn StepMemoHost> = None;
+type DiagramStamp = (Option<u64>, Option<u64>, u32);
+struct StepMemoCtx<'a> {
+    host: &'a dyn StepMemoHost, expanded: &'a crate::disclosure::Disclosures, knobs: &'a rune_knobs::Knobs,
+    session: &'a str, group_key: &'a str, env_hash: u64,
+    geom: (f32, bool, f32, bool), reduced_motion: bool, detail_thinking: bool, flatten: bool, full_codemode: bool,
+    diff_gaps: std::cell::Cell<Option<bool>>, media: std::cell::Cell<Option<Option<u64>>>,
+    text: std::cell::Cell<Option<Option<u64>>>, diagram: std::cell::Cell<Option<DiagramStamp>>,
+    col_min: std::cell::Cell<Option<u32>>,
+}
+fn lazy_cell<T: Copy>(cell: &std::cell::Cell<Option<T>>, f: impl FnOnce() -> T) -> T {
+    if let Some(v) = cell.get() { return v; }
+    let v = f();
+    cell.set(Some(v));
+    v
 }
 
 mod ops {
@@ -84,8 +125,8 @@ mod ops {
     use super::super::labels::{activity_words, used_words};
     use super::super::plan::{GroupPlan, Heading};
     use super::{
-        NewPlanCall, STEP_INSET, ThoughtsCall, VirtualRowSpec, WordsCall, build_virtual_row_ops,
-        chrome, finish_group_list,
+        NewPlanCall, STEP_INSET, StepHostSnap, StepMemoHost, ThoughtsCall, VirtualRowSpec,
+        WordsCall, build_virtual_row_ops, chrome, finish_group_list,
     };
     use crate::TimelineHost;
     use crate::activity::{event_row, events};
@@ -96,6 +137,7 @@ mod ops {
     use crate::tools::{Call, Ctx};
 
     pub(super) trait GroupOps: 'static {
+        fn step_memo(&self) -> &dyn StepMemoHost;
         fn expanded(&self) -> &Disclosures;
         fn knobs(&self) -> &Knobs;
         fn ends(&self) -> &Ends;
@@ -131,7 +173,42 @@ mod ops {
 
     const _: Option<&dyn GroupOps> = None;
 
+    impl<S: TimelineHost> StepMemoHost for S {
+        fn step_snap(&self, session: &str) -> StepHostSnap<'_> {
+            StepHostSnap {
+                expanded: <S as TimelineHost>::expanded(self), knobs: <S as TimelineHost>::knobs(self),
+                detail: <S as TimelineHost>::timeline_detail(self), session_dir: <S as TimelineHost>::session_directory(self, session),
+                source_id: <S as TimelineHost>::transcript_source_id(self),
+                flags: [
+                    <S as TimelineHost>::is_settled_software(self), <S as TimelineHost>::software_decorative_reduced(self),
+                    <S as TimelineHost>::smooth_timeline(self), <S as TimelineHost>::reduced_motion(self),
+                    crate::disclosure::springing(self), <S as TimelineHost>::assistive(self),
+                    <S as TimelineHost>::timeline_tiles(self), <S as TimelineHost>::flatten_code_mode(self),
+                    <S as TimelineHost>::full_codemode(self, session), <S as TimelineHost>::screen_reader(self),
+                ],
+            }
+        }
+        fn copied_stamp(&self) -> u64 { crate::copied::stamp(self) }
+        fn copied_session_stamp(&self, session: &str) -> u64 { <S as TimelineHost>::copied_state(self).session_stamp(session) }
+        fn copied_stamp_containing(&self, needle: &str) -> u64 { crate::copied::stamp_containing(self, needle) }
+        fn wrap_and_blocks(&self, key: &str) -> (bool, u64, u64) { (<S as TimelineHost>::wrap_code_blocks(self), <S as TimelineHost>::code_blocks_version(self), <S as TimelineHost>::code_wrap_row_info(self, key).0) }
+        fn link_stamps(&self, session: &str) -> (u64, Option<u64>) { (<S as TimelineHost>::code_links_version(self, session), <S as TimelineHost>::reply_link_help_version()) }
+        fn find_row_version(&self, key: &str) -> u64 { <S as TimelineHost>::find_row_version(self, key) }
+        fn action_version(&self, id: &str) -> u64 { <S as TimelineHost>::tool_row_action_version(self, id) }
+        fn shown_calls(&self, id: &str) -> (usize, usize) { crate::tools::shown_calls(self, id) }
+        fn can_view_code(&self, session: &str, id: &str) -> bool { crate::tools::can_view_code(self, session, id) }
+        fn shell_version(&self) -> u64 { <S as TimelineHost>::shell_output_version(self) }
+        fn shell_output_len(&self, id: &str) -> Option<usize> { <S as TimelineHost>::shell_output(self, id).map(str::len) }
+        fn finished_shell(&self, session: &str, id: &str) -> Option<crate::tools::FinishedShellStamp> { crate::tools::finished_shell_stamp(self, session, id) }
+        fn diagram_info(&self, session: &str) -> (Option<u64>, u32) { (<S as TimelineHost>::diagrams(self).open_id(), crate::genui::diagram_width_for(self, Some(session)).to_bits()) }
+        fn media_stamp(&self, plan: &GroupPlan, session: &str) -> Option<u64> { plan.deps.media_stamp(self, session) }
+        fn script_file_version(&self, session: &str) -> u64 { <S as TimelineHost>::script_file_version(self, session) }
+        fn text_stamp(&self, plan: &GroupPlan, session: &str) -> Option<u64> { plan.deps.text_stamp(self, session) }
+        fn column_min_bits(&self, session: &str, cap: f32) -> u32 { crate::tools::column_min(self, session, cap).to_bits() }
+    }
+
     impl<S: TimelineHost> GroupOps for S {
+        fn step_memo(&self) -> &dyn StepMemoHost { self }
         fn expanded(&self) -> &Disclosures { <S as TimelineHost>::expanded(self) }
         fn knobs(&self) -> &Knobs { <S as TimelineHost>::knobs(self) }
         fn ends(&self) -> &Ends { <S as TimelineHost>::ends(self) }
@@ -328,7 +405,7 @@ fn build_group_header(
         let open_thought = plan.is_some_and(|p| p.open_thought);
         let sticky = crate::style::sticky_top();
         let trigger = chrome::apply_open_trigger_chrome(p, trigger, sticky, files, open_thought);
-        let (anc, tracked) = with_key(format_args!("{key}/trigger"), |hk| {
+        let (anc, tracked) = with_prefixed_key(key, "/trigger", |hk| {
             track_header(hk, sticky, trigger)
         });
         (Some(anc), tracked)
@@ -362,10 +439,10 @@ struct OpenGroupStamps {
 }
 
 struct OpenGroupPrep {
-    sight: Option<(String, String, Rc<GroupPlan>)>,
+    sight: Option<(Rc<str>, Rc<str>, Rc<GroupPlan>)>,
     version: u64,
-    session: String,
-    group_key: String,
+    session: Rc<str>,
+    group_key: Rc<str>,
     group_marks: Rc<crate::recall::Marks>,
     list_base: El,
 }
@@ -393,10 +470,10 @@ fn prepare_open_group(
         let rise = expanded.opening_tail_until(key).map_or(0, f64::to_bits);
         group_marks.set_tail_group(session, key, win.skip, rise, keys);
     }
-    let session_owned = session.to_owned();
-    let group_key = key.to_owned();
+    let session_owned: Rc<str> = Rc::from(session);
+    let group_key: Rc<str> = Rc::from(key);
     let sight = (win.rising_tail && open)
-        .then(|| (session_owned.clone(), group_key.clone(), Rc::clone(plan)));
+        .then(|| (Rc::clone(&session_owned), Rc::clone(&group_key), Rc::clone(plan)));
     let flat = script_diffs && !flatten;
     let version = chrome::hash_group_rows_version(
         key,
@@ -419,11 +496,41 @@ fn prepare_open_group(
     }
 }
 
+impl<'a> StepMemoCtx<'a> {
+    #[inline(never)]
+    fn new(host: &'a dyn StepMemoHost, p: &Pal, scope: (&'a str, &'a str, usize), geom: (f32, bool, f32, bool)) -> Self {
+        use std::cell::Cell;
+        use std::hash::{DefaultHasher, Hash, Hasher};
+        let snap = host.step_snap(scope.0);
+        let (top, live, fade, script_diffs) = geom;
+        let fold = crate::disclosure::fold(snap.knobs);
+        let tile_knobs = if snap.flags[6] { crate::activity::tiles::knobs_stamp(snap.knobs) } else { 0u16 };
+        let mut h = DefaultHasher::new();
+        (
+            scope, (p.theme, p.generation, p.dark, p.forced, p.readable, rune::theme::blends_srgb()),
+            (opencode_ui::readability::stamp(), rune::text::font_epoch(), opencode_i18n::locale().id(), opencode_i18n::direction() as u8),
+            (crate::scroller::device_scale().to_bits(), crate::style::hover_none(), crate::style::content_w().to_bits(), crate::style::narrow()),
+            (snap.flags, snap.detail, snap.source_id, snap.session_dir),
+            (top.to_bits(), live, fade.to_bits(), script_diffs),
+            [fold.duration.to_bits(), fold.bounce.to_bits(), snap.knobs.get(&crate::disclosure::FOLD_FEATHER).to_bits(), snap.knobs.get(&crate::knobs::ROW_GROWTH).to_bits()],
+            (live.then(|| crate::knobs::working_shimmer_knobs(snap.knobs)), tile_knobs),
+            [rune_kit::syntax::web_ready_generation(), rune_kit::mermaid::web_ready_generation()],
+        ).hash(&mut h);
+        Self {
+            host, expanded: snap.expanded, knobs: snap.knobs, session: scope.0, group_key: scope.1,
+            env_hash: h.finish(), geom, reduced_motion: snap.flags[3],
+            detail_thinking: snap.detail.expanded(crate::detail::Category::Thinking),
+            flatten: snap.flags[7], full_codemode: snap.flags[8],
+            diff_gaps: Cell::new(None), media: Cell::new(None), text: Cell::new(None), diagram: Cell::new(None), col_min: Cell::new(None),
+        }
+    }
+}
+
 #[inline(never)]
 fn build_virtual_row_ops(s: &dyn ops::GroupOps, pal: &Pal, r: &VirtualRowSpec, j: usize) -> El {
     chrome::build_virtual_group_row(
         chrome::VirtualGroupRowArgs {
-            expanded: &|| s.expanded(), knobs: &|| s.knobs(), reduced_motion: &|| s.reduced_motion(),
+            pal, step_memo: s.step_memo(),
             group_marks: &r.group_marks, items: &r.items, span: &r.span,
             start_id: r.start_id.as_deref(), session: &r.session, group_key: &r.group_key,
             skip: r.skip, count: r.count, j, top: r.top, live: r.live, fade: r.fade, script_diffs: r.script_diffs,
@@ -443,6 +550,7 @@ fn draw_group(s: &dyn ops::GroupOps, p: &Pal, a: DrawGroupCall<'_>) -> El {
         p,
         chrome::DrawGroupArgs { session, key, heading, plan, turn, start_id, live, fade },
         &chrome::DrawGroupHooks {
+            step_memo: s.step_memo(),
             expanded: &|| s.expanded(),
             knobs: &|| s.knobs(),
             ends: &|| s.ends(),
@@ -471,7 +579,7 @@ fn draw_group(s: &dyn ops::GroupOps, p: &Pal, a: DrawGroupCall<'_>) -> El {
 
 /// Keyed selector path to step `step` inside tool group `group` (`steps-box -> tail-clip -> steps -> rows`).
 pub fn group_step_path(group: &str, step: &str) -> String {
-    format!("{group}/steps-box/tail-clip/steps/rows/{step}")
+    [group, "/steps-box/tail-clip/steps/rows/", step].concat()
 }
 
 /// A step that is work running on, in an opened group: a background shell reporting back
@@ -496,12 +604,13 @@ pub fn group_disclosure_key(key: &str, steps: &[Step]) -> String {
     if let Some(Step::Thought { msg, index, .. }) = steps.first()
         && steps.iter().all(|st| matches!(st, Step::Thought { .. }))
     {
-        return format!("r-{msg}-{index}");
+        let mut buf = [0u8; 20];
+        return ["r-", *msg, "-", format_u64(*index as u64, &mut buf)].concat();
     }
     if let Some(first) = steps.first().filter(|st| is_work(st))
         && steps.iter().all(is_work)
     {
-        return format!("{key}:events:work-{}", work_notice_id(first));
+        return [key, ":events:work-", work_notice_id(first)].concat();
     }
     key.to_owned()
 }
@@ -545,20 +654,24 @@ pub(super) fn plan(steps: &[Step], prefix: &[(usize, usize)]) -> Vec<(usize, usi
 /// what the step is (an id, or its place in the transcript, `at`), never its place among the
 /// group's steps, so a step joining the group above an open row never remounts the rows under it.
 pub(super) fn item_key(steps: &[Step], at: &[Loc], i: usize) -> String {
+    let mut b = [0u8; 20];
     match &steps[i] {
-        st if is_work(st) => format!("work-{}", work_notice_id(st)),
-        Step::Thought { msg, index, .. } => format!("r-{msg}-{index}"),
-        Step::Notice(n) => format!("notice-{}", n.id),
+        st if is_work(st) => ["work-", work_notice_id(st)].concat(),
+        Step::Thought { msg, index, .. } => ["r-", *msg, "-", format_u64(*index as u64, &mut b)].concat(),
+        Step::Notice(n) => ["notice-", n.id.as_str()].concat(),
         Step::Text { .. } => match at.get(i) {
-            Some(l) => format!("text-{}-{}", l.entry, l.part),
-            None => format!("text-{i}"),
+            Some(l) => {
+                let mut a = [0u8; 20];
+                ["text-", format_u64(u64::from(l.entry), &mut a), "-", format_u64(u64::from(l.part), &mut b)].concat()
+            }
+            None => ["text-", format_u64(i as u64, &mut b)].concat(),
         },
-        st if grouped_read(st) => format!("reads-{}", st.tool_ref().map_or("", |t| t.id)),
+        st if grouped_read(st) => ["reads-", st.tool_ref().map_or("", |t| t.id)].concat(),
         st if file_like(st) => prefixed_file_key("files-", st),
-        st if named_skill(st) => format!("skills-{}", st.tool_ref().map_or("", |t| t.id)),
-        st if st.tool_ref().is_some() => format!("step-{}", st.tool_ref().map_or("", |t| t.id)),
+        st if named_skill(st) => ["skills-", st.tool_ref().map_or("", |t| t.id)].concat(),
+        st if st.tool_ref().is_some() => ["step-", st.tool_ref().map_or("", |t| t.id)].concat(),
         Step::Change { .. } => prefixed_file_key("files-", &steps[i]),
-        _ => format!("step-{i}"),
+        _ => ["step-", format_u64(i as u64, &mut b)].concat(),
     }
 }
 

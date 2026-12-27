@@ -526,8 +526,8 @@ pub(crate) struct SplitMarkdownOpts {
 
 /// Whether a timeline Markdown block inside a vertical scrollport may window `> 32` blocks/rows.
 #[inline]
-pub(crate) fn allow_windowed_markdown(assistive: bool) -> bool {
-    !(cfg!(not(target_arch = "wasm32")) && assistive) && !crate::timeline::EAGER_ROWS.get()
+pub(crate) fn allow_windowed_markdown(screen_reader: bool) -> bool {
+    !(cfg!(not(target_arch = "wasm32")) && screen_reader) && !crate::timeline::EAGER_ROWS.get()
 }
 
 #[inline]
@@ -688,7 +688,9 @@ fn markdown_plugin_inner(
         0,
     );
     let md = wire_on_link(md);
-    outline::finish_markdown_el(p, md, a.src, false, 0.0, None, None)
+    // `finish_markdown_el` clears `selection_group` for timeline callers; plugin markdown (`/btw`)
+    // sits outside `timeline/chrome.rs`'s group, so give it its own or a drag stops at one block.
+    outline::finish_markdown_el(p, md, a.src, false, 0.0, None, None).selection_group(a.selectable)
 }
 
 /// Renders plugin-supplied Markdown with configurable `selectable`, highlights, native Mermaid

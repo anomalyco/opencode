@@ -29,7 +29,7 @@ use crate::surfaces::split::{
 const SURFACE_NAME: &str = "add menu";
 const RETRY_COOLDOWN_SECS: f64 = 15.0;
 const UNBLOCK_POLL_SECS: f64 = 0.25;
-pub(super) const ADD_MENU_WAKE_KEY: WakeKey = WakeKey::new(0x6164_645f_6d65_6e75);
+pub(super) const ADD_MENU_WAKE_KEY: WakeKey = WakeKey::new(0x6164_645f_6d6e_7530);
 
 #[derive(Default)]
 pub(super) struct State {

@@ -218,6 +218,7 @@ pub(super) fn header_tint<S: DockHost>(s: &S, form_id: &str, live: bool) -> bool
 
 /// Folds/restores the composer-mode question header (`session-question-dock-classic.tsx:813-835`, `opencode#68559`).
 fn set_fold<S: DockHost>(s: &mut S, f: &Form, minimized: bool, tx: &mut Tx) {
+    ops::question_cancel_confirm(s, tx);
     if !busy(s, f) && s.dock().is_minimized(&f.id) != minimized {
         let (tab, _) = place(s, f);
         if minimized {
@@ -420,6 +421,7 @@ pub(super) fn header<S: DockHost>(s: &S, p: &Pal, f: &Form, bound: &std::rc::Rc<
                 }
             })
             .on_press(move |s: &mut S, tx: &mut Tx| fold_from_header(s, &b_press, tx))
+            .role("group")
             .focusable(false)
             .no_focus_ring()
     } else {

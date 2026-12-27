@@ -689,3 +689,322 @@ async fn replays_azure_responses_continues_after_a_tool_result() {
     );
     transport.assert_exhausted();
 }
+
+// =============================================================================
+// 4. AZURE RESPONSES WEBSOCKET & COMPACTION PARITY
+// =============================================================================
+
+#[tokio::test]
+async fn azure_responses_websocket_uses_v1_url_without_api_version_or_openai_beta() {
+    use std::collections::VecDeque;
+    use std::sync::Mutex;
+
+    use opencode_ai::transport::{
+        WebSocketChannel, WebSocketConnector, WebSocketFrame, WebSocketHandshake, WebSocketOptions,
+        WsBoxFuture,
+    };
+
+    struct FailHttp;
+    impl Transport for FailHttp {
+        fn send(&self, req: HttpRequest) -> BoxFuture<'_, Result<HttpResponse, TransportError>> {
+            panic!("unexpected HTTP request to {}", req.url);
+        }
+    }
+
+    struct StubChannel {
+        sent: Arc<Mutex<Vec<String>>>,
+        frames: VecDeque<String>,
+    }
+    impl WebSocketChannel for StubChannel {
+        fn send(&mut self, frame: WebSocketFrame) -> WsBoxFuture<'_, opencode_ai::Result<()>> {
+            if let WebSocketFrame::Text(text) = frame {
+                self.sent.lock().unwrap().push(text);
+            }
+            Box::pin(async { Ok(()) })
+        }
+        fn recv(&mut self) -> WsBoxFuture<'_, opencode_ai::Result<Option<WebSocketFrame>>> {
+            let next = self.frames.pop_front().map(WebSocketFrame::Text);
+            Box::pin(async move { Ok(next) })
+        }
+        fn close(&mut self) -> WsBoxFuture<'_, opencode_ai::Result<()>> {
+            Box::pin(async { Ok(()) })
+        }
+    }
+
+    #[derive(Default)]
+    struct CaptureWs {
+        handshakes: Mutex<Vec<WebSocketHandshake>>,
+        sent: Arc<Mutex<Vec<String>>>,
+    }
+    impl WebSocketConnector for CaptureWs {
+        fn connect(
+            &self,
+            _session: &str,
+            handshake: WebSocketHandshake,
+        ) -> WsBoxFuture<'_, opencode_ai::Result<Box<dyn WebSocketChannel>>> {
+            self.handshakes.lock().unwrap().push(handshake);
+            let channel = StubChannel {
+                sent: self.sent.clone(),
+                frames: VecDeque::from([
+                    json!({ "type": "response.created", "response": { "id": "resp_azure" } })
+                        .to_string(),
+                    json!({ "type": "response.completed", "response": { "id": "resp_azure" } })
+                        .to_string(),
+                ]),
+            };
+            Box::pin(async move { Ok(Box::new(channel) as Box<dyn WebSocketChannel>) })
+        }
+    }
+
+    let ws = Arc::new(CaptureWs::default());
+    let client = Client::builder()
+        .transport(Arc::new(FailHttp))
+        .websocket_connector(ws.clone())
+        .build()
+        .unwrap();
+
+    let keyed = azure::Azure::resource("opencode-test")
+        .api_key("azure-key")
+        .build()
+        .unwrap()
+        .responses("deployment");
+    let entra = azure::Azure::resource("opencode-test")
+        .without_api_key()
+        .header("authorization", "Bearer entra-token")
+        .build()
+        .unwrap()
+        .responses("deployment");
+    let with_query = azure::Azure::resource("opencode-test")
+        .api_key("azure-key")
+        .query_param("tenant", "acme")
+        .build()
+        .unwrap()
+        .responses("deployment");
+
+    for (idx, model) in [keyed.clone(), entra, with_query].into_iter().enumerate() {
+        let res = client
+            .generate(Request::prompt(model, "Say hello."))
+            .websocket(WebSocketOptions::session(format!("s{idx}")))
+            .await
+            .unwrap();
+        assert_eq!(res.finish.reason, FinishReason::Stop);
+    }
+
+    let mut explicit_beta = Request::prompt(keyed, "Say hello.");
+    explicit_beta
+        .http
+        .headers
+        .insert("OpenAI-Beta".into(), "custom=1".into());
+    client
+        .generate(explicit_beta)
+        .websocket(WebSocketOptions::session("s3"))
+        .await
+        .unwrap();
+
+    let handshakes = ws.handshakes.lock().unwrap();
+    assert_eq!(handshakes.len(), 4);
+
+    assert_eq!(
+        handshakes[0].url,
+        "wss://opencode-test.openai.azure.com/openai/v1/responses"
+    );
+    assert_eq!(
+        handshakes[0].headers.get("api-key").map(String::as_str),
+        Some("azure-key")
+    );
+    assert!(!handshakes[0].headers.contains_key("authorization"));
+    assert!(!handshakes[0].headers.contains_key("openai-beta"));
+    assert!(!handshakes[0].headers.contains_key("content-type"));
+    assert!(!handshakes[0].headers.contains_key("content-length"));
+
+    assert_eq!(
+        handshakes[1].url,
+        "wss://opencode-test.openai.azure.com/openai/v1/responses"
+    );
+    assert!(!handshakes[1].headers.contains_key("api-key"));
+    assert_eq!(
+        handshakes[1]
+            .headers
+            .get("authorization")
+            .map(String::as_str),
+        Some("Bearer entra-token")
+    );
+    assert!(!handshakes[1].headers.contains_key("openai-beta"));
+
+    assert_eq!(
+        handshakes[2].url,
+        "wss://opencode-test.openai.azure.com/openai/v1/responses?tenant=acme"
+    );
+    assert!(!handshakes[2].headers.contains_key("openai-beta"));
+
+    assert_eq!(
+        handshakes[3].headers.get("openai-beta").map(String::as_str),
+        Some("custom=1")
+    );
+
+    let sent = ws.sent.lock().unwrap();
+    let first: serde_json::Value = serde_json::from_str(&sent[0]).unwrap();
+    assert_eq!(first["type"], "response.create");
+    assert_eq!(first["model"], "deployment");
+    assert_eq!(first["store"], false);
+}
+
+#[tokio::test]
+async fn azure_responses_websocket_keeps_unsupported_endpoints_on_http() {
+    use std::sync::Mutex;
+
+    use opencode_ai::transport::{
+        WebSocketChannel, WebSocketConnector, WebSocketHandshake, WebSocketOptions, WsBoxFuture,
+    };
+
+    struct FailWs;
+    impl WebSocketConnector for FailWs {
+        fn connect(
+            &self,
+            _session: &str,
+            handshake: WebSocketHandshake,
+        ) -> WsBoxFuture<'_, opencode_ai::Result<Box<dyn WebSocketChannel>>> {
+            panic!("unexpected WebSocket request to {}", handshake.url);
+        }
+    }
+
+    #[derive(Default)]
+    struct CaptureHttp(Mutex<Vec<String>>);
+    impl Transport for CaptureHttp {
+        fn send(&self, req: HttpRequest) -> BoxFuture<'_, Result<HttpResponse, TransportError>> {
+            self.0.lock().unwrap().push(req.url);
+            let sse = format!(
+                "data: {}\n\n",
+                json!({ "type": "response.completed", "response": {} })
+            );
+            let mut headers = BTreeMap::new();
+            headers.insert("content-type".into(), "text/event-stream".into());
+            Box::pin(async move {
+                Ok(HttpResponse {
+                    status: 200,
+                    headers,
+                    body: Box::pin(futures_util::stream::once(
+                        async move { Ok(Bytes::from(sse)) },
+                    )),
+                })
+            })
+        }
+    }
+
+    let http = Arc::new(CaptureHttp::default());
+    let client = Client::builder()
+        .transport(http.clone())
+        .websocket_connector(Arc::new(FailWs))
+        .build()
+        .unwrap();
+
+    let cases = [
+        (
+            azure::Azure::resource("opencode-test")
+                .api_key("azure-key")
+                .api_version("2025-04-01-preview")
+                .build()
+                .unwrap()
+                .responses("deployment"),
+            "https://opencode-test.openai.azure.com/openai/v1/responses?api-version=2025-04-01-preview",
+        ),
+        (
+            azure::Azure::resource("opencode-test")
+                .api_key("azure-key")
+                .use_deployment_based_urls(true)
+                .build()
+                .unwrap()
+                .responses("deployment"),
+            "https://opencode-test.openai.azure.com/openai/deployments/deployment/responses?api-version=v1",
+        ),
+        (
+            azure::Azure::from_base_url("https://gateway.example/azure")
+                .api_key("azure-key")
+                .build()
+                .unwrap()
+                .responses("deployment"),
+            "https://gateway.example/azure/responses",
+        ),
+        (
+            azure::Azure::from_base_url("http://opencode-test.openai.azure.com/openai")
+                .api_key("azure-key")
+                .build()
+                .unwrap()
+                .responses("deployment"),
+            "http://opencode-test.openai.azure.com/openai/v1/responses?api-version=v1",
+        ),
+    ];
+
+    for (idx, (model, _)) in cases.iter().enumerate() {
+        let res = client
+            .generate(Request::prompt(model.clone(), "Say hello."))
+            .websocket(WebSocketOptions::session(format!("http-{idx}")))
+            .await
+            .unwrap();
+        assert_eq!(res.finish.reason, FinishReason::Stop);
+    }
+
+    let seen = http.0.lock().unwrap().clone();
+    let expected: Vec<String> = cases.into_iter().map(|(_, url)| url.to_owned()).collect();
+    assert_eq!(seen, expected);
+}
+
+#[tokio::test]
+async fn azure_responses_compaction_is_endpoint_only() {
+    use opencode_ai::CompactionMechanism;
+    use opencode_ai::transport::{
+        WebSocketChannel, WebSocketConnector, WebSocketHandshake, WebSocketOptions, WsBoxFuture,
+    };
+
+    struct FailHttp;
+    impl Transport for FailHttp {
+        fn send(&self, req: HttpRequest) -> BoxFuture<'_, Result<HttpResponse, TransportError>> {
+            panic!("must reject before sending HTTP request to {}", req.url);
+        }
+    }
+
+    struct FailWs;
+    impl WebSocketConnector for FailWs {
+        fn connect(
+            &self,
+            _session: &str,
+            handshake: WebSocketHandshake,
+        ) -> WsBoxFuture<'_, opencode_ai::Result<Box<dyn WebSocketChannel>>> {
+            panic!("must reject before opening WebSocket to {}", handshake.url);
+        }
+    }
+
+    let client = Client::builder()
+        .transport(Arc::new(FailHttp))
+        .websocket_connector(Arc::new(FailWs))
+        .build()
+        .unwrap();
+    let model = azure::Azure::resource("fixture")
+        .api_key("azure-key")
+        .build()
+        .unwrap()
+        .responses("fixture");
+    let request = Request::prompt(model, "Hello");
+
+    assert!(client.can_compact(&request, CompactionMechanism::Endpoint));
+    assert!(!client.can_compact(&request, CompactionMechanism::Trigger));
+
+    let err = client
+        .compact_checkpoint(request.clone())
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(err.reason(), AiErrorReason::Unsupported { .. }),
+        "expected Unsupported, got {err:?}"
+    );
+
+    let ws_err = client
+        .compact_checkpoint(request)
+        .websocket(WebSocketOptions::session("cmp"))
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(ws_err.reason(), AiErrorReason::Unsupported { .. }),
+        "expected Unsupported, got {ws_err:?}"
+    );
+}

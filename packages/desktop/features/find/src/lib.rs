@@ -456,8 +456,8 @@ pub(crate) fn apply_event(s: &mut dyn FindHost, event: Event<'_>, tx: &mut Tx) {
                 let input = &mut s.find_mut().input;
                 input.focused = false;
                 input.cancel_composition();
-                // The bar's field leaves the tree: nothing takes its focus, not the next control.
-                tx.blur();
+                // The bar's field leaves the tree: under a screen reader return to the session heading instead of limbo.
+                if tx.system_screen_reader() { tx.return_focus("title-heading", false); } else { tx.blur(); }
             }
             Effect::Reveal => seek_active(s, tx),
             Effect::RequestPoll => tx.request_poll(),
@@ -588,6 +588,9 @@ pub fn step(s: &mut dyn FindHost, delta: i32, tx: &mut Tx) {
     }
     sync_and_wake(s, tx);
     let count = s.find().count();
+    if count == 0 && tx.system_screen_reader() && !s.find().counting() && !s.find().query().is_empty() {
+        tx.announce(opencode_i18n::t!("dialog.jump.noMatches"), rune::LiveRegion::Polite);
+    }
     apply_event(s, Event::Move { delta, count }, tx);
 }
 

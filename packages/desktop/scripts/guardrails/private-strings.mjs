@@ -9,11 +9,10 @@
 //     `C:\Users\runneradmin` (fixture data, CI runners, OS shared/default dirs)
 //
 // Runs on Bun or Node >= 18. Usage: node scripts/guardrails/private-strings.mjs
-import { execFileSync } from "node:child_process";
-import { existsSync, readFileSync } from "node:fs";
+import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { gitPrefix } from "./rust-scan.mjs";
+import { gitLsFiles, gitPrefix } from "./rust-scan.mjs";
 
 const root = join(fileURLToPath(new URL("../..", import.meta.url)));
 const SELF = "scripts/guardrails/private-strings.mjs";
@@ -51,6 +50,52 @@ const HOSTNAME_JS_BARE_CALL_RE = /(?<![.\w$])hostname\s*\(\s*\)/;
 const HOSTNAME_PY_RE = /\bsocket\.gethostname\s*\(|\bplatform\.node\s*\(|\.nodename\b/;
 const HOSTNAME_PS1_RE =
   /\$env:COMPUTERNAME\b|\[\s*(?:System\.)?Net\.Dns\s*\]::GetHostName\s*\(|\[\s*(?:System\.)?Environment\s*\]::MachineName\b|(?:^|[;|&(=])\s*hostname(?:\.exe)?\s*(?:$|[|;&)])/i;
+
+// Sound file-level pre-filters: every rule above requires at least one matching token,
+// and `stripLineComment` only returns a prefix of a line (never splicing characters).
+const DATA_PREFILTER_RE = /\.ts\.net|100\.(?:6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.|users[/\\]/i;
+const SERS_SLASH = Buffer.from("sers/");
+const SERS_BACK = Buffer.from("sers\\");
+const CGNAT_PFX = Buffer.from("100.");
+const TS_LL = Buffer.from(".ts.");
+const TS_UU = Buffer.from(".TS.");
+const TS_UL = Buffer.from(".Ts.");
+const TS_LU = Buffer.from(".tS.");
+
+// Sound ASCII pre-check on raw UTF-8 `.json`/`.jsonl` bytes: every data rule is a non-Unicode JS
+// RegExp (no `/u`, so Unicode characters like `İ`/`ſ` never fold to ASCII) requiring `sers/`,
+// `sers\`, `100.`, or an ASCII case variant of `.ts.`, and UTF-8 multibyte bytes are all >= 0x80.
+function mayMatchDataBuf(buf) {
+  return (
+    buf.includes(SERS_SLASH) ||
+    buf.includes(SERS_BACK) ||
+    buf.includes(CGNAT_PFX) ||
+    buf.includes(TS_LL) ||
+    buf.includes(TS_UU) ||
+    buf.includes(TS_UL) ||
+    buf.includes(TS_LU)
+  );
+}
+
+function readOptional(full, encoding) {
+  try {
+    return encoding ? readFileSync(full, encoding) : readFileSync(full);
+  } catch (err) {
+    if (err?.code === "ENOENT") return null;
+    throw err;
+  }
+}
+const PS1_PREFILTER_RE = /computername|hostname|machinename/i;
+
+function mayMatchScript(text, isShell, isJsTs, isPy, isPs1) {
+  if (DATA_PREFILTER_RE.test(text)) return true;
+  if (text.includes("hostname") || text.includes("scutil")) return true;
+  if ((!isJsTs || isShell) && text.includes("uname")) return true;
+  if (isShell && (text.includes("$HOST") || text.includes("${HOST"))) return true;
+  if (isJsTs && text.includes("HOSTNAME")) return true;
+  if (isPy && (text.includes("platform.node") || text.includes(".nodename"))) return true;
+  return isPs1 && PS1_PREFILTER_RE.test(text);
+}
 
 function findRegexEnd(line, start) {
   let inClass = false;
@@ -108,14 +153,7 @@ function stripLineComment(line, mode) {
   return line;
 }
 
-const allFiles = execFileSync(
-  "git",
-  ["ls-files", "-z", "--cached", "--others", "--exclude-standard"],
-  { cwd: root, maxBuffer: 32 * 1024 * 1024 },
-)
-  .toString("utf8")
-  .split("\0")
-  .filter(Boolean);
+const allFiles = gitLsFiles(root, "--cached", "--others", "--exclude-standard");
 
 const targetFiles = allFiles
   .filter(
@@ -140,18 +178,37 @@ function report(file, lineNo, kind, matched, detail, rawLine) {
   errors++;
 }
 
+function emitOnce(seen, file, lineNo, kind, matched, detail, rawLine) {
+  const key = kind === "hostname-guard" ? kind : `${kind}|${matched}`;
+  if (seen === null) seen = new Set();
+  else if (seen.has(key)) return seen;
+  seen.add(key);
+  report(file, lineNo, kind, matched, detail, rawLine);
+  return seen;
+}
+
 for (const file of targetFiles) {
   const full = join(root, file);
-  if (!existsSync(full)) continue;
-  const text = readFileSync(full, "utf8");
-  scanned++;
-
   const isData = DATA_FILE_RE.test(file);
-  const isShell = file.endsWith(".sh") || /^#!.*\b(?:sh|bash|zsh)\b/.test(text);
-  const isJsTs = /\.(?:ts|tsx|mjs|cjs|js)$/.test(file) || /^#!.*\b(?:node|bun|deno|tsx)\b/.test(text);
-  const isPy = file.endsWith(".py") || /^#!.*\bpython[0-9.]*\b/.test(text);
-  const isPs1 = file.endsWith(".ps1") || /^#!.*\b(?:pwsh|powershell)\b/i.test(text);
-  const isSlashComment = isJsTs || /\.(?:swift|c|cc|cpp|h|rs|go|java|kt)$/.test(file);
+  let text;
+  if (isData) {
+    const buf = readOptional(full);
+    if (buf === null) continue;
+    scanned++;
+    if (!mayMatchDataBuf(buf)) continue;
+    text = buf.toString("utf8");
+    if (!DATA_PREFILTER_RE.test(text)) continue;
+  } else {
+    text = readOptional(full, "utf8");
+    if (text === null) continue;
+    scanned++;
+  }
+  const isShell = !isData && (file.endsWith(".sh") || /^#!.*\b(?:sh|bash|zsh)\b/.test(text));
+  const isJsTs = !isData && (/\.(?:ts|tsx|mjs|cjs|js)$/.test(file) || /^#!.*\b(?:node|bun|deno|tsx)\b/.test(text));
+  const isPy = !isData && (file.endsWith(".py") || /^#!.*\bpython[0-9.]*\b/.test(text));
+  const isPs1 = !isData && (file.endsWith(".ps1") || /^#!.*\b(?:pwsh|powershell)\b/i.test(text));
+  if (!isData && !mayMatchScript(text, isShell, isJsTs, isPy, isPs1)) continue;
+  const isSlashComment = !isData && (isJsTs || /\.(?:swift|c|cc|cpp|h|rs|go|java|kt)$/.test(file));
   const commentMode = isSlashComment ? "slash" : isPy ? "py" : isPs1 ? "ps1" : "hash";
   const hasOsImport = isJsTs && JS_OS_IMPORT_RE.test(text);
 
@@ -159,28 +216,22 @@ for (const file of targetFiles) {
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i];
     const lineNo = i + 1;
-    const seenOnLine = new Set();
-    const emitOnce = (kind, matched, detail) => {
-      const key = kind === "hostname-guard" ? kind : `${kind}|${matched}`;
-      if (seenOnLine.has(key)) return;
-      seenOnLine.add(key);
-      report(file, lineNo, kind, matched, detail, line);
-    };
+    let seenOnLine = null;
 
     for (const m of line.matchAll(TAILNET_RE)) {
       const host = m[0];
       if (/(?:^|\.)example\.ts\.net$/i.test(host)) continue;
-      emitOnce("tailnet", host, "do not commit private *.ts.net hostnames (use *.example.ts.net for placeholders)");
+      seenOnLine = emitOnce(seenOnLine, file, lineNo, "tailnet", host, "do not commit private *.ts.net hostnames (use *.example.ts.net for placeholders)", line);
     }
 
     for (const m of line.matchAll(CGNAT_IPV4_RE)) {
-      emitOnce("cgnat-ip", m[0], "do not commit Tailscale/CGNAT 100.64.0.0/10 IP literals");
+      seenOnLine = emitOnce(seenOnLine, file, lineNo, "cgnat-ip", m[0], "do not commit Tailscale/CGNAT 100.64.0.0/10 IP literals", line);
     }
 
     for (const m of line.matchAll(USERS_PATH_RE)) {
       const user = m[1];
       if (ALLOWED_USER_DIRS.has(user.toLowerCase())) continue;
-      emitOnce("personal-path", m[0], "do not commit personal /Users/<name> home paths (use $HOME, ~, or /Users/demo)");
+      seenOnLine = emitOnce(seenOnLine, file, lineNo, "personal-path", m[0], "do not commit personal /Users/<name> home paths (use $HOME, ~, or /Users/demo)", line);
     }
 
     if (isData) continue;
@@ -190,40 +241,40 @@ for (const file of targetFiles) {
 
     const scutilM = noComment.match(HOSTNAME_SCUTIL_RE);
     if (scutilM) {
-      emitOnce("hostname-guard", scutilM[0].trim(), "do not branch on or query machine hostnames in scripts");
+      seenOnLine = emitOnce(seenOnLine, file, lineNo, "hostname-guard", scutilM[0].trim(), "do not branch on or query machine hostnames in scripts", line);
     }
     if (!isJsTs) {
       const substM = noComment.match(HOSTNAME_DOLLAR_SUBST_RE);
       if (substM) {
-        emitOnce("hostname-guard", substM[0].trim(), "do not branch on or query machine hostnames in scripts");
+        seenOnLine = emitOnce(seenOnLine, file, lineNo, "hostname-guard", substM[0].trim(), "do not branch on or query machine hostnames in scripts", line);
       }
     }
     if (isShell) {
       const guardM = noComment.match(HOSTNAME_SH_GUARD_RE);
       if (guardM) {
-        emitOnce("hostname-guard", guardM[0].trim(), "do not branch on or query machine hostnames in scripts");
+        seenOnLine = emitOnce(seenOnLine, file, lineNo, "hostname-guard", guardM[0].trim(), "do not branch on or query machine hostnames in scripts", line);
       }
       const shM = noComment.match(HOSTNAME_SH_CMD_RE);
       if (shM) {
-        emitOnce("hostname-guard", shM[0].trim(), "do not invoke machine hostname checks in shell scripts");
+        seenOnLine = emitOnce(seenOnLine, file, lineNo, "hostname-guard", shM[0].trim(), "do not invoke machine hostname checks in shell scripts", line);
       }
     }
     if (isJsTs) {
       const jsM = noComment.match(HOSTNAME_JS_RE) || (hasOsImport && noComment.match(HOSTNAME_JS_BARE_CALL_RE));
       if (jsM) {
-        emitOnce("hostname-guard", jsM[0].trim(), "do not query machine hostnames in JS/TS scripts");
+        seenOnLine = emitOnce(seenOnLine, file, lineNo, "hostname-guard", jsM[0].trim(), "do not query machine hostnames in JS/TS scripts", line);
       }
     }
     if (isPy) {
       const pyM = noComment.match(HOSTNAME_PY_RE);
       if (pyM) {
-        emitOnce("hostname-guard", pyM[0].trim(), "do not query machine hostnames in Python scripts");
+        seenOnLine = emitOnce(seenOnLine, file, lineNo, "hostname-guard", pyM[0].trim(), "do not query machine hostnames in Python scripts", line);
       }
     }
     if (isPs1) {
       const psM = noComment.match(HOSTNAME_PS1_RE);
       if (psM) {
-        emitOnce("hostname-guard", psM[0].trim(), "do not query machine hostnames in PowerShell scripts");
+        seenOnLine = emitOnce(seenOnLine, file, lineNo, "hostname-guard", psM[0].trim(), "do not query machine hostnames in PowerShell scripts", line);
       }
     }
   }

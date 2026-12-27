@@ -24,15 +24,31 @@ const KEYS: &[Trigger] = &[replay(open)];
 const VARIANTS: &[(&str, usize)] = &[("Empty thoughts", 0), ("Thought, words, thought", 1), ("Mixed", 2), ("Short thought", 3)];
 
 /// The stretches, as `[{ name, events: [[seconds, type, data], …] }, …]`.
+#[cfg(debug_assertions)]
 const TRACES: &str = include_str!("status_traces.json");
 
 const PROMPT: &str = "msg_zzzztrace_prompt";
+
+#[cfg(debug_assertions)]
+fn load_traces() -> Value {
+    serde_json::from_str(TRACES).unwrap_or(Value::Null)
+}
+
+#[cfg(not(debug_assertions))]
+#[cold]
+#[inline(never)]
+fn load_traces() -> Value {
+    let Some(text) = opencode_kit::json::decompress_raw_utf8_exact(&packed::DATA, packed::RAW_LEN) else {
+        return Value::Null;
+    };
+    serde_json::from_str(&text).unwrap_or(Value::Null)
+}
 
 fn open(s: &mut App, tx: &mut Play<App>) {
     s.finish_stream();
     let id = sid(s);
     s.running.insert(id.clone());
-    let traces: Value = serde_json::from_str(TRACES).unwrap_or(Value::Null);
+    let traces = load_traces();
     let Some(trace) = traces.get(*s.fixture_run.variant) else { return };
     emit(s, "session.prompted", json!({ "messageID": PROMPT, "text": "Lorem ipsum dolor sit amet, consectetur adipiscing elit." }), tx);
     let at = *s.clock + 0.3;
@@ -48,3 +64,6 @@ fn open(s: &mut App, tx: &mut Play<App>) {
 rune_register::register!(crate::stories::STORY_LIST: Story = [
     Story::session("Timeline/Status traces", KEYS).variants(VARIANTS),
 ]);
+
+#[cfg(not(debug_assertions))]
+opencode_kit::pack_raw_deflate!(packed, include_str!("status_traces.json").as_bytes());

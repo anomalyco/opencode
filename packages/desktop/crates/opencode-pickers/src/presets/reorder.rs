@@ -10,6 +10,7 @@ use super::actions::{highlight_row, ops};
 use crate::PickerHost;
 
 pub(super) const ROW_H: f32 = 31.0;
+pub(super) const FIRST_HEADING_H: f32 = 31.0;
 pub(super) const EDGE: f32 = 22.0;
 const SLOP: f32 = 4.0;
 
@@ -135,7 +136,9 @@ impl State {
         let key = format_index_key(b"preset-grip-", group.slots[group.from].0, &mut key_buf);
         let (from, count) = (group.from, group.slots.len());
         rune::memo::window_layout_with(&key, move |[_, y, _, h]| {
-            let above = y - from as f32 * h < top;
+            // Favorites always leads the list. Its pinned heading covers the first
+            // slot before that slot crosses the viewport's physical top edge.
+            let above = y - from as f32 * h < top + FIRST_HEADING_H;
             let below = y + (count - from) as f32 * h > top + height;
             (above && y + pointer < top + height - EDGE) || (below && y + pointer > top + EDGE)
         }).unwrap_or(false)

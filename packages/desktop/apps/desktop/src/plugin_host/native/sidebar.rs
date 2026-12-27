@@ -385,12 +385,12 @@ pub fn view(a: &mut NodeArgs) -> Result<El, String> {
     crate::plugin_host::cx::read(crate::plugin_host::cx::Dep::Sidebar);
     crate::plugin_host::cx::with_app(|app| {
         let pal = p(a);
-        let id = a.string("id").unwrap_or("panel").to_owned();
         let min = finite_pos_f32(a, "minWidth", MIN_W).max(MIN_W.min(1.0));
         let max = finite_pos_f32(a, "maxWidth", MAX_W).max(min);
         let default = finite_pos_f32(a, "width", DEFAULT_W);
         let mut children = std::mem::take(&mut a.children).into_iter();
         let (side, main) = (children.next().unwrap_or_else(el), children.next().unwrap_or_else(el));
+        let id = a.string("id").unwrap_or("panel");
         let custom_key = (id != "files" && id != "review").then(|| {
             let owner = crate::plugin_host::cx::rendering().unwrap_or_default();
             format!("{owner}:{id}")
@@ -399,7 +399,7 @@ pub fn view(a: &mut NodeArgs) -> Result<El, String> {
         rune::Tracked::untracked(&app.plugins).last_sidebar_panel_w.set(pane_w);
         let single_pane = PanelSidebar::is_single_pane(pane_w);
         let locked = a.flag("locked");
-        let tree = Tree::of_panel(&id);
+        let tree = Tree::of_panel(id);
         let (opened_raw, raw_w, at) = match custom_key.as_deref() {
             Some(k) => match app.kernel.slots.untracked(&PLUGIN_PANEL_SIDEBARS).map.get(k) {
                 Some(st) => (st.is_opened(Tree::Review, pane_w), st.width, st.side),
@@ -414,8 +414,17 @@ pub fn view(a: &mut NodeArgs) -> Result<El, String> {
         let w = raw_w.filter(|w| w.is_finite()).unwrap_or(default).clamp(min, max);
         // Official `session-review-v2.css` sets `overflow: hidden` on body, sidebar, and preview
         // so content never bleeds across panes when the panel narrows.
-        let mut body = row().key(format!("{id}-body")).w_full().grow(1.0).min_h(0.0).clip_soft(0.0);
-        let main = col().key(format!("{id}-main")).grow(1.0).min_w(0.0).h_full().clip_soft(0.0).child(main);
+        let mut body = with_stack_key_parts(&[id, "-body"], |k| row().key(k))
+            .w_full()
+            .grow(1.0)
+            .min_h(0.0)
+            .clip_soft(0.0);
+        let main = with_stack_key_parts(&[id, "-main"], |k| col().key(k))
+            .grow(1.0)
+            .min_w(0.0)
+            .h_full()
+            .clip_soft(0.0)
+            .child(main);
         // `session-review-v2-sidebar`: its width holds its 1 pt `border-base` inner edge, which takes
         // its room from the contents (`border-inline-end`, border-box; `border-inline-start` on the
         // end edge), so the tree ends inside it.
@@ -427,8 +436,7 @@ pub fn view(a: &mut NodeArgs) -> Result<El, String> {
             // Only pointer right-clicks open the sidebar-position menu on the sidebar body;
             // keyboard `Shift+F10` inside the sidebar (such as the filter field) keeps its own menu
             // (`packages/session-ui/src/v2/components/session-file-panel-v2.tsx:35,96`, `opencode#66372`).
-            let base = col()
-                .key(format!("{id}-sidebar"))
+            let base = with_stack_key_parts(&[id, "-sidebar"], |k| col().key(k))
                 .h_full()
                 .fill(pal.bg_base)
                 .clip_soft(0.0)
@@ -460,7 +468,7 @@ pub fn view(a: &mut NodeArgs) -> Result<El, String> {
             if opened {
                 let resize_inputs = (w.to_bits(), min.to_bits(), max.to_bits(), at);
                 body = body.child(with_stack_key_parts(
-                    &[id.as_str(), "-sidebar-resize"],
+                    &[id, "-sidebar-resize"],
                     |k| {
                         rune::memo(k, resize_inputs, || {
                             handle(w, min, max, at, custom_key.clone())
@@ -470,11 +478,10 @@ pub fn view(a: &mut NodeArgs) -> Result<El, String> {
             }
         }
         let toggle_key = with_stack_key_parts(
-            &[id.as_str(), "-tree-toggle"],
+            &[id, "-tree-toggle"],
             crate::plugin_host::icons::intern,
         );
-        col()
-            .key(format!("{id}-panel"))
+        with_stack_key_parts(&[id, "-panel"], |k| col().key(k))
             .w_full()
             .grow(1.0)
             .min_h(0.0)

@@ -30,7 +30,8 @@ use crate::jobs::Apply;
 use crate::queue::split::lazy::{
     ItemOp, PendingAction, PendingDraft, PendingFirst, PendingItem, PendingOutboxAction,
     PendingReorder, PendingReplayStart, PendingSend, PendingSendFailed, PendingSendId,
-    PendingUnwithdraw, SendOp, is_stale, push_non_send, reload_or_toast, request_load, retry_load,
+    PendingUnwithdraw, RETRY_COOLDOWN_SECS, RetryState, SendOp, is_stale, push_non_send,
+    reload_or_toast, request_load, retry_load,
     record_failed_unjournaled, record_restored_context, take_failed_unjournaled,
     take_pending_send, take_pending_send_entry, take_stale_journaled,
 };
@@ -44,7 +45,7 @@ use crate::send_failed::ledger::{
 use crate::send_failed::fallback::{
     PersistHandle, composer_fingerprint, delete_outbox_row, finish_inbox_lite,
     footer_el, panel_el, persist_outbox_row, probe_outbox_non_empty, restore_draft_if_empty,
-    show_failed_bubble, write_to_operation,
+    show_failed_bubble, sync_load_wake, write_to_operation,
 };
 use crate::servers::runtime::same_peer_key;
 use crate::surfaces::split::{
@@ -645,15 +646,42 @@ pub(crate) fn outbox_action(s: &mut App, id: &str, action: &str) {
     }
 }
 
+enum LoadRetry { Skip, Wait(f64), Now }
+
+fn inbox_load_retry(s: &App) -> LoadRetry {
+    if crate::reconnect::down(s) { return LoadRetry::Skip; }
+    let Some(st) = s.kernel.slots.try_untracked(&INBOX_SPLIT) else { return LoadRetry::Skip };
+    if !matches!(st.phase, LoadPhase::Failed { stale: false }) || st.slot.is_waiting_retry() { return LoadRetry::Skip; }
+    let now = *s.clock;
+    if !now.is_finite() { return LoadRetry::Skip; }
+    match st.lazy.retry {
+        RetryState::Cooldown { until } if until.is_finite() && until > now && until - now <= RETRY_COOLDOWN_SECS => LoadRetry::Wait(until),
+        RetryState::Idle | RetryState::Cooldown { .. } => LoadRetry::Now,
+    }
+}
+
+fn has_probe_hit(s: &App) -> bool { s.kernel.slots.try_untracked(&INBOX_SPLIT).is_some_and(|st| st.lazy.probe_hit.load(Ordering::Acquire) && !st.lazy.opened_outbox.is_empty()) }
+
 pub(crate) fn tick_outbox(s: &mut App, tx: &mut Tx) -> bool {
     let unsent = Tracked::untracked(&s.unsent);
-    if unsent.session_ids().next().is_none() { return false; }
-    if unsent.waiting_for_link() || unsent.slow_writes(*s.clock) { request_load(s, false, false, Some(tx)); }
+    let mut wait_until = None;
+    if (unsent.session_ids().next().is_some() && (unsent.waiting_for_link() || unsent.slow_writes(*s.clock))) || has_probe_hit(s) {
+        let retry = match inbox_load_retry(s) {
+            LoadRetry::Now => true,
+            LoadRetry::Wait(until) => { wait_until = Some(until); false }
+            LoadRetry::Skip => false,
+        };
+        request_load(s, retry, false, Some(&mut *tx));
+    }
+    sync_load_wake(s, wait_until, tx);
     false
 }
 
 pub(crate) fn pump_outbox(s: &mut App) -> bool {
-    if Tracked::untracked(&s.unsent).waiting_for_link() { request_load(s, false, false, None); }
+    if Tracked::untracked(&s.unsent).waiting_for_link() || has_probe_hit(s) {
+        let retry = matches!(inbox_load_retry(s), LoadRetry::Now);
+        request_load(s, retry, false, None);
+    }
     false
 }
 

@@ -346,7 +346,7 @@ impl App {
             return self.cancel_start_here(sid, tx);
         }
         if matches!(&*self.route, Route::Session { server, id } if id == sid && *server != srv) {
-            return !(self.running.contains(sid) || self.inbox_busy(sid));
+            return !self.running.contains(sid);
         }
         if crate::servers::runtime::with_server(self, &srv, |s| {
             if !s.cancel_start_here(sid, tx)
@@ -563,6 +563,7 @@ impl App {
             self.list_children(id);
             self.window_opened(id);
             if let Some(dir) = self.session(id).map(|i| i.directory.clone()) {
+                self.remember_checkout(&dir);
                 crate::subagents::shells::list(self, &dir);
                 self.prefetch_review_vcs(&dir);
             }

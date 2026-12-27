@@ -5,9 +5,11 @@
 #![forbid(unsafe_code)]
 
 use std::collections::BTreeMap;
+use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -16,6 +18,8 @@ use super::service::{Info, auth_header, normalize_origin};
 /// The handoff saves running Code Mode scripts before it answers, so allow a little longer than a
 /// regular request (`packages/client/src/pty-handoff.ts`).
 const HANDOFF_TIMEOUT: Duration = Duration::from_secs(3);
+/// Upper bound on sidecar and handoff JSON files (~200-500 B in practice).
+const MAX_JSON_FILE_BYTES: u64 = 64 * 1024;
 
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 struct Source {
@@ -68,9 +72,18 @@ fn same_source(source: &Source, info: &Info) -> bool {
     source.id == info.id && source.pid == info.pid && source.url == info.url
 }
 
+fn read_json_file<T: DeserializeOwned>(path: &Path) -> Option<T> {
+    let file = std::fs::File::open(path).ok()?;
+    let mut buf = String::new();
+    file.take(MAX_JSON_FILE_BYTES + 1).read_to_string(&mut buf).ok()?;
+    if (buf.len() as u64) > MAX_JSON_FILE_BYTES {
+        return None;
+    }
+    serde_json::from_str(&buf).ok()
+}
+
 fn read(file: &Path) -> Option<Sidecar> {
-    let reader = std::io::BufReader::new(std::fs::File::open(handoff_path(file)).ok()?);
-    serde_json::from_reader::<_, Sidecar>(reader).ok()
+    read_json_file(&handoff_path(file))
 }
 
 fn now_ms() -> i64 {
@@ -98,7 +111,8 @@ fn post_pty(info: &Info, path: &str, timeout: Duration) -> Result<Value, String>
     if bytes.is_empty() {
         return Ok(Value::Null);
     }
-    serde_json::from_slice(&bytes).map_err(|e| e.to_string())
+    let text = std::str::from_utf8(&bytes).map_err(|e| e.to_string())?;
+    serde_json::from_str(text).map_err(|e| e.to_string())
 }
 
 fn parse_handoff(body: &Value) -> Result<Option<Handoff>, String> {
@@ -193,9 +207,7 @@ pub(super) fn environment(file: &Path, base_env: &BTreeMap<String, String>) -> B
         env.remove("OPENCODE_PTY_HANDOFF");
         return env;
     };
-    let current = std::fs::File::open(file)
-        .ok()
-        .and_then(|f| serde_json::from_reader::<_, Info>(std::io::BufReader::new(f)).ok());
+    let current: Option<Info> = read_json_file(file);
     let valid = record.expires_at > now_ms() && current.as_ref().is_none_or(|c| same_source(&record.source, c));
     if valid && let Some(handoff) = &record.handoff && let Ok(json) = serde_json::to_string(handoff) {
         env.insert("OPENCODE_PTY_HANDOFF".into(), json);

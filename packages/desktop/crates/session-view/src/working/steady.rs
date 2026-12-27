@@ -23,7 +23,7 @@ pub(crate) enum Steady {
         session: String,
         shown: LiveActivity,
         since: f64,
-        /// The current thought title or background job summary, stamped with the label.
+        /// The current thought title, stamped with the label.
         heading: Option<String>,
     },
     /// Holding `shown` (since `since`) while `next` (steady since `first`) waits for settle and
@@ -139,7 +139,7 @@ fn step_in(state: &mut Steady, event: Event<'_>, heading_for: &mut dyn FnMut(Liv
         }
     };
     // The label and its detail settle together. A thought may lose its title
-    // while held; a wait with no remaining jobs must clear its detail.
+    // while held; other activities carry no heading.
     let (heading, changed) = match heading_for(shown) {
         None if old_shown == shown && shown == LiveActivity::Thinking => (old_heading, false),
         next => {

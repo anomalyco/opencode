@@ -6,12 +6,19 @@ use rune::{
     Drag, El, Key, KeyEvent, MediaKey, Modifier, Mods, Phase, PointerButton, PointerEvent, SurfaceFit, Transition, Tx,
     WheelEvent, el,
 };
-use rune_psychoscript::{Data, NodeArgs};
+use rune_psychoscript::{Data, NodeArgs, Press, Prop};
 
 use crate::App;
 use crate::plugin_host::cx::{self, Dep};
 use crate::plugin_host::images::load::Load;
 use crate::plugin_host::services::images::load_src;
+
+/// Resolves a press handler without calling `NodeArgs::press_later` (which eagerly allocates `key`
+/// as `Option<Rc<str>>`) when the prop is absent or not a JS function.
+#[inline]
+pub(super) fn press_if_present(a: &NodeArgs, name: &str) -> Option<Press> {
+    if matches!(a.get(name), Some(Prop::Function(_))) { a.press_later(name) } else { None }
+}
 
 #[derive(Clone, Copy)]
 pub(super) enum FitMode {
@@ -240,18 +247,18 @@ pub fn node(a: &mut NodeArgs) -> Result<El, String> {
         };
         let radius = a.number("radius").unwrap_or(0.0) as f32;
         let placeholder = a.color("placeholder");
-        let on_down = a.press_later("onPointerDown");
-        let on_move = a.press_later("onPointerMove");
-        let on_up = a.press_later("onPointerUp");
-        let on_scroll = a.press_later("onScroll");
-        let on_key_down = a.press_later("onKeyDown");
-        let on_key_up = a.press_later("onKeyUp");
+        let on_down = press_if_present(a, "onPointerDown");
+        let on_move = press_if_present(a, "onPointerMove");
+        let on_up = press_if_present(a, "onPointerUp");
+        let on_scroll = press_if_present(a, "onScroll");
+        let on_key_down = press_if_present(a, "onKeyDown");
+        let on_key_up = press_if_present(a, "onKeyUp");
         let explicit_focusable = a.flag("focusable");
         let focusable = explicit_focusable || on_key_down.is_some() || on_key_up.is_some();
 
         let mut out = el().role("img");
         if let Some(label) = a.string("label") {
-            out = out.label(label.to_owned());
+            out = out.label(label);
         }
         if radius > 0.0 {
             out = out.radius(radius).clip_rounded(radius);

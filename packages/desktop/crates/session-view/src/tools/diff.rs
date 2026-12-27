@@ -282,28 +282,40 @@ impl Look {
         let p = &self.p;
         let hidden = gap.len;
         let (shown, a11y, glyph) = if expanded {
-            let s = if hidden == 1 { "Hide 1 unchanged line".to_owned() } else { format!("Hide {hidden} unchanged lines") };
-            (s.clone(), s, &COLLAPSE_GAP)
+            let s: Cow<'static, str> = if hidden == 1 {
+                Cow::Borrowed("Hide 1 unchanged line")
+            } else {
+                Cow::Owned(format!("Hide {hidden} unchanged lines"))
+            };
+            let words = text(s.as_ref());
+            (words, s, &COLLAPSE_GAP)
         } else {
-            let s = if hidden == 1 { "… 1 unchanged line".to_owned() } else { format!("… {hidden} unchanged lines") };
-            (s, opencode_i18n::t!("rune.diff.showHidden", count = hidden), &EXPAND_GAP)
+            let s: Cow<'static, str> = if hidden == 1 {
+                Cow::Borrowed("… 1 unchanged line")
+            } else {
+                Cow::Owned(format!("… {hidden} unchanged lines"))
+            };
+            (text(s), Cow::Owned(opencode_i18n::t!("rune.diff.showHidden", count = hidden)), &EXPAND_GAP)
         };
-        row()
+        let btn = row()
             .w_full()
             .h(ROW)
             .center_y()
             .fill(p.diff.separator)
             .hover(p.diff.hover)
-            .role("button")
-            .label(a11y)
-            .expanded(expanded)
+            .role("button");
+        let btn = match a11y {
+            Cow::Borrowed(s) => btn.label_static(s),
+            Cow::Owned(s) => btn.label(s),
+        };
+        btn.expanded(expanded)
             .focus_default(p)
             .on_press(move |s: &mut S, tx: &mut Tx| {
                 tx.instant(); let sid = s.active_session_id().map(str::to_owned);
                 if expanded { s.expanded_mut().remove_for(sid.as_deref(), &gap_key); } else { s.expanded_mut().insert_for(sid.as_deref(), gap_key.clone()); }
             })
             .child(row().key("n").w(self.numbers).h(ROW).center().child(icon(glyph, 14.0).color(p.faint)))
-            .child(text(shown).key("words").font(UI.lh(ROW)).color(p.faint).pl(2.0 * self.ch).pr(self.ch))
+            .child(shown.key("words").font(UI.lh(ROW)).color(p.faint).pl(2.0 * self.ch).pr(self.ch))
     }
 
     fn separator_el(&self) -> El {

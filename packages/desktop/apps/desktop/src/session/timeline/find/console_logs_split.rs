@@ -1,6 +1,6 @@
 //! Lazy WebAssembly code-splitting boundary (`#[rune::split("console_logs")]`) for `session_view`'s
-//! virtualized console log chunker, background-shell `event_open` / `shell_console` view, and
-//! folded shell-command slot metrics.
+//! virtualized console log chunker, expanded/large console cards (`tools/console/open_card.rs`),
+//! background-shell `event_open` / `shell_console` view, and folded shell-command slot metrics.
 
 // `deny` instead of `forbid`: `#[rune::split]` expands `#[allow(unsafe_code)]` with
 // `#[unsafe(link_section)]` / `extern "C"` under `all(target_arch = "wasm32", rune_wasm_split)`.
@@ -50,6 +50,7 @@ static SPEC: HookSplitSpec = HookSplitSpec {
 fn install_hooks(s: &mut App, tx: &mut Tx) {
     DetailsSplitBridge::console_logs_install_shell_notice::<App>();
     DetailsSplitBridge::console_logs_install_slot();
+    DetailsSplitBridge::console_logs_install_open_card::<App>();
     let (deferred, deferred_event_open) = DetailsSplitBridge::console_logs_install_log::<App>();
     DetailsSplitBridge::console_logs_set_ready();
     if deferred_event_open { Tracked::touch(&s.timeline_fx.expanded); }

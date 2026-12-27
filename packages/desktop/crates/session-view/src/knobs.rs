@@ -192,7 +192,7 @@ pub const TABLE_COLUMNS: Knob = Knob::choice("Columns", &["Proportional", "Wides
 pub const TABLE_WIDTH: Knob = Knob::choice(
     "Width",
     &["In column", "Bleed right", "Bleed symmetric"],
-    0,
+    2,
 )
 .about("How wide reply tables expand horizontally")
 .hints(&[
@@ -210,7 +210,7 @@ pub const TABLE_HUG: Knob = Knob::choice("Hug short tables", &["Off", "On"], 1)
     ]);
 
 /// Horizontal scroll edge-fade width on overflowing Markdown tables.
-pub const TABLE_FADE: Knob = Knob::choice("Edge fade", &["16 pt", "36 pt", "56 pt"], 2)
+pub const TABLE_FADE: Knob = Knob::choice("Edge fade", &["16 pt", "36 pt", "56 pt"], 0)
     .about("Soft fade width on scrolling edges")
     .hints(&[
         "Tight 16 pt horizontal scroll fade",

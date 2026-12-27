@@ -15,8 +15,15 @@ use std::time::{Duration, Instant};
 
 use super::sync::acquire;
 use super::{ARGB8888, Effect, Event, Failure, Gpu, MOD_LINEAR, Owed, POOLS, Pool, SLOTS, State, TabFrames, egl, trace};
+use crate::cpu_transport::{CPU_SHM_MAX_DIRTY_RECTS, DirtySet};
 use crate::frame_crop::RepaintNeed;
 use crate::output::Paint;
+
+/// Damage coverage percentage (`>= 85%`) at or above which incremental uploads collapse to full.
+const FULL_FRAME_COVERAGE_PCT: u64 = 85;
+/// Maximum dirty rects mapped individually via `gbm_bo_map` when sparse; larger or denser sets
+/// upload their tight union box in one map so write-only staging memory is always fully overwritten.
+const GBM_MAX_SPARSE_RECTS: usize = 8;
 
 /// Verified single-plane linear `ARGB8888` GBM buffer object and its exported dmabuf fd.
 pub(super) struct LinearBo {
@@ -209,24 +216,111 @@ fn sync_write(fd: i32, phase: u64) -> Result<(), String> {
     }
 }
 
-/// Copies tightly packed top-down BGRA rows (`width * 4` bytes/row) into a linear destination
-/// buffer whose row pitch is `dst_stride` bytes (`dst_stride >= width * 4`).
+/// Promotes a `DirtySet` to `DirtySet::Full` when its rect count exceeds the cap, its summed area
+/// reaches `FULL_FRAME_COVERAGE_PCT` of `(width, height)`, or area arithmetic overflows.
+fn promote_if_large(set: DirtySet, width: u32, height: u32) -> DirtySet {
+    match set {
+        DirtySet::Empty | DirtySet::Full => set,
+        DirtySet::Rects(rects) => {
+            if rects.is_empty() {
+                return DirtySet::Empty;
+            }
+            if rects.len() > CPU_SHM_MAX_DIRTY_RECTS {
+                return DirtySet::Full;
+            }
+            let Some(full_area) = u64::from(width).checked_mul(u64::from(height)) else {
+                return DirtySet::Full;
+            };
+            let Some(dirty_area) = rects.iter().try_fold(0u64, |acc, r| {
+                u64::from(r[2]).checked_mul(u64::from(r[3])).and_then(|area| acc.checked_add(area))
+            }) else {
+                return DirtySet::Full;
+            };
+            let too_large = match (dirty_area.checked_mul(100), full_area.checked_mul(FULL_FRAME_COVERAGE_PCT)) {
+                (Some(lhs), Some(rhs)) => lhs >= rhs,
+                _ => true,
+            };
+            if too_large { DirtySet::Full } else { DirtySet::Rects(rects) }
+        }
+    }
+}
+
+fn normalize_dirty(dirty: &DirtySet, width: u32, height: u32) -> DirtySet {
+    let mut out = DirtySet::Empty;
+    out.merge(dirty, width, height);
+    promote_if_large(out, width, height)
+}
+
+/// Validates every `[x, y, w, h]` in `rects` against `(width, height)` and returns their tight
+/// union bounding box `[bx, by, bw, bh]`, or `None` if `rects` is empty or any rect is empty/OOB.
+fn rect_bounds(width: u32, height: u32, rects: &[[u32; 4]]) -> Option<[u32; 4]> {
+    let &[fx, fy, fw, fh] = rects.first()?;
+    if fw == 0 || fh == 0 {
+        return None;
+    }
+    let mut x0 = fx;
+    let mut y0 = fy;
+    let mut x1 = fx.checked_add(fw)?;
+    let mut y1 = fy.checked_add(fh)?;
+    if x1 > width || y1 > height {
+        return None;
+    }
+    for &[rx, ry, rw, rh] in &rects[1..] {
+        if rw == 0 || rh == 0 {
+            return None;
+        }
+        let rx1 = rx.checked_add(rw)?;
+        let ry1 = ry.checked_add(rh)?;
+        if rx1 > width || ry1 > height {
+            return None;
+        }
+        x0 = x0.min(rx);
+        y0 = y0.min(ry);
+        x1 = x1.max(rx1);
+        y1 = y1.max(ry1);
+    }
+    Some([x0, y0, x1 - x0, y1 - y0])
+}
+
+/// Copies `rects` (`[x, y, w, h]`) of top-down BGRA pixels from `src` (row pitch `src_stride`) into
+/// a linear destination buffer `dst` (row pitch `dst_stride`) anchored at frame pixel `origin`.
 ///
 /// # Safety
-/// `dst` must be writable for `(height - 1) * dst_stride + width * 4` bytes and non-overlapping
-/// with `src`. `src.len()` must equal `width * height * 4`.
+/// Every `[x, y, w, h]` in `rects` must have `w > 0`, `h > 0`, `x >= origin[0]`, `y >= origin[1]`,
+/// and satisfy `src_stride >= (x + w) * 4` and `(y + h - 1) * src_stride + (x + w) * 4 <= src.len()`.
+/// `dst` must be non-overlapping with `src` and writable for
+/// `(y - origin[1] + h - 1) * dst_stride + (x - origin[0] + w) * 4` bytes, with all byte offsets
+/// `<= isize::MAX`.
 #[allow(unsafe_code)]
-unsafe fn copy_bgra_rows(src: &[u8], width: u32, height: u32, dst: *mut u8, dst_stride: u32) {
-    let row_bytes = (width as usize) * 4;
-    let stride = dst_stride as usize;
-    if stride == row_bytes {
-        // SAFETY: caller guarantees `dst` holds `height * row_bytes == src.len()` writable bytes.
-        unsafe { std::ptr::copy_nonoverlapping(src.as_ptr(), dst, src.len()) };
-        return;
-    }
-    for y in 0..(height as usize) {
-        // SAFETY: each row lies inside `src` and `dst` per caller contract.
-        unsafe { std::ptr::copy_nonoverlapping(src.as_ptr().add(y * row_bytes), dst.add(y * stride), row_bytes) };
+unsafe fn copy_bgra_rows(
+    src: &[u8],
+    src_stride: usize,
+    dst: *mut u8,
+    dst_stride: usize,
+    rects: &[[u32; 4]],
+    origin: [u32; 2],
+) {
+    for &[rx, ry, rw, rh] in rects {
+        let row_bytes = (rw as usize) * 4;
+        let rows = rh as usize;
+        let src_base = (ry as usize) * src_stride + (rx as usize) * 4;
+        let dst_base = ((ry - origin[1]) as usize) * dst_stride + ((rx - origin[0]) as usize) * 4;
+        if src_stride == row_bytes && dst_stride == row_bytes {
+            // SAFETY: caller guarantees `src_base + rows * row_bytes <= src.len()` and
+            // `dst_base + rows * row_bytes` fits inside writable, non-overlapping `dst`.
+            unsafe { std::ptr::copy_nonoverlapping(src.as_ptr().add(src_base), dst.add(dst_base), rows * row_bytes) };
+            continue;
+        }
+        for y in 0..rows {
+            // SAFETY: each row lies inside `src` and writable, non-overlapping `dst` per caller contract.
+            unsafe {
+                std::ptr::copy_nonoverlapping(
+                    src.as_ptr().add(src_base + y * src_stride),
+                    dst.add(dst_base + y * dst_stride),
+                    row_bytes,
+                );
+            }
+        }
     }
 }
 
@@ -238,6 +332,7 @@ enum Mapping {
 struct CpuSlot {
     raw: LinearBo,
     mapping: Mapping,
+    last_seq: u64,
 }
 
 impl CpuSlot {
@@ -277,36 +372,92 @@ impl CpuSlot {
             },
         };
         let layout = raw.layout();
-        Ok((Self { raw, mapping }, layout))
+        Ok((Self { raw, mapping, last_seq: 0 }, layout))
     }
 
     #[allow(unsafe_code)]
-    fn write(&self, egl: &egl::Egl, width: u32, height: u32, bgra: &[u8]) -> Result<(), String> {
+    fn write(&self, egl: &egl::Egl, size: (u32, u32), bgra: &[u8], rects: &[[u32; 4]]) -> Result<(), String> {
+        let (width, height) = size;
+        let src_stride = (width as usize)
+            .checked_mul(4)
+            .ok_or_else(|| "BGRA row stride overflow".to_owned())?;
+        let src_total = src_stride
+            .checked_mul(height as usize)
+            .ok_or_else(|| "BGRA frame dimensions overflow".to_owned())?;
+        if bgra.len() != src_total {
+            return Err(format!("BGRA frame size {} != expected {src_total}", bgra.len()));
+        }
+        let Some(bounds) = rect_bounds(width, height, rects) else {
+            return Err("BGRA dirty rect list is empty or out of bounds".into());
+        };
         let fd = self.raw.fd.as_raw_fd();
         match self.mapping {
             Mapping::Mmap { ptr, len } => {
-                debug_assert!((self.raw.offset as usize) + (self.raw.stride as usize) * (height as usize) <= len);
+                let offset = self.raw.offset as usize;
+                let dst_stride = self.raw.stride as usize;
+                let needed = dst_stride
+                    .checked_mul(height as usize)
+                    .and_then(|n| n.checked_add(offset));
+                if dst_stride < src_stride || needed.is_none_or(|n| n > len || n > isize::MAX as usize) {
+                    return Err(format!(
+                        "GBM mmap layout invalid ({width}x{height} stride={dst_stride} off={offset} len={len})"
+                    ));
+                }
                 sync_write(fd, DMA_BUF_SYNC_START)?;
-                // SAFETY: `CpuSlot::new` verified `offset + stride * height <= len` and
-                // `stride >= width * 4`; caller verified `bgra.len() == width * height * 4`.
-                unsafe { copy_bgra_rows(bgra, width, height, ptr.add(self.raw.offset as usize), self.raw.stride) };
+                // SAFETY: verified `offset + dst_stride * height <= len <= isize::MAX`,
+                // `dst_stride >= src_stride`, `bgra.len() == src_stride * height`, and `rect_bounds`
+                // verified every rect is non-empty and lies inside `(width, height)`.
+                unsafe { copy_bgra_rows(bgra, src_stride, ptr.add(offset), dst_stride, rects, [0, 0]) };
                 sync_write(fd, DMA_BUF_SYNC_END)
             }
             Mapping::GbmMap => {
-                let mut map_stride = 0u32;
-                let mut map_data: *mut c_void = std::ptr::null_mut();
-                let ptr = egl.bo_map(self.raw.bo, width, height, egl::GBM_BO_TRANSFER_WRITE, &mut map_stride, &mut map_data);
-                if ptr.is_null() {
-                    return Err("gbm_bo_map failed for BGRA upload".into());
-                }
-                if u64::from(map_stride) < u64::from(width) * 4 {
+                // `GBM_BO_TRANSFER_WRITE` without `READ` may allocate uninitialized staging memory
+                // and flush the entire mapped box back on unmap, so overwrite every pixel of every
+                // mapped rect instead of leaving unwritten gaps inside a union box.
+                let write_gbm_rect = |rect: [u32; 4]| -> Result<(), String> {
+                    let [rx, ry, rw, rh] = rect;
+                    if rw == 0 || rh == 0 {
+                        return Ok(());
+                    }
+                    let mut map_stride = 0u32;
+                    let mut map_data: *mut c_void = std::ptr::null_mut();
+                    let ptr = egl.bo_map_rect(
+                        self.raw.bo,
+                        rect,
+                        egl::GBM_BO_TRANSFER_WRITE,
+                        &mut map_stride,
+                        &mut map_data,
+                    );
+                    if ptr.is_null() {
+                        return Err("gbm_bo_map failed for BGRA upload".into());
+                    }
+                    let dst_stride = map_stride as usize;
+                    let map_span = ((rh - 1) as usize)
+                        .checked_mul(dst_stride)
+                        .and_then(|n| n.checked_add((rw as usize).checked_mul(4)?));
+                    if u64::from(map_stride) < u64::from(rw) * 4 || map_span.is_none_or(|n| n > isize::MAX as usize) {
+                        egl.bo_unmap(self.raw.bo, map_data);
+                        return Err(format!("gbm_bo_map stride {map_stride} can't hold {rw}x{rh} pixels"));
+                    }
+                    // SAFETY: `gbm_bo_map` returned a writable mapping anchored at `(rx, ry)`
+                    // covering `(rw, rh)` with row pitch `map_stride >= rw * 4` and span
+                    // `<= isize::MAX`; `rect_bounds` guarantees `rect` lies inside `(width, height)`.
+                    // Passing `&[rect]` with origin `[rx, ry]` overwrites every pixel in the map.
+                    unsafe { copy_bgra_rows(bgra, src_stride, ptr.cast::<u8>(), dst_stride, &[rect], [rx, ry]) };
                     egl.bo_unmap(self.raw.bo, map_data);
-                    return Err(format!("gbm_bo_map stride {map_stride} can't hold {width} pixels"));
+                    Ok(())
+                };
+                let sum_area = rects.iter().fold(0u64, |acc, r| {
+                    acc.saturating_add(u64::from(r[2]) * u64::from(r[3]))
+                });
+                let union_area = u64::from(bounds[2]) * u64::from(bounds[3]);
+                if rects.len() <= GBM_MAX_SPARSE_RECTS && sum_area.saturating_mul(2) < union_area {
+                    for &rect in rects {
+                        write_gbm_rect(rect)?;
+                    }
+                } else {
+                    write_gbm_rect(bounds)?;
                 }
-                // SAFETY: `gbm_bo_map` returned a writable mapping for `(0, 0, width, height)`
-                // with row pitch `map_stride >= width * 4`.
-                unsafe { copy_bgra_rows(bgra, width, height, ptr.cast::<u8>(), map_stride) };
-                egl.bo_unmap(self.raw.bo, map_data);
                 acquire(fd).map(|_| ())
             }
         }
@@ -354,11 +505,68 @@ fn probe_gbm_map(egl: &egl::Egl, bo: egl::Bo, width: u32, height: u32) -> Result
     Ok(())
 }
 
+struct HistoryEntry {
+    seq: u64,
+    dirty: DirtySet,
+}
+
+impl HistoryEntry {
+    const EMPTY: Self = Self { seq: 0, dirty: DirtySet::Empty };
+}
+
+enum UploadPlan<'a> {
+    Skip,
+    Full,
+    Borrowed(&'a [[u32; 4]]),
+    Owned(Vec<[u32; 4]>),
+}
+
+fn upload_plan(history: &[HistoryEntry; SLOTS], size: (u32, u32), last_seq: u64, seq: u64) -> UploadPlan<'_> {
+    if last_seq == 0 || last_seq > seq || seq.saturating_sub(last_seq) > SLOTS as u64 {
+        return UploadPlan::Full;
+    }
+    if last_seq == seq {
+        return UploadPlan::Skip;
+    }
+    let (width, height) = size;
+    if last_seq + 1 == seq {
+        let entry = &history[(seq % SLOTS as u64) as usize];
+        if entry.seq != seq {
+            return UploadPlan::Full;
+        }
+        return match &entry.dirty {
+            DirtySet::Empty => UploadPlan::Skip,
+            DirtySet::Full => UploadPlan::Full,
+            DirtySet::Rects(rects) if rects.is_empty() => UploadPlan::Skip,
+            DirtySet::Rects(rects) => UploadPlan::Borrowed(rects.as_slice()),
+        };
+    }
+    let mut combined = DirtySet::Empty;
+    for s in (last_seq + 1)..=seq {
+        let entry = &history[(s % SLOTS as u64) as usize];
+        if entry.seq != s {
+            return UploadPlan::Full;
+        }
+        combined.merge(&entry.dirty, width, height);
+        if matches!(combined, DirtySet::Full) {
+            return UploadPlan::Full;
+        }
+    }
+    match promote_if_large(combined, width, height) {
+        DirtySet::Empty => UploadPlan::Skip,
+        DirtySet::Full => UploadPlan::Full,
+        DirtySet::Rects(rects) if rects.is_empty() => UploadPlan::Skip,
+        DirtySet::Rects(rects) => UploadPlan::Owned(rects),
+    }
+}
+
 /// A tab's CPU-writable linear `ARGB8888` dmabuf ring (`Transport::BgraDmabuf`).
 pub struct CpuBuffers {
     gpu: Arc<Gpu>,
     pub(super) ring: DmabufRing,
     slots: Vec<CpuSlot>,
+    seq: u64,
+    history: [HistoryEntry; SLOTS],
 }
 
 // SAFETY: only CEF's UI thread touches these, behind the tab's mutex.
@@ -377,23 +585,63 @@ impl CpuBuffers {
             _ => "mixed",
         };
         trace::log_cpu_pool(ring.pool, slots.len(), mode, ring.size, ring.layout);
-        Ok(Self { gpu: gpu.clone(), ring, slots })
+        Ok(Self { gpu: gpu.clone(), ring, slots, seq: 0, history: [HistoryEntry::EMPTY; SLOTS] })
     }
 
     pub(super) fn pool(&self) -> Result<Pool, String> {
         self.ring.pool(self.slots.iter().map(|s| &s.raw.fd))
     }
 
-    pub(super) fn write_bgra(&self, slot: usize, bgra: &[u8]) -> Result<(), String> {
+    /// Forces every ring slot back to a full-frame upload on its next write.
+    pub(super) fn invalidate_history(&mut self) {
+        self.history = [HistoryEntry::EMPTY; SLOTS];
+        for slot in &mut self.slots {
+            slot.last_seq = 0;
+        }
+    }
+
+    /// Advances the monotonic frame sequence and records `dirty` in the `SLOTS`-deep history ring,
+    /// even when a frame is dropped because all slots are unread.
+    pub(super) fn record_delta(&mut self, dirty: &DirtySet) {
         let (w, h) = self.ring.size;
-        let expected = (w as usize)
-            .checked_mul(h as usize)
+        let normalized = normalize_dirty(dirty, w, h);
+        let next = match self.seq.checked_add(1) {
+            Some(s) => s,
+            None => {
+                self.invalidate_history();
+                1
+            }
+        };
+        self.seq = next;
+        self.history[(next % SLOTS as u64) as usize] = HistoryEntry { seq: next, dirty: normalized };
+    }
+
+    pub(super) fn write_bgra(&mut self, slot: usize, bgra: &[u8], dirty: &DirtySet) -> Result<(), String> {
+        let size = self.ring.size;
+        let expected = (size.0 as usize)
+            .checked_mul(size.1 as usize)
             .and_then(|n| n.checked_mul(4))
             .ok_or_else(|| "BGRA frame dimensions overflow".to_owned())?;
         if bgra.len() != expected {
+            self.invalidate_history();
             return Err(format!("BGRA frame size {} != expected {expected}", bgra.len()));
         }
-        self.slots[slot].write(&self.gpu.egl, w, h, bgra)
+        self.record_delta(dirty);
+        let seq = self.seq;
+        let Some(target) = self.slots.get_mut(slot) else {
+            return Err(format!("BGRA dmabuf slot {slot} out of range"));
+        };
+        let prev_seq = std::mem::replace(&mut target.last_seq, 0);
+        let result = match upload_plan(&self.history, size, prev_seq, seq) {
+            UploadPlan::Skip => Ok(()),
+            UploadPlan::Full => target.write(&self.gpu.egl, size, bgra, &[[0, 0, size.0, size.1]]),
+            UploadPlan::Borrowed(rects) => target.write(&self.gpu.egl, size, bgra, rects),
+            UploadPlan::Owned(rects) => target.write(&self.gpu.egl, size, bgra, &rects),
+        };
+        if result.is_ok() {
+            target.last_seq = seq;
+        }
+        result
     }
 }
 
@@ -412,8 +660,16 @@ impl TabFrames {
         Self { gpu, state: State::CpuEmpty, repaint: RepaintNeed::Idle, accepted_frame: false, last_trace: None }
     }
 
-    /// Uploads a tightly packed top-down BGRA `OnPaint` slice into a free linear dmabuf slot.
-    pub fn paint_cpu(&mut self, width: u32, height: u32, bgra: &[u8], frame_id: u64) -> Option<Vec<Effect>> {
+    /// Uploads a tightly packed top-down BGRA `OnPaint` slice into a free linear dmabuf slot,
+    /// copying only the coalesced dirty rectangles accumulated since that slot's last upload.
+    pub fn paint_cpu(
+        &mut self,
+        width: u32,
+        height: u32,
+        bgra: &[u8],
+        dirty: &DirtySet,
+        frame_id: u64,
+    ) -> Option<Vec<Effect>> {
         if width == 0 || height == 0 {
             return None;
         }
@@ -437,12 +693,13 @@ impl TabFrames {
             }
             State::Empty | State::Shared { .. } | State::Readback | State::Failed => return None,
         }
-        let State::CpuShared { buffers, .. } = &self.state else { return Some(effects) };
+        let State::CpuShared { buffers, .. } = &mut self.state else { return Some(effects) };
         let Some(slot) = buffers.ring.free_slot() else {
+            buffers.record_delta(dirty);
             effects.extend(self.step(Event::Full));
             return Some(effects);
         };
-        if let Err(e) = buffers.write_bgra(slot, bgra) {
+        if let Err(e) = buffers.write_bgra(slot, bgra, dirty) {
             return Some(fail_open(self, e));
         }
         effects.extend(self.step(Event::Copied { slot, frame_id }));

@@ -85,11 +85,7 @@ pub(super) fn enforce_server_scope(
         return Err("Remote plugin cannot target the local server".to_owned());
     }
     if let Some(ref target) = explicit_server {
-        let local_alias = is_own
-            && matches!(
-                target.as_str(),
-                opencode_kit::servers::ServerScope::LOCAL | opencode_kit::servers::ServerKey::SIDECAR
-            );
+        let local_alias = is_own && is_local_alias(target);
         if !local_alias && target.trim_end_matches('/') != norm {
             return Err(format!("Remote plugin cannot target server {target:?}"));
         }
@@ -147,13 +143,20 @@ fn decode_server_opts(
     Ok(server_opts_from_spec(opts))
 }
 
+pub(super) fn is_local_alias(target: &str) -> bool {
+    matches!(
+        target,
+        opencode_kit::servers::ServerScope::LOCAL | opencode_kit::servers::ServerKey::SIDECAR
+    )
+}
+
 fn dispatch_server(
     app_half: bool,
     origin_server: Option<&str>,
     explicit_server: Option<String>,
     path: String,
     work: impl FnOnce(opencode_kit::client::Server, String) -> opencode_kit::async_task::BoxFuture<'static, ()> + Send + 'static,
-    on_unavailable: impl FnOnce(String),
+    on_unavailable: impl FnOnce(String) + Send + 'static,
 ) -> JsResult<()> {
     let explicit_server = match enforce_server_scope(origin_server, explicit_server, &path) {
         Ok(target) => target,
@@ -173,46 +176,56 @@ fn dispatch_server(
         let (Some(work), Some(on_unavailable)) = (work.take(), on_unavailable.take()) else {
             return;
         };
-        if let Some(target) = explicit_server {
+        let (srv, clean, resolve_local) = if let Some(target) = explicit_server {
             let stripped = path.strip_prefix("local:").map(str::to_owned);
             let clean = stripped.unwrap_or(path);
-            match host.live_server_for_target(&target) {
-                Some(srv) => opencode_plugin_runtime::tasks::run_async(async move { work(srv, clean).await }),
-                None => on_unavailable(format!("Server {target:?} is not connected")),
+            let Some(srv) = host.live_server_for_target(&target) else {
+                on_unavailable(format!("Server {target:?} is not connected"));
+                return;
+            };
+            (srv, clean, is_local_alias(&target))
+        } else {
+            let local = path.starts_with("local:");
+            let own_server = fs_net_env().own_server;
+            if !host.live() && (!local || own_server().is_none()) {
+                let error = if local { "This app has no local server" } else { "This window has no server" };
+                on_unavailable(error.into());
+                return;
             }
-            return;
-        }
-        let local = path.starts_with("local:");
-        let own_server = fs_net_env().own_server;
-        if !host.live() && (!local || own_server().is_none()) {
-            let error = if local { "This app has no local server" } else { "This window has no server" };
-            on_unavailable(error.into());
-            return;
-        }
-        let own = own_server();
-        let stripped = path.strip_prefix("local:").map(str::to_owned);
-        match (stripped, own) {
-            (Some(local), Some(own)) => {
-                opencode_plugin_runtime::tasks::run_async(async move { work(own, local).await });
-            }
-            (local, _) => {
-                let is_local = local.is_some();
-                let path = local.unwrap_or(path);
-                match host.live_server_cloned() {
-                    Some(srv) => {
-                        opencode_plugin_runtime::tasks::run_async(async move { work(srv, path).await });
-                    }
-                    None => {
+            let own = own_server();
+            let stripped = path.strip_prefix("local:").map(str::to_owned);
+            match (stripped, own) {
+                (Some(local), Some(own)) => (own, local, true),
+                (local, _) => {
+                    let is_local = local.is_some();
+                    let path = local.unwrap_or(path);
+                    let Some(srv) = host.live_server_cloned() else {
                         let error = if is_local {
                             "This app has no local server"
                         } else {
                             "This window has no server"
                         };
                         on_unavailable(error.into());
-                    }
+                        return;
+                    };
+                    (srv, path, is_local || host.active_is_own_server())
                 }
             }
-        }
+        };
+        let resolve_own = resolve_local.then_some(fs_net_env().resolve_own_server);
+        opencode_plugin_runtime::tasks::run_async(async move {
+            let srv = match resolve_own {
+                Some(resolve) => match resolve(Some(srv)) {
+                    Ok(srv) => srv,
+                    Err(err) => {
+                        on_unavailable(err);
+                        return;
+                    }
+                },
+                None => srv,
+            };
+            work(srv, clean).await;
+        });
     })
     .ok_or_else(|| JsError::runtime("Server request needs a window"))?;
     Ok(())

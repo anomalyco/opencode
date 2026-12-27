@@ -1,12 +1,13 @@
 //! Bind review events and effects to browser tabs, window layout, and user input.
 
+use std::cell::RefCell;
 use std::time::Duration;
 
 use browser_policy::{
     AppSchemeAction, AppSchemeSource, classify_app_link, is_confirmed_app_scheme_url,
     is_strict_rfc3986_uri,
 };
-use rune::Tx;
+use rune::{Tx, WakeKey};
 use rune::time::Instant;
 
 use super::super::super::host::{BrowserSurfaceHost, browser_panel_key};
@@ -20,6 +21,51 @@ use super::{
 };
 
 const REVIEW_TTL_SECS: u64 = 60;
+/// Unique even ASCII `WakeKey` (`b"lnk_rev0"`, LSB `0`) for app-link review 60 s TTL downgrades.
+const LINK_REVIEW_WAKE_KEY: WakeKey = WakeKey::new(0x6c6e_6b5f_7265_7630);
+
+thread_local! {
+    /// Armed `LINK_REVIEW_WAKE_KEY` deadline keyed by `BrowserSurfaceHost::browser_cell().0`
+    /// so sibling windows stay isolated and steady-state layout callbacks skip idle `Tx` writes.
+    static ARMED_REVIEW_WAKES: RefCell<Vec<(u64, Instant)>> = const { RefCell::new(Vec::new()) };
+}
+
+/// Syncs `LINK_REVIEW_WAKE_KEY` to the earliest `WakeArmed` review TTL deadline for this window,
+/// cancelling the key once no armed review remains.
+fn sync_review_wake(app: &dyn BrowserSurfaceHost, now: Instant, hint: Option<Duration>, tx: &mut Tx) {
+    let earliest = app
+        .browser_untracked()
+        .active_app_reviews
+        .borrow()
+        .values()
+        .filter(|r| r.ttl == TtlPhase::WakeArmed)
+        .map(|r| r.expires_at)
+        .min();
+    let cell_id = app.browser_cell().0;
+    ARMED_REVIEW_WAKES.with(|wakes| {
+        let mut wakes = wakes.borrow_mut();
+        wakes.retain(|&(id, at)| id == cell_id || at > now);
+        let pos = wakes.iter().position(|&(id, _)| id == cell_id);
+        match (pos, earliest) {
+            (Some(i), Some(at)) if hint.is_none() && wakes[i].1 == at && at > now => {}
+            (Some(i), Some(at)) => {
+                wakes[i].1 = at;
+                let delay = at.saturating_duration_since(now);
+                tx.wake_after_key(LINK_REVIEW_WAKE_KEY, hint.map_or(delay, |d| delay.min(d)));
+            }
+            (None, Some(at)) => {
+                wakes.push((cell_id, at));
+                let delay = at.saturating_duration_since(now);
+                tx.wake_after_key(LINK_REVIEW_WAKE_KEY, hint.map_or(delay, |d| delay.min(d)));
+            }
+            (Some(i), None) => {
+                wakes.swap_remove(i);
+                tx.cancel_wake(LINK_REVIEW_WAKE_KEY);
+            }
+            (None, None) => {}
+        }
+    });
+}
 
 fn random_review_token() -> Option<String> {
     let mut bytes = [0u8; 16];
@@ -261,8 +307,10 @@ pub fn observe_app_link_review_layout(
     tx: &mut Tx,
 ) {
     tx.live_only();
+    let now = Instant::now();
     if app.window_blurred() {
         clear_native_app_link_reviews(app);
+        sync_review_wake(app, now, None, tx);
         return;
     }
     let tab_id = app
@@ -273,6 +321,7 @@ pub fn observe_app_link_review_layout(
         .find(|r| r.token == token)
         .map(|r| r.tab_id);
     let Some(tab_id) = tab_id else {
+        sync_review_wake(app, now, None, tx);
         return;
     };
     let visible_now = is_browser_tab_currently_selected_and_open(app, tab_id)
@@ -283,16 +332,18 @@ pub fn observe_app_link_review_layout(
         let Some(r) = reviews.get_mut(&tab_id).filter(|r| r.token == token) else {
             return;
         };
-        step_review(r, ReviewEvent::BarLayout { rect, visible_now, now: Instant::now() })
+        step_review(r, ReviewEvent::BarLayout { rect, visible_now, now })
     };
-    match eff {
-        ReviewEffect::WakeAfter(d) => tx.wake_after(d),
+    let hint = match eff {
+        ReviewEffect::WakeAfter(d) => Some(d),
         ReviewEffect::BumpInstant => {
             app.bump_panels_scope();
             tx.instant();
+            None
         }
-        _ => {}
-    }
+        _ => None,
+    };
+    sync_review_wake(app, now, hint, tx);
 }
 
 /// Records pointer-down (`Phase::Down`) on Open/Copy or Dismiss (`activation-delay.ts:13-53`).
@@ -391,7 +442,9 @@ pub fn observe_app_link_target_text(
 
 /// Handles a native click/key activation (`El::on_press`) on the review bar's Open/Copy button.
 pub fn confirm_app_link_review(app: &mut dyn BrowserSurfaceHost, token: &str, tx: &mut Tx) {
-    sync_app_link_reviews(app);
+    if sync_app_link_reviews(app) {
+        sync_review_wake(app, Instant::now(), None, tx);
+    }
     if app.window_blurred() {
         return;
     }
@@ -407,6 +460,7 @@ pub fn confirm_app_link_review(app: &mut dyn BrowserSurfaceHost, token: &str, tx
     let Some(review) = app.browser().active_app_reviews.borrow_mut().remove(&tab_id) else {
         return;
     };
+    sync_review_wake(app, Instant::now(), None, tx);
     if review.token != token {
         return;
     }
@@ -424,13 +478,16 @@ pub fn confirm_app_link_review(app: &mut dyn BrowserSurfaceHost, token: &str, tx
 
 /// Handles a native click/key activation (`El::on_press`) on the review bar's Dismiss button.
 pub fn dismiss_app_link_review(app: &mut dyn BrowserSurfaceHost, token: &str, tx: &mut Tx) {
-    sync_app_link_reviews(app);
+    let synced = sync_app_link_reviews(app);
     let by_keys = tx.by_keys();
     if let Some((tab_id, ReviewEffect::Activated)) = step_by_token(app, token, |r| {
         step_review(r, ReviewEvent::TryActivate { is_action: false, by_keys, now: Instant::now() })
     }) {
         app.browser().active_app_reviews.borrow_mut().remove(&tab_id);
+        sync_review_wake(app, Instant::now(), None, tx);
         app.bump_panels_scope();
         tx.instant();
+    } else if synced {
+        sync_review_wake(app, Instant::now(), None, tx);
     }
 }

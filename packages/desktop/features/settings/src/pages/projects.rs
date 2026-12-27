@@ -3,7 +3,11 @@
 //! Add project; a search once there are more than seven or any others; each row with its avatar,
 //! name and ⋯ menu (Add project, Reveal in the file manager).
 
+#[cfg(target_arch = "wasm32")]
+use std::any::Any;
 use std::borrow::Cow;
+#[cfg(target_arch = "wasm32")]
+use std::marker::PhantomData;
 
 use opencode_i18n::t;
 use opencode_kit::model::Project;
@@ -18,8 +22,32 @@ use rune_kit::{Button, ButtonVariant};
 use rune_theme_opencode::icons as ic;
 use opencode_ui::palette::{Pal, kit};
 
+#[cfg(target_arch = "wasm32")]
+use super::project::split_bridge;
+#[cfg(not(target_arch = "wasm32"))]
 use super::{filter_field, ghost_button, header_with, page, tab_no_results};
 use crate::host::SettingsHost;
+
+#[cfg(not(target_arch = "wasm32"))] fn open_page_op(s: &mut dyn SettingsHost, pg: super::Page, tx: &mut Tx) { super::open_page(s, pg, tx); }
+#[cfg(target_arch = "wasm32")] fn open_page_op(s: &mut dyn SettingsHost, pg: super::Page, tx: &mut Tx) { split_bridge::open_page(s, pg, tx); }
+#[cfg(not(target_arch = "wasm32"))] fn header_with_op(p: &Pal, title: &str, description: &str, actions: Option<El>) -> El { header_with(p, title, description, actions) }
+#[cfg(target_arch = "wasm32")] fn header_with_op(p: &Pal, title: &str, description: &str, actions: Option<El>) -> El { split_bridge::header_with_ops(p, title, description, actions) }
+#[cfg(not(target_arch = "wasm32"))] fn page_op(p: &Pal, key: &str, head: El, body: El) -> El { page(p, key, head, body) }
+#[cfg(target_arch = "wasm32")] fn page_op(p: &Pal, key: &str, head: El, body: El) -> El { split_bridge::page_with_ops(p, key, head, body, false) }
+#[cfg(not(target_arch = "wasm32"))] fn tab_no_results_op(p: &Pal, key: &str, query: &str) -> El { tab_no_results(p, key, query) }
+#[cfg(target_arch = "wasm32")] fn tab_no_results_op(p: &Pal, key: &str, query: &str) -> El { split_bridge::tab_no_results(p, key, query) }
+#[cfg(not(target_arch = "wasm32"))] fn revealable_op(s: &dyn SettingsHost, p: &Pal, target: &str, inset: f32, row_el: El) -> El { super::revealable(s, p, target, inset, row_el) }
+#[cfg(target_arch = "wasm32")] fn revealable_op(s: &dyn SettingsHost, p: &Pal, target: &str, inset: f32, row_el: El) -> El { split_bridge::revealable(s, p, target, inset, row_el) }
+#[cfg(not(target_arch = "wasm32"))] fn project_name_op(x: &Project) -> String { name(x) }
+#[cfg(target_arch = "wasm32")] fn project_name_op(x: &Project) -> String { split_bridge::project_name(x) }
+#[cfg(not(target_arch = "wasm32"))] fn cold_name_str(p: &Project) -> &str { name_str(p) }
+#[cfg(target_arch = "wasm32")]
+#[inline]
+fn cold_name_str(p: &Project) -> &str {
+    if !p.name.is_empty() { return &p.name; }
+    let base = path::basename(&p.directory);
+    if base.is_empty() { &p.directory } else { base }
+}
 
 /// A project's name: 13 on 20 at 530.
 const NAME: TextStyle = TextStyle::new(13.0, 530.0).lh(20.0).tracking(-0.04);
@@ -65,7 +93,7 @@ fn toggle_others(s: &mut dyn SettingsHost, tx: &mut Tx) {
 }
 
 fn open_project_general(s: &mut dyn SettingsHost, dir: &str, tx: &mut Tx) {
-    super::open_page(s, super::Page::Project(dir.to_owned(), super::project::Tab::General), tx);
+    open_page_op(s, super::Page::Project(dir.to_owned(), super::project::Tab::General), tx);
 }
 
 fn rename_key(s: &mut dyn SettingsHost, ev: &KeyEvent, tx: &mut Tx) -> bool {
@@ -98,6 +126,7 @@ trait ProjectsOps {
 
 const _: Option<&dyn ProjectsOps> = None;
 
+#[cfg(not(target_arch = "wasm32"))]
 impl<H: SettingsHost + PopupHost + 'static> ProjectsOps for H {
     fn header_add_button(&self, p: &Pal) -> El {
         ghost_button::<H>(p, "settings-add-project", t!("home.project.add"), Some(&ic::PLUS), true, true, open_add_project)
@@ -131,9 +160,55 @@ impl<H: SettingsHost + PopupHost + 'static> ProjectsOps for H {
     }
 }
 
+#[cfg(target_arch = "wasm32")]
+struct WasmProjectsOps<'a, H> {
+    host: &'a dyn Any,
+    _marker: PhantomData<fn() -> H>,
+}
+
+#[cfg(target_arch = "wasm32")]
+impl<H: 'static> ProjectsOps for WasmProjectsOps<'_, H> {
+    fn header_add_button(&self, p: &Pal) -> El {
+        split_bridge::ghost_button(p, "settings-add-project", t!("home.project.add"), Some(&ic::PLUS), true, true, open_add_project)
+    }
+    fn switcher(&self, p: &Pal) -> Option<El> { split_bridge::servers_switcher(self.host, p) }
+    fn search_field(&self, p: &Pal, edit: &TextEdit) -> El {
+        split_bridge::filter_field(p, "settings-projects-search", t!("settings.projects.search.placeholder"), edit, |st| &mut st.projects.filter)
+    }
+    fn others_trigger(&self, p: &Pal, count: usize, open: bool) -> El {
+        split_bridge::count_fold_trigger(p, "settings-projects-others", t!("settings.projects.other"), count, open, toggle_others)
+    }
+    fn wire_empty_add(&self, btn: Button) -> Button {
+        btn.on_press(|s: &mut H, tx: &mut Tx| split_bridge::with_settings_host_mut(s, |h| open_add_project(h, tx)))
+    }
+    fn menu_open(&self, key: &str) -> bool { split_bridge::menu_open(self.host, key) }
+    fn wire_rename(&self, field: El) -> El {
+        field
+            .on_edit_opt(|s: &mut H| split_bridge::project_rename_field_mut(s))
+            .on_submit(|s: &mut H, tx: &mut Tx| split_bridge::with_settings_host_mut(s, |h| super::project::commit_project_rename_impl(h, tx)))
+            .on_key(|s: &mut H, ev: &KeyEvent, tx: &mut Tx| split_bridge::with_settings_host_mut_or(s, false, |h| rename_key(h, ev, tx)))
+    }
+    fn wire_open(&self, open: El, dir: String) -> El {
+        open.on_press(move |s: &mut H, tx: &mut Tx| split_bridge::with_settings_host_mut(s, |h| open_project_general(h, &dir, tx)))
+    }
+    fn row_menu(&self, p: &Pal, x: &Project, key: &str) -> El {
+        super::project::options_with_any(self.host, p, x, key, 20.0, true)
+    }
+}
+
 #[inline]
 pub fn view<H: SettingsHost + PopupHost + 'static>(s: &H, p: &Pal) -> El {
-    view_inner(s, s, p)
+    #[cfg(target_arch = "wasm32")]
+    { split_bridge::projects_view(s, p) }
+    #[cfg(not(target_arch = "wasm32"))]
+    { view_inner(s, s, p) }
+}
+
+#[cfg(target_arch = "wasm32")]
+#[inline]
+pub(super) fn view_any<H: 'static>(host: &dyn Any, p: &Pal) -> El {
+    let Some(s) = split_bridge::as_settings_host(host) else { return el() };
+    view_inner(s, &WasmProjectsOps::<H> { host, _marker: PhantomData }, p)
 }
 
 #[inline(never)]
@@ -142,7 +217,7 @@ fn view_inner(s: &dyn SettingsHost, ops: &dyn ProjectsOps, p: &Pal) -> El {
     let others = s.other_projects();
     let searchable = used.len() + others.len() > 7 || !others.is_empty();
     let query = if searchable { lower_query(s.settings_pages().projects.filter.text.trim()) } else { Cow::Borrowed("") };
-    let hit = |x: &&Project| query.is_empty() || contains_fold(name_str(x), &query) || contains_fold(&x.directory, &query);
+    let hit = |x: &&Project| query.is_empty() || contains_fold(cold_name_str(x), &query) || contains_fold(&x.directory, &query);
     let added: Vec<&Project> = used.iter().copied().filter(hit).collect();
     let rest: Vec<&Project> = others.iter().copied().filter(hit).collect();
     let add = (!(used.is_empty() && others.is_empty())).then(|| ops.header_add_button(p));
@@ -150,14 +225,14 @@ fn view_inner(s: &dyn SettingsHost, ops: &dyn ProjectsOps, p: &Pal) -> El {
         (Some(a), Some(sw)) => Some(row().gap(8.0).center_y().child(a).child(sw)),
         (a, sw) => a.or(sw),
     };
-    let mut head = col().w_full().gap(24.0).child(header_with(p, t!("settings.projects.title"), t!("settings.projects.description"), actions));
+    let mut head = col().w_full().gap(24.0).child(header_with_op(p, t!("settings.projects.title"), t!("settings.projects.description"), actions));
     if searchable {
         head = head.child(ops.search_field(p, &s.settings_pages().projects.filter));
     }
     let body = if used.is_empty() && others.is_empty() {
         empty(p, ops)
     } else if added.is_empty() && rest.is_empty() {
-        tab_no_results(p, "settings-projects-empty", &query)
+        tab_no_results_op(p, "settings-projects-empty", &query)
     } else {
         let mut list = col().key("settings-projects").w_full().gap(12.0);
         if !added.is_empty() {
@@ -175,7 +250,7 @@ fn view_inner(s: &dyn SettingsHost, ops: &dyn ProjectsOps, p: &Pal) -> El {
         }
         list
     };
-    page(p, "settings-projects-page", head, body)
+    page_op(p, "settings-projects-page", head, body)
 }
 
 /// `settings-project-empty-card`: the folder, No projects yet, and Add project.
@@ -222,7 +297,7 @@ fn project_list(s: &dyn SettingsHost, ops: &dyn ProjectsOps, p: &Pal, key: &str,
             // `.settings-project-row-shell` (`margin-inline: 4px`) + `::after { inset-inline: 12px }` = 16 pt from card edge.
             .children((i + 1 < n).then(|| el().pin(Some(16.0), None, Some(16.0), Some(0.0)).h(0.5).fill(p.border)));
         list = list.child(with_prefixed_key("project-", &x.directory, |target| {
-            super::revealable(s, p, target, 0.0, shell)
+            revealable_op(s, p, target, 0.0, shell)
         }));
     }
     list
@@ -231,7 +306,7 @@ fn project_list(s: &dyn SettingsHost, ops: &dyn ProjectsOps, p: &Pal, key: &str,
 /// `SettingsProjectRow`: the project's avatar and name, which open its own pages, and its menu.
 #[inline(never)]
 fn card(s: &dyn SettingsHost, ops: &dyn ProjectsOps, p: &Pal, x: &Project, _other: bool, alone: bool) -> El {
-    let label = name(x);
+    let label = project_name_op(x);
     let menu_open = with_prefixed_key("settings-project-menu-", &x.directory, |k| ops.menu_open(k));
     let st = &s.settings_pages().project;
     let renaming = st.renaming.as_deref() == Some(x.directory.as_str());
@@ -290,6 +365,13 @@ fn card(s: &dyn SettingsHost, ops: &dyn ProjectsOps, p: &Pal, x: &Project, _othe
 
 /// A row's field lost focus: the rename is dropped, as a click away drops Desktop's.
 pub fn poll(s: &mut dyn SettingsHost) -> bool {
+    #[cfg(target_arch = "wasm32")]
+    { split_bridge::projects_poll(s) }
+    #[cfg(not(target_arch = "wasm32"))]
+    { poll_impl(s) }
+}
+
+pub(super) fn poll_impl(s: &mut dyn SettingsHost) -> bool {
     let st = &s.settings_pages().project;
     if st.renaming.is_none() || st.rename.focused {
         return false;

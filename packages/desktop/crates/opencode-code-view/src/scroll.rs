@@ -8,7 +8,17 @@ use opencode_ui::palette::Pal;
 /// width (`::-webkit-scrollbar { width: 8px }`), and its 4 px pill shows only while the pointer
 /// is over the box (`:hover::-webkit-scrollbar-thumb`). The end padding the rows leave for it,
 /// from the viewport's and the rows' last laid-out heights.
+#[inline]
 pub fn scroll_gutter(bar: &rune_kit::ScrollBarStyle, viewport: &str, rows: &str) -> f32 {
+    #[cfg(target_arch = "wasm32")]
+    {
+        return crate::core_ops::scroll_gutter(bar, viewport, rows);
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    scroll_gutter_impl(bar, viewport, rows)
+}
+
+pub(crate) fn scroll_gutter_impl(bar: &rune_kit::ScrollBarStyle, viewport: &str, rows: &str) -> f32 {
     let Some(view) = rune::memo::layout_with(viewport, |r| r[3]) else { return 0.0 };
     if rune::memo::layout_with(rows, move |r| r[3] > view + 0.5) == Some(true) {
         bar.strip()
@@ -61,6 +71,16 @@ impl ScrollMetrics {
     /// zero `memo::layout_with` reads once `view_h > 0.0`.
     #[inline]
     pub(crate) fn seed_from_layout(&self, viewport: &str, rows: &str) {
+        #[cfg(target_arch = "wasm32")]
+        {
+            crate::core_ops::scroll_metrics_seed(self, viewport, rows);
+            return;
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        self.seed_from_layout_impl(viewport, rows);
+    }
+
+    pub(crate) fn seed_from_layout_impl(&self, viewport: &str, rows: &str) {
         if self.view_h.get() > 0.0 {
             return;
         }
@@ -106,6 +126,15 @@ impl ScrollMetrics {
     /// overflow or (when `track_h`) horizontal overflow differs from the last built view.
     #[inline]
     pub(crate) fn on_view_layout(&self, w: f32, h: f32, track_h: bool) -> bool {
+        #[cfg(target_arch = "wasm32")]
+        {
+            return crate::core_ops::scroll_metrics_on_view(self, w, h, track_h);
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        self.on_view_layout_impl(w, h, track_h)
+    }
+
+    pub(crate) fn on_view_layout_impl(&self, w: f32, h: f32, track_h: bool) -> bool {
         let w = if w.is_finite() && w > 0.0 { w } else { 0.0 };
         let h = if h.is_finite() && h > 0.0 { h } else { 0.0 };
         let prev_vw = self.view_w.get();
@@ -127,6 +156,15 @@ impl ScrollMetrics {
     /// or (when `track_h`) horizontal overflow differs from the last built view.
     #[inline]
     pub(crate) fn on_rows_layout(&self, w: f32, h: f32, track_h: bool) -> bool {
+        #[cfg(target_arch = "wasm32")]
+        {
+            return crate::core_ops::scroll_metrics_on_rows(self, w, h, track_h);
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        self.on_rows_layout_impl(w, h, track_h)
+    }
+
+    pub(crate) fn on_rows_layout_impl(&self, w: f32, h: f32, track_h: bool) -> bool {
         let w = if w.is_finite() && w > 0.0 { w } else { 0.0 };
         let h = if h.is_finite() && h > 0.0 { h } else { 0.0 };
         self.rows_w.set(w);
@@ -138,6 +176,16 @@ impl ScrollMetrics {
 }
 
 /// The bar [`scroll_gutter`] leaves room for, drawn over the viewport's end edge.
+#[inline]
 pub fn scroll_bar(p: &Pal) -> rune_kit::ScrollBarStyle {
+    #[cfg(target_arch = "wasm32")]
+    {
+        return crate::core_ops::scroll_bar(p);
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    scroll_bar_impl(p)
+}
+
+pub(crate) fn scroll_bar_impl(p: &Pal) -> rune_kit::ScrollBarStyle {
     rune_kit::ScrollBarStyle::native(p.border_muted, p.q.border_strong).inside()
 }

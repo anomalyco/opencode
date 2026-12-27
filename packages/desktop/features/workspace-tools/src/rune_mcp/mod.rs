@@ -17,7 +17,9 @@ mod sync;
 pub mod tools;
 
 use std::cell::{Cell, RefCell};
-use std::collections::{BTreeMap, BTreeSet};
+#[cfg(not(target_arch = "wasm32"))]
+use std::collections::BTreeSet;
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex, OnceLock};
@@ -33,7 +35,7 @@ use opencode_kit::path;
 use opencode_kit::servers::ServerKey;
 use rune::time::Instant;
 use rune::{Tx, Waker};
-use rustc_hash::{FxHashMap, FxHashSet};
+use rustc_hash::FxHashSet;
 
 pub use self::sync::sync_window;
 use self::sync::Registration;
@@ -72,6 +74,7 @@ pub fn is_local_only_tool(name: &str) -> bool {
 /// subagents, or sessions whose attach failed) can fall back to legacy tools, while attached
 /// sessions are refused per session at call time. Remote servers still drop `browser_*` from
 /// `tools/list` and refuse every call unconditionally.
+#[cfg(not(target_arch = "wasm32"))]
 pub fn set_browser_rpc_attached_sessions(
     window_id: u64,
     server: &Server,
@@ -85,7 +88,7 @@ static GLOBAL_HUB: OnceLock<Arc<RuneMcpHub>> = OnceLock::new();
 
 type EndpointKey = (String, u64);
 type FolderKey = (EndpointKey, String);
-type ParkedBusy = FxHashMap<ServerKey, BTreeMap<String, String>>;
+type ParkedBusy = HashMap<ServerKey, BTreeMap<String, String>>;
 
 fn global_hub() -> Arc<RuneMcpHub> {
     GLOBAL_HUB.get_or_init(RuneMcpHub::new).clone()
@@ -193,7 +196,7 @@ struct WindowEntry {
     folders: BTreeMap<String, String>,
     routed_exact: Option<String>,
     routed_root: Option<String>,
-    open_roots: FxHashSet<String>,
+    open_roots: HashSet<String>,
     known_parents: parents::KnownParents,
     tx: Sender<RoutedCall>,
     waker: Waker,
@@ -215,9 +218,9 @@ struct ConnectionEntry {
 }
 struct HubInner {
     /// Per window, per server it has tabs on.
-    windows: FxHashMap<(u64, EndpointKey), WindowEntry>,
+    windows: HashMap<(u64, EndpointKey), WindowEntry>,
     /// Open connections (active or in leave grace) and their last pushed catalog suppression.
-    connections: FxHashMap<FolderKey, ConnectionEntry>,
+    connections: HashMap<FolderKey, ConnectionEntry>,
     /// Earliest `left_at + RECENT_LEAVE_GRACE` across connections currently in leave grace.
     next_grace_due: Option<Instant>,
     /// Registered window IDs currently resting (`App::on_rest`); idle grace connections are only
@@ -227,7 +230,8 @@ struct HubInner {
     router: RouterState,
     /// Per `(window_id, EndpointKey)` set of session IDs actively suppressing legacy `browser_*`
     /// calls because `experimental.browser` v4 is attached (or in short transient reconnect).
-    browser_rpc_attached: FxHashMap<(u64, EndpointKey), BTreeSet<String>>,
+    #[cfg(not(target_arch = "wasm32"))]
+    browser_rpc_attached: HashMap<(u64, EndpointKey), BTreeSet<String>>,
     /// `(provider_configured, tools::generation())` the open connections and `catalog` listed.
     tools_key: (bool, u64),
     /// Cached tool catalog (and lazy remote-filtered slice) for `tools_key`.
@@ -254,12 +258,13 @@ impl RuneMcpHub {
     pub fn with_timings(reconnect_min: Duration, reconnect_max: Duration, unsupported_retry: Duration) -> Arc<Self> {
         Arc::new(Self {
             inner: Mutex::new(HubInner {
-                windows: FxHashMap::default(),
-                connections: FxHashMap::default(),
+                windows: HashMap::new(),
+                connections: HashMap::new(),
                 next_grace_due: None,
                 rested_windows: FxHashSet::default(),
                 router: RouterState::Stopped,
-                browser_rpc_attached: FxHashMap::default(),
+                #[cfg(not(target_arch = "wasm32"))]
+                browser_rpc_attached: HashMap::new(),
                 tools_key: tools::catalog_key(),
                 catalog: tools::LazyCatalog::default(),
                 reconnect_min,
@@ -273,6 +278,7 @@ impl RuneMcpHub {
 
     /// Updates `(window_id, server)`'s per-session `experimental.browser` v4 suppression set.
     /// An empty set clears the window's entry for `server`.
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn set_browser_rpc_attached_sessions(
         self: &Arc<Self>,
         window_id: u64,
@@ -318,6 +324,7 @@ impl RuneMcpHub {
         self.is_remote_endpoint(server).then_some(REMOTE_HOST_CONTROL_MCP_ERROR)
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     fn browser_tools_refusal(&self, server: &Server, session_id: Option<&str>) -> Option<&'static str> {
         if self.is_remote_endpoint(server) {
             return Some(REMOTE_BROWSER_MCP_ERROR);
@@ -331,6 +338,7 @@ impl RuneMcpHub {
             .any(|((_, k), sessions)| *k == ep && sessions.contains(sid));
         attached.then_some(RPC_ATTACHED_BROWSER_MCP_ERROR)
     }
+    #[cfg(target_arch = "wasm32")] fn browser_tools_refusal(&self, server: &Server) -> Option<&'static str> { self.is_remote_endpoint(server).then_some(REMOTE_BROWSER_MCP_ERROR) }
 
     /// The window shows `entry`'s server now. Entries for parked servers still in `keep` clear
     /// `routed_*` and `open_roots` (preventing cross-server dispatch into the active server's host)
@@ -341,7 +349,7 @@ impl RuneMcpHub {
         self: &Arc<Self>,
         window_id: u64,
         entry: WindowEntry,
-        keep: &FxHashSet<ServerKey>,
+        keep: &HashSet<ServerKey>,
         parked_busy: &ParkedBusy,
         retired: Vec<parents::ParentsMap>,
     ) {
@@ -360,6 +368,7 @@ impl RuneMcpHub {
             let mut superseded: Vec<EndpointKey> = Vec::new();
             for old in &dropped {
                 if let Some(old_ep) = old.server.as_ref().map(Server::endpoint_key) {
+                    #[cfg(not(target_arch = "wasm32"))]
                     inner.browser_rpc_attached.remove(&(window_id, old_ep.clone()));
                     if old.runtime == entry.runtime && old_ep != key {
                         superseded.push(old_ep);
@@ -424,6 +433,7 @@ impl RuneMcpHub {
             if inner.rested_windows.remove(&window_id) {
                 self.has_rested.store(!inner.rested_windows.is_empty(), Ordering::Release);
             }
+            #[cfg(not(target_arch = "wasm32"))]
             inner.browser_rpc_attached.retain(|(w, _), _| *w != window_id);
             let dropped = take_windows(&mut inner.windows, |w, _, _| w == window_id);
             if dropped.is_empty() && (!inner.windows.is_empty() || inner.next_grace_due.is_none()) {
@@ -491,10 +501,12 @@ impl RuneMcpHub {
         allow_grace: bool,
         superseded: &[EndpointKey],
     ) -> Vec<ClientMcp> {
-        let mut wanted: FxHashMap<FolderKey, (Server, String)> = FxHashMap::default();
-        let mut active_endpoints: FxHashSet<EndpointKey> = FxHashSet::default();
-        let mut remote_endpoints: FxHashSet<EndpointKey> = FxHashSet::default();
-        for win in inner.windows.values() {
+        let mut wanted: HashMap<FolderKey, (Server, String)> = HashMap::new();
+        let mut active_endpoints: HashSet<EndpointKey> = HashSet::new();
+        let mut remote_endpoints: HashSet<EndpointKey> = HashSet::new();
+        let mut windows: Vec<_> = inner.windows.iter().collect();
+        windows.sort_unstable_by(|(ka, _), (kb, _)| ka.cmp(kb));
+        for (_, win) in windows {
             let Some(srv) = &win.server else { continue };
             let ep = srv.endpoint_key();
             if !superseded.contains(&ep) {
@@ -626,6 +638,12 @@ impl WindowMcp {
     pub fn window_id(&self) -> u64 { self.window_id }
     pub fn force_enabled(&self) -> bool { self.force_enabled }
     pub fn set_force_enabled(&mut self, enabled: bool) { self.force_enabled = enabled; }
+    /// Whether `(endpoint, directory)` is actively attached (not in leave grace) and wanted by
+    /// this window, matching `dispatch_routed`'s pre-dispatch check.
+    pub fn is_folder_active(&self, endpoint: &(String, u64), directory: &str) -> bool {
+        let folder: FolderKey = (endpoint.clone(), folder_key(&clean_dir(directory)));
+        self.hub.is_folder_active_for_window(self.window_id, &folder)
+    }
     fn remove_from_hub(&self) {
         let mut retired = Vec::new();
         self.parents.borrow_mut().clear(&mut retired);
@@ -673,7 +691,6 @@ pub fn close_rune_mcp(host: &mut dyn RuneMcpHost) {
     mcp.remove_from_hub();
     mcp.registration.set(Registration::Absent);
 }
-
 
 /// Lock-free O(1) check for whether any departed `client-mcp` connection is currently in leave grace.
 #[inline]
@@ -769,7 +786,7 @@ pub fn poll_calls_only(host: &mut dyn RuneMcpHost, tx: &mut Tx) -> bool {
 }
 
 fn take_windows(
-    windows: &mut FxHashMap<(u64, EndpointKey), WindowEntry>,
+    windows: &mut HashMap<(u64, EndpointKey), WindowEntry>,
     mut pred: impl FnMut(u64, &EndpointKey, &WindowEntry) -> bool,
 ) -> Vec<WindowEntry> {
     let keys: Vec<_> = windows.iter().filter(|((w, k), win)| pred(*w, k, win)).map(|(k, _)| k.clone()).collect();

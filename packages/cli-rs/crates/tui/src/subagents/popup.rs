@@ -15,8 +15,8 @@
 use std::collections::HashSet;
 
 use opencode_api::generated::{
-    JobInfo, JobProgress, LocationQueryInput, SessionMessageAssistantContentItem, SessionMessageAssistantToolState,
-    SessionMessageShellStatus, ShellRemoveInput,
+    JobCodeMode, JobInfo, JobProgress, JobStatus, LocationQueryInput, SessionMessageAssistantContentItem,
+    SessionMessageAssistantTool, SessionMessageAssistantToolState, SessionMessageShellStatus, ShellRemoveInput,
 };
 use opencode_tui_ui::dialog::{DIALOG_INSET, DIALOG_LIST_INSET, DialogCx};
 use opencode_tui_ui::locale::{string_width, truncate_width};
@@ -24,6 +24,7 @@ use opencode_tui_ui::motion::{
     ActivityColors, ActivitySprites, ActivityState, ActivityTick, SPINNER_FRAMES_LOW, SPINNER_INTERVAL,
     resolve_spinner_ink,
 };
+use opencode_tui_ui::tool_info::{ToolInput, tool_metadata};
 use opentui::widget::Input;
 
 use super::tree::{Key, Row, Show, Tone, Tree};
@@ -153,7 +154,7 @@ impl Launch {
     }
 
     fn show(self: &Rc<Self>, tui: &Tui, tab: Option<Tab>) {
-        *self.open.borrow_mut() = Popup::open(tui, &self.session, tab.unwrap_or(Tab::Subagents));
+        *self.open.borrow_mut() = Popup::open(tui, &self.session, tab.unwrap_or(Tab::Subagents), Rc::downgrade(self));
     }
 }
 
@@ -196,6 +197,8 @@ pub struct Popup {
     tui: Weak<Tui>,
     /// Itself, for the store follow, which hands over a plain reference.
     this: Weak<Popup>,
+    /// The view's launcher, so returning from a script viewer keeps the reopened popup tracked.
+    launch: Weak<Launch>,
     session: SessionID,
     state: RefCell<State>,
     view: RefCell<Option<Widgets>>,
@@ -238,10 +241,11 @@ struct Slot {
 }
 
 impl Popup {
-    fn open(tui: &Tui, session: &SessionID, tab: Tab) -> Weak<Popup> {
+    fn open(tui: &Tui, session: &SessionID, tab: Tab, launch: Weak<Launch>) -> Weak<Popup> {
         let popup = Rc::new_cyclic(|this| Popup {
             tui: tui.weak(),
             this: this.clone(),
+            launch,
             session: session.clone(),
             // Each popup opens on what works or asks, or on every row, newest first, once nothing does.
             state: RefCell::new(State {
@@ -300,17 +304,32 @@ impl Popup {
     /// rows; other families' changes do not.
     fn sync(self: &Rc<Self>, tui: &Tui, changes: &Changes) {
         let bits = Touched::INFO | Touched::STATUS | Touched::PERMISSIONS | Touched::FORMS | Touched::JOBS;
-        let tab = self.state.borrow().tab();
+        let message_bits = Touched::CONTENT | Touched::SHAPE;
+        let (tab, has_script) = {
+            let state = self.state.borrow();
+            (state.tab(), state.rows.iter().any(|row| row.kind == Some("Script")))
+        };
+        let script_messages = tab == Tab::Subagents && has_script && changes.any(message_bits);
         let family = changes.all()
-            || (changes.any(bits)
+            || ((changes.any(bits) || script_messages)
                 && tui.data.read(|state| {
                     let root = state.root(&self.session);
                     changes.sessions_with(state, bits).any(|id| state.root(id) == root)
+                        || (script_messages && {
+                            let jobs = state.jobs(&SessionID(root.to_owned()));
+                            changes.sessions_with(state, message_bits).any(|id| {
+                                jobs.iter().any(|job| {
+                                    matches!(
+                                        job,
+                                        JobInfo::Codemode(job)
+                                            if job.status == JobStatus::Running && job.session_id == *id
+                                    )
+                                })
+                            })
+                        })
                 }))
             || (tab == Tab::Shell && changes.any_location())
-            || (tab == Tab::Jobs
-                && changes.has(&self.session, Touched::CONTENT | Touched::SHAPE)
-                && self.state.borrow().rows.iter().any(|row| row.kind == Some("Script")));
+            || (tab == Tab::Jobs && has_script && changes.has(&self.session, message_bits));
         if family {
             self.rebuild(tui);
             self.draw();
@@ -562,10 +581,11 @@ impl Popup {
             state.selected = current.and_then(|row| row.key.clone());
         }
         // An armed row that went, or has nothing left to stop, disarms.
-        let disarm = state
-            .armed
-            .as_ref()
-            .is_some_and(|armed| !state.rows.iter().any(|row| row.key.as_ref() == Some(armed) && row.stoppable()));
+        let disarm = state.armed.as_ref().is_some_and(|armed| {
+            !state.rows.iter().any(|row| {
+                row.key.as_ref() == Some(armed) && row.stoppable() && (!matches!(armed, Key::Job(_)) || row.below > 0)
+            })
+        });
         if disarm {
             state.armed = None;
             if let Some(timer) = self.disarm.take() {
@@ -630,7 +650,11 @@ impl Popup {
 
     fn enter(self: &Rc<Self>) {
         let Some(tui) = self.tui.upgrade() else { return };
-        let Some(row) = self.state.borrow().selected_row().cloned() else { return };
+        let (tab, row) = {
+            let state = self.state.borrow();
+            let Some(row) = state.selected_row().cloned() else { return };
+            (state.tab(), row)
+        };
         match row.key {
             // The viewed session is on screen already: the popup only closes.
             Some(Key::Session(id)) if id == self.session => self.later(Popup::close),
@@ -654,7 +678,45 @@ impl Popup {
                     None => crate::terminal::create(&tui, &session, true, |_, _| {}),
                 }
             }
-            Some(Key::Job(_)) | None => {}
+            Some(Key::Job(id)) => {
+                let owner = tui.data.read(|state| {
+                    let root = SessionID(state.root(&self.session).to_owned());
+                    state.jobs(&root).into_iter().find_map(|job| match job {
+                        JobInfo::Codemode(job) if job.id == id => Some(job.session_id.clone()),
+                        _ => None,
+                    })
+                });
+                let Some(owner) = owner else { return };
+                let (tui_weak, launch) = (self.tui.clone(), self.launch.clone());
+                let back: Rc<dyn Fn()> = Rc::new(move || {
+                    let Some(tui) = tui_weak.upgrade() else { return };
+                    let launch = launch.clone();
+                    tui.app.clone().defer(move |_| match launch.upgrade() {
+                        Some(launch) => launch.show(&tui, Some(tab)),
+                        None => tui.dialogs.clear(),
+                    });
+                });
+                tui.app.clone().defer(move |_| {
+                    let part = tui.data.read(|state| find_execute_part(state.messages(&owner), &id).cloned());
+                    let needs_sync = part.is_none();
+                    let handle = crate::dialogs::execute::show_script(&tui, part, back);
+                    if needs_sync {
+                        let tui_weak = tui.weak();
+                        tui.app.spawn(tui.data.message_sync(&owner), move |_, result| {
+                            let (Some(tui), Some(live)) = (tui_weak.upgrade(), handle.upgrade()) else { return };
+                            if let Err(error) = result {
+                                log::debug!("script message sync failed: {error}");
+                            }
+                            let found = tui.data.read(|state| find_execute_part(state.messages(&owner), &id).cloned());
+                            match found {
+                                Some(part) => live.set(part),
+                                None => live.set_note("Script code is not in the loaded transcript window."),
+                            }
+                        });
+                    }
+                });
+            }
+            None => {}
         }
     }
 
@@ -739,22 +801,18 @@ impl Popup {
         }
     }
 
-    /// Subagents arm on the first `ctrl+d` and stop on the second; shells are killed and jobs cancelled at once.
+    /// Subagents (and scripts with running agents below) arm on the first `ctrl+d` and stop on the second; shells are
+    /// killed and standalone jobs cancelled at once.
     fn stop(self: &Rc<Self>) {
         let Some(tui) = self.tui.upgrade() else { return };
         let Some(row) = self.state.borrow().selected_row().cloned() else { return };
         match &row.key {
             Some(Key::Shell(id)) => return kill(&tui, &self.session, id),
-            Some(Key::Job(id)) => {
-                let cancel = tui.data.job_cancel(id);
-                tui.app.runtime().spawn(async move {
-                    if let Err(error) = cancel.await {
-                        log::warn!("failed to cancel the job: {error}");
-                    }
-                });
+            Some(Key::Job(id)) if row.below == 0 => {
+                cancel_job(&tui, id);
                 return;
             }
-            Some(Key::Session(_)) if row.stoppable() => {}
+            Some(Key::Job(_) | Key::Session(_)) if row.stoppable() => {}
             _ => return,
         }
         if let Some(timer) = self.disarm.take() {
@@ -774,8 +832,14 @@ impl Popup {
             return self.draw();
         }
         self.state.borrow_mut().armed = None;
-        let Some(Key::Session(id)) = &row.key else { return };
-        let below = super::stop_tree(&tui, id);
+        let below = match &row.key {
+            Some(Key::Session(id)) => super::stop_tree(&tui, id),
+            Some(Key::Job(id)) => {
+                cancel_job(&tui, id);
+                row.below
+            }
+            _ => return,
+        };
         let extra = if below > 0 { format!(" + {below} below") } else { String::new() };
         tui.toasts.show(ToastOptions::new(Variant::Info, format!("Stopping {}{extra}", cut(&row.title, 40))));
         self.draw();
@@ -912,8 +976,11 @@ impl Popup {
                 (_, Tone::Error) => theme.text.feedback.error.base,
                 (_, Tone::Muted) => theme.text.muted,
             };
-            let kind =
-                (tab == Tab::Jobs && state.mixed_jobs).then_some(row.kind).flatten().map(|kind| format!("{kind:<6} "));
+            let kind = match tab {
+                Tab::Jobs if state.mixed_jobs => row.kind.map(|kind| format!("{kind:<6} ")),
+                Tab::Subagents => row.kind.map(|kind| format!("{kind}  ")),
+                _ => None,
+            };
             let prefix = 2 * row.depth
                 + if row.glyph.is_some() { 2 } else { 0 }
                 + kind.as_ref().map_or(0, |kind| string_width(kind));
@@ -985,7 +1052,8 @@ impl Popup {
                 }
             }
             if let Some(kind) = kind {
-                spans.push(Span::styled(kind, Style::new().fg(job_dim)));
+                let color = if tab == Tab::Subagents { dim } else { job_dim };
+                spans.push(Span::styled(kind, Style::new().fg(color)));
             }
             let title_room = room(right_width);
             if tab == Tab::Jobs {
@@ -1269,11 +1337,17 @@ fn footer_parts(state: &State, tab: Tab, width: usize) -> FooterParts {
         (Tab::Subagents, Some(row)) => {
             let label = if row.fold == Some(true) { "fold" } else { "expand" };
             let fold = (row.fold.is_some() && width >= 70).then(|| item("space", label, Popup::fold));
-            let stop = row.stoppable().then(|| item("ctrl+d", "stop", Popup::stop));
-            fold.into_iter().chain(stop).collect()
+            let is_job = matches!(row.key, Some(Key::Job(_)));
+            let view = (is_job && width >= 76).then(|| item("enter", "view", Popup::enter));
+            let stop_label = if is_job && row.below == 0 { "cancel" } else { "stop" };
+            let stop = row.stoppable().then(|| item("ctrl+d", stop_label, Popup::stop));
+            fold.into_iter().chain(view).chain(stop).collect()
         }
         (Tab::Shell, Some(_)) => vec![item("ctrl+d", "kill", Popup::stop)],
-        (Tab::Jobs, Some(_)) => vec![item("ctrl+d", "cancel", Popup::stop)],
+        (Tab::Jobs, Some(row)) => {
+            let view = (row.kind == Some("Script")).then(|| item("enter", "view", Popup::enter));
+            view.into_iter().chain([item("ctrl+d", "cancel", Popup::stop)]).collect()
+        }
         _ => Vec::new(),
     };
     FooterParts { matches, left, right, armed }
@@ -1311,6 +1385,15 @@ fn kill(tui: &Tui, session: &SessionID, id: &str) {
     });
 }
 
+fn cancel_job(tui: &Tui, id: &str) {
+    let cancel = tui.data.job_cancel(id);
+    tui.app.runtime().spawn(async move {
+        if let Err(error) = cancel.await {
+            log::warn!("failed to cancel the job: {error}");
+        }
+    });
+}
+
 /// The running scripts and image/video jobs the session itself owns (TS `listedJobs`).
 fn listed_jobs(state: &opencode_store::State, session: &SessionID) -> Vec<JobInfo> {
     state.jobs(session).into_iter().filter(|job| crate::plugins::host::is_listed_job(job, session)).cloned().collect()
@@ -1323,7 +1406,7 @@ fn job_rows(state: &opencode_store::State, session: &SessionID, jobs: &[JobInfo]
     jobs.iter()
         .map(|job| {
             let (kind, title, detail) = match job {
-                JobInfo::Codemode(_) => ("Script", single_line(script_label(messages, job)), None),
+                JobInfo::Codemode(_) => ("Script", single_line(script_label(messages, job.id(), job.title())), None),
                 JobInfo::Image(image) => {
                     let model = single_line(&image.model);
                     let detail = model.trim();
@@ -1346,8 +1429,12 @@ fn job_rows(state: &opencode_store::State, session: &SessionID, jobs: &[JobInfo]
         .collect()
 }
 
-fn script_label<'a>(messages: &'a [SessionMessageInfo], job: &'a JobInfo) -> &'a str {
-    let code = messages
+pub(super) fn script_row_title(state: &opencode_store::State, session: &SessionID, job: &JobCodeMode) -> String {
+    single_line(script_label(state.messages(session), &job.id, job.title.as_deref()))
+}
+
+fn find_execute_part<'a>(messages: &'a [SessionMessageInfo], job_id: &str) -> Option<&'a SessionMessageAssistantTool> {
+    messages
         .iter()
         .flat_map(|message| match message {
             SessionMessageInfo::Assistant(message) => message.content.as_slice(),
@@ -1355,13 +1442,25 @@ fn script_label<'a>(messages: &'a [SessionMessageInfo], job: &'a JobInfo) -> &'a
         })
         .filter_map(|part| {
             let SessionMessageAssistantContentItem::Tool(tool) = part else { return None };
-            let SessionMessageAssistantToolState::Completed(done) = &tool.state else { return None };
-            let owner = done.metadata.as_ref().and_then(|metadata| metadata.get("jobID")).and_then(Value::as_str);
-            (tool.name == "execute" && owner == Some(job.id())).then(|| done.input.get("code")?.as_str()).flatten()
+            if tool.name != "execute"
+                || !matches!(
+                    tool.state,
+                    SessionMessageAssistantToolState::Running(_) | SessionMessageAssistantToolState::Completed(_)
+                )
+            {
+                return None;
+            }
+            let metadata = tool_metadata(&tool.state);
+            let owner = metadata.get("jobID").and_then(Value::as_str);
+            (owner == Some(job_id)).then_some(tool)
         })
-        .next_back();
+        .next_back()
+}
+
+fn script_label<'a>(messages: &'a [SessionMessageInfo], job_id: &str, title: Option<&'a str>) -> &'a str {
+    let code = find_execute_part(messages, job_id).and_then(|tool| ToolInput::of(&tool.state).get("code").non_empty());
     code.and_then(|code| code.split('\n').map(str::trim).find(|line| !line.is_empty()))
-        .or(job.title())
+        .or_else(|| title.filter(|title| !title.trim().is_empty()))
         .unwrap_or("Script")
 }
 
@@ -1374,7 +1473,7 @@ fn basename(path: &str) -> &str {
 }
 
 /// A job's progress as its row shows it: percentage when `progress` is set, else `message` or `phase` (TS `jobProgress`).
-fn job_progress(progress: Option<&JobProgress>) -> Option<String> {
+pub(super) fn job_progress(progress: Option<&JobProgress>) -> Option<String> {
     let progress = progress?;
     if let Some(value) = progress.progress.filter(|value| !value.is_nan()) {
         let share = match progress.total {

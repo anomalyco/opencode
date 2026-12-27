@@ -584,7 +584,10 @@ fn handle_connection(mut stream: TcpStream, shared: &Shared) {
                 write_status(&mut stream, "400 Bad Request");
                 return;
             };
-            let Ok(parsed) = serde_json::from_slice::<Value>(&body) else {
+            let Some(parsed) = std::str::from_utf8(&body)
+                .ok()
+                .and_then(|text| serde_json::from_str::<Value>(text).ok())
+            else {
                 write_status(&mut stream, "400 Bad Request");
                 return;
             };

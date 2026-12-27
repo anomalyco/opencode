@@ -10,14 +10,13 @@ mod evict;
 
 use std::borrow::{Borrow, Cow};
 use std::cell::{Cell, RefCell};
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 use std::hash::{Hash, Hasher};
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use rune::{Image, ImageCache, Pixels, Waker};
-use rustc_hash::FxHashMap;
 
 #[cfg(not(target_arch = "wasm32"))]
 use crate::media::parse::{favicon_host, percent_encode};
@@ -45,7 +44,7 @@ enum Source {
     Web(String),
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 enum SourceRef<'a> {
     File { directory: &'a str, path: &'a str },
     Web(&'a str),
@@ -233,7 +232,7 @@ pub struct MdStore {
     worker_visibility: Arc<Mutex<VisibilityMode>>,
     fetcher: RefCell<Fetcher>,
     cache: RefCell<Option<Arc<ImageCache>>>,
-    slots: RefCell<FxHashMap<Source, Slot>>,
+    slots: RefCell<HashMap<Source, Slot>>,
     /// What the readers fetched, already decoding (or a failure), waiting for the view.
     fetched: Arc<Mutex<Vec<FetchedEntry>>>,
     /// True while `fetched` may hold entries so `land_no_trim` skips the mutex when idle.
@@ -544,10 +543,10 @@ impl MdStore {
         let mut slots = self.slots.try_borrow_mut().ok()?;
         let fetched = self.take_fetched();
         if fetched.is_empty() { return None; }
-        let now = self.clock.next_tick();
         let cur_frame = self.clock.touch_frame();
         let mut last = None;
         for (source, read) in fetched {
+            let now = self.clock.next_tick();
             let slot = match read {
                 Ok(l) => Slot::Decoding { image: l.image, bytes: l.bytes, size: l.size, thumb: l.thumb, last_used: now, last_frame: cur_frame, live: Arc::new(()) },
                 Err(reason) => Slot::Failed(reason),

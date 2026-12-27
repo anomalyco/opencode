@@ -216,7 +216,9 @@ pub fn close_popover(app: &mut App, tx: &mut Tx) {
     }
     // Focus inside it goes back where it came from (`Tx::return_focus`: a press elsewhere that
     // focused something keeps it).
-    if let Overlay::Popover { back: Some(back), .. } = closed {
-        tx.return_focus(back, tx.focus_visible());
+    match closed {
+        Overlay::Popover { back: Some(back), .. } => tx.return_focus(back, tx.focus_visible()),
+        Overlay::PillMenu { anchor, .. } => tx.return_focus(anchor, tx.focus_visible() || tx.by_keys()),
+        _ => {}
     }
 }

@@ -1,16 +1,19 @@
 //! Plain-function-pointer vtable returned across the `#[rune::split("composer_input")]` boundary.
 //!
-//! Coercing `&App` / `&mut App` to `&dyn AttachmentsHost`, `&dyn DropzoneHost`, `&dyn SlashHost`,
-//! and `&dyn SuggestionsHost` only happens inside [`build_module`], keeping the
-//! `opencode-feature-composer-input` runtime (attachments/uploads/handles, dropzone rendering,
-//! slash command catalog/ranking/streaming decoder/popover, and suggestion/history machine/views)
-//! and all four trait vtables out of `main.wasm` on split `wasm32` builds.
+//! On split `wasm32` builds, [`build_module`] only coerces `&App` / `&mut App` to
+//! `&dyn SlashHost` and `&dyn SuggestionsHost`; the 13 attachment and dropzone entries delegate
+//! through `super::attach_split` (`#[rune::split("composer_attachments")]`) so `composer_input`
+//! and `main.wasm` never pull in `opencode-feature-composer-input::{attachments, dropzone}` runtime
+//! code or `dyn AttachmentsHost` / `dyn DropzoneHost` vtables.
 
 #![deny(unsafe_code)]
 
 use std::path::{Path, PathBuf};
 
+#[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
 use opencode_feature_composer_input::{attachments, dropzone, slash, suggestions};
+#[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+use opencode_feature_composer_input::{slash, suggestions};
 #[cfg(target_arch = "wasm32")]
 use rune::FileHandle;
 #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
@@ -80,22 +83,57 @@ fn suggest_impl(s: &mut App, event: suggestions::machine::Event<'_>, tx: &mut Tx
 
 pub(super) fn build_module() -> ComposerInputModule {
     ComposerInputModule {
+        #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
         attach_path: |s, path| attachments::attach_path(s, path),
-        #[cfg(target_arch = "wasm32")]
+        #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+        attach_path: super::attach_split::attach_path,
+        #[cfg(all(target_arch = "wasm32", not(rune_wasm_split)))]
         attach_handles: |s, handles| attachments::attach_handles(s, handles),
         #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
-        handle_picked_file_handles: |s, result, tx| attachments::handle_picked_file_handles(s, result, tx),
+        attach_handles: super::attach_split::attach_handles,
+        #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+        handle_picked_file_handles: super::attach_split::handle_picked_file_handles,
+        #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
         upload_clipboard: |s, name, mime, bytes| attachments::upload_clipboard(s, name, mime, bytes),
+        #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+        upload_clipboard: super::attach_split::upload_clipboard,
+        #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
         stage_incompatible_audio: |s| attachments::stage_incompatible_audio(s),
+        #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+        stage_incompatible_audio: super::attach_split::stage_incompatible_audio,
+        #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
         poll_uploads: |s, tx| attachments::poll_uploads(s, tx),
+        #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+        poll_uploads: super::attach_split::poll_uploads,
+        #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
         cancel_upload: |s, id| attachments::cancel_upload(s, id),
+        #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+        cancel_upload: super::attach_split::cancel_upload,
+        #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
         pick_attachment: attachments::pick_attachment::<App>,
+        #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+        pick_attachment: super::attach_split::pick_attachment,
+        #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
         toast_card: attachments::toast::card::<App>,
+        #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+        toast_card: super::attach_split::toast_card,
 
+        #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
         dropzone_hover: |s, over, tx| dropzone::hover(s, over, tx),
+        #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+        dropzone_hover: super::attach_split::dropzone_hover,
+        #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
         dropzone_drop: |s, paths, tx| dropzone::drop(s, paths, tx),
+        #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+        dropzone_drop: super::attach_split::dropzone_drop,
+        #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
         dropzone_poll: |s, tx| dropzone::poll(s, tx),
+        #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+        dropzone_poll: super::attach_split::dropzone_poll,
+        #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
         dropzone_overlay: |s, p, size| dropzone::overlay(s, p, size),
+        #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+        dropzone_overlay: super::attach_split::dropzone_overlay,
 
         #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
         slash_set_waker: |s, w| s.kernel.slots.get_mut(&crate::add_menu::ADD_MENU).slash.set_waker(w),
@@ -126,5 +164,63 @@ pub(super) fn build_module() -> ComposerInputModule {
         history_rows: |s, query| suggestions::history_rows(s, query),
         history_view: suggestions::history::view::<App>,
         directory_view: suggestions::directory::view::<App>,
+    }
+}
+
+#[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+fn suggest_unloaded_impl(s: &mut App, event: suggestions::machine::Event<'_>, tx: &mut Tx) -> bool {
+    super::actions::suggest_unloaded(s, event, tx)
+}
+
+/// Delegating vtable returned when `composer_attachments` is ready while `composer_input` is still
+/// unloaded, so attachment/dropzone views and active-upload cancellation work without downloading
+/// `composer_input` and slash/suggestion entrypoints keep their unloaded lazy behavior.
+#[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+#[inline]
+pub(super) fn attach_only_module() -> ComposerInputModule {
+    ComposerInputModule {
+        attach_path: super::attach_split::attach_path,
+        attach_handles: super::attach_split::attach_handles,
+        handle_picked_file_handles: super::attach_split::handle_picked_file_handles,
+        upload_clipboard: super::attach_split::upload_clipboard,
+        stage_incompatible_audio: super::attach_split::stage_incompatible_audio,
+        poll_uploads: super::attach_split::poll_uploads,
+        cancel_upload: super::attach_split::cancel_upload,
+        pick_attachment: super::attach_split::pick_attachment,
+        toast_card: super::attach_split::toast_card,
+
+        dropzone_hover: super::attach_split::dropzone_hover,
+        dropzone_drop: super::attach_split::dropzone_drop,
+        dropzone_poll: super::attach_split::dropzone_poll,
+        dropzone_overlay: super::attach_split::dropzone_overlay,
+
+        slash_set_waker: |_, _| {},
+        slash_list: |_| Vec::new(),
+        slash_items: |_| Vec::new(),
+        slash_item_ids: |_| Vec::new(),
+        pick_command: |_, _, _, _| {},
+        run_slash: |_, _, _| false,
+        poll_commands: |_, _| false,
+        slash_command: |_, _| None,
+        commands_view: |_, _, _| None,
+
+        suggest: suggest_unloaded_impl,
+        suggestion_ids: |_| Vec::new(),
+        refresh_suggestions: super::actions::refresh_suggestions,
+        suggest_input: super::actions::suggest_input,
+        suggest_key: super::actions::suggest_key,
+        history_key: super::actions::history_key,
+        open_commands: super::actions::open_commands,
+        open_context: super::actions::open_context,
+        suggest_mode: |_| {},
+        suggest_drop: super::actions::suggest_drop_unloaded,
+        suggest_edited: super::actions::suggest_edited_unloaded,
+        suggest_query: |_, _| {},
+        suggest_pointed: |_, _, _| {},
+        suggest_pick: |_, _, _| {},
+        poll_suggestions: |_, _| false,
+        history_rows: |_, _| Vec::new(),
+        history_view: |_, _, _| None,
+        directory_view: |_, _, _| None,
     }
 }

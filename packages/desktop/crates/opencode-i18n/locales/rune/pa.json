@@ -13,7 +13,7 @@
   "rune.a11y.terminal.leave": "F6 اگلے پین تے لے جاندا اے۔ Ctrl+F6 ٹرمینل نوں F6 بھیجدا اے۔",
   "rune.a11y.terminal.output": "{{count}} لائناں۔ آخری: {{last}}",
   "rune.a11y.turn": "{{turns}} وچوں پرامپٹ {{turn}}: {{text}}",
-  "rune.a11y.turnFromEnd": "اخیر توں پرامپٹ {{back}}: {{text}}",
+  "rune.a11y.turnFromEnd": "لوڈ کیتے {{turns}} وچوں پرامپٹ {{turn}}: {{text}}",
   "rune.a11y.working": "کم ہو رہیا اے",
   "rune.attach.failed": "فائل نتھی نئیں ہو سکی",
   "rune.attach.folder": "{{name}} اک فولڈر اے۔ صرف فائلاں نتھی ہو سکدیاں نیں۔",
@@ -143,6 +143,7 @@
   "rune.image.openPreview": "Preview وچ کھولو",
   "rune.image.save": "تصویر ایس طرح محفوظ کرو…",
   "rune.jobs.readOnly": "ایہہ ونڈو صرف پڑھن لئی اے۔ کجھ کرن لئی --read-only توں بنا دوبارہ شروع کرو۔",
+  "rune.location.home": "ہوم فولڈر",
   "rune.menu.edit.find": "لبھو…",
   "rune.menu.edit.findNext": "اگلا لبھو",
   "rune.menu.edit.findPrevious": "پچھلا لبھو",
@@ -208,6 +209,8 @@
   "rune.session.reconnecting": "مڑ جُڑ رہیا اے…",
   "rune.session.slowCopy": "ایہہ سرور جواب دین وچ ہولی اے · جو محفوظ کیتا سی اوہ وکھایا جا رہیا اے",
   "rune.session.untitled": "بنا سرناویں سیشن",
+  "rune.settings.experimental.row.homeFolder.description": "اپنے ہوم فولڈر نوں پراجیکٹ چݨن والے وچ پن کرو، تے جدوں کوئی پراجیکٹ نہ چݨیا ہووے تاں نویں سیشن اوتھے شروع کرو۔",
+  "rune.settings.experimental.row.homeFolder.title": "ہوم فولڈر",
   "rune.settings.experimental.row.smoothTimeline.description": "پینڈنگ تے قطار وچ لگے سنیہے آؤن تے اوہناں نوں ہموار طریقے نال اپنی تھاں تے لیاؤ۔",
   "rune.settings.experimental.row.smoothTimeline.title": "ہموار ٹائم لائن",
   "rune.settings.general.row.terminalMarks.description": "{{shell}} نوں اک سکرپٹ نال شروع کردا اے جہڑا ہر کمانڈ، اوہ کیویں ختم ہوئی تے کس فولڈر وچ چلی، دا نشان لاؤندا اے تاں جے تسی اوہناں وچکار سدھا جا سکو۔ تہاڈی پروفائل بدلی نئیں جاندی۔",
@@ -398,5 +401,7 @@
   "rune.navigation.view.row": "وکھاؤ",
   "rune.rename.auto": "خودکار",
   "rune.sections.addTo": "سیکشن وچ شامل کرو",
-  "rune.sidebar.unsentDraft": "نہ گھلیا مسودہ"
+  "rune.sidebar.unsentDraft": "نہ گھلیا مسودہ",
+  "rune.settings.appearance.row.screenReader.title": "سکرین ریڈر",
+  "rune.settings.appearance.row.screenReader.description": "چیٹ دی حالت دا اعلان کرو تے سکرین ریڈر سپورٹ چالو کرو، یا اپنے آپ پتا لاؤ"
 }

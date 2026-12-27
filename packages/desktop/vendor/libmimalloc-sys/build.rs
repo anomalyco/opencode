@@ -60,8 +60,12 @@ fn main() {
         let wrapper =
             PathBuf::from(env::var("OUT_DIR").expect("OUT_DIR not set")).join("mimalloc-static.cc");
         let include = static_source.to_string_lossy().replace('\\', "/");
-        fs::write(&wrapper, format!("#include \"{include}\"\n"))
-            .expect("failed to write mimalloc C++ wrapper");
+        // rune-desktop: skip rewriting the wrapper when unchanged to preserve its mtime.
+        let content = format!("#include \"{include}\"\n");
+        if fs::read(&wrapper).ok().as_deref() != Some(content.as_bytes()) {
+            fs::write(&wrapper, content)
+                .unwrap_or_else(|e| panic!("failed to write mimalloc C++ wrapper: {}", e));
+        }
         build.file(wrapper);
     } else {
         build.file(&static_source);

@@ -260,7 +260,7 @@ pub(super) fn idle_tick<S: TimelineHost>(s: &S, tx: &mut Tx) -> bool {
     let turns_due = crate::turns::next_settle_due();
     if turns_due.is_some_and(|u| clock >= u) { return false; }
     if LOAD_STATE.get() == STATE_IDLE && !LOAD_REQ.get() && (has_unloaded_state(w, s.active_session_id()) || s.line_hold().next_wake_due().is_some()) { return false; }
-    super::arm_due(w, clock, turns_due, None, tx);
+    if tx.window_visible() { super::arm_due(w, clock, turns_due, None, tx); } else { ops::disarm_wake(w, tx); }
     true
 }
 
@@ -289,7 +289,8 @@ pub(super) fn sync_with<S: TimelineHost>(s: &mut S, tx: &mut Tx, check_tracked: 
         let w = s.working_state_mut();
         if let Some(sid) = active.as_deref() { w.bump_session(sid); } else { w.transitions = w.transitions.wrapping_add(1); }
     }
-    super::arm_due(s.working_state(), clock, crate::turns::next_settle_due(), None, tx);
+    let w = s.working_state();
+    if tx.window_visible() { super::arm_due(w, clock, crate::turns::next_settle_due(), None, tx); } else { ops::disarm_wake(w, tx); }
     labels_settled
 }
 

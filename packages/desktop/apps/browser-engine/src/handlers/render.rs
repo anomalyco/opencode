@@ -392,9 +392,11 @@ wrap_render_handler! {
                 browser.as_deref(),
                 show != 0,
                 awake,
-                &self.frames,
-                &self.mach_port,
-                &self.frame_seq,
+                crate::mac_popup::FrameSink {
+                    frames: &self.frames,
+                    mach_port: &self.mach_port,
+                    frame_seq: &self.frame_seq,
+                },
             ) {
                 return;
             }
@@ -413,9 +415,11 @@ wrap_render_handler! {
                 rect,
                 scale,
                 awake,
-                &self.frames,
-                &self.mach_port,
-                &self.frame_seq,
+                crate::mac_popup::FrameSink {
+                    frames: &self.frames,
+                    mach_port: &self.mach_port,
+                    frame_seq: &self.frame_seq,
+                },
             ) {
                 return;
             }
@@ -451,9 +455,11 @@ wrap_render_handler! {
                         _browser.as_deref(),
                         info,
                         scale,
-                        &self.frames,
-                        &self.mach_port,
-                        &self.frame_seq,
+                        crate::mac_popup::FrameSink {
+                            frames: &self.frames,
+                            mach_port: &self.mach_port,
+                            frame_seq: &self.frame_seq,
+                        },
                     );
                 }
                 return;
@@ -461,37 +467,47 @@ wrap_render_handler! {
             if type_ != PaintElementType::VIEW {
                 return;
             }
-            let id = self.frame_seq.fetch_add(1, Ordering::Relaxed) + 1;
+            let id = self.frame_seq.fetch_add(1, Ordering::Relaxed).wrapping_add(1);
             #[cfg(target_os = "macos")]
             {
                 let scale = self.view_state.lock().unwrap_or_else(|e| e.into_inner()).scale;
-                let outcome = self.frames.lock().unwrap_or_else(|e| e.into_inner()).paint_view(self.tab_id, info, scale);
+                let outcome = {
+                    let mut guard = self.frames.lock().unwrap_or_else(|e| e.into_inner());
+                    guard.bind_frame_seq(&self.frame_seq);
+                    guard.paint_view(self.tab_id, info, scale, id)
+                };
                 match outcome {
                     crate::mac_popup::ViewPaintOutcome::Skip => {}
-                    crate::mac_popup::ViewPaintOutcome::ForwardRaw { width, height, invalidate_popup } => {
+                    crate::mac_popup::ViewPaintOutcome::ForwardRaw {
+                        width,
+                        height,
+                        invalidate_popup,
+                        unpublished_view_gen,
+                        dirty,
+                    } => {
                         if self.tab_id != 0 && width > 0 && height > 0 {
                             note_macos_tab_attempted_accel_frame(self.tab_id);
                         }
                         let port = self.mach_port.load(Ordering::Relaxed);
-                        let _ = unsafe {
+                        // SAFETY: `info.shared_texture_io_surface` is a live `IOSurfaceRef` during
+                        // `on_accelerated_paint` (or null, rejected by `send_surface`).
+                        let sent = unsafe {
                             mach_tx::send_surface(
                                 port, self.tab_id, id, width, height, info.shared_texture_io_surface,
                             )
                         };
+                        if !sent && (unpublished_view_gen.is_some() || dirty) {
+                            crate::mac_popup::on_raw_send_failed(&self.frames, unpublished_view_gen, dirty);
+                        }
                         if invalidate_popup {
                             crate::mac_popup::invalidate(_browser.as_deref(), false, true);
                         }
                     }
-                    crate::mac_popup::ViewPaintOutcome::PresentOwned(surface) => {
-                        if self.tab_id != 0 && surface.width() > 0 && surface.height() > 0 {
+                    crate::mac_popup::ViewPaintOutcome::PresentOwned(presented) => {
+                        if self.tab_id != 0 && presented.width() > 0 && presented.height() > 0 {
                             note_macos_tab_attempted_accel_frame(self.tab_id);
                         }
-                        let port = self.mach_port.load(Ordering::Relaxed);
-                        let _ = unsafe {
-                            mach_tx::send_surface(
-                                port, self.tab_id, id, surface.width(), surface.height(), surface.as_ptr(),
-                            )
-                        };
+                        crate::mac_popup::send_presented(self.tab_id, presented, &self.frames, &self.mach_port);
                     }
                 }
             }

@@ -6,9 +6,9 @@
 //! duplicate-key last-wins semantics, and lone-surrogate sanitization identically to
 //! [`crate::json::from_slice`].
 
+use std::collections::HashSet;
 use std::time::Duration;
 
-use rustc_hash::FxHashSet;
 use serde::de::{self, Deserialize, DeserializeSeed, Deserializer, MapAccess, SeqAccess, Visitor};
 
 use super::{LocationInfo, LocationVcsInfo, ProjectMeta, VcsHeadInfo};
@@ -515,7 +515,7 @@ pub fn parse_location_vcs_bytes(bytes: &[u8]) -> Result<LocationVcsInfo, String>
 // ---------------------------------------------------------------------------------------------
 // `/api/session/active`
 
-fn push_unique_key(keys: &mut Vec<String>, seen: &mut Option<FxHashSet<String>>, k: KeyStr<'_>) {
+fn push_unique_key(keys: &mut Vec<String>, seen: &mut Option<HashSet<String>>, k: KeyStr<'_>) {
     if let Some(set) = seen.as_mut() {
         if !set.contains(&*k) {
             let owned = k.0.into_owned();

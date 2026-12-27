@@ -62,6 +62,8 @@ impl Default for WorkspaceToolsSplit {
 
 #[rune::split("workspace_tools")]
 pub(crate) async fn load_workspace_tools_module() -> WorkspaceToolsModule {
+    #[cfg(target_arch = "wasm32")]
+    crate::workspace::search::unicode_split::request_unicode_ops();
     vtable::build_module()
 }
 

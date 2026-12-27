@@ -167,41 +167,61 @@ pub(super) fn newest_first(a: &Model, b: &Model) -> std::cmp::Ordering {
 
 fn name_version_first(a: &str, b: &str) -> std::cmp::Ordering {
     use std::cmp::Ordering;
-    #[derive(PartialEq)]
-    enum Tok { Text(String), Num(Vec<u64>) }
-    fn toks(s: &str) -> Vec<Tok> {
-        let mut out = Vec::new();
-        let mut chars = s.chars().peekable();
-        while let Some(&c) = chars.peek() {
-            if c.is_ascii_digit() {
-                let mut run = String::new();
-                while let Some(&d) = chars.peek() {
-                    if !(d.is_ascii_digit() || d == '.') { break; }
-                    run.push(d);
-                    chars.next();
-                }
-                out.push(Tok::Num(run.split('.').filter(|p| !p.is_empty()).filter_map(|p| p.parse().ok()).collect()));
-            } else {
-                let mut run = String::new();
-                while let Some(&d) = chars.peek() {
-                    if d.is_ascii_digit() { break; }
-                    run.extend(d.to_lowercase());
-                    chars.next();
-                }
-                out.push(Tok::Text(run));
-            }
+    enum TokRef<'a> {
+        Text(&'a str),
+        Num(&'a str),
+    }
+    fn next_tok<'a>(rest: &mut &'a str) -> Option<TokRef<'a>> {
+        let s = *rest;
+        let bytes = s.as_bytes();
+        let is_num = bytes.first()?.is_ascii_digit();
+        // `end` is `>= 1` and lands on an ASCII boundary (either after only ASCII digit/dot bytes
+        // or directly on an ASCII digit), so `split_at` is always on a UTF-8 char boundary.
+        let end = if is_num {
+            bytes.iter().position(|&b| !b.is_ascii_digit() && b != b'.')
+        } else {
+            bytes.iter().position(u8::is_ascii_digit)
         }
-        out
+        .unwrap_or(bytes.len());
+        let (tok, tail) = s.split_at(end);
+        *rest = tail;
+        Some(if is_num { TokRef::Num(tok) } else { TokRef::Text(tok) })
     }
-    let (ta, tb) = (toks(a), toks(b));
-    for (x, y) in ta.iter().zip(&tb) {
-        let o = match (x, y) {
-            (Tok::Text(x), Tok::Text(y)) => x.cmp(y),
-            (Tok::Num(x), Tok::Num(y)) => y.cmp(x),
-            (Tok::Num(_), Tok::Text(_)) => Ordering::Less,
-            (Tok::Text(_), Tok::Num(_)) => Ordering::Greater,
+    fn cmp_text(x: &str, y: &str) -> Ordering {
+        if x.is_ascii() && y.is_ascii() {
+            return x
+                .as_bytes()
+                .iter()
+                .map(u8::to_ascii_lowercase)
+                .cmp(y.as_bytes().iter().map(u8::to_ascii_lowercase));
+        }
+        x.chars()
+            .flat_map(char::to_lowercase)
+            .cmp(y.chars().flat_map(char::to_lowercase))
+    }
+    fn cmp_num(x: &str, y: &str) -> Ordering {
+        x.split('.')
+            .filter(|p| !p.is_empty())
+            .filter_map(|p| p.parse::<u64>().ok())
+            .cmp(
+                y.split('.')
+                    .filter(|p| !p.is_empty())
+                    .filter_map(|p| p.parse::<u64>().ok()),
+            )
+    }
+    let (mut ra, mut rb) = (a, b);
+    loop {
+        let o = match (next_tok(&mut ra), next_tok(&mut rb)) {
+            (Some(TokRef::Text(x)), Some(TokRef::Text(y))) => cmp_text(x, y),
+            (Some(TokRef::Num(x)), Some(TokRef::Num(y))) => cmp_num(y, x),
+            (Some(TokRef::Num(_)), Some(TokRef::Text(_))) => Ordering::Less,
+            (Some(TokRef::Text(_)), Some(TokRef::Num(_))) => Ordering::Greater,
+            (None, Some(_)) => return Ordering::Less,
+            (Some(_), None) => return Ordering::Greater,
+            (None, None) => return rune::text::compare_names(a, b),
         };
-        if o != Ordering::Equal { return o; }
+        if o != Ordering::Equal {
+            return o;
+        }
     }
-    ta.len().cmp(&tb.len()).then_with(|| rune::text::compare_names(a, b))
 }

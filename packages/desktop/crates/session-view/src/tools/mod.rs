@@ -110,6 +110,11 @@ pub(crate) fn raw_output<S: TimelineHost>(s: &S, session: &str, id: &str) -> Opt
     })
 }
 
+#[inline]
+pub(crate) fn can_view_code<S: TimelineHost>(s: &S, session: &str, id: &str) -> bool {
+    execute::can_view_code(s, session, id)
+}
+
 /// Unchanged lines around each change in a diff of two texts: jsdiff's default, which Desktop's
 /// text diffs keep (`createTwoFilesPatch`, Pierre's `parseDiffFromFile`), where `git diff` keeps
 /// three.
@@ -306,7 +311,6 @@ fn render_route<S: TimelineHost>(
 ) -> El {
     match route {
         ops::ToolRoute::ErrorCard => error::card_in(s, p, cx.session, c, default_open(s, c), 28.0, inset),
-        ops::ToolRoute::Wait => console::job_result(s, p, cx, c),
         ops::ToolRoute::ShellMessage => shell_message(s, p, cx, c),
         ops::ToolRoute::Shell => console::shell(s, p, cx, c),
         ops::ToolRoute::FlatExecute => execute::execute(s, p, cx, &as_flat_execute(c), after_changes),

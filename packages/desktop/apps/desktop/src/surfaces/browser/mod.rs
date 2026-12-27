@@ -333,11 +333,12 @@ mod native {
                 && rune::Tracked::untracked(&self.plugins).plugin_available(PLUGIN)
         }
 
-        /// Whether `path`, inside the session's folder, opens as a preview page in the browser pane
-        /// rather than as a file tab (`renderer.tsx` `fileOrPage`): an HTML file, the browser
+        /// Whether `path`, inside the session's folder, can open as a preview page in the browser
+        /// pane through the viewer's explicit Open in browser action: an HTML file, the browser
         /// running in a wide window, AND an engine supporting isolated `oc-preview://` (`Ready.preview`).
-        /// Older engines lacking `Ready.preview` ALWAYS return `false` so local HTML opens in the
-        /// Files source viewer instead of ever falling back to native `file://`.
+        /// Opening a file normally previews local HTML inline in the Files viewer. Older engines
+        /// lacking `Ready.preview` ALWAYS return `false` so the action is hidden instead of ever
+        /// falling back to native `file://`.
         pub fn opens_as_page(&self, path: &str) -> bool {
             browser_pane::policy::preview::is_html_path(path)
                 && self.browser_plugin_ready()

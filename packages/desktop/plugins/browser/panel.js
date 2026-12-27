@@ -312,8 +312,13 @@ function field(env, view, tab, bar, zoom, fieldWidth) {
     if (bar.editing) {
         rowProps.border = "border-focus";
         rowProps.borderWidth = 1;
-    } else {
-        rowProps.hover = "surface-2";
+        return ui.row(rowProps, items);
+    }
+    rowProps.hover = "surface-2";
+    if (page !== "") {
+        rowProps.direction = "row";
+        rowProps.onContextMenu = (ev) => env.act("address.menu", tab, ev);
+        return ui.frame(rowProps, items);
     }
     return ui.row(rowProps, items);
 }

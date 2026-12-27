@@ -3,6 +3,9 @@
 //! in the terminal (or uses a non-web scheme), the user confirms the real target before anything
 //! opens — preventing ANSI hyperlink spoofing.
 
+#[cfg(target_arch = "wasm32")]
+use std::any::Any;
+
 use opencode_i18n::t;
 use opencode_ui::dialog::TITLE;
 use opencode_ui::focus::FocusExt;
@@ -56,14 +59,57 @@ pub(crate) fn dismiss_stale(host: &mut dyn TerminalSurfaceHost, tx: &mut Tx) -> 
 pub fn ask(host: &mut dyn TerminalSurfaceHost, pending: Pending, _tx: &mut Tx) {
     host.terminal_mut().pending_osc8 = Some(pending);
     host.on_overlay_opened(OSC8_OVERLAY_ID, None);
+    #[cfg(target_arch = "wasm32")]
+    crate::split_bridge::request_overlay();
+}
+
+/// Opens the confirmation modal from code already running inside `terminal_overlays` (so no
+/// load request is issued and `split_bridge::request_overlay` stays out of `shared.wasm`).
+#[cfg(target_arch = "wasm32")]
+pub(crate) fn ask_loaded(host: &mut dyn TerminalSurfaceHost, pending: Pending) {
+    host.terminal_mut().pending_osc8 = Some(pending);
+    host.on_overlay_opened(OSC8_OVERLAY_ID, None);
+}
+
+/// Dismisses a pending OSC 8 modal while the `terminal_overlays` chunk is still unloaded.
+#[cfg(target_arch = "wasm32")]
+pub(crate) fn dismiss_unloaded(host: &mut dyn TerminalSurfaceHost, tx: &mut Tx) {
+    let Some(p) = host.terminal_mut().pending_osc8.take() else { return };
+    tx.animated();
+    host.on_overlay_closed(OSC8_OVERLAY_ID);
+    if matches_routed_server(host, &p.ws) {
+        drop(host.terminal_mut().focus_claim.step(FocusClaimEvent::Request));
+    }
 }
 
 /// Handles Cancel (`false`) or Open (`true`) on the OSC 8 confirmation modal.
 pub fn answer(host: &mut dyn TerminalSurfaceHost, open: bool, tx: &mut Tx) {
+    #[cfg(target_arch = "wasm32")]
+    {
+        crate::split_bridge::osc8_answer(host, open, tx);
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        answer_impl(host, open, tx);
+    }
+}
+
+fn is_routed_overlay(host: &dyn TerminalSurfaceHost, ws: &str) -> bool {
+    #[cfg(target_arch = "wasm32")]
+    {
+        crate::split_bridge::core_ops::is_routed_server(host, ws)
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        matches_routed_server(host, ws)
+    }
+}
+
+pub(crate) fn answer_impl(host: &mut dyn TerminalSurfaceHost, open: bool, tx: &mut Tx) {
     let Some(p) = host.terminal_mut().pending_osc8.take() else { return };
     tx.animated();
     host.on_overlay_closed(OSC8_OVERLAY_ID);
-    if !matches_routed_server(host, &p.ws) {
+    if !is_routed_overlay(host, &p.ws) {
         return;
     }
     if open {
@@ -91,6 +137,26 @@ const _: Option<&dyn Osc8DialogOps> = None;
 
 struct HostOsc8<'a, H>(&'a Cx<H>);
 
+#[cfg(target_arch = "wasm32")]
+impl<H: 'static> Osc8DialogOps for HostOsc8<'_, H> {
+    fn window(&self, zoom: f32) -> [f32; 2] {
+        dialog_window(self.0, zoom)
+    }
+
+    fn wire_answer_btn(&self, btn: Button, open: bool) -> Button {
+        btn.on_press(move |s: &mut H, tx: &mut Tx| {
+            crate::split_bridge::core_ops::with_host_mut(s, |h| answer_impl(h, open, tx));
+        })
+    }
+
+    fn wire_modal(&self, card: El) -> El {
+        card.modal_tx(true, |s: &mut H, tx: &mut Tx| {
+            crate::split_bridge::core_ops::with_host_mut(s, |h| answer_impl(h, false, tx));
+        })
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
 impl<H: TerminalSurfaceHost + 'static> Osc8DialogOps for HostOsc8<'_, H> {
     fn window(&self, zoom: f32) -> [f32; 2] {
         dialog_window(self.0, zoom)
@@ -107,13 +173,37 @@ impl<H: TerminalSurfaceHost + 'static> Osc8DialogOps for HostOsc8<'_, H> {
 
 /// Renders the OSC 8 confirmation modal while open (`DialogSize::Normal`, `Fit::Content`).
 pub fn dialog<H: TerminalSurfaceHost + 'static>(s: &H, p: &Pal, cx: &Cx<H>) -> Vec<El> {
+    #[cfg(target_arch = "wasm32")]
+    {
+        let Some(pending) = &s.terminal().pending_osc8 else { return Vec::new() };
+        if !matches_routed_server(s, &pending.ws) {
+            return Vec::new();
+        }
+        crate::split_bridge::osc8_dialog(s, p, cx)
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        dialog_impl(s, p, cx)
+    }
+}
+
+#[cfg(target_arch = "wasm32")]
+pub(crate) fn dialog_any<H: 'static>(host: &dyn Any, p: &Pal, cx: &Cx<H>) -> Vec<El> {
+    let Some(s) = crate::split_bridge::core_ops::as_host(host) else {
+        return Vec::new();
+    };
+    dialog_inner(s, p, &HostOsc8(cx))
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn dialog_impl<H: TerminalSurfaceHost + 'static>(s: &H, p: &Pal, cx: &Cx<H>) -> Vec<El> {
     dialog_inner(s, p, &HostOsc8(cx))
 }
 
 #[inline(never)]
 fn dialog_inner(s: &dyn TerminalSurfaceHost, p: &Pal, ops: &dyn Osc8DialogOps) -> Vec<El> {
     let Some(pending) = &s.terminal().pending_osc8 else { return Vec::new() };
-    if !matches_routed_server(s, &pending.ws) {
+    if !is_routed_overlay(s, &pending.ws) {
         return Vec::new();
     }
     let win = ops.window(s.zoom());

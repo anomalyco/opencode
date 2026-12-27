@@ -60,7 +60,7 @@ All profiles defined in `packages/desktop/Cargo.toml` (`dev` and `dev-fast` shar
 
 ## 4. Shared build caching, fast linkers, and disk cleanup
 
-Configure `sccache` and linker overrides in your **user** `~/.cargo/config.toml` or environment - do **not** clobber `packages/desktop/.cargo/config.toml` (it pins `git-fetch-with-cli`, Windows `+crt-static` + bundled `rust-lld`, Linux `link-order-linux.sh`, WASM `getrandom_backend="wasm_js"` + `+simd128`, and `LIBSQLITE3_FLAGS`).
+Configure `sccache` and linker overrides in your **user** `~/.cargo/config.toml` or environment - do **not** clobber `packages/desktop/.cargo/config.toml` (it pins `git-fetch-with-cli`, Windows `+crt-static` + bundled `rust-lld`, Linux `link-order-linux.sh`, WASM `getrandom_backend="wasm_js"`, and `LIBSQLITE3_FLAGS`).
 
 ### Shared `sccache` (Windows / macOS / Linux)
 

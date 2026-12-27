@@ -37,8 +37,6 @@ pub enum LiveActivity {
     WaitingShell,
     /// The step's last call is a running Code Mode script the run can move to the background.
     WaitingScript,
-    /// The agent explicitly paused for a background job to finish.
-    WaitingBackground,
     /// The run waits on its foreground subagents: the step's last calls. A `background: true`
     /// launch never counts.
     WaitingSubagents { count: usize },
@@ -58,7 +56,6 @@ impl LiveActivity {
             LiveActivity::Thinking => opencode_i18n::t!("ui.sessionTurn.status.thinking"),
             LiveActivity::WaitingUser(Waiting::Approval) => opencode_i18n::t!("session.timeline.status.waitingApproval"),
             LiveActivity::WaitingUser(Waiting::Answer) => opencode_i18n::t!("session.timeline.status.waitingAnswer"),
-            LiveActivity::WaitingBackground => opencode_i18n::t!("rune.session.status.waitingBackground"),
             LiveActivity::WaitingShell => opencode_i18n::t!("session.timeline.status.waitingShell"),
             LiveActivity::WaitingSubagents { count: 1 } => opencode_i18n::t!("rune.session.status.waitingSubagent"),
             LiveActivity::WaitingSubagents { count: 2.. } => opencode_i18n::t!("rune.session.status.waitingSubagents"),
@@ -372,7 +369,6 @@ fn step_activity_in(
     });
     match step {
         Some((Call::Shell, _)) => LiveActivity::WaitingShell,
-        Some((Call::Wait, _)) => LiveActivity::WaitingBackground,
         Some((Call::Script, _)) => LiveActivity::WaitingScript,
         Some((Call::Subagent, count)) => LiveActivity::WaitingSubagents { count },
         Some((Call::Other, _)) | None => LiveActivity::Working,
@@ -383,7 +379,6 @@ fn step_activity_in(
 enum Call {
     Shell,
     Script,
-    Wait,
     Subagent,
     Other,
 }
@@ -410,7 +405,6 @@ fn running(p: &Part) -> Option<Call> {
     let sum = t.payload.summary();
     Some(match crate::activity::rules::current_name(&t.name) {
         "shell" => Call::Shell,
-        "wait" => Call::Wait,
         "subagent" if sum.input.input_background == Some(true) => return None,
         "subagent" => Call::Subagent,
         "execute" if sum.meta_background == Some(true) => Call::Script,

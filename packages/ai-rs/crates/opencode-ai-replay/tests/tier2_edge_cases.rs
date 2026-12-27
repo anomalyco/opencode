@@ -210,6 +210,27 @@ async fn meta_responses_rejects_malformed_annotations_and_empty_image_data() {
     .unwrap_err();
     assert!(matches!(err.reason(), AiErrorReason::InvalidOutput { .. }));
 
+    // Missing/non-array content, non-object content part, and null annotations -> InvalidOutput
+    for item in [
+        r#"{"id":"msg_1","type":"message","role":"assistant"}"#,
+        r#"{"id":"msg_1","type":"message","role":"assistant","content":"bad"}"#,
+        r#"{"id":"msg_1","type":"message","role":"assistant","content":["bad"]}"#,
+        r#"{"id":"msg_1","type":"message","role":"assistant","content":[{"type":"output_text","text":"hi","annotations":null}]}"#,
+    ] {
+        let sse = format!(
+            "data: {{\"type\":\"response.output_item.done\",\"output_index\":0,\"item\":{item}}}\n\ndata: {{\"type\":\"response.completed\",\"response\":{{\"id\":\"r1\"}}}}\n\n"
+        );
+        let err = client_with_sse(&sse)
+            .generate(Request::prompt(model.clone(), "hi"))
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(err.reason(), AiErrorReason::InvalidOutput { .. }),
+            "expected InvalidOutput for {item}, got {err:?}"
+        );
+        assert_eq!(err.message(), "Meta returned invalid message annotations");
+    }
+
     // Image generation item with null/missing result -> InvalidOutput
     let err = client_with_sse(
         "data: {\"type\":\"response.output_item.done\",\"output_index\":0,\"item\":{\"id\":\"ig_1\",\"type\":\"image_generation_call\",\"result\":null}}\n\n",
@@ -218,6 +239,54 @@ async fn meta_responses_rejects_malformed_annotations_and_empty_image_data() {
     .await
     .unwrap_err();
     assert!(matches!(err.reason(), AiErrorReason::InvalidOutput { .. }));
+}
+
+#[tokio::test]
+async fn meta_and_alibaba_responses_web_search_null_action_and_meta_assistant_native() {
+    let sse = concat!(
+        "data: {\"type\":\"response.output_item.done\",\"output_index\":0,\"item\":{\"id\":\"ws_1\",\"type\":\"web_search_call\",\"status\":\"completed\",\"action\":null}}\n\n",
+        "data: {\"type\":\"response.completed\",\"response\":{\"id\":\"r1\"}}\n\n",
+    );
+    let meta_model = meta::Meta::from_env()
+        .api_key("fixture")
+        .model("muse-spark-1.3");
+    let alibaba_model = alibaba::Alibaba::region(alibaba::REGION_AP_SOUTHEAST_1)
+        .unwrap()
+        .api_key("fixture")
+        .responses("qwen-plus");
+
+    for model in [meta_model.clone(), alibaba_model] {
+        let resp = client_with_sse(sse)
+            .generate(Request::prompt(model, "search"))
+            .await
+            .unwrap();
+        let call = resp
+            .message
+            .content
+            .iter()
+            .find_map(|p| match p {
+                AssistantContentPart::ToolCall(tc) if tc.name == "web_search" => Some(tc),
+                _ => None,
+            })
+            .expect("expected web_search tool call");
+        assert_eq!(call.input, json!({}));
+    }
+
+    // Meta Responses preserves AssistantMessage.native when rewriting messages.
+    let mut inner = Map::new();
+    inner.insert("itemId".into(), json!("msg_a1"));
+    inner.insert("phase".into(), json!("final_answer"));
+    let mut native = BTreeMap::new();
+    native.insert("meta".into(), inner);
+    let assistant = AssistantMessage::new(vec![AssistantContentPart::Text(TextPart::new("done"))])
+        .native(native);
+    let compiled = opencode_ai::testing::compile_request(&Request::messages(
+        meta_model,
+        [Message::Assistant(assistant)],
+    ))
+    .unwrap();
+    assert_eq!(compiled.body["input"][0]["id"], "msg_a1");
+    assert_eq!(compiled.body["input"][0]["phase"], "final_answer");
 }
 
 // =============================================================================

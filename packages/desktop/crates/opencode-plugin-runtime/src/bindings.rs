@@ -23,18 +23,30 @@ pub use crate::generated::{records, services};
 
 // ---- Half availability checks -----------------------------------------------------------------
 
+#[cold]
+#[inline(never)]
+fn service_half_err(service: &str, half: spec::Half) -> JsError {
+    JsError::runtime(spec::service_half_error(service, half))
+}
+
+#[cold]
+#[inline(never)]
+fn method_half_err(service: &str, method: &str, half: spec::Half) -> JsError {
+    JsError::runtime(spec::method_half_error(service, method, half))
+}
+
 /// Rejects registering `service` in a disallowed plugin `half` with the canonical contract error.
-#[inline]
+#[inline(never)]
 pub fn check_service_half(service: &str, halves: &[spec::Half], half: spec::Half) -> JsResult<()> {
     if halves.contains(&half) {
         Ok(())
     } else {
-        Err(JsError::runtime(spec::service_half_error(service, half)))
+        Err(service_half_err(service, half))
     }
 }
 
 /// Rejects invoking `service.method` in a disallowed plugin `half` with the canonical contract error.
-#[inline]
+#[inline(never)]
 pub fn check_method_half(
     service: &str,
     method: &str,
@@ -46,7 +58,7 @@ pub fn check_method_half(
     if allowed.contains(&half) {
         Ok(())
     } else {
-        Err(JsError::runtime(spec::method_half_error(service, method, half)))
+        Err(method_half_err(service, method, half))
     }
 }
 
@@ -260,7 +272,7 @@ impl_encode!(String, |v, ctx| ctx.new_str(&v), Data::String(v));
 impl_encode!(
     serde_json::Value,
     |v, ctx| crate::js::json_to_val(ctx, &v),
-    crate::js::json_to_data(&v)
+    crate::js::json_into_data(v)
 );
 
 impl EncodeVal for Val {
@@ -430,7 +442,6 @@ impl<T> TypedVal<T> {
     }
 
     /// Builds, deeply freezes, and caches a `T` snapshot in the VM's snapshot cache.
-    #[inline]
     pub fn snapshot(
         ctx: &mut HostCtx<'_>,
         slot: &str,

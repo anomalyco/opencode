@@ -687,9 +687,12 @@ impl PageSocket {
                 Closure::<dyn FnMut(web_sys::Event)>::new(move |event: web_sys::Event| {
                     let Some(m) = event.dyn_ref::<web_sys::MessageEvent>() else { return };
                     let data = m.data();
-                    let message = match data.as_string() {
-                        Some(text) => WsMsg::Text(text),
-                        None => WsMsg::Binary(js_sys::Uint8Array::new(&data).to_vec()),
+                    let message = if let Some(buf) = data.dyn_ref::<js_sys::ArrayBuffer>() {
+                        WsMsg::Binary(js_sys::Uint8Array::new(buf).to_vec())
+                    } else if let Some(text) = data.as_string() {
+                        WsMsg::Text(text)
+                    } else {
+                        WsMsg::Binary(js_sys::Uint8Array::new(&data).to_vec())
                     };
                     let msg_len = match &message {
                         WsMsg::Text(t) => t.len(),

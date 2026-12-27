@@ -343,12 +343,14 @@ fn spec_sig_inner(
     if !skips_dynamic {
         ctx.dynamic_hash.hash(&mut h);
     }
+    (ctx.assistive && r.is_reply_head()).hash(&mut h);
     match &r.content {
         RowContent::TurnText {
             message,
             part,
             live: false,
             pt,
+            ..
         } => {
             if (host.is_turn_text_settling)(&r.key) {
                 return None;
@@ -388,10 +390,11 @@ fn spec_sig_inner(
             let Message::User { id, text, .. } = t.messages.get(*message)? else {
                 return None;
             };
+            let has_ses = text.len() <= crate::user_markdown::MAX_USER_MARKDOWN_BYTES && text.may_have_session_id();
             if (host.user_blocked)(id)
                 || !opencode_kit::model::user_comments(id).is_empty()
                 || (ctx.fold_user
-                    && text.may_have_session_id()
+                    && has_ses
                     && !crate::user_markdown::active_on_prose(text))
             {
                 return None;
@@ -402,8 +405,8 @@ fn spec_sig_inner(
                 .map(|d| std::mem::discriminant(&d));
             let quotes = expanded.stamp_parts("quote-open:", id, ":");
             let may_fold = ctx.fold_user
-                && (text.may_have_session_id()
-                    || text.len() > 80
+                && (text.len() > 80
+                    || has_ses
                     || crate::user_markdown::scan_prose(text).has_newline());
             (
                 TAG_USER,

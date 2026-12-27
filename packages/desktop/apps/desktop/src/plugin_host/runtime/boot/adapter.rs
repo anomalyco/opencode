@@ -32,8 +32,6 @@ use opencode_feature_plugin_boot::watch_core;
 use opencode_feature_plugin_boot::watch_core::PluginRootWatcher;
 use opencode_plugin_runtime::boot::Boot;
 use opencode_plugin_runtime::capabilities::CapabilitySet;
-#[cfg(target_arch = "wasm32")]
-use opencode_plugin_runtime::dormant::RecordsEvent;
 use opencode_plugin_runtime::dormant::{Record, Wait, Why};
 use opencode_plugin_runtime::machines::LifeEvent;
 use opencode_plugin_runtime::sources::{Found, Origin, Tier};
@@ -557,7 +555,7 @@ impl PluginBootHost for App {
         let first_screen::Plan { full, app_only } = first_screen::plan(self, builtins);
         let plan = FirstScreenPlan { full, app_only };
         #[cfg(not(target_arch = "wasm32"))]
-        if crate::headless() { return headless::extend_loaded_code_blocks(self, builtins, plan); }
+        let plan = headless::finalize_plan(self, builtins, plan);
         plan
     }
 
@@ -594,7 +592,7 @@ impl PluginBootHost for App {
             BootAction::EnsureDormantRead => self.plugins.dormant.ensure_read(),
             BootAction::BootAppHalves(app_only) => first_screen::boot_app_halves(self, app_only),
             BootAction::StartDormantAppHalves => first_screen::start_dormant_app_halves(self),
-            #[cfg(not(target_arch = "wasm32"))] BootAction::PrecompileDormant(id) => super::super::precompile::start(self, id, rune::time::now()),
+            #[cfg(not(target_arch = "wasm32"))] BootAction::PrecompileDormant(id) => headless::precompile_boot_target(self, id),
             BootAction::WakeSettings => {
                 let _ = dormant::wake_settings(self);
             }
@@ -644,10 +642,7 @@ impl PluginBootHost for App {
             BootAction::SaveDormant => dormant::save(self),
             #[cfg(target_arch = "wasm32")]
             BootAction::MergeDormantRecords(parsed) => {
-                self.plugins
-                    .dormant
-                    .records
-                    .step(RecordsEvent::MergeMissing(parsed));
+                self.plugins.dormant.records.merge_missing(parsed);
             }
             BootAction::PrintContribIndex => contrib::print_index(self),
             BootAction::MigratePairingKeepScreenActive(id) => {

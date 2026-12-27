@@ -6,12 +6,12 @@
 //! the same Git repository never overwrite each other.
 
 use std::cell::RefCell;
+use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, OnceLock, PoisonError};
 
 mod wire;
 
-use rustc_hash::FxHashMap;
 use serde_json::Value;
 
 use crate::model::{Project, ProjectIcon};
@@ -72,7 +72,7 @@ fn opt_int_of(v: &Value) -> Option<i64> {
     v.as_i64().or_else(|| v.as_f64().filter(|f| f.is_finite() && *f >= 0.0).map(|f| f as i64))
 }
 
-type ScopedMap<V> = FxHashMap<String, FxHashMap<String, V>>;
+type ScopedMap<V> = HashMap<String, HashMap<String, V>>;
 
 thread_local! {
     static PROJECT_SCOPE: RefCell<String> = const { RefCell::new(String::new()) };
@@ -123,7 +123,7 @@ fn with_scope<R>(f: impl FnOnce(&str) -> R) -> R {
     PROJECT_SCOPE.with_borrow(|s| f(if s.is_empty() { ServerKey::SIDECAR } else { s.as_str() }))
 }
 
-fn scoped_entry<'a, V>(outer: &'a mut ScopedMap<V>, scope: &str) -> &'a mut FxHashMap<String, V> {
+fn scoped_entry<'a, V>(outer: &'a mut ScopedMap<V>, scope: &str) -> &'a mut HashMap<String, V> {
     if outer.contains_key(scope) {
         let Some(map) = outer.get_mut(scope) else {
             unreachable!();
@@ -164,7 +164,7 @@ fn scoped_map_bytes_inner<V>(
     let outer = lock.lock().unwrap_or_else(PoisonError::into_inner);
     let mut total = outer
         .capacity()
-        .saturating_mul(size_of::<String>() + size_of::<FxHashMap<String, V>>() + 1);
+        .saturating_mul(size_of::<String>() + size_of::<HashMap<String, V>>() + 1);
     for (scope, map) in outer.iter() {
         total = total
             .saturating_add(scope.capacity())
@@ -483,7 +483,12 @@ pub fn directory_vcs(directory: &str) -> Option<bool> {
                             crate::path::same(crate::path::trim(root), crate::path::trim(directory))
                         }
                     })
-                    .max_by_key(|(root, _)| crate::path::trim(root).len())
+                    .max_by(|(ra, _), (rb, _)| {
+                        crate::path::trim(ra)
+                            .len()
+                            .cmp(&crate::path::trim(rb).len())
+                            .then_with(|| ra.as_str().cmp(rb.as_str()))
+                    })
                     .map(|(root, vcs)| (crate::path::trim(root).len(), *vcs))
             })
     });
@@ -496,7 +501,13 @@ pub fn directory_vcs(directory: &str) -> Option<bool> {
                 map.iter()
                     .flat_map(|(id, dirs)| dirs.as_slice().iter().map(move |d| (id, d)))
                     .filter(|(_, root)| crate::path::contains(root, directory))
-                    .max_by_key(|(_, root)| crate::path::trim(root).len())
+                    .max_by(|(id_a, ra), (id_b, rb)| {
+                        crate::path::trim(ra)
+                            .len()
+                            .cmp(&crate::path::trim(rb).len())
+                            .then_with(|| ra.as_str().cmp(rb.as_str()))
+                            .then_with(|| id_a.as_str().cmp(id_b.as_str()))
+                    })
                     .map(|(id, root)| (crate::path::trim(root).len(), id.clone()))
             })
     });

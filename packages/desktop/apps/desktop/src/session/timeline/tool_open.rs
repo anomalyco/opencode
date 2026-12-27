@@ -11,6 +11,8 @@
 //! destination resolution, the file-actions popup menu, and side-pane open/dismiss handlers sit
 //! behind `#[rune::split("session_overlays")]` in `crate::todos::split`.
 
+use std::collections::HashSet;
+
 use rune::{El, Tx};
 use rune_kit::diff::{FileDiff, LineKind, Side, parse};
 use serde_json::Value;
@@ -81,8 +83,8 @@ pub fn target(name: &str, status: &ToolStatus, input: &Value, metadata: &Value, 
         }
         "patch" | "apply_patch" => {
             let first = metadata["files"].as_array().and_then(|fs| fs.iter().find_map(|f| path_of(f).or(f["relativePath"].as_str().map(str::to_owned))));
-            let raw = first.or_else(|| patch_files(input["patchText"].as_str()?).into_iter().next())?;
-            let path = relative(&raw, directory)?;
+            let raw = first.as_deref().or_else(|| first_patch_file(input["patchText"].as_str()?))?;
+            let path = relative(raw, directory)?;
             let anchor = metadata_anchor(metadata, &path, directory).or_else(|| input["patchText"].as_str().and_then(|t| patch_text_anchor(t, &path)));
             Some(Target::Change { path, anchor })
         }
@@ -154,19 +156,50 @@ fn first_change(fd: &FileDiff) -> Option<Anchor> {
 /// An edit's first new line, from its `oldString` and `newString`.
 fn edit_anchor(input: &Value) -> Option<Anchor> {
     let (old, new) = (input["oldString"].as_str().unwrap_or(""), input["newString"].as_str().unwrap_or(""));
-    let fresh = |a: &str, b: &str| {
-        let seen: Vec<&str> = b.lines().collect();
-        a.lines().find(|l| !l.trim().is_empty() && !seen.contains(l)).map(str::to_owned)
+    fresh_line(new, old)
+        .map(|text| Anchor { side: Side::New, text, near: None })
+        .or_else(|| fresh_line(old, new).map(|text| Anchor { side: Side::Old, text, near: None }))
+}
+
+/// First non-blank line of `a` not present verbatim in `b`.
+/// Keeps up to 8 non-blank lines of `b` on the stack, spilling to SipHash `HashSet` beyond that
+/// because `oldString` and `newString` are untrusted session tool inputs.
+fn fresh_line(a: &str, b: &str) -> Option<String> {
+    const INLINE_LIMIT: usize = 8;
+    let mut candidates = a.lines().filter(|l| !l.trim().is_empty()).peekable();
+    candidates.peek()?;
+    let mut small = [""; INLINE_LIMIT];
+    let mut len = 0usize;
+    let mut b_lines = b.lines().filter(|l| !l.trim().is_empty());
+    for (slot, line) in small.iter_mut().zip(b_lines.by_ref()) {
+        *slot = line;
+        len += 1;
+    }
+    let found = match b_lines.next() {
+        None => candidates.find(|l| !small[..len].contains(l)),
+        Some(ninth) => {
+            let mut seen: HashSet<&str> = HashSet::with_capacity(INLINE_LIMIT * 2);
+            seen.extend(small);
+            seen.insert(ninth);
+            seen.extend(b_lines);
+            candidates.find(|&l| !seen.contains(l))
+        }
     };
-    fresh(new, old).map(|text| Anchor { side: Side::New, text, near: None }).or_else(|| fresh(old, new).map(|text| Anchor { side: Side::Old, text, near: None }))
+    found.map(str::to_owned)
 }
 
 /// The files an `apply_patch` patch text adds or updates, in order.
-fn patch_files(text: &str) -> Vec<String> {
-    text.lines()
-        .filter_map(|l| l.strip_prefix("*** Update File: ").or_else(|| l.strip_prefix("*** Add File: ")))
-        .map(|p| p.trim().to_owned())
-        .collect()
+fn patch_file_iter(text: &str) -> impl Iterator<Item = &str> {
+    text.lines().filter_map(|l| {
+        l.strip_prefix("*** Update File: ")
+            .or_else(|| l.strip_prefix("*** Add File: "))
+            .map(str::trim)
+    })
+}
+
+/// The first file an `apply_patch` patch text adds or updates.
+fn first_patch_file(text: &str) -> Option<&str> {
+    patch_file_iter(text).next()
 }
 
 /// The first `+` (or else `-`) line in `path`'s section of an `apply_patch` patch text.

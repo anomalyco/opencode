@@ -10,6 +10,7 @@ The last published release is `2.5.1`. Breaking changes since `2.5.1` are marked
 
 ### Added
 
+- **Anthropic Messages and Bedrock Converse:** added `"titles"` and `"updates"` to the `thinking.display` type and attached the `thinking-display-titles-2026-12-01` beta only when `thinking.display` is `"titles"`.
 - **Decisions:** Azure OpenAI and Google Vertex AI now expose `decision()` and dedicated `/decisions` package entrypoints.
 - **Meta video:** Muse Video 2 (`muse-video-2.0`) generates video through `{ api: "meta-video" }` on `meta()` or `@opencode/ai/providers/meta/videos`. `start` and image references go to `reference_images`, video and audio references to `reference_videos` and `reference_audios`, `aspect` to `ratio`, and other `native` keys such as `previous_video` pass through. The result's `/videos/{id}/content` URL downloads with the API key, and a host's reported `usage.cost`, such as OpenCode's inference, becomes the cost.
 - **OpenAI Transcription:** OpenCode's `jeff-asr` accepts `timestamps: "segment"` or `"word"`, requesting `verbose_json` and returning timed segments and words.
@@ -33,6 +34,7 @@ The last published release is `2.5.1`. Breaking changes since `2.5.1` are marked
 
 ### Changed
 
+- **Open Responses WebSocket:** deferred HTTP fallback body serialization (when auth does not read the body) and request compression (`zstd`/`gzip`) until a WebSocket turn actually falls back to HTTP, avoiding wasted CPU and retained buffers on successful WebSocket turns.
 - **OpenAI Chat hoisted tool attachments:** image, video, and audio attachments hoisted from tool results into the trailing `user` message now emit a preceding text part with the file's `name` (when non-empty) so parallel tool results remain distinguishable; PDF `file` parts continue to carry `file.filename` directly.
 - **OpenAI Chat streaming:** added a fast-path decoder for common SSE delta frames to reduce per-chunk CPU overhead.
 - **OpenAI Chat `systemUpdates`:** Chat Completions models declaring `capabilities.systemUpdates: true` (such as DeepSeek V4.1-Flash and DeepSeek V4-Pro) now emit mid-conversation system updates as standalone `role: "system"` messages (preserving prefix caches and deferring updates across pending tool calls).
@@ -50,6 +52,7 @@ The last published release is `2.5.1`. Breaking changes since `2.5.1` are marked
 
 ### Removed
 
+- **Breaking: Tool input deltas:** removed `ToolInputDelta.input`. Delta events now carry only raw `text` fragments without reparsing accumulated JSON; parsed input remains available on the final `tool-call` event.
 - **Breaking: Structured output:** removed `ai.object`, the `schema` option on `generate`, `stream`, and `loop`, and `ObjectResponse`.
 - **Breaking: Internal entry point:** removed the `@opencode/ai/internal` export.
 - **Breaking: `openaiCompatibleResponses`:** removed `openaiCompatibleResponses` and `@opencode/ai/providers/openai-compatible-responses`. Use `openaiCompatible({ baseURL }).model(id, { api: "responses" })` or `@opencode/ai/providers/openai-compatible/responses`.
@@ -57,9 +60,22 @@ The last published release is `2.5.1`. Breaking changes since `2.5.1` are marked
 
 ### Fixed
 
+- **Bedrock Converse:** send `thinking-display-updates-2026-08-18` in `additionalModelRequestFields.anthropic_beta` when `thinking.display` is `"updates"`.
+- **Groq:** omit `reasoning_format: "parsed"` when `capabilities.reasoning.supported` is `false`, and for known non-reasoning Groq chat models (`allam-2-*`, `meta-llama/llama-prompt-guard-*`) when `capabilities.reasoning.supported` is unset.
+- **Anthropic Messages:** reset mid-conversation effort updates using `capabilities.reasoning.default` and per-model Claude defaults (`"medium"` for Opus 5.5+, Haiku 5.5+, and Sonnet 5.6+; `"high"` otherwise), attach `thinking-display-updates-2026-08-18` when `thinking.display` is `"updates"`, count top-level `cache_control` against the 4-breakpoint cap, fall back to top-level `output_tokens_details.thinking_tokens` and `server_tool_use.web_search_requests` when `usage.iterations` is non-empty, map `server_tool_use.web_search_requests` to `Usage.webSearches` (right-biased on `message_delta`), and accept `usage.iterations: null`.
+- **Google Interactions:** unsigned `thought` and `function_call` steps no longer carry `native: { google: { interactionSignature: undefined } }`; `native` is omitted when there is no signature, matching Gemini and Rust.
+- **Gemini continuation:** ignored empty `continuationToken` values, stopped with a retryable `AIError.Provider` (`incomplete-stream`) when a `CONTINUATION` hop repeats its start token, and capped consecutive drop/EOF reconnects without a new token at 3 (matching Google Interactions and resetting on each new token, with no total hop limit).
+- **Usage cost estimation:** apply merged `http.body` overlays (`service_tier` and `speed`) when estimating `usage.cost`, matching the sent request body and Rust.
+- **JSON encoding and Anthropic server tool results:** `encodeJson` now preserves native `JSON.stringify` errors and reports `undefined` clearly; omitted Anthropic server tool-result content is represented as `null` for stateless replay, matching Rust.
+- **Provider settings:** strip `accessToken` and `gatewayApiKey` from flat settings in `Provider.make` (matching `authToken`) so providers that do not consume those credentials never forward them as `native` options.
+- **Tool finalization and loop dispatch:** gated end-of-stream tool finalization (`openai-chat`, `mistral-chat`, and `open-responses` `response.completed`) and `ai.loop()` tool dispatch on a shared `stop | tool-calls` allowlist so truncated, content-filtered, and unrecognized finish reasons never emit or dispatch unconfirmed tool calls.
+- **Unclosed tool calls:** Anthropic Messages, Cohere Chat, and Google Interactions now discard unclosed tool calls at stream end instead of fabricating finalized tool calls without their per-tool stop event.
+- **Anthropic Messages and Bedrock Converse:** deferred releasing a completed `tool-call` event from `content_block_stop` / `contentBlockStop` until the next non-`fallback` block starts or a safe terminal stop reason (`stop` / `tool-calls`, excluding Anthropic's `pause_turn`) arrives, so replies cut off by `refusal`, `content_filtered`, `guardrail_intervened`, `max_tokens`, `model_context_window_exceeded`, `pause_turn`, or `schema_enforcement_failed` drop the trailing tool call instead of dispatching it. Anthropic `content_block_stop` frames with `incomplete: true` now drop incomplete tool and compaction blocks without parsing input or emitting `tool-input-end` / `tool-input-error` / `tool-call`, and close incomplete text/thinking blocks without a thinking signature.
+- **Anthropic Messages:** `stop_reason: "schema_enforcement_failed"` now maps to `"error"` and fails the stream with a retryable `AIError.Provider` (`incomplete-stream`, code `schema_enforcement_failed`) instead of completing with `"unknown"`.
 - **OpenAI Chat:** models that need an assistant turn after a tool (Mistral's templates) get the `Done.` bridge before a system update sent as a user message, and consecutive user messages merge into one, as strict templates reject both. A parallel call that reuses another's stream `index` with a new `id` (Ollama) stays a separate call instead of joining the first one's arguments.
 - **OpenAI Chat stream errors:** provider error frames with a string `error` or an error object without a `message` now decode and classify with the same fallback message as `opencode-ai`, and only integer `error.code` values in `100..=599` are treated as HTTP statuses so provider error codes (such as `0`, `1261`, or `400003`) keep their classification.
 - **OpenRouter:** replay `reasoning` and `reasoning_details` after tool calls even when the model declares `reasoning_content`.
+- **Amazon Bedrock:** `apiKey: false` sends no credential (no bearer token, no SigV4 signature) and keeps the caller's `authorization` header, instead of failing with `bearer is not a function`.
 - Enable prompt cache breakpoints for Claude on Microsoft Foundry through Azure Messages.
 - Default Responses image detail to `auto` for user messages and tool results so strict providers accept them.
 - **Open Responses:** the shared parser now streams raw reasoning as `response.reasoning_text.delta` events arrive instead of waiting for `response.reasoning_text.done`.

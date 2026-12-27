@@ -5,12 +5,18 @@
 //! once, 160 pt wide, 6 pt past the dialog's edge (`LIST.inset + 6 pt` from the row's end) with its first option level with the row
 //! (`placeFlyout`, `select-dialog-machine.ts:348-359`).
 
+use std::any::TypeId;
+use std::borrow::Cow;
+use std::collections::hash_map::DefaultHasher;
+use std::hash::{Hash, Hasher};
+use std::rc::Rc;
+
 use opencode_kit::model::{effort_label, is_default_effort};
 use opencode_ui::palette::Pal;
 use opencode_ui::popover::{self as pop, MENU};
 use opencode_ui::style::UI;
 use opencode_ui::virtual_key::with_prefixed_key;
-use rune::{Align, Color, El, Key, KeyEvent, Side, TextStyle, Transition, Tx, col, el, icon, row, text};
+use rune::{Align, Color, El, Key, KeyEvent, KeyPlatform, Side, TextStyle, Transition, Tx, col, el, icon, row, text, text_static};
 use rune_theme_opencode::icons as ic;
 
 use super::hover::ModelHover;
@@ -54,13 +60,13 @@ pub fn anchor<S: PickerHost>(s: &S, key: &str) -> Option<El> {
 }
 
 #[inline(never)]
-fn active_option_key_in(pk: &Pickers) -> Option<String> {
+fn active_option_key_in(pk: &Pickers) -> Option<Cow<'static, str>> {
     let flyout = pk.hover.flyout_model().filter(|_| pk.open() == Some(Kind::Model))?;
     let i = pk.hover.option()?;
     let model = pk.catalog.models.find_first_key(flyout)?;
     Some(match i {
-        0 => "effort-default".to_owned(),
-        i => model.variants.get(i - 1).map_or_else(|| "effort-favorite".into(), |v| format!("effort-{v}")),
+        0 => Cow::Borrowed("effort-default"),
+        i => model.variants.get(i - 1).map_or_else(|| Cow::Borrowed("effort-favorite"), |v| Cow::Owned(["effort-", v.as_str()].concat())),
     })
 }
 
@@ -69,10 +75,13 @@ fn active_option_key_in(pk: &Pickers) -> Option<String> {
 /// while keyboard focus sits on the flyout `menu`.
 #[inline]
 pub fn active_option_key<S: PickerHost>(s: &S) -> Option<String> {
-    active_option_key_in(s.pickers())
+    active_option_key_in(s.pickers()).map(Cow::into_owned)
 }
 
 mod flyout_ops {
+    use std::borrow::Cow;
+    use std::rc::Rc;
+
     use opencode_ui::palette::Pal;
     use opencode_ui::popover::{self as pop, MENU};
     use rune::{El, Tx};
@@ -83,16 +92,16 @@ mod flyout_ops {
 
     pub(super) struct ItemSpec<'a> {
         pub(super) lit: Option<&'a str>,
-        pub(super) id: &'a str,
+        pub(super) id: Cow<'static, str>,
         pub(super) role: &'static str,
         pub(super) checked: Option<bool>,
-        pub(super) label: &'a str,
+        pub(super) label: Cow<'static, str>,
         pub(super) end: El,
     }
 
     pub(super) enum ItemAction {
-        ChooseEffort { key: String, effort: String },
-        ToggleFavorite { key: String },
+        ChooseEffort { key: Rc<str>, effort: String },
+        ToggleFavorite { key: Rc<str> },
     }
 
     pub(super) trait FlyoutOps {
@@ -140,47 +149,82 @@ mod flyout_ops {
     }
 }
 
-#[inline(never)]
-fn view_inner(s: &dyn flyout_ops::FlyoutOps, p: &Pal) -> Option<El> {
-    let pk = s.pickers();
-    let flyout = pk.hover.flyout_model().filter(|_| pk.open() == Some(Kind::Model))?;
-    if !s.picker_items().iter().any(|it| it.key == flyout) {
-        return None;
-    }
-    let model = pk.catalog.models.find_first_key(flyout)?;
-    let keyed = active_option_key_in(pk);
-    let lit = keyed.as_deref().or_else(|| pk.hover.lit());
-    let now = s.model_effort(flyout).unwrap_or_default();
+struct FlyoutInputs<'a> {
+    flyout: &'a str,
+    model: &'a super::Model,
+    keyed: Option<Cow<'static, str>>,
+    hover_lit: Option<&'a str>,
+    now: String,
+    budget: Option<(String, bool)>,
+    is_favorite: bool,
+    context: u64,
+}
+
+fn flyout_hash(host_type: TypeId, p: &Pal, stamp: (u64, u64), inputs: &FlyoutInputs<'_>) -> u64 {
+    let mut h = DefaultHasher::new();
+    let group: &str = &inputs.model.group;
+    let variants: &[String] = &inputs.model.variants;
+    let lit = inputs.keyed.as_deref().or(inputs.hover_lit);
+    (
+        host_type,
+        p.theme,
+        p.generation,
+        p.dark,
+        p.forced,
+        p.readable,
+        opencode_ui::readability::stamp(),
+        opencode_ui::style::settled_software(),
+    )
+        .hash(&mut h);
+    (
+        opencode_i18n::locale().id(),
+        opencode_i18n::direction() as u8,
+        opencode_ui::keymap::overrides::version(),
+        KeyPlatform::current(),
+    )
+        .hash(&mut h);
+    (stamp, rune::text::font_epoch(), rune::text::system_fonts_enabled()).hash(&mut h);
+    (inputs.flyout, group, variants, inputs.model.inputs, inputs.model.tools(), inputs.context, inputs.is_favorite).hash(&mut h);
+    (
+        inputs.keyed.as_deref(),
+        lit,
+        inputs.now.as_str(),
+        inputs.budget.as_ref().map(|(label, reached)| (label.as_str(), *reached)),
+    )
+        .hash(&mut h);
+    h.finish()
+}
+
+fn build_flyout(s: &dyn flyout_ops::FlyoutOps, p: &Pal, inputs: FlyoutInputs<'_>) -> El {
+    let FlyoutInputs { flyout, model, keyed, hover_lit, now, budget, is_favorite, context } = inputs;
+    let lit = keyed.as_deref().or(hover_lit);
     let mut list = col().key("effort-options").w_full().py(MENU.inset);
-    if let Some((label, reached)) = s.model_budget(flyout) {
+    if let Some((label, reached)) = budget {
         list = list.child(text(label).font(UI).color(if reached { p.v2.danger.fg } else { p.muted }).padding(8.0)).child(separator(p, "budget-rule"));
     }
     let measure = |text: &str, style| rune::text::measure(text, &[], style, None).0;
     let row_chrome = 2.0 * MENU.inset + MENU.pad_l + MENU.pad_r + 8.0;
     let mut flyout_w = W;
+    let flyout_key: Rc<str> = Rc::from(flyout);
     // A model without efforts still lists Default, its only option.
     for effort in std::iter::once(String::new()).chain(model.variants.iter().filter(|v| !is_default_effort(v)).cloned()) {
         let default = is_default_effort(&effort);
-        let label = if default { opencode_i18n::t!("common.default").to_owned() } else { effort_label(&effort) };
+        let label = if default { Cow::Borrowed(opencode_i18n::t!("common.default")) } else { Cow::Owned(effort_label(&effort)) };
         flyout_w = flyout_w.max(row_chrome + measure(&label, UI) + pop::SLOT);
-        let id = format!("effort-{}", if default { "default" } else { effort.as_str() });
+        let id = if default { Cow::Borrowed("effort-default") } else { Cow::Owned(["effort-", effort.as_str()].concat()) };
         let is_checked = if default { is_default_effort(&now) } else { effort == now };
-        let check = icon(&ic::CHECK, pop::SLOT).color(p.icon);
-        let indicator = row().key("indicator").size(pop::SLOT, pop::SLOT).center().children(is_checked.then_some(check));
-        let key = flyout.to_owned();
-        let spec = flyout_ops::ItemSpec { lit, id: &id, role: "menuitemradio", checked: Some(is_checked), label: &label, end: indicator };
-        list = list.child(s.item(p, spec, flyout_ops::ItemAction::ChooseEffort { key, effort }));
+        let indicator = row().key("indicator").size(pop::SLOT, pop::SLOT).center().children(is_checked.then(|| icon(&ic::CHECK, pop::SLOT).color(p.icon)));
+        let spec = flyout_ops::ItemSpec { lit, id, role: "menuitemradio", checked: Some(is_checked), label, end: indicator };
+        list = list.child(s.item(p, spec, flyout_ops::ItemAction::ChooseEffort { key: Rc::clone(&flyout_key), effort }));
     }
     list = list.child(separator(p, "effort-separator"));
-    let favorite = if pk.prefs.is_favorite(flyout) { opencode_i18n::t!("dialog.model.unfavorite") } else { opencode_i18n::t!("dialog.model.favorite") };
+    let favorite = if is_favorite { opencode_i18n::t!("dialog.model.unfavorite") } else { opencode_i18n::t!("dialog.model.favorite") };
     let fav_caps = opencode_ui::keymap::base::Bind::Favorite.keycaps();
     flyout_w = flyout_w.max(row_chrome + measure(favorite, UI) + opencode_ui::keycap::chord_width(&fav_caps, opencode_ui::keycap::Size::Sm));
-    let key = flyout.to_owned();
     let fav_lit = lit == Some("effort-favorite");
-    let fav_spec = flyout_ops::ItemSpec { lit, id: "effort-favorite", role: "menuitem", checked: None, label: favorite, end: keycaps(p, fav_caps, fav_lit) };
-    list = list.child(s.item(p, fav_spec, flyout_ops::ItemAction::ToggleFavorite { key }));
+    let fav_spec = flyout_ops::ItemSpec { lit, id: Cow::Borrowed("effort-favorite"), role: "menuitem", checked: None, label: Cow::Borrowed(favorite), end: keycaps(p, fav_caps, fav_lit) };
+    list = list.child(s.item(p, fav_spec, flyout_ops::ItemAction::ToggleFavorite { key: flyout_key }));
     list = list.child(separator(p, "details-separator"));
-    let context = pk.catalog.limits.get(&model.key).copied().unwrap_or(0);
     let summary = opencode_i18n::t!("model.details.summary", provider = &*model.group, context = compact(context));
     flyout_w = flyout_w.max(2.0 * (12.0 + MENU.inset) + measure(&summary, STATS));
     let max_w = rune::memo::layout("picker-model-scrim")
@@ -207,12 +251,40 @@ fn view_inner(s: &dyn flyout_ops::FlyoutOps, p: &Pal) -> Option<El> {
     if let Some(dx) = slide_inward_dx(flyout_w) {
         placed = placed.offset(dx, 0.0).offset_motion(rune::Anim::INSTANT);
     }
-    Some(placed)
+    placed
+}
+
+#[inline(never)]
+fn view_inner(s: &dyn flyout_ops::FlyoutOps, p: &Pal, host_type: TypeId) -> Option<El> {
+    let pk = s.pickers();
+    let flyout = pk.hover.flyout_model().filter(|_| pk.open() == Some(Kind::Model))?;
+    if !s.picker_items().iter().any(|it| it.key == flyout) {
+        return None;
+    }
+    let model = pk.catalog.models.find_first_key(flyout)?;
+    let inputs = FlyoutInputs {
+        flyout,
+        model,
+        keyed: active_option_key_in(pk),
+        hover_lit: pk.hover.lit(),
+        now: s.model_effort(flyout).unwrap_or_default(),
+        budget: s.model_budget(flyout),
+        is_favorite: pk.prefs.is_favorite(flyout),
+        context: pk.catalog.limits.get(&model.key).copied().unwrap_or(0),
+    };
+    let Some(stamp) = rune::text::metrics_stamp() else {
+        return Some(build_flyout(s, p, inputs));
+    };
+    let hash = flyout_hash(host_type, p, stamp, &inputs);
+    // Reuse Rune's bounded, rest-evicted memo table (no extra TLS cache) so unchanged commits skip
+    // `rune::text::measure`, `Bind::Favorite::keycaps`, `chord_width`, and subtree rebuilds.
+    // `rune::memo` preserves the matching `"effort-flyout"` root key and records layout reads.
+    Some(rune::memo("effort-flyout", hash, || build_flyout(s, p, inputs)))
 }
 
 /// The flyout, when one is open.
 pub fn view<S: PickerHost>(s: &S, p: &Pal) -> Option<El> {
-    view_inner(s, p)
+    view_inner(s, p, TypeId::of::<S>())
 }
 
 /// Routes keys while `#effort-flyout` holds focus: picker/flyout navigation runs first, and plain
@@ -280,28 +352,40 @@ fn item<S: PickerHost>(
     press: impl Fn(&mut S, &mut Tx) + 'static,
 ) -> El {
     let flyout_ops::ItemSpec { lit, id, role, checked, label, end } = spec;
-    let option = id.to_owned();
-    let lit = lit == Some(id);
-    let mut r = row().key(id.to_owned()).role(role).label(label.to_owned()).h(MENU.row_h).w_full().pl(MENU.pad_l).pr(MENU.pad_r).gap(8.0).center_y().radius(MENU.row_radius)
+    let lit = lit == Some(&*id);
+    let inset = with_prefixed_key(&id, "-inset", |k| row().key(k));
+    let base = row().key(&*id).role(role);
+    let (base, label_el) = match label {
+        Cow::Borrowed(l) => (base.label_static(l), text_static(l)),
+        Cow::Owned(l) => {
+            let t = text(l.as_str());
+            (base.label(l), t)
+        }
+    };
+    let mut r = base.h(MENU.row_h).w_full().pl(MENU.pad_l).pr(MENU.pad_r).gap(8.0).center_y().radius(MENU.row_radius)
         .fill(if lit { p.hover } else { Color::TRANSPARENT })
         .transition(Transition::none())
         .on_hover_change(move |s: &mut S, inside, tx: &mut Tx| {
-            tx.instant();
-            super::hover::option_hovered(s, &option, inside);
+            if super::hover::option_hovered_changes(&s.pickers().hover, &id, inside) {
+                tx.instant();
+                super::hover::option_hovered(s, &id, inside);
+            } else {
+                tx.live_only();
+            }
         })
         .on_press(press)
-        .child(text(label.to_owned()).key("label").font(UI).color(p.text).grow(1.0).shrink().min_w(0.0).truncate())
+        .child(label_el.key("label").font(UI).color(p.text).grow(1.0).shrink().min_w(0.0).truncate())
         .child(end);
     if let Some(c) = checked {
         r = r.checked(c);
     }
-    with_prefixed_key(id, "-inset", |k| row().key(k)).w_full().px(MENU.inset).child(r)
+    inset.w_full().px(MENU.inset).child(r)
 }
 
 /// Full-width single-device-pixel hairline with 4 pt breathing room above and below so an
 /// adjacent hovered row's pill never visually doubles against a thick 1 pt bar.
 fn separator(p: &Pal, key: &str) -> El {
-    rune::hairline(p.border_muted).key(key.to_owned()).w_full().my(4.0)
+    rune::hairline(p.border_muted).key(key).w_full().my(4.0)
 }
 
 /// Favorite's shortcut as Compact Square keycap chips.

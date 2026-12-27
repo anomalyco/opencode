@@ -7,6 +7,7 @@ use super::{Detail, Dialog, Mcp, Toggle};
 pub(super) enum Event<'a> {
     /// A row's switch or sign-in button, or the error view's Disable or Try again.
     ToggleRequested { server: ServerKey, dir: &'a str, name: &'a str, enabled: bool, status: Option<&'a McpStatus> },
+    SignOutConfirmed { server: ServerKey, dir: &'a str, name: &'a str, status: Option<&'a McpStatus> },
     /// The server started a browser sign-in; the toggle goes on to refresh the list.
     ToggleAuthorizing { toggle: &'a Toggle, integration: String, auth: Authorization },
     ToggleSucceeded { toggle: &'a Toggle },
@@ -24,11 +25,14 @@ pub(super) enum Event<'a> {
 
 pub(super) enum Effect {
     RunToggle(Toggle, bool),
+    RunSignOut(Toggle),
     OpenExternal(String),
     OpenSignIn { server: ServerKey, dir: String, name: String, integration: String, auth: Authorization },
     /// The keys move to the error view, or back to the search.
     Focus { search: bool },
     ToastFailed(String),
+    CloseSignOut,
+    ToastSignedOut(String),
     ToastTimedOut(String),
 }
 
@@ -46,9 +50,18 @@ pub(super) fn step(mcp: &mut Mcp, event: Event<'_>) -> Vec<Effect> {
             if mcp.toggles.iter().any(|t| t.server == server && t.dir == dir && t.name == name) || status == Some(&McpStatus::Pending) {
                 return vec![];
             }
-            let toggle = Toggle { server, dir: dir.to_owned(), name: name.to_owned(), attempt: mcp.issued.next() };
+            let toggle = Toggle { sign_out: false, server, dir: dir.to_owned(), name: name.to_owned(), attempt: mcp.issued.next() };
             mcp.toggles.push(toggle.clone());
             vec![Effect::RunToggle(toggle, enabled)]
+        }
+        Event::SignOutConfirmed { server, dir, name, status } => {
+            let confirming = mcp.sign_out.as_ref().is_some_and(|s| s.server == server && s.dir == dir && s.name == name);
+            if !confirming || mcp.toggles.iter().any(|t| t.server == server && t.dir == dir && t.name == name) || status == Some(&McpStatus::Pending) {
+                return vec![];
+            }
+            let toggle = Toggle { sign_out: true, server, dir: dir.to_owned(), name: name.to_owned(), attempt: mcp.issued.next() };
+            mcp.toggles.push(toggle.clone());
+            vec![Effect::RunSignOut(toggle)]
         }
         Event::ToggleAuthorizing { toggle, integration, auth } => {
             // The browser takes over from the error view; the toggle still refreshes the list.
@@ -61,7 +74,14 @@ pub(super) fn step(mcp: &mut Mcp, event: Event<'_>) -> Vec<Effect> {
         }
         Event::ToggleSucceeded { toggle } => {
             mcp.toggles.retain(|t| t != toggle);
-            close_shown(mcp, toggle)
+            let mut effects = close_shown(mcp, toggle);
+            if toggle.sign_out {
+                if mcp.sign_out.as_ref().is_some_and(|s| s.server == toggle.server && s.dir == toggle.dir && s.name == toggle.name) {
+                    effects.push(Effect::CloseSignOut);
+                }
+                effects.push(Effect::ToastSignedOut(toggle.name.clone()));
+            }
+            effects
         }
         Event::ToggleTimedOut { toggle } => {
             mcp.toggles.retain(|t| t != toggle);

@@ -225,7 +225,10 @@ pub(super) fn probe_result(info: &Info, agent: &mut ProbeAgent) -> ProbeOutcome 
     let Ok(bytes) = net_trust::read_body_bytes_limited(resp.body_mut(), 256 << 10) else {
         return invalid_body();
     };
-    let Ok(body) = serde_json::from_slice::<Value>(&bytes) else {
+    let Ok(text) = std::str::from_utf8(&bytes) else {
+        return invalid_body();
+    };
+    let Ok(body) = serde_json::from_str::<Value>(text) else {
         return invalid_body();
     };
     let Some(version) = body.get("version").and_then(Value::as_str).map(str::to_owned) else {

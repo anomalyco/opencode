@@ -238,7 +238,7 @@ pub(super) fn detail_of<S: TimelineHost>(
     inner::detail_of(s, t, range, detail, script_diffs, flatten_cm)
 }
 
-fn detail_part_hash(p: &Part) -> u64 {
+pub(crate) fn detail_part_hash(p: &Part) -> u64 {
     let mut h = DefaultHasher::new();
     match p {
         Part::Tool(t) => {
@@ -256,7 +256,7 @@ fn detail_part_hash(p: &Part) -> u64 {
     h.finish()
 }
 
-pub(super) fn hash_notice_kind(kind: &opencode_kit::model::NoticeKind, h: &mut impl Hasher) {
+pub(crate) fn hash_notice_kind(kind: &opencode_kit::model::NoticeKind, h: &mut impl Hasher) {
     use opencode_kit::model::{Finished, ModelRef, NoticeKind};
     let hash_model = |m: &ModelRef, h: &mut _| {
         let ModelRef { id, provider, variant } = m;
@@ -394,9 +394,26 @@ pub(crate) fn has_mermaid_fence(body: &str) -> bool {
     })
 }
 
-/// Conservative check for GFM Markdown tables (every GFM delimiter line contains both `|` and `-`).
+fn is_table_delimiter_line(line: &str) -> bool {
+    let rest = line.trim_start_matches([' ', '\t', '>']);
+    let (mut pipe, mut dash) = (false, false);
+    for &b in rest.as_bytes() {
+        match b {
+            b'|' => pipe = true,
+            b'-' => dash = true,
+            b':' | b' ' | b'\t' => {}
+            _ => return false,
+        }
+    }
+    pipe && dash
+}
+
+/// Conservative check for GFM Markdown tables: requires a line after the first containing only
+/// optional leading ` `, `\t`, or `>` container prefixes followed by `|`, `-`, `:`, ` `, or `\t`,
+/// with at least one `|` and one `-` (matching `rune-markdown`'s `parse_delimiter_row` and
+/// CommonMark §2.1 `\n` / `\r\n` / `\r` line splitting).
 pub(crate) fn may_have_table(body: &str) -> bool {
-    body.contains('|') && body.contains('\n') && body.lines().any(|l| l.contains('|') && l.contains('-'))
+    body.contains('|') && body.split(['\n', '\r']).skip(1).any(is_table_delimiter_line)
 }
 
 /// Whether `body` contains any fenced code block not starting at column 0 (indented inside a list
@@ -446,7 +463,7 @@ pub(super) fn calls_aux_stamp<S: TimelineHost>(s: &S, session: &str, steps: &[St
 }
 
 pub(super) type LookStamp = (usize, u64, bool, bool, bool, u16, &'static str, [bool; 5], u64, [u64; 2]);
-pub(super) type BaseStamp<'a> = (&'a str, LookStamp, u64, [u32; 2], bool);
+pub(super) type BaseStamp<'a> = (&'a str, LookStamp, u64, [u32; 2], [bool; 2]);
 pub(super) type TurnStamp<'a> = (BaseStamp<'a>, [u32; 4], crate::detail::Detail, [bool; 7], u16, u64);
 pub(super) type SubagentRowStamp = (Option<String>, bool, u64, Option<(u8, Option<i64>, bool)>);
 pub(super) type ToolsAuxStamp<'a> = (Option<&'a str>, u64, u64, u64);

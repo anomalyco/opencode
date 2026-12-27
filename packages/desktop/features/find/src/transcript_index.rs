@@ -336,8 +336,9 @@ impl Source {
                 else { return false; }
                 // Matches `App::bubble_text` (`features/mentions/src/badge.rs:110-114`): `set_user_mentions`
                 // does not advance `prompt_extras_generation`, so check `@` / recorded mentions too.
-                let needs_bubble = text.may_have_session_id()
-                    || live.map_or_else(|| !opencode_kit::mention::user_mentions(id).is_empty(), |raw| raw.contains('@'));
+                let needs_bubble = !session_view::user_markdown::skips_bubble_badges(text.len(), false)
+                    && (text.may_have_session_id()
+                        || live.map_or_else(|| !opencode_kit::mention::user_mentions(id).is_empty(), |raw| raw.contains('@')));
                 needs_bubble.hash(h);
                 if needs_bubble {
                     if let Some(raw) = live { hash_bubble(id, raw, h); } else { hash_bubble(id, &text.as_cow(), h); }
@@ -629,7 +630,10 @@ impl Index {
             (Kind::Reply, None) => {
                 rune_kit::markdown::find_with(body, query, Case::Folded(fold), session_view::style::REPLY_DIALECT)
             }
+            #[cfg(not(target_arch = "wasm32"))]
             (Kind::Outline, _) => session_view::genui::find(body, query),
+            #[cfg(target_arch = "wasm32")]
+            (Kind::Outline, _) => session_view::genui::find_with(body, query, rune_kit::markdown::find_with),
         }
     }
 

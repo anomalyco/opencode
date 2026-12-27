@@ -82,8 +82,35 @@ pub fn downstream_maker(model_id: &str) -> Option<&'static str> {
             if starts_with_ascii_ci(bytes, b"qwen") || tok.eq_ignore_ascii_case("qwq") {
                 return Some("alibaba");
             }
-            if starts_with_ascii_ci(bytes, b"llama") {
+            if starts_with_ascii_ci(bytes, b"llama") || tok.eq_ignore_ascii_case("muse") {
                 return Some("meta");
+            }
+            if starts_with_ascii_ci(bytes, b"mimo") {
+                return Some("xiaomi");
+            }
+            if starts_with_ascii_ci(bytes, b"nemotron") {
+                return Some("nvidia");
+            }
+            if starts_with_ascii_ci(bytes, b"longcat") {
+                return Some("meituan");
+            }
+            if tok.eq_ignore_ascii_case("inkling") {
+                return Some("thinkingmachines");
+            }
+            if tok.eq_ignore_ascii_case("beam") {
+                return Some("reflection");
+            }
+            // `step-3.5-flash`, `step3`, `hy3-preview`: short names count only at the start of the
+            // model's own id (and `hy` only with a version), so `deep-step` or `hydra` stay unmatched.
+            let leading = seg_idx == last_seg && tok_idx == 0;
+            if leading
+                && (tok.eq_ignore_ascii_case("step")
+                    || strip_prefix_ascii_ci(bytes, b"step").is_some_and(|r| r.first().is_some_and(u8::is_ascii_digit)))
+            {
+                return Some("stepfun");
+            }
+            if leading && strip_prefix_ascii_ci(bytes, b"hy").is_some_and(|r| r.first().is_some_and(u8::is_ascii_digit)) {
+                return Some("tencent");
             }
             prev = tok;
         }

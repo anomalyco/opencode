@@ -221,9 +221,7 @@ fn emit_virtual_key_impl(
     match entries[i] {
         DiffEntry::Single(idx) => {
             let item = items[idx];
-            if let Some(key) = diff_cache::static_virtual_row_key(prepared, item) {
-                emit(&key);
-            } else {
+            if !diff_cache::with_virtual_row_key(prepared, item, emit) {
                 let key = StackRowKey::unscoped(item);
                 emit(key.as_str());
             }

@@ -112,8 +112,13 @@ pub(super) fn open_agent_tab(
     if on_active
         && App::active_session_id(app)
             .is_some_and(|active| App::panel_root(app, active) == strip)
+        && !rune::Tracked::untracked(&app.plugins)
+            .running()
+            .any(|(_, p)| p.manifest.id == PLUGIN)
     {
-        let _ = crate::plugin_host::ensure_plugin_running(app, PLUGIN);
+        app.later(Box::new(|app: &mut App, _: &mut Tx| {
+            let _ = crate::plugin_host::ensure_plugin_running(app, PLUGIN);
+        }));
     }
     let key = panel_key(PLUGIN, &id.to_string());
     let side = app.kernel.slots.get_mut(&SIDE);

@@ -267,6 +267,7 @@ fn watch_signal_bit(name: &str) -> u32 {
             WATCH_EDITORS
         }
         n if (n.starts_with("Store.")
+            || n.starts_with("SessionStore.")
             || n.starts_with("MemoryStore.")
             || n.starts_with("Contracts."))
             && n.ends_with(".Changed") =>
@@ -407,11 +408,13 @@ pub(super) fn capture_watched_fast_key(app: &App, signal_mask: u32) -> WatchedFa
     let watch_focus = signal_mask & WATCH_COMPOSER_FOCUS != 0;
     let watch_theme = signal_mask & WATCH_THEME != 0;
     let watch_window_focus = signal_mask & WATCH_WINDOW_FOCUS != 0;
+    let watch_editors = signal_mask & WATCH_EDITORS != 0;
     let flags = u8::from(watch_theme && plugins.dark.get())
         | (u8::from(watch_window_focus && plugins.window_blurred.get()) << 1)
         | (u8::from(watch_focus && app.settings_open()) << 2)
         | (u8::from(watch_focus && app.has_composer()) << 3)
-        | (u8::from(watch_focus && Tracked::untracked(&app.composer).focused) << 4);
+        | (u8::from(watch_focus && Tracked::untracked(&app.composer).focused) << 4)
+        | (u8::from(watch_editors && crate::popup::field_menu_open(app)) << 5);
     WatchedFastKey {
         plugins: tracked_stamp(&app.plugins),
         plugin_epoch: crate::plugin_host::epoch(),
@@ -622,8 +625,8 @@ pub(super) fn plugin_watched_stamp(app: &App) -> (u64, u32) {
     }
     if mask & (WATCH_SERVER_CONNECTED | WATCH_DIFF | WATCH_TIMELINE) != 0 {
         match Tracked::untracked(&app.source) {
-            crate::Source::Live { server, .. } => (true, server.base.as_str()).hash(&mut h),
-            crate::Source::Fixture => (false, "").hash(&mut h),
+            crate::Source::Live { server, requests, .. } => (true, requests.is_some(), server.base.as_str()).hash(&mut h),
+            crate::Source::Fixture => (false, false, "").hash(&mut h),
         }
     }
     if mask & WATCH_SERVER_CONNECTED != 0 {
@@ -698,6 +701,7 @@ pub(super) fn plugin_watched_stamp(app: &App) -> (u64, u32) {
         aux_windows_stamp(app).hash(&mut h);
     }
     if mask & WATCH_EDITORS != 0 {
+        crate::popup::field_menu_open(app).hash(&mut h);
         // Editor focus can change through interior mutability (`editors::{focus,blur}`) before
         // `requests::carry_out` bumps the plugin epoch; XOR makes the hash order-independent.
         let editors = plugins.editors.borrow();

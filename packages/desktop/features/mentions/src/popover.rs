@@ -37,7 +37,7 @@ fn prepare_view(
     width: f32,
     boundary: Option<f32>,
 ) -> (Spec, Rc<[Item]>, Vec<AttachedItem>) {
-    let items = index::mention_items_shared(host);
+    let items = index::popover_items_shared(host);
     let att_count = items.iter().take_while(|i| i.kind == Kind::Attachment).count();
     let attachment_list = if att_count > 0 { host.mention_attachments() } else { Vec::new() };
     let section = (att_count > 0 && att_count < items.len())

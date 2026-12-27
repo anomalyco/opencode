@@ -13,7 +13,7 @@
   "rune.a11y.terminal.leave": "F6 ወደ ቀጣዩ ክፍል ይወስዳል። Ctrl+F6 F6ን ወደ ተርሚናሉ ይልካል።",
   "rune.a11y.terminal.output": "{{count}} መስመሮች። የመጨረሻው፦ {{last}}",
   "rune.a11y.turn": "መጠየቂያ {{turn}} ከ {{turns}}፦ {{text}}",
-  "rune.a11y.turnFromEnd": "ከመጨረሻው {{back}}ኛ መጠየቂያ፦ {{text}}",
+  "rune.a11y.turnFromEnd": "መጠየቂያ {{turn}} ከ {{turns}} የተጫኑ፦ {{text}}",
   "rune.a11y.working": "በመስራት ላይ",
   "rune.attach.failed": "ፋይል ማያያዝ አልተቻለም",
   "rune.attach.folder": "{{name}} አቃፊ ነው። ማያያዝ የሚቻለው ፋይሎችን ብቻ ነው።",
@@ -143,6 +143,7 @@
   "rune.image.openPreview": "በPreview ክፈት",
   "rune.image.save": "ምስሉን አስቀምጥ እንደ…",
   "rune.jobs.readOnly": "ይህ መስኮት ለንባብ ብቻ ነው። እርምጃ ለመውሰድ ያለ --read-only እንደገና አስጀምር።",
+  "rune.location.home": "መነሻ አቃፊ",
   "rune.menu.edit.find": "ፈልግ…",
   "rune.menu.edit.findNext": "ቀጣዩን ፈልግ",
   "rune.menu.edit.findPrevious": "ቀዳሚውን ፈልግ",
@@ -181,6 +182,8 @@
   "rune.session.reconnecting": "እንደገና በመገናኘት ላይ…",
   "rune.session.slowCopy": "ይህ አገልጋይ ለመመለስ ዘግይቷል · የተቀመጠው እየታየ ነው",
   "rune.session.untitled": "ርዕስ የሌለው ክፍለ ጊዜ",
+  "rune.settings.experimental.row.homeFolder.description": "መነሻ አቃፊዎን በፕሮጀክት መምረጫው ውስጥ ይሰኩ፤ ምንም ፕሮጀክት ካልተመረጠ አዲስ ክፍለ ጊዜዎችንም እዚያ ይጀምሩ።",
+  "rune.settings.experimental.row.homeFolder.title": "መነሻ አቃፊ",
   "rune.settings.experimental.row.smoothTimeline.description": "በመጠባበቅ ላይ ያሉ እና የተሰለፉ መልዕክቶች ሲደርሱ በለስላሳ እንቅስቃሴ ወደ ቦታቸው ያስገቡ።",
   "rune.settings.experimental.row.smoothTimeline.title": "ለስላሳ የጊዜ መስመር",
   "rune.settings.general.row.terminalMarks.description": "እያንዳንዱን ትዕዛዝ፣ እንዴት እንዳበቃ እና አቃፊውን ምልክት በሚያደርግ ስክሪፕት {{shell}}ን ያስጀምራል፣ በመካከላቸው እንዲዘሉ። መገለጫዎ አይቀየርም።",
@@ -398,5 +401,7 @@
   "rune.navigation.view.row": "አሳይ",
   "rune.rename.auto": "ራስ-ሰር",
   "rune.sections.addTo": "ወደ ክፍል ጨምር",
-  "rune.sidebar.unsentDraft": "ያልተላከ ረቂቅ"
+  "rune.sidebar.unsentDraft": "ያልተላከ ረቂቅ",
+  "rune.settings.appearance.row.screenReader.title": "ስክሪን አንባቢ",
+  "rune.settings.appearance.row.screenReader.description": "የውይይት ሁኔታን ያሳውቁ እና የስክሪን አንባቢ ድጋፍን ያንቁ፣ ወይም በራስ-ሰር ይለዩ"
 }

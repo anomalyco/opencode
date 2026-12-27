@@ -561,6 +561,7 @@ impl App {
     }
 
     /// ⌥⇧⌘W and File › Close All.
+    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn close_all_windows(&mut self, tx: &mut Tx) {
         ensure_env();
         close::close_all_windows(self, tx);
@@ -568,21 +569,63 @@ impl App {
 
     /// Quits the app across all windows, bypassing `close_to_tray` while honoring the first-quit
     /// background-service notice.
+    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn quit(&mut self, tx: &mut Tx) {
-        #[cfg(not(target_arch = "wasm32"))]
         if crate::background_notice::holds_quit(self, tx) {
             self.reveal();
         } else {
             tx.quit();
         }
-        #[cfg(target_arch = "wasm32")]
-        let _ = tx;
     }
 
     /// A menu item acts in this window: bring it back first if hidden.
     pub(crate) fn reveal(&mut self) -> bool {
         ensure_env();
         close::reveal(self)
+    }
+
+    /// Reveals this window if hidden (including Dock/tray-hidden or externally hidden, such as
+    /// Win32 `SW_HIDE`) and brings it to the front.
+    pub(crate) fn activate_window(&mut self, token: Option<&str>) {
+        let revealed = self.reveal();
+        #[cfg(target_os = "linux")]
+        {
+            if let Some(handle) = close::handle(&self.window.id) {
+                match token.filter(|t| !t.is_empty()) {
+                    Some(token) => handle.activate(token),
+                    None if !revealed => handle.open(),
+                    None => {}
+                }
+            }
+        }
+        #[cfg(all(not(target_os = "linux"), not(target_arch = "wasm32")))]
+        {
+            let _ = token;
+            match close::handle(&self.window.id) {
+                Some(handle) => {
+                    // `reveal()` only opens a window marked `window.hidden` (Dock/tray-hidden);
+                    // call `open()` otherwise so Rune's `Reveal::Open` also restores a window
+                    // hidden externally (such as Win32 `SW_HIDE`).
+                    if !revealed {
+                        handle.open();
+                    }
+                    handle.focus();
+                    // With one live window, `bring_to_front` targets it unambiguously and keeps
+                    // `AttachThreadInput` / topmost recovery; multi-window needs a per-HWND helper.
+                    #[cfg(target_os = "windows")]
+                    if !revealed && !shown::any_other_live_window(&self.window.id) {
+                        rune_notify::bring_to_front();
+                    }
+                }
+                None if !revealed => rune_notify::bring_to_front(),
+                None => {}
+            }
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            let _ = (token, revealed);
+            rune_notify::bring_to_front();
+        }
     }
 
     pub(super) fn on_window_shown(&mut self, tx: Option<&mut Tx>) {

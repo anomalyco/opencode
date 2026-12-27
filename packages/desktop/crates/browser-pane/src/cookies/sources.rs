@@ -27,7 +27,7 @@ use super::chromium::read_chromium_cookies;
 use super::chromium::{ChromiumDecryptStats, read_chromium_cookies_with_stats};
 use super::chromium::{ChromiumKey, read_chromium_hosts};
 use super::database::{SnapshotScratch, read_regular_bounded};
-use super::firefox::{firefox_profiles, read_firefox_cookies, read_firefox_hosts};
+use super::firefox::{firefox_profiles_in_roots, read_firefox_cookies, read_firefox_hosts};
 use super::safari::parse_binary_cookies;
 use super::sites::{group_sites, site_filter};
 use super::electron::{ELECTRON_PARTITION_DIR, ElectronChannel, is_probe_cookie};
@@ -37,7 +37,6 @@ use super::{
 };
 
 const MAX_LOCAL_STATE_BYTES: u64 = 16 * 1024 * 1024;
-const MAX_PROFILES_INI_BYTES: u64 = 1024 * 1024;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum ChromiumLayout {
@@ -51,6 +50,7 @@ struct Definition {
     name: &'static str,
     engine: BrowserEngineKind,
     root: PathBuf,
+    extra_roots: Vec<PathBuf>,
     #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
     keychain: &'static [(&'static str, &'static str)],
     #[cfg_attr(any(windows, target_os = "macos"), allow(dead_code))]
@@ -87,7 +87,7 @@ fn join_rel(base: &Path, parts: &[&str]) -> PathBuf {
 }
 
 fn base_def(id: &'static str, name: &'static str, engine: BrowserEngineKind, root: PathBuf) -> Definition {
-    Definition { id, name, engine, root, keychain: &[], keyring: &[], kwallet: &[], layout: ChromiumLayout::Standard }
+    Definition { id, name, engine, root, extra_roots: Vec::new(), keychain: &[], keyring: &[], kwallet: &[], layout: ChromiumLayout::Standard }
 }
 
 fn push_firefox_defs(out: &mut Vec<Definition>, base: &Path, specs: &[(&'static str, &'static str, &[&str])]) {
@@ -116,6 +116,7 @@ fn push_electron_defs(out: &mut Vec<Definition>, fallback_base: &Path) {
             name,
             engine: BrowserEngineKind::Chromium,
             root: electron_root(app_id, fallback_base),
+            extra_roots: Vec::new(),
             #[cfg(target_os = "macos")]
             keychain: super::electron::macos_keychain_candidates(channel),
             #[cfg(not(target_os = "macos"))]
@@ -219,6 +220,7 @@ fn definitions() -> Vec<Definition> {
     let config = std::env::var_os("XDG_CONFIG_HOME")
         .filter(|s| !s.is_empty())
         .map(PathBuf::from)
+        .filter(|p| p.is_absolute())
         .unwrap_or_else(|| home.join(".config"));
     let chromium: &[UnixChromiumSpec] = &[
         ("chrome", "Google Chrome", &["google-chrome"], &["chrome"], &[("Chrome Keys", "Chrome Safe Storage")], ChromiumLayout::Standard),
@@ -239,9 +241,17 @@ fn definitions() -> Vec<Definition> {
         })
         .collect();
     push_electron_defs(&mut out, &config);
+    let flatpak = join_rel(&home, &[".var", "app", "org.mozilla.firefox"]);
+    out.push(Definition {
+        extra_roots: vec![join_rel(&home, &[".mozilla", "firefox"])],
+        ..base_def("firefox", "Firefox", BrowserEngineKind::Firefox, join_rel(&config, &["mozilla", "firefox"]))
+    });
+    out.push(base_def("firefox-snap", "Firefox (Snap)", BrowserEngineKind::Firefox, join_rel(&home, &["snap", "firefox", "common", ".mozilla", "firefox"])));
+    out.push(Definition {
+        extra_roots: vec![join_rel(&flatpak, &[".mozilla", "firefox"])],
+        ..base_def("firefox-flatpak", "Firefox (Flatpak)", BrowserEngineKind::Firefox, join_rel(&flatpak, &["config", "mozilla", "firefox"]))
+    });
     push_firefox_defs(&mut out, &home, &[
-        ("firefox", "Firefox", &[".mozilla", "firefox"]),
-        ("firefox-snap", "Firefox (Snap)", &["snap", "firefox", "common", ".mozilla", "firefox"]),
         ("zen", "Zen", &[".zen"]),
         ("librewolf", "LibreWolf", &[".librewolf"]),
         ("floorp", "Floorp", &[".floorp"]),
@@ -457,23 +467,14 @@ fn locate_profiles(def: &Definition) -> Vec<LocatedProfile> {
             }]
         }
         BrowserEngineKind::Firefox => {
-            let Ok(bytes) = read_regular_bounded(&def.root.join("profiles.ini"), MAX_PROFILES_INI_BYTES) else {
-                return Vec::new();
-            };
-            let Ok(ini) = String::from_utf8(bytes) else {
-                return Vec::new();
-            };
-            firefox_profiles(&def.root, &ini)
+            let mut roots = Vec::with_capacity(1 + def.extra_roots.len());
+            roots.push(def.root.clone());
+            roots.extend(def.extra_roots.iter().cloned());
+            firefox_profiles_in_roots(&roots)
                 .into_iter()
-                .filter_map(|p| {
+                .map(|p| {
                     let db = p.directory.join("cookies.sqlite");
-                    db.is_file().then(|| LocatedProfile {
-                        used_ms: modified_ms(&db),
-                        id: p.id,
-                        name: p.name,
-                        directory: p.directory,
-                        database: db,
-                    })
+                    LocatedProfile { used_ms: modified_ms(&db), id: p.id, name: p.name, directory: p.directory, database: db }
                 })
                 .collect()
         }
@@ -581,7 +582,8 @@ struct LocalStateOsCrypt {
 
 fn read_local_state(root: &Path) -> Option<LocalState> {
     let bytes = read_regular_bounded(&root.join("Local State"), MAX_LOCAL_STATE_BYTES).ok()?;
-    serde_json::from_slice(&bytes).ok()
+    let text = std::str::from_utf8(&bytes).ok()?;
+    serde_json::from_str(text).ok()
 }
 
 fn local_state_profiles(root: &Path) -> BTreeMap<String, String> {

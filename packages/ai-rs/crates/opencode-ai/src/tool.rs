@@ -157,7 +157,13 @@ pub(crate) struct PendingCall {
 }
 
 type ToolExecFn = Arc<
-    dyn Fn(Value, ToolExecuteContext) -> BoxFuture<'static, Result<ToolResultValue>> + Send + Sync,
+    dyn Fn(
+            Value,
+            ToolExecuteContext,
+            Option<RawModelOutputFn>,
+        ) -> BoxFuture<'static, Result<ToolResultValue>>
+        + Send
+        + Sync,
 >;
 
 type RawExecFn = Arc<
@@ -197,9 +203,11 @@ fn validate_freeform(schema: &Value, freeform: &Freeform) -> Result<()> {
     if probe.freeform_field().is_some() {
         return Ok(());
     }
-    Err(AiError::invalid_request(
-        "A freeform tool needs exactly one required string parameter",
-    ))
+    let message = match freeform.field_name() {
+        None => "A freeform tool needs exactly one parameter, a required string".to_owned(),
+        Some(field) => format!("A freeform tool's `{field}` parameter must be a required string"),
+    };
+    Err(AiError::invalid_request(message))
 }
 
 fn project_content(content: Vec<ToolResultContentPart>) -> ToolResultValue {
@@ -231,7 +239,6 @@ fn try_as_tool_result_value(value: &Value) -> Option<ToolResultValue> {
 pub struct Tool {
     definition: ToolDefinition,
     executor: Option<ToolExecFn>,
-    raw_handler: Option<RawExecFn>,
     raw_to_model_output: Option<RawModelOutputFn>,
 }
 
@@ -276,10 +283,12 @@ impl Tool {
         definition.is_async = handler.is_async();
         let tool_name = definition.name.clone();
         let handler = Arc::new(handler);
-        let executor: ToolExecFn = Arc::new(move |raw_input, ctx| {
+        let executor: ToolExecFn = Arc::new(move |raw_input, ctx, raw_projector| {
             let handler = handler.clone();
             let tool_name = tool_name.clone();
             Box::pin(async move {
+                let id = ctx.id.clone();
+                let raw_copy = raw_projector.is_some().then(|| raw_input.clone());
                 let decoded: H::Input = match serde_json::from_value(raw_input) {
                     Ok(v) => v,
                     Err(err) => {
@@ -297,6 +306,9 @@ impl Tool {
                                 None,
                             )
                         })?;
+                        if let (Some(project), Some(raw)) = (&raw_projector, &raw_copy) {
+                            return Ok(project_content(project(&id, raw, &encoded)));
+                        }
                         Ok(ToolResultValue::default_for(encoded))
                     }
                     Err(failure) => Ok(ToolResultValue::error(failure.message)),
@@ -306,7 +318,6 @@ impl Tool {
         Self {
             definition,
             executor: Some(executor),
-            raw_handler: None,
             raw_to_model_output: None,
         }
     }
@@ -320,7 +331,6 @@ impl Tool {
         Self {
             definition: ToolDefinition::new(name, description, input_schema),
             executor: None,
-            raw_handler: None,
             raw_to_model_output: None,
         }
     }
@@ -331,8 +341,26 @@ impl Tool {
         F: Fn(Value, ToolExecuteContext) -> Fut + Send + Sync + 'static,
         Fut: Future<Output = std::result::Result<Value, ToolFailure>> + Send + 'static,
     {
-        self.raw_handler = Some(Arc::new(move |input, ctx| Box::pin(execute(input, ctx))));
-        self.rebuild_raw_executor();
+        let handler: RawExecFn = Arc::new(move |input, ctx| Box::pin(execute(input, ctx)));
+        self.executor = Some(Arc::new(move |raw_input, ctx, raw_projector| {
+            let handler = handler.clone();
+            Box::pin(async move {
+                let id = ctx.id.clone();
+                let raw_copy = raw_projector.is_some().then(|| raw_input.clone());
+                match handler(raw_input, ctx).await {
+                    Ok(value) => {
+                        if let (Some(project), Some(raw)) = (&raw_projector, &raw_copy) {
+                            return Ok(project_content(project(&id, raw, &value)));
+                        }
+                        if let Some(direct) = try_as_tool_result_value(&value) {
+                            return Ok(direct);
+                        }
+                        Ok(ToolResultValue::default_for(value))
+                    }
+                    Err(failure) => Ok(ToolResultValue::error(failure.message)),
+                }
+            })
+        }));
         self
     }
 
@@ -342,15 +370,18 @@ impl Tool {
         self
     }
 
-    /// Attach a custom `to_model_output` projection on a raw tool.
+    /// Attach a custom `to_model_output` projection receiving `(call_id, input, output)` as JSON
+    /// values.
+    ///
+    /// Applies to raw, typed, and [`Tool::from_handler`] tools, replacing any previously attached
+    /// projection (including one set via [`TypedToolExecutor::to_model_output`]). `input` is the
+    /// raw JSON [`Value`] from the tool call; use [`TypedToolExecutor::to_model_output`] when you
+    /// need the decoded `I` with serde defaults applied.
     pub fn to_model_output(
         mut self,
         project: impl Fn(&str, &Value, &Value) -> Vec<ToolResultContentPart> + Send + Sync + 'static,
     ) -> Self {
         self.raw_to_model_output = Some(Arc::new(project));
-        if self.raw_handler.is_some() {
-            self.rebuild_raw_executor();
-        }
         self
     }
 
@@ -386,34 +417,6 @@ impl Tool {
     /// Return whether executable.
     pub fn is_executable(&self) -> bool {
         self.executor.is_some()
-    }
-
-    fn rebuild_raw_executor(&mut self) {
-        let Some(handler) = self.raw_handler.clone() else {
-            return;
-        };
-        let projector = self.raw_to_model_output.clone();
-
-        self.executor = Some(Arc::new(move |raw_input, ctx| {
-            let handler = handler.clone();
-            let projector = projector.clone();
-            Box::pin(async move {
-                let id = ctx.id.clone();
-                match handler(raw_input.clone(), ctx).await {
-                    Ok(value) => {
-                        if let Some(project) = &projector {
-                            let content = project(&id, &raw_input, &value);
-                            return Ok(project_content(content));
-                        }
-                        if let Some(direct) = try_as_tool_result_value(&value) {
-                            return Ok(direct);
-                        }
-                        Ok(ToolResultValue::default_for(value))
-                    }
-                    Err(failure) => Ok(ToolResultValue::error(failure.message)),
-                }
-            })
-        }));
     }
 }
 
@@ -454,7 +457,7 @@ where
         self
     }
 
-    /// Configure [`Freeform`] wire encoding, validating that the input schema has a single
+    /// Configure [`Freeform`] wire encoding, validating that the input schema has a matching
     /// required string parameter.
     pub fn freeform(mut self, freeform: Freeform) -> Result<Self> {
         validate_freeform(&self.definition.input_schema, &freeform)?;
@@ -503,7 +506,6 @@ where
         Tool {
             definition: self.definition,
             executor: None,
-            raw_handler: None,
             raw_to_model_output: None,
         }
     }
@@ -570,18 +572,15 @@ where
         let execute = self.execute;
         let validator = self.output_validator;
         let projector = self.to_model_output;
-        let executor: ToolExecFn = Arc::new(move |raw_input, ctx| {
+        let executor: ToolExecFn = Arc::new(move |raw_input, ctx, raw_projector| {
             let execute = execute.clone();
             let validator = validator.clone();
             let projector = projector.clone();
             let tool_name = tool_name.clone();
             Box::pin(async move {
                 let id = ctx.id.clone();
-                let raw_copy = if projector.is_some() {
-                    Some(raw_input.clone())
-                } else {
-                    None
-                };
+                let mut raw_copy =
+                    (projector.is_some() || raw_projector.is_some()).then(|| raw_input.clone());
                 let decoded: I = match serde_json::from_value(raw_input) {
                     Ok(v) => v,
                     Err(err) => {
@@ -602,7 +601,8 @@ where
                                 None,
                             ));
                         }
-                        if let (Some(project), Some(raw)) = (&projector, raw_copy)
+                        if raw_projector.is_none()
+                            && let (Some(project), Some(raw)) = (&projector, raw_copy.take())
                             && let Ok(input) = serde_json::from_value::<I>(raw)
                         {
                             let content = project(ToolModelOutputInput { id, input, output });
@@ -617,6 +617,9 @@ where
                                 None,
                             )
                         })?;
+                        if let (Some(project), Some(raw)) = (&raw_projector, &raw_copy) {
+                            return Ok(project_content(project(&id, raw, &encoded)));
+                        }
                         Ok(ToolResultValue::default_for(encoded))
                     }
                     Err(failure) => Ok(ToolResultValue::error(failure.message)),
@@ -627,7 +630,6 @@ where
         Tool {
             definition: self.definition,
             executor: Some(executor),
-            raw_handler: None,
             raw_to_model_output: None,
         }
     }
@@ -716,7 +718,7 @@ impl ToolRuntime {
             name: call.name.clone(),
             namespace: call.namespace.clone(),
         };
-        let value = executor(call.input.clone(), ctx).await?;
+        let value = executor(call.input.clone(), ctx, tool.raw_to_model_output.clone()).await?;
         Ok(make_dispatch_result(call, value))
     }
 

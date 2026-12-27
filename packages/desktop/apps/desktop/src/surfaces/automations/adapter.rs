@@ -1,5 +1,7 @@
 //! Desktop host adapter implementing [`AutomationsHost`] and [`Feature<App>`] for Automations.
 
+#![deny(unsafe_code)]
+
 use opencode_kernel::{CommandEntry, Feature, KernelBuilder, OverlayRegistration, Slot};
 use opencode_kit::model::SessionInfo;
 use opencode_kit::servers::ServerKey;
@@ -282,10 +284,19 @@ impl Feature<App> for AutomationsFeature {
             #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
             split::init_eager(s);
             #[cfg(all(target_arch = "wasm32", not(rune_wasm_split)))]
-            panels_split::install_eager();
+            {
+                panels_split::install_eager();
+                crate::surfaces::code_view::install_eager();
+            }
         });
         #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
-        builder.add_setup("panel_chrome.waker", panels_split::setup_waker);
+        {
+            builder.add_setup("panel_chrome.waker", panels_split::setup_waker);
+            builder.add_setup("workspace_diff.waker", crate::surfaces::code_view::setup_waker);
+            builder.add_close("workspace_diff.close", crate::surfaces::code_view::on_close);
+            builder.add_setup("workspace_file.waker", crate::surfaces::code_view::setup_file_waker);
+            builder.add_close("workspace_file.close", crate::surfaces::code_view::on_file_close);
+        }
         builder.add_command(
             CommandEntry::<App>::from_key(
                 "automations.open",

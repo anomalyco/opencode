@@ -6,7 +6,7 @@ use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::rc::Rc;
 
-use opencode_kit::client_mcp::{McpCall, McpResult};
+use opencode_kit::client_mcp::{McpCall, McpResult, McpTool};
 use opencode_plugin_runtime::js::{
     Data, HostCtx, JsError, JsFn, JsResult, Val, arg_opt_str, arg_u64, arg_val, json_to_data, map,
 };
@@ -15,9 +15,10 @@ use rustc_hash::FxHashMap;
 use crate::plugin_host::{LiveVm, runtime::engine};
 
 mod key;
+pub(crate) use key::{is_slash_only_spec, slash_only_ids};
 pub use key::{key, panel_key, takes_chord};
 
-mod menus;
+pub(in crate::plugin_host) mod menus;
 pub use menus::{
     hover_menu_item, link_handler_exists, menu_items,
     message_menu_items, panel_menu_items, run_menu_item, run_message_menu_item,
@@ -74,6 +75,7 @@ pub struct Cmd {
     pub order: Option<i64>,
     pub section: Option<Section>,
     pub hidden: bool,
+    pub slash_only: bool,
     /// `follows`: the command whose keybind it shares.
     pub follows: Option<&'static str>,
     /// Among the palette's opening rows (`featured`, `palette.ts:160-165`).
@@ -85,11 +87,10 @@ pub struct Cmd {
 
 /// Every plugin command, offered here or not.
 pub fn all(app: &App) -> Vec<Cmd> {
-    let listed: Vec<_> = app
-        .plugins
-        .listed()
-        .flat_map(|(i, p)| p.half.contribs.borrow().commands.iter().map(|c| (i, c.key, c.spec.clone(), c.f("enabled").cloned(), c.f("hidden").cloned())).collect::<Vec<_>>())
-        .collect();
+    let mut listed = Vec::new();
+    for (i, p) in app.plugins.listed() {
+        listed.extend(p.half.contribs.borrow().commands.iter().map(|c| (i, c.key, c.spec.clone(), c.f("enabled").cloned(), c.f("hidden").cloned())));
+    }
     #[cfg_attr(not(target_arch = "wasm32"), allow(unused_mut))]
     let mut out: Vec<Cmd> = listed
         .into_iter()
@@ -99,10 +100,11 @@ pub fn all(app: &App) -> Vec<Cmd> {
             description: intern(s.description.as_deref().unwrap_or_default()),
             slash: s.slash.as_ref().map(|sl| intern(sl.name.trim_start_matches('/'))),
             slash_args: s.slash.as_ref().is_some_and(|sl| sl.arguments == Some(true)),
-            keybind: s.bind.as_deref().and_then(|b| b.parse::<Keybind>().ok()).filter(|k| !k.chords().is_empty()),
+            keybind: s.bind.as_deref().and_then(key::parse_cached_bind),
             order: s.order,
             section: s.section.map(section),
             hidden: flag(app, i, key, "hidden", hidden.as_ref(), s.hidden, false),
+            slash_only: is_slash_only_spec(&s, hidden.is_some()),
             follows: s.follows.as_deref().map(intern),
             featured: s.featured == Some(true),
             editable: s.editable == Some(true),
@@ -145,6 +147,31 @@ pub use super::command_flags::section;
 /// Whether a command is offered now.
 pub fn offered(app: &App, c: &Cmd) -> bool {
     c.enabled && (!c.needs_session || app.active_session_id().is_some())
+}
+
+/// Whether plugin command `id` is offered now, matching `all(app)` without building other commands.
+fn is_command_offered(app: &App, id: &str) -> bool {
+    let (has_session, mut candidates) = (app.active_session_id().is_some(), Vec::new());
+    #[cfg(target_arch = "wasm32")] let mut owned_by_listed = false;
+    for (i, p) in app.plugins.listed() {
+        for c in &p.half.contribs.borrow().commands {
+            if c.key != id { continue; }
+            #[cfg(target_arch = "wasm32")] { owned_by_listed = true; }
+            if c.spec.requires_session == Some(true) && !has_session { continue; }
+            match (c.f("enabled"), p.tier == Tier::Bundled && matches!(p.life, Life::Dormant)) {
+                (None, false) => if c.spec.enabled != Some(false) { return true; },
+                (f, _) => candidates.push((i, c.key, c.spec.enabled, f.cloned())),
+            }
+        }
+    }
+    // All `contribs` borrows are dropped before evaluating `enabled` flags.
+    for (i, key, enabled, f) in candidates { if flag(app, i, key, "enabled", f.as_ref(), enabled, true) { return true; } }
+    #[cfg(target_arch = "wasm32")] if !owned_by_listed && app.plugins.list.iter().any(|p| matches!(p.life, Life::Loading)) {
+        let mut loading = Vec::new();
+        crate::plugin_host::runtime::psbc_web::extend_loading_commands(app, &mut loading);
+        return loading.iter().any(|c| c.id == id && offered(app, c));
+    }
+    false
 }
 
 /// Outcome of dispatching a plugin command or slash command.
@@ -193,9 +220,7 @@ pub(in crate::plugin_host) fn run_with_on_ran(
     crate::plugin_host::runtime::boot::adopt_later_for_command(app, id);
     dormant::wake_owners(app, |c| c.commands.iter().any(|c| c.key == id));
     #[cfg(target_arch = "wasm32")] if crate::plugin_host::runtime::psbc_web::queue_command_if_loading(app, wake_owner, id, input, restore_input, &mut on_ran) { return SlashRun::Queued; }
-    if !all(app).iter().any(|c| c.id == id && offered(app, c)) {
-        return SlashRun::NotHandled;
-    }
+    if !is_command_offered(app, id) { return SlashRun::NotHandled; }
     let Some((i, f)) = app.plugins.running().find_map(|(i, p)| Some((i, p.half.contribs.borrow().commands.iter().find(|c| c.key == id)?.f("run")?.clone()))) else {
         return SlashRun::NotHandled;
     };
@@ -493,16 +518,20 @@ pub fn run_code_block_action(app: &mut App, key: &str, code: &str, language: &st
     }
 }
 
-/// Plugin MCP tools, window and app halves', as `(name, description, input schema)`.
-pub fn mcp_tools(app: &App) -> Vec<(String, String, serde_json::Value)> {
-    let window = app.plugins.listed().flat_map(|(_, p)| tools(&p.half.contribs.borrow()));
-    let app_tools = app_half::each(|a| Some(tools(&a.half.contribs.borrow()))).into_iter().flatten();
-    let dormant = dormant::each_app_half(|_, c| Some(tools(c))).into_iter().flatten();
-    window.chain(app_tools).chain(dormant).collect()
+/// Plugin MCP tools, window and app halves', built directly as [`McpTool`].
+pub fn mcp_tools(app: &App, cap: usize) -> Vec<McpTool> {
+    let mut out = Vec::with_capacity(cap);
+    for (_, p) in app.plugins.listed() { push_tools(&p.half.contribs.borrow(), &mut out); }
+    let _ = app_half::each(|a| { push_tools(&a.half.contribs.borrow(), &mut out); None::<()> });
+    let _ = dormant::each_app_half(|_, c| { push_tools(c, &mut out); None::<()> });
+    out
 }
 
-fn tools(contribs: &plugin::Contribs) -> Vec<(String, String, serde_json::Value)> {
-    contribs.mcp_tools.iter().map(|c| (c.spec.name.clone(), c.spec.description.clone(), serde_json::Value::Object(c.spec.input_schema.clone().into_iter().collect()))).collect()
+fn push_tools(contribs: &plugin::Contribs, out: &mut Vec<McpTool>) {
+    for c in &contribs.mcp_tools {
+        let schema = serde_json::Value::Object(c.spec.input_schema.iter().map(|(k, v)| (k.clone(), v.clone())).collect());
+        out.push(McpTool::new(c.spec.name.clone(), c.spec.description.clone(), schema));
+    }
 }
 
 /// Runs plugin MCP tool `call.name` routed to session `session` (in `directory`) as a task,
@@ -559,6 +588,7 @@ pub(crate) fn replace_menubar_enabled_cache(entries: HashMap<&'static str, bool>
 }
 
 /// One plugin-contributed app menu bar item with evaluated dynamic `enabled` state.
+#[cfg(not(target_arch = "wasm32"))]
 #[derive(Clone, Debug)]
 pub struct MenubarRow {
     pub key: &'static str,
@@ -570,6 +600,7 @@ pub struct MenubarRow {
     pub bind: Option<String>,
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn menubar_row(key: &'static str, s: &opencode_plugin_spec::MenubarItemSpec, enabled: bool) -> MenubarRow {
     // Check for Updates… names the updater's discrete phase: Downloading Update…, Restart to Update.
     // Beta keeps its check-only item (`run_menubar`), so its words stay Check for Updates….
@@ -596,6 +627,7 @@ pub(crate) fn eval_menubar_enabled(app: Option<&App>, script: &dyn LiveVm, key: 
 
 /// App menu items plugin app halves add, evaluating dynamic `enabled` predicates on live halves
 /// inside `cx::enter(app, ...)` when `app` is available.
+#[cfg(not(target_arch = "wasm32"))]
 pub fn menubar_items_in(app: Option<&App>) -> Vec<MenubarRow> {
     let updater_on = crate::updater::shared_enabled();
     let running = app_half::each(|a| {
@@ -608,6 +640,7 @@ pub fn menubar_items_in(app: Option<&App>) -> Vec<MenubarRow> {
     running.chain(dormant).collect()
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 pub fn run_menubar(app: &mut App, key: &str, tx: &mut Tx) -> bool {
     if key == "updater.check" && services::app::channel() != opencode_plugin_spec::Channel::Beta {
         crate::updater::run_menu(app);
@@ -667,20 +700,77 @@ pub struct SlashCommand {
     pub description: &'static str,
     /// `/name ` waits for its words rather than running when picked.
     pub args: bool,
+    /// Default first chord (lowest `(order, index)` listed match, or loading fallback on `wasm32`),
+    /// resolved via `PARSED_BINDS` without applying static binds or user overrides.
+    pub default_chord: Option<rune::Chord>,
+}
+
+struct SlashCandidate {
+    plugin_idx: usize,
+    instance_id: u64,
+    cmd: SlashCommand,
+    enabled: Option<bool>,
+    enabled_fn: Option<JsFn>,
 }
 
 pub fn slash_commands(app: &App) -> Vec<SlashCommand> {
-    all(app).into_iter().filter(|c| offered(app, c)).filter_map(|c| Some(SlashCommand { id: c.id, name: c.slash?, title: c.title, description: c.description, args: c.slash_args })).collect()
+    let has_session = app.active_session_id().is_some();
+    let mut candidates: Vec<SlashCandidate> = Vec::new();
+    for (plugin_idx, p) in app.plugins.listed() {
+        let (instance_id, dormant_bundled) = (p.half.instance_id, p.tier == Tier::Bundled && matches!(p.life, Life::Dormant));
+        let contribs = p.half.contribs.borrow();
+        for c in &contribs.commands {
+            let Some(sl) = &c.spec.slash else { continue };
+            if c.spec.requires_session == Some(true) && !has_session { continue; }
+            let enabled_fn = c.f("enabled");
+            if enabled_fn.is_none() && c.spec.enabled == Some(false) && !dormant_bundled { continue; }
+            candidates.push(SlashCandidate {
+                plugin_idx, instance_id, enabled: c.spec.enabled, enabled_fn: enabled_fn.cloned(),
+                cmd: SlashCommand {
+                    id: c.key, name: intern(sl.name.trim_start_matches('/')), title: intern(&c.spec.title),
+                    description: intern(c.spec.description.as_deref().unwrap_or_default()),
+                    args: sl.arguments == Some(true), default_chord: None,
+                },
+            });
+        }
+    }
+    // All `contribs` borrows are dropped before evaluating `enabled` flags.
+    let mut out: Vec<SlashCommand> = Vec::with_capacity(candidates.len());
+    for c in candidates {
+        if app.plugins.list.get(c.plugin_idx).is_none_or(|p| p.half.instance_id != c.instance_id) { continue; }
+        if flag(app, c.plugin_idx, c.cmd.id, "enabled", c.enabled_fn.as_ref(), c.enabled, true) { out.push(c.cmd); }
+    }
+    if !out.is_empty() { key::resolve_listed_chords(app, &mut out); }
+    #[cfg(target_arch = "wasm32")]
+    if app.plugins.list.iter().any(|p| matches!(p.life, Life::Loading)) {
+        let mut loading: Vec<Cmd> = Vec::new();
+        crate::plugin_host::runtime::psbc_web::extend_loading_commands(app, &mut loading);
+        let mut listed_ids: Option<std::collections::HashSet<&'static str>> = None;
+        for c in loading {
+            let Some(name) = c.slash else { continue };
+            if !offered(app, &c) { continue; }
+            if listed_ids.get_or_insert_with(|| {
+                let mut set = std::collections::HashSet::new();
+                for (_, p) in app.plugins.listed() { set.extend(p.half.contribs.borrow().commands.iter().map(|l| l.key)); }
+                set
+            }).contains(c.id) { continue; }
+            let default_chord = c.keybind.as_ref().and_then(|k| k.chords().first().copied());
+            out.push(SlashCommand { id: c.id, name, title: c.title, description: c.description, args: c.slash_args, default_chord });
+        }
+    }
+    out
 }
 
 /// The plugins' commands with their optional palette order: the ones offered now (`only_offered`),
 /// or every one, as Settings › Shortcuts lists them. Hidden ones come too, marked: the palette
-/// leaves them out.
+/// leaves them out, and Settings › Shortcuts skips statically hidden argument-taking slash-only
+/// commands with no default binding.
 pub fn commands(app: &App, only_offered: bool) -> Vec<(Option<i64>, crate::commands::Command)> {
     all(app)
         .into_iter()
         .filter(|c| !only_offered || offered(app, c))
         .map(|c| {
+            let slash_only = c.slash_only && c.keybind.is_none() && c.follows.is_none();
             (c.order, crate::commands::Command {
                 id: c.id,
                 title: c.title,
@@ -692,6 +782,7 @@ pub fn commands(app: &App, only_offered: bool) -> Vec<(Option<i64>, crate::comma
                 keybind: c.keybind,
                 section: c.section,
                 hidden: c.hidden,
+                slash_only,
                 follows: c.follows,
                 featured: c.featured,
                 run: crate::commands::Run::Plugin(c.id),

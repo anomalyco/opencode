@@ -1,16 +1,14 @@
 //! State, list derivation, and row actions for the model preset menu
 //! (`packages/app/src/providers/models/preset-menu.tsx`, `opencode#69456`).
 
-use std::collections::hash_map::Entry as MapEntry;
-
 use opencode_kit::model::{Model, ModelRef};
 use rustc_hash::{FxHashMap, FxHashSet};
 
 use super::actions::ops;
 use super::free::{free_row, is_free_model};
 use super::{
-    Offer, OfferFilter, PRESET_SLOTS, Preset, account_name, account_of_str, offer_of, offer_query,
-    provider_display_name, speed_for, speed_query,
+    Offer, OfferFilter, Preset, account_name, account_of_str, offer_of, offer_query,
+    speed_for, speed_query,
 };
 use crate::{PickerHost, Pickers, search};
 
@@ -98,14 +96,25 @@ impl Row<'_> {
     }
 }
 
+#[derive(Clone, Copy)]
+pub enum Heading<'a> {
+    Favorites,
+    Recent,
+    Account(&'a str),
+}
+
+impl Heading<'_> {
+    // Console and Free describe who pays, not which provider serves a model.
+    pub(super) fn names_provider(self) -> bool {
+        matches!(self, Self::Account(id) if !matches!(id, "console" | "free"))
+    }
+}
+
 pub enum Entry<'a> {
-    Row {
-        row: Row<'a>,
-        number: Option<usize>,
-        host: Option<String>,
-    },
-    Heading {
+    Section {
+        heading: Heading<'a>,
         label: String,
+        rows: Vec<Row<'a>>,
     },
     Found {
         speed: String,
@@ -409,40 +418,24 @@ fn offers_list<'a>(pk: &'a Pickers, valid: &[ValidPreset<'a>]) -> Vec<OfferEntry
 }
 
 pub(super) fn group_rows<'a>(pk: &Pickers, rows: Vec<Row<'a>>) -> Vec<Entry<'a>> {
-    let total = rows.len();
     let mut index: FxHashMap<&'a str, usize> = FxHashMap::default();
-    let mut groups: Vec<(Vec<Row<'a>>, &'a str, bool)> = Vec::new();
+    let mut groups: Vec<Vec<Row<'a>>> = Vec::new();
     for row in rows {
         let acc = model_account_str(pk, row.model);
-        let provider = row.model.provider();
-        match index.entry(acc) {
-            MapEntry::Occupied(entry) => {
-                let (bucket, first_provider, mixed) = &mut groups[*entry.get()];
-                if provider != *first_provider {
-                    *mixed = true;
-                }
-                bucket.push(row);
-            }
-            MapEntry::Vacant(entry) => {
-                entry.insert(groups.len());
-                groups.push((vec![row], provider, false));
-            }
-        }
+        let slot = index.entry(acc).or_insert_with(|| {
+            groups.push(Vec::new());
+            groups.len() - 1
+        });
+        groups[*slot].push(row);
     }
-    let mut out = Vec::with_capacity(total + groups.len());
-    for (group, _, mixed) in groups {
-        if let Some(first) = group.first() {
-            out.push(Entry::Heading {
-                label: model_account_name(pk, first.model),
-            });
-        }
-        for row in group {
-            let host = mixed
-                .then(|| provider_display_name(&row.model.group, integration_of(pk, row.model)));
-            out.push(Entry::Row { row, number: None, host });
-        }
-    }
-    out
+    groups.into_iter().filter_map(|rows| {
+        let model = rows.first()?.model;
+        Some(Entry::Section {
+            heading: Heading::Account(model_account_str(pk, model)),
+            label: model_account_name(pk, model),
+            rows,
+        })
+    }).collect()
 }
 
 /// Keep direct matches, including reordered terms, ahead of loose matches.
@@ -452,24 +445,6 @@ fn keep_named<T>(hits: Vec<(T, bool)>) -> Vec<T> {
     hits.into_iter()
         .filter(|(_, named)| *named || !any_named)
         .map(|(hit, _)| hit)
-        .collect()
-}
-
-pub(super) fn number_rows(entries: Vec<Entry<'_>>) -> Vec<Entry<'_>> {
-    let mut slot = 0usize;
-    entries
-        .into_iter()
-        .map(|entry| match entry {
-            Entry::Row { row, host, .. } => {
-                slot += 1;
-                Entry::Row {
-                    row,
-                    number: (slot <= PRESET_SLOTS).then_some(slot),
-                    host,
-                }
-            }
-            other => other,
-        })
         .collect()
 }
 
@@ -643,7 +618,7 @@ pub(super) fn entries_inner<'a>(
                 free: filter == OfferFilter::Free,
                 count,
             }];
-            out.extend(number_rows(group_rows(pk, sorted_hits)));
+            out.extend(group_rows(pk, sorted_hits));
             return out;
         }
 
@@ -714,7 +689,7 @@ pub(super) fn entries_inner<'a>(
             )
         };
         let speed_count = hits.iter().filter(|r| r.preset.speed.is_some()).count();
-        let rows = number_rows(group_rows(pk, hits));
+        let rows = group_rows(pk, hits);
         if let Some(ids) = asked_speeds {
             let mut out = vec![Entry::Found {
                 speed: ids[0].to_owned(),
@@ -735,14 +710,20 @@ pub fn entries<'a, S: PickerHost>(s: &'a S) -> Vec<Entry<'a>> {
     ops::entries(s)
 }
 
+impl<'a> Entry<'a> {
+    pub(super) fn rows(&self) -> &[Row<'a>] {
+        match self {
+            Self::Section { rows, .. } => rows,
+            Self::Found { .. } | Self::Offered { .. } => &[],
+        }
+    }
+}
+
 pub(super) fn rows_from_entries<'a>(entries: Vec<Entry<'a>>) -> Vec<Row<'a>> {
-    entries
-        .into_iter()
-        .filter_map(|e| match e {
-            Entry::Row { row, .. } => Some(row),
-            _ => None,
-        })
-        .collect()
+    entries.into_iter().flat_map(|entry| match entry {
+        Entry::Section { rows, .. } => rows,
+        Entry::Found { .. } | Entry::Offered { .. } => Vec::new(),
+    }).collect()
 }
 
 #[inline]
@@ -752,18 +733,12 @@ pub fn rows<S: PickerHost>(s: &S) -> Vec<Row<'_>> {
 
 #[inline(never)]
 pub(super) fn active_row_in<'a, 'b>(entries: &'a [Entry<'b>], wanted: &str) -> Option<&'a Row<'b>> {
-    let mut first = None;
-    for entry in entries {
-        if let Entry::Row { row, .. } = entry {
-            if row.id == wanted {
-                return Some(row);
-            }
-            if first.is_none() {
-                first = Some(row);
-            }
-        }
+    let mut rows = entries.iter().flat_map(Entry::rows);
+    let first = rows.next()?;
+    if first.id == wanted || wanted.is_empty() {
+        return Some(first);
     }
-    first
+    rows.find(|row| row.id == wanted).or(Some(first))
 }
 
 #[inline]

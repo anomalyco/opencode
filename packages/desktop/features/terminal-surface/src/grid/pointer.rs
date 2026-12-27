@@ -1,14 +1,12 @@
 //! Non-generic viewport pointer, drag, wheel, scrollbar, and quote handlers with thin `El`
 //! callback adapters.
 
-use opencode_ui::keymap::{logo_held, modifier_label};
+use opencode_ui::keymap::logo_held;
 use rune::{
-    Anim, Cursor, Drag, El, KeyEvent, Phase, PointerButton, PointerEvent, RegionToken, Spring,
-    TextStyle, Transition, Tx, WakeKey, WheelEvent, el, icon, row, text,
+    Cursor, Drag, El, KeyEvent, Phase, PointerButton, PointerEvent, RegionToken, Tx, WakeKey,
+    WheelEvent, el,
 };
-use opencode_ui::style::composer_fill;
-use opencode_ui::palette::{Elevate as _, Pal};
-use opencode_ui::style::OUTLINE_QUOTE;
+use opencode_ui::palette::Pal;
 use terminal::{
     GhosttyKey, GridPoint, KeyInput, MouseBtn, MouseInput, MouseKind, ScrollOp, ScrollbarSnapshot,
     SelectionOp,
@@ -18,9 +16,6 @@ use super::{SCROLLBAR_W, edge, hover_cache};
 use crate::memory::WindowWakes;
 use crate::mount::{EdgeScroll, TextDrag};
 use crate::{HoverLink, TerminalPane, TerminalSurfaceHost, links, menu, ops, side_ops};
-
-const INSTANT: Anim = Anim::INSTANT;
-const QUOTE_BUTTON: TextStyle = TextStyle::new(13.0, 530.0).lh(20.0).tracking(-0.04);
 
 /// Unique even ASCII `WakeKey` (`b"trm_edgd"`, LSB `0`) for terminal drag edge-scroll ticks.
 const TERM_EDGE_SCROLL_WAKE_KEY: WakeKey = WakeKey::new(0x7472_6d5f_6564_6764);
@@ -178,16 +173,26 @@ enum DragOutcome {
 
 fn handle_drag(host: &mut dyn TerminalSurfaceHost, input: &ViewportInput, d: &mut Drag, tx: &mut Tx) {
     tx.instant();
-    let (already_focused, row_offset) = ops::terminal_tab_untracked(host, &input.ws_key, &input.tab_id)
-        .map_or((false, 0), |t| (tab_is_already_focused(host, input, t, tx), t.retained.row_offset.get()));
-    let mut needs_outer = !already_focused;
+    let mods = tx.mods();
+    let button = tx.button();
+    let (already_focused, row_offset, reporting) = ops::terminal_tab_untracked(host, &input.ws_key, &input.tab_id)
+        .map_or((false, 0, false), |t| {
+            let report = match d.phase {
+                Phase::Down => input.reports && !mods.shift,
+                Phase::Move | Phase::Up => t.drag.get().reporting_button().is_some(),
+            };
+            (tab_is_already_focused(host, input, t, tx), t.retained.row_offset.get(), report)
+        });
+    // Non-reporting secondary/middle presses (such as opening the context menu) must not queue a
+    // deferred terminal focus claim that steals focus back from the open menu.
+    let mut needs_outer = !already_focused && (button == PointerButton::Primary || reporting);
     if needs_outer {
-        ops::focus_terminal_surface(host);
+        // A press in a split pane's terminal gives that terminal the keyboard, not the
+        // workspace's previously active one (which may be shown in the other pane).
+        ops::select_terminal_tab(host, &input.ws_key, &input.tab_id);
     }
     let (lx, ly, col, row) = input.cell_with_offset(d.x, d.y, row_offset);
-    let mods = tx.mods();
     let primary_mod = links::primary_link_mod(mods, tx.key_platform());
-    let button = tx.button();
     let outcome = {
         let pane = host.terminal_untracked();
         let Some(t) = ops::terminal_tab_untracked(host, &input.ws_key, &input.tab_id) else {
@@ -274,6 +279,34 @@ fn handle_drag(host: &mut dyn TerminalSurfaceHost, input: &ViewportInput, d: &mu
                 t.drag.set(TextDrag::Idle);
             }
             local_outcome(needs_outer, blink_relit)
+        } else if d.touch() && d.clicks == 1 && !mods.shift {
+            // On touch, a single-finger drag scrolls instead of selecting, and clearing an
+            // existing selection waits for a plain tap's release so press-and-hold keeps it
+            // for the context menu (Copy, Quote) and swiping leaves it intact.
+            match d.phase {
+                Phase::Down => {
+                    d.data = 0.0;
+                    t.scroll_px_accum.set(0.0);
+                    t.drag.set(TextDrag::Idle);
+                }
+                Phase::Move => {
+                    let dy = d.dy - d.data;
+                    d.data = d.dy;
+                    let alt_screen = t.session.peek().alt_screen;
+                    scroll_by_px(t, alt_screen, dy, input.cell_h.max(4.0));
+                }
+                Phase::Up => {
+                    t.drag.set(TextDrag::Idle);
+                    if !d.cancelled() && d.data == 0.0 && d.dx.hypot(d.dy) <= 8.0 {
+                        needs_outer |= t.retained.has_rendered_quote_corner();
+                        t.session.select(SelectionOp::Clear);
+                    }
+                }
+            }
+            if t.edge_scroll.take().is_some() {
+                sync_edge_scroll_wake(pane, tx);
+            }
+            local_outcome(needs_outer || (matches!(d.phase, Phase::Up) && !can_retain), blink_relit)
         } else {
             let mut follow_link = false;
             let mut held = false;
@@ -338,7 +371,7 @@ fn handle_drag(host: &mut dyn TerminalSurfaceHost, input: &ViewportInput, d: &mu
                     }
                 }
             }
-            // A drag held at or past the text's top or bottom edge scrolls the terminal
+            // A drag held past the text's top or bottom edge scrolls the terminal
             // ([`poll_edge_scroll`]) until it moves back inside or lets go.
             if held {
                 let dir = edge::edge_dir(d.y - input.origin.1, input.avail_h);
@@ -447,28 +480,30 @@ fn handle_wheel(host: &mut dyn TerminalSurfaceHost, input: &ViewportInput, ev: W
         tx.live_only();
         return true;
     }
-    let accum = t.scroll_px_accum.get() + ev.dy;
+    scroll_by_px(t, snap.alt_screen, ev.dy, step);
+    tx.live_only();
+    true
+}
+
+fn scroll_by_px(t: &crate::TerminalTab, alt_screen: bool, dy: f32, step: f32) {
+    let accum = t.scroll_px_accum.get() + dy;
     let lines = (accum / step).trunc() as isize;
     if lines == 0 {
         t.scroll_px_accum.set(accum);
-        tx.live_only();
-        return true;
+        return;
     }
     t.scroll_px_accum.set(accum - (lines as f32) * step);
     // The alternate screen has no scrollback: a pager or editor that didn't ask for the
     // mouse scrolls by arrow keys (xterm's alternate scroll, `?1007`), as every terminal does.
-    if snap.alt_screen {
+    if alt_screen {
         let key = if lines > 0 { GhosttyKey::ArrowUp } else { GhosttyKey::ArrowDown };
         for _ in 0..lines.unsigned_abs().min(50) {
             t.session.send_key(KeyInput::press(key));
         }
-        tx.live_only();
-        return true;
+        return;
     }
     // Natural scrolling: positive `dy` moves content down, revealing older lines (`-lines`).
     t.session.scroll(ScrollOp::Delta(-lines));
-    tx.live_only();
-    true
 }
 
 fn handle_secondary_press(host: &mut dyn TerminalSurfaceHost, input: &ViewportInput, p: PointerEvent, tx: &mut Tx) {
@@ -655,27 +690,9 @@ fn handle_scrollbar_drag(
     tx.live_only();
 }
 
-fn handle_quote_press(host: &mut dyn TerminalSurfaceHost, ws_key: &str, tab_id: &str, cell: (f32, f32), tx: &mut Tx) {
-    // The button's click opens the quote's comment editor; with Alt held it skips the comment,
-    // as its tooltip says (`quote.tsx`: `skipComment: event.altKey`).
-    let comment = !tx.mods().alt;
-    let (text, place) = {
-        let Some(t) = ops::terminal_tab_mut(host, ws_key, tab_id) else { return };
-        let Some(text) = t.session.selected_text() else { return };
-        // The editor opens beside the rows the quote came from (`quote.tsx`'s anchor): read
-        // where they are before the selection goes.
-        let place = comment.then(|| super::quote::place(&t.session.snapshot(), cell.0, cell.1)).flatten();
-        t.quote_source.set(place.as_ref().map(|(source, _)| *source));
-        t.session.select(SelectionOp::Clear);
-        (text, place.map(|(_, place)| place))
-    };
-    // A selection whose rows can't be read still opens its editor, at the composer.
-    let place = comment.then(|| place.unwrap_or_else(|| super::quote::QuotePlace { bounds: super::VIEWPORT_KEY, origin: super::quote::ORIGIN_KEY, boxes: Vec::new(), single: true }));
-    host.quote_terminal_selection(&text, place, tx);
-}
-
 pub(super) fn attach_viewport_handlers<H: TerminalSurfaceHost + 'static>(outer: El, input: ViewportInput) -> El {
     let key_in = (input.ws_key.clone(), input.tab_id.clone(), input.narrow);
+    let key_up_in = key_in.clone();
     let drag_in = input.clone();
     let wheel_in = input.clone();
     let menu_in = input.clone();
@@ -683,6 +700,7 @@ pub(super) fn attach_viewport_handlers<H: TerminalSurfaceHost + 'static>(outer: 
     let (wk_leave, tid_leave) = (input.ws_key, input.tab_id);
     outer
         .on_key(move |app: &mut H, ev: &KeyEvent, tx: &mut Tx| handle_key(app, &key_in.0, &key_in.1, key_in.2, ev, tx))
+        .on_key_up(move |app: &mut H, ev: &KeyEvent, tx: &mut Tx| side_ops::key_up_terminal_in(app, &key_up_in.0, &key_up_in.1, key_up_in.2, ev, tx))
         .on_drag(move |app: &mut H, d: &mut Drag, tx: &mut Tx| handle_drag(app, &drag_in, d, tx))
         .on_wheel(move |app: &mut H, ev: WheelEvent, tx: &mut Tx| handle_wheel(app, &wheel_in, ev, tx))
         .on_secondary_press_local(move |app: &mut H, p: PointerEvent, tx: &mut Tx| handle_secondary_press(app, &menu_in, p, tx))
@@ -695,7 +713,13 @@ pub(super) fn attach_viewport_handlers<H: TerminalSurfaceHost + 'static>(outer: 
 /// press that starts on the text. Selecting, a double-click's word, Shift+click and Ctrl+click on
 /// a link start here; the viewport keeps its own for presses in its padding.
 pub(super) fn attach_text_drag<H: TerminalSurfaceHost + 'static>(text: El, input: ViewportInput) -> El {
+    let menu_in = input.clone();
+    // Attach the secondary-press handler on the text element itself so Rune does not suppress
+    // touch long-press context menus on an `on_drag` target.
     text.on_drag(move |app: &mut H, d: &mut Drag, tx: &mut Tx| handle_drag(app, &input, d, tx))
+        .on_secondary_press_local(move |app: &mut H, p: PointerEvent, tx: &mut Tx| {
+            handle_secondary_press(app, &menu_in, p, tx);
+        })
 }
 
 pub(super) fn render_scrollbar<H: TerminalSurfaceHost + 'static>(
@@ -735,48 +759,4 @@ fn scrollbar_shell(p: &Pal, track_h: f32, thumb_y: f32, thumb_h: f32) -> El {
                 .fill(p.icon_muted.alpha(0.55))
                 .hover(p.icon.alpha(0.8)),
         )
-}
-
-/// Floating Quote button matching Desktop's `TerminalQuote` toolbar.
-pub(super) fn render_quote_bar<H: TerminalSurfaceHost + 'static>(p: &Pal, ws_key: &str, tab_id: &str, cell: (f32, f32)) -> El {
-    let (wk, tid) = (ws_key.to_owned(), tab_id.to_owned());
-    let button = quote_button_shell(p)
-        .on_press(move |app: &mut H, tx: &mut Tx| handle_quote_press(app, &wk, &tid, cell, tx));
-    quote_toolbar_shell(p, button)
-}
-
-fn quote_button_shell(p: &Pal) -> El {
-    row()
-        .key("quote-add")
-        .role("button")
-        .label_static(opencode_i18n::t!("session.quote.add"))
-        .help(opencode_i18n::t!("session.quote.addWithoutComment"))
-        .help_keys([modifier_label(rune::ChordMod::Alt)])
-        .h(24.0)
-        .px(9.0)
-        .gap(6.0)
-        .center_y()
-        .radius(4.0)
-        .hover(p.hover)
-        .press(p.pressed)
-        .child(icon(&OUTLINE_QUOTE, 16.0).color(p.text))
-        .child(text(opencode_i18n::t!("session.quote.add")).font(QUOTE_BUTTON).color(p.text))
-}
-
-fn quote_toolbar_shell(p: &Pal, button: El) -> El {
-    row()
-        .key("quote-toolbar")
-        .role("toolbar")
-        .label_static(opencode_i18n::t!("session.quote.actions"))
-        .padding(2.0)
-        .gap(2.0)
-        .center_y()
-        .radius(8.0)
-        .fill(composer_fill(p))
-        .elevate(p.raised)
-        .transition(Transition::none())
-        .motion(Spring::NONE)
-        .opacity_motion(INSTANT)
-        .keeps_text_selection()
-        .child(button)
 }

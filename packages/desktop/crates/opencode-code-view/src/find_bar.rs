@@ -21,7 +21,7 @@ pub struct FindBar<S: 'static> {
     pub target: String,
 }
 
-struct FindBarProps<'a> {
+pub(crate) struct FindBarProps<'a> {
     key: &'static str,
     top: f32,
     input: &'a TextEdit,
@@ -30,7 +30,7 @@ struct FindBarProps<'a> {
     spellcheck: bool,
 }
 
-trait FindBarOps {
+pub(crate) trait FindBarOps {
     fn wire_field(&self, field: El) -> El;
     fn wire_step(&self, button: El, forward: bool) -> El;
     fn wire_close(&self, button: El) -> El;
@@ -46,14 +46,24 @@ struct FindBarHooks<S: 'static> {
     target: Rc<str>,
 }
 
-enum FindKeyAction {
+pub(crate) enum FindKeyAction {
     Ignore,
     Close,
     Step(bool),
 }
 
-#[inline(never)]
+#[inline]
 fn classify_find_key(ev: &KeyEvent, tx: &Tx) -> FindKeyAction {
+    #[cfg(target_arch = "wasm32")]
+    {
+        return crate::core_ops::find_bar_classify_key(ev, tx);
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    classify_find_key_impl(ev, tx)
+}
+
+#[inline(never)]
+pub(crate) fn classify_find_key_impl(ev: &KeyEvent, tx: &Tx) -> FindKeyAction {
     if is_bare_escape(ev, tx) {
         return FindKeyAction::Close;
     }
@@ -70,8 +80,19 @@ fn classify_find_key(ev: &KeyEvent, tx: &Tx) -> FindKeyAction {
     }
 }
 
-#[inline(never)]
+#[inline]
 fn focus_find_input(edit: &mut TextEdit, tx: &mut Tx) {
+    #[cfg(target_arch = "wasm32")]
+    {
+        crate::core_ops::find_bar_focus_input(edit, tx);
+        return;
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    focus_find_input_impl(edit, tx);
+}
+
+#[inline(never)]
+pub(crate) fn focus_find_input_impl(edit: &mut TextEdit, tx: &mut Tx) {
     edit.focused = true;
     tx.focus("find-input", false);
 }
@@ -137,8 +158,18 @@ pub fn find_bar<S: 'static>(p: &Pal, input: &TextEdit, count: usize, index: usiz
     find_bar_inner(p, &props, &hooks)
 }
 
-#[inline(never)]
+#[inline]
 fn find_bar_inner(p: &Pal, props: &FindBarProps<'_>, ops: &dyn FindBarOps) -> El {
+    #[cfg(target_arch = "wasm32")]
+    {
+        return crate::core_ops::find_bar_inner(p, props, ops);
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    find_bar_inner_impl(p, props, ops)
+}
+
+#[inline(never)]
+pub(crate) fn find_bar_inner_impl(p: &Pal, props: &FindBarProps<'_>, ops: &dyn FindBarOps) -> El {
     let enabled = props.count > 0;
     let focused = props.input.focused;
     let count_text = (!props.input.text.is_empty()).then(|| {
@@ -166,7 +197,17 @@ fn find_bar_inner(p: &Pal, props: &FindBarProps<'_>, ops: &dyn FindBarOps) -> El
 ///
 /// Keeps `find-host` mounted whether `bar` is open or closed so toggling Find never changes
 /// `content`'s ancestor path, `NodeId`, or `ScrollState`.
+#[inline]
 pub fn over(content: El, bar: Option<El>) -> El {
+    #[cfg(target_arch = "wasm32")]
+    {
+        return crate::core_ops::find_bar_over(content, bar);
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    over_impl(content, bar)
+}
+
+pub(crate) fn over_impl(content: El, bar: Option<El>) -> El {
     col()
         .key("find-host")
         .w_full()

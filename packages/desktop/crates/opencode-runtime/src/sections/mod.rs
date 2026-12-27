@@ -3,4 +3,5 @@
 pub mod drag;
 pub mod model;
 pub mod naming;
+pub mod reach;
 pub mod select;

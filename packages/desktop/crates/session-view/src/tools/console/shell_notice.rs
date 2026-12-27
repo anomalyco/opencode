@@ -470,6 +470,17 @@ pub(crate) fn shell_console<S: TimelineHost>(
     { split_bridge::shell_console(s, p, spec, copy_command, copy_output) }
 }
 
+#[inline(never)]
+fn empty_result_section(p: &Pal, note: &str, has_cmd: bool) -> El {
+    let rule_h = if has_cmd { crate::scroller::border_width(RING) } else { 0.0 };
+    let words = text(note).font(TOOL_CODE).color(p.faint).wrap_anywhere();
+    let mut sec = col().key("result").w_full().fill(p.layer1).child(section_text(p, words, rule_h));
+    if has_cmd {
+        sec = sec.child(el().key("rule").absolute(0.0, 0.0).w_full().h(rule_h).fill(p.border));
+    }
+    sec
+}
+
 fn shell_console_impl<S: TimelineHost>(
     s: &S,
     p: &Pal,
@@ -484,7 +495,7 @@ fn shell_console_impl<S: TimelineHost>(
         let words = if exceeds_inline_console(cmd) {
             log::rows::<S>(p, cmd, TOOL_CODE, p.text, false, TOOL_CODE.line_px())
         } else {
-            text(cmd.to_owned()).font(TOOL_CODE).color(p.text).wrap_anywhere()
+            text(cmd).font(TOOL_CODE).color(p.text).wrap_anywhere()
         };
         let part = Part {
             name: "command",
@@ -504,13 +515,7 @@ fn shell_console_impl<S: TimelineHost>(
         };
         stack = stack.child(section(s, p, spec.card_id, part, words, copy_output));
     } else if let Some(note) = spec.empty_label.filter(|n| !n.is_empty()) {
-        let rule_h = if has_cmd { crate::scroller::border_width(RING) } else { 0.0 };
-        let words = text(note.to_owned()).font(TOOL_CODE).color(p.faint).wrap_anywhere();
-        let mut sec = col().key("result").w_full().fill(p.layer1).child(section_text(p, words, rule_h));
-        if has_cmd {
-            sec = sec.child(el().key("rule").absolute(0.0, 0.0).w_full().h(rule_h).fill(p.border));
-        }
-        stack = stack.child(sec);
+        stack = stack.child(empty_result_section(p, note, has_cmd));
     }
     console_shell(p, stack, ConsoleFold::Static, false)
 }

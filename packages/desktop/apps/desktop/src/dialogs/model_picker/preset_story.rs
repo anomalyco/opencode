@@ -26,6 +26,7 @@ const VARIANTS: &[(&str, usize)] = &[
     ("Speeds", 8),
     ("Details", 9),
     ("Search, name before version", 10),
+    ("Recent, free and paid", 11),
 ];
 
 fn efforts(names: &[&str]) -> Value {
@@ -89,6 +90,9 @@ fn catalog() -> (Value, Value) {
         model("glm-4.5-air", "opencode", "GLM-4.5 Air", "glm", 0.3, THREE),
         model("deepseek-v3", "opencode", "DeepSeek V3", "deepseek", 0.3, THREE),
         model("deepseek-v3-free", "opencode", "DeepSeek V3 Free", "deepseek", 0.0, THREE),
+        model("deepseek-v4.1-flash-free", "opencode", "DeepSeek V4.1 Flash 1214 Free", "deepseek", 0.0, THREE),
+        model("deepseek-v4.1-flash", "console-fireworks-ai", "DeepSeek V4.1 Flash 1214", "deepseek", 0.3, THREE),
+        model("deepseek-v4-flash", "console-deepseek", "DeepSeek V4 Flash Latest", "deepseek", 0.3, THREE),
         model("big-pickle", "opencode", "Big Pickle", "pickle", 0.0, NONE),
         model("flint-1.1-free", "opencode", "Flint 1.1 Free", "flint", 0.0, NONE),
         model("nimbus-3-free", "opencode", "Nimbus 3 (Free)", "nimbus", 0.0, NONE),
@@ -134,6 +138,13 @@ fn seed(s: &mut App) {
     pk.prefs = Default::default();
     pk.presets_store = Default::default();
     let variant = *s.fixture_run.variant;
+    if variant == 11 {
+        pk.prefs.set_variant("console-fireworks-ai:deepseek-v4.1-flash", "high");
+        pk.prefs.set_variant("console-deepseek:deepseek-v4-flash", "high");
+        pk.prefs.recent.extend(["console-fireworks-ai:deepseek-v4.1-flash", "console-deepseek:deepseek-v4-flash"].map(str::to_owned));
+        apply_preset(s, &preset("opencode", "deepseek-v4.1-flash-free", "high"));
+        return;
+    }
     // Same model, different saved efforts. Leave Air and Turbo unset, as on first use.
     if variant != 2 {
         pk.prefs.set_variant("opencode:glm-4.5", "high");

@@ -9,8 +9,9 @@ use rune::{Align, Color, El, TextStyle, Tx, col, el, icon, row, spacer, text};
 use rune_kit::{Button, ButtonVariant, ControlSize, IconButton, IconButtonVariant, Loader, TextInput};
 use rune_theme_opencode::icons as ic;
 
+use super::detail;
 use super::source::{self, Entry};
-use super::{AutomationsHost, detail, list, parts};
+use super::{AutomationsHost, list, parts};
 
 const SIDEBAR_TITLE: TextStyle = TextStyle::new(13.0, 530.0).lh(16.0).tracking(-0.04);
 const EMPTY_TITLE: TextStyle = TextStyle::new(13.0, 530.0).lh(20.0).tracking(-0.04);
@@ -204,7 +205,7 @@ fn empty_state(s: &dyn AutomationsHost, ops: &dyn ViewOps, p: &Pal, has_draft: b
         .px(24.0)
         .gap(16.0)
         .items_center()
-        .child(col().w_full().gap(8.0).items_center().child(glyph).child(copy));
+        .child(col().w_full().gap(8.0).items_center().child(glyph.a11y_hidden()).child(copy));
 
     if has_draft && !loading && !failed {
         let cta = ops

@@ -2,8 +2,8 @@
 //!
 //! Toolbar triggers (`opencode_pickers::view::triggers` and `presets::view::trigger`) stay
 //! synchronous in `main.wasm`; the open overlay layer (`view::layer`), flyout hover polling
-//! (`hover::poll`), and open-picker entrypoints sit behind `#[rune::split("pickers_overlay")]`
-//! in [`split`].
+//! (`hover::poll`), and open-picker entrypoints (including the Manage models modal) sit behind
+//! `#[rune::split("pickers_overlay")]` in [`split`].
 
 // `deny` instead of `forbid`: `#[rune::split]` expands `#[allow(unsafe_code)]` with
 // `#[unsafe(link_section)]` / `extern "C"` under `all(target_arch = "wasm32", rune_wasm_split)`.

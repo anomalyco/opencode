@@ -42,6 +42,7 @@ pub(crate) use super::adapter::{
 pub use super::adapter::{
     runtime_active as active, runtime_bind as bind, runtime_desired as desired,
     runtime_enter as enter, runtime_leave as leave, runtime_leave_all as leave_all,
+    runtime_list_saved as list_saved,
     runtime_moved as moved, runtime_poll as poll, runtime_poll_background as poll_background,
     runtime_switch as switch, with_server,
 };
@@ -541,7 +542,7 @@ pub(crate) struct DesiredStamp { pub(crate) route: (u64, u64), pub(crate) draft_
 /// Exact copyable stamp of every input read by `windows::sync_shown`.
 #[cfg(not(target_arch = "wasm32"))]
 #[derive(Clone, Copy, PartialEq, Eq)]
-pub(crate) struct ShownStamp { pub(crate) window: (u64, u64), pub(crate) tabs: (u64, u64), pub(crate) desired: DesiredStamp, pub(crate) checkout: (u64, u64), pub(crate) swap_gen: u64, pub(crate) pages: (u64, u64), pub(crate) focus_gen: u64 }
+pub(crate) struct ShownStamp { pub(crate) window: (u64, u64), pub(crate) tabs: (u64, u64), pub(crate) desired: DesiredStamp, pub(crate) checkout: (u64, u64), pub(crate) swap_gen: u64, pub(crate) pages: (u64, u64), pub(crate) fork: (u64, u64), pub(crate) focus_gen: u64 }
 /// Per-window steady-turn stamps stored in `StateSlots` (adds zero fields to `App`).
 #[derive(Default)]
 pub(crate) struct TurnStamp { enter: Cell<Option<(DesiredStamp, u64, u64, u64)>>, #[cfg(not(target_arch = "wasm32"))] pub(crate) shown: Cell<Option<ShownStamp>> }
@@ -676,6 +677,15 @@ fn is_server_waiting(host: &dyn ServerRuntimeHost, key: &ServerKey) -> bool {
 }
 
 pub(super) static BG_SERVER_CURSOR: opencode_kernel::Slot<Cell<usize>> = opencode_kernel::Slot::new();
+
+/// Before a window's first frame: it gets its half of every other listed server, with what each
+/// last listed, so the frame groups their tabs and sessions as it will once they answer. They
+/// connect from the window's first poll (`Boot::Ready`).
+pub(super) fn list_saved_host(host: &mut dyn ServerRuntimeHost) {
+    if !host.is_live() { return; }
+    sync(host);
+    if refit::refit(host) { host.checkout_mut().state.synced = version(); }
+}
 
 /// `poll`: the listing's changes reach the window's halves and a waiting active server starts.
 pub(super) fn poll_host(host: &mut dyn ServerRuntimeHost, tx: &mut Tx) -> bool {

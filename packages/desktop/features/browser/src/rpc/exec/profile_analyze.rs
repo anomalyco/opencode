@@ -26,7 +26,9 @@ fn load_capture_json(att: &SessionAttachment, host_id: u64, file_id: &str) -> Re
     } else {
         std::borrow::Cow::Borrowed(cap.bytes.as_slice())
     };
-    serde_json::from_slice(&bytes).map_err(|e| format!("Capture file is not valid JSON: {e}"))
+    let text = std::str::from_utf8(bytes.as_ref())
+        .map_err(|e| format!("Capture file is not valid JSON: {e}"))?;
+    serde_json::from_str(text).map_err(|e| format!("Capture file is not valid JSON: {e}"))
 }
 
 pub(super) fn exec_trace_analyze(att: &SessionAttachment, app: &dyn BrowserRpcHost, cmd: &Command) -> StepOutcome {

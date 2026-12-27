@@ -40,16 +40,17 @@ pub const SKIP_NAV_IDLE: u64 = 1 << 30;
 pub const SKIP_SERVERS_RUNTIME_QUIET: u64 = 1 << 31;
 const SKIP_DRAFT_QUIET: u64 = 1 << 32;
 pub const SKIP_BG_SERVERS_QUIESCENT: u64 = 1 << 33;
+const SKIP_UPDATER_QUIET: u64 = 1 << 34;
 
-/// Every quiet-mode skip bit (all `SKIP_*` flags in `0..=33` except `SKIP_DRAG`, plus omitting the
+/// Every quiet-mode skip bit (all `SKIP_*` flags in `0..=34` except `SKIP_DRAG`, plus omitting the
 /// native-only `SKIP_DIAG_VIEWER_QUIET` and `SKIP_BROWSER_RPC_QUIET` bits on `wasm32`).
 /// Required in `PollCadenceDecision::skip_mask` before `tick::poll` may fast-exit before `SpanBatch`.
 #[cfg(not(target_arch = "wasm32"))]
-pub const FAST_EXIT_REQUIRED_SKIP_MASK: u64 = ((1u64 << 34) - 1) & !SKIP_DRAG;
+pub const FAST_EXIT_REQUIRED_SKIP_MASK: u64 = ((1u64 << 35) - 1) & !SKIP_DRAG;
 
 #[cfg(target_arch = "wasm32")]
 pub const FAST_EXIT_REQUIRED_SKIP_MASK: u64 =
-    ((1u64 << 34) - 1) & !(SKIP_DRAG | SKIP_DIAG_VIEWER_QUIET | SKIP_BROWSER_RPC_QUIET);
+    ((1u64 << 35) - 1) & !(SKIP_DRAG | SKIP_DIAG_VIEWER_QUIET | SKIP_BROWSER_RPC_QUIET);
 
 /// Scheduled system names not covered by [`FAST_EXIT_REQUIRED_SKIP_MASK`] whose idle/deadline
 /// invariants are explicitly verified by `tick::poll`'s pre-`SpanBatch` fast exit. Any newly
@@ -65,6 +66,7 @@ pub const FAST_EXIT_KNOWN_UNFLAGGED: &[&str] = &[
     "model_picker.split",
     "nav.settle_moves",
     "plugin_host.engine",
+    "question.confirm",
     "session.landing",
     "session_pages.poll",
     "tick.stream",
@@ -99,7 +101,8 @@ pub const QUIET_DYNAMIC_CLEAR_MASK: u64 = SKIP_TIMELINE_QUIET
     | SKIP_BG_SERVERS_QUIESCENT;
 
 /// True when a system with `flags` should be skipped under `mask`, re-checking same-tick browser
-/// CDP/epoch arrivals so `browser.poll` returning `false` never defers `browser_rpc.poll`.
+/// CDP/epoch arrivals so `browser.poll` returning `false` never defers `browser_rpc.poll`, and
+/// bypassing `SKIP_UPDATER_QUIET` whenever an updater wake is pending.
 #[inline]
 pub fn should_skip_system(host: &dyn TickCadenceHost, flags: u64, mask: u64) -> bool {
     let hit = flags & mask;
@@ -109,7 +112,9 @@ pub fn should_skip_system(host: &dyn TickCadenceHost, flags: u64, mask: u64) -> 
     #[cfg(target_arch = "wasm32")]
     let _ = host;
     #[cfg(not(target_arch = "wasm32"))]
-    if hit == SKIP_BROWSER_RPC_QUIET && host.has_same_tick_browser_events() {
+    if (hit == SKIP_BROWSER_RPC_QUIET && host.has_same_tick_browser_events())
+        || (hit == SKIP_UPDATER_QUIET && host.has_pending_updater_wake())
+    {
         return false;
     }
     true
@@ -119,9 +124,18 @@ pub fn should_skip_system(host: &dyn TickCadenceHost, flags: u64, mask: u64) -> 
 pub const fn skip_mask_for(mode: PollMode, idle_mask: u64) -> u64 {
     match mode {
         PollMode::Full => idle_mask,
-        PollMode::SameFrame => SKIP_SAME_FRAME | idle_mask,
-        PollMode::Quiet => SKIP_SAME_FRAME | SKIP_QUIET | SKIP_DRAFT_QUIET | idle_mask,
-        PollMode::Drag => SKIP_SAME_FRAME | SKIP_QUIET | SKIP_DRAFT_QUIET | SKIP_DRAG | idle_mask,
+        PollMode::SameFrame => SKIP_SAME_FRAME | SKIP_UPDATER_QUIET | idle_mask,
+        PollMode::Quiet => {
+            SKIP_SAME_FRAME | SKIP_QUIET | SKIP_DRAFT_QUIET | SKIP_UPDATER_QUIET | idle_mask
+        }
+        PollMode::Drag => {
+            SKIP_SAME_FRAME
+                | SKIP_QUIET
+                | SKIP_DRAFT_QUIET
+                | SKIP_DRAG
+                | SKIP_UPDATER_QUIET
+                | idle_mask
+        }
     }
 }
 
@@ -136,7 +150,7 @@ pub fn system_skip_flags(name: &'static str) -> u64 {
         | "servers.health" | "projects.home" | "launch.trace"
         | "appearance.poll" | "text_rendering.poll" | "language.poll" | "diag_capture.poll"
         | "export_logs.poll" | "install_cli.poll"
-        | "updater.poll" | "office.poll" | "glitch.poll" | "open_in.poll" | "tips.poll"
+        | "office.poll" | "glitch.poll" | "open_in.poll" | "tips.poll"
         | "automations.poll" | "snooze-tabs.poll"
         | "session_menu.unread" | "session_menu.preferences" => {
             SKIP_SAME_FRAME | SKIP_QUIET
@@ -145,6 +159,7 @@ pub fn system_skip_flags(name: &'static str) -> u64 {
         | "settings.project" | "settings.about" | "settings.theme_picker"
         | "settings.projects" => SKIP_SETTINGS_CLOSED,
         "restore.show_draft" => SKIP_DRAFT_QUIET,
+        "updater.poll" => SKIP_UPDATER_QUIET,
         "restore.places" | "restore.undo" | "appearance.icons" | "speech.poll"
         | "notifications.poll" | "deep_links.drain" | "flags.poll" | "quote.poll"
         | "line_comments.poll" | "files.reply_links" | "turn_errors.poll" | "go_limit.poll" | "copied.poll"

@@ -144,6 +144,7 @@ pub struct SettingsSnapshot {
     pub text_renderer: &'static str,
     pub scheme: &'static str,
     pub reduce_motion: &'static str,
+    pub screen_reader: &'static str,
 }
 
 /// Privacy-safe summary of a single installed plugin for `plugins.json`.

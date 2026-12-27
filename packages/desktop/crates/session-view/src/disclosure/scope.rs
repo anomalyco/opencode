@@ -10,7 +10,6 @@ use std::sync::Arc;
 
 use opencode_ui::virtual_key::with_stack_key_parts;
 use rune::machine::Effects;
-use rustc_hash::FxHashMap;
 
 use super::retain::{has_slack, shrink_map_slack, shrink_vec_slack};
 use super::{DIFF_GAP_PREFIX, Disclosure, Effect, Event, entry_hash};
@@ -267,8 +266,8 @@ impl Owner {
 
 #[derive(Clone, Debug, Default)]
 pub(super) struct SessionScope {
-    owners: FxHashMap<String, Owner>,
-    session_revs: FxHashMap<String, u64>,
+    owners: HashMap<String, Owner>,
+    session_revs: HashMap<String, u64>,
     pub(super) index: DisclosureIndex,
     global_rev: u64,
     all_rev: u64,

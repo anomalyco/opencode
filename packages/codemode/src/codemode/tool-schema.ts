@@ -115,8 +115,19 @@ const docLines = (schema: JsonSchema, width: number): Array<string> => {
     : [...lines, ...(summary ? summary.split("\n") : [])]
 }
 
+// Generators such as Effect and Pydantic describe a nullable field on its one non-null `anyOf`/`oneOf` member, not on
+// the field itself. Document that member's metadata, letting the field's own annotations take precedence.
+const documented = (schema: JsonSchema): JsonSchema => {
+  const members = (schema.anyOf ?? schema.oneOf ?? []).filter(
+    (item) => item.type !== "null" && !effectNumberSentinel(item),
+  )
+  if (members.length !== 1) return schema
+  return { ...members[0], ...schema, anyOf: undefined, oneOf: undefined }
+}
+
 // Neutralize `*\/` so model-provided schema text cannot terminate generated documentation.
-const jsdoc = (schema: JsonSchema, pad: string): string => {
+const jsdoc = (field: JsonSchema, pad: string): string => {
+  const schema = documented(field)
   const content = docLines(schema, pad.length)
   const types = typeof schema.type === "string" ? [schema.type] : (schema.type ?? [])
 
@@ -164,12 +175,20 @@ const renderSchema = (
     ])
   }
   if (schema.const !== undefined) return renderLiteral(schema.const)
-  if (schema.enum) return schema.enum.map(renderLiteral).join(" | ")
+  // No value matches an empty enum, and an empty union would leave the signature without a type.
+  if (schema.enum) return schema.enum.length === 0 ? "never" : schema.enum.map(renderLiteral).join(" | ")
   const listed = schema.anyOf ?? schema.oneOf
   const alternatives = listed?.some((item) => item.type === "number")
     ? listed.filter((item) => !effectNumberSentinel(item))
     : listed
   if (alternatives) {
+    // `anyOf: [{ required: ["id"] }, { required: ["name"] }]` only says which of the sibling properties must be present;
+    // its members are not types of their own, so the signature is the object without the union.
+    if (
+      alternatives.length > 0 &&
+      alternatives.every((item) => Object.keys(item).length > 0 && Object.keys(item).every((key) => key === "required"))
+    )
+      return renderSchema({ ...schema, anyOf: undefined, oneOf: undefined }, nested, depth, seen)
     if (alternatives.some((item) => item.type === "number") && alternatives.every((item) => item.type === "number"))
       return "number"
     // Older Effect releases emitted this pair for an empty struct, and raw schemas from their generators still can.
@@ -259,11 +278,14 @@ export const inputProperties = <R>(tool: Tool<R>): Array<InputProperty> => {
   try {
     const schema = inputDocument(tool)?.schema
     const required = new Set(schema?.required ?? [])
-    return Object.entries(schema?.properties ?? {}).map(([name, value]) => ({
-      name,
-      description: typeof value.description === "string" ? value.description : undefined,
-      required: required.has(name),
-    }))
+    return Object.entries(schema?.properties ?? {}).map(([name, value]) => {
+      const description = documented(value).description
+      return {
+        name,
+        description: typeof description === "string" ? description : undefined,
+        required: required.has(name),
+      }
+    })
   } catch {
     return []
   }

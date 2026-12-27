@@ -43,7 +43,20 @@ const CERTIFICATE_HINT =
   "\n\nIf this certificate is trusted elsewhere, the OpenCode background service may have started before it changed. " +
   "Set the CA with `opencode service set env NODE_EXTRA_CA_CERTS <pem>`, then run `opencode service restart`."
 
+// Keep the typed cause available to the runner while showing the note before the resolved failure.
+export class ToolFailureWithNote extends ToolFailure {
+  readonly sessionError: SessionError.Error
+
+  constructor(failure: Tool.Error, note: string) {
+    const resolved = toSessionError(failure)
+    const message = `${note}\n\n${resolved.message}`
+    super({ message, error: failure.error, metadata: failure.metadata })
+    this.sessionError = { ...resolved, message }
+  }
+}
+
 export function toSessionError(cause: unknown): SessionError.Error {
+  if (cause instanceof ToolFailureWithNote) return cause.sessionError
   if (cause instanceof AIError) {
     // ChatGPT's usage limit arrives in HTTP and stream errors alike, whatever their reason, so its code decides the type.
     if (cause.reason.body?.includes("subscription_sharing_usage_limit_exceeded"))

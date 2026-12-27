@@ -7,7 +7,7 @@ mod shell;
 use opencode_kit::async_task::AsyncLatest;
 use opencode_kit::client::Server;
 use rune::machine::{Attempt, Effects, Seq};
-use rune::{KeyEvent, Mods, TextEdit, Tx};
+use rune::{KeyEvent, Mods, TextEdit, Tx, WakeKey};
 
 pub use shell::{
     CHECK, CompactAction, FieldAct, compact_action_shell, compact_field_scroller,
@@ -18,6 +18,8 @@ pub use shell::{
 pub const MENTION_LIMIT: usize = 10;
 /// `MENTION_TIMEOUT_MS`.
 pub const MENTION_TIMEOUT: f64 = 5.0;
+/// Unique even ASCII `WakeKey` (`b"cmp_pth0"`, LSB `0`) for [`dispatch_path_search`] timeout wakes.
+pub const COMPACT_PATH_WAKE_KEY: WakeKey = WakeKey::new(0x636d_705f_7074_6830);
 
 /// Follow-up delivery preference while a session works (`Settings > Follow-up`).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -432,6 +434,11 @@ pub enum PathSearch {
 }
 
 /// Dispatches a prepared `@` path search, returning immediate items or spawning an async fetch.
+///
+/// Arms [`COMPACT_PATH_WAKE_KEY`] only for [`PathSearch::Live`] and cancels any prior wake on
+/// [`PathSearch::Immediate`]. Callers must keep at most one live search per window and cancel
+/// [`COMPACT_PATH_WAKE_KEY`] when the field closes, clears, or settles; editors that coexist or
+/// own dedicated wake tracking should call [`request_path_search`] directly.
 pub fn dispatch_path_search(
     search: PathSearch,
     latest: &mut AsyncLatest<(Attempt, Option<Vec<String>>)>,
@@ -440,10 +447,13 @@ pub fn dispatch_path_search(
     due: f64,
     tx: &mut Tx,
 ) -> Option<Vec<String>> {
-    tx.wake_at(due);
     match search {
-        PathSearch::Immediate(items) => Some(items),
+        PathSearch::Immediate(items) => {
+            tx.cancel_wake(COMPACT_PATH_WAKE_KEY);
+            Some(items)
+        }
         PathSearch::Live { server, directory } => {
+            tx.wake_at_key(COMPACT_PATH_WAKE_KEY, due);
             request_path_search(latest, server, directory, attempt, query);
             None
         }

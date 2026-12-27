@@ -22,6 +22,7 @@ import { Integration } from "@opencode/schema/integration"
 import { Credential } from "./credential.js"
 import { State } from "./state.js"
 import { Bus } from "./bus.js"
+import { providerAccess } from "./integration/access.js"
 import { IntegrationConnection } from "./integration/connection.js"
 import { AppProcess } from "@opencode/util/process"
 import { ChildProcess } from "effect/process"
@@ -170,6 +171,7 @@ type Entry = {
 }
 
 type Data = {
+  validated: boolean
   integrations: Map<ID, Entry>
   /** Integrations whose provider sends an identity's token instead of a credential of their own; see offered. */
   identities: Set<ID>
@@ -329,7 +331,7 @@ const layer = Layer.effect(
       `${integrationID}:${IntegrationConnection.key(connection)}`
     const state = State.create<Data, Editor>({
       name: "integration",
-      initial: () => ({ integrations: new Map<ID, Entry>(), identities: new Set<ID>() }),
+      initial: () => ({ validated: false, integrations: new Map<ID, Entry>(), identities: new Set<ID>() }),
       editor: (editor) => {
         const ensure = (id: ID): Entry => {
           const current = editor.integrations.get(id) ?? {
@@ -373,10 +375,13 @@ const layer = Layer.effect(
         }
       },
       notify: State.changes(
-        (data) =>
-          Array.from(data.integrations.values(), (entry) =>
+        (data) => {
+          const entries = Array.from(data.integrations.values(), (entry) =>
             project(data, entry, resolveConnections(entry, [], [])),
-          ).toSorted((a, b) => a.name.localeCompare(b.name)),
+          )
+          data.validated = true
+          return entries.sort((a, b) => a.name.localeCompare(b.name))
+        },
         () => bus.publish(Integration.Event.Updated, {}).pipe(Effect.asVoid),
       ),
     })
@@ -438,26 +443,26 @@ const layer = Layer.effect(
         label: item.label,
         method: item.value.type,
       })
-      const credentials = [
-        ...shared.flatMap((group) =>
-          group.saved
-            .map((item) => {
-              const status = group.identity.status?.(item.value)
-              return {
-                ...credential(item),
-                ...(status ? { status } : {}),
-                experimental: { identity: group.identity.name },
-              }
-            })
-            .toReversed(),
-        ),
-        ...saved.map(credential).toReversed(),
-      ]
-      const env = (entry?.methods ?? [])
-        .filter((method) => method.type === "env")
-        .flatMap((method) => method.names.filter((name) => process.env[name]))
-        .map((name) => ({ type: "env" as const, name }))
-      return [...credentials, ...env]
+      const connections: IntegrationConnection.Info[] = []
+      for (const group of shared) {
+        // Run status callbacks in storage order, then put the active account first within each identity.
+        const items = group.saved.map((item) => {
+          const status = group.identity.status?.(item.value)
+          return {
+            ...credential(item),
+            ...(status ? { status } : {}),
+            experimental: { identity: group.identity.name },
+          }
+        })
+        for (let i = items.length - 1; i >= 0; i--) connections.push(items[i])
+      }
+      for (let i = saved.length - 1; i >= 0; i--) connections.push(credential(saved[i]))
+      if (!entry) return connections
+      for (const method of entry.methods) {
+        if (method.type !== "env") continue
+        for (const name of method.names.filter((name) => process.env[name])) connections.push({ type: "env", name })
+      }
+      return connections
     }
 
     const project = (data: Data, entry: Entry, connections: IntegrationConnection.Info[]): Info => {
@@ -793,7 +798,19 @@ const layer = Layer.effect(
       return CommandAttempt.make({ attemptID, time })
     })
 
-    return Service.of({
+    const list = <A>(select: (data: Data, entry: Entry, connections: IntegrationConnection.Info[]) => A) =>
+      Effect.gen(function* () {
+        const saved = Map.groupBy(yield* credentials.all(), (credential) => credential.integrationID)
+        return sortedEntries().map((entry) => {
+          const shared = entry.implementations.size
+            ? sharedSignIns(entry).map((identity) => ({ identity, saved: saved.get(identity.integrationID) ?? [] }))
+            : []
+          const connections = resolveConnections(entry, saved.get(entry.ref.id) ?? [], shared)
+          return select(state.get(), entry, connections)
+        })
+      })
+
+    const service = Service.of({
       transform: state.transform,
       reload: state.reload,
       revision: state.revision,
@@ -803,20 +820,7 @@ const layer = Layer.effect(
         const saved = yield* savedFor(id, entry)
         return project(state.get(), entry, resolveConnections(entry, saved.own, saved.shared))
       }),
-      list: Effect.fn("Integration.list")(function* () {
-        const saved = Map.groupBy(yield* credentials.all(), (credential) => credential.integrationID)
-        return sortedEntries().map((entry) =>
-          project(
-            state.get(),
-            entry,
-            resolveConnections(
-              entry,
-              saved.get(entry.ref.id) ?? [],
-              sharedSignIns(entry).map((identity) => ({ identity, saved: saved.get(identity.integrationID) ?? [] })),
-            ),
-          ),
-        )
-      }),
+      list: Effect.fn("Integration.list")(() => list(project)),
       connection: {
         active: Effect.fn("Integration.connection.active")(function* (id) {
           const entry = state.get().integrations.get(id)
@@ -970,6 +974,16 @@ const layer = Layer.effect(
         cancel: Effect.fn("Integration.command.cancel")((input) => cancel(commandAttempts, input)),
       },
     })
+    providerAccess.set(
+      service,
+      list((data, entry, connections) => {
+        // Batched reads can precede validation. Connections and shared sign-ins can add live status data.
+        if (!data.validated || connections.length || entry.implementations.size)
+          return project(data, entry, connections)
+        return { id: entry.ref.id, name: entry.ref.name, connections }
+      }),
+    )
+    return service
   }),
 )
 

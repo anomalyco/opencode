@@ -1,5 +1,8 @@
 import { describe, expect, test } from "bun:test"
+import { mkdtemp, rm } from "node:fs/promises"
+import { tmpdir } from "node:os"
 import path from "node:path"
+import { pathToFileURL } from "node:url"
 import { Effect } from "effect"
 import { ModelsDev } from "@opencode/core/models-dev"
 import { Provider } from "@opencode/core/provider"
@@ -59,6 +62,21 @@ describe("Provider", () => {
     for (const specifier of specifiers) {
       const loaded = await Effect.runPromise(Provider.loadPackage(specifier))
       expect(loaded.model).toBeFunction()
+    }
+  })
+
+  test("retries a provider package whose earlier load failed", async () => {
+    const dir = await mkdtemp(path.join(tmpdir(), "opencode-provider-"))
+    const file = path.join(dir, "provider.mjs")
+    const specifier = pathToFileURL(file).href
+    try {
+      const failed = await Effect.runPromiseExit(Provider.loadPackage(specifier))
+      expect(failed._tag).toBe("Failure")
+      await Bun.write(file, "export function model() {}")
+      const loaded = await Effect.runPromise(Provider.loadPackage(specifier))
+      expect(loaded.model).toBeFunction()
+    } finally {
+      await rm(dir, { recursive: true, force: true })
     }
   })
 

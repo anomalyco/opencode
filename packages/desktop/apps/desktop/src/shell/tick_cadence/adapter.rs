@@ -147,10 +147,15 @@ fn capture_idle_activity(s: &App) -> IdleActivity {
             || slot_is(sl, &crate::settings::SETTINGS_PAGES, |sp| {
                 sp.has_background_work()
             }),
-        switcher: on_home
-            || slot_is(sl, &crate::switcher::SWITCHER, |sw| sw.needs_poll())
-            || s.session_search.has_pending_work()
-            || slot_is(sl, &crate::fulltext::FULLTEXT, |ft| !ft.is_idle()),
+        switcher: {
+            let active = on_home
+                || slot_is(sl, &crate::switcher::SWITCHER, |sw| sw.needs_poll())
+                || s.session_search.has_pending_work();
+            #[cfg(not(target_arch = "wasm32"))]
+            { active || slot_is(sl, &crate::fulltext::FULLTEXT, |ft| !ft.is_idle()) }
+            #[cfg(target_arch = "wasm32")]
+            active
+        },
         home: on_home
             || slot_is(sl, &crate::view::home::list::HOME_HOVER, |hh| {
                 hh.is_scrolling()
@@ -193,7 +198,11 @@ fn capture_quiet_stamp(s: &App, tx: &Tx) -> QuietStamp {
     let side = crate::panels::structural_version(s);
     let flags = u8::from(s.settings_open())
         | (u8::from(s.plugins.window_blurred.get()) << 1)
-        | (u8::from(s.narrow()) << 2);
+        | (u8::from(s.narrow()) << 2)
+        | (u8::from(tx.window_visible()) << 3)
+        | (u8::from(s.active_renderer().is_cpu()) << 4)
+        | ((rune::RenderTier::encode_opt(s.render_tier()) & 0b11) << 5)
+        | (u8::from(opencode_ui::style::permanent_cpu_canvas()) << 7);
     QuietStamp {
         cells: [
             Tracked::version(&s.route),
@@ -663,5 +672,10 @@ impl TickCadenceHost for App {
     #[cfg(not(target_arch = "wasm32"))]
     fn has_same_tick_browser_events(&self) -> bool {
         browser::has_same_tick_browser_events(self)
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn has_pending_updater_wake(&self) -> bool {
+        crate::updater::has_pending_wake()
     }
 }

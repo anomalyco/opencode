@@ -16,6 +16,8 @@ mod config_os;
 #[cfg(not(target_arch = "wasm32"))]
 mod host;
 #[cfg(not(target_arch = "wasm32"))]
+mod quit_timing;
+#[cfg(not(target_arch = "wasm32"))]
 mod requests;
 #[cfg(not(target_arch = "wasm32"))]
 mod state;
@@ -52,8 +54,13 @@ use std::sync::atomic::{AtomicBool, Ordering};
 #[cfg(not(target_arch = "wasm32"))]
 pub use host::{
     Polled, Updater, arm_relaunch_on_quit, diagnostic_snapshot, finish_quit, handoff_quit,
-    installs_on_quit, is_suppressed, poll, poll_owed, set_auto_check, set_install_on_quit,
-    shared_enabled, start_decision, start_if_packaged, supports_install_on_quit,
+    has_pending_wake, installs_on_quit, is_suppressed, note_wake, poll, poll_owed, set_auto_check,
+    set_install_on_quit, shared_enabled, start_decision, start_if_packaged,
+    supports_install_on_quit, wake_seq,
+};
+#[cfg(not(target_arch = "wasm32"))]
+pub use quit_timing::{
+    flush as flush_quit_timing, mark as mark_quit_timing, mark_once as mark_quit_timing_once,
 };
 #[cfg(not(target_arch = "wasm32"))]
 pub use requests::{check_with, forget_check, install_with, state_view, with_shared_snapshot};

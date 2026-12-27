@@ -384,11 +384,11 @@ pub fn account_of(provider_id: &str, integration_id: Option<&str>, free: bool) -
 }
 
 /// Console workspace providers are named `"Workspace / Provider"`; return the trailing provider name.
-pub fn provider_display_name(group: &str, integration_id: Option<&str>) -> String {
+pub fn provider_display_name<'a>(group: &'a str, integration_id: Option<&str>) -> &'a str {
     if integration_id == Some("opencode") {
-        group.rsplit(" / ").next().unwrap_or(group).to_owned()
+        group.rsplit(" / ").next().unwrap_or(group)
     } else {
-        group.to_owned()
+        group
     }
 }
 
@@ -397,7 +397,7 @@ pub fn account_name(provider_id: &str, group: &str, integration_id: Option<&str>
     match account_of_str(provider_id, integration_id, free) {
         "console" => opencode_i18n::t!("model.presets.account.console").to_owned(),
         "free" => opencode_i18n::t!("model.presets.account.free").to_owned(),
-        _ => provider_display_name(group, integration_id),
+        _ => provider_display_name(group, integration_id).to_owned(),
     }
 }
 
@@ -442,8 +442,29 @@ pub fn maker_of(id: &str, family: Option<&str>) -> Option<&'static str> {
         {
             return Some("mistral");
         }
-        if has("llama") {
+        if has("llama") || has("muse") {
             return Some("meta");
+        }
+        if has("mimo") {
+            return Some("xiaomi");
+        }
+        if has("nemotron") {
+            return Some("nvidia");
+        }
+        if has("longcat") {
+            return Some("meituan");
+        }
+        if has("inkling") {
+            return Some("thinkingmachines");
+        }
+        if has("beam") {
+            return Some("reflection");
+        }
+        if versioned(name, "step") {
+            return Some("stepfun");
+        }
+        if versioned(name, "hy") {
+            return Some("tencent");
         }
         if has("minimax") {
             return Some("minimax");
@@ -459,6 +480,20 @@ pub fn maker_of(id: &str, family: Option<&str>) -> Option<&'static str> {
         }
     }
     None
+}
+
+/// `name` is `prefix` followed by a version (a digit, or a separator then a digit), as
+/// `step-3.5` or `hy3`, so short names don't catch words like `stepwise`.
+fn versioned(name: &str, prefix: &str) -> bool {
+    if !starts_with_ascii_ci(name, prefix) {
+        return false;
+    }
+    let rest = &name.as_bytes()[prefix.len()..];
+    let rest = match rest.first() {
+        Some(b'-' | b'_' | b' ' | b'.') => &rest[1..],
+        _ => rest,
+    };
+    rest.first().is_some_and(u8::is_ascii_digit)
 }
 
 fn matches_o_series(name: &str) -> bool {

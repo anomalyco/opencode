@@ -1,7 +1,9 @@
 //! Public & private IPv4/IPv6, private-domain, email, and `<user>@<box>` scrubbers for
 //! [`super::Redactor`]. Strictly linear `O(n)` worst-case runtime.
 
-use super::next_char_len;
+use std::borrow::Cow;
+
+use super::{finish_cow, next_char_len, push_replacement};
 
 #[inline]
 fn is_email_local_byte(b: u8) -> bool {
@@ -15,44 +17,105 @@ fn is_host_byte(b: u8) -> bool {
 
 /// Scrubs public & private IPv4/IPv6 addresses (preserving loopback/unspecified), private domains
 /// (`*.ts.net`, `*.local`, `*.internal`, ...), emails, and `<user>@<box>` identifiers.
-pub(super) fn scrub_network_and_emails(input: &str) -> String {
+pub(super) fn scrub_network_and_emails(input: &str) -> Cow<'_, str> {
     let bytes = input.as_bytes();
-    let mut out = String::with_capacity(input.len());
+    let mut out = None;
     let mut i = 0;
     let mut copy_from = 0;
     while i < bytes.len() {
-        if bytes[i].is_ascii_digit()
+        let b = bytes[i];
+        let is_token_start = i == 0 || !is_email_local_byte(bytes[i - 1]);
+        if b.is_ascii_alphanumeric() && is_token_start {
+            let mut p = i + 1;
+            let mut has_dot = false;
+            let mut has_ipv6_break = false;
+            while p < bytes.len() {
+                let c = bytes[p];
+                if c == b'.' {
+                    has_dot = true;
+                    break;
+                }
+                if !is_email_local_byte(c) {
+                    break;
+                }
+                if matches!(c, b'-' | b'%' | b'+') {
+                    has_ipv6_break = true;
+                }
+                p += 1;
+            }
+            if !has_dot {
+                match bytes.get(p) {
+                    Some(&b'@') => {
+                        if let Some(end) = match_email(bytes, i) {
+                            push_replacement(&mut out, input, copy_from, i, "<email>");
+                            i = end;
+                            copy_from = i;
+                            continue;
+                        }
+                        if let Some(end) = match_user_at_host(bytes, i) {
+                            push_replacement(
+                                &mut out,
+                                input,
+                                copy_from,
+                                i,
+                                "<USER>@<redacted-host>",
+                            );
+                            i = end;
+                            copy_from = i;
+                            continue;
+                        }
+                        i = p;
+                        continue;
+                    }
+                    Some(&b':') if has_ipv6_break => {}
+                    Some(&b':') => {
+                        if b.is_ascii_hexdigit()
+                            && (i == 0 || bytes[i - 1] != b':')
+                            && let Some(end) = match_ipv6(bytes, i)
+                        {
+                            push_replacement(&mut out, input, copy_from, i, "<redacted-ip>");
+                            i = end;
+                            copy_from = i;
+                            continue;
+                        }
+                        i = p;
+                        continue;
+                    }
+                    _ => {
+                        i = p;
+                        continue;
+                    }
+                }
+            }
+        }
+        if b.is_ascii_digit()
             && (i == 0 || !matches!(bytes[i - 1], b'0'..=b'9' | b'.' | b'v' | b'V'))
             && let Some(end) = match_ipv4(bytes, i)
         {
-            out.push_str(&input[copy_from..i]);
-            out.push_str("<redacted-ip>");
+            push_replacement(&mut out, input, copy_from, i, "<redacted-ip>");
             i = end;
             copy_from = i;
             continue;
         }
-        if (bytes[i].is_ascii_hexdigit() || bytes[i] == b':')
+        if (b.is_ascii_hexdigit() || b == b':')
             && (i == 0
                 || !(bytes[i - 1].is_ascii_alphanumeric() || matches!(bytes[i - 1], b':' | b'_')))
             && let Some(end) = match_ipv6(bytes, i)
         {
-            out.push_str(&input[copy_from..i]);
-            out.push_str("<redacted-ip>");
+            push_replacement(&mut out, input, copy_from, i, "<redacted-ip>");
             i = end;
             copy_from = i;
             continue;
         }
-        if bytes[i].is_ascii_alphanumeric() && (i == 0 || !is_email_local_byte(bytes[i - 1])) {
+        if b.is_ascii_alphanumeric() && is_token_start {
             if let Some(end) = match_email(bytes, i) {
-                out.push_str(&input[copy_from..i]);
-                out.push_str("<email>");
+                push_replacement(&mut out, input, copy_from, i, "<email>");
                 i = end;
                 copy_from = i;
                 continue;
             }
             if let Some(end) = match_user_at_host(bytes, i) {
-                out.push_str(&input[copy_from..i]);
-                out.push_str("<USER>@<redacted-host>");
+                push_replacement(&mut out, input, copy_from, i, "<USER>@<redacted-host>");
                 i = end;
                 copy_from = i;
                 continue;
@@ -62,16 +125,14 @@ pub(super) fn scrub_network_and_emails(input: &str) -> String {
             && (i == 0 || !is_host_byte(bytes[i - 1]))
             && let Some(end) = match_private_domain(bytes, i)
         {
-            out.push_str(&input[copy_from..i]);
-            out.push_str("<redacted-host>");
+            push_replacement(&mut out, input, copy_from, i, "<redacted-host>");
             i = end;
             copy_from = i;
             continue;
         }
         i += next_char_len(bytes, i);
     }
-    out.push_str(&input[copy_from..]);
-    out
+    finish_cow(out, input, copy_from)
 }
 
 /// Matches any public or private IPv4 address, preserving loopback (`127.*`) and unspecified (`0.*`).
@@ -214,13 +275,16 @@ fn is_valid_non_loopback_ipv6(addr: &str, colons: usize, dots: usize) -> bool {
         return true;
     }
     // 2-colon compressed IPv6 (e.g. `fe80::1`, `fd00::1`, `2001::1`): require canonical prefix.
-    let lower = addr.to_ascii_lowercase();
-    lower.starts_with("fe80::")
-        || lower.starts_with("fc")
-        || lower.starts_with("fd")
-        || lower.starts_with("ff")
-        || (lower.starts_with(['2', '3'])
-            && lower.split("::").next().is_some_and(|first| first.len() == 4))
+    let ab = addr.as_bytes();
+    let starts_ci = |prefix: &[u8]| {
+        ab.len() >= prefix.len() && ab[..prefix.len()].eq_ignore_ascii_case(prefix)
+    };
+    starts_ci(b"fe80::")
+        || starts_ci(b"fc")
+        || starts_ci(b"fd")
+        || starts_ci(b"ff")
+        || (addr.starts_with(['2', '3'])
+            && addr.split("::").next().is_some_and(|first| first.len() == 4))
 }
 
 fn match_private_domain(bytes: &[u8], start: usize) -> Option<usize> {

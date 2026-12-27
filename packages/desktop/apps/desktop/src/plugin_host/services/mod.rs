@@ -81,6 +81,7 @@ struct ServiceCache(FxHashMap<String, JsObj>);
 /// Lets go of what a half's VMs other than `keep_vm` started or hold: processes, display locks
 /// and prompt endpoints (the half turned off, failed or reloaded).
 pub fn reap(half: &Half, keep_vm: Option<u64>) {
+    half.retain_store_defaults(keep_vm);
     #[cfg(not(target_arch = "wasm32"))]
     process::reap(half, keep_vm);
     #[cfg(all(feature = "office", not(target_arch = "wasm32")))]

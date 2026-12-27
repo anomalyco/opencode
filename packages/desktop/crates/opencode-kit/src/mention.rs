@@ -3,11 +3,11 @@
 //! Session mentions are `@session:<id>` in the text itself ([`session_tokens`]).
 
 use std::borrow::Cow;
+use std::collections::HashMap;
 use std::ops::Range;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, OnceLock, PoisonError, RwLock};
 
-use rustc_hash::FxHashMap;
 use serde_json::Value;
 
 use crate::prompt::PathAttachment;
@@ -57,14 +57,14 @@ pub struct UserMention {
     pub kind: MentionKind,
 }
 
-static MENTION_STORE: OnceLock<RwLock<FxHashMap<String, Arc<[UserMention]>>>> = OnceLock::new();
+static MENTION_STORE: OnceLock<RwLock<HashMap<String, Arc<[UserMention]>>>> = OnceLock::new();
 static MENTION_COUNT: AtomicUsize = AtomicUsize::new(0);
 static EMPTY_MENTIONS: OnceLock<Arc<[UserMention]>> = OnceLock::new();
-static PATH_STORE: OnceLock<RwLock<FxHashMap<String, Arc<[PathAttachment]>>>> = OnceLock::new();
+static PATH_STORE: OnceLock<RwLock<HashMap<String, Arc<[PathAttachment]>>>> = OnceLock::new();
 static PATH_COUNT: AtomicUsize = AtomicUsize::new(0);
 static EMPTY_PATHS: OnceLock<Arc<[PathAttachment]>> = OnceLock::new();
 
-fn store() -> &'static RwLock<FxHashMap<String, Arc<[UserMention]>>> {
+fn store() -> &'static RwLock<HashMap<String, Arc<[UserMention]>>> {
     MENTION_STORE.get_or_init(Default::default)
 }
 
@@ -262,7 +262,7 @@ pub fn set_user_created(id: &str, created: i64) {
     crate::model::set_user_created_pair(id, None, Some(created));
 }
 
-fn path_store() -> &'static RwLock<FxHashMap<String, Arc<[PathAttachment]>>> {
+fn path_store() -> &'static RwLock<HashMap<String, Arc<[PathAttachment]>>> {
     PATH_STORE.get_or_init(Default::default)
 }
 

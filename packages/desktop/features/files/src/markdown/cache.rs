@@ -6,20 +6,19 @@
 mod store;
 
 use std::cell::{Cell, RefCell};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::mem::size_of;
 use std::num::NonZeroU64;
 use std::ops::Range;
 use std::rc::{Rc, Weak};
 
 use rune::{El, ScrollAnchor, Tracked, Tx};
-use rustc_hash::{FxHashMap, FxHashSet};
+use rustc_hash::FxHashMap;
 
 use super::index::fences::FenceSyntaxCache;
 use super::index::{HeadingEntry, VirtualDoc};
 use super::tables::TablePlanCache;
 use super::{ReadFrame, ReadWidth};
-use crate::FilesHost;
 use crate::frontmatter::Property;
 
 pub(crate) use store::{has_pending_fence_syntax, install_prebuilt_plan, step_pending_fence_syntax};
@@ -508,7 +507,7 @@ impl HeightTable {
     }
 }
 
-pub(super) type FoundCache = RefCell<Option<(u64, Rc<FxHashSet<String>>)>>;
+pub(super) type FoundCache = RefCell<Option<(u64, Rc<HashSet<String>>)>>;
 
 /// Handle returned to `rendered(...)` for an eager (small or fallback) document.
 #[derive(Clone)]
@@ -541,9 +540,9 @@ impl VirtualSlot {
     pub(super) fn resolve_found(
         &self,
         paths: Option<&crate::code_paths::CodePaths>,
-    ) -> Rc<FxHashSet<String>> {
+    ) -> Rc<HashSet<String>> {
         let Some(cp) = paths else {
-            return Rc::new(FxHashSet::default());
+            return Rc::new(HashSet::new());
         };
         let cached = self
             .found
@@ -553,7 +552,7 @@ impl VirtualSlot {
         if let Some(existing) = cached {
             return existing;
         }
-        let built: Rc<FxHashSet<String>> = Rc::new(cp.found().map(str::to_owned).collect());
+        let built: Rc<HashSet<String>> = Rc::new(cp.found().map(str::to_owned).collect());
         *self.found.borrow_mut() = Some((cp.rev, Rc::clone(&built)));
         built
     }
@@ -621,11 +620,10 @@ mod recall_ops {
     use rune::{El, Tx};
 
     use super::{DocRecall, ReadFrame, VirtualDoc, apply_mount_recall};
-    use crate::FilesHost;
 
     pub(super) struct Wire<H>(PhantomData<fn(&mut H)>);
 
-    pub(super) const fn wire<H: FilesHost + 'static>() -> Wire<H> {
+    pub(super) const fn wire<H: 'static>() -> Wire<H> {
         Wire(PhantomData)
     }
 
@@ -636,7 +634,7 @@ mod recall_ops {
 
     const _: Option<&dyn RecallOps> = None;
 
-    impl<H: FilesHost + 'static> RecallOps for Wire<H> {
+    impl<H: 'static> RecallOps for Wire<H> {
         fn wire_mount(&self, viewport: El, recall: Rc<DocRecall>, skey: String, vdoc: Rc<VirtualDoc>) -> El {
             viewport.on_mount(move |_: &mut H, tx: &mut Tx| apply_mount_recall(&recall, &skey, &vdoc, tx))
         }
@@ -707,7 +705,7 @@ fn finish_scroll_recall(
 /// reading-place restoration around a `scroller(key).build` call for a virtualized Markdown
 /// scroller without registering per-frame `Live<[f32; 4]>` `drawn_rect_into` mutex writes.
 #[inline]
-pub(super) fn attach_scroll_recall<H: FilesHost + 'static>(
+pub(super) fn attach_scroll_recall<H: 'static>(
     sid: &str,
     path: &str,
     slot: &VirtualSlot,

@@ -2,6 +2,11 @@
 //! cleanup for plugin-owned embedded web surfaces.
 
 #[cfg(not(target_arch = "wasm32"))]
+use std::rc::Rc;
+#[cfg(not(target_arch = "wasm32"))]
+use std::time::Duration;
+
+#[cfg(not(target_arch = "wasm32"))]
 use opencode_plugin_runtime::js::json_to_data;
 #[cfg(not(target_arch = "wasm32"))]
 use rune::time::Instant;
@@ -22,6 +27,7 @@ use crate::App;
 pub fn is_embed_tab(app: &App, tab_id: u64) -> bool {
     app.kernel.slots.get(&EMBEDS).is_embed_tab(tab_id)
         || crate::surfaces::files::pdf::is_pdf_tab(app, tab_id)
+        || crate::surfaces::files::html_preview::is_html_tab(app, tab_id)
         || crate::surfaces::mcp_apps::is_mcp_app_tab(app, tab_id)
 }
 
@@ -31,6 +37,11 @@ pub fn active_mounted_tab_ids(app: &App) -> Vec<u64> {
     #[cfg(not(target_arch = "wasm32"))]
     let mut out = {
         let mut ids = crate::surfaces::files::pdf::active_visible_tab_ids(app);
+        for tid in crate::surfaces::files::html_preview::active_visible_tab_ids(app) {
+            if !ids.contains(&tid) {
+                ids.push(tid);
+            }
+        }
         for tid in crate::surfaces::mcp_apps::active_visible_tab_ids(app) {
             if !ids.contains(&tid) {
                 ids.push(tid);
@@ -81,9 +92,39 @@ pub fn active_mounted_tab_ids(app: &App) -> Vec<u64> {
     out
 }
 
+/// Records a main-window `ui.embed` mount without mutating any `Tracked` slot.
+#[cfg(not(target_arch = "wasm32"))]
+pub(super) fn note_embed_mounted(app: &mut App, plugin: &Rc<str>, surface: &str, tab_id: u64, tx: &mut Tx) {
+    let changed = app.kernel.slots.try_untracked(&EMBEDS).is_some_and(|embeds| {
+        embeds.tab_to_embed.contains_key(&tab_id)
+            && embeds.note_mounted(Rc::clone(plugin), surface.to_owned(), tab_id)
+    });
+    if changed {
+        app.sync_visible_browser_tabs();
+        tx.wake_after(Duration::ZERO);
+    }
+    tx.live_only();
+}
+
+/// Records a main-window `ui.embed` unmount without mutating any `Tracked` slot.
+#[cfg(not(target_arch = "wasm32"))]
+pub(super) fn note_embed_unmounted(app: &mut App, plugin: &Rc<str>, surface: &str, tab_id: u64, tx: &mut Tx) {
+    let changed = app
+        .kernel
+        .slots
+        .try_untracked(&EMBEDS)
+        .is_some_and(|embeds| embeds.note_unmounted(plugin, surface, tab_id));
+    if changed {
+        app.sync_visible_browser_tabs();
+        tx.wake_after(Duration::ZERO);
+    }
+    tx.live_only();
+}
+
 /// Handles an engine-initiated tab close for a plugin embed tab.
 pub fn on_engine_tab_closed(app: &mut App, tab_id: u64) -> bool {
     if crate::surfaces::files::pdf::on_engine_tab_closed(app, tab_id)
+        || crate::surfaces::files::html_preview::on_engine_tab_closed(app, tab_id)
         || crate::surfaces::mcp_apps::on_engine_tab_closed(app, tab_id)
     {
         return true;
@@ -100,6 +141,7 @@ pub fn on_engine_tab_closed(app: &mut App, tab_id: u64) -> bool {
         ids.retain(|&x| x != tab_id);
         !ids.is_empty()
     });
+    embeds.remove_mounted_tab(tab_id);
     if let Some(entry) = embeds.entries.get_mut(&embed_id) {
         let _ = machine::step(&mut entry.phase, machine::EmbedEvent::EngineClosed);
     }
@@ -163,6 +205,7 @@ pub fn reap_plugin(app: &mut App, plugin_id: &str, keep_vm: Option<u64>) {
         .surface_embeds
         .borrow_mut()
         .retain(|(p, _), _| &**p != plugin_id);
+    embeds.remove_mounted_plugin(plugin_id);
     #[cfg(not(target_arch = "wasm32"))]
     app.sync_visible_browser_tabs();
     crate::plugin_host::bump_scope(crate::plugin_host::SurfaceScope::Panels);
@@ -171,6 +214,7 @@ pub fn reap_plugin(app: &mut App, plugin_id: &str, keep_vm: Option<u64>) {
 /// Closes every embed owned by this window (called on window close/quit).
 pub fn close_all(app: &mut App) {
     crate::surfaces::files::pdf::close_all(app);
+    crate::surfaces::files::html_preview::close_all(app);
     crate::surfaces::mcp_apps::close_all(app);
     let tabs: Vec<u64> = app.kernel.slots.get(&EMBEDS).tab_to_embed.keys().copied().collect();
     for _tid in tabs {
@@ -200,6 +244,7 @@ pub fn close_all(app: &mut App) {
     embeds.message_listeners.borrow_mut().clear();
     embeds.focused_embed_tab = None;
     embeds.surface_embeds.borrow_mut().clear();
+    embeds.clear_mounted();
 }
 
 /// IME routing for a focused embed surface in the main window.

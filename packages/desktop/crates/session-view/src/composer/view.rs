@@ -6,7 +6,7 @@ use rune::{Color, El, TextEdit, TextStyle, Transition, col, el, icon, row};
 use rune_theme_opencode::icons as ic;
 
 use super::{
-    COMPOSER_MAX_H, ComposerHost, RADIUS, attachments, composer_fill, field_menu,
+    COMPOSER_MAX_H, ComposerHost, RADIUS, attachments, composer_fill, field_menu, pills,
     ready, record_send_click, stop_from_click, stop_glyph_swap, stopping, submit_button,
     submit_ink,
 };
@@ -191,15 +191,13 @@ fn prompt_field_face(p: &Pal, spec: PromptFieldSpec<'_>) -> El {
         .label_static(opencode_i18n::t!("ui.promptInput.label"))
         .landmark_entry();
     if spec.assistive {
-        if !spec.shell {
+        if !spec.shell && let Some(listbox) = spec.active_popup {
             prompt = prompt
                 .role("combobox")
                 .has_popup(rune::HasPopup::Listbox)
                 .auto_complete(rune::AutoComplete::List)
-                .expanded(spec.active_popup.is_some());
-            if let Some(listbox) = spec.active_popup {
-                prompt = prompt.controls(listbox);
-            }
+                .expanded(true)
+                .controls(listbox);
         }
         if let Some(active) = spec.active_option {
             prompt = prompt.active_descendant(active);
@@ -489,6 +487,7 @@ fn finish_prompt_pad<S: ComposerHost>(s: &S, p: &Pal, prep: PromptPadPrep<'_>) -
     .on_input_change(S::composer_on_change)
     .on_input_selection(S::composer_on_selection)
     .on_input_key(S::composer_on_key)
+    .on_input_copy(pills::copy::<S>)
     .on_input_paste(attachments::paste::<S>)
     .on_submit(|s: &mut S, tx: &mut rune::Tx| {
         if !tx.key_repeat() {

@@ -7,11 +7,10 @@ use opencode_ui::palette::{Elevate as _, Pal};
 use rune::{Align, El, Icon, Side, Spring, TextStyle, Transition, col, icon, row, text};
 use rune_theme_opencode::icons as ic;
 
-use super::{ROW_TEXT, maker_icon};
+use super::{ROW_TEXT, maker_icon, provider_name};
 use crate::Pickers;
 use crate::presets::actions::ops::{self as preset_ops, PresetOps};
-use crate::presets::provider_display_name;
-use crate::presets::state::{Entry, integration_of};
+use crate::presets::state::Entry;
 
 const W: f32 = 200.0;
 /// From the row's end to the card: the list's 7 pt inset, then the 6 pt the menu keeps from its
@@ -24,7 +23,7 @@ const PAD: f32 = 10.0;
 const NAME: TextStyle = TextStyle::new(13.0, 530.0).lh(20.0);
 
 /// The card, while one shows and it fits beside the menu.
-pub(super) fn card(s: &dyn PresetOps, p: &Pal, win_w: f32) -> Option<El> {
+pub(super) fn card(s: &dyn PresetOps, p: &Pal) -> Option<El> {
     let pk = s.pickers();
     let id = pk.preset_details.shown()?;
     // The speed menu takes the same place, and a row being dragged has no place of its own.
@@ -33,15 +32,18 @@ pub(super) fn card(s: &dyn PresetOps, p: &Pal, win_w: f32) -> Option<El> {
     }
     let anchor = format!("model-presets-row-{id}");
     // Beside the menu or not at all: over the list it would cover the rows it is about.
-    let fits = rune::memo::window_layout_with(&anchor, move |[x, _, w, _]| (win_w - x - w).max(x) >= GAP + W + MARGIN)?;
+    let [left, _, width, _] = rune::memo::window_layout("picker-presets-dismiss")?;
+    let [_, safe_right, _, safe_left] = opencode_ui::style::safe_area();
+    let fits = rune::memo::window_layout_with(&anchor, move |[x, _, w, _]| {
+        let before = x - left - safe_left;
+        let after = left + width - safe_right - x - w;
+        before.max(after) >= GAP + W + MARGIN
+    })?;
     if !fits {
         return None;
     }
     let entry_list = preset_ops::entries(s);
-    let model = entry_list.iter().find_map(|entry| match entry {
-        Entry::Row { row, .. } if row.id == id => Some(row.model),
-        _ => None,
-    })?;
+    let model = entry_list.iter().flat_map(Entry::rows).find(|row| row.id == id)?.model;
     Some(
         face(p, pk, model)
             .anchored(anchor, Side::Right, Align::Start, GAP)
@@ -51,7 +53,7 @@ pub(super) fn card(s: &dyn PresetOps, p: &Pal, win_w: f32) -> Option<El> {
 }
 
 fn face(p: &Pal, pk: &Pickers, model: &Model) -> El {
-    let provider = provider_display_name(&model.group, integration_of(pk, model));
+    let provider = provider_name(pk, model).to_owned();
     let context = pk
         .catalog
         .limits

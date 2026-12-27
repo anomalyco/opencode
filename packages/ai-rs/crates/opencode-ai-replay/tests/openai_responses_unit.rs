@@ -1147,7 +1147,7 @@ async fn freeform_tools_grammar_streaming_header_roundtrip_and_fallback() {
             "required": ["code"]
         })),
     )
-    .freeform(Freeform::Text);
+    .freeform(Freeform::text().field("code"));
 
     let client = Client::builder().build().unwrap();
     let compiled = client
@@ -1257,7 +1257,7 @@ async fn freeform_tools_grammar_streaming_header_roundtrip_and_fallback() {
                     "required": ["code"]
                 })),
             )
-            .freeform(Freeform::Text)]),
+            .freeform(Freeform::text().field("code"))]),
         )
         .await
         .unwrap();

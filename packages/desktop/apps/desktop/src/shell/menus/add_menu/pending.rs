@@ -112,6 +112,7 @@ impl App {
         }
         self.promote_draft_blobs(&draft, session);
         self.forget_draft_history(&draft);
+        crate::view::forget_editor_scroll(self, &draft);
         self.save_tabs();
         self.promote_draft_composer(&draft, session);
         self.composer_ext.pickers.promote_draft(&draft, session);

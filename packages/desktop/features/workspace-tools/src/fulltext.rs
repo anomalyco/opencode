@@ -431,7 +431,7 @@ fn fulltext_ask(host: &dyn FulltextHost, which: Surface, query: String, scope: Q
                                 entity: h.entity,
                                 kind: h.kind,
                                 title: h.title,
-                                body: h.body,
+                                body: plain::plain(&h.body),
                                 updated_ms: h.updated_ms,
                             })
                             .collect(),
@@ -466,11 +466,19 @@ pub fn found_message(host: &dyn FulltextHost, which: Surface, id: &str, query: &
 /// Resolves the matching message ID for `id` from `rows` when `session`'s title does not contain `query`.
 #[cfg(not(target_arch = "wasm32"))]
 pub fn found_message_in_rows(rows: &[Row], session: Option<&SessionInfo>, id: &str, query: &str) -> Option<String> {
+    let message = rows.iter().find(|r| r.session == id)?.message.as_ref()?;
     let q = query.trim();
-    let fold = SearchFold::for_query(q);
-    let row = rows.iter().find(|r| r.session == id)?;
-    let titled = session.is_some_and(|s| fold.fold(&s.title).contains(&fold.fold(q)));
-    row.message.clone().filter(|_| !titled)
+    let titled = session.is_some_and(|s| {
+        if q.is_empty() {
+            return true;
+        }
+        if s.title.is_ascii() && q.is_ascii() {
+            return s.title.as_bytes().windows(q.len()).any(|w| w.eq_ignore_ascii_case(q.as_bytes()));
+        }
+        let fold = SearchFold::for_query(q);
+        fold.fold(&s.title).contains(&fold.fold(q))
+    });
+    (!titled).then(|| message.clone())
 }
 
 /// The row for `id` among `which`'s full text rows.

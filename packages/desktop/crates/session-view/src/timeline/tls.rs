@@ -16,7 +16,7 @@ use crate::turns;
 /// Approximate UI-thread owned heap bytes retained across timeline TLS caches
 /// (`projection::SESSIONS`, `turn_cache::TURNS`, `group_hash::CACHE`, `stamp_cache::CACHE`,
 /// `row_height::TEXT_SCANS` + `EST_CACHE`, `turn_of::TURN_OF`,
-/// `parts::ABS_CACHE`, and `table_fmt::STREAM_CACHE`).
+/// `parts::ABS_CACHE`, `table_fmt::STREAM_CACHE`, and `turns::labels::cache::FIT_CACHE`).
 pub fn tls_cache_bytes() -> usize {
     let mut seen_rc = HashSet::new();
     super::projection::cache_bytes(&mut seen_rc)
@@ -27,6 +27,7 @@ pub fn tls_cache_bytes() -> usize {
         .saturating_add(super::turn_of_cache_bytes())
         .saturating_add(super::parts::cache_bytes())
         .saturating_add(crate::table_fmt::cache_bytes())
+        .saturating_add(turns::fit_cache_bytes())
 }
 
 /// Trims timeline TLS caches to active session(s) (`keep_sessions`) and shrinks map capacities.
@@ -40,6 +41,7 @@ pub(crate) fn rest_trim(keep_sessions: Option<&[&str]>, full_rest: bool) {
     super::rest_turn_of(&kept);
     super::parts::rest_trim();
     crate::table_fmt::rest_trim();
+    turns::rest_trim_fit_cache();
 }
 
 /// Active 30-second retention: drops closed/stale sessions from per-session timeline TLS caches

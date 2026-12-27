@@ -635,7 +635,9 @@ pub fn poll(app: &mut dyn BrowserRpcHost, tx: &mut Tx) -> bool {
             }
 
             let has_captures = sessions.values().any(|a| !a.captures.is_empty()) || !preserved_captures.is_empty();
-            if has_captures {
+            if has_captures
+                || session::diagnostics_bytes(&sessions) > session::MAX_ACTIVE_DIAGNOSTICS_BYTES
+            {
                 let active_server = app.active_server().clone();
                 let active_root = app.active_session_id().map(|sid| app.panel_root(sid).to_owned());
                 if session::prune_idle_captures(&mut sessions, &mut preserved_captures, |srv, sid| {

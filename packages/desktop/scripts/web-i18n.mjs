@@ -43,12 +43,14 @@ for (const key of Object.keys(source)) {
   if (Object.hasOwn(source, `${base}.one`)) plurals.add(base)
 }
 
+const pluralKeys = new Set()
 const keySet = new Set(Object.keys(source))
 for (const locale of messages) {
   for (const key of Object.keys(locale)) {
     const dot = key.lastIndexOf(".")
     if (dot >= 0 && plurals.has(key.slice(0, dot)) && PLURAL_CATS.has(key.slice(dot + 1))) {
       keySet.add(key)
+      pluralKeys.add(key)
     }
   }
 }
@@ -63,6 +65,37 @@ for (const key of keys) {
 }
 const keysHash = hash.toString(16).padStart(16, "0")
 
+// Match `rune_i18n::catalog::fallback_parents` (RFC 4647 §3.4) so source-identical strings are
+// only deduplicated when fallback resolves directly to the source locale with matching direction
+// (avoiding intermediate BCP 47 ancestors and `rune_i18n`'s LRI/PDI isolation on RTL -> LTR misses).
+const firstLocaleByTag = new Map()
+const normalizedTags = manifest.locales.map((locale, index) => {
+  const tag = String(typeof locale.tag === "string" ? locale.tag : locale.id)
+    .trim()
+    .split(/[-_]/)
+    .filter(Boolean)
+    .join("-")
+    .toLowerCase()
+  if (tag && !firstLocaleByTag.has(tag)) firstLocaleByTag.set(tag, index)
+  return tag
+})
+function hasSourceParent(index) {
+  let candidate = normalizedTags[index]
+  while (true) {
+    const dash = candidate.lastIndexOf("-")
+    if (dash < 0) return true
+    candidate = candidate.slice(0, dash)
+    while (candidate.length - candidate.lastIndexOf("-") - 1 === 1) {
+      const prev = candidate.lastIndexOf("-")
+      if (prev < 0) return true
+      candidate = candidate.slice(0, prev)
+    }
+    const parent = firstLocaleByTag.get(candidate)
+    if (parent !== undefined) return parent === 0
+  }
+}
+const sourceRtl = manifest.locales[0].rtl === true
+
 mkdirSync(out, { recursive: true })
 let bytes = 0
 for (let i = 1; i < manifest.locales.length; i++) {
@@ -72,7 +105,17 @@ for (let i = 1; i < manifest.locales.length; i++) {
   for (const key of Object.keys(merged)) {
     if (key.startsWith("rune.web.") || SHARED.has(key)) boot[key] = merged[key]
   }
-  const dense = keys.map((key) => (Object.hasOwn(merged, key) ? merged[key] : null))
+  const canDedupe = (locale.rtl === true) === sourceRtl && hasSourceParent(i)
+  // Phase 1 emits full-length `string | null` arrays so older cached Wasm tabs stay compatible;
+  // integer run-length encoding and trailing elision wait for Phase 2 once the updated
+  // `web_dense.rs` decoder is deployed or locale JSONs move to a versioned pathname.
+  const dense = keys.map((key) => {
+    // Keep plural category keys explicit so missing `base.<cat>` stays distinct from `base.other`.
+    if (!Object.hasOwn(merged, key) || (canDedupe && !pluralKeys.has(key) && merged[key] === source[key])) {
+      return null
+    }
+    return merged[key]
+  })
   const text = JSON.stringify([keysHash, boot, dense])
   bytes += Buffer.byteLength(text, "utf8")
   writeFileSync(join(out, `${locale.id}.json`), text)

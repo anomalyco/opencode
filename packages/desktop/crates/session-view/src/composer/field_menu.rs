@@ -130,9 +130,26 @@ pub(super) fn pick<S: ComposerHost>(s: &mut S, id: &str, _ctx: &FieldMenuContext
         }
         PASTE_PLAIN_ID => {
             tx.read_clipboard(|s: &mut S, content, tx| {
-                if !content.text().is_empty() {
+                let text = content.text();
+                if !text.is_empty() {
+                    // Keep Paste Plain as an inline escape hatch for moderately large pastes, only
+                    // intercepting payloads large enough to freeze editor shaping.
+                    if text.len() > super::attachments::HARD_TEXT_PASTE_BYTES {
+                        match super::attachments::try_attach_pasted_text(s, text) {
+                            super::attachments::PasteOutcome::Attached => {
+                                tx.animated();
+                                tx.follow_edge();
+                                return;
+                            }
+                            super::attachments::PasteOutcome::Rejected => {
+                                tx.instant();
+                                return;
+                            }
+                            super::attachments::PasteOutcome::Unhandled => {}
+                        }
+                    }
                     let e = s.composer_edit_mut();
-                    e.paste(content.text());
+                    e.paste(text);
                     e.mark_edited();
                     tx.animated();
                     s.composer_on_change(tx);

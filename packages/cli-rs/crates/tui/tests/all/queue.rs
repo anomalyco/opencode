@@ -5,6 +5,7 @@ use crate::support::{self, Fake, Harness, Log, WAIT, deref_harness, user};
 use std::sync::Arc;
 use std::time::Duration;
 
+use opencode_api::generated::V2Event;
 use opencode_tui::Deps;
 use serde_json::{Value, json};
 
@@ -242,7 +243,7 @@ fn message_actions_revert_and_fork() {
     let kit = Kit::new(vec![]);
     kit.click("Read the parser");
     let screen = kit.wait_for("Search actions");
-    for option in ["Jump to", "Revert", "Copy", "Fork"] {
+    for option in ["Jump to", "Revert", "Revert (keep files)", "Copy", "Fork"] {
         assert!(screen.contains(option), "{option}: {screen}");
     }
     kit.app.press("enter");
@@ -266,6 +267,52 @@ fn message_actions_revert_and_fork() {
     kit.app.press("enter");
     assert_eq!(kit.wait_writes(1), [r#"POST /api/session/ses_a/fork {"before":"msg_01"}"#]);
     kit.wait_for("Forked session");
+}
+
+#[test]
+fn message_actions_revert_keep_files() {
+    let kit = Kit::new(vec![]);
+    kit.click("Read the parser");
+    let screen = kit.wait_for("Search actions");
+    assert!(screen.contains("undo messages only"), "{screen}");
+    kit.app.type_text("keep files");
+    kit.wait_gone("Jump to");
+    kit.app.press("enter");
+    let writes = kit.wait_writes(1);
+    assert_eq!(writes.len(), 1, "{writes:?}");
+    let (head, body) = writes[0].split_once(" {").unwrap();
+    assert_eq!(head, "POST /api/session/ses_a/revert/stage");
+    let body: Value = serde_json::from_str(&format!("{{{body}")).unwrap();
+    assert_eq!(body, json!({ "messageID": "msg_01", "files": false }));
+    let found = kit.app.wait_until(WAIT, || kit.prompt_text() == "Read the parser");
+    assert!(found, "{:?}", kit.prompt_text());
+
+    // A pending file revert updates the open menu, warns on select, and sends no request.
+    let kit = Kit::new(vec![]);
+    kit.click("Read the parser");
+    kit.wait_for("undo messages only");
+    let event: V2Event = serde_json::from_value(json!({
+        "id": "evt_revert_1", "created": 10_000_001, "type": "session.revert.staged",
+        "durable": { "aggregateID": "ses_a", "seq": 1, "version": 1 },
+        "data": {
+            "sessionID": "ses_a",
+            "revert": {
+                "messageID": "msg_03",
+                "snapshot": "snap_1",
+                "files": [{ "file": "a.ts", "status": "modified", "additions": 1, "deletions": 1, "patch": "" }],
+            },
+        },
+    }))
+    .unwrap();
+    kit.tui.data.apply(vec![event]);
+    kit.wait_for("file revert pending");
+    kit.app.type_text("keep files");
+    kit.wait_gone("Jump to");
+    kit.app.press("enter");
+    kit.wait_gone("Search actions");
+    kit.wait_for("Send a message or run /redo first.");
+    assert!(kit.writes().is_empty(), "{:?}", kit.writes());
+    assert!(kit.prompt_text().is_empty(), "{:?}", kit.prompt_text());
 }
 
 #[test]

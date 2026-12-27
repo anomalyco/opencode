@@ -157,7 +157,14 @@ impl Look {
     /// Moves to shown or hidden at `now`, `rise` points below where it shows; one already there
     /// stays. `settle`: the seconds the longer curve takes, after which both layers are at rest.
     /// Under reduced motion it lands at once, with no fade and no rise.
+    #[inline]
     fn show(&self, shown: bool, rise: f32, reduced: bool, now: impl FnOnce() -> f64, settle: f64) {
+        let mut now = Some(now);
+        self.show_inner(shown, rise, reduced, &mut || now.take().map(|f| f()), settle);
+    }
+
+    #[inline(never)]
+    fn show_inner(&self, shown: bool, rise: f32, reduced: bool, now: &mut dyn FnMut() -> Option<f64>, settle: f64) {
         let was = self.moved.get();
         if reduced {
             self.fade.snap(if shown { 1.0 } else { 0.0 });
@@ -169,7 +176,9 @@ impl Look {
         if shown == was.shown && rise == was.rise {
             return;
         }
-        let now = now();
+        let Some(now) = now() else {
+            return;
+        };
         let settled = now - was.at >= settle;
         if shown == was.shown && !settled {
             return;
@@ -429,6 +438,17 @@ pub fn settle<S: TimelineHost>(s: &S, tx: &mut Tx) {
     settle_held(tx, held(s).as_ref());
 }
 
+/// Like [`settle`] for an already-mounted timeline (background resync or history settle): lands
+/// running motion without re-pinning a detached reader to the end, and without re-issuing
+/// `scroll_key_to` against the top row so virtualized intra-row anchoring stays intact.
+pub fn settle_in_place<S: TimelineHost>(s: &S, tx: &mut Tx) {
+    if s.displayed_session_id().is_some_and(|id| !s.ends().at_end(id)) {
+        tx.settle_keep_scroll();
+        return;
+    }
+    tx.settle();
+}
+
 /// The displayed timeline's place a settle must keep: its session, its first row showing and where.
 /// A place read again within a point of the one kept last is that one, so holding it twice puts
 /// it on the same pixel (the drawn rect it's read from is snapped to pixels; the offset isn't).
@@ -571,7 +591,14 @@ pub fn face(p: &Pal, knobs: &rune_knobs::Knobs) -> El {
 #[derive(Clone, Copy, PartialEq)]
 enum Fit { Measuring, Beside, Above }
 
+#[inline]
 fn fit(pills_key: &str, style: styles::JumpStyle, last: &std::cell::Cell<Fit>, required: impl FnOnce(f32, f32) -> f32) -> Fit {
+    let mut required = Some(required);
+    fit_inner(pills_key, style, last, &mut |p, b| required.take().map(|f| f(p, b)))
+}
+
+#[inline(never)]
+fn fit_inner(pills_key: &str, style: styles::JumpStyle, last: &std::cell::Cell<Fit>, required: &mut dyn FnMut(f32, f32) -> Option<f32>) -> Fit {
     if crate::timeline::hold_layout_rects(&[pills_key, "activity-lane"]) {
         if style.fixed_width().is_none() { let _ = crate::timeline::keep_layout_rect("jump-latest"); }
         return last.get();
@@ -581,7 +608,7 @@ fn fit(pills_key: &str, style: styles::JumpStyle, last: &std::cell::Cell<Fit>, r
     let button = style.fixed_width()
         .map(|w| (w * 0.25).ceil() * 4.0)
         .or_else(|| rune::memo::layout_with("jump-latest", quant4));
-    let need = pills.zip(button).map(|(p, b)| required(p, b));
+    let need = pills.zip(button).and_then(|(p, b)| required(p, b));
     let crowded = rune::memo::layout_with("activity-lane", move |r| need.is_some_and(|w| w > quant4(r)));
     let out = match (need, crowded) {
         (Some(_), Some(false)) => Fit::Beside,
@@ -638,10 +665,9 @@ pub fn timeline_scroll_with_top<S: TimelineHost>(s: &S, p: &Pal, id: &str, scrol
     let scroll = scroll
         .on_far_from_bottom_if(THRESHOLD, s.timeline_frame(), far::<S>(id))
         .on_at_bottom_if(at_end::<S>(id));
-    let layer_id = if !crate::timeline::EAGER_ROWS.get() { s.timeline_pose_layer_id(p, id) } else { None };
     let fade_top = top > 0.0 && !s.ends().recall.marks(id).has_clamped_sticky();
     let landing = fade_top && matches!(*s.media_store().header_fade, crate::images::viewer::HeaderFade::ImageLanding);
-    controls::wrap_timeline_scroll(p, id, scroll, top, edge, layer_id, (fade_top, landing))
+    controls::wrap_timeline_scroll(p, id, scroll, top, edge, (fade_top, landing))
 }
 
 /// The timeline `scroll` with the button and the `pills` (the subagent capsule, the todo pill)
