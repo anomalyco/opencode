@@ -784,7 +784,10 @@ export const layer = Layer.effect(
       // TODO: Read the previous summary from the hooked request once it no longer merges summary and recent into one
       // message. Until then it is rebuilt from storage, which drops a compaction hook's edits to that message.
       const lead = summary
-        ? toLLMMessages([{ ...summary, metadata: { ...summary.metadata, recent: "" } }], context.model.ref)
+        ? toLLMMessages(
+            [{ ...summary, metadata: { ...summary.metadata, recent: "", recentMedia: undefined } }],
+            context.model.ref,
+          )
         : request.messages.slice(0, end)
       const recent = summary ? SessionRecentText.kept(summary) : ""
 
@@ -1050,9 +1053,14 @@ const heldIndex = (held: Precomputed, context: SessionContext.Loaded) => {
   return context.messages.findIndex((message) => message.id === held.keepID)
 }
 
-/** Estimated text a swapped-in summary keeps verbatim: every message from `index` on. */
-const tailTokens = (context: SessionContext.Loaded, index: number) =>
-  Token.estimate(context.messages.slice(index).map(SessionRecentText.messageToText).filter(Boolean).join("\n\n"))
+/** Estimated text and retained tool-result images a swapped-in summary keeps verbatim: every message from `index` on. */
+const tailTokens = (context: SessionContext.Loaded, index: number) => {
+  const tail = context.messages.slice(index)
+  return (
+    Token.estimate(tail.map(SessionRecentText.messageToText).filter(Boolean).join("\n\n")) +
+    SessionRecentText.extractToolImages(tail).length * IMAGE_TOKEN_ESTIMATE
+  )
+}
 
 const tailLimit = (budget: number) => Math.floor(budget * PRECOMPUTED_TAIL_SHARE)
 
