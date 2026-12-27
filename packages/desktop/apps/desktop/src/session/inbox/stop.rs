@@ -488,8 +488,10 @@ pub fn failed(s: &mut App, sid: &str, attempt: u32, e: &opencode_kit::wire_error
 }
 
 /// Each frame: a stop the server hasn't confirmed in time shows the run again and re-reads
-/// what's running. A terminal event is definitive: an interrupted execution can
-/// leave a user prompt or an unfinished assistant at the tail indefinitely.
+/// what's running. One held for a prompt that can still be delivered keeps waiting, however long
+/// that takes (a slow plugin hook, plugins reloading after a restart). A terminal event is
+/// definitive: an interrupted execution can leave a user prompt or an unfinished assistant at the
+/// tail indefinitely.
 pub fn poll(s: &mut App) -> bool {
     let stops = rune::Tracked::untracked(&s.stops);
     if stops.is_empty() && !stops.has_expiring_idle_send() {
@@ -499,9 +501,18 @@ pub fn poll(s: &mut App) -> bool {
     let (due, closing) = stops.due_and_closing(now);
     let expired_idle = stops.due_idle_sends(now);
     let mut late = false;
+    let mut refresh = false;
     for sid in due {
         let held_prompt = rune::Tracked::untracked(&s.stops).held_prompt(&sid).map(str::to_owned);
-        for effect in s.stops.step(&sid, Event::Due { now }) {
+        let in_flight = held_prompt.as_deref().is_some_and(|pid| {
+            let unsent = rune::Tracked::untracked(&s.unsent);
+            is_pending_promotion(unsent, pid)
+                && (unsent.state(pid) != Some(SendState::Accepted)
+                    || rune::Tracked::untracked(&s.stops).held_server_running(&sid))
+        });
+        // The run it waits on can end while the event stream is away: the next check needs to know.
+        refresh |= in_flight;
+        for effect in s.stops.step(&sid, Event::Due { now, in_flight }) {
             match effect {
                 Effect::Resume { failed: false } => {
                     late = true;
@@ -540,7 +551,7 @@ pub fn poll(s: &mut App) -> bool {
         closed = true;
         s.tail_moves(&sid);
     }
-    if late {
+    if late || refresh {
         crate::reconnect::request_active(s, false);
     }
     if late || closed {

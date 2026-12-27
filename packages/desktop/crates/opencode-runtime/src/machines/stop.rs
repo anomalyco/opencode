@@ -15,7 +15,8 @@ use rune::time::Instant;
 
 /// How long the server has to confirm a stop before the run shows again.
 pub const CONFIRM_SECS: f64 = 5.0;
-/// How long a stop waits for an in-flight prompt to settle and be promoted before expiring.
+/// How often a stop held for an in-flight prompt checks that the prompt can still be promoted:
+/// it keeps waiting while it can, and expires once it can't.
 pub const HOLD_SECS: f64 = 15.0;
 /// How long an accepted unpromoted idle send stays tracked after a predecessor execution fails
 /// without a successor starting, preserving successor stop-hold without sticking busy forever.
@@ -69,7 +70,7 @@ enum Stop {
     /// server confirms within `CONFIRM_SECS`; `attempt` is its interrupt's.
     Asked { at: i64, attempt: Attempt, prompt: Option<String>, started: Option<i64> },
     /// Held at `at` (wall milliseconds) while `prompt` is still being accepted and promoted,
-    /// until it settles or expires after `HOLD_SECS`.
+    /// until it settles, or a check every `HOLD_SECS` finds it's no longer in flight.
     Holding {
         at: i64,
         prompt: Option<String>,
@@ -91,7 +92,7 @@ enum Stop {
 pub enum Event {
     /// Stop pressed, at `now` (wall milliseconds).
     Pressed { now: i64, prompt: Option<String> },
-    /// Stop pressed while `prompt` is still in flight; hold until settled or `HOLD_SECS` elapses.
+    /// Stop pressed while `prompt` is still in flight; hold until it settles or is no longer in flight.
     /// `started` is `Some` when `session.execution.started` already arrived before promotion.
     Hold { now: i64, prompt: Option<String>, started: Option<i64> },
     /// The held prompt settled and was promoted at `now`; send the interrupt and start `CONFIRM_SECS`.
@@ -102,8 +103,9 @@ pub enum Event {
     Confirmed,
     /// Its interrupt failed (`attempt`'s answer).
     Failed { attempt: Attempt },
-    /// `now` is past its confirmation or hold window.
-    Due { now: i64 },
+    /// `now` is past its confirmation or hold window. `in_flight`: the held prompt can still be
+    /// promoted, so its hold waits another `HOLD_SECS`.
+    Due { now: i64, in_flight: bool },
     /// A start raced the interrupt; keep its timestamp until a delivery proves ownership.
     Started(i64),
     /// A successor was identified.
@@ -121,7 +123,7 @@ pub enum Effect {
     /// The stop is undone: the run shows again; `failed` says the interrupt failed rather than
     /// went unconfirmed.
     Resume { failed: bool },
-    /// The held prompt never settled within `HOLD_SECS`: clear the hold without inserting into
+    /// The held prompt never settled and is no longer in flight: clear the hold without inserting into
     /// `running`, since the server may never have received the prompt.
     HoldExpired,
 }
@@ -202,11 +204,20 @@ fn step(stop: &mut Option<Stop>, seq: &mut Seq, event: Event) -> Effects<Effect>
             *stop = None;
             Effects::one(Effect::Resume { failed: true })
         }
-        (Some(Stop::Asked { at, .. }), Event::Due { now }) if is_due(at, now, CONFIRM_SECS) => {
+        (Some(Stop::Asked { at, .. }), Event::Due { now, .. }) if is_due(at, now, CONFIRM_SECS) => {
             *stop = None;
             Effects::one(Effect::Resume { failed: false })
         }
-        (Some(Stop::Holding { at, .. }), Event::Due { now }) if is_due(at, now, HOLD_SECS) => {
+        (Some(mut held @ Stop::Holding { .. }), Event::Due { now, in_flight: true }) => {
+            if let Stop::Holding { at, .. } = &mut held
+                && is_due(*at, now, HOLD_SECS)
+            {
+                *at = now;
+            }
+            *stop = Some(held);
+            Effects::none()
+        }
+        (Some(Stop::Holding { at, .. }), Event::Due { now, in_flight: false }) if is_due(at, now, HOLD_SECS) => {
             *stop = None;
             Effects::one(Effect::HoldExpired)
         }
@@ -501,7 +512,7 @@ impl StopMachine {
     pub fn step(&mut self, sid: &str, event: Event) -> Effects<Effect> {
         let drop_idle = matches!(
             (&event, self.by.get(sid)),
-            (Event::Due { now }, Some(Stop::Holding { at, started: Some(_), .. })) if is_due(*at, *now, HOLD_SECS)
+            (Event::Due { now, in_flight: false }, Some(Stop::Holding { at, started: Some(_), .. })) if is_due(*at, *now, HOLD_SECS)
         );
         let mut stop = self.by.remove(sid);
         let effects = step(&mut stop, &mut self.seq, event);
