@@ -8,6 +8,8 @@
 
 #![forbid(unsafe_code)]
 
+#[cfg(not(target_arch = "wasm32"))]
+pub mod add_project;
 pub mod home;
 pub mod host;
 pub mod import;
@@ -30,9 +32,10 @@ use serde_json::{Map, Value, json};
 
 pub use host::{
     DefaultSelection, FileDialogDone, FolderDialogDone, ListedServer, ProjectsHost, TabSummary, on_server,
+    server_is_local,
 };
 #[cfg(not(target_arch = "wasm32"))]
-pub use jobs::execute_local;
+pub use jobs::{execute_clone, execute_local};
 pub use jobs::{
     ProjectsJob, ProjectsReply, RemoteRequest, apply_import_reply, apply_remote_reply, apply_reply,
     execute_import, execute_job, execute_remote,
@@ -562,6 +565,11 @@ fn open_project_dialog_mode(host: &mut dyn ProjectsHost, stay_in_settings: bool,
             h.restore_composer_focus();
         }) as remote_picker::OnCancel
     });
+    #[cfg(not(target_arch = "wasm32"))]
+    if server_is_local(host, &server) {
+        add_project::open(host, &server, title, tx, on_pick, on_cancel);
+        return;
+    }
     remote_picker::pick_settling(host, &server, title, tx, on_pick, on_cancel);
 }
 

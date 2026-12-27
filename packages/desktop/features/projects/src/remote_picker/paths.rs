@@ -24,7 +24,7 @@ pub(super) fn is_windows_path(p: &str) -> bool {
 
 /// `pickerAbsoluteInput`: `~` and `~/…` from home (falling back to `base` when `home` is
 /// empty), a rooted path as it is, else from `base`.
-pub(super) fn resolve(value: &str, home: &str, base: &str) -> String {
+pub(crate) fn resolve(value: &str, home: &str, base: &str) -> String {
     let value = value.replace('\\', "/");
     let home_or_base = if home.is_empty() { base } else { home };
     if value == "~" {

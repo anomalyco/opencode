@@ -23,7 +23,8 @@ use rune::{FileDialogOptions, Key, KeyEvent, TextEdit, Tx};
 
 pub(crate) use paths::infer_home;
 pub use paths::{display, parent_of, root_of, shorten};
-use paths::{is_windows_drive, is_windows_path, resolve, split_typed};
+pub(crate) use paths::resolve;
+use paths::{is_windows_drive, is_windows_path, split_typed};
 
 use crate::host::{ProjectsHost, on_server};
 use crate::jobs::{ProjectsJob, RemoteRequest};
@@ -271,16 +272,7 @@ fn open_dialog(
 /// [`pick`], and `on_cancel` runs when the pick ends with nothing: Cancel, Escape, a press
 /// outside, a folder dialog that failed, another pick taking its place, or its server going.
 pub fn pick_settling(host: &mut dyn ProjectsHost, server: &ServerKey, title: String, tx: &mut Tx, on_pick: OnPick, on_cancel: Option<OnCancel>) {
-    let entry = host.listed_servers().into_iter().find(|e| e.key() == *server);
-    let own = host.own_server_base();
-    // Browsers cannot expose filesystem paths through `Tx::open_folder`, so on `wasm32` always
-    // use the in-app server directory picker even for a loopback/sidecar server.
-    let local = !cfg!(target_arch = "wasm32")
-        && (!host.is_live()
-            || entry.as_ref().map_or_else(
-                || server.is_sidecar() && own.as_deref().is_none_or(|url| url.is_empty() || opencode_kit::servers::loopback_origin(url).is_some()),
-                |e| e.conn.local(own.as_deref()),
-            ));
+    let local = crate::host::server_is_local(host, server);
     tx.instant();
     if local {
         // Explicit existing local directory prevents Windows `IFileOpenDialog` from failing with
