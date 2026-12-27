@@ -1,10 +1,22 @@
 export * as PermissionEdit from "./edit.js"
 
-import { Form } from "@opencode/schema/form"
+import { Form } from "../form.js"
 import type { Tool } from "@opencode/schema/tool"
 import { isRecord } from "@opencode/util/record"
 import { Equal, type JsonSchema, Result, Schema } from "effect"
 import { normalizeContent } from "../tool/runtime.js"
+
+const FORBIDDEN_KEYS = new Set(["__proto__", "constructor", "prototype"])
+const UNSUPPORTED_KEYWORDS = [
+  "$ref",
+  "oneOf",
+  "allOf",
+  "const",
+  "not",
+  "exclusiveMinimum",
+  "exclusiveMaximum",
+  "multipleOf",
+]
 
 export function fields(schema: JsonSchema.JsonSchema, input: unknown): ReadonlyArray<Form.Field> {
   return Result.try(() => {
@@ -14,6 +26,7 @@ export function fields(schema: JsonSchema.JsonSchema, input: unknown): ReadonlyA
     const required = new Set(Array.isArray(schema.required) ? schema.required : [])
     const result: Form.Field[] = []
     for (const [key, property] of Object.entries(schema.properties)) {
+      if (FORBIDDEN_KEYS.has(key)) continue
       const present = Object.hasOwn(input, key)
       if (!present && !required.has(key)) continue
       const value = present ? input[key] : undefined
@@ -26,7 +39,7 @@ export function fields(schema: JsonSchema.JsonSchema, input: unknown): ReadonlyA
 }
 
 function supported(value: unknown): value is Record<string, unknown> {
-  return isRecord(value) && !["$ref", "oneOf", "allOf", "const"].some((key) => key in value)
+  return isRecord(value) && !UNSUPPORTED_KEYWORDS.some((key) => key in value)
 }
 
 function unwrap(property: unknown, value: unknown): Record<string, unknown> | undefined {
@@ -51,7 +64,7 @@ function options(items: Record<string, unknown>) {
     return items.enum.map((value) => ({ value, label: value }))
   }
   if (!Array.isArray(items.anyOf) || !items.anyOf.length) return
-  const result: Form.Option[] = []
+  const result: { value: string; label: string }[] = []
   for (const item of items.anyOf) {
     if (!isRecord(item) || typeof item.const !== "string" || typeof item.title !== "string") return
     result.push({ value: item.const, label: item.title })
@@ -61,6 +74,13 @@ function options(items: Record<string, unknown>) {
 
 const isField = Schema.is(Form.Field)
 
+function validField(candidate: unknown, key: string, value: unknown) {
+  if (!isField(candidate)) return
+  if (value !== undefined && Form.validateAnswer([candidate], { [key]: value as Form.Answer[string] }) !== undefined)
+    return
+  return candidate
+}
+
 function mapField(key: string, property: unknown, value: unknown, required: boolean) {
   const schema = unwrap(property, value)
   if (!schema) return
@@ -69,43 +89,49 @@ function mapField(key: string, property: unknown, value: unknown, required: bool
   if (type === "string") {
     const choices = schema.enum === undefined ? undefined : options({ enum: schema.enum })
     if (schema.enum !== undefined && !choices) return
-    const field = {
-      ...base,
-      type,
-      format: ["email", "uri", "date", "date-time"].includes(String(schema.format)) ? schema.format : undefined,
-      minLength: schema.minLength,
-      maxLength: schema.maxLength,
-      pattern: schema.pattern,
-      ...(choices && { options: choices, custom: false }),
-    }
-    return isField(field) ? field : undefined
+    return validField(
+      {
+        ...base,
+        type,
+        format: ["email", "uri", "date", "date-time"].includes(String(schema.format)) ? schema.format : undefined,
+        minLength: schema.minLength,
+        maxLength: schema.maxLength,
+        pattern: schema.pattern,
+        ...(choices && { options: choices, custom: false }),
+      },
+      key,
+      value,
+    )
   }
   if (type === "integer" || type === "number") {
+    if ("enum" in schema) return
     if (value !== undefined && (!Number.isFinite(value) || (type === "integer" && !Number.isInteger(value)))) return
-    const field = { ...base, type, minimum: schema.minimum, maximum: schema.maximum }
-    return isField(field) ? field : undefined
+    return validField({ ...base, type, minimum: schema.minimum, maximum: schema.maximum }, key, value)
   }
   if (type === "boolean") {
-    const field = { ...base, type }
-    return isField(field) ? field : undefined
+    if ("enum" in schema) return
+    return validField({ ...base, type }, key, value)
   }
   if (type !== "array" || !supported(schema.items)) return
   if (schema.items.type !== undefined && schema.items.type !== "string") return
-  const field = {
-    ...base,
-    type: "multiselect",
-    options: options(schema.items),
-    custom: false,
-    minItems: schema.minItems,
-    maxItems: schema.maxItems,
-  }
-  return isField(field) ? field : undefined
+  return validField(
+    {
+      ...base,
+      type: "multiselect",
+      options: options(schema.items),
+      custom: false,
+      minItems: schema.minItems,
+      maxItems: schema.maxItems,
+    },
+    key,
+    value,
+  )
 }
 
 function answered(field: Form.Field, answer: Form.Answer) {
   if (!Object.hasOwn(answer, field.key)) return
   const value = answer[field.key]
-  if (value === "" && field.type !== "external" && !field.required) return
+  if (value === "" && field.type !== "external" && !field.required && field.default !== "") return
   return value
 }
 
@@ -123,7 +149,10 @@ export function apply(
   return result
 }
 
-export function changed(fields: ReadonlyArray<Form.Field>, answer: Form.Answer): Record<string, Form.Value | null> {
+export function changed(
+  fields: ReadonlyArray<Form.Field>,
+  answer: Form.Answer,
+): Record<string, Form.Answer[string] | null> {
   return Object.fromEntries(
     fields.flatMap((field) => {
       const value = answered(field, answer)

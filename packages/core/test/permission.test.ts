@@ -1894,13 +1894,25 @@ describe("editable permission requests", () => {
     }),
   )
 
-  edit.effect("does not offer edits on ordinary, empty, invalid or nested calls", () =>
+  edit.effect("treats an untouched optional empty-string default reply as a plain once", () =>
+    Effect.gen(function* () {
+      yield* setup()
+      const emptyFields = [{ key: "prefix", type: "string", required: false, default: "" }] as const
+      const { service, request, fiber } = yield* waitForRequest({}, emptyFields)
+      expect(request.experimental?.edit?.fields).toEqual(emptyFields)
+      yield* service.reply({ requestID: request.id, reply: "once", answer: { prefix: "" } })
+      expect(yield* Fiber.join(fiber)).toBeUndefined()
+    }),
+  )
+
+  edit.effect("does not offer edits on ordinary, empty, malformed, invalid or nested calls", () =>
     Effect.gen(function* () {
       yield* setup()
       const service = yield* Permission.Service
       const source = { type: "tool", messageID: "msg_test", id: "call_child" } as const
       yield* service.nested(Tool.CallID.make(source.id), Tool.CallID.make("call_parent"))
-      for (const item of [undefined, [], [fields[0], fields[0]], fields] as const) {
+      const malformed = [{ key: "bad", type: "string", default: 123 } as unknown as Permission.EditableInput["fields"][number]]
+      for (const item of [undefined, [], malformed, [fields[0], fields[0]], fields] as const) {
         const { request, fiber } = yield* waitForRequest(item === fields ? { source } : {}, item)
         expect(request.experimental).toBeUndefined()
         const requestID = request.id

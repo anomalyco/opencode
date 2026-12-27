@@ -378,10 +378,11 @@ const layer = Layer.effect(
       input: AssertInput,
       result: { readonly message?: string; readonly required?: boolean; readonly save?: readonly string[] },
       fields: ReadonlyArray<Form.Field> = [],
+      editEnabled = false,
     ): Request {
       const editable =
+        editEnabled &&
         fields.length > 0 &&
-        flags.current().permission_edit.enabled &&
         (!input.source || !parents.has(input.source.id)) &&
         Schema.is(Form.Fields)(fields) &&
         Form.validateFields(fields) === undefined
@@ -439,11 +440,17 @@ const layer = Layer.effect(
         Effect.gen(function* () {
           // A running step still borrows this Location after reload. Only creating a prompt needs an open Location.
           const result = yield* evaluateInput(input, assertOptions)
+          const editEnabled = fields.length > 0 && (yield* flags.enabled("permission_edit"))
           return yield* Effect.uninterruptibleMask((restore) =>
             Effect.gen(function* () {
               if (result.effect === "deny") return yield* blocked(input, result)
               if (result.effect === "allow") return
-              const item = yield* create(request(input, result, fields), input.agent, input.save, result.aliases).pipe(
+              const item = yield* create(
+                request(input, result, fields, editEnabled),
+                input.agent,
+                input.save,
+                result.aliases,
+              ).pipe(
                 // Internal callers never supply a request ID, so a duplicate is a defect here, not caller input.
                 Effect.catchTag("Permission.AlreadyExistsError", (error) => Effect.die(error)),
               )

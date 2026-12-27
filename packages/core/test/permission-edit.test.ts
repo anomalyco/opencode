@@ -41,12 +41,19 @@ test("maps scalar constraints and defaults in schema order, including absent req
 })
 
 test("maps supported formats and ignores unknown formats", () => {
-  for (const format of ["uri", "date", "date-time", "email", "uuid"]) {
+  const cases = [
+    ["uri", "https://opencode.ai", "uri"],
+    ["date", "2026-12-27", "date"],
+    ["date-time", "2026-12-27T12:00:00Z", "date-time"],
+    ["email", "dev@opencode.ai", "email"],
+    ["uuid", "text", undefined],
+  ] as const
+  for (const [format, value, expected] of cases) {
     const fields = PermissionEdit.fields(
       { type: "object", properties: { value: { type: "string", format } } },
-      { value: "text" },
+      { value },
     )
-    expect(fields[0]).toMatchObject({ format: format === "uuid" ? undefined : format })
+    expect(fields[0]).toMatchObject({ format: expected })
   }
 })
 
@@ -173,4 +180,50 @@ test("annotates model content without losing structured output or metadata", () 
     { type: "text", text },
     { type: "text", text: "done" },
   ])
+})
+
+test("preserves optional empty-string defaults when untouched and removes only when omitted", () => {
+  const input = { prefix: "", keep: "ok" }
+  const fields = PermissionEdit.fields(
+    { type: "object", properties: { prefix: { type: "string" }, keep: { type: "string" } } },
+    input,
+  )
+  expect(PermissionEdit.changed(fields, { prefix: "", keep: "ok" })).toEqual({})
+  expect(PermissionEdit.apply(input, fields, { prefix: "", keep: "ok" })).toEqual({ prefix: "", keep: "ok" })
+  expect(PermissionEdit.changed(fields, { keep: "ok" })).toEqual({ prefix: null })
+  expect(PermissionEdit.apply(input, fields, { keep: "ok" })).toEqual({ keep: "ok" })
+  expect(PermissionEdit.changed(fields, { prefix: "v2", keep: "ok" })).toEqual({ prefix: "v2" })
+  expect(PermissionEdit.apply(input, fields, { prefix: "v2", keep: "ok" })).toEqual({ prefix: "v2", keep: "ok" })
+})
+
+test("skips forbidden keys, unsupported constraints, and invalid proposed defaults alongside valid siblings", () => {
+  const properties = {
+    ["__proto__"]: { type: "string" },
+    constructor: { type: "string" },
+    prototype: { type: "string" },
+    emptyRequired: { type: "string" },
+    numEnum: { type: "integer", enum: [1, 2] },
+    boolEnum: { type: "boolean", enum: [true] },
+    negated: { type: "string", not: { const: "bad" } },
+    exclusive: { type: "number", exclusiveMinimum: 0 },
+    exclusiveMax: { type: "number", exclusiveMaximum: 10 },
+    stepped: { type: "integer", multipleOf: 2 },
+    valid: { type: "string", minLength: 2 },
+  }
+  const fields = PermissionEdit.fields(
+    { type: "object", properties, required: ["emptyRequired", "valid"] },
+    {
+      constructor: "a",
+      prototype: "b",
+      emptyRequired: "",
+      numEnum: 1,
+      boolEnum: true,
+      negated: "ok",
+      exclusive: 1,
+      exclusiveMax: 5,
+      stepped: 4,
+      valid: "hello",
+    },
+  )
+  expect(fields.map((field) => field.key)).toEqual(["valid"])
 })
