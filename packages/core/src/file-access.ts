@@ -15,6 +15,7 @@ import { Project } from "./project.js"
 import { AbsolutePath } from "./schema.js"
 import type { SessionErrors } from "./session/error.js"
 import type { Tool } from "./tool.js"
+import { msysPath } from "./util/msys-path.js"
 
 export const Kind = Schema.Literals(["file", "directory"])
 export type Kind = typeof Kind.Type
@@ -102,10 +103,11 @@ export interface ReadOptions {
 
 export interface Interface {
   /**
-   * Where a typed path points, from its text: no disk is touched and no machine is called. A path on a machine follows
-   * the path rules of that machine's live hello, held in memory, and one that starts at its home takes the home from
-   * it. It fails when the machine is offline, when the path is not absolute by those rules, and for a home path on an
-   * unknown machine.
+   * Where a typed path points, from its text: no machine is called. In Git Bash or MSYS2 on Windows, a path of this
+   * server that starts at a mount such as `/tmp` also asks `cygpath` and checks that the folder exists. A path on a
+   * machine follows the path rules of that machine's live hello, held in memory, and one that starts at its home takes
+   * the home from it. It fails when the machine is offline, when the path is not absolute by those rules, and for a home
+   * path on an unknown machine.
    */
   readonly locate: (path: string, base?: Environment.Place) => Effect.Effect<Environment.Place, Environment.Failed>
   /** Resolve a lexical path and its permission resources, without requesting approval. */
@@ -128,7 +130,7 @@ export class Service extends Context.Service<Service, Interface>()("@opencode/Fi
 
 /** Expand a leading ~ and normalize Windows shell paths before lexical resolution. */
 export const resolvePath = (directory: string, input: string, home = Global.Path.home) =>
-  path.resolve(directory, FSUtil.expandHome(FSUtil.windowsPath(input), home))
+  path.resolve(directory, FSUtil.expandHome(msysPath(FSUtil.windowsPath(input)), home))
 
 interface Placed {
   readonly place: Environment.Place
