@@ -156,7 +156,7 @@ interface Holder {
 type Outcome = "connected" | "private" | { readonly failure: McpConnection.Failure; readonly refusal?: "missing" }
 
 interface Slot {
-  readonly connection: McpConnection.Connection
+  readonly connection: ReturnType<typeof McpConnection.make>
   readonly holders: Set<Holder>
   readonly lock: Semaphore.Semaphore
   readonly outcome: Deferred.Deferred<Outcome>
@@ -172,7 +172,6 @@ type Mode =
       readonly claim: Scope.Closeable
       readonly released: Latch.Latch
       readonly holder: Holder
-      readonly slot: Slot
       readonly connection: McpConnection.Connection
       readonly raw: McpClient.Connection | undefined
       readonly client: McpClient.Connection | undefined
@@ -417,7 +416,6 @@ export const layer = Layer.effect(
             claim,
             released,
             holder,
-            slot: outcome.slot,
             connection: outcome.slot.connection,
             raw,
             client: raw ? bind(raw, released) : undefined,
@@ -482,11 +480,6 @@ export const layer = Layer.effect(
           }
           yield* clear
           for (const kind of McpConnection.KINDS) yield* input.events.changed(kind)
-        }),
-        refresh: Effect.suspend(() => {
-          if (mode._tag === "Shared") return mode.connection.refresh.pipe(mode.slot.lock.withPermit)
-          if (mode._tag === "Private") return mode.connection.refresh
-          return Effect.void
         }),
         recovering: (client, request) => {
           if (mode._tag === "Shared") {

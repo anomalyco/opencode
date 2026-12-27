@@ -121,8 +121,6 @@ export interface Connection {
   /** Like `start`, and re-lists catalogs when joining an already-open shared connection. */
   readonly reconnect: Effect.Effect<void>
   readonly stop: Effect.Effect<void>
-  /** Re-lists the live connection's catalogs and announces each change. Expects the caller to hold the lock. */
-  readonly refresh: Effect.Effect<void>
   /**
    * Runs a request against `client` and, if that request observed a session expiry or was cut off by the
    * reconnect after one, reconnects and runs it once more against the replacement. Any other failure passes through.
@@ -165,13 +163,15 @@ export const invalid = (events: Events, error: McpError.InvalidConfigError): Con
     start,
     reconnect: start,
     stop: Effect.void,
-    refresh: Effect.void,
     recovering: (client, run) => run(client),
     catalog: readCatalog,
   }
 }
 
-export function make(input: Input): Connection {
+export function make(input: Input): Connection & {
+  /** Re-lists the live connection's catalogs and announces each change. Expects the caller to hold the lock. */
+  readonly refresh: Effect.Effect<void>
+} {
   let state: State = { _tag: "Idle" }
   const current = (): Connected | undefined => {
     switch (state._tag) {
