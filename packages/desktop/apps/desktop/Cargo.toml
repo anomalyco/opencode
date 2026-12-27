@@ -179,9 +179,10 @@ libc = "0.2"
 
 [target.'cfg(target_os = "linux")'.dependencies]
 browser-pane = { path = "../../crates/browser-pane", features = ["engine"] }
-# D-Bus desktop services (portals, tray, global shortcuts, Secret Service) plus OpenGL/GLES
-# fallback and `RUNE_GPU_BACKEND=gl`/`gles` on Linux machines without hardware Vulkan.
-rune = { workspace = true, features = ["dbus", "gles"] }
+# D-Bus desktop services (portals, tray, global shortcuts, Secret Service), OpenGL/GLES
+# fallback and `RUNE_GPU_BACKEND=gl`/`gles` on Linux machines without hardware Vulkan, and
+# the legacy KDE KWin blur fallback for Plasma 5.x–6.6.x (anomalyco/rune#12555).
+rune = { workspace = true, features = ["dbus", "gles", "kde-blur"] }
 libc = "0.2"
 
 [target.'cfg(target_os = "windows")'.dependencies]
