@@ -130,6 +130,9 @@ pub(crate) fn open_workspace_directory(host: &mut dyn FilesHost, sid: &str, rel_
             }
         }
         ws.rebuild_tree();
+        if !norm.is_empty() {
+            crate::view::sync_tree_reveal("files-tree", sid, &norm, true, ws.tree.contains(&norm), tx);
+        }
     }
     if !to_fetch.is_empty() && let Some((srv, directory)) = ops::live_server_and_dir(host, sid) {
         ops::spawn_dir_batch(host, srv, sid.to_owned(), directory, to_fetch, false, 0);

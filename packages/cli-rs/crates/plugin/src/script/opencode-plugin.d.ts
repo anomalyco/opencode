@@ -1489,7 +1489,6 @@ declare module "opencode:plugin" {
       machines?: boolean
       home_memory?: boolean
       project_overlay?: boolean
-      opencode_api?: boolean
       sqlite_fts?: boolean
       portkey?: boolean
       bifrost?: boolean
@@ -4588,7 +4587,7 @@ declare module "opencode:plugin" {
     type: "websocket"
     url: string
     token: string
-    expiresAt: number | "Infinity" | "-Infinity" | "NaN"
+    expiresAt: number
   }
 
   export type VoiceWebSocketTransportInput = {

@@ -1332,6 +1332,7 @@ impl ProviderOptions {
                     | "zai-chat"
                     | "moonshot-chat"
                     | "minimax-chat"
+                    | "vercel-ai-gateway-chat"
             ),
             #[cfg(any(
                 feature = "openai-responses",
@@ -2179,5 +2180,19 @@ impl From<crate::protocols::google_decisions::GoogleDecisionOptions> for Decisio
 impl From<crate::providers::baseten::BasetenDecisionOptions> for DecisionProviderOptions {
     fn from(o: crate::providers::baseten::BasetenDecisionOptions) -> Self {
         Self::Baseten(o)
+    }
+}
+
+#[cfg(test)]
+mod parity_tests {
+    use super::*;
+
+    #[test]
+    fn openai_chat_options_accept_vercel_ai_gateway_chat() {
+        let opts = ProviderOptions::OpenAiChat(OpenAiChatOptions::default());
+        assert!(
+            opts.validate_for("vercel-ai-gateway-chat", "vercel-ai-gateway")
+                .is_ok()
+        );
     }
 }

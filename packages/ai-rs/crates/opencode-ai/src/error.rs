@@ -527,7 +527,6 @@ impl AiError {
         )
     }
 
-    #[cfg(any(feature = "speech", feature = "transcription"))]
     pub(crate) fn incomplete_stream(message: impl Into<String>) -> Self {
         Self::new(
             AiErrorReason::Provider {

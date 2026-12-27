@@ -227,11 +227,15 @@ fn frame_inner(wire: &dyn controls::wire_ops::NodeWireOps, a: &mut NodeArgs) -> 
         out = out.disabled(true);
     } else {
         out = a.on_press(out, "onPress");
+        out = a.on_middle_press(out, "onMiddlePress");
+        out = a.on_drag(out, "onDrag");
+        out = a.on_link(out, "onLink");
         if let Some(ctx_menu) = a.press_later("onContextMenu") {
             out = wire.context_menu(out, ctx_menu);
         }
     }
     out = a.on_hover(out, "onHover");
+    out = a.on_scroll(out, "onScroll");
     if a.flag("focusGroup") {
         out = out.focus_group();
     }

@@ -172,6 +172,16 @@ pub async fn execute(
         next_betas.push(BETA.to_owned());
         http_req.set_header("anthropic-beta", next_betas.join(","));
         http_req.body = Some(Bytes::from(bytes));
+        let merged_http = request.model.http().merge(&request.http);
+        if !merged_http
+            .headers
+            .keys()
+            .chain(request.model.headers().keys())
+            .any(|k| k.eq_ignore_ascii_case("content-encoding"))
+        {
+            http_req.headers.remove("content-encoding");
+        }
+        http_req.apply_encoding(merged_http.encoding)?;
 
         match executor
             .execute(http_req, timeouts, &options.middlewares)

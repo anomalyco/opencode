@@ -111,8 +111,20 @@ async fn load_resume_and_fork_keep_the_selection_and_check_the_directory() {
     assert_eq!(current_value(&loaded, "model"), json!("test/second-model"));
     assert_eq!(current_value(&loaded, "effort"), json!("medium"));
     assert_eq!(current_value(&loaded, "mode"), json!("plan"));
+    assert_eq!(
+        loaded["modes"],
+        json!({
+            "currentModeId": "plan",
+            "availableModes": [
+                { "id": "build", "name": "Build" },
+                { "id": "plan", "name": "Plan", "description": "Plan first" },
+            ],
+        })
+    );
     assert_eq!(current_value(&resumed, "effort"), json!("low"));
+    assert_eq!(resumed["modes"]["currentModeId"], json!("plan"));
     assert_eq!(current_value(&forked, "effort"), json!("medium"));
+    assert_eq!(forked["modes"]["currentModeId"], json!("plan"));
     let forked_id = forked["sessionId"].as_str().unwrap();
     assert!(acp.server.state().sessions.contains_key(forked_id));
     let replayed = |session_id: &str| -> Vec<Value> {

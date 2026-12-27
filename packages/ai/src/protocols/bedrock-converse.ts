@@ -31,6 +31,7 @@ import {
   supportsThinkingBlockBinding,
   THINKING_BINDING_BETA,
   THINKING_TITLES_BETA,
+  THINKING_UPDATES_BETA,
 } from "./utils/claude-model.js"
 import { Lifecycle } from "./utils/lifecycle.js"
 import { MistralToolID } from "./utils/mistral-tool-id.js"
@@ -274,7 +275,7 @@ const lowerToolCall = (part: ToolCallPart, normalizeID: (id: string) => string):
     toolUseId: normalizeID(part.id),
     // Converse rejects replayed names over 64 characters; flattenRequest already fixed invalid characters.
     name: part.name.slice(0, 64),
-    input: removeEmptyToolInputKeys(part.input),
+    input: part.input === undefined ? {} : removeEmptyToolInputKeys(part.input),
   },
 })
 
@@ -539,10 +540,11 @@ const fromRequest = Effect.fn("BedrockConverse.fromRequest")(function* (
       if (options.effort !== undefined && supportsAdaptiveThinking(request.model)) return { type: "adaptive" }
     })(),
   )
-  // Converse takes Anthropic betas in the body; emit the titles beta only when requested (HIPAA orgs reject it).
+  // Converse takes Anthropic betas in the body; emit display betas only when requested (HIPAA orgs reject titles).
   const betas = [
     ...(thinking?.block_binding === undefined ? [] : [THINKING_BINDING_BETA]),
     ...(thinking?.display === "titles" ? [THINKING_TITLES_BETA] : []),
+    ...(thinking?.display === "updates" ? [THINKING_UPDATES_BETA] : []),
   ]
   const additionalModelRequestFields = {
     ...(request.topK === undefined ? {} : { top_k: request.topK }),

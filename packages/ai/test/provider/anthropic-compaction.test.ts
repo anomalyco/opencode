@@ -15,6 +15,32 @@ for (const fixture of [
     expected: { inputTokens: 2, outputTokens: 3, totalTokens: 5, contextTokens: undefined },
   },
   {
+    name: "null iterations fall back to top-level usage",
+    usage: { input_tokens: 2, output_tokens: 3, iterations: null },
+    expected: { inputTokens: 2, outputTokens: 3, totalTokens: 5, contextTokens: undefined },
+  },
+  {
+    name: "non-empty iterations fall back to top-level thinking_tokens and web_search_requests",
+    usage: {
+      input_tokens: 10,
+      output_tokens: 20,
+      output_tokens_details: { thinking_tokens: 12 },
+      server_tool_use: { web_search_requests: 2 },
+      iterations: [
+        { type: "compaction", input_tokens: 4, output_tokens: 5 },
+        { type: "message", input_tokens: 6, output_tokens: 15 },
+      ],
+    },
+    expected: {
+      inputTokens: 10,
+      outputTokens: 20,
+      reasoningTokens: 12,
+      webSearches: 2,
+      totalTokens: 30,
+      contextTokens: 6,
+    },
+  },
+  {
     name: "compaction-only usage has no post-compaction context size",
     usage: {
       input_tokens: 0,
