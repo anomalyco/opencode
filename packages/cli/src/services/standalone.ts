@@ -1,6 +1,6 @@
 import { CrossSpawnSpawner } from "@opencode/util/cross-spawn-spawner"
 import { LayerNode } from "@opencode/util/effect/layer-node"
-import { Deferred, Effect, Schema, Stream } from "effect"
+import { Deferred, Effect, Option, Schema, Stream } from "effect"
 import { ChildProcess, ChildProcessSpawner } from "effect/process"
 import { randomBytes } from "node:crypto"
 import { selfCommand } from "../util/process"
@@ -10,7 +10,12 @@ const decodeReady = Schema.decodeUnknownPromise(Schema.fromJsonString(Ready))
 
 type Options = {
   readonly command?: ReadonlyArray<string>
+  readonly readyTimeoutMs?: number
 }
+
+// Generous because a first start runs every database migration. Without a bound, a server that stalls
+// before printing its ready line leaves `opencode run --standalone` waiting forever with no output.
+const READY_TIMEOUT_MS = 120_000
 
 const startupDirectory = process.cwd()
 
@@ -46,7 +51,16 @@ const makeEndpoint = Effect.fn("cli.standalone.endpoint")(
       Effect.ensuring(Deferred.fail(readyLine, new Error("Standalone server exited before reporting readiness"))),
       Effect.forkScoped,
     )
-    const output = yield* Deferred.await(readyLine)
+    const readyTimeoutMs = options.readyTimeoutMs ?? READY_TIMEOUT_MS
+    const awaited = yield* Deferred.await(readyLine).pipe(Effect.timeoutOption(readyTimeoutMs))
+    if (Option.isNone(awaited))
+      return yield* Effect.fail(
+        new Error(
+          `Standalone server did not report readiness within ${readyTimeoutMs / 1000}s; ` +
+            "rerun with OPENCODE_PRINT_LOGS=1 to see its logs",
+        ),
+      )
+    const output = awaited.value
     const ready = yield* Effect.tryPromise(() => decodeReady(output))
     return {
       url: ready.url,
