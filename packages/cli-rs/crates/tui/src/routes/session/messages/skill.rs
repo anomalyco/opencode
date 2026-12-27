@@ -1,8 +1,9 @@
 //! Inline transcript notices for skills and session changes.
 
-use opencode_api::generated::{ModelInfo, ModelRef};
+use opencode_api::generated::{AbsolutePath, LocationRef, ModelInfo, ModelRef};
 use unicode_width::UnicodeWidthStr;
 
+use super::images::Images;
 use super::list::Context;
 use opencode_tui_ui::locale::{titlecase, truncate_width};
 
@@ -15,6 +16,9 @@ struct Inner {
     theme: Live,
     tui: Weak<Tui>,
     root: View,
+    body: View,
+    /// The image a finished generation saved, under its notice.
+    images: Images,
     rendered: RefCell<Option<Line>>,
     heading: RefCell<Option<Text>>,
     hover: Cell<bool>,
@@ -30,12 +34,16 @@ enum Line {
 
 impl Notice {
     pub fn new(cx: &Context<'_>) -> Self {
-        let root = View::new(cx.app).column().shrink(0.0).padding_edge(Edge::Left, 3);
+        let body = View::new(cx.app).column().shrink(0.0).padding_edge(Edge::Left, 3);
+        let images = Images::new(cx, 3);
+        let root = View::new(cx.app).column().shrink(0.0).child(&body).child(images.root());
         let inner = Rc::new(Inner {
             app: cx.app.clone(),
             theme: cx.tui.live_theme(),
             tui: cx.tui.weak(),
             root,
+            body,
+            images,
             rendered: RefCell::default(),
             heading: RefCell::default(),
             hover: Cell::new(false),
@@ -62,11 +70,13 @@ impl Notice {
         &self.0.root
     }
 
-    pub fn restyle(&self) {
+    pub fn restyle(&self, cx: &Context<'_>) {
         self.0.rendered.take();
+        self.0.images.restyle(cx.theme);
     }
 
     pub fn update(&self, cx: &Context<'_>, message: &SessionMessageInfo) {
+        self.show_media(cx, message);
         let line = line(message, cx.models, cx.content_width());
         if self.0.rendered.borrow().as_ref() == Some(&line) {
             return;
@@ -74,7 +84,7 @@ impl Notice {
         let theme = &self.0.theme.get();
         let app = &self.0.app;
         let muted = theme.text.muted;
-        self.0.root.clear();
+        self.0.body.clear();
         *self.0.heading.borrow_mut() = None;
         match &line {
             Line::Inline { icon, text } => {
@@ -82,13 +92,13 @@ impl Notice {
                     .row()
                     .child(&Text::new(app, *icon).width(2).shrink(0.0).fg(muted))
                     .child(&Text::new(app, text.as_str()).grow(1.0).fg(muted));
-                self.0.root.add(&row);
+                self.0.body.add(&row);
             }
             Line::Plain(text) => {
-                self.0.root.add(&Text::new(app, text.as_str()).fg(muted));
+                self.0.body.add(&Text::new(app, text.as_str()).fg(muted));
             }
             Line::Moved(directory) => {
-                self.0.root.add(&Text::new(
+                self.0.body.add(&Text::new(
                     app,
                     vec![
                         Span::styled("↳ Moved to ", Style::new().fg(muted)),
@@ -98,12 +108,25 @@ impl Notice {
             }
             Line::Completion { .. } => {
                 let text = Text::new(app, "").wrap(WrapMode::None);
-                self.0.root.add(&text);
+                self.0.body.add(&text);
                 *self.0.heading.borrow_mut() = Some(text);
             }
         }
         *self.0.rendered.borrow_mut() = Some(line);
         self.0.paint();
+    }
+
+    /// The image a finished generation saved (`SessionMedia` under `SessionNoticeMessageV2`).
+    fn show_media(&self, cx: &Context<'_>, message: &SessionMessageInfo) {
+        if !cx.rich_media {
+            self.0.images.root().visible(false);
+            return;
+        }
+        let location = cx
+            .directory
+            .map(|directory| LocationRef { directory: AbsolutePath(directory.to_owned()), workspace_id: None });
+        let items = crate::media::model::message_media(message, location.as_ref(), cx.tui.startup.args.local);
+        self.0.images.update_media(cx, items);
     }
 }
 

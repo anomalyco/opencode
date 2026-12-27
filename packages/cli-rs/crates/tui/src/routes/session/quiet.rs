@@ -29,6 +29,7 @@ use opencode_tui_ui::tool_info::ToolKind;
 
 use super::grouping::{Group, Kind, has_instruction_paths, nest};
 use super::messages::list::{Context, Messages, Spec};
+use crate::media::model::saved_generation;
 use crate::prelude::*;
 use crate::subagents::{Busy, cut, within};
 
@@ -63,13 +64,17 @@ enum Role {
     Aside,
 }
 
-fn role(spec: &Spec, index: Messages<'_>, blocked: &HashSet<&str>, reveal: bool) -> Role {
+fn role(spec: &Spec, index: Messages<'_>, blocked: &HashSet<&str>, reveal: bool, media: bool) -> Role {
     match spec {
         Spec::Message(key) => match index.get(*key) {
             Some(SessionMessageInfo::User(_) | SessionMessageInfo::Shell(_) | SessionMessageInfo::Skill(_)) => {
                 Role::Input
             }
             Some(SessionMessageInfo::System(_)) => Role::Hidden,
+            // The picture is the reply's output, not its work.
+            Some(SessionMessageInfo::Synthetic(synthetic)) if media && saved_generation(synthetic).is_some() => {
+                Role::Shown
+            }
             Some(message @ SessionMessageInfo::Synthetic(synthetic)) => {
                 let hidden = !failed_command(synthetic) && (report(synthetic) || has_instruction_paths(Some(message)));
                 if hidden { Role::Hidden } else { Role::Input }
@@ -160,7 +165,8 @@ impl Open {
 
 /// The quiet rows of `rows`. `blocked` are the calls waiting on a permission request, which show; `live` says the
 /// session still works on the newest reply; `tail` says the rows reach the session's newest, whose reply alone ends
-/// in a [`Spec::Reply`]; with `reveal` each run of hidden work is a group in its place.
+/// in a [`Spec::Reply`]; with `reveal` each run of hidden work is a group in its place; with `media` the images and
+/// videos of hidden work still show.
 pub fn project(
     rows: Vec<Spec>,
     index: Messages<'_>,
@@ -168,12 +174,13 @@ pub fn project(
     live: bool,
     tail: bool,
     reveal: bool,
+    media: bool,
 ) -> Vec<Spec> {
     // Without `reveal` most rows are work that hides.
     let mut out = Vec::with_capacity(if reveal { rows.len() } else { rows.len() / 4 });
     let mut open = Open::default();
     for spec in rows {
-        let role = role(&spec, index, blocked, reveal);
+        let role = role(&spec, index, blocked, reveal, media);
         if matches!(role, Role::Input) {
             open.flush(&mut out, index, true);
             open.start = match spec {
@@ -1018,20 +1025,20 @@ mod tests {
         let (list, rows) = two_replies(json!({}));
         let index = Messages::of(&list);
         let none = HashSet::new();
-        let quiet = project(rows.clone(), index, &none, false, true, false);
+        let quiet = project(rows.clone(), index, &none, false, true, false, true);
         assert_eq!(kinds(&quiet), ["message", "text", "message", "text", "reply:2:false"]);
         // Short of the tail no reply ends.
         assert_eq!(
-            kinds(&project(rows.clone(), index, &none, false, false, false)),
+            kinds(&project(rows.clone(), index, &none, false, false, false, true)),
             ["message", "text", "message", "text"]
         );
         // Revealed, each run of work is one group in its place, and each footer shows.
-        let revealed = project(rows.clone(), index, &none, true, true, true);
+        let revealed = project(rows.clone(), index, &none, true, true, true, true);
         let expected = ["message", "group:2", "text", "footer", "message", "group:1", "text", "footer", "reply:2:true"];
         assert_eq!(kinds(&revealed), expected);
         // A call that waits on a permission request shows.
         let blocked = HashSet::from(["c2"]);
-        let waiting = project(rows, index, &blocked, true, true, false);
+        let waiting = project(rows, index, &blocked, true, true, false, true);
         assert_eq!(kinds(&waiting), ["message", "text", "message", "tool", "text", "reply:2:true"]);
     }
 
@@ -1041,9 +1048,9 @@ mod tests {
         let (list, rows) = two_replies(interrupted);
         let index = Messages::of(&list);
         let none = HashSet::new();
-        let quiet = project(rows.clone(), index, &none, false, true, false);
+        let quiet = project(rows.clone(), index, &none, false, true, false, true);
         assert_eq!(kinds(&quiet), ["message", "text", "message", "text", "footer", "reply:2:false"]);
-        assert_eq!(kinds(&project(rows.clone(), index, &none, false, false, false)), &kinds(&quiet)[..5]);
+        assert_eq!(kinds(&project(rows.clone(), index, &none, false, false, false, true)), &kinds(&quiet)[..5]);
         // A compaction after it goes before the reply's last row, whose live line follows the compaction.
         let mut list = list.clone();
         let compaction = json!({
@@ -1052,7 +1059,7 @@ mod tests {
         });
         list.push(serde_json::from_value(compaction).unwrap());
         let rows = [rows, vec![Spec::Message(MessageKey(4))]].concat();
-        let live = project(rows, Messages::of(&list), &none, true, true, false);
+        let live = project(rows, Messages::of(&list), &none, true, true, false, true);
         assert_eq!(kinds(&live), ["message", "text", "message", "text", "footer", "message", "reply:2:true"]);
         assert!(matches!(live.last(), Some(Spec::Reply(reply)) if reply.messages.contains(&MessageKey(4))));
     }
@@ -1073,7 +1080,7 @@ mod tests {
             Spec::Message(MessageKey(2)),
         ];
         // It ends the reply before it, and starts its own.
-        let quiet = project(rows, Messages::of(&list), &HashSet::new(), false, true, false);
+        let quiet = project(rows, Messages::of(&list), &HashSet::new(), false, true, false, true);
         assert_eq!(kinds(&quiet), ["message", "text", "message", "reply:2:false"]);
     }
 

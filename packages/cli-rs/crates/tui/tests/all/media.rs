@@ -10,6 +10,7 @@ use std::time::Duration;
 use base64::Engine;
 use opencode_api::generated::{LocationRef, SessionMessageInfo};
 use opencode_local::cli_config::Info;
+use opencode_tui::features::startup::Args;
 use opencode_tui::media::model::{self as media, MediaItem, MediaKind};
 use opencode_tui::media::seek::{Throttle, head, time_at};
 use opencode_tui::media::tile::strip_tiles;
@@ -869,6 +870,52 @@ fn a_reply_shows_the_videos_it_names_and_the_viewer_lists_them() {
     assert!(screen.contains("image.png"), "{screen}");
 }
 
+/// A finished image generation shows its picture under its notice, and a click on it opens the viewer; without rich
+/// media, or once it failed, the notice stands alone.
+#[test]
+fn a_generated_image_shows_under_its_notice() {
+    let dir = opencode_util::temp::tempdir().unwrap();
+    let path = dir.path().join("sunburst.png");
+    std::fs::copy(concat!(env!("CARGO_MANIFEST_DIR"), "/../../../tui/test/fixture/media/image.png"), &path).unwrap();
+    let show = |state: &str, info: Info| {
+        let notice = json!({
+            "id": "msg_2", "type": "synthetic", "time": { "created": 2000 }, "description": "Image generation",
+            "text": format!("Saved image: {} (1 KB).", path.display()),
+            "metadata": { "source": "generate_image", "jobID": "job_1", "state": state },
+        });
+        let messages = json!([notice, user("msg_1", 1000, "Draw a sunburst")]);
+        // The image lies outside the session's directory, which only a local server's files may.
+        let args = Args { local: true, ..Args::default() };
+        let (h, home, _) = mount_as(100, 30, info, args, move |seen| {
+            seen.path.ends_with("/message").then(|| json!({ "data": messages, "cursor": {} }))
+        });
+        h.wait_for("Image generation");
+        (h, home)
+    };
+    // Quiet too keeps the notice, for its picture.
+    let quiet = support::decode(r#"{ "experimental": { "rich_media": true }, "session": { "verbosity": "low" } }"#);
+    for info in [rich(), quiet] {
+        let (h, _home) = show("completed", info);
+        let (x, y) = h.find("Image generation");
+        h.wait("no picture under the notice", || {
+            h.app.click(x, y + 3);
+            h.app.render();
+            h.tui.media.viewer_open()
+        });
+        let screen = h.wait_for("1 of 1");
+        assert!(screen.contains("sunburst.png"), "{screen}");
+    }
+    let plain =
+        || support::decode(r#"{ "experimental": { "rich_media": false }, "session": { "verbosity": "high" } }"#);
+    for (state, info) in [("error", rich()), ("completed", plain())] {
+        let (h, _home) = show(state, info);
+        let (x, y) = h.find("Image generation");
+        h.app.click(x, y + 3);
+        h.app.render();
+        assert!(!h.tui.media.viewer_open(), "{state}: {}", h.app.text());
+    }
+}
+
 /// The PiP is a third of the width within 24 to 48 cells and at least two video rows, and wherever it is dragged, it
 /// stays on a screen it fits on.
 #[test]
@@ -1225,6 +1272,16 @@ fn mount(
     info: Info,
     read: impl Fn(&support::Seen) -> Option<Value> + Send + Sync + 'static,
 ) -> (Harness, TempDir, support::Log) {
+    mount_as(width, height, info, Args::default(), read)
+}
+
+fn mount_as(
+    width: u16,
+    height: u16,
+    info: Info,
+    args: Args,
+    read: impl Fn(&support::Seen) -> Option<Value> + Send + Sync + 'static,
+) -> (Harness, TempDir, support::Log) {
     let fake = Fake::new(move |seen| match seen.path.as_str() {
         "/api/session" => (200, json!({ "data": [], "cursor": {} })),
         path if path == format!("/api/session/{ID}") => (200, json!({ "data": support::session(ID, "Media") })),
@@ -1240,7 +1297,7 @@ fn mount(
         roots: support::roots(support::paths(home.path()), "test"),
         ..support::deps(Arc::new(fake))
     };
-    (support::mount(width, height, deps), home, log)
+    (support::mount_on(TestApp::new(width, height), deps, args), home, log)
 }
 
 fn rich() -> Info {

@@ -160,11 +160,8 @@ pub fn tool_media(message: &str, tool: &SessionMessageAssistantTool) -> Vec<Medi
         .collect()
 }
 
-fn generated(
-    message: &opencode_api::generated::SessionMessageSynthetic,
-    location: Option<&LocationRef>,
-    local_server: bool,
-) -> Option<MediaItem> {
+/// The server path of the image that a finished generation's notice says it saved.
+pub fn saved_generation(message: &opencode_api::generated::SessionMessageSynthetic) -> Option<&str> {
     let metadata = message.metadata.as_ref()?;
     if !matches!(metadata.get("source")?.as_str()?, "generate_image" | "experimental_image_generate")
         || metadata.get("state")?.as_str()? != "completed"
@@ -172,7 +169,15 @@ fn generated(
         return None;
     }
     // The metadata's path lacks the extension; the notice names the saved file, a POSIX or Windows server path.
-    let file = saved_image(&message.text)?;
+    saved_image(&message.text)
+}
+
+fn generated(
+    message: &opencode_api::generated::SessionMessageSynthetic,
+    location: Option<&LocationRef>,
+    local_server: bool,
+) -> Option<MediaItem> {
+    let file = saved_generation(message)?;
     let flavor = Flavor::of(file);
     if !(file.starts_with('/') || flavor == Flavor::Windows && !file.starts_with("\\\\")) {
         return None;
