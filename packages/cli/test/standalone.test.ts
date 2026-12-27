@@ -42,7 +42,7 @@ test("standalone start fails when the server never reports readiness", async () 
   const tmpFile = path.join(root.path, "pid.tmp")
   const script = `const fs = require("fs"); fs.writeFileSync(${JSON.stringify(tmpFile)}, String(process.pid)); fs.renameSync(${JSON.stringify(tmpFile)}, ${JSON.stringify(pidFile)}); setInterval(() => {}, 1000)`
   const start = Effect.runPromise(
-    Effect.scoped(Standalone.start({ command: [process.execPath, "-e", script], readyTimeout: "5 seconds" })).pipe(
+    Effect.scoped(Standalone.start({ command: [process.execPath, "-e", script], readyTimeout: "2 seconds" })).pipe(
       Effect.flip,
     ),
   )
@@ -58,7 +58,7 @@ test("standalone start fails when the server never reports readiness", async () 
     expect(pid).toBeGreaterThan(0)
     const error = await early
     expect(error.message).toBe(
-      "Standalone server did not report readiness within 5s; set OPENCODE_PRINT_LOGS=1 to see its logs",
+      "Standalone server did not report readiness within 2s; set OPENCODE_PRINT_LOGS=1 to see its logs",
     )
     expect(await waitForExit(pid)).toBe(true)
   } finally {
