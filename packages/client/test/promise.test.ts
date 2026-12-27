@@ -1068,11 +1068,41 @@ test("event.subscribe accepts a fragmented SSE event below the size limit", asyn
   await expect(client.event.subscribe()[Symbol.asyncIterator]().next()).resolves.toEqual({ done: false, value: event })
 })
 
-test("event.subscribe rejects an SSE event above the size limit", async () => {
+test("event.subscribe limits individual SSE events regardless of chunk boundaries", async () => {
+  const frame = (id: string, value: string) =>
+    `data: ${JSON.stringify({ id, type: "test.large", data: { output: value } })}\r\n\r\n`
+  const limit = 16 * 1024 * 1024
+  const first = frame("evt_one", "x".repeat(limit - frame("evt_one", "").trimEnd().length))
+  const bytes = new TextEncoder().encode(first + frame("evt_two", "界".repeat(6 * 1024 * 1024)))
+  const split = first.length - 1
+  for (const chunks of [
+    [bytes],
+    [bytes.subarray(0, split), bytes.subarray(split, split + 1), bytes.subarray(split + 1)],
+  ]) {
+    const client = OpenCode.make({
+      baseUrl: "http://localhost:3000",
+      fetch: async () =>
+        new Response(
+          new ReadableStream({
+            start(controller) {
+              for (const chunk of chunks) controller.enqueue(chunk)
+              controller.close()
+            },
+          }),
+          { headers: { "content-type": "text/event-stream" } },
+        ),
+    })
+    const ids = []
+    for await (const event of client.event.subscribe()) ids.push(event.id)
+    expect(ids).toEqual(["evt_one", "evt_two"])
+  }
+})
+
+test.each(["", "\n\n"])("event.subscribe rejects an oversized SSE event with suffix %j", async (suffix) => {
   const client = OpenCode.make({
     baseUrl: "http://localhost:3000",
     fetch: async () =>
-      new Response(`data: ${JSON.stringify({ output: "x".repeat(16 * 1024 * 1024) })}`, {
+      new Response(`data: ${JSON.stringify({ output: "x".repeat(16 * 1024 * 1024) })}${suffix}`, {
         headers: { "content-type": "text/event-stream" },
       }),
   })
