@@ -468,45 +468,57 @@ it.effect(
     }),
 )
 
-it.live("keeps a Promise plugin's registrations through a reload when its cleanup disposes them", () =>
+it.effect("keeps a Promise plugin's registrations through a reload when its cleanup disposes them", () =>
   Effect.gen(function* () {
     const plugins = yield* Plugin.Service
     const providers = yield* Provider.Service
     const bus = yield* Bus.Service
     const providerID = Provider.ID.make("company")
-    const generation = (revision: string): Plugin.Generation => ({
+    const entered = Promise.withResolvers<void>()
+    const release = Promise.withResolvers<void>()
+    const disposed = Promise.withResolvers<void>()
+    const generation = (revision: string, gate: boolean): Plugin.Generation => ({
       ...fromPromise({
         id: "company-provider",
         async setup(ctx) {
-          // The replacement registers after an await, as plugins that load data first do.
-          await new Promise((resolve) => setTimeout(resolve, 50))
+          if (gate) {
+            entered.resolve()
+            await release.promise
+          }
           const registration = await ctx.provider.transform((editor) =>
             editor.add({
-              info: { ...Provider.Info.empty(providerID), activation: "enabled" },
+              info: { ...Provider.Info.empty(providerID), name: `Company ${revision}`, activation: "enabled" },
               models: [Model.Info.default(providerID, Model.ID.make("chat"))],
             }),
           )
           return () => {
-            void registration.dispose()
+            void registration.dispose().then(disposed.resolve, disposed.reject)
           }
         },
       }),
       revision,
     })
-    yield* plugins.activate([generation("1")])
+    yield* plugins.activate([generation("1", false)])
     expect((yield* providers.all()).map((provider) => provider.id)).toEqual([providerID])
 
     const seen: string[][] = []
-    yield* bus.subscribe(Provider.Event.Updated).pipe(
+    const subscriber = yield* bus.subscribe(Provider.Event.Updated).pipe(
+      Stream.take(1),
       Stream.runForEach(() =>
         providers.all().pipe(Effect.map((all) => void seen.push(all.map((provider) => provider.id)))),
       ),
       Effect.forkScoped({ startImmediately: true }),
     )
-    yield* plugins.activate([generation("2")])
-    yield* Effect.sleep(100)
-    expect((yield* providers.all()).map((provider) => provider.id)).toEqual([providerID])
+    const reload = yield* plugins.activate([generation("2", true)]).pipe(Effect.forkScoped({ startImmediately: true }))
+    yield* Effect.promise(() => Promise.all([entered.promise, disposed.promise]))
+    yield* Effect.yieldNow
     // The reload must not publish an intermediate catalog without the plugin's provider.
-    expect(seen.every((ids) => ids.includes(providerID))).toBe(true)
+    expect(seen).toEqual([])
+
+    release.resolve()
+    yield* Fiber.join(reload)
+    yield* Fiber.join(subscriber)
+    expect(seen).toEqual([[providerID]])
+    expect((yield* providers.all()).map((provider) => provider.name)).toEqual(["Company 2"])
   }),
 )

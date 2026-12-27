@@ -3,7 +3,8 @@ import { Tool } from "@opencode/schema/tool"
 import type { Rpc } from "@opencode/schema/rpc"
 import type { OpenCodeEvent } from "@opencode/client"
 import type { RpcCallOptions, RpcEventPayload, SelectedEvent, SubscribeOptions } from "@opencode/client/promise/api"
-import { Context, Effect, Schema, SchemaAST, Scope, Stream } from "effect"
+import { Effect, Schema, SchemaAST, Scope, Stream } from "effect"
+import type { Context } from "effect"
 import { HttpApiEndpoint, HttpApiSchema } from "effect/http-api"
 import { define } from "../effect/plugin.js"
 import { AssertInput } from "../permission.js"
@@ -782,10 +783,8 @@ export function fromPromise(plugin: Plugin) {
               scope,
               Effect.gen(function* () {
                 releasing = yield* Effect.context<never>()
-                yield* Effect.promise(() => Promise.resolve(cleanup())).pipe(
-                  Effect.ensuring(Effect.sync(() => (releasing = undefined))),
-                )
-              }),
+                yield* Effect.promise(() => Promise.resolve(cleanup()))
+              }).pipe(Effect.ensuring(Effect.sync(() => (releasing = undefined)))),
             )
           }),
         )
