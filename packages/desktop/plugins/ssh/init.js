@@ -324,6 +324,36 @@ module.exports = plugin.defineWindow((ctx) => {
         return false;
     }
 
+    const Servers = ctx.GetService("Servers");
+    const updates = new Set();
+    function remote(key) {
+        if (App.Channel !== "local" && App.Channel !== "dev") return null;
+        if (!/^https?:\/\//.test(key) && sshId(key) === null) return null;
+        return Servers.List().find((s) => s.key === key && !s.isLocal && s.state === "ready");
+    }
+    env.canUpdate = (key) => !!remote(key) && !updates.has(key);
+    env.update = (key) => {
+        const server = remote(key);
+        if (!server || updates.has(key)) return;
+        updates.add(key);
+        task.spawn(async () => {
+            try {
+                await require("./update")(ctx, server);
+            } finally {
+                updates.delete(key);
+            }
+        });
+    };
+
+    ctx.AddMenuItem({
+        menu: "server.row",
+        id: "update",
+        title: I18n.T("menu.update"),
+        when: (key) => !!remote(key),
+        enabled: (key) => !updates.has(key),
+        run: env.update,
+    });
+
     ctx.AddServerSource({
         id: "ssh",
         title: I18n.T("label"),
@@ -418,6 +448,4 @@ module.exports = plugin.defineWindow((ctx) => {
             controller.state = null;
         },
     });
-
-    void App;
 });

@@ -91,6 +91,9 @@ row.render = function render(env, v, props) {
                     } else if (now.stage !== "ready") {
                         items.push({ id: "connect", title: I18n.T("connect"), enabled: !env.pending(id) });
                     }
+                    if (now.stage === "ready" && env.canUpdate(props.key)) {
+                        items.push({ id: "update", title: I18n.T("menu.update") });
+                    }
                     items.push({ kind: "separator" });
                     items.push({ id: "delete", title: I18n.T("menu.delete") });
                     const picked = await env.Menu.OpenAsync({
@@ -101,6 +104,8 @@ row.render = function render(env, v, props) {
                     });
                     if (picked === "connect") {
                         env.connect(id);
+                    } else if (picked === "update") {
+                        env.update(props.key);
                     } else if (picked === "delete") {
                         env.forget(id);
                     }
