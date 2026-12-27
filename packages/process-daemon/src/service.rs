@@ -2132,12 +2132,9 @@ fn format_terminal(terminal: &Terminal, format: Format) -> Result<String> {
         Some(shape) => format!("\x1b[{shape} q"),
         None => String::new(),
     };
-    // Ghostty restores tab stops after screen state, moving the cursor in the process.
-    Ok(format!(
-        "{output}{shape}\x1b[{};{}H",
-        terminal.cursor_y()? + 1,
-        terminal.cursor_x()? + 1,
-    ))
+    // Ghostty restores tab stops before the screen content and restores the cursor state
+    // last, including a pending wrap. Do not append a cursor position: that clears the wrap.
+    Ok(format!("{output}{shape}"))
 }
 
 fn update_offsets(info: &Arc<RwLock<ProcessInfo>>, replay: &ReplayBuffer, output_lines: u64) {
@@ -3109,7 +3106,8 @@ mod tests {
             let terminal = rows_terminal(20, 3, &format!("{emoji}ok"));
             assert_eq!(terminal.cursor_x().unwrap(), 4, "{emoji:?}");
             let checkpoint = format_terminal(&terminal, Format::Vt).unwrap();
-            assert!(checkpoint.ends_with("\x1b[1;5H"), "{checkpoint:?}");
+            // Ghostty writes the cursor position, then the cursor's SGR style (reset here).
+            assert!(checkpoint.ends_with("\x1b[1;5H\x1b[0m"), "{checkpoint:?}");
         }
     }
 
@@ -3173,7 +3171,7 @@ mod tests {
     #[test]
     fn rows_do_not_change_viewport_selection_cursor_or_checkpoint() {
         let mut terminal = rows_terminal(10, 3, "one\r\ntwo\r\nthree\r\nfour\r\nfive");
-        terminal.scroll_to_top();
+        terminal.scroll_to_top().unwrap();
         terminal.set_selection((0, 0), (2, 0)).unwrap();
         let viewport = terminal.viewport_row().unwrap();
         let checkpoint = format_terminal(&terminal, Format::Vt).unwrap();
@@ -3266,6 +3264,25 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn checkpoint_keeps_pending_wrap() {
+        let options = TerminalOptions {
+            cols: 20,
+            rows: 6,
+            max_scrollback: 0,
+        };
+        let mut source = Terminal::new(options).unwrap();
+        source.vt_write(b"12345678901234567890");
+        let checkpoint = format_terminal(&source, Format::Vt).unwrap();
+        let mut restored = Terminal::new(options).unwrap();
+        restored.vt_write(checkpoint.as_bytes());
+        restored.vt_write(b"after");
+        assert_eq!(
+            format_rows(&restored, None).unwrap(),
+            ["12345678901234567890", "after", "", "", "", ""]
+        );
     }
 
     #[test]
