@@ -743,7 +743,12 @@ export const connect = Effect.fnUntraced(function* (options: ConnectOptions) {
     const read = <A>(what: string, run: (signal: AbortSignal) => Promise<A>, onError = failure) =>
       retrying(what, Effect.tryPromise({ try: run, catch: (error) => error })).pipe(
         Effect.mapError(onError),
-        Effect.tapError((error) => Effect.logWarning(`failed to ${what}`, { server, error: error.message })),
+        Effect.tapError((error) =>
+          Effect.logWarning(`failed to ${what}`, {
+            server,
+            error: error.cause instanceof SdkError ? describe(error.cause) : error.message,
+          }),
+        ),
       )
     // The SDK answers a list for an unadvertised capability with a console.debug line plus an empty
     // result, so refreshing a tools-only server prints to stdout on every catalog load. Negotiate
@@ -1128,7 +1133,7 @@ export const connect = Effect.fnUntraced(function* (options: ConnectOptions) {
           (error) =>
             error instanceof SdkError && error.code === SdkErrorCode.InvalidResult
               ? new Error(
-                  "The MCP server returned an invalid response to resources/read. Check the URI against the server's resource list.",
+                  "The MCP server returned an invalid response to resources/read. Other tools on this server may still work.",
                   { cause: error },
                 )
               : failure(error),
