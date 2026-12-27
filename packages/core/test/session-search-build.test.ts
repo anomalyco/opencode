@@ -90,7 +90,7 @@ describe("SessionSearchBuild", () => {
     }),
   )
 
-  it.effect("builds once started and records it done; triggers keep it current", () =>
+  it.effect("builds once started and records it done; drains new writes on the timer", () =>
     Effect.gen(function* () {
       const { db, insert, build } = yield* setup
       yield* build.start
@@ -98,7 +98,16 @@ describe("SessionSearchBuild", () => {
       yield* settled(db, "done")
       expect(yield* titles(db, "walrus")).toEqual(["ses_a", "ses_b", "ses_c"])
       expect(yield* SessionSearchIndex.state(db)).toMatchObject({ status: "done", skipped: 0 })
+      // Let the initial post-build drain finish and park on the 5-minute interval.
+      yield* elapse
       yield* insert("ses_d", "Fresh narwhal plans")
+      yield* TestClock.adjust("5 minutes")
+      yield* until(
+        titles(db, "narwhal").pipe(
+          Effect.map((rows) => rows.length === 1),
+          Effect.orDie,
+        ),
+      )
       expect(yield* titles(db, "narwhal")).toEqual(["ses_d"])
     }),
   )

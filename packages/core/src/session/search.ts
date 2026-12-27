@@ -232,42 +232,29 @@ const searchSessions = Effect.fnUntraced(function* (
     subagents: input.sessionID ? true : (input.subagents ?? true),
   })
   const recent = input.sort === "recent"
-  const needsTime = recent || range.since !== undefined || range.until !== undefined
-  if (range.since !== undefined) filters.push(sql`coalesce(m.time_created, session_v2.time_created) >= ${range.since}`)
-  if (range.until !== undefined) filters.push(sql`coalesce(m.time_created, session_v2.time_created) <= ${range.until}`)
+  if (range.since !== undefined) filters.push(sql`d.time_created >= ${range.since}`)
+  if (range.until !== undefined) filters.push(sql`d.time_created <= ${range.until}`)
   const where = filters.length > 0 ? sql` AND ${and(...filters)}` : sql``
   // Read index state before querying so a build finishing mid-query does not hide partial results.
   const indexState = yield* SessionSearchIndex.state(db)
-  const partial =
-    indexState !== undefined &&
-    indexState.version === SessionSearchIndex.Version &&
-    "status" in indexState &&
-    indexState.status !== "done"
-  // Keep the default relevance query free of the session_message join.
-  // Title hits (source_id = session_id) fall back to session_v2.time_created rather than time_updated.
-  const statement = needsTime
-    ? sql`
-        SELECT d.source_id AS source_id, d.session_id AS session_id,
-          bm25(session_search, 3.0, 2.0, 1.5, 1.0) AS score,
-          coalesce(m.time_created, session_v2.time_created) AS match_time
-        FROM session_search
-        JOIN session_search_document AS d ON d.id = session_search.rowid
-        JOIN session_v2 ON session_v2.id = d.session_id
-        LEFT JOIN session_message AS m ON m.id = d.source_id
-        WHERE session_search MATCH ${expression}${where}
-        ORDER BY ${recent ? sql`match_time DESC, score ASC` : sql`score`}
-        LIMIT ${hitLimit}
-      `
-    : sql`
-        SELECT d.source_id AS source_id, d.session_id AS session_id,
-          bm25(session_search, 3.0, 2.0, 1.5, 1.0) AS score
-        FROM session_search
-        JOIN session_search_document AS d ON d.id = session_search.rowid
-        JOIN session_v2 ON session_v2.id = d.session_id
-        WHERE session_search MATCH ${expression}${where}
-        ORDER BY score
-        LIMIT ${hitLimit}
-      `
+  if (!indexState || indexState.version < SessionSearchIndex.Version) {
+    return yield* Effect.fail(new IndexUnavailableError({ reason: "Session search index is unavailable." }))
+  }
+  const flushed =
+    SessionSearchIndex.current(indexState) && indexState.status !== "failed"
+      ? yield* SessionSearchIndex.flush(db)
+      : { done: true }
+  const partial = SessionSearchIndex.current(indexState) && (indexState.status !== "done" || !flushed.done)
+  const statement = sql`
+    SELECT d.source_id AS source_id, d.session_id AS session_id,
+      bm25(session_search, 3.0, 2.0, 1.5, 1.0) AS score
+    FROM session_search
+    JOIN session_search_document AS d ON d.id = session_search.rowid
+    JOIN session_v2 ON session_v2.id = d.session_id
+    WHERE session_search MATCH ${expression}${where}
+    ORDER BY ${recent ? sql`d.time_created DESC, score ASC` : sql`score`}
+    LIMIT ${hitLimit}
+  `
   const hits = yield* db.all<{ source_id: string; session_id: string; score: number }>(statement).pipe(
     Effect.catch((error) => {
       if (!SessionSearchIndex.isQueryError(error)) return Effect.die(error)

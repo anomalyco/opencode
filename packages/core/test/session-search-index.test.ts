@@ -116,6 +116,11 @@ const build = (db: Db, limit?: number) =>
     while (!(yield* SessionSearchIndex.buildChunk(db, { limit })).done) {}
   })
 
+const drain = (db: Db) =>
+  Effect.gen(function* () {
+    while (!(yield* SessionSearchIndex.drainChunk(db)).done) {}
+  })
+
 /** Creates the index in `layout` and builds it. A `text` index stands in for an SQLite without contentless_delete. */
 const index = (db: Db, layout: SessionSearchIndex.Layout = "compact") =>
   Effect.gen(function* () {
@@ -205,6 +210,8 @@ describe("SessionSearchIndex", () => {
       const db = yield* database()
       const hash = (layout: SessionSearchIndex.Layout) =>
         Effect.gen(function* () {
+          // Both layouts share the same object names in v2, so drop the document table to force a layout rebuild.
+          yield* db.run("DROP TABLE IF EXISTS session_search_document")
           yield* index(db, layout)
           const rows = yield* db.all<{ sql: string }>(
             sql`SELECT sql FROM sqlite_master WHERE name GLOB 'session_search*' AND sql IS NOT NULL ORDER BY name`,
@@ -216,9 +223,9 @@ describe("SessionSearchIndex", () => {
         compact: yield* hash("compact"),
         text: yield* hash("text"),
       }).toEqual({
-        version: 1,
-        compact: "2e71a11e28e2a65887e43b78786ab1b19d4c2f57f758008f7c8aa13a8a13ca36",
-        text: "26eb886bf1c5d1098ded9280ba792b37c46bdb8fd3ed2d81b4efc8f6ad0f8437",
+        version: 2,
+        compact: "13cffc7485019c13d55a47e7ddaaa332d800d8b6c2281d3bd7619a78bd094b6f",
+        text: "aa022838dd51701beefbfabb53d6764159dc83fe882510c8279a9ab15d2a3c5d",
       })
     }),
   )
@@ -302,7 +309,7 @@ describe("SessionSearchIndex", () => {
         yield* index(db, layout)
         expect(yield* find(db, "firstpart secondpart")).toEqual([id("a3")])
 
-        // The triggers keep the index current in the same transaction as the write.
+        // Triggers queue changed IDs; drainChunk applies them in a batch.
         yield* db
           .update(SessionPartTable)
           .set({ data: encodePart(text("editedpart")) })
@@ -310,6 +317,7 @@ describe("SessionSearchIndex", () => {
           .run()
         yield* rewrite(db, user("a1", "rewritten alpha prompt"))
         yield* db.update(SessionTable).set({ title: "gamma title" }).where(eq(SessionTable.id, sessionA)).run()
+        yield* drain(db)
         expect(yield* find(db, "first secondpart")).toEqual([])
         expect(yield* find(db, "rewritten editedpart")).toEqual([id("a1"), id("a3")])
         expect(yield* find(db, "alpha")).not.toContain(sessionA)
@@ -320,11 +328,13 @@ describe("SessionSearchIndex", () => {
           .delete(SessionMessageTable)
           .where(and(eq(SessionMessageTable.session_id, sessionA), sql`${SessionMessageTable.seq} >= 2`))
           .run()
+        yield* drain(db)
         expect(yield* find(db, "rewritten editedpart second")).toEqual([id("a1")])
 
         // Deleting a session skips per-part reindexing and only deletes the session and its messages once.
         yield* addMessages(db, sessionA, [assistant("a4", [])], 2)
         yield* addParts(db, id("a4"), [text("cascade1"), text("cascade2"), text("cascade3")])
+        yield* drain(db)
         yield* db.run("CREATE TABLE _events (kind TEXT)")
         yield* db.run(
           "CREATE TRIGGER _count_delete BEFORE DELETE ON session_search_document BEGIN INSERT INTO _events VALUES ('delete'); END",
@@ -333,6 +343,7 @@ describe("SessionSearchIndex", () => {
           "CREATE TRIGGER _count_insert BEFORE INSERT ON session_search_document BEGIN INSERT INTO _events VALUES ('insert'); END",
         )
         yield* db.delete(SessionTable).where(eq(SessionTable.id, sessionA)).run()
+        yield* drain(db)
         expect(yield* db.all<{ kind: string }>(sql`SELECT kind FROM _events`)).toEqual([
           { kind: "delete" },
           { kind: "delete" },
@@ -342,6 +353,7 @@ describe("SessionSearchIndex", () => {
 
         // Deleting a project cascades through its sessions and their messages.
         yield* db.delete(ProjectTable).run()
+        yield* drain(db)
         expect(yield* documents(db)).toEqual([])
         expect(yield* find(db, "beta")).toEqual([])
         expect(yield* db.all(sql`SELECT * FROM session_search_document`)).toEqual([])
@@ -354,6 +366,7 @@ describe("SessionSearchIndex", () => {
       yield* addSession(db, sessionA, null)
       yield* index(db)
       yield* addMessages(db, sessionA, [assistant("1", [text("firstanswer")])])
+      yield* drain(db)
       const before = yield* ftsWrites(db)
       // A retried step reopens its assistant; until it finishes again, search keeps the finished text.
       const parts: SessionMessage.AssistantContent[] = []
@@ -364,11 +377,13 @@ describe("SessionSearchIndex", () => {
       // With part rows the envelope stays unfinished while parts stream in.
       yield* addMessages(db, sessionA, [assistant("2", [], false)], 2)
       yield* addParts(db, id("2"), [text("streamedpart")])
+      yield* drain(db)
       expect(yield* ftsWrites(db)).toEqual(before)
       expect(yield* find(db, "firstanswer")).toEqual([id("1")])
 
       yield* rewrite(db, assistant("1", parts))
       yield* rewrite(db, assistant("2", []))
+      yield* drain(db)
       expect(yield* find(db, "partial0 partial4 streamedpart")).toEqual([id("1"), id("2")])
       expect(yield* find(db, "firstanswer output1")).toEqual([])
     }),
@@ -397,6 +412,7 @@ describe("SessionSearchIndex", () => {
           (${id("4")}, ${sessionA}, 1, 'text', NULL, 1, 1, ${JSON.stringify({ type: "text", text: "partsurvivor" })}),
           (${id("3")}, ${sessionA}, 0, 'text', NULL, 1, 1, ${JSON.stringify({ type: "text", text: "orphanpart" })})
       `)
+      yield* drain(db)
       expect(yield* find(db, "inlinesurvivor partsurvivor")).toEqual([id("4")])
       expect(yield* find(db, "bare string array json orphanpart")).toEqual([])
       // The build reads the same rows the same way.
@@ -453,13 +469,13 @@ describe("SessionSearchIndex", () => {
       yield* build(db)
       expect(yield* find(db, "kept")).toEqual([id("1")])
 
-      yield* db.run("DROP TRIGGER session_search_message_insert")
+      yield* db.run("DROP TRIGGER session_search_dirty_message_insert")
       expect(yield* SessionSearchIndex.ensure(db)).toMatchObject({ status: "ready", state: { status: "building" } })
       yield* build(db)
       expect(yield* find(db, "kept")).toEqual([id("1")])
 
       yield* writeState(db, { version: SessionSearchIndex.Version + 1 })
-      yield* db.run("DROP TRIGGER session_search_message_insert")
+      yield* db.run("DROP TRIGGER session_search_dirty_message_insert")
       expect(yield* SessionSearchIndex.ensure(db)).toEqual({ status: "newer" })
       expect(yield* SessionSearchIndex.buildChunk(db)).toEqual({ done: true })
       expect(yield* find(db, "kept")).toEqual([id("1")])
@@ -487,6 +503,7 @@ describe("SessionSearchIndex", () => {
       expect(yield* triggers(db)).toBeGreaterThan(0)
       expect(yield* SessionSearchIndex.state(db)).toMatchObject({ status: "done" })
       yield* addMessages(db, sessionA, [user("2", "live prompt")], 2)
+      yield* drain(db)
       expect(yield* find(db, "migrated live")).toEqual([id("1"), id("2"), sessionA])
     }),
   )
@@ -517,6 +534,7 @@ describe("SessionSearchIndex", () => {
         assistant("2", [text(`heron ${filler}`), text("cormorant")]),
       ])
 
+      yield* drain(db)
       expect(yield* find(db, "pelican heron")).toEqual([id("1"), id("2")])
       expect(yield* find(db, "albatross cormorant")).toEqual([])
     }),
