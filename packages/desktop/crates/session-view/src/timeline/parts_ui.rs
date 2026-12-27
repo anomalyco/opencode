@@ -282,12 +282,14 @@ fn relative_age(at_ms: i64, now_ms: i64) -> String {
     }
 }
 
+type TimeCache = (i64, String, rustc_hash::FxHashMap<i64, String>, bool);
+
 thread_local! {
-    static ABS_CACHE: std::cell::RefCell<(i64, String, rustc_hash::FxHashMap<i64, String>)> =
-        std::cell::RefCell::new((i64::MIN, String::new(), rustc_hash::FxHashMap::default()));
-    /// [`sent_label`]'s labels by sent minute, for one `now` minute and locale (as `ABS_CACHE`).
-    static SENT_CACHE: std::cell::RefCell<(i64, String, rustc_hash::FxHashMap<i64, String>)> =
-        std::cell::RefCell::new((i64::MIN, String::new(), rustc_hash::FxHashMap::default()));
+    static ABS_CACHE: std::cell::RefCell<TimeCache> =
+        std::cell::RefCell::new((i64::MIN, String::new(), rustc_hash::FxHashMap::default(), false));
+    /// [`sent_label`]'s labels by sent minute, for one `now` minute, locale, and hour cycle (as `ABS_CACHE`).
+    static SENT_CACHE: std::cell::RefCell<TimeCache> =
+        std::cell::RefCell::new((i64::MIN, String::new(), rustc_hash::FxHashMap::default(), false));
 }
 
 pub(super) fn rest_trim() {
@@ -329,14 +331,17 @@ pub(super) fn sent_label(id: &str, now: i64) -> Option<String> {
         .or_else(|| model::user_created(id).filter(|&at| at > 0))?;
     let (at_min, now_min) = (ms.div_euclid(60_000), now.div_euclid(60_000));
     let locale = opencode_i18n::locale().id();
+    let use_24h = opencode_i18n::date::uses_24_hour();
     Some(
-        SENT_CACHE.with_borrow_mut(|(cached_min, cached_locale, map)| {
+        SENT_CACHE.with_borrow_mut(|(cached_min, cached_locale, map, cached_24h)| {
             if *cached_min != now_min
+                || *cached_24h != use_24h
                 || cached_locale != locale
                 || (map.len() >= 1024 && !map.contains_key(&at_min))
             {
                 map.clear();
                 *cached_min = now_min;
+                *cached_24h = use_24h;
                 if cached_locale != locale {
                     cached_locale.clear();
                     cached_locale.push_str(locale);
@@ -389,13 +394,16 @@ fn sent_time_tooltip(at_ms: i64, now_ms: i64) -> String {
     let now_min = now_ms.div_euclid(60_000);
     let locale_info = opencode_i18n::locale();
     let locale = locale_info.id();
-    ABS_CACHE.with_borrow_mut(|(cached_min, cached_locale, map)| {
+    let use_24h = opencode_i18n::date::uses_24_hour();
+    ABS_CACHE.with_borrow_mut(|(cached_min, cached_locale, map, cached_24h)| {
         if *cached_min != now_min
+            || *cached_24h != use_24h
             || cached_locale != locale
             || (map.len() >= 1024 && !map.contains_key(&at_min))
         {
             map.clear();
             *cached_min = now_min;
+            *cached_24h = use_24h;
             if cached_locale != locale {
                 cached_locale.clear();
                 cached_locale.push_str(locale);
@@ -546,6 +554,25 @@ pub(super) fn build_reply_meta(
     items
 }
 
+/// Matches `opencode_ui::style::markdown_style`'s High-readability prose measure cap.
+const READABLE_PROSE_W: f32 = 560.0;
+
+/// Whether top-level reply tables may break out of `col_w` under `tw` without shifting prose.
+///
+/// On the pinned Rune revision, `MarkdownStyle::prose_center(true)` centers `prose_width` itself
+/// (and caps top-level code blocks, diffs, and diagrams to it). When High-readability caps prose
+/// below `col_w`, symmetric bleed shifts the reply right by `(col_w - measure) / 2`, so keep it in
+/// `col_w` until Rune is bumped past `anomalyco/rune#11932` (`MarkdownStyle::prose_text_width`).
+#[inline]
+pub(super) fn can_bleed(p: &Pal, tw: opencode_ui::readability::TableWidth, col_w: f32) -> bool {
+    use opencode_ui::readability::TableWidth;
+    match tw {
+        TableWidth::Column => false,
+        TableWidth::BleedRight => true,
+        TableWidth::BleedSymmetric => !p.readable || col_w <= READABLE_PROSE_W,
+    }
+}
+
 #[inline(never)]
 pub(super) fn bleed_style_for(
     p: &Pal,
@@ -554,10 +581,10 @@ pub(super) fn bleed_style_for(
     avail_w: f32,
 ) -> Option<(rune_kit::MarkdownStyle, bool, f32, f32)> {
     use opencode_ui::readability::TableWidth;
-    if avail_w <= col_w {
+    if avail_w <= col_w || !can_bleed(p, tw, col_w) {
         return None;
     }
-    let measure = if p.readable { col_w.min(560.0) } else { col_w };
+    let measure = if p.readable { col_w.min(READABLE_PROSE_W) } else { col_w };
     match tw {
         TableWidth::BleedRight => {
             let gutter = (avail_w - col_w) * 0.5;
@@ -567,11 +594,14 @@ pub(super) fn bleed_style_for(
             Some((style, false, avail_w, gutter))
         }
         TableWidth::BleedSymmetric => {
-            let style = markdown_style(p, p.text, avail_w)
+            // Cap breakout width so wide tables stay scannable on ultrawide monitors while never
+            // shrinking below the user's configured reading column.
+            let bleed_w = avail_w.min(col_w.max(1120.0));
+            let style = markdown_style(p, p.text, bleed_w)
                 .prose_width(measure)
                 .prose_center(true)
                 .diagram_max_width(col_w);
-            Some((style, false, avail_w, 0.0))
+            Some((style, false, bleed_w, 0.0))
         }
         TableWidth::Column => None,
     }

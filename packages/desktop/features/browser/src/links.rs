@@ -66,6 +66,8 @@ pub fn route_web_or_app_link(
 
 /// Routes a web/app link initiated by a third-party plugin or tool call (`Links:Open`),
 /// refusing `artifact://` and same-server `/api/experimental/artifacts/...` preview grants.
+/// Non-tool plugin calls follow [`LinkOpen::Click`] (`Settings > Browser` and click modifiers),
+/// while tool-scoped (`agent`) calls stay in the browser pane.
 pub fn route_plugin_web_or_app_link(
     app: &mut dyn BrowserLinksHost,
     sid: Option<&str>,
@@ -74,7 +76,8 @@ pub fn route_plugin_web_or_app_link(
     agent: bool,
     tx: &mut Tx,
 ) {
-    route_web_or_app_link_inner(app, sid, href, source, LinkOpen::Pane, false, agent, tx);
+    let open = if agent { LinkOpen::Pane } else { LinkOpen::Click };
+    route_web_or_app_link_inner(app, sid, href, source, open, false, agent, tx);
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -105,8 +108,8 @@ fn route_web_or_app_link_inner(
     // A user's click opens a web link where `Settings > Browser` (`Open links in`) picks: the OS
     // default browser unless set to OpenCode. Shift opens it in the other one and skips the
     // artifact handler so Shift-click falls through; Ctrl, Cmd, Alt or a middle-click always
-    // opens in the OS default browser. The link menu picks explicitly, and a plugin's or the
-    // agent's `Links:Open` keeps the pane.
+    // opens in the OS default browser. The link menu picks explicitly, and an agent's tool-scoped
+    // `Links:Open` keeps the pane.
     let in_opencode = app.browser_links_in_opencode();
     let (pane, external, alternate) = match open {
         LinkOpen::Click => {

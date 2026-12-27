@@ -61,7 +61,7 @@ describe("CodeModeCatalog.build", () => {
   test("lists tools with signatures, other top-level tools with a sentence each, and namespaces with their descriptions", () => {
     expect(listing(render(world))).toBe(
       [
-        "## Tools",
+        "## Runtime API",
         "",
         "- tools.read({",
         "  id: string,",
@@ -106,7 +106,7 @@ describe("CodeModeCatalog.build", () => {
     )
     const lines = listing(render(many)).split("\n")
     expect(lines.slice(0, 4)).toEqual([
-      "## Tools",
+      "## Runtime API",
       "",
       "Other tools (look up the signature with `search(...)` before calling):",
       "- tools.plugin_0000 // Plugin.",
@@ -183,7 +183,7 @@ describe("CodeModeCatalog.build", () => {
     }
     expect(listing(CodeModeInstructions.render(decode(legacy)))).toBe(
       [
-        "## Tools",
+        "## Runtime API",
         "",
         "- tools.read({",
         "  path: string,",

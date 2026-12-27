@@ -440,7 +440,18 @@ mod lazy {
         }
     }
 
+    #[inline]
     fn request_load(s: &mut App, now: f64, tx: Option<&mut Tx>, update: impl FnOnce(&mut PendingWork)) -> bool {
+        let mut update = Some(update);
+        request_load_inner(s, now, tx, &mut |pending| {
+            if let Some(f) = update.take() {
+                f(pending);
+            }
+        })
+    }
+
+    #[inline(never)]
+    fn request_load_inner(s: &mut App, now: f64, tx: Option<&mut Tx>, update: &mut dyn FnMut(&mut PendingWork)) -> bool {
         if slot_ref(s).is_some_and(|st| st.phase == LoadPhase::Initialized || is_slot_stale(st)) { return false; }
         ensure_waker(s);
         let st = slot_init(s);

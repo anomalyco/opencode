@@ -224,5 +224,26 @@ export const sqliteLayer = (config: Config): Layer.Layer<SqlClient.SqlClient> =>
         ),
       )
 
-// Durable Object SQLite throws a plain Error without SQLite result codes.
-export const resultCode = (_cause: unknown): number | undefined => undefined
+// Durable Object SQLite throws a plain Error with no numeric code property;
+// workerd only exposes the code in an undocumented message suffix. Return the
+// primary code (not extended) for codes callers inspect, or undefined if the
+// suffix is absent, unmapped, or changes format.
+const resultCodes = new Map([
+  ["SQLITE_ERROR", 1],
+  ["SQLITE_BUSY", 5],
+  ["SQLITE_LOCKED", 6],
+  ["SQLITE_READONLY", 8],
+  ["SQLITE_IOERR", 10],
+  ["SQLITE_CORRUPT", 11],
+  ["SQLITE_FULL", 13],
+  ["SQLITE_CANTOPEN", 14],
+  ["SQLITE_NOTADB", 26],
+])
+
+const resultCodeSuffix = /: (SQLITE_\w+)(?: \(extended: SQLITE_\w+\))?$/
+
+export const resultCode = (cause: unknown): number | undefined => {
+  if (!(cause instanceof Error)) return undefined
+  const match = resultCodeSuffix.exec(cause.message)
+  return match ? resultCodes.get(match[1]) : undefined
+}

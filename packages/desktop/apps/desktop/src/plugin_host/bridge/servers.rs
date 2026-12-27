@@ -305,6 +305,7 @@ pub(crate) fn authenticating_plugin(plugin_id: &str) -> bool {
 /// drop triggers `reconnect` again.
 pub fn on_stream_up(app: &App, key: &opencode_kit::servers::ServerKey) {
     crate::plugin_host::dormant::invalidate_goal_server(app, key);
+    crate::plugin_host::retry_failed_resources(app, key);
     if key.is_sidecar() || key.as_str().starts_with("http://") || key.as_str().starts_with("https://") {
         return;
     }

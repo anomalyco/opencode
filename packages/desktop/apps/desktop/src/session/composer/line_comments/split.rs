@@ -73,7 +73,11 @@ mod loader {
     use super::vtable::{AnnotationsModule, build_module};
 
     #[rune::split("annotations")]
-    pub(super) async fn load_annotations_module() -> AnnotationsModule { build_module() }
+    pub(super) async fn load_annotations_module() -> AnnotationsModule {
+        #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+        if !opencode_feature_annotations::line_comments::saved_bridge::has_core_ops() { opencode_feature_annotations::line_comments::saved_bridge::install_core_for::<crate::App>(); }
+        build_module()
+    }
 }
 
 #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]

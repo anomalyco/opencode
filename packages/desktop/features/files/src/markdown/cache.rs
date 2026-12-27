@@ -24,8 +24,6 @@ use crate::frontmatter::Property;
 pub(crate) use store::{has_pending_fence_syntax, install_prebuilt_plan, step_pending_fence_syntax};
 pub(in crate::markdown) use store::enforce_budget_after_growth;
 pub(super) use store::{evict_slot_id, peek_math, prepare_doc, tls_estimated_bytes};
-#[cfg(target_arch = "wasm32")]
-pub(super) use store::evict_all;
 pub use store::{evict_doc, evict_session, has_trimmable_cache, rest_trim_cache};
 
 /// Resolves the cached [`PreparedDoc`] for rendered Find or heading navigation.

@@ -118,7 +118,6 @@ pub trait MentionsHost: opencode_kernel::AppEnv + opencode_kernel::AppFeedback {
     fn same_peer_key(&self, a: &ServerKey, b: &ServerKey) -> bool { a == b }
 
     fn session_refs(&self) -> &refs::Lookups;
-    fn session_refs_mut(&mut self) -> &mut refs::Lookups;
     fn composer(&self) -> &TextEdit;
     fn composer_mut(&mut self) -> &mut TextEdit;
 
@@ -163,8 +162,6 @@ pub trait MentionsHost: opencode_kernel::AppEnv + opencode_kernel::AppFeedback {
 
     /// Opens session `id` (invoked when a session mention badge is pressed).
     fn open_session(&mut self, id: &str, tx: &mut Tx);
-    /// Opens file `path` in the host, if supported.
-    fn open_file(&mut self, _path: &str, _tx: &mut Tx) {}
     /// Opens a right-click context menu at `press`, invoking `on_pick` with the selected item id
     /// (or `None` when dismissed).
     fn open_context_menu(&mut self, _spec: ContextMenuSpec, _press: PointerPress, _tx: &mut Tx, _on_pick: ContextMenuPick) {}

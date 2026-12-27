@@ -12,7 +12,7 @@ use std::hash::{DefaultHasher, Hash, Hasher};
 use std::rc::Rc;
 use std::sync::Arc;
 
-use rune::{Color, ColorSpan, El, GrowthSpec, Span, Tx, col, el, row, text};
+use rune::{Color, ColorSpan, El, GrowthSpec, Span, Tx, col, el, row, text, text_static};
 
 use super::super::{details, diff, execute, plain};
 use super::{
@@ -260,7 +260,7 @@ fn highlighted_chunk_row(pal: &Pal, text_rc: &str, ends: &[u32], spans: &CachedS
     let end = ends[i] as usize;
     let slice = &text_rc[begin..end];
     let shown = slice.strip_suffix('\n').unwrap_or(slice);
-    let base = text(shown.to_owned()).font(TOOL_CODE).color(pal.text);
+    let base = text(shown).font(TOOL_CODE).color(pal.text);
     let line = match spans {
         CachedSpans::Color(spans) => {
             let chunk_spans = slice_chunk_color_spans(spans, begin, begin + shown.len());
@@ -272,26 +272,38 @@ fn highlighted_chunk_row(pal: &Pal, text_rc: &str, ends: &[u32], spans: &CachedS
     readable(pal, line).w_full().min_h(20.0)
 }
 
-fn highlighted_code<S: TimelineHost>(p: &Pal, raw: &str, lang: &'static str, limit: usize) -> El {
-    if raw.len() > MAX_SYNTAX_BYTES {
-        return log::visible::<S>(p, raw, TOOL_CODE, p.text, false, 20.0);
-    }
+enum PreparedCode {
+    Inline(El),
+    Virtual { text_rc: Rc<str>, ends: Rc<[u32]>, spans: CachedSpans },
+}
+
+#[inline(never)]
+fn prepare_highlighted_code(p: &Pal, raw: &str, lang: &'static str, limit: usize) -> PreparedCode {
     let trimmed = raw.strip_suffix('\n').unwrap_or(raw);
     let prefix = &trimmed[..trimmed.floor_char_boundary(limit.min(trimmed.len()))];
     let spans = cached_highlight_spans(p, prefix, lang);
     if !exceeds_inline_console(trimmed) {
-        let base = text(trimmed.to_owned()).font(TOOL_CODE).color(p.text);
+        let base = text(trimmed).font(TOOL_CODE).color(p.text);
         let line = match spans {
             CachedSpans::Color(spans) => {
                 if spans.is_empty() { base } else { base.color_spans_shared(spans) }
             }
             CachedSpans::Full(spans) => base.spans_shared(spans),
         };
-        return line.wrap_anywhere();
+        return PreparedCode::Inline(line.wrap_anywhere());
     }
-    let ends: Rc<[u32]> = chunk_ends(trimmed).into();
+    PreparedCode::Virtual { ends: chunk_ends(trimmed).into(), text_rc: Rc::from(trimmed), spans }
+}
+
+fn highlighted_code<S: TimelineHost>(p: &Pal, raw: &str, lang: &'static str, limit: usize) -> El {
+    if raw.len() > MAX_SYNTAX_BYTES {
+        return log::visible::<S>(p, raw, TOOL_CODE, p.text, false, 20.0);
+    }
+    let (text_rc, ends, spans) = match prepare_highlighted_code(p, raw, lang, limit) {
+        PreparedCode::Inline(node) => return node,
+        PreparedCode::Virtual { text_rc, ends, spans } => (text_rc, ends, spans),
+    };
     let row_count = ends.len();
-    let text_rc: Rc<str> = Rc::from(trimmed);
     let pal = *p;
     col()
         .w_full()
@@ -313,7 +325,7 @@ fn command_words<S: TimelineHost>(f: CommandFold, p: &Pal, id: &str, cmd: &str, 
     let wrapped = || if virtualized {
         log::rows::<S>(p, cmd, TOOL_CODE, p.text, false, TOOL_CODE.line_px())
     } else {
-        text(cmd.to_owned()).font(TOOL_CODE).color(p.text).wrap_anywhere()
+        text(cmd).font(TOOL_CODE).color(p.text).wrap_anywhere()
     };
     let ink = if f.display.mounted() { wrapped() } else { CommandFold::collapsed_ink(p, cmd, virtualized) };
     let measure_node = (!f.display.open() && f.display.shutting).then(wrapped);
@@ -397,12 +409,13 @@ fn save_raw_button_face(p: &Pal) -> El {
     let save = opencode_i18n::t!("rune.scale.save");
     row().key("save-raw").role("button").focusable(true).focus_default(p).label_static(save)
         .px(8.0).min_h(28.0).center().radius(6.0).fill(p.layer2).hover(p.hover)
-        .child(text(save).font(crate::style::UI_MED).color(p.text))
+        .child(text_static(save).font(crate::style::UI_MED).color(p.text))
 }
 
 #[inline(never)]
 fn excerpt_card_frame(p: &Pal, bytes: usize, save_btn: Option<El>, body_el: El) -> El {
-    let notice = opencode_i18n::t!("rune.scale.tooLarge", size = format!("{} B", opencode_i18n::integer(bytes as i64)));
+    let count = opencode_i18n::integer(bytes as i64);
+    let notice = opencode_i18n::t!("rune.scale.tooLarge", size = [count.as_str(), " B"].concat());
     let head = row().w_full().gap(8.0).center_y().child(text(notice).font(crate::style::UI).color(p.muted).wrap()).children(save_btn);
     col().w_full().padding(12.0).radius(6.0).fill(p.bg_base).border(0.5, p.ring).gap(4.0).child(head).child(body_el)
 }
@@ -416,7 +429,7 @@ pub(in crate::tools) fn output_view_opt<S: TimelineHost>(p: &Pal, session: &str,
                 let (session, id) = (session.to_owned(), id.to_owned());
                 save_raw_button_face(p).on_press(move |s: &mut S, tx: &mut Tx| s.save_tool_output(&session, &id, tx))
             });
-            excerpt_card_frame(p, bytes, save_btn, log::visible::<S>(p, &format!("{first}\n…\n{last}"), font, ink, shell, lh))
+            excerpt_card_frame(p, bytes, save_btn, log::visible::<S>(p, &[first, "\n…\n", last].concat(), font, ink, shell, lh))
         }
     }
 }
@@ -444,10 +457,11 @@ fn section_frame(p: &Pal, part: Part, words: El, button: El) -> El {
 pub(super) fn section<S: TimelineHost>(
     s: &S, p: &Pal, id: &str, part: Part, words: El, copy: impl Fn(&mut S) -> Option<String> + 'static,
 ) -> El {
-    let copy_key = format!("copy-tool-{id}-{}", part.name);
+    let copy_key = ["copy-tool-", id, "-", part.name].concat();
     let glyph = crate::copied::glyph(s, &copy_key, 14.0, p.icon_muted);
+    let done = crate::copied::is_copied(s, &copy_key);
     let button = crate::copied::icon_button_with::<S>(
-        p, "copy", copy_key.clone(), crate::copied::is_copied(s, &copy_key), part.label, true, glyph, copy,
+        p, "copy", copy_key, done, part.label, true, glyph, copy,
     );
     section_frame(p, part, words, button)
 }

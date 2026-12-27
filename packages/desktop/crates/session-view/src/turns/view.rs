@@ -8,12 +8,13 @@ mod chrome;
 use std::collections::HashSet;
 use std::rc::Rc;
 
+use opencode_ui::virtual_key::{format_u64, with_prefixed_key};
 use rune::{El, col};
 
 use super::blocks::{
     GroupKind, StepItemHooks, classify_group, file_run_head_is_card,
     file_step_is_card, full_col, prefixed_file_key, prepare_work_group, step_foot_in,
-    step_item_in, with_apps_in, with_key,
+    step_item_in, with_apps_in,
 };
 use super::plan::{GroupPlan, Heading};
 use super::{Loc, Step, file_like, grouped_read, named_skill, source_call_id};
@@ -66,13 +67,13 @@ struct WordsCall<'a> { session: &'a str, key: &'a str, heading: &'a Heading, liv
 struct ThoughtsCall<'a, 'b> { steps: &'a [Step<'b>], live: bool, fade: f32, sticky: f32, row_key: Option<&'a str> }
 struct NewPlanCall<'a, 'b> { session: &'a str, steps: &'a [Step<'b>], at: &'a [Loc], live: bool, extra_after: &'a HashSet<&'a str> }
 struct VirtualRowSpec {
-    session: String, group_key: String, group_marks: Rc<crate::recall::Marks>,
+    session: Rc<str>, group_key: Rc<str>, group_marks: Rc<crate::recall::Marks>,
     start_id: Option<String>, items: Rc<GroupPlan>, span: std::ops::Range<usize>,
     skip: usize, count: usize, top: f32, live: bool, fade: f32, script_diffs: bool,
 }
 struct StepHostSnap<'a> {
     expanded: &'a crate::disclosure::Disclosures, knobs: &'a rune_knobs::Knobs,
-    detail: crate::detail::Detail, session_dir: Option<&'a str>, source_id: u64, flags: [bool; 9],
+    detail: crate::detail::Detail, session_dir: Option<&'a str>, source_id: u64, flags: [bool; 10],
 }
 trait StepMemoHost: 'static {
     fn step_snap(&self, session: &str) -> StepHostSnap<'_>;
@@ -183,7 +184,7 @@ mod ops {
                     <S as TimelineHost>::smooth_timeline(self), <S as TimelineHost>::reduced_motion(self),
                     crate::disclosure::springing(self), <S as TimelineHost>::assistive(self),
                     <S as TimelineHost>::timeline_tiles(self), <S as TimelineHost>::flatten_code_mode(self),
-                    <S as TimelineHost>::full_codemode(self, session),
+                    <S as TimelineHost>::full_codemode(self, session), <S as TimelineHost>::screen_reader(self),
                 ],
             }
         }
@@ -404,7 +405,7 @@ fn build_group_header(
         let open_thought = plan.is_some_and(|p| p.open_thought);
         let sticky = crate::style::sticky_top();
         let trigger = chrome::apply_open_trigger_chrome(p, trigger, sticky, files, open_thought);
-        let (anc, tracked) = with_key(format_args!("{key}/trigger"), |hk| {
+        let (anc, tracked) = with_prefixed_key(key, "/trigger", |hk| {
             track_header(hk, sticky, trigger)
         });
         (Some(anc), tracked)
@@ -438,10 +439,10 @@ struct OpenGroupStamps {
 }
 
 struct OpenGroupPrep {
-    sight: Option<(String, String, Rc<GroupPlan>)>,
+    sight: Option<(Rc<str>, Rc<str>, Rc<GroupPlan>)>,
     version: u64,
-    session: String,
-    group_key: String,
+    session: Rc<str>,
+    group_key: Rc<str>,
     group_marks: Rc<crate::recall::Marks>,
     list_base: El,
 }
@@ -469,10 +470,10 @@ fn prepare_open_group(
         let rise = expanded.opening_tail_until(key).map_or(0, f64::to_bits);
         group_marks.set_tail_group(session, key, win.skip, rise, keys);
     }
-    let session_owned = session.to_owned();
-    let group_key = key.to_owned();
+    let session_owned: Rc<str> = Rc::from(session);
+    let group_key: Rc<str> = Rc::from(key);
     let sight = (win.rising_tail && open)
-        .then(|| (session_owned.clone(), group_key.clone(), Rc::clone(plan)));
+        .then(|| (Rc::clone(&session_owned), Rc::clone(&group_key), Rc::clone(plan)));
     let flat = script_diffs && !flatten;
     let version = chrome::hash_group_rows_version(
         key,
@@ -578,7 +579,7 @@ fn draw_group(s: &dyn ops::GroupOps, p: &Pal, a: DrawGroupCall<'_>) -> El {
 
 /// Keyed selector path to step `step` inside tool group `group` (`steps-box -> tail-clip -> steps -> rows`).
 pub fn group_step_path(group: &str, step: &str) -> String {
-    format!("{group}/steps-box/tail-clip/steps/rows/{step}")
+    [group, "/steps-box/tail-clip/steps/rows/", step].concat()
 }
 
 /// A step that is work running on, in an opened group: a background shell reporting back
@@ -603,12 +604,13 @@ pub fn group_disclosure_key(key: &str, steps: &[Step]) -> String {
     if let Some(Step::Thought { msg, index, .. }) = steps.first()
         && steps.iter().all(|st| matches!(st, Step::Thought { .. }))
     {
-        return format!("r-{msg}-{index}");
+        let mut buf = [0u8; 20];
+        return ["r-", *msg, "-", format_u64(*index as u64, &mut buf)].concat();
     }
     if let Some(first) = steps.first().filter(|st| is_work(st))
         && steps.iter().all(is_work)
     {
-        return format!("{key}:events:work-{}", work_notice_id(first));
+        return [key, ":events:work-", work_notice_id(first)].concat();
     }
     key.to_owned()
 }
@@ -652,20 +654,24 @@ pub(super) fn plan(steps: &[Step], prefix: &[(usize, usize)]) -> Vec<(usize, usi
 /// what the step is (an id, or its place in the transcript, `at`), never its place among the
 /// group's steps, so a step joining the group above an open row never remounts the rows under it.
 pub(super) fn item_key(steps: &[Step], at: &[Loc], i: usize) -> String {
+    let mut b = [0u8; 20];
     match &steps[i] {
-        st if is_work(st) => format!("work-{}", work_notice_id(st)),
-        Step::Thought { msg, index, .. } => format!("r-{msg}-{index}"),
-        Step::Notice(n) => format!("notice-{}", n.id),
+        st if is_work(st) => ["work-", work_notice_id(st)].concat(),
+        Step::Thought { msg, index, .. } => ["r-", *msg, "-", format_u64(*index as u64, &mut b)].concat(),
+        Step::Notice(n) => ["notice-", n.id.as_str()].concat(),
         Step::Text { .. } => match at.get(i) {
-            Some(l) => format!("text-{}-{}", l.entry, l.part),
-            None => format!("text-{i}"),
+            Some(l) => {
+                let mut a = [0u8; 20];
+                ["text-", format_u64(u64::from(l.entry), &mut a), "-", format_u64(u64::from(l.part), &mut b)].concat()
+            }
+            None => ["text-", format_u64(i as u64, &mut b)].concat(),
         },
-        st if grouped_read(st) => format!("reads-{}", st.tool_ref().map_or("", |t| t.id)),
+        st if grouped_read(st) => ["reads-", st.tool_ref().map_or("", |t| t.id)].concat(),
         st if file_like(st) => prefixed_file_key("files-", st),
-        st if named_skill(st) => format!("skills-{}", st.tool_ref().map_or("", |t| t.id)),
-        st if st.tool_ref().is_some() => format!("step-{}", st.tool_ref().map_or("", |t| t.id)),
+        st if named_skill(st) => ["skills-", st.tool_ref().map_or("", |t| t.id)].concat(),
+        st if st.tool_ref().is_some() => ["step-", st.tool_ref().map_or("", |t| t.id)].concat(),
         Step::Change { .. } => prefixed_file_key("files-", &steps[i]),
-        _ => format!("step-{i}"),
+        _ => ["step-", format_u64(i as u64, &mut b)].concat(),
     }
 }
 

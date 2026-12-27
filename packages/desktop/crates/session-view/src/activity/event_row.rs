@@ -45,7 +45,7 @@ fn has_bidi(s: &str) -> bool {
 
 fn counted_detail(odo_key: &str, phrase: &str, count: usize, color: Color, animate: bool) -> El {
     let plain = || {
-        text(phrase.to_owned())
+        text(phrase)
             .key("detail")
             .font(UI)
             .color(color)
@@ -337,7 +337,7 @@ fn mark_with(p: &Pal, m: Mark, word: &str, animate: bool) -> El {
 /// and `p.faint` otherwise, so a notice never changes icon or loses its failure state in a group.
 pub fn notice_mark(p: &Pal, glyph: &'static Icon, failed: bool, word: &str) -> El {
     let ink = if failed { p.danger } else { p.faint };
-    mark_frame(word).child(icon(glyph, GLYPH).key(glyph.name).absolute(0.0, 0.0).color(ink).transition(Transition::none()))
+    mark_frame(word).child(icon(glyph, GLYPH).key(glyph.name).absolute(0.0, 0.0).color(ink).transition(Transition::none()).a11y_hidden())
 }
 
 /// A bare mark's `14 pt` slot: no box, its `word` the tooltip and the name a screen reader hears.
@@ -347,8 +347,8 @@ fn mark_frame(word: &str) -> El {
         .size(GLYPH, GLYPH)
         .transition(Transition::none())
         .role("img")
-        .label(word.to_owned())
-        .help(word.to_owned())
+        .label(word)
+        .help(word)
 }
 
 /// An interactive event row's hover: a quiet fill that comes and goes at once, 6 past its words

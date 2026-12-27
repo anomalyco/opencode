@@ -1,6 +1,6 @@
 import os from "os"
 import { App } from "../../app.js"
-import { Clock, Deferred, Effect, Equal, Exit, Option, Schema, Semaphore } from "effect"
+import { Clock, Effect, Equal, Option, Schema, Semaphore } from "effect"
 import { HttpClient, HttpClientRequest, HttpClientResponse } from "effect/http"
 import { define } from "@opencode/plugin/effect/plugin"
 import { Form } from "@opencode/schema/form"
@@ -43,13 +43,6 @@ const decodeError = Schema.decodeUnknownOption(
   ),
 )
 const discoveryTimeout = "10 seconds"
-// GitLab rotates the refresh token on every refresh, so concurrent refreshes of the same
-// credential (e.g. discovery in several Locations plus a request) must share one exchange.
-// Successful refreshes are kept briefly: a caller that read the credential just before the
-// rotated one was stored would otherwise spend the already-used refresh token again.
-const refreshing = new Map<string, { attempt: Deferred.Deferred<Credential.OAuth, Error>; until: number }>()
-const refreshRetention = 60_000
-
 export const GitLabPlugin = define({
   id: "opencode.provider.gitlab",
   effect: Effect.fn(function* (ctx) {
@@ -147,16 +140,13 @@ export const GitLabPlugin = define({
         refresh: (value) => {
           const instanceUrl = credentialInstanceUrl(value.metadata)
           const clientID = credentialClientID(value.metadata)
-          return singleFlight(
-            `${instanceUrl}\0${value.refresh}`,
-            exchange(
-              http,
-              instanceUrl,
-              clientID,
-              { grant_type: "refresh_token", refresh_token: value.refresh, redirect_uri: redirectURI },
-              describeRefreshFailure,
-            ).pipe(Effect.flatMap((tokens) => credential(instanceUrl, clientID, tokens))),
-          )
+          return exchange(
+            http,
+            instanceUrl,
+            clientID,
+            { grant_type: "refresh_token", refresh_token: value.refresh, redirect_uri: redirectURI },
+            describeRefreshFailure,
+          ).pipe(Effect.flatMap((tokens) => credential(instanceUrl, clientID, tokens)))
         },
         // Revoking the refresh token also revokes the access tokens issued with it.
         revoke: (value) =>
@@ -425,28 +415,4 @@ function credential(instanceUrl: string, clientID: string, tokens: typeof Token.
       metadata: { instanceUrl, clientID },
     }),
   )
-}
-
-// Joins refreshes of the same refresh token onto one exchange. Successes are retained so callers
-// still holding the rotated token reuse the result; failures are dropped so the next caller retries.
-function singleFlight(key: string, effect: Effect.Effect<Credential.OAuth, Error>) {
-  return Effect.gen(function* () {
-    const now = yield* Clock.currentTimeMillis
-    refreshing.forEach((entry, entryKey) => {
-      if (entry.until < now) refreshing.delete(entryKey)
-    })
-    const existing = refreshing.get(key)
-    if (existing) return yield* Deferred.await(existing.attempt)
-    const attempt = Deferred.makeUnsafe<Credential.OAuth, Error>()
-    refreshing.set(key, { attempt, until: Number.POSITIVE_INFINITY })
-    return yield* effect.pipe(
-      Effect.onExit((exit) =>
-        Effect.map(Clock.currentTimeMillis, (settledAt) => {
-          if (Exit.isSuccess(exit)) refreshing.set(key, { attempt, until: settledAt + refreshRetention })
-          if (Exit.isFailure(exit)) refreshing.delete(key)
-          Deferred.doneUnsafe(attempt, exit)
-        }),
-      ),
-    )
-  })
 }

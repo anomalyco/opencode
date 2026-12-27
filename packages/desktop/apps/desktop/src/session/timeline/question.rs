@@ -16,10 +16,6 @@ impl QuestionHost for App {
         self.kernel.slots.get(&QUESTION)
     }
 
-    fn question_dock_mut(&mut self) -> &mut Dock {
-        self.kernel.slots.get_mut(&QUESTION)
-    }
-
     fn knobs(&self) -> &Knobs {
         &self.diag.knobs
     }

@@ -368,11 +368,14 @@ describe("ModelsDev Service", () => {
       expect(acmeModel("acme-responses")?.variants.map((variant) => String(variant.id))).toEqual(["high", "persistent"])
       expect(acmeModel("acme-responses")?.variants.at(-1)?.settings?.reasoningEffort).toBe("disabled")
       expect(acmeModel("acme-chat")?.variants.map((variant) => String(variant.id))).toEqual(["low"])
-      expect(acmeModel("acme-responses")?.settings).toBeUndefined()
+      // All four chat packages appear once, so lexicographical tie-breaking picks `anthropic` and pairs its baseURL.
+      expect(acme?.info.package).toBe("@opencode/ai/providers/anthropic")
+      expect(acme?.info.settings).toEqual({ baseURL: "https://claude.acme.test/v1" })
+      expect(acmeModel("acme-responses")?.settings).toEqual({ baseURL: "https://api.acme.test/v1" })
       expect(acmeModel("acme-responses")?.capabilities.freeform).toEqual(["text", "lark"])
       expect(acmeModel("acme-1")?.capabilities.freeform).toBeUndefined()
-      // Without an opencode package, the AI SDK package maps to the native one as before.
-      expect(acmeModel("acme-fallback")?.package).toBe("@opencode/ai/providers/anthropic")
+      // Without an opencode package, the AI SDK package maps to the native one as before (inherited from `acme.info`).
+      expect(acmeModel("acme-fallback")?.package).toBeUndefined()
       expect(acmeModel("acme-fallback")?.capabilities.freeform).toEqual([])
       // Only a yes on the model's API is passed on; false leaves the protocol's own detection.
       expect(acmeModel("acme-responses")?.compatibility).toMatchObject({
@@ -380,14 +383,14 @@ describe("ModelsDev Service", () => {
         supportsSystemUpdates: true,
       })
       expect(acmeModel("acme-fallback")?.compatibility?.supportsEffortUpdates).toBeUndefined()
-      expect(acmeModel("acme-fallback")?.settings).toEqual({ baseURL: "https://claude.acme.test/v1" })
+      expect(acmeModel("acme-fallback")?.settings).toBeUndefined()
 
       const azureModel = (id: string) => azure?.models.find((model) => model.id === id)
-      expect(azure?.info.package).toBe("@opencode/ai/providers/azure/responses")
+      expect(azure?.info.package).toBe("@opencode/ai/providers/azure/chat")
       expect(azure?.info.settings).toBeUndefined()
-      expect(azureModel("gpt-5")?.package).toBeUndefined()
+      expect(azureModel("gpt-5")?.package).toBe("@opencode/ai/providers/azure/responses")
       expect(azureModel("gpt-5")?.settings).toBeUndefined()
-      expect(azureModel("custom-chat")?.package).toBe("@opencode/ai/providers/azure/chat")
+      expect(azureModel("custom-chat")?.package).toBeUndefined()
       expect(azureModel("custom-chat")?.settings).toBeUndefined()
       expect(azureModel("claude")?.settings).toEqual({
         baseURL: "https://${AZURE_RESOURCE_NAME}.services.ai.azure.com/anthropic/v1",
@@ -574,13 +577,16 @@ describe("ModelsDev Service", () => {
         ["next", "sdk-fallback", "image-known"].map((id) => Model.ID.make(id)),
       )
       expect(acme?.info).toMatchObject({
-        package: "@opencode/ai/providers/openai-compatible",
-        settings: { baseURL: "https://api.example.test/v1" },
-      })
-      expect(model("next")).toMatchObject({ package: undefined, settings: { provider: "acme" } })
-      expect(model("sdk-fallback")).toMatchObject({
         package: "@opencode/ai/providers/anthropic",
         settings: { baseURL: "https://claude.acme.test/v1" },
+      })
+      expect(model("next")).toMatchObject({
+        package: "@opencode/ai/providers/openai-compatible",
+        settings: { baseURL: "https://api.example.test/v1", provider: "acme" },
+      })
+      expect(model("sdk-fallback")).toMatchObject({
+        package: undefined,
+        settings: undefined,
       })
       expect(model("image-known")).toMatchObject({
         package: "@opencode/ai/providers/openai-compatible/images",

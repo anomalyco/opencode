@@ -646,7 +646,7 @@ pub(super) fn service_methods(ctx: &mut HostCtx<'_>, obj: Val) -> JsResult<()> {
     // profile counts when it has a cookie database, named from `Local State` or `profiles.ini`.
     // Nothing until the first listing is in, so the page can tell "not listed yet" from "none"
     // (`jobs.ts:313` `sourcesLoaded`).
-    builtin_method(ctx, obj, "HistoryImportSources", "Browser.HistoryImportSources", |ctx, _, what| {
+    super::devtools::builtin_render_method(ctx, obj, "HistoryImportSources", "Browser.HistoryImportSources", |ctx, _, what| {
         // Listed off the UI thread; the page draws again when a listing lands.
         cx::read(Dep::Browser);
         let Some(sources) = with_app(what, |app| {
@@ -676,7 +676,7 @@ pub(super) fn service_methods(ctx: &mut HostCtx<'_>, obj: Val) -> JsResult<()> {
     // The browser's own icon (`settings.tsx:108-111` `Identity image`): `["rgba", pixels, w, h]`,
     // `["png", bytes]`, `["none"]` when the browser has no application this knows or the OS no icon,
     // or `undefined` while it is still being read off the UI thread (`surfaces::browser::app_icons`).
-    builtin_method(ctx, obj, "HistoryImportIcon", "Browser.HistoryImportIcon", |ctx, args, what| {
+    super::devtools::builtin_render_method(ctx, obj, "HistoryImportIcon", "Browser.HistoryImportIcon", |ctx, args, what| {
         let source_id = arg_str(ctx, args, 0)?;
         cx::read(Dep::Browser);
         let Some(known) = with_app(what, |app| {

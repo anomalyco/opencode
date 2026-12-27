@@ -1396,17 +1396,17 @@ const step = (state: ParserState, event: OpenAIChatEvent) =>
       events.push(...result.events)
     }
 
-    const incompleteTools = finish?.reason === "content-filter" || finish?.reason === "length"
-    if (finish !== undefined && !incompleteTools && state.finish === undefined && Object.keys(pendingTools).length)
+    const finalizeTools = ProviderShared.canFinalizeTools(finish?.reason)
+    if (finalizeTools && state.finish === undefined && Object.keys(pendingTools).length)
       return yield* ProviderShared.eventError(
         ADAPTER,
         "OpenAI Chat tool call delta is missing id or name",
         ProviderShared.encodeJson(event),
       )
 
-    // Filtering or truncation terminates the response without confirming pending tool calls.
+    // Only normal stop / tool-calls finishes confirm pending tool calls.
     const finished =
-      finish !== undefined && !incompleteTools && state.finish === undefined && Object.keys(tools).length > 0
+      finalizeTools && state.finish === undefined && Object.keys(tools).length > 0
         ? yield* finishTools(state, tools, customCalls)
         : undefined
 

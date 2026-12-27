@@ -223,7 +223,7 @@ export function splitCharacter(bytes: Buffer, cut: number, running: boolean) {
   }
 }
 
-export function formatSize(bytes: number) {
+function formatSize(bytes: number) {
   const kb = bytes / 1024
   if (kb < 1) return bytes === 1 ? "1 byte" : `${bytes} bytes`
   return kb > 1024 ? `${(kb / 1024).toFixed(1)} MB` : `${Math.round(kb)} KB`

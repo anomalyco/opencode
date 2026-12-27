@@ -169,19 +169,12 @@ fn step_rail_impl(mode: &mut RailMode, ev: RailEvent) -> RailEffects {
     }
 }
 
-#[cfg(target_arch = "wasm32")] const GATE_PENDING: u8 = 1;
-#[cfg(target_arch = "wasm32")] const GATE_WIDE: u8 = 2;
-#[cfg(target_arch = "wasm32")] const GATE_OVERFLOW: u8 = 4;
-#[cfg(target_arch = "wasm32")] const GATE_READY: u8 = GATE_PENDING | GATE_WIDE | GATE_OVERFLOW;
-
 /// Shared 180 Hz scroll-driven viewport lens handle updated directly from
 /// [`rune_kit::diff::DiffView::on_scroll_offset`] with zero view rebuilds.
 pub(crate) struct ViewportLive {
     pub(super) rail_h: Cell<f32>,
     last_scroll: Cell<Option<(f32, f32, f32)>>,
     pub(super) thumb_rect: Live<[f32; 4]>,
-    #[cfg(target_arch = "wasm32")]
-    gate: Cell<u8>,
 }
 
 impl Default for ViewportLive {
@@ -190,8 +183,6 @@ impl Default for ViewportLive {
             rail_h: Cell::new(0.0),
             last_scroll: Cell::new(None),
             thumb_rect: Live::new([1.0, 0.0, RAIL_W - 2.0, 0.0]),
-            #[cfg(target_arch = "wasm32")]
-            gate: Cell::new(0),
         }
     }
 }
@@ -221,33 +212,7 @@ impl ViewportLive {
             0.0
         };
         self.last_scroll.set(Some((off_y, max_y, view_y)));
-        #[cfg(target_arch = "wasm32")]
-        if view_y > 0.0 && max_y > crate::LINE_H {
-            self.note_gate(GATE_OVERFLOW, true);
-        }
         self.apply_scroll(off_y, max_y, view_y, false);
-    }
-
-    #[cfg(target_arch = "wasm32")]
-    fn clear_gate(&self) { self.gate.set(0); }
-
-    #[cfg(target_arch = "wasm32")]
-    fn arm_gate(&self, wide: bool, overflow: bool) {
-        self.gate.set(GATE_PENDING | if wide { GATE_WIDE } else { 0 } | if overflow { GATE_OVERFLOW } else { 0 });
-    }
-
-    #[cfg(target_arch = "wasm32")]
-    fn note_gate(&self, bit: u8, ok: bool) {
-        let cur = self.gate.get();
-        if (cur & GATE_PENDING) == 0 { return; }
-        if !ok { self.gate.set(0); return; }
-        let next = cur | bit;
-        if next == GATE_READY {
-            self.gate.set(0);
-            split_bridge::on_eligible_ready();
-        } else {
-            self.gate.set(next);
-        }
     }
 
     fn apply_scroll(&self, off_y: f32, max_y: f32, view_y: f32, snap: bool) {
@@ -359,7 +324,6 @@ impl DiffOverview {
         self.scrub = None;
         self.mode = RailMode::Idle;
         self.overflowing.set(None);
-        self.viewport.clear_gate();
         self.viewport.last_scroll.set(None);
     }
 
@@ -367,8 +331,6 @@ impl DiffOverview {
         self.cache.borrow_mut().take();
         self.scrub = None;
         let _effects = step_rail_impl(&mut self.mode, RailEvent::Reset);
-        #[cfg(target_arch = "wasm32")]
-        self.viewport.clear_gate();
         self.overflowing.set(None);
         ops::viewport_clear(&self.viewport);
     }
@@ -406,8 +368,6 @@ impl DiffOverview {
             return false;
         }
         let prev = self.view_w.replace(w);
-        #[cfg(target_arch = "wasm32")]
-        self.viewport.note_gate(GATE_WIDE, w >= MIN_VIEW_W);
         (prev > 0.0 && prev < MIN_VIEW_W) != (w < MIN_VIEW_W)
     }
 
@@ -415,14 +375,10 @@ impl DiffOverview {
     /// so normal scrolling performs zero view rebuilds while resizes into/out of overflow
     /// auto-show or auto-hide the rail cleanly.
     pub(crate) fn on_visible_rows_changed(&self, rows: Range<usize>, total: usize) -> bool {
-        #[cfg(target_arch = "wasm32")]
-        if total < MIN_OVERVIEW_ROWS { self.viewport.clear_gate(); }
         if rows.is_empty() || total < MIN_OVERVIEW_ROWS {
             return false;
         }
         let now_overflow = rows.start > 0 || rows.end < total;
-        #[cfg(target_arch = "wasm32")]
-        self.viewport.note_gate(GATE_OVERFLOW, now_overflow);
         let prev = self.overflowing.replace(Some(now_overflow));
         prev != Some(now_overflow)
     }

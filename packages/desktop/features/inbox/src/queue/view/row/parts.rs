@@ -12,7 +12,8 @@ use rune_theme_opencode::icons as ic;
 
 use super::super::super::transfer::CardFace;
 use super::super::reveal::{FlightOwner, RowBindings, RowRevealEntry, Shown};
-use super::super::{Preview, QueueRow, fits, format_counts, ink_key};
+use super::super::{QueueRow, fits, ink_key};
+use super::preview::{counts_label, counts_should_shrink, row_a11y_label, row_layout, single_words_text, words_body};
 use super::RowState;
 
 /// The handle's width: its padding either side of two dot columns 2 apart.
@@ -20,178 +21,7 @@ const HANDLE_W: f32 = 4.0 + 2.0 + 2.0 + 2.0 + 4.0;
 /// The handle's height: its padding above and below three 2 pt dots 2.25 apart.
 const HANDLE_H: f32 = 4.0 + 2.0 + 2.25 + 2.0 + 2.25 + 2.0 + 4.0;
 /// Leading inset matching `build_row_shell`'s `pl(2.0)`, `HANDLE_W`, and `left`'s `gap(8.0)`.
-const FULL_PL: f32 = 2.0 + HANDLE_W + 8.0;
-
-pub(super) fn counts_label(r: &QueueRow) -> String {
-    format_counts(r.preview.is_some(), r.quotes, r.files)
-}
-
-pub(super) fn row_a11y_label(r: &QueueRow, counts: &str) -> String {
-    if !r.text.is_empty() {
-        return r.text.clone();
-    }
-    match &r.preview {
-        Some(Preview::Quote {
-            text,
-            comment: Some(c),
-        }) => format!("{text} {c}"),
-        Some(Preview::Quote {
-            text,
-            comment: None,
-        }) => text.clone(),
-        Some(Preview::Note {
-            label,
-            comment: Some(c),
-            ..
-        }) => format!("{label} {c}"),
-        Some(Preview::Note {
-            label,
-            comment: None,
-            ..
-        }) => label.clone(),
-        None => counts.to_owned(),
-    }
-}
-
-fn single_words_text(p: &Pal, r: &QueueRow, dim: bool, counts: &str) -> Option<El> {
-    let color = if dim { p.faint } else { p.text };
-    if !r.text.is_empty() {
-        Some(
-            text(r.text.clone())
-                .font(bubble_font(p.dark))
-                .color(color)
-                .truncate_fade(),
-        )
-    } else if r.preview.is_none() {
-        Some(
-            text(counts.to_owned())
-                .font(UI)
-                .color(color)
-                .truncate_fade(),
-        )
-    } else {
-        None
-    }
-}
-
-#[inline(never)]
-pub(super) fn words_ink(
-    p: &Pal,
-    r: &QueueRow,
-    dim: bool,
-    counts: &str,
-    opacity: rune::live::Binding<f32>,
-) -> El {
-    if let Some(label) = single_words_text(p, r, dim, counts) {
-        return label
-            .key("ink")
-            .transition(rune::Transition::none())
-            .inert()
-            .a11y_hidden()
-            .live_opacity(opacity);
-    }
-    words_body(
-        p,
-        r,
-        dim,
-        counts,
-        row()
-            .key("ink")
-            .transition(rune::Transition::none())
-            .shrink()
-            .min_w(0.0)
-            .inert()
-            .a11y_hidden()
-            .live_opacity(opacity),
-    )
-}
-
-#[inline(never)]
-fn words_body(p: &Pal, r: &QueueRow, dim: bool, counts: &str, mut container: El) -> El {
-    let color = if dim { p.faint } else { p.text };
-    container = container.gap(8.0).center_y();
-    if let Some(label) = single_words_text(p, r, dim, counts) {
-        return container.child(label.key("label"));
-    }
-    match &r.preview {
-        Some(Preview::Quote {
-            text: quoted,
-            comment,
-        }) => {
-            let bar =
-                el().w(2.0)
-                    .self_stretch()
-                    .fill(if dim { p.border } else { p.q.border_strong });
-            let q = row()
-                .key("quote-preview")
-                .min_w(48.0)
-                .shrink()
-                .gap(8.0)
-                .center_y()
-                .child(bar)
-                .child(
-                    text(quoted.clone())
-                        .font(UI)
-                        .color(if dim { p.faint } else { p.muted })
-                        .truncate()
-                        .shrink()
-                        .min_w(0.0),
-                );
-            container = container.child(q);
-            if let Some(c) = comment {
-                container = container.child(
-                    text(c.clone())
-                        .key("comment")
-                        .font(UI)
-                        .color(color)
-                        .truncate()
-                        .shrink()
-                        .min_w(0.0),
-                );
-            }
-            container
-        }
-        Some(Preview::Note {
-            label,
-            icon: icon_name,
-            comment,
-        }) => {
-            let glyph = match icon_name.as_deref() {
-                Some("select-element") => &ic::SELECT_ELEMENT,
-                _ => &ic::GLOBE,
-            };
-            let n = row()
-                .key("note-preview")
-                .min_w(0.0)
-                .shrink()
-                .gap(6.0)
-                .center_y()
-                .child(icon(glyph, 16.0).color(p.icon_muted))
-                .child(
-                    text(label.clone())
-                        .font(UI)
-                        .color(color)
-                        .truncate()
-                        .shrink()
-                        .min_w(0.0),
-                );
-            container = container.child(n);
-            if let Some(c) = comment {
-                container = container.child(
-                    text(c.clone())
-                        .key("comment")
-                        .font(UI)
-                        .color(color)
-                        .truncate()
-                        .shrink()
-                        .min_w(0.0),
-                );
-            }
-            container
-        }
-        None => container,
-    }
-}
+pub(super) const FULL_PL: f32 = 2.0 + HANDLE_W + 8.0;
 
 fn sort_motion() -> rune::Anim {
     rune::Anim::new(rune::Curve::tween(
@@ -385,7 +215,13 @@ pub(super) fn steer_button_face(
 }
 
 #[inline(never)]
-pub(super) fn build_full_slot(p: &Pal, r: &QueueRow, st: &RowState, prep: &QueueRowPrep) -> El {
+pub(super) fn build_full_slot(
+    p: &Pal,
+    r: &QueueRow,
+    st: &RowState,
+    prep: &QueueRowPrep,
+    panel_w: f32,
+) -> El {
     let face = st
         .card
         .as_deref()
@@ -444,22 +280,28 @@ pub(super) fn build_full_slot(p: &Pal, r: &QueueRow, st: &RowState, prep: &Queue
                 .flatten()
             {
                 Some(label) => label.key("words").transition(rune::Transition::none()),
-                None => apply_count(
-                    face,
-                    prep.reveal.flight,
-                    FlightOwner::Full,
-                    words_body(
-                        p,
-                        r,
-                        prep.dim,
-                        &prep.counts,
-                        row()
-                            .key("words")
-                            .transition(rune::Transition::none())
-                            .shrink()
-                            .min_w(0.0),
-                    ),
-                ),
+                None => {
+                    let layout = row_layout(r, &prep.counts, panel_w, st.editing);
+                    apply_count(
+                        face,
+                        prep.reveal.flight,
+                        FlightOwner::Full,
+                        words_body(
+                            p,
+                            r,
+                            prep.dim,
+                            &prep.counts,
+                            row()
+                                .key("words")
+                                .transition(rune::Transition::none())
+                                .shrink()
+                                .min_w(0.0),
+                            layout.full_slot_w,
+                            layout.lock_budget_w,
+                            false,
+                        ),
+                    )
+                }
             };
             let full_line = apply_carry(
                 p,
@@ -469,7 +311,14 @@ pub(super) fn build_full_slot(p: &Pal, r: &QueueRow, st: &RowState, prep: &Queue
                 FlightOwner::Full,
                 face,
                 prep.pending_key.as_deref(),
-                full_line_el(p, r, &prep.counts, full_inner, full_backing),
+                full_line_el(
+                    p,
+                    r,
+                    &prep.counts,
+                    full_inner,
+                    full_backing,
+                    counts_should_shrink(&prep.counts, panel_w),
+                ),
             );
             let mut full_launch = row()
                 .key(prep.ink_key.as_deref().unwrap_or("full-words"))
@@ -505,6 +354,7 @@ pub(super) fn build_left_column(
     prep: &QueueRowPrep,
     handle_el: El,
     edit_btn: El,
+    panel_w: f32,
 ) -> El {
     let face = st
         .card
@@ -516,12 +366,13 @@ pub(super) fn build_left_column(
         p.bg_base
     };
     let edit_btn = apply_count(face, prep.reveal.flight, FlightOwner::Words, edit_btn);
+    let shrink_counts = counts_should_shrink(&prep.counts, panel_w);
     // A card owns the whole backing. A pinned, count-sized backing would punch a
     // dark patch through the outgoing caption when the hover slot flies.
     let words_line = if face.is_some() && prep.reveal.flight == FlightOwner::Words {
-        full_line_el(p, r, &prep.counts, edit_btn, words_backing)
+        full_line_el(p, r, &prep.counts, edit_btn, words_backing, shrink_counts)
     } else {
-        words_line_el(p, r, &prep.counts, edit_btn, words_backing, &prep.reveal)
+        words_line_el(p, r, &prep.counts, edit_btn, words_backing, &prep.reveal, shrink_counts)
     };
     let words_line = with_u64_key("words-", st.edit_gen, |k| words_line.key(k));
     let mut words_line = apply_carry(
@@ -646,8 +497,12 @@ fn counts_ref_font(p: &Pal, r: &QueueRow) -> rune::TextStyle {
     }
 }
 
+fn apply_counts_shrink(el: El, shrink_counts: bool) -> El {
+    if shrink_counts { el.shrink().min_w(0.0) } else { el.shrink_by(0.0) }
+}
+
 #[inline(never)]
-fn full_line_el(p: &Pal, r: &QueueRow, counts: &str, words: El, backing: Color) -> El {
+fn full_line_el(p: &Pal, r: &QueueRow, counts: &str, words: El, backing: Color, shrink_counts: bool) -> El {
     let has_words = !r.text.is_empty() || r.preview.is_some();
     let mut line = row()
         .key("line")
@@ -664,7 +519,7 @@ fn full_line_el(p: &Pal, r: &QueueRow, counts: &str, words: El, backing: Color) 
     let line = line.child(words);
     if has_words && !counts.is_empty() {
         line.child(align_baseline(
-            text(counts.to_owned()).font(UI).color(p.muted),
+            apply_counts_shrink(text(counts.to_owned()).font(UI).color(p.muted).truncate(), shrink_counts),
             counts_ref_font(p, r),
             UI,
         ))
@@ -681,6 +536,7 @@ fn words_line_el(
     edit_btn: El,
     backing: Color,
     reveal: &RowBindings,
+    shrink_counts: bool,
 ) -> El {
     let has_words = !r.text.is_empty() || r.preview.is_some();
     let bg = el()
@@ -707,14 +563,19 @@ fn words_line_el(
     let line = line.child(bg).child(edit_btn);
     if has_words && !counts.is_empty() {
         line.child(align_baseline(
-            text(counts.to_owned())
-                .key("counts")
-                .transition(rune::Transition::none())
-                .inert()
-                .a11y_hidden()
-                .live_opacity(reveal.words())
-                .font(UI)
-                .color(p.muted),
+            apply_counts_shrink(
+                text(counts.to_owned())
+                    .key("counts")
+                    .transition(rune::Transition::none())
+                    .a11y_hidden()
+                    .live_opacity(reveal.words())
+                    .font(UI)
+                    .color(p.muted)
+                    .truncate(),
+                shrink_counts,
+            )
+            .help_when_truncated(counts.to_owned())
+            .help_above(),
             counts_ref_font(p, r),
             UI,
         ))

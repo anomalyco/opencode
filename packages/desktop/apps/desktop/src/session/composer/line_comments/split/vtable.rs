@@ -89,7 +89,9 @@ fn init_state_impl(s: &mut App, waker: Option<Waker>) {
     #[cfg(target_arch = "wasm32")]
     {
         line_comments::install_default_cards_hooks();
-        line_comments::saved_bridge::install_core_for::<App>();
+        if !line_comments::saved_bridge::has_core_ops() {
+            line_comments::saved_bridge::install_core_for::<App>();
+        }
     }
     if let Some(w) = waker {
         line_comments::setup(s, w);

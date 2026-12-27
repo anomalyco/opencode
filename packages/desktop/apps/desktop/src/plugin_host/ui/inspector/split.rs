@@ -1,11 +1,11 @@
-//! Lazy WebAssembly code-splitting boundary (`#[rune::split("plugin_inspector")]`) for the
+//! Lazy WebAssembly code-splitting boundary (`#[rune::split("psychoscript", symbol = "plugin_inspector")]`) for the
 //! developer-only Plugin Inspector modal.
 //!
 //! Under `all(target_arch = "wasm32", rune_wasm_split)`, the modal UI, REPL evaluation, and effect
-//! runner live in the on-demand `plugin_inspector` chunk driven by the shared
-//! `HookSplitDriver` (`HookMode::Retryable`, `StaleToast::Once`), keeping `app_bg.wasm` and
-//! `psychoscript.wasm` free of static edges into the inspector body. On native desktop and unsplit
-//! `wasm32`, every entrypoint dispatches synchronously in zero frames.
+//! runner live in the `psychoscript` chunk driven by the shared `HookSplitDriver`
+//! (`HookMode::Retryable`, `StaleToast::Once`), requesting the `plugin_inspector` entrypoint only
+//! on open and keeping `app_bg.wasm` free of static edges into the inspector body. On native
+//! desktop and unsplit `wasm32`, every entrypoint dispatches synchronously in zero frames.
 
 // `deny` instead of `forbid`: `#[rune::split]` expands `#[allow(unsafe_code)]` with
 // `#[unsafe(link_section)]` / `extern "C"` under `all(target_arch = "wasm32", rune_wasm_split)`.
@@ -69,7 +69,7 @@ mod imp {
     #[derive(Clone, Copy, Default, PartialEq, Eq)]
     enum BridgeState { #[default] Idle, Requested { retry: bool }, Loading, Failed { stale: bool }, Ready }
 
-    /// `Copy` vtable of plain function pointers installed when `plugin_inspector` loads.
+    /// `Copy` vtable of plain function pointers installed when the `plugin_inspector` entrypoint loads.
     #[derive(Clone, Copy)]
     struct InspectorModule {
         open: fn(&mut App, String, &mut Tx),
@@ -117,7 +117,7 @@ mod imp {
         use super::install_hooks;
         use crate::surfaces::split::hook_driver::HookModule;
 
-        #[rune::split("plugin_inspector")]
+        #[rune::split("psychoscript", symbol = "plugin_inspector")]
         pub(super) async fn load_plugin_inspector_module() -> HookModule { HookModule(install_hooks) }
     }
 

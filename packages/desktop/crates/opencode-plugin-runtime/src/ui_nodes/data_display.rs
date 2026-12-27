@@ -4,7 +4,7 @@ use std::collections::HashSet;
 use std::hash::{Hash, Hasher};
 
 use opencode_ui::palette::{Pal, kit};
-use opencode_ui::virtual_key::with_prefixed_key;
+use opencode_ui::virtual_key::{format_u64, with_prefixed_key};
 use rune::memo::PairHasher;
 use rune::{
     AnimRate, Color, El, IconSource, LoopSpec, Spring, TextStyle, col, el, icon as rune_icon, row,
@@ -278,6 +278,25 @@ fn row_key_for(r: &Data, field: &str, idx: usize) -> String {
     if rk.is_empty() { idx.to_string() } else { rk }
 }
 
+fn with_row_key<R>(r: &Data, field: &str, idx: usize, f: impl FnOnce(&str) -> R) -> R {
+    let mut digits = [0u8; 20];
+    match r.get(field) {
+        Data::String(s) if !s.is_empty() => f(s.as_str()),
+        Data::Bool(v) => f(if *v { "true" } else { "false" }),
+        Data::Integer(i) if *i < 0 => {
+            let abs = format_u64((*i).unsigned_abs(), &mut digits);
+            let mut buf = [0u8; 21];
+            buf[0] = b'-';
+            let end = 1 + abs.len();
+            buf[1..end].copy_from_slice(abs.as_bytes());
+            f(std::str::from_utf8(&buf[..end]).unwrap_or_default())
+        }
+        Data::Integer(i) => f(format_u64((*i).unsigned_abs(), &mut digits)),
+        Data::Number(_) => f(row_key_for(r, field, idx).as_str()),
+        _ => f(format_u64(idx as u64, &mut digits)),
+    }
+}
+
 /// 128-bit `RandomState`-seeded SipHash digest of every input read by [`build_table_rows`].
 ///
 /// Window environment inputs (`dark`, scale, reduced motion, contrast, sRGB blend) and active
@@ -372,13 +391,8 @@ fn build_table_rows(b: &TableBody<'_>, hover: bool, on_row_press: Option<&Press>
                     ("index", Data::Integer(idx as i64)),
                 ],
             )
-        } else if let Data::String(s) = r.get(b.row_key)
-            && !s.is_empty()
-        {
-            build_table_row(b, idx, r, s.as_str(), hover)
         } else {
-            let rk = row_key_for(r, b.row_key, idx);
-            build_table_row(b, idx, r, &rk, hover)
+            with_row_key(r, b.row_key, idx, |rk| build_table_row(b, idx, r, rk, hover))
         };
         group = group.child(tr);
     }

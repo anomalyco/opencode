@@ -5,6 +5,7 @@
 //! Settings > Models while the Model roles experiment is switched off.
 
 #[cfg(target_arch = "wasm32")] use std::any::Any;
+use std::borrow::Cow;
 use std::collections::HashMap;
 #[cfg(target_arch = "wasm32")] use std::marker::PhantomData;
 
@@ -442,15 +443,15 @@ fn build_menu(s: &dyn SettingsHost, agent_id: &str, select_label: &str, default_
     menu
 }
 
-struct RoleRowSpec {
-    agent_id: String,
-    target: String,
-    title: String,
-    description: String,
+struct RoleRowSpec<'a> {
+    agent_id: &'a str,
+    target: &'a str,
+    title: &'a str,
+    description: &'a str,
     clamp_description: bool,
-    default_label: String,
-    select_label: String,
-    reset_label: String,
+    default_label: &'a str,
+    select_label: Cow<'a, str>,
+    reset_label: Cow<'a, str>,
 }
 
 struct RoleTriggerArgs {
@@ -532,47 +533,47 @@ impl<H: 'static> RoleRowOps for WasmRoleRowOps<'_, H> {
 }
 
 #[inline(never)]
-fn role_model_row_inner(s: &dyn SettingsHost, ops: &dyn RoleRowOps, p: &Pal, spec: RoleRowSpec) -> El {
-    let current = roles_current_op(s, &spec.agent_id);
+fn role_model_row_inner(s: &dyn SettingsHost, ops: &dyn RoleRowOps, p: &Pal, spec: RoleRowSpec<'_>) -> El {
+    let current = roles_current_op(s, spec.agent_id);
     let parsed = parse_agent_model_ref(&current);
     let selected = parsed.as_ref().and_then(|r| {
         s.models()
             .iter()
             .find(|m| m.provider() == r.provider_id && m.id() == r.model_id)
     });
-    let label_text = if current.is_empty() {
-        spec.default_label.clone()
+    let label_text: &str = if current.is_empty() {
+        spec.default_label
     } else if let Some(m) = selected {
-        m.name.to_string()
+        &m.name
     } else {
-        current.clone()
+        &current
     };
 
-    let anchor = spec.target.clone();
-    let menu_open = ops.menu_open(&anchor);
+    let menu_open = ops.menu_open(spec.target);
     let mut trigger_label = row().center_y().gap(4.0).shrink().min_w(0.0);
     if let Some(m) = selected {
         trigger_label = trigger_label
-            .child(text(m.group.to_string()).font(CTRL).color(p.faint).truncate())
+            .child(text(m.group.as_str()).font(CTRL).color(p.faint).truncate())
             .child(text("/").font(CTRL).color(p.faint));
     }
-    trigger_label = trigger_label.child(text(label_text.clone()).font(CTRL).color(p.text).truncate());
+    trigger_label = trigger_label.child(text(label_text).font(CTRL).color(p.text).truncate());
     if let (Some(_), Some(variant)) = (selected, parsed.as_ref().and_then(|r| r.variant.as_deref())) {
         trigger_label = trigger_label.child(text(capitalize(variant)).font(CTRL).color(p.faint).ml(4.0));
     }
 
+    let trigger_a11y = format!("{}: {label_text}", spec.select_label);
     let trigger_args = RoleTriggerArgs {
-        anchor: anchor.clone(),
-        agent_id: spec.agent_id.clone(),
-        select_label: spec.select_label.clone(),
-        default_label: spec.default_label.clone(),
+        anchor: spec.target.to_owned(),
+        agent_id: spec.agent_id.to_owned(),
+        select_label: spec.select_label.into_owned(),
+        default_label: spec.default_label.to_owned(),
     };
     let trigger = ops
         .wire_trigger(
             row()
-                .key(anchor)
+                .key(spec.target)
                 .role("button")
-                .label(format!("{}: {label_text}", spec.select_label))
+                .label(trigger_a11y)
                 .expanded(menu_open)
                 .h(28.0)
                 .px(8.0)
@@ -590,12 +591,11 @@ fn role_model_row_inner(s: &dyn SettingsHost, ops: &dyn RoleRowOps, p: &Pal, spe
         .child(trigger_label)
         .child(icon(&ic::CHEVRON_DOWN, 14.0).color(p.icon_muted));
 
-    let agent_id_reset = spec.agent_id.clone();
     let reset = (!current.is_empty()).then(|| {
         ops.wire_reset(
-            with_prefixed_key(&spec.target, "-reset", |k| row().key(k))
+            with_prefixed_key(spec.target, "-reset", |k| row().key(k))
                 .role("button")
-                .label(spec.reset_label)
+                .label(spec.reset_label.into_owned())
                 .h(28.0)
                 .px(8.0)
                 .center_y()
@@ -603,12 +603,12 @@ fn role_model_row_inner(s: &dyn SettingsHost, ops: &dyn RoleRowOps, p: &Pal, spe
                 .focus_default(p)
                 .hover(p.layer2)
                 .press(p.pressed),
-            agent_id_reset,
+            spec.agent_id.to_owned(),
         )
         .child(text(t!("common.reset")).font(CTRL).color(p.muted))
     });
 
-    let mut control = with_prefixed_key(&spec.target, "-control", |k| row().key(k))
+    let mut control = with_prefixed_key(spec.target, "-control", |k| row().key(k))
         .min_w(0.0)
         .shrink()
         .center_y()
@@ -620,11 +620,11 @@ fn role_model_row_inner(s: &dyn SettingsHost, ops: &dyn RoleRowOps, p: &Pal, spe
     }
 
     let row_el = if spec.clamp_description {
-        setting_with_op(p, &spec.target, &spec.title, about_op(p, &spec.description).wrap().max_lines(2), control, true)
+        setting_with_op(p, spec.target, spec.title, about_op(p, spec.description).wrap().max_lines(2), control, true)
     } else {
-        setting_op(p, &spec.target, &spec.title, &spec.description, control)
+        setting_op(p, spec.target, spec.title, spec.description, control)
     };
-    revealable_op(s, p, &spec.target, 20.0, row_el)
+    revealable_op(s, p, spec.target, 20.0, row_el)
 }
 
 #[inline(never)]
@@ -634,14 +634,14 @@ fn title_model_row(s: &dyn SettingsHost, ops: &dyn RoleRowOps, p: &Pal) -> El {
         ops,
         p,
         RoleRowSpec {
-            agent_id: "title".to_owned(),
-            target: "settings-title-model".to_owned(),
-            title: t!("settings.models.titleModel.title").to_owned(),
-            description: t!("settings.models.titleModel.description").to_owned(),
+            agent_id: "title",
+            target: "settings-title-model",
+            title: t!("settings.models.titleModel.title"),
+            description: t!("settings.models.titleModel.description"),
             clamp_description: false,
-            default_label: t!("settings.models.titleModel.automatic").to_owned(),
-            select_label: t!("settings.models.titleModel.title").to_owned(),
-            reset_label: t!("settings.models.titleModel.resetLabel").to_owned(),
+            default_label: t!("settings.models.titleModel.automatic"),
+            select_label: Cow::Borrowed(t!("settings.models.titleModel.title")),
+            reset_label: Cow::Borrowed(t!("settings.models.titleModel.resetLabel")),
         },
     )
 }
@@ -669,20 +669,20 @@ pub(super) fn title_model_section_any<H: 'static>(host: &dyn Any, p: &Pal) -> El
     title_model_section_inner(s, &WasmRoleRowOps::<H> { host, _marker: PhantomData }, p)
 }
 
-fn subagent_title(entry: &SubagentEntry) -> String {
+fn subagent_title(entry: &SubagentEntry) -> &str {
     match entry.builtin {
-        Some(b) => b.title().to_owned(),
-        None => entry.id.clone(),
+        Some(b) => b.title(),
+        None => entry.id.as_str(),
     }
 }
 
-fn subagent_description(entry: &SubagentEntry) -> String {
+fn subagent_description(entry: &SubagentEntry) -> &str {
     if let Some(desc) = entry.description.as_deref().filter(|d| !d.is_empty()) {
-        return desc.to_owned();
+        return desc;
     }
     match entry.builtin {
-        Some(b) => b.description().to_owned(),
-        None => t!("settings.roles.subagent.custom.description").to_owned(),
+        Some(b) => b.description(),
+        None => t!("settings.roles.subagent.custom.description"),
     }
 }
 
@@ -698,21 +698,23 @@ fn view_inner(s: &dyn SettingsHost, ops: &dyn RoleRowOps, p: &Pal) -> El {
                 let description = subagent_description(entry);
                 let select_label = t!("settings.roles.subagent.selectLabel", agent = name);
                 let reset_label = t!("settings.roles.subagent.resetLabel", agent = name);
-                role_model_row_inner(
-                    s,
-                    ops,
-                    p,
-                    RoleRowSpec {
-                        agent_id: entry.id.clone(),
-                        target: format!("settings-subagent-model-{}", entry.id),
-                        title: name,
-                        description,
-                        clamp_description: entry.builtin.is_none(),
-                        default_label: t!("settings.roles.sameAsSession").to_owned(),
-                        select_label,
-                        reset_label,
-                    },
-                )
+                with_prefixed_key("settings-subagent-model-", &entry.id, |target| {
+                    role_model_row_inner(
+                        s,
+                        ops,
+                        p,
+                        RoleRowSpec {
+                            agent_id: entry.id.as_str(),
+                            target,
+                            title: name,
+                            description,
+                            clamp_description: entry.builtin.is_none(),
+                            default_label: t!("settings.roles.sameAsSession"),
+                            select_label: Cow::Owned(select_label),
+                            reset_label: Cow::Owned(reset_label),
+                        },
+                    )
+                })
             })
             .collect();
         body = body.child(section_op(p, "settings-roles-subagents", Some(t!("settings.roles.section.subagents")), list_op(p, "settings-roles-subagents-list", rows)));

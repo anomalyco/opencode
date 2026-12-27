@@ -18,7 +18,7 @@ mod key;
 pub(crate) use key::{is_slash_only_spec, slash_only_ids};
 pub use key::{key, panel_key, takes_chord};
 
-mod menus;
+pub(in crate::plugin_host) mod menus;
 pub use menus::{
     hover_menu_item, link_handler_exists, menu_items,
     message_menu_items, panel_menu_items, run_menu_item, run_message_menu_item,

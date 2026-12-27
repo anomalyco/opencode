@@ -157,21 +157,21 @@ pub(crate) fn fallback_visual_tag(s: &App, id: &str) -> u8 {
     #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
     { let _unused = (s, id); 0 }
     #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
-    if split::ready_module(s).is_some() { shells_split::visual_tag(s, id) | u8::from(split::lazy::has_panel_stale_modal_for(s, id)) } else { split::lazy::fallback_visual_tag(s, id) }
+    if split::ready_module(s).is_some() { shells_split::visual_tag(s, id) } else { split::lazy::fallback_visual_tag(s, id) }
 }
 
 pub fn counts(s: &App, id: &str) -> (usize, usize, usize) {
     #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
     { (split::eager_module().counts)(s, id) }
     #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
-    if let Some(m) = split::ready_module(s) { let c = (m.counts)(s, id); if c == (0, 0, 0) && (shells_split::has_pending_for(s, id) || split::lazy::has_panel_stale_modal_for(s, id)) { shells_split::ANCHOR_SENTINEL } else { c } } else { split::lazy::fallback_counts(s, id) }
+    if let Some(m) = split::ready_module(s) { let c = (m.counts)(s, id); if c == (0, 0, 0) && shells_split::has_pending_for(s, id) { shells_split::ANCHOR_SENTINEL } else { c } } else { split::lazy::fallback_counts(s, id) }
 }
 
 pub fn has_capsule(s: &App, id: &str) -> bool {
     #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
     { (split::eager_module().has_capsule)(s, id) }
     #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
-    if let Some(m) = split::ready_module(s) { (m.has_capsule)(s, id) || shells_split::has_pending_for(s, id) || split::lazy::has_panel_stale_modal_for(s, id) }
+    if let Some(m) = split::ready_module(s) { (m.has_capsule)(s, id) || shells_split::has_pending_for(s, id) }
     else { split::lazy::fallback_counts(s, id) != (0, 0, 0) }
 }
 
@@ -179,7 +179,7 @@ pub fn capsule(s: &App, p: &Pal, id: &str) -> Option<El> {
     #[cfg(not(all(target_arch = "wasm32", rune_wasm_split)))]
     { (split::eager_module().capsule)(s, p, id) }
     #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
-    if let Some(m) = split::ready_module(s) { (m.capsule)(s, p, id).or_else(|| shells_split::anchor_capsule(s, p, id)).or_else(|| split::lazy::panel_stale_anchor_capsule(s, p, id)) } else { split::lazy::fallback_capsule(s, p, id) }
+    if let Some(m) = split::ready_module(s) { (m.capsule)(s, p, id).or_else(|| shells_split::anchor_capsule(s, p, id)) } else { split::lazy::fallback_capsule(s, p, id) }
 }
 
 #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
@@ -235,7 +235,6 @@ pub mod shells {
         #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
         if let Some(m) = split::ready_module(s) {
             if !open && shells_split::suppress_synthetic_close(s) { return; }
-            if !open { split::lazy::cancel_pending(s, false, None); }
             (m.shells_set_open)(s, open);
         } else if open { lazy::request_open(s, None); } else { lazy::cancel_pending(s, false, None); }
     }
@@ -410,9 +409,6 @@ impl SubagentsHost for App {
     fn run_started(&self, child: &str, call: Option<i64>) -> i64 { App::run_started(self, child, call) }
     fn background_activity_enabled(&self) -> bool { self.settings.background_activity != crate::settings::BackgroundActivity::Off }
     fn software_decorative_reduced(&self) -> bool { session_view::TimelineHost::software_decorative_reduced(self) }
-    fn composer_is_empty(&self) -> bool {
-        self.composer.text.trim().is_empty() && !self.composer_ext.attach.any() && !self.kernel.slots.get(&crate::quote::QUOTE).any()
-    }
     fn shows_esc_keycap(&self) -> bool { self.layout.narrow.sm() }
     fn subagent_model(&self, id: &str) -> Option<SubagentModel> {
         let m = session_view::TimelineHost::subagent_model_ref(self, id)?;
@@ -439,7 +435,7 @@ impl SubagentsHost for App {
     fn navigate_to_session(&mut self, id: &str, tx: &mut Tx) { self.open(id, tx); }
     fn on_activity_open_changed(&mut self, open: bool) {
         #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
-        { shells_split::on_activity_open_changed(self, open); split::on_activity_open_changed(self, open); }
+        shells_split::on_activity_open_changed(self, open);
         crate::pill_menu::set(self, crate::pill_menu::PillMenu::Activity, open);
     }
     fn spawn_shell_request(&mut self, job: SubagentJob) {
@@ -636,7 +632,6 @@ impl Feature<App> for SubagentsFeature {
         {
             builder.add_setup("subagent_shells.waker", shells_split::setup_waker);
             builder.add_close("subagent_shells.close", shells_split::on_close);
-            builder.add_close("subagents_panel.close", split::on_close);
         }
         builder.add_setup("subagents.split_waker", split::setup_waker);
         #[cfg(all(target_arch = "wasm32", rune_wasm_split))]

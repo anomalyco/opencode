@@ -94,7 +94,7 @@ pub fn fit(shape: Shape<'_>, limits: Limits) -> Size {
         } else {
             (fixed + 0.5).floor()
         };
-        ((units as i64).max(1) as u32) * limits.multiple
+        (units as u32).max(1).saturating_mul(limits.multiple)
     };
 
     Size {

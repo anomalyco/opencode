@@ -526,10 +526,10 @@ fn status_hint<S: TimelineHost>(s: &S, p: &Pal, session: &str, row_key: &str, ac
 /// 5s · what failed", faint, cut to the lane's width, the whole message in a tooltip above it.
 /// The countdown moves in place (`turn_errors::poll` wakes for each second).
 fn retry_note(p: &Pal, message: &str, info: &str) -> El {
-    let line = crate::tools::plain::one_line_owned(message.to_owned());
+    let line = rune::text::collapse_whitespace(message);
     row().key("retry").h(crate::working::H).gap(4.0).center_y().shrink().min_w(0.0).role("status")
-        .hit().cursor(rune::Cursor::Help).help(message.to_owned()).help_above()
-        .child(text(info.to_owned()).key("info").font(UI.features("\"tnum\"")).color(p.faint))
+        .hit().cursor(rune::Cursor::Help).help(message).help_above()
+        .child(text(info).key("info").font(UI.features("\"tnum\"")).color(p.faint))
         .child(text("\u{00b7}").key("sep").font(UI).color(p.faint))
         .child(text(line).key("what").font(UI).color(p.faint).shrink().min_w(0.0).truncate_fade())
 }

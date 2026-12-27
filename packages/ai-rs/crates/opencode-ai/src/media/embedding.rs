@@ -12,6 +12,7 @@ use serde_json::{Map, Value};
 use crate::api::{ApiImpl, ApiKind, EmbeddingProtocol};
 use crate::client::RunOptions;
 use crate::error::{AiError, AiErrorReason, Result};
+use crate::media::merge_native_defaults;
 use crate::protocols::shared::join_url;
 use crate::provider::Model;
 use crate::schema::events::Usage;
@@ -261,18 +262,7 @@ async fn execute_single(
     request: EmbeddingRequest,
     options: &RunOptions,
 ) -> Result<EmbeddingResponse> {
-    let base_url = request.model.base_url().ok_or_else(|| {
-        AiError::new(
-            AiErrorReason::ProviderConfiguration {
-                provider: request.model.provider().to_owned(),
-            },
-            format!(
-                "Provider `{}` needs a base_url for API `{}`",
-                request.model.provider(),
-                request.model.api().name()
-            ),
-        )
-    })?;
+    let base_url = request.model.require_base_url()?;
 
     let default_path = protocol.path(request.model.id());
     let path = request.model.resolve_path(&default_path);
@@ -287,11 +277,7 @@ async fn execute_single(
     let url = join_url(base_url, &path, &query)?;
 
     let mut resolved = request.clone();
-    if !request.model.native_defaults().is_empty() {
-        let mut effective = request.model.native_defaults().clone();
-        deep_merge_json(&mut effective, request.native.clone());
-        resolved.native = effective;
-    }
+    resolved.native = merge_native_defaults(&request.model, &request.native);
     resolved.http = merged_http.clone();
 
     let body = protocol.encode_request(&resolved)?;

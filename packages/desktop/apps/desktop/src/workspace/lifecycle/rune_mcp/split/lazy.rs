@@ -23,7 +23,6 @@ use super::super::{
     is_deferring_route_sync, is_quiet_settled_impl, next_defer_due_impl, on_active_impl,
     on_rest_impl, poll_impl, reset_mcp_wake, setup_rune_mcp_impl,
 };
-use super::control::{self, ControlSplit};
 use super::sync_parked_impl;
 use super::wake::{
     MAX_PARKED_BUSY, ServerOrigin, active_server_eligible,
@@ -93,7 +92,6 @@ mod loader {
 
 struct RuneMcpSplit {
     slot: SplitSlot<RuneMcpModule>,
-    control: Option<Box<ControlSplit>>,
     phase: LoadPhase,
     schedule_poll: Option<Waker>,
     stale_waker_set: bool,
@@ -106,7 +104,6 @@ impl Default for RuneMcpSplit {
     fn default() -> Self {
         Self {
             slot: slot(loader::load_rune_mcp_module).with_wake_key(RUNE_MCP_WAKE_KEY),
-            control: None,
             phase: LoadPhase::Idle,
             schedule_poll: None,
             stale_waker_set: false,
@@ -138,26 +135,6 @@ fn slot_mut(s: &mut App) -> Option<&mut RuneMcpSplit> {
 #[inline]
 fn slot_init(s: &mut App) -> &mut RuneMcpSplit {
     s.kernel.slots.get_or_default_mut_untracked(&RUNE_MCP_SPLIT)
-}
-
-#[inline]
-pub(super) fn control_ref(s: &App) -> Option<&ControlSplit> {
-    slot_ref(s)?.control.as_deref()
-}
-
-#[inline]
-pub(super) fn control_mut(s: &mut App) -> Option<&mut ControlSplit> {
-    slot_mut(s)?.control.as_deref_mut()
-}
-
-#[inline]
-pub(super) fn control_init(s: &mut App) -> &mut ControlSplit {
-    slot_init(s).control.get_or_insert_with(|| Box::new(ControlSplit::new()))
-}
-
-#[inline]
-pub(super) fn touch_split(s: &mut App) {
-    s.kernel.slots.touch(&RUNE_MCP_SPLIT);
 }
 
 #[inline]
@@ -195,7 +172,7 @@ pub(super) fn tools_catalog() -> Arc<[McpTool]> {
 }
 
 #[inline]
-pub(super) fn is_due(due: Option<f64>, now: f64) -> bool {
+fn is_due(due: Option<f64>, now: f64) -> bool {
     due.is_none_or(|d| !d.is_finite() || (now.is_finite() && now >= d))
 }
 
@@ -414,7 +391,6 @@ fn expire_unloaded_plugin_calls(s: &mut App, tx: &mut Tx) -> bool {
 }
 
 pub(super) fn setup(s: &mut App, waker: Waker) {
-    control::setup(s);
     if let Some(cell) = s.kernel.slots.try_untracked(&RUNE_MCP_STAMP) {
         cell.closed.set(false);
     }
@@ -429,7 +405,6 @@ pub(super) fn setup(s: &mut App, waker: Waker) {
 }
 
 pub(super) fn close(s: &mut App) {
-    control::close(s);
     if let Some(m) = ready_module(s) {
         (m.close)(s);
         return;
@@ -454,7 +429,6 @@ pub(super) fn close(s: &mut App) {
 }
 
 pub(super) fn on_rest(s: &App, tx: &mut Tx) {
-    control::on_rest(s, tx);
     if let Some(m) = ready_module(s) {
         (m.on_rest)(s, tx);
         return;
@@ -477,7 +451,7 @@ pub(super) fn on_active(s: &App) {
 }
 
 pub(super) fn has_pending_mail(s: &App) -> bool {
-    control::has_pending(s) || ready_module(s).is_some_and(|m| (m.has_pending_mail)(s))
+    ready_module(s).is_some_and(|m| (m.has_pending_mail)(s))
 }
 
 pub(super) fn has_idle_grace(s: &App) -> bool {
@@ -485,29 +459,19 @@ pub(super) fn has_idle_grace(s: &App) -> bool {
 }
 
 pub(super) fn next_defer_due(s: &App) -> Option<f64> {
-    let ctl_due = control::next_wake_due(s);
-    let mcp_due = if let Some(m) = ready_module(s) {
-        (m.next_defer_due)(s)
-    } else if is_closed(s) {
-        None
-    } else {
-        slot_ref(s)
-            .filter(|st| {
-                st.phase.is_requested() && st.slot.is_waiting_retry() && st.wake_armed.get()
-            })
-            .and_then(|st| st.slot.next_wake_at().filter(|d| d.is_finite()))
-    };
-    match (mcp_due, ctl_due) {
-        (Some(a), Some(b)) => Some(a.min(b)),
-        (Some(a), None) | (None, Some(a)) => Some(a),
-        (None, None) => None,
+    if let Some(m) = ready_module(s) {
+        return (m.next_defer_due)(s);
     }
+    if is_closed(s) {
+        return None;
+    }
+    let st = slot_ref(s)?;
+    (st.phase.is_requested() && st.slot.is_waiting_retry() && st.wake_armed.get())
+        .then(|| st.slot.next_wake_at().filter(|d| d.is_finite()))
+        .flatten()
 }
 
 pub(super) fn is_quiet_settled(s: &App, now: f64, full_mode: bool, input_waiting: bool) -> bool {
-    if !control::is_settled(s, now) {
-        return false;
-    }
     if let Some(m) = ready_module(s) {
         return (m.is_quiet_settled)(s, now, full_mode, input_waiting);
     }
@@ -532,12 +496,10 @@ pub(super) fn is_quiet_settled(s: &App, now: f64, full_mode: bool, input_waiting
 }
 
 pub(super) fn poll(s: &mut App, tx: &mut Tx) -> bool {
-    let ctl_changed = control::poll(s, tx);
-    let mcp_changed = match ready_module(s) {
-        Some(m) => (m.poll)(s, tx),
-        None => poll_unloaded(s, tx),
-    };
-    ctl_changed || mcp_changed
+    if let Some(m) = ready_module(s) {
+        return (m.poll)(s, tx);
+    }
+    poll_unloaded(s, tx)
 }
 
 fn step_slot(

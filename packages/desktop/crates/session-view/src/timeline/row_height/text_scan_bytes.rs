@@ -34,10 +34,30 @@ const _: () = {
 const SETTLED_MERMAID: u8 = 1 << 0;
 const SETTLED_BARE_CR: u8 = 1 << 1;
 
-const TABLE_LINE_PIPE: u8 = 1 << 0;
-const TABLE_LINE_DASH: u8 = 1 << 1;
-const TABLE_LINE_BOTH: u8 = TABLE_LINE_PIPE | TABLE_LINE_DASH;
-const TABLE_FOUND: u8 = 1 << 2;
+/// Strictly forward `O(delta)` line state matching `group_hash::may_have_table`.
+///
+/// Starts at [`Self::Other`] at byte 0 so line 0 is skipped (a GFM delimiter row needs a header
+/// line above it). Only completed lines latch into [`Self::Found`]; an unfinished trailing
+/// [`Self::Both`] retracts to [`Self::Other`] if a non-delimiter byte arrives later.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum TableState {
+    Prefix,
+    Colon,
+    Pipe,
+    Dash,
+    Both,
+    Other,
+    Found,
+}
+
+const _: () = assert!(size_of::<TableState>() == 1);
+
+impl TableState {
+    #[inline]
+    fn has_table(self) -> bool {
+        matches!(self, Self::Found | Self::Both)
+    }
+}
 
 /// Longest monotonic ASCII needle (`"session-raw:"`, 12 bytes) minus 1.
 const MAX_OVERLAP: usize = 11;
@@ -585,42 +605,49 @@ fn scan_fence_lines(
     (new_last_nl, trailing_mermaid)
 }
 
-/// Strictly forward `O(delta)` line tracker matching `group_hash::may_have_table`'s
-/// `lines().any(|l| l.contains('|') && l.contains('-'))` without re-scanning unfinished lines.
-/// Callers combine `*state & TABLE_FOUND != 0` with `has_nl` (`last_nl > 0`).
+/// Strictly forward `O(delta)` GFM delimiter-line tracker matching `group_hash::may_have_table`
+/// without re-scanning unfinished lines.
 #[inline]
-fn advance_table_state(delta: &[u8], state: &mut u8) {
-    if *state & TABLE_FOUND != 0 {
+fn advance_table_state(delta: &[u8], state: &mut TableState) {
+    let mut s = *state;
+    if s == TableState::Found {
         return;
     }
-    let mut s = *state;
     let mut i = 0usize;
-    while let Some(rel) = memchr::memchr3(b'|', b'-', b'\n', &delta[i..]) {
-        match delta[i + rel] {
-            b'|' => {
-                s |= TABLE_LINE_PIPE;
-                if s == TABLE_LINE_BOTH {
-                    *state = TABLE_FOUND;
-                    return;
-                }
-            }
-            b'-' => {
-                s |= TABLE_LINE_DASH;
-                if s == TABLE_LINE_BOTH {
-                    *state = TABLE_FOUND;
-                    return;
-                }
-            }
-            _ => s = 0,
+    while i < delta.len() {
+        if s == TableState::Other {
+            let Some(rel) = memchr::memchr2(b'\n', b'\r', &delta[i..]) else {
+                break;
+            };
+            i += rel + 1;
+            s = TableState::Prefix;
+            continue;
         }
-        i += rel + 1;
+        let b = delta[i];
+        i += 1;
+        s = match (s, b) {
+            (TableState::Both, b'\n' | b'\r') => {
+                *state = TableState::Found;
+                return;
+            }
+            (_, b'\n' | b'\r') => TableState::Prefix,
+            (_, b' ' | b'\t') => s,
+            (TableState::Prefix, b'>') => TableState::Prefix,
+            (TableState::Prefix, b':') => TableState::Colon,
+            (_, b':') => s,
+            (TableState::Prefix | TableState::Colon | TableState::Pipe, b'|') => TableState::Pipe,
+            (TableState::Dash | TableState::Both, b'|') => TableState::Both,
+            (TableState::Prefix | TableState::Colon | TableState::Dash, b'-') => TableState::Dash,
+            (TableState::Pipe | TableState::Both, b'-') => TableState::Both,
+            _ => TableState::Other,
+        };
     }
     *state = s;
 }
 
 pub(super) fn compute_full_parts(
     body: &str,
-) -> (TextScan, DefaultHasher, u16, u8, LineState, u8, usize) {
+) -> (TextScan, DefaultHasher, u16, u8, LineState, TableState, usize) {
     let (mut mono_flags, has_bare_cr) = scan_mono_bytes(body.as_bytes());
     let mut settled_mermaid = false;
     let mut line_state = LineState::Prefix;
@@ -628,12 +655,14 @@ pub(super) fn compute_full_parts(
         scan_fence_lines(body, 0, 0, &mut mono_flags, &mut settled_mermaid);
     let settled_flags = if settled_mermaid { SETTLED_MERMAID } else { 0 }
         | if has_bare_cr { SETTLED_BARE_CR } else { 0 };
-    let mut table_state = 0u8;
-    if mono_flags & FLAG_PIPE != 0 {
-        advance_table_state(body.as_bytes(), &mut table_state);
-    } else if memchr::memchr(b'-', &body.as_bytes()[last_nl..]).is_some() {
-        table_state = TABLE_LINE_DASH;
-    }
+    let has_pipe = mono_flags & FLAG_PIPE != 0;
+    let mut table_state = if has_pipe || last_nl == 0 {
+        TableState::Other
+    } else {
+        TableState::Prefix
+    };
+    let table_slice = if has_pipe { body.as_bytes() } else { &body.as_bytes()[last_nl..] };
+    advance_table_state(table_slice, &mut table_state);
     let (trailing_dollar, trailing_math_fence) =
         advance_display_line(body, last_nl > 0, &mut mono_flags, &mut line_state);
     let mut hasher = DefaultHasher::new();
@@ -644,7 +673,7 @@ pub(super) fn compute_full_parts(
             settled_mermaid || trailing_mermaid,
             trailing_dollar,
             trailing_math_fence,
-            table_state & TABLE_FOUND != 0 && last_nl > 0,
+            table_state.has_table(),
             settled_flags & SETTLED_BARE_CR != 0,
         ),
         hash: finish_str_hash(&hasher),
@@ -666,7 +695,7 @@ pub(super) fn advance_incremental(
     mono_flags: &mut u16,
     settled_flags: &mut u8,
     line_state: &mut LineState,
-    table_state: &mut u8,
+    table_state: &mut TableState,
     last_nl: &mut usize,
 ) -> TextScan {
     let delta = &body[prev_len..];
@@ -695,7 +724,7 @@ pub(super) fn advance_incremental(
             settled_mermaid || trailing_mermaid,
             trailing_dollar,
             trailing_math_fence,
-            *table_state & TABLE_FOUND != 0 && new_last_nl > 0,
+            table_state.has_table(),
             *settled_flags & SETTLED_BARE_CR != 0,
         ),
         hash: finish_str_hash(hasher),

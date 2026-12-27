@@ -71,16 +71,6 @@ fn open_connect_from_unpaid(s: &mut App, provider: Option<&str>, tx: &mut Tx) {
     super::open_connect(s, provider, false, false, tx);
 }
 
-#[allow(unused_braces)]
-mod core_loader {
-    use opencode_feature_connect::accounts_split::{self, AccountsCoreOps};
-
-    #[rune::split("connect", symbol = "connect_accounts_core_ops")]
-    pub(super) async fn load_connect_accounts_core_ops() -> AccountsCoreOps {
-        accounts_split::build_core_ops()
-    }
-}
-
 mod loader {
     use opencode_feature_connect::{accounts_split, activate_account, unpaid};
 
@@ -222,17 +212,6 @@ fn reload_or_retry(any: &mut dyn Any, tx: &mut Tx) {
     if let Some(s) = any.downcast_mut::<App>() { retry_load(s, tx); }
 }
 
-fn install_core_when_loaded() -> bool {
-    if !accounts_split::has_core_ops()
-        && rune::split::is_chunk_loaded("connect")
-        && let Some(Ok(ops)) = opencode_kit::async_task::try_block_on_ready(core_loader::load_connect_accounts_core_ops())
-    {
-        accounts_split::install_core_ops(ops);
-        return true;
-    }
-    false
-}
-
 #[inline] pub(super) fn ready_module(s: &App) -> Option<ConnectAccountsModule> { s.kernel.slots.try_untracked(&CONNECT_SPLIT)?.accounts_split.ready_module() }
 #[inline] fn ready_or_loaded(s: &App) -> Option<ConnectAccountsModule> { ready_module(s).or_else(|| LOADED_ACCOUNTS.get().copied()) }
 
@@ -337,7 +316,6 @@ fn replay_actions(s: &mut App, m: ConnectAccountsModule, actions: Vec<PendingCon
                 let Some(id) = provider.as_deref() else { continue };
                 if !ctx.matches_dialog(s, SplitOverlay::Connect, from_settings) { continue; }
                 if super::ready_module(s).is_some() {
-                    let _installed = install_core_when_loaded();
                     (m.open_connect_accounts)(s, id, from_settings, tx);
                 } else {
                     transfer_pending_connect(s, ctx.clone(), from_settings, PendingConnectAction::OpenConnect { ctx, provider, from_settings, accounts: true }, tx);
@@ -379,7 +357,6 @@ fn finish_outcome(s: &mut App, tx: &mut Tx, outcome: PollOutcome) -> bool {
             accounts_split::set_load_state(LoadState::Ready);
             accounts_split::clear_requests();
             sync_wake(s, tx, None);
-            let core_installed = install_core_when_loaded();
             let installed = LOADED_ACCOUNTS.set(module).is_ok();
             let drained = !actions.is_empty();
             replay_actions(s, module, actions, tx);
@@ -389,8 +366,8 @@ fn finish_outcome(s: &mut App, tx: &mut Tx, outcome: PollOutcome) -> bool {
             {
                 AppOverlays::on_overlay_closed(s, ov.overlay_id());
             }
-            if installed || core_installed || drained || direct_open_untracked(s) { tx.instant(); }
-            installed || core_installed || drained
+            if installed || drained || direct_open_untracked(s) { tx.instant(); }
+            installed || drained
         }
     };
     reset_core_if_idle(s, tx);
@@ -415,7 +392,6 @@ pub(super) fn open_connect_accounts(s: &mut App, provider: &str, from_settings: 
     let acc_ready = ready_module(s);
     let core_ready = super::ready_module(s).is_some();
     if let Some(acc) = acc_ready && core_ready {
-        let _installed = install_core_when_loaded();
         (acc.open_connect_accounts)(s, provider, from_settings, tx);
         return;
     }
@@ -435,7 +411,6 @@ pub(super) fn open_connect_accounts(s: &mut App, provider: &str, from_settings: 
 }
 
 pub(in super::super) fn replay_open_connect_accounts(s: &mut App, id: &str, from_settings: bool, tx: &mut Tx) {
-    let _installed = install_core_when_loaded();
     if let Some(acc) = ready_or_loaded(s) && accounts_split::has_core_ops() { (acc.open_connect_accounts)(s, id, from_settings, tx); } else { open_connect_accounts(s, id, from_settings, tx); }
 }
 
@@ -457,10 +432,9 @@ fn drain_pending_activations(s: &mut App) -> Vec<PendingConnectAction> {
 
 pub(super) fn on_core_ready(s: &mut App, tx: &mut Tx) -> bool {
     if let Some(st) = s.kernel.slots.try_get_mut_untracked(&CONNECT_SPLIT) { st.accounts_split.coordinated_core_load = false; }
-    let installed = install_core_when_loaded();
-    let Some(acc) = ready_or_loaded(s) else { return installed };
+    let Some(acc) = ready_or_loaded(s) else { return false };
     let activations = drain_pending_activations(s);
-    if activations.is_empty() { return installed; }
+    if activations.is_empty() { return false; }
     s.kernel.slots.touch(&CONNECT_SPLIT);
     replay_actions(s, acc, activations, tx);
     true
@@ -620,7 +594,6 @@ pub(super) fn poll(s: &mut App, tx: &mut Tx) -> bool {
             st.accounts_split.ready_module().is_none() && !matches!(st.accounts_split.phase, LoadPhase::Failed { .. })
         });
     if !need_direct_load && !needs_poll(s) { return false; }
-    let core_installed = install_core_when_loaded();
     let retry_req = accounts_split::take_retry_request();
     let had_req = accounts_split::has_request() || retry_req;
     let invalidated_modal = s.kernel.slots.try_untracked(&CONNECT_SPLIT).and_then(|st| match &st.accounts_split.pending_modal {
@@ -637,11 +610,11 @@ pub(super) fn poll(s: &mut App, tx: &mut Tx) -> bool {
     let (touched, outcome) = {
         let Some(st) = s.kernel.slots.try_get_mut_untracked(&CONNECT_SPLIT) else {
             if had_req { accounts_split::clear_requests(); }
-            return core_installed;
+            return false;
         };
         let acc = &mut st.accounts_split;
         let prev_phase = acc.phase;
-        let mut changed = core_installed;
+        let mut changed = false;
         if let Some(which) = invalidated_modal {
             if acc.pending_modal.which() == Some(which) { acc.pending_modal = PendingModal::None; }
             acc.pending.retain(|a| a.modal_overlay() != Some(which));

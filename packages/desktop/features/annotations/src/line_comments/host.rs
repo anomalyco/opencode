@@ -238,8 +238,9 @@ pub(super) fn hash_mode(mode: &Mode, h: &mut impl Hasher) {
     std::mem::discriminant(mode).hash(h);
     mode.selected().hash(h);
     if let Some(d) = mode.draft() {
+        let subs = rune::spell::system_substitution_prefs();
         (&d.text, d.field.alternate, d.height.map(f32::to_bits)).hash(h);
-        (d.field.mention.items(), d.field.mention.active()).hash(h);
+        (d.field.mention.items(), d.field.mention.active(), subs.smart_period, subs.text_replacement).hash(h);
     }
     if let Mode::Viewing { id, .. } | Mode::Editing { id, .. } = mode {
         id.hash(h);

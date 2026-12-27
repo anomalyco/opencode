@@ -106,7 +106,6 @@ import { CodeModeRepl } from "../codemode/repl.js"
 import { TodoTool } from "../tool/plugin/todo.js"
 import { Tool } from "../tool.js"
 import { ToolOutput } from "../tool-output.js"
-import { WebFetchTool } from "../tool/plugin/webfetch.js"
 import { WebSearchTool } from "../tool/plugin/websearch.js"
 import { WellKnown } from "../wellknown.js"
 import { WriteTool } from "../tool/plugin/write.js"
@@ -164,6 +163,7 @@ const nodes = [
   Flag.node,
   Formatter.node,
   Generate.node,
+  GoalPlugin.locksNode,
   LocationWatcherPolicy.node,
   FileSystem.node,
   FSUtil.node,
@@ -267,10 +267,14 @@ const pre = [
   SubagentTool.Plugin,
   CodeModeAgentsPlugin.Plugin,
   TodoTool.Plugin,
-  WebFetchTool.Plugin,
   WebSearchTool.Plugin,
   WriteTool.Plugin,
   WarmingPlugin.Plugin,
+  // After built-in skill plugins and before external plugins, so plugin `skill.transform` callbacks see disk and MCP
+  // skills while `ConfigPolicyPlugin` in `post` still enforces `skill.use` rules last.
+  ConfigSkillPlugin.CompatibilityPlugin,
+  ConfigSkillPlugin.Plugin,
+  McpSkillPlugin.Plugin,
 ] as const satisfies readonly InternalPlugin[]
 
 const post = [
@@ -287,9 +291,6 @@ const post = [
   ConfigSessionSearchPlugin.Plugin,
   ConfigObservers.snapshot,
   ConfigObservers.toolOutput,
-  ConfigSkillPlugin.CompatibilityPlugin,
-  ConfigSkillPlugin.Plugin,
-  McpSkillPlugin.Plugin,
   ConfigIdentityPlugin.Plugin,
   ConfigProviderPlugin.Plugin,
   // After config's plugin, so the providers it discovers for already carry their configured settings and headers.

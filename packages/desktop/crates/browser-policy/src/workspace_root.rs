@@ -72,18 +72,6 @@ fn normalize_root_lex(root: &str) -> Option<String> {
     Some(if cfg!(windows) { clean.to_ascii_lowercase() } else { clean.to_owned() })
 }
 
-#[cfg(target_arch = "wasm32")]
-fn lex_within(target: &str, root_lex: &str) -> bool {
-    let cmp_target = if cfg!(windows) { target.to_ascii_lowercase() } else { target.to_owned() };
-    if root_lex == "/" {
-        return cmp_target.starts_with('/');
-    }
-    cmp_target == root_lex
-        || (cmp_target.len() > root_lex.len()
-            && cmp_target.starts_with(root_lex)
-            && cmp_target.as_bytes()[root_lex.len()] == b'/')
-}
-
 /// Classification of whether a workspace root is narrow enough for browser previews.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum WorkspaceRootSafety {
@@ -402,17 +390,7 @@ fn is_home_broad_lex(lex: &str, home_lex: &str) -> bool {
     })
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn path_within_root(target_lex: &str, root: &str) -> bool {
-    #[cfg(target_arch = "wasm32")]
-    {
-        if !is_safe_workspace_root(root, None) {
-            return false;
-        }
-        let Some(root_lex) = normalize_root_lex(root) else { return false };
-        lex_within(target_lex, &root_lex)
-    }
-    #[cfg(not(target_arch = "wasm32"))]
-    {
-        is_safe_local_workspace_root(root, None) && local_fs::verify_within_root(target_lex, root, false).is_some()
-    }
+    is_safe_local_workspace_root(root, None) && local_fs::verify_within_root(target_lex, root, false).is_some()
 }

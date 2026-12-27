@@ -11,6 +11,7 @@ import { Model } from "@opencode/core/model"
 import { Plugin } from "@opencode/core/plugin"
 import { PluginHost } from "@opencode/core/plugin/host"
 import { GatewayDiscoveryPlugin } from "@opencode/core/plugin/provider/discovery"
+import { LiteLLMPlugin } from "@opencode/core/plugin/provider/litellm"
 import { Provider } from "@opencode/core/provider"
 import { Document, Event, Info } from "@opencode/schema/config"
 import { Money } from "@opencode/schema/money"
@@ -18,6 +19,7 @@ import { describe, expect } from "bun:test"
 import { Effect, Schema } from "effect"
 import { HttpClient, HttpClientResponse } from "effect/http"
 import { TestClock } from "effect/testing"
+import { withEnv } from "../fixture/env"
 import { advance, drain } from "../lib/clock"
 import { eventually } from "../lib/eventually"
 import { testEffect } from "../lib/effect"
@@ -669,6 +671,59 @@ describe("GatewayDiscoveryPlugin", () => {
 
       expect(acmeGateway.state.requests).toEqual([])
     }),
+  )
+
+  it.effect("uses only the configured catalog for a named LiteLLM gateway and follows discovery changes", () =>
+    withEnv({ LITELLM_BASE_URL: undefined, LITELLM_PROXY_URL: undefined }, () =>
+      Effect.gen(function* () {
+        const proxy = yield* gateway
+        const provider = { canonical: "litellm", settings: { baseURL: `${proxy.origin}/proxy` } }
+        proxy.state.replies.set("/catalog", { status: 200, body: { data: [{ id: "coder" }] } })
+        proxy.state.replies.set("/proxy/models", {
+          status: 200,
+          body: { data: [{ id: "next", context_length: 128_000, max_output_tokens: 4096 }] },
+        })
+        proxy.state.replies.set("/proxy/v1/model/info", { status: 200, body: { data: [{ model_name: "native" }] } })
+        const config = yield* Config.Test
+        const document = (settings: unknown) =>
+          new Document({ type: "document", info: decode({ providers: { "acme-ai": settings } }) })
+        yield* config.setEntries([
+          document({ ...provider, discovery: { format: "openrouter", path: "/old" } }),
+          document({ discovery: { format: "openai", path: "/catalog" } }),
+        ])
+        const plugin = yield* Plugin.Service
+        yield* LiteLLMPlugin.effect(yield* PluginHost.make(plugin, "test"))
+        yield* install()
+
+        expect(yield* eventually(modelIDs, (ids) => ids.length > 0)).toEqual(["coder"])
+        expect((yield* discovered("coder"))?.capabilities.tools).toBe(true)
+
+        yield* reconfigure({
+          providers: {
+            "acme-ai": {
+              ...provider,
+              discovery: { format: "openrouter" },
+              models: { next: { limit: { output: 2048 } } },
+            },
+          },
+        })
+        const models = yield* Model.Service
+        const next = yield* eventually(
+          models.get(providerID, Model.ID.make("next")),
+          (model) => model?.limit.context === 128_000,
+        )
+        expect(next?.limit.output).toBe(2048)
+        expect(yield* modelIDs).toEqual(["next"])
+
+        yield* reconfigure({ providers: { "acme-ai": provider } })
+        expect(yield* eventually(modelIDs, (ids) => ids.includes("native"))).toEqual(["native"])
+        expect(proxy.state.requests.map((request) => request.url.pathname)).toEqual([
+          "/catalog",
+          "/proxy/models",
+          "/proxy/v1/model/info",
+        ])
+      }),
+    ),
   )
 
   it.effect("leaves named LiteLLM gateways to LiteLLM's plugin", () =>

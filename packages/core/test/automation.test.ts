@@ -49,7 +49,9 @@ import { PluginHooks } from "@opencode/core/plugin/hooks"
 import { Skill } from "@opencode/core/skill"
 import { Config } from "@opencode/core/config"
 import { Workspace } from "@opencode/core/workspace"
+import path from "node:path"
 import { Document, Info } from "@opencode/schema/config"
+import type { ConfigPolicy } from "@opencode/schema/config/policy"
 import { testEffect } from "./lib/effect"
 import { CodeModeAgents } from "@opencode/core/codemode/agents"
 import { CodeModeSnapshotFile } from "@opencode/core/codemode/snapshot-file"
@@ -108,7 +110,20 @@ const disabledEntries = [
     }),
   }),
 ]
-const enabled = Config.testLayer(enabledEntries)
+let extraPolicies: ConfigPolicy.Info[] = []
+const enabled = Layer.succeed(
+  Config.Service,
+  Config.Service.of({
+    entries: () =>
+      Effect.sync(() =>
+        extraPolicies.length
+          ? [...enabledEntries, new Document({ type: "document", info: new Info({ policies: extraPolicies }) })]
+          : enabledEntries,
+      ),
+    compatibility: () => Effect.succeed({ claude: [], agents: [] }),
+    changes: () => Stream.empty,
+  }),
+)
 const disabled = Config.testLayer(disabledEntries)
 /** A location whose config the test changes, counting every config read. */
 const toggle = { on: false, reads: 0 }
@@ -404,6 +419,7 @@ const setup = (directory = enabledDirectory) =>
     slack.messageIDs = []
     slack.posts = []
     slack.failing = false
+    extraPolicies = []
     agentRules = [{ action: "*", resource: "*", effect: "allow" }]
     availableModels = []
     activationGate = Effect.void
@@ -511,15 +527,99 @@ describe("Automation", () => {
         automations
           .create({ sessionID, name: "at", trigger: { type: "at", at: value, tz }, action: prompt("at") })
           .pipe(Effect.map((automation) => iso(automation.nextDueAt)))
+      expect(yield* at("2026-11-02T14:30:00Z")).toBe("2026-11-02T14:30:00.000Z")
+      expect(yield* at("2026-11-02T14:30:00.123Z")).toBe("2026-11-02T14:30:00.123Z")
+      expect(yield* at("2026-11-02T14:30:00.123456Z")).toBe("2026-11-02T14:30:00.123Z")
       expect(yield* at("2026-11-02T09:30:00-05:00")).toBe("2026-11-02T14:30:00.000Z")
+      expect(yield* at("2026-11-02T09:30:00-0500")).toBe("2026-11-02T14:30:00.000Z")
+      expect(yield* at("2026-11-02T09:30-05:00")).toBe("2026-11-02T14:30:00.000Z")
       expect(yield* at("2026-11-02T09:30")).toBe("2026-11-02T14:30:00.000Z")
+      expect(yield* at("2026-11-02 09:30:15.5")).toBe("2026-11-02T14:30:15.500Z")
       expect(yield* at("2026-11-02 14:30:00Z")).toBe("2026-11-02T14:30:00.000Z")
       expect(yield* at("2026-11-02T09:30", "Europe/Paris")).toBe("2026-11-02T08:30:00.000Z")
+      expect(yield* at("2028-02-29T09:00")).toBe("2028-02-29T14:00:00.000Z")
+      expect(yield* at("in 10 minutes")).toBe("2026-11-01T12:10:00.000Z")
       expect(yield* Effect.flip(at("2026-11-01T11:00:00Z"))).toMatchObject({
         _tag: "Automation.InvalidError",
         reason: "Time is in the past: 2026-11-01T11:00:00Z",
       })
       expect(yield* Effect.flip(at("in 0 seconds"))).toMatchObject({ _tag: "Automation.InvalidError" })
+    }),
+  )
+
+  it.effect("rejects non-ISO and invalid calendar times instead of shifting them", () =>
+    Effect.gen(function* () {
+      yield* setTime("2026-11-01T12:00:00Z")
+      const automations = yield* setup()
+      const invalid = [
+        "Mon, 02 Nov 2026 14:30:00 GMT",
+        "Mon Nov 02 2026 15:30:00 GMT+0100 (CET)",
+        "2026-11-02 14:30:00 Z",
+        "2026-11-02 14:30:00 +02:00",
+        "2026-11-02 14:30:00 EST",
+        "2026-11-02 14:30:00 UTC",
+        "Nov 2, 2026 9:30 AM",
+        "next tuesday",
+        "2026-11-02",
+        "2026-11-02T09:30:00[America/New_York]",
+        "2026-11-02T09:30:00-05:00[America/New_York]",
+        "2027-02-29T09:00",
+        "2027-02-30T09:00",
+        "2026-13-01T09:00",
+        "2026-11-02T24:00",
+        "2026-11-02T09:60",
+        "2026-11-02T09:30:60",
+        "2026-11-02T09:30:00+24:00",
+        "2026-11-02T09:30:00+05:60",
+      ]
+      for (const value of invalid) {
+        const error = yield* Effect.flip(
+          automations.create({
+            sessionID,
+            name: "bad",
+            trigger: { type: "at", at: value, tz: "America/New_York" },
+            action: prompt("bad"),
+          }),
+        )
+        expect(error).toMatchObject({
+          _tag: "Automation.InvalidError",
+          reason: `Invalid time: ${value}. Use "in 10 minutes", an ISO 8601 timestamp with offset (2026-10-27T14:00:00Z), or a wall-clock time (2026-10-27T09:00).`,
+        })
+      }
+      expect(
+        yield* Effect.flip(
+          automations.create({
+            sessionID,
+            name: "bad expires",
+            trigger: every("1 minute"),
+            expires: "Mon, 02 Nov 2026 14:30:00 GMT",
+            action: prompt("bad"),
+          }),
+        ),
+      ).toMatchObject({
+        _tag: "Automation.InvalidError",
+        reason:
+          'Invalid time: Mon, 02 Nov 2026 14:30:00 GMT. Use "in 10 minutes", an ISO 8601 timestamp with offset (2026-10-27T14:00:00Z), or a wall-clock time (2026-10-27T09:00).',
+      })
+    }),
+  )
+
+  it.effect("rejects schedule times outside the DateTime range", () =>
+    Effect.gen(function* () {
+      const automations = yield* setup()
+      const invalidInfinity =
+        'Invalid time: in Infinity. Use "in 10 minutes", an ISO 8601 timestamp with offset (2026-10-27T14:00:00Z), or a wall-clock time (2026-10-27T09:00).'
+      for (const [input, reason] of [
+        [{ trigger: { type: "at", at: "in Infinity" } }, invalidInfinity],
+        [{ trigger: every("Infinity") }, "Invalid duration: Infinity"],
+        [{ trigger: every("1000000000000000 hours") }, "Invalid duration: 1000000000000000 hours"],
+        [{ trigger: every("1 minute"), expires: "in Infinity" }, invalidInfinity],
+      ] as const)
+        expect(
+          yield* Effect.flip(
+            automations.create({ sessionID, name: "out of range", action: prompt("out of range"), ...input }),
+          ),
+        ).toMatchObject({ _tag: "Automation.InvalidError", reason })
     }),
   )
 
@@ -3007,6 +3107,51 @@ describe("Automation", () => {
         expect(asked).toHaveLength(3)
         expect(asked[2]?.action).toBe("read")
         yield* Fiber.interrupt(answerLoop)
+      }),
+    )
+
+    it.effect("keeps scoped read patterns verbatim when evaluating automation creation", () =>
+      Effect.gen(function* () {
+        const automations = yield* setup()
+        const root = path.resolve(enabledDirectory).replaceAll("\\", "/")
+        const read = code(`const file = Bun.file("/outside/generated.png"); return { state: { size: file.size } }`, {
+          kind: "png",
+        })
+
+        // A Location-scoped tool.use deny does not treat default `*.env` ask patterns as files inside that Location.
+        agentRules = [
+          { action: "*", resource: "*", effect: "allow" },
+          { action: "read", resource: "*.env", effect: "ask" },
+          { action: "read", resource: "*.env.*", effect: "ask" },
+        ]
+        extraPolicies = [{ action: "tool.use", resource: `read:${root}/*`, effect: "deny" }]
+        const firstLoop = yield* answerAsks
+        yield* automations.create(
+          { sessionID, name: "read-deny", trigger: every("1 minute"), action: read, state: { step: 0 } },
+          invocation,
+        )
+        expect(firstLoop.asked.map((request) => [request.action, request.resources])).toEqual([
+          ["read", ["*", "*.env", "*.env.*"]],
+        ])
+        yield* Fiber.interrupt(firstLoop.answerLoop)
+
+        // A trailing Location-scoped allow does not suppress the creation-time ask for `*.env` / `*.env.*`.
+        extraPolicies = []
+        agentRules = [
+          { action: "*", resource: "*", effect: "allow" },
+          { action: "read", resource: "*.env", effect: "ask" },
+          { action: "read", resource: "*.env.*", effect: "ask" },
+          { action: "read", resource: `${root}/*`, effect: "allow" },
+        ]
+        const secondLoop = yield* answerAsks
+        yield* automations.create(
+          { sessionID, name: "read-allow", trigger: every("1 minute"), action: read, state: { step: 0 } },
+          invocation,
+        )
+        expect(secondLoop.asked.map((request) => [request.action, request.resources])).toEqual([
+          ["read", ["*", "*.env", "*.env.*"]],
+        ])
+        yield* Fiber.interrupt(secondLoop.answerLoop)
       }),
     )
 

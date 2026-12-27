@@ -33,7 +33,7 @@ const BADGE_FONT: TextStyle = TextStyle::new(11.0, 530.0)
 /// Localized `×N` repeat label when `count > 1`.
 pub(super) fn repeat_label(count: Option<u64>) -> Option<String> {
     let n = count.filter(|&n| n > 1)?;
-    Some(opencode_i18n::t!("ui.timeline.codemode.repeatCount", count = n.to_string()))
+    Some(opencode_i18n::t!("ui.timeline.codemode.repeatCount", count = n))
 }
 
 /// The repeat badge and its 6 pt gap, when present.
@@ -520,7 +520,7 @@ mod ops {
         fn knobs(&self) -> &Knobs;
         fn copy_button(&self, p: &Pal, copy_id: String, raw_json: String) -> El;
         fn large_body(&self, p: &Pal, pretty: &str) -> El;
-        fn loaded_item(&self, p: &Pal, label: &str, values: &[(String, bool)], kind: Option<&str>) -> El;
+        fn loaded_item(&self, p: &Pal, label: &str, values: &[(&str, bool)], kind: Option<&str>) -> El;
     }
 
     const _: Option<&dyn CodemodeOps> = None;
@@ -536,7 +536,7 @@ mod ops {
             button.on_press(crate::disclosure::set::<S>(
                 super::super::key(c.id),
                 super::super::default_open(self, c),
-                format!("tool-{}", c.id),
+                ["tool-", c.id].concat(),
             ))
         }
         fn source_execute_code_action(&self, p: &Pal, session: &str, c: &Call<'_>) -> Option<El> {
@@ -548,15 +548,16 @@ mod ops {
         fn knobs(&self) -> &Knobs { <S as TimelineHost>::knobs(self) }
         fn copy_button(&self, p: &Pal, copy_id: String, raw_json: String) -> El {
             let glyph = crate::copied::glyph_of(self, &copy_id, 14.0, p.text, &rune_theme_opencode::icons::COPY);
+            let copied = crate::copied::is_copied(self, &copy_id);
             crate::copied::icon_button::<S>(
-                p, "copy-btn", copy_id.clone(), crate::copied::is_copied(self, &copy_id),
+                p, "copy-btn", copy_id, copied,
                 opencode_i18n::t!("ui.message.copy"), true, glyph, raw_json,
             )
         }
         fn large_body(&self, p: &Pal, pretty: &str) -> El {
             super::super::log::visible::<S>(p, pretty, CHIP_FONT, p.text, false, 16.0)
         }
-        fn loaded_item(&self, p: &Pal, label: &str, values: &[(String, bool)], kind: Option<&str>) -> El {
+        fn loaded_item(&self, p: &Pal, label: &str, values: &[(&str, bool)], kind: Option<&str>) -> El {
             loaded_item(self, p, label, values, kind)
         }
     }
@@ -587,7 +588,7 @@ fn mcp_tool_inner(s: &dyn ops::CodemodeOps, p: &Pal, cx: Ctx<'_>, c: &Call<'_>) 
     let content = d.mounted().then(|| {
         let inp = c.payload.input();
         let raw_json = serde_json::to_string_pretty(&inp).unwrap_or_else(|_| "{}".into());
-        let copy_btn = s.copy_button(p, format!("codemode-params-{}", c.id), raw_json);
+        let copy_btn = s.copy_button(p, ["codemode-params-", c.id].concat(), raw_json);
         let large_body = |pretty: &str| s.large_body(p, pretty);
         mcp_params_card(p, &inp, copy_btn, &large_body)
     });
@@ -642,12 +643,12 @@ fn codemode_search_tool_inner(s: &dyn ops::CodemodeOps, p: &Pal, cx: Ctx<'_>, c:
         let item = s.loaded_item(
             p,
             before.trim(),
-            &[(ns.to_owned(), d.busy())],
+            &[(ns, d.busy())],
             Some(after.trim()).filter(|a| !a.is_empty()),
         );
         row().key("words").gap(6.0).center_y().shrink().min_w(0.0).child(item)
     } else {
-        let query = sum.query().map(str::trim).filter(|s| !s.is_empty()).map(str::to_owned);
+        let query = sum.query().map(str::trim).filter(|s| !s.is_empty());
         let label = opencode_i18n::t!("ui.timeline.codemode.searchedTools");
         let title = if d.busy() {
             s.shimmer(p, label, UI).key("title")

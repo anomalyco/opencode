@@ -1,18 +1,19 @@
-//! Lazy WebAssembly code-splitting boundary (`#[rune::split("plugin_chart")]`) for `ui.chart`
+//! Lazy WebAssembly code-splitting boundary (`#[rune::split("psychoscript", symbol = "plugin_chart")]`) for `ui.chart`
 //! (`rune_kit::{BarChart, LineChart}`, sparkline rendering, series/range parsing, and hover
 //! coalescing).
 //!
 //! Under `all(target_arch = "wasm32", rune_wasm_split)`, `chart_impl`, `sparkline`,
 //! `schedule_hover`, series/range parsing, and `rune_kit::{BarChart, LineChart}` live in the
-//! on-demand `plugin_chart` chunk driven by the shared `HookSplitDriver`
-//! (`HookMode::Retryable`, `StaleToast::Once`). When no plugin renders a `ui.chart` node, zero
-//! chunk fetches occur with zero static edges into `chart_impl`, `BarChart`, or `LineChart`.
+//! `psychoscript` chunk driven by the shared `HookSplitDriver` (`HookMode::Retryable`,
+//! `StaleToast::Once`), requesting the `plugin_chart` entrypoint only when a plugin renders a
+//! `ui.chart` node and keeping `app_bg.wasm` free of static edges into `chart_impl`, `BarChart`,
+//! or `LineChart`.
 //!
 //! The first unloaded `ui.chart` render queues a single `App::later` pass (with reactive tracking
 //! paused via `rune::tracked::Paused`) to drive `HookSplitSpec::poll` after `tick::setup` has
 //! populated `App::waker`, so `ensure_waker` lazily attaches its coalesced `App::deliverer()`
 //! waker with no scheduled poll system or edits to `plugin_host/feature.rs` or `engine.rs`
-//! (matching `ui/dnd/split.rs`). When `plugin_chart` finishes loading or transitions failure
+//! (matching `ui/dnd/split.rs`). When the `plugin_chart` entrypoint finishes loading or transitions failure
 //! state after a placeholder rendered, `invalidate_surfaces` bumps all plugin surface scopes,
 //! touches `App::plugins`, and invalidates cached memos so the real chart (or retry/reload card)
 //! paints immediately. If all plugins stop or the engine is torn down before settling,
@@ -78,7 +79,7 @@ mod imp {
     #[derive(Clone, Copy, Default, PartialEq, Eq)]
     enum BridgeState { #[default] Idle, Loading, Failed { stale: bool }, Ready }
 
-    /// `Copy` vtable of plain function pointers installed when `plugin_chart` loads.
+    /// `Copy` vtable of plain function pointers installed when the `plugin_chart` entrypoint loads.
     #[derive(Clone, Copy)]
     struct ChartModule {
         chart: ChartFn,
@@ -122,7 +123,7 @@ mod imp {
         use super::install_hooks;
         use crate::surfaces::split::hook_driver::HookModule;
 
-        #[rune::split("plugin_chart")]
+        #[rune::split("psychoscript", symbol = "plugin_chart")]
         pub(super) async fn load_plugin_chart_module() -> HookModule { HookModule(install_hooks) }
     }
 

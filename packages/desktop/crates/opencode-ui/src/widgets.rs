@@ -6,7 +6,7 @@ use rune::{Color, El, Icon, MotionIntent, Shadow, Spring, TextStyle, Transition,
 use rune_kit::{Badge, Button, ButtonVariant};
 use crate::focus::FocusExt;
 use crate::palette::{Elevate as _, Pal, kit};
-use crate::virtual_key::with_prefixed_key;
+use crate::virtual_key::{format_u64, with_prefixed_key};
 
 pub use crate::dialog::DialogSize;
 
@@ -45,7 +45,8 @@ pub fn not_allowed(control: El, disabled: bool) -> El {
 
 /// Stable layout key for a file card and its lightbox's return flight.
 pub fn file_diagram_key(id: u64) -> String {
-    format!("file-diagram-{id}")
+    let mut buf = [0u8; 20];
+    ["file-diagram-", format_u64(id, &mut buf)].concat()
 }
 
 /// Keep the drawing mounted while its lightbox is open. A wide diagram scrolls under
@@ -86,7 +87,13 @@ fn zoomable_card(p: &Pal, card: El) -> El {
         .cursor(rune::Cursor::ZoomIn)
 }
 
+#[inline]
 pub fn badge(p: &Pal, label: impl Into<String>) -> El {
+    badge_inner(p, label.into())
+}
+
+#[inline(never)]
+fn badge_inner(p: &Pal, label: String) -> El {
     // `badge.css:2-13` uses CSS `border: 0.5px` which snaps to 1 device px in layout (`+2 px` width).
     Badge::new(label).build(&kit(p)).border_layout()
 }
@@ -94,13 +101,13 @@ pub fn badge(p: &Pal, label: impl Into<String>) -> El {
 /// Desktop's `Loader` beside muted words: a sign-in or a check under way.
 pub fn status_row(p: &Pal, key: &str, label: &str) -> El {
     row()
-        .key(key.to_owned())
+        .key(key)
         .role("status")
-        .label(label.to_owned())
+        .label(label)
         .gap(8.0)
         .center_y()
         .child(crate::style::busy_glyph(&kit(p), 16.0))
-        .child(text(label.to_owned()).font(BODY).color(p.muted))
+        .child(text(label).font(BODY).color(p.muted))
 }
 
 /// `opencode-logo.tsx`: OpenCode's mark, which Desktop draws for the `opencode` provider.
@@ -141,9 +148,15 @@ pub fn overlay(p: &Pal, e: El) -> El {
 
 /// The window a dialog clamps its size to, in zoomed points, clear of phone safe-area insets
 /// and any open on-screen keyboard.
+#[inline]
 pub fn dialog_window<S: 'static>(cx: &rune::Cx<S>, zoom: f32) -> [f32; 2] {
+    dialog_window_inner(cx.layout_size("zoom"), zoom)
+}
+
+#[inline(never)]
+fn dialog_window_inner(layout: Option<[f32; 2]>, zoom: f32) -> [f32; 2] {
     let zoom = zoom.max(0.5);
-    let [win_w, win_h] = cx.layout_size("zoom").unwrap_or([1280.0 / zoom, 820.0 / zoom]);
+    let [win_w, win_h] = layout.unwrap_or([1280.0 / zoom, 820.0 / zoom]);
     let [top, right, bottom, left] = crate::style::safe_area();
     let top = top.max(crate::style::dialog_top_inset());
     let bottom = bottom.max(crate::style::keyboard_inset());

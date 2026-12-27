@@ -9,6 +9,7 @@ import {
   SystemMessage,
   ToolMessage,
   type ContentPart,
+  type FinishReason,
   MediaPart,
   type OpenString,
   type ProviderID,
@@ -584,5 +585,8 @@ export function compressBodyAsync(
     }
   })
 }
+
+/** Whether a finish reason confirms completed tool calls for finalization or dispatch. */
+export const canFinalizeTools = (reason: FinishReason | undefined) => reason === "stop" || reason === "tool-calls"
 
 export * as ProviderShared from "./shared.js"

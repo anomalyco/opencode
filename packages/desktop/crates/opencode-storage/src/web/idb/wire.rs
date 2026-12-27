@@ -1,5 +1,6 @@
-//! Non-generic IndexedDB request/transaction wiring, deferred closure cleanup, and
-//! transaction setup helpers outlined from `web::idb`.
+//! Non-generic IndexedDB request/transaction wiring and transaction setup helpers outlined from
+//! `web::idb`. Event dispatch runs in a compact `inline_js` bridge so each operation crosses Wasm
+//! with a single self-freeing `Closure::once_into_js` and no deferred `setTimeout(0)` drop task.
 
 #![forbid(unsafe_code)]
 
@@ -8,25 +9,293 @@ use std::rc::Rc;
 
 use wasm_bindgen::JsCast;
 use wasm_bindgen::prelude::*;
-use web_sys::{IdbRequest, IdbTransaction, IdbTransactionMode};
+use web_sys::{IdbDatabase, IdbOpenDbRequest, IdbRequest, IdbTransaction, IdbTransactionMode};
 
 use crate::StorageError;
 
-use super::super::{Web, later};
+use super::super::Web;
 
 pub(super) type TxDone = Box<dyn FnOnce(Result<(), (String, bool)>)>;
 pub(super) type ReqOk = Box<dyn FnOnce(JsValue)>;
 pub(super) type ReqErr = Box<dyn FnOnce((String, bool))>;
-pub(super) type TxClosures = Vec<Closure<dyn FnMut(JsValue)>>;
-type TxState = (Option<TxDone>, TxClosures);
-type ReqState = (Option<ReqOk>, Option<ReqErr>, TxClosures);
+pub(super) type BatchGetDone = Box<dyn FnOnce(Vec<String>, Option<js_sys::Array>)>;
 
-/// Tracks the first request/transaction error and retains attached request-error closures so
-/// `wire_tx` detaches and drops every closure on transaction settlement with zero leaks.
+#[wasm_bindgen(inline_js = r#"
+function reqError(req, ev) {
+  try {
+    return req.error ?? ev?.target?.error ?? null;
+  } catch {
+    return ev?.target?.error ?? null;
+  }
+}
+
+export function scheduleOnce(win, ms, onFire) {
+  try {
+    win.setTimeout(() => onFire(true), ms);
+  } catch {
+    onFire(false);
+  }
+}
+
+export function newErrSlot() {
+  return { has: false, err: null, fallback: null, reqs: [] };
+}
+
+export function slotHasError(state) {
+  return !!state.has;
+}
+
+export function takeSlotError(state) {
+  if (!state.has) return undefined;
+  const pair = [state.err, state.fallback];
+  state.has = false;
+  state.err = null;
+  state.fallback = null;
+  return pair;
+}
+
+export function clearReqs(state) {
+  for (let i = 0; i < state.reqs.length; i++) {
+    state.reqs[i].onerror = null;
+  }
+  state.reqs.length = 0;
+}
+
+export function watchReq(state, req, fallback) {
+  state.reqs.push(req);
+  req.onerror = (ev) => {
+    req.onerror = null;
+    if (!state.has) {
+      state.has = true;
+      state.err = reqError(req, ev);
+      state.fallback = fallback;
+    }
+  };
+}
+
+export function attachTx(tx, slot, onDone) {
+  let settled = false;
+  let hasErr = false;
+  let firstErr = null;
+  const cleanup = () => {
+    tx.oncomplete = null;
+    tx.onerror = null;
+    tx.onabort = null;
+    if (slot) {
+      slot.has = false;
+      slot.err = null;
+      slot.fallback = null;
+      clearReqs(slot);
+    }
+  };
+  tx.oncomplete = () => {
+    if (settled) return;
+    settled = true;
+    cleanup();
+    onDone(true, undefined, undefined);
+  };
+  tx.onerror = (ev) => {
+    const e = ev?.target?.error ?? tx.error ?? null;
+    if (slot) {
+      if (!slot.has) {
+        slot.has = true;
+        slot.err = e;
+      }
+    } else if (!hasErr) {
+      hasErr = true;
+      firstErr = e;
+    }
+  };
+  tx.onabort = () => {
+    if (settled) return;
+    settled = true;
+    const err = (slot && slot.has ? slot.err : (hasErr ? firstErr : null)) ?? tx.error ?? null;
+    const fb = slot && slot.has ? slot.fallback : null;
+    cleanup();
+    onDone(false, err, fb);
+  };
+}
+
+export function attachReq(req, onDone) {
+  let settled = false;
+  const finish = (ok, payload) => {
+    if (settled) return;
+    settled = true;
+    req.onsuccess = null;
+    req.onerror = null;
+    onDone(ok, payload);
+  };
+  req.onsuccess = () => {
+    let val;
+    try {
+      val = req.result;
+    } catch {
+      val = undefined;
+    }
+    finish(true, val);
+  };
+  req.onerror = (ev) => finish(false, reqError(req, ev));
+}
+
+export function attachGet(tx, req, onDone) {
+  let settled = false;
+  let val = undefined;
+  const finish = (ok) => {
+    if (settled) return;
+    settled = true;
+    req.onsuccess = null;
+    req.onerror = null;
+    tx.oncomplete = null;
+    tx.onerror = null;
+    tx.onabort = null;
+    onDone(ok ? val : undefined);
+  };
+  req.onsuccess = () => {
+    req.onsuccess = null;
+    req.onerror = null;
+    try {
+      val = req.result;
+    } catch {
+      val = undefined;
+    }
+  };
+  req.onerror = () => {
+    req.onsuccess = null;
+    req.onerror = null;
+  };
+  tx.oncomplete = () => finish(true);
+  tx.onabort = () => finish(false);
+}
+
+export function attachGetMany(tx, reqs, onDone) {
+  let settled = false;
+  const len = reqs.length;
+  const vals = new Array(len).fill(undefined);
+  const finish = (ok) => {
+    if (settled) return;
+    settled = true;
+    for (let i = 0; i < len; i++) {
+      reqs[i].onsuccess = null;
+      reqs[i].onerror = null;
+    }
+    tx.oncomplete = null;
+    tx.onerror = null;
+    tx.onabort = null;
+    onDone(ok ? vals : undefined);
+  };
+  for (let i = 0; i < len; i++) {
+    const req = reqs[i];
+    req.onsuccess = () => {
+      req.onsuccess = null;
+      req.onerror = null;
+      try {
+        vals[i] = req.result;
+      } catch {
+        vals[i] = undefined;
+      }
+    };
+    req.onerror = () => {
+      req.onsuccess = null;
+      req.onerror = null;
+    };
+  }
+  tx.oncomplete = () => finish(true);
+  tx.onabort = () => finish(false);
+}
+
+export function attachDbLifecycle(db, onEnd) {
+  let settled = false;
+  const finish = (versionChange) => {
+    if (settled) return;
+    settled = true;
+    db.onversionchange = null;
+    db.onclose = null;
+    onEnd(versionChange);
+  };
+  db.onversionchange = () => finish(true);
+  db.onclose = () => finish(false);
+}
+
+export function attachOpenDb(req, stores, onDone) {
+  let settled = false;
+  const finish = (db) => {
+    if (settled) return;
+    settled = true;
+    req.onupgradeneeded = null;
+    req.onblocked = null;
+    req.onerror = null;
+    req.onsuccess = null;
+    onDone(db);
+  };
+  req.onupgradeneeded = () => {
+    try {
+      const db = req.result;
+      if (!db) return;
+      for (let i = 0; i < stores.length; i++) {
+        const name = stores[i];
+        if (!db.objectStoreNames.contains(name)) {
+          try {
+            db.createObjectStore(name);
+          } catch {}
+        }
+      }
+    } catch {}
+  };
+  req.onblocked = () => {
+    if (!settled) {
+      console.warn('opencode-storage: IndexedDB open blocked by another tab');
+    }
+  };
+  req.onerror = () => finish(undefined);
+  req.onsuccess = () => {
+    let db;
+    try {
+      db = req.result;
+    } catch {
+      db = undefined;
+    }
+    finish(db);
+  };
+}
+"#)]
+extern "C" {
+    #[wasm_bindgen(js_name = scheduleOnce)]
+    fn schedule_once_js(win: &JsValue, ms: i32, on_fire: &js_sys::Function);
+    #[wasm_bindgen(js_name = newErrSlot)]
+    fn new_err_slot() -> JsValue;
+    #[wasm_bindgen(js_name = slotHasError)]
+    fn slot_has_error(state: &JsValue) -> bool;
+    #[wasm_bindgen(js_name = takeSlotError)]
+    fn take_slot_error(state: &JsValue) -> JsValue;
+    #[wasm_bindgen(js_name = clearReqs)]
+    fn clear_reqs_js(state: &JsValue);
+    #[wasm_bindgen(js_name = watchReq)]
+    fn watch_req_js(state: &JsValue, req: &JsValue, fallback: &str);
+    #[wasm_bindgen(js_name = attachTx)]
+    fn attach_tx(tx: &JsValue, slot: &JsValue, on_done: &js_sys::Function);
+    #[wasm_bindgen(js_name = attachReq)]
+    fn attach_req(req: &JsValue, on_done: &js_sys::Function);
+    #[wasm_bindgen(js_name = attachGet)]
+    fn attach_get(tx: &JsValue, req: &JsValue, on_done: &js_sys::Function);
+    #[wasm_bindgen(js_name = attachGetMany)]
+    fn attach_get_many(tx: &JsValue, reqs: &JsValue, on_done: &js_sys::Function);
+    #[wasm_bindgen(js_name = attachDbLifecycle)]
+    fn attach_db_lifecycle_js(db: &JsValue, on_end: &js_sys::Function);
+    #[wasm_bindgen(js_name = attachOpenDb)]
+    fn attach_open_db_js(req: &JsValue, stores: &JsValue, on_done: &js_sys::Function);
+}
+
+#[inline(never)]
+pub(super) fn schedule_once(win: &JsValue, ms: i32, on_fire: &js_sys::Function) {
+    schedule_once_js(win, ms, on_fire);
+}
+
+/// Tracks the first request/transaction error using a JS-only request listener slot (zero Wasm
+/// closures per watched request) so `wire_tx` detaches every handler on settlement with zero leaks.
 #[derive(Clone, Default)]
 pub(crate) struct TxErrTrack {
     first: Rc<RefCell<Option<(String, bool)>>>,
-    reqs: Rc<RefCell<Vec<(IdbRequest, Closure<dyn FnMut(JsValue)>)>>>,
+    js: Rc<RefCell<Option<JsValue>>>,
 }
 
 impl TxErrTrack {
@@ -36,76 +305,60 @@ impl TxErrTrack {
 
     pub(crate) fn set_if_empty(&self, err: (String, bool)) {
         let mut g = self.first.borrow_mut();
-        if g.is_none() {
+        if g.is_none() && !self.js.borrow().as_ref().is_some_and(slot_has_error) {
             *g = Some(err);
         }
     }
 
     pub(crate) fn take(&self) -> Option<(String, bool)> {
-        self.first.borrow_mut().take()
+        if let Some(err) = self.first.borrow_mut().take() {
+            return Some(err);
+        }
+        let raw = self.js.borrow().as_ref().map(take_slot_error)?;
+        if raw.is_undefined() {
+            return None;
+        }
+        let pair = js_sys::Array::from(&raw);
+        let err = pair.get(0);
+        if !err.is_null() && !err.is_undefined() {
+            Some(super::classify_js_error(&err))
+        } else {
+            let fb = pair.get(1).as_string().unwrap_or_else(|| "IndexedDB request failed".to_owned());
+            Some((fb, false))
+        }
     }
 
     pub(crate) fn watch_req(&self, req: &IdbRequest, fallback: &'static str) {
-        let req_c = req.clone();
-        let first = self.first.clone();
-        let cb = Closure::<dyn FnMut(JsValue)>::new(move |_: JsValue| {
-            req_c.set_onerror(None);
-            let mut g = first.borrow_mut();
-            if g.is_none() {
-                *g = Some(js_error_prop(req_c.as_ref(), fallback));
-            }
-        });
-        req.set_onerror(Some(cb.as_ref().unchecked_ref()));
-        self.reqs.borrow_mut().push((req.clone(), cb));
+        let mut g = self.js.borrow_mut();
+        let slot = g.get_or_insert_with(new_err_slot);
+        watch_req_js(slot, req.as_ref(), fallback);
     }
 
-    fn drain_reqs(&self) -> TxClosures {
-        let pairs = std::mem::take(&mut *self.reqs.borrow_mut());
-        pairs
-            .into_iter()
-            .map(|(r, c)| {
-                r.set_onerror(None);
-                c
-            })
-            .collect()
+    fn attach_slot(&self) -> Option<JsValue> {
+        let mut g = self.js.borrow_mut();
+        if let Some(slot) = g.as_ref() {
+            return Some(slot.clone());
+        }
+        (Rc::strong_count(&self.js) > 1).then(|| {
+            let slot = new_err_slot();
+            *g = Some(slot.clone());
+            slot
+        })
+    }
+
+    fn clear_reqs(&self) {
+        if let Some(slot) = self.js.borrow().as_ref() {
+            clear_reqs_js(slot);
+        }
     }
 }
 
-fn js_error_prop(target: &JsValue, fallback: &str) -> (String, bool) {
-    match js_sys::Reflect::get(target, &JsValue::from_str("error")) {
-        Ok(err) if !err.is_null() && !err.is_undefined() => super::classify_js_error(&err),
-        _ => (fallback.to_owned(), false),
+fn classify_or_fallback(err: &JsValue, fallback: &str) -> (String, bool) {
+    if !err.is_null() && !err.is_undefined() {
+        super::classify_js_error(err)
+    } else {
+        (fallback.to_owned(), false)
     }
-}
-
-/// Drops detached `wasm_bindgen` closures on a subsequent macrotask so a handler never frees
-/// itself while still executing on the stack.
-#[inline(never)]
-pub(super) fn drop_closures_later(closures: TxClosures) {
-    if !closures.is_empty() {
-        later(0, move || drop(closures));
-    }
-}
-
-fn settle_tx(
-    tx: &IdbTransaction,
-    state: &Rc<RefCell<TxState>>,
-    track: &TxErrTrack,
-    res: Result<(), (String, bool)>,
-) {
-    tx.set_oncomplete(None);
-    tx.set_onerror(None);
-    tx.set_onabort(None);
-    let mut closures = track.drain_reqs();
-    let cb = {
-        let mut g = state.borrow_mut();
-        closures.extend(std::mem::take(&mut g.1));
-        g.0.take()
-    };
-    if let Some(cb) = cb {
-        cb(res);
-    }
-    drop_closures_later(closures);
 }
 
 #[inline(never)]
@@ -115,64 +368,51 @@ pub(super) fn wire_tx_boxed(
     fallback_msg: &'static str,
     on_done: TxDone,
 ) {
-    let state: Rc<RefCell<TxState>> = Rc::new(RefCell::new((Some(on_done), Vec::with_capacity(3))));
-    let (ok_tx, ok_state, ok_track) = (tx.clone(), state.clone(), track.clone());
-    let on_complete = Closure::<dyn FnMut(JsValue)>::new(move |_: JsValue| {
-        settle_tx(&ok_tx, &ok_state, &ok_track, Ok(()));
+    let slot = track.attach_slot();
+    let cb = Closure::once_into_js(move |ok: bool, err: JsValue, fb: JsValue| {
+        let res = if ok {
+            Ok(())
+        } else {
+            Err(track.take().unwrap_or_else(|| {
+                if !err.is_null() && !err.is_undefined() {
+                    super::classify_js_error(&err)
+                } else {
+                    (fb.as_string().unwrap_or_else(|| fallback_msg.to_owned()), false)
+                }
+            }))
+        };
+        on_done(res);
     });
-    let (err_tx, err_track) = (tx.clone(), track.clone());
-    let on_error = Closure::<dyn FnMut(JsValue)>::new(move |_: JsValue| {
-        err_track.set_if_empty(js_error_prop(err_tx.as_ref(), fallback_msg));
-    });
-    let (ab_tx, ab_state, ab_track) = (tx.clone(), state.clone(), track);
-    let on_abort = Closure::<dyn FnMut(JsValue)>::new(move |_: JsValue| {
-        let err = ab_track.take().unwrap_or_else(|| js_error_prop(ab_tx.as_ref(), fallback_msg));
-        settle_tx(&ab_tx, &ab_state, &ab_track, Err(err));
-    });
-    tx.set_oncomplete(Some(on_complete.as_ref().unchecked_ref()));
-    tx.set_onerror(Some(on_error.as_ref().unchecked_ref()));
-    tx.set_onabort(Some(on_abort.as_ref().unchecked_ref()));
-    state.borrow_mut().1.extend([on_complete, on_error, on_abort]);
+    attach_tx(tx.as_ref(), slot.as_ref().unwrap_or(&JsValue::UNDEFINED), cb.unchecked_ref());
 }
 
 #[inline(never)]
 pub(super) fn wire_req_boxed(req: &IdbRequest, on_ok: ReqOk, on_err: Option<ReqErr>) {
-    let state: Rc<RefCell<ReqState>> =
-        Rc::new(RefCell::new((Some(on_ok), on_err, Vec::with_capacity(2))));
-    let ok_req = req.clone();
-    let ok_state = state.clone();
-    let cb_ok = Closure::<dyn FnMut(JsValue)>::new(move |_: JsValue| {
-        ok_req.set_onsuccess(None);
-        ok_req.set_onerror(None);
-        let val = ok_req.result().unwrap_or(JsValue::UNDEFINED);
-        let (cb, closures) = {
-            let mut g = ok_state.borrow_mut();
-            g.1 = None;
-            (g.0.take(), std::mem::take(&mut g.2))
-        };
-        if let Some(cb) = cb {
-            cb(val);
+    let cb = Closure::once_into_js(move |ok: bool, payload: JsValue| {
+        if ok {
+            on_ok(payload);
+        } else if let Some(on_err) = on_err {
+            on_err(classify_or_fallback(&payload, "IndexedDB request failed"));
         }
-        drop_closures_later(closures);
     });
-    let err_req = req.clone();
-    let err_state = state.clone();
-    let cb_err = Closure::<dyn FnMut(JsValue)>::new(move |_: JsValue| {
-        err_req.set_onsuccess(None);
-        err_req.set_onerror(None);
-        let (cb, closures) = {
-            let mut g = err_state.borrow_mut();
-            g.0 = None;
-            (g.1.take(), std::mem::take(&mut g.2))
-        };
-        if let Some(cb) = cb {
-            cb(js_error_prop(err_req.as_ref(), "IndexedDB request failed"));
-        }
-        drop_closures_later(closures);
+    attach_req(req.as_ref(), cb.unchecked_ref());
+}
+
+#[inline(never)]
+pub(super) fn attach_db_lifecycle(db: &IdbDatabase, on_end: Box<dyn FnOnce(bool)>) {
+    let cb = Closure::once_into_js(move |version_change: bool| {
+        on_end(version_change);
     });
-    req.set_onsuccess(Some(cb_ok.as_ref().unchecked_ref()));
-    req.set_onerror(Some(cb_err.as_ref().unchecked_ref()));
-    state.borrow_mut().2.extend([cb_ok, cb_err]);
+    attach_db_lifecycle_js(db.as_ref(), cb.unchecked_ref());
+}
+
+#[inline(never)]
+pub(super) fn attach_open_db(req: &IdbOpenDbRequest, stores: &[&str], on_done: ReqOk) {
+    let names: js_sys::Array = stores.iter().map(|s| JsValue::from_str(s)).collect();
+    let cb = Closure::once_into_js(move |db: JsValue| {
+        on_done(db);
+    });
+    attach_open_db_js(req.as_ref(), names.as_ref(), cb.unchecked_ref());
 }
 
 pub(super) enum BatchStart {
@@ -207,7 +447,7 @@ pub(super) fn start_batch(
             Err(e) => {
                 let err = super::classify_js_error(&e);
                 drop(tx.abort());
-                drop(track.drain_reqs());
+                track.clear_reqs();
                 return BatchStart::EnqueueErr(err);
             }
         }
@@ -248,30 +488,62 @@ pub(super) fn start_put(
 }
 
 #[inline(never)]
-pub(super) fn start_get(
-    web: &Rc<RefCell<Web>>,
-    name: &str,
-    key: &str,
-) -> Option<(IdbTransaction, TxErrTrack, Rc<RefCell<JsValue>>)> {
-    let tx = super::transaction(web, &[name], IdbTransactionMode::Readonly)?;
-    let req = tx.object_store(name).ok()?.get(&JsValue::from_str(key)).ok()?;
-    let val = Rc::new(RefCell::new(JsValue::UNDEFINED));
-    let val_ok = val.clone();
-    let track = TxErrTrack::new();
-    let err_track = track.clone();
-    wire_req_boxed(
-        &req,
-        Box::new(move |v: JsValue| *val_ok.borrow_mut() = v),
-        Some(Box::new(move |err: (String, bool)| err_track.set_if_empty(err))),
-    );
-    Some((tx, track, val))
+pub(super) fn get_boxed(web: &Rc<RefCell<Web>>, name: &str, key: &str, on_done: ReqOk) {
+    let Some(tx) = super::transaction(web, &[name], IdbTransactionMode::Readonly) else {
+        on_done(JsValue::UNDEFINED);
+        return;
+    };
+    let Ok(store) = tx.object_store(name) else {
+        drop(tx.abort());
+        on_done(JsValue::UNDEFINED);
+        return;
+    };
+    let Ok(req) = store.get(&JsValue::from_str(key)) else {
+        drop(tx.abort());
+        on_done(JsValue::UNDEFINED);
+        return;
+    };
+    let cb = Closure::once_into_js(move |val: JsValue| {
+        on_done(val);
+    });
+    attach_get(tx.as_ref(), req.as_ref(), cb.unchecked_ref());
 }
 
 #[inline(never)]
-pub(super) fn take_get_result(ok: bool, val: &RefCell<JsValue>) -> JsValue {
-    if ok {
-        std::mem::replace(&mut *val.borrow_mut(), JsValue::UNDEFINED)
-    } else {
-        JsValue::UNDEFINED
+pub(super) fn get_batch_boxed(
+    web: &Rc<RefCell<Web>>,
+    name: &str,
+    keys: Vec<String>,
+    on_done: BatchGetDone,
+) {
+    if keys.is_empty() {
+        on_done(keys, Some(js_sys::Array::new()));
+        return;
     }
+    let Some(tx) = super::transaction(web, &[name], IdbTransactionMode::Readonly) else {
+        on_done(keys, None);
+        return;
+    };
+    let Ok(store) = tx.object_store(name) else {
+        drop(tx.abort());
+        on_done(keys, None);
+        return;
+    };
+    let reqs = js_sys::Array::new();
+    for key in &keys {
+        match store.get(&JsValue::from_str(key)) {
+            Ok(req) => {
+                reqs.push(req.as_ref());
+            }
+            Err(_) => {
+                drop(tx.abort());
+                on_done(keys, None);
+                return;
+            }
+        }
+    }
+    let cb = Closure::once_into_js(move |vals: JsValue| {
+        on_done(keys, vals.dyn_into::<js_sys::Array>().ok());
+    });
+    attach_get_many(tx.as_ref(), reqs.as_ref(), cb.unchecked_ref());
 }

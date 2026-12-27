@@ -4,7 +4,7 @@
 use std::any::Any;
 
 use opencode_i18n::t;
-use opencode_kit::model::{AutomationAction, AutomationUpdate};
+use opencode_kit::model::AutomationAction;
 use opencode_ui::dialog::TITLE;
 use opencode_ui::palette::{Pal, kit};
 use opencode_ui::widgets::{DialogKind, DialogSize, Fit, button, dialog_card, dialog_window, sized_modal};
@@ -14,8 +14,6 @@ use rune_kit::{Button, ButtonVariant, ControlSize, Kit, TextArea, TextAreaMetric
 use super::super::AutomationsHost;
 #[cfg(not(target_arch = "wasm32"))]
 use super::super::format::{local_tz_name, relative_time};
-#[cfg(target_arch = "wasm32")]
-use super::schedule::Kind;
 use super::schedule::{Fields, Problem};
 use super::schedule_view::{DateTimeFieldSpec, DateTimeSlot};
 #[cfg(target_arch = "wasm32")]
@@ -152,9 +150,8 @@ impl<H: 'static> EditDialogOps for HostEditDialog<'_, H> {
         })
     }
 
-    fn ends_field(&self, p: &Pal, k: &Kit, f: &Fields, saving: bool, layer: &mut Vec<El>) -> El {
-        super::split_bridge::date_time_field::<H>(
-            p,
+    fn ends_field(&self, _p: &Pal, k: &Kit, f: &Fields, saving: bool, layer: &mut Vec<El>) -> El {
+        super::split_bridge::date_time_field(
             k,
             &f.ends,
             ends_spec(saving),
@@ -196,54 +193,13 @@ pub fn view<H: AutomationsHost + 'static>(s: &H, p: &Pal, cx: &Cx<H>) -> Vec<El>
 #[cfg(target_arch = "wasm32")]
 pub(super) fn view_any<H: 'static>(host: &dyn Any, p: &Pal, cx: &Cx<H>) -> Vec<El> {
     let Some(s) = super::split_bridge::as_host(host) else {
-        super::split_bridge::clear_picker_demand_silent();
         return Vec::new();
     };
-    // Preserve `Edit::Open` drafts across browser Back or Settings while hiding the overlay so
-    // global overlay rendering cannot re-request `automations_once` after `once_split` cancels it.
+    // Preserve `Edit::Open` drafts across browser Back or Settings while hiding the overlay.
     if !s.is_automations_open() {
-        super::split_bridge::clear_picker_demand_silent();
         return Vec::new();
     }
-    super::split_bridge::begin_picker_render();
-    let out = view_inner(s, p, &HostEditDialog(cx));
-    super::split_bridge::end_picker_render();
-    out
-}
-
-#[cfg(not(target_arch = "wasm32"))]
-fn picker_blocks_update(_form: &Form, _f: &Fields, _update: &AutomationUpdate) -> bool {
-    false
-}
-
-/// Blocks saving a picker-dependent schedule (`Once` / `Daily`) or `ends_on` change until the
-/// `automations_once` picker chunk is loaded, while still allowing unrelated edits (such as name,
-/// prompt/body, interval/cron, or removing an existing end date).
-#[cfg(target_arch = "wasm32")]
-fn picker_blocks_update(form: &Form, f: &Fields, update: &AutomationUpdate) -> bool {
-    if super::split_bridge::is_picker_ready() {
-        return false;
-    }
-    let trigger_blocked = matches!(form.schedule, Schedule::Timer { .. })
-        && matches!(f.kind, Kind::Once | Kind::Daily)
-        && update.trigger.is_some();
-    trigger_blocked || (f.ends_on && update.expires.is_some())
-}
-
-#[cfg(target_arch = "wasm32")]
-pub(super) fn picker_blocks_submit(s: &dyn AutomationsHost) -> bool {
-    if super::split_bridge::is_picker_ready() {
-        return false;
-    }
-    let st = s.automations_untracked();
-    let Edit::Open(form) = &st.edit else {
-        return false;
-    };
-    let Some(f) = super::fields_ref(st) else {
-        return false;
-    };
-    form.changes(f, s.now_ms())
-        .is_ok_and(|update| picker_blocks_update(form, f, &update))
+    view_inner(s, p, &HostEditDialog(cx))
 }
 
 #[inline(never)]
@@ -399,10 +355,7 @@ fn footer(p: &Pal, k: &Kit, args: &EditSectionArgs<'_>, ops: &dyn EditDialogOps)
         Phase::Rejected(message) => Some(text(message.clone()).key("auto-edit-error").role("alert").font(HINT).color(p.danger).wrap().grow(1.0).shrink().min_w(0.0)),
         Phase::Editing | Phase::Saving(_) | Phase::Discard => None,
     };
-    let can_save = !saving
-        && form
-            .changes(f, now)
-            .is_ok_and(|update| !update.is_empty() && !picker_blocks_update(form, f, &update));
+    let can_save = !saving && form.changes(f, now).is_ok_and(|update| !update.is_empty());
     let cancel = ops.wire_action(button(t!("common.cancel"), ButtonVariant::Ghost), DialogAction::Close).build(k).key("auto-edit-cancel");
     let save = ops
         .wire_action(button(if saving { t!("rune.automations.edit.saving") } else { t!("common.save") }, ButtonVariant::Contrast).disabled(!can_save), DialogAction::Submit)

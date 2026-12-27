@@ -106,13 +106,14 @@ impl Transcript {
     /// Owned heap bytes retained by the per-transcript streaming append-proof sidecar (including the final delivery).
     pub fn append_proof_bytes(&self) -> usize { self.append_proofs.heap_bytes() }
 
-    fn last_assistant_mut(&mut self, pred: impl Fn(&Assistant) -> bool) -> Option<(usize, &mut Assistant)> {
+    fn last_assistant_mut(&mut self) -> Option<(usize, &mut Assistant)> {
         self.messages.iter_mut().enumerate().rev().find_map(|(i, m)| match m {
-            Message::Assistant(a) if pred(a) => Some((i, a)),
+            Message::Assistant(a) => Some((i, a)),
             _ => None,
         })
     }
 
+    #[inline(never)]
     fn assistant_at(&mut self, id: &str) -> Option<(usize, &mut Assistant)> {
         let idx = self
             .hot_index_of(id)
@@ -129,6 +130,7 @@ impl Transcript {
         }
     }
 
+    #[inline]
     fn with_assistant_mut(&mut self, id: &str, f: impl FnOnce(&mut Assistant)) -> Option<usize> {
         let (at, a) = self.assistant_at(id)?;
         f(a);
@@ -410,29 +412,29 @@ impl Transcript {
         if d["sessionID"].as_str() != Some(self.session.as_str()) {
             return None;
         }
-        let mid = s(&d["assistantMessageID"]);
-        let unpacked = self.has_cold() && !mid.is_empty() && self.unpack_to_id(&mid) > 0;
+        let mid = d["assistantMessageID"].as_str().unwrap_or("");
+        let unpacked = self.has_cold() && !mid.is_empty() && self.unpack_to_id(mid) > 0;
         let ordinal = d["ordinal"].as_u64().map(|o| o as usize);
         let hit = self.apply_from_hot(ty, d, now, mid, ordinal);
         if unpacked { Some(0) } else { hit }
     }
 
-    fn apply_from_hot(&mut self, ty: &str, d: &Value, now: i64, mid: String, ordinal: Option<usize>) -> Option<usize> {
+    fn apply_from_hot(&mut self, ty: &str, d: &Value, now: i64, mid: &str, ordinal: Option<usize>) -> Option<usize> {
         match ty {
             "session.prompted" | "session.user.message" => {
-                let id = s(&d["messageID"]);
-                if id.is_empty() || self.contains_id(&id) { return None; }
-                super::attachment::record_user_files(&id, &d["files"]);
-                if super::user_files(&id).is_empty()
-                    && let Some(payload) = super::inbox::inbox_payload(&id)
+                let id = d["messageID"].as_str().unwrap_or("");
+                if id.is_empty() || self.contains_id(id) { return None; }
+                super::attachment::record_user_files(id, &d["files"]);
+                if super::user_files(id).is_empty()
+                    && let Some(payload) = super::inbox::inbox_payload(id)
                 {
-                    super::attachment::record_user_files(&id, &payload["files"]);
+                    super::attachment::record_user_files(id, &payload["files"]);
                 }
-                super::inbox::forget_inbox_payload(&id);
+                super::inbox::forget_inbox_payload(id);
                 let at = self.messages.len();
-                set_user_created(&id, d["time"]["created"].as_i64().unwrap_or(now));
+                set_user_created(id, d["time"]["created"].as_i64().unwrap_or(now));
                 let text = s(&d["text"]);
-                crate::mention::record(&id, &text, d);
+                crate::mention::record(id, &text, d);
                 for prev in self.messages.iter_mut().rev() {
                     if let Message::User { text: prev_text, .. } = prev {
                         prev_text.settle();
@@ -440,23 +442,23 @@ impl Transcript {
                     }
                 }
                 let was_synced = self.index.get_mut().is_synced(&self.messages, self.structural_rev);
-                self.messages.push(Message::User { id, text: super::ProseText::live(text) });
+                self.messages.push(Message::User { id: id.to_owned(), text: super::ProseText::live(text) });
                 self.index.get_mut().on_push(was_synced, &self.messages, self.structural_rev);
                 Some(at)
             }
             "session.shell.started" => {
                 // `packages/client/src/solid/data.ts:1116-1128`: append composer shell command message.
                 let shell = &d["shell"];
-                let shell_id = s(&shell["id"]);
+                let shell_id = shell["id"].as_str().unwrap_or("");
                 let id = d["eventID"]
                     .as_str()
-                    .map(|e| format!("msg_{}", e.strip_prefix("evt_").unwrap_or(e)))
+                    .map(|e| ["msg_", e.strip_prefix("evt_").unwrap_or(e)].concat())
                     .unwrap_or_else(|| {
-                        if shell_id.is_empty() { format!("msg_shell_{now}") } else { format!("msg_shell_{shell_id}") }
+                        if shell_id.is_empty() { format!("msg_shell_{now}") } else { ["msg_shell_", shell_id].concat() }
                     });
                 if self.contains_id(&id) { return None; }
                 let at = self.messages.len();
-                let command = s(&shell["command"]);
+                let command = shell["command"].as_str().unwrap_or("");
                 let status = shell["status"].as_str().unwrap_or("running");
                 let msg = serde_json::json!({
                     "shellID": shell["id"],
@@ -468,7 +470,7 @@ impl Transcript {
                 let failed = status == "timeout" || (status == "exited" && shell["exit"].as_i64().is_some_and(|e| e != 0));
                 let was_synced = self.index.get_mut().is_synced(&self.messages, self.structural_rev);
                 self.messages.push(Message::Note {
-                    text: format!("$ {command}"),
+                    text: ["$ ", command].concat(),
                     failed,
                     step: Box::new(tool::shell_step(&id, &msg)),
                     id,
@@ -513,10 +515,10 @@ impl Transcript {
                 // `packages/client/src/solid/data.ts:1152-1172`: use `started` and clear `completed` on retry.
                 let started = d["started"].as_i64().unwrap_or(now);
                 let (model, agent) = (model_of(&d["model"]), d["agent"].as_str().filter(|a| !a.is_empty()).map(intern_agent));
-                match self.assistant_at(&mid) {
+                match self.assistant_at(mid) {
                     // A retried step starts again under its own id.
                     Some((at, a)) => {
-                        clear_streaming_message(&mid);
+                        clear_streaming_message(mid);
                         a.clear_error_state();
                         a.created = started;
                         a.first_token = OptTimestamp::NONE;
@@ -525,7 +527,7 @@ impl Transcript {
                         a.model = model.or(a.model.take());
                         a.agent = agent.or(a.agent.take());
                         a.restamp_parts();
-                        self.append_proofs.step(AppendEvent::InvalidateMessage { msg_id: &mid });
+                        self.append_proofs.step(AppendEvent::InvalidateMessage { msg_id: mid });
                         self.index.get_mut().on_step_open_changed(true, at, &self.messages, self.structural_rev);
                         Some(at)
                     }
@@ -551,22 +553,22 @@ impl Transcript {
                                 self.index.get_mut().on_step_open_changed(true, idx, &self.messages, self.structural_rev);
                             }
                         }
-                        if let Some((idx, latest)) = self.last_assistant_mut(|_| true) && latest.take_retry().is_some() {
+                        if let Some((idx, latest)) = self.last_assistant_mut() && latest.take_retry().is_some() {
                             low = low.min(idx);
                         }
-                        self.messages.push(Message::Assistant(Assistant { id: mid, created: started, model, agent, ..Default::default() }));
+                        self.messages.push(Message::Assistant(Assistant { id: mid.to_owned(), created: started, model, agent, ..Default::default() }));
                         self.index.get_mut().on_push(true, &self.messages, self.structural_rev);
                         Some(low)
                     }
                 }
             }
-            "session.step.first-token" => self.with_assistant_mut(&mid, |a| {
+            "session.step.first-token" => self.with_assistant_mut(mid, |a| {
                 a.first_token = OptTimestamp::some(d["eventCreated"].as_i64().unwrap_or(now));
             }),
-            "session.step.streamed" => self.with_assistant_mut(&mid, |a| {
+            "session.step.streamed" => self.with_assistant_mut(mid, |a| {
                 a.streamed = OptTimestamp::some(d["eventCreated"].as_i64().unwrap_or(now));
             }),
-            "session.retry.scheduled" => self.with_assistant_mut(&mid, |a| a.set_retry(Retry::parse(d))),
+            "session.retry.scheduled" => self.with_assistant_mut(mid, |a| a.set_retry(Retry::parse(d))),
             "session.execution.succeeded" | "session.execution.failed" | "session.execution.interrupted" => {
                 // The run ends, as the idle message the server records says (a shutdown resumes it).
                 let was_synced = self.index.get_mut().is_synced(&self.messages, self.structural_rev);
@@ -578,7 +580,7 @@ impl Transcript {
                 if ending { self.append_proofs.step(AppendEvent::Finish(&self.messages)); }
                 let pushed_idle = ending && self.apply_idle(d, ty == "session.execution.failed");
                 let mut low = pushed_idle.then_some(before);
-                if let Some((idx, a)) = self.last_assistant_mut(|_| true) {
+                if let Some((idx, a)) = self.last_assistant_mut() {
                     if ending { a.shrink_settled(); }
                     if a.take_retry().is_some() { low = Some(low.map_or(idx, |l| l.min(idx))); }
                 }
@@ -610,11 +612,11 @@ impl Transcript {
                 let phase = is_text
                     .then(|| super::TextPhase::parse(&d["native"]["phase"]))
                     .flatten();
-                self.apply_part_started_hot(&mid, is_text, ordinal, phase, now)
+                self.apply_part_started_hot(mid, is_text, ordinal, phase, now)
             }
             "session.text.delta" | "session.reasoning.delta" => {
                 let delta = d["delta"].as_str().unwrap_or("");
-                self.apply_delta_hot(&mid, ty == "session.text.delta", ordinal, delta, now)
+                self.apply_delta_hot(mid, ty == "session.text.delta", ordinal, delta, now)
             }
             "session.text.ended" | "session.reasoning.ended" => {
                 let want_text = ty == "session.text.ended";
@@ -622,14 +624,14 @@ impl Transcript {
                 let phase = want_text
                     .then(|| super::TextPhase::parse(&d["native"]["phase"]))
                     .flatten();
-                self.apply_part_ended_hot(&mid, want_text, ordinal, full, phase, now)
+                self.apply_part_ended_hot(mid, want_text, ordinal, full, phase, now)
             }
-            "session.tool.input.started" | "session.tool.called" => self.apply_tool_started_or_called(&mid, ty, d, now),
-            "session.tool.progress" => self.apply_tool_progress_value(&mid, d),
-            "session.tool.success" | "session.tool.failed" => self.apply_tool_finished_value(&mid, ty, d),
+            "session.tool.input.started" | "session.tool.called" => self.apply_tool_started_or_called(mid, ty, d, now),
+            "session.tool.progress" => self.apply_tool_progress_value(mid, d),
+            "session.tool.success" | "session.tool.failed" => self.apply_tool_finished_value(mid, ty, d),
             "session.step.ended" | "session.step.failed" => {
-                let hit = self.with_assistant_mut(&mid, |a| {
-                    clear_streaming_message(&mid);
+                let hit = self.with_assistant_mut(mid, |a| {
+                    clear_streaming_message(mid);
                     a.completed = OptTimestamp::some(d["eventCreated"].as_i64().unwrap_or(now));
                     a.cost = d["cost"].as_f64().unwrap_or(a.cost);
                     if d["tokens"].is_object() { a.set_tokens(Some(Tokens::parse(&d["tokens"]))); }

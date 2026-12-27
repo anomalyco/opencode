@@ -174,14 +174,56 @@ pub(crate) async fn absolute_path_is_dir(srv: &Server, dir: &str, path: &str) ->
 
 /// What a relative path names in the workspace (`findFileLink`): when `path` explicitly traverses
 /// above `dir` (`../...`) and that outside file or directory exists, prefer the actual outside
-/// target instead of substituting a same-named file inside `dir`. Otherwise, the path itself when
-/// the search finds it (or as an exact workspace entry when search skips directories or gitignored
-/// paths), else the one file ending with it, else the picker on it for several.
-pub(crate) async fn execute_resolve_code_link(srv: &Server, dir: &str, path: &str) -> Option<ResolvedCodeLink> {
-    match resolve_code_link_status(srv, dir, path, &mut MissingParents::default()).await {
+/// target instead of substituting a same-named file inside `dir`. Otherwise, the exact workspace
+/// entry when `/api/fs/list` resolves the path (directories and gitignored files included), else
+/// the one file ending with it from `/api/fs/find`, else the picker on it for several. On a broad
+/// workspace directory (a filesystem root or the home directory, see [`skips_fuzzy_find`]) the
+/// recursive search is skipped; relative paths are still checked with an exact folder listing.
+pub(crate) async fn execute_resolve_code_link(srv: &Server, dir: &str, home: &str, path: &str) -> Option<ResolvedCodeLink> {
+    match resolve_code_link_status(srv, dir, home, path, &mut MissingParents::default()).await {
         FsFetch::Ok(link) => link,
         FsFetch::MissingLocation | FsFetch::MissingPath | FsFetch::Failed => None,
     }
+}
+
+/// Whether `dir` is too broad for a recursive `/api/fs/find`: a filesystem root (`/`, a Windows
+/// drive root, a UNC share root) or the server's home folder. `home` is what
+/// `FilesHost::home_directory` knows (`sync.data.path.home`: the local sidecar's real home, or a
+/// remote server's home inferred from `/api/location`); standard home shapes are also recognized
+/// when `home` is not known yet or differs from the remote server's actual `$HOME`.
+fn skips_fuzzy_find(dir: &str, home: &str) -> bool {
+    let dir = opencode_kit::path::trim(dir);
+    if dir.is_empty() {
+        return false;
+    }
+    if opencode_kit::path::is_absolute(dir) && opencode_kit::path::parent(dir).is_empty() {
+        return true;
+    }
+    if !home.is_empty() && opencode_kit::path::same(dir, opencode_kit::path::trim(home)) {
+        return true;
+    }
+    is_standard_home_dir(dir)
+}
+
+/// `/root`, `/Users/<user>`, `/home/<user>` or `<Drive>:/Users/<user>` (the exact home folder,
+/// not folders under it).
+fn is_standard_home_dir(dir: &str) -> bool {
+    let norm = dir.replace('\\', "/");
+    let trimmed = norm.trim_end_matches('/');
+    let mut parts = trimmed.split('/');
+    match (parts.next(), parts.next(), parts.next(), parts.next()) {
+        (Some(""), Some("root"), None, None) => true,
+        (Some(""), Some("Users" | "home"), Some(user), None) => !user.is_empty(),
+        (Some(drive), Some(users), Some(user), None) => {
+            is_windows_drive(drive) && users.eq_ignore_ascii_case("Users") && !user.is_empty()
+        }
+        _ => false,
+    }
+}
+
+fn is_windows_drive(part: &str) -> bool {
+    let b = part.as_bytes();
+    b.len() == 2 && b[0].is_ascii_alphabetic() && b[1] == b':'
 }
 
 #[cold]
@@ -189,6 +231,7 @@ pub(crate) async fn execute_resolve_code_link(srv: &Server, dir: &str, path: &st
 fn resolve_code_link_status<'a>(
     srv: &'a Server,
     dir: &'a str,
+    home: &'a str,
     path: &'a str,
     missing: &'a mut MissingParents,
 ) -> BoxFuture<'a, FsFetch<Option<ResolvedCodeLink>>> {
@@ -209,33 +252,38 @@ fn resolve_code_link_status<'a>(
         if query.is_empty() || query == ".." {
             return FsFetch::Ok(None);
         }
-        let tail = format!("/{query}");
-        let mut find_failed = false;
-        let matches: Vec<String> = match crate::data::fetch_live_find_status(srv, dir, query, 200).await {
-            FsFetch::Ok(raw) => raw.into_iter().filter(|f| f == query || f.ends_with(&tail)).collect(),
-            FsFetch::MissingLocation => return FsFetch::MissingLocation,
-            FsFetch::MissingPath => Vec::new(),
-            FsFetch::Failed => {
-                find_failed = true;
-                Vec::new()
-            }
-        };
-        if matches.iter().any(|f| f == query) {
-            return FsFetch::Ok(Some(ResolvedCodeLink::File(query.to_owned())));
-        }
-        if !dir.is_empty() && !path.starts_with("../") && path != ".." {
+        // A folder listing is exact and bounded (never recursive), so even on a home/root
+        // workspace bare names directly in the folder (`notes.md`, `.zshrc`), explicit relative
+        // paths (`notes/status.md`), directories and gitignored files skipped by `/api/fs/find`
+        // still resolve through `/api/fs/list`. Check it first and only fall back to the fuzzy
+        // search when the exact entry does not exist.
+        if !dir.is_empty() && !path.starts_with("../") && !path.starts_with("..\\") && path != ".." {
             match exact_workspace_entry(srv, dir, query, missing).await {
                 FsFetch::Ok(Some((entry, kind))) => return FsFetch::Ok(Some(kind.into_link(entry))),
                 FsFetch::Ok(None) | FsFetch::MissingPath => {}
                 FsFetch::MissingLocation => return FsFetch::MissingLocation,
-                FsFetch::Failed => find_failed = true,
+                FsFetch::Failed => return FsFetch::Failed,
             }
         }
-        match matches.len() {
-            0 if find_failed => FsFetch::Failed,
-            0 => FsFetch::Ok(None),
-            1 => FsFetch::Ok(matches.into_iter().next().map(ResolvedCodeLink::File)),
-            _ => FsFetch::Ok(Some(ResolvedCodeLink::Picker(query.to_owned()))),
+        if skips_fuzzy_find(dir, home) {
+            return FsFetch::Ok(None);
+        }
+        let tail = format!("/{query}");
+        match crate::data::fetch_live_find_status(srv, dir, query, 200).await {
+            FsFetch::Ok(raw) => {
+                let matches: Vec<String> = raw.into_iter().filter(|f| f == query || f.ends_with(&tail)).collect();
+                if matches.iter().any(|f| f == query) {
+                    return FsFetch::Ok(Some(ResolvedCodeLink::File(query.to_owned())));
+                }
+                match matches.len() {
+                    0 => FsFetch::Ok(None),
+                    1 => FsFetch::Ok(matches.into_iter().next().map(ResolvedCodeLink::File)),
+                    _ => FsFetch::Ok(Some(ResolvedCodeLink::Picker(query.to_owned()))),
+                }
+            }
+            FsFetch::MissingLocation => FsFetch::MissingLocation,
+            FsFetch::MissingPath => FsFetch::Ok(None),
+            FsFetch::Failed => FsFetch::Failed,
         }
     })
 }
@@ -381,7 +429,7 @@ pub(super) async fn resolve_reply_path(
         if opencode_kit::path::is_absolute(&path) {
             return ResolveOutcome::Missing;
         }
-        return match resolve_code_link_status(srv, dir, &path, missing).await {
+        return match resolve_code_link_status(srv, dir, home, &path, missing).await {
             FsFetch::Ok(Some(ResolvedCodeLink::File(entry) | ResolvedCodeLink::Directory(entry)))
                 if is_absolute_link(&entry) =>
             {

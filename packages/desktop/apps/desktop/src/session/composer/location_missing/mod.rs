@@ -555,6 +555,8 @@ impl Feature<App> for LocationMissingFeature {
         builder.register_slot(&LOCATION_MISSING);
         builder.register_slot(&split::COMPOSER_GUARDS_SPLIT);
         builder.add_setup("composer_guards.waker", split::setup_waker);
+        #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
+        builder.add_close("composer_guards.close", split::on_close);
         builder.schedule(crate::tick::stage::DERIVE_COMPOSER, "location_missing.poll", poll);
     }
 }

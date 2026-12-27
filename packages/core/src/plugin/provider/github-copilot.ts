@@ -596,7 +596,7 @@ type Fetch = (input: Parameters<typeof fetch>[0], init?: RequestInit) => Promise
 
 // Matches the Copilot client: gpt-4o-mini is the "small utility" model; when an account
 // lacks it the request falls through to the regular title path instead of another guess.
-export const utilityTitleModels = ["gpt-4o-mini"]
+const utilityTitleModels = ["gpt-4o-mini"]
 
 const UtilityCompletion = Schema.Struct({
   choices: Schema.Array(Schema.Struct({ message: Schema.Struct({ content: Schema.NullOr(Schema.String) }) })),
@@ -676,7 +676,7 @@ function applyHeaders(headers: Headers, token: string | undefined, app: App.Info
 
 // Mirrors the Copilot client's X-Interaction-Type vocabulary: the agent loop is the default,
 // nested sessions are subagents, and title/compaction are the two utility overrides.
-export function interactionType(kind: SessionRequestKind, child: boolean) {
+function interactionType(kind: SessionRequestKind, child: boolean) {
   if (kind === "title") return "conversation-background"
   if (kind === "compaction") return "conversation-compaction"
   if (child) return "conversation-subagent"

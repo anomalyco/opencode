@@ -23,9 +23,11 @@ use rune::{Tracked, Tx, Waker};
 pub use opencode_runtime::ContextFile;
 pub use reply_image::add_reply_image;
 pub use session_view::composer::attachments::{
-    MAX_BYTES, from_path, head, inputs, mime_for, name_of, native_mime, native_mime_for,
-    path_lines, push_unique, reconcile, remove_button,
+    MAX_BYTES, inputs, mime_for, name_of, native_mime, native_mime_for, path_lines, push_unique,
+    reconcile, remove_button,
 };
+#[cfg(not(target_arch = "wasm32"))]
+pub use session_view::composer::attachments::{from_path, head};
 pub use session_view::images::{
     MediaStore, PreparedImage, identity, inline_images, prepare_images, view_image, viewer,
 };

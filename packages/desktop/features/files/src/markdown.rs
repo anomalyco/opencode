@@ -601,15 +601,14 @@ pub(super) fn configure_markdown_slice<H: MarkdownHost>(
     full_width: bool,
 ) -> Markdown {
     let (sid_link, path_link) = (sid.to_owned(), path.to_owned());
-    let style = markdown_style(p, p.text, read_w).selection(p.selection).table_fade(0.0);
+    let style = markdown_style(p, p.text, read_w).selection(p.selection);
     // A non-positive width clears the prose cap.
     let style = if full_width { style.prose_width(0.0) } else { style };
     let mut md = md
         .dialect(DIALECT)
         // Broken or still-loading Markdown images stay plain alt text without a zoom-in cursor.
         .missing_image(rune_kit::markdown::MissingImage::AltText)
-        // Outside the timeline, so not its selection colour (`quote-highlight.css`); Files
-        // Markdown renders with `scroll_wide == false`, so disable unused horizontal table fade.
+        // Outside the timeline, so not its selection colour (`quote-highlight.css`).
         .style(style)
         .highlights(highlights)
         .block_keys(block_keys)
@@ -659,7 +658,10 @@ pub(super) fn build_markdown_slice<H: MarkdownHost>(
     let md = configure_markdown_slice::<H>(
         Markdown::borrowed(), p, read_w, sid, path, base, found,
         opts.highlights, opts.block_keys, opts.inherited_dir, opts.full_width,
-    );
+    )
+    // Keep `scroll_wide` on rendered slices only; split tall tables in `tables.rs` stay on
+    // `scroll_wide == false` across the single vertical `virtual_rows` stack.
+    .scroll_wide(true);
     let (pal, row, diagram_shown, pane) = (*p, opts.row, opts.diagram_shown, index::pane_tag(sid, path));
     let md = match opts.pictures {
         Some(pictures) => {

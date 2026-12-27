@@ -5,6 +5,7 @@
 
 use opencode_api::generated::*;
 
+use crate::assets::AssetRead;
 use crate::location::{Catalog, Loaded, Location};
 use crate::messages::{HeadPages, Older, Page, StreamPart, WindowRead};
 use crate::reads::{LocationKey, ReadKey};
@@ -108,6 +109,12 @@ pub(crate) enum Completion {
         location: Location,
     },
     Projects(Projects, Result<Vec<Project>, Error>),
+    Assets(AssetRead, Result<Vec<SessionAssetInfo>, Error>),
+    AssetsSettled {
+        key: ReadKey,
+        token: u64,
+        session: SessionID,
+    },
 }
 
 // The requests: what a `State::begin_*` says to fetch, with what its completion needs back. Each is its own type, so
@@ -230,6 +237,10 @@ pub(crate) enum Effect {
     /// The other forms of a location one of whose forms this client settled (already invalidated): read at once, also
     /// offline, and a failure goes unreported.
     FormsReplied(Location),
+    /// Indexed visual assets of a tracked session.
+    Assets(SessionID),
+    /// Indexed visual assets of a tracked session once a burst of add/remove events goes quiet.
+    SettleAssets(SessionID),
 }
 
 /// A streaming delta, borrowed from its event, so it applies without an owned event. Deltas are not durable, and no
@@ -316,6 +327,7 @@ impl Completion {
             Self::Location(_, result) => result.as_ref().err(),
             Self::Websearch(result) => result.as_ref().err(),
             Self::Projects(_, result) => result.as_ref().err(),
+            Self::Assets(_, result) => result.as_ref().err(),
             Self::Renamed { .. }
             | Self::Missing(_)
             | Self::Older { .. }
@@ -324,7 +336,8 @@ impl Completion {
             | Self::Prompted { .. }
             | Self::PermissionReplied { .. }
             | Self::FormReplied { .. }
-            | Self::Settled { .. } => None,
+            | Self::Settled { .. }
+            | Self::AssetsSettled { .. } => None,
         }
     }
 }
@@ -370,6 +383,10 @@ impl State {
                 self.complete_settle(key, token, catalog, location, effects)
             }
             Completion::Projects(_, Ok(projects)) => self.replace_projects(projects),
+            Completion::Assets(read, result) => self.finish_asset_read(read, result, effects),
+            Completion::AssetsSettled { key, token, session } => {
+                self.complete_asset_settle(key, token, session, effects)
+            }
             // A failed read of these changes nothing but its keyed load.
             Completion::Message { .. }
             | Completion::Restored { .. }
@@ -423,6 +440,7 @@ impl State {
                 self.active_updates = Some((token, Default::default()));
                 effects.extend([Effect::Active(token), Effect::Rehydrate]);
                 self.job_roots(effects);
+                self.reconnect_assets(effects);
             }
             V2Event::SessionCreated(event) => self.on_session_created(&event.data, effects),
             V2Event::SessionDeleted(event) => self.mark_deleted(&event.data.session_id),
@@ -436,7 +454,7 @@ impl State {
             V2Event::SessionMetadataUpdated(event) => self.on_metadata(&event.data),
             V2Event::SessionArchived(event) => self.on_archived(&event.data.session_id, Some(event.created)),
             V2Event::SessionUnarchived(event) => self.on_archived(&event.data.session_id, None),
-            V2Event::SessionMoved(event) => self.on_moved(event),
+            V2Event::SessionMoved(event) => self.on_moved(event, effects),
             V2Event::SessionInboxDelivered(event) => self.on_inbox_delivered(event, effects),
             V2Event::SessionInboxDeliveryChanged(event) => self.on_inbox_delivery_changed(&event.data),
             V2Event::SessionInboxCancelled(event) => self.on_inbox_cancelled(&event.data),
@@ -516,8 +534,8 @@ impl State {
                 effects,
             ),
             V2Event::SessionViewed(event) => self.revalidate(&event.data.session_id, effects),
-            V2Event::SessionRevertStaged(event) => self.on_revert_staged(&event.data),
-            V2Event::SessionRevertCleared(event) => self.on_revert_cleared(&event.data.session_id),
+            V2Event::SessionRevertStaged(event) => self.on_revert_staged(&event.data, effects),
+            V2Event::SessionRevertCleared(event) => self.on_revert_cleared(&event.data.session_id, effects),
             V2Event::SessionRevertCommitted(event) => self.on_revert_committed(&event.data, effects),
             V2Event::SessionCompactionEnded(event) => self.on_compaction_ended(event),
             V2Event::SessionCompactionFailed(event) => self.on_compaction_failed_inbox(event),
@@ -535,6 +553,9 @@ impl State {
                 self.remove_form(&event.data.session_id, event.location.as_ref().map(Location::from), &event.data.id);
             }
             V2Event::ExperimentalJobUpdated(event) => self.on_job_updated(&event.data.info),
+            V2Event::SessionAssetAdded(event) => self.on_asset_added(&event.data, effects),
+            V2Event::SessionAssetUpdated(event) => self.on_asset_updated(&event.data),
+            V2Event::SessionAssetRemoved(event) => self.on_asset_removed(&event.data, effects),
             _ => self.on_catalog_event(event, effects),
         }
     }

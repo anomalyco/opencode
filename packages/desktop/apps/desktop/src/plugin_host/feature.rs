@@ -113,7 +113,10 @@ pub(crate) fn notify_updater_state_changed(app: &mut App, tx: &mut Tx) {
 }
 
 fn dialog_key_for(overlay_id: &str, app: &mut App, ev: &KeyEvent, tx: &mut Tx) -> bool {
-    if ev.key != rune::Key::Escape || app.plugins.dialog.is_none() {
+    if ev.key != rune::Key::Escape
+        || app.plugins.dialog.is_none()
+        || rune::Tracked::untracked(&app.composer_ext.attach.store).viewing.is_some()
+    {
         return false;
     }
     if app.kernel.overlays.top().is_some_and(|top| top.id != overlay_id) {
@@ -180,6 +183,7 @@ impl opencode_kernel::Feature<App> for PluginHostFeature {
         builder.register_slot(&ui::dnd::DRAG);
         builder.register_slot(&ui::split_pane::SPLIT_PANE);
         builder.register_slot(&services::ui::LAYOUT_SCROLL);
+        builder.register_slot(&ui::panel_scroll::MEDIA_SCROLL);
         builder.register_slot(&crate::popup::context::MESSAGE_MENU_SNAPSHOT);
         builder.register_slot(&ui::prompt_dialog::PROMPT_DIALOG);
         builder.register_slot(&ui::inspector::PLUGIN_INSPECTOR);

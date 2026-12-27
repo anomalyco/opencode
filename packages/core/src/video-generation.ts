@@ -12,7 +12,7 @@ import {
   type VideoJob,
   type VideoRunning,
 } from "@opencode/schema/generate"
-import type { Progress as JobProgress } from "@opencode/schema/job"
+import type { Progress } from "@opencode/schema/job"
 import { Model } from "@opencode/schema/model"
 import { makeGlobalNode, Node } from "@opencode/util/effect/app-node"
 import { LayerNode } from "@opencode/util/effect/layer-node"
@@ -21,7 +21,7 @@ import { Clock, Context, Duration, Effect, Fiber, FiberMap, Layer, Option, Queue
 import { BlobStore } from "./blob-store.js"
 import { Database } from "./database/database.js"
 import { Generate } from "./generate.js"
-import { Job as JobService } from "./job.js"
+import { Job } from "./job.js"
 import { KV } from "./kv.js"
 import { LeaderLease } from "./kv/lease.js"
 import { KVTable } from "./kv/sql.js"
@@ -89,7 +89,7 @@ export class Service extends Context.Service<Service, Interface>()("@opencode/Vi
 
 // `remote` is the provider's ID for the job; it never leaves this service.
 const fields = { model: Model.Ref, location: Location.Ref, created: Schema.Finite }
-const Job = Schema.Union([
+const JobRecord = Schema.Union([
   Schema.Struct({
     status: Schema.Literal("running"),
     remote: Schema.String,
@@ -111,14 +111,14 @@ const Job = Schema.Union([
     ...fields,
   }),
 ])
-type Job = typeof Job.Type
-type Running = Extract<Job, { status: "running" }>
+type JobRecord = typeof JobRecord.Type
+type Running = Extract<JobRecord, { status: "running" }>
 type Outcome =
   | { readonly status: "completed"; readonly blobs: readonly BlobStore.ID[] }
   | { readonly status: "error"; readonly reason: VideoErrorReason; readonly error: string }
 
-const decode = Schema.decodeUnknownOption(Job)
-const encode = Schema.encodeSync(Job)
+const decode = Schema.decodeUnknownOption(JobRecord)
+const encode = Schema.encodeSync(JobRecord)
 const decodeID = Schema.decodeUnknownOption(VideoID)
 
 function formatVideoMessage(status: Extract<VideoStatus, { status: "running" }>): string | undefined {
@@ -145,7 +145,7 @@ function formatVideoMessage(status: Extract<VideoStatus, { status: "running" }>)
   return undefined
 }
 
-export function toJobProgress(status: Extract<VideoStatus, { status: "running" }>): JobProgress | undefined {
+export function toJobProgress(status: Extract<VideoStatus, { status: "running" }>): Progress | undefined {
   const queued = status.queuePosition !== undefined && status.queuePosition > 0
   const refining = status.phase?.toLowerCase() === "refining"
   let progress = status.progress
@@ -165,7 +165,7 @@ export function toJobProgress(status: Extract<VideoStatus, { status: "running" }
   const message = formatVideoMessage(status)
   const phase = status.phase ?? (queued ? "queued" : undefined)
   const previews = status.previewUrls && status.previewUrls.length > 0 ? status.previewUrls : undefined
-  const out: JobProgress = {
+  const out: Progress = {
     ...(progress === undefined ? {} : { progress }),
     ...(total === undefined ? {} : { total }),
     ...(message === undefined ? {} : { message }),
@@ -188,8 +188,9 @@ const layer = Layer.effect(
     const locations = yield* LocationServiceMap.Service
     const blobs = yield* BlobStore.Service
     const kv = yield* KV.Service
-    const jobs = Option.getOrUndefined(yield* Effect.serviceOption(JobService.Service))
-    const db = (yield* Database.Service).db
+    const jobs = Option.getOrUndefined(yield* Effect.serviceOption(Job.Service))
+    const database = yield* Database.Service
+    const db = database.db
     const scope = yield* Effect.scope
     const owner = randomUUID()
     // The same base-config Location the generate routes use.
@@ -416,7 +417,7 @@ const layer = Layer.effect(
 )
 
 // A job that never recorded finishing is treated as finished at its deadline.
-function expired(job: Job, now: number) {
+function expired(job: JobRecord, now: number) {
   const finished = job.status === "running" ? job.created + Duration.toMillis(DEADLINE) : job.finished
   return finished + Duration.toMillis(RETENTION) <= now
 }
@@ -437,5 +438,5 @@ export const unsupportedLayer = Layer.succeed(
 export const node: LayerNode.Provider<Service, never, typeof Node.tags.values.global> = makeGlobalNode({
   service: Service,
   layer,
-  deps: [BlobStore.node, Database.node, Global.node, JobService.node, KV.node, LocationServiceMap.node],
+  deps: [BlobStore.node, Database.node, Global.node, Job.node, KV.node, LocationServiceMap.node],
 })

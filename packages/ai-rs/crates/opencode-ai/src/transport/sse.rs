@@ -1,5 +1,6 @@
 //! Incremental UTF-8 + Server-Sent Events (SSE) parser mirroring `packages/ai/src/route/framing.ts`.
 
+use std::borrow::Cow;
 use std::collections::VecDeque;
 use std::pin::Pin;
 use std::task::{Context, Poll};
@@ -14,7 +15,7 @@ const UTF8_BOM: [u8; 3] = [0xEF, 0xBB, 0xBF];
 /// One parsed SSE event.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SseEvent {
-    pub event: String,
+    pub event: Cow<'static, str>,
     pub data: String,
     pub id: Option<String>,
 }
@@ -259,13 +260,16 @@ impl SseDecoder {
             None => (line, ""),
         };
         match field {
-            "event" => match &mut self.event_name {
-                Some(existing) => {
+            "event" => {
+                if value.is_empty() {
+                    self.event_name = None;
+                } else if let Some(existing) = &mut self.event_name {
                     existing.clear();
                     existing.push_str(value);
+                } else {
+                    self.event_name = Some(value.to_owned());
                 }
-                None => self.event_name = Some(value.to_owned()),
-            },
+            }
             "data" => {
                 if self.data_state == DataState::Present {
                     self.data_buf.push('\n');
@@ -309,7 +313,7 @@ impl SseDecoder {
             return;
         }
 
-        let event = event_name.unwrap_or_else(|| "message".to_owned());
+        let event = event_name.map_or(Cow::Borrowed("message"), Cow::Owned);
         emit(SseEvent {
             event,
             data,
@@ -380,17 +384,20 @@ where
                     Poll::Pending => return Poll::Pending,
                     Poll::Ready(Some(Ok(chunk))) => {
                         if let Err(err) = this.decoder.push_into(&chunk, &mut this.buffer) {
+                            this.buffer.clear();
                             this.state = SseStreamState::Done;
                             return Poll::Ready(Some(Err(err)));
                         }
                     }
                     Poll::Ready(Some(Err(err))) => {
+                        this.buffer.clear();
                         this.state = SseStreamState::Done;
                         return Poll::Ready(Some(Err(err)));
                     }
                     Poll::Ready(None) => {
                         this.state = SseStreamState::Draining;
                         if let Err(err) = this.decoder.finish_into(&mut this.buffer) {
+                            this.buffer.clear();
                             this.state = SseStreamState::Done;
                             return Poll::Ready(Some(Err(err)));
                         }
@@ -470,5 +477,41 @@ mod tests {
         events.extend(decoder.finish().unwrap());
         assert_eq!(events.len(), 1);
         assert_eq!(events[0].data, payload);
+    }
+
+    #[test]
+    fn empty_event_field_defaults_to_message() {
+        let mut decoder = SseDecoder::new(SseOptions::default());
+        let events = decoder
+            .push(b"event:\ndata: a\n\nevent: \ndata: b\n\nevent: custom\nevent:\ndata: c\n\nevent\ndata: d\n\n")
+            .unwrap();
+        assert_eq!(events.len(), 4);
+        for (ev, expected) in events.iter().zip(["a", "b", "c", "d"]) {
+            assert_eq!(ev.event, "message");
+            assert_eq!(ev.data, expected);
+        }
+
+        let mut filtered = SseDecoder::new(SseOptions {
+            include_done: false,
+            allowed_events: Some(vec!["message"]),
+        });
+        let kept = filtered
+            .push(b"event:\ndata: [DONE]\n\nevent:\ndata: ok\n\n")
+            .unwrap();
+        assert_eq!(kept.len(), 1);
+        assert_eq!(kept[0].event, "message");
+        assert_eq!(kept[0].data, "ok");
+    }
+
+    #[tokio::test]
+    async fn stream_does_not_yield_buffered_events_after_error() {
+        use futures_util::StreamExt;
+
+        let inner = futures_util::stream::iter(vec![Ok(Bytes::from_static(
+            b"data: first\n\ndata: \xFF\xFE\n\n",
+        ))]);
+        let mut stream = SseStream::new(inner, SseOptions::default());
+        assert!(stream.next().await.unwrap().is_err());
+        assert!(stream.next().await.is_none());
     }
 }

@@ -138,37 +138,32 @@ pub(crate) fn open_file_spec(
         // folder is too broad for browser previews (e.g. `$HOME`), non-hidden HTML files fall
         // back to the Files source viewer instead of falsely claiming the file is hidden/secret.
         #[cfg(not(target_arch = "wasm32"))]
-        if is_builtin && in_tool && lines.is_none() && app.opens_as_page(&path) {
-            let win_rules = browser_policy::preview::root_is_windows(&dir);
-            if browser_policy::preview::is_hidden_or_secret_path(&path, win_rules) {
-                return Err(JsError::runtime(
-                    "Hidden or secret files cannot be opened as a browser preview by an agent.",
-                ));
+        let agent_page = is_builtin && in_tool && lines.is_none() && app.opens_as_page(&path);
+        #[cfg(not(target_arch = "wasm32"))]
+        if agent_page && browser_policy::preview::is_hidden_or_secret_path(&path, browser_policy::preview::root_is_windows(&dir)) {
+            return Err(JsError::runtime("Hidden or secret files cannot be opened as a browser preview by an agent."));
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        if in_tool && app.can_reveal_outside() && app.live() && !dir.is_empty() {
+            match std::fs::metadata(opencode_kit::path::absolute(&dir, &path)) {
+                Ok(m) if m.is_file() => {}
+                Ok(_) => return Err(JsError::runtime(format!("Not a file: {path}"))),
+                Err(_) => return Err(JsError::runtime(format!("File not found: {path}"))),
             }
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        if agent_page {
             match app.resolve_workspace_file_target(&sid, &path, true) {
                 crate::browser::preview::PreviewTarget::Preview { display_url, spec } => {
                     app.later(Box::new(move |s: &mut App, tx: &mut Tx| {
                         tx.instant();
-                        s.open_resolved_preview_tab(
-                            Some(&sid),
-                            &display_url,
-                            spec,
-                            None,
-                            true,
-                            Some(browser_pane::TabDriver::Agent),
-                        );
+                        s.open_resolved_preview_tab(Some(&sid), &display_url, spec, None, true, Some(browser_pane::TabDriver::Agent));
                     }));
                     return Ok(());
                 }
-                crate::browser::preview::PreviewTarget::Refused("browser.address.home")
-                | crate::browser::preview::PreviewTarget::Refused("browser.address.broad_workspace") => {
-                    // Broad session folder: fall through to the Files source viewer below.
-                }
-                crate::browser::preview::PreviewTarget::Refused(_)
-                | crate::browser::preview::PreviewTarget::NotPreview => {
-                    return Err(JsError::runtime(
-                        "Hidden or secret files cannot be opened as a browser preview by an agent.",
-                    ));
+                crate::browser::preview::PreviewTarget::Refused("browser.address.home" | "browser.address.broad_workspace") => {}
+                crate::browser::preview::PreviewTarget::Refused(_) | crate::browser::preview::PreviewTarget::NotPreview => {
+                    return Err(JsError::runtime("Hidden or secret files cannot be opened as a browser preview by an agent."));
                 }
             }
         }

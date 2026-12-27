@@ -2069,13 +2069,13 @@ describe("SessionRestart background recovery", () => {
       yield* Context.get(context, SessionRestart.Service).resumeSuspendedSessions
       yield* Deferred.await(parentWoken)
 
-      // Replay uses the snapshot even though the shell is no longer running.
+      // Joined replay ignores the legacy outstanding snapshot even though the shell is no longer running.
       expect(drained).toEqual([parent])
       expect(yield* SessionInbox.list(database.db, parent)).toMatchObject([
         {
           type: "synthetic",
           payload: {
-            text: `<background-result kind="subagent" sessionID="${child}" state="running" description="Outbox inspection">\nStarted tests\n\nBackground work still running:\n- shell (sh_1): bun test\n</background-result>`,
+            text: `<background-result kind="subagent" sessionID="${child}" state="completed" description="Outbox inspection">\nStarted tests\n</background-result>`,
             metadata: { source: "subagent", childID: child, agent: "explore", state: "completed" },
           },
         },

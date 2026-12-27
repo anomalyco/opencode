@@ -108,6 +108,71 @@ const rows: Row[] = [
     },
   },
   {
+    name: "sends text and reasoning delivered only in their ended snapshots",
+    events: live(
+      durableEvent("session.reasoning.ended", {
+        sessionID: root,
+        assistantMessageID: "msg_a",
+        ordinal: 0,
+        text: "think",
+      }),
+      durableEvent("session.text.ended", { sessionID: root, assistantMessageID: "msg_a", ordinal: 1, text: "answer" }),
+    ),
+    expected: {
+      updates: [
+        { sessionUpdate: "agent_thought_chunk", messageId: "msg_a:reasoning:0", content: { text: "think" } },
+        { sessionUpdate: "agent_message_chunk", messageId: "msg_a", content: { text: "answer" } },
+      ],
+    },
+  },
+  {
+    name: "sends only what an ended snapshot adds beyond the streamed deltas",
+    events: live(
+      textDelta(root, "msg_a", "ans"),
+      durableEvent("session.text.ended", { sessionID: root, assistantMessageID: "msg_a", ordinal: 0, text: "answer" }),
+      reasoningDelta(root, "msg_a", "think", 1),
+      durableEvent("session.reasoning.ended", {
+        sessionID: root,
+        assistantMessageID: "msg_a",
+        ordinal: 1,
+        text: "think",
+      }),
+    ),
+    expected: {
+      updates: [
+        { sessionUpdate: "agent_message_chunk", messageId: "msg_a", content: { text: "ans" } },
+        { sessionUpdate: "agent_message_chunk", messageId: "msg_a", content: { text: "wer" } },
+        { sessionUpdate: "agent_thought_chunk", messageId: "msg_a:reasoning:1", content: { text: "think" } },
+      ],
+    },
+  },
+  {
+    name: "ignores empty and rewritten ended snapshots and separates shared ordinals",
+    events: live(
+      textDelta(root, "msg_a", "same"),
+      reasoningDelta(root, "msg_a", "thi", 0),
+      durableEvent("session.text.ended", { sessionID: root, assistantMessageID: "msg_a", ordinal: 0, text: "same" }),
+      durableEvent("session.reasoning.ended", {
+        sessionID: root,
+        assistantMessageID: "msg_a",
+        ordinal: 0,
+        text: "think",
+      }),
+      textDelta(root, "msg_b", "draft"),
+      durableEvent("session.text.ended", { sessionID: root, assistantMessageID: "msg_b", ordinal: 0, text: "revised" }),
+      durableEvent("session.text.ended", { sessionID: root, assistantMessageID: "msg_c", ordinal: 0, text: "" }),
+      durableEvent("session.reasoning.ended", { sessionID: root, assistantMessageID: "msg_c", ordinal: 0, text: "" }),
+    ),
+    expected: {
+      updates: [
+        { sessionUpdate: "agent_message_chunk", messageId: "msg_a", content: { text: "same" } },
+        { sessionUpdate: "agent_thought_chunk", messageId: "msg_a:reasoning:0", content: { text: "thi" } },
+        { sessionUpdate: "agent_thought_chunk", messageId: "msg_a:reasoning:0", content: { text: "nk" } },
+        { sessionUpdate: "agent_message_chunk", messageId: "msg_b", content: { text: "draft" } },
+      ],
+    },
+  },
+  {
     name: "ends a normal turn with end_turn",
     events: live(stepEnded(root, "msg_1"), succeeded(root)),
     expected: { response: { stopReason: "end_turn", usage: { inputTokens: 1, outputTokens: 1, totalTokens: 2 } } },

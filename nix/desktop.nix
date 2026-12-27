@@ -12,6 +12,7 @@
   cacert,
   patchelf,
   makeBinaryWrapper,
+  linkFarm,
   copyDesktopItems,
   makeDesktopItem,
   darwin,
@@ -112,13 +113,24 @@ let
     else
       builtins.head m;
 
-  # Official download first, followed by community mirrors from crates/terminal/build_support.rs.
+  # Community mirrors from crates/terminal/build_support.rs first and ziglang.org last
+  # (matching ZSF CI mirror policy). Range-capable (HTTP 206) mirrors lead and trail so
+  # fetchurl's `-C -` can resume partial downloads if an earlier mirror aborts mid-file.
   zigMirrors = name: [
-    "https://ziglang.org/download/${zigVersion}/${name}"
-    "https://ziglang.freetls.fastly.net/${name}"
-    "https://pkg.hexops.org/zig/${name}"
-    "https://zigmirror.hryx.net/zig/${name}"
+    "https://zig.squirl.dev/${name}"
+    "https://zig.chainsafe.dev/${name}"
+    "https://zigmirror.com/${name}"
+    "https://zig.vortan.dev/zig/${name}"
     "https://zig.linus.dev/zig/${name}"
+    "https://pkg.alexrp.com/zig/${name}"
+    "https://pkg.earth/zig/${name}"
+    "https://pkg.hexops.org/zig/${name}"
+    "https://zig.karearl.com/zig/${name}"
+    "https://zig.savalione.com/${name}"
+    "https://zig.mirror.mschae23.de/zig/${name}"
+    "https://zig.bcr.ist/${name}"
+    "https://ziglang.freetls.fastly.net/${name}"
+    "https://ziglang.org/download/${zigVersion}/${name}"
   ];
 
   mkZigArchive =
@@ -131,6 +143,26 @@ let
     fetchurl {
       urls = zigMirrors name;
       inherit hash;
+      # Match build_support.rs TLS/size guards (ZIG_ARCHIVE_MAX_BYTES = 128 MiB) and fail over
+      # on dead or stalled mirrors without cutting off users on slow connections. Do not pass
+      # --remove-on-error because nixpkgs fetchurl passes -C - (mutually exclusive in curl).
+      curlOptsList = [
+        "--proto"
+        "=https"
+        "--proto-redir"
+        "=https"
+        "--tlsv1.2"
+        "--max-filesize"
+        "134217728"
+        "--retry"
+        "0"
+        "--connect-timeout"
+        "15"
+        "--speed-limit"
+        "1024"
+        "--speed-time"
+        "30"
+      ];
     };
 
   zigArchive = mkZigArchive stdenv.buildPlatform.system (
@@ -381,6 +413,10 @@ rustPlatform.buildRustPackage (finalAttrs: {
     darwin.autoSignDarwinBinariesHook
     # zig's ghostty-vt step shells out to libtool.
     cctools.libtool
+    # Ghostty's libsystem_override.sh also needs nmedit. Keep stdenv's ar, nm and ranlib on PATH.
+    (linkFarm "ghostty-nmedit" {
+      "bin/nmedit" = lib.getExe' cctools "nmedit";
+    })
   ];
 
   buildInputs = [ sqlite zstd ] ++ lib.optionals stdenv.hostPlatform.isLinux linuxRuntimeLibs;
@@ -462,6 +498,39 @@ rustPlatform.buildRustPackage (finalAttrs: {
       # Bundled CLI discovered by apps/desktop/src/workspace/servers/sidecar/cli.rs (`find_bundled_cli`).
       install -Dm755 ${lib.getExe opencode} "$out/share/opencode/opencode-cli"
       printf '%s\n' "${opencode.version}" > "$out/share/opencode/opencode-cli.version"
+
+      # Externalized non-English locales emitted by crates/opencode-i18n/build.rs when
+      # OPENCODE_RUNE_BUILD_CHANNEL is non-local; bundle.rs resolves <prefix>/share/<exe_name>/i18n
+      # against the unwrapped $out/bin/opencode-desktop binary.
+      i18n_src="target/${stdenv.hostPlatform.rust.cargoShortTarget}/$cargoBuildType/i18n"
+      if [[ ! -d "$i18n_src" ]]; then
+        echo "nix/desktop.nix: missing required i18n directory $i18n_src" >&2
+        exit 1
+      fi
+      shopt -s nullglob
+      i18n_files=("$i18n_src"/*.txt "$i18n_src"/*.spans)
+      shopt -u nullglob
+      i18n_txt_stems=()
+      i18n_spans_stems=()
+      for f in "''${i18n_files[@]}"; do
+        [[ -f "$f" ]] || continue
+        base="''${f##*/}"
+        if [[ "$base" == *.txt ]]; then
+          i18n_txt_stems+=("''${base%.txt}")
+        else
+          i18n_spans_stems+=("''${base%.spans}")
+        fi
+        install -Dm644 "$f" "$out/share/opencode-desktop/i18n/$base"
+      done
+      if (( ''${#i18n_txt_stems[@]} == 0 && ''${#i18n_spans_stems[@]} == 0 )); then
+        echo "nix/desktop.nix: empty required i18n directory $i18n_src" >&2
+        exit 1
+      fi
+      if (( ''${#i18n_txt_stems[@]} != ''${#i18n_spans_stems[@]} )) \
+        || [[ "$(printf '%s\n' "''${i18n_txt_stems[@]}" | LC_ALL=C sort)" != "$(printf '%s\n' "''${i18n_spans_stems[@]}" | LC_ALL=C sort)" ]]; then
+        echo "nix/desktop.nix: mismatched i18n locale pairs in $i18n_src (''${#i18n_txt_stems[@]} .txt, ''${#i18n_spans_stems[@]} .spans)" >&2
+        exit 1
+      fi
 
       install -Dm644 LICENSE "$out/share/doc/opencode-desktop/LICENSE"
       install -Dm644 THIRD_PARTY_NOTICES.md "$out/share/doc/opencode-desktop/THIRD_PARTY_NOTICES.md"

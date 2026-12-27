@@ -24,7 +24,7 @@ export function configuredAPIKey(settings: Provider.Settings | undefined) {
 
 /**
  * A provider's config across every document, as chat sees it once config's plugin applies it: settings and headers
- * merged, `env` lists joined, and the canonical, identity and package the last document names.
+ * merged, `env` lists joined, and the canonical, discovery, identity and package the last document names.
  */
 export function foldProvider(entries: readonly Entry[], id: string) {
   const items = entries
@@ -38,6 +38,7 @@ export function foldProvider(entries: readonly Entry[], id: string) {
     ),
     env: items.flatMap((item) => item.env ?? []),
     canonical: items.findLast((item) => item.canonical !== undefined)?.canonical,
+    discovery: items.findLast((item) => item.discovery !== undefined)?.discovery,
     identity: items.findLast((item) => item.identity)?.identity,
     package: items.findLast((item) => item.package !== undefined)?.package,
   }

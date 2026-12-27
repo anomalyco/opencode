@@ -206,6 +206,8 @@ pub struct PickersState {
     pub manage: Option<manage::Manage>,
     /// Provider groups folded shut in the narrow/mobile model picker drawer (cleared on close).
     pub collapsed_providers: HashSet<String>,
+    /// A hand on the narrow/mobile picker drawer's handle ([`opencode_ui::sheet::Pull`]).
+    pub drawer_pull: opencode_ui::sheet::Pull,
     /// Memoized model-picker items (`Rc<[Item]>`), cleared on close so zero bytes stay retained.
     pub(crate) items_cache: items_cache::ModelItemsCache,
 }
@@ -376,6 +378,7 @@ impl Pickers {
             && st.provider_filter.is_none()
             && st.collapsed_providers.is_empty()
             && st.collapsed_providers.capacity() == 0
+            && matches!(st.drawer_pull, opencode_ui::sheet::Pull::Rest)
             && !st.header_menu.is_open()
             && !search.focused
             && !search.is_composing()

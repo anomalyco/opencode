@@ -8,7 +8,7 @@
 use std::path::PathBuf;
 
 use opencode_kit::client::{Server, Write};
-use opencode_kit::model::{OptTimestamp, SessionInfo, Transcript};
+use opencode_kit::model::{OptTimestamp, SessionInfo};
 use opencode_kit::servers::ServerKey;
 use opencode_kit::wire_error::WireError;
 use opencode_ui::popup::{Menu, PopupAnchor};
@@ -73,11 +73,6 @@ pub trait SessionMenuHost: opencode_kernel::AppEnv + opencode_kernel::AppOverlay
     /// Looks up session `id` on the currently checked-out server.
     fn session(&self, id: &str) -> Option<&SessionInfo> {
         self.sessions().iter().find(|s| s.id == id)
-    }
-    /// Loaded transcript for session `id` on the currently checked-out server, if available.
-    fn transcript(&self, id: &str) -> Option<&Transcript> {
-        let _ = id;
-        None
     }
     /// Root session ID for `id` (or `id` itself for root/unknown sessions).
     fn root_of<'a>(&'a self, id: &'a str) -> &'a str {
@@ -184,10 +179,6 @@ pub trait SessionMenuHost: opencode_kernel::AppEnv + opencode_kernel::AppOverlay
         self.write_server(Write::View { session: root.to_owned(), idle });
     }
 
-    /// Display label for `server` (used in error formatting and labels).
-    fn server_label(&self, server: &ServerKey) -> String {
-        server.as_str().to_owned()
-    }
     /// Formats a typed [`WireError`] into a single-line human message for the active server.
     fn format_wire_error(&self, what: &str, error: &WireError) -> String {
         let _ = what;
@@ -299,10 +290,6 @@ pub trait SessionMenuHost: opencode_kernel::AppEnv + opencode_kernel::AppOverlay
     /// "Open in background", upstream #65209/#65212).
     fn open_session_in_background(&mut self, server: &ServerKey, id: &str) {
         let _ = (server, id);
-    }
-    /// Archives session `id` on `server`.
-    fn archive_session(&mut self, server: &ServerKey, id: &str, tx: &mut Tx) {
-        let _ = (server, id, tx);
     }
     /// Unarchives session `id` on `server`.
     fn unarchive_session(&mut self, server: &ServerKey, id: &str) {

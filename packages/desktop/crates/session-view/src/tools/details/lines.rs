@@ -86,7 +86,13 @@ fn char_cols(ch: char) -> usize {
 /// `{` or `=`, or before a `.` member access, when such a point lies in the last 60 % of the
 /// row; otherwise cuts at the column. Continuation rows hang `indent` columns in (the line's
 /// leading whitespace plus two, at most half the width) and drop their leading spaces.
+#[inline]
 fn wrap_line_each(line: &str, cols: usize, mut emit: impl FnMut(usize, usize, u16, usize)) {
+    wrap_line_each_inner(line, cols, &mut emit);
+}
+
+#[inline(never)]
+fn wrap_line_each_inner(line: &str, cols: usize, emit: &mut dyn FnMut(usize, usize, u16, usize)) {
     let cols = cols.max(8);
     let line_cols = display_cols(line);
     if line_cols <= cols {

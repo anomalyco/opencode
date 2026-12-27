@@ -197,7 +197,7 @@ pub(crate) fn clear_home_project(s: &mut App, tx: &mut Tx) {
 pub(crate) fn spawn_projects_job(s: &mut App, job: ProjectsJob) {
     #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
     match job {
-        ProjectsJob::Remote { .. } | ProjectsJob::Local { .. } => {
+        ProjectsJob::Remote { .. } => {
             if let Some(m) = remote_split::ready_module(s) {
                 (m.spawn_job)(s, job);
             }

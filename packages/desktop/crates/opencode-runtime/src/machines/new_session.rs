@@ -8,7 +8,7 @@
 //! `POST /api/session/{id}/prompt` is rejected or `session.deleted` arrives before `CreateAck`.
 
 use std::cell::RefCell;
-use std::collections::{HashMap, VecDeque, hash_map::DefaultHasher};
+use std::collections::{HashMap, hash_map::DefaultHasher};
 use std::hash::{Hash, Hasher};
 
 use opencode_kit::model::{Message, Transcript};
@@ -207,8 +207,8 @@ pub fn has_non_user(t: Option<&Transcript>) -> bool {
 pub struct Starts {
     /// Keyed by the client-chosen session id: a trusted internal key, so `FxHashMap`.
     pub starts: FxHashMap<String, (ServerKey, Start)>,
-    awaiting_ack: VecDeque<(String, ServerKey, AwaitingAck)>,
-    launches: VecDeque<(String, Box<str>)>,
+    awaiting_ack: Vec<(String, ServerKey, AwaitingAck)>,
+    launches: Vec<(String, Box<str>)>,
     parked_stamps: RefCell<Vec<(ServerKey, ParkedStamp)>>,
     header: HeaderLaunch,
     seq: Seq,
@@ -462,7 +462,7 @@ impl Starts {
             None => HeaderEvent::Clear,
         });
         self.launches.clear();
-        self.launches.push_back((session.to_owned(), Box::from(draft)));
+        self.launches.push((session.to_owned(), Box::from(draft)));
         if self.launches.capacity() > RING_CAP {
             self.launches.shrink_to(RING_CAP);
         }
@@ -509,9 +509,9 @@ impl Starts {
     fn note_awaiting_ack(&mut self, session: &str, server: ServerKey, kind: AwaitingAck) {
         self.awaiting_ack.retain(|(id, _, _)| id != session);
         while self.awaiting_ack.len() >= RING_CAP {
-            self.awaiting_ack.pop_front();
+            self.awaiting_ack.remove(0);
         }
-        self.awaiting_ack.push_back((session.to_owned(), server, kind));
+        self.awaiting_ack.push((session.to_owned(), server, kind));
         if self.awaiting_ack.capacity() > RING_CAP * 2 {
             self.awaiting_ack.shrink_to(RING_CAP);
         }
@@ -519,7 +519,7 @@ impl Starts {
 
     fn take_awaiting_ack(&mut self, session: &str) -> Option<(ServerKey, AwaitingAck)> {
         let idx = self.awaiting_ack.iter().position(|(id, _, _)| id == session)?;
-        let (_, server, kind) = self.awaiting_ack.remove(idx)?;
+        let (_, server, kind) = self.awaiting_ack.remove(idx);
         if self.awaiting_ack.is_empty() && self.awaiting_ack.capacity() > RING_CAP {
             self.awaiting_ack.shrink_to(RING_CAP);
         }

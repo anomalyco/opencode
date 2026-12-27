@@ -126,7 +126,6 @@ fn poll_ready_to_advance(
     s: &mut dyn SettingsHost,
     tx: &mut Tx,
     allow_advance: bool,
-    chunk_failed: bool,
 ) -> bool {
     let pages = s.settings_pages();
     let reveal_server = match &pages.models_reveal {
@@ -134,7 +133,7 @@ fn poll_ready_to_advance(
         Reveal::Cancelling => { s.settings_pages_mut().models_reveal = Reveal::Idle; tx.cancel_wake(MODELS_REVEAL_WAKE_KEY); return false; }
         Reveal::Waiting { server: reveal_server, .. } | Reveal::Scroll { server: reveal_server, .. } => reveal_server,
     };
-    if chunk_failed || !s.settings_open() || pages.page != super::Page::Models || server(s) != *reveal_server {
+    if !s.settings_open() || pages.page != super::Page::Models || server(s) != *reveal_server {
         cancel_reveal_wake(&pages.models_reveal, tx);
         s.settings_pages_mut().models_reveal = Reveal::Idle;
         return false;
@@ -175,20 +174,18 @@ fn poll_ready_to_advance(
 /// `split_bridge` on `wasm32` so folds and `scroll_into_view` stay in `settings_models`).
 pub fn poll(s: &mut dyn SettingsHost, tx: &mut Tx) -> bool {
     #[cfg(target_arch = "wasm32")]
+    let ready = split_bridge::is_ready();
+    #[cfg(not(target_arch = "wasm32"))]
+    let ready = true;
+    if !poll_ready_to_advance(s, tx, ready) {
+        return false;
+    }
+    #[cfg(target_arch = "wasm32")]
     {
-        let ready = split_bridge::is_ready();
-        let replayed = ready && split_bridge::replay_pending_title_model_highlight(s, tx);
-        let failed = matches!(split_bridge::load_state(), split_bridge::LoadState::Failed { .. });
-        if !poll_ready_to_advance(s, tx, ready, failed) {
-            return replayed;
-        }
-        replayed | split_bridge::advance_poll(s, tx)
+        split_bridge::advance_poll(s, tx)
     }
     #[cfg(not(target_arch = "wasm32"))]
     {
-        if !poll_ready_to_advance(s, tx, true, false) {
-            return false;
-        }
         poll_impl(s, tx)
     }
 }

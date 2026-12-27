@@ -19,7 +19,7 @@ pub(super) use imp::{ANCHOR_SENTINEL, anchor_capsule, cancel_for_server, dismiss
 #[cfg(all(target_arch = "wasm32", rune_wasm_split))]
 mod imp {
     use std::cell::{Cell, RefCell};
-    use opencode_feature_subagents::{SubagentRequest, execute_request, shells::split_bridge::{self, LoadState, PendingUi}};
+    use opencode_feature_subagents::{SubagentRequest, shells::{execute_shell_request, split_bridge::{self, LoadState, PendingUi}}};
     use opencode_i18n::t;
     use opencode_kernel::Slot;
     use opencode_kit::servers::ServerKey;
@@ -139,7 +139,7 @@ mod imp {
     }
 
     fn spawn_request_impl(s: &App, request: SubagentRequest) {
-        s.job_async(move |srv| async move { let reply = execute_request(&srv, request).await; Box::new(move |app: &mut App, _tx: &mut Tx| split_bridge::apply_shell_reply_host(app, reply)) as Apply });
+        s.job_async(move |srv| async move { let reply = execute_shell_request(&srv, request).await; Box::new(move |app: &mut App, _tx: &mut Tx| split_bridge::apply_shell_reply_host(app, reply)) as Apply });
     }
 
     fn replay_pending_ui(s: &mut App, tx: &mut Tx, ui: PendingUi) -> (bool, bool) {

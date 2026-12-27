@@ -15,7 +15,7 @@ use opencode_kit::model::Model;
 use opencode_ui::palette::Pal;
 use opencode_ui::popover::{self as pop, LIST};
 use opencode_ui::style::UI;
-use rune::{El, Key, KeyEvent, PointerEvent, Span, Transition, Tx, col, el, rich, row, text};
+use rune::{ColorSpan, El, Key, KeyEvent, PointerEvent, Transition, Tx, col, el, row, text};
 
 use super::connection_groups_ref;
 use crate::catalog::ProviderInfo;
@@ -208,9 +208,14 @@ pub fn models_key(host: &mut dyn ConnectHost, ev: &KeyEvent, tx: &mut Tx) -> boo
 }
 
 fn build_model_row<H: ConnectHost + 'static>(p: &Pal, model: &Model, lit: bool, span: Option<Range<usize>>) -> El {
-    let name_el = match span {
-        Some(span) => rich(model.name.to_string(), vec![Span::new(span.start, span.end).color(p.accent)]),
-        None => text(model.name.to_string()),
+    let name_el = text(model.name.as_ref());
+    let name_el = if let Some(span) = span
+        && span.start < span.end
+        && let (Ok(start), Ok(end)) = (u32::try_from(span.start), u32::try_from(span.end))
+    {
+        name_el.color_spans_shared(Rc::from([ColorSpan::new(start, end, p.accent)]))
+    } else {
+        name_el
     };
     let pick_key: Rc<str> = Rc::from(model.key.as_ref());
     let hover_key = pick_key.clone();

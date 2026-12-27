@@ -17,9 +17,8 @@ use std::sync::Arc;
 
 use opencode_feature_annotations::line_comments::saved_bridge::{self, LoadState};
 use opencode_feature_annotations::line_comments::{LineComments, saved};
-use opencode_kit::async_task::try_block_on_ready;
 use rune::Tx;
-use rune::split::{SplitSlot, is_chunk_loaded, slot};
+use rune::split::{SplitSlot, slot};
 
 use super::lazy::{
     SURFACE_NAME, ensure_waker, is_slot_stale, poll_both, schedule_poll_now, touch_annotations,
@@ -39,18 +38,6 @@ fn install_hooks() {
 
 // `#[rune::split]` splices the body block into `async move { $block }` for both the native wrapper
 // and the generated `const _: ()` wasm32 export (without forwarding outer `fn` attributes there).
-#[allow(unused_braces)]
-mod core_loader {
-    use opencode_feature_annotations::line_comments::saved_bridge::{self, SavedCoreOps};
-
-    use crate::App;
-
-    #[rune::split("annotations", symbol = "annotations_saved_core_ops")]
-    pub(super) async fn load_annotations_saved_core_ops() -> SavedCoreOps {
-        saved_bridge::build_core_ops::<App>()
-    }
-}
-
 #[allow(unused_braces)]
 mod loader {
     use super::{SavedModule, install_hooks};
@@ -96,15 +83,6 @@ pub(super) fn is_ready() -> bool {
     saved_bridge::is_ready()
 }
 
-fn install_core_when_loaded() {
-    if !saved_bridge::has_core_ops()
-        && is_chunk_loaded("annotations")
-        && let Some(Ok(ops)) = try_block_on_ready(core_loader::load_annotations_saved_core_ops())
-    {
-        saved_bridge::install_core_ops(ops);
-    }
-}
-
 fn storage_has_comment_rows() -> bool {
     crate::storage::keys(saved::NAMESPACE)
         .is_none_or(|keys| keys.iter().any(|k| k.starts_with(saved::KEY_PREFIX)))
@@ -128,7 +106,6 @@ fn sync_wake_timer(s: &App, now: f64) {
 /// or previously unchecked storage reports persisted rows.
 pub(super) fn sync_demand(s: &mut App, tx: Option<&mut Tx>) {
     if !s.persists() { return; }
-    install_core_when_loaded();
     if saved_bridge::is_ready() { return; }
     let bridge_stale = saved_bridge::is_stale();
     let (checked, mut checked_empty, ann_stale, slot_stale, phase, last_seq, attempted_rows) = s
@@ -362,7 +339,6 @@ pub(super) fn poll(s: &mut App, tx: &mut Tx) -> bool {
         Outcome::Ready { became_ready, module } => {
             let mut replayed = false;
             if became_ready {
-                install_core_when_loaded();
                 (module.0)();
                 touch_annotations(s);
                 if s.persists() && let Some(m) = super::ready_module(s) {

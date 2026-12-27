@@ -1,4 +1,4 @@
-use std::io::{ErrorKind, Write};
+use std::io::{ErrorKind, IsTerminal, Write};
 
 use futures_util::{Stream, StreamExt};
 use opencode_api::client::Auth;
@@ -76,7 +76,9 @@ pub fn run(context: &Context, args: &ApiArgs) -> error::Result<()> {
             .await
             .map_err(error::Error::msg)?;
         let status = response.status;
-        write_body(response.body, std::io::stdout().lock()).await?;
+        let stdout = std::io::stdout().lock();
+        let newline = stdout.is_terminal();
+        write_body(response.body, stdout, newline).await?;
         if !(200..300).contains(&status) {
             let text = reqwest::StatusCode::from_u16(status)
                 .ok()
@@ -94,9 +96,10 @@ pub fn run(context: &Context, args: &ApiArgs) -> error::Result<()> {
 }
 
 /// Writes each chunk of `body` as it arrives, so a streamed response such as `/api/event` shows up
-/// before it ends. A body that does not end with a newline gets one, and a reader that closes its pipe
-/// stops the read instead of failing it.
-async fn write_body<B, S, W>(mut body: S, mut output: W) -> error::Result<()>
+/// before it ends. A missing final newline is only added for a terminal (`newline`), so output
+/// redirected to a file or pipe is written byte for byte, and a reader that closes its pipe stops the
+/// read instead of failing it.
+async fn write_body<B, S, W>(mut body: S, mut output: W, newline: bool) -> error::Result<()>
 where
     B: AsRef<[u8]>,
     S: Stream<Item = Result<B, String>> + Unpin,
@@ -116,7 +119,7 @@ where
             Ok(()) => last = Some(byte),
         }
     }
-    if open && last.is_some_and(|byte| byte != b'\n') {
+    if open && newline && last.is_some_and(|byte| byte != b'\n') {
         match output.write_all(b"\n").and_then(|()| output.flush()) {
             Err(error) if error.kind() != ErrorKind::BrokenPipe => return Err(error.into()),
             _ => {}
@@ -208,7 +211,7 @@ fn interpolate(path: &str, params: &[(String, String)]) -> error::Result<String>
 mod tests {
     use std::sync::{Arc, Mutex};
 
-    use futures_util::stream;
+    use futures_util::{FutureExt, stream};
     use tokio::sync::Notify;
 
     use super::*;
@@ -246,7 +249,7 @@ mod tests {
         let writer = output.clone();
         let bytes = output.bytes.clone();
 
-        let writing = tokio::spawn(write_body(body, writer));
+        let writing = tokio::spawn(write_body(body, writer, true));
         sender.send(Ok(b"data: first\n\n".to_vec())).unwrap();
         output.wrote.notified().await;
         assert_eq!(bytes.lock().unwrap().as_slice(), b"data: first\n\n".as_slice());
@@ -254,6 +257,13 @@ mod tests {
         drop(sender);
         writing.await.unwrap().unwrap();
         assert_eq!(bytes.lock().unwrap().as_slice(), b"data: first\n\ndata: second\n".as_slice());
+    }
+
+    #[test]
+    fn leaves_body_unchanged_without_terminal() {
+        let mut out = Vec::new();
+        write_body(stream::iter([Ok(b"\x00\x01\xff")]), &mut out, false).now_or_never().unwrap().unwrap();
+        assert_eq!(out, b"\x00\x01\xff");
     }
 
     #[test]

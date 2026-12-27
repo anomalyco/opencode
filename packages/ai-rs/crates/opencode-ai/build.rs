@@ -54,6 +54,7 @@ const OPEN_RESPONSES_PROVIDERS: &[&str] = &[
     "AMAZON_BEDROCK",
     "CLOUDFLARE_AI_GATEWAY",
     "DIGITALOCEAN",
+    "GOOGLE_VERTEX",
     "META",
     "MINIMAX",
     "MOONSHOT",
@@ -97,10 +98,11 @@ fn main() {
 
     let proto_anthropic_messages = any_feature(ANTHROPIC_MESSAGES_PROVIDERS);
     let proto_openai_chat = any_feature(OPENAI_CHAT_PROVIDERS);
-    let proto_open_responses = any_feature(OPEN_RESPONSES_PROVIDERS);
+    let any_open_responses_provider = any_feature(OPEN_RESPONSES_PROVIDERS);
+    let proto_open_responses = any_open_responses_provider || has_feature("OPENAI_RESPONSES");
     let any_language_provider = proto_anthropic_messages
         || proto_openai_chat
-        || proto_open_responses
+        || any_open_responses_provider
         || any_feature(OTHER_LANGUAGE_PROVIDERS);
     let any_language_protocol = any_language_provider || has_feature("OPENAI_RESPONSES");
     let any_provider = any_language_provider || any_feature(MEDIA_ONLY_PROVIDERS);

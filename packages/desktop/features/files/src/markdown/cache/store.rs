@@ -572,18 +572,6 @@ pub fn evict_session(sid: &str) {
     });
 }
 
-/// Evicts every cached Markdown plan on this thread (including mounted tabs) when the deferred
-/// tall-block list overflows before `workspace_markdown_tall` settles on `wasm32`.
-#[cfg(target_arch = "wasm32")]
-pub(in crate::markdown) fn evict_all() {
-    with_cache_mut(|cache| {
-        if !cache.map.is_empty() {
-            cache.map.clear();
-            cache.settle_after_removal();
-        }
-    });
-}
-
 /// Whether `MD_VIRTUAL_CACHE` on this thread holds unmounted plans or off-viewport row marks.
 pub fn has_trimmable_cache() -> bool {
     MD_VIRTUAL_CACHE

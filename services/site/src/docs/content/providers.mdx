@@ -123,7 +123,7 @@ The `providers` object is keyed by the provider ID used in model references, suc
 | --- | --- |
 | `name` | Display name. |
 | `env` | Ordered environment variable names that can provide the credential. |
-| `package` | Runtime provider package. |
+| `package` | Runtime provider package. Custom providers without one (and no `canonical`) use `@opencode/ai/providers/openai-compatible`. |
 | `canonical` | Built-in provider ID whose catalog defaults this provider inherits. |
 | `compatibility` | API quirks shared by every model of this provider. See [Compatibility](/models#compatibility). |
 | `settings` | Typed OpenCode controls and JSON options passed to the runtime package. |
