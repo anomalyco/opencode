@@ -178,17 +178,24 @@ describe("saved MCP tools", () => {
         skills: [],
         instructions: "x".repeat(16_384),
       })
-      const rows = Array.from({ length: 128 }, (_, index) => ({
+      const rows = Array.from({ length: 640 }, (_, index) => ({
         key: `mcp/tools/${String(index).padStart(4, "0")}`,
         value,
         time_created: expired,
         time_updated: expired,
       }))
-      const kept = ["mcp/tools/0005-fresh", "mcp/tools/0065-future", "other/expired"]
+      const kept = ["mcp/tools/0005-fresh", "mcp/tools/0257-future", "other/expired"]
+      // Keep the seed inserts below SQLite's legacy limit of 999 bind parameters.
+      for (let offset = 0; offset < rows.length; offset += 128) {
+        yield* database.db
+          .insert(KVTable)
+          .values(rows.slice(offset, offset + 128))
+          .run()
+          .pipe(Effect.orDie)
+      }
       yield* database.db
         .insert(KVTable)
         .values([
-          ...rows,
           {
             key: kept[0],
             value: McpResilience.encodeSaved({ updated: now, tools: [], skills: [] }),
@@ -197,7 +204,7 @@ describe("saved MCP tools", () => {
           },
           { key: kept[1], value: { nope: true }, time_created: now + 60_000, time_updated: now + 60_000 },
           { key: kept[2], value, time_created: expired, time_updated: expired },
-          ...["mcp/tools/0006-malformed", "mcp/tools/0066-malformed", "mcp/tools/0127-malformed"].map((key) => ({
+          ...["mcp/tools/0006-malformed", "mcp/tools/0256-malformed", "mcp/tools/0639-malformed"].map((key) => ({
             key,
             value: { nope: true },
             time_created: now,

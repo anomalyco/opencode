@@ -127,7 +127,7 @@ export const prune = Effect.fnUntraced(function* (database: Database.Interface) 
   const end = KV.prefixEnd(SAVED_PREFIX)
   // Bound each synchronous SQLite scan, including catalogs with large JSON values.
   // Keep malformed-entry cleanup and the credential-sensitive cache key unchanged.
-  const batchSize = 32
+  const batchSize = 256
   let after: string | undefined
   while (true) {
     const page = yield* database.db
