@@ -13,6 +13,15 @@ const DURATION = 1200
 class ShimmerTextRenderable extends MaskedTextRenderable {
   private _shimmer = RGBA.defaultForeground()
   private elapsed = 0
+  private shadeEnd = -1
+  private shadeFront = 0
+  private readonly shadeColumn = (end: number, column: number) => {
+    if (end !== this.shadeEnd) {
+      this.shadeEnd = end
+      this.shadeFront = -4 + coast(this.elapsed / DURATION) * (end + 22)
+    }
+    return intensityAt(column, this.shadeFront, 4, 18)
+  }
 
   constructor(ctx: RenderContext, options: ShimmerTextOptions) {
     super(ctx, options)
@@ -41,10 +50,8 @@ class ShimmerTextRenderable extends MaskedTextRenderable {
 
   protected override renderSelf(buffer: OptimizedBuffer) {
     if (!this.visible || this.isDestroyed || !Number.isFinite(this.width) || this.width <= 0 || this.height <= 0) return
-    this.renderMasked(buffer, 0, (end) => {
-      const front = -4 + coast(this.elapsed / DURATION) * (end + 22)
-      return (column) => intensityAt(column, front, 4, 18)
-    })
+    this.shadeEnd = -1
+    this.renderMasked(buffer, 0, this.shadeColumn)
   }
 }
 

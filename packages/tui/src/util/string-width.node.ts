@@ -6,7 +6,7 @@ const graphemes = new Intl.Segmenter(undefined, { granularity: "grapheme" })
 const textEmoji = /^\p{Emoji}\p{Mark}*$/u
 const emojiPresentation = /^\p{Emoji_Presentation}/u
 
-export function stringWidth(value: string) {
+function measureWidth(value: string) {
   return Array.from(graphemes.segment(stripAnsi(value))).reduce((total, part) => {
     const width = measure(part.segment)
     const codePoint = part.segment.codePointAt(0)
@@ -23,4 +23,20 @@ export function stringWidth(value: string) {
       return total + width
     return total + 1
   }, 0)
+}
+
+const cache = new Map<string, number>()
+const limit = 4096
+
+export function stringWidth(value: string) {
+  const cached = cache.get(value)
+  if (cached !== undefined) {
+    cache.delete(value)
+    cache.set(value, cached)
+    return cached
+  }
+  const width = measureWidth(value)
+  if (cache.size >= limit) cache.delete(cache.keys().next().value!)
+  cache.set(value, width)
+  return width
 }

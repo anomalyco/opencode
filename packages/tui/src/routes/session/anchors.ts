@@ -9,9 +9,7 @@ type Anchor = {
 }
 
 export function anchorKey(target: AnchorTarget) {
-  return target.type === "part"
-    ? JSON.stringify(["part", target.ref.messageID, target.ref.partID])
-    : JSON.stringify(["group", target.groupID])
+  return target.type === "part" ? `part\0${target.ref.messageID}\0${target.ref.partID}` : `group\0${target.groupID}`
 }
 
 /** Whole non-assistant messages have one canonical UI body part. Derived
@@ -52,10 +50,19 @@ export function containsAnchor(
 /** Only mounted parts and actual group headers register. Geometry stays in OpenTUI. */
 export function createTimelineAnchors() {
   const entries = new Map<string, Anchor>()
-  const list = () =>
-    [...entries.values()]
-      .filter((anchor) => !anchor.node.isDestroyed && anchor.node.height > 0)
-      .sort((a, b) => a.node.y - b.node.y)
+  const list = () => {
+    const mounted: Anchor[] = []
+    let sorted = true
+    let lastY: number | undefined
+    for (const anchor of entries.values()) {
+      if (anchor.node.isDestroyed || anchor.node.height <= 0) continue
+      const y = anchor.node.y
+      if (lastY !== undefined && lastY > y) sorted = false
+      lastY = y
+      mounted.push(anchor)
+    }
+    return sorted ? mounted : mounted.sort((a, b) => a.node.y - b.node.y)
+  }
   return {
     register(anchor: Anchor) {
       const key = anchorKey(anchor.target)

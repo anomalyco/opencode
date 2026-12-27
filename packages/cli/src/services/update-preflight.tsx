@@ -3,6 +3,7 @@
 // version-mismatched background service before the TUI attaches.
 import { createCliRenderer, RGBA, TextAttributes, type CliRenderer } from "@opentui/core"
 import { render, useTerminalDimensions } from "@opentui/solid"
+import { resolveFps } from "@opencode/tui/config"
 import { OPENCODE_VERSION } from "../version"
 import "@opencode/tui/component/spinner-renderable"
 import { SPINNER_FRAMES } from "@opencode/tui/component/spinner"
@@ -77,6 +78,7 @@ async function open(from?: string): Promise<Session> {
   const [failure, setFailure] = createSignal("")
   const [animating, setAnimating] = createSignal(true)
   let resolveOutcome: (() => void) | undefined
+  const fps = resolveFps(undefined, process.env.OPENCODE_FPS)
   const renderer = await createCliRenderer({
     stdin: process.stdin,
     useMouse: false,
@@ -85,7 +87,8 @@ async function open(from?: string): Promise<Session> {
     exitOnCtrlC: false,
     screenMode: "split-footer",
     footerHeight: 4,
-    targetFps: 60,
+    targetFps: fps,
+    maxFps: fps,
     useKittyKeyboard: {},
     consoleOptions: {
       keyBindings: [{ name: "y", ctrl: true, action: "copy-selection" }],

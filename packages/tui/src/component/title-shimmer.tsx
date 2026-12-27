@@ -4,6 +4,7 @@ import {
   RGBA,
   TargetChannel,
   TextRenderable,
+  type BufferAccess,
   type RenderContext,
   type TextOptions,
 } from "@opentui/core"
@@ -36,6 +37,89 @@ export class TitleShimmerRenderable extends TextRenderable {
   private previous: OptimizedBuffer | undefined
   private mask = new Float32Array(0)
   private matrix = new Float32Array(16)
+  private targetBuffer: OptimizedBuffer | undefined
+  private wipeCut = 0
+  private readonly clip = { left: 0, top: 0, right: 0, bottom: 0 }
+  private readonly wipePrevious = (cells: BufferAccess) => {
+    const scratch = this.scratch!
+    const previous = this.previous!
+    const clip = this.clip
+    const cut = this.wipeCut
+    // Snapshot slices must also end on whole glyphs; framebuffer clipping alone can split them.
+    for (let row = 0; row < Math.min(this.height, previous.height); row++) {
+      let left = Math.max(cut, clip.left)
+      let right = Math.min(previous.width, clip.right)
+      const offset = row * previous.width
+      while (left < right && (cells.char[offset + left] & CONTINUATION) === CONTINUATION) left++
+      while (right > left && right < previous.width && (cells.char[offset + right] & CONTINUATION) === CONTINUATION)
+        right--
+      if (right > left) scratch.drawFrameBuffer(left, row, previous, left, row, right - left, 1)
+    }
+  }
+  private readonly shadeCells = (cells: BufferAccess) => {
+    const scratch = this.scratch!
+    const buffer = this.targetBuffer!
+    const characters = cells.char
+    let end = 0
+    for (let row = 0; row < this.height; row++) {
+      let column = this.width
+      while (
+        column > 0 &&
+        (characters[row * this.width + column - 1] === 32 || characters[row * this.width + column - 1] === 0)
+      )
+        column--
+      end = Math.max(end, column)
+    }
+    const wipeFront =
+      this.arrival !== undefined && this.previous
+        ? -WIPE_FEATHER +
+          coast(this.arrival / ARRIVAL_DURATION) * (Math.max(end, this.previous.width) + WIPE_FEATHER * 2)
+        : undefined
+    const cut = Math.max(0, Math.min(this.width, Math.round(wipeFront ?? 0)))
+    if (wipeFront !== undefined && this.previous) {
+      scratch.clear(TRANSPARENT)
+      scratch.pushScissorRect(0, 0, cut, this.height)
+      this.drawToBuffer(scratch, 0, 0)
+      scratch.popScissorRect()
+      this.wipeCut = cut
+      this.previous.withBuffers(this.wipePrevious)
+    }
+    scratch.clearScissorRects()
+    if (this.mask.length !== this.width * this.height * 3) this.mask = new Float32Array(this.width * this.height * 3)
+    if (wipeFront === undefined) {
+      if (!this.previous)
+        this.previous = OptimizedBuffer.create(Math.max(1, end), this.height, this._ctx.widthMethod, {
+          owner: this._ctx.nativeScene,
+          respectAlpha: true,
+        })
+      if (this.previous.width !== Math.max(1, end) || this.previous.height !== this.height)
+        this.previous.resize(Math.max(1, end), this.height)
+      this.previous.clear(TRANSPARENT)
+      this.previous.drawFrameBuffer(0, 0, scratch)
+    }
+    const front = -4 + coast(this.elapsed / SHIMMER_DURATION) * ((this.previous?.width ?? end) + 4 + 18)
+    const level = smootherstep(this.blend)
+    let strength = 0
+    for (let cell = 0; cell < characters.length; cell++) {
+      const column = cell % this.width
+      if ((characters[cell] & CONTINUATION) !== CONTINUATION) {
+        const old = wipeFront === undefined || column >= cut
+        let visibility = old ? 1 - 0.6 * level * (1 - intensityAt(column, front, 4, 18)) : 1
+        if (wipeFront !== undefined) {
+          let width = 1
+          while (column + width < this.width && (characters[cell + width] & CONTINUATION) === CONTINUATION) width++
+          const distance = old ? column - wipeFront : wipeFront - (column + width)
+          visibility *= smootherstep(Math.max(0, Math.min(1, distance / WIPE_FEATHER)))
+        }
+        strength = 1 - visibility
+      }
+      this.mask[cell * 3] = column
+      this.mask[cell * 3 + 1] = Math.floor(cell / this.width)
+      this.mask[cell * 3 + 2] = strength
+    }
+    scratch.colorMatrix(this.matrix, this.mask, 1, TargetChannel.FG)
+    buffer.drawFrameBuffer(this.screenX, this.screenY, scratch)
+  }
 
   constructor(ctx: RenderContext, options: TitleShimmerOptions) {
     super(ctx, options)
@@ -139,12 +223,11 @@ export class TitleShimmerRenderable extends TextRenderable {
     // Shade locally, then composite: colorMatrix itself does not respect ancestor scissors.
     this.scratch.clear(TRANSPARENT)
     // OpenTUI's framebuffer compositor can paint a cut wide glyph. Clip the native text draw first.
-    const clip = {
-      left: Math.max(0, -this.screenX),
-      top: Math.max(0, -this.screenY),
-      right: Math.min(this.width, buffer.width - this.screenX),
-      bottom: Math.min(this.height, buffer.height - this.screenY),
-    }
+    const clip = this.clip
+    clip.left = Math.max(0, -this.screenX)
+    clip.top = Math.max(0, -this.screenY)
+    clip.right = Math.min(this.width, buffer.width - this.screenX)
+    clip.bottom = Math.min(this.height, buffer.height - this.screenY)
     for (let parent = this.parent; parent; parent = parent.parent) {
       if (parent.overflow === "visible" || parent.width <= 0 || parent.height <= 0) continue
       const border = parent instanceof BoxRenderable ? parent.border : false
@@ -174,84 +257,9 @@ export class TitleShimmerRenderable extends TextRenderable {
       Math.max(0, clip.bottom - clip.top),
     )
     this.drawToBuffer(this.scratch, 0, 0)
-    const scratch = this.scratch
-    scratch.withBuffers((cells) => {
-      const characters = cells.char
-      let end = 0
-      for (let row = 0; row < this.height; row++) {
-        let column = this.width
-        while (
-          column > 0 &&
-          (characters[row * this.width + column - 1] === 32 || characters[row * this.width + column - 1] === 0)
-        )
-          column--
-        end = Math.max(end, column)
-      }
-      const wipeFront =
-        this.arrival !== undefined && this.previous
-          ? -WIPE_FEATHER +
-            coast(this.arrival / ARRIVAL_DURATION) * (Math.max(end, this.previous.width) + WIPE_FEATHER * 2)
-          : undefined
-      const cut = Math.max(0, Math.min(this.width, Math.round(wipeFront ?? 0)))
-      if (wipeFront !== undefined && this.previous) {
-        scratch.clear(TRANSPARENT)
-        scratch.pushScissorRect(0, 0, cut, this.height)
-        this.drawToBuffer(scratch, 0, 0)
-        scratch.popScissorRect()
-        const previous = this.previous
-        previous.withBuffers((cells) => {
-          // Snapshot slices must also end on whole glyphs; framebuffer clipping alone can split them.
-          for (let row = 0; row < Math.min(this.height, previous.height); row++) {
-            let left = Math.max(cut, clip.left)
-            let right = Math.min(previous.width, clip.right)
-            const offset = row * previous.width
-            while (left < right && (cells.char[offset + left] & CONTINUATION) === CONTINUATION) left++
-            while (
-              right > left &&
-              right < previous.width &&
-              (cells.char[offset + right] & CONTINUATION) === CONTINUATION
-            )
-              right--
-            if (right > left) scratch.drawFrameBuffer(left, row, previous, left, row, right - left, 1)
-          }
-        })
-      }
-      scratch.clearScissorRects()
-      if (this.mask.length !== this.width * this.height * 3) this.mask = new Float32Array(this.width * this.height * 3)
-      if (wipeFront === undefined) {
-        if (!this.previous)
-          this.previous = OptimizedBuffer.create(Math.max(1, end), this.height, this._ctx.widthMethod, {
-            owner: this._ctx.nativeScene,
-            respectAlpha: true,
-          })
-        if (this.previous.width !== Math.max(1, end) || this.previous.height !== this.height)
-          this.previous.resize(Math.max(1, end), this.height)
-        this.previous.clear(TRANSPARENT)
-        this.previous.drawFrameBuffer(0, 0, scratch)
-      }
-      const front = -4 + coast(this.elapsed / SHIMMER_DURATION) * ((this.previous?.width ?? end) + 4 + 18)
-      const level = smootherstep(this.blend)
-      let strength = 0
-      for (let cell = 0; cell < characters.length; cell++) {
-        const column = cell % this.width
-        if ((characters[cell] & CONTINUATION) !== CONTINUATION) {
-          const old = wipeFront === undefined || column >= cut
-          let visibility = old ? 1 - 0.6 * level * (1 - intensityAt(column, front, 4, 18)) : 1
-          if (wipeFront !== undefined) {
-            let width = 1
-            while (column + width < this.width && (characters[cell + width] & CONTINUATION) === CONTINUATION) width++
-            const distance = old ? column - wipeFront : wipeFront - (column + width)
-            visibility *= smootherstep(Math.max(0, Math.min(1, distance / WIPE_FEATHER)))
-          }
-          strength = 1 - visibility
-        }
-        this.mask[cell * 3] = column
-        this.mask[cell * 3 + 1] = Math.floor(cell / this.width)
-        this.mask[cell * 3 + 2] = strength
-      }
-      scratch.colorMatrix(this.matrix, this.mask, 1, TargetChannel.FG)
-      buffer.drawFrameBuffer(this.screenX, this.screenY, scratch)
-    })
+    this.targetBuffer = buffer
+    this.scratch.withBuffers(this.shadeCells)
+    this.targetBuffer = undefined
   }
 
   protected override destroySelf() {

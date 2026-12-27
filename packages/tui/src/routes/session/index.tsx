@@ -133,7 +133,7 @@ import { useArgs } from "../../context/args"
 import { withTimestampedFallback } from "@opencode/util/session-title-fallback"
 import { SessionTurn } from "@opencode/util/session-turn"
 import { TextBoundary } from "@opencode/util/text-boundary"
-import { useSessionTabs, type ScrollAnchor } from "../../context/session-tabs"
+import { useSessionTabs } from "../../context/session-tabs"
 import { createSingleFlight } from "../../util/single-flight"
 import { createDelayedPresence } from "../../util/delayed-presence"
 import { SessionLocationMissing } from "./location-missing"
@@ -631,7 +631,7 @@ export function Session(props: {
   }
   function updateAwayFromBottom() {
     const preserveWindow = revealingOlderRows || revealingNewerRows || !!ensureAllRowsPending || !!firstJump()
-    if (isAwayFromBottom()) setHiddenRows((current) => current ?? hidden())
+    if (hiddenRows() === undefined && isAwayFromBottom()) setHiddenRows(hidden())
     if (awayTimer) clearTimeout(awayTimer)
     awayTimer = setTimeout(() => {
       awayTimer = undefined
@@ -642,39 +642,46 @@ export function Session(props: {
         if (!renderer.getSelection()) setHiddenRows(undefined)
         scroll.stickyScroll = true
       }
-      saveScrollAnchor()
+      saveScrollAnchor(false, away)
     })
   }
-  function saveScrollAnchor(unmounting = false) {
+  function saveScrollAnchor(unmounting = false, away = isAwayFromBottom()) {
     // Initial layout must not overwrite the saved position before synchronization restores it.
     if (!restored) return
     const mounted = anchors.list()
     // Solid disposes child registrations before the route's cleanup. Keep the
     // last scroll-event anchor once those children have gone away.
     if (unmounting && !mounted.length) return
-    if (!isAwayFromBottom()) {
+    if (!away) {
       sessionTabs.setScrollAnchor(sessionID, undefined)
       return
     }
-    let first: ScrollAnchor | undefined
-    let anchor: ScrollAnchor | undefined
+    let chosen: (typeof mounted)[number] | undefined
+    let chosenY = 0
+    const viewportY = scroll.viewport.y
     for (const child of mounted) {
-      const item = {
-        target: child.target,
-        screenY: child.node.y - scroll.viewport.y,
-        slack: navigationSlack() > 0,
-      }
-      first ??= item
+      const screenY = child.node.y - viewportY
+      if (screenY > 1) continue
       const inset =
-        item.target.type === "group" ||
-        data.session.message.get(sessionID, item.target.ref.messageID)?.type === "assistant"
+        child.target.type === "group" ||
+        data.session.message.get(sessionID, child.target.ref.messageID)?.type === "assistant"
           ? 1
           : 0
-      if (item.screenY <= inset && (!anchor || item.screenY > anchor.screenY)) anchor = item
+      if (screenY <= inset && (!chosen || screenY > chosenY)) {
+        chosen = child
+        chosenY = screenY
+      }
     }
-    anchor ??= first
-    if (anchor) sessionTabs.setScrollAnchor(sessionID, anchor)
-    else sessionTabs.setScrollAnchor(sessionID, undefined)
+    const target = chosen ?? mounted[0]
+    if (target) {
+      sessionTabs.setScrollAnchor(sessionID, {
+        target: target.target,
+        screenY: chosen ? chosenY : target.node.y - viewportY,
+        slack: navigationSlack() > 0,
+      })
+      return
+    }
+    sessionTabs.setScrollAnchor(sessionID, undefined)
   }
   function restoreScrollPosition() {
     const anchor = sessionTabs.scrollAnchor(sessionID)
@@ -2661,6 +2668,7 @@ function CompactionBody(props: { messageID: string; content: string; streaming: 
   const links = useSessionLinks()
   const math = useInlineMath()
   const find = useFindHighlight(() => ({ messageID: props.messageID, partID: "message", text: props.content }))
+  const tableOptions = createMemo(() => ({ style: "grid" as const, cellPaddingX: 1, borderColor: theme.border.base }))
   return (
     <box visible={props.visible} paddingTop={1} paddingLeft={3}>
       <markdown
@@ -2673,7 +2681,7 @@ function CompactionBody(props: { messageID: string; content: string; streaming: 
         renderBlock={plugins.markdown()}
         streaming={props.streaming}
         content={props.content}
-        tableOptions={{ style: "grid", cellPaddingX: 1, borderColor: theme.border.base }}
+        tableOptions={tableOptions()}
         conceal={ctx.markdownMode() === "rendered"}
         fg={theme.markdown.text}
         bg={theme.background.base}

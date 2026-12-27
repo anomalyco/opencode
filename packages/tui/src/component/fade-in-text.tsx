@@ -21,6 +21,16 @@ class FadeInTextRenderable extends MaskedTextRenderable {
   private _sweepOffset = 0
   private _sweepWidth: number | undefined
   private elapsed = 0
+  private shadeEnd = -1
+  private shadeFront = 0
+  private readonly shadeColumn = (end: number, column: number) => {
+    if (end !== this.shadeEnd) {
+      this.shadeEnd = end
+      const progress = this.elapsed / DURATION
+      this.shadeFront = -FEATHER + coast(progress) * ((this._sweepWidth ?? end) + FEATHER * 2)
+    }
+    return 1 - smootherstep(clamp((this.shadeFront - (this._sweepOffset + column)) / FEATHER))
+  }
 
   constructor(ctx: RenderContext, options: FadeInTextOptions) {
     super(ctx, options)
@@ -75,11 +85,8 @@ class FadeInTextRenderable extends MaskedTextRenderable {
   protected override renderSelf(buffer: OptimizedBuffer) {
     if (!this._enabled || this.elapsed >= DURATION) return super.renderSelf(buffer)
     if (!this.visible || this.isDestroyed || !Number.isFinite(this.width) || this.width <= 0 || this.height <= 0) return
-    this.renderMasked(buffer, 1, (end) => {
-      const progress = this.elapsed / DURATION
-      const front = -FEATHER + coast(progress) * ((this._sweepWidth ?? end) + FEATHER * 2)
-      return (column) => 1 - smootherstep(clamp((front - (this._sweepOffset + column)) / FEATHER))
-    })
+    this.shadeEnd = -1
+    this.renderMasked(buffer, 1, this.shadeColumn)
   }
 }
 

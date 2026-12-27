@@ -61,6 +61,19 @@ export type DiffSource = Schema.Schema.Type<typeof DiffSource>
 export const CopyMode = Schema.Literals(["manual", "select", "primary", "both"])
 export type CopyMode = Schema.Schema.Type<typeof CopyMode>
 
+export const DefaultFps = 144
+export const MaxFps = 240
+
+export function resolveFps(configured?: number, environment?: string) {
+  const valid = (fps: number) => Number.isInteger(fps) && fps > 0 && fps <= MaxFps
+  const value = environment?.trim()
+  if (value && /^\d+$/.test(value)) {
+    const fps = Number(value)
+    if (valid(fps)) return fps
+  }
+  return configured !== undefined && valid(configured) ? configured : DefaultFps
+}
+
 export function copyMode(config: Pick<Info, "terminal">): CopyMode {
   if (config.terminal?.copy) return config.terminal.copy
   if (process.platform === "win32") return "manual"
@@ -144,6 +157,9 @@ export const Info = Schema.Struct({
       copy: Schema.optional(CopyMode).annotate({
         description:
           "Copy text manually, or on selection to the clipboard ('select'), the primary selection for middle-click paste ('primary'), or both",
+      }),
+      fps: Schema.optional(Schema.Int.check(Schema.isGreaterThan(0), Schema.isLessThanOrEqualTo(MaxFps))).annotate({
+        description: `Maximum renderer frames per second (1-${MaxFps}, default ${DefaultFps})`,
       }),
     }),
   ).annotate({ description: "Terminal integration settings" }),
@@ -273,7 +289,11 @@ export const Info = Schema.Struct({
 })
 export type Info = Schema.Schema.Type<typeof Info>
 
-export type Resolved = Omit<Info, "attention" | "cursor" | "keybinds" | "leader" | "mouse" | "session" | "tabs"> & {
+export type Resolved = Omit<
+  Info,
+  "attention" | "cursor" | "keybinds" | "leader" | "mouse" | "session" | "tabs" | "terminal"
+> & {
+  terminal: NonNullable<Info["terminal"]> & { fps: number }
   attention: {
     notifications: boolean
     sound: boolean
@@ -321,6 +341,10 @@ export function resolve(
 
   return {
     ...input,
+    terminal: {
+      ...input.terminal,
+      fps: resolveFps(input.terminal?.fps, environment.OPENCODE_FPS),
+    },
     attention: {
       notifications: input.attention?.notifications ?? false,
       sound: input.attention?.sound ?? false,

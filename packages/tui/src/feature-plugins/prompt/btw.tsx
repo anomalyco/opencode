@@ -100,6 +100,7 @@ export function Answer(props: {
   const config = useConfig().data
   const dimensions = useTerminalDimensions()
   const maxHeight = createMemo(() => Math.max(8, Math.floor(dimensions().height * 0.6)))
+  const tableOptions = createMemo(() => ({ style: "grid" as const, cellPaddingX: 1, borderColor: overlay.border.base }))
   const [copied, setCopied] = createSignal(false)
   let scroll: ScrollBoxRenderable | undefined
 
@@ -179,7 +180,7 @@ export function Answer(props: {
               renderBlock={props.markdown()}
               content={props.answer}
               conceal
-              tableOptions={{ style: "grid", cellPaddingX: 1, borderColor: overlay.border.base }}
+              tableOptions={tableOptions()}
               fg={overlay.markdown.text}
               bg={overlay.background.raised.high}
             />

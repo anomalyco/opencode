@@ -61,6 +61,22 @@ test("mounted headers and parts are independent targets with current geometry", 
   expect(anchors.get(group)?.node).toBe(header)
 })
 
+test("list skips unmounted nodes and orders current geometry", () => {
+  const anchors = createTimelineAnchors()
+  const target = (id: string): AnchorTarget => ({ type: "part", ref: { messageID: id, partID: "text:0" } })
+  const later = { y: 10, height: 1, isDestroyed: false }
+  const earlier = { y: 2, height: 1, isDestroyed: false }
+  const hidden = { y: 5, height: 0, isDestroyed: false }
+  const destroyed = { y: 1, height: 1, isDestroyed: true }
+  anchors.register({ target: target("later"), node: later })
+  anchors.register({ target: target("earlier"), node: earlier })
+  anchors.register({ target: target("hidden"), node: hidden })
+  anchors.register({ target: target("destroyed"), node: destroyed })
+  expect(anchors.list().map((anchor) => anchor.node)).toEqual([earlier, later])
+  later.y = -3
+  expect(anchors.list().map((anchor) => anchor.node)).toEqual([later, earlier])
+})
+
 test("cleanup cannot remove a replacement registration", () => {
   const anchors = createTimelineAnchors()
   const target: AnchorTarget = { type: "part", ref: { messageID: "a", partID: "text:0" } }

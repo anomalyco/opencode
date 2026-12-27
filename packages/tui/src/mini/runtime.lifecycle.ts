@@ -19,6 +19,7 @@ import {
 import { isFallbackTitle } from "@opencode/util/session-title-fallback"
 import { createSignal } from "solid-js"
 import { setTerminalTitle } from "../util/renderer"
+import { resolveFps } from "../config"
 import { monoSnapshot } from "./mono"
 import { entrySplash, exitSplash } from "./splash"
 import { resolveRunTheme } from "./theme"
@@ -158,10 +159,11 @@ export async function createRuntimeLifecycle(input: LifecycleInput): Promise<Lif
   const tuiConfig = await input.tuiConfig
   const miniSettings = resolveMiniSettings(tuiConfig)
   const mono = miniSettings.mono
+  const fps = resolveFps(tuiConfig.terminal?.fps, process.env.OPENCODE_FPS)
   const renderer = await createCliRenderer({
     stdin: input.host.terminal.stdin,
-    targetFps: 30,
-    maxFps: 60,
+    targetFps: fps,
+    maxFps: fps,
     useMouse: false,
     autoFocus: false,
     openConsoleOnError: false,

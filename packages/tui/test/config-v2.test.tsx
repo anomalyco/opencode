@@ -155,6 +155,30 @@ test("validates terminal copy behavior", () => {
   expect(setting?.default).toBe(copyMode({}))
 })
 
+test("validates terminal FPS and resolves it from config and OPENCODE_FPS", () => {
+  for (const fps of [1, 60, 144, 240]) {
+    expect(decodeInfo({ terminal: { fps } })).toEqual({ terminal: { fps } })
+  }
+  for (const fps of [0, -1, 1.5, 241]) {
+    expect(() => decodeInfo({ terminal: { fps } })).toThrow()
+  }
+
+  expect(resolve({}, { terminalSuspend: true, environment: {} }).terminal.fps).toBe(144)
+  expect(resolve({ terminal: { fps: 60 } }, { terminalSuspend: true, environment: {} }).terminal.fps).toBe(60)
+  expect(
+    resolve({ terminal: { fps: 60 } }, { terminalSuspend: true, environment: { OPENCODE_FPS: "120" } }).terminal.fps,
+  ).toBe(120)
+  expect(
+    resolve({ terminal: { fps: 60 } }, { terminalSuspend: true, environment: { OPENCODE_FPS: " 90 " } }).terminal.fps,
+  ).toBe(90)
+  for (const value of ["invalid", "0", "241", "1.5", "-60"]) {
+    expect(
+      resolve({ terminal: { fps: 60 } }, { terminalSuspend: true, environment: { OPENCODE_FPS: value } }).terminal.fps,
+    ).toBe(60)
+    expect(resolve({}, { terminalSuspend: true, environment: { OPENCODE_FPS: value } }).terminal.fps).toBe(144)
+  }
+})
+
 test("uses command IDs as keybind keys", () => {
   const config = resolve({ keybinds: { "session.list": "ctrl+l" } }, { terminalSuspend: true })
 
