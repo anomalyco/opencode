@@ -93,15 +93,27 @@ pub(crate) fn open_impl(host: &mut dyn TerminalSurfaceHost, wk: &str, tid: &str,
             ContextMenuEntry::Item { id: "clear", label: t!("common.clear"), enabled: !alt_screen },
         ],
     };
+    if host.terminal_untracked().focus_claim.is_pending() {
+        drop(host.terminal_mut().focus_claim.step(crate::FocusClaimEvent::Poll));
+    }
     let (wk, tid) = (wk.to_owned(), tid.to_owned());
     host.open_context_menu(
         spec,
         press,
         tx,
         Box::new(move |host, pick, tx| match pick {
-            Some("copy") => dispatch_action(host, &wk, &tid, MenuCoreAction::Copy, tx),
-            Some("paste") => host.read_clipboard_for_paste(wk, tid, tx),
-            Some("select-all") => dispatch_action(host, &wk, &tid, MenuCoreAction::SelectAll, tx),
+            Some("copy") => {
+                dispatch_action(host, &wk, &tid, MenuCoreAction::Copy, tx);
+                tx.focus(crate::grid::SCREEN_KEY, tx.by_keys());
+            }
+            Some("paste") => {
+                host.read_clipboard_for_paste(wk, tid, tx);
+                tx.focus(crate::grid::SCREEN_KEY, tx.by_keys());
+            }
+            Some("select-all") => {
+                dispatch_action(host, &wk, &tid, MenuCoreAction::SelectAll, tx);
+                tx.focus(crate::grid::SCREEN_KEY, tx.by_keys());
+            }
             Some("find") => find::open_impl(host, &wk, &tid),
             Some("quote") => {
                 #[cfg(target_arch = "wasm32")]
@@ -114,7 +126,10 @@ pub(crate) fn open_impl(host: &mut dyn TerminalSurfaceHost, wk: &str, tid: &str,
             }
             // Clear the visible primary screen (keeping the active prompt row) and scrollback;
             // disabled and ignored on the alternate screen so full-screen programs stay intact.
-            Some("clear") => dispatch_action(host, &wk, &tid, MenuCoreAction::ClearScreen, tx),
+            Some("clear") => {
+                dispatch_action(host, &wk, &tid, MenuCoreAction::ClearScreen, tx);
+                tx.focus(crate::grid::SCREEN_KEY, tx.by_keys());
+            }
             _ => {}
         }),
     );
