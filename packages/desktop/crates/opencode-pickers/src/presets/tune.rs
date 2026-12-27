@@ -36,8 +36,8 @@ fn tune_bar_frame(p: &Pal, levels: Option<El>, speed: Option<El>) -> El {
                 .key("model-presets-tune")
                 .w_full()
                 .px(12.0)
-                .pt(10.0)
-                .pb(12.0)
+                .pt(8.0)
+                .pb(10.0)
                 .gap(8.0)
                 .items_end()
                 .child(levels.unwrap_or_else(spacer))
@@ -49,7 +49,7 @@ pub(super) fn tune_bar<S: PickerHost>(s: &S, p: &Pal, row_item: &Row<'_>, offere
     let levels = effort_scale(row_item.model.effort_levels());
     let effort_drag = s.pickers().preset_menu.effort_drag;
     let slider = (!levels.is_empty()).then(|| {
-        effort_slider::<S>(p, &row_item.model.name, levels, row_item.preset.variant.as_deref(), effort_drag)
+        effort_slider::<S>(p, levels, row_item.preset.variant.as_deref(), effort_drag)
     });
     tune_bar_frame(
         p,
