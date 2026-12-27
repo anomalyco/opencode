@@ -119,6 +119,7 @@ pub(crate) fn on_rune_field_menu(s: &mut App, req: rune::FieldMenuRequest, tx: &
 
 fn on_rune_field_menu_impl(s: &mut App, req: rune::FieldMenuRequest, tx: &mut rune::Tx) {
     let menu = menu_from_rune_popup(req.menu(), 0.0);
+    let menu = if opencode_ui::style::touch_controls() && !tx.by_keys() { menu.keep_focus() } else { menu };
     let anchor = PopupAnchor::Point(req.point().x, req.point().y);
     let seq = s.kernel.slots.untracked(&FALLBACK_SEQ).field.wrapping_add(1).max(1);
     s.kernel.slots.get_mut(&FALLBACK_SEQ).field = seq;

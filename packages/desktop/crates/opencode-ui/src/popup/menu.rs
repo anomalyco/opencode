@@ -341,6 +341,8 @@ pub struct Menu {
     pub(super) side: Side,
     /// Remembers the field focused as it opens, for its Edit items (`windows-menu.tsx`).
     pub(super) remembers_focus: bool,
+    /// Leaves focus on the active field while open (touch text-field menus keep the soft keyboard).
+    pub(super) keep_focus: bool,
     /// Its distance from the element it opens beside (Kobalte's `gutter`), when not the default.
     pub(super) gap: Option<f32>,
     /// Its rows' start padding, when not the look's (`.settings-server-switcher-menu`'s 8).
@@ -390,6 +392,7 @@ impl Menu {
             look: Look::Menu,
             side: Side::Bottom,
             remembers_focus: false,
+            keep_focus: false,
             gap: None,
             item_inset: None,
             item_end: None,
@@ -623,6 +626,13 @@ impl Menu {
     /// reach it, as Desktop's app menu puts focus back before it runs them (`windows-menu.tsx:50-70`).
     pub fn remembers_focus(mut self) -> Menu {
         self.remembers_focus = true;
+        self
+    }
+
+    /// Opens without moving focus away from the active text field, keeping the soft keyboard and
+    /// selection intact on touch devices.
+    pub fn keep_focus(mut self) -> Menu {
+        self.keep_focus = true;
         self
     }
 
