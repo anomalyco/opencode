@@ -1,9 +1,9 @@
 import { describe, expect } from "bun:test"
 import { $ } from "bun"
-import { eq } from "drizzle-orm"
+import { eq, sql } from "drizzle-orm"
 import fs from "fs/promises"
 import path from "path"
-import { Duration, Effect, Fiber, Layer, PlatformError, Sink, Stream } from "effect"
+import { Duration, Effect, Fiber, Layer, PlatformError, Schema, Sink, Stream } from "effect"
 import { ChildProcessSpawner } from "effect/process"
 import { ExitCode, makeHandle, ProcessId } from "effect/process/ChildProcessSpawner"
 import { TestClock } from "effect/testing"
@@ -80,6 +80,34 @@ describe("Project.list", () => {
           time: { created: 2, updated: 2, active: 3 },
           sandboxes: [],
         },
+      ])
+    }),
+  )
+
+  it.effect("lists a project whose stored commands are a legacy array", () =>
+    Effect.gen(function* () {
+      const db = (yield* Database.Service).db
+      const project = yield* Project.Service
+      yield* db
+        .insert(ProjectTable)
+        .values([
+          { id: Project.ID.make("legacy"), worktree: abs("/legacy"), sandboxes: [], time_active: 2 },
+          {
+            id: Project.ID.make("current"),
+            worktree: abs("/current"),
+            sandboxes: [],
+            commands: { start: "bun dev" },
+            time_active: 1,
+          },
+        ])
+        .run()
+      yield* db.run(sql`UPDATE project SET commands = '[]' WHERE id = 'legacy'`)
+
+      // Encoding is what `GET /api/project` does with the list.
+      const encoded = yield* Schema.encodeEffect(Schema.Array(Project.Info))(yield* project.list())
+      expect(encoded.map((item) => [item.id, item.commands])).toEqual([
+        [Project.ID.make("legacy"), undefined],
+        [Project.ID.make("current"), { start: "bun dev" }],
       ])
     }),
   )

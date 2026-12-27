@@ -172,6 +172,11 @@ export interface Interface {
 
 export class Service extends Context.Service<Service, Interface>()("@opencode/Project") {}
 
+const decodeCommands = Schema.decodeUnknownOption(Info.fields.commands)
+
+// The V1 import copies this value unchecked. One that doesn't fit, such as `[]`, is treated as no commands.
+export const storedCommands = (value: unknown) => Option.getOrUndefined(decodeCommands(value))
+
 function fromRow(row: typeof ProjectTable.$inferSelect): Info {
   const icon =
     row.icon_url || row.icon_url_override || row.icon_color
@@ -187,7 +192,7 @@ function fromRow(row: typeof ProjectTable.$inferSelect): Info {
     vcs: row.vcs ?? undefined,
     name: row.name ?? undefined,
     icon,
-    commands: row.commands ?? undefined,
+    commands: storedCommands(row.commands),
     time: {
       created: row.time_created,
       updated: row.time_updated,
