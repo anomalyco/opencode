@@ -517,6 +517,10 @@ impl LanguageProtocol for AzureResponsesProtocol {
         OpenAiResponsesProtocol.supports_async_tools()
     }
 
+    fn supports_namespaces(&self) -> bool {
+        OpenAiResponsesProtocol.supports_namespaces()
+    }
+
     fn tool_update_kinds(&self) -> &'static [ToolUpdateKind] {
         OpenAiResponsesProtocol.tool_update_kinds()
     }

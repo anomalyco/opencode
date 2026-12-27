@@ -22,7 +22,7 @@ use crate::protocols::prepare::{
     apply_cache_policy, apply_effort_updates, dedupe_request_tools, normalize_tool_history,
     plan_tool_updates, tools_update,
 };
-use crate::protocols::shared::{join_url, project_tool_schemas};
+use crate::protocols::shared::{flatten_request, join_url, project_tool_schemas};
 use crate::schema::events::{
     CompactionCheckpointResponse, CompactionMechanism, CompactionResponse, EventStream,
     StreamEvent, TextResponse, UsageCost, UsageCostSource,
@@ -285,7 +285,7 @@ impl Client {
                     resolved.model.provider(),
                     resolved.model.api().name()
                 );
-                let stream = require_terminal_event(custom(resolved)?, route);
+                let stream = require_terminal_event(custom(flatten_request(&resolved))?, route);
                 Ok(price_stream(stream, pricing))
             }
             ApiImpl::Language(protocol) => {
@@ -1412,7 +1412,11 @@ fn compile_language_request(
             .map(|(k, v)| (k.clone(), v.clone())),
     );
 
-    let mut body = protocol.encode_request(&resolved)?;
+    let mut body = if protocol.supports_namespaces() {
+        protocol.encode_request(&resolved)?
+    } else {
+        protocol.encode_request(&flatten_request(&resolved))?
+    };
 
     merged_http.merge_body_into(&mut body)?;
 
@@ -2945,5 +2949,278 @@ mod tests {
             .expect("remove-only Message::tools should succeed");
         assert_eq!(out, "");
         assert_eq!(calls.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn flattens_namespaced_tools_history_and_choice_on_flat_protocols() {
+        use crate::schema::messages::{AssistantMessage, ToolCallPart, ToolResultPart};
+        use crate::schema::tools::{ToolDefinition, ToolNamespace};
+
+        let mut apis: Vec<(&str, Api)> = Vec::new();
+        #[cfg(proto_anthropic_messages)]
+        apis.push(("anthropic", crate::protocols::anthropic_messages::api()));
+        #[cfg(feature = "amazon-bedrock")]
+        apis.push(("bedrock", crate::protocols::bedrock_converse::api()));
+        #[cfg(feature = "cohere")]
+        apis.push(("cohere", crate::protocols::cohere_chat::api()));
+        #[cfg(feature = "google")]
+        {
+            apis.push(("gemini", crate::protocols::gemini::api()));
+            apis.push((
+                "google-interactions",
+                crate::protocols::google_interactions::api(),
+            ));
+        }
+        #[cfg(any(feature = "mistral", feature = "google-vertex"))]
+        apis.push(("mistral", crate::protocols::mistral_chat::api()));
+        #[cfg(proto_openai_chat)]
+        apis.push(("openai-chat", crate::protocols::openai_chat::api()));
+        #[cfg(proto_open_responses)]
+        apis.push(("open-responses", crate::protocols::open_responses::api()));
+
+        let make_req = |model: crate::provider::Model| {
+            Request::messages(
+                model,
+                vec![
+                    Message::user("Look up a customer"),
+                    Message::assistant(AssistantMessage::new(vec![
+                        AssistantContentPart::ToolCall(
+                            ToolCallPart::new("call_1", "lookup", serde_json::json!({}))
+                                .namespace("crm"),
+                        ),
+                    ])),
+                    Message::tool(
+                        ToolResultPart::new("call_1", "lookup", ToolResultValue::text("Ada"))
+                            .namespace("crm"),
+                    ),
+                    Message::user("Again"),
+                ],
+            )
+            .tools([ToolNamespace::new(
+                "crm",
+                [ToolDefinition::new(
+                    "lookup",
+                    "Look up",
+                    serde_json::json!({}),
+                )],
+            )
+            .description("CRM tools")])
+            .tool_choice(ToolChoice::tool("crm.lookup"))
+        };
+
+        for (label, api) in apis {
+            let model = Provider::builder("custom")
+                .base_url("https://example.invalid/v1")
+                .auth(crate::provider::AuthSource::None)
+                .api(api)
+                .build()
+                .unwrap()
+                .try_model("test-model")
+                .unwrap();
+            let compiled = compile_request_standalone(&make_req(model))
+                .unwrap_or_else(|err| panic!("{label} failed to compile: {err}"));
+            let json = serde_json::to_string(&compiled.body).unwrap();
+            assert!(json.contains("crm_lookup"), "{label}: {json}");
+            assert!(!json.contains("crm.lookup"), "{label}: {json}");
+            assert!(!json.contains("\"name\":\"lookup\""), "{label}: {json}");
+            assert!(!json.contains("\"namespace\":\"crm\""), "{label}: {json}");
+        }
+
+        // OpenAI Responses (and Azure wrapping it) keep native namespaces.
+        #[cfg(feature = "openai-responses")]
+        {
+            let model = Provider::builder("openai")
+                .base_url("https://example.invalid/v1")
+                .auth(crate::provider::AuthSource::None)
+                .api(crate::protocols::openai_responses::api())
+                .build()
+                .unwrap()
+                .try_model("gpt-5")
+                .unwrap();
+            let compiled = compile_request_standalone(&make_req(model)).unwrap();
+            assert_eq!(compiled.body["tools"][0]["type"], "namespace");
+            let json = serde_json::to_string(&compiled.body).unwrap();
+            assert!(json.contains("\"namespace\":\"crm\""), "{json}");
+        }
+        #[cfg(feature = "azure")]
+        {
+            let model = crate::providers::Azure::resource("demo")
+                .api_key("unused")
+                .build()
+                .unwrap()
+                .responses("gpt-5");
+            let compiled = compile_request_standalone(&make_req(model)).unwrap();
+            assert_eq!(compiled.body["tools"][0]["type"], "namespace");
+            let json = serde_json::to_string(&compiled.body).unwrap();
+            assert!(json.contains("\"namespace\":\"crm\""), "{json}");
+        }
+    }
+
+    #[cfg(proto_openai_chat)]
+    #[test]
+    fn flattens_forced_choice_only_when_it_names_a_namespaced_tool() {
+        use crate::schema::tools::{ToolDefinition, ToolNamespace};
+
+        let model = Provider::builder("openai")
+            .base_url("https://example.invalid/v1")
+            .auth(crate::provider::AuthSource::None)
+            .api(crate::protocols::openai_chat::api())
+            .build()
+            .unwrap()
+            .try_model("gpt-4o-mini")
+            .unwrap();
+        let choose = |name: &str| {
+            compile_request_standalone(
+                &Request::prompt(model.clone(), "Hi")
+                    .tools([
+                        ToolEntry::from(ToolDefinition::new(
+                            "foo_bar",
+                            "Top level",
+                            serde_json::json!({}),
+                        )),
+                        ToolEntry::from(
+                            ToolNamespace::new(
+                                "crm",
+                                [ToolDefinition::new(
+                                    "customer.lookup",
+                                    "Look up",
+                                    serde_json::json!({}),
+                                )],
+                            )
+                            .description("CRM tools"),
+                        ),
+                    ])
+                    .tool_choice(ToolChoice::tool(name)),
+            )
+        };
+
+        let compiled = choose("crm.customer.lookup").unwrap();
+        assert_eq!(
+            compiled.body["tool_choice"],
+            serde_json::json!({
+                "type": "function",
+                "function": { "name": "crm_customer.lookup" },
+            })
+        );
+
+        let err = choose("foo.bar").expect_err("unknown dotted name must fail");
+        assert!(matches!(err.reason(), AiErrorReason::InvalidRequest { .. }));
+        assert_eq!(
+            err.message(),
+            "Tool choice names \"foo.bar\", which is not one of the request's tools"
+        );
+    }
+
+    #[cfg(proto_anthropic_messages)]
+    #[test]
+    fn flattens_forced_choice_and_removals_for_tool_update_namespace() {
+        use crate::provider::ModelDefinition;
+        use crate::schema::options::{Capabilities, ToolUpdateKind};
+        use crate::schema::tools::{ToolChanges, ToolDefinition, ToolNamespace};
+
+        let model = Provider::builder("anthropic")
+            .base_url("https://api.anthropic.test/v1")
+            .auth(crate::provider::AuthSource::None)
+            .api(crate::protocols::anthropic_messages::api())
+            .build()
+            .unwrap()
+            .try_model_with(
+                "claude-opus-5",
+                ModelDefinition::default().capabilities(Capabilities {
+                    tool_updates: Some(vec![
+                        ToolUpdateKind::Add,
+                        ToolUpdateKind::Remove,
+                        ToolUpdateKind::Replace,
+                    ]),
+                    ..Capabilities::default()
+                }),
+            )
+            .unwrap();
+        let def = |name: &str| ToolDefinition::new(name, name, serde_json::json!({}));
+        let compiled = compile_request_standalone(
+            &Request::messages(
+                model,
+                vec![
+                    Message::user("Hi"),
+                    Message::tools(
+                        ToolChanges::new()
+                            .add([ToolNamespace::new("crm", [def("lookup"), def("delete")])]),
+                    ),
+                    Message::user("Drop delete"),
+                    Message::tools(
+                        ToolChanges::new().add([ToolNamespace::new("crm", [def("lookup")])]),
+                    ),
+                    Message::user("Look up a customer"),
+                ],
+            )
+            .tool_choice(ToolChoice::tool("crm.lookup")),
+        )
+        .unwrap();
+        assert_eq!(
+            compiled.body["tool_choice"],
+            serde_json::json!({ "type": "tool", "name": "crm_lookup" })
+        );
+        let json = serde_json::to_string(&compiled.body).unwrap();
+        assert!(json.contains("\"type\":\"tool_removal\""), "{json}");
+        assert!(json.contains("\"name\":\"crm_delete\""), "{json}");
+    }
+
+    #[tokio::test]
+    async fn custom_language_flattens_namespaced_tools() {
+        use std::sync::Mutex;
+
+        use crate::schema::messages::{AssistantMessage, ToolCallPart, ToolResultPart};
+        use crate::schema::tools::{ToolDefinition, ToolNamespace};
+
+        let seen: Arc<Mutex<Option<Request>>> = Arc::new(Mutex::new(None));
+        let seen_clone = seen.clone();
+        let model = Provider::builder("custom")
+            .api(Api::custom_language("capture", move |req| {
+                *seen_clone.lock().unwrap() = Some(req);
+                Ok(EventStream::new(futures_util::stream::iter([Ok(
+                    finish_event(),
+                )])))
+            }))
+            .build()
+            .unwrap()
+            .try_model("m")
+            .unwrap();
+
+        let req = Request::messages(
+            model,
+            vec![
+                Message::user("hi"),
+                Message::assistant(AssistantMessage::new(vec![AssistantContentPart::ToolCall(
+                    ToolCallPart::new("c1", "lookup", serde_json::json!({})).namespace("crm"),
+                )])),
+                Message::tool(
+                    ToolResultPart::new("c1", "lookup", ToolResultValue::text("ok"))
+                        .namespace("crm"),
+                ),
+            ],
+        )
+        .tools([ToolNamespace::new(
+            "crm",
+            [ToolDefinition::new(
+                "lookup",
+                "Look up",
+                serde_json::json!({}),
+            )],
+        )])
+        .tool_choice(ToolChoice::tool("crm.lookup"));
+
+        Client::default().generate(req).await.unwrap();
+        let got = seen.lock().unwrap().take().expect("custom API called");
+        assert_eq!(got.tools.len(), 1);
+        assert_eq!(got.tools[0].name(), "crm_lookup");
+        assert_eq!(got.tool_choice, Some(ToolChoice::tool("crm_lookup")));
+        let Message::Assistant(a) = &got.messages[1] else {
+            panic!("expected assistant message");
+        };
+        let AssistantContentPart::ToolCall(call) = &a.content[0] else {
+            panic!("expected tool call");
+        };
+        assert_eq!(call.name, "crm_lookup");
+        assert_eq!(call.namespace, None);
     }
 }

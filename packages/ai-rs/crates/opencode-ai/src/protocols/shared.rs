@@ -1,12 +1,6 @@
 //! Pure protocol helpers shared across all wire API implementations.
 
-#[cfg(any(
-    feature = "mistral",
-    feature = "google-vertex",
-    feature = "amazon-bedrock"
-))]
-use std::collections::HashSet;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 #[cfg(feature = "google")]
 use std::hash::{BuildHasher, Hasher};
 #[cfg(any(proto_open_responses, feature = "google"))]
@@ -17,12 +11,13 @@ use serde_json::Number;
 use serde_json::{Map, Value};
 
 use crate::error::{AiError, Result};
+use crate::protocols::prepare::{fold_tools, tools_update, withdrawn_tools};
 #[cfg(any(test, any_language_protocol))]
 use crate::schema::events::{StreamEvent, ToolCallEvent, ToolInputErrorEvent};
 use crate::schema::finish::FinishReason;
 #[cfg(feature = "google")]
 use crate::schema::media::MediaAsset;
-use crate::schema::messages::Message;
+use crate::schema::messages::{AssistantContentPart, Message};
 #[cfg(any(test, any_language_protocol))]
 use crate::schema::messages::{SystemPart, ToolResultPart};
 #[cfg(any(test, any_language_protocol))]
@@ -48,7 +43,7 @@ use crate::schema::options::deep_merge_json;
 use crate::schema::request::Request;
 #[cfg(any(test, any_language_protocol))]
 use crate::schema::tools::ToolResultValue;
-use crate::schema::tools::{ToolDefinition, ToolEntry};
+use crate::schema::tools::{ToolChoice, ToolDefinition, ToolEntry};
 
 #[cfg(proto_open_responses)]
 static MINTED_ID_COUNTER: AtomicU64 = AtomicU64::new(1);
@@ -98,6 +93,130 @@ pub fn flatten_tools(entries: &[ToolEntry]) -> Vec<ToolDefinition> {
     let mut positions = HashMap::new();
     walk(entries, None, &mut out, &mut positions);
     out
+}
+
+/// The request as a protocol without native namespaces sees it: tools, tool updates, past calls
+/// and results, and a forced choice all use flattened names (mirrors `flattenRequest` in
+/// `packages/ai/src/protocols/shared.ts`).
+pub(crate) fn flatten_request(request: &Request) -> Request {
+    let all: Vec<ToolEntry> = request
+        .tools
+        .iter()
+        .chain(
+            request
+                .messages
+                .iter()
+                .filter_map(tools_update)
+                .flat_map(|changes| changes.add.iter()),
+        )
+        .cloned()
+        .collect();
+    let declared: HashSet<String> = flatten_tools(&all).into_iter().map(|t| t.name).collect();
+    // A tool update that redefines a namespace drops the tools it leaves out, which only the
+    // namespace shows, so name them as explicit removals.
+    let mut tools = request.tools.clone();
+    let mut out = request.clone();
+    for message in &mut out.messages {
+        match message {
+            Message::System(sys) => {
+                if let Some(changes) = &mut sys.tools {
+                    let next = fold_tools(&tools, &changes.add, &changes.remove);
+                    let remove = withdrawn_tools(&tools, &next);
+                    tools = next;
+                    changes.add = flatten_tools(&changes.add)
+                        .into_iter()
+                        .map(ToolEntry::from)
+                        .collect();
+                    changes.remove = remove;
+                }
+            }
+            Message::Assistant(assistant) => {
+                for part in &mut assistant.content {
+                    match part {
+                        AssistantContentPart::ToolCall(call) => {
+                            flatten_tool_name(&mut call.name, &mut call.namespace, &declared);
+                        }
+                        AssistantContentPart::ToolResult(result) => {
+                            flatten_tool_name(&mut result.name, &mut result.namespace, &declared);
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            Message::Tool(tool_msg) => {
+                for part in &mut tool_msg.content {
+                    flatten_tool_name(&mut part.name, &mut part.namespace, &declared);
+                }
+            }
+            Message::User(_) => {}
+        }
+    }
+    out.tools = flatten_tools(&request.tools)
+        .into_iter()
+        .map(ToolEntry::from)
+        .collect();
+    out.tool_choice = flatten_tool_choice(out.tool_choice, &all, &declared);
+    out
+}
+
+// A forced choice names a namespaced tool by its path (`crm.lookup`); point it at the flattened
+// definition.
+fn flatten_tool_choice(
+    choice: Option<ToolChoice>,
+    tools: &[ToolEntry],
+    declared: &HashSet<String>,
+) -> Option<ToolChoice> {
+    match choice {
+        Some(ToolChoice::Tool {
+            name,
+            disable_parallel_tool_use,
+        }) if !declared.contains(&name) => {
+            let mut paths = HashMap::new();
+            let mut prefix = Vec::new();
+            collect_namespaced_paths(tools, &mut prefix, &mut paths);
+            let resolved = paths.remove(&name).unwrap_or(name);
+            Some(ToolChoice::Tool {
+                name: resolved,
+                disable_parallel_tool_use,
+            })
+        }
+        other => other,
+    }
+}
+
+// Each namespaced tool's path and the name `flatten_tools` gives it.
+fn collect_namespaced_paths<'a>(
+    tools: &'a [ToolEntry],
+    path: &mut Vec<&'a str>,
+    out: &mut HashMap<String, String>,
+) {
+    for entry in tools {
+        match entry {
+            ToolEntry::Namespace(ns) => {
+                path.push(&ns.name);
+                collect_namespaced_paths(&ns.tools, path, out);
+                path.pop();
+            }
+            ToolEntry::Tool(def) if !path.is_empty() => {
+                path.push(&def.name);
+                out.insert(path.join("."), path.join("_"));
+                path.pop();
+            }
+            ToolEntry::Tool(_) => {}
+        }
+    }
+}
+
+fn flatten_tool_name(
+    name: &mut String,
+    namespace: &mut Option<String>,
+    declared: &HashSet<String>,
+) {
+    let next = sanitize_tool_name(name, namespace.as_deref(), declared);
+    if next != *name || namespace.is_some() {
+        *name = next;
+        *namespace = None;
+    }
 }
 
 /// Whether a finish reason confirms completed tool calls for finalization or dispatch.
@@ -964,7 +1083,6 @@ pub fn validate_probability(value: f64, route: &str, body: &str) -> Result<f64> 
 
 /// Sanitize a replayed tool call/result name when it is not in the declared tool set
 /// (mirrors `flattenToolName` in `packages/ai/src/protocols/shared.ts`).
-#[cfg(feature = "amazon-bedrock")]
 pub fn sanitize_tool_name(
     name: &str,
     namespace: Option<&str>,
@@ -1462,6 +1580,139 @@ mod flatten_tools_tests {
         assert_eq!(flat.len(), 1);
         assert_eq!(flat[0].name, "crm_lookup");
         assert_eq!(flat[0].description, "b");
+    }
+
+    #[test]
+    fn flatten_request_rewrites_history_updates_and_choice() {
+        use crate::api::Api;
+        use crate::provider::Provider;
+        use crate::schema::messages::{
+            AssistantContentPart, AssistantMessage, Message, ToolCallPart, ToolResultPart,
+        };
+        use crate::schema::request::Request;
+        use crate::schema::tools::{ToolChanges, ToolChoice, ToolResultValue};
+
+        let model = Provider::builder("stub")
+            .api(Api::custom_language("stub", |_| unreachable!()))
+            .build()
+            .unwrap()
+            .try_model("m")
+            .unwrap();
+        let def = |name: &str| ToolDefinition::new(name, name, serde_json::json!({}));
+        let req = Request::messages(
+            model,
+            vec![
+                Message::user("hi"),
+                Message::assistant(AssistantMessage::new(vec![
+                    AssistantContentPart::ToolCall(
+                        ToolCallPart::new("c1", "customer.lookup", serde_json::json!({}))
+                            .namespace("crm"),
+                    ),
+                    AssistantContentPart::ToolCall(ToolCallPart::new(
+                        "c2",
+                        "a.b.c",
+                        serde_json::json!({}),
+                    )),
+                    AssistantContentPart::ToolCall(ToolCallPart::new(
+                        "c3",
+                        "",
+                        serde_json::json!({}),
+                    )),
+                    AssistantContentPart::ToolResult(
+                        ToolResultPart::new("c4", "lookup", ToolResultValue::text("ok"))
+                            .namespace("crm"),
+                    ),
+                ])),
+                Message::tool(
+                    ToolResultPart::new("c1", "customer.lookup", ToolResultValue::text("ok"))
+                        .namespace("crm"),
+                ),
+                Message::tool(ToolResultPart::new(
+                    "c2",
+                    "a.b.c",
+                    ToolResultValue::text("ok"),
+                )),
+                // Redefining `crm` drops `delete`, which must become an explicit removal.
+                Message::tools(ToolChanges::new().add([ToolNamespace::new(
+                    "crm",
+                    [def("customer.lookup"), def("create")],
+                )])),
+            ],
+        )
+        .tools([
+            ToolEntry::from(def("foo_bar")),
+            ToolEntry::from(ToolNamespace::new(
+                "crm",
+                [def("customer.lookup"), def("delete")],
+            )),
+        ])
+        .tool_choice(ToolChoice::Tool {
+            name: "crm.create".into(),
+            disable_parallel_tool_use: Some(true),
+        });
+
+        let flat = super::flatten_request(&req);
+        let names: Vec<&str> = flat.tools.iter().map(ToolEntry::name).collect();
+        assert_eq!(names, vec!["foo_bar", "crm_customer.lookup", "crm_delete"]);
+
+        let Message::Assistant(assistant) = &flat.messages[1] else {
+            panic!("expected assistant message");
+        };
+        let calls: Vec<(&str, &str, Option<&str>)> = assistant
+            .content
+            .iter()
+            .map(|part| match part {
+                AssistantContentPart::ToolCall(c) => {
+                    (c.id.as_str(), c.name.as_str(), c.namespace.as_deref())
+                }
+                AssistantContentPart::ToolResult(r) => {
+                    (r.id.as_str(), r.name.as_str(), r.namespace.as_deref())
+                }
+                _ => unreachable!(),
+            })
+            .collect();
+        assert_eq!(
+            calls,
+            vec![
+                ("c1", "crm_customer.lookup", None),
+                ("c2", "a_b_c", None),
+                ("c3", "_", None),
+                ("c4", "crm_lookup", None),
+            ]
+        );
+
+        let Message::Tool(t1) = &flat.messages[2] else {
+            panic!("expected tool message");
+        };
+        assert_eq!(t1.content[0].id, "c1");
+        assert_eq!(t1.content[0].name, "crm_customer.lookup");
+        assert_eq!(t1.content[0].namespace, None);
+
+        let Message::Tool(t2) = &flat.messages[3] else {
+            panic!("expected tool message");
+        };
+        assert_eq!(t2.content[0].id, "c2");
+        assert_eq!(t2.content[0].name, "a_b_c");
+
+        let Message::System(sys) = &flat.messages[4] else {
+            panic!("expected system message");
+        };
+        let changes = sys.tools.as_ref().expect("expected tool changes");
+        let added: Vec<&str> = changes.add.iter().map(ToolEntry::name).collect();
+        assert_eq!(added, vec!["crm_customer.lookup", "crm_create"]);
+        assert_eq!(changes.remove, vec!["crm_delete".to_owned()]);
+
+        assert_eq!(
+            flat.tool_choice,
+            Some(ToolChoice::Tool {
+                name: "crm_create".into(),
+                disable_parallel_tool_use: Some(true),
+            })
+        );
+
+        // An unknown dotted choice is left untouched, not rewritten to `foo_bar`.
+        let unknown = super::flatten_request(&req.tool_choice(ToolChoice::tool("foo.bar")));
+        assert_eq!(unknown.tool_choice, Some(ToolChoice::tool("foo.bar")));
     }
 
     #[test]
