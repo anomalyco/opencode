@@ -292,7 +292,7 @@ pub(in super::super) fn files_steps_wrap(
                     if sum.files().iter().any(|f| f.patch_card && check(&f.file)) { return true; }
                 } else if sum.input.input_draws_card && let Some(path) = sum.input.path()
                     && ((tp.name == "write" && sum.input.write_lines().is_some())
-                        || matches!(tp.name, "edit" | "multiedit"))
+                        || tp.name == "edit")
                     && check(path)
                 { return true; }
             }

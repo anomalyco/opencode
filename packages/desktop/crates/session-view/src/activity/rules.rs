@@ -41,18 +41,7 @@ pub struct Rule {
     pub hidden: bool,
 }
 
-/// A tool's current name: sessions migrated from v1 keep the old ones (`renamed`).
-pub fn current_name(name: &str) -> &str {
-    match name {
-        "bash" => "shell",
-        "task" => "subagent",
-        "apply_patch" | "multiedit" => "patch",
-        other => other,
-    }
-}
-
 pub fn rule_bg(name: &str, background: bool) -> Rule {
-    let name = current_name(name);
     let r = |name: &'static str, category, mode, layout| Rule {
         name,
         category,
@@ -65,7 +54,6 @@ pub fn rule_bg(name: &str, background: bool) -> Rule {
     let file = |n| r(n, Category::Edit, Mode::Edit, Layout::File);
     match name {
         "read" => explore("read"),
-        "list" => explore("list"),
         "glob" => explore("glob"),
         "grep" => explore("grep"),
         "webfetch" => explore("webfetch"),
@@ -154,5 +142,5 @@ pub fn count(v: &Value) -> u64 {
 /// Whether a call failed (`toolFailed`): a call the user stopped did not.
 pub fn failed_summary(name: &str, status: &ToolStatus, summary: &ToolSummary) -> bool {
     !stopped_summary(status, summary)
-        && crate::detail::failed_summary(current_name(name), status, summary)
+        && crate::detail::failed_summary(name, status, summary)
 }

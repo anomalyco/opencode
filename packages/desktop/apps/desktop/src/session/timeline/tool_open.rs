@@ -76,12 +76,12 @@ pub fn target(name: &str, status: &ToolStatus, input: &Value, metadata: &Value, 
             Some(Target::File { path, lines })
         }
         "write" => Some(Target::File { path: relative(&path_of(input)?, directory)?, lines: None }),
-        "edit" | "multiedit" => {
+        "edit" => {
             let path = relative(&path_of(input)?, directory)?;
             let anchor = metadata_anchor(metadata, &path, directory).or_else(|| edit_anchor(input));
             Some(Target::Change { path, anchor })
         }
-        "patch" | "apply_patch" => {
+        "patch" => {
             let first = metadata["files"].as_array().and_then(|fs| fs.iter().find_map(|f| path_of(f).or(f["relativePath"].as_str().map(str::to_owned))));
             let raw = first.as_deref().or_else(|| first_patch_file(input["patchText"].as_str()?))?;
             let path = relative(raw, directory)?;
@@ -188,7 +188,7 @@ fn fresh_line(a: &str, b: &str) -> Option<String> {
     found.map(str::to_owned)
 }
 
-/// The files an `apply_patch` patch text adds or updates, in order.
+/// The files a `patch` patch text adds or updates, in order.
 fn patch_file_iter(text: &str) -> impl Iterator<Item = &str> {
     text.lines().filter_map(|l| {
         l.strip_prefix("*** Update File: ")
@@ -197,12 +197,12 @@ fn patch_file_iter(text: &str) -> impl Iterator<Item = &str> {
     })
 }
 
-/// The first file an `apply_patch` patch text adds or updates.
+/// The first file a `patch` patch text adds or updates.
 fn first_patch_file(text: &str) -> Option<&str> {
     patch_file_iter(text).next()
 }
 
-/// The first `+` (or else `-`) line in `path`'s section of an `apply_patch` patch text.
+/// The first `+` (or else `-`) line in `path`'s section of a `patch` patch text.
 fn patch_text_anchor(text: &str, path: &str) -> Option<Anchor> {
     let mut inside = false;
     let (mut added, mut removed) = (None, None);

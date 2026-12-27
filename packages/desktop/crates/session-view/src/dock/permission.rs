@@ -113,25 +113,21 @@ pub fn step(state: &mut QueueState, event: QueueEvent<'_>) -> bool {
 }
 
 /// What the tool does, in Desktop's words (`settings.permissions.tool.<action>.description`).
-/// Desktop has none for `shell` (its key is still `bash`), so a command shows the tool's name.
 pub fn description(action: &str) -> Option<&'static str> {
     Some(match action {
         "read" => opencode_i18n::t!("settings.permissions.tool.read.description"),
         "edit" => opencode_i18n::t!("settings.permissions.tool.edit.description"),
         "glob" => opencode_i18n::t!("settings.permissions.tool.glob.description"),
         "grep" => opencode_i18n::t!("settings.permissions.tool.grep.description"),
-        "list" => opencode_i18n::t!("settings.permissions.tool.list.description"),
-        "bash" => opencode_i18n::t!("settings.permissions.tool.bash.description"),
-        "task" => opencode_i18n::t!("settings.permissions.tool.task.description"),
+        "shell" => opencode_i18n::t!("settings.permissions.tool.shell.description"),
+        "subagent" => opencode_i18n::t!("settings.permissions.tool.subagent.description"),
         "skill" => opencode_i18n::t!("settings.permissions.tool.skill.description"),
-        "lsp" => opencode_i18n::t!("settings.permissions.tool.lsp.description"),
         "todowrite" => opencode_i18n::t!("settings.permissions.tool.todowrite.description"),
         "webfetch" => opencode_i18n::t!("settings.permissions.tool.webfetch.description"),
         "websearch" => opencode_i18n::t!("settings.permissions.tool.websearch.description"),
         "external_directory" => {
             opencode_i18n::t!("settings.permissions.tool.external_directory.description")
         }
-        "doom_loop" => opencode_i18n::t!("settings.permissions.tool.doom_loop.description"),
         _ => return None,
     })
 }
@@ -383,8 +379,8 @@ fn question(action: &str, count: usize) -> String {
     let action = action.trim();
     match action {
         "" => t!("notification.permission.title"),
-        "shell" | "bash" if count > 1 => t!("rune.permission.commands"),
-        "shell" | "bash" => t!("rune.permission.command"),
+        "shell" if count > 1 => t!("rune.permission.commands"),
+        "shell" => t!("rune.permission.command"),
         "read" if count > 1 => t!("rune.permission.reads"),
         "read" => t!("rune.permission.read"),
         "edit" if count > 1 => t!("rune.permission.edits"),
@@ -397,7 +393,7 @@ fn question(action: &str, count: usize) -> String {
         "skill" => t!("rune.permission.skill"),
         "question" => t!("rune.permission.question"),
         "todowrite" => t!("rune.permission.todos"),
-        "task" | "subagent" => t!("rune.permission.task"),
+        "subagent" => t!("rune.permission.subagent"),
         _ => return t!("rune.permission.tool", action = action),
     }.to_owned()
 }
@@ -425,7 +421,7 @@ fn detail_row(p: &Pal, action: &str, index: usize, line: String, kind: Detail) -
         Detail::Target => {
             let glyph = match action {
                 "read" | "edit" => &ic::FILE_DOCUMENT,
-                "external_directory" | "list" => &ic::FOLDER,
+                "external_directory" => &ic::FOLDER,
                 "webfetch" => &ic::GLOBE,
                 "websearch" | "glob" | "grep" => &ic::MAGNIFYING_GLASS,
                 _ => return words.dir(Direction::Auto),
@@ -478,7 +474,7 @@ fn build_permission_details(
     if !message.is_empty() {
         lines.push((message, Detail::Text));
     }
-    let is_shell = matches!(action, "shell" | "bash");
+    let is_shell = action == "shell";
     let wildcard_is_scope = is_shell || action == "external_directory";
     if let Some(job) = automation {
         let name = match (job.name.is_empty(), schedule) {

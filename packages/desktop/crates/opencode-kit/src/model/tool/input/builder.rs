@@ -42,14 +42,13 @@ impl InputScanBuilder {
         const NAME: u32 = 1 << 11;
         const ID: u32 = 1 << 12;
         const AGT: u32 = 1 << 13;
-        const SUB: u32 = 1 << 14;
-        const SID: u32 = 1 << 15;
-        const OFF: u32 = 1 << 16;
-        const LIM: u32 = 1 << 17;
-        const QLEN: u32 = 1 << 18;
-        const CODE: u32 = 1 << 19;
-        const WLN: u32 = 1 << 20;
-        const CUST: u32 = 1 << 21;
+        const SID: u32 = 1 << 14;
+        const OFF: u32 = 1 << 15;
+        const LIM: u32 = 1 << 16;
+        const QLEN: u32 = 1 << 17;
+        const CODE: u32 = 1 << 18;
+        const WLN: u32 = 1 << 19;
+        const CUST: u32 = 1 << 20;
 
         let f = self.f;
         let b = |on: bool, bit: u32| if on { bit } else { 0 };
@@ -67,7 +66,6 @@ impl InputScanBuilder {
             | b(f.input_name.is_some(), NAME)
             | b(f.input_id.is_some(), ID)
             | b(f.raw_agent.is_some(), AGT)
-            | b(f.raw_subagent_type.is_some(), SUB)
             | b(f.input_session_id.is_some(), SID)
             | b(f.offset.is_some(), OFF)
             | b(f.limit.is_some(), LIM)
@@ -145,12 +143,11 @@ impl InputScanBuilder {
                 description: f.description,
                 prompt_title_line: f.prompt_title_line,
             }
-        } else if m & !(DESC | PRM | AGT | SUB | SID) == 0 {
+        } else if m & !(DESC | PRM | AGT | SID) == 0 {
             InputDetail::Subagent(Box::new(SubagentInput {
                 description: f.description,
                 prompt_title_line: f.prompt_title_line,
                 raw_agent: f.raw_agent,
-                raw_subagent_type: f.raw_subagent_type,
                 input_session_id: f.input_session_id,
             }))
         } else if m == CUST {

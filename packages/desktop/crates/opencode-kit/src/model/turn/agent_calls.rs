@@ -1,4 +1,4 @@
-//! Lazy, byte-capped per-transcript SipHash index of `task` and `subagent` tool-call locations,
+//! Lazy, byte-capped per-transcript SipHash index of `subagent` tool-call locations,
 //! owned by [`super::TranscriptIndex`] and accounted in [`super::TranscriptIndex::heap_bytes`].
 
 #![forbid(unsafe_code)]
@@ -12,7 +12,7 @@ use super::super::{Message, Part, ToolPart, ToolStatus};
 const MAX_AGENT_CALL_INDEX_BYTES: usize = 256 * 1024;
 
 pub(super) type CallLoc = (usize, usize);
-/// Indexed `(ordinal, call_loc, next_loc)` for a `task`/`subagent` call naming a child session.
+/// Indexed `(ordinal, call_loc, next_loc)` for a `subagent` call naming a child session.
 pub type CallWindowLoc = (usize, (usize, usize), Option<(usize, usize)>);
 
 #[inline]
@@ -45,13 +45,13 @@ fn owned_bytes(map_cap: usize, key_bytes: usize, vec_bytes: usize, pending_cap: 
         .saturating_add(pending_cap.saturating_mul(size_of::<(CallLoc, Option<NonZeroU64>)>()))
 }
 
-/// Whether `name` is one of the subagent-launching tool names (`task` or `subagent`).
+/// Whether `name` is the subagent-launching tool (`subagent`).
 #[inline]
 pub(in crate::model) fn is_agent_tool_name(name: &str) -> bool {
-    matches!(name, "task" | "subagent")
+    name == "subagent"
 }
 
-/// Child session ID targeted by a `task` or `subagent` tool call, excluding errored calls
+/// Child session ID targeted by a `subagent` tool call, excluding errored calls
 /// that never received a `metadata.sessionID`.
 pub fn subagent_call_child(t: &ToolPart) -> Option<&str> {
     if !is_agent_tool_name(t.name.as_str()) {

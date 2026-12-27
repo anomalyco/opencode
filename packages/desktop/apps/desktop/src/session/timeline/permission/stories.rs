@@ -10,7 +10,7 @@ use crate::stories::{Trigger, replay};
 
 const ID: &str = "per_story_permission";
 const VARIANTS: &[(&str, usize)] = &[
-    ("Bash", 0), ("Long list", 1), ("No description", 2), ("Long command", 3),
+    ("Shell", 0), ("Long list", 1), ("No description", 2), ("Long command", 3),
     ("Queued", 4), ("Automation", 5), ("Long script", 6), ("Once only", 7), ("No target", 8),
     ("File read", 9), ("Tool arguments", 10),
 ];
@@ -38,8 +38,8 @@ pub(crate) fn asked(v: usize) -> (&'static str, Vec<String>) {
             "docs/reconnect.md",
         ].map(String::from).into()),
         2 => ("github_create_issue", vec!["acme/lumen".into()]),
-        3 => ("bash", vec!["git commit -am 'Backoff: cap at 30 s, reset after a success, keep jitter in range' && bun run typecheck && bun test test/net/backoff.test.ts --timeout 20000".into()]),
-        _ => ("bash", vec!["bun test test/net/backoff.test.ts".into()]),
+        3 => ("shell", vec!["git commit -am 'Backoff: cap at 30 s, reset after a success, keep jitter in range' && bun run typecheck && bun test test/net/backoff.test.ts --timeout 20000".into()]),
+        _ => ("shell", vec!["bun test test/net/backoff.test.ts".into()]),
     }
 }
 
@@ -55,8 +55,8 @@ fn open(s: &mut App, _: &mut Play<App>) {
 fn ask_soon(s: &mut App) {
     let sid = crate::stories::sid(s);
     if *s.fixture_run.variant == 4 {
-        let ask1 = json!({ "id": ID, "sessionID": sid, "action": "bash", "resources": ["echo FIRST_REQUEST"], "save": ["echo FIRST_REQUEST"] });
-        let ask2 = json!({ "id": "per_story_permission_2", "sessionID": sid, "action": "bash", "resources": ["echo SECOND_REQUEST"], "save": ["echo SECOND_REQUEST"] });
+        let ask1 = json!({ "id": ID, "sessionID": sid, "action": "shell", "resources": ["echo FIRST_REQUEST"], "save": ["echo FIRST_REQUEST"] });
+        let ask2 = json!({ "id": "per_story_permission_2", "sessionID": sid, "action": "shell", "resources": ["echo SECOND_REQUEST"], "save": ["echo SECOND_REQUEST"] });
         *s.fixture_run.playback = [
             (*s.clock + 0.4, "permission.asked".into(), ask1),
             (*s.clock + 0.8, "permission.asked".into(), ask2),

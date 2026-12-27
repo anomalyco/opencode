@@ -143,14 +143,6 @@ impl InputScanResult {
         }
     }
 
-    pub fn raw_subagent_type(&self) -> Option<&str> {
-        match &self.detail {
-            InputDetail::Subagent(s) => s.raw_subagent_type.as_deref(),
-            InputDetail::Overflow(o) => o.raw_subagent_type.as_deref(),
-            _ => None,
-        }
-    }
-
     pub fn input_session_id(&self) -> Option<&str> {
         match &self.detail {
             InputDetail::Subagent(s) => s.input_session_id.as_deref(),
@@ -237,12 +229,12 @@ impl InputScanResult {
             InputDetail::SubagentInline { description, prompt_title_line } => opt_str_bytes(description).saturating_add(opt_str_bytes(prompt_title_line)),
             InputDetail::Subagent(b) => size_of::<SubagentInput>()
                 .saturating_add(opt_str_bytes(&b.description)).saturating_add(opt_str_bytes(&b.prompt_title_line))
-                .saturating_add(opt_str_bytes(&b.raw_agent)).saturating_add(opt_str_bytes(&b.raw_subagent_type))
+                .saturating_add(opt_str_bytes(&b.raw_agent))
                 .saturating_add(opt_str_bytes(&b.input_session_id)),
             InputDetail::Custom(b) => size_of::<CustomInputSummary>().saturating_add(b.heap_bytes()),
             InputDetail::Overflow(b) => [&b.file_path, &b.raw_path, &b.command, &b.description, &b.pattern, &b.include,
                 &b.query, &b.namespace, &b.prompt_title_line, &b.llm_subtitle, &b.url, &b.input_name,
-                &b.input_id, &b.raw_agent, &b.raw_subagent_type, &b.input_session_id, &b.code_first_line]
+                &b.input_id, &b.raw_agent, &b.input_session_id, &b.code_first_line]
                 .into_iter().fold(size_of::<InputFields>(), |a, s| a.saturating_add(opt_str_bytes(s)))
                 .saturating_add(b.custom.as_ref().map_or(0, CustomInputSummary::heap_bytes)),
         }

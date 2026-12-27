@@ -269,16 +269,15 @@ impl<'s> Counts<'s> {
             }
             Mode::Tool => {
                 self.set_flag(Self::FLAG_TOOL);
-                let name = rules::current_name(raw_name);
-                if name == crate::turns::codemode::CODEMODE_LLM_TOOL {
+                if raw_name == crate::turns::codemode::CODEMODE_LLM_TOOL {
                     bump(&mut self.model_calls, 1);
-                } else if let Some((ns, _)) = crate::turns::codemode::split_tool_namespace(name) {
+                } else if let Some((ns, _)) = crate::turns::codemode::split_tool_namespace(raw_name) {
                     if self.seen_namespaces.insert(ns) {
                         self.direct_namespaces.push(ns);
                     }
                 } else {
-                    let title = crate::turns::tool_title(name);
-                    self.use_tool(title, script_steps && title == name);
+                    let title = crate::turns::tool_title(raw_name);
+                    self.use_tool(title, script_steps && title == raw_name);
                 }
             }
             Mode::Explore => self.set_flag(Self::FLAG_EXPLORE),
@@ -289,7 +288,7 @@ impl<'s> Counts<'s> {
                     self.reads.insert(p);
                 }
             }
-            "glob" | "grep" | "list" | "codemode_search" => bump(&mut self.searches, 1),
+            "glob" | "grep" | "codemode_search" => bump(&mut self.searches, 1),
             "websearch" => bump(&mut self.web_searches, 1),
             "webfetch" => bump(&mut self.pages, 1),
             "skill" => bump(&mut self.skills, 1),

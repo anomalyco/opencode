@@ -473,7 +473,7 @@ pub(super) fn calls_aux_stamp(s: &dyn Host, session: &str, steps: &[Step<'_>]) -
             s.tool_row_action_version(t.id).hash(&mut h);
             s.job_stamp(t.name, t.payload).hash(&mut h);
             has_images |= !t.files.is_empty();
-            if t.name == "shell" || t.name == "bash" {
+            if t.name == "shell" {
                 let call = crate::tools::Call::from_payload(t.id, t.name, t.status, t.payload);
                 if let Some((id, _)) = crate::tools::shell_follow(&call, |_| false) {
                     (

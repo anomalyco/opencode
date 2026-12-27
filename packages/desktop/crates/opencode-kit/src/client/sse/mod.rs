@@ -455,15 +455,12 @@ fn prepare_usage_updated(u: BorrowedUsageUpdated<'_>) -> Incoming {
 /// Read-only tool names mirroring `files::watch::READ_ONLY_TOOLS`; any other explicit tool name on
 /// `session.tool.success` already triggers file-mutation invalidation without scanning `metadata`.
 /// Keep in sync with `packages/desktop/features/files/src/watch.rs` (`READ_ONLY_TOOLS`).
-const READ_ONLY_TOOLS: [&str; 10] = [
+const READ_ONLY_TOOLS: [&str; 7] = [
     "read",
     "glob",
     "grep",
-    "list",
-    "ls",
     "webfetch",
     "websearch",
-    "todoread",
     "skill",
     "question",
 ];
@@ -512,12 +509,12 @@ fn scan_header_input(
 ) -> Option<(&'static str, Box<str>)> {
     let raw = raw_input?;
     let (primary, secondary): (&'static str, Option<&'static str>) = match wire_name? {
-        "shell" | "bash" => ("description", Some("command")),
+        "shell" => ("description", Some("command")),
         "read" | "write" | "edit" => ("filePath", Some("path")),
         "grep" | "glob" => ("pattern", None),
-        "task" | "subagent" => ("description", None),
+        "subagent" => ("description", None),
         "webfetch" => ("url", None),
-        "skill" => ("name", None),
+        "skill" => ("id", None),
         _ => return None,
     };
     if !raw.contains(primary)

@@ -724,7 +724,7 @@
   "rune.permission.reads": "Ad ɣreɣ ifuyla-ya?",
   "rune.permission.search": "Ad nadiɣ deg web?",
   "rune.permission.skill": "Ad saliɣ skill-a?",
-  "rune.permission.task": "Ad snekkreɣ subagent-a?",
+  "rune.permission.subagent": "Ad snekkreɣ subagent-a?",
   "rune.permission.todos": "Ad leqqmeɣ tabdart n twuriwin?",
   "rune.permission.tool": "Ad tessirgeḍ {{action}}?",
   "rune.plugins.inspect": "Senqed",

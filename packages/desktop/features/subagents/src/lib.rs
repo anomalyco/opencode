@@ -315,12 +315,12 @@ pub fn is_known_child(host: &dyn SubagentsHost, parent: &str, child: &str) -> bo
     t.messages.iter().any(|m| match m {
         opencode_kit::model::Message::Assistant(a) => a.parts.iter().any(|p| {
             matches!(p, opencode_kit::model::Part::Tool(tool)
-                if matches!(tool.name.as_str(), "task" | "subagent")
+                if tool.name == "subagent"
                     && tool.payload.summary().meta_session_id() == Some(child))
         }),
         opencode_kit::model::Message::Note { step, .. } => step.parts.iter().any(|p| {
             matches!(p, opencode_kit::model::Part::Tool(tool)
-                if matches!(tool.name.as_str(), "task" | "subagent")
+                if tool.name == "subagent"
                     && tool.payload.summary().meta_session_id() == Some(child))
         }),
         opencode_kit::model::Message::Notice(n) => {

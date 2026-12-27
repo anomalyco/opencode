@@ -189,14 +189,11 @@ pub(super) fn read_args_summary(sum: &opencode_kit::model::ToolSummary) -> Vec<S
 #[inline(never)]
 fn search_trigger(name: &str, sum: &opencode_kit::model::ToolSummary, subtitle: Option<String>) -> Trigger {
     let (title, count) = match name {
-        "list" => (opencode_i18n::t!("ui.tool.list"), None),
         "glob" => (opencode_i18n::t!("ui.tool.glob"), sum.meta_count()),
         _ => (opencode_i18n::t!("ui.tool.grep"), sum.meta_matches()),
     };
     let mut args = Vec::new();
-    if name != "list" {
-        args.extend(sum.input.pattern().filter(|x| !x.is_empty()).map(|x| ["pattern=", x].concat()));
-    }
+    args.extend(sum.input.pattern().filter(|x| !x.is_empty()).map(|x| ["pattern=", x].concat()));
     if name == "grep" {
         args.extend(sum.include().map(|x| ["include=", x].concat()));
     }
@@ -204,7 +201,7 @@ fn search_trigger(name: &str, sum: &opencode_kit::model::ToolSummary, subtitle: 
     Trigger { title: title.into(), subtitle, args, tag, ..Default::default() }
 }
 
-/// List, Glob and Grep: the tool, the directory it looked in, its pattern and how many it
+/// Glob and Grep: the tool, the directory it looked in, its pattern and how many it
 /// found. Desktop's grouped row is a trigger alone; this one opens to what the search returned,
 /// as Desktop's separate-mode renderer does, an intentional Rune design.
 pub fn search<S: TimelineHost>(s: &S, p: &Pal, cx: Ctx, c: &Call) -> El {

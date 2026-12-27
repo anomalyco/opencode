@@ -46,7 +46,7 @@ const RADIUS: f32 = 8.0;
 
 /// Whether `c` joins a run of file tools: an edit, write or patch that didn't fail.
 pub fn is_file_tool(c: &Call) -> bool {
-    *c.status != opencode_kit::model::ToolStatus::Error && matches!(c.name, "edit" | "multiedit" | "write" | "patch" | "apply_patch")
+    *c.status != opencode_kit::model::ToolStatus::Error && matches!(c.name, "edit" | "write" | "patch")
 }
 
 /// Whether file tool `c` draws a bordered file card (0 pt vertical overhang) rather than its
@@ -381,7 +381,7 @@ pub(super) fn raw_entries<'a>(c: &Call<'a>) -> impl Iterator<Item = (&'a str, u6
     let Some(p) = sum.input.path() else { return Vec::new().into_iter() };
     let counts = if c.name == "write" {
         sum.input.write_lines().map(|lines| (lines, 0))
-    } else if matches!(c.name, "edit" | "multiedit") {
+    } else if c.name == "edit" {
         split_bridge::cached_edit_counts(c, p)
     } else {
         None
@@ -404,7 +404,7 @@ fn entries<'a>(c: &Call<'a>) -> Vec<Entry<'a>> {
     let Some(p) = sum.input.path() else { return Vec::new() };
     let counts = if c.name == "write" {
         sum.input.write_lines().map(|lines| (lines, 0))
-    } else if matches!(c.name, "edit" | "multiedit") {
+    } else if c.name == "edit" {
         cached_edit_counts(c, p)
     } else {
         None

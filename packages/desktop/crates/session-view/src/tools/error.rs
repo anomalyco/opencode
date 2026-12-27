@@ -36,7 +36,7 @@ fn card_in_ops(s: &dyn ops::ErrorOps, p: &Pal, session: &str, c: &Call<'_>, defa
     let shutting = !open && s.is_shutting(&k);
     let id = format!("tool-{}", c.id);
     let title = name(c);
-    let shell = matches!(c.name, "shell" | "bash");
+    let shell = c.name == "shell";
     let sub_font = if shell { TOOL_CODE } else { UI.features("\"tnum\"") };
     let sub = subtitle(s, session, c);
     let code = s.source_execute_code_action(p, session, c);
@@ -198,7 +198,7 @@ mod ops {
 #[inline(never)]
 fn shut_width_ops(s: &dyn ops::ErrorOps, session: &str, c: &Call<'_>) -> f32 {
     let sub = subtitle(s, session, c);
-    let font = if matches!(c.name, "shell" | "bash") { TOOL_CODE } else { UI.features("\"tnum\"") };
+    let font = if c.name == "shell" { TOOL_CODE } else { UI.features("\"tnum\"") };
     trigger_width(name(c), sub.as_deref().map(|t| t.lines().next().unwrap_or("")), font)
 }
 
@@ -217,7 +217,6 @@ fn name<'a>(c: &Call<'a>) -> &'a str {
         // Named by what they did rather than the provider (`error-card.tsx`'s `titles`).
         "websearch" => opencode_i18n::t!("ui.tool.searchWeb"),
         "webfetch" => opencode_i18n::t!("ui.tool.fetch"),
-        "multiedit" => crate::turns::tool_title("edit"),
         other => crate::turns::tool_title(other),
     }
 }
@@ -229,9 +228,9 @@ fn subtitle(s: &dyn ops::ErrorOps, session: &str, c: &Call<'_>) -> Option<String
     let sum = c.summary();
     fn non_empty(v: Option<&str>) -> Option<&str> { v.filter(|x| !x.is_empty()) }
     let text = match c.name {
-        "shell" | "bash" => sum.command()?.to_owned(),
-        "read" | "edit" | "multiedit" | "write" => file_name(sum.input.path()?).to_owned(),
-        "list" | "glob" | "grep" => {
+        "shell" => sum.command()?.to_owned(),
+        "read" | "edit" | "write" => file_name(sum.input.path()?).to_owned(),
+        "glob" | "grep" => {
             let path = sum.input.path().unwrap_or_else(|| s.session_directory(session).unwrap_or("/"));
             let rel = relative(path, s.session_directory(session));
             if rel.is_empty() { "/".to_owned() } else { rel.to_owned() }
@@ -239,7 +238,7 @@ fn subtitle(s: &dyn ops::ErrorOps, session: &str, c: &Call<'_>) -> Option<String
         "webfetch" => non_empty(sum.input.url())?.to_owned(),
         "websearch" => sum.query()?.to_owned(),
         "skill" => super::lists::skill_name(c)?.to_owned(),
-        "patch" | "apply_patch" => {
+        "patch" => {
             let n = sum.files_len().unwrap_or(0);
             if n == 0 {
                 return None;
@@ -250,7 +249,7 @@ fn subtitle(s: &dyn ops::ErrorOps, session: &str, c: &Call<'_>) -> Option<String
             0 => return None,
             n => format!("{n} {}", opencode_i18n::plural_text(opencode_i18n::plural_key!("ui.common.question"), n as u64)),
         },
-        "subagent" | "task" => non_empty(sum.input.description())?.to_owned(),
+        "subagent" => non_empty(sum.input.description())?.to_owned(),
         _ => return None,
     };
     Some(text).filter(|t| !t.is_empty())
@@ -260,7 +259,6 @@ fn subtitle(s: &dyn ops::ErrorOps, session: &str, c: &Call<'_>) -> Option<String
 /// in front, its lines joined as the summary's `white-space: nowrap` joins them
 /// (`tool-error-card.tsx:107`, `tool-error-card.css:37`); "Failed" when there's nothing.
 pub fn summary(tool: &str, cleaned: &str) -> String {
-    let tool = if tool == "bash" { "shell" } else { tool };
     let tail = cleaned.strip_prefix(tool).and_then(|s| s.strip_prefix(' ')).unwrap_or(cleaned);
     let head = super::plain::one_line(tail.split(": ").next().unwrap_or(""));
     let mut chars = head.chars();

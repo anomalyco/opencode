@@ -24,7 +24,7 @@ fn open(s: &mut App, _: &mut Play<App>) {
     let _ = s.add_pending(Pending::Permission {
         id: "per_story_auto".into(),
         session: crate::stories::sid(s),
-        action: "bash".into(),
+        action: "shell".into(),
         resources: vec!["bun run test".into()],
         message: String::new(),
         input: None,

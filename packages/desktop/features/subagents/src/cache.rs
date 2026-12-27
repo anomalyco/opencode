@@ -352,11 +352,11 @@ fn scan_subagent_calls(messages: &[Message], from: usize, out: &mut Vec<CachedSu
         let mi = from + offset;
         for p in &a.parts {
             if let Part::Tool(t) = p
-                && matches!(t.name.as_str(), "task" | "subagent")
+                && t.name == "subagent"
                 && !(t.status == opencode_kit::model::ToolStatus::Error && t.payload.summary().meta_session_id().is_none())
                 && let Some(child) = t.payload.summary().subagent_session()
             {
-                let agent = t.payload.summary().agent_or_subagent_type();
+                let agent = t.payload.summary().agent();
                 out.push(CachedSubagentCall {
                     mi,
                     child: child.to_owned(),

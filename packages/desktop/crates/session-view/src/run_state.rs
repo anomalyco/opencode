@@ -389,7 +389,7 @@ fn is_waiting_shell(p: &Part) -> bool {
     if !matches!(t.status, ToolStatus::Running | ToolStatus::Pending) {
         return false;
     }
-    if crate::activity::rules::current_name(&t.name) == "shell" {
+    if t.name == "shell" {
         return true;
     }
     t.name == "execute"
@@ -403,7 +403,7 @@ fn running(p: &Part) -> Option<Call> {
         return None;
     }
     let sum = t.payload.summary();
-    Some(match crate::activity::rules::current_name(&t.name) {
+    Some(match &*t.name {
         "shell" => Call::Shell,
         "subagent" if sum.input.input_background == Some(true) => return None,
         "subagent" => Call::Subagent,

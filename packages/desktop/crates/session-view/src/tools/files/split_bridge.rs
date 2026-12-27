@@ -362,7 +362,7 @@ pub(in super::super) fn script_changes<S: TimelineHost>(
 
 fn group_label(name: &str) -> &'static str {
     match name {
-        "edit" | "multiedit" => opencode_i18n::t!("ui.messagePart.title.edit"),
+        "edit" => opencode_i18n::t!("ui.messagePart.title.edit"),
         "write" => opencode_i18n::t!("ui.messagePart.title.write"),
         _ => opencode_i18n::t!("ui.tool.patch"),
     }

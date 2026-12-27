@@ -175,9 +175,9 @@ impl Detail {
 /// The category a tool call is in (`timelineCategory`).
 pub fn tool_category(name: &str) -> Category {
     match name {
-        "shell" | "execute" | "bash" => Category::Shell,
-        "edit" | "write" | "patch" | "apply_patch" | "multiedit" => Category::Edit,
-        "subagent" | "task" => Category::Subagents,
+        "shell" | "execute" => Category::Shell,
+        "edit" | "write" | "patch" => Category::Edit,
+        "subagent" => Category::Subagents,
         _ => Category::Tools,
     }
 }

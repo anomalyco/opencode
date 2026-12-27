@@ -114,7 +114,7 @@ fn live_tool_part(k: usize, status: ToolStatus) -> Part {
         2 => ("grep", serde_json::json!({ "pattern": format!("scroll_to_bottom_{k:02}") })),
         3 => ("glob", serde_json::json!({ "pattern": format!("crates/**/step_{k:02}*.rs") })),
         4 => ("execute", serde_json::json!({ "code": format!("await tools.read({{ path: \"src/step_{k:02}.rs\" }});") })),
-        _ => ("skill", serde_json::json!({ "name": format!("check-{k:02}") })),
+        _ => ("skill", serde_json::json!({ "id": format!("check-{k:02}") })),
     };
     let payload = ToolPayload::new(name, input, serde_json::Value::Null);
     Part::tool(format!("call_fold_{k:02}"), name, status, vec![], payload)
@@ -268,7 +268,7 @@ const ROW_KNOBS: &[rune_knobs::Group] = &[rune_knobs::Group::new("Tool rows", "s
 
 /// The fixture's tour session, which calls every kind of tool once, and the groups its turns
 /// fold into (`turns::fold` keys a group by its first tool's id).
-const TOUR_GROUPS: &[&str] = &["c-call_list_tour", "c-call_webfetch_tour", "c-call_edit_tour", "c-call_shell_tour", "c-call_shellerr_tour"];
+const TOUR_GROUPS: &[&str] = &["c-call_glob_tour", "c-call_webfetch_tour", "c-call_edit_tour", "c-call_shell_tour", "c-call_shellerr_tour"];
 
 /// The tour with its groups open: `group` alone, the session ending on the turn that holds it,
 /// and `open` (tool rows, `tool:{id}`) open inside it. With no group, every group is open and
@@ -475,9 +475,8 @@ fn long_summary_scene(s: &mut App) {
 
 rune_register::register!(crate::stories::scenes::SCENE_LIST: crate::stories::scenes::Scene = [
     ("tools", |s| tour(s, None, &[])),
-    ("tools-list", |s| tour(s, Some("c-call_list_tour"), &["tool:call_list_tour"])),
-    ("tools-glob-grep", |s| tour(s, Some("c-call_list_tour"), &["tool:call_glob_tour", "tool:call_grep_tour"])),
-    ("tools-read", |s| tour(s, Some("c-call_list_tour"), &[])),
+    ("tools-glob-grep", |s| tour(s, Some("c-call_glob_tour"), &["tool:call_glob_tour", "tool:call_grep_tour"])),
+    ("tools-read", |s| tour(s, Some("c-call_glob_tour"), &[])),
     ("tools-web", |s| tour(s, Some("c-call_webfetch_tour"), &["tool:call_websearch_tour"])),
     ("tools-edit", |s| tour(s, Some("c-call_edit_tour"), &["tool:call_edit_tour/file:scripts/release.sh"])),
     ("tools-write", |s| tour(s, Some("c-call_edit_tour"), &["tool:call_edit_tour/file:ci/toolchain.env"])),
