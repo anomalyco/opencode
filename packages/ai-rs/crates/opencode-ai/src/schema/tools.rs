@@ -8,29 +8,43 @@ use crate::schema::options::{CacheHint, FreeformFormat};
 #[serde(tag = "type", rename_all = "kebab-case")]
 pub enum Freeform {
     /// Text variant.
-    Text,
+    Text {
+        /// Optional required string parameter name filled by the raw text when the tool has other
+        /// parameters.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        field: Option<String>,
+    },
     /// Regex variant.
     Regex {
         /// Regular expression pattern constraining tool output.
         pattern: String,
+        /// Optional required string parameter name filled by the raw text when the tool has other
+        /// parameters.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        field: Option<String>,
     },
     /// Lark variant.
     Lark {
         /// Lark grammar constraining tool output.
         grammar: String,
+        /// Optional required string parameter name filled by the raw text when the tool has other
+        /// parameters.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        field: Option<String>,
     },
 }
 
 impl Freeform {
     /// Text.
     pub fn text() -> Self {
-        Self::Text
+        Self::Text { field: None }
     }
 
     /// Regex.
     pub fn regex(pattern: impl Into<String>) -> Self {
         Self::Regex {
             pattern: pattern.into(),
+            field: None,
         }
     }
 
@@ -38,13 +52,33 @@ impl Freeform {
     pub fn lark(grammar: impl Into<String>) -> Self {
         Self::Lark {
             grammar: grammar.into(),
+            field: None,
+        }
+    }
+
+    /// Name the required string parameter that the raw freeform text fills, allowing the tool to
+    /// declare additional parameters.
+    pub fn field(mut self, name: impl Into<String>) -> Self {
+        let slot = match &mut self {
+            Self::Text { field } | Self::Regex { field, .. } | Self::Lark { field, .. } => field,
+        };
+        *slot = Some(name.into());
+        self
+    }
+
+    /// Return the explicitly configured parameter name, if any.
+    pub fn field_name(&self) -> Option<&str> {
+        match self {
+            Self::Text { field } | Self::Regex { field, .. } | Self::Lark { field, .. } => {
+                field.as_deref()
+            }
         }
     }
 
     /// Return format.
     pub fn format(&self) -> FreeformFormat {
         match self {
-            Self::Text => FreeformFormat::Text,
+            Self::Text { .. } => FreeformFormat::Text,
             Self::Regex { .. } => FreeformFormat::Regex,
             Self::Lark { .. } => FreeformFormat::Lark,
         }
@@ -70,8 +104,8 @@ pub enum ToolResultContentPart {
         data: Option<String>,
         /// MIME.
         mime: String,
-        /// Filename.
-        #[serde(skip_serializing_if = "Option::is_none")]
+        /// Filename (serialized and deserialized as `"name"` to match `Tool.FileContent`).
+        #[serde(rename = "name", default, skip_serializing_if = "Option::is_none")]
         filename: Option<String>,
     },
 }
@@ -251,29 +285,35 @@ impl ToolDefinition {
         self
     }
 
-    /// Return the single required string parameter name that a freeform tool fills, if valid.
+    /// Return the required string parameter name that a freeform tool fills, if valid: the one
+    /// named by `freeform`'s `field`, or otherwise the input schema's sole property.
     pub(crate) fn freeform_field(&self) -> Option<String> {
-        self.freeform.as_ref()?;
+        let freeform = self.freeform.as_ref()?;
         let schema_obj = self.input_schema.as_object()?;
         let props = schema_obj.get("properties")?.as_object()?;
-        let required = schema_obj
-            .get("required")
-            .and_then(Value::as_array)
-            .map(|arr| arr.iter().filter_map(Value::as_str).collect::<Vec<_>>())
-            .unwrap_or_default();
-        let mut string_fields = required.iter().filter(|name| {
-            props
-                .get(**name)
-                .and_then(Value::as_object)
-                .and_then(|s| s.get("type"))
-                .and_then(Value::as_str)
-                == Some("string")
-        });
-        let first = string_fields.next()?;
-        if string_fields.next().is_some() {
+        let (name, prop) = match freeform.field_name() {
+            Some(name) => (name, props.get(name)?),
+            None => {
+                if props.len() != 1 {
+                    return None;
+                }
+                let (name, prop) = props.iter().next()?;
+                (name.as_str(), prop)
+            }
+        };
+        if prop
+            .as_object()
+            .and_then(|s| s.get("type"))
+            .and_then(Value::as_str)
+            != Some("string")
+        {
             return None;
         }
-        Some((*first).to_owned())
+        let is_required = schema_obj
+            .get("required")
+            .and_then(Value::as_array)
+            .is_some_and(|arr| arr.iter().any(|v| v.as_str() == Some(name)));
+        is_required.then(|| name.to_owned())
     }
 }
 

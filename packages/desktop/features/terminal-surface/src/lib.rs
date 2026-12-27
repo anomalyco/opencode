@@ -64,7 +64,8 @@ pub use poll::poll_terminal;
 pub use rename::stamp as rename_stamp;
 pub use side_ops::{
     PLUGIN, apply_pty_event, create_terminal_tab, dispatch_terminal_leader_chrome, ime_terminal,
-    key_terminal, on_focus, poll_panel, surface, tab_label, terminal_focus, toggle_terminal,
+    key_terminal, on_focus, paste_focused_terminal, poll_panel, surface, tab_label, terminal_focus,
+    toggle_terminal,
 };
 pub use touch_keys::{CTRL_DOUBLE_TAP_WINDOW, CtrlEffect, CtrlEvent, CtrlLatch};
 

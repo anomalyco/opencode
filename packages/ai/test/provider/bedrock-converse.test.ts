@@ -1088,13 +1088,12 @@ describe("Bedrock Converse route", () => {
       ])
       const events = response.events.filter((event) => event.type === "tool-input-delta")
       expect(events).toEqual([
-        { type: "tool-input-delta", id: "tool_1", name: "lookup", text: '{"query"', input: {} },
+        { type: "tool-input-delta", id: "tool_1", name: "lookup", text: '{"query"' },
         {
           type: "tool-input-delta",
           id: "tool_1",
           name: "lookup",
           text: ':"weather"}',
-          input: { query: "weather" },
         },
       ])
       expect(response.events.at(-1)).toMatchObject({
@@ -1184,7 +1183,6 @@ describe("Bedrock Converse route", () => {
           id: "tool_1",
           name: "lookup",
           text: '{"query":"weather"}',
-          input: { query: "weather" },
         },
       ])
     }),
@@ -1900,6 +1898,21 @@ describe("Bedrock Converse route", () => {
       expect(JSON.parse(error.reason.body ?? "")).toEqual({ headers, body })
       expect(error.reason.cause).toBeInstanceOf(Error)
       expect(error.reason.http?.status).toBe(200)
+    }),
+  )
+
+  it.effect("retains non-object AWS JSON payloads with headers", () =>
+    Effect.gen(function* () {
+      const headers = {
+        ":message-type": { type: "string" as const, value: "event" },
+        ":event-type": { type: "string" as const, value: "messageStart" },
+      }
+      const body = "[1,2,3]"
+      const error = yield* ai
+        .generate(baseRequest)
+        .pipe(Effect.provide(fixedBytes(codec.encode({ headers, body: utf8Encoder.encode(body) }))), Effect.flip)
+      expect(error.reason._tag).toBe("InvalidOutput")
+      expect(JSON.parse(error.reason.body ?? "")).toEqual({ headers, body })
     }),
   )
 

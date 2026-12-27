@@ -435,7 +435,11 @@ async fn sends_grok_requests_through_vertex_responses() {
         .model_with("xai/grok-4.20-reasoning", ModelDefinition::api("responses"))
         .unwrap();
     let res = client_with(resp_t.clone())
-        .generate(Request::prompt(grok, "Say hello."))
+        .generate(
+            Request::prompt(grok, "Say hello.")
+                .reasoning_effort(opencode_ai::ReasoningEffort::High)
+                .affinity("session-1"),
+        )
         .await
         .unwrap();
     assert_eq!(res.message.text(), "Hello.");
@@ -447,6 +451,9 @@ async fn sends_grok_requests_through_vertex_responses() {
     let body: Value = serde_json::from_str(&req.body_text).unwrap();
     assert_eq!(body["store"], false);
     assert_eq!(body["stream"], true);
+    assert_eq!(body["include"], json!(["reasoning.encrypted_content"]));
+    assert_eq!(body["reasoning"]["effort"], "high");
+    assert_eq!(body["prompt_cache_key"], "session-1");
 }
 
 #[tokio::test]

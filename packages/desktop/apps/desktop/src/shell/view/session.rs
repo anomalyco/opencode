@@ -92,7 +92,7 @@ pub(super) fn session_body(s: &App, p: &Pal, id: &str, page_key: &'static str, w
         &["slot:session.message.footer:", "code:"],
     );
     let composer_surfaces_ver = crate::plugin_host::composer_surfaces_version(s);
-    let speech_listening = crate::speech::listening(s);
+    let speech_listening = (crate::speech::listening(s), crate::speech::screen_reader(s));
     let perf_spans = crate::shell::perf::active_span_handle(s);
     let (
         session_chrome_id,

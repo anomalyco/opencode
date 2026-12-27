@@ -8,6 +8,7 @@ import { Environment } from "@opencode/core/environment/index"
 import { McpClient } from "@opencode/core/mcp/client"
 import { McpTarget } from "@opencode/core/mcp/target"
 import { Effect, Fiber, Layer, Schema, type Scope } from "effect"
+import { FetchHttpClient } from "effect/http"
 import { TestClock } from "effect/testing"
 import { tmpdirScoped } from "../fixture/tmpdir"
 import { testEffect } from "../lib/effect"
@@ -393,6 +394,33 @@ describe("MCP protocol quirks", () => {
       }),
     )
 
+  // Node's undici reports a network failure as "fetch failed" with the system error code on its cause.
+  it.effect("an undici network failure at connect is retried and keeps its code", () => {
+    let attempts = 0
+    const undici: typeof fetch = Object.assign(
+      () => {
+        attempts++
+        return Promise.reject(
+          new TypeError("fetch failed", {
+            cause: Object.assign(new Error("getaddrinfo ENOTFOUND mcp.invalid"), { code: "ENOTFOUND" }),
+          }),
+        )
+      },
+      { preconnect: () => {} },
+    )
+    return Effect.gen(function* () {
+      const place = yield* (yield* world).open({
+        servers: { fixture: remote("http://mcp.invalid/mcp", { protocol: "legacy" }) },
+      })
+      while ((yield* place.status("fixture"))?.status === "pending") {
+        yield* Effect.promise(() => Bun.sleep(1))
+        yield* TestClock.adjust("100 millis")
+      }
+      expect(yield* place.status("fixture")).toEqual({ status: "failed", error: "fetch failed (ENOTFOUND)" })
+      expect(attempts).toBe(3)
+    }).pipe(Effect.provideService(FetchHttpClient.Fetch, undici))
+  })
+
   it.live("a stdio server that ignores the version probe speaks legacy", () =>
     Effect.gen(function* () {
       const place = yield* (yield* world).open({ servers: { fixture: stdio({ era: "legacy", silent: true }) } })
@@ -400,6 +428,32 @@ describe("MCP protocol quirks", () => {
       // Only the probe is cut short. The server keeps the whole startup timeout, which Windows needs to start Bun.
     }).pipe(Effect.provideService(McpClient.ProbeTimeout, 50)),
   )
+
+  for (const [mode, protocol, pool, expected] of [
+    ["modern", "auto", false, ["private", "initialize", "private"]],
+    ["modern", "auto", true, ["shared", "initialize", "private", "initialize", "private"]],
+    ["dual", "auto", false, ["private", "initialize", "initialize"]],
+    ["dual", "auto", true, ["shared", "initialize", "private", "initialize", "initialize"]],
+    ["pinned", "2026-07-28", false, ["private", "private"]],
+  ] as const)
+    it.live(`a stdio server gets a fresh process after missing discovery (${mode}, pool: ${pool})`, () =>
+      Effect.gen(function* () {
+        const cwd = (yield* tmpdirScoped()).path
+        const log = path.join(cwd, "handshakes")
+        const fixture = new ConfigMCP.Local({
+          type: "local",
+          command: [process.execPath, path.join(import.meta.dir, "fixture/late-discovery.ts"), log, mode],
+          cwd,
+          protocol,
+          pool,
+          // Pinned waits this out once for its missed reply. The rest never do, so they leave room for a slow Bun start.
+          timeout: { startup: mode === "pinned" ? 2_000 : 10_000 },
+        })
+        const place = yield* (yield* world).open({ servers: { fixture } })
+        expect(yield* place.settled("fixture")).toEqual({ status: "connected" })
+        expect((yield* Effect.promise(() => Bun.file(log).text())).trim().split("\n")).toEqual([...expected])
+      }).pipe(Effect.provideService(McpClient.ProbeTimeout, 50)),
+    )
 
   it.live("a local server runs in its cwd, resolved from the Location, with its environment", () =>
     Effect.gen(function* () {

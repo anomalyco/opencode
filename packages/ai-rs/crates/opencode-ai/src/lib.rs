@@ -20,6 +20,7 @@ pub mod auth;
 pub(crate) mod catalog;
 pub(crate) mod classify;
 pub mod client;
+pub(crate) mod cost;
 /// Unified error type (`AiError`), tagged failure reasons (`AiErrorReason`), and HTTP/transport diagnostics.
 pub mod error;
 #[cfg(feature = "experimental")]
@@ -29,7 +30,6 @@ pub mod experimental;
 pub(crate) mod generation;
 pub mod loop_runner;
 pub mod media;
-pub(crate) mod partial_json;
 pub(crate) mod protocols;
 pub mod provider;
 pub mod providers;
@@ -68,21 +68,7 @@ mod websocket_pool_unit_tests;
 
 /// Reusable public wire API constructors matching `@opencode/ai/apis`.
 pub mod apis {
-    #[cfg(any(
-        feature = "alibaba",
-        feature = "amazon-bedrock",
-        feature = "anthropic",
-        feature = "anthropic-compatible",
-        feature = "azure",
-        feature = "cloudflare-ai-gateway",
-        feature = "google-vertex",
-        feature = "meta",
-        feature = "minimax",
-        feature = "moonshot",
-        feature = "opencode",
-        feature = "vercel-ai-gateway",
-        feature = "zai-coding-plan"
-    ))]
+    #[cfg(proto_anthropic_messages)]
     pub use crate::protocols::anthropic_messages::api as messages;
     #[cfg(feature = "amazon-bedrock")]
     pub use crate::protocols::bedrock_converse::api as converse;
@@ -92,53 +78,11 @@ pub mod apis {
     pub use crate::protocols::gemini::api as gemini;
     #[cfg(feature = "google")]
     pub use crate::protocols::google_interactions::api as google_interactions;
-    #[cfg(feature = "mistral")]
+    #[cfg(any(feature = "mistral", feature = "google-vertex"))]
     pub use crate::protocols::mistral_chat::api as mistral_chat;
-    #[cfg(any(
-        feature = "alibaba",
-        feature = "amazon-bedrock",
-        feature = "cloudflare-ai-gateway",
-        feature = "digitalocean",
-        feature = "meta",
-        feature = "minimax",
-        feature = "moonshot",
-        feature = "openai-compatible",
-        feature = "openrouter",
-        feature = "venice",
-        feature = "vercel-ai-gateway",
-        feature = "xai",
-        feature = "zai-coding-plan"
-    ))]
+    #[cfg(proto_open_responses)]
     pub use crate::protocols::open_responses::api as responses;
-    #[cfg(any(
-        feature = "alibaba",
-        feature = "amazon-bedrock",
-        feature = "azure",
-        feature = "baseten",
-        feature = "cerebras",
-        feature = "cloudflare-ai-gateway",
-        feature = "cloudflare-workers-ai",
-        feature = "cohere",
-        feature = "deepinfra",
-        feature = "deepseek",
-        feature = "digitalocean",
-        feature = "fireworks",
-        feature = "google-vertex",
-        feature = "groq",
-        feature = "meta",
-        feature = "minimax",
-        feature = "moonshot",
-        feature = "openai",
-        feature = "openai-compatible",
-        feature = "opencode",
-        feature = "openrouter",
-        feature = "togetherai",
-        feature = "venice",
-        feature = "vercel-ai-gateway",
-        feature = "xai",
-        feature = "zai",
-        feature = "zai-coding-plan"
-    ))]
+    #[cfg(proto_openai_chat)]
     pub use crate::protocols::openai_chat::api as chat_completions;
     #[cfg(feature = "embedding")]
     pub use crate::protocols::openai_embeddings::api as openai_embeddings;
@@ -247,6 +191,14 @@ pub mod ai {
         DEFAULT_CLIENT.extract(request)
     }
 
+    /// Experimental: negotiate a realtime voice session (WebRTC SDP answer or WebSocket URL and token).
+    #[cfg(feature = "experimental")]
+    pub fn realtime_connect(
+        input: crate::media::realtime::RealtimeConnectInput,
+    ) -> crate::media::realtime::RealtimeConnectCall<'static> {
+        DEFAULT_CLIENT.realtime_connect(input)
+    }
+
     /// Whether `request`'s model API supports compaction through `mechanism`.
     pub fn can_compact(request: &Request, mechanism: CompactionMechanism) -> bool {
         DEFAULT_CLIENT.can_compact(request, mechanism)
@@ -296,8 +248,8 @@ pub use media::image::{
     ImageClient, ImageEvent, ImageEventStream, ImageFinishEvent, ImageRequest, ImageResponse,
 };
 pub use media::job::{
-    AwaitOptions, Clock, DEFAULT_POLL_INTERVAL, DEFAULT_POLL_TIMEOUT, Job, JobOptions, JobStatus,
-    PollConfig, ProgressEvent, SystemClock,
+    AwaitOptions, Clock, DEFAULT_POLL_INTERVAL, DEFAULT_POLL_TIMEOUT, Job, JobOptions, JobProgress,
+    JobStatus, PollConfig, ProgressEvent, SystemClock,
 };
 #[cfg(feature = "speech")]
 pub use media::speech::{
@@ -336,12 +288,13 @@ pub use schema::messages::{
 pub use schema::options::{
     AnthropicSpeed, AspectRatio, CacheCapabilities, CacheHint, CacheHintKind, CacheMessagesPolicy,
     CachePolicy, CachePolicyObject, CachePrice, CacheTarget, CacheTierConfig, CacheWritePrice,
-    Capabilities, ClientTls, Compatibility, DEFAULT_CHUNK_TIMEOUT, DEFAULT_HEADERS_TIMEOUT,
-    ExplicitCacheCapability, FreeformFormat, HttpOptions, MaxTokensField, MediaInput, ModelCost,
+    Capabilities, ClientTls, Compatibility, CostBound, CostCondition, CostFactor, CostMultiplier,
+    CostValue, CostWhen, DEFAULT_CHUNK_TIMEOUT, DEFAULT_HEADERS_TIMEOUT, ExplicitCacheCapability,
+    FreeformFormat, GenerationOptions, HttpOptions, MaxTokensField, MediaInput, ModelCost,
     ModelLimits, ModelModalities, NativeMetadata, ReasoningBudget, ReasoningCapabilities,
     ReasoningDefault, ReasoningEffort, RequestEncoding, Resolution, ServiceTier, SpeechFormat,
-    TextCost, Timeout, TimeoutConfig, TokenPrice, ToolCapabilities, ToolChoiceCapability,
-    ToolSchemaSanitizer, ToolUpdateKind, UnitCost,
+    TextCost, Timeout, TimeoutConfig, TokenPrice, TokenPriceOverride, ToolCapabilities,
+    ToolChoiceCapability, ToolSchemaSanitizer, ToolUpdateKind, UnitCost, UnitCostOverride,
 };
 #[cfg(feature = "decision")]
 pub use schema::provider_options::DecisionProviderOptions;

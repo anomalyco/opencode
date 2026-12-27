@@ -44,6 +44,30 @@ test("spells Messages variants for each provider", () => {
   ])
 
   expect(
+    resolve(model("@opencode/ai/providers/minimax/messages", "MiniMax-M4"), [
+      { type: "effort", values: ["low", "medium", "high", "xhigh", "max"] },
+    ]),
+  ).toEqual([
+    { id: "low", settings: { effort: "low", thinking: { type: "adaptive" } } },
+    { id: "medium", settings: { effort: "medium", thinking: { type: "adaptive" } } },
+    { id: "high", settings: { effort: "high", thinking: { type: "adaptive" } } },
+    { id: "xhigh", settings: { effort: "xhigh", thinking: { type: "adaptive" } } },
+    { id: "max", settings: { effort: "max", thinking: { type: "adaptive" } } },
+  ])
+
+  expect(
+    resolve(model("@opencode/ai/providers/minimax/messages", "DeepSeek-Flash"), [
+      { type: "toggle" },
+      { type: "effort", values: ["low", "high", "max"] },
+    ]),
+  ).toEqual([
+    { id: "none", settings: { thinking: { type: "disabled" } } },
+    { id: "low", settings: { effort: "low", thinking: { type: "adaptive" } } },
+    { id: "high", settings: { effort: "high", thinking: { type: "adaptive" } } },
+    { id: "max", settings: { effort: "max", thinking: { type: "adaptive" } } },
+  ])
+
+  expect(
     resolve(model("@opencode/ai/providers/moonshot/messages", "k3"), [
       { type: "toggle" },
       { type: "effort", values: ["low", "high", "max"] },

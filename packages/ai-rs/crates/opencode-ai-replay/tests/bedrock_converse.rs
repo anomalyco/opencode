@@ -903,8 +903,8 @@ fn lowers_tools_choice_blank_descriptions_sanitized_names_and_empty_input_keys()
         compiled.body["toolConfig"],
         json!({
             "tools": [
-                { "toolSpec": { "name": "blank", "inputSchema": { "json": {} } } },
-                { "toolSpec": { "name": "spaced", "description": "  kept desc  ", "inputSchema": { "json": {} } } }
+                { "toolSpec": { "name": "blank", "inputSchema": { "json": { "type": "object" } } } },
+                { "toolSpec": { "name": "spaced", "description": "  kept desc  ", "inputSchema": { "json": { "type": "object" } } } }
             ]
         })
     );
@@ -1190,6 +1190,44 @@ fn applies_claude_5_1_thinking_block_binding_and_honors_overrides() {
         json!({
             "thinking": { "type": "adaptive", "display": "titles" },
             "anthropic_beta": ["thinking-display-titles-2026-12-01"]
+        })
+    );
+
+    // thinking-display-updates-2026-08-18 is emitted only when display is "updates"
+    let updates_56 = client
+        .compile_request(
+            &Request::prompt(test_model("global.anthropic.claude-opus-5-6"), "Hi")
+                .provider_options(
+                    BedrockConverseOptions::new()
+                        .thinking(BedrockThinking::adaptive_display("updates")),
+                )
+                .cache(CachePolicy::None),
+        )
+        .unwrap()
+        .body;
+    assert_eq!(
+        updates_56["additionalModelRequestFields"],
+        json!({
+            "thinking": { "type": "adaptive", "display": "updates", "block_binding": binding },
+            "anthropic_beta": [THINKING_BINDING_BETA, "thinking-display-updates-2026-08-18"]
+        })
+    );
+    let updates_48 = client
+        .compile_request(
+            &Request::prompt(test_model("global.anthropic.claude-opus-4-8"), "Hi")
+                .provider_options(
+                    BedrockConverseOptions::new()
+                        .thinking(BedrockThinking::adaptive_display("updates")),
+                )
+                .cache(CachePolicy::None),
+        )
+        .unwrap()
+        .body;
+    assert_eq!(
+        updates_48["additionalModelRequestFields"],
+        json!({
+            "thinking": { "type": "adaptive", "display": "updates" },
+            "anthropic_beta": ["thinking-display-updates-2026-08-18"]
         })
     );
 }

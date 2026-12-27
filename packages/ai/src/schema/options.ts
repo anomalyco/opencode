@@ -195,30 +195,27 @@ const parseDurationObject = (value: Record<string, unknown>): Option.Option<Dura
   return Duration.fromInput(value as Duration.DurationObject)
 }
 
+const isPositiveDuration = (duration: Duration.Duration) => Duration.isGreaterThan(duration, Duration.zero)
+
 const parseTimeoutValue = (value: unknown, fallback: Duration.Duration): Option.Option<Duration.Duration> => {
   if (value === undefined) return Option.some(fallback)
   if (value === false) return Option.some(Duration.infinity)
-  if (typeof value === "number") return isFiniteNonNegative(value) ? Option.some(Duration.millis(value)) : Option.none()
-  if (typeof value === "bigint") return value >= 0n ? Option.some(Duration.nanos(value)) : Option.none()
-  if (typeof value === "string") {
-    const parsed = Duration.fromInput(value as Duration.Input)
-    return Option.isSome(parsed) && Duration.isGreaterThanOrEqualTo(parsed.value, Duration.zero)
-      ? parsed
-      : Option.none()
-  }
-  if (Duration.isDuration(value))
-    return Duration.isGreaterThanOrEqualTo(value, Duration.zero) ? Option.some(value) : Option.none()
+  if (typeof value === "number")
+    return isFiniteNonNegative(value) && value > 0 ? Option.some(Duration.millis(value)) : Option.none()
+  if (typeof value === "bigint") return value > 0n ? Option.some(Duration.nanos(value)) : Option.none()
+  if (typeof value === "string") return Option.filter(Duration.fromInput(value as Duration.Input), isPositiveDuration)
+  if (Duration.isDuration(value)) return isPositiveDuration(value) ? Option.some(value) : Option.none()
   if (Array.isArray(value)) {
     if (value.length !== 2 || !isFiniteNonNegative(value[0]) || !isFiniteNonNegative(value[1])) return Option.none()
-    return Duration.fromInput([value[0], value[1]])
+    return Option.filter(Duration.fromInput([value[0], value[1]]), isPositiveDuration)
   }
-  if (isRecord(value)) return parseDurationObject(value)
+  if (isRecord(value)) return Option.filter(parseDurationObject(value), isPositiveDuration)
   return Option.none()
 }
 
 /**
- * Parse a `RequestTimeout` into the `Duration` of each phase, rejecting malformed, negative, or non-finite values.
- * Unlike headers and chunks, `total` has no default, and a zero `total` means no whole-request limit, as it always has.
+ * Parse a `RequestTimeout` into the `Duration` of each phase, rejecting malformed, zero, negative, or non-finite
+ * values. Unlike headers and chunks, `total` has no default; pass `false` (or `Duration.infinity`) to disable a phase.
  */
 export const parseTimeouts = (timeout: unknown): Option.Option<Timeouts> => {
   if (timeout === undefined) return Option.some(DEFAULT_TIMEOUTS)
@@ -230,7 +227,7 @@ export const parseTimeouts = (timeout: unknown): Option.Option<Timeouts> => {
   const chunk = parseTimeoutValue(config.chunk, DEFAULT_CHUNK_TIMEOUT)
   if (Option.isNone(total) || Option.isNone(headers) || Option.isNone(chunk)) return Option.none()
   return Option.some({
-    total: Duration.isZero(total.value) ? Duration.infinity : total.value,
+    total: total.value,
     headers: headers.value,
     chunk: chunk.value,
   })

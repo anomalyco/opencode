@@ -60,6 +60,28 @@ pub(super) fn builtin_method(
     });
 }
 
+/// Registers a read-only `Browser.*` method allowed for the built-in `browser` plugin when no MCP
+/// tool is in flight, or synchronously while rendering its own UI surface (never inside an MCP
+/// tool coroutine, `task.spawn`, or a post-`await` continuation).
+pub(super) fn builtin_render_method(
+    ctx: &mut HostCtx<'_>,
+    obj: Val,
+    name: &'static str,
+    what: &'static str,
+    f: impl Fn(&mut HostCtx<'_>, DirectArgs<'_>, &str) -> JsResult<Val> + 'static,
+) {
+    method(ctx, obj, name, move |ctx, args| {
+        let sc = scope::TabScope::capture(ctx);
+        let allowed = sc.is_builtin_browser
+            && sc.tool_sid.is_none()
+            && (sc.in_flight.is_empty() || super::cx::rendering().as_deref() == Some("browser"));
+        if !allowed {
+            return Err(JsError::runtime(format!("{what} is restricted to the built-in browser.")));
+        }
+        f(ctx, args, what)
+    });
+}
+
 /// Why the engine can't take a DevTools call now (only on the engine-down path).
 #[cold]
 #[inline(never)]

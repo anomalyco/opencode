@@ -46,7 +46,7 @@ pub fn text(tui: &Tui) -> Option<String> {
 
 /// This client's executable name, so a command made with it reopens this client.
 pub(super) fn cli_name() -> String {
-    std::env::var("OPENCODE_CLI_NAME").unwrap_or_else(|_| "opencode-native".to_owned())
+    std::env::var("OPENCODE_CLI_NAME").unwrap_or_else(|_| opencode_util::bundle::cli_name().to_owned())
 }
 
 /// Print the exit text after terminal restoration. Windows console output needs escape processing enabled until the

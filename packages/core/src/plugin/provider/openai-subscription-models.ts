@@ -75,9 +75,9 @@ const Listed = Schema.Struct({
 
 /**
  * The models the signed-in account itself can use, with the service tiers each one offers there, refreshed like GitHub
- * Copilot's list and shared across Locations. `current` maps each model ID to its tiers ("priority", "ultrafast", ...),
- * and is undefined until the first good load for the active account, so callers fall back to the models.dev list.
- * A failed or empty load keeps the account's last good list.
+ * Copilot's list and shared across Locations. `current(connection)` maps each model ID to its tiers ("priority",
+ * "ultrafast", ...), and is undefined until the first good load for that connection, so callers fall back to the
+ * models.dev list while a switched-to account's list loads. A failed or empty load keeps the account's last good list.
  */
 export const live = Effect.fnUntraced(function* (
   ctx: Context,
@@ -89,9 +89,12 @@ export const live = Effect.fnUntraced(function* (
   const cache = yield* SharedCache.Service
   const credentials = yield* Credential.Service
   const http = HttpClient.filterStatusOk(yield* HttpClient.HttpClient)
-  return yield* ProviderRefresh.start({
+  const listed = yield* ProviderRefresh.start({
     integrationID: "openai",
-    initial: undefined as Readonly<Record<string, readonly string[]>> | undefined,
+    // Keyed by the connection it was loaded for, so a switch never shows the previous account's list.
+    initial: undefined as
+      | { readonly key: string | undefined; readonly models: Readonly<Record<string, readonly string[]>> }
+      | undefined,
     active: ctx.integration.connection.active("openai"),
     reload: ctx.provider.reload(),
     load: Effect.fn("OpenAISubscriptionModels.live")(function* (_, options) {
@@ -122,9 +125,17 @@ export const live = Effect.fnUntraced(function* (
             ),
         })
         .pipe(Effect.orElseSucceed(() => undefined))
-      return { connection, value }
+      return { connection, value: value && { key: IntegrationConnection.key(connection), models: value } }
     }),
   })
+  return {
+    current: (connection: Parameters<typeof IntegrationConnection.key>[0]) => {
+      const value = listed.current
+      if (!value || !connection || value.key !== IntegrationConnection.key(connection)) return undefined
+      return value.models
+    },
+    refresh: listed.refresh,
+  }
 })
 
 // The speeds these sign-ins offer, by model ID suffix, and the tier each one asks for. Any other tier the account

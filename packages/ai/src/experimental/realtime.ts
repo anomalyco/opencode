@@ -1,5 +1,5 @@
 import { Clock, Effect, Schema } from "effect"
-import { HttpClientRequest } from "effect/http"
+import { Headers, HttpClientRequest } from "effect/http"
 import { RequestExecutor } from "../route/executor.js"
 import { AIError, type RequestTimeout } from "../schema/index.js"
 import { encodeJson } from "../utils/json.js"
@@ -217,20 +217,24 @@ const post = <A>(
   Effect.gen(function* () {
     const executor = yield* RequestExecutor.current
     const authValue = apiKey === undefined ? "" : Secret.value(apiKey)
+    const isForm = body instanceof FormData
+    const callerHeaders = Headers.fromInput(options.headers)
+    // The HTTP client sets the multipart boundary; a caller-supplied content-type would corrupt it.
+    const headers = isForm ? Headers.remove(callerHeaders, "content-type") : callerHeaders
     const res = yield* RequestExecutor.withTimeout(
       executor.execute,
       options.timeout,
     )(
       HttpClientRequest.post(url).pipe(
-        HttpClientRequest.setHeaders(options.headers ?? {}),
         authValue !== ""
           ? options.authHeader
             ? HttpClientRequest.setHeader(options.authHeader, authValue)
             : HttpClientRequest.bearerToken(authValue)
           : (request) => request,
-        body instanceof FormData
+        HttpClientRequest.setHeaders(headers),
+        isForm
           ? HttpClientRequest.bodyFormData(body)
-          : HttpClientRequest.bodyText(encodeJson(body), "application/json"),
+          : HttpClientRequest.bodyText(encodeJson(body), headers["content-type"] ?? "application/json"),
       ),
     )
     const http = RequestExecutor.responseHttp(res)

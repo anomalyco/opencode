@@ -116,6 +116,8 @@ OpenCode 控制台提供一份经过 OpenCode 团队测试和验证的模型列�
 | Kimi K3.1 Pro Fast          | kimi-k3.1-pro-fast          | `https://opencode.ai/inference/openai/v1/chat/completions`                                  | `@ai-sdk/openai-compatible` |
 | Mistral Large 4             | mistral-large-4             | `https://opencode.ai/inference/openai/v1/chat/completions`                                  | `@ai-sdk/openai-compatible` |
 | Nemotron 3.5 Super VL       | nemotron-3.5-super-vl       | `https://opencode.ai/inference/openai/v1/chat/completions`                                  | `@ai-sdk/openai-compatible` |
+| SubQ Savant 1.5             | subq-savant-1.5             | `https://opencode.ai/inference/openai/v1/responses`                                         | `@ai-sdk/openai`            |
+| SubQ Savant 1.4             | subq-savant-1.4             | `https://opencode.ai/inference/openai/v1/responses`                                         | `@ai-sdk/openai`            |
 | GPT 6 Luna Decision         | gpt-6-luna-decision         | `https://opencode.ai/inference/systemone/v1/systemone`                                      | -                           |
 | Gemini Decision 1           | gemini-decision-1           | `https://opencode.ai/inference/systemone/v1/systemone`                                      | -                           |
 | Jev 1.14                    | jev-1.14                    | `https://opencode.ai/inference/systemone/v1/systemone`                                      | -                           |
@@ -142,7 +144,7 @@ OpenCode 控制台提供一份经过 OpenCode 团队测试和验证的模型列�
 | DeepSeek V4.1 Flash 1214 Free    | deepseek-v4.1-flash-free    | `https://opencode.ai/inference/openai/v1/chat/completions`                                  | `@ai-sdk/openai-compatible` |
 | Beam Free                   | beam-free                   | `https://opencode.ai/inference/openai/v1/chat/completions`                                  | `@ai-sdk/openai-compatible` |
 | Flint 1.1 Free              | flint-v1.1-free             | `https://opencode.ai/inference/openai/v1/chat/completions`                                  | `@ai-sdk/openai-compatible` |
-| Hy4 flash Free              | hy4-flash-free              | `https://opencode.ai/inference/openai/v1/chat/completions`                                  | `@ai-sdk/openai-compatible` |
+| Hy4.1 flash Free            | hy4-flash-free              | `https://opencode.ai/inference/openai/v1/chat/completions`                                  | `@ai-sdk/openai-compatible` |
 | MiMo-V2.6-Flash Free        | mimo-v2.6-flash-free        | `https://opencode.ai/inference/openai/v1/chat/completions`                                  | `@ai-sdk/openai-compatible` |
 | Nemotron 3.5 Lightning Free | nemotron-3.5-lightning-free | `https://opencode.ai/inference/openai/v1/chat/completions`                                  | `@ai-sdk/openai-compatible` |
 | Nemotron 3.5 Super VL Free  | nemotron-3.5-super-vl-free  | `https://opencode.ai/inference/openai/v1/chat/completions`                                  | `@ai-sdk/openai-compatible` |
@@ -293,7 +295,7 @@ curl https://opencode.ai/inference/openai/v1/embeddings \
 | DeepSeek V4.1 Flash 1214 Free            | 免费            | 免费              | 免费               | -            |
 | Beam Free                           | 免费            | 免费              | 免费               | -            |
 | Flint 1.1 Free                      | 免费            | 免费              | 免费               | -            |
-| Hy4 flash Free                      | 免费            | 免费              | 免费               | -            |
+| Hy4.1 flash Free                    | 免费            | 免费              | 免费               | -            |
 | MiMo-V2.6-Flash Free                | 免费            | 免费              | 免费               | -            |
 | Nemotron 3.5 Lightning Free         | 免费            | 免费              | 免费               | -            |
 | Nemotron 3.5 Super VL Free          | 免费            | 免费              | 免费               | -            |
@@ -318,6 +320,8 @@ curl https://opencode.ai/inference/openai/v1/embeddings \
 | Kimi K2.5                           | $0.60           | $3.00             | $0.10              | -            |
 | Mistral Large 4 (50% off)           | ~~$1.36~~ $0.68 | ~~$4.18~~ $2.09   | ~~$0.14~~ $0.07    | -            |
 | Nemotron 3.5 Super VL               | $0.15           | $0.50             | $0.02              | -            |
+| SubQ Savant 1.5                     | $0.10           | $0.50             | $0.01              | -            |
+| SubQ Savant 1.4                     | $0.10           | $0.50             | $0.01              | -            |
 | Qwen3.8 Max                         | $2.00           | $6.00             | $0.25              | $2.50        |
 | Qwen3.8 Flash                       | $0.15           | $0.47             | $0.016             | $0.20        |
 | Qwen3.6 Plus                        | $0.50           | $3.00             | $0.05              | $0.625       |
@@ -458,7 +462,7 @@ curl https://opencode.ai/inference/openai/v1/embeddings \
 - Iceman Free 是一款隐身模型，限时在 OpenCode 上免费。团队会利用这段时间收集反馈并改进模型。
 - Beam Free 限时在 OpenCode 上免费。其提供商不会使用你的数据训练模型，并出于安全原因保留 30 天。该模型不在以下国家或地区提供：安哥拉、白俄罗斯、柬埔寨、中国（包括香港和澳门）、古巴、刚果民主共和国、赤道几内亚、伊朗、伊拉克、老挝、利比亚、尼日利亚、朝鲜、俄罗斯、叙利亚、土库曼斯坦、乌兹别克斯坦、委内瑞拉，以及乌克兰的克里米亚、顿涅茨克和卢甘斯克地区。
 - Flint 1.1 Free 限时在 OpenCode 上免费。团队会利用这段时间收集反馈并改进模型。
-- Hy4 flash Free 限时在 OpenCode 上免费。其提供商遵循零留存政策，不使用你的数据训练模型。
+- Hy4.1 flash Free 限时在 OpenCode 上免费。其提供商遵循零留存政策，不使用你的数据训练模型。
 - Jev 1.13 Free 限时在 OpenCode 上提供。
 
 要在 OpenCode 中隐藏免费模型，请设置 `OPENCODE_DISABLE_FREE_MODELS=1`。请参阅[免费模型](/models#free-models)。
@@ -515,6 +519,8 @@ curl https://opencode.ai/inference/openai/v1/embeddings \
 - Mistral API：提示词和其他输入不会用于训练。数据会按照 [Mistral 的数据保留政策](https://docs.mistral.ai/admin/monitor-comply/zero-data-retention)保留。
 - Google API：请求最多保留 55 天，用于滥用监控，依据 [Google 的 Gemini API 条款](https://ai.google.dev/gemini-api/terms)。
 - xAI API：请求会根据 [xAI 隐私政策](https://x.ai/legal/privacy-policy)保留 30 天。
+- SubQ Savant 1.5：不用于模型训练。数据保留 30 天；被标记进行安全审查的内容可能会保留更长时间。
+- SubQ Savant 1.4：不用于模型训练。数据保留 30 天；被标记进行安全审查的内容可能会保留更长时间。
 - Beam Free：提示词和其他输入不会用于训练。出于安全原因，数据会保留 30 天。
 
 订阅模型的隐私说明请参阅 [Go 隐私](/console/go#privacy)。

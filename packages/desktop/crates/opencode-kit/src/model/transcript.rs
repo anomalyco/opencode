@@ -289,7 +289,13 @@ impl Transcript {
     /// Merge a page and return the first message it may have changed. Readers can retain
     /// the prefix, including when a newest-page refresh replaces only recent messages.
     /// `usize::MAX` means every fetched copy was already superseded or the page was empty.
-    pub fn merge_from(&mut self, mut fresh: Vec<Message>) -> usize {
+    pub fn merge_from(&mut self, fresh: Vec<Message>) -> usize { self.merge_inner(fresh, true) }
+
+    /// Like [`Self::merge_from`], keeping already-loaded messages untouched while still using
+    /// them as ordering anchors for newly inserted messages from a prefetched or cached page.
+    pub fn merge_missing(&mut self, fresh: Vec<Message>) -> usize { self.merge_inner(fresh, false) }
+
+    fn merge_inner(&mut self, mut fresh: Vec<Message>, replace: bool) -> usize {
         let unpacked = self.unpack_for_merge(&fresh) > 0;
         if !unpacked && !self.has_cold() && self.messages.is_empty() && all_unique_non_empty(&fresh) {
             if fresh.is_empty() { return usize::MAX; }
@@ -320,14 +326,14 @@ impl Transcript {
                 }
             } else if let Some(p) = batch.pending_index(m.id()) {
                 if p + 1 == batch.pending.len() && cursor == Some(batch.pending[p].0) {
-                    replace_message(&mut batch.pending[p].1, m, &mut self.append_proofs);
+                    if replace { replace_message(&mut batch.pending[p].1, m, &mut self.append_proofs); }
                     continue;
                 }
                 hit_idx = batch.flush_and_find(m.id(), &mut self.messages, self.index.get_mut(), self.structural_rev);
             }
             if let Some(index) = hit_idx {
                 cursor = Some(index + 1);
-                if let Some(old) = replace_message(&mut self.messages[index], m, &mut self.append_proofs) {
+                if replace && let Some(old) = replace_message(&mut self.messages[index], m, &mut self.append_proofs) {
                     if batch.pending.len() <= 1 { self.index.get_mut().on_replace(index, &old, &self.messages, self.structural_rev); }
                     changed = changed.min(index);
                 }

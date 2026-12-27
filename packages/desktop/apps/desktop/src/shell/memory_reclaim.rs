@@ -489,7 +489,7 @@ pub(crate) fn on_tab_closed(
 ) {
     if !Tracked::untracked(&s.tabs).iter().any(|t| !t.is_draft() && crate::servers::runtime::same_peer_key(&t.server, server) && t.id.as_str() == id)
         && !matches!(Tracked::untracked(&s.route), Route::Session { server: srv, id: rid } if crate::servers::runtime::same_peer_key(srv, server) && rid.as_str() == id)
-    { crate::view::forget_editor_scroll_for(s, server, id); }
+    { crate::view::forget_editor_scroll_for(s, server, id); crate::plugin_host::ui::panel_scroll::forget_media_scroll_for(s, server, id); }
     let id = id.to_owned();
     let is_active_srv = *server == *crate::servers::runtime::active(s);
     let other_unreported = windows::any_other_window_unreported(&s.window.id);

@@ -72,10 +72,25 @@ impl From<MiniMaxVideoOptions> for NativeOptions {
     }
 }
 
-pub struct MiniMaxVideoProtocol;
+pub struct MiniMaxVideoProtocol {
+    strip_v1: bool,
+}
 
 pub fn api() -> Api {
-    Api::video("minimax-video", Arc::new(MiniMaxVideoProtocol))
+    Api::video(
+        "minimax-video",
+        Arc::new(MiniMaxVideoProtocol { strip_v1: false }),
+    )
+}
+
+/// MiniMax-hosted variant that strips a trailing `/v1` from shared `MiniMax` base URLs
+/// (including post-build `MiniMax::base_url` overrides) before appending `/v2/*` paths.
+#[cfg(feature = "minimax")]
+pub(crate) fn api_stripping_v1() -> Api {
+    Api::video(
+        "minimax-video",
+        Arc::new(MiniMaxVideoProtocol { strip_v1: true }),
+    )
 }
 
 /// Strip a trailing `/v1` version prefix so shared MiniMax `base_url`s work with `/v2/*` paths.
@@ -208,7 +223,11 @@ impl VideoRouteProtocol for MiniMaxVideoProtocol {
     }
 
     fn base_url_for(&self, model: &Model) -> Option<String> {
-        model.base_url().map(normalize_video_base_url)
+        if self.strip_v1 {
+            model.base_url().map(normalize_video_base_url)
+        } else {
+            model.base_url().map(str::to_owned)
+        }
     }
 
     fn start_path(&self, _request: &VideoRequest) -> String {
@@ -266,9 +285,7 @@ impl VideoRouteProtocol for MiniMaxVideoProtocol {
             }
         }
         deep_merge_json(&mut body, native_out);
-        if let Some(overlay) = request.http.body_object()? {
-            deep_merge_json(&mut body, overlay.clone());
-        }
+        request.http.merge_body_into(&mut body)?;
         Ok(MediaBody::json(body))
     }
 
@@ -281,7 +298,7 @@ impl VideoRouteProtocol for MiniMaxVideoProtocol {
             let (_output, decoded): (_, MiniMaxStartDoc) = ROUTE.decode_json(response).await?;
             Ok(StartedToken {
                 token: decoded.task_id,
-                status: GenerationStatus::Running { progress: None },
+                status: GenerationStatus::running(),
             })
         })
     }

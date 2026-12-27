@@ -105,10 +105,19 @@ pub fn start_rename(s: &mut App, id: &str, tx: &mut Tx) {
     naming_step(s, naming::Event::Start { section: id, text: &sec.name, before: &sec.name, created: false }, tx);
 }
 
-/// `uids` to the end of section `id`.
+/// `uids` to the end of section `id`. A section none of whose tabs are open isn't listed, so it
+/// comes back at the end of the list to take them.
 pub fn move_to(s: &mut App, uids: &[String], id: &str) {
     let uids = in_list_order(s, uids);
-    rearrange_undoable(s, false, |items| model::land(items, &uids, &Drop::Into { id: id.to_owned(), prepend: false }));
+    let hidden = state(s).doc.get(id).map(|sec| Section { members: Vec::new(), ..sec.clone() });
+    rearrange_undoable(s, false, |items| {
+        if let Some(sec) = hidden
+            && !items.iter().any(|it| it.is_section(id))
+        {
+            items.push(Item::Section(sec));
+        }
+        model::land(items, &uids, &Drop::Into { id: id.to_owned(), prepend: false });
+    });
     clear_selection(s);
 }
 

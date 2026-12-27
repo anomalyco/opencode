@@ -113,6 +113,12 @@ it.effect("bounds a stuck integration refresh and allows a later attempt", () =>
           Effect.succeed(Credential.OAuth.make({ ...value, access: "new", expires: Number.MAX_SAFE_INTEGER })),
       }),
     )
-    expect(yield* services.a.connection.resolve(connection)).toMatchObject({ access: "new" })
+    // The stuck refresh stays locked for 5 minutes so a late rotated token is not lost; a later attempt runs once
+    // that lock is released. Releasing the file lock is real I/O, so a resolve made while it closes joins the
+    // stuck refresh and gets its timeout; the next one runs on its own.
+    yield* TestClock.adjust("5 minutes")
+    expect(yield* services.a.connection.resolve(connection).pipe(Effect.retry({ times: 1 }))).toMatchObject({
+      access: "new",
+    })
   }),
 )

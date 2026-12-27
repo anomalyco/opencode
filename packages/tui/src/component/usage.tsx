@@ -116,7 +116,7 @@ export function DialogUsage() {
             ]
               .filter(Boolean)
               .join(" · ")}
-            placeholder="Search models"
+            placeholder="Search limits"
             options={[
               ...go().map((row) => ({
                 title: row.title,

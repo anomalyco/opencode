@@ -77,6 +77,10 @@ pub struct State {
     ended: IndexSet<SessionKey>,
     /// The token of the newest trailing refetch timer, by the read it refetches.
     pub(crate) settling: HashMap<ReadKey, u64>,
+    /// True once `session_asset` returned `503` or an unrouted `404`; reset on `server.connected`.
+    pub(crate) assets_unavailable: bool,
+    /// Sessions holding cached `SessionAssets`, oldest first, bounded to `MAX_SESSIONS`.
+    pub(crate) assets_order: IndexSet<SessionKey>,
     /// Running background jobs by ID, of the trees synced and of job events since (`store.job`).
     pub(crate) jobs: IndexMap<String, JobInfo>,
     /// The session and position of the message an event edited last.
