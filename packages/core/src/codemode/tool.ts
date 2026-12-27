@@ -251,19 +251,23 @@ const executionServices = (
 
 // Invariant model-facing guidance; the changing tool catalog is delivered through Instructions. With `full_codemode`,
 // the runtime also has Bun's file APIs.
-const description = (full: boolean, repl: boolean) =>
+const description = (full: boolean, repl: boolean, allowFetch: boolean = true) =>
   [
     full
-      ? "Run JavaScript in a confined Code Mode runtime to work with files and data, script tool calls and HTTP requests, and compose results."
-      : "Run JavaScript in a confined Code Mode runtime to script tool calls and HTTP requests and compose their results.",
+      ? `Run JavaScript in a confined Code Mode runtime to work with files and data, script tool calls${allowFetch ? " and HTTP requests" : ""}, and compose results.`
+      : `Run JavaScript in a confined Code Mode runtime to script tool calls${allowFetch ? " and HTTP requests" : ""} and compose their results.`,
     "Send plain JavaScript exactly as written: no code fence, JSON or other wrapper.",
     "The `sessionID` global is the calling session's ID.",
     repl
       ? "Persistent REPL: top-level variables, functions and classes persist across calls (redeclarable, no `globalThis` needed).\nReturned values and logs enter conversation context; variables stay in the REPL. Keep intermediate results in variables, process them programmatically, and return only what you need for the next decision. Inspect stored results in subsequent calls instead of repeating work."
       : "Each call is a fresh program; nothing carries over from earlier calls.",
     full
-      ? "Use `fetch` for HTTP requests, and `Bun.file`, `Bun.write`, and `Bun.Glob` instead of Node's `fs`. Imports and timers (`setTimeout`, sleep) aren't available; all other external access goes through `tools`."
-      : "Use `fetch` for HTTP requests. Imports, direct filesystem access, and timers (`setTimeout`, sleep) aren't available; all other external access goes through `tools`.",
+      ? (allowFetch
+          ? "Use `fetch` for HTTP requests, and `Bun.file`, `Bun.write`, and `Bun.Glob` instead of Node's `fs`. Imports and timers (`setTimeout`, sleep) aren't available; all other external access goes through `tools`."
+          : "HTTP `fetch` is denied by permission policy. Use `Bun.file`, `Bun.write`, and `Bun.Glob` instead of Node's `fs`. Imports and timers (`setTimeout`, sleep) aren't available; all other external access goes through `tools`.")
+      : (allowFetch
+          ? "Use `fetch` for HTTP requests. Imports, direct filesystem access, and timers (`setTimeout`, sleep) aren't available; all other external access goes through `tools`."
+          : "HTTP `fetch` is denied by permission policy. Imports, direct filesystem access, and timers (`setTimeout`, sleep) aren't available; all other external access goes through `tools`."),
     'Inside `execute`, call only tools listed in the Code Mode catalog instructions or returned by `search`, via `tools` with their exact paths and signatures; ignore tools shown outside that catalog, which this runtime lacks. Don\'t infer or normalize names; keep bracket notation like `tools.<namespace>["tool-name"](input)`.',
     "Prefer an explicit `return`; if omitted, the final top-level expression becomes the result.",
     "Await every call whose completion matters; pending calls are interrupted when the script ends. Do as much as you can in one script: independent calls together with `Promise.allSettled`, dependent steps in order.",
@@ -689,6 +693,7 @@ export const create = (options: {
   /** Scoped REPL service when `mode.repl` is enabled. */
   readonly repl?: CodeModeRepl.Interface
   readonly offers?: (id: string) => boolean
+  readonly allowFetch?: boolean
 }) => {
   const locationInfo =
     (options.services && Option.getOrUndefined(Context.getOption(options.services, Location.Service))) ??
@@ -1090,7 +1095,7 @@ export const create = (options: {
 
   const created = {
     name: "execute",
-    description: description(options.mode.full, options.mode.full && options.mode.repl === true),
+    description: description(options.mode.full, options.mode.full && options.mode.repl === true, options.allowFetch !== false),
     input: options.mode.full ? FullInput : CodeMode.Input,
     freeform: { type: "text", field: "code" },
     output: ExecuteOutput,
