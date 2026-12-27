@@ -49,14 +49,14 @@ const makeEndpoint = Effect.fn("cli.standalone.endpoint")(
       Effect.forkScoped,
     )
     // A child that stalls without exiting would otherwise leave the caller waiting forever.
-    const timeout = options.readyTimeout ?? "60 seconds"
+    const timeout = Duration.fromInputUnsafe(options.readyTimeout ?? "60 seconds")
     const output = yield* Deferred.await(readyLine).pipe(
       Effect.timeoutOrElse({
         duration: timeout,
         orElse: () =>
           Effect.fail(
             new Error(
-              `Standalone server did not report readiness within ${Duration.format(Duration.fromInputUnsafe(timeout))}; ` +
+              `Standalone server did not report readiness within ${Duration.format(timeout)}; ` +
                 "set OPENCODE_PRINT_LOGS=1 to see its logs",
             ),
           ),

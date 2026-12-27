@@ -850,6 +850,35 @@ async fn a_standalone_server_that_exits_early_is_an_error() {
     assert_eq!(error.to_string(), "Standalone server exited before reporting readiness");
 }
 
+#[tokio::test]
+async fn a_standalone_server_that_never_reports_readiness_times_out() {
+    let dir = opencode_util::temp::tempdir().unwrap();
+    let pid_file = dir.path().join("pid");
+    let tmp_file = dir.path().join("pid.tmp");
+    let script = format!(
+        "echo $$ > '{}' && mv '{}' '{}' && exec sleep 60",
+        tmp_file.display(),
+        tmp_file.display(),
+        pid_file.display()
+    );
+    let command: Vec<OsString> = vec!["sh".into(), "-c".into(), script.into()];
+    let cwd = dir.path().to_owned();
+    let handle = tokio::spawn(async move { standalone::start(&command, &cwd, false).await });
+    until(|| pid_file.exists(), "standalone pid file").await;
+    let pid: u32 = std::fs::read_to_string(&pid_file).unwrap().trim().parse().unwrap();
+    assert!(pid > 0);
+    // Advance past the 60 s readiness deadline only after the child is running, then resume real time for shutdown.
+    tokio::time::pause();
+    tokio::time::advance(Duration::from_secs(60)).await;
+    tokio::time::resume();
+    let error = handle.await.unwrap().unwrap_err();
+    assert_eq!(
+        error.to_string(),
+        "Standalone server did not report readiness within 1m; set OPENCODE_PRINT_LOGS=1 to see its logs"
+    );
+    until(|| !alive(pid), "standalone exit after timeout").await;
+}
+
 // `connect::resolve` on private XDG directories: the fixture registers under the channel `oc-x`.
 struct Channel {
     fixture: Fixture,
