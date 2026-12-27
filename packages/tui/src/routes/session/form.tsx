@@ -43,6 +43,20 @@ function truncate(label: string, max: number) {
   return label.length > max ? label.slice(0, max - 1).trimEnd() + "…" : label
 }
 
+// Ignores differences the editors make on their own: selection order, line endings, and an empty text read as no answer.
+function sameValue(before: FormValue | undefined, after: FormValue | undefined) {
+  if (Array.isArray(before) && Array.isArray(after))
+    return (
+      before.length === after.length &&
+      before.every((item) => after.includes(item)) &&
+      after.every((item) => before.includes(item))
+    )
+  if (before === "") return after === "" || after === undefined
+  if (typeof before === "string" && typeof after === "string")
+    return before.replace(/\r\n?/g, "\n") === after.replace(/\r\n?/g, "\n")
+  return before === after
+}
+
 type FormDraft = {
   tab: number
   answers: Record<string, FormValue | undefined>
@@ -53,13 +67,50 @@ type FormDraft = {
   error: string
 }
 
-// Holds in-progress answers per form across FormPrompt remounts, since the
+// Holds in-progress answers per form across FormView remounts, since the
 // session route is keyed by sessionID and unmounts on tab switch. Mirrors
 // component/prompt/draft-stash.ts: a draft is consumed on take.
 const drafts = new Map<string, FormDraft>()
 
 export function FormPrompt(props: { form: FormWithLocation }) {
   const data = useData()
+  return (
+    <FormView
+      id={props.form.id}
+      title={props.form.title}
+      fields={props.form.fields}
+      metadata={props.form.metadata}
+      // A reply or cancel removes the form from data before the view unmounts, so a
+      // form still listed then is only hidden by navigation and worth restoring.
+      keepDraft={() =>
+        data.session.form.list(props.form.sessionID, props.form.location)?.some((item) => item.id === props.form.id) ===
+        true
+      }
+      onSubmit={(answer) =>
+        data.session.form.reply({ sessionID: props.form.sessionID, formID: props.form.id, answer }, props.form.location)
+      }
+      onCancel={() =>
+        data.session.form.cancel({ sessionID: props.form.sessionID, formID: props.form.id }, props.form.location)
+      }
+    />
+  )
+}
+
+export function FormView(props: {
+  id: string
+  title: string
+  fields: ReadonlyArray<FormField>
+  metadata?: Record<string, unknown>
+  /** Names the review tab and its submit action. "Submit" when left out. */
+  submitLabel?: string
+  /** The values the form starts from. When set, changed fields are marked, always reviewed, and can be reset. */
+  baseline?: Record<string, FormValue | undefined>
+  /** Asked on unmount: whether to restore the answers when the same id mounts again. */
+  keepDraft?: () => boolean
+  /** A rejection shows in the form, which stays open. */
+  onSubmit: (answer: FormAnswer) => Promise<void>
+  onCancel: () => void | Promise<void>
+}) {
   const theme = useTheme()
   const renderer = useRenderer()
   const dimensions = useTerminalDimensions()
@@ -70,10 +121,10 @@ export function FormPrompt(props: { form: FormWithLocation }) {
   const cursorStyle = useCursorStyle()
   const clipboard = useClipboard()
   const toast = useToast()
-  const configuredFields = props.form.fields.filter(isFormAnswerField)
-  const initial = formInitialValues(props.form.fields)
-  const draft = drafts.get(props.form.id)
-  drafts.delete(props.form.id)
+  const configuredFields = props.fields.filter(isFormAnswerField)
+  const initial = formInitialValues(props.fields)
+  const draft = drafts.get(props.id)
+  drafts.delete(props.id)
 
   const [tabHover, setTabHover] = createSignal<number | "confirm" | null>(null)
   const [reviewContentHeight, setReviewContentHeight] = createSignal(0)
@@ -94,12 +145,12 @@ export function FormPrompt(props: { form: FormWithLocation }) {
   let review: ScrollBoxRenderable | undefined
 
   const message = createMemo(() => {
-    const value = props.form.metadata?.["message"]
+    const value = props.metadata?.["message"]
     return typeof value === "string" ? value : undefined
   })
   const fields = createMemo(() => {
     const answers: Record<string, FormValue | undefined> = {}
-    return props.form.fields.filter((field) => {
+    return props.fields.filter((field) => {
       if (field.type === "external") return true
       const active = (field.when ?? []).every((when) => {
         const value = answers[when.key]
@@ -111,7 +162,16 @@ export function FormPrompt(props: { form: FormWithLocation }) {
       return active
     })
   })
+  const submitLabel = () => props.submitLabel ?? "Submit"
+  const edited = createMemo(() => {
+    const baseline = props.baseline
+    if (!baseline) return new Set<string>()
+    return new Set(
+      fields().flatMap((field) => (sameValue(baseline[field.key], store.answers[field.key]) ? [] : [field.key])),
+    )
+  })
   const single = createMemo(() => {
+    if (props.baseline) return false
     const list = fields()
     if (list.length !== 1) return false
     const field = list[0]
@@ -120,7 +180,12 @@ export function FormPrompt(props: { form: FormWithLocation }) {
   })
   const tabs = createMemo(() => (single() ? 1 : fields().length + 1))
   const tabbed = createMemo(() => {
-    const width = fields().reduce((sum, item) => sum + truncate(formLabel(item), 24).length + 3, "Submit".length + 3)
+    // Reserves room for the edited marker, so marking a field never switches the layout.
+    const gap = props.baseline ? 5 : 3
+    const width = fields().reduce(
+      (sum, item) => sum + truncate(formLabel(item), 24).length + gap,
+      submitLabel().length + 3,
+    )
     return width <= dimensions().width - 8
   })
   const completed = (item: FormField) => {
@@ -140,7 +205,7 @@ export function FormPrompt(props: { form: FormWithLocation }) {
     return current?.type === "external" ? current : undefined
   })
   const confirm = createMemo(() => !single() && store.tab >= fields().length)
-  const reviewMaxHeight = createMemo(() => Math.max(3, dimensions().height - 14))
+  const reviewMaxHeight = createMemo(() => Math.max(3, dimensions().height - (edited().size > 0 ? 16 : 14)))
   const configuredRows = createMemo(() => {
     const current = answerField()
     return current ? formRows(current) : []
@@ -196,7 +261,7 @@ export function FormPrompt(props: { form: FormWithLocation }) {
   })
   const customChecked = createMemo(() => customPicked() || (multi() && other() && store.editing))
   const actionLabel = createMemo(() => {
-    if (confirm()) return "submit"
+    if (confirm()) return submitLabel().toLowerCase()
     const external = externalField()
     if (external) {
       if (store.answers[external.key] === true) return "continue"
@@ -212,16 +277,11 @@ export function FormPrompt(props: { form: FormWithLocation }) {
   })
 
   onCleanup(() => {
-    // A reply or cancel removes the form from data before this unmount runs, so a
-    // form still listed here is only hidden by navigation and worth restoring.
-    const pending = data.session.form
-      .list(props.form.sessionID, props.form.location)
-      ?.some((item) => item.id === props.form.id)
-    if (!pending) return
+    if (!props.keepDraft?.()) return
     // Textual answers live in the editor until committed, so capture them here.
     const current = answerField()
     const snapshot = unwrap(store)
-    drafts.set(props.form.id, {
+    drafts.set(props.id, {
       ...snapshot,
       custom:
         current && textarea && !textarea.isDestroyed
@@ -259,20 +319,28 @@ export function FormPrompt(props: { form: FormWithLocation }) {
 
   function answer(key: string, value: FormValue | undefined) {
     const field = fields().find((item) => item.key === key)
+    const original = props.baseline?.[key]
     setStore(
       "answers",
       key,
-      Array.isArray(value) && value.length === 0 && field?.type === "multiselect" && !field.required
-        ? undefined
-        : value,
+      original !== undefined && sameValue(original, value)
+        ? original
+        : Array.isArray(value) && value.length === 0 && field?.type === "multiselect" && !field.required
+          ? undefined
+          : value,
     )
     setStore("error", "")
   }
 
+  function reset() {
+    const custom = formInitialValues(props.fields).custom
+    setStore("answers", Object.fromEntries(props.fields.map((field) => [field.key, props.baseline?.[field.key]])))
+    setStore("custom", Object.fromEntries(props.fields.map((field) => [field.key, custom[field.key]])))
+    setStore("error", "")
+  }
+
   function reply(answer: FormAnswer) {
-    void data.session.form
-      .reply({ sessionID: props.form.sessionID, formID: props.form.id, answer }, props.form.location)
-      .catch(showError)
+    void props.onSubmit(answer).catch(showError)
   }
 
   function replySingle(field: FormAnswerField, value: FormValue) {
@@ -381,6 +449,13 @@ export function FormPrompt(props: { form: FormWithLocation }) {
       .catch(toast.error)
   }
 
+  function editorText() {
+    const text = textarea?.plainText ?? ""
+    // An edited value is used exactly as shown, so whitespace the user never touched survives.
+    if (props.baseline && answerField()?.type === "string") return text
+    return text.trim()
+  }
+
   function commitInput(text: string) {
     const current = answerField()
     if (!current) return false
@@ -460,7 +535,7 @@ export function FormPrompt(props: { form: FormWithLocation }) {
       move()
       return
     }
-    if (!commitInput(textarea?.plainText?.trim() ?? "")) {
+    if (!commitInput(editorText())) {
       if (targetIndex() < store.tab) move()
       return
     }
@@ -468,9 +543,7 @@ export function FormPrompt(props: { form: FormWithLocation }) {
   }
 
   function cancel() {
-    void data.session.form
-      .cancel({ sessionID: props.form.sessionID, formID: props.form.id }, props.form.location)
-      .catch(showError)
+    void Promise.resolve(props.onCancel()).catch(showError)
   }
 
   function showError(error: unknown) {
@@ -594,8 +667,7 @@ export function FormPrompt(props: { form: FormWithLocation }) {
         title: "Next field",
         group: "Form",
         run: () => {
-          const text = textarea?.plainText?.trim() ?? ""
-          submitInput(text)
+          submitInput(editorText())
         },
       },
       {
@@ -603,8 +675,7 @@ export function FormPrompt(props: { form: FormWithLocation }) {
         title: "Previous field",
         group: "Form",
         run: () => {
-          const text = textarea?.plainText?.trim() ?? ""
-          submitInput(text, -1)
+          submitInput(editorText(), -1)
         },
       },
       {
@@ -623,7 +694,7 @@ export function FormPrompt(props: { form: FormWithLocation }) {
         title: "Submit answer edit",
         group: "Form",
         run: () => {
-          const text = textarea?.plainText?.trim() ?? ""
+          const text = editorText()
           const current = answerField()
           if (!current) return
           if (textual()) {
@@ -717,6 +788,7 @@ export function FormPrompt(props: { form: FormWithLocation }) {
                 { bind: "k", title: "Scroll review", group: "Form", run: () => review?.scrollBy(-1) },
                 { bind: "down", title: "Scroll review", group: "Form", run: () => review?.scrollBy(1) },
                 { bind: "j", title: "Scroll review", group: "Form", run: () => review?.scrollBy(1) },
+                ...(edited().size > 0 ? [{ bind: "r", title: "Reset edits", group: "Form", run: reset }] : []),
               ]
             : [
                 ...Array.from({ length: max }, (_, index) => ({
@@ -776,7 +848,7 @@ export function FormPrompt(props: { form: FormWithLocation }) {
     >
       <box gap={1} paddingLeft={1} paddingRight={3} paddingTop={1} paddingBottom={1}>
         <box paddingLeft={1}>
-          <text fg={theme.text.muted}>{props.form.title}</text>
+          <text fg={theme.text.muted}>{props.title}</text>
         </box>
         <Show when={message()}>
           <box paddingLeft={1}>
@@ -787,6 +859,9 @@ export function FormPrompt(props: { form: FormWithLocation }) {
           <box flexDirection="row" gap={3} paddingLeft={1}>
             <text fg={theme.text.muted}>
               {confirm() ? "Review" : `Field ${Math.min(store.tab, fields().length - 1) + 1} of ${fields().length}`}
+              <Show when={edited().has(field()?.key ?? "")}>
+                <span style={{ fg: theme.text.formfield.selected }}> •</span>
+              </Show>
             </text>
             <Show when={fields().length > 0}>
               <text fg={theme.text.muted}>
@@ -819,6 +894,9 @@ export function FormPrompt(props: { form: FormWithLocation }) {
                   >
                     <text fg={color()} attributes={isTab() ? TextAttributes.BOLD : undefined}>
                       {truncate(formLabel(item), 24)}
+                      <Show when={edited().has(item.key)}>
+                        <span style={{ fg: theme.text.formfield.selected }}> •</span>
+                      </Show>
                     </text>
                   </box>
                 )
@@ -843,7 +921,7 @@ export function FormPrompt(props: { form: FormWithLocation }) {
                 }
                 attributes={confirm() ? TextAttributes.BOLD : undefined}
               >
-                Submit
+                {submitLabel()}
               </text>
             </box>
           </box>
@@ -1100,22 +1178,43 @@ export function FormPrompt(props: { form: FormWithLocation }) {
                   const answered = () => store.answers[item.key] !== undefined
                   const missing = () => !answered() && item.required === true
                   const invalid = () => formValidateValue(item, store.answers[item.key])
+                  const change = () => {
+                    if (invalid() || !edited().has(item.key)) return
+                    const before = props.baseline?.[item.key]
+                    return {
+                      before:
+                        before === undefined ? "(not set)" : formDisplayValue(item, before, "(none)") || "(empty)",
+                      after: answered() ? value() : "(removed)",
+                    }
+                  }
                   return (
                     <box paddingLeft={1}>
                       <text>
                         <span style={{ fg: theme.text.muted }}>{truncate(formLabel(item), 40)}:</span>{" "}
-                        <span
-                          style={{
-                            fg:
-                              invalid() || missing()
-                                ? theme.text.feedback.error.base
-                                : answered()
-                                  ? theme.text.base
-                                  : theme.text.muted,
-                          }}
+                        <Show
+                          when={change()}
+                          fallback={
+                            <span
+                              style={{
+                                fg:
+                                  invalid() || missing()
+                                    ? theme.text.feedback.error.base
+                                    : answered()
+                                      ? theme.text.base
+                                      : theme.text.muted,
+                              }}
+                            >
+                              {invalid() ?? (answered() ? value() : missing() ? "(required)" : "(not answered)")}
+                            </span>
+                          }
                         >
-                          {invalid() ?? (answered() ? value() : missing() ? "(required)" : "(not answered)")}
-                        </span>
+                          {(change) => (
+                            <>
+                              <span style={{ fg: theme.text.muted }}>{change().before} → </span>
+                              <span style={{ fg: theme.text.formfield.selected }}>{change().after}</span>
+                            </>
+                          )}
+                        </Show>
                       </text>
                     </box>
                   )
@@ -1123,18 +1222,26 @@ export function FormPrompt(props: { form: FormWithLocation }) {
               </For>
             </box>
           </scrollbox>
+          <Show when={edited().size > 0}>
+            <box paddingLeft={1}>
+              <text fg={theme.text.muted} onMouseUp={reset}>
+                {edited().size} edited · r reset
+              </text>
+            </box>
+          </Show>
         </Show>
       </box>
       <box
         flexDirection="row"
+        flexWrap="wrap"
         flexShrink={0}
-        gap={1}
+        columnGap={1}
         paddingLeft={2}
         paddingRight={3}
         paddingBottom={1}
         justifyContent="space-between"
       >
-        <box flexDirection="row" gap={2}>
+        <box flexDirection="row" gap={2} flexShrink={0}>
           <Show when={!single()}>
             <text fg={theme.text.base}>
               {"⇆"} <span style={{ fg: theme.text.muted }}>tab</span>
@@ -1166,7 +1273,10 @@ export function FormPrompt(props: { form: FormWithLocation }) {
             </text>
           </Show>
           <text fg={theme.text.base} onMouseUp={cancel}>
-            esc <span style={{ fg: theme.text.muted }}>{store.editing && !textual() ? "close" : "dismiss"}</span>
+            esc{" "}
+            <span style={{ fg: theme.text.muted }}>
+              {store.editing && !textual() ? "close" : props.baseline ? "back" : "dismiss"}
+            </span>
           </text>
         </box>
         <Show when={store.error}>

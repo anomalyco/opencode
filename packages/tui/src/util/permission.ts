@@ -1,5 +1,9 @@
 import { Locale } from "./locale"
+import { isRecord } from "./record"
 import { canonicalToolName, finiteNumber, webSearchProviderLabel } from "./tool-display"
+
+const MAX_ARGS = 12
+const MAX_ARG_LENGTH = 200
 
 type Dict = Record<string, unknown>
 
@@ -7,6 +11,10 @@ export type PermissionPresentation = {
   icon: string
   title: string
   lines: string[]
+  /** The arguments of a tool without a presentation of its own, one line each. */
+  args?: { key: string; value: string }[]
+  /** How many arguments `args` leaves out. */
+  argsOmitted?: number
   diff?: string
   patch?: string
   file?: string
@@ -164,7 +172,25 @@ export function permissionPresentation(
     icon: "⚙",
     title: `Call tool ${source.action}`,
     lines: [`Tool: ${source.action}`],
+    ...argumentRows(dict(source.metadata).input ?? source.input),
   }
+}
+
+function argumentRows(input: unknown): Pick<PermissionPresentation, "args" | "argsOmitted"> {
+  const entries = isRecord(input) ? Object.entries(input) : []
+  if (entries.length === 0) return {}
+  return {
+    args: entries.slice(0, MAX_ARGS).map(([key, value]) => ({
+      key,
+      value: Locale.truncate(argumentValue(value).replace(/[\r\n]+/g, " "), MAX_ARG_LENGTH),
+    })),
+    ...(entries.length > MAX_ARGS ? { argsOmitted: entries.length - MAX_ARGS } : {}),
+  }
+}
+
+function argumentValue(value: unknown) {
+  if (typeof value === "object" && value !== null) return JSON.stringify(value)
+  return String(value)
 }
 
 function wildcardDirectory(value: string) {

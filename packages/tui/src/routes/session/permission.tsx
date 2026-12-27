@@ -4,10 +4,11 @@ import { Portal, useRenderer, type JSX } from "@opentui/solid"
 import { useTerminalDimensions } from "../../util/terminal-dimensions"
 import type { TextareaRenderable } from "@opentui/core"
 import { useTheme, useThemes } from "../../context/theme"
-import type { PermissionReply, PermissionRequest } from "@opencode/client"
+import type { FormAnswer, PermissionReply, PermissionRequest } from "@opencode/client"
 import { SplitBorder } from "../../ui/border"
 import { useData } from "../../context/data"
 import { filetype } from "../../util/filetype"
+import { formInitialValues } from "../../util/form"
 import { permissionAlwaysLines, permissionOptionLabel, permissionPresentation } from "../../util/permission"
 import { getScrollAcceleration } from "../../util/scroll"
 import { useConfig, useCursorStyle } from "../../config"
@@ -17,8 +18,9 @@ import { usePathFormatter } from "../../context/path-format"
 import { SimulationSemantics } from "../../simulation/semantics"
 import { PatchDiff } from "../../component/patch-diff"
 import { useToast } from "../../ui/toast"
+import { FormView } from "./form"
 
-type PermissionStage = "permission" | "reject"
+type PermissionStage = "permission" | "reject" | "edit"
 
 function EditBody(props: { file?: string; diff?: string; patch?: string }) {
   const theme = useTheme()
@@ -114,10 +116,6 @@ function EditBody(props: { file?: string; diff?: string; patch?: string }) {
 export function PermissionPrompt(props: { request: PermissionRequest; directory?: string }) {
   const data = useData()
   const toast = useToast()
-  const [store, setStore] = createStore({
-    stage: "permission" as PermissionStage,
-  })
-  const pathFormatter = usePathFormatter()
   const session = createMemo(() => data.session.get(props.request.sessionID))
 
   const source = createMemo(() => {
@@ -132,13 +130,150 @@ export function PermissionPrompt(props: { request: PermissionRequest; directory?
     return { input: undefined, metadata: undefined }
   })
 
-  const theme = useTheme()
+  return (
+    <PermissionCard
+      request={props.request}
+      input={source().input}
+      toolMetadata={source().metadata}
+      subagent={Boolean(session()?.parentID)}
+      onReply={(input) => {
+        const reply = data.session.permission.reply({
+          sessionID: props.request.sessionID,
+          requestID: props.request.id,
+          decision: input.decision,
+          message: input.message,
+          ...(input.answer ? { experimental: { answer: input.answer } } : {}),
+        })
+        // The edit form shows its own failures. The card has nowhere to, so they go to a toast.
+        return input.answer ? reply : reply.catch((error: unknown) => toast.error(error))
+      }}
+    />
+  )
+}
 
-  function reply(value: PermissionReply, message?: string) {
-    void data.session.permission
-      .reply({ sessionID: props.request.sessionID, requestID: props.request.id, decision: value, message })
-      .catch((error: unknown) => toast.error(error))
-  }
+export function PermissionCard(props: {
+  request: PermissionRequest
+  input?: unknown
+  toolMetadata?: unknown
+  /** Whether the asking session is a subagent's, whose rejection takes a message. */
+  subagent?: boolean
+  /** A rejection is shown only for a reply with an answer. */
+  onReply: (input: { decision: PermissionReply; message?: string; answer?: FormAnswer }) => Promise<void>
+}) {
+  const [store, setStore] = createStore({
+    stage: "permission" as PermissionStage,
+  })
+  const pathFormatter = usePathFormatter()
+  const theme = useTheme()
+  const config = useConfig().data
+  const dimensions = useTerminalDimensions()
+  const scrollAcceleration = createMemo(() => getScrollAcceleration(config))
+
+  const current = createMemo(() =>
+    permissionPresentation(
+      {
+        action: props.request.action,
+        resources: props.request.resources,
+        metadata: props.request.metadata,
+        input: props.input,
+        toolMetadata: props.toolMetadata,
+      },
+      pathFormatter.format,
+    ),
+  )
+  const editableFields = createMemo(() => props.request.experimental?.edit?.fields ?? [])
+  const baseline = createMemo(() => formInitialValues(editableFields()).answers)
+  const edit = () => setStore("stage", "edit")
+
+  Keymap.createLayer(() => ({
+    mode: "base",
+    enabled: store.stage === "permission" && editableFields().length > 0,
+    commands: [{ bind: "e", title: "Edit arguments", group: "Permission", run: edit }],
+  }))
+
+  const presentationBody = () =>
+    props.request.action === "edit" ? (
+      <EditBody file={current().file} diff={current().diff} patch={current().patch} />
+    ) : props.request.action === "external_directory" ? (
+      <Show when={current().lines.length > 0}>
+        <box paddingLeft={1} gap={1}>
+          <text fg={theme.text.muted}>Patterns</text>
+          <box>
+            <For each={current().lines}>{(line) => <text fg={theme.text.base}>{line}</text>}</For>
+          </box>
+        </box>
+      </Show>
+    ) : (
+      <Show
+        when={current().args}
+        fallback={
+          <box paddingLeft={1}>
+            <For each={current().lines}>
+              {(line) => (
+                <text
+                  fg={
+                    props.request.action === "shell" ||
+                    props.request.action === "subagent" ||
+                    props.request.action === "task"
+                      ? theme.text.base
+                      : theme.text.muted
+                  }
+                >
+                  {line}
+                </text>
+              )}
+            </For>
+          </box>
+        }
+      >
+        {(args) => (
+          // Rows never shrink: without a scrollbox the layout would drop some of them without a trace.
+          <scrollbox
+            flexShrink={1}
+            contentOptions={{ minHeight: 0, paddingLeft: 1 }}
+            scrollAcceleration={scrollAcceleration()}
+            verticalScrollbarOptions={{
+              trackOptions: {
+                backgroundColor: theme.background.raised.base,
+                foregroundColor: theme.scrollbar.base,
+              },
+            }}
+          >
+            <For each={args()}>
+              {(arg) => (
+                <text fg={theme.text.base} flexShrink={0}>
+                  <span style={{ fg: theme.text.muted }}>{arg.key}:</span> {arg.value}
+                </text>
+              )}
+            </For>
+            <Show when={current().argsOmitted}>
+              {(omitted) => (
+                <text fg={theme.text.muted} flexShrink={0}>
+                  … {omitted()} more
+                </text>
+              )}
+            </Show>
+          </scrollbox>
+        )}
+      </Show>
+    )
+
+  const header = () => (
+    <box flexDirection="column" gap={0}>
+      <box flexDirection="row" gap={1} flexShrink={0}>
+        <text fg={theme.text.feedback.warning.base}>{"△"}</text>
+        <text fg={theme.text.base}>Permission required</text>
+      </box>
+      <Show when={props.request.action !== "shell" && current().title}>
+        <box flexDirection="row" gap={1} paddingLeft={2} flexShrink={0}>
+          <text fg={theme.text.muted} flexShrink={0}>
+            {current().icon}
+          </text>
+          <text fg={theme.text.base}>{current().title}</text>
+        </box>
+      </Show>
+    </box>
+  )
 
   return (
     <Switch>
@@ -146,121 +281,57 @@ export function PermissionPrompt(props: { request: PermissionRequest; directory?
         <RejectPrompt
           action={props.request.action}
           instance={props.request.id}
-          onConfirm={(message) => {
-            reply("reject", message || undefined)
-          }}
-          onCancel={() => {
-            setStore("stage", "permission")
-          }}
+          onConfirm={(message) => void props.onReply({ decision: "reject", message: message || undefined })}
+          onCancel={() => setStore("stage", "permission")}
+        />
+      </Match>
+      <Match when={store.stage === "edit"}>
+        <FormView
+          id={props.request.id}
+          title={current().title || props.request.action}
+          fields={editableFields()}
+          submitLabel={permissionOptionLabel("once")}
+          baseline={baseline()}
+          onSubmit={(answer) => props.onReply({ decision: "once", answer })}
+          onCancel={() => setStore("stage", "permission")}
         />
       </Match>
       <Match when={store.stage === "permission"}>
-        {(() => {
-          const current = permissionPresentation(
-            {
-              action: props.request.action,
-              resources: props.request.resources,
-              metadata: props.request.metadata,
-              input: source().input,
-              toolMetadata: source().metadata,
-            },
-            pathFormatter.format,
-          )
-          const presentationBody = () =>
-            props.request.action === "edit" ? (
-              <EditBody file={current.file} diff={current.diff} patch={current.patch} />
-            ) : props.request.action === "external_directory" ? (
-              <Show when={current.lines.length > 0}>
-                <box paddingLeft={1} gap={1}>
-                  <text fg={theme.text.muted}>Patterns</text>
-                  <box>
-                    <For each={current.lines}>{(line) => <text fg={theme.text.base}>{line}</text>}</For>
-                  </box>
-                </box>
-              </Show>
-            ) : (
-              <box paddingLeft={1}>
-                <For each={current.lines}>
-                  {(line) => (
-                    <text
-                      fg={
-                        props.request.action === "shell" ||
-                        props.request.action === "subagent" ||
-                        props.request.action === "task"
-                          ? theme.text.base
-                          : theme.text.muted
-                      }
-                    >
-                      {line}
-                    </text>
-                  )}
+        <SessionQuestion
+          title="Permission required"
+          semanticLabel={permissionSemanticLabel(props.request.action, current().title)}
+          instance={props.request.id}
+          header={header()}
+          body={(option) => (
+            <Show when={option === "always"} fallback={presentationBody()}>
+              <box paddingLeft={1} gap={1}>
+                <For each={permissionAlwaysLines(props.request)}>
+                  {(line, index) => <text fg={index() === 0 ? theme.text.muted : theme.text.base}>{line}</text>}
                 </For>
               </box>
-            )
-
-          const header = () => (
-            <box flexDirection="column" gap={0}>
-              <box flexDirection="row" gap={1} flexShrink={0}>
-                <text fg={theme.text.feedback.warning.base}>{"△"}</text>
-                <text fg={theme.text.base}>Permission required</text>
-              </box>
-              <Show when={props.request.action !== "shell" && current.title}>
-                <box flexDirection="row" gap={1} paddingLeft={2} flexShrink={0}>
-                  <text fg={theme.text.muted} flexShrink={0}>
-                    {current.icon}
-                  </text>
-                  <text fg={theme.text.base}>{current.title}</text>
-                </box>
-              </Show>
-            </box>
-          )
-
-          const body = (
-            <SessionQuestion
-              title="Permission required"
-              semanticLabel={permissionSemanticLabel(props.request.action, current.title)}
-              instance={props.request.id}
-              header={header()}
-              body={(option) => (
-                <Show when={option === "always"} fallback={presentationBody()}>
-                  <box paddingLeft={1} gap={1}>
-                    <For each={permissionAlwaysLines(props.request)}>
-                      {(line, index) => <text fg={index() === 0 ? theme.text.muted : theme.text.base}>{line}</text>}
-                    </For>
-                  </box>
-                </Show>
-              )}
-              options={
-                props.request.save?.length
-                  ? {
-                      once: permissionOptionLabel("once"),
-                      always: permissionOptionLabel("always"),
-                      reject: permissionOptionLabel("reject"),
-                    }
-                  : { once: permissionOptionLabel("once"), reject: permissionOptionLabel("reject") }
-              }
-              escapeKey="reject"
-              fullscreen
-              onSelect={(option) => {
-                if (option === "always") {
-                  reply("always")
-                  return
+            </Show>
+          )}
+          options={
+            props.request.save?.length
+              ? {
+                  once: permissionOptionLabel("once"),
+                  always: permissionOptionLabel("always"),
+                  reject: permissionOptionLabel("reject"),
                 }
-                if (option === "reject") {
-                  if (session()?.parentID) {
-                    setStore("stage", "reject")
-                    return
-                  }
-                  reply("reject")
-                  return
-                }
-                reply("once")
-              }}
-            />
-          )
-
-          return body
-        })()}
+              : { once: permissionOptionLabel("once"), reject: permissionOptionLabel("reject") }
+          }
+          hints={editableFields().length > 0 ? [{ key: "e", label: "edit", onSelect: edit }] : undefined}
+          maxHeight={current().args ? dimensions().height - 10 : undefined}
+          escapeKey="reject"
+          fullscreen
+          onSelect={(option) => {
+            if (option === "reject" && props.subagent) {
+              setStore("stage", "reject")
+              return
+            }
+            void props.onReply({ decision: option === "always" || option === "reject" ? option : "once" })
+          }}
+        />
       </Match>
     </Switch>
   )
@@ -417,6 +488,10 @@ export function SessionQuestion<const T extends Record<string, string>>(props: {
   options: T
   escapeKey?: keyof T
   fullscreen?: boolean
+  /** Rows it may take before its body scrolls, at least the default of 15. */
+  maxHeight?: number
+  /** Keys the caller binds, shown in the hint row. */
+  hints?: { key: string; label: string; onSelect?: () => void }[]
   onSelect: (option: keyof T) => void
 }) {
   const theme = useTheme()
@@ -426,7 +501,6 @@ export function SessionQuestion<const T extends Record<string, string>>(props: {
     selected: keys[0],
     expanded: false,
   })
-  const narrow = createMemo(() => dimensions().width < 80)
   const shortcuts = Keymap.useShortcuts()
   const id = () => props.id ?? "session.permission"
   const group = () => props.group ?? "Permission"
@@ -516,7 +590,7 @@ export function SessionQuestion<const T extends Record<string, string>>(props: {
         ? { top: dimensions().height * -1 + 1, bottom: 1, left: 2, right: 2, position: "absolute" }
         : {
             top: 0,
-            maxHeight: 15,
+            maxHeight: Math.max(15, props.maxHeight ?? 0),
             bottom: 0,
             left: 0,
             right: 0,
@@ -540,16 +614,16 @@ export function SessionQuestion<const T extends Record<string, string>>(props: {
         {typeof props.body === "function" ? props.body(store.selected) : props.body}
       </box>
       <box
-        flexDirection={narrow() ? "column" : "row"}
+        flexDirection="row"
+        flexWrap="wrap"
         flexShrink={0}
-        gap={1}
+        columnGap={1}
         paddingTop={1}
         paddingLeft={2}
         paddingRight={3}
         paddingBottom={1}
         backgroundColor={theme.decrease(theme.background.raised.base)}
-        justifyContent={narrow() ? "flex-start" : "space-between"}
-        alignItems={narrow() ? "flex-start" : "center"}
+        justifyContent="space-between"
       >
         <box
           id={`${id()}.actions`}
@@ -607,6 +681,13 @@ export function SessionQuestion<const T extends Record<string, string>>(props: {
               {"⇆"} <span style={{ fg: theme.text.muted }}>select</span>
             </text>
           </Show>
+          <For each={props.hints}>
+            {(hint) => (
+              <text fg={theme.text.base} onMouseUp={() => hint.onSelect?.()}>
+                {hint.key} <span style={{ fg: theme.text.muted }}>{hint.label}</span>
+              </text>
+            )}
+          </For>
           <text fg={theme.text.base}>
             enter <span style={{ fg: theme.text.muted }}>confirm</span>
           </text>

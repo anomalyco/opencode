@@ -11,6 +11,7 @@ import { highlightsStory } from "./highlights"
 import { todoStory } from "./todo"
 import { mediaStory } from "./media"
 import { jobsStory } from "./composer-jobs"
+import { permissionEditStory } from "./permission-edit"
 
 /**
  * A story is a full-screen, fixture-driven simulation of a real production component. Stories own
@@ -32,6 +33,7 @@ const stories: Story[] = [
   todoStory,
   mediaStory,
   jobsStory,
+  permissionEditStory,
 ]
 
 function Commands(props: { context: Plugin.Context }) {
@@ -98,7 +100,8 @@ function StorybookIndex(props: { context: Plugin.Context }) {
         group: "Storybook",
         run: () => open(stories[selected()]),
       },
-      ...stories.map((story, index) => ({
+      // Only single digits: "10" would be a sequence starting with the "1" binding, which the keymap refuses.
+      ...stories.slice(0, 9).map((story, index) => ({
         bind: String(index + 1),
         title: `Open ${story.title}`,
         group: "Storybook",

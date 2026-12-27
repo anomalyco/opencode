@@ -3019,7 +3019,12 @@ function ToolPart(props: { part: SessionMessageAssistantTool; messageID: string;
       return toolDisplayMetadata(props.part.state)
     },
     get input() {
-      return typeof props.part.state.input === "string" ? {} : props.part.state.input
+      const input = typeof props.part.state.input === "string" ? {} : props.part.state.input
+      // The stored call keeps the model's arguments; these are the ones the user changed before it ran.
+      const metadata = toolDisplayMetadata(props.part.state)
+      const edited = isRecord(metadata.edited) ? metadata.edited.input : undefined
+      if (!isRecord(edited)) return input
+      return Object.fromEntries(Object.entries({ ...input, ...edited }).filter(([key]) => edited[key] !== null))
     },
     get output() {
       if (props.part.state.status === "streaming") return undefined
