@@ -279,6 +279,34 @@ fn handle_drag(host: &mut dyn TerminalSurfaceHost, input: &ViewportInput, d: &mu
                 t.drag.set(TextDrag::Idle);
             }
             local_outcome(needs_outer, blink_relit)
+        } else if d.touch() && d.clicks == 1 && !mods.shift {
+            // On touch, a single-finger drag scrolls instead of selecting, and clearing an
+            // existing selection waits for a plain tap's release so press-and-hold keeps it
+            // for the context menu (Copy, Quote) and swiping leaves it intact.
+            match d.phase {
+                Phase::Down => {
+                    d.data = 0.0;
+                    t.scroll_px_accum.set(0.0);
+                    t.drag.set(TextDrag::Idle);
+                }
+                Phase::Move => {
+                    let dy = d.dy - d.data;
+                    d.data = d.dy;
+                    let alt_screen = t.session.peek().alt_screen;
+                    scroll_by_px(t, alt_screen, dy, input.cell_h.max(4.0));
+                }
+                Phase::Up => {
+                    t.drag.set(TextDrag::Idle);
+                    if !d.cancelled() && d.data == 0.0 && d.dx.hypot(d.dy) <= 8.0 {
+                        needs_outer |= t.retained.has_rendered_quote_corner();
+                        t.session.select(SelectionOp::Clear);
+                    }
+                }
+            }
+            if t.edge_scroll.take().is_some() {
+                sync_edge_scroll_wake(pane, tx);
+            }
+            local_outcome(needs_outer || (matches!(d.phase, Phase::Up) && !can_retain), blink_relit)
         } else {
             let mut follow_link = false;
             let mut held = false;
@@ -452,28 +480,30 @@ fn handle_wheel(host: &mut dyn TerminalSurfaceHost, input: &ViewportInput, ev: W
         tx.live_only();
         return true;
     }
-    let accum = t.scroll_px_accum.get() + ev.dy;
+    scroll_by_px(t, snap.alt_screen, ev.dy, step);
+    tx.live_only();
+    true
+}
+
+fn scroll_by_px(t: &crate::TerminalTab, alt_screen: bool, dy: f32, step: f32) {
+    let accum = t.scroll_px_accum.get() + dy;
     let lines = (accum / step).trunc() as isize;
     if lines == 0 {
         t.scroll_px_accum.set(accum);
-        tx.live_only();
-        return true;
+        return;
     }
     t.scroll_px_accum.set(accum - (lines as f32) * step);
     // The alternate screen has no scrollback: a pager or editor that didn't ask for the
     // mouse scrolls by arrow keys (xterm's alternate scroll, `?1007`), as every terminal does.
-    if snap.alt_screen {
+    if alt_screen {
         let key = if lines > 0 { GhosttyKey::ArrowUp } else { GhosttyKey::ArrowDown };
         for _ in 0..lines.unsigned_abs().min(50) {
             t.session.send_key(KeyInput::press(key));
         }
-        tx.live_only();
-        return true;
+        return;
     }
     // Natural scrolling: positive `dy` moves content down, revealing older lines (`-lines`).
     t.session.scroll(ScrollOp::Delta(-lines));
-    tx.live_only();
-    true
 }
 
 fn handle_secondary_press(host: &mut dyn TerminalSurfaceHost, input: &ViewportInput, p: PointerEvent, tx: &mut Tx) {
@@ -683,7 +713,13 @@ pub(super) fn attach_viewport_handlers<H: TerminalSurfaceHost + 'static>(outer: 
 /// press that starts on the text. Selecting, a double-click's word, Shift+click and Ctrl+click on
 /// a link start here; the viewport keeps its own for presses in its padding.
 pub(super) fn attach_text_drag<H: TerminalSurfaceHost + 'static>(text: El, input: ViewportInput) -> El {
+    let menu_in = input.clone();
+    // Attach the secondary-press handler on the text element itself so Rune does not suppress
+    // touch long-press context menus on an `on_drag` target.
     text.on_drag(move |app: &mut H, d: &mut Drag, tx: &mut Tx| handle_drag(app, &input, d, tx))
+        .on_secondary_press_local(move |app: &mut H, p: PointerEvent, tx: &mut Tx| {
+            handle_secondary_press(app, &menu_in, p, tx);
+        })
 }
 
 pub(super) fn render_scrollbar<H: TerminalSurfaceHost + 'static>(
