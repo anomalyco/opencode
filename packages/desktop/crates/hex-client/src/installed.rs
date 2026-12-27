@@ -41,10 +41,11 @@ fn on_path() -> bool {
 
 #[cfg(target_os = "macos")]
 pub fn installed() -> bool {
-    const BINARY: &str = "Applications/Hex.app/Contents/MacOS/hex";
-    executable(&Path::new("/").join(BINARY))
-        || env::home_dir().is_some_and(|home| executable(&home.join(BINARY)))
-        || on_path()
+    let bundled = |root: &Path| {
+        let bin = root.join("Applications/Hex.app/Contents/MacOS");
+        executable(&bin.join("hex")) || executable(&bin.join("blood-hex"))
+    };
+    bundled(Path::new("/")) || env::home_dir().as_deref().is_some_and(bundled) || on_path()
 }
 
 #[cfg(windows)]
