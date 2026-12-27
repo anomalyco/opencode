@@ -18,6 +18,7 @@ import type { Money } from "@opencode/schema/money"
 import type { Form } from "@opencode/schema/form"
 import type { DateTime } from "effect"
 import type { Skill } from "@opencode/schema/skill"
+import type { Snapshot } from "@opencode/schema/snapshot"
 import type { SessionContextUsage } from "@opencode/schema/session-context-usage"
 import type { SessionAsset } from "@opencode/schema/session-asset"
 import type { InstructionEntry } from "@opencode/schema/instruction-entry"
@@ -26,7 +27,6 @@ import type { Event } from "@opencode/schema/event"
 import type { EventLog } from "@opencode/schema/event-log"
 import type { Workspace } from "@opencode/schema/workspace"
 import type { Instruction } from "@opencode/schema/instruction"
-import type { Snapshot } from "@opencode/schema/snapshot"
 import type { Credential } from "@opencode/schema/credential"
 import type { Shell } from "@opencode/schema/shell"
 import type { Generate } from "@opencode/schema/generate"
@@ -274,6 +274,7 @@ export type SessionRevertStageInput = {
   readonly sessionID: Session.ID
   readonly messageID: SessionMessage.ID
   readonly files?: boolean | undefined
+  readonly experimental?: { readonly safe?: boolean | undefined } | undefined
 }
 export type SessionRevertStageOutput = Session.Revert
 export type SessionRevertStageOperation<E = never> = (
@@ -597,6 +598,103 @@ export type ExperimentalSessionWaitOutput = void
 export type ExperimentalSessionWaitOperation<E = never> = (
   input: ExperimentalSessionWaitInput,
 ) => Effect.Effect<ExperimentalSessionWaitOutput, E>
+
+export type ExperimentalSessionRevertPreviewInput = {
+  readonly sessionID: Session.ID
+  readonly messageID: SessionMessage.ID
+  readonly files?: boolean | undefined
+}
+export type ExperimentalSessionRevertPreviewOutput = {
+  readonly messageID: SessionMessage.ID
+  readonly kind: "assistant" | "user" | "other"
+  readonly target?:
+    | {
+        readonly messageID: SessionMessage.ID
+        readonly ordinal: number
+        readonly turn: number
+        readonly total: number
+        readonly agent: Agent.ID
+        readonly model: Model.Ref
+        readonly status: "completed" | "failed" | "running"
+        readonly summary: string
+        readonly tools: ReadonlyArray<string>
+        readonly files: ReadonlyArray<RelativePath>
+        readonly duration?: number | undefined
+        readonly tokens?:
+          | {
+              readonly input: number
+              readonly output: number
+              readonly reasoning: number
+              readonly cache: { readonly read: number; readonly write: number }
+            }
+          | undefined
+        readonly cost?: Money.USD | undefined
+      }
+    | undefined
+  readonly mode: "context" | "files"
+  readonly messages: { readonly total: number; readonly steps: number; readonly user: number; readonly other: number }
+  readonly steps: ReadonlyArray<{
+    readonly messageID: SessionMessage.ID
+    readonly ordinal: number
+    readonly turn: number
+    readonly total: number
+    readonly agent: Agent.ID
+    readonly model: Model.Ref
+    readonly status: "completed" | "failed" | "running"
+    readonly summary: string
+    readonly tools: ReadonlyArray<string>
+    readonly files: ReadonlyArray<RelativePath>
+    readonly duration?: number | undefined
+    readonly tokens?:
+      | {
+          readonly input: number
+          readonly output: number
+          readonly reasoning: number
+          readonly cache: { readonly read: number; readonly write: number }
+        }
+      | undefined
+    readonly cost?: Money.USD | undefined
+  }>
+  readonly tools: {
+    readonly total: number
+    readonly edits: number
+    readonly shell: number
+    readonly external: number
+    readonly reads: number
+    readonly unsettled: number
+  }
+  readonly files: ReadonlyArray<FileDiff.Info>
+  readonly conflicts: ReadonlyArray<RelativePath>
+  readonly snapshot?: Snapshot.ID | undefined
+  readonly warnings: ReadonlyArray<{
+    readonly code:
+      | "snapshot-missing"
+      | "snapshot-unavailable"
+      | "external-side-effects"
+      | "unsettled-tool-calls"
+      | "spans-compaction"
+      | "spans-subagents"
+      | "session-running"
+    readonly message: string
+    readonly subjects?: ReadonlyArray<string> | undefined
+  }>
+  readonly head?: SessionMessage.ID | undefined
+  readonly running: boolean
+}
+export type ExperimentalSessionRevertPreviewOperation<E = never> = (
+  input: ExperimentalSessionRevertPreviewInput,
+) => Effect.Effect<ExperimentalSessionRevertPreviewOutput, E>
+
+export type ExperimentalSessionRevertRetryInput = {
+  readonly sessionID: Session.ID
+  readonly messageID?: SessionMessage.ID | undefined
+  readonly files?: boolean | undefined
+  readonly safe?: boolean | undefined
+}
+export type ExperimentalSessionRevertRetryOutput = { readonly messageID: SessionMessage.ID }
+export type ExperimentalSessionRevertRetryOperation<E = never> = (
+  input: ExperimentalSessionRevertRetryInput,
+) => Effect.Effect<ExperimentalSessionRevertRetryOutput, E>
 
 export type ExperimentalSessionContextUsageInput = {
   readonly sessionID: Session.ID
@@ -1514,6 +1612,10 @@ export interface ExperimentalSessionApi<E = never> {
   readonly export: ExperimentalSessionExportOperation<E>
   readonly skill: ExperimentalSessionSkillOperation<E>
   readonly wait: ExperimentalSessionWaitOperation<E>
+  readonly revert: {
+    readonly preview: ExperimentalSessionRevertPreviewOperation<E>
+    readonly retry: ExperimentalSessionRevertRetryOperation<E>
+  }
   readonly contextUsage: ExperimentalSessionContextUsageOperation<E>
   readonly contextRaw: ExperimentalSessionContextRawOperation<E>
   readonly asset: ExperimentalSessionAssetOperation<E>

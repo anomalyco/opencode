@@ -1153,12 +1153,20 @@ pub struct SessionInboxCompaction {
 /// Output of `Client::session_compact`.
 pub type SessionCompactOutput = SessionInboxCompaction;
 
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct SessionRevertStageInputExperimental {
+    /// Experimental: may change without compatibility guarantees. When true, refuse the rollback with 409 SessionRevertConflictError, changing nothing, if it would overwrite a change made outside the messages it discards. Defaults to false, which restores those paths as prompt-level undo always has.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub safe: Option<bool>,
+}
+
 /// Input of `Client::session_revert_stage`.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct SessionRevertStageInput {
     pub session_id: SessionID,
     pub message_id: SessionMessageID,
     pub files: Option<bool>,
+    pub experimental: Option<SessionRevertStageInputExperimental>,
 }
 
 /// Output of `Client::session_revert_stage`.
@@ -3146,6 +3154,137 @@ pub struct ExperimentalSessionSkillInput {
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct ExperimentalSessionWaitInput {
     pub session_id: SessionID,
+}
+
+/// Input of `Client::experimental_session_revert_preview`.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct ExperimentalSessionRevertPreviewInput {
+    pub session_id: SessionID,
+    pub message_id: SessionMessageID,
+    pub files: Option<bool>,
+}
+
+literal_enum! {
+SessionRevertPreviewInfoKind {
+    Assistant => "assistant",
+    User => "user",
+    Other => "other",
+}
+}
+
+literal_enum! {
+SessionRevertPreviewStepStatus {
+    Completed => "completed",
+    Failed => "failed",
+    Running => "running",
+}
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SessionRevertPreviewStep {
+    #[serde(rename = "messageID")]
+    pub message_id: SessionMessageID,
+    pub ordinal: i64,
+    pub turn: i64,
+    pub total: i64,
+    pub agent: AgentID,
+    pub model: ModelRef,
+    pub status: SessionRevertPreviewStepStatus,
+    pub summary: String,
+    pub tools: Vec<String>,
+    pub files: Vec<RelativePath>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub duration: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tokens: Option<TokenUsageInfo>,
+    #[serde(default, serialize_with = "crate::ser::option_number", skip_serializing_if = "Option::is_none")]
+    pub cost: Option<MoneyUSD>,
+}
+
+literal_enum! {
+/// `Session.RevertPreview.Mode`
+SessionRevertPreviewMode {
+    Context => "context",
+    Files => "files",
+}
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct SessionRevertPreviewMessages {
+    pub total: i64,
+    pub steps: i64,
+    pub user: i64,
+    pub other: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct SessionRevertPreviewTools {
+    pub total: i64,
+    pub edits: i64,
+    pub shell: i64,
+    pub external: i64,
+    pub reads: i64,
+    pub unsettled: i64,
+}
+
+literal_enum! {
+/// `Session.RevertPreview.WarningCode`
+SessionRevertPreviewWarningCode {
+    SnapshotMissing => "snapshot-missing",
+    SnapshotUnavailable => "snapshot-unavailable",
+    ExternalSideEffects => "external-side-effects",
+    UnsettledToolCalls => "unsettled-tool-calls",
+    SpansCompaction => "spans-compaction",
+    SpansSubagents => "spans-subagents",
+    SessionRunning => "session-running",
+}
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SessionRevertPreviewWarning {
+    pub code: SessionRevertPreviewWarningCode,
+    pub message: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub subjects: Option<Vec<String>>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SessionRevertPreviewInfo {
+    #[serde(rename = "messageID")]
+    pub message_id: SessionMessageID,
+    pub kind: SessionRevertPreviewInfoKind,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target: Option<SessionRevertPreviewStep>,
+    pub mode: SessionRevertPreviewMode,
+    pub messages: SessionRevertPreviewMessages,
+    pub steps: Vec<SessionRevertPreviewStep>,
+    pub tools: SessionRevertPreviewTools,
+    pub files: Vec<FileDiffInfo>,
+    pub conflicts: Vec<RelativePath>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub snapshot: Option<SnapshotID>,
+    pub warnings: Vec<SessionRevertPreviewWarning>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub head: Option<SessionMessageID>,
+    pub running: bool,
+}
+
+/// Output of `Client::experimental_session_revert_preview`.
+pub type ExperimentalSessionRevertPreviewOutput = SessionRevertPreviewInfo;
+
+/// Input of `Client::experimental_session_revert_retry`.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct ExperimentalSessionRevertRetryInput {
+    pub session_id: SessionID,
+    pub message_id: Option<SessionMessageID>,
+    pub files: Option<bool>,
+    pub safe: Option<bool>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct ExperimentalSessionRevertRetryOutput {
+    #[serde(rename = "messageID")]
+    pub message_id: SessionMessageID,
 }
 
 /// Input of `Client::experimental_session_context_usage`.
@@ -14905,6 +15044,8 @@ pub struct ConfigEntryDocumentInfoExperimental {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sidebar_multi_select: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub step_undo: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub video_generate: Option<ConfigEntryDocumentInfoExperimentalVideoGenerate>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub part_rows: Option<bool>,
@@ -15259,6 +15400,22 @@ pub struct SessionBusyError {
 
 impl crate::TaggedError for SessionBusyError {
     const TAG: &'static str = "SessionBusyError";
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct SessionRevertConflictError {
+    #[serde(rename = "_tag")]
+    pub tag: String,
+    #[serde(rename = "sessionID")]
+    pub session_id: String,
+    #[serde(rename = "messageID")]
+    pub message_id: String,
+    pub files: Vec<String>,
+    pub message: String,
+}
+
+impl crate::TaggedError for SessionRevertConflictError {
+    const TAG: &'static str = "SessionRevertConflictError";
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]

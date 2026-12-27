@@ -95,6 +95,10 @@ import type {
   ExperimentalSessionSkillOutput,
   ExperimentalSessionWaitInput,
   ExperimentalSessionWaitOutput,
+  ExperimentalSessionRevertPreviewInput,
+  ExperimentalSessionRevertPreviewOutput,
+  ExperimentalSessionRevertRetryInput,
+  ExperimentalSessionRevertRetryOutput,
   ExperimentalSessionContextUsageInput,
   ExperimentalSessionContextUsageOutput,
   ExperimentalSessionContextRawInput,
@@ -915,7 +919,7 @@ export function make(options: ClientOptions) {
             {
               method: "POST",
               path: `/api/session/${encodeURIComponent(input.sessionID)}/revert/stage`,
-              body: { messageID: input["messageID"], files: input["files"] },
+              body: { messageID: input["messageID"], files: input["files"], experimental: input["experimental"] },
               successStatus: 200,
               declaredStatuses: [400, 401, 404, 409, 500],
               empty: false,
@@ -1204,6 +1208,32 @@ export function make(options: ClientOptions) {
             },
             requestOptions,
           ),
+        revert: {
+          preview: (input: ExperimentalSessionRevertPreviewInput, requestOptions?: RequestOptions) =>
+            request<{ readonly data: ExperimentalSessionRevertPreviewOutput }>(
+              {
+                method: "GET",
+                path: `/api/experimental/session/${encodeURIComponent(input.sessionID)}/revert/preview`,
+                query: { messageID: input["messageID"], files: input["files"] },
+                successStatus: 200,
+                declaredStatuses: [400, 401, 404, 500],
+                empty: false,
+              },
+              requestOptions,
+            ).then((value) => value.data),
+          retry: (input: ExperimentalSessionRevertRetryInput, requestOptions?: RequestOptions) =>
+            request<{ readonly data: ExperimentalSessionRevertRetryOutput }>(
+              {
+                method: "POST",
+                path: `/api/experimental/session/${encodeURIComponent(input.sessionID)}/revert/retry`,
+                body: { messageID: input["messageID"], files: input["files"], safe: input["safe"] },
+                successStatus: 200,
+                declaredStatuses: [400, 401, 404, 409, 500],
+                empty: false,
+              },
+              requestOptions,
+            ).then((value) => value.data),
+        },
         contextUsage: (input: ExperimentalSessionContextUsageInput, requestOptions?: RequestOptions) =>
           request<{ readonly data: ExperimentalSessionContextUsageOutput }>(
             {

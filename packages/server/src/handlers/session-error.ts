@@ -1,7 +1,13 @@
 import { Session } from "@opencode/core/session"
 import type { Snapshot } from "@opencode/core/snapshot"
 import { Skill } from "@opencode/core/skill"
-import { MessageNotFoundError, SessionNotFoundError, SkillLoadError, UnknownError } from "@opencode/protocol/errors"
+import {
+  MessageNotFoundError,
+  SessionNotFoundError,
+  SessionRevertConflictError,
+  SkillLoadError,
+  UnknownError,
+} from "@opencode/protocol/errors"
 import { Effect } from "effect"
 
 export function missingSession(error: Session.NotFoundError) {
@@ -20,6 +26,15 @@ export function missingMessage(error: Session.MessageNotFoundError) {
     sessionID: error.sessionID,
     messageID: error.messageID,
     message: `Message not found: ${error.messageID}`,
+  })
+}
+
+export function revertConflict(error: Session.RevertConflictError) {
+  return new SessionRevertConflictError({
+    sessionID: error.sessionID,
+    messageID: error.messageID,
+    files: error.files,
+    message: error.message,
   })
 }
 

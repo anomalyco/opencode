@@ -157,6 +157,28 @@ export type SessionStatsToolUsage = {
 
 export type SessionStatsActivity = { date: string; steps: number }
 
+export type SessionRevertPreviewMode = "context" | "files"
+
+export type SessionRevertPreviewMessages = { total: number; steps: number; user: number; other: number }
+
+export type SessionRevertPreviewTools = {
+  total: number
+  edits: number
+  shell: number
+  external: number
+  reads: number
+  unsettled: number
+}
+
+export type SessionRevertPreviewWarningCode =
+  | "snapshot-missing"
+  | "snapshot-unavailable"
+  | "external-side-effects"
+  | "unsettled-tool-calls"
+  | "spans-compaction"
+  | "spans-subagents"
+  | "session-running"
+
 export type SessionContextUsageCacheTokens = { input: number; cacheRead: number; cacheWrite: number }
 
 export type SessionContextUsageMediaDim = { width: number; height: number; mime: string }
@@ -835,6 +857,12 @@ export type SessionStatsTools =
   | { mode: "summary"; totals: SessionStatsToolTotals }
   | { mode: "detail"; totals: SessionStatsToolTotals; usage: Array<SessionStatsToolUsage> }
 
+export type SessionRevertPreviewWarning = {
+  code: SessionRevertPreviewWarningCode
+  message: string
+  subjects?: Array<string>
+}
+
 export type SessionContextUsageCache = {
   last: SessionContextUsageCacheTokens
   session: SessionContextUsageCacheTokens
@@ -1420,6 +1448,22 @@ export type SessionMessageCompactionCompleted = {
 }
 
 export type SessionStatsModelUsage = { model: ModelRef; steps: number; tokens: TokenUsageInfo; cost: MoneyUSD }
+
+export type SessionRevertPreviewStep = {
+  messageID: SessionMessageID
+  ordinal: number
+  turn: number
+  total: number
+  agent: AgentID
+  model: ModelRef
+  status: "completed" | "failed" | "running"
+  summary: string
+  tools: Array<string>
+  files: Array<RelativePath>
+  duration?: number
+  tokens?: TokenUsageInfo
+  cost?: MoneyUSD
+}
 
 export type SessionContextUsageWindow = {
   measured: number
@@ -2842,6 +2886,22 @@ export type SessionStatsInfo = {
   models: Array<SessionStatsModelUsage>
 }
 
+export type SessionRevertPreviewInfo = {
+  messageID: SessionMessageID
+  kind: "assistant" | "user" | "other"
+  target?: SessionRevertPreviewStep
+  mode: SessionRevertPreviewMode
+  messages: SessionRevertPreviewMessages
+  steps: Array<SessionRevertPreviewStep>
+  tools: SessionRevertPreviewTools
+  files: Array<FileDiffInfo>
+  conflicts: Array<RelativePath>
+  snapshot?: SnapshotID
+  warnings: Array<SessionRevertPreviewWarning>
+  head?: SessionMessageID
+  running: boolean
+}
+
 export type ProviderRequest = {
   settings: ProviderSettings
   headers: { [x: string]: string }
@@ -3171,6 +3231,7 @@ export type ConfigEntry =
           rich_media?: boolean
           mcp_apps?: boolean
           sidebar_multi_select?: boolean
+          step_undo?: boolean
           video_generate?:
             | boolean
             | { model?: ConfigModelShort | { providerID: string; model: string; variant?: string }; duration?: number }
@@ -3754,6 +3815,16 @@ export type SessionBusyError = {
 export const isSessionBusyError = (value: unknown): value is SessionBusyError =>
   typeof value === "object" && value !== null && "_tag" in value && value["_tag"] === "SessionBusyError"
 
+export type SessionRevertConflictError = {
+  readonly _tag: "SessionRevertConflictError"
+  readonly sessionID: string
+  readonly messageID: string
+  readonly files: ReadonlyArray<string>
+  readonly message: string
+}
+export const isSessionRevertConflictError = (value: unknown): value is SessionRevertConflictError =>
+  typeof value === "object" && value !== null && "_tag" in value && value["_tag"] === "SessionRevertConflictError"
+
 export type UnknownError = {
   readonly _tag: "UnknownError"
   readonly message: string
@@ -4221,6 +4292,7 @@ export type SessionRevertStageInput = {
   readonly sessionID: string
   readonly messageID: string
   readonly files?: boolean | undefined
+  readonly experimental?: { readonly safe?: boolean | undefined } | undefined
 }
 
 export type SessionRevertStageOutput = { data: SessionRevert }["data"]
@@ -4629,6 +4701,23 @@ export type ExperimentalSessionSkillOutput = void
 export type ExperimentalSessionWaitInput = { readonly sessionID: string }
 
 export type ExperimentalSessionWaitOutput = void
+
+export type ExperimentalSessionRevertPreviewInput = {
+  readonly sessionID: string
+  readonly messageID: string
+  readonly files?: boolean | undefined
+}
+
+export type ExperimentalSessionRevertPreviewOutput = { data: SessionRevertPreviewInfo }["data"]
+
+export type ExperimentalSessionRevertRetryInput = {
+  readonly sessionID: string
+  readonly messageID?: string | undefined
+  readonly files?: boolean | undefined
+  readonly safe?: boolean | undefined
+}
+
+export type ExperimentalSessionRevertRetryOutput = { data: { messageID: SessionMessageID } }["data"]
 
 export type ExperimentalSessionContextUsageInput = {
   readonly sessionID: string

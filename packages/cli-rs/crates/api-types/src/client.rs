@@ -359,6 +359,9 @@ pub fn session_revert_stage(input: &SessionRevertStageInput) -> Call<SessionReve
     if let Some(value) = &input.files {
         call.field("files", value);
     }
+    if let Some(value) = &input.experimental {
+        call.field("experimental", value);
+    }
     call
 }
 
@@ -588,6 +591,38 @@ pub fn experimental_session_skill(input: &ExperimentalSessionSkillInput) -> Call
 pub fn experimental_session_wait(input: &ExperimentalSessionWaitInput) -> Call<()> {
     let mut call = Call::new("POST", String::new(), Reply::Empty, 204, &[400, 401, 404, 503]);
     call.path = format!("/api/experimental/session/{}/wait", call.param(&input.session_id));
+    call
+}
+
+/// `GET /api/experimental/session/:sessionID/revert/preview` (`revert.preview`)
+pub fn experimental_session_revert_preview(
+    input: &ExperimentalSessionRevertPreviewInput,
+) -> Call<ExperimentalSessionRevertPreviewOutput> {
+    let mut call = Call::new("GET", String::new(), Reply::Data, 200, &[400, 401, 404, 500]);
+    call.path = format!("/api/experimental/session/{}/revert/preview", call.param(&input.session_id));
+    call.query("messageID", &input.message_id);
+    if let Some(value) = &input.files {
+        call.query("files", value);
+    }
+    call
+}
+
+/// `POST /api/experimental/session/:sessionID/revert/retry` (`revert.retry`)
+pub fn experimental_session_revert_retry(
+    input: &ExperimentalSessionRevertRetryInput,
+) -> Call<ExperimentalSessionRevertRetryOutput> {
+    let mut call = Call::new("POST", String::new(), Reply::Data, 200, &[400, 401, 404, 409, 500]);
+    call.path = format!("/api/experimental/session/{}/revert/retry", call.param(&input.session_id));
+    call.object();
+    if let Some(value) = &input.message_id {
+        call.field("messageID", value);
+    }
+    if let Some(value) = &input.files {
+        call.field("files", value);
+    }
+    if let Some(value) = &input.safe {
+        call.field("safe", value);
+    }
     call
 }
 
@@ -2732,6 +2767,7 @@ pub fn probe(name: &str, input: &serde_json::Value) -> Option<Result<Call<serde_
                 session_id: field(input, "sessionID")?,
                 message_id: field(input, "messageID")?,
                 files: field(input, "files")?,
+                experimental: field(input, "experimental")?,
             })
             .cast())
         })()),
@@ -2883,6 +2919,23 @@ pub fn probe(name: &str, input: &serde_json::Value) -> Option<Result<Call<serde_
         "experimental.session.wait" => Some((|| {
             Ok(experimental_session_wait(&ExperimentalSessionWaitInput { session_id: field(input, "sessionID")? })
                 .cast())
+        })()),
+        "experimental.session.revert.preview" => Some((|| {
+            Ok(experimental_session_revert_preview(&ExperimentalSessionRevertPreviewInput {
+                session_id: field(input, "sessionID")?,
+                message_id: field(input, "messageID")?,
+                files: field(input, "files")?,
+            })
+            .cast())
+        })()),
+        "experimental.session.revert.retry" => Some((|| {
+            Ok(experimental_session_revert_retry(&ExperimentalSessionRevertRetryInput {
+                session_id: field(input, "sessionID")?,
+                message_id: field(input, "messageID")?,
+                files: field(input, "files")?,
+                safe: field(input, "safe")?,
+            })
+            .cast())
         })()),
         "experimental.session.contextUsage" => Some((|| {
             Ok(experimental_session_context_usage(&ExperimentalSessionContextUsageInput {

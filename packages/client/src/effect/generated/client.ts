@@ -101,6 +101,10 @@ import type {
   ExperimentalSessionSkillOutput,
   ExperimentalSessionWaitInput,
   ExperimentalSessionWaitOutput,
+  ExperimentalSessionRevertPreviewInput,
+  ExperimentalSessionRevertPreviewOutput,
+  ExperimentalSessionRevertRetryInput,
+  ExperimentalSessionRevertRetryOutput,
   ExperimentalSessionContextUsageInput,
   ExperimentalSessionContextUsageOutput,
   ExperimentalSessionContextRawInput,
@@ -681,7 +685,7 @@ const EndpointSessionRevertStage = (raw: RawClient["server.session"]) => (input:
   preserveEffect<SessionRevertStageOutput>()(
     raw["session.revert.stage"]({
       params: { sessionID: input["sessionID"] },
-      payload: { messageID: input["messageID"], files: input["files"] },
+      payload: { messageID: input["messageID"], files: input["files"], experimental: input["experimental"] },
     }).pipe(
       Effect.mapError(mapClientError),
       Effect.map((value) => value.data),
@@ -922,6 +926,30 @@ const EndpointExperimentalSessionWait = (raw: RawClient["server.session"]) => (i
     raw["session.wait"]({ params: { sessionID: input["sessionID"] } }).pipe(Effect.mapError(mapClientError)),
   )
 
+const EndpointExperimentalSessionRevertPreview =
+  (raw: RawClient["server.session"]) => (input: ExperimentalSessionRevertPreviewInput) =>
+    preserveEffect<ExperimentalSessionRevertPreviewOutput>()(
+      raw["session.revert.preview"]({
+        params: { sessionID: input["sessionID"] },
+        query: { messageID: input["messageID"], files: input["files"] },
+      }).pipe(
+        Effect.mapError(mapClientError),
+        Effect.map((value) => value.data),
+      ),
+    )
+
+const EndpointExperimentalSessionRevertRetry =
+  (raw: RawClient["server.session"]) => (input: ExperimentalSessionRevertRetryInput) =>
+    preserveEffect<ExperimentalSessionRevertRetryOutput>()(
+      raw["session.revert.retry"]({
+        params: { sessionID: input["sessionID"] },
+        payload: { messageID: input["messageID"], files: input["files"], safe: input["safe"] },
+      }).pipe(
+        Effect.mapError(mapClientError),
+        Effect.map((value) => value.data),
+      ),
+    )
+
 const EndpointExperimentalSessionContextUsage =
   (raw: RawClient["server.session"]) => (input: ExperimentalSessionContextUsageInput) =>
     preserveEffect<ExperimentalSessionContextUsageOutput>()(
@@ -1008,6 +1036,10 @@ const adaptGroupExperimentalSession = (raw: RawClient["server.session"]) => ({
   export: EndpointExperimentalSessionExport(raw),
   skill: EndpointExperimentalSessionSkill(raw),
   wait: EndpointExperimentalSessionWait(raw),
+  revert: {
+    preview: EndpointExperimentalSessionRevertPreview(raw),
+    retry: EndpointExperimentalSessionRevertRetry(raw),
+  },
   contextUsage: EndpointExperimentalSessionContextUsage(raw),
   contextRaw: EndpointExperimentalSessionContextRaw(raw),
   asset: EndpointExperimentalSessionAsset(raw),

@@ -1497,6 +1497,7 @@ declare module "opencode:plugin" {
       rich_media?: boolean
       mcp_apps?: boolean
       sidebar_multi_select?: boolean
+      step_undo?: boolean
       video_generate?: boolean | {
         model?: ConfigModelShort | {
           providerID: string
@@ -4053,6 +4054,64 @@ declare module "opencode:plugin" {
     to: SessionMessageID
   }>
 
+  export type SessionRevertPreviewInfo = {
+    messageID: SessionMessageID
+    kind: "assistant" | "user" | "other"
+    target?: SessionRevertPreviewStep
+    mode: SessionRevertPreviewMode
+    messages: SessionRevertPreviewMessages
+    steps: SessionRevertPreviewStep[]
+    tools: SessionRevertPreviewTools
+    files: FileDiffInfo[]
+    conflicts: RelativePath[]
+    snapshot?: SnapshotID
+    warnings: SessionRevertPreviewWarning[]
+    head?: SessionMessageID
+    running: boolean
+  }
+
+  export type SessionRevertPreviewMessages = {
+    total: number
+    steps: number
+    user: number
+    other: number
+  }
+
+  export type SessionRevertPreviewMode = "context" | "files"
+
+  export type SessionRevertPreviewStep = {
+    messageID: SessionMessageID
+    ordinal: number
+    turn: number
+    total: number
+    agent: AgentID
+    model: ModelRef
+    status: "completed" | "failed" | "running"
+    summary: string
+    tools: string[]
+    files: RelativePath[]
+    duration?: number
+    tokens?: TokenUsageInfo
+    cost?: MoneyUSD
+  }
+
+  export type SessionRevertPreviewTools = {
+    total: number
+    edits: number
+    shell: number
+    external: number
+    reads: number
+    unsettled: number
+  }
+
+  export type SessionRevertPreviewWarning = {
+    code: SessionRevertPreviewWarningCode
+    message: string
+    subjects?: string[]
+  }
+
+  export type SessionRevertPreviewWarningCode = "snapshot-missing" | "snapshot-unavailable" | "external-side-effects" | "unsettled-tool-calls" | "spans-compaction" | "spans-subagents" | "session-running"
+
   export type SessionRevertStaged = _Event2<"session.revert.staged", {
     sessionID: SessionID
     revert: SessionRevert
@@ -5460,6 +5519,21 @@ declare module "opencode:plugin" {
           after?: number
           follow?: boolean
         }) => Promise<void>
+        revert: {
+          preview: (input: {
+            sessionID: string
+            messageID: string
+            files?: boolean
+          }) => Promise<SessionRevertPreviewInfo>
+          retry: (input: {
+            sessionID: string
+            messageID?: SessionMessageID | null
+            files?: boolean | null
+            safe?: boolean | null
+          }) => Promise<{
+            messageID: SessionMessageID
+          }>
+        }
         skill: (input: {
           sessionID: string
           id: SkillID
@@ -6027,6 +6101,9 @@ declare module "opencode:plugin" {
           sessionID: string
           messageID: SessionMessageID
           files?: boolean | null
+          experimental?: {
+            safe?: boolean | null
+          } | null
         }) => Promise<SessionRevert>
       }
       shell: (input: {

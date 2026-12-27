@@ -79,6 +79,34 @@ At drain start, orphan reconciliation fails tool calls still projected as stream
 
 After a local outcome, continuation reloads projected history and begins a new Step. The runner never delegates orchestration to an in-memory tool loop.
 
+## A Step Is A Rollback Boundary
+
+One assistant message is one inference Step, so a Step's identity is its message ID and that ID is the
+only unit a rollback needs. `session.revert.stage` takes any message ID, a Step's included, and
+discards that message and every message after it; `files: false` discards context only and leaves the
+working copy as it is. Step numbering is `SessionTurn.steps`, which both the server and the TUI call,
+so the Step a client marks and the Step the server reverts are the same unit by construction. Turn
+segmentation follows idle markers: a steered prompt stays in the turn it arrived during, and a history
+with no marker opens a turn at each prompt.
+
+`plan` selects the Steps to restore with `seq >= boundary.seq`, matching what commit deletes, so the
+boundary Step's own writes are undone with it. `experimental.safe` makes staging read the paths first
+and fail with `Session.RevertConflictError` when reverting would discard a change those Steps did not
+make, instead of overwriting it.
+
+`GET /api/experimental/session/:sessionID/revert/preview` reports what a boundary would discard —
+Steps, messages, tool calls split by how reversible they are, per-file diffs, conflicting paths and
+warnings — computed without writing anything. Its `head` is the session's newest Step at read time, so a
+client can tell a stale plan from a current one; a Step and not a message, because a settled session ends
+with an idle marker that no client would match against its own newest Step. Summaries come from each Step's
+own recorded parts and never from a model request.
+
+`POST /api/experimental/session/:sessionID/revert/retry` interrupts, waits for tool calls to settle,
+stages, **commits**, then resumes. The commit is not optional: a staged revert hides messages from
+clients but leaves them in the history the next request builds, so resuming without committing would
+send the Step the user asked to discard. Resume runs a Step from an empty inbox because it forces one,
+which is why retry needs no repeat of the prompt.
+
 ## Retry Is Narrow And Observable
 
 Generic scheduled retry covers rate-limit and provider-internal failures, transport failures that are unsent or have unknown delivery, and provider output classified as an incomplete stream. The initial request plus at most four retries use jittered exponential backoff, increased when the provider supplies a longer retry delay.
