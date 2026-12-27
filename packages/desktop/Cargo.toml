@@ -43,6 +43,7 @@ members = [
     "features/timeline-extras",
     "features/tips",
     "features/updater",
+    "features/voice-call",
     "features/windows",
     "features/workspace-tools",
     "crates/authenticode",

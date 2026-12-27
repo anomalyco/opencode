@@ -204,6 +204,12 @@ pub trait SettingsHost: opencode_kernel::AppEnv + opencode_kernel::AppFeedback +
     fn relaunch(&mut self, tx: &mut Tx) {
         tx.relaunch();
     }
+    /// Whether this build comes with the program voice calls need (native only).
+    fn voice_calls_available(&self) -> bool {
+        false
+    }
+    /// Deletes the downloaded voice models (Experimental › Voice calls; native only).
+    fn remove_voice_models(&mut self, _tx: &mut Tx) {}
     fn play_sound(&mut self, _id: &str) {}
     /// Requests browser notification permission from an explicit user gesture when a notification
     /// switch is enabled while permission is undecided (no-op on native platforms).

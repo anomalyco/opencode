@@ -47,11 +47,12 @@ pub enum Reconcile { Idle, Probing }
 /// (`tab.rollback`: the draft tab comes back with the words).
 #[derive(Clone)]
 pub enum Start {
-    /// Making a worktree of `project` from the checkout `project_directory`.
-    Worktree { attempt: Attempt, draft: Option<String>, project_directory: String, held: Held, due: f64 },
+    /// Making a worktree of `project` from the checkout `project_directory`. No `held`, here and
+    /// below: the session starts empty, with no prompt to send.
+    Worktree { attempt: Attempt, draft: Option<String>, project_directory: String, held: Option<Held>, due: f64 },
     /// Waiting for the MCP toggles in flight in `directory` (`waiting`); `failed` once one of
     /// them failed. `created`: the worktree this start made.
-    Mcp { attempt: Attempt, draft: Option<String>, held: Held, directory: String, created: bool, waiting: Vec<Attempt>, failed: bool, due: f64 },
+    Mcp { attempt: Attempt, draft: Option<String>, held: Option<Held>, directory: String, created: bool, waiting: Vec<Attempt>, failed: bool, due: f64 },
     /// Being created in `directory`, in place of draft tab `draft`.
     Creating { directory: String, draft: Option<String>, created: bool, held: Option<Held>, reconcile: Reconcile, due: f64 },
 }
@@ -63,8 +64,8 @@ impl Start {
 
     fn into_rollback(self, why: Why) -> Effect {
         match self {
-            Self::Worktree { draft, held, .. } => Effect::Rollback { directory: String::new(), draft, held: Some(held), worktree: false, why },
-            Self::Mcp { draft, held, directory, created, .. } => Effect::Rollback { directory, draft, held: Some(held), worktree: created, why },
+            Self::Worktree { draft, held, .. } => Effect::Rollback { directory: String::new(), draft, held, worktree: false, why },
+            Self::Mcp { draft, held, directory, created, .. } => Effect::Rollback { directory, draft, held, worktree: created, why },
             Self::Creating { directory, draft, created, held, .. } => Effect::Rollback { directory, draft, held, worktree: created, why },
         }
     }
@@ -104,7 +105,7 @@ pub enum Place {
 
 pub enum Event {
     /// `toggling`: the MCP toggles in flight in an existing folder.
-    Begin { server: ServerKey, place: Place, draft: Option<String>, held: Held, toggling: Vec<Attempt>, now: f64 },
+    Begin { server: ServerKey, place: Place, draft: Option<String>, held: Option<Held>, toggling: Vec<Attempt>, now: f64 },
     /// Direct `Creating` registration (unjournaled live start or story fixture).
     BeginCreating { server: ServerKey, directory: String, draft: Option<String>, held: Option<Held>, now: f64 },
     WorktreeMade { attempt: Attempt, result: Result<String, String>, now: f64 },
@@ -139,8 +140,8 @@ pub enum Why {
 pub enum Effect {
     /// `worktree.create`.
     CreateWorktree { attempt: Attempt, project: String, from: String, branch: Option<String> },
-    /// `session.create`: the outbox takes the prompt for `directory`.
-    Create { directory: String, held: Held },
+    /// `session.create`: the outbox takes the prompt for `directory`, if there is one.
+    Create { directory: String, held: Option<Held> },
     /// Ask the server quietly whether `session` exists (`Request::Lookup`).
     Lookup,
     /// The server has it: read what opening it would.
@@ -217,6 +218,14 @@ pub struct Starts {
 impl Starts {
     pub fn has(&self, session: &str) -> bool {
         self.starts.contains_key(session)
+    }
+
+    /// Whether `session` still starts, with no prompt that goes before anything sent now.
+    pub fn has_empty(&self, session: &str) -> bool {
+        matches!(
+            self.starts.get(session),
+            Some((_, Start::Worktree { held: None, .. } | Start::Mcp { held: None, .. } | Start::Creating { held: None, .. }))
+        )
     }
 
     pub fn has_for(&self, server: &ServerKey, session: &str, same_peer: impl Fn(&ServerKey, &ServerKey) -> bool) -> bool {
@@ -586,7 +595,7 @@ impl Starts {
                 // No worktree: the draft comes back in the folder its session showed in.
                 Err(message) => {
                     let why = Why::Failed { title: opencode_i18n::t!("prompt.toast.worktreeCreateFailed.title"), message };
-                    vec![Effect::Rollback { directory: String::new(), draft, held: Some(held), worktree: false, why }]
+                    vec![Effect::Rollback { directory: String::new(), draft, held, worktree: false, why }]
                 }
             },
             (Some((server, Start::Mcp { attempt, draft, held, directory, created, mut waiting, failed, due })), Event::McpSettled { directory: d, toggle, ok, now }) if d == directory => {
@@ -598,9 +607,14 @@ impl Starts {
                     return Vec::new();
                 }
                 if failed {
-                    return vec![Effect::Rollback { directory, draft, held: Some(held), worktree: created, why: Why::Quiet }];
+                    return vec![Effect::Rollback { directory, draft, held, worktree: created, why: Why::Quiet }];
                 }
                 self.create(session, server, draft, held, directory, created, now)
+            }
+            // An empty session has no prompt left to land: it is all there was to confirm.
+            (Some((server, Start::Creating { held: None, .. })), Event::Created) => {
+                self.note_awaiting_ack(session, server, AwaitingAck::Confirmed);
+                vec![Effect::Promote]
             }
             (Some((server, Start::Creating { directory, draft, created, held, .. })), Event::Created) => {
                 self.note_awaiting_ack(session, server, AwaitingAck::Promoted(Rollback { directory, draft, created, held }));
@@ -674,7 +688,7 @@ impl Starts {
 
     /// Skips the MCP phase when no toggle in the folder is in flight (`prepare`).
     #[allow(clippy::too_many_arguments)]
-    fn prepare(&mut self, session: &str, server: ServerKey, attempt: Attempt, draft: Option<String>, held: Held, directory: String, created: bool, toggling: Vec<Attempt>, now: f64) -> Vec<Effect> {
+    fn prepare(&mut self, session: &str, server: ServerKey, attempt: Attempt, draft: Option<String>, held: Option<Held>, directory: String, created: bool, toggling: Vec<Attempt>, now: f64) -> Vec<Effect> {
         if toggling.is_empty() {
             return self.create(session, server, draft, held, directory, created, now);
         }
@@ -683,10 +697,10 @@ impl Starts {
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn create(&mut self, session: &str, server: ServerKey, draft: Option<String>, held: Held, directory: String, created: bool, now: f64) -> Vec<Effect> {
+    fn create(&mut self, session: &str, server: ServerKey, draft: Option<String>, held: Option<Held>, directory: String, created: bool, now: f64) -> Vec<Effect> {
         self.starts.insert(
             session.to_owned(),
-            (server, Start::Creating { directory: directory.clone(), draft, created, held: Some(held.clone()), reconcile: Reconcile::Idle, due: now + SESSION_SECS }),
+            (server, Start::Creating { directory: directory.clone(), draft, created, held: held.clone(), reconcile: Reconcile::Idle, due: now + SESSION_SECS }),
         );
         vec![Effect::Create { directory, held }]
     }

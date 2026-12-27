@@ -172,6 +172,7 @@ fn public_settings_json(st: &Settings) -> Value {
         m.insert("readability".into(), json!(st.readability()));
         m.insert("styledMenus".into(), json!(st.styled_menus()));
         m.insert("snoozeTabs".into(), json!(st.snooze_tabs()));
+        m.insert("voiceCalls".into(), json!(st.voice_calls()));
         m.insert("newCodeModeTimeline".into(), json!(st.new_code_mode_timeline()));
         m.insert("transcriptMedia".into(), json!(st.transcript_media()));
         m.insert("modelRoles".into(), json!(st.model_roles()));

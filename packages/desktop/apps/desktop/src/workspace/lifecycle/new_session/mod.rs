@@ -8,6 +8,7 @@
 //! Stop/Escape cancels it back to the draft tab; a phase that fails or runs out of time rolls back
 //! with the prompt restored in the composer.
 
+mod phases;
 #[cfg(all(not(target_arch = "wasm32"), feature = "stories"))]
 mod stories;
 
@@ -180,15 +181,7 @@ impl App {
             Place::Existing(d) => Write::StartAs { session: id.to_owned(), directory: d.clone(), prompt },
         };
         if !self.enqueue_prepared(sent, write) { return false; }
-        let server = crate::servers::runtime::active(self).clone();
-        let draft = self.prepare_start(id, &directory, tx);
-        let now = *self.clock;
-        // Register in `queue.starts` before `open_with` so its pending-start guard skips
-        // server reads while the worktree or MCP setup is still running.
-        let effects = self.queue.starts.step(id, Event::Begin { server, place, draft, held, toggling, now });
-        self.open_with(id, crate::session::meta::open::OpenCommit::KeepMotion, tx);
-        self.pages.mark_exhausted(id);
-        self.start_effects(id, effects, tx);
+        self.begin_phases(id, place, &directory, Some(held), toggling, tx);
         true
     }
 
@@ -481,8 +474,11 @@ impl App {
                 }
                 Effect::Create { directory, held } => {
                     self.set_start_directory(id, &directory);
-                    // Its row goes from Preparing to Waiting, on to the folder the session runs in.
-                    self.release_prepared(&held.id, Some(directory));
+                    match held {
+                        // Its row goes from Preparing to Waiting, on to the folder the session runs in.
+                        Some(held) => self.release_prepared(&held.id, Some(directory)),
+                        None => self.create_empty(id, directory, tx),
+                    }
                 }
                 Effect::Lookup => {
                     if let Source::Live { requests: Some(r), .. } = &*self.source { r.send(Request::Lookup(id.to_owned())).ok(); }
@@ -573,6 +569,7 @@ impl App {
         self.read_requests(id);
         self.open_page(id, tx);
         self.tail_moves(id);
+        crate::voice_call::session_made(self, id);
     }
 
     /// `Incoming::SendFailed` for a start: the session goes (the server has deleted whatever it

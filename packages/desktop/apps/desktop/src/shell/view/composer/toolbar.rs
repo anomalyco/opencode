@@ -177,7 +177,7 @@ pub(super) fn items(s: &App, p: &Pal, scope: &str, queues: bool) -> Vec<El> {
         (session_view::style::hover_none(), session_view::style::touch_controls()),
         (s.narrow(), s.layout.narrow.sm()),
         crate::keymap::overrides::version(),
-        crate::speech::listening(s),
+        (crate::speech::listening(s), crate::voice_call::toolbar_stamp(s)),
         (
             queues,
             editing_ready,
@@ -208,7 +208,7 @@ pub(super) fn items(s: &App, p: &Pal, scope: &str, queues: bool) -> Vec<El> {
 }
 
 /// Trailing toolbar controls placed immediately before `submit-slot` (`exit-shell` and the
-/// dictation mic), cached in their own `region_with` and grouped inside `toolbar-trailing` so
+/// dictation mic and call button), cached in their own `region_with` and grouped inside `toolbar-trailing` so
 /// wide-to-dock launches glide them together with `submit-slot` along the shrinking right edge.
 pub(super) fn trailing(s: &App, p: &Pal, scope: &str) -> Vec<El> {
     let meta = Rc::new(ToolbarModelMeta::resolve(s));
@@ -229,7 +229,7 @@ pub(super) fn trailing(s: &App, p: &Pal, scope: &str) -> Vec<El> {
         (session_view::style::hover_none(), session_view::style::touch_controls()),
         (s.narrow(), s.layout.narrow.sm()),
         crate::keymap::overrides::version(),
-        crate::speech::listening(s),
+        (crate::speech::listening(s), crate::voice_call::toolbar_stamp(s)),
         (
             &meta.selected.model,
             &meta.selected.agent,
@@ -277,10 +277,11 @@ fn items_inner(
     let m = meta.measured(s);
     let model = &meta.selected.model;
     let has_mic = crate::dictation::toolbar(s, p).is_some();
+    let call = CallButton::of(s);
     let dictating = crate::dictation::is_active(s) || crate::dictation::has_error(s);
     let shell_w = shell_exit_w(s);
     let fold_with = |effort_w: Option<f32>| {
-        folds(scope, shell_w, m.agent_w, m.model_w, m.badge_w, effort_w, has_mic, dictating)
+        folds(scope, shell_w, m.agent_w, m.model_w, m.badge_w, effort_w, has_mic, dictating, call)
     };
     let fold = fold_with(m.effort_w.filter(|_| !m.default_effort));
     let effort_shows =
@@ -334,8 +335,38 @@ fn items_inner(
     out
 }
 
-// The mic and Submit share one trailing cluster, outside the toolbar's 2 pt gaps.
+// The mic, the call button and Submit share one trailing cluster, outside the toolbar's 2 pt gaps.
 const MIC_GAP: f32 = 6.0;
+
+/// Whether the call button stands in the toolbar, and whether it may fold away.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum CallButton {
+    Absent,
+    /// It folds with the mic.
+    Idle,
+    /// A call is on: its hang-up stays, however narrow the window.
+    OnCall,
+}
+
+impl CallButton {
+    fn of(s: &App) -> Self {
+        if crate::voice_call::is_active(s) {
+            Self::OnCall
+        } else if crate::voice_call::toolbar_stamp(s) > 0 {
+            Self::Idle
+        } else {
+            Self::Absent
+        }
+    }
+
+    fn shows(self, shell: bool, fits: bool) -> bool {
+        match self {
+            Self::Absent => false,
+            Self::Idle => !shell && fits,
+            Self::OnCall => true,
+        }
+    }
+}
 
 fn trailing_inner(s: &App, p: &Pal, scope: &str, meta: &ToolbarModelMeta) -> Vec<El> {
     let shell = s.kernel.slots.get(&crate::add_menu::ADD_MENU).shell();
@@ -347,20 +378,25 @@ fn trailing_inner(s: &App, p: &Pal, scope: &str, meta: &ToolbarModelMeta) -> Vec
     if shell {
         out.push(crate::add_menu::exit_shell_button(p, s.layout.narrow.sm()).mr(12.0));
     }
+    let has_mic = mic.is_some();
     if let Some(m) = mic {
-        let show_mic = dictating || (!shell && fold_for_mic(s, scope, dictating, meta).mic);
+        let show_mic = dictating || (!shell && fold_for_mic(s, scope, has_mic, dictating, meta).mic);
         if show_mic {
             out.push(m.mr(MIC_GAP));
         }
     }
+    let call = CallButton::of(s);
+    if call.shows(shell, call == CallButton::Idle && fold_for_mic(s, scope, has_mic, dictating, meta).mic) {
+        out.extend(crate::voice_call::toolbar(s, p).map(|c| c.mr(MIC_GAP)));
+    }
     out
 }
 
-fn fold_for_mic(s: &App, scope: &str, dictating: bool, meta: &ToolbarModelMeta) -> narrow::Toolbar {
+fn fold_for_mic(s: &App, scope: &str, has_mic: bool, dictating: bool, meta: &ToolbarModelMeta) -> narrow::Toolbar {
     let m = meta.measured(s);
     let shell_w = shell_exit_w(s);
     let eff = m.effort_w.filter(|_| !m.default_effort);
-    folds(scope, shell_w, m.agent_w, m.model_w, m.badge_w, eff, true, dictating)
+    folds(scope, shell_w, m.agent_w, m.model_w, m.badge_w, eff, has_mic, dictating, CallButton::of(s))
 }
 
 fn shell_exit_w(s: &App) -> Option<f32> {
@@ -383,6 +419,7 @@ fn folds(
     effort_w: Option<f32>,
     mic: bool,
     dictating: bool,
+    call: CallButton,
 ) -> narrow::Toolbar {
     let model_w = model_w.map(|w| w + badge_w);
     // A ghost button: 11 in, then the chevron 4 after the label and 7 from the end, or 11.
@@ -393,6 +430,9 @@ fn folds(
         // The add button and its 2 pt margin, the room, and Send.
         let (mut sum, mut count) = (30.0 + 0.0 + 28.0_f32, 3usize);
         if mic && (dictating || (shell_w.is_none() && t.mic)) {
+            sum += 28.0 + MIC_GAP;
+        }
+        if call.shows(shell_w.is_some(), t.mic) {
             sum += 28.0 + MIC_GAP;
         }
         let mut push = |w: f32| {

@@ -134,6 +134,7 @@ opencode-feature-egg = { path = "../../features/egg" }
 opencode-feature-export-logs = { path = "../../features/export-logs" }
 opencode-feature-open-in = { path = "../../features/open-in" }
 opencode-feature-updater = { path = "../../features/updater" }
+opencode-feature-voice-call = { path = "../../features/voice-call" }
 procwatch.workspace = true
 # `wgsl-compiler` stays on across all native desktop targets for runtime custom WGSL shaders
 # (`office` `blit.wgsl`, `egg` `egg.wgsl`/`pins.wgsl`, and desktop plugin `Shaders`);

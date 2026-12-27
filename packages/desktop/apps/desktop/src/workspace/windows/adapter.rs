@@ -358,6 +358,7 @@ impl WindowsHost for App {
 
     fn on_window_hidden_changed(&mut self, hidden: bool, tx: Option<&mut Tx>) {
         if hidden {
+            crate::voice_call::hang_up(self);
             crate::incoming::on_hidden(self, true, tx);
             if crate::plugin_host::services::app_meta::step_visibility(
                 self,
@@ -547,7 +548,10 @@ impl App {
                     self.kernel.slots.insert(&super::tray::ICON, icon);
                     close::hide_window(self, tx);
                 }
-                _ => tx.minimize(),
+                _ => {
+                    crate::voice_call::hang_up(self);
+                    tx.minimize();
+                }
             }
             return true;
         }

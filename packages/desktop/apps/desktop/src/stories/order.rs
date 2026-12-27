@@ -8,6 +8,7 @@ pub(crate) const ORDER: &[&str] = &[
     "Composer/Grows a line",
     "Composer/Queue dock",
     "Composer/Dictation",
+    "Composer/Voice call",
     "Composer/History",
     "Composer/Pickers",
     "Pickers/Model picker",

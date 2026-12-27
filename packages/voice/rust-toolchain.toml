@@ -1,0 +1,4 @@
+[toolchain]
+# The same as packages/desktop.
+channel = "1.99.1"
+components = ["clippy", "rustfmt"]

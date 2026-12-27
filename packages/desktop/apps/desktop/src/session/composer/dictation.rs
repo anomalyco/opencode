@@ -159,7 +159,8 @@ impl DictationHost for App {
         use opencode_kit::model::Pending;
         use session_view::dock::DockHost as _;
 
-        if !dock_visible(self) || crate::keys::covers_input(self) {
+        // A call has the microphone.
+        if crate::voice_call::is_active(self) || !dock_visible(self) || crate::keys::covers_input(self) {
             return None;
         }
         let route = rune::Tracked::version(&self.route);
