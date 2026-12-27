@@ -740,10 +740,15 @@ export const connect = Effect.fnUntraced(function* (options: ConnectOptions) {
         Effect.tapError((error) => Effect.logWarning(`failed to ${what}`, { server, error: error.message })),
       )
     // Catalog listings and resource reads are safe to retry after transient failures.
-    const read = <A>(what: string, run: (signal: AbortSignal) => Promise<A>) =>
+    const read = <A>(what: string, run: (signal: AbortSignal) => Promise<A>, onError = failure) =>
       retrying(what, Effect.tryPromise({ try: run, catch: (error) => error })).pipe(
-        Effect.mapError(failure),
-        Effect.tapError((error) => Effect.logWarning(`failed to ${what}`, { server, error: error.message })),
+        Effect.mapError(onError),
+        Effect.tapError((error) =>
+          Effect.logWarning(`failed to ${what}`, {
+            server,
+            error: error.cause instanceof SdkError ? describe(error.cause) : error.message,
+          }),
+        ),
       )
     // The SDK answers a list for an unadvertised capability with a console.debug line plus an empty
     // result, so refreshing a tools-only server prints to stdout on every catalog load. Negotiate
@@ -1122,8 +1127,16 @@ export const connect = Effect.fnUntraced(function* (options: ConnectOptions) {
           : Effect.succeed([]),
       readResource: (input) => {
         if (!advertised("resources")) return Effect.succeed(undefined)
-        return read("read MCP resource", (signal) =>
-          client.readResource({ uri: input.uri }, { signal: claim(signal, input), timeout: execution }),
+        return read(
+          "read MCP resource",
+          (signal) => client.readResource({ uri: input.uri }, { signal: claim(signal, input), timeout: execution }),
+          (error) =>
+            error instanceof SdkError && error.code === SdkErrorCode.InvalidResult
+              ? new Error(
+                  "The MCP server returned an invalid response to resources/read. Other tools on this server may still work.",
+                  { cause: error },
+                )
+              : failure(error),
         )
       },
       prompt: (input) =>
