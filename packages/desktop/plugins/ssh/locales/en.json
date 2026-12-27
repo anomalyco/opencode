@@ -34,7 +34,7 @@
   "check": "Checking for updates on {{name}}…",
   "current": "{{name}} is up to date (v{{version}})",
   "confirm.title": "Update server on {{name}}?",
-  "confirm.body": "Update from v{{current}} to v{{version}}?\n\nRestarting the server will briefly disconnect everyone and may interrupt active tasks.",
+  "confirm.body": "Update from v{{current}} to v{{version}}?\n\nRestarting the server will briefly disconnect you and may interrupt active tasks.",
   "confirm.update": "Update and restart",
   "installing": "Updating {{name}}…",
   "reconnecting": "Reconnecting to {{name}}…",
