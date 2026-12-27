@@ -425,6 +425,7 @@ impl PluginLifecycleHost for App {
             #[cfg(not(target_arch = "wasm32"))] B::AuxSyncRenders(tx) => engine::ready(self).is_some_and(|eng| (eng.aux_sync_renders)(self, tx)),
             B::PollActiveSleep(tx) => dormant::poll_active_sleep(self, tx),
             B::StartAppHalfEngine(id) => engine::ensure_ready(self, None).is_some_and(|eng| (eng.start_app_half)(self, id)),
+            B::NotifyStartFailed(i) => crate::plugin_host::ui::view::notify_start_failed(self, i),
         }
     }
     fn run_ro(&self, action: R<'_>) {
