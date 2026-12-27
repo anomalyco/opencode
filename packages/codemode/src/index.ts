@@ -12,6 +12,7 @@ export {
   toBytes,
   toolExpression,
   type Outcome,
+  type PreflightOptions,
   type Program,
   type ProgramOptions,
   type RestoreSessionOptions,

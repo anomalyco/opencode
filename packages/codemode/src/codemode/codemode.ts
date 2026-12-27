@@ -1,7 +1,7 @@
 import { Effect, Schema } from "effect"
 import { Diagnostic, diagnostic, DiagnosticKind } from "./diagnostic.js"
 import type { Extension } from "./extension.js"
-import { scanProgram, scanTools } from "./scan.js"
+import { type BindingKind, preflightProgram, scanProgram, scanTools } from "./scan.js"
 import { type Services, type ToolDescription, ToolRuntime } from "./tool-runtime.js"
 import type { Tools } from "./tools.js"
 import {
@@ -9,6 +9,8 @@ import {
   fromBytes,
   globalNames,
   Host,
+  moduleName,
+  parseProgram,
   type Run,
   // Code Mode exports its own Runtime type.
   Runtime as Language,
@@ -92,6 +94,14 @@ export type RunOptions = {
 export type ProgramOptions = RunOptions & {
   /** Names this run's host calls (`<runId>:<callId>`); a random UUID by default. */
   readonly runId?: string
+}
+
+/** Options for `Runtime.preflight`. */
+export type PreflightOptions = RunOptions & {
+  /** Persistent bindings already in scope, such as `session.bindings()` for a REPL cell. */
+  readonly sessionBindings?: ReadonlyArray<SessionBinding>
+  /** Skip unknown-identifier checks when outer bindings may exist outside `sessionBindings` (e.g. a concurrent cell). */
+  readonly allowUnknownIdentifiers?: boolean
 }
 
 /** How `program.suspend` saves a run's state. */
@@ -237,6 +247,16 @@ export type Outcome = Result | Suspended
 /** Reusable confined runtime over explicit tools and extensions. */
 export type Runtime<R = never> = {
   readonly catalog: ReadonlyArray<ToolDescription>
+  /**
+   * Statically checks a program for undeclared identifiers, assignments to constants, and directly awaited or
+   * returned top-level calls to unknown `tools.*` paths before running it. Returns `undefined` when nothing is flagged, including when `code` fails to
+   * parse so execution reports the canonical parse error.
+   */
+  readonly preflight: (
+    code: string | Script,
+    bindings?: Readonly<Record<string, DataValue>>,
+    options?: PreflightOptions,
+  ) => Diagnostic | undefined
   readonly execute: (
     code: string | Script,
     bindings?: Readonly<Record<string, DataValue>>,
@@ -333,14 +353,17 @@ export function make<
   const runtimes = new Map<string, Language.Runtime<R>>()
   // Captures the Run handle passed synchronously into Language.make's globals(run) during session creation/restore/resume.
   let createdRun: Run | undefined
-  const runtimeFor = (selected: ReadonlyArray<Extension> = extensions, globalObject = false) => {
+  const pickExtensions = (selected: ReadonlyArray<Extension> = extensions) => {
     for (const extension of selected) {
       if (!extensions.includes(extension)) {
         throw new TypeError(`Extension "${extension.name}" isn't one this runtime was made with.`)
       }
     }
     // In the runtime's order, so the same extensions picked in any order give the same globals, and resume alike.
-    const picked = extensions.filter((extension) => selected.includes(extension))
+    return extensions.filter((extension) => selected.includes(extension))
+  }
+  const runtimeFor = (selected: ReadonlyArray<Extension> = extensions, globalObject = false) => {
+    const picked = pickExtensions(selected)
     const key = `${globalObject ? "global:" : ""}${picked.map((extension) => extensions.indexOf(extension)).join(",")}`
     const known = runtimes.get(key)
     if (known !== undefined) return known
@@ -375,10 +398,64 @@ export function make<
   }
   const program: Runtime<R>["program"] = (code, bindings, programOptions) =>
     reported(runtimeFor(programOptions?.extensions).program(code, { bindings, runId: programOptions?.runId }))
+  const preflight: Runtime<R>["preflight"] = (code, bindings, preflightOptions) => {
+    const picked = pickExtensions(preflightOptions?.extensions)
+    const ast =
+      typeof code === "string"
+        ? code.trim().length === 0
+          ? undefined
+          : (() => {
+              const parsed = parseProgram(code, { typescript: true })
+              return parsed.ok ? parsed.program : undefined
+            })()
+        : code.ast
+    if (ast === undefined) return undefined
+    const globals = new Map<string, BindingKind>()
+    for (const name of globalNames) globals.set(name, "const")
+    globals.set("tools", "const")
+    globals.set("search", "const")
+    const modules = new Map<string, string>()
+    for (const extension of picked) {
+      for (const name of Object.keys(extension.globals)) globals.set(name, "const")
+      for (const [name, target] of Object.entries(extension.modules ?? {})) modules.set(name, target)
+    }
+    const hostGlobals = new Set(globals.keys())
+    const sessionBindings = preflightOptions?.sessionBindings
+    if (sessionBindings !== undefined) {
+      for (const item of sessionBindings) {
+        const kind: BindingKind =
+          item.kind === "const" ? (item.name === "globalThis" ? "const" : "session-const") : "mutable"
+        globals.set(item.name, kind)
+      }
+    }
+    // Per-call bindings shadow persistent session bindings as read-only constants.
+    if (bindings !== undefined) {
+      for (const name of Object.keys(bindings)) globals.set(name, "const")
+    }
+    const globalObj = sessionBindings?.find((item) => item.name === "globalThis")
+    // Once a prior cell reads or writes `globalThis` (or aliases it), bare names may resolve to its own properties.
+    const globalTouched =
+      globalObj !== undefined &&
+      (globalObj.lastUsedCell > 0 || globalObj.sizeHint > 0 || (!globalObj.loaded && globalObj.type === "unknown"))
+    return preflightProgram(ast, {
+      globals,
+      globalObject: globalObj === undefined ? undefined : "globalThis",
+      allowUnknownIdentifiers: preflightOptions?.allowUnknownIdentifiers === true || globalTouched,
+      hasModule: (specifier) => {
+        const name = moduleName(specifier)
+        const target = modules.get(name)
+        if (hostGlobals.has(name) || (target !== undefined && hostGlobals.has(target))) return true
+        if (name === "url" || name === "util" || name === "buffer") return true
+        return name === "fs/promises" && hostGlobals.has("fs")
+      },
+      checkTool: (path) => ToolRuntime.checkPath(prepared, path, unlisted),
+    })
+  }
   return {
     get catalog() {
       return prepared.catalog
     },
+    preflight,
     execute: (code, bindings, runOptions) =>
       Effect.suspend(() =>
         Effect.map(program(code, bindings, runOptions).run(), (ended): Result => {

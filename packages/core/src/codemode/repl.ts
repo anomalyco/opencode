@@ -134,10 +134,17 @@ interface SessionLock {
   epoch: number
 }
 
-interface ActiveCell<R> {
-  readonly entry: WarmEntry
-  readonly cell: CodeMode.Program<R, CodeMode.SnapshotError>
-}
+type ActiveCell<R> =
+  | {
+      readonly entry: WarmEntry
+      readonly cell: CodeMode.Program<R, CodeMode.SnapshotError>
+      readonly rejected?: undefined
+    }
+  | {
+      readonly entry: WarmEntry
+      readonly cell?: undefined
+      readonly rejected: CodeMode.Diagnostic
+    }
 
 export interface ProgramInput<R> {
   readonly db: DB | undefined
@@ -1196,6 +1203,13 @@ export const make = Effect.gen(function* () {
                 }),
             )
 
+            if (active.rejected !== undefined) {
+              const outcome = formatOutcome({ ok: false, error: active.rejected, toolCalls: [] })
+              finishedOutcome = outcome
+              yield* Deferred.succeed(started, active)
+              return outcome
+            }
+
             const cellFiber = yield* active.cell.run().pipe(
               Effect.catch((error) =>
                 Effect.gen(function* () {
@@ -1257,6 +1271,7 @@ export const make = Effect.gen(function* () {
           if (finishedOutcome !== undefined) return finishedOutcome
           const active = yield* Deferred.await(started)
           if (finishedOutcome !== undefined) return finishedOutcome
+          if (active.rejected !== undefined) return formatOutcome({ ok: false, error: active.rejected, toolCalls: [] })
           if (!active.entry.runs.has(input.runID)) {
             const outcome = yield* active.cell.suspend(options)
             if (outcome.ok === "suspended") {
@@ -1432,6 +1447,16 @@ export const make = Effect.gen(function* () {
 
           const entry = yield* acquire
           evictIfNeeded(input.sessionID)
+          // A concurrent or unclaimed resumed cell can declare or redeclare top-level bindings before this cell runs.
+          const busy = entry.runs.size > 0 || entry.resumed !== undefined
+          const rejected =
+            entry.runtime === input.runtime
+              ? input.runtime.preflight(input.code, input.bindings, {
+                  extensions: input.extensions,
+                  ...(busy ? { allowUnknownIdentifiers: true } : { sessionBindings: entry.session.bindings() }),
+                })
+              : undefined
+          if (rejected !== undefined) return { entry, rejected }
           const typedSession = entry.session as CodeMode.Session<R>
           return {
             entry,
