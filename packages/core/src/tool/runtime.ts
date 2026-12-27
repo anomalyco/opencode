@@ -89,10 +89,19 @@ export const settle = (tool: Tool.Info<any, any>, result: Tool.Result, codemode 
 // validation gets a chance to report it. A bad result fails its call; bad progress or failure metadata is optional.
 const decodeMetadata = Schema.decodeUnknownSync(Schema.Record(Schema.String, Schema.Json))
 
-export const jsonMetadata = (metadata: Tool.Metadata) =>
-  Result.try(() => decodeMetadata(withoutUndefined(metadata, new Set()))).pipe(Result.getOrUndefined)
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  if (!isRecord(value) || Array.isArray(value)) return false
+  const prototype = Object.getPrototypeOf(value)
+  return prototype === null || prototype === Object.prototype
+}
 
-const encodeMetadata = (metadata: Tool.Metadata) => {
+export const jsonMetadata = (metadata: Tool.Metadata) =>
+  Result.try(() => {
+    if (!isPlainObject(metadata)) throw new TypeError("Non-plain tool metadata")
+    return decodeMetadata(withoutUndefined(metadata, new Set()))
+  }).pipe(Result.getOrUndefined)
+
+export const encodeMetadata = (metadata: Tool.Metadata) => {
   const value = jsonMetadata(metadata)
   return value === undefined
     ? Effect.fail(new Tool.Error({ message: "Tool returned non-JSON metadata" }))
@@ -101,10 +110,7 @@ const encodeMetadata = (metadata: Tool.Metadata) => {
 
 function withoutUndefined(value: unknown, parents: Set<object>): unknown {
   if (!Array.isArray(value) && !isRecord(value)) return value
-  if (!Array.isArray(value)) {
-    const prototype = Object.getPrototypeOf(value)
-    if (prototype !== null && prototype !== Object.prototype) return value
-  }
+  if (!Array.isArray(value) && !isPlainObject(value)) return value
   if (parents.has(value)) throw new TypeError("Cyclic tool metadata")
   parents.add(value)
   const result = Array.isArray(value)

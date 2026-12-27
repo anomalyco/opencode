@@ -64,6 +64,7 @@ import {
   normalizeContent,
   settle,
   settleError,
+  encodeMetadata,
 } from "./tool/runtime.js"
 
 type RegisteredTool = Tool.Info & { readonly id: string }
@@ -296,10 +297,13 @@ const layer = Layer.effect(
       }
       yield* hooks.trigger("tool", "execute.after", afterEvent)
       const afterContent = yield* normalizeImages(normalizeContent(afterEvent.result.content, afterEvent.result.output))
+      // Re-normalize metadata so an execute.after hook cannot reintroduce undefined or non-JSON values.
+      const afterMetadata =
+        afterEvent.result.metadata === undefined ? undefined : yield* encodeMetadata(afterEvent.result.metadata)
       return {
         ...(afterEvent.result.output === undefined ? {} : { output: afterEvent.result.output }),
         content: afterContent,
-        ...(afterEvent.result.metadata === undefined ? {} : { metadata: afterEvent.result.metadata }),
+        ...(afterMetadata === undefined ? {} : { metadata: afterMetadata }),
       }
     })
 
