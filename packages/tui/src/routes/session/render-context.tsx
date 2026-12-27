@@ -30,6 +30,8 @@ export const context = createContext<{
   messageIndex: (messageID: string) => number | undefined
   /** True when the session has no idle markers, so turn footers end at the next prompt. */
   legacyTurns: () => boolean
+  /** The assistant message the transcript cursor sits on, so its step marker reads as selected. Unset in hosts with no cursor. */
+  stepSelected?: () => string | undefined
   config: ReturnType<typeof useConfig>["data"]
   mutatePending: (action: PendingAction, inboxID: string) => Promise<boolean>
   pendingDelivery: (inboxID: string) => SessionInbox.Delivery | undefined

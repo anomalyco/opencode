@@ -2,6 +2,7 @@ import type { SessionInboxEnqueued, SessionMessageAssistant, SessionMessageInfo 
 import { batch, createEffect, on, onCleanup, type Accessor } from "solid-js"
 import { createStore, produce, reconcile } from "solid-js/store"
 import { useConfig } from "../../config"
+import { useStepUndo } from "../../config/flag"
 import { useData } from "../../context/data"
 import { useClient } from "../../context/client"
 import {
@@ -21,8 +22,12 @@ import {
   type Verbosity,
   defaultVerbosity,
 } from "./grouping/session"
+import { SessionTurn } from "@opencode/util/session-turn"
 import { groupID } from "./anchors"
 export type { CacheUsage, PartRef, SessionRow } from "./grouping/session"
+
+/** How the transcript marks inference steps; see the `session.steps` setting. */
+export type StepMarkers = "auto" | "always" | "off"
 
 /**
  * A page boundary can cut a group in half, which would show a partial summary and
@@ -53,10 +58,12 @@ export function createSessionRows(
   const data = useData()
   const client = useClient()
   const config = useConfig()
+  const stepUndo = useStepUndo()
   const [rows, setRows] = createStore<(SessionRow & { key?: string })[]>([])
   const revertBoundary = () => data.session.get(sessionID())?.revert?.messageID
   const turnTokens = () => Boolean(config.data.debug?.turn_tokens)
   const verbosity = () => config.data.session?.verbosity ?? defaultVerbosity
+  const steps = () => (stepUndo() ? (config.data.session?.steps ?? "auto") : "off")
 
   function reduce() {
     const messages = data.session.message.list(sessionID())
@@ -75,6 +82,10 @@ export function createSessionRows(
       inputs,
       turnTokens(),
       verbosity(),
+      steps(),
+      // Numbered from the whole loaded history: a staged revert hides the later steps but must not
+      // renumber the ones that remain, or the marker would stop naming the step the server reverts.
+      steps() === "off" ? undefined : SessionTurn.steps(messages),
     )
     partitionPending(rows, pendingPermissions())
     const position = rows.findIndex((row) => row.type === "message" && inputs.has(row.messageID))
@@ -195,7 +206,7 @@ export function createSessionRows(
     ),
   )
 
-  createEffect(on([turnTokens, verbosity], rebuild, { defer: true }))
+  createEffect(on([turnTokens, verbosity, steps], rebuild, { defer: true }))
 
   const appendMessage = (messageID: string) =>
     setRows(
@@ -342,6 +353,7 @@ function rowKey(row: SessionRow) {
       return JSON.stringify([row.type, row.ref.messageID, row.ref.partID])
     case "message":
     case "assistant-footer":
+    case "step-boundary":
       return JSON.stringify([row.type, row.messageID])
     case "compaction-queued":
       return JSON.stringify([row.type, row.inboxID])
@@ -357,6 +369,9 @@ export function reduceSessionRows(
   inputs = new Set<string>(),
   turnTokens = false,
   verbosity: Verbosity = defaultVerbosity,
+  steps: StepMarkers = "off",
+  /** Step numbering, when it must come from more messages than are being projected. */
+  positions?: ReadonlyMap<string, SessionTurn.StepPosition>,
 ) {
   const isInput = (message: SessionMessageInfo) => inputs.has(message.id)
   const pendingCompactions = messages.filter((message) => message.type === "compaction" && message.status === "running")
@@ -382,6 +397,8 @@ export function reduceSessionRows(
     })
     usage.previousTurnCache = { read: last.tokens.cache.read, model: last.model }
   }
+  // The same numbering the server reverts by, so the marker the user selects names the step it rolls back.
+  const numbering = steps === "off" ? undefined : (positions ?? SessionTurn.steps(messages))
   // An execution failure that repeats the error of the turn's last step or compaction is already on screen.
   let shownError: SessionMessageAssistant["error"]
   const entries = [
@@ -410,6 +427,10 @@ export function reduceSessionRows(
     }
     usage?.steps.push(message)
     shownError = message.error
+    const position = numbering?.get(message.id)
+    // "auto" leaves a one-step turn unmarked: the prompt above it already bounds the step.
+    if (position && (steps === "always" || position.total > 1))
+      rows.push({ entry: { type: "step-boundary", messageID: message.id, ...position }, closesPrevious: true })
     const ordinals = { text: 0, reasoning: 0 }
     message.content.forEach((part) => {
       const partID = part.type === "tool" ? part.id : `${part.type}:${ordinals[part.type]++}`
@@ -481,7 +502,7 @@ function rowBoundaryMessageID(row: SessionRow, messages: Map<string, SessionMess
       ? row.ref.messageID
       : row.type === "group"
         ? groupRefs(row)[0]?.messageID
-        : row.type === "assistant-footer"
+        : row.type === "assistant-footer" || row.type === "step-boundary"
           ? row.messageID
           : row.type === "turn-usage"
             ? row.messageIDs[0]

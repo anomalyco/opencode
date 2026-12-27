@@ -35,7 +35,14 @@ import {
 } from "@opencode/protocol/errors"
 import { AbsolutePath } from "@opencode/core/schema"
 import { locationErrors } from "../location"
-import { failedMessageDecode, failedSnapshot, missingMessage, missingSession, skillLoadFailed } from "./session-error"
+import {
+  failedMessageDecode,
+  failedSnapshot,
+  missingMessage,
+  missingSession,
+  revertConflict,
+  skillLoadFailed,
+} from "./session-error"
 
 const promptErrors = {
   "Session.AttachmentError": (error: Session.AttachmentError) =>
@@ -514,14 +521,21 @@ export const SessionHandler = HttpApiBuilder.group(Api, "server.session", (handl
             sessionID: ctx.params.sessionID,
             messageID: ctx.payload.messageID,
             files: ctx.payload.files,
+            safe: ctx.payload.experimental?.safe,
           })
           return {
             data: yield* session.revert
-              .stage({ ...ctx.params, ...ctx.payload })
+              .stage({
+                sessionID: ctx.params.sessionID,
+                messageID: ctx.payload.messageID,
+                files: ctx.payload.files,
+                safe: ctx.payload.experimental?.safe,
+              })
               .pipe(
                 Effect.catchTag("Session.NotFoundError", missingSession),
                 Effect.catchTag("Session.MessageNotFoundError", missingMessage),
                 Effect.catchTag("Session.BusyError", busySession),
+                Effect.catchTag("Session.RevertConflictError", revertConflict),
                 Effect.catchTag("Snapshot.Error", failedSnapshot("stage session revert", ctx.params.sessionID)),
                 locationErrors,
               ),
@@ -554,6 +568,49 @@ export const SessionHandler = HttpApiBuilder.group(Api, "server.session", (handl
               Effect.catchTag("Session.BusyError", busySession),
             )
           return HttpApiSchema.NoContent.make()
+        }),
+      )
+      .handle(
+        "session.revert.preview",
+        Effect.fnUntraced(function* (ctx) {
+          return {
+            data: yield* session.revert
+              .preview({
+                sessionID: ctx.params.sessionID,
+                messageID: ctx.query.messageID,
+                files: ctx.query.files,
+              })
+              .pipe(
+                Effect.catchTag("Session.NotFoundError", missingSession),
+                Effect.catchTag("Session.MessageNotFoundError", missingMessage),
+                Effect.catchTag("Snapshot.Error", failedSnapshot("preview session revert", ctx.params.sessionID)),
+                locationErrors,
+              ),
+          }
+        }),
+      )
+      .handle(
+        "session.revert.retry",
+        Effect.fnUntraced(function* (ctx) {
+          yield* Effect.log("session.revert.retry", {
+            sessionID: ctx.params.sessionID,
+            messageID: ctx.payload.messageID,
+            files: ctx.payload.files,
+            safe: ctx.payload.safe,
+          })
+          return {
+            data: yield* session.revert
+              .retry({ sessionID: ctx.params.sessionID, ...ctx.payload })
+              .pipe(
+                Effect.catchTag("Session.NotFoundError", missingSession),
+                Effect.catchTag("Session.MessageNotFoundError", missingMessage),
+                Effect.catchTag("Session.BusyError", busySession),
+                Effect.catchTag("Session.ClosedError", closedSession),
+                Effect.catchTag("Session.RevertConflictError", revertConflict),
+                Effect.catchTag("Snapshot.Error", failedSnapshot("retry inference step", ctx.params.sessionID)),
+                locationErrors,
+              ),
+          }
         }),
       )
       .handle(

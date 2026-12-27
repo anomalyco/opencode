@@ -2997,11 +2997,18 @@
             }
           },
           "409": {
-            "description": "SessionBusyError",
+            "description": "SessionBusyError | SessionRevertConflictError",
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/SessionBusyErrorEncoded"
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/SessionBusyErrorEncoded"
+                    },
+                    {
+                      "$ref": "#/components/schemas/SessionRevertConflictErrorEncoded"
+                    }
+                  ]
                 }
               }
             }
@@ -3017,7 +3024,7 @@
             }
           }
         },
-        "description": "Stage or move a reversible session boundary and optionally apply its file changes.",
+        "description": "Stage or move a reversible session boundary and optionally apply its file changes. The boundary message and every message after it are hidden from clients, and are deleted when the revert commits — which the next prompt, compaction or retry does. `messageID` may name any message, including one assistant message, which is exactly one model inference step.",
         "summary": "Stage session revert",
         "requestBody": {
           "content": {
@@ -3035,6 +3042,39 @@
                       },
                       {
                         "type": "null"
+                      }
+                    ]
+                  },
+                  "experimental": {
+                    "anyOf": [
+                      {
+                        "type": "object",
+                        "properties": {
+                          "safe": {
+                            "anyOf": [
+                              {
+                                "type": "boolean"
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ],
+                            "allOf": [
+                              {
+                                "description": "Experimental: may change without compatibility guarantees. When true, refuse the rollback with 409 SessionRevertConflictError, changing nothing, if it would overwrite a change made outside the messages it discards. Defaults to false, which restores those paths as prompt-level undo always has."
+                              }
+                            ]
+                          }
+                        },
+                        "additionalProperties": false
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ],
+                    "allOf": [
+                      {
+                        "description": "Experimental: may change without compatibility guarantees."
                       }
                     ]
                   }
@@ -3189,6 +3229,286 @@
           }
         },
         "summary": "Commit staged revert"
+      }
+    },
+    "/api/experimental/session/{sessionID}/revert/preview": {
+      "get": {
+        "tags": ["session"],
+        "operationId": "experimental.session.revert.preview",
+        "parameters": [
+          {
+            "name": "sessionID",
+            "in": "path",
+            "schema": {
+              "$ref": "#/components/schemas/Session.ID"
+            },
+            "required": true
+          },
+          {
+            "name": "messageID",
+            "in": "query",
+            "schema": {
+              "$ref": "#/components/schemas/Session.Message.ID"
+            },
+            "required": true,
+            "description": "The boundary to preview: this message and everything after it is what a revert discards."
+          },
+          {
+            "name": "files",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "enum": ["true", "false"]
+            },
+            "required": false,
+            "description": "Preview a file rollback. Defaults to true; false previews a context-only rollback."
+          }
+        ],
+        "security": [],
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "data": {
+                      "$ref": "#/components/schemas/Session.RevertPreview.Info"
+                    }
+                  },
+                  "required": ["data"],
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "InvalidRequestError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InvalidRequestErrorEncoded"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "UnauthorizedError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UnauthorizedErrorEncoded"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "MessageNotFoundError | SessionNotFoundError | LocationNotFoundError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/MessageNotFoundErrorEncoded"
+                    },
+                    {
+                      "$ref": "#/components/schemas/SessionNotFoundErrorEncoded"
+                    },
+                    {
+                      "$ref": "#/components/schemas/LocationNotFoundErrorEncoded"
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "UnknownError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UnknownErrorEncoded"
+                }
+              }
+            }
+          }
+        },
+        "description": "Experimental: may change without compatibility guarantees. What staging a revert at `messageID` would discard: the inference steps, messages and tool calls, the per-file diffs a file rollback would apply, the paths whose later changes it would overwrite, and what cannot be undone at all. Changes neither session state nor the working copy. `head` is the session's newest message when the preview was taken, so a client can refresh instead of applying a stale plan.",
+        "summary": "Preview a session revert"
+      }
+    },
+    "/api/experimental/session/{sessionID}/revert/retry": {
+      "post": {
+        "tags": ["session"],
+        "operationId": "experimental.session.revert.retry",
+        "parameters": [
+          {
+            "name": "sessionID",
+            "in": "path",
+            "schema": {
+              "$ref": "#/components/schemas/Session.ID"
+            },
+            "required": true
+          }
+        ],
+        "security": [],
+        "responses": {
+          "200": {
+            "description": "Success",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "data": {
+                      "type": "object",
+                      "properties": {
+                        "messageID": {
+                          "$ref": "#/components/schemas/Session.Message.ID"
+                        }
+                      },
+                      "required": ["messageID"],
+                      "additionalProperties": false
+                    }
+                  },
+                  "required": ["data"],
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "InvalidRequestError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InvalidRequestErrorEncoded"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "UnauthorizedError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UnauthorizedErrorEncoded"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "MessageNotFoundError | SessionNotFoundError | LocationNotFoundError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/MessageNotFoundErrorEncoded"
+                    },
+                    {
+                      "$ref": "#/components/schemas/SessionNotFoundErrorEncoded"
+                    },
+                    {
+                      "$ref": "#/components/schemas/LocationNotFoundErrorEncoded"
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "SessionBusyError | SessionRevertConflictError | ConflictError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/SessionBusyErrorEncoded"
+                    },
+                    {
+                      "$ref": "#/components/schemas/SessionRevertConflictErrorEncoded"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ConflictErrorEncoded"
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "UnknownError",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UnknownErrorEncoded"
+                }
+              }
+            }
+          }
+        },
+        "description": "Experimental: may change without compatibility guarantees. Regenerate one model inference step: stop the session, let its tool calls settle, discard that step and everything after it, then run the model again on the history that led into it. No prompt is needed and the original prompt is untouched. Returns once the retry is accepted, not when the new step finishes: wait with POST /api/experimental/session/:sessionID/wait or the session.execution.* events.",
+        "summary": "Retry an inference step",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "messageID": {
+                    "anyOf": [
+                      {
+                        "$ref": "#/components/schemas/Session.Message.ID"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ],
+                    "allOf": [
+                      {
+                        "description": "The inference step to regenerate. Defaults to the session's newest step. This step and everything after it is discarded before the model runs again."
+                      }
+                    ]
+                  },
+                  "files": {
+                    "anyOf": [
+                      {
+                        "type": "boolean"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ],
+                    "allOf": [
+                      {
+                        "description": "Roll the discarded steps' file changes back too. Defaults to true."
+                      }
+                    ]
+                  },
+                  "safe": {
+                    "anyOf": [
+                      {
+                        "type": "boolean"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ],
+                    "allOf": [
+                      {
+                        "description": "Refuse with 409 SessionRevertConflictError, changing nothing, if the rollback would overwrite a change made outside the discarded steps."
+                      }
+                    ]
+                  }
+                },
+                "additionalProperties": false
+              }
+            }
+          },
+          "required": true
+        }
       }
     },
     "/api/experimental/session/{sessionID}/context/usage": {
@@ -21672,6 +21992,9 @@
               "sidebar_multi_select": {
                 "type": "boolean"
               },
+              "step_undo": {
+                "type": "boolean"
+              },
               "video_generate": {
                 "anyOf": [
                   {
@@ -30249,6 +30572,236 @@
         "required": ["messageID"],
         "additionalProperties": false
       },
+      "Session.RevertPreview.Info": {
+        "type": "object",
+        "properties": {
+          "messageID": {
+            "$ref": "#/components/schemas/Session.Message.ID"
+          },
+          "kind": {
+            "type": "string",
+            "enum": ["assistant", "user", "other"]
+          },
+          "target": {
+            "$ref": "#/components/schemas/Session.RevertPreview.Step"
+          },
+          "mode": {
+            "$ref": "#/components/schemas/Session.RevertPreview.Mode"
+          },
+          "messages": {
+            "$ref": "#/components/schemas/Session.RevertPreview.Messages"
+          },
+          "steps": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Session.RevertPreview.Step"
+            }
+          },
+          "tools": {
+            "$ref": "#/components/schemas/Session.RevertPreview.Tools"
+          },
+          "files": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/FileDiff.Info"
+            }
+          },
+          "conflicts": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/RelativePath"
+            }
+          },
+          "snapshot": {
+            "$ref": "#/components/schemas/Snapshot.ID"
+          },
+          "warnings": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Session.RevertPreview.Warning"
+            }
+          },
+          "head": {
+            "$ref": "#/components/schemas/Session.Message.ID"
+          },
+          "running": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "messageID",
+          "kind",
+          "mode",
+          "messages",
+          "steps",
+          "tools",
+          "files",
+          "conflicts",
+          "warnings",
+          "running"
+        ],
+        "additionalProperties": false
+      },
+      "Session.RevertPreview.Messages": {
+        "type": "object",
+        "properties": {
+          "total": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          },
+          "steps": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          },
+          "user": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          },
+          "other": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          }
+        },
+        "required": ["total", "steps", "user", "other"],
+        "additionalProperties": false
+      },
+      "Session.RevertPreview.Mode": {
+        "type": "string",
+        "enum": ["context", "files"]
+      },
+      "Session.RevertPreview.Step": {
+        "type": "object",
+        "properties": {
+          "messageID": {
+            "$ref": "#/components/schemas/Session.Message.ID"
+          },
+          "ordinal": {
+            "type": "integer",
+            "maximum": 9007199254740991,
+            "exclusiveMinimum": 0
+          },
+          "turn": {
+            "type": "integer",
+            "maximum": 9007199254740991,
+            "exclusiveMinimum": 0
+          },
+          "total": {
+            "type": "integer",
+            "maximum": 9007199254740991,
+            "exclusiveMinimum": 0
+          },
+          "agent": {
+            "$ref": "#/components/schemas/Agent.ID"
+          },
+          "model": {
+            "$ref": "#/components/schemas/Model.Ref"
+          },
+          "status": {
+            "type": "string",
+            "enum": ["completed", "failed", "running"]
+          },
+          "summary": {
+            "type": "string"
+          },
+          "tools": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "files": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/RelativePath"
+            }
+          },
+          "duration": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          },
+          "tokens": {
+            "$ref": "#/components/schemas/TokenUsage.Info"
+          },
+          "cost": {
+            "$ref": "#/components/schemas/Money.USD"
+          }
+        },
+        "required": ["messageID", "ordinal", "turn", "total", "agent", "model", "status", "summary", "tools", "files"],
+        "additionalProperties": false
+      },
+      "Session.RevertPreview.Tools": {
+        "type": "object",
+        "properties": {
+          "total": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          },
+          "edits": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          },
+          "shell": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          },
+          "external": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          },
+          "reads": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          },
+          "unsettled": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          }
+        },
+        "required": ["total", "edits", "shell", "external", "reads", "unsettled"],
+        "additionalProperties": false
+      },
+      "Session.RevertPreview.Warning": {
+        "type": "object",
+        "properties": {
+          "code": {
+            "$ref": "#/components/schemas/Session.RevertPreview.WarningCode"
+          },
+          "message": {
+            "type": "string"
+          },
+          "subjects": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        },
+        "required": ["code", "message"],
+        "additionalProperties": false
+      },
+      "Session.RevertPreview.WarningCode": {
+        "type": "string",
+        "enum": [
+          "snapshot-missing",
+          "snapshot-unavailable",
+          "external-side-effects",
+          "unsettled-tool-calls",
+          "spans-compaction",
+          "spans-subagents",
+          "session-running"
+        ]
+      },
       "Session.StructuredError": {
         "type": "object",
         "properties": {
@@ -31100,6 +31653,32 @@
           }
         },
         "required": ["_tag", "sessionID", "message"],
+        "additionalProperties": false
+      },
+      "SessionRevertConflictErrorEncoded": {
+        "type": "object",
+        "properties": {
+          "_tag": {
+            "type": "string",
+            "enum": ["SessionRevertConflictError"]
+          },
+          "sessionID": {
+            "type": "string"
+          },
+          "messageID": {
+            "type": "string"
+          },
+          "files": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "message": {
+            "type": "string"
+          }
+        },
+        "required": ["_tag", "sessionID", "messageID", "files", "message"],
         "additionalProperties": false
       },
       "SessionStats.Activity": {

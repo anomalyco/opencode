@@ -77,6 +77,7 @@ import { DialogImagePreview } from "../../component/dialog-image-preview"
 import { createMediaSource } from "../../component/media-source"
 import { statusLabel } from "../../component/dialog-workspace-file-changes"
 import { DialogMessage } from "./dialog-message"
+import { DialogRevertPreview } from "./dialog-revert-preview"
 import { DialogFork } from "./dialog-fork"
 import { DialogTimeline } from "./dialog-timeline"
 import { DialogGoUpsell } from "../../component/dialog-go-upsell"
@@ -101,7 +102,7 @@ import { FormPrompt } from "./form"
 import { DialogExportOptions } from "../../ui/dialog-export-options"
 import { DialogExportResult } from "../../ui/dialog-export-result"
 import { useCompactionFoldExperiment, useConfig, useNewDesigns, useSessionFindExperiment } from "../../config"
-import { useRichMedia } from "../../config/flag"
+import { useRichMedia, useStepUndo } from "../../config/flag"
 import { useMedia } from "../../context/media"
 import { serverFileExists } from "../../component/media/file"
 import { viewerMedia } from "../../component/media/model"
@@ -215,6 +216,20 @@ export function Session(props: {
     const index = messages().findIndex((message) => message.id === messageID)
     return index === -1 ? [] : messages().slice(index)
   }
+  const stepUndo = useStepUndo()
+  /** The positions the server would revert by, so a selected step and a reverted step cannot diverge. */
+  const stepPositions = createMemo(() => (stepUndo() ? SessionTurn.steps(messages()) : undefined))
+  const revertedSteps = () => messagesFromRevert().filter((message) => message.type === "assistant")
+  /**
+   * The step a step command acts on: the one the transcript cursor sits on, else the newest. Both are
+   * assistant messages, which is what a step is.
+   */
+  const stepTarget = () => {
+    const selected = navigationMessage()
+    if (selected && stepPositions()?.has(selected)) return selected
+    return messagesBeforeRevert().findLast((message) => message.type === "assistant")?.id
+  }
+  const [retrying, setRetrying] = createSignal<string>()
   const currentLocation = useLocation()
   const location = createMemo(() => session()?.location ?? currentLocation.ref)
   const richMedia = useRichMedia()
@@ -969,7 +984,12 @@ export function Session(props: {
     })
   }
 
-  const scrollToMessage = (direction: "next" | "prev", dialog: ReturnType<typeof useDialog>, userOnly = false) =>
+  const scrollToMessage = (
+    direction: "next" | "prev",
+    dialog: ReturnType<typeof useDialog>,
+    userOnly = false,
+    stepOnly = false,
+  ) =>
     ensureAllRows(() => {
       const target = findMessageBoundary({
         direction,
@@ -979,6 +999,7 @@ export function Session(props: {
         viewportY: scroll.viewport.y,
         currentID: navigationMessage(),
         userOnly,
+        stepOnly,
       })
 
       if (target) {
@@ -987,7 +1008,7 @@ export function Session(props: {
         return
       }
       if (direction === "prev" && data.session.message.more(route.sessionID)) {
-        prependHistory(0, () => scrollToMessage(direction, dialog, userOnly))
+        prependHistory(0, () => scrollToMessage(direction, dialog, userOnly, stepOnly))
         return
       }
       dialog.clear()
@@ -1581,6 +1602,96 @@ export function Session(props: {
       run: () => scrollToMessage("prev", dialog, true),
     },
     {
+      title: "Next step",
+      id: "session.step.next",
+      group: "Session",
+      enabled: stepUndo(),
+      palette: undefined,
+      run: () => scrollToMessage("next", dialog, false, true),
+    },
+    {
+      title: "Previous step",
+      id: "session.step.previous",
+      group: "Session",
+      enabled: stepUndo(),
+      palette: undefined,
+      run: () => scrollToMessage("prev", dialog, false, true),
+    },
+    {
+      title: "Undo step",
+      id: "session.step.undo",
+      group: "Session",
+      enabled: stepUndo(),
+      slash: { name: "undo-step" },
+      run: () => {
+        const messageID = stepTarget()
+        if (!messageID) {
+          toast.show({ message: "No step to undo", variant: "error", duration: 3000 })
+          dialog.clear()
+          return
+        }
+        dialog.replace(() => <DialogRevertPreview sessionID={sessionID} messageID={messageID} />)
+      },
+    },
+    {
+      title: "Undo step context only",
+      id: "session.step.undo.context",
+      group: "Session",
+      enabled: stepUndo(),
+      slash: { name: "undo-context" },
+      run: () => {
+        const messageID = stepTarget()
+        if (!messageID) {
+          toast.show({ message: "No step to undo", variant: "error", duration: 3000 })
+          dialog.clear()
+          return
+        }
+        void client.api.session.revert
+          .stage({ sessionID, messageID, files: false, experimental: { safe: true } })
+          .catch((error) => toast.show({ message: errorMessage(error), variant: "error", duration: 5000 }))
+        dialog.clear()
+      },
+    },
+    {
+      title: "Retry step",
+      id: "session.step.retry",
+      group: "Session",
+      enabled: stepUndo(),
+      slash: { name: "retry-step" },
+      run: () => {
+        const messageID = stepTarget()
+        if (!messageID) {
+          toast.show({ message: "No step to retry", variant: "error", duration: 3000 })
+          dialog.clear()
+          return
+        }
+        setRetrying(messageID)
+        void client.api.experimental.session.revert
+          .retry({ sessionID, messageID })
+          .catch((error) => toast.show({ message: errorMessage(error), variant: "error", duration: 5000 }))
+          .finally(() => setRetrying(undefined))
+        dialog.clear()
+      },
+    },
+    {
+      title: "Redo step",
+      id: "session.step.redo",
+      group: "Session",
+      enabled: stepUndo() && !!session()?.revert?.messageID,
+      slash: { name: "redo-step" },
+      run: () => {
+        void (async () => {
+          const error = await client.api.session.revert.clear({ sessionID }).then(
+            () => undefined,
+            (error) => error,
+          )
+          if (error) toast.show({ message: errorMessage(error), variant: "error", duration: 5000 })
+          if (!error) clearRestoredSessionPrompt(sessionID, renderer.widthMethod)
+          dialog.clear()
+        })()
+      },
+    },
+    {
       title: "Copy last assistant message",
       id: "messages.copy",
       group: "Session",
@@ -1828,6 +1939,7 @@ export function Session(props: {
         models,
         messageIndex: (messageID) => messageIndexes().get(messageID),
         legacyTurns: legacy,
+        stepSelected: navigationMessage,
         config,
         mutatePending,
         pendingDelivery: (inboxID) => pendingDeliveries().get(inboxID),
@@ -1903,9 +2015,23 @@ export function Session(props: {
                   )}
                 </For>
                 <BackgroundToolHint messages={messages()} />
+                <Show when={retrying()}>
+                  {(messageID) => (
+                    <box marginTop={1} paddingLeft={3} flexShrink={0}>
+                      <Spinner color={theme.text.muted}>
+                        {`Regenerating step ${stepPositions()?.get(messageID())?.ordinal ?? "?"}…`}
+                      </Spinner>
+                    </box>
+                  )}
+                </Show>
                 <Show when={session()?.revert?.messageID}>
                   <RevertMessage
-                    count={messagesFromRevert().filter((message) => message.type === "user").length}
+                    prompts={messagesFromRevert().filter((message) => message.type === "user").length}
+                    steps={revertedSteps().map((message) => ({
+                      messageID: message.id,
+                      ordinal: stepPositions()?.get(message.id)?.ordinal,
+                      summary: SessionTurn.summarize(message as SessionMessageAssistant),
+                    }))}
                     files={session()!.revert!.files ?? []}
                   />
                 </Show>
@@ -2088,7 +2214,81 @@ function SessionEntryView(props: { row: SessionEntry; message: SessionRowViewPro
           <TurnTokenUsage messageIDs={row().messageIDs} previousCache={row().previousCache} message={props.message} />
         )}
       </Match>
+      <Match when={props.row.type === "step-boundary" ? props.row : undefined}>
+        {(row) => (
+          <Show when={props.message(row().messageID)}>
+            {(message) => (
+              <Show when={message().type === "assistant"}>
+                <StepBoundary row={row()} message={message() as SessionMessageAssistant} />
+              </Show>
+            )}
+          </Show>
+        )}
+      </Match>
     </Switch>
+  )
+}
+
+/** Where a step marker's rule ends, so markers with different labels still line up. */
+const STEP_RULE_COLUMN = 56
+
+/**
+ * The start of one model inference step. Its number comes from the same `SessionTurn.steps` call the
+ * server numbers rollback targets with, and its summary from the step's own recorded parts, so
+ * drawing a marker costs no model request and cannot name a step the server would not revert.
+ */
+function StepBoundary(props: { row: Extract<SessionEntry, { type: "step-boundary" }>; message: SessionMessageAssistant }) {
+  const ctx = use()
+  const theme = useTheme()
+  const dialog = useDialog()
+  const [hover, setHover] = createSignal(false)
+  const selected = () => ctx.stepSelected?.() === props.row.messageID
+  const running = () => props.message.time.completed === undefined
+  const failed = () => props.message.error !== undefined && props.message.error.message !== "Step interrupted"
+  // Only a tool step gets a summary: a text step's own words are on the next row, and repeating
+  // them in the marker is the clutter the separator is meant to avoid.
+  const summary = createMemo(() =>
+    props.message.content.some((part) => part.type === "tool")
+      ? SessionTurn.summarize(props.message, Math.max(8, ctx.width - 28))
+      : "",
+  )
+  const label = createMemo(() => `Step ${props.row.ordinal}/${props.row.total}`)
+  // Every marker's rule ends at the same column, so the separators line up however long the labels
+  // are; a narrow terminal shortens the rule to nothing rather than wrapping the marker.
+  const rule = createMemo(() => {
+    const used = 3 + stringWidth(label()) + (summary() ? 3 + stringWidth(summary()) : 0) + 1
+    return "─".repeat(Math.max(0, Math.min(STEP_RULE_COLUMN, ctx.width - 2) - used))
+  })
+  const accent = () => (selected() ? theme.text.base : failed() ? theme.text.feedback.error.base : theme.text.muted)
+  return (
+    <box
+      flexShrink={0}
+      overflow="hidden"
+      onMouseOver={() => setHover(true)}
+      onMouseOut={() => setHover(false)}
+      onMouseUp={() => dialog.replace(() => <DialogMessage sessionID={ctx.sessionID} messageID={props.row.messageID} />)}
+    >
+      {/* Clipped, never wrapped: a marker is one line at every width, however stale a measured width is. */}
+      <text flexGrow={1} overflow="hidden" wrapMode="none">
+        <span style={{ fg: selected() || hover() ? theme.text.base : theme.border.base }}>
+          {selected() ? "▸─ " : "── "}
+        </span>
+        <span style={{ fg: accent(), bold: selected() }}>{label()}</span>
+        <Show when={summary()}>
+          <span style={{ fg: theme.border.base }}> · </span>
+          <span style={{ fg: selected() || hover() ? theme.text.base : theme.text.muted }}>{summary()}</span>
+        </Show>
+        <Show when={rule()}>
+          <span style={{ fg: theme.border.base }}> {rule()}</span>
+        </Show>
+        <Show when={running()}>
+          <span style={{ fg: theme.text.muted }}> …</span>
+        </Show>
+        <Show when={!running() && failed()}>
+          <span style={{ fg: theme.text.feedback.error.base }}> ✗</span>
+        </Show>
+      </text>
+    </box>
   )
 }
 
@@ -2696,8 +2896,14 @@ function CompactionQueued() {
   )
 }
 
+/**
+ * The reverted-but-recoverable tail of the transcript, collapsed to a summary. Nothing in here is in
+ * the context the next request builds — the staged revert is what the server rolls forward or commits
+ * — so it is listed for inspection only, never rendered as transcript content.
+ */
 function RevertMessage(props: {
-  count: number
+  prompts: number
+  steps: ReadonlyArray<{ readonly messageID: string; readonly ordinal?: number; readonly summary: string }>
   files: ReadonlyArray<{
     readonly file: string
     readonly status: "added" | "modified" | "deleted"
@@ -2712,22 +2918,29 @@ function RevertMessage(props: {
   const toast = useToast()
   const renderer = useRenderer()
   const [hover, setHover] = createSignal(false)
+  const [expanded, setExpanded] = createSignal(false)
   const redoKey = Keymap.useShortcut("session.redo")
+  const redo = () => {
+    if (renderer.getSelection()?.getSelectedText()) return
+    void (async () => {
+      const error = await client.api.session.revert.clear({ sessionID: route.sessionID }).then(
+        () => undefined,
+        (error) => error,
+      )
+      if (error) toast.show({ message: errorMessage(error), variant: "error", duration: 5000 })
+      if (!error) clearRestoredSessionPrompt(route.sessionID, renderer.widthMethod)
+    })()
+  }
+  const summary = () => {
+    const parts: string[] = []
+    if (props.steps.length > 0) parts.push(`${props.steps.length} step${props.steps.length === 1 ? "" : "s"}`)
+    if (props.prompts > 0) parts.push(`${props.prompts} message${props.prompts === 1 ? "" : "s"}`)
+    return parts.length > 0 ? `${parts.join(" and ")} reverted` : "Reverted"
+  }
   return (
     <box
       onMouseOver={() => setHover(true)}
       onMouseOut={() => setHover(false)}
-      onMouseUp={() => {
-        if (renderer.getSelection()?.getSelectedText()) return
-        void (async () => {
-          const error = await client.api.session.revert.clear({ sessionID: route.sessionID }).then(
-            () => undefined,
-            (error) => error,
-          )
-          if (error) toast.show({ message: errorMessage(error), variant: "error", duration: 5000 })
-          if (!error) clearRestoredSessionPrompt(route.sessionID, renderer.widthMethod)
-        })()
-      }}
       flexShrink={0}
       marginTop={1}
       border={["left"]}
@@ -2741,9 +2954,36 @@ function RevertMessage(props: {
         paddingRight={2}
         backgroundColor={hover() ? theme.decrease(theme.background.raised.base) : theme.background.raised.base}
       >
-        <text fg={theme.text.muted}>
-          {props.count} message{props.count === 1 ? "" : "s"} reverted
-        </text>
+        <box flexDirection="row" gap={1} flexShrink={0}>
+          <text fg={theme.text.muted}>{summary()}</text>
+          <Show when={props.steps.length > 0}>
+            <text
+              fg={theme.text.action.secondary.base}
+              onMouseUp={() => {
+                if (renderer.getSelection()?.getSelectedText()) return
+                setExpanded((value) => !value)
+              }}
+            >
+              [{expanded() ? "Collapse" : "Expand"}]
+            </text>
+          </Show>
+          <text fg={theme.text.action.secondary.base} onMouseUp={redo}>
+            [Redo]
+          </text>
+        </box>
+        <Show when={expanded() && props.steps.length > 0}>
+          <box paddingTop={1} flexDirection="column">
+            <For each={props.steps}>
+              {(step) => (
+                <box flexDirection="row" gap={1} flexShrink={0}>
+                  <text fg={theme.text.muted}>Step {step.ordinal ?? "?"}</text>
+                  <text fg={theme.text.muted}>{step.summary}</text>
+                </box>
+              )}
+            </For>
+            <text fg={theme.text.muted}>Not sent to the model while reverted</text>
+          </box>
+        </Show>
         <Show when={props.files.length > 0}>
           <box paddingTop={1} paddingBottom={1} flexDirection="column">
             <For each={props.files}>

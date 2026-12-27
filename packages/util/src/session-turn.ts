@@ -140,3 +140,88 @@ function inputIndex(messages: readonly Message[], end: number, legacy: boolean) 
   }
   return input
 }
+
+/** The minimum a message needs for step numbering: its identity and kind. */
+export interface Positioned<Id extends string = string> {
+  readonly id: Id
+  readonly type: string
+}
+
+export interface StepPosition {
+  /** 1-based position of the step inside its turn. */
+  readonly ordinal: number
+  /** 1-based position of the step's turn inside the session. */
+  readonly turn: number
+  /** How many steps that turn holds, so a lone step can be rendered without a marker. */
+  readonly total: number
+}
+
+/**
+ * Numbers every assistant message in `messages`: each one is exactly one model inference step, so a
+ * step's identity is its message ID. This is the single authoritative boundary definition — the
+ * backend numbers rollback targets with it and the TUI numbers what it draws with it, so a step the
+ * user selects and the step the server reverts can never drift apart.
+ *
+ * Turns follow {@link duration} and {@link tokensPerSecond}: with idle markers a turn runs until the
+ * next marker, so prompts steered in while it was busy stay in the same turn; without any marker the
+ * history predates markers and each prompt opens a turn.
+ */
+export function steps<Id extends string>(messages: readonly Positioned<Id>[]): Map<Id, StepPosition> {
+  const isLegacy = !messages.some((message) => message.type === "idle")
+  const positions = new Map<Id, StepPosition>()
+  const turns: Id[][] = []
+  let current: Id[] | undefined
+  for (const message of messages) {
+    if (message.type === "idle") {
+      current = undefined
+      continue
+    }
+    if (isLegacy && (message.type === "user" || message.type === "synthetic")) {
+      current = undefined
+      continue
+    }
+    if (message.type !== "assistant") continue
+    if (current === undefined) {
+      current = []
+      turns.push(current)
+    }
+    current.push(message.id)
+  }
+  turns.forEach((ids, index) =>
+    ids.forEach((id, ordinal) => positions.set(id, { ordinal: ordinal + 1, turn: index + 1, total: ids.length })),
+  )
+  return positions
+}
+
+/** A step's parts, as far as a deterministic summary reads them. */
+export interface SummarizedPart {
+  readonly type: string
+  readonly text?: string
+  readonly name?: string
+}
+
+/**
+ * A one-line description of what a step did, derived only from what the step already recorded. No
+ * model request is made for it, so it is stable across reads and cheap enough to render per row.
+ */
+export function summarize(step: { readonly content?: readonly SummarizedPart[] }, limit = 72): string {
+  const content = step.content ?? []
+  const tools = content.flatMap((part) => (part.type === "tool" && part.name ? [part.name] : []))
+  if (tools.length > 0) {
+    const counts = new Map<string, number>()
+    for (const name of tools) counts.set(name, (counts.get(name) ?? 0) + 1)
+    return truncate(
+      [...counts].map(([name, count]) => (count === 1 ? name : `${name} ×${count}`)).join(", "),
+      limit,
+    )
+  }
+  const text = content.find((part) => part.type === "text" && part.text?.trim())?.text?.trim()
+  if (text) return truncate(text.split("\n", 1)[0]!.trim(), limit)
+  if (content.some((part) => part.type === "reasoning" && part.text?.trim())) return "Reasoning only"
+  return "No visible output"
+}
+
+function truncate(value: string, limit: number) {
+  if (value.length <= limit) return value
+  return value.slice(0, Math.max(1, limit - 1)).trimEnd() + "…"
+}

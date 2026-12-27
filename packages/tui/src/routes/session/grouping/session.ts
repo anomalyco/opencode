@@ -17,6 +17,12 @@ export type SessionEntry =
   | { type: "part"; ref: PartRef }
   | { type: "assistant-footer"; messageID: string }
   | { type: "turn-usage"; messageIDs: string[]; previousCache?: CacheUsage }
+  /**
+   * The start of one model inference step, which is one assistant message. Numbered by
+   * `SessionTurn.steps`, the same function the server numbers rollback targets with, so the step a
+   * user selects here is the step the server reverts.
+   */
+  | { type: "step-boundary"; messageID: string; ordinal: number; turn: number; total: number }
 
 export type GroupKind = "activity" | "reasoning" | "exploration" | "instructions"
 export type SessionNode = GroupNode<SessionEntry, GroupKind>

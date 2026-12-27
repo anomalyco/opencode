@@ -197,6 +197,12 @@ export const Definitions = {
   "messages.copy": keybind("<leader>y", "Copy message"),
   "session.undo": keybind("<leader>u", "Undo message"),
   "session.redo": keybind("<leader>r", "Redo message"),
+  "session.step.next": keybind("alt+]", "Navigate to next step"),
+  "session.step.previous": keybind("alt+[", "Navigate to previous step"),
+  "session.step.undo": keybind("<leader>shift+u", "Undo step"),
+  "session.step.undo.context": keybind("none", "Undo step context only"),
+  "session.step.retry": keybind("<leader>shift+r", "Retry step"),
+  "session.step.redo": keybind("none", "Redo step"),
   "session.toggle.thinking": keybind("none", "Toggle thinking blocks visibility"),
 
   "prompt.submit": keybind("none", "Submit prompt"),
