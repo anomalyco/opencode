@@ -272,7 +272,7 @@ fn applies_openai_defaults_affinity_unknown_native_passthrough_and_http_overlay(
     assert_eq!(compiled_override.body["store"], json!(true));
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn enforces_azure_headers_timeout_deterministically() {
     struct HangingHeadersTransport;
     impl Transport for HangingHeadersTransport {
@@ -299,7 +299,7 @@ async fn enforces_azure_headers_timeout_deterministically() {
     let err = client
         .generate(
             Request::prompt(model, "Hi").http(HttpOptions::default().timeout(TimeoutConfig {
-                headers: Some(Timeout::Duration(Duration::ZERO)),
+                headers: Some(Timeout::Duration(Duration::from_millis(1))),
                 ..TimeoutConfig::default()
             })),
         )

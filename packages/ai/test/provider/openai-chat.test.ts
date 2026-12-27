@@ -597,7 +597,7 @@ describe("OpenAI Chat route", () => {
             Effect.gen(function* () {
               const web = yield* HttpClientRequest.toWeb(input.request).pipe(Effect.orDie)
               expect(web.url).toBe("https://api.openai.test/v1/chat/completions?debug=1")
-              expect(web.headers.get("authorization")).toBe("Bearer fresh-key")
+              expect(web.headers.get("authorization")).toBe("Bearer request")
               expect(web.headers.get("x-custom")).toBe("yes")
               expect(decodeJson(input.text)).toMatchObject({
                 stream: true,

@@ -525,7 +525,9 @@ impl GoogleVertexBuilder {
                 AuthSource::custom(move |req, override_key| {
                     if let Some(key) = override_key {
                         let raw = crate::provider::validate_explicit_key(PROVIDER_ID, key)?;
-                        req.set_header("x-goog-api-key", raw);
+                        if !req.headers.contains_key("x-goog-api-key") {
+                            req.set_header("x-goog-api-key", raw);
+                        }
                         return Ok(());
                     }
                     (inner.0)(req, None)

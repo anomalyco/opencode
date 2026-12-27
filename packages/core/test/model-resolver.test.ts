@@ -672,7 +672,7 @@ describe("ModelResolver", () => {
       withConfigEnv({}, () =>
         Effect.gen(function* () {
           const resolver = yield* ModelResolver.Service
-          const resolved = yield* resolver.resolveModel(native[0])
+          const resolved = yield* resolver.resolveModel({ ...native[0], headers: { "x-gateway-key": "header" } })
           // Its own key, never the identity's token.
           expect((yield* sent(resolved.model)).headers.authorization).toBe("Bearer configured-key")
         }).pipe(

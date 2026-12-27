@@ -2410,7 +2410,7 @@ async fn signs_bedrock_and_mantle_rotates_credentials_and_validates_auth_modes()
     );
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn enforces_bedrock_chunk_timeout_deterministically() {
     struct HangingChunkTransport;
     impl Transport for HangingChunkTransport {
@@ -2432,7 +2432,7 @@ async fn enforces_bedrock_chunk_timeout_deterministically() {
         .unwrap();
     let req = Request::prompt(test_model("us.amazon.nova-micro-v1:0"), "Hi").http(
         HttpOptions::default().timeout(TimeoutConfig {
-            chunk: Some(Timeout::Duration(Duration::ZERO)),
+            chunk: Some(Timeout::Duration(Duration::from_millis(1))),
             ..TimeoutConfig::default()
         }),
     );
