@@ -1751,6 +1751,30 @@ describe("OpenAI Chat route", () => {
     }),
   )
 
+  it.effect("accepts an encrypted reasoning object delta", () =>
+    Effect.gen(function* () {
+      const selected = languageModel({
+        id: "iceman-contributor-free",
+        provider: "mock",
+        api: OpenAIChat.api.with({ baseURL: "https://api.openai.test/v1/", auth: Auth.bearer("test") }),
+      })
+      const response = yield* generateResponse({ ...request, model: selected }).pipe(
+        Effect.provide(
+          fixedResponse(
+            sseEvents(
+              deltaChunk({ reasoning: { content: null, encrypted_content: "gAAAA", summary: null } }),
+              deltaChunk({ content: "Hello" }),
+              deltaChunk({}, "stop"),
+              usageChunk({ prompt_tokens: 5, completion_tokens: 2, total_tokens: 7 }),
+            ),
+          ),
+        ),
+      )
+
+      expect(response.message.content).toEqual([{ type: "text", text: "Hello" }])
+    }),
+  )
+
   it.effect("falls back to the selected provider for the metadata namespace", () =>
     Effect.gen(function* () {
       const selected = languageModel({
