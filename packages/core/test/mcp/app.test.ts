@@ -26,7 +26,10 @@ const setup = (flags = "mcp_apps", codemode = false, resources?: false) =>
     const decision: { current: Effect.Effect<void, Permission.Error> } = { current: Effect.void }
     const place = yield* (yield* world).open({
       servers: { charts: remote(server.url, { codemode }) },
-      permission: permissionLayer({ assert: (input) => Effect.suspend(() => (asked.push(input), decision.current)) }),
+      permission: permissionLayer({
+        assert: (input) => Effect.suspend(() => (asked.push(input), decision.current)),
+        assertEditable: (input) => Effect.suspend(() => (asked.push(input), decision.current)).pipe(Effect.as(undefined)),
+      }),
       flags,
     })
     yield* place.settled("charts")

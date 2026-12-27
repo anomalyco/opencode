@@ -6,6 +6,7 @@ import { Effect, Schema, Semaphore } from "effect"
 import { HttpClientError } from "effect/http"
 import { Flag } from "../../flag.js"
 import { Form } from "../../form.js"
+import { PermissionEdit } from "../../permission/edit.js"
 import { Permission } from "../../permission.js"
 import { WebSearch } from "../../websearch.js"
 import { WebSearchMcp } from "../../plugin/websearch/mcp.js"
@@ -57,16 +58,37 @@ export const Plugin = {
           output: Output,
           execute: (input, context) =>
             Effect.gen(function* () {
-              yield* permission.assert({
+              const editable = context.codemode !== true && context.automation === undefined
+              const fields = editable
+                ? [{ key: "query", type: "string" as const, title: "Query", required: true, default: input.query }]
+                : []
+              const answer = yield* permission.assertEditable({
                 action: name,
                 resources: [input.query],
                 save: ["*"],
                 metadata: input,
+                fields,
                 ...Permission.invocation(context),
               })
+              const approved =
+                answer === undefined
+                  ? input
+                  : yield* Schema.decodeUnknownEffect(Input)(PermissionEdit.apply(input, fields, answer)).pipe(
+                      Effect.mapError(
+                        (error) => new ToolFailure({ message: "Edited arguments are invalid: " + error.message }),
+                      ),
+                    )
+              if (answer !== undefined)
+                yield* permission.assertNotDenied({
+                  action: name,
+                  resources: [approved.query],
+                  metadata: approved,
+                  ...Permission.invocation(context),
+                })
+              const diff = answer === undefined ? undefined : PermissionEdit.changed(fields, answer)
               const search = (providerID?: WebSearch.ID) =>
                 websearch.query(
-                  { ...input, providerID },
+                  { ...approved, providerID },
                   {
                     sessionID: context.sessionID,
                     onProvider: (provider) => context.progress({ provider: provider.id }),
@@ -154,6 +176,44 @@ export const Plugin = {
                       Effect.flatMap(search),
                     )
                 }),
+                Effect.mapError((error) => {
+                  if (Schema.is(WebSearch.ProviderRequiredError)(error))
+                    return new ToolFailure({
+                      message:
+                        "No web search provider is configured. Connect a provider or set a search API key (https://opencode.ai/docs/websearch).",
+                      error,
+                    })
+                  if (Schema.is(WebSearch.DisabledError)(error))
+                    return new ToolFailure({
+                      message: "Web search is disabled. Set websearch.provider or choose a provider to enable it.",
+                      error,
+                    })
+                  const fallback = `Unable to search the web for ${approved.query}`
+                  if (!Schema.is(WebSearch.RequestError)(error)) return new ToolFailure({ message: fallback, error })
+                  const status = HttpClientError.isHttpClientError(error.cause)
+                    ? error.cause.response?.status
+                    : undefined
+                  return new ToolFailure({
+                    message: Schema.is(WebSearchMcp.ToolError)(error.cause)
+                      ? `Web search failed: ${error.cause.message}`
+                      : status === undefined
+                        ? fallback
+                        : status === 402 && error.providerID === "opencode"
+                          ? hostedPaymentRequired
+                          : (httpErrors.get(status) ?? `Web search request failed (HTTP ${status})`),
+                    error,
+                    metadata: { provider: error.providerID },
+                  })
+                }),
+                Effect.mapError((error) =>
+                  diff
+                    ? new ToolFailure({
+                        message: PermissionEdit.notice(diff) + "\n\n" + error.message,
+                        error: error.error,
+                        metadata: { ...error.metadata, edited: { input: diff } },
+                      })
+                    : error,
+                ),
               )
               const output = result.results.map((hit) => ({
                 url: hit.url,
@@ -172,33 +232,15 @@ export const Plugin = {
                     })
                     .join("\n\n")
                 : NO_RESULTS
-              return { output, content, metadata: { provider: result.providerID } }
+              const response = { output, content, metadata: { provider: result.providerID } }
+              return diff ? PermissionEdit.annotate(response, diff) : response
             }).pipe(
               Effect.mapError((error) => {
-                if (Schema.is(WebSearch.ProviderRequiredError)(error))
-                  return new ToolFailure({
-                    message: "No web search provider is configured. Connect a provider or set a search API key (https://opencode.ai/docs/websearch).",
-                    error,
-                  })
-                if (Schema.is(WebSearch.DisabledError)(error))
-                  return new ToolFailure({
-                    message: "Web search is disabled. Set websearch.provider or choose a provider to enable it.",
-                    error,
-                  })
-                const fallback = `Unable to search the web for ${input.query}`
-                if (!Schema.is(WebSearch.RequestError)(error)) return new ToolFailure({ message: fallback, error })
-                const status = HttpClientError.isHttpClientError(error.cause) ? error.cause.response?.status : undefined
-                return new ToolFailure({
-                  message: Schema.is(WebSearchMcp.ToolError)(error.cause)
-                    ? `Web search failed: ${error.cause.message}`
-                    : status === undefined
-                      ? fallback
-                      : status === 402 && error.providerID === "opencode"
-                        ? hostedPaymentRequired
-                        : (httpErrors.get(status) ?? `Web search request failed (HTTP ${status})`),
-                  error,
-                  metadata: { provider: error.providerID },
-                })
+                if (error instanceof ToolFailure) return error
+                if (error instanceof Permission.BlockedError) return new ToolFailure({ message: error.message, error })
+                if (error instanceof Permission.CorrectedError)
+                  return new ToolFailure({ message: error.feedback, error })
+                return new ToolFailure({ message: "Unable to search the web for " + input.query, error })
               }),
             ),
         }),

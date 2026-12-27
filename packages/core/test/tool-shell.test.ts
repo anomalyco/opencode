@@ -52,6 +52,8 @@ import { SessionExecution } from "@opencode/core/session/execution"
 import { SessionMessage } from "@opencode/core/session/message"
 import { SessionStore } from "@opencode/core/session/store"
 import { Permission } from "@opencode/core/permission"
+import { PermissionEdit } from "@opencode/core/permission/edit"
+import { readOnlyModes } from "./lib/tool-edit"
 import { PermissionSaved } from "@opencode/core/permission/saved"
 import { Plugin } from "@opencode/core/plugin"
 import { PluginSupervisor } from "@opencode/core/plugin/supervisor"
@@ -85,23 +87,22 @@ const assertions: Permission.AssertInput[] = []
 let denyAction: string | undefined
 let afterPermission = (_input: Permission.AssertInput): Effect.Effect<void> => Effect.void
 
-const permission = permissionLayer({
-  assert: (input) =>
-    Effect.sync(() => assertions.push(input)).pipe(
-      Effect.andThen(Effect.suspend(() => afterPermission(input))),
-      Effect.andThen(
-        input.action === denyAction
-          ? Effect.fail(
-              new Permission.BlockedError({
-                rules: [],
-                permission: input.action,
-                resources: input.resources,
-              }),
-            )
-          : Effect.void,
-      ),
+const assert = (input: Permission.AssertInput) =>
+  Effect.sync(() => assertions.push(input)).pipe(
+    Effect.andThen(Effect.suspend(() => afterPermission(input))),
+    Effect.andThen(
+      input.action === denyAction
+        ? Effect.fail(
+            new Permission.BlockedError({
+              rules: [],
+              permission: input.action,
+              resources: input.resources,
+            }),
+          )
+        : Effect.void,
     ),
-})
+  )
+const permission = permissionLayer({ assert, assertEditable: (input) => assert(input).pipe(Effect.as(undefined)) })
 
 const reset = () => {
   assertions.length = 0
@@ -264,7 +265,7 @@ const permissionIt = testEffect(
     PersistentPty.node.replace(disabledPersistentPtyLayer),
     ripgrep,
     offlineModels,
-  ]).pipe(Layer.provide(noFlagOverrides)),
+  ]).pipe(Layer.provide(Layer.succeed(Flag.Overrides, "permission_edit"))),
 )
 
 const call = (input: typeof ShellTool.Input.Type & { persistent?: boolean }, id = "call-shell") => ({
@@ -442,7 +443,7 @@ const runPermissionCommand = (
   registry: Interface,
   command: string,
   marker: string,
-  replies: ReadonlyArray<Permission.Reply>,
+  replies: ReadonlyArray<Permission.Reply | { command: string }>,
 ) =>
   Effect.gen(function* () {
     const permission = yield* Permission.Service
@@ -460,7 +461,10 @@ const runPermissionCommand = (
         const request = yield* Queue.take(queue)
         expect(yield* permission.forSession(sessionID)).toEqual([request])
         expect(yield* Effect.promise(() => Bun.file(marker).exists())).toBe(false)
-        yield* permission.reply({ requestID: request.id, reply })
+        yield* permission.reply({
+          requestID: request.id,
+          ...(typeof reply === "string" ? { reply } : { reply: "once", answer: reply }),
+        })
         return request
       }),
     )
@@ -472,6 +476,70 @@ const runPermissionCommand = (
 
 describe("ShellTool scanner permissions", () => {
   const test = isWindows || !Bun.which("sh") ? permissionIt.live.skip : permissionIt.live
+
+  it.live("editable approval is unavailable to Code Mode and automation commands", () =>
+    withTempDir((tmp) =>
+      withSession(tmp.path, (registry) =>
+        Effect.gen(function* () {
+          reset()
+          denyAction = "shell"
+          const info = (yield* registry.list()).find((tool) => tool.id === "shell")!
+          for (const mode of readOnlyModes) {
+            const error = yield* info.execute({ command: helloCommand }, {
+              ...toolIdentity,
+              ...mode,
+              sessionID,
+              id: CallID.make("call-read-only"),
+              progress: () => Effect.void,
+              tool: noToolCalls,
+            }).pipe(Effect.flip)
+            expect(error.error).toBeInstanceOf(Permission.BlockedError)
+            expect(assertions.at(-1)).not.toHaveProperty("fields")
+          }
+        }).pipe(Effect.ensuring(Effect.sync(reset))),
+      ),
+    ),
+  )
+
+  test("editable approval rescans the command and asks only for new external access", () =>
+    withScanner((registry, fixture) =>
+      Effect.gen(function* () {
+        const marker = path.join(fixture.active, "marker")
+        const command = `cd '${fixture.outside}' && printf edited`
+        const result = yield* runPermissionCommand(registry, "printf original", marker, [{ command }, "once"])
+        expect(result.requests.map((request) => request.action)).toEqual(["shell", "external_directory"])
+        expect(result.requests[1].experimental?.edit).toBeUndefined()
+        expect(result.exit).toMatchObject({
+          value: {
+            content: [
+              { type: "text", text: PermissionEdit.notice({ command }) },
+              { type: "text", text: "edited" },
+            ],
+            metadata: { edited: { input: { command } } },
+          },
+        })
+        const plain = yield* runPermissionCommand(registry, "printf original", marker, ["once"])
+        expect(plain.exit).toMatchObject({ value: { content: [{ type: "text", text: "original" }] } })
+        if (Exit.isSuccess(plain.exit)) expect(plain.exit.value.metadata?.edited).toBeUndefined()
+      }),
+    ))
+  test("editable approval cannot run a denied command", () =>
+    withScanner((registry, fixture) =>
+      Effect.gen(function* () {
+        const agents = yield* Agent.Service
+        yield* agents.transform((editor) =>
+          editor.update(toolIdentity.agent, (agent) => {
+            agent.permissions = [{ action: "shell", resource: "printf denied*", effect: "deny" }]
+          }),
+        )
+        const marker = path.join(fixture.active, "marker")
+        const result = yield* runPermissionCommand(registry, "printf original", marker, [
+          { command: "printf denied > marker" },
+        ])
+        expect(result.exit).toMatchObject({ value: { status: "error", error: { type: "permission.rejected" } } })
+        expect(yield* Effect.promise(() => Bun.file(marker).exists())).toBe(false)
+      }),
+    ))
 
   test("declarations reuse approvals while substitutions retain reject/once/always behavior", () =>
     withScanner((registry, fixture) =>

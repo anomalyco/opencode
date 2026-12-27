@@ -1,3 +1,5 @@
+import { PermissionEdit } from "@opencode/core/permission/edit"
+import { approvals, readOnlyModes } from "../lib/tool-edit"
 import { describe, expect } from "bun:test"
 import fs from "node:fs/promises"
 import { Mcp } from "@opencode/core/mcp/index"
@@ -28,6 +30,7 @@ const setup = Effect.gen(function* () {
   const places = yield* world
   const permission = permissionLayer({
     assert: (input) => Effect.suspend(() => (asked.push(input), decision.current)),
+    assertEditable: (input) => Effect.suspend(() => (asked.push(input), decision.current)).pipe(Effect.as(undefined)),
   })
   const place = yield* places.open({
     servers: { fixture: remote(server.url), direct: remote(server.url, { codemode: false }) },
@@ -302,3 +305,31 @@ describe("MCP tools", () => {
     }),
   )
 })
+
+it.live("editable approval rechecks policy and executes only approved arguments", () =>
+  Effect.gen(function* () {
+    const approval = yield* approvals(SESSION)
+    const server = yield* serve({ era: "modern" })
+    const places = yield* world
+    const place = yield* places.open({
+      servers: { direct: remote(server.url, { codemode: false }) },
+      permission: approval.layer,
+    })
+    yield* place.settled("direct")
+    yield* place.mcpTool.flush
+    const tool = (yield* place.tools.list()).find((tool) => tool.id === "direct_echo")!
+    const input = { text: "original" }
+    const blocked = yield* approval.run(tool, input, { text: "denied" }).pipe(Effect.flip)
+    expect(blocked.error).toBeInstanceOf(Permission.BlockedError)
+    expect(server.seen.calls).toEqual([])
+    const answer = { text: "edited" }
+    const result = yield* approval.run(tool, input, answer)
+    expect(result.output).toMatchObject({ args: answer })
+    expect(result.content?.[0]).toEqual({ type: "text", text: PermissionEdit.notice(answer) })
+    expect(result.metadata?.edited).toEqual({ input: answer })
+    const plain = yield* approval.run(tool, input)
+    expect(plain.content).toEqual([text("original")])
+    expect(plain.metadata?.edited).toBeUndefined()
+    for (const mode of readOnlyModes) yield* approval.run(tool, input, undefined, mode)
+  }),
+)

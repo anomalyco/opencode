@@ -18,6 +18,7 @@ import { Flag } from "../../flag.js"
 import { Job } from "../../job.js"
 import { FileAccess } from "../../file-access.js"
 import { Machine } from "../../machine/index.js"
+import { PermissionEdit } from "../../permission/edit.js"
 import { Permission } from "../../permission.js"
 import { RipgrepBinary } from "../../ripgrep/binary.js"
 import { NonNegativeInt } from "../../schema.js"
@@ -132,6 +133,7 @@ const StructuredOutput = Schema.Struct({
 const DurableData = Schema.Struct({
   shellID: Schema.String,
   command: Schema.String,
+  edited: Schema.optionalKey(Schema.Boolean),
   timeout: Schema.Number,
   background: Schema.Boolean,
   automation: Schema.Boolean,
@@ -448,26 +450,51 @@ export const Plugin = {
             })
       invocation.cwd = target.absolute
       const timeout = invocation.timeout
-      const requests = yield* ShellPermissions.requests(access, {
-        command: invocation.command,
-        program: invocation.shell,
-        target,
-        policy: Effect.gen(function* () {
-          const session = yield* sessions.get(context.sessionID)
-          const agent = yield* agents.resolve(context.agent)
-          return Permission.Policy.fromRules(agent?.permissions ?? [], session.permissions ?? [])
-        }),
+      const scan = () =>
+        ShellPermissions.requests(access, {
+          command: invocation.command,
+          program: invocation.shell,
+          target,
+          policy: Effect.gen(function* () {
+            const session = yield* sessions.get(context.sessionID)
+            const agent = yield* agents.resolve(context.agent)
+            return Permission.Policy.fromRules(agent?.permissions ?? [], session.permissions ?? [])
+          }),
+        })
+      const editable = context.codemode !== true && context.automation === undefined
+      const fields = [
+        { key: "command", type: "string" as const, title: "Command", required: true, default: invocation.command },
+      ]
+      const key = (request: Pick<Permission.AssertInput, "action" | "resources">) =>
+        request.action + "\0" + JSON.stringify(request.resources)
+      const requests = yield* scan()
+      const answers = yield* Effect.forEach(requests, (request) => {
+        const input = { ...request, ...Permission.invocation(context) }
+        if (editable && request.action === "shell") return permission.assertEditable({ ...input, fields })
+        return permission.assert(input).pipe(Effect.as(undefined))
       })
-      yield* Effect.forEach(
-        requests,
-        (request) => permission.assert({ ...request, ...Permission.invocation(context) }),
-        { discard: true },
-      )
+      const answer = answers.find((value) => value !== undefined)
+      if (answer !== undefined) {
+        const command = PermissionEdit.apply({ command: invocation.command }, fields, answer).command
+        if (typeof command !== "string" || !command.trim())
+          return yield* new ToolFailure({ message: "Edited arguments are invalid: command must be a non-empty string" })
+        invocation.command = command
+        const approved = new Set(requests.map(key))
+        for (const request of yield* scan()) {
+          if (approved.has(key(request))) continue
+          const input = { ...request, ...Permission.invocation(context) }
+          if (request.action === "shell") {
+            yield* permission.assertNotDenied(input)
+            continue
+          }
+          yield* permission.assert(input)
+        }
+      }
       // Local and workspace targets validate the directory upfront so a missing cwd fails before spawning.
       // Paired machines skip the upfront stat RPC (saving 1 full wire RTT per shell call) because the worker
       // validates cwd on spawn; we stat only on spawn failure to report the exact directory error.
       if (!isPairedMachine(target)) yield* validateWorkdir(target)
-      return { timeout, target }
+      return { timeout, target, edited: answer !== undefined }
     })
 
     // Not in this Location's scope: a daemon command outlives a Location that closes while the server runs, and
@@ -602,7 +629,7 @@ export const Plugin = {
             )
             // The rg the grep and glob tools use, if already there; the shell never downloads it.
             const rg = target.environment.local ? yield* ripgrep.installed : undefined
-            const preparedTarget: { value: FileAccess.Target | undefined } = { value: undefined }
+            const preparedTarget: { value?: FileAccess.Target; edited?: boolean } = {}
             const info = yield* shell.create(
               {
                 command: input.command,
@@ -646,6 +673,7 @@ export const Plugin = {
                   const final = persistent ? 0 : prepared.timeout
                   finalTimeout.value = final
                   preparedTarget.value = prepared.target
+                  preparedTarget.edited = prepared.edited
                   // A persistent shell has no timeout, and a direct foreground timeout moves the command to the
                   // background instead of stopping it. Set after the hooks so one that changed timeout cannot arm
                   // a timer.
@@ -670,7 +698,10 @@ export const Plugin = {
             )
             // Until start returns its data nothing else can release the shell, so a failure here stops it.
             const started = yield* Effect.gen(function* () {
-              yield* context.progress({ shellID: info.id })
+              yield* context.progress({
+                shellID: info.id,
+                ...(preparedTarget.edited ? { edited: { input: { command: info.command } } } : {}),
+              })
               return context.automation === undefined
                 ? yield* startJob(jobs, shell, {
                     sessionID: context.sessionID,
@@ -689,7 +720,8 @@ export const Plugin = {
             running.set(info.id, { info, stopped, listener, started, timeout: finalTimeout })
             data = {
               shellID: info.id,
-              command: input.command,
+              command: info.command,
+              ...(preparedTarget.edited ? { edited: true } : {}),
               timeout: finalTimeout.value,
               background,
               ...(persistent ? ShellPersistent.marked : {}),
@@ -738,7 +770,8 @@ export const Plugin = {
           return yield* new ToolFailure({
             message: timedOut(data.command, timeout.value, settled.model),
           })
-        return toolResult(settled.model, timeout.value, settled.structured)
+        const result = toolResult(settled.model, timeout.value, settled.structured)
+        return data.edited ? PermissionEdit.annotate(result, { command: data.command }) : result
       }).pipe(
         // Shell spans, including the job that waits for a backgrounded command, name the call that started them.
         Effect.annotateSpans({
@@ -746,6 +779,15 @@ export const Plugin = {
           ...(data.background ? { "opencode.shell.background": true } : {}),
         }),
         Effect.mapError(toolFailure(`Unable to execute command: ${data.command}`)),
+        Effect.mapError((error) =>
+          data.edited
+            ? new ToolFailure({
+                message: PermissionEdit.notice({ command: data.command }) + "\n\n" + error.message,
+                error: error.error,
+                metadata: { ...error.metadata, edited: { input: { command: data.command } } },
+              })
+            : error,
+        ),
       )
 
     const settle = (

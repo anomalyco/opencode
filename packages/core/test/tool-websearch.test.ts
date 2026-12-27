@@ -1,3 +1,5 @@
+import { PermissionEdit } from "@opencode/core/permission/edit"
+import { approvals, readOnlyModes } from "./lib/tool-edit"
 import { describe, expect } from "bun:test"
 import { Context, Effect, Layer } from "effect"
 import type { HttpClientError } from "effect/http"
@@ -55,49 +57,54 @@ class Fixture {
 
 const it = testEffect(Layer.mergeAll(TestWebSearch.layer, Layer.succeed(Flag.Overrides, undefined)))
 const codeModeIt = testEffect(Layer.mergeAll(TestWebSearch.layer, Layer.succeed(Flag.Overrides, "full_codemode")))
-const setup = Effect.gen(function* () {
-  const fixture = new Fixture()
-  const websearch = yield* TestWebSearch.Service
-  const kv = yield* KV.Service
-  yield* websearch.transform((editor) =>
-    providers.forEach((provider) =>
-      editor.add({
-        ...provider,
-        execute: () =>
-          Effect.gen(function* () {
-            fixture.events.push("query")
-            if (fixture.error) return yield* fixture.error
-            return fixture.results
-          }),
-      }),
-    ),
-  )
-  const context = yield* Layer.build(
-    AppNodeBuilder.build(LayerNode.group([Tool.node, webSearchToolNode]), [
-      ...toolNodeReplacements(
-        permissionLayer({
-          assert: (input) =>
-            Effect.sync(() => {
-              fixture.events.push("permission")
-              fixture.assertions.push(input)
-            }),
-        }),
-      ),
-      WebSearch.node.replace(Layer.succeed(WebSearch.Service, websearch)),
-      Form.node.replace(
-        Layer.mock(Form.Service, {
-          ask: (input) =>
+const build = (permission?: Layer.Layer<Permission.Service>) =>
+  Effect.gen(function* () {
+    const fixture = new Fixture()
+    const websearch = yield* TestWebSearch.Service
+    const kv = yield* KV.Service
+    yield* websearch.transform((editor) =>
+      providers.forEach((provider) =>
+        editor.add({
+          ...provider,
+          execute: () =>
             Effect.gen(function* () {
-              fixture.formRequests.push(input)
-              yield* fixture.formWait
-              return fixture.formResponses.shift() ?? fixture.formResponse
+              fixture.events.push("query")
+              if (fixture.error) return yield* fixture.error
+              return fixture.results
             }),
         }),
       ),
-    ]),
-  )
-  return Object.assign(fixture, { websearch, kv, registry: Context.get(context, Tool.Service) })
-})
+    )
+    const context = yield* Layer.build(
+      AppNodeBuilder.build(LayerNode.group([Tool.node, webSearchToolNode]), [
+        ...toolNodeReplacements(
+          permission ??
+            permissionLayer({
+              assertEditable: (input) =>
+                Effect.sync(() => {
+                  fixture.events.push("permission")
+                  fixture.assertions.push(input)
+                  return undefined
+                }),
+            }),
+        ),
+        WebSearch.node.replace(Layer.succeed(WebSearch.Service, websearch)),
+        Form.node.replace(
+          Layer.mock(Form.Service, {
+            ask: (input) =>
+              Effect.gen(function* () {
+                fixture.formRequests.push(input)
+                yield* fixture.formWait
+                return fixture.formResponses.shift() ?? fixture.formResponse
+              }),
+          }),
+        ),
+      ]),
+    )
+    return Object.assign(fixture, { websearch, kv, registry: Context.get(context, Tool.Service) })
+  })
+
+const setup = build()
 
 describe("WebSearchTool registration", () => {
   it.effect("asserts permission before delegating to WebSearch", () =>
@@ -474,7 +481,8 @@ describe("WebSearchTool registration", () => {
         .pipe(Effect.flip)
       expect(toSessionError(error)).toEqual({
         type: "tool.execution",
-        message: "No web search provider is configured. Connect a provider or set a search API key (https://opencode.ai/docs/websearch).",
+        message:
+          "No web search provider is configured. Connect a provider or set a search API key (https://opencode.ai/docs/websearch).",
       })
     }),
   )
@@ -558,3 +566,25 @@ describe("WebSearchTool registration", () => {
     }),
   )
 })
+
+it.live("editable approval rechecks policy and executes only approved arguments", () =>
+  Effect.gen(function* () {
+    const approval = yield* approvals(sessionID)
+    const fixture = yield* build(approval.layer)
+    yield* fixture.websearch.select(WebSearch.ID.make("exa"))
+    const tool = (yield* fixture.registry.list()).find((tool) => tool.id === "websearch")!
+    const input = { query: "original" }
+    const blocked = yield* approval.run(tool, input, { query: "denied" }).pipe(Effect.flip)
+    expect(blocked.error).toBeInstanceOf(Permission.BlockedError)
+    expect(fixture.websearch.queries).toEqual([])
+    const answer = { query: "edited" }
+    const result = yield* approval.run(tool, input, answer)
+    expect(fixture.websearch.queries).toMatchObject([answer])
+    expect(result.content?.[0]).toEqual({ type: "text", text: PermissionEdit.notice(answer) })
+    expect(result.metadata?.edited).toEqual({ input: answer })
+    const plain = yield* approval.run(tool, input)
+    expect(plain.content).toEqual("## [Search results](https://example.com)\n\nsearch results")
+    expect(plain.metadata?.edited).toBeUndefined()
+    for (const mode of readOnlyModes) yield* approval.run(tool, input, undefined, mode)
+  }),
+)

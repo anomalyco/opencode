@@ -12,12 +12,13 @@ import { Flag } from "../flag.js"
 
 import { Mcp } from "../mcp/index.js"
 import { Mime } from "../mime.js"
+import { PermissionEdit } from "../permission/edit.js"
 import { Permission } from "../permission.js"
 import { SessionErrors } from "../session/error.js"
 import { Tool } from "../tool.js"
 import { ToolOutput } from "../tool-output.js"
 import { ReadToolFileSystem } from "./read-filesystem.js"
-import { effectiveName, normalizedName } from "./runtime.js"
+import { codecFor, effectiveName, normalizedName } from "./runtime.js"
 
 const decodeJson = Schema.decodeUnknownOption(Schema.fromJsonString(Schema.Unknown))
 const decodeAppResult = Schema.decodeUnknownEffect(Mcp.AppCallResult)
@@ -102,25 +103,59 @@ export const layer = Layer.effect(
                 output: (tool.outputSchema ?? {}) as JsonSchema.JsonSchema,
                 execute: (input, context) =>
                   Effect.gen(function* () {
-                    yield* permission.assert({
+                    const editable = context.codemode !== true && context.automation === undefined
+                    const schema = tool.inputSchema as JsonSchema.JsonSchema
+                    const original = (input ?? {}) as Record<string, unknown>
+                    const fields = editable ? PermissionEdit.fields(schema, original) : []
+                    const request = {
                       action: name(tool.server, tool.name),
                       resources: ["*"],
-                      save: ["*"],
-                      metadata: { input: input ?? {} },
                       ...Permission.invocation(context),
+                    }
+                    const answer = yield* permission.assertEditable({
+                      ...request,
+                      fields,
+                      save: ["*"],
+                      metadata: { input: original },
                     })
+                    const args =
+                      answer === undefined
+                        ? original
+                        : yield* Effect.gen(function* () {
+                            const applied = PermissionEdit.apply(original, fields, answer)
+                            const codec = codecFor(schema)
+                            const edited = codec
+                              ? yield* Schema.decodeUnknownEffect(codec)(applied).pipe(
+                                  Effect.mapError(
+                                    (error) =>
+                                      new ToolFailure({ message: "Edited arguments are invalid: " + error.message }),
+                                  ),
+                                )
+                              : applied
+                            yield* permission.assertNotDenied({ ...request, metadata: { input: edited } })
+                            return edited as Record<string, unknown>
+                          })
+                    const diff = answer === undefined ? undefined : PermissionEdit.changed(fields, answer)
+                    const failure = (message: string) =>
+                      new ToolFailure(
+                        diff
+                          ? {
+                              message: PermissionEdit.notice(diff) + "\n\n" + message,
+                              metadata: { edited: { input: diff } },
+                            }
+                          : { message },
+                      )
                     const result = yield* mcp
                       .callTool({
                         server: tool.server,
                         name: tool.name,
-                        args: (input ?? {}) as Record<string, unknown>,
+                        args,
                         sessionID: context.sessionID,
                       })
                       .pipe(
                         Effect.catchTags({
-                          "MCP.NotFoundError": (error) =>
-                            new ToolFailure({ message: `MCP server "${error.server}" is not available` }),
-                          "MCP.ToolCallError": (error) => new ToolFailure({ message: error.message }),
+                          "MCP.NotFoundError": (error) => failure(`MCP server "${error.server}" is not available`),
+                          "MCP.ToolCallError": (error) => failure(error.message),
                         }),
                       )
                     if (result.isError) {
@@ -132,7 +167,7 @@ export const layer = Layer.effect(
                         result.structured != null && (context.codemode || !text)
                           ? JSON.stringify(result.structured)
                           : text || "MCP tool returned an error"
-                      return yield* new ToolFailure({ message })
+                      return yield* failure(message)
                     }
                     const content = yield* Effect.forEach(result.content, (part) => toContent(part, toolOutput))
                     const text = content.flatMap((part) => (part.type === "text" ? [part.text] : [])).join("\n")
@@ -144,7 +179,7 @@ export const layer = Layer.effect(
                         return Option.getOrElse(decodeJson(text), () => text)
                       return text
                     }
-                    return {
+                    const response = {
                       output: output(),
                       ...(content.length === 0 ? {} : { content }),
                       // The app reads its view and calls the server back by these; the model never sees metadata.
@@ -169,6 +204,7 @@ export const layer = Layer.effect(
                           }
                         : {}),
                     }
+                    return diff ? PermissionEdit.annotate(response, diff) : response
                   }).pipe(
                     Effect.mapError((error) => {
                       if (error instanceof ToolFailure) return error
