@@ -53,6 +53,11 @@ export const CHART = {
 }
 
 const object = { type: "object" as const, properties: {} }
+const resultInput = {
+  ...object,
+  properties: { text: { type: "string" }, result: { type: "object", additionalProperties: true } },
+  required: ["result"],
+}
 const entries = skillEntry("deploy", SKILL_FILES).then((entry) => [entry])
 // Not listed, but confirmed by `skills/get`.
 export const DISPUTES = "---\nname: disputes\ndescription: Handle disputes\n---\n# Disputes\n"
@@ -90,7 +95,7 @@ export function make(spec: Spec, state: State, changed: () => void) {
         { name: "agree", inputSchema: object },
         { name: "roots", inputSchema: object },
         { name: "change", inputSchema: object },
-        { name: "result", inputSchema: object },
+        { name: "result", inputSchema: resultInput },
         {
           name: "typed",
           inputSchema: object,

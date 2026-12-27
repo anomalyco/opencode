@@ -70,7 +70,7 @@ export const approvals = Effect.fnUntraced(function* (sessionID: Session.ID) {
   )
   const run = Effect.fnUntraced(function* (
     tool: Tool.Info,
-    input: Record<string, string>,
+    input: Record<string, unknown>,
     answer?: Record<string, string>,
     mode: Pick<Tool.Context, "automation" | "codemode"> = {},
   ) {
@@ -88,7 +88,7 @@ export const approvals = Effect.fnUntraced(function* (sessionID: Session.ID) {
     if (mode.codemode || mode.automation) expect(request.experimental?.edit).toBeUndefined()
     if (answer)
       expect(request.experimental?.edit?.fields).toMatchObject(
-        Object.entries(input).map(([key, value]) => ({ key, default: value })),
+        Object.keys(answer).map((key) => ({ key, default: input[key] })),
       )
     yield* permission.reply({ requestID: request.id, reply: "once", answer }).pipe(Effect.orDie)
     return yield* Fiber.join(execution)

@@ -23,12 +23,13 @@ const setup = (flags = "mcp_apps", codemode = false, resources?: false) =>
       return undefined
     })
     const asked: Permission.AssertInput[] = []
+    const editable: Permission.EditableInput[] = []
     const decision: { current: Effect.Effect<void, Permission.Error> } = { current: Effect.void }
     const place = yield* (yield* world).open({
       servers: { charts: remote(server.url, { codemode }) },
       permission: permissionLayer({
         assert: (input) => Effect.suspend(() => (asked.push(input), decision.current)),
-        assertEditable: (input) => Effect.suspend(() => (asked.push(input), decision.current)).pipe(Effect.as(undefined)),
+        assertEditable: (input) => Effect.suspend(() => (editable.push(input), decision.current)).pipe(Effect.as(undefined)),
       }),
       flags,
     })
@@ -40,7 +41,7 @@ const setup = (flags = "mcp_apps", codemode = false, resources?: false) =>
         ...toolIdentity,
         call: { type: "tool-call", id: `call_${name}`, name, input },
       })
-    return { server, place, initialized, asked, decision, call }
+    return { server, place, initialized, asked, editable, decision, call }
   })
 
 describe("MCP Apps", () => {
@@ -138,7 +139,7 @@ describe("MCP Apps", () => {
 
   it.live("call the server's tools for its view, asking as the model's calls do", () =>
     Effect.gen(function* () {
-      const { server, place, asked, decision } = yield* setup()
+      const { server, place, asked, editable, decision } = yield* setup()
       const appCall = (name: string) =>
         place.mcpTool.appCall({ sessionID: SESSION, server: "charts", name, args: { range: "week" } })
 
@@ -173,6 +174,8 @@ describe("MCP Apps", () => {
         sessionID: SESSION,
       })
 
+      expect(editable).toEqual([])
+      expect(asked.every((request) => !("fields" in request))).toBe(true)
       const refused = (name: string) =>
         appCall(name).pipe(
           Effect.flip,

@@ -18,6 +18,7 @@ import { Flag } from "../../flag.js"
 import { Job } from "../../job.js"
 import { FileAccess } from "../../file-access.js"
 import { Machine } from "../../machine/index.js"
+import { ToolFailureWithNote } from "../../session/to-session-error.js"
 import { PermissionEdit } from "../../permission/edit.js"
 import { Permission } from "../../permission.js"
 import { RipgrepBinary } from "../../ripgrep/binary.js"
@@ -133,6 +134,7 @@ const StructuredOutput = Schema.Struct({
 const DurableData = Schema.Struct({
   shellID: Schema.String,
   command: Schema.String,
+  // No RUN_STATE_FORMAT bump: Code Mode and automation never enable editing.
   edited: Schema.optionalKey(Schema.Boolean),
   timeout: Schema.Number,
   background: Schema.Boolean,
@@ -141,6 +143,20 @@ const DurableData = Schema.Struct({
   ...ShellPersistent.fields,
 })
 type Data = typeof DurableData.Type
+
+const commandFailure = (command: string, edited: boolean, error: unknown) => {
+  const wrapped = toolFailure("Unable to execute command: " + command)(error)
+  if (!edited || wrapped.error instanceof Permission.BlockedError || wrapped.error instanceof Permission.CorrectedError)
+    return wrapped
+  return new ToolFailureWithNote(
+    new ToolFailure({
+      message: wrapped.message,
+      error: wrapped.error,
+      metadata: { ...wrapped.metadata, edited: { input: { command } } },
+    }),
+    PermissionEdit.notice({ command }),
+  )
+}
 
 type Output = ReturnType<typeof ShellResult.output> & {
   status: "completed" | "running"
@@ -433,6 +449,7 @@ export const Plugin = {
       invocation: ShellCreateBefore,
       context: Tool.Context,
       requested: { readonly cwd: string; readonly target: FileAccess.Target },
+      approvedEdit: { command?: string; edited?: boolean },
     ) {
       const workingDirectory = yield* currentWorkingDirectory
       // Resolved before the hooks ran; only a hook that moved the working directory needs it resolved again. It always
@@ -489,12 +506,14 @@ export const Plugin = {
           }
           yield* permission.assert(input)
         }
+        approvedEdit.command = command
+        approvedEdit.edited = true
       }
       // Local and workspace targets validate the directory upfront so a missing cwd fails before spawning.
       // Paired machines skip the upfront stat RPC (saving 1 full wire RTT per shell call) because the worker
       // validates cwd on spawn; we stat only on spawn failure to report the exact directory error.
       if (!isPairedMachine(target)) yield* validateWorkdir(target)
-      return { timeout, target, edited: answer !== undefined }
+      return { timeout, target }
     })
 
     // Not in this Location's scope: a daemon command outlives a Location that closes while the server runs, and
@@ -588,6 +607,7 @@ export const Plugin = {
             ? (requested ?? 0)
             : Math.min(requested || DEFAULT_TIMEOUT_MS, MAX_TIMEOUT_MS)
       const finalTimeout = { value: timeout }
+      const preparedTarget: { value?: FileAccess.Target; command?: string; edited?: boolean } = {}
       // An automation's code has nobody to hear how a backgrounded command ends. There a timeout stops the command
       // and fails the call, and the command gets no job the session could move to the background or be told about.
       const timeoutBackgrounds = !stops && context.automation === undefined
@@ -629,7 +649,6 @@ export const Plugin = {
             )
             // The rg the grep and glob tools use, if already there; the shell never downloads it.
             const rg = target.environment.local ? yield* ripgrep.installed : undefined
-            const preparedTarget: { value?: FileAccess.Target; edited?: boolean } = {}
             const info = yield* shell.create(
               {
                 command: input.command,
@@ -668,12 +687,11 @@ export const Plugin = {
                   }
                   // Asking for permission can take a while; a stop then ends the call before any command starts.
                   const prepared = yield* restore(
-                    Effect.raceFirst(prepare(invocation, context, { cwd, target }), stoppedBeforeStart),
+                    Effect.raceFirst(prepare(invocation, context, { cwd, target }, preparedTarget), stoppedBeforeStart),
                   )
                   const final = persistent ? 0 : prepared.timeout
                   finalTimeout.value = final
                   preparedTarget.value = prepared.target
-                  preparedTarget.edited = prepared.edited
                   // A persistent shell has no timeout, and a direct foreground timeout moves the command to the
                   // background instead of stopping it. Set after the hooks so one that changed timeout cannot arm
                   // a timer.
@@ -736,7 +754,9 @@ export const Plugin = {
           "gen_ai.tool.call.id": context.id,
           ...(background ? { "opencode.shell.background": true } : {}),
         }),
-        Effect.mapError(toolFailure(`Unable to execute command: ${input.command}`)),
+        Effect.mapError((error) =>
+          commandFailure(preparedTarget.command ?? input.command, preparedTarget.edited === true, error),
+        ),
         Effect.onExit((exit) => (data === undefined || Exit.isSuccess(exit) ? Effect.void : cancel(data))),
       )
     }
@@ -778,16 +798,7 @@ export const Plugin = {
           "gen_ai.tool.call.id": context.id,
           ...(data.background ? { "opencode.shell.background": true } : {}),
         }),
-        Effect.mapError(toolFailure(`Unable to execute command: ${data.command}`)),
-        Effect.mapError((error) =>
-          data.edited
-            ? new ToolFailure({
-                message: PermissionEdit.notice({ command: data.command }) + "\n\n" + error.message,
-                error: error.error,
-                metadata: { ...error.metadata, edited: { input: { command: data.command } } },
-              })
-            : error,
-        ),
+        Effect.mapError((error) => commandFailure(data.command, data.edited === true, error)),
       )
 
     const settle = (

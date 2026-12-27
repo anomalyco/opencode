@@ -1,3 +1,4 @@
+import { toSessionError } from "@opencode/core/session/to-session-error"
 import { PermissionEdit } from "@opencode/core/permission/edit"
 import { approvals, readOnlyModes } from "../lib/tool-edit"
 import { describe, expect } from "bun:test"
@@ -323,6 +324,23 @@ it.live("editable approval rechecks policy and executes only approved arguments"
     expect(blocked.error).toBeInstanceOf(Permission.BlockedError)
     expect(server.seen.calls).toEqual([])
     const answer = { text: "edited" }
+    const response = (yield* place.tools.list()).find((tool) => tool.id === "direct_result")!
+    const invalid = yield* approval.run(response, input, answer).pipe(Effect.flip)
+    expect(invalid.message).toStartWith("Edited arguments are invalid: ")
+    expect(server.seen.calls).toEqual([])
+    const failure = yield* approval
+      .run(
+        response,
+        {
+          ...input,
+          result: { isError: true, content: [text("unavailable")] },
+        },
+        answer,
+      )
+      .pipe(Effect.flip)
+    expect(toSessionError(failure).message).toBe(PermissionEdit.notice(answer) + "\n\nunavailable")
+    expect(failure.metadata?.edited).toEqual({ input: answer })
+    expect(server.seen.calls).toEqual(["result"])
     const result = yield* approval.run(tool, input, answer)
     expect(result.output).toMatchObject({ args: answer })
     expect(result.content?.[0]).toEqual({ type: "text", text: PermissionEdit.notice(answer) })

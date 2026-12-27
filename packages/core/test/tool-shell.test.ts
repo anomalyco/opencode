@@ -1,3 +1,4 @@
+import { toSessionError } from "@opencode/core/session/to-session-error"
 import fs from "fs/promises"
 import { realpathSync, watch } from "node:fs"
 import os from "os"
@@ -500,6 +501,81 @@ describe("ShellTool scanner permissions", () => {
       ),
     ),
   )
+
+  test("editable approval rejects whitespace and a second external directory before spawning", () =>
+    withScanner((registry, fixture) =>
+      Effect.gen(function* () {
+        const marker = path.join(fixture.active, "marker")
+        const blank = yield* runPermissionCommand(registry, "printf original > marker", marker, [{ command: "   " }])
+        expect(blank.exit).toMatchObject({
+          value: { error: { message: "Edited arguments are invalid: command must be a non-empty string" } },
+        })
+        const other = path.join(fixture.outside, "other")
+        yield* Effect.promise(() => fs.mkdir(other))
+        const write = (dir: string) => "cd '" + dir + "' && printf ran > '" + marker + "'"
+        const rejected = yield* runPermissionCommand(registry, write(fixture.outside), marker, [
+          "once",
+          { command: write(other) },
+          "reject",
+        ])
+        expect(rejected.requests.map((request) => request.action)).toEqual([
+          "external_directory",
+          "shell",
+          "external_directory",
+        ])
+        expect(rejected.requests[2].experimental?.edit).toBeUndefined()
+        expect(Exit.isFailure(rejected.exit)).toBe(true)
+        expect(yield* Effect.promise(() => Bun.file(marker).exists())).toBe(false)
+      }),
+    ))
+
+  for (const phase of ["start", "wait"] as const) {
+    test("editable approval preserves the command on " + phase + " failure", () =>
+      withScanner((registry, fixture) =>
+        Effect.gen(function* () {
+          const info = (yield* registry.list()).find((tool) => tool.id === "shell")!
+          const phases = durablePhases(info.execute)!
+          const context: Context = {
+            ...toolIdentity,
+            sessionID,
+            id: CallID.make("call-edit"),
+            progress: () => Effect.void,
+            tool: noToolCalls,
+          }
+          const permission = yield* Permission.Service
+          const bus = yield* Bus.Service
+          const queue = yield* Queue.unbounded<Permission.Request>()
+          yield* bus.subscribe(Permission.Event.Asked).pipe(
+            Stream.runForEach((event) => Queue.offer(queue, event.data)),
+            Effect.forkScoped({ startImmediately: true }),
+          )
+          const command = phase === "start" ? "printf edited" : "sleep 60"
+          const start = yield* phases
+            .start(
+              {
+                command: "printf original",
+                ...(phase === "start" ? { workdir: path.join(fixture.active, "missing") } : {}),
+              },
+              context,
+            )
+            .pipe(Effect.forkScoped)
+          const request = yield* Queue.take(queue)
+          yield* permission.reply({ requestID: request.id, reply: "once", answer: { command } })
+          const failure = yield* Effect.gen(function* () {
+            const data = yield* Fiber.join(start)
+            const jobs = yield* Job.Service
+            yield* jobs.cancel((data as { shellID: string }).shellID)
+            return yield* phases.wait(data, context)
+          }).pipe(Effect.flip)
+          expect(toSessionError(failure).message).toStartWith(PermissionEdit.notice({ command }) + "\n\n")
+          expect(toSessionError(failure).message).toContain(
+            phase === "start" ? "Working directory does not exist" : "Command cancelled",
+          )
+          expect(failure.metadata?.edited).toEqual({ input: { command } })
+        }),
+      ),
+    )
+  }
 
   test("editable approval rescans the command and asks only for new external access", () =>
     withScanner((registry, fixture) =>

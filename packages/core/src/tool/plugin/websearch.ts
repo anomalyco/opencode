@@ -6,6 +6,7 @@ import { Effect, Schema, Semaphore } from "effect"
 import { HttpClientError } from "effect/http"
 import { Flag } from "../../flag.js"
 import { Form } from "../../form.js"
+import { ToolFailureWithNote } from "../../session/to-session-error.js"
 import { PermissionEdit } from "../../permission/edit.js"
 import { Permission } from "../../permission.js"
 import { WebSearch } from "../../websearch.js"
@@ -56,8 +57,9 @@ export const Plugin = {
           description,
           input: Input,
           output: Output,
-          execute: (input, context) =>
-            Effect.gen(function* () {
+          execute: (input, context) => {
+            const effective = { query: input.query }
+            return Effect.gen(function* () {
               const editable = context.codemode !== true && context.automation === undefined
               const fields = editable
                 ? [{ key: "query", type: "string" as const, title: "Query", required: true, default: input.query }]
@@ -78,6 +80,7 @@ export const Plugin = {
                         (error) => new ToolFailure({ message: "Edited arguments are invalid: " + error.message }),
                       ),
                     )
+              effective.query = approved.query
               if (answer !== undefined)
                 yield* permission.assertNotDenied({
                   action: name,
@@ -207,11 +210,14 @@ export const Plugin = {
                 }),
                 Effect.mapError((error) =>
                   diff
-                    ? new ToolFailure({
-                        message: PermissionEdit.notice(diff) + "\n\n" + error.message,
-                        error: error.error,
-                        metadata: { ...error.metadata, edited: { input: diff } },
-                      })
+                    ? new ToolFailureWithNote(
+                        new ToolFailure({
+                          message: error.message,
+                          error: error.error,
+                          metadata: { ...error.metadata, edited: { input: diff } },
+                        }),
+                        PermissionEdit.notice(diff),
+                      )
                     : error,
                 ),
               )
@@ -240,9 +246,10 @@ export const Plugin = {
                 if (error instanceof Permission.BlockedError) return new ToolFailure({ message: error.message, error })
                 if (error instanceof Permission.CorrectedError)
                   return new ToolFailure({ message: error.feedback, error })
-                return new ToolFailure({ message: "Unable to search the web for " + input.query, error })
+                return new ToolFailure({ message: "Unable to search the web for " + effective.query, error })
               }),
-            ),
+            )
+          },
         }),
       )
       .pipe(Effect.orDie)
