@@ -173,18 +173,26 @@ enum DragOutcome {
 
 fn handle_drag(host: &mut dyn TerminalSurfaceHost, input: &ViewportInput, d: &mut Drag, tx: &mut Tx) {
     tx.instant();
-    let (already_focused, row_offset) = ops::terminal_tab_untracked(host, &input.ws_key, &input.tab_id)
-        .map_or((false, 0), |t| (tab_is_already_focused(host, input, t, tx), t.retained.row_offset.get()));
-    let mut needs_outer = !already_focused;
+    let mods = tx.mods();
+    let button = tx.button();
+    let (already_focused, row_offset, reporting) = ops::terminal_tab_untracked(host, &input.ws_key, &input.tab_id)
+        .map_or((false, 0, false), |t| {
+            let report = match d.phase {
+                Phase::Down => input.reports && !mods.shift,
+                Phase::Move | Phase::Up => t.drag.get().reporting_button().is_some(),
+            };
+            (tab_is_already_focused(host, input, t, tx), t.retained.row_offset.get(), report)
+        });
+    // Non-reporting secondary/middle presses (such as opening the context menu) must not queue a
+    // deferred terminal focus claim that steals focus back from the open menu.
+    let mut needs_outer = !already_focused && (button == PointerButton::Primary || reporting);
     if needs_outer {
         // A press in a split pane's terminal gives that terminal the keyboard, not the
         // workspace's previously active one (which may be shown in the other pane).
         ops::select_terminal_tab(host, &input.ws_key, &input.tab_id);
     }
     let (lx, ly, col, row) = input.cell_with_offset(d.x, d.y, row_offset);
-    let mods = tx.mods();
     let primary_mod = links::primary_link_mod(mods, tx.key_platform());
-    let button = tx.button();
     let outcome = {
         let pane = host.terminal_untracked();
         let Some(t) = ops::terminal_tab_untracked(host, &input.ws_key, &input.tab_id) else {
