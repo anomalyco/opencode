@@ -70,10 +70,14 @@ export function configOptions(catalog: Catalog, selection: Selection): SessionCo
   ]
 }
 
+export function currentMode(catalog: Catalog, selection: Selection) {
+  return selection.modeID ?? catalog.defaultModeID
+}
+
 /** The legacy ACP modes view of the `mode` config option, kept in sync with it. */
 export function modeState(catalog: Catalog, selection: Selection): SessionModeState {
   return {
-    currentModeId: selection.modeID ?? catalog.defaultModeID,
+    currentModeId: currentMode(catalog, selection),
     availableModes: catalog.modes.map((mode) => ({
       id: mode.id,
       name: mode.name,

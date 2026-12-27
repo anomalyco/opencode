@@ -9,7 +9,7 @@ import { FSUtil } from "@opencode/util/fs-util"
 import { Cause, Deferred, Effect, Exit, Queue, Ref, Scope, Stream } from "effect"
 import type { ACPCatalog, Catalog } from "./catalog"
 import { ACPClient } from "./client"
-import { availableCommands, configOptions, modeState, type Change, type Selection } from "./config-option"
+import { availableCommands, configOptions, currentMode, modeState, type Change, type Selection } from "./config-option"
 import { ACPConnection } from "./connection"
 import { ACPError } from "./error"
 
@@ -154,15 +154,16 @@ export const make = Effect.fnUntraced(function* (input: {
 
   const changed = Effect.fnUntraced(function* (attached: Attached, previous: Catalog, next: Catalog, patch: Selection) {
     const selection = yield* Ref.getAndUpdate(attached.selection, (current) => ({ ...current, ...patch }))
-    const options = configOptions(next, { ...selection, ...patch })
+    const patched = { ...selection, ...patch }
+    const options = configOptions(next, patched)
     if (!isDeepStrictEqual(options, configOptions(previous, selection))) {
       yield* input.connection.sessionUpdate({
         sessionId: attached.id,
         update: { sessionUpdate: "config_option_update", configOptions: options },
       })
     }
-    const mode = modeState(next, { ...selection, ...patch }).currentModeId
-    if (mode !== modeState(previous, selection).currentModeId) {
+    const mode = currentMode(next, patched)
+    if (mode !== currentMode(previous, selection)) {
       yield* input.connection.sessionUpdate({
         sessionId: attached.id,
         update: { sessionUpdate: "current_mode_update", currentModeId: mode },

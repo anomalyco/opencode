@@ -100,8 +100,13 @@ describe("acp catalog and config options over the wire", () => {
     await acp.initialize()
     const session = await acp.newSession()
     expect(currentValue(session, "mode")).toBe("build")
-    expect(session.modes?.currentModeId).toBe("build")
-    expect(session.modes?.availableModes.map((mode) => mode.id)).toEqual(["build", "plan"])
+    expect(session.modes).toEqual({
+      currentModeId: "build",
+      availableModes: [
+        { id: "build", name: "Build" },
+        { id: "plan", name: "Plan", description: "Plan first" },
+      ],
+    })
 
     acp.server.send(durableEvent("session.agent.selected", { sessionID: session.sessionId, agent: "plan" }))
     const update = await acp.waitForUpdate((item) => item.update.sessionUpdate === "current_mode_update")
