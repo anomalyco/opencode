@@ -12,7 +12,7 @@ use serde_json::{Map, Value, json};
 
 use super::{Prompt, Server, list, message_id};
 use crate::async_task::BoxFuture;
-use crate::wire_error::WireError;
+use crate::wire_error::{WireError, WireKind};
 
 /// How far a rewrite got (`MutationProgress` and the `mutation.*` events).
 #[derive(Clone, Debug, PartialEq)]
@@ -253,6 +253,21 @@ impl Server {
             drop(path);
             page_has_stub_id(page, id)
         })
+    }
+
+    /// Withdraws queued prompt `item`, failing with a 409 when it had already been delivered. The
+    /// cancel answers 204 whether or not it withdrew anything (#56735), so only a 404 for the
+    /// message itself proves it went; any other failed read fails the removal.
+    pub async fn unqueue(&self, session: &str, item: &str) -> Result<(), WireError> {
+        self.cancel_inbox(session, item).await?;
+        match self.read_media_refs(&format!("/api/session/{session}/message/{item}")).await {
+            Err(e) if e.status() == Some(404) => return Ok(()),
+            Err(e) => return Err(e),
+            Ok(_) => {}
+        }
+        let message = Some("It was already sent".to_owned());
+        let kind = WireKind::Status { status: 409, tag: Some("Session.InboxConflictError".to_owned()), message };
+        Err(WireError::new("DELETE", &format!("/api/session/{session}/inbox/{item}"), kind))
     }
 
     /// Admits `body` under `id` (`data.session.prompt`).
@@ -591,10 +606,23 @@ pub fn is_composer_file(file: &Value) -> bool {
 
 /// The text the queue shows and an edit loads (`queuedPromptText`).
 pub fn queued_text(payload: &Value) -> String {
+    // With a presentation (`readPromptPresentation`) a prompt holding only quotes or path
+    // attachments reads as cards, not as its model-visible text.
+    if let Some((display, comments)) = crate::quote::parse_metadata(&payload["metadata"]) {
+        let refs = crate::mention::path_attachments(&payload["metadata"]).unwrap_or_default();
+        if display.is_empty() && (!comments.is_empty() || !refs.is_empty()) {
+            return String::new();
+        }
+    }
     match payload["metadata"]["displayText"].as_str().filter(|t| !t.is_empty()) {
         Some(t) => t.to_owned(),
         None => payload["text"].as_str().unwrap_or_default().to_owned(),
     }
+}
+
+/// The comments a queued prompt carries in its metadata, as quote cards for an edit.
+pub fn queued_comments(payload: &Value) -> Vec<crate::quote::PromptComment> {
+    crate::quote::parse_metadata(&payload["metadata"]).map(|(_, comments)| comments).unwrap_or_default()
 }
 
 fn listed<'a>(v: &'a Value, key: &str) -> &'a [Value] {
@@ -603,14 +631,22 @@ fn listed<'a>(v: &'a Value, key: &str) -> &'a [Value] {
 
 /// The admission that replaces a queued prompt with what the composer holds (`editedPromptInput`,
 /// `queue.ts:524-608`). Removed attachments drop and added ones join; stored mentions and context
-/// files the composer can't show stay while their mention text does, and the comment notes
+/// files the composer can't show stay while their mention text does. When the prompt carries a
+/// presentation, the composer owns its comments (loaded into quote cards); otherwise any notes
 /// appended to the original's model-visible text survive.
 pub fn edited_admission(_session: &str, payload: &Value, prompt: &Prompt) -> Value {
     let request = prompt.body();
     let text = prompt.display_text.clone().unwrap_or_else(|| prompt.text.clone());
     let display = queued_text(payload);
     let original = payload["text"].as_str().unwrap_or_default();
-    let notes = if !display.is_empty() && original.starts_with(&display) { &original[display.len()..] } else { "" };
+    let commented = crate::quote::parse_metadata(&payload["metadata"]).is_some() || !prompt.comments.is_empty();
+    let notes = if commented {
+        ""
+    } else if !display.is_empty() && original.starts_with(&display) {
+        &original[display.len()..]
+    } else {
+        ""
+    };
     let mention = |m: &Value| -> Option<Value> {
         let t = m["text"].as_str()?;
         let at = text.find(t)?;
@@ -659,9 +695,18 @@ pub fn edited_admission(_session: &str, payload: &Value, prompt: &Prompt) -> Val
         }))
         .collect();
     let mut metadata = payload["metadata"].as_object().cloned().unwrap_or_else(Map::new);
-    // Presentation metadata reads only with a comments list; when the editor showed the notes as
-    // text, the edit owns them and the comments go.
-    metadata.insert("comments".into(), if notes.is_empty() { json!([]) } else { payload["metadata"]["comments"].clone() });
+    // Presentation metadata reads only with a comments list; when the prompt carries one, the
+    // composer's comments are the source of truth, otherwise the edit owns the legacy notes.
+    metadata.insert(
+        "comments".into(),
+        if commented {
+            Value::Array(prompt.comments.iter().map(crate::quote::PromptComment::json).collect())
+        } else if notes.is_empty() {
+            json!([])
+        } else {
+            payload["metadata"]["comments"].clone()
+        },
+    );
     metadata.insert("displayText".into(), text.clone().into());
     metadata.insert("attachments".into(), prompt.attachments.iter().map(crate::prompt::PathAttachment::json).collect());
     // `sessionID` is passed in the URL path only (`packages/protocol/src/groups/session.ts`).

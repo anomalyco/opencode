@@ -33,7 +33,6 @@ struct TaskbarStamp {
     pending: u64,
     running: u64,
     working_jobs: u64,
-    inboxes: u64,
     inbox_state: (u64, u64),
     permission_sent: u64,
     settings: u64,
@@ -88,11 +87,6 @@ impl App {
             }
             for job in self.working_jobs_on(server) {
                 busy_roots.insert(self.root_of(&job.session_id));
-            }
-            for (id, inbox) in Tracked::untracked(&self.inboxes) {
-                if !inbox.items.is_empty() || inbox.compaction.is_some() {
-                    busy_roots.insert(self.root_of(id));
-                }
             }
             for p in pending {
                 if matches!(p, Pending::Permission { .. }) {
@@ -194,7 +188,6 @@ impl App {
             pending: Tracked::version(&self.pending),
             running: Tracked::version(&self.running),
             working_jobs: self.kernel.slots.version(&crate::subagents::WORKING_JOBS),
-            inboxes: Tracked::version(&self.inboxes),
             inbox_state: (
                 Tracked::id(self.sidebar_inbox.state_tracked()),
                 Tracked::version(self.sidebar_inbox.state_tracked()),

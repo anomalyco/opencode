@@ -217,7 +217,7 @@ impl<S> Shown<S> {
     /// Whether the open menu takes focus, as Kobalte's do: not one whose search field keeps it.
     /// A menu under an editing field takes it as any menu does; the field takes it when pressed.
     pub(super) fn holds_focus(&self) -> bool {
-        self.search.as_ref().is_none_or(|x| x.field.is_some())
+        !self.menu.keep_focus && self.search.as_ref().is_none_or(|x| x.field.is_some())
     }
 
     /// The menu at `level`: the root (0), or the submenu open that deep.

@@ -18,7 +18,7 @@ use tokio_util::sync::CancellationToken;
 
 use crate::catalog::{Catalog, Catalogs};
 use crate::client::{check, event_type, subscribe};
-use crate::config_option::{Change, Selection, available_commands, config_options};
+use crate::config_option::{Change, Selection, available_commands, config_options, current_mode, mode_state};
 use crate::connection::{Connection, Responded};
 use crate::error::Failure;
 use crate::paths::fs_resolve;
@@ -218,7 +218,7 @@ impl Sessions {
         cwd: &str,
         mcp_servers: &[Value],
         responded: Responded,
-    ) -> Result<(Arc<Attached>, Vec<Value>), Failure> {
+    ) -> Result<(Arc<Attached>, Vec<Value>, Value), Failure> {
         let mut connected = self.connected.clone();
         let _ = connected.wait_for(|connected| *connected).await;
         let current = self.catalogs.get(cwd).await?;
@@ -245,7 +245,9 @@ impl Sessions {
             self.remove(&attached.id, &attached);
             return Err(error);
         }
-        let options = config_options(&current, &attached.selection());
+        let selection = attached.selection();
+        let options = config_options(&current, &selection);
+        let modes = mode_state(&current, &selection);
         let sessions = self.clone();
         let background = attached.clone();
         tokio::spawn(async move {
@@ -254,7 +256,7 @@ impl Sessions {
                 () = scope.cancelled() => {}
             }
         });
-        Ok((attached, options))
+        Ok((attached, options, modes))
     }
 
     // `changes` starts at the latest catalog, so a reload since `current` still pushes. One loop keeps
@@ -313,6 +315,13 @@ impl Sessions {
             let _ = self.connection.session_update(
                 &attached.id,
                 &json!({ "sessionUpdate": "config_option_update", "configOptions": options }),
+            );
+        }
+        let mode = current_mode(next, &patched);
+        if mode != current_mode(previous, &selection) {
+            let _ = self.connection.session_update(
+                &attached.id,
+                &json!({ "sessionUpdate": "current_mode_update", "currentModeId": mode }),
             );
         }
         if next.commands != previous.commands {
