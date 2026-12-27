@@ -395,8 +395,24 @@ pub(crate) fn files_impl(app: &App, plugin: &str, id: u64) -> Vec<crate::files::
     }).unwrap_or_default()
 }
 
+/// JS-safe `DiffDocument.Version` for custom diffs, including row-key and view-mode state so
+/// `view.Memo` rebuilds `ui.diffView` when files collapse, expand, or switch mode. Omits
+/// `sticky_file` and `rev` so scrolling and hover updates do not invalidate the memo.
 pub(crate) fn stamp_impl(app: &App, plugin: &str, id: u64) -> u64 {
-    with_owned_entry(app, plugin, id, |e| e.stamp).unwrap_or(0)
+    use std::hash::{Hash, Hasher};
+    with_owned_entry(app, plugin, id, |e| {
+        let mut h = std::hash::DefaultHasher::new();
+        (
+            e.stamp,
+            e.diffs.keys_rev(),
+            e.diffs.mode() == DiffMode::Split,
+            e.diffs.expand_mode() == ExpandMode::Expand,
+            e.diffs.only(),
+        )
+            .hash(&mut h);
+        (h.finish() >> 11).max(1)
+    })
+    .unwrap_or(0)
 }
 
 pub(crate) fn active_path_impl(app: &App, plugin: &str, id: u64) -> Option<String> {
