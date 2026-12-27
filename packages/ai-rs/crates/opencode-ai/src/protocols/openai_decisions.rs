@@ -16,10 +16,10 @@ use crate::media::decision::{
     DecisionQuestion, DecisionRequest, DecisionResponse, ScoreProbability,
 };
 use crate::protocols::shared::{
-    media_reference, merge_json_records, subtract_tokens, sum_tokens, total_tokens,
-    validate_probability,
+    media_reference, merge_json_records, reported_billing, subtract_tokens, sum_tokens,
+    total_tokens, validate_probability,
 };
-use crate::schema::events::{Usage, UsageCost, UsageCostSource};
+use crate::schema::events::Usage;
 use crate::schema::media::MediaKind;
 use crate::schema::options::NativeOptions;
 
@@ -392,14 +392,7 @@ fn map_responses_usage(raw: &Map<String, Value>, metadata_key: &str) -> Usage {
         cache_write_input_tokens: cache_write,
         reasoning_tokens: reasoning,
         total_tokens: total_tokens(input_tokens, output_tokens, reported_total),
-        cost: raw
-            .get("cost")
-            .and_then(Value::as_f64)
-            .filter(|v| v.is_finite() && *v >= 0.0)
-            .map(|usd| UsageCost {
-                usd,
-                source: UsageCostSource::Provider,
-            }),
+        cost: reported_billing(raw, &[]),
         native: Some(native),
         ..Default::default()
     }

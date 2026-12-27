@@ -1,5 +1,6 @@
 //! Incremental UTF-8 + Server-Sent Events (SSE) parser mirroring `packages/ai/src/route/framing.ts`.
 
+use std::borrow::Cow;
 use std::collections::VecDeque;
 use std::pin::Pin;
 use std::task::{Context, Poll};
@@ -14,7 +15,7 @@ const UTF8_BOM: [u8; 3] = [0xEF, 0xBB, 0xBF];
 /// One parsed SSE event.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SseEvent {
-    pub event: String,
+    pub event: Cow<'static, str>,
     pub data: String,
     pub id: Option<String>,
 }
@@ -312,7 +313,7 @@ impl SseDecoder {
             return;
         }
 
-        let event = event_name.unwrap_or_else(|| "message".to_owned());
+        let event = event_name.map_or(Cow::Borrowed("message"), Cow::Owned);
         emit(SseEvent {
             event,
             data,

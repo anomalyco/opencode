@@ -23,7 +23,7 @@ mod scroll;
 
 pub use filtered::{filtered_files_view, filtered_files_view_with_pick};
 pub use scroll::{attach_tree_width, page_tree, tree_scroll, tree_scroll_tls_bytes, tree_width_bits, tree_width_generation};
-pub(crate) use scroll::retain_tree_state;
+pub(crate) use scroll::{retain_tree_state, sync_tree_reveal};
 
 const TREE_ROW_H: f32 = chrome::ROW_H;
 
@@ -449,6 +449,7 @@ fn workspace_tree_view_inner(
     session_id: &str,
     args: TreeViewArgs<'_>,
 ) -> El {
+    scroll::mark_tree_reveal_ready("files-tree", session_id, |path| args.ws.tree.contains(path));
     let PreparedTree { visible_indices, version, sibling_pos } = prepare_tree_view(args.ws);
     let idx_keys = Rc::clone(&visible_indices);
     let state = TreeRowState {

@@ -140,7 +140,7 @@ pub(super) fn prepare_open_drawn(
                 .map(str::to_owned)
         })
         .flatten();
-    let focus_target = (!field_takes_keys).then(|| {
+    let focus_target = (!field_takes_keys && !menu.keep_focus).then(|| {
         let lit = active
             .filter(|_| modality == focus::Modality::Keyboard)
             .and_then(|n| key_at(&menu, n));
@@ -494,7 +494,9 @@ pub(super) fn begin_open_drawn(
     // The search field takes the keys while it's open, as Desktop's does once it opens; any
     // other menu takes focus itself.
     s.init_open_fields(field_takes_keys, plan.remembered.take());
-    s.on_focus_taken();
+    if !plan.menu.keep_focus {
+        s.on_focus_taken();
+    }
     if let Some((key, ring)) = plan.focus_target.take() {
         tx.focus(key, ring);
     }

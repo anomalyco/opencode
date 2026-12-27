@@ -15,7 +15,7 @@ use crate::capabilities::{self, CHILD_SESSION_UPDATES, Capabilities};
 use crate::catalog::Catalogs;
 use crate::child;
 use crate::client::{check, decode_session_id, is_declared};
-use crate::config_option::{config_options, resolve_change};
+use crate::config_option::{config_options, mode_state, resolve_change};
 use crate::connection::{Connection, Responded};
 use crate::directories;
 use crate::error::Failure;
@@ -115,9 +115,9 @@ impl Service {
                 })
                 .await,
         )?;
-        let (attached, options) = self.sessions.attach(&created, &setup.cwd, &mcp_servers, responded).await?;
+        let (attached, options, modes) = self.sessions.attach(&created, &setup.cwd, &mcp_servers, responded).await?;
         lock(&self.unprompted).insert(attached.id.clone());
-        Ok(json!({ "sessionId": attached.id, "configOptions": options }))
+        Ok(json!({ "sessionId": attached.id, "configOptions": options, "modes": modes }))
     }
 
     pub async fn load_session(&self, setup: Setup, responded: Responded) -> Result<Value, Failure> {
@@ -125,16 +125,16 @@ impl Service {
         let mcp_servers = supported_mcp_servers(&setup.mcp_servers)?;
         let session = self.get_session(&setup.session_id, &setup.cwd).await?;
         directories::activate(&self.client, &session, &directories).await?;
-        let (attached, _) =
+        let (attached, _, _) =
             self.sessions.attach(&session, &session.location.directory.0, &mcp_servers, responded).await?;
         let capabilities = *lock(&self.capabilities);
         let loaded = async {
             replay::history(&self.client, &self.connection, &attached, &capabilities).await?;
-            self.current_options(&attached).await
+            self.current_state(&attached).await
         }
         .await;
         match loaded {
-            Ok(options) => Ok(json!({ "configOptions": options })),
+            Ok((options, modes)) => Ok(json!({ "configOptions": options, "modes": modes })),
             Err(failure) => {
                 self.sessions.release(&attached);
                 Err(failure)
@@ -203,9 +203,9 @@ impl Service {
         let mcp_servers = supported_mcp_servers(&setup.mcp_servers)?;
         let session = self.get_session(&setup.session_id, &setup.cwd).await?;
         directories::activate(&self.client, &session, &directories).await?;
-        let (_, options) =
+        let (_, options, modes) =
             self.sessions.attach(&session, &session.location.directory.0, &mcp_servers, responded).await?;
-        Ok(json!({ "configOptions": options }))
+        Ok(json!({ "configOptions": options, "modes": modes }))
     }
 
     pub async fn close_session(&self, session_id: &str) -> Result<Value, Failure> {
@@ -256,9 +256,9 @@ impl Service {
             check(self.client.session_fork(&SessionForkInput { session_id: session.id.clone(), before: None }).await)?;
         // Forks inherit the source's grants; replace them with this request's.
         directories::activate(&self.client, &forked, &directories).await?;
-        let (attached, options) =
+        let (attached, options, modes) =
             self.sessions.attach(&forked, &forked.location.directory.0, &mcp_servers, responded).await?;
-        Ok(json!({ "sessionId": attached.id, "configOptions": options }))
+        Ok(json!({ "sessionId": attached.id, "configOptions": options, "modes": modes }))
     }
 
     pub async fn set_config_option(&self, session_id: &str, config_id: &str, value: &Value) -> Result<Value, Failure> {
@@ -297,6 +297,12 @@ impl Service {
 
     async fn current_options(&self, attached: &Attached) -> Result<Vec<Value>, Failure> {
         Ok(config_options(&self.catalogs.get(&attached.cwd).await?, &attached.selection()))
+    }
+
+    async fn current_state(&self, attached: &Attached) -> Result<(Vec<Value>, Value), Failure> {
+        let catalog = self.catalogs.get(&attached.cwd).await?;
+        let selection = attached.selection();
+        Ok((config_options(&catalog, &selection), mode_state(&catalog, &selection)))
     }
 
     async fn with_reload(&self, attached: &Arc<Attached>, config_id: &str, value: &str) -> Result<(), Failure> {

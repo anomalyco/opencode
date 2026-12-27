@@ -117,12 +117,14 @@ async function execute(input: RunCommandInput, prepared: Prepared, endpoint: End
     return undefined
   })
   if (!target) return
+  // A fork is a new session, so it takes an explicit title and archive flag; a plain resume keeps its own.
+  const fresh = !target.resume || input.fork
   const title =
-    !target.resume && input.title !== undefined
+    fresh && input.title !== undefined
       ? input.title || prepared.message.slice(0, 50) + (prepared.message.length > 50 ? "..." : "")
       : undefined
   // Archive before the first prompt is admitted, so the run never reaches an inbox as working or finished.
-  const archived = input.archived && (!target.resume || input.fork) ? true : undefined
+  const archived = input.archived && fresh ? true : undefined
   if (title !== undefined || archived) {
     await client.session.update({ sessionID: target.session.id, title, archived })
   }

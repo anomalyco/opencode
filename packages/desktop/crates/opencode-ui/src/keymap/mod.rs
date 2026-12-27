@@ -333,11 +333,11 @@ fn table() -> Vec<Binding> {
         hidden(Tab9, "tab.9", key!("rune.command.tab.goTo"), Navigation, on("mod+9")),
         row(GoBack, "common.goBack", key!("common.goBack"), General, on("mod+[")),
         row(GoForward, "common.goForward", key!("common.goForward"), General, on("mod+]")),
-        // The timeline's search (`timeline/search-controller.ts:189-196`); its next and previous
-        // match are the bar's buttons in Desktop, not commands.
+        // The timeline's search (`timeline/search-controller.ts:189-196`); list next and previous
+        // match so Settings › Shortcuts lets users see, unbind, or replace them.
         row(Find, "session.search", key!("session.search.placeholder"), Session, on("mod+f")),
-        unlisted(FindNext, "session.find.next", key!("ui.fileSearch.nextMatch"), Session, on("mod+g")),
-        unlisted(FindPrev, "session.find.previous", key!("ui.fileSearch.previousMatch"), Session, on("mod+shift+g")),
+        row(FindNext, "session.find.next", key!("ui.fileSearch.nextMatch"), Session, on("mod+g")),
+        row(FindPrev, "session.find.previous", key!("ui.fileSearch.previousMatch"), Session, on("mod+shift+g")),
         scoped(Background, "session.background", key!("command.session.background"), Session, on("ctrl+b")),
         scoped(Rename, "session.rename", key!("command.session.rename"), Session, on("ctrl+r")),
         // `use-session-commands.tsx` `session.archive` (opencode#65428), which hides until reply here.

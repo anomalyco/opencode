@@ -363,8 +363,11 @@ const anthropicMessages: Protocol = (model, support) => {
 
 const minimaxMessages: Protocol = (model, support) => {
   if (/minimax[-.]?m2(?:[.-]|$)/i.test(modelID(model))) return []
-  const configurable = support.type === "toggle" || (support.type === "effort" && support.values === undefined)
-  if (!configurable) return []
+  if (support.type === "effort" && support.values !== undefined)
+    return efforts(support.values, (effort) =>
+      effort === "none" ? thinking("disabled") : { settings: { ...thinking("adaptive").settings, effort } },
+    )
+  if (support.type !== "toggle" && support.type !== "effort") return []
   return toggle(thinking("disabled"), thinking("adaptive"))
 }
 

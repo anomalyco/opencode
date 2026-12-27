@@ -120,9 +120,8 @@ pub(crate) fn active_zoom(user_zoom: f32) -> f32 {
 /// points over the zoom at its scale times the zoom (`Cx::zoom`), as Chromium folds a page zoom
 /// into the device scale, so every size, border, icon and motion is the zoomed one.
 pub fn app(s: &App, cx: &mut Cx<App>) -> El {
-    s.bump_view_runs();
-    s.set_active_renderer(cx.renderer_kind());
-    s.set_render_tier(cx.render_tier());
+    s.bump_view_runs(); crate::plugin_host::ui::panel_scroll::note_media_scroll_commit(s);
+    crate::text_rendering::note_renderer(s, cx.renderer_kind(), cx.render_tier());
     rune::Tracked::untracked(&s.plugins).shared.images.borrow().sync_frame(s.view_runs());
     let a11y_active = cx.a11y_active();
     crate::terminal::split::set_a11y_active(s, a11y_active);
@@ -135,7 +134,7 @@ pub fn app(s: &App, cx: &mut Cx<App>) -> El {
     let system_reduced = cx.system_reduced_motion();
     s.appearance_state.motion.note_system(system_reduced);
     let reduced = s.effective_reduced_motion(system_reduced);
-    crate::appearance::note_reduced_motion(reduced);
+    crate::appearance::note_reduced_motion(reduced); if !rune::is_headless() { opencode_i18n::date::set_24_hour(cx.system_hour_cycle().is_24_hour()); }
     let p = &sync_window_palette(s, cx);
     session_view::knobs::sync_tables(&s.diag.knobs);
     // Pages draw in the app's scheme; use `Pixels` on unsettled CPU frames and software OSR when settled.
@@ -143,7 +142,7 @@ pub fn app(s: &App, cx: &mut Cx<App>) -> El {
     browser_host.set_color_scheme(s.dark(cx));
     browser_host.set_render_tier(cx.render_tier(), cx.renderer_kind().is_cpu());
     // Sync pointer state before measuring narrow mode so touch detection reflects this frame.
-    let touch = cx.touch_controls();
+    let touch = cx.touch_controls() && !opencode_ui::style::any_pointer_fine();
     session_view::style::set_pointer(cx.hover_none(), touch);
     // Desktop's `(max-width: 767px)`: desktop reads only `"zoom"` width clamped at 768 pt (zero
     // height subscription so short desktop windows never rebuild per pixel). Web touch viewports
@@ -165,7 +164,7 @@ pub fn app(s: &App, cx: &mut Cx<App>) -> El {
     };
     let narrow = measured && s.fixture_run.stage.is_none();
     if was_narrow != narrow {
-        composer::note_editor_scroll_narrow_flip(s);
+        composer::note_editor_scroll_narrow_flip(s); crate::plugin_host::ui::panel_scroll::note_media_scroll_narrow_flip(s);
         let reading = narrow.then(|| s.active_session_id()).flatten()
             .filter(|id| !s.timeline_fx.ends.due(id) && s.displayed_session(id) == Some(*id) && !s.settings_open())
             .and_then(|id| s.timeline_fx.ends.recall.place(id).map(|(key, y)| (id.to_owned(), key, y)));
@@ -292,10 +291,7 @@ pub fn app(s: &App, cx: &mut Cx<App>) -> El {
         })
         .on_key_up(|s: &mut App, ev, tx| crate::dictation::key_up(s, ev, tx))
         .on_paste_content(|s: &mut App, content, tx| {
-            if crate::terminal::paste_focused_terminal(s, content, tx) {
-                return;
-            }
-            crate::type_to_compose::paste_content(s, content, tx);
+            if !crate::terminal::paste_focused_terminal(s, content, tx) { crate::type_to_compose::paste_content(s, content, tx); }
         })
         .on_window_focus(|s: &mut App, focused, tx| {
             let epoch_before = rune::tracked::current_mutation_epoch();
@@ -373,7 +369,11 @@ pub fn app(s: &App, cx: &mut Cx<App>) -> El {
     root
         // A text field's menu shows and flips Settings › General › Spellcheck (`spellcheck.ts`), and picks dictionaries off macOS.
         .on_spellcheck(s.settings.spellcheck, |s: &mut App, on, _| s.change_settings(|x| x.spellcheck = on))
-        .on_spellcheck_languages(|s: &mut App, tags, _| s.change_settings(|x| x.spellcheck_languages = tags))
+        .on_spellcheck_languages(|s: &mut App, tags, _| {
+            let empty = tags.is_empty();
+            s.change_settings(|x| x.spellcheck_languages = tags);
+            if empty { crate::language::apply_spellcheck_languages(&[]); }
+        })
         .w_full().h_full().center()
         // Hovers land and leave at once, like Desktop.
         .hover_motion_within(INSTANT, INSTANT)

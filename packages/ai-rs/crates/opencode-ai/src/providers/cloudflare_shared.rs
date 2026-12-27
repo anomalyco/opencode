@@ -16,20 +16,7 @@ pub const WORKERS_AI_AUTH_ENV_VARS: &[&str] = &[
 
 /// Percent-encode a single URL path segment (matching JS `encodeURIComponent`).
 pub fn encode_path_segment(segment: &str) -> String {
-    let mut out = String::with_capacity(segment.len());
-    for byte in segment.bytes() {
-        let safe = byte.is_ascii_alphanumeric()
-            || matches!(
-                byte,
-                b'-' | b'_' | b'.' | b'!' | b'~' | b'*' | b'\'' | b'(' | b')'
-            );
-        if safe {
-            out.push(byte as char);
-        } else {
-            out.push_str(&format!("%{byte:02X}"));
-        }
-    }
-    out
+    crate::protocols::shared::encode_uri_component(segment)
 }
 
 /// Derive the OpenAI-compatible `/ai/v1` base URL from `base_url` or `account_id`.

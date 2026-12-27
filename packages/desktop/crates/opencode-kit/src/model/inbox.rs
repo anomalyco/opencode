@@ -138,6 +138,16 @@ pub fn inbox_payload(id: &str) -> Option<Value> {
     inbox_payload_store().lock().unwrap_or_else(std::sync::PoisonError::into_inner).get(id).cloned()
 }
 
+/// Records the raw admission payload of inbox item `id`, as the server holds it.
+pub fn set_inbox_payload(id: &str, payload: Value) {
+    if id.is_empty() {
+        return;
+    }
+    let mut store = inbox_payload_store().lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    store.insert(id.to_owned(), payload);
+    INBOX_PAYLOAD_COUNT.store(store.len(), Ordering::Release);
+}
+
 /// Drops the raw admission payload once a queued/steered prompt is delivered to the transcript:
 /// delivered `Message::User` reuses the inbox item's id, so `retain_user_messages` would otherwise
 /// pin its raw JSON (including inline base64 attachments) for the transcript's entire lifetime.
