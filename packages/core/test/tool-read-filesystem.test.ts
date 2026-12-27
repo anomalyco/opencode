@@ -21,6 +21,24 @@ const fixture = Effect.gen(function* () {
   return { environment: Environment.makeFiles(Environment.makeLocalDriver(spawner)), files, directory }
 })
 const absolute = (value: string) => AbsolutePath.make(value)
+// A 16-bit stereo 48 kHz PCM WAV with `frames` silent frames.
+const wave = (frames: number) => {
+  const data = frames * 4
+  const bytes = Buffer.alloc(44 + data)
+  bytes.write("RIFF", 0, "ascii")
+  bytes.writeUInt32LE(36 + data, 4)
+  bytes.write("WAVEfmt ", 8, "ascii")
+  bytes.writeUInt32LE(16, 16)
+  bytes.writeUInt16LE(1, 20)
+  bytes.writeUInt16LE(2, 22)
+  bytes.writeUInt32LE(48_000, 24)
+  bytes.writeUInt32LE(192_000, 28)
+  bytes.writeUInt16LE(4, 32)
+  bytes.writeUInt16LE(16, 34)
+  bytes.write("data", 36, "ascii")
+  bytes.writeUInt32LE(data, 40)
+  return new Uint8Array(bytes)
+}
 
 const synthetic = (size: number, slice: (offset: number, length: number) => Uint8Array, maximum = Infinity) => {
   const calls: { readonly offset: number; readonly length: number }[] = []
@@ -811,6 +829,31 @@ describe("ReadToolFileSystem", () => {
       expect(error.message).toBe(
         `Media exceeds ${ReadToolFileSystem.MAX_MEDIA_INGEST_BYTES} byte ingestion limit: oversized.png`,
       )
+    }),
+  )
+
+  it.effect("rejects a WAV file with no audio frames", () =>
+    Effect.gen(function* () {
+      const { environment, files, directory } = yield* fixture
+      const file = path.join(directory, "empty.wav")
+      yield* files.writeFile(file, wave(0))
+
+      const error = yield* ReadToolFileSystem.read(environment, absolute(file), "empty.wav").pipe(Effect.flip)
+
+      expect(error).toBeInstanceOf(ReadToolFileSystem.EmptyMediaError)
+      expect(error.message).toBe("Audio file contains no audio data: empty.wav")
+    }),
+  )
+
+  it.effect("reads a WAV file with audio frames as media", () =>
+    Effect.gen(function* () {
+      const { environment, files, directory } = yield* fixture
+      const file = path.join(directory, "tone.wav")
+      yield* files.writeFile(file, wave(4))
+
+      const result = yield* ReadToolFileSystem.read(environment, absolute(file), "tone.wav")
+
+      expect(result.type === "media" && result.mime).toBe("audio/wav")
     }),
   )
 
