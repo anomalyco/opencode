@@ -1,4 +1,5 @@
 import { Agent } from "@opencode/schema/agent"
+import { Form } from "@opencode/schema/form"
 import { Location } from "@opencode/schema/location"
 import { Permission } from "@opencode/schema/permission"
 import { PermissionSaved } from "@opencode/schema/permission-saved"
@@ -8,6 +9,7 @@ import { Context, Schema } from "effect"
 import { HttpApiEndpoint, HttpApiGroup, HttpApiMiddleware, HttpApiSchema, OpenApi } from "effect/http-api"
 import {
   ConflictError,
+  InvalidRequestError,
   LocationNotFoundError,
   PermissionNotFoundError,
   PermissionSavedNotFoundError,
@@ -148,9 +150,15 @@ export const makePermissionGroup = <
         payload: Schema.Struct({
           decision: Permission.Reply,
           message: Schema.String.pipe(Schema.optional),
+          experimental: Schema.Struct({
+            answer: Form.Answer.pipe(Schema.optional).annotate({
+              description:
+                "Experimental: may change without compatibility guarantees. Values for the request's experimental.edit.fields. Only with decision once.",
+            }),
+          }).pipe(Schema.optional),
         }),
         success: HttpApiSchema.NoContent,
-        error: [SessionNotFoundError, PermissionNotFoundError],
+        error: [SessionNotFoundError, PermissionNotFoundError, InvalidRequestError],
       })
         .middleware(sessionLocationMiddleware)
         .annotateMerge(

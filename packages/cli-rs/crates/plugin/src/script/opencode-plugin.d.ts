@@ -1483,6 +1483,7 @@ declare module "opencode:plugin" {
       console_watches?: boolean
       model_promotions?: boolean
       model_speeds?: boolean
+      permission_edit?: boolean
       full_codemode?: boolean
       codemode_repl?: boolean
       codemode_agents?: boolean
@@ -2817,7 +2818,16 @@ declare module "opencode:plugin" {
     metadata?: Record<string, unknown>
     source?: PermissionSource
     message?: string
+    experimental?: PermissionRequestExperimental1
   }>
+
+  export type PermissionEdit = {
+    fields: FormFields
+  }
+
+  export type PermissionEdit1 = {
+    fields: FormFields1
+  }
 
   export type PermissionEffect = "allow" | "deny" | "ask"
 
@@ -2840,6 +2850,15 @@ declare module "opencode:plugin" {
     metadata?: Record<string, unknown>
     source?: PermissionSource
     message?: string
+    experimental?: PermissionRequestExperimental
+  }
+
+  export type PermissionRequestExperimental = {
+    edit?: PermissionEdit
+  }
+
+  export type PermissionRequestExperimental1 = {
+    edit?: PermissionEdit1
   }
 
   export type PermissionRule = {
@@ -5723,6 +5742,9 @@ declare module "opencode:plugin" {
         requestID: string
         decision: PermissionReply
         message?: string | null
+        experimental?: {
+          answer?: FormAnswer | null
+        } | null
       }) => Promise<void>
       request: {
         list: (input?: {

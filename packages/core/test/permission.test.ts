@@ -41,23 +41,25 @@ const current = Layer.succeed(
   Location.Service.of(location({ directory: AbsolutePath.make("/project") })),
 )
 const configTest = Config.testLayer()
-const it = testEffect(
-  Layer.merge(
-    AppNodeBuilder.build(
-      LayerNode.group([
-        Database.node,
-        Bus.node,
-        SessionStore.node,
-        PermissionSaved.node,
-        Agent.node,
-        PluginHooks.node,
-        Permission.node,
-      ]),
-      [Location.node.replace(current), Config.node.replace(configTest)],
-    ),
-    configTest,
+const base = Layer.merge(
+  AppNodeBuilder.build(
+    LayerNode.group([
+      Database.node,
+      Bus.node,
+      SessionStore.node,
+      PermissionSaved.node,
+      Agent.node,
+      PluginHooks.node,
+      Permission.node,
+    ]),
+    [Location.node.replace(current), Config.node.replace(configTest)],
   ),
+  configTest,
 )
+
+const it = testEffect(base)
+const edit = testEffect(base.pipe(Layer.provide(Layer.succeed(Flag.Overrides, "permission_edit"))))
+const disabled = testEffect(base.pipe(Layer.provide(Layer.succeed(Flag.Overrides, "-permission_edit"))))
 
 const decodeConfig = Schema.decodeUnknownSync(Info)
 const setPolicies = (...policies: ConfigPolicy.Info[]) =>
@@ -117,7 +119,7 @@ function assertion(input: Partial<Permission.AssertInput> = {}) {
   } satisfies Permission.AssertInput
 }
 
-function waitForRequest(input: Partial<Permission.AssertInput> = {}) {
+function waitForRequest(input: Partial<Permission.AssertInput> = {}, fields?: Permission.EditableInput["fields"]) {
   return Effect.gen(function* () {
     const value = assertion(input)
     const service = yield* Permission.Service
@@ -129,7 +131,9 @@ function waitForRequest(input: Partial<Permission.AssertInput> = {}) {
       return request.id === value.id ? Deferred.succeed(asked, request).pipe(Effect.asVoid) : Effect.void
     })
     yield* Effect.addFinalizer(() => unsubscribe)
-    const fiber = yield* service.assert(value).pipe(Effect.forkScoped)
+    const fiber = yield* (
+      fields ? service.assertEditable({ ...value, fields }) : service.assert(value).pipe(Effect.as(undefined))
+    ).pipe(Effect.forkScoped)
     const request = yield* Deferred.await(asked)
     return { service, fiber, request }
   })
@@ -1838,6 +1842,84 @@ describe("Permission path rules", () => {
       expect((yield* askOnce({ resources: ["ask.txt"] }))?.resources).toEqual(["ask.txt"])
       yield* setPolicies(...deny("read:C:/project/*", "read:*/project/*"))
       yield* check("read", "allow", "\\a", "/a", "C:/a", "C:\\a", "D:secret.json", "C:secret.json")
+    }),
+  )
+})
+
+describe("editable permission requests", () => {
+  const fields = [
+    { key: "count", type: "integer", minimum: 1, default: 3, required: true },
+    { key: "notify", type: "boolean", default: false },
+  ] as const
+  const answer = { count: 1, notify: false }
+
+  edit.effect("keeps invalid replies pending and returns the entire corrected answer", () =>
+    Effect.gen(function* () {
+      yield* setup()
+      const { request, service, fiber } = yield* waitForRequest({}, fields)
+      expect(request.experimental?.edit?.fields).toEqual(fields)
+      const requestID = request.id
+      const invalid: Omit<Permission.ReplyInput, "requestID">[] = [
+        { reply: "always", answer },
+        { reply: "reject", answer },
+        { reply: "once", answer: { count: 0 } },
+        { reply: "once", answer: {} },
+      ]
+      for (const input of invalid) {
+        const error = yield* service.reply({ requestID, ...input }).pipe(Effect.flip)
+        expect(error).toBeInstanceOf(Permission.InvalidReplyError)
+        expect(yield* service.get(requestID)).toEqual(request)
+      }
+      yield* service.reply({ requestID, reply: "once", answer })
+      expect(yield* Fiber.join(fiber)).toEqual(answer)
+      expect(yield* service.get(requestID)).toBeUndefined()
+    }),
+  )
+
+  edit.effect("returns no answer for untouched, unchanged, always and rule-allowed calls", () =>
+    Effect.gen(function* () {
+      yield* setup()
+      for (const input of [
+        { reply: "once" },
+        { reply: "once", answer: { count: 3, notify: false } },
+        { reply: "always" },
+      ] as const) {
+        const { service, request, fiber } = yield* waitForRequest({}, fields)
+        yield* service.reply({ requestID: request.id, ...input })
+        expect(yield* Fiber.join(fiber)).toBeUndefined()
+      }
+      yield* setRules([{ action: "read", resource: "*", effect: "allow" }])
+      const service = yield* Permission.Service
+      expect(yield* service.assertEditable({ ...assertion(), fields })).toBeUndefined()
+    }),
+  )
+
+  edit.effect("does not offer edits on ordinary, empty, invalid or nested calls", () =>
+    Effect.gen(function* () {
+      yield* setup()
+      const service = yield* Permission.Service
+      const source = { type: "tool", messageID: "msg_test", id: "call_child" } as const
+      yield* service.nested(Tool.CallID.make(source.id), Tool.CallID.make("call_parent"))
+      for (const item of [undefined, [], [fields[0], fields[0]], fields] as const) {
+        const { request, fiber } = yield* waitForRequest(item === fields ? { source } : {}, item)
+        expect(request.experimental).toBeUndefined()
+        const requestID = request.id
+        const error = yield* service.reply({ requestID, reply: "once", answer }).pipe(Effect.flip)
+        expect(error).toBeInstanceOf(Permission.InvalidReplyError)
+        expect(yield* service.get(requestID)).toEqual(request)
+        yield* service.reply({ requestID, reply: "once" })
+        expect(yield* Fiber.join(fiber)).toBeUndefined()
+      }
+    }),
+  )
+
+  disabled.effect("omits edits when permission_edit is disabled", () =>
+    Effect.gen(function* () {
+      yield* setup()
+      const { request, service, fiber } = yield* waitForRequest({}, fields)
+      expect(request.experimental).toBeUndefined()
+      yield* service.reply({ requestID: request.id, reply: "once" })
+      expect(yield* Fiber.join(fiber)).toBeUndefined()
     }),
   )
 })

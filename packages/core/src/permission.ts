@@ -11,6 +11,7 @@ import { Config } from "./config.js"
 import { Environment } from "./environment/index.js"
 import { EnvironmentPath } from "./environment/path.js"
 import { Flag } from "./flag.js"
+import { Form } from "./form.js"
 import { Location } from "./location.js"
 import { Machines } from "./machine/machines.js"
 import { ManagedPolicy } from "./managed-policy.js"
@@ -21,6 +22,7 @@ import { SessionEvent } from "./session/event.js"
 import { InteractionSettlement } from "./session/interaction-settlement.js"
 import { SessionSchema } from "./session/schema.js"
 import { SessionStore } from "./session/store.js"
+import { PermissionEdit } from "./permission/edit.js"
 import { PermissionPolicy } from "./permission/policy.js"
 import { PermissionSaved } from "./permission/saved.js"
 import { PluginHooks } from "./plugin/hooks.js"
@@ -43,9 +45,13 @@ export type Request = typeof Request.Type
 export const Reply = Permission.Reply
 export type Reply = typeof Reply.Type
 
-export interface AssertInput extends Omit<Request, "id" | "message"> {
+export interface AssertInput extends Omit<Request, "id" | "message" | "experimental"> {
   readonly id?: ID
   readonly agent?: Agent.ID
+}
+
+export interface EditableInput extends AssertInput {
+  readonly fields: ReadonlyArray<Form.Field>
 }
 
 export type Aliases = Readonly<Record<string, readonly string[]>>
@@ -67,6 +73,7 @@ export const invocation = (context: Pick<Tool.Context, "sessionID" | "agent" | "
 export interface ReplyInput {
   readonly requestID: ID
   readonly reply: Reply
+  readonly answer?: Form.Answer
   readonly message?: string
 }
 
@@ -111,6 +118,11 @@ export class BlockedError extends Schema.TaggedError<BlockedError>()("Permission
     return this.reason ?? `Permission denied: ${this.permission}`
   }
 }
+
+export class InvalidReplyError extends Schema.TaggedError<InvalidReplyError>()("Permission.InvalidReplyError", {
+  requestID: ID,
+  message: Schema.String,
+}) {}
 
 export class NotFoundError extends Schema.TaggedError<NotFoundError>()("Permission.NotFoundError", {
   requestID: ID,
@@ -185,6 +197,11 @@ export interface Interface {
     input: AssertInput,
     options?: AssertOptions,
   ) => Effect.Effect<void, Error | SessionErrors.NotFoundError>
+  /** Returns the full validated answer only when the user changed a value before allowing once. */
+  readonly assertEditable: (
+    input: EditableInput,
+    options?: AssertOptions,
+  ) => Effect.Effect<Form.Answer | undefined, Error | SessionErrors.NotFoundError>
   /** Fails only when the rules deny the request; never asks the user. */
   readonly assertNotDenied: (
     input: AssertInput,
@@ -192,7 +209,7 @@ export interface Interface {
   ) => Effect.Effect<void, BlockedError | SessionErrors.NotFoundError>
   /** True only when the rules already allow the request; never asks the user. */
   readonly allows: (input: AssertInput, options?: AssertOptions) => Effect.Effect<boolean, SessionErrors.NotFoundError>
-  readonly reply: (input: ReplyInput) => Effect.Effect<void, NotFoundError>
+  readonly reply: (input: ReplyInput) => Effect.Effect<void, NotFoundError | InvalidReplyError>
   readonly get: (id: ID) => Effect.Effect<Request | undefined>
   readonly forSession: (sessionID: SessionSchema.ID) => Effect.Effect<ReadonlyArray<Request>>
   readonly list: () => Effect.Effect<ReadonlyArray<Request>>
@@ -210,7 +227,7 @@ interface Pending {
   readonly agent?: Agent.ID
   readonly save?: readonly string[]
   readonly aliases?: PermissionPolicy.EvaluateOptions["aliases"]
-  readonly deferred: Deferred.Deferred<void, DeclinedError | CancelledError | CorrectedError>
+  readonly deferred: Deferred.Deferred<Form.Answer | undefined, DeclinedError | CancelledError | CorrectedError>
 }
 
 const layer = Layer.effect(
@@ -360,7 +377,14 @@ const layer = Layer.effect(
     function request(
       input: AssertInput,
       result: { readonly message?: string; readonly required?: boolean; readonly save?: readonly string[] },
+      fields: ReadonlyArray<Form.Field> = [],
     ): Request {
+      const editable =
+        fields.length > 0 &&
+        flags.current().permission_edit.enabled &&
+        (!input.source || !parents.has(input.source.id)) &&
+        Schema.is(Form.Fields)(fields) &&
+        Form.validateFields(fields) === undefined
       const base = input.metadata && withoutUndefined(input.metadata)
       const metadata = result.required ? { ...base, required: true } : base
       return {
@@ -372,6 +396,7 @@ const layer = Layer.effect(
         metadata,
         source: row(input.source),
         message: result.message,
+        ...(editable && { experimental: { edit: { fields } } }),
       }
     }
 
@@ -383,7 +408,10 @@ const layer = Layer.effect(
     ) =>
       Effect.uninterruptible(
         Effect.gen(function* () {
-          const deferred = yield* Deferred.make<void, DeclinedError | CancelledError | CorrectedError>()
+          const deferred = yield* Deferred.make<
+            Form.Answer | undefined,
+            DeclinedError | CancelledError | CorrectedError
+          >()
           const item = { request, agent, save, aliases, deferred }
           if (closed) {
             yield* Deferred.fail(deferred, new CancelledError())
@@ -406,32 +434,36 @@ const layer = Layer.effect(
       return { id: value.id, effect: result.effect }
     })
 
-    const assert = Effect.fn("Permission.assert")((input: AssertInput, assertOptions?: AssertOptions) =>
-      Effect.gen(function* () {
-        // A running step still borrows this Location after reload. Only creating a prompt needs an open Location.
-        const result = yield* evaluateInput(input, assertOptions)
-        return yield* Effect.uninterruptibleMask((restore) =>
-          Effect.gen(function* () {
-            if (result.effect === "deny") return yield* blocked(input, result)
-            if (result.effect === "allow") return
-            const item = yield* create(request(input, result), input.agent, input.save, result.aliases).pipe(
-              // Internal callers never supply a request ID, so a duplicate is a defect here, not caller input.
-              Effect.catchTag("Permission.AlreadyExistsError", (error) => Effect.die(error)),
-            )
-            return yield* restore(Deferred.await(item.deferred)).pipe(
-              // Raise defects so tool mapError handlers can't turn a stop into a regular tool result.
-              // SessionModelRequest recovers them. Corrections stay typed so the model gets the feedback.
-              Effect.catchTag(["Permission.DeclinedError", "Permission.CancelledError"], Effect.die),
-              Effect.ensuring(
-                Effect.sync(() => {
-                  pending.delete(item.request.id)
-                }),
-              ),
-            )
-          }),
-        )
-      }),
+    const check = Effect.fn("Permission.assert")(
+      (input: AssertInput, fields: ReadonlyArray<Form.Field>, assertOptions?: AssertOptions) =>
+        Effect.gen(function* () {
+          // A running step still borrows this Location after reload. Only creating a prompt needs an open Location.
+          const result = yield* evaluateInput(input, assertOptions)
+          return yield* Effect.uninterruptibleMask((restore) =>
+            Effect.gen(function* () {
+              if (result.effect === "deny") return yield* blocked(input, result)
+              if (result.effect === "allow") return
+              const item = yield* create(request(input, result, fields), input.agent, input.save, result.aliases).pipe(
+                // Internal callers never supply a request ID, so a duplicate is a defect here, not caller input.
+                Effect.catchTag("Permission.AlreadyExistsError", (error) => Effect.die(error)),
+              )
+              return yield* restore(Deferred.await(item.deferred)).pipe(
+                // Raise defects so tool mapError handlers can't turn a stop into a regular tool result.
+                // SessionModelRequest recovers them. Corrections stay typed so the model gets the feedback.
+                Effect.catchTag(["Permission.DeclinedError", "Permission.CancelledError"], Effect.die),
+                Effect.ensuring(
+                  Effect.sync(() => {
+                    pending.delete(item.request.id)
+                  }),
+                ),
+              )
+            }),
+          )
+        }),
     )
+
+    const assert = (input: AssertInput, options?: AssertOptions) => Effect.asVoid(check(input, [], options))
+    const assertEditable = (input: EditableInput, options?: AssertOptions) => check(input, input.fields, options)
 
     const assertNotDenied = Effect.fn("Permission.assertNotDenied")(function* (
       input: AssertInput,
@@ -446,11 +478,23 @@ const layer = Layer.effect(
       return (yield* evaluateInput(input, assertOptions)).effect === "allow"
     })
 
+    const validate = Effect.fnUntraced(function* (request: Request, input: ReplyInput) {
+      if (input.answer === undefined) return
+      const invalid = (message: string) => new InvalidReplyError({ requestID: request.id, message })
+      if (input.reply !== "once") return yield* invalid("Edited arguments can only be allowed once")
+      const edit = request.experimental?.edit
+      if (!edit) return yield* invalid("This permission request is not editable")
+      const error = Form.validateAnswer(edit.fields, input.answer)
+      if (error !== undefined) return yield* invalid(error)
+      if (Object.keys(PermissionEdit.changed(edit.fields, input.answer)).length > 0) return input.answer
+    })
+
     const reply = Effect.fn("Permission.reply")((input: ReplyInput) =>
       Effect.uninterruptible(
         Effect.gen(function* () {
           const existing = pending.get(input.requestID)
           if (!existing) return yield* new NotFoundError({ requestID: input.requestID })
+          const answer = yield* validate(existing.request, input)
           yield* bus.publish(Permission.Event.Replied, {
             sessionID: existing.request.sessionID,
             requestID: existing.request.id,
@@ -488,7 +532,7 @@ const layer = Layer.effect(
               resources: existing.request.save,
             })
           }
-          yield* Deferred.succeed(existing.deferred, undefined)
+          yield* Deferred.succeed(existing.deferred, answer)
           pending.delete(input.requestID)
           if (input.reply !== "always" || !existing.request.save?.length) return
 
@@ -532,7 +576,19 @@ const layer = Layer.effect(
       Effect.forkScoped({ startImmediately: true }),
     )
 
-    return Service.of({ ask, assert, assertNotDenied, allows, reply, get, forSession, list, nested, close })
+    return Service.of({
+      ask,
+      assert,
+      assertEditable,
+      assertNotDenied,
+      allows,
+      reply,
+      get,
+      forSession,
+      list,
+      nested,
+      close,
+    })
   }),
 )
 

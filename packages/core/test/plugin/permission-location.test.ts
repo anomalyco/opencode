@@ -24,6 +24,7 @@ const permission = Layer.effect(
           return { id, effect: "ask" as const }
         }),
       assert: () => Effect.void,
+      assertEditable: () => Effect.undefined,
       assertNotDenied: () => Effect.void,
       allows: () => Effect.succeed(false),
       reply: (input) => Effect.sync(() => void pending.delete(input.requestID)),

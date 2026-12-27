@@ -532,6 +532,7 @@ impl Footers {
 pub(crate) fn asked(data: &PermissionAskedData) -> PermissionRequest {
     let data = data.clone();
     PermissionRequest {
+        experimental: data.experimental,
         id: data.id,
         session_id: data.session_id,
         action: data.action,
@@ -1584,6 +1585,7 @@ impl Inner {
         }
         self.paint();
         let input = PermissionReplyInput {
+            experimental: None,
             session_id: request.info.session_id.clone(),
             request_id: request.info.id.clone(),
             decision: reply.decision,

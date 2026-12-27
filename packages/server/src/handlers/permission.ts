@@ -6,7 +6,12 @@ import { Session } from "@opencode/core/session"
 import { Effect } from "effect"
 import { HttpApiBuilder, HttpApiSchema } from "effect/http-api"
 import { Api } from "../api"
-import { ConflictError, PermissionNotFoundError, PermissionSavedNotFoundError } from "@opencode/protocol/errors"
+import {
+  ConflictError,
+  InvalidRequestError,
+  PermissionNotFoundError,
+  PermissionSavedNotFoundError,
+} from "@opencode/protocol/errors"
 import { locationErrors, response, sessionInfo } from "../location"
 import { missingSession } from "./session-error"
 
@@ -92,8 +97,18 @@ export const PermissionHandler = HttpApiBuilder.group(Api, "server.permission", 
         Effect.fnUntraced(function* (ctx) {
           const owned = yield* requireOwnedRequest(ctx.params.sessionID, ctx.params.requestID)
           yield* owned.permission
-            .reply({ requestID: ctx.params.requestID, reply: ctx.payload.decision, message: ctx.payload.message })
-            .pipe(Effect.catchTag("Permission.NotFoundError", () => missingRequest(ctx.params.requestID)))
+            .reply({
+              requestID: ctx.params.requestID,
+              reply: ctx.payload.decision,
+              message: ctx.payload.message,
+              answer: ctx.payload.experimental?.answer,
+            })
+            .pipe(
+              Effect.catchTags({
+                "Permission.NotFoundError": () => missingRequest(ctx.params.requestID),
+                "Permission.InvalidReplyError": (error) => new InvalidRequestError({ message: error.message }),
+              }),
+            )
           return HttpApiSchema.NoContent.make()
         }),
       )

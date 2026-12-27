@@ -10400,6 +10400,30 @@
                         "type": "null"
                       }
                     ]
+                  },
+                  "experimental": {
+                    "anyOf": [
+                      {
+                        "type": "object",
+                        "properties": {
+                          "answer": {
+                            "anyOf": [
+                              {
+                                "$ref": "#/components/schemas/Form.Answer"
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ],
+                            "description": "Experimental: may change without compatibility guarantees. Values for the request's experimental.edit.fields. Only with decision once."
+                          }
+                        },
+                        "additionalProperties": false
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
                   }
                 },
                 "required": ["decision"],
@@ -21630,6 +21654,9 @@
               "model_speeds": {
                 "type": "boolean"
               },
+              "permission_edit": {
+                "type": "boolean"
+              },
               "full_codemode": {
                 "type": "boolean"
               },
@@ -26976,6 +27003,26 @@
         "required": ["token"],
         "additionalProperties": false
       },
+      "Permission.Edit": {
+        "type": "object",
+        "properties": {
+          "fields": {
+            "$ref": "#/components/schemas/Form.Fields"
+          }
+        },
+        "required": ["fields"],
+        "additionalProperties": false
+      },
+      "Permission.Edit_1": {
+        "type": "object",
+        "properties": {
+          "fields": {
+            "$ref": "#/components/schemas/Form.Fields_1"
+          }
+        },
+        "required": ["fields"],
+        "additionalProperties": false
+      },
       "Permission.Effect": {
         "type": "string",
         "enum": ["allow", "deny", "ask"]
@@ -27020,9 +27067,30 @@
           },
           "message": {
             "type": "string"
+          },
+          "experimental": {
+            "$ref": "#/components/schemas/Permission.RequestExperimental"
           }
         },
         "required": ["id", "sessionID", "action", "resources"],
+        "additionalProperties": false
+      },
+      "Permission.RequestExperimental": {
+        "type": "object",
+        "properties": {
+          "edit": {
+            "$ref": "#/components/schemas/Permission.Edit"
+          }
+        },
+        "additionalProperties": false
+      },
+      "Permission.RequestExperimental_1": {
+        "type": "object",
+        "properties": {
+          "edit": {
+            "$ref": "#/components/schemas/Permission.Edit_1"
+          }
+        },
         "additionalProperties": false
       },
       "Permission.Rule": {
@@ -33830,6 +33898,9 @@
               },
               "message": {
                 "type": "string"
+              },
+              "experimental": {
+                "$ref": "#/components/schemas/Permission.RequestExperimental_1"
               }
             },
             "required": ["id", "sessionID", "action", "resources"],

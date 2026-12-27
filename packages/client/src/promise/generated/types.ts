@@ -385,6 +385,8 @@ export type CommandInfo = { name: string; description?: string }
 
 export type RpcOutput = { output?: any }
 
+export type FormWhen1 = { key: string; op: "eq" | "neq"; value: string | number | boolean }
+
 export type PermissionReply = "once" | "always" | "reject"
 
 export type PtyID = string
@@ -403,8 +405,6 @@ export type JobProgress = {
 }
 
 export type FormMetadata1 = { [x: string]: any }
-
-export type FormWhen1 = { key: string; op: "eq" | "neq"; value: string | number | boolean }
 
 export type FormValue1 = string | number | boolean | Array<string>
 
@@ -1112,23 +1112,82 @@ export type Project = {
   sandboxes: Array<string>
 }
 
-export type PermissionRequest = {
-  id: PermissionID
-  sessionID: SessionID
-  action: string
-  resources: Array<string>
-  save?: Array<string>
-  metadata?: { [x: string]: JsonValue }
-  source?: PermissionSource
-  message?: string
-}
-
 export type PermissionSavedInfo = {
   id: PermissionSavedID
   projectID: ProjectID
   action: string
   resource: string
   time: { created: number; updated: number }
+}
+
+export type FormStringField1 = {
+  key: string
+  title?: string
+  description?: string
+  required?: boolean
+  hidden?: boolean
+  when?: Array<FormWhen1>
+  type: "string"
+  format?: "email" | "uri" | "date" | "date-time"
+  minLength?: number
+  maxLength?: number
+  pattern?: string
+  placeholder?: string
+  default?: string
+  options?: Array<FormOption>
+  custom?: boolean
+}
+
+export type FormNumberField1 = {
+  key: string
+  title?: string
+  description?: string
+  required?: boolean
+  hidden?: boolean
+  when?: Array<FormWhen1>
+  type: "number"
+  minimum?: number
+  maximum?: number
+  default?: number
+}
+
+export type FormIntegerField1 = {
+  key: string
+  title?: string
+  description?: string
+  required?: boolean
+  hidden?: boolean
+  when?: Array<FormWhen1>
+  type: "integer"
+  minimum?: number
+  maximum?: number
+  default?: number
+}
+
+export type FormBooleanField1 = {
+  key: string
+  title?: string
+  description?: string
+  required?: boolean
+  hidden?: boolean
+  when?: Array<FormWhen1>
+  type: "boolean"
+  default?: boolean
+}
+
+export type FormMultiselectField1 = {
+  key: string
+  title?: string
+  description?: string
+  required?: boolean
+  hidden?: boolean
+  when?: Array<FormWhen1>
+  type: "multiselect"
+  options: Array<FormOption>
+  minItems?: number
+  maxItems?: number
+  custom?: boolean
+  default?: Array<string>
 }
 
 export type Pty = {
@@ -1223,76 +1282,6 @@ export type JobCodeMode = {
   title?: string
   time: JobTime
   progress?: JobProgress
-}
-
-export type FormStringField1 = {
-  key: string
-  title?: string
-  description?: string
-  required?: boolean
-  hidden?: boolean
-  when?: Array<FormWhen1>
-  type: "string"
-  format?: "email" | "uri" | "date" | "date-time"
-  minLength?: number
-  maxLength?: number
-  pattern?: string
-  placeholder?: string
-  default?: string
-  options?: Array<FormOption>
-  custom?: boolean
-}
-
-export type FormNumberField1 = {
-  key: string
-  title?: string
-  description?: string
-  required?: boolean
-  hidden?: boolean
-  when?: Array<FormWhen1>
-  type: "number"
-  minimum?: number
-  maximum?: number
-  default?: number
-}
-
-export type FormIntegerField1 = {
-  key: string
-  title?: string
-  description?: string
-  required?: boolean
-  hidden?: boolean
-  when?: Array<FormWhen1>
-  type: "integer"
-  minimum?: number
-  maximum?: number
-  default?: number
-}
-
-export type FormBooleanField1 = {
-  key: string
-  title?: string
-  description?: string
-  required?: boolean
-  hidden?: boolean
-  when?: Array<FormWhen1>
-  type: "boolean"
-  default?: boolean
-}
-
-export type FormMultiselectField1 = {
-  key: string
-  title?: string
-  description?: string
-  required?: boolean
-  hidden?: boolean
-  when?: Array<FormWhen1>
-  type: "multiselect"
-  options: Array<FormOption>
-  minItems?: number
-  maxItems?: number
-  custom?: boolean
-  default?: Array<string>
 }
 
 export type FormAnswer1 = { [x: string]: FormValue1 }
@@ -2239,24 +2228,6 @@ export type ReferenceUpdated = {
   data: {}
 }
 
-export type PermissionAsked = {
-  id: EventID
-  created: number
-  metadata?: { [x: string]: any }
-  type: "permission.asked"
-  location?: LocationRef
-  data: {
-    id: PermissionID
-    sessionID: SessionID
-    action: string
-    resources: Array<string>
-    save?: Array<string>
-    metadata?: { [x: string]: any }
-    source?: PermissionSource
-    message?: string
-  }
-}
-
 export type PermissionReplied = {
   id: EventID
   created: number
@@ -2696,6 +2667,14 @@ export type CredentialValue = CredentialOAuth | CredentialKey | CredentialExtern
 
 export type ConnectionInfo = ConnectionCredentialInfo | ConnectionEnvInfo
 
+export type FormField1 =
+  | FormStringField1
+  | FormNumberField1
+  | FormIntegerField1
+  | FormBooleanField1
+  | FormMultiselectField1
+  | FormExternalField
+
 export type PtyCreated = {
   id: EventID
   created: number
@@ -2740,14 +2719,6 @@ export type PersistentPtySnapshot = {
 }
 
 export type JobInfo = JobShell | JobSubagent | JobImage | JobVideo | JobCodeMode
-
-export type FormField1 =
-  | FormStringField1
-  | FormNumberField1
-  | FormIntegerField1
-  | FormBooleanField1
-  | FormMultiselectField1
-  | FormExternalField
 
 export type FormReplied = {
   id: EventID
@@ -3157,6 +3128,7 @@ export type ConfigEntry =
           console_watches?: boolean
           model_promotions?: boolean
           model_speeds?: boolean
+          permission_edit?: boolean
           full_codemode?: boolean
           codemode_repl?: boolean
           codemode_agents?: boolean
@@ -3296,6 +3268,8 @@ export type CredentialEntry = {
   value: CredentialValue
 }
 
+export type FormFields1 = [FormField1, ...Array<FormField1>]
+
 export type ExperimentalJobUpdated = {
   id: EventID
   created: number
@@ -3304,8 +3278,6 @@ export type ExperimentalJobUpdated = {
   location?: LocationRef
   data: { info: JobInfo }
 }
-
-export type FormFields1 = [FormField1, ...Array<FormField1>]
 
 export type SpacePage = SpaceSnapshot | SpaceDelta
 
@@ -3391,6 +3363,8 @@ export type IntegrationKeyMethod = { type: "key"; label?: string; form?: FormFie
 
 export type IntegrationExternalMethod = { id: IntegrationMethodID; type: "external"; label: string; form?: FormFields }
 
+export type PermissionEdit = { fields: FormFields }
+
 export type SessionContextUsageInfo = {
   sessionID: SessionID
   throughSeq: number
@@ -3424,6 +3398,8 @@ export type GenerateVideoJob = GenerateVideoRunning | GenerateVideoCompleted | G
 
 export type GenerateDecisionsResponse = { data: GenerateDecisionResult }
 
+export type PermissionEdit1 = { fields: FormFields1 }
+
 export type FormInfo1 = { id: FormID; sessionID: string; title: string; metadata?: FormMetadata1; fields: FormFields1 }
 
 export type SessionMessageInfo =
@@ -3446,6 +3422,8 @@ export type IntegrationMethod =
   | IntegrationExternalMethod
   | IntegrationEnvMethod
 
+export type PermissionRequestExperimental = { edit?: PermissionEdit }
+
 export type SessionMessageContentUpdated = {
   id: EventID
   created: number
@@ -3457,6 +3435,8 @@ export type SessionMessageContentUpdated = {
 }
 
 export type GenerateVideoGetResponse = { data: GenerateVideoJob }
+
+export type PermissionRequestExperimental1 = { edit?: PermissionEdit1 }
 
 export type FormCreated = {
   id: EventID
@@ -3481,6 +3461,18 @@ export type IntegrationInfo = {
   methods: Array<IntegrationMethod>
   connections: Array<ConnectionInfo>
   experimental?: { status?: ConnectionStatus }
+}
+
+export type PermissionRequest = {
+  id: PermissionID
+  sessionID: SessionID
+  action: string
+  resources: Array<string>
+  save?: Array<string>
+  metadata?: { [x: string]: JsonValue }
+  source?: PermissionSource
+  message?: string
+  experimental?: PermissionRequestExperimental
 }
 
 export type SessionEventDurable =
@@ -3533,6 +3525,27 @@ export type SessionEventDurable =
   | SessionRevertCommitted
   | SessionUsageRecorded
   | SessionMessageContentUpdated
+
+export type PermissionAsked = {
+  id: EventID
+  created: number
+  metadata?: { [x: string]: any }
+  type: "permission.asked"
+  location?: LocationRef
+  data: {
+    id: PermissionID
+    sessionID: SessionID
+    action: string
+    resources: Array<string>
+    save?: Array<string>
+    metadata?: { [x: string]: any }
+    source?: PermissionSource
+    message?: string
+    experimental?: PermissionRequestExperimental1
+  }
+}
+
+export type SessionLogItem = SessionEventDurable | EventLogSynced
 
 export type V2Event =
   | LocationShutdown
@@ -3644,8 +3657,6 @@ export type V2Event =
   | ExperimentalSpaceDeleted
   | V2EventRpc
   | V2EventServerConnected
-
-export type SessionLogItem = SessionEventDurable | EventLogSynced
 
 export type InvalidRequestError = {
   readonly _tag: "InvalidRequestError"
@@ -5126,6 +5137,9 @@ export type PermissionReplyInput = {
   readonly requestID: string
   readonly decision: "once" | "always" | "reject"
   readonly message?: string | undefined
+  readonly experimental?:
+    | { readonly answer?: { readonly [x: string]: string | number | boolean | ReadonlyArray<string> } | undefined }
+    | undefined
 }
 
 export type PermissionReplyOutput = void

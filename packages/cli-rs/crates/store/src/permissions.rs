@@ -24,6 +24,7 @@ impl State {
             return;
         }
         let info = PermissionRequest {
+            experimental: data.experimental.clone(),
             id: data.id.clone(),
             session_id: data.session_id.clone(),
             action: data.action.clone(),

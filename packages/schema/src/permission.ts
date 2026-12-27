@@ -3,6 +3,7 @@ export * as Permission from "./permission.js"
 import { Schema } from "effect"
 import { optional } from "./schema.js"
 import { ephemeral, inventory } from "./event.js"
+import { Form } from "./form.js"
 import { ascending } from "./identifier.js"
 import { SessionID } from "./session-id.js"
 import { statics } from "./schema.js"
@@ -23,6 +24,16 @@ export const Source = Schema.Union([
 ]).annotate({ identifier: "Permission.Source" })
 export type Source = typeof Source.Type
 
+export const Edit = Schema.Struct({ fields: Form.Fields }).annotate({ identifier: "Permission.Edit" })
+export interface Edit extends Schema.Schema.Type<typeof Edit> {}
+
+export const RequestExperimental = Schema.Struct({
+  edit: Edit.pipe(optional).annotate({
+    description:
+      "Experimental: may change without compatibility guarantees. Arguments of the asking tool call the user may change before allowing it once. Each field's default is the value the model proposed.",
+  }),
+}).annotate({ identifier: "Permission.RequestExperimental" })
+
 const RequestFields = {
   sessionID: SessionID,
   action: Schema.String,
@@ -31,6 +42,7 @@ const RequestFields = {
   metadata: Schema.Record(Schema.String, Schema.Unknown).pipe(optional),
   source: Source.pipe(optional),
   message: Schema.String.pipe(optional),
+  experimental: RequestExperimental.pipe(optional),
 }
 
 export const Request = Schema.Struct({

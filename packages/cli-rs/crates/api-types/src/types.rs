@@ -8398,6 +8398,17 @@ pub struct PermissionSource {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct PermissionEdit {
+    pub fields: FormFields,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct PermissionRequestExperimental {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub edit: Option<PermissionEdit>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
 pub struct PermissionRequest {
     pub id: PermissionID,
     #[serde(rename = "sessionID")]
@@ -8412,6 +8423,8 @@ pub struct PermissionRequest {
     pub source: Option<PermissionSource>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub message: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub experimental: Option<PermissionRequestExperimental>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
@@ -8505,6 +8518,12 @@ PermissionReply {
 }
 }
 
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct PermissionReplyInputExperimental {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub answer: Option<FormAnswer>,
+}
+
 /// Input of `Client::permission_reply`.
 #[derive(Debug, Clone, PartialEq)]
 pub struct PermissionReplyInput {
@@ -8512,6 +8531,7 @@ pub struct PermissionReplyInput {
     pub request_id: PermissionID,
     pub decision: PermissionReply,
     pub message: Option<String>,
+    pub experimental: Option<PermissionReplyInputExperimental>,
 }
 
 /// Input of `Client::file_read`.
@@ -8990,6 +9010,8 @@ pub struct PermissionAskedData {
     pub source: Option<PermissionSource>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub message: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub experimental: Option<PermissionRequestExperimental>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
@@ -14876,6 +14898,8 @@ pub struct ConfigEntryDocumentInfoExperimental {
     pub model_promotions: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model_speeds: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub permission_edit: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub full_codemode: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

@@ -106,7 +106,7 @@
 "permission.create":{"sessionID":"s0","id":"s1","action":"s0","resources":["s1"],"save":["s1"],"metadata":{"key":"any"},"source":{"type":"tool","messageID":"s2","id":"s2"},"agent":"s1"},
 "permission.list":{"sessionID":"s0"},
 "permission.get":{"sessionID":"s0","requestID":"s0"},
-"permission.reply":{"sessionID":"s0","requestID":"s0","decision":"once","message":"s1"},
+"permission.reply":{"sessionID":"s0","requestID":"s0","decision":"once","message":"s1","experimental":{"answer":{"key":"s5"}}},
 "file.read":{"location":{"directory":"s3"},"path":"a/b c"},
 "file.list":{"location":{"directory":"s3"},"path":"s1"},
 "file.find":{"location":{"directory":"s3"},"query":"s0","type":"file","limit":2},

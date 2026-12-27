@@ -717,6 +717,7 @@ fn reply(
     failed: Box<dyn FnOnce()>,
 ) {
     let input = PermissionReplyInput {
+        experimental: None,
         session_id: request.session_id.clone(),
         request_id: request.id.clone(),
         decision,

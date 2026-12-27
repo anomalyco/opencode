@@ -92,6 +92,7 @@ pub async fn respond(input: &Input, decision: &str) -> Result<(), Failure> {
     let result = input
         .client
         .permission_reply(&PermissionReplyInput {
+            experimental: None,
             session_id: input.ask.session_id.clone(),
             request_id: input.ask.id.clone(),
             decision: match decision {

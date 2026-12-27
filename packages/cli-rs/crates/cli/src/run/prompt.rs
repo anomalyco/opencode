@@ -627,6 +627,7 @@ impl Run {
             .input
             .client
             .permission_reply(&PermissionReplyInput {
+                experimental: None,
                 session_id: SessionID(text(&request["sessionID"]).to_owned()),
                 request_id: PermissionID(text(&request["id"]).to_owned()),
                 decision: if approve { PermissionReply::Once } else { PermissionReply::Reject },
