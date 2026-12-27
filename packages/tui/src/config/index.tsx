@@ -161,6 +161,9 @@ export const Info = Schema.Struct({
       hints: Schema.optional(Schema.Boolean).annotate({
         description: "Show the agent and command palette shortcut hints under the prompt input",
       }),
+      autocomplete_rows: Schema.optional(Schema.Int.check(Schema.isGreaterThan(0))).annotate({
+        description: "Maximum number of rows the prompt autocomplete popup shows (default: 10)",
+      }),
     }),
   ).annotate({ description: "Prompt input behavior" }),
   session: Schema.optional(

@@ -667,6 +667,8 @@ export function Autocomplete(props: {
     })
   })
 
+  const autocompleteRows = createMemo(() => config.prompt?.autocomplete_rows ?? 10)
+
   const options = createMemo(() => {
     const fileSearch = visibleFiles()
     const fileSearchOptions = visibleFileOptions()
@@ -710,7 +712,7 @@ export function Autocomplete(props: {
           (obj) => obj.aliases?.join(" ") ?? "",
         ],
         threshold: store.visible === "reference" ? 0.5 : 0,
-        limit: 10,
+        limit: autocompleteRows(),
         scoreFn: (objResults) => {
           const displayResult = objResults[0]
           let score = objResults.score
@@ -730,7 +732,7 @@ export function Autocomplete(props: {
         return alias ? { ...arr.obj, display: `/${alias}`.padEnd(arr.obj.display.length) } : arr.obj
       })
 
-    return [...fuzziedNonFiles, ...fileOptions].slice(0, 10)
+    return [...fuzziedNonFiles, ...fileOptions].slice(0, autocompleteRows())
   })
 
   createEffect(() => {
@@ -981,9 +983,9 @@ export function Autocomplete(props: {
 
   const height = createMemo(() => {
     const count = options().length || 1
-    if (!store.visible) return Math.min(10, count)
+    if (!store.visible) return Math.min(autocompleteRows(), count)
     positionTick()
-    return Math.min(10, count, Math.max(1, props.anchor().y))
+    return Math.min(autocompleteRows(), count, Math.max(1, props.anchor().y))
   })
 
   let scroll: ScrollBoxRenderable | undefined

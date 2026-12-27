@@ -2,6 +2,8 @@ import { expect, test } from "bun:test"
 import { TextBufferRenderable, type Renderable } from "@opentui/core"
 import { createAppFixture } from "./fixture/app"
 import { directory, json } from "./fixture/tui-client"
+import { until } from "./fixture/turn"
+import { takeDraft } from "../src/component/prompt/draft-stash"
 
 const session = {
   id: "ses_autocomplete_mount",
@@ -13,11 +15,17 @@ const session = {
   time: { created: 0, updated: 0 },
 }
 
-async function mount() {
+async function mount(autocompleteRows?: number) {
+  // Earlier cases in this process can leave a draft for the shared session id in the process-wide stash.
+  takeDraft(session.id)
   const setup = await createAppFixture({
     width: 100,
     height: 30,
-    config: { animations: false, tabs: { mode: "off" } },
+    config: {
+      animations: false,
+      tabs: { mode: "off" },
+      ...(autocompleteRows === undefined ? {} : { prompt: { autocomplete_rows: autocompleteRows } }),
+    },
     args: { sessionID: session.id },
     fetch: (url) => {
       if (url.pathname === "/api/session") return json({ data: [session], cursor: {} })
@@ -30,10 +38,17 @@ async function mount() {
   const count = (node: Renderable, text: string): number =>
     (node instanceof TextBufferRenderable && node.plainText.includes(text) ? 1 : 0) +
     node.getChildren().reduce((total, child) => total + count(child, text), 0)
+  // Command rows render their padded display (`/sessions   `) in one text renderable; other slash text has more segments.
+  const slashRows = (node: Renderable): number =>
+    (node instanceof TextBufferRenderable && /^\/[a-z][a-z0-9-]*$/.test(node.plainText.trim()) ? 1 : 0) +
+    node.getChildren().reduce((total, child) => total + slashRows(child), 0)
   await setup.ready
   await setup.waitForFrame((frame) => frame.includes("commands"))
   await setup.waitForVisualIdle({ quietFrames: 3 })
-  return Object.assign(setup, { mounted: (text: string) => count(setup.renderer.root, text) })
+  return Object.assign(setup, {
+    mounted: (text: string) => count(setup.renderer.root, text),
+    slashRows: () => slashRows(setup.renderer.root),
+  })
 }
 
 test("the hidden autocomplete popup mounts no option rows", async () => {
@@ -69,4 +84,20 @@ test("slash autocomplete lists a command once and shows the alias the search nam
 
   setup.mockInput.pressEnter()
   await setup.waitForFrame((frame) => frame.includes("Sessions"))
+})
+
+test("command autocomplete offers 10 matches by default", async () => {
+  await using setup = await mount()
+  await setup.mockInput.typeText("/e")
+  await until(() => setup.captureCharFrame().includes("/sessions"))
+  expect(setup.slashRows()).toBe(10)
+  expect(setup.captureCharFrame()).not.toContain("/agents")
+})
+
+test("prompt.autocomplete_rows raises the number of offered matches", async () => {
+  await using setup = await mount(20)
+  await setup.mockInput.typeText("/e")
+  await until(() => setup.captureCharFrame().includes("/agents") && setup.slashRows() === 20)
+  expect(setup.slashRows()).toBe(20)
+  expect(setup.captureCharFrame()).toContain("/sessions")
 })
